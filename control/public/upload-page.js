@@ -19,7 +19,11 @@ const needsReplacement = new Set([
 const retryableBusy = new Set(['uploads-busy', 'slow-down'])
 const busyDelays = [2_000, 4_000, 8_000, 15_000]
 const maxBusyWait = 120_000
-const stallTimeout = 30_000
+// A browser reports progress in steps of up to about half a megabyte, so on a slow connection
+// a working upload can say nothing for close to a minute.
+const stallTimeout = 90_000
+const answerTimeout = 120_000 // The server prepares a photo within a minute.
+const wakeGrace = 30_000
 const slowNoticeWindow = 20_000
 const validPhases = new Set(['queued', 'unknown', 'missing', 'failed', 'received'])
 const videoExtension = /\.(?:mov|mp4|m4v|webm|avi|mkv|3gp|3g2|mts|m2ts|wmv|flv|ogv)$/i
@@ -34,34 +38,39 @@ function isVideo(file) {
 function sendPhoto(id, file, { onProgress, onUploadDone }) {
   const xhr = new XMLHttpRequest()
   let done = false
-  let stallTimer
+  let timer
   let maxLoaded = 0
   let bytesSent = !(file.size > 0)
-
-  function clearStall() {
-    clearTimeout(stallTimer)
-    stallTimer = undefined
-  }
-
-  function armStall() {
-    clearStall()
-    if (done || bytesSent) return
-    stallTimer = setTimeout(() => {
-      stallTimer = undefined
-      if (!done && !bytesSent) abort()
-    }, stallTimeout)
-  }
+  let unanswered = false
 
   function abort() {
-    clearStall()
+    clearTimeout(timer)
     if (!done) xhr.abort()
+  }
+
+  function giveUpAfter(limit) {
+    clearTimeout(timer)
+    if (done) return
+    const from = performance.now()
+    timer = setTimeout(() => {
+      // A phone that slept runs this before the progress that arrived meanwhile. Let that come in first.
+      if (performance.now() - from > limit + 2_000) return giveUpAfter(wakeGrace)
+      unanswered = bytesSent
+      abort()
+    }, limit)
+  }
+
+  function allSent() {
+    if (bytesSent) return
+    bytesSent = true
+    giveUpAfter(answerTimeout)
   }
 
   const result = new Promise(resolve => {
     function finish(value) {
       if (done) return
       done = true
-      clearStall()
+      clearTimeout(timer)
       resolve(value)
     }
     try {
@@ -77,17 +86,15 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
         if (moved) maxLoaded = loaded
         const effectiveTotal = total > 0 ? total : file.size
         if (effectiveTotal > 0 && loaded >= effectiveTotal) {
-          bytesSent = true
-          clearStall()
-        } else if (moved) {
-          armStall()
+          allSent()
+        } else if (moved && !bytesSent) {
+          giveUpAfter(stallTimeout)
         }
         onProgress(loaded, total, moved)
       })
       xhr.upload.addEventListener('load', () => {
         if (done) return
-        bytesSent = true
-        clearStall()
+        allSent()
         onUploadDone?.()
       })
       xhr.addEventListener('load', () => finish({
@@ -95,9 +102,9 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
         data: xhr.response && typeof xhr.response === 'object' ? xhr.response : {}
       }))
       for (const event of ['abort', 'timeout', 'error']) {
-        xhr.addEventListener(event, () => finish({ status: 0, data: {} }))
+        xhr.addEventListener(event, () => finish({ status: 0, data: {}, unanswered }))
       }
-      armStall()
+      giveUpAfter(bytesSent ? answerTimeout : stallTimeout)
       xhr.send(file)
     } catch {
       // Browsers can reject a send as the document is being dismissed.
@@ -122,7 +129,6 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   let abort
   let cancelWait
   let activeSend = false
-  let slowFresh = false
   let lastProgress = null
   let slowTimer
   let activeWork
@@ -150,17 +156,16 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   wrapper.classList.add('upload-results-panel')
 
   function sendingSlow() {
-    return activeSend && slowFresh && lastProgress !== null && performance.now() - lastProgress < slowNoticeWindow
+    return activeSend && lastProgress !== null && performance.now() - lastProgress < slowNoticeWindow
   }
 
   function noteProgress() {
     const wasSlow = sendingSlow()
     lastProgress = performance.now()
-    slowFresh = true
     clearTimeout(slowTimer)
     slowTimer = setTimeout(() => {
       slowTimer = undefined
-      slowFresh = false
+      lastProgress = null
       if (!stopped) onSendingChange?.()
     }, slowNoticeWindow)
     if (!wasSlow && !stopped) onSendingChange?.()
@@ -169,7 +174,6 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   function clearSendingState() {
     const wasActive = activeSend
     activeSend = false
-    slowFresh = false
     lastProgress = null
     clearTimeout(slowTimer)
     slowTimer = undefined
@@ -240,7 +244,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         queued: row.file ? (reasons[row.error] ?? 'Ready to send') : 'Not sent. Choose the file again.',
         sending: sendingStatus(row),
         unknown: 'Connection lost. Hafa TV couldn’t confirm this photo.',
-        missing: row.file ? 'This photo didn’t arrive. Try again.' : 'This photo didn’t arrive. Choose it again.',
+        missing: row.file || row.picked ? 'This photo didn’t arrive. Try again.' : 'This photo didn’t arrive. Choose it again.',
         failed: reasons[row.error] ?? 'Hafa TV had a problem. Try again.',
         received: receivedMessage
       }[row.phase]
@@ -267,20 +271,12 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       }
       if (!busy && row.phase === 'unknown') action('Check receipt', () => void recover([row]))
       if (!busy && (row.phase === 'failed' || row.phase === 'unknown' || row.phase === 'missing' || (row.phase === 'queued' && !row.file))) {
-        if (row.file && !needsReplacement.has(row.error)) action('Retry', () => void retry(row))
-        else if (needsReplacement.has(row.error)) {
-          action('Choose another photo', () => {
-            if (stopped || busy) return
-            retryRow = row
-            retryPicker.click()
-          }, { singleTap: true })
-        } else {
-          action('Choose file again', () => {
-            if (stopped || busy) return
-            retryRow = row
-            retryPicker.click()
-          }, { singleTap: true })
-        }
+        if ((row.file || row.picked) && !needsReplacement.has(row.error)) action('Retry', () => void retry(row))
+        else action(needsReplacement.has(row.error) ? 'Choose another photo' : 'Choose file again', () => {
+          if (stopped || busy) return
+          retryRow = row
+          retryPicker.click()
+        }, { singleTap: true })
       }
       if (role() === 'owner' && row.receipt?.photo && row.receipt.photo.state !== 'deleted') {
         if (photoInfo?.notPlaying && addToAlbum) {
@@ -333,7 +329,6 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       persist()
       render()
       activeSend = true
-      slowFresh = false
       lastProgress = null
       clearTimeout(slowTimer)
       slowTimer = undefined
@@ -353,7 +348,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         }
       })
       abort = call.abort
-      const { status, data } = await call.result
+      const { status, data, unanswered } = await call.result
       abort = undefined
       clearSendingState()
       if (stopped) return false
@@ -399,6 +394,10 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         await check(row)
         return row.phase !== 'unknown'
       }
+      if (unanswered) {
+        await check(row)
+        return !stopped && row.phase !== 'unknown'
+      }
       if (reasons[data.error]) {
         row.phase = 'failed'
         row.error = data.error
@@ -429,8 +428,8 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     return promise
   }
 
-  async function check(row, { restorePhase = false } = {}) {
-    const previousPhase = row.phase
+  async function check(row, { keepMissing = false } = {}) {
+    const wasMissing = row.phase === 'missing'
     row.phase = 'sending'
     row.checking = true
     render()
@@ -438,17 +437,18 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       const result = await api('/api/photos/receipt/' + row.id)
       if (stopped) return 'stopped'
       if (result.received === false) {
-        row.phase = restorePhase && previousPhase !== 'unknown' ? previousPhase : 'missing'
+        row.phase = 'missing'
         return 'missing'
       }
       row.phase = 'received'
       row.receipt = result
       row.name = row.file?.name ?? row.name
       row.file = null
+      row.picked = null
       void refresh()
       return 'received'
     } catch {
-      if (!stopped) row.phase = 'unknown'
+      if (!stopped) row.phase = keepMissing && wasMissing ? 'missing' : 'unknown'
       return 'error'
     } finally {
       row.checking = false
@@ -463,20 +463,30 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     if (!rows.length) return
     return run(async () => {
       for (const row of rows) {
-        if (stopped) break
-        await check(row)
+        // One failed check means the server can't be reached. Don't wait for each of the others too.
+        if (stopped || await check(row, { keepMissing: true }) === 'error') break
       }
     }, { isRecovery: true })
   }
 
+  // A photo can still be saved after a check said it hadn't arrived, so those are asked about again.
+  function unsettled() {
+    return entries.filter(row => row.phase === 'unknown' || row.phase === 'missing')
+  }
+
   function retry(row) {
     return run(async () => {
-      if (row.phase === 'unknown' || row.phase === 'missing' || row.error === 'server-error') {
+      if (row.picked || row.phase === 'unknown' || row.phase === 'missing' || row.error === 'server-error') {
         const outcome = await check(row)
         if (outcome !== 'missing') {
           if (outcome === 'error' && !stopped && document.visibilityState === 'visible') paused = true
           return
         }
+      }
+      if (row.picked) {
+        // Only now, so the receipt of an earlier photo never gets this one's name.
+        row.file = row.picked
+        row.picked = null
       }
       if (!stopped && !(await send(row)) && document.visibilityState === 'visible') paused = true
     })
@@ -497,13 +507,19 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         }
       })
     }
-    return recover(entries.filter(row => row.phase === 'unknown'))
+    return recover(unsettled())
   }
 
-  picker.addEventListener('change', () => {
+  // Checking receipts can start while a picker is open. What was chosen then waits for it.
+  async function afterRecovery() {
+    if (recovering) await activeWork
+    return !stopped && !busy
+  }
+
+  picker.addEventListener('change', async () => {
     const files = Array.from(picker.files)
     picker.value = ''
-    if (!files.length || busy) return
+    if (!files.length || !(await afterRecovery())) return
     const unsent = entries.filter(row => row.phase === 'queued' && row.file)
     const limit = unsent.length ? 30 - unsent.length : 30
     if (files.length > limit) {
@@ -531,35 +547,20 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     void resume()
   })
 
-  retryPicker.addEventListener('change', () => {
+  retryPicker.addEventListener('change', async () => {
     const file = retryPicker.files[0]
     retryPicker.value = ''
-    if (!file || !retryRow || (busy && !recovering)) return
     const row = retryRow
+    if (!file || !row) return
     retryRow = undefined
-    async function proceed() {
-      const work = recovering && activeWork
-      if (work) {
-        try { await work } catch { /* Handled by the recovery run. */ }
-      }
-      if (stopped || busy || !entries.includes(row) || row.phase === 'received') return
-      if (!row.file && !needsReplacement.has(row.error)) {
-        void run(async () => {
-          const outcome = await check(row, { restorePhase: true })
-          if (stopped || outcome !== 'missing') return
-          row.file = file
-          await send(row)
-        })
-        return
-      }
-      row.file = file
-      void retry(row)
-    }
-    void proceed()
+    if (!(await afterRecovery()) || !entries.includes(row) || row.phase === 'received') return
+    if (needsReplacement.has(row.error)) row.file = file
+    else row.picked = file
+    void retry(row)
   })
 
   render()
-  void recover(entries.filter(row => row.phase === 'unknown'))
+  void recover(unsettled())
   return {
     add, wrapper, resume, render, sendingSlow,
     show(value) {
