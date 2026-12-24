@@ -1,0 +1,365 @@
+/* Imposter on the TV: vw and vh, nothing under 1.25vw, no flex gap. */
+.game-imposter .imp-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.game-imposter .imp-title {
+  margin: 1.5vh 0;
+  font-size: 4.4vw;
+  line-height: 1.1;
+  font-weight: 900;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.game-imposter .imp-title.is-gold {
+  color: #ffd13b;
+}
+
+.game-imposter .imp-big {
+  margin: 0;
+  font-size: 9vw;
+  line-height: 1.1;
+  font-weight: 900;
+  color: #ffd13b;
+  overflow-wrap: anywhere;
+}
+
+.game-imposter .imp-sub,
+.game-imposter .imp-why {
+  margin: 1vh 0;
+  font-size: 2.4vw;
+  color: #bdd0dc;
+}
+
+.game-imposter .imp-why {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.game-imposter .imp-from {
+  display: flex;
+  align-items: center;
+  margin: 1.5vh 0;
+}
+
+.game-imposter .imp-from-label {
+  margin-right: 1vw;
+  font-size: 2vw;
+  color: #bdd0dc;
+}
+
+.game-imposter .imp-from-group {
+  padding: 0.7vh 1.6vw;
+  border-radius: 1.4vw;
+  background: #9ff3dc;
+  color: #1a2332;
+  font-size: 2.6vw;
+  font-weight: 900;
+}
+
+/* The four phones */
+.game-imposter .imp-phones {
+  display: flex;
+  justify-content: center;
+  margin: 2vh 0;
+}
+
+.game-imposter .imp-phone {
+  width: 15vh;
+  height: 25vh;
+  margin: 0 1.4vw;
+  border: 0.9vh solid #54687e;
+  border-radius: 2.6vh;
+  background: #153348;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-imposter .imp-lit {
+  width: 100%;
+  height: 100%;
+  border-radius: 1.6vh;
+  background: #9ff3dc;
+  color: #1a2332;
+  font-size: 11vh;
+  line-height: 23vh;
+  font-weight: 900;
+  animation: game-imposter-lit 4s infinite;
+}
+
+.game-imposter .imp-lit.is-odd {
+  background: #ffd13b;
+}
+
+.game-imposter .is-2 .imp-lit { animation-delay: 0.25s; }
+.game-imposter .is-3 .imp-lit { animation-delay: 0.5s; }
+.game-imposter .is-4 .imp-lit { animation-delay: 0.75s; }
+
+@keyframes game-imposter-lit {
+  0% { opacity: 0; }
+  8% { opacity: 1; }
+  80% { opacity: 1; }
+  88% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+/* Animals */
+.game-imposter .imp-face {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.game-imposter .imp-face img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.game-imposter .imp-face .imp-mask {
+  position: absolute;
+  right: -14%;
+  bottom: -8%;
+  width: 46%;
+  height: 46%;
+}
+
+.game-imposter .is-big { width: 34vh; height: 34vh; }
+.game-imposter .is-middle { width: 18vh; height: 18vh; }
+.game-imposter .is-small { width: 9vh; height: 9vh; }
+.game-imposter .is-person { width: 21vh; height: 21vh; margin: 0 auto; }
+.game-imposter .is-many .is-person { width: 15vh; height: 15vh; }
+
+.game-imposter .imp-order {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  height: 15vh;
+}
+
+.game-imposter .imp-turn {
+  margin: 0 0.7vw;
+  padding: 0.6vh;
+  border: 0.5vh solid transparent;
+  border-radius: 2vh;
+}
+
+.game-imposter .imp-turn.is-at { border-color: #ffd13b; }
+.game-imposter .imp-turn.is-done .imp-face { opacity: 0.4; }
+
+.game-imposter .imp-dots {
+  display: flex;
+  justify-content: center;
+  margin-top: 0.6vh;
+}
+
+.game-imposter .imp-dot {
+  width: 1.7vh;
+  height: 1.7vh;
+  margin: 0 0.3vh;
+  border: 0.35vh solid #9ff3dc;
+  border-radius: 50%;
+}
+
+.game-imposter .imp-dot.is-on { background: #9ff3dc; }
+
+/* Talk */
+.game-imposter .imp-ask { height: 32vh; display: flex; align-items: center; }
+
+.game-imposter .imp-bubble {
+  display: flex;
+  align-items: center;
+  padding: 3vh 3vw;
+  border-radius: 4vh;
+  background: #fffdf8;
+}
+
+.game-imposter .imp-question {
+  max-width: 48vw;
+  margin: 0 0 0 2vw;
+  font-size: 3.6vw;
+  line-height: 1.15;
+  font-weight: 900;
+  color: #1a2332;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.game-imposter .imp-count {
+  height: 7vh;
+  font-size: 2.4vw;
+  line-height: 7vh;
+  font-weight: 700;
+  color: #9ff3dc;
+  text-align: center;
+}
+
+.game-imposter .imp-count.is-last {
+  font-size: 3.4vw;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+/* Vote and count */
+.game-imposter .imp-crowd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* Five or six stand three to a row, so nobody is left over alone. */
+.game-imposter .is-of-5,
+.game-imposter .is-of-6 { max-width: 56vw; }
+.game-imposter .is-of-7,
+.game-imposter .is-of-8 { max-width: 76vw; }
+
+.game-imposter .imp-person {
+  position: relative;
+  width: 17vw;
+  margin: 1vh 0.6vw;
+  padding: 1.4vh 0.2vw;
+  border: 0.6vh solid transparent;
+  border-radius: 3vh;
+  background: #122b3e;
+}
+
+.game-imposter .imp-name {
+  margin-top: 0.8vh;
+  font-size: 1.9vw;
+  line-height: 1.15;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.game-imposter .imp-voted {
+  position: absolute;
+  top: -1vh;
+  right: -0.4vw;
+  width: 6vh;
+  height: 6vh;
+  border-radius: 50%;
+  background: #43c667;
+  color: #1a2332;
+  font-size: 4vh;
+  line-height: 6vh;
+  font-weight: 900;
+  opacity: 0;
+}
+
+.game-imposter .has-voted .imp-voted { opacity: 1; }
+
+.game-imposter .imp-pips {
+  height: 3.4vh;
+  margin-top: 0.8vh;
+  display: flex;
+  justify-content: center;
+}
+
+.game-imposter .imp-pip {
+  width: 3vh;
+  height: 3vh;
+  margin: 0 0.25vh;
+  border-radius: 50%;
+  background: #ffd13b;
+  animation: game-imposter-pop 0.25s ease-out backwards;
+}
+
+.game-imposter .imp-pip.is-1 { animation-delay: 0.2s; }
+.game-imposter .imp-pip.is-2 { animation-delay: 0.4s; }
+.game-imposter .imp-pip.is-3 { animation-delay: 0.6s; }
+.game-imposter .imp-pip.is-4 { animation-delay: 0.8s; }
+.game-imposter .imp-pip.is-5 { animation-delay: 1s; }
+.game-imposter .imp-pip.is-6 { animation-delay: 1.2s; }
+.game-imposter .imp-pip.is-7 { animation-delay: 1.4s; }
+
+.game-imposter .imp-person.is-accused:after {
+  content: '';
+  position: absolute;
+  top: -0.6vh;
+  right: -0.6vh;
+  bottom: -0.6vh;
+  left: -0.6vh;
+  border: 0.8vh solid #ffd13b;
+  border-radius: 3vh;
+  animation: game-imposter-pop 0.25s 1.6s ease-out backwards;
+}
+
+.game-imposter .is-late { animation: game-imposter-pop 0.25s 1.6s ease-out backwards; }
+.game-imposter .is-in { animation: game-imposter-pop 0.25s ease-out backwards; }
+
+@keyframes game-imposter-pop {
+  from { opacity: 0; transform: scale(0.9); }
+}
+
+/* Who it was: first the wait, then the face. */
+.game-imposter .imp-first {
+  margin: 0 0 2vh 0;
+  font-size: 3.4vw;
+  font-weight: 800;
+  color: #bdd0dc;
+}
+
+.game-imposter .imp-second {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: game-imposter-pop 0.3s 1.3s ease-out backwards;
+}
+
+.game-imposter .imp-line { display: flex; align-items: center; justify-content: center; }
+.game-imposter .imp-line .imp-title { margin-left: 3vw; }
+
+.game-imposter .imp-words {
+  max-width: 74vw;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 3vh 0;
+}
+
+/* Up to eight: rows of four, so seven are 4 and 3 instead of 5 and 2. */
+.game-imposter .imp-words.is-short { max-width: 60vw; }
+
+.game-imposter .imp-word {
+  width: 13.6vw;
+  height: 13vh;
+  margin: 0.8vh 0.5vw;
+  padding: 0 0.5vw;
+  border-radius: 2vh;
+  background: #fffdf8;
+  color: #1a2332;
+  font-size: 1.9vw;
+  line-height: 1.15;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-imposter .imp-lit,
+  .game-imposter .imp-pip,
+  .game-imposter .is-in {
+    animation: none;
+  }
+
+  .game-imposter .imp-person.is-accused:after,
+  .game-imposter .imp-second,
+  .game-imposter .is-late {
+    animation-name: game-imposter-fade;
+  }
+}
+
+@keyframes game-imposter-fade {
+  from { opacity: 0; }
+}

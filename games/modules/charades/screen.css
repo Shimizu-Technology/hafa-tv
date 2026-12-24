@@ -1,0 +1,438 @@
+/* Charades TV panel styles.
+ * Old-TV-browser-safe: sizes in vw/vh, text >= 1.25vw, no gap, no inset, no position: fixed.
+ * Every selector starts with .game-charades.
+ */
+
+@keyframes chTvBounce {
+  0% { transform: scale(0.85) translateY(0.8vh); }
+  45% { transform: scale(1.12) translateY(-1.2vh); }
+  72% { transform: scale(0.97) translateY(0.2vh); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+@keyframes chTvHowtoMove {
+  0%, 100% { transform: rotate(-6deg) translateY(0); }
+  50% { transform: rotate(6deg) translateY(-0.9vh); }
+}
+
+@keyframes chTvActBob {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-0.8vh) scale(1.04); }
+}
+
+.game-charades .ch-tv-strip-wrap {
+  width: 100%;
+}
+
+.game-charades .ch-tv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.2vh 1vw 0 1vw;
+}
+
+.game-charades .ch-tv-actor-chip {
+  display: flex;
+  align-items: center;
+  padding: 0.8vh 1.6vw 0.8vh 1vw;
+  border-radius: 999px;
+  background: rgba(18, 43, 62, 0.92);
+  border: 0.22vw solid rgba(255, 209, 59, 0.72);
+}
+
+.game-charades .ch-tv-chip-avatar {
+  width: 3.4vw;
+  height: 3.4vw;
+  margin-right: 0.9vw;
+  display: block;
+}
+
+.game-charades .ch-tv-chip-name {
+  font-size: 2vw;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.game-charades .ch-tv-counts {
+  display: flex;
+  align-items: center;
+}
+
+.game-charades .ch-tv-stat {
+  margin-left: 1vw;
+  padding: 0.9vh 1.5vw;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 0.16vw solid rgba(255, 255, 255, 0.28);
+  font-size: 1.7vw;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.game-charades .ch-tv-stat.is-family {
+  background: rgba(159, 243, 220, 0.16);
+  border-color: rgba(159, 243, 220, 0.5);
+  color: #9ff3dc;
+}
+
+.game-charades .ch-tv-center {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 1vh 3vw;
+}
+
+/* Ready screen */
+.game-charades .ch-tv-ready-halo {
+  width: 24vh;
+  height: 24vh;
+  border-radius: 50%;
+  background: rgba(255, 253, 248, 0.96);
+  border: 0.55vw solid #ffd13b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2.2vh;
+}
+
+.game-charades .ch-tv-hero-avatar {
+  width: 18vh;
+  height: 18vh;
+  display: block;
+  animation: chTvActBob 1.9s ease-in-out infinite;
+}
+
+.game-charades .ch-tv-title {
+  margin: 0 0 1.4vh 0;
+  font-size: 4.4vw;
+  line-height: 1.08;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-charades .ch-tv-howto {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1vh 2.2vw 1vh 1.4vw;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.12);
+  border: 0.2vw solid rgba(159, 243, 220, 0.36);
+}
+
+.game-charades .ch-tv-howto-art {
+  width: 8.5vh;
+  height: 8.5vh;
+  margin-right: 1.4vw;
+  display: block;
+  animation: chTvHowtoMove 1.4s ease-in-out infinite;
+}
+
+.game-charades .ch-tv-goal {
+  margin: 0;
+  font-size: 2.2vw;
+  font-weight: 700;
+  color: #9ff3dc;
+}
+
+.game-charades .ch-tv-ready-count {
+  margin-top: 2.6vh;
+  width: 11vh;
+  height: 11vh;
+  border-radius: 50%;
+  background: rgba(255, 209, 59, 0.2);
+  border: 0.35vw solid #ffd13b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-charades .ch-tv-ready-num {
+  font-size: 4.2vw;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+/* Giant acting clock */
+.game-charades .ch-tv-clock-ring {
+  width: 32vh;
+  height: 32vh;
+  border-radius: 50%;
+  background: rgba(14, 36, 52, 0.94);
+  border: 0.8vw solid #9ff3dc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2.4vh;
+  transition: transform 0.2s ease-out, border-color 0.2s ease-out;
+}
+
+.game-charades .ch-tv-clock-ring.is-urgent {
+  border-color: #ef4b4c;
+  background: rgba(88, 20, 28, 0.92);
+  transform: scale(1.05);
+}
+
+.game-charades .ch-tv-clock-num {
+  font-size: 8.8vw;
+  line-height: 0.95;
+  font-weight: 900;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-charades .ch-tv-clock-num.is-pill {
+  font-size: 2.3vw;
+  color: #ffd13b;
+  margin-left: 0.8vw;
+}
+
+.game-charades .ch-tv-clock-ring.is-urgent .ch-tv-clock-num {
+  color: #ffd13b;
+}
+
+.game-charades .ch-tv-clock-label {
+  margin-top: 0.8vh;
+  font-size: 1.6vw;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #9ff3dc;
+}
+
+.game-charades .ch-tv-clock-ring.is-urgent .ch-tv-clock-label {
+  color: #ffb3b3;
+}
+
+/* Reserved 3-second done-word banner with big bouncy winner animal */
+.game-charades .ch-tv-toast {
+  min-height: 13vh;
+  min-width: 44vw;
+  max-width: 84vw;
+  padding: 1.4vh 2.4vw;
+  border-radius: 1.8vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0.35vw solid transparent;
+}
+
+.game-charades .ch-tv-toast.is-reveal {
+  background: #fffdf8;
+  color: #1a2332;
+  border-width: 0.38vw;
+}
+
+.game-charades .ch-tv-toast.is-got {
+  border-color: #43c667;
+}
+
+.game-charades .ch-tv-toast.is-pass {
+  border-color: #8da0b5;
+}
+
+.game-charades .ch-tv-toast-prompt {
+  font-size: 2.1vw;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.game-charades .ch-tv-winner-avatar {
+  width: 10.5vh;
+  height: 10.5vh;
+  margin-right: 1.4vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: chTvBounce 520ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-charades .ch-tv-winner-star {
+  border-radius: 50%;
+  background: #ffd13b;
+  color: #1a2332;
+  font-size: 5vh;
+  font-weight: 900;
+}
+
+.game-charades .ch-tv-toast-art {
+  width: 7.4vh;
+  height: 7.4vh;
+  margin-right: 1.2vw;
+  display: block;
+}
+
+.game-charades .ch-tv-toast-badge {
+  margin-right: 1vw;
+  padding: 0.5vh 1vw;
+  border-radius: 999px;
+  background: #24934a;
+  color: #ffffff;
+  font-size: 1.4vw;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.game-charades .ch-tv-toast.is-pass .ch-tv-toast-badge {
+  background: #54687e;
+}
+
+.game-charades .ch-tv-toast-word {
+  font-size: 2.6vw;
+  font-weight: 900;
+  color: #1a2332;
+  margin-right: 1.2vw;
+}
+
+.game-charades .ch-tv-toast-who {
+  padding: 0.5vh 1.1vw;
+  border-radius: 999px;
+  background: #ffd13b;
+  color: #1a2332;
+  font-size: 1.7vw;
+  font-weight: 900;
+}
+
+/* Pick screen: celebratory Got it! hero + clean paused clock pill */
+.game-charades .ch-tv-pause-pill {
+  display: flex;
+  align-items: baseline;
+  padding: 0.9vh 2vw;
+  border-radius: 999px;
+  background: rgba(255, 209, 59, 0.16);
+  border: 0.22vw solid #ffd13b;
+  margin-bottom: 2.4vh;
+}
+
+.game-charades .ch-tv-pause-tag {
+  font-size: 1.5vw;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #ffd13b;
+}
+
+.game-charades .ch-tv-pause-unit {
+  font-size: 1.7vw;
+  font-weight: 800;
+  color: #ffd13b;
+  margin-left: 0.2vw;
+}
+
+.game-charades .ch-tv-pick-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.game-charades .ch-tv-pick-avatar {
+  width: 17vh;
+  height: 17vh;
+  margin-bottom: 1.6vh;
+  display: block;
+  animation: chTvBounce 520ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-charades .ch-tv-pick-banner {
+  margin: 0 0 1vh 0;
+  font-size: 4.8vw;
+  font-weight: 900;
+  color: #43c667;
+}
+
+/* Time's up reveal card + Next actor pill */
+.game-charades .ch-tv-timesup {
+  margin: 0 0 2vh 0;
+  font-size: 3.8vw;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.game-charades .ch-tv-reveal-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 78vw;
+  padding: 2.6vh 3.8vw;
+  border-radius: 2vw;
+  background: #fffdf8;
+  border: 0.4vw solid #ffd13b;
+  color: #1a2332;
+  margin-bottom: 2vh;
+}
+
+.game-charades .ch-tv-reveal-art {
+  width: 15vh;
+  height: 15vh;
+  margin-right: 2.2vw;
+  display: block;
+}
+
+.game-charades .ch-tv-reveal-copy {
+  text-align: left;
+}
+
+.game-charades .ch-tv-reveal-tag {
+  font-size: 1.5vw;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #54687e;
+  margin-bottom: 0.5vh;
+}
+
+.game-charades .ch-tv-reveal-word {
+  font-size: 4.2vw;
+  line-height: 1.08;
+  font-weight: 900;
+  color: #1a2332;
+}
+
+.game-charades .ch-tv-summary {
+  margin: 0 0 1.6vh 0;
+  font-size: 2.1vw;
+  font-weight: 800;
+  color: #9ff3dc;
+}
+
+.game-charades .ch-tv-next-pill {
+  display: flex;
+  align-items: center;
+  padding: 0.9vh 2vw;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 0.2vw solid rgba(255, 255, 255, 0.35);
+}
+
+.game-charades .ch-tv-next-avatar {
+  width: 4.2vh;
+  height: 4.2vh;
+  margin-right: 0.9vw;
+  display: block;
+}
+
+.game-charades .ch-tv-next-text {
+  font-size: 2vw;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-charades .ch-tv-clock-ring {
+    transition: none;
+  }
+  .game-charades .ch-tv-clock-ring.is-urgent {
+    transform: none;
+  }
+  .game-charades .ch-tv-winner-avatar,
+  .game-charades .ch-tv-pick-avatar,
+  .game-charades .ch-tv-howto-art,
+  .game-charades .ch-tv-hero-avatar {
+    animation: none;
+  }
+}

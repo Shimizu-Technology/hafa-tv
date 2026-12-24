@@ -193,6 +193,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
   const checks = {
     '/': { method: 'GET', who: 'public', status: [200] },
     '/tv': { method: 'GET', who: 'public', status: [200] },
+    '/games': { method: 'GET', who: 'public', status: [200] },
     '/albums': { method: 'GET', who: 'public', status: [200] },
     '/join': { method: 'GET', who: 'public', status: [200] },
     '/devices': { method: 'GET', who: 'public', status: [200] },
@@ -201,6 +202,11 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
+    '/games-page.js': { method: 'GET', who: 'public', status: [200] },
+    '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
+    '/tv-shared.js': { method: 'GET', who: 'public', status: [200] },
+    ...Object.fromEntries(['canoe', 'charades', 'coconut', 'draw', 'fake', 'imposter', 'likely', 'match', 'photo', 'splash', 'sumo', 'year']
+      .map(id => ['/game-icons/' + id + '.svg', { method: 'GET', who: 'public', status: [200] }])),
     '/game-photos.js': { method: 'GET', who: 'public', status: [200] },
     '/photo-changes.js': { method: 'GET', who: 'public', status: [200] },
     '/photo-select.js': { method: 'GET', who: 'public', status: [200] },
@@ -258,9 +264,20 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/tv': { method: 'GET', who: 'tv-apps', status: [200] },
     '/api/tv/open': { method: 'POST', body: { app: 'YouTube' }, who: 'tv-apps', status: [503] },
     '/api/tv/return': { method: 'POST', body: {}, who: 'tv-apps', status: [503] },
+    '/api/tv/game': { method: 'POST', body: {}, who: 'games', status: [503] },
     '/api/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, who: 'tv-apps', status: [404] },
     '/api/tv/pause': { method: 'POST', body: { minutes: 15 }, who: 'tv', status: [503] },
     '/api/tv/resume': { method: 'POST', body: {}, who: 'tv', status: [503] },
+    '/api/games': { method: 'GET', who: 'games', status: [200] },
+    '/api/games/choose': { method: 'POST', body: { game: 'match' }, who: 'games', status: [503] },
+    '/api/games/set': { method: 'POST', body: { game: 'match', key: 'time', value: 'normal' }, who: 'games', status: [503] },
+    '/api/games/start': { method: 'POST', body: { game: 'match', room: 'r1', stage: 0 }, who: 'games', status: [503] },
+    '/api/games/skip': { method: 'POST', body: { room: 'r1', stage: 0 }, who: 'games', status: [503] },
+    '/api/games/remove': { method: 'POST', body: { room: 'r1', playerId: 'p1' }, who: 'games', status: [503] },
+    '/api/games/end': { method: 'POST', body: { room: 'r1' }, who: 'games', status: [503] },
+    '/api/games/tv': { method: 'GET', who: 'games', status: [200] },
+    '/api/games/tv/return': { method: 'POST', body: {}, who: 'games', status: [503] },
+    '/api/games/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, who: 'games', status: [404] },
     '/api/devices': { method: 'GET', who: 'owner', status: [200] },
     '/api/invites': { method: 'POST', body: { role: 'member' }, who: 'owner', status: [200] },
     '/api/invites/cancel': { method: 'POST', body: { id: idMissing }, who: 'owner', status: [404] },
@@ -2176,7 +2193,8 @@ test('hide publishes immediately, stale changes return current state, and a dele
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/game-photos.js', '/photo-changes.js', '/photo-select.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css',
+    '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)

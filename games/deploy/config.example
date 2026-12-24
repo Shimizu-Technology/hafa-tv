@@ -1,0 +1,13 @@
+# Settings for install-games.sh. Placeholders only: the real file lives at
+# /private/var/db/hafa-games-install/config, owned by root with mode 0600.
+# Write NAME=value with no quotes.
+
+# The games' own host name (43 letters at most), and the interface it listens on.
+GAMES_HOST=games.example.test
+GAMES_INTERFACE=en0
+
+# A free user ID and two free group IDs between 200 and 499. See "Check by hand first".
+# GAMES_GID is for _hafagameshare (games and TV); GAMES_CONTROL_GID is for _hafagamectl (games and control).
+GAMES_UID=000
+GAMES_GID=000
+GAMES_CONTROL_GID=000

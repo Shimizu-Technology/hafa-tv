@@ -1,0 +1,308 @@
+// A live round, from thumbs to frames. It runs outside the room: no command, no view, no room state changes
+// until the round is over, and then its outcome goes back in once.
+//
+//   openRound(roomState, seed)  one round with no clock, server or browser. The same seed and the same inputs
+//                               give the same round, so a test or the harness can play thousands and replay any.
+//   createSlots()               the newest thumb of each seat, turned into the `inputs` a world's step gets
+//   createLiveClock({...})      what the server runs: 30 steps a second in, 20 frames a second out
+//
+// What a game writes for all this is in games/modules/README.md.
+
+export const STEPS_PER_SECOND = 30
+export const STEP_MS = 1000 / STEPS_PER_SECOND
+export const FRAMES_PER_SECOND = 20
+export const MAX_CATCH_UP_STEPS = 3
+export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
+export const HANDS_OFF_MS = 500
+export const MAX_STEP_MS = 500 // Of the processor, not of the clock: a server that stood still isn't the game's fault.
+export const MAX_HEAVY_STEPS = 3 // In a row, each over that, and the game ends.
+export const MAX_FRAME_BYTES = 1024
+export const MAX_SCENE_BYTES = 32 * 1024
+export const MAX_FRAME_GAP_STEPS = STEPS_PER_SECOND // Longer than this since the TV's last frame: a scene instead.
+export const TV_BEHIND_MS = 2_000
+export const TV_WAIT_MS = 10_000
+
+const NUMBERS_ONLY = /^\[[-+\d.,e[\]]*\]$/
+
+function seededRandom(seed) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const liveGame = state => (state?.status === 'playing' ? state.games.get(state.game.kind)?.live ?? null : null)
+
+const sizeOf = text => Buffer.byteLength(text ?? '')
+
+// null when this stage has no live round: a countdown, the results of a round, a game of turns.
+export function openRound(roomState, seed) {
+  const live = liveGame(roomState)
+  if (!live) return null
+  const random = seededRandom(seed)
+  let world = live.world(roomState, random)
+  if (world === null) return null
+  let tick = 0
+
+  const wrap = parts => `{"r":${roomState.stageNumber},"t":${tick},${parts}}`
+
+  function numbers(since) {
+    const text = JSON.stringify(live.frame(world, since))
+    if (!NUMBERS_ONLY.test(text)) throw new TypeError('a live frame is a list of numbers')
+    return text
+  }
+
+  // Everything, as the JSON the TV gets. With the numbers of the frame it stands in for, or of one with no changes.
+  function scene(frameNumbers = numbers(tick)) {
+    const text = JSON.stringify(live.scene(world))
+    const json = wrap(`"f":${frameNumbers},"s":${text}`)
+    if (text === undefined || sizeOf(json) > MAX_SCENE_BYTES) {
+      throw new RangeError(`a live scene is ${sizeOf(json)} bytes with its numbers, and may be ${MAX_SCENE_BYTES}`)
+    }
+    return { event: 'scene', json }
+  }
+
+  // What changed after step `since`. When that's too much for a frame, everything instead: the TV missed a lot, or
+  // the game drew more than it may. A family's game goes on, and in a test play.mjs stops.
+  function frame(since) {
+    const text = numbers(since)
+    const json = wrap(`"f":${text}`)
+    return sizeOf(json) <= MAX_FRAME_BYTES ? { event: 'frame', json } : scene(text)
+  }
+
+  return {
+    stage: roomState.stageNumber,
+    get tick() { return tick },
+    // The outcome when this step ended the round, or null.
+    step(inputs) {
+      world = live.step(world, inputs, random)
+      tick += 1
+      const outcome = live.over(world)
+      if (outcome === null && tick >= MAX_ROUND_STEPS) throw new Error(`a live round ran for ${tick} steps without ending`)
+      return outcome
+    },
+    frame,
+    scene,
+  }
+}
+
+const pressesIn = button => Math.ceil(button / 2)
+
+export function createSlots() {
+  const slots = new Map() // seat id -> the newest input, and how many presses the world has had
+
+  return {
+    // input: { n, x, y, button }. x and y are -100 to 100, or null with no thumb down. `button` counts every
+    // change since the phone began, so odd is down, and a quick press between two inputs is never lost.
+    // Returns why it's refused, or null.
+    put(id, connection, { n, x, y, button }, time) {
+      const old = slots.get(id)
+      const same = old?.connection === connection
+      if (same && n <= old.n) return 'old-number'
+      slots.set(id, { connection, n, x, y, button, at: time, presses: same ? old.presses : 0 })
+      return null
+    },
+    // Every seat in the room is in the answer. A seat that isn't there has left. No thumb is longer than 1.
+    read(seats, time) {
+      const inputs = {}
+      for (const { id, away } of seats) {
+        const slot = slots.get(id)
+        const fresh = slot !== undefined && time - slot.at < HANDS_OFF_MS
+        const held = fresh && slot.x !== null
+        const size = held ? Math.max(100, Math.hypot(slot.x, slot.y)) : 100
+        inputs[id] = {
+          x: held ? slot.x / size : 0,
+          y: held ? slot.y / size : 0,
+          held,
+          button: fresh && slot.button % 2 === 1,
+          pressed: fresh && pressesIn(slot.button) > slot.presses,
+          away,
+        }
+        if (slot) slot.presses = pressesIn(slot.button)
+      }
+      return inputs
+    },
+    clear: id => (id === undefined ? slots.clear() : slots.delete(id)),
+  }
+}
+
+// What this whole process has used so far. A step has it to itself, but for a little cleaning up.
+const processorMs = () => {
+  const { user, system } = process.cpuUsage()
+  return (user + system) / 1000
+}
+
+// tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
+// finish: takes the room's `world` command
+export function createLiveClock({ now, processorTime = processorMs, random, tv, finish, autoTimer = true }) {
+  const slots = createSlots()
+  let room = null
+  let stage = null
+  let round = null
+  let broken = null
+  let timer = null
+  let nextStepAt = 0
+  let seenAt = 0
+  let lost = 0
+  let lastTickAt = 0
+  let heavySteps = 0
+  let waited = 0
+  let framesDue = 0
+  let shown = null // The step the TV has seen. null: it needs a scene.
+  let stuckSince = null
+
+  // The time without the server's own standstills (a backup, a disk that wakes up, a computer far too busy): of any
+  // gap only as much as the world catches up on. What was held before one is held after it, and nobody is late
+  // for what they couldn't say meanwhile.
+  function lived(time) {
+    lost += Math.max(0, time - seenAt - MAX_CATCH_UP_STEPS * STEP_MS)
+    seenAt = time
+    return time - lost
+  }
+
+  function schedule() {
+    clearTimeout(timer)
+    if (!autoTimer || (!round && !broken)) return
+    timer = setTimeout(tick, broken ? 0 : Math.max(0, Math.ceil(nextStepAt - now())))
+    timer.unref?.()
+  }
+
+  // Anything a game's own code throws ends the game at the next tick, through the room.
+  function guard(run) {
+    const { stage: playing } = round
+    try {
+      run()
+    } catch (error) {
+      broken = { type: 'world', stage: playing, error }
+      round = null
+    }
+  }
+
+  function show(time) {
+    if (!tv.here()) {
+      stuckSince = null
+      return
+    }
+    if (tv.unsent() > 0) {
+      stuckSince ??= time
+      if (time - stuckSince >= TV_BEHIND_MS) {
+        stuckSince = null
+        tv.drop()
+      }
+      return
+    }
+    stuckSince = null
+    const { event, json } = shown === null || round.tick - shown > MAX_FRAME_GAP_STEPS ? round.scene() : round.frame(shown)
+    shown = round.tick
+    tv.send(event, json)
+  }
+
+  function sync(nextRoom) {
+    const state = nextRoom?.getState() ?? null
+    const nextStage = state?.status === 'playing' ? state.stageNumber : null
+    if (nextRoom === room && nextStage === stage) return
+    room = nextRoom
+    stage = nextStage
+    round = null
+    broken = null
+    slots.clear()
+    if (liveGame(state)) {
+      try {
+        round = openRound(state, Math.floor(random() * 2 ** 32))
+      } catch (error) {
+        broken = { type: 'world', stage, error }
+      }
+    }
+    if (round) {
+      const time = now()
+      nextStepAt = time + STEP_MS
+      seenAt = time
+      lost = 0
+      lastTickAt = time
+      heavySteps = 0
+      waited = 0
+      framesDue = 0
+      shown = null
+      stuckSince = null
+      guard(() => show(time))
+    }
+    schedule()
+  }
+
+  function step(time, livedAt) {
+    const due = Math.floor((time - nextStepAt) / STEP_MS) + 1
+    nextStepAt += due * STEP_MS
+    let outcome = null
+    for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
+      const began = now()
+      const usedBefore = processorTime()
+      outcome = round.step(slots.read(room.getState().players, livedAt))
+      const used = processorTime() - usedBefore
+      heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
+      if (heavySteps >= MAX_HEAVY_STEPS && outcome === null) {
+        throw new Error(`${heavySteps} steps in a row were too heavy, the last one used ${Math.round(used)} ms`)
+      }
+      if (now() - began >= STEP_MS) {
+        // Too slow to catch up. The rest of the server gets a turn first, and the round goes on slower.
+        nextStepAt = now() + STEP_MS
+        break
+      }
+    }
+    const frames = Math.floor(round.tick * FRAMES_PER_SECOND / STEPS_PER_SECOND)
+    if (frames > framesDue || outcome !== null) show(livedAt)
+    framesDue = frames
+    return outcome
+  }
+
+  function tick() {
+    const time = now()
+    const { stage: playing } = round ?? {}
+    let ending = null
+    if (round) {
+      const livedAt = lived(time)
+      // The TV's stream is gone: the round waits for it, for so long in all, and then goes on without it.
+      if (!tv.here() && waited < TV_WAIT_MS) {
+        waited += livedAt - lastTickAt
+        nextStepAt = time + STEP_MS
+      }
+      lastTickAt = livedAt
+      if (time >= nextStepAt) {
+        guard(() => {
+          const outcome = step(time, livedAt)
+          if (outcome !== null) ending = { type: 'world', stage: playing, outcome }
+        })
+      }
+    }
+    if (broken) {
+      ending = broken
+      broken = null
+    }
+    if (ending) {
+      round = null
+      finish(ending)
+    }
+    schedule()
+  }
+
+  return {
+    sync,
+    tick,
+    // Why an input isn't taken, or null.
+    input(id, connection, input, time) {
+      if (!round) return 'not-live'
+      if (input.round !== round.stage) return 'old-round'
+      return slots.put(id, connection, input, lived(time))
+    },
+    letGo: id => slots.clear(id),
+    newScreen() {
+      shown = null
+      stuckSince = null
+      if (round) guard(() => show(lived(now())))
+      schedule()
+    },
+    stop: () => sync(null),
+  }
+}

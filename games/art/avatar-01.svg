@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M128 22 C146 22 158 34 166 44 C180 38 198 48 200 66 C216 70 226 88 218 106 C232 118 232 140 218 152 C226 170 216 188 200 192 C198 210 180 220 166 214 C158 226 144 234 128 234 C112 234 98 226 90 214 C76 220 58 210 56 192 C40 188 30 170 38 152 C24 140 24 118 38 106 C30 88 40 70 56 66 C58 48 76 38 90 44 C98 34 110 22 128 22 Z" fill="#FF8533"/>
+    <circle cx="76" cy="74" r="22" fill="#FFD13B"/>
+    <circle cx="76" cy="74" r="10" fill="#F26D8F" stroke="none"/>
+    <circle cx="180" cy="74" r="22" fill="#FFD13B"/>
+    <circle cx="180" cy="74" r="10" fill="#F26D8F" stroke="none"/>
+    <circle cx="128" cy="134" r="68" fill="#FFD13B"/>
+    <ellipse cx="128" cy="160" rx="34" ry="26" fill="#FFF6E5" stroke="none"/>
+    <circle cx="88" cy="148" r="11" fill="#FF9BB3" opacity="0.7" stroke="none"/>
+    <circle cx="168" cy="148" r="11" fill="#FF9BB3" opacity="0.7" stroke="none"/>
+    <circle cx="102" cy="124" r="10" fill="#1A2332" stroke="none"/>
+    <circle cx="99" cy="120" r="3.5" fill="#FFFFFF" stroke="none"/>
+    <circle cx="154" cy="124" r="10" fill="#1A2332" stroke="none"/>
+    <circle cx="151" cy="120" r="3.5" fill="#FFFFFF" stroke="none"/>
+    <polygon points="116,144 140,144 128,158" fill="#8F4E24" stroke-width="6"/>
+    <path d="M110 170 C116 178 122 178 128 168 C134 178 140 178 146 170" fill="none" stroke-width="6"/>
+  </g>
+</svg>

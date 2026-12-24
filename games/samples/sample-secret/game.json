@@ -1,0 +1,16 @@
+{
+  "id": "sample-secret",
+  "title": "Secret Clue",
+  "group": "everyone",
+  "players": { "min": 3, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    { "key": "rounds", "label": "Words", "value": "two", "values": [{ "value": "one", "label": "1 word" }, { "value": "two", "label": "2 words" }] },
+    { "key": "time", "label": "Time", "value": "normal", "values": [{ "value": "normal", "label": "Normal" }, { "value": "long", "label": "Longer" }] }
+  ],
+  "needs": [],
+  "kind": "turns",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["data/words.json"]
+}

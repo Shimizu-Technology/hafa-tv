@@ -1,0 +1,16 @@
+{
+  "id": "dots",
+  "title": "Dots",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    { "key": "length", "label": "Length", "value": "short", "values": [{ "value": "short", "label": "30 seconds" }, { "value": "long", "label": "10 minutes" }] },
+    { "key": "numbers", "label": "Test numbers", "value": "off", "values": [{ "value": "off", "label": "Hide" }, { "value": "on", "label": "Show" }] }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}

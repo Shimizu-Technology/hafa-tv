@@ -1,0 +1,44 @@
+/* The thumb pad. A game gives the surface its size and place: the lower part of the phone, as big as it can be. */
+.live-pad {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: contain;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.live-ring,
+.live-knob {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.live-ring {
+  width: 144px;
+  height: 144px;
+  margin: -72px 0 0 -72px;
+  border: 4px solid rgba(255, 255, 255, 0.38);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.5) 0 5px, transparent 6px), rgba(255, 255, 255, 0.07);
+}
+
+.live-knob {
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+  background: var(--live-knob, #9ff3dc);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.live-pad.is-held .live-ring {
+  border-color: #fff;
+}
+
+.live-pad.is-held .live-knob {
+  box-shadow: 0 0 0 8px rgba(255, 255, 255, 0.22), 0 6px 18px rgba(0, 0, 0, 0.35);
+}

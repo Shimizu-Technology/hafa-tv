@@ -1,10 +1,10 @@
 name: Mac pairing
 on:
   pull_request:
-    paths: ['MacPairing/**', 'control/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', 'control/**', 'games/deploy/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
   push:
     branches: [main]
-    paths: ['MacPairing/**', 'control/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', 'control/**', 'games/deploy/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
 permissions:
   contents: read
 jobs:
@@ -35,9 +35,9 @@ jobs:
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test control/convert.test.mjs
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter accepts prepared photo uploads" control/control.test.mjs
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter turns a photo" control/photo-actions.test.mjs
-      - name: Run the certificate keeper and control installer tests
+      - name: Run the certificate keeper and installer tests
         if: ${{ !cancelled() }}
-        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs
+        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs games/deploy/install-games.test.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
       - name: Compile the separate Jellyfin operator without signing or launching it

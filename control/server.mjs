@@ -11,6 +11,7 @@ import { albumStore } from './albums.mjs'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
+import { buildGuestUrl, createGamesClient } from './games.mjs'
 import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
@@ -74,6 +75,29 @@ function validateImmichConfig(config) {
     return { address: config.immichAddress, start: config.immichFrom }
   }
   return null
+}
+
+function validateGamesConfig(config) {
+  const any = config.gamesHost !== undefined || config.gamesDir !== undefined ||
+    config.gamesUid !== undefined || config.gamesGid !== undefined
+  if (!any) return null
+  // Phones join at this name, so it can't be the one for away from home.
+  if (!buildGuestUrl(config.gamesHost) || config.gamesHost === config.awayName) throw new StartupError('invalid-games-host')
+  if (typeof config.gamesDir !== 'string' || !isAbsolute(config.gamesDir)) {
+    throw new StartupError('invalid-games-directory')
+  }
+  if (!Number.isInteger(config.gamesUid) || config.gamesUid < 0) {
+    throw new StartupError('invalid-games-uid')
+  }
+  if (config.gamesGid !== undefined && (!Number.isInteger(config.gamesGid) || config.gamesGid < 0)) {
+    throw new StartupError('invalid-games-gid')
+  }
+  return {
+    gamesHost: config.gamesHost,
+    gamesDir: config.gamesDir,
+    gamesUid: config.gamesUid,
+    ...(config.gamesGid !== undefined && { gamesGid: config.gamesGid })
+  }
 }
 
 // An unusable key file is never used, but it must not stop photos and TV control from working.
@@ -171,11 +195,12 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions, ran, awayAddress = tailscaleAddress,
-  convertGamePhoto, gamePhotoCheckpoint = () => {}
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, gamesOptions, ran,
+  awayAddress = tailscaleAddress, createGames = createGamesClient, convertGamePhoto, gamePhotoCheckpoint = () => {}
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
+  const gamesConfig = validateGamesConfig(config)
   if (!validGamePhotosConfig(config)) throw new StartupError('invalid-game-photos')
   const initial = config.private ? null : address(config.interface)
   let origin = authority(config.name, config.port)
@@ -183,7 +208,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, away, closing, reconciling, importing, keyChanging, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, games, away, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -192,7 +217,10 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), gamePhotos?.close()])
+      await Promise.all([
+        closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
+        gamePhotos?.close()
+      ])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
@@ -384,10 +412,11 @@ export async function startControl(config, {
     })
     const albums = albumStore(db, now, photos)
     tv = createTvClient(config, { now, report, ...tvOptions })
-    const logTvEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
-    const tvStep = (action, check) => (data, identity) => {
+    games = createGames(gamesConfig ?? {}, { now, report, ...gamesOptions })
+    const logEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
+    const loggedStep = (action, check) => (data, identity) => {
       const prepared = check(data, identity.id)
-      logTvEvent.run(identity.id, action, now())
+      logEvent.run(identity.id, action, now())
       return prepared
     }
     uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
@@ -461,11 +490,15 @@ export async function startControl(config, {
       visibleReview: review.visible,
       readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
-      prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
-      prepareTvReturn: tvStep('tv-return', tv.prepareReturn),
-      prepareTvGo: tvStep('tv-go', tv.prepareGo),
-      prepareTvPause: tvStep('tv-pause', tv.preparePause),
-      prepareTvResume: tvStep('tv-resume', tv.prepareResume)
+      prepareTvOpen: loggedStep('tv-open', tv.prepareOpen),
+      prepareTvReturn: loggedStep('tv-return', tv.prepareReturn),
+      prepareTvGame: loggedStep('tv-game', tv.prepareGame),
+      prepareTvGo: loggedStep('tv-go', tv.prepareGo),
+      prepareTvPause: loggedStep('tv-pause', tv.preparePause),
+      prepareTvResume: loggedStep('tv-resume', tv.prepareResume),
+      prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),
+      prepareGames: (command, data, identity) =>
+        loggedStep('games-' + command, value => games.prepare(command, value))(data, identity)
     })
     db.exec('COMMIT')
     try {
@@ -500,7 +533,7 @@ export async function startControl(config, {
       let pem = readTLS(config)
       const shared = {
         store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
-        readUpload: uploads.read, reviewPicture: review.picture, tv,
+        readUpload: uploads.read, reviewPicture: review.picture, tv, games,
         async turnedPhoto(id, version, to, signal) {
           const { quarters, original } = photos.planTurn(id, version, to)
           return { quarters, ...(quarters && await uploads.turn(original, quarters, signal)) }

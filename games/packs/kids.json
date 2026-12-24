@@ -1,0 +1,31 @@
+{
+  "id": "kids",
+  "title": "Pictures",
+  "kind": "kids",
+  "entries": [
+    { "key": "dog", "avoid": ["pig", "cat"] },
+    { "key": "cat", "avoid": ["dog", "pig"] },
+    { "key": "fish", "avoid": ["crab", "turtle"] },
+    { "key": "turtle", "avoid": ["fish", "crab"] },
+    { "key": "crab", "avoid": ["fish", "turtle"] },
+    { "key": "chicken", "avoid": ["egg"] },
+    { "key": "pig", "avoid": ["dog", "cat"] },
+    { "key": "butterfly", "avoid": ["flower"] },
+    { "key": "banana", "avoid": ["moon", "mango"] },
+    { "key": "coconut", "avoid": ["egg", "ball"] },
+    { "key": "mango", "avoid": ["banana", "egg"] },
+    { "key": "egg", "avoid": ["chicken", "coconut", "mango", "ball"] },
+    { "key": "sun", "avoid": ["star", "moon", "flower"] },
+    { "key": "moon", "avoid": ["sun", "star", "banana"] },
+    { "key": "star", "avoid": ["sun", "moon"] },
+    { "key": "rainbow", "avoid": ["umbrella"] },
+    { "key": "flower", "avoid": ["tree", "butterfly", "sun"] },
+    { "key": "tree", "avoid": ["flower", "umbrella"] },
+    { "key": "house", "avoid": ["boat"] },
+    { "key": "boat", "avoid": ["car", "house"] },
+    { "key": "car", "avoid": ["boat"] },
+    { "key": "ball", "avoid": ["coconut", "egg"] },
+    { "key": "shoe", "avoid": [] },
+    { "key": "umbrella", "avoid": ["rainbow", "tree"] }
+  ]
+}

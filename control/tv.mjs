@@ -1,17 +1,18 @@
-import { lstatSync, realpathSync } from 'node:fs'
 import { createConnection } from 'node:net'
-import { isAbsolute, join, resolve } from 'node:path'
-import { SHARED_DIR_MODE } from '../published-manifest.mjs'
+import { isAbsolute } from 'node:path'
 import { ControlError } from './devices.mjs'
+import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-socket.mjs'
 
 export const TV_APPS = Object.freeze(['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock'])
-export const TV_WHATS = Object.freeze(['return', ...TV_APPS])
+export const TV_WHATS = Object.freeze(['return', 'game', ...TV_APPS])
 export const PAUSE_MINUTES = Object.freeze([15, 60, 120, 240])
 export const TV_ON = Object.freeze([
-  'hafaTV', 'web', 'app', 'vizioHome', 'unknown', 'off', 'otherInput', 'unreachable', 'needsPairing'
+  'hafaTV', 'web', 'app', 'game', 'vizioHome', 'unknown', 'off', 'otherInput', 'unreachable', 'needsPairing'
 ])
+export const TV_GAME_STATES = Object.freeze(['down', 'ready', 'on'])
 export const TV_REFUSED = Object.freeze([
-  'busy', 'off', 'otherInput', 'unreachable', 'needsPairing', 'alreadyOpen', 'notListed', 'tooSoon', 'failed'
+  'busy', 'off', 'otherInput', 'unreachable', 'needsPairing', 'alreadyOpen', 'notListed', 'tooSoon', 'failed',
+  'notLive', 'gamesDown'
 ])
 export const TV_OUTCOMES = Object.freeze([
   'working', 'opened', 'alreadyLive', 'throughHome', 'unconfirmed',
@@ -28,22 +29,11 @@ export const ASK_TIMEOUT_MS = 8_000
 export const COMMAND_TIMEOUT_MS = 2_000
 export const WRITE_TIMEOUT_MS = 2_000
 
-const SOCKET_MODE = 0o660
 const TICKET_RETENTION_MS = 65_000
 const MAX_TRACKED_TICKETS = 256
 const WATCH_TTL_MS = 6_000
 
 const decoder = new TextDecoder('utf-8', { fatal: true })
-
-export function hasExactKeys(value, keys) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const present = Object.keys(value)
-  if (present.length !== keys.length) return false
-  for (const key of keys) {
-    if (!Object.hasOwn(value, key)) return false
-  }
-  return true
-}
 
 function isWholeMs(value) {
   return Number.isSafeInteger(value) && value >= 0
@@ -87,7 +77,14 @@ function parseResultValue(value) {
 export function parseStateResponse(value) {
   if (!hasExactKeys(value, ['state'])) throw Error('invalid-state')
   const state = value.state
-  if (!hasExactKeys(state, ['reading', 'live', 'busy', 'actions', 'pause', 'last'])) throw Error('invalid-state')
+  const hasGame = state && typeof state === 'object' && Object.hasOwn(state, 'game')
+  const expectedKeys = hasGame
+    ? ['reading', 'live', 'busy', 'actions', 'pause', 'last', 'game']
+    : ['reading', 'live', 'busy', 'actions', 'pause', 'last']
+  if (!hasExactKeys(state, expectedKeys)) throw Error('invalid-state')
+  if (hasGame && (typeof state.game !== 'string' || !TV_GAME_STATES.includes(state.game))) {
+    throw Error('invalid-state')
+  }
   const reading = state.reading
   if (!hasExactKeys(reading, ['on', 'app', 'age'])) throw Error('invalid-reading')
   if (!isValidOnApp(reading.on, reading.app)) throw Error('invalid-reading')
@@ -110,7 +107,8 @@ export function parseStateResponse(value) {
       busy: state.busy,
       actions,
       pause,
-      last
+      last,
+      ...(hasGame ? { game: state.game } : {})
     }
   }
 }
@@ -185,21 +183,9 @@ function adjustStateForAge(state, stateAge) {
     busy: state.busy,
     actions: [...state.actions],
     pause,
-    last
+    last,
+    ...(state.game !== undefined ? { game: state.game } : {})
   }
-}
-
-function waitWithSignal(pending, signal) {
-  if (!signal) return pending
-  if (signal.aborted) return Promise.reject(signal.reason)
-  return new Promise((resolvePromise, rejectPromise) => {
-    const onAbort = () => rejectPromise(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    pending.then(
-      value => { signal.removeEventListener('abort', onAbort); resolvePromise(value) },
-      error => { signal.removeEventListener('abort', onAbort); rejectPromise(error) }
-    )
-  })
 }
 
 export function createTvClient(config = {}, {
@@ -216,11 +202,12 @@ export function createTvClient(config = {}, {
   const { statusDir, statusUid, sharedGid } = config
   const configured = typeof statusDir === 'string' && isAbsolute(statusDir) &&
     Number.isInteger(statusUid) && statusUid >= 0
-  const sockPath = configured ? join(statusDir, 'tv.sock') : null
-  // Use monotonic time in production and injectable time in tests.
-  const clock = now === Date.now ? () => Math.trunc(performance.now()) : now
+  const clock = clockFrom(now)
+  const unavailable = () => new ControlError(503, 'tv-unavailable')
+  const socket = configured
+    ? privateSocket({ dir: statusDir, name: 'tv.sock', uid: statusUid, gid: sharedGid, unavailable, beforeConnect })
+    : { call: () => Promise.reject(unavailable()), close() {} }
 
-  const openSockets = new Set()
   const tickets = new Map()
   const activeAskDevices = new Set()
   const maxAsks = maxConnections >= 3 ? Math.min(2, maxConnections - 2) : 1
@@ -228,52 +215,10 @@ export function createTvClient(config = {}, {
   let activeState = 0
   let activeAsks = 0
   let activeActions = 0
-  let actionGen = 0
-  let cache = null
-  let inFlightState = null
-  let lastWatchedAt = -Infinity
-  let pollTimer = null
   let closed = false
-  let reportedUnavailable = false
 
-  function verifySocket() {
-    if (!configured) throw Error('tv-not-configured')
-    const dirInfo = lstatSync(statusDir)
-    if (realpathSync(statusDir) !== resolve(statusDir) || !dirInfo.isDirectory() ||
-        (dirInfo.mode & 0o7777) !== SHARED_DIR_MODE || dirInfo.uid !== statusUid ||
-        (sharedGid !== undefined && dirInfo.gid !== sharedGid)) {
-      throw Error('invalid-status-directory')
-    }
-    const sockInfo = lstatSync(sockPath)
-    if (!sockInfo.isSocket() || sockInfo.uid !== statusUid ||
-        (sharedGid !== undefined && sockInfo.gid !== sharedGid) ||
-        (sockInfo.mode & 0o7777) !== SOCKET_MODE) {
-      throw Error('invalid-tv-socket')
-    }
-  }
-
-  async function callSocket(payload, parse, { timeoutMs, signal, recheck, lane = 'action', deviceId } = {}) {
-    if (closed) throw new ControlError(503, 'tv-unavailable')
-    if (signal?.aborted) throw signal.reason
-    const line = JSON.stringify(payload) + '\n'
-    if (Buffer.byteLength(line, 'utf8') > MAX_REQUEST_BYTES) {
-      throw new ControlError(400, 'invalid-request')
-    }
-    try {
-      verifySocket()
-    } catch {
-      throw new ControlError(503, 'tv-unavailable')
-    }
-    if (beforeConnect) {
-      await waitWithSignal(Promise.resolve(beforeConnect(payload.command)), signal)
-      if (closed) throw new ControlError(503, 'tv-unavailable')
-      try {
-        verifySocket()
-      } catch {
-        throw new ControlError(503, 'tv-unavailable')
-      }
-    }
-    recheck?.()
+  // Takes a place on the socket, keeping one free for state reads and one for actions.
+  function admit(lane, deviceId) {
     if (lane === 'ask') {
       const reservedForOthers = (activeState === 0 ? 1 : 0) + (activeActions === 0 ? 1 : 0)
       if (activeAsks >= maxAsks || (deviceId && activeAskDevices.has(deviceId)) ||
@@ -283,150 +228,73 @@ export function createTvClient(config = {}, {
       activeAsks += 1
       if (deviceId) activeAskDevices.add(deviceId)
     } else if (lane === 'state') {
-      if (activeState >= 1 || activeConnections >= maxConnections) {
-        throw new ControlError(503, 'tv-unavailable')
-      }
+      if (activeState >= 1 || activeConnections >= maxConnections) throw unavailable()
       activeState += 1
     } else {
       const reservedForState = activeState === 0 ? 1 : 0
-      if (activeConnections >= maxConnections - reservedForState) {
-        throw new ControlError(503, 'tv-unavailable')
-      }
+      if (activeConnections >= maxConnections - reservedForState) throw unavailable()
       activeActions += 1
     }
     activeConnections += 1
-    let socket
-    let callTimer
-    let writeTimer
-    let done = false
-    const onAbort = () => finish(signal.reason)
-    let resolvePromise
-    let rejectPromise
-    const promise = new Promise((res, rej) => {
-      resolvePromise = res
-      rejectPromise = rej
-    })
-
-    function finish(error, value) {
-      if (done) return
-      done = true
-      clearTimeout(callTimer)
-      clearTimeout(writeTimer)
-      signal?.removeEventListener('abort', onAbort)
-      if (socket) {
-        openSockets.delete(socket)
-        socket.destroy()
-      }
+    return () => {
       activeConnections -= 1
       if (lane === 'ask') {
         activeAsks -= 1
         if (deviceId) activeAskDevices.delete(deviceId)
-      } else if (lane === 'state') {
-        activeState -= 1
-      } else {
-        activeActions -= 1
-      }
-      if (error) rejectPromise(error)
-      else resolvePromise(value)
+      } else if (lane === 'state') activeState -= 1
+      else activeActions -= 1
     }
+  }
 
-    try {
-      socket = createConnection(sockPath)
-      openSockets.add(socket)
-      signal?.addEventListener('abort', onAbort, { once: true })
-      callTimer = setTimeout(() => finish(new ControlError(503, 'tv-unavailable')), timeoutMs)
-
-      const chunks = []
-      let receivedBytes = 0
-      socket.once('connect', () => {
-        if (done) return
-        writeTimer = setTimeout(() => finish(new ControlError(503, 'tv-unavailable')),
-          Math.min(writeTimeoutMs, timeoutMs))
-        socket.write(line, 'utf8', err => {
-          clearTimeout(writeTimer)
-          if (err) finish(new ControlError(503, 'tv-unavailable'))
+  // One JSON line out, one JSON line back.
+  function callSocket(payload, parse, { timeoutMs, signal, recheck, lane = 'action', deviceId } = {}) {
+    const line = JSON.stringify(payload) + '\n'
+    if (Buffer.byteLength(line, 'utf8') > MAX_REQUEST_BYTES) {
+      return Promise.reject(new ControlError(400, 'invalid-request'))
+    }
+    return socket.call({
+      label: payload.command,
+      admit: () => admit(lane, deviceId),
+      timeoutMs, signal, recheck,
+      start(path, finish) {
+        const connection = createConnection(path)
+        const chunks = []
+        let receivedBytes = 0
+        let writeTimer
+        connection.once('connect', () => {
+          writeTimer = setTimeout(() => finish(unavailable()), Math.min(writeTimeoutMs, timeoutMs))
+          connection.write(line, 'utf8', error => {
+            clearTimeout(writeTimer)
+            if (error) finish(unavailable())
+          })
         })
-      })
-      socket.on('data', chunk => {
-        if (done) return
-        receivedBytes += chunk.length
-        if (receivedBytes > MAX_RESPONSE_BYTES) {
-          finish(new ControlError(503, 'tv-unavailable'))
-          return
-        }
-        chunks.push(chunk)
-      })
-      socket.once('end', () => {
-        if (done) return
-        try {
-          const text = decoder.decode(Buffer.concat(chunks))
-          if (!text.endsWith('\n') || text.indexOf('\n') !== text.length - 1) {
-            throw Error('invalid-line')
+        connection.once('close', () => clearTimeout(writeTimer))
+        connection.on('data', chunk => {
+          receivedBytes += chunk.length
+          if (receivedBytes > MAX_RESPONSE_BYTES) finish(unavailable())
+          else chunks.push(chunk)
+        })
+        connection.once('end', () => {
+          try {
+            const text = decoder.decode(Buffer.concat(chunks))
+            if (!text.endsWith('\n') || text.indexOf('\n') !== text.length - 1) throw Error('invalid-line')
+            finish(null, parse(JSON.parse(text.slice(0, -1))))
+          } catch {
+            finish(unavailable())
           }
-          const parsed = parse(JSON.parse(text.slice(0, -1)))
-          finish(null, parsed)
-        } catch {
-          finish(new ControlError(503, 'tv-unavailable'))
-        }
-      })
-      socket.once('error', () => finish(new ControlError(503, 'tv-unavailable')))
-      socket.once('close', () => {
-        if (!done) finish(new ControlError(503, 'tv-unavailable'))
-      })
-    } catch {
-      finish(new ControlError(503, 'tv-unavailable'))
-    }
-    return promise
-  }
-
-  function refreshState() {
-    if (closed || !configured) return Promise.resolve(null)
-    if (inFlightState && inFlightState.gen === actionGen) return inFlightState.promise
-    if (inFlightState) {
-      const older = inFlightState.promise
-      return older.then(() => {
-        if (closed || !configured) return null
-        if (cache && cache.gen === actionGen && clock() - cache.fetchedAt < pollMs) return cache
-        return refreshState()
-      })
-    }
-    const startedGen = actionGen
-    const startedAt = clock()
-    const promise = (async () => {
-      try {
-        const result = await callSocket({ command: 'state' }, parseStateResponse, {
-          timeoutMs: commandTimeoutMs,
-          lane: 'state'
         })
-        if (!closed && startedGen === actionGen) {
-          cache = { state: result.state, fetchedAt: startedAt, gen: startedGen }
-          reportedUnavailable = false
-        }
-        return cache
-      } catch {
-        if (!closed && !reportedUnavailable) {
-          reportedUnavailable = true
-          report('controlTvUnavailable')
-        }
-        return cache
-      } finally {
-        if (inFlightState?.promise === promise) inFlightState = null
+        return connection
       }
-    })()
-    inFlightState = { promise, gen: startedGen }
-    return promise
+    })
   }
 
-  function schedulePoll() {
-    if (closed || pollTimer || !configured) return
-    if (clock() - lastWatchedAt > watchTtlMs) return
-    pollTimer = setTimeout(() => {
-      pollTimer = null
-      if (closed || clock() - lastWatchedAt > watchTtlMs) return
-      void refreshState().finally(() => schedulePoll())
-    }, pollMs)
-    pollTimer.unref?.()
-  }
+  const shared = sharedState({
+    read: async () => (await callSocket({ command: 'state' }, parseStateResponse, {
+      timeoutMs: commandTimeoutMs, lane: 'state'
+    })).state,
+    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS,
+    onDown: () => report('controlTvUnavailable')
+  })
 
   function pruneTickets() {
     const cutoff = clock() - TICKET_RETENTION_MS
@@ -456,6 +324,13 @@ export function createTvClient(config = {}, {
     return entry
   }
 
+  function prepareGo(data, deviceId, allowed) {
+    if (!hasExactKeys(data, ['ticket'])) throw new ControlError(400, 'invalid-ticket')
+    const { what } = assertTicketOwner(data.ticket, deviceId)
+    if (allowed && !allowed.includes(what)) throw new ControlError(404, 'invalid-ticket')
+    return { ticket: data.ticket }
+  }
+
   return {
     assertTicketOwner,
     prepareOpen(data) {
@@ -468,11 +343,13 @@ export function createTvClient(config = {}, {
       if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
       return {}
     },
-    prepareGo(data, deviceId) {
-      if (!hasExactKeys(data, ['ticket'])) throw new ControlError(400, 'invalid-ticket')
-      assertTicketOwner(data.ticket, deviceId)
-      return { ticket: data.ticket }
+    prepareGame(data) {
+      if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
+      return {}
     },
+    prepareGo,
+    // Starting a game sends only its own two steps, never an app somebody asked for earlier.
+    prepareGamesGo: (data, deviceId) => prepareGo(data, deviceId, ['return', 'game']),
     preparePause(data) {
       if (!hasExactKeys(data, ['minutes']) || !PAUSE_MINUTES.includes(data.minutes)) {
         throw new ControlError(400, 'invalid-minutes')
@@ -483,22 +360,10 @@ export function createTvClient(config = {}, {
       if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
       return {}
     },
-    async readState({ signal, recheck } = {}) {
-      lastWatchedAt = clock()
-      if (!configured || closed) return { available: false, state: null }
-      schedulePoll()
-      if (!cache || cache.gen < actionGen || clock() - cache.fetchedAt >= pollMs) {
-        recheck?.()
-        await waitWithSignal(refreshState(), signal)
-      }
-      if (!cache) return { available: false, state: null }
-      const stateAge = Math.max(0, clock() - cache.fetchedAt)
-      if (stateAge > STATE_MAX_AGE_MS) return { available: false, state: null }
-      return {
-        available: true,
-        stateAge,
-        state: adjustStateForAge(cache.state, stateAge)
-      }
+    async readState(options) {
+      const latest = configured && !closed ? await shared.latest(options) : null
+      if (!latest) return { available: false, state: null }
+      return { available: true, stateAge: latest.age, state: adjustStateForAge(latest.state, latest.age) }
     },
     async ask(what, deviceId, { signal, recheck } = {}) {
       if (typeof what !== 'string' || !TV_WHATS.includes(what)) {
@@ -512,72 +377,61 @@ export function createTvClient(config = {}, {
       recheck?.()
       if ('ticket' in response) {
         rememberTicket(response.ticket.id, deviceId, response.ticket.what)
-        if (cache && (cache.state.reading.on !== response.ticket.on || cache.state.reading.app !== response.ticket.app)) {
-          actionGen += 1
-        }
+        const reading = shared.state?.reading
+        if (reading && (reading.on !== response.ticket.on || reading.app !== response.ticket.app)) shared.changed()
       } else {
-        actionGen += 1
+        shared.changed()
       }
       return response
     },
     async go(ticketId, deviceId, { signal, recheck } = {}) {
       const entry = assertTicketOwner(ticketId, deviceId)
-      actionGen += 1
+      shared.changed()
       const response = await callSocket(
         { command: 'go', ticket: ticketId },
         raw => parseGoResponse(raw, ticketId, entry.what),
         { timeoutMs: commandTimeoutMs, signal, recheck, lane: 'action' }
       )
-      actionGen += 1
-      if (cache && response.result) {
-        if (response.result.outcome === 'working') {
-          const pause = response.result.pauseEnded ? null : cache.state.pause
-          cache = { ...cache, gen: actionGen, state: { ...cache.state, busy: true, pause, last: response.result } }
-        } else {
-          // Reading may have changed (e.g. opened, throughHome, changed); force next readState to refresh.
-          const pause = response.result.pauseEnded ? null : cache.state.pause
-          cache = { ...cache, state: { ...cache.state, pause, last: response.result } }
-        }
-      }
+      shared.changed()
+      const { result } = response
+      const working = result.outcome === 'working'
+      // Any other outcome may have changed what's on, so the next page to look asks the TV again.
+      shared.patch({ last: result, ...(working && { busy: true }), ...(result.pauseEnded && { pause: null }) },
+        { current: working })
       return response
     },
     async pause(minutes, { signal, recheck } = {}) {
       if (!PAUSE_MINUTES.includes(minutes)) {
         throw new ControlError(400, 'invalid-minutes')
       }
-      actionGen += 1
+      shared.changed()
       const response = await callSocket(
         { command: 'pause', minutes },
         parsePauseResponse,
         { timeoutMs: commandTimeoutMs, signal, recheck, lane: 'action' }
       )
-      actionGen += 1
-      if ('pause' in response && cache) {
-        const elapsed = Math.max(0, clock() - cache.fetchedAt)
-        const pause = { left: response.pause.left + elapsed }
-        cache = { ...cache, gen: actionGen, state: { ...cache.state, pause } }
+      shared.changed()
+      if ('pause' in response && shared.state) {
+        const elapsed = Math.max(0, clock() - shared.at)
+        shared.patch({ pause: { left: response.pause.left + elapsed } })
       }
       return response
     },
     async resume({ signal, recheck } = {}) {
-      actionGen += 1
+      shared.changed()
       const response = await callSocket(
         { command: 'resume' },
         parseResumeResponse,
         { timeoutMs: commandTimeoutMs, signal, recheck, lane: 'action' }
       )
-      actionGen += 1
-      if ('pause' in response && cache) {
-        cache = { ...cache, gen: actionGen, state: { ...cache.state, pause: null } }
-      }
+      shared.changed()
+      if ('pause' in response) shared.patch({ pause: null })
       return response
     },
     async close() {
       closed = true
-      clearTimeout(pollTimer)
-      pollTimer = null
-      for (const socket of openSockets) socket.destroy()
-      openSockets.clear()
+      shared.close()
+      socket.close()
       tickets.clear()
       activeAskDevices.clear()
     }

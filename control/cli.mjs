@@ -87,6 +87,10 @@ try {
       gamePhotosGid: env.HAFA_CONTROL_GAME_PHOTOS_GID === undefined ? undefined : Number(env.HAFA_CONTROL_GAME_PHOTOS_GID),
       statusDir: env.HAFA_CONTROL_STATUS,
       statusUid: Number(env.HAFA_CONTROL_STATUS_UID),
+      gamesHost: env.HAFA_CONTROL_GAMES,
+      gamesDir: env.HAFA_CONTROL_GAMES_DIR,
+      gamesUid: env.HAFA_CONTROL_GAMES_UID === undefined ? undefined : Number(env.HAFA_CONTROL_GAMES_UID),
+      gamesGid: env.HAFA_CONTROL_GAMES_GID === undefined ? undefined : Number(env.HAFA_CONTROL_GAMES_GID),
       immichAddress: env.HAFA_CONTROL_IMMICH,
       immichFrom: env.HAFA_CONTROL_IMMICH_FROM,
       private: args[0] === '--private'

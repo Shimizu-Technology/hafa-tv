@@ -14,6 +14,9 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 | `HAFA_CONTROL_TLS_UID`, `HAFA_CONTROL_TLS_GID` | Numeric owner and group IDs for the shared TLS material |
 | `HAFA_CONTROL_IMMICH` | Optional local Immich address (`http://127.0.0.1:PORT`) |
 | `HAFA_CONTROL_IMMICH_FROM` | Start date for photo review (`YYYY-MM-DD` in `Pacific/Guam`, or ISO timestamp); required when `HAFA_CONTROL_IMMICH` is set |
+| `HAFA_CONTROL_GAMES` | Optional games host name for the guest link (`https://<host>:8756/`); set together with `HAFA_CONTROL_GAMES_DIR` and `HAFA_CONTROL_GAMES_UID` |
+| `HAFA_CONTROL_GAMES_DIR` | Absolute path to the games control socket directory containing `control.sock` |
+| `HAFA_CONTROL_GAMES_UID`, `HAFA_CONTROL_GAMES_GID` | Numeric owner ID (and optional group ID) for the games control socket directory and socket |
 
 Run `node control/cli.mjs serve` as the control service account. Use `serve --private` to open the local administration socket by itself. That mode uses the configured name and port when preparing a link for the next HTTPS session.
 
@@ -23,7 +26,7 @@ Run these commands as the control service account on the same host, with `HAFA_C
 2. Compare the code on that device, then run `node control/cli.mjs confirm CODE` on the host.
 3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
 
-Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs control/games.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
 
 ## Who may do what
 
@@ -36,7 +39,7 @@ at the member's next request. An open page follows within three seconds.
 | Edit photos and albums | `photos` | Hide, bring back and delete photos, see hidden ones, approve or skip new ones (Immich included), albums, what plays |
 | Add photos without a check | `uploads` | Photos this member sends go straight to the TV |
 | Control the TV | `tv` | Open apps, go back to Hafa TV, pause, speed, theme, message |
-| Start games | `games` | Nothing uses it yet. It's for the Games page |
+| Start games | `games` | The Games page: start games on the TV, skip turns, remove players and end the game |
 
 A new invite starts with all four on. Members from before these switches keep what they could do: everything
 under Control the TV except pause, speed and theme. That right is called `tv-apps` in the code and shows as **Partly**.
@@ -264,3 +267,56 @@ provides automatic-return pause and resume controls. Which of these a member get
 depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
 that the TV service isn't answering while home screen messages and slideshow
 speed keep working.
+
+## Games
+
+Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`
+(plus optional `HAFA_CONTROL_GAMES_GID`) together, or leave all of them unset.
+Partial or invalid values refuse to start (`invalid-games-host`,
+`invalid-games-directory`, `invalid-games-uid`, `invalid-games-gid`). Without
+these settings, the header hides the **Games** link for everyone and `/games` reports that
+games aren't set up yet.
+
+The games control directory must use mode `0750` and `control.sock` must use
+mode `0660`, both owned by `HAFA_CONTROL_GAMES_UID` (and `HAFA_CONTROL_GAMES_GID`
+when set), with no symlinks.
+
+The page and the game server speak version 2 of that socket. `GET /state` and
+every write answer `{ v: 2, room, chosen, options, games }`. For any other
+version the page says "Update Hafa TV to use games." and nothing else, so update
+the game server and the control server together.
+
+| Request | Body |
+|---|---|
+| `GET /api/games` | |
+| `POST /api/games/choose` | `{ game }` |
+| `POST /api/games/set` | `{ game, key, value }` |
+| `POST /api/games/start` | `{ game, room, stage }` |
+| `POST /api/games/skip` | `{ room, stage }` |
+| `POST /api/games/remove` | `{ room, playerId }` |
+| `POST /api/games/end` | `{ room }` |
+| `GET /api/games/tv` | |
+| `POST /api/games/tv/return` | `{}` |
+| `POST /api/tv/game` | `{}` |
+| `POST /api/games/tv/go` | `{ ticket }` |
+
+They all need the switch **Start games**. The last four are for **Start on the
+TV**: what's on, asking to go back to Hafa TV, asking to open Games, and
+confirming either. They work like the addresses of the TV page, which need
+**Control the TV**. An app's ticket is refused at `/api/games/tv/go`.
+
+The page works the same at the second address, with one games client for both,
+so a game started away shows at home at once. The games themselves have no
+second address: phones join at `HAFA_CONTROL_GAMES` on the home Wi-Fi, and away
+the page says so beside the link. The server doesn't start if that name is the
+away name.
+
+`room` is the room's own id, so a slow tap can't reach the next game. End and
+Remove carry no stage because a game moves on by itself while someone reads the
+question. A refused write changes nothing and answers 409 with one word.
+
+The page offers every game the server lists, in three groups. **Start on the
+TV** needs the TV service to list `game` in `actions`. The pictures are in
+`games/look/icons/<game id>.svg`, the only copy in the repo. The server reads
+them once at startup, serves them at `/game-icons/`, and leaves out anything
+that isn't a plain drawing. A game without a picture shows its first letter.

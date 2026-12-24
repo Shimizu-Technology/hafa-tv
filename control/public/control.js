@@ -1,4 +1,5 @@
 import { albumsScreen } from './albums.js'
+import { gamesScreen } from './games-page.js'
 import { gamePhotosPanel } from './game-photos.js'
 import { accessChange, accessChooser, accessSummary, personScreen, roleName, switchLabel } from './people.js'
 import { daysLeftText, leavesGamesText, photoChanges, photoDownload, photoIcon, photoImagePath, photoOrigin } from './photo-changes.js'
@@ -29,6 +30,7 @@ let refreshSequence = 0
 let devicesView
 let photosView
 let tvView
+let gamesView
 let albumsView
 let discardDialogDraft
 let dialogOpener
@@ -39,7 +41,7 @@ let blocked = false // Whether that page only says it isn't allowed.
 let signedIn = false // What the last answer said about this device.
 let asked = 0 // Requests so far, so that
 let answered = 0 // an answer that was overtaken by a later one doesn't bring back old rights.
-const pageNeeds = { '/albums': 'photos', '/tv': 'tv-apps', '/devices': 'owner' }
+const pageNeeds = { '/albums': 'photos', '/tv': 'tv-apps', '/games': 'games', '/devices': 'owner' }
 
 const problem = {
   'invalid-name': 'Enter a device name with up to 64 characters.',
@@ -499,9 +501,12 @@ function waiting(session, generation) {
 }
 
 function renderNav() {
+  const hasGames = Boolean(viewer.games) && can(viewer, 'games')
   nav.hidden = false
+  nav.classList.toggle('with-games', hasGames)
   for (const anchor of nav.querySelectorAll('a')) {
-    anchor.hidden = Boolean(pageNeeds[anchor.pathname]) && !can(viewer, pageNeeds[anchor.pathname])
+    const need = pageNeeds[anchor.pathname]
+    anchor.hidden = (Boolean(need) && !can(viewer, need)) || (anchor.pathname === '/games' && !hasGames)
     if (anchor.pathname === location.pathname) anchor.setAttribute('aria-current', 'page')
     else anchor.removeAttribute('aria-current')
   }
@@ -2399,6 +2404,10 @@ function closeDialog() {
     if (!focusNearestControl(main, key, tvView.fallbackFocus?.())) {
       main.querySelector('h1')?.focus({ preventScroll: true })
     }
+  } else if (gamesView) {
+    if (!focusNearestControl(main, key, gamesView.fallbackFocus?.())) {
+      main.querySelector('h1')?.focus({ preventScroll: true })
+    }
   } else if (photosView) {
     // A photo that changed has other buttons now. Stay on it, or on Select after changing many.
     const tile = photosView.tiles.get(/:([0-9a-f]{32})$/.exec(key ?? '')?.[1])?.entry
@@ -2683,8 +2692,9 @@ async function load(message) {
   photosView?.reviewPanel?.stop()
   photosView?.selection.remove()
   tvView?.stop()
+  gamesView?.stop()
   albumsView?.stop()
-  devicesView = photosView = tvView = albumsView = null
+  devicesView = photosView = tvView = gamesView = albumsView = null
   setInviteLink(null)
   nav.hidden = true
   footer.replaceChildren()
@@ -2730,6 +2740,15 @@ async function load(message) {
           tvView = tvScreen({
             main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
             viewer, openModal, closeModal, setDialogBusy, untilBack,
+            onAccessLost: accessLost
+          })
+        }
+      } else if (location.pathname === '/games') {
+        if (!can(viewer, 'games')) showBlocked('Games', 'games')
+        else {
+          gamesView = gamesScreen({
+            main, node, box, panel, button, api, notify, enterScreen,
+            viewer, openModal, closeModal, setDialogBusy,
             onAccessLost: accessLost
           })
         }
@@ -2779,6 +2798,7 @@ window.addEventListener('hashchange', () => {
   else if (devicesView) renderPerson(devicesView)
   else if (albumsView) albumsView.onHashChange()
   else if (tvView) tvView.onHashChange?.()
+  else if (gamesView) gamesView.onHashChange?.()
   else if (photosView) {
     if (!photoFragment()) resetPhotoGrid(photosView)
     renderPhotos(photosView, true)
@@ -2794,6 +2814,9 @@ window.addEventListener('visibilitychange', () => {
   if (tvView && document.visibilityState === 'visible') {
     void tvView.refresh()
   }
+  if (gamesView && document.visibilityState === 'visible') {
+    void gamesView.refresh()
+  }
   if (albumsView && document.visibilityState === 'visible') {
     void albumsView.refresh()
   }
@@ -2808,6 +2831,7 @@ window.addEventListener('online', () => {
     photosView.reviewPanel?.onOnline()
   }
   if (tvView) void tvView.refresh()
+  if (gamesView) void gamesView.refresh()
   if (albumsView) void albumsView.refresh()
 })
 window.addEventListener('pagehide', () => {
@@ -2828,6 +2852,10 @@ window.addEventListener('pagehide', () => {
     tvView.stop()
     main.replaceChildren()
   }
+  if (gamesView) {
+    gamesView.stop()
+    main.replaceChildren()
+  }
   if (albumsView) {
     albumsView.stop()
     main.replaceChildren()
@@ -2836,7 +2864,7 @@ window.addEventListener('pagehide', () => {
   following = false
   clearTimeout(poll)
   recheckSignIn = null
-  devicesView = photosView = tvView = albumsView = null
+  devicesView = photosView = tvView = gamesView = albumsView = null
   main.hidden = true
   nav.hidden = true
   if (dialog.open) {

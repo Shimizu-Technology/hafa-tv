@@ -10,9 +10,18 @@ const decode = (value, size) => {
 }
 
 // Single attempt. Nothing here can connect to a TV or execute a command.
-export function choiceTrial(origin, now = () => performance.now(), enabled = ['Jellyfin'], unattended = false) {
+export function choiceTrial(origin, now = () => performance.now(), enabled = ['Jellyfin'], unattended = false, signals = []) {
   const choices = new Set(ORDER.filter(name => enabled.includes(name)))
   if (unattended) choices.add('Vizio Home')
+  if (!Array.isArray(signals)) throw new Error('Invalid signals list')
+  const signalSet = new Set()
+  for (const name of signals) {
+    if (typeof name !== 'string' || !name || choices.has(name) ||
+        name === 'focus' || name === 'pulse' || name === 'move') {
+      throw new Error('Invalid signal name')
+    }
+    signalSet.add(name)
+  }
   const id = nonce()
   let challenge = nonce()
   const start = now()
@@ -52,7 +61,7 @@ export function choiceTrial(origin, now = () => performance.now(), enabled = ['J
           candidate.asymmetricKeyDetails.namedCurve !== 'prime256v1' ||
           !candidate.export({format: 'der', type: 'spki'}).equals(der)) return null
     } else if (publicKey !== null || !(event === 'pulse' ||
-        (state === 'active' && (event === 'move' || choices.has(event))))) return null
+        (state === 'active' && (event === 'move' || signalSet.has(event) || choices.has(event))))) return null
 
     const message = Buffer.from(JSON.stringify([origin, id, challenge, event]))
     if (!verify('sha256', message, {key: candidate, dsaEncoding: 'ieee-p1363'}, sig) || !live()) return null
@@ -66,7 +75,7 @@ export function choiceTrial(origin, now = () => performance.now(), enabled = ['J
       stop()
       return { state: 'simulated' }
     }
-    if (event === 'move') input = contact
+    if (event === 'move' || signalSet.has(event)) input = contact
     challenge = nonce()
     return { state, challenge }
   }

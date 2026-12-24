@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hafa TV Look · Proof Sheets (Colours, CVD, Sprites, Icons)</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px;
+      background: #08131c;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    }
+    h1 { margin: 0 0 6px; font-size: 30px; font-weight: 900; color: #9ff3dc; }
+    h2 { margin: 28px 0 12px; font-size: 20px; font-weight: 800; color: #ffffff; }
+    .sub { margin: 0 0 20px; font-size: 14px; color: #c6d7e3; }
+    .sheet { margin-bottom: 36px; padding: 24px; border-radius: 22px; background: #0e2231; border: 1.5px solid rgba(255,255,255,0.16); }
+    .sheet[hidden] { display: none; }
+    .grid-8 { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
+    .swatch-card { padding: 12px 8px; border-radius: 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .swatch-card.on-dark { background: #08131c; border: 1.5px solid rgba(255,255,255,0.14); }
+    .swatch-card.on-white { background: #ffffff; color: #1a2332; border: 1.5px solid rgba(26,35,50,0.16); }
+    .swatch-box { width: 82px; height: 56px; border-radius: 12px; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 900; }
+    .swatch-pill { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 999px; font-size: 14px; font-weight: 900; }
+    .on-white .swatch-box { border-color: #1a2332; }
+    .meta { font-size: 11px; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; }
+    .cvd-table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .cvd-table th, .cvd-table td { padding: 8px 6px; text-align: center; border-bottom: 1px solid rgba(255,255,255,0.12); }
+    .cvd-table th { color: #9ff3dc; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
+    .cvd-row { display: grid; grid-template-columns: 160px 1fr; gap: 12px; align-items: center; margin-top: 10px; }
+    .cvd-label { font-size: 13px; font-weight: 800; color: #e4eef5; }
+    .cvd-label small { display: block; color: #9ff3dc; font-weight: 700; font-size: 11px; }
+    .cvd-canvas { width: 100%; height: 64px; border-radius: 12px; display: block; border: 2px solid rgba(255,255,255,0.22); }
+    .sprite-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+    .tile { padding: 10px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+    .tile.dark { background: #08131c; border: 1.5px solid rgba(255,255,255,0.16); }
+    .tile.light { background: #fffdf8; color: #1a2332; border: 1.5px solid rgba(26,35,50,0.16); }
+    .tile img, .tile .svg-box { width: 120px; height: 120px; display: block; }
+    .tile .svg-box svg { width: 100%; height: 100%; display: block; }
+    .tile-name { font-size: 12px; font-weight: 800; }
+    .dual-pair { display: flex; gap: 8px; }
+    .dual-bg { width: 96px; height: 96px; padding: 6px; border-radius: 12px; display: flex; align-items: center; justify-content: center; }
+    .dual-bg.d { background: #08131c; border: 1px solid rgba(255,255,255,0.15); }
+    .dual-bg.s { background: #f2c58d; border: 1px solid rgba(26,35,50,0.18); }
+    .dual-bg.w { background: #fffdf8; border: 1px solid rgba(26,35,50,0.15); }
+    .dual-bg img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .recolor-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
+    .recolor-cell { background: #08131c; border-radius: 14px; padding: 8px; text-align: center; border: 1.5px solid rgba(255,255,255,0.14); }
+    .recolor-cell svg { width: 92px; height: 92px; display: block; margin: 0 auto 4px; }
+    .reef-strip { display: flex; align-items: center; justify-content: center; background: #164974; padding: 18px; border-radius: 18px; overflow: hidden; }
+    .reef-strip img { width: 144px; height: 144px; display: block; flex: 0 0 auto; }
+    .reef-strip img.flip { transform: scaleX(-1); }
+    .island-strip { display: flex; justify-content: space-around; align-items: center; background: #164974; padding: 18px; border-radius: 18px; }
+    .island-demo { position: relative; width: 220px; height: 220px; }
+    .island-demo img.base { width: 100%; height: 100%; display: block; }
+    .island-demo .crab-on { position: absolute; width: 58px; height: 58px; }
+    .island-demo .crab-on svg { width: 100%; height: 100%; display: block; }
+    .icons-120 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+    .icons-300 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+    .icon-card { padding: 12px; border-radius: 18px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+    .icon-card.dark { background: #153348; border: 2px solid rgba(255,255,255,0.18); }
+    .icon-card.light { background: #fffdf8; color: #1a2332; border: 2px solid rgba(26,35,50,0.16); }
+    .icon-card img.sz120 { width: 120px; height: 120px; display: block; }
+    .icon-card img.sz300 { width: 300px; height: 300px; display: block; }
+    .family-strip { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
+  </style>
+</head>
+<body>
+  <section class="sheet" id="sheet-colors">
+    <h1>Sheet 1 · Eight Player Colours, Patterns &amp; CVD Proof</h1>
+    <p class="sub">All 8 colours hold &ge; 3.0:1 contrast on dark blue (#08131C, #0B1D2A) and on white/cream (#FFFFFF, #FFFDF8), paired with 8 non-colour patterns and animal avatars.</p>
+
+    <h2>On Dark Blue (#08131C)</h2>
+    <div class="grid-8" id="colors-dark"></div>
+
+    <h2>On White (#FFFFFF)</h2>
+    <div class="grid-8" id="colors-white"></div>
+
+    <h2>Side-by-Side Colour-Blindness Simulation (Viénot 1999 linear-RGB) + Patterns</h2>
+    <div id="cvd-rows"></div>
+
+    <h2>Contrast &amp; Pairwise CIELAB &Delta;E<sub>2000</sub> Numbers</h2>
+    <table class="cvd-table" id="metrics-table"></table>
+  </section>
+
+  <section class="sheet" id="sheet-sprites">
+    <h1>Sheet 2 · Shared Live-Game Sprites (24 SVGs) + Family Check</h1>
+    <p class="sub">Every sprite rendered on dark blue (#08131C) and warm white (#FFFDF8), plus 8-player recolouring, seamless reef tiling, and shrinking islands.</p>
+
+    <h2>All 24 Shared Sprites (Dark &amp; White Backgrounds)</h2>
+    <div class="sprite-grid" id="sprites-all"></div>
+
+    <h2>Recolourable Sprites in All 8 Player Colours (Crab Idle, Dash, Dizzy, Canoe, Splat)</h2>
+    <div class="recolor-row" id="recolor-crab"></div>
+    <div class="recolor-row" id="recolor-canoe" style="margin-top: 8px;"></div>
+    <div class="recolor-row" id="recolor-splat" style="margin-top: 8px;"></div>
+
+    <h2>Seamless Tiling Reef Strip &amp; Three Shrinking Islands (with Palm Shadow)</h2>
+    <div class="reef-strip">
+      <img class="flip" src="../sprites/reef-end.svg" alt="reef left cap">
+      <img src="../sprites/reef-mid.svg" alt="reef mid 1">
+      <img src="../sprites/reef-mid.svg" alt="reef mid 2">
+      <img src="../sprites/reef-end.svg" alt="reef right cap">
+      <img src="../sprites/finish-line.svg" alt="finish line 1" style="margin-left: 24px;">
+      <img src="../sprites/finish-line.svg" alt="finish line 2">
+    </div>
+    <div class="island-strip" style="margin-top: 12px;" id="island-strip"></div>
+
+    <h2>Family Match Check: Existing games/art/ vs New games/look/sprites/</h2>
+    <div class="family-strip" id="family-strip"></div>
+  </section>
+
+  <section class="sheet" id="sheet-icons">
+    <h1>Sheet 3 · Twelve Game Choosing-Wall Icons (120 px &amp; 300 px)</h1>
+    <p class="sub">Zero lettering; crisp silhouette recognition at 120 px (phone wall) and 300 px (TV wall) on both dark blue and white tiles.</p>
+
+    <h2>All 12 Icons at 120 px (Dark Blue Tiles)</h2>
+    <div class="icons-120" id="icons-120-dark"></div>
+
+    <h2>All 12 Icons at 120 px (White Cards)</h2>
+    <div class="icons-120" id="icons-120-light"></div>
+
+    <h2>All 12 Icons at 300 px (TV Choosing Wall)</h2>
+    <div class="icons-300" id="icons-300-dark"></div>
+  </section>
+
+  <script type="module">
+    import {
+      PLAYER_COLORS,
+      contrastRatio,
+      minimumPairwiseDeltaE,
+      recolorSprite,
+      simulateCvdHex,
+    } from '../palette.mjs'
+
+    const params = new URLSearchParams(location.search)
+    const only = params.get('sheet')
+    if (only) {
+      for (const id of ['colors', 'sprites', 'icons']) {
+        document.getElementById(`sheet-${id}`).hidden = id !== only
+      }
+    }
+
+    // 1. Colors sheet
+    const darkEl = document.getElementById('colors-dark')
+    const whiteEl = document.getElementById('colors-white')
+    for (const p of PLAYER_COLORS) {
+      const cDark = contrastRatio(p.hex, '#08131C').toFixed(2)
+      const cWhite = contrastRatio(p.hex, '#FFFFFF').toFixed(2)
+      const cInk = contrastRatio(p.ink, p.hex).toFixed(2)
+      for (const [el, cls, bgNote] of [
+        [darkEl, 'on-dark', `${cDark}:1 dark`],
+        [whiteEl, 'on-white', `${cWhite}:1 white`],
+      ]) {
+        const card = document.createElement('div')
+        card.className = `swatch-card ${cls}`
+        card.innerHTML =
+          `<div class="swatch-box k-player-${p.slot} k-pattern-${p.slot}"><span class="swatch-pill" style="background:${p.hex};color:${p.ink}">${p.slot}</span></div>` +
+          `<img src="../../art/${p.sampleAvatar}.svg" alt="" style="width:44px;height:44px;">` +
+          `<div class="meta"><strong>${p.name}</strong><br>${p.hex}<br>${p.patternLabel}<br>${bgNote} · ink ${cInk}:1</div>`
+        el.appendChild(card)
+      }
+    }
+
+    // Canvas CVD simulation strip with distinct geometric patterns drawn on top
+    function drawPatternOnCtx(ctx, pattern, x, y, w, h, inkColor) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(x, y, w, h)
+      ctx.clip()
+      ctx.strokeStyle = inkColor
+      ctx.fillStyle = inkColor
+      ctx.globalAlpha = 0.55
+      ctx.lineWidth = 3
+      if (pattern === 'dots') {
+        for (let py = y + 8; py < y + h; py += 16)
+          for (let px = x + 8; px < x + w; px += 16) {
+            ctx.beginPath(); ctx.arc(px, py, 3.6, 0, Math.PI * 2); ctx.fill()
+          }
+      } else if (pattern === 'waves') {
+        for (let py = y + 10; py < y + h; py += 16) {
+          ctx.beginPath()
+          for (let px = x; px <= x + w; px += 8) {
+            const wy = py + Math.sin((px - x) * 0.25) * 4.5
+            if (px === x) ctx.moveTo(px, wy); else ctx.lineTo(px, wy)
+          }
+          ctx.stroke()
+        }
+      } else if (pattern === 'stripes') {
+        for (let px = x - h; px < x + w + h; px += 14) {
+          ctx.beginPath(); ctx.moveTo(px, y + h); ctx.lineTo(px + h, y); ctx.stroke()
+        }
+      } else if (pattern === 'diamonds') {
+        for (let py = y + 10; py < y + h + 10; py += 20)
+          for (let px = x + 10; px < x + w + 10; px += 20) {
+            ctx.beginPath()
+            ctx.moveTo(px, py - 6); ctx.lineTo(px + 6, py); ctx.lineTo(px, py + 6); ctx.lineTo(px - 6, py); ctx.closePath()
+            ctx.fill()
+          }
+      } else if (pattern === 'chevrons') {
+        for (let py = y + 12; py < y + h + 8; py += 16) {
+          ctx.beginPath()
+          for (let px = x; px <= x + w + 16; px += 16) {
+            ctx.moveTo(px, py); ctx.lineTo(px + 8, py - 7); ctx.lineTo(px + 16, py)
+          }
+          ctx.stroke()
+        }
+      } else if (pattern === 'rings') {
+        for (let py = y + 12; py < y + h; py += 20)
+          for (let px = x + 12; px < x + w; px += 20) {
+            ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2); ctx.stroke()
+          }
+      } else if (pattern === 'grid') {
+        for (let px = x + 12; px < x + w; px += 14) { ctx.beginPath(); ctx.moveTo(px, y); ctx.lineTo(px, y + h); ctx.stroke() }
+        for (let py = y + 12; py < y + h; py += 14) { ctx.beginPath(); ctx.moveTo(x, py); ctx.lineTo(x + w, py); ctx.stroke() }
+      } else if (pattern === 'bars') {
+        for (let py = y + 9; py < y + h; py += 12) { ctx.fillRect(x, py, w, 4) }
+      }
+      ctx.restore()
+    }
+
+    const cvdContainer = document.getElementById('cvd-rows')
+    const modes = [
+      ['normal', 'Normal vision'],
+      ['protanopia', 'Protanopia (no L)'],
+      ['deuteranopia', 'Deuteranopia (no M)'],
+      ['tritanopia', 'Tritanopia (no S)'],
+      ['achromatopsia', 'Greyscale (luminance)'],
+    ]
+    for (const [mode, label] of modes) {
+      const stats = minimumPairwiseDeltaE(mode)
+      const row = document.createElement('div')
+      row.className = 'cvd-row'
+      const lbl = document.createElement('div')
+      lbl.className = 'cvd-label'
+      lbl.innerHTML = `${label}<small>min &Delta;E2000: ${stats.minDeltaE.toFixed(1)} (${stats.closestPair.join('-')})</small>`
+      const canvas = document.createElement('canvas')
+      canvas.className = 'cvd-canvas'
+      canvas.width = 960
+      canvas.height = 72
+      const ctx = canvas.getContext('2d')
+      const sw = canvas.width / 8
+      PLAYER_COLORS.forEach((p, idx) => {
+        const simHex = simulateCvdHex(p.hex, mode)
+        ctx.fillStyle = simHex
+        ctx.fillRect(idx * sw, 0, sw, canvas.height)
+        drawPatternOnCtx(ctx, p.pattern, idx * sw, 0, sw, canvas.height, p.ink)
+        // Clean solid pill behind label so text stays legible across every pattern
+        const labelText = `${p.slot} ${p.name}`
+        ctx.font = '900 15px -apple-system, Helvetica, Arial, sans-serif'
+        const tw = ctx.measureText(labelText).width
+        const pw = Math.min(sw - 10, tw + 16)
+        const px = idx * sw + (sw - pw) / 2
+        const py = 23
+        ctx.fillStyle = simHex
+        ctx.beginPath()
+        ctx.roundRect(px, py, pw, 26, 13)
+        ctx.fill()
+        ctx.fillStyle = p.ink
+        ctx.textAlign = 'center'
+        ctx.fillText(labelText, idx * sw + sw / 2, 41)
+      })
+      row.appendChild(lbl)
+      row.appendChild(canvas)
+      cvdContainer.appendChild(row)
+    }
+
+    // Metrics table
+    const tbl = document.getElementById('metrics-table')
+    tbl.innerHTML = `<tr><th>Slot</th><th>Name</th><th>Hex</th><th>Pattern</th><th>vs #08131C</th><th>vs #0B1D2A</th><th>vs #FFFFFF</th><th>vs #FFFDF8</th><th>Ink</th><th>Light on Surf</th><th>Dark on White</th></tr>` +
+      PLAYER_COLORS.map(p =>
+        `<tr><td>${p.slot}</td><td>${p.name}</td><td>${p.hex}</td><td>${p.patternLabel}</td>` +
+        `<td>${contrastRatio(p.hex, '#08131C').toFixed(2)}:1</td>` +
+        `<td>${contrastRatio(p.hex, '#0B1D2A').toFixed(2)}:1</td>` +
+        `<td>${contrastRatio(p.hex, '#FFFFFF').toFixed(2)}:1</td>` +
+        `<td>${contrastRatio(p.hex, '#FFFDF8').toFixed(2)}:1</td>` +
+        `<td>${contrastRatio(p.ink, p.hex).toFixed(2)}:1</td>` +
+        `<td>${contrastRatio(p.light, '#122B3E').toFixed(2)}:1</td>` +
+        `<td>${contrastRatio(p.dark, '#FFFFFF').toFixed(2)}:1</td></tr>`
+      ).join('')
+
+    // 2. Sprites sheet
+    const SPRITES = [
+      'crab-idle', 'crab-dash', 'crab-dizzy', 'canoe', 'basket', 'coconut',
+      'coconut-golden', 'grumpy-crab', 'seagull', 'reef-mid', 'reef-end', 'reef-patch',
+      'wave', 'buoy', 'finish-line', 'island-large', 'island-medium', 'island-small',
+      'splat-a', 'splat-b', 'splat-c', 'token-brush', 'token-speed', 'palm-shadow',
+    ]
+    const spEl = document.getElementById('sprites-all')
+    for (const s of SPRITES) {
+      const tile = document.createElement('div')
+      tile.className = 'tile dark'
+      tile.innerHTML =
+        `<div class="dual-pair">` +
+          `<div class="dual-bg ${s === 'palm-shadow' ? 's' : 'd'}"><img src="../sprites/${s}.svg" alt="${s}"></div>` +
+          `<div class="dual-bg w"><img src="../sprites/${s}.svg" alt="${s}"></div>` +
+        `</div>` +
+        `<span class="tile-name">${s}</span>`
+      spEl.appendChild(tile)
+    }
+
+    // Recolored sprite rows
+    async function populateRecolor() {
+      const [crabSvg, canoeSvg, splatSvg] = await Promise.all([
+        fetch('../sprites/crab-idle.svg').then(r => r.text()),
+        fetch('../sprites/canoe.svg').then(r => r.text()),
+        fetch('../sprites/splat-a.svg').then(r => r.text()),
+      ])
+      const rows = [
+        ['recolor-crab', crabSvg, 'Crab'],
+        ['recolor-canoe', canoeSvg, 'Canoe'],
+        ['recolor-splat', splatSvg, 'Splat'],
+      ]
+      for (const [id, src, label] of rows) {
+        const container = document.getElementById(id)
+        PLAYER_COLORS.forEach((p, idx) => {
+          const cell = document.createElement('div')
+          cell.className = 'recolor-cell'
+          cell.innerHTML = recolorSprite(src, idx) + `<div class="tile-name">P${p.slot} ${p.name} ${label}</div>`
+          container.appendChild(cell)
+        })
+      }
+
+      // Island strip with recoloured crabs + palm shadow
+      const islandStrip = document.getElementById('island-strip')
+      const islandDefs = [
+        ['island-large', 'Large island (start)'],
+        ['island-medium', 'Medium island (mid)'],
+        ['island-small', 'Small sandbar (final)'],
+      ]
+      for (const [key, label] of islandDefs) {
+        const wrap = document.createElement('div')
+        wrap.style.textAlign = 'center'
+        wrap.innerHTML =
+          `<div class="island-demo">` +
+            `<img class="base" src="../sprites/${key}.svg" alt="">` +
+            `<div class="crab-on" style="left:62px;top:80px;transform:rotate(90deg)">${recolorSprite(crabSvg, 0)}</div>` +
+            `<div class="crab-on" style="left:108px;top:86px;transform:rotate(-90deg)">${recolorSprite(crabSvg, 1)}</div>` +
+            `<img class="base" src="../sprites/palm-shadow.svg" alt="" style="position:absolute;top:-16px;left:-16px;width:130px;height:130px;pointer-events:none;">` +
+          `</div>` +
+          `<div class="tile-name" style="margin-top:6px;">${label}</div>`
+        islandStrip.appendChild(wrap)
+      }
+    }
+    populateRecolor()
+
+    // Family comparison strip
+    const familyItems = [
+      ['../../art/crab.svg', 'existing: crab'],
+      ['../sprites/crab-idle.svg', 'new: crab-idle'],
+      ['../sprites/grumpy-crab.svg', 'new: grumpy-crab'],
+      ['../../art/coconut.svg', 'existing: coconut'],
+      ['../sprites/coconut.svg', 'new: coconut'],
+      ['../../art/boat.svg', 'existing: boat'],
+      ['../sprites/canoe.svg', 'new: canoe'],
+      ['../../art/avatar-06.svg', 'existing: avatar-06'],
+    ]
+    const famEl = document.getElementById('family-strip')
+    for (const [src, lbl] of familyItems) {
+      const tile = document.createElement('div')
+      tile.className = 'tile light'
+      tile.innerHTML = `<img src="${src}" alt="" style="width:100px;height:100px;"><span class="tile-name">${lbl}</span>`
+      famEl.appendChild(tile)
+    }
+
+    // 3. Icons sheet
+    const GAMES = [
+      ['match', 'Picture Match-Up'], ['draw', 'Draw and Guess'], ['splash', 'Color Splash'],
+      ['canoe', 'Canoe Race'], ['coconut', 'Coconut Catch'], ['sumo', 'Crab Sumo'],
+      ['photo', 'Photo Reveal'], ['year', 'Guess the Year'], ['fake', 'Fake Answer'],
+      ['imposter', 'Imposter'], ['charades', 'Charades'], ['likely', "Who's Most Likely To"],
+    ]
+    for (const [id, title] of GAMES) {
+      for (const [containerId, cls, szCls] of [
+        ['icons-120-dark', 'dark', 'sz120'],
+        ['icons-120-light', 'light', 'sz120'],
+        ['icons-300-dark', 'dark', 'sz300'],
+      ]) {
+        const card = document.createElement('div')
+        card.className = `icon-card ${cls}`
+        card.innerHTML = `<img class="${szCls}" src="../icons/${id}.svg" alt="${title}"><span class="tile-name">${title} (${id})</span>`
+        document.getElementById(containerId).appendChild(card)
+      }
+    }
+  </script>
+</body>
+</html>

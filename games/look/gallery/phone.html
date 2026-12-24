@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Hafa TV Look · Phone &amp; Tablet Gallery (Review Only)</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../phone-kit.css">
+  <link rel="stylesheet" href="gallery.css">
+</head>
+<body class="k-phone" id="root">
+  <main class="k-phone-stage">
+    <div class="gal-bar" role="region" aria-label="Reviewer gallery controls">
+      <span class="gal-bar-title">Phone Kit · Review Only</span>
+      <div class="gal-seg" role="group" aria-label="Dataset and motion toggles">
+        <button type="button" id="btn-demo" aria-pressed="true">Demo</button>
+        <button type="button" id="btn-worst" aria-pressed="false">Worst case</button>
+        <button type="button" id="btn-motion" aria-pressed="false">Reduced motion</button>
+      </div>
+    </div>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Type sizes</p>
+      <h1 class="k-t-display">Color Splash</h1>
+      <h2 class="k-t-title">Pick your game</h2>
+      <h3 class="k-t-heading">Round 2 of 3</h3>
+      <p class="k-t-body">Steer with your thumb to paint the floor before time runs out.</p>
+      <p class="k-t-caption">Waiting for the crown player to start.</p>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">8 Player colours · dark blue</p>
+      <div class="gal-side-strip" id="side-strip"></div>
+      <div class="gal-swatch-grid" id="swatches-dark"></div>
+    </section>
+
+    <section class="k-card-light k-stack">
+      <p class="k-t-label">8 Player colours · white card</p>
+      <div class="gal-swatch-grid" id="swatches-light"></div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Buttons &amp; kids' hero target</p>
+      <button type="button" class="k-btn k-btn-kid" id="kid-btn">
+        <span class="k-btn-kid-art"><img src="../icons/match.svg" alt=""></span>
+        <span class="k-btn-kid-text" id="kid-btn-label">Play Picture Match-Up</span>
+        <span class="k-btn-kid-play" aria-hidden="true">&#9654;</span>
+      </button>
+      <div class="k-btn-row">
+        <button type="button" class="k-btn k-btn-primary" id="btn-primary-sample">I'm ready</button>
+        <button type="button" class="k-btn k-btn-secondary">More games</button>
+      </div>
+      <div class="k-btn-row">
+        <button type="button" class="k-btn k-btn-player k-player-4">Lock in vote</button>
+        <button type="button" class="k-btn k-btn-danger">Leave</button>
+        <button type="button" class="k-btn k-btn-secondary" disabled>Full</button>
+      </div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Big thumb pad · live steering</p>
+      <div class="k-pad-zone">
+        <div class="k-pad k-player-2" id="demo-pad" aria-label="Steering thumb pad">
+          <div class="k-pad-ring"></div>
+          <div class="k-pad-cross"></div>
+          <div class="k-pad-nub k-pattern-2" id="demo-nub"></div>
+        </div>
+        <button type="button" class="k-pad-action" id="demo-dash">
+          <span>DASH</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Slider · Guess the Year</p>
+      <div class="k-slider-wrap">
+        <div class="k-slider-head">
+          <span class="k-t-heading">Slide to a year</span>
+          <span class="k-slider-value" id="year-val">2014</span>
+        </div>
+        <input class="k-slider" id="year-slider" type="range" min="1990" max="2026" value="2014" aria-label="Guess the year">
+        <div class="k-slider-ticks">
+          <span>1990</span>
+          <span>2002</span>
+          <span>2014</span>
+          <span>2026</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Countdown 3-2-1 &amp; timer bars</p>
+      <div class="k-countdown">
+        <span class="k-countdown-label">Get ready</span>
+        <span class="k-countdown-num" id="cd-num">3</span>
+      </div>
+      <div class="k-timer">
+        <div class="k-timer-meta"><span>Time left</span><span class="k-num">42 s</span></div>
+        <div class="k-timer-track"><div class="k-timer-fill" style="--k-progress: 0.72;"></div></div>
+      </div>
+      <div class="k-timer">
+        <div class="k-timer-meta"><span>Last ten seconds</span><span class="k-num">9 s</span></div>
+        <div class="k-timer-track"><div class="k-timer-fill k-is-low" style="--k-progress: 0.24;"></div></div>
+      </div>
+      <div class="k-timer">
+        <div class="k-timer-meta"><span>Final push</span><span class="k-num">3 s</span></div>
+        <div class="k-timer-track"><div class="k-timer-fill k-is-urgent" style="--k-progress: 0.09;"></div></div>
+      </div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Score rows (colour + pattern + animal)</p>
+      <div class="k-scores" id="score-list"></div>
+    </section>
+
+    <section class="k-winner k-player-3" id="winner-card">
+      <span class="k-winner-badge">Winner</span>
+      <div class="k-winner-ring">
+        <img class="k-winner-avatar" src="../../art/avatar-10.svg" alt="Giraffe">
+      </div>
+      <h2 class="k-winner-name" id="winner-name">Tala</h2>
+      <p class="k-winner-reason" id="winner-reason">Painted 41% of the floor in the final wave</p>
+      <div class="k-winner-score" id="winner-score">1,480 pts</div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">Message strips</p>
+      <div class="k-strip"><span class="k-strip-icon" aria-hidden="true">i</span><span class="k-strip-body" id="strip-info">Watch the TV for the next photo.</span></div>
+      <div class="k-strip k-strip-good"><span class="k-strip-icon" aria-hidden="true">&#10003;</span><span class="k-strip-body">Answer locked in.</span></div>
+      <div class="k-strip k-strip-warn"><span class="k-strip-icon" aria-hidden="true">!</span><span class="k-strip-body">Reconnecting to the room...</span></div>
+      <div class="k-strip k-strip-danger"><span class="k-strip-icon" aria-hidden="true">&times;</span><span class="k-strip-body">This game is full. 8 can play.</span></div>
+    </section>
+
+    <section class="k-card k-stack">
+      <p class="k-t-label">12 Games choosing wall</p>
+      <div class="k-game-grid" id="game-wall"></div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { PLAYER_COLORS } from '../palette.mjs'
+
+    const GAMES = [
+      ['match', 'Picture Match-Up'],
+      ['draw', 'Draw and Guess'],
+      ['splash', 'Color Splash'],
+      ['canoe', 'Canoe Race'],
+      ['coconut', 'Coconut Catch'],
+      ['sumo', 'Crab Sumo'],
+      ['photo', 'Photo Reveal'],
+      ['year', 'Guess the Year'],
+      ['fake', 'Fake Answer'],
+      ['imposter', 'Imposter'],
+      ['charades', 'Charades'],
+      ['likely', "Who's Most Likely To"],
+    ]
+
+    const DEMO_SCORES = [
+      { slot: 3, avatar: 'avatar-10', name: 'Tala', meta: 'Crown · Done', pts: '1,480', delta: '+240', first: true, done: true },
+      { slot: 1, avatar: 'avatar-01', name: 'Sam', meta: 'You · Done', pts: '1,310', delta: '+180', me: true, done: true },
+      { slot: 2, avatar: 'avatar-12', name: 'Kai', meta: 'Done', pts: '1,190', done: true },
+      { slot: 4, avatar: 'avatar-07', name: 'Mina', meta: 'Thinking', pts: '980' },
+      { slot: 5, avatar: 'avatar-06', name: 'Noa', meta: 'Done', pts: '920', done: true },
+      { slot: 6, avatar: 'avatar-05', name: 'Rio', meta: 'Done', pts: '860', done: true },
+      { slot: 7, avatar: 'avatar-09', name: 'Jude', meta: 'Away', pts: '640', away: true },
+      { slot: 8, avatar: 'avatar-11', name: 'Nadia', meta: 'Thinking', pts: '590' },
+    ]
+
+    const WORST_SCORES = [
+      { slot: 3, avatar: 'avatar-10', name: 'Aleksandra Wiśniewska-Kowalczyk', meta: 'Crown · Longest accepted name · Done', pts: '99,990', delta: '+4,500', first: true, done: true },
+      { slot: 1, avatar: 'avatar-01', name: 'Jo', meta: 'You · 1-letter/short name test', pts: '1', delta: '+1', me: true, done: true },
+      { slot: 2, avatar: 'avatar-12', name: 'Nguyễn Thị Phương Thảo', meta: 'Diacritics check · Done', pts: '12,840', done: true },
+      { slot: 4, avatar: 'avatar-07', name: 'SupercalifragilisticPlayerName', meta: 'Unbreakable single token', pts: '0' },
+      { slot: 5, avatar: 'avatar-06', name: 'Bartholomew-Fitzgerald III', meta: 'Away for 25 seconds', pts: '8,420', away: true },
+    ]
+
+    const strip = document.getElementById('side-strip')
+    const darkGrid = document.getElementById('swatches-dark')
+    const lightGrid = document.getElementById('swatches-light')
+
+    for (const p of PLAYER_COLORS) {
+      const seg = document.createElement('div')
+      seg.className = `k-player-${p.slot} k-pattern-${p.slot}`
+      seg.innerHTML = `<span class="k-swatch-num">${p.slot}</span>`
+      strip.appendChild(seg)
+
+      for (const grid of [darkGrid, lightGrid]) {
+        const item = document.createElement('div')
+        item.className = 'gal-swatch-item'
+        item.innerHTML =
+          `<div class="k-row">` +
+            `<span class="k-swatch k-player-${p.slot} k-pattern-${p.slot}"><span class="k-swatch-num">${p.slot}</span></span>` +
+            `<img class="k-player-avatar" src="../../art/${p.sampleAvatar}.svg" alt="">` +
+          `</div>` +
+          `<span class="gal-swatch-name">${p.name}</span>` +
+          `<span class="gal-swatch-pat">${p.pattern}</span>`
+        grid.appendChild(item)
+      }
+    }
+
+    const wall = document.getElementById('game-wall')
+    for (const [id, title] of GAMES) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'k-game-tile'
+      btn.innerHTML = `<img class="k-game-icon" src="../icons/${id}.svg" alt=""><span class="k-game-title">${title}</span>`
+      wall.appendChild(btn)
+    }
+
+    const scoreList = document.getElementById('score-list')
+    function renderScores(rows) {
+      scoreList.innerHTML = ''
+      rows.forEach((r, idx) => {
+        const p = PLAYER_COLORS[r.slot - 1]
+        const div = document.createElement('div')
+        div.className = `k-score-row k-player-${p.slot}` +
+          (r.first ? ' k-is-first' : '') +
+          (r.me ? ' k-is-me' : '') +
+          (r.away ? ' k-is-away' : '')
+        div.innerHTML =
+          `<span class="k-score-rank">#${idx + 1}</span>` +
+          `<span class="k-swatch k-pattern-${p.slot}" aria-label="${p.name} ${p.pattern}"><span class="k-swatch-num">${p.slot}</span></span>` +
+          `<img class="k-score-avatar" src="../../art/${r.avatar}.svg" alt="">` +
+          `<div class="k-score-info">` +
+            `<span class="k-score-name"></span>` +
+            `<span class="k-score-meta"></span>` +
+          `</div>` +
+          `<div class="k-score-right">` +
+            `<span class="k-score-points">${r.pts}</span>` +
+            ((r.delta || r.done)
+              ? `<span class="k-score-sub">` +
+                  (r.delta ? `<span class="k-score-delta">${r.delta}</span>` : '') +
+                  (r.done ? `<span class="k-score-tick" aria-label="Done">&#10003;</span>` : '') +
+                `</span>`
+              : '') +
+          `</div>`
+        div.querySelector('.k-score-name').textContent = r.name
+        div.querySelector('.k-score-meta').textContent = r.meta
+        scoreList.appendChild(div)
+      })
+    }
+
+    const params = new URLSearchParams(location.search)
+    let mode = params.get('data') === 'worst' ? 'worst' : 'demo'
+    let reduced = params.get('motion') === 'reduce'
+
+    function applyState() {
+      const isWorst = mode === 'worst'
+      document.getElementById('btn-demo').setAttribute('aria-pressed', String(!isWorst))
+      document.getElementById('btn-worst').setAttribute('aria-pressed', String(isWorst))
+      document.getElementById('btn-motion').setAttribute('aria-pressed', String(reduced))
+      document.getElementById('root').classList.toggle('k-reduced-motion', reduced)
+      renderScores(isWorst ? WORST_SCORES : DEMO_SCORES)
+      document.getElementById('winner-name').textContent = isWorst
+        ? 'Aleksandra Wiśniewska-Kowalczyk'
+        : 'Tala'
+      document.getElementById('winner-reason').textContent = isWorst
+        ? 'Caught 48 golden coconuts in a row without getting pinched by a single grumpy crab'
+        : 'Painted 41% of the floor in the final wave'
+      document.getElementById('winner-score').textContent = isWorst ? '99,990 pts' : '1,480 pts'
+      document.getElementById('kid-btn-label').textContent = isWorst
+        ? 'Play Picture Match-Up with Extra Long Translated Label'
+        : 'Play Picture Match-Up'
+      document.getElementById('strip-info').textContent = isWorst
+        ? 'SupercalifragilisticPlayerName disconnected and reconnected during round 8 of 8.'
+        : 'Watch the TV for the next photo.'
+      const next = new URLSearchParams()
+      if (isWorst) next.set('data', 'worst')
+      if (reduced) next.set('motion', 'reduce')
+      const qs = next.toString()
+      history.replaceState(null, '', qs ? `?${qs}` : location.pathname)
+    }
+
+    document.getElementById('btn-demo').addEventListener('click', () => { mode = 'demo'; applyState() })
+    document.getElementById('btn-worst').addEventListener('click', () => { mode = 'worst'; applyState() })
+    document.getElementById('btn-motion').addEventListener('click', () => { reduced = !reduced; applyState() })
+
+    const slider = document.getElementById('year-slider')
+    const yearVal = document.getElementById('year-val')
+    slider.addEventListener('input', () => { yearVal.textContent = slider.value })
+
+    const pad = document.getElementById('demo-pad')
+    const nub = document.getElementById('demo-nub')
+    let activePointer = null
+    pad.addEventListener('pointerdown', (e) => {
+      if (activePointer !== null) return
+      activePointer = e.pointerId
+      pad.setPointerCapture(e.pointerId)
+      moveNub(e)
+    })
+    pad.addEventListener('pointermove', (e) => { if (e.pointerId === activePointer) moveNub(e) })
+    const endPad = (e) => {
+      if (e.pointerId !== activePointer) return
+      activePointer = null
+      nub.style.setProperty('--k-pad-x', '0px')
+      nub.style.setProperty('--k-pad-y', '0px')
+    }
+    pad.addEventListener('pointerup', endPad)
+    pad.addEventListener('pointercancel', endPad)
+    function moveNub(e) {
+      const r = pad.getBoundingClientRect()
+      const maxR = r.width * 0.28
+      let dx = e.clientX - (r.left + r.width / 2)
+      let dy = e.clientY - (r.top + r.height / 2)
+      const dist = Math.hypot(dx, dy)
+      if (dist > maxR) { dx = dx / dist * maxR; dy = dy / dist * maxR }
+      nub.style.setProperty('--k-pad-x', `${Math.round(dx)}px`)
+      nub.style.setProperty('--k-pad-y', `${Math.round(dy)}px`)
+    }
+
+    applyState()
+  </script>
+</body>
+</html>
