@@ -114,7 +114,7 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
   return { result, abort }
 }
 
-export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, key, refresh, openPhoto, role, albumContext, addToAlbum, onSendingChange }) {
+export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, albumContext, addToAlbum, onSendingChange }) {
   let entries
   try { entries = JSON.parse(readDraft(key)) } catch { /* Start a new list. */ }
   if (!Array.isArray(entries)) entries = []
@@ -232,7 +232,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       const item = node('li', '', 'upload-result')
       const line = node('p')
       line.setAttribute('role', 'status')
-      const photoInfo = row.phase === 'received' && role() === 'owner' && row.receipt?.photo && row.receipt.photo.state === 'shown'
+      const photoInfo = row.phase === 'received' && canEdit() && row.receipt?.photo && row.receipt.photo.state === 'shown'
         ? albumContext?.(row.receipt.photo) : null
       const receivedMessage = row.receipt?.message ?? (row.receipt?.photo
         ? (row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.'
@@ -278,7 +278,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
           retryPicker.click()
         }, { singleTap: true })
       }
-      if (role() === 'owner' && row.receipt?.photo && row.receipt.photo.state !== 'deleted') {
+      if (canEdit() && row.receipt?.photo && row.receipt.photo.state !== 'deleted') {
         if (photoInfo?.notPlaying && addToAlbum) {
           action('Add to album', opener => addToAlbum(row.receipt.photo, opener))
         }

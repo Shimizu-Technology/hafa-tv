@@ -170,8 +170,8 @@ export function createReviewTables(db) {
  *
  * Step       | Outcome                           | Row becomes                   | Worker
  * -----------|-----------------------------------|-------------------------------|---------------------------------------------
- * Any        | changed                           | keep (as owner left it)       | next
- * 1, 5       | not-owner                         | waiting, reason null          | next
+ * Any        | changed                           | keep (as they left it)        | next
+ * 1, 5       | not-allowed                       | waiting, reason null          | next
  * 1, 4       | not-eligible, gone                | gone, reason null             | next
  * 1, 4       | sharing-off                       | approving (keep)              | pause (immich: sharing-off)
  * 1, 2, 4    | key-refused                       | approving (keep)              | pause (immich: key-refused)
@@ -208,7 +208,7 @@ export function decideWorkerOutcome(step, outcome) {
     return { row: 'keep', worker: 'restart-when-client' }
   }
 
-  if ((step === 1 || step === 5) && outcome === 'not-owner') {
+  if ((step === 1 || step === 5) && outcome === 'not-allowed') {
     return { row: 'waiting', reason: null, worker: 'next' }
   }
 
@@ -334,7 +334,7 @@ export function reviewStore(db, {
   convert = null,
   workDir,
   hasFreeSpace,
-  isOwner = () => false,
+  mayApprove = () => false,
   transaction,
   reconciled = () => Promise.resolve(),
   addPhoto,
@@ -1109,15 +1109,15 @@ export function reviewStore(db, {
 
     let downloadPath = null
     try {
-      // Step 1: check approver is an active owner, then live check.
+      // Step 1: check that the approver still may, then live check.
       if (checkpoint) await checkpoint('worker-step-1', { id, version })
       if (closed || client !== activeClient) return 'restart'
       if (!isRowStillApproving(id, version)) {
         retries.delete(id)
         return 'next'
       }
-      if (!isOwner(row.changed_by)) {
-        return await applyWorkerAction(activeClient, id, version, decideWorkerOutcome(1, 'not-owner'), itemSignal)
+      if (!mayApprove(row.changed_by)) {
+        return await applyWorkerAction(activeClient, id, version, decideWorkerOutcome(1, 'not-allowed'), itemSignal)
       }
 
       const step1 = await callWorkerImmich(activeClient, id, version, 1, itemSignal, async () => {
@@ -1267,10 +1267,10 @@ export function reviewStore(db, {
             if (!current || current.state !== 'approving' || current.version !== version) {
               return 'changed'
             }
-            if (!isOwner(current.changed_by)) {
-              const decision = decideWorkerOutcome(5, 'not-owner')
+            if (!mayApprove(current.changed_by)) {
+              const decision = decideWorkerOutcome(5, 'not-allowed')
               workerUpdateState.run(decision.row, decision.reason, id, version)
-              return 'not-owner'
+              return 'not-allowed'
             }
             if (isDeletedDigest(current.sha1) || isDeletedDigest(downloaded.sha1) || isDeletedDigest(step1Photo.sha1)) {
               const decision = decideWorkerOutcome(5, 'deleted')
@@ -1569,7 +1569,7 @@ export function reviewStore(db, {
   }
 
   async function picture(id, size, { signal, actor } = {}) {
-    if (typeof actor !== 'string' || !actor || !isOwner(actor)) {
+    if (typeof actor !== 'string' || !actor || !mayApprove(actor)) {
       throw new ControlError(403, 'access-denied')
     }
     if (size !== 'preview' && size !== 'thumb') {
@@ -1695,7 +1695,7 @@ export function reviewStore(db, {
       if (closed || callerAborted || signal?.aborted) {
         throw new ControlError(503, 'picture-unavailable')
       }
-      if (typeof actor !== 'string' || !actor || !isOwner(actor)) {
+      if (typeof actor !== 'string' || !actor || !mayApprove(actor)) {
         throw new ControlError(403, 'access-denied')
       }
       if (!visible(id)) {
