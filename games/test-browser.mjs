@@ -1,0 +1,92 @@
+// A headless Chrome for page tests, driven over its debugging socket. No packages needed.
+//
+//   const browser = await openBrowser(t)              null when there's no Chrome: skip the test
+//   const page = await browser.page({ width, height, url, mobile })   its own cookies
+//   await page.run('document.title')                  the value of an expression
+//   await page.until('condition', 'what for')         tries until it's true
+//   await page.shot(path)                             a picture
+
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+function findChrome() {
+  const cache = join(homedir(), 'Library/Caches/ms-playwright')
+  const shells = existsSync(cache)
+    ? readdirSync(cache).filter(name => name.startsWith('chromium_headless_shell-')).sort().reverse()
+      .map(name => join(cache, name, 'chrome-headless-shell-mac-arm64/chrome-headless-shell'))
+    : []
+  return [...shells, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync) ?? null
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+export async function openBrowser(t) {
+  const chrome = findChrome()
+  if (!chrome) return null
+  const profile = mkdtempSync(join(tmpdir(), 'hafa-browser-'))
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--mute-audio', '--no-first-run',
+    '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
+  { stdio: ['ignore', 'ignore', 'pipe'] })
+  const gone = new Promise(resolve => child.once('exit', resolve))
+  t.after(async () => {
+    child.kill('SIGKILL')
+    await gone
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const address = await new Promise((resolve, reject) => {
+    let text = ''
+    const timer = setTimeout(() => reject(new Error(`Chrome didn't start: ${text}`)), 20_000)
+    child.stderr.on('data', chunk => {
+      text += chunk
+      const found = text.match(/ws:\/\/\S+/)
+      if (found) { clearTimeout(timer); resolve(found[0]) }
+    })
+    gone.then(() => reject(new Error(`Chrome stopped: ${text}`)))
+  })
+  const socket = new WebSocket(address)
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
+  let last = 0
+  const waiting = new Map()
+  socket.onmessage = ({ data }) => {
+    const { id, result, error } = JSON.parse(data)
+    const job = waiting.get(id)
+    if (!job) return
+    waiting.delete(id)
+    if (error) job.reject(new Error(error.message))
+    else job.resolve(result)
+  }
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    waiting.set(++last, { resolve, reject })
+    socket.send(JSON.stringify({ id: last, method, params, sessionId }))
+  })
+
+  async function page({ width, height, url, mobile = false }) {
+    const { browserContextId } = await send('Target.createBrowserContext')
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }, sessionId)
+    await send('Page.enable', {}, sessionId)
+    await send('Page.navigate', { url }, sessionId)
+    async function run(expression) {
+      const { result, exceptionDetails } = await send('Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true }, sessionId)
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+      return result.value
+    }
+    async function until(expression, label = expression, timeoutMs = 10_000) {
+      for (const end = Date.now() + timeoutMs; Date.now() < end; await pause(40)) {
+        if (await run(expression).catch(() => false)) return
+      }
+      throw new Error(`Waited for: ${label}. The page says: ${await run('document.body.innerText')}`)
+    }
+    async function shot(path) {
+      const { data } = await send('Page.captureScreenshot', { format: 'png' }, sessionId)
+      writeFileSync(path, Buffer.from(data, 'base64'))
+    }
+    return { run, until, shot }
+  }
+  return { page }
+}

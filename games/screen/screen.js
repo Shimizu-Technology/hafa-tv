@@ -29,6 +29,12 @@
     'avatar-12': 'Whale'
   }
 
+  // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads.
+  var gamePanels = {}
+  root.HafaGames = {
+    add: function (id, panel) { gamePanels[id] = panel }
+  }
+
   function avatarLabel(key) {
     if (key && Object.prototype.hasOwnProperty.call(AVATAR_NAMES, key)) {
       return AVATAR_NAMES[key]
@@ -74,6 +80,7 @@
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
     if (view.status === 'playing') {
+      if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.game === 'match') {
         if (view.stage === 'get-ready') return 'match-countdown'
         if (view.stage === 'question') return 'match-question'
@@ -340,6 +347,81 @@
       }
     }
 
+    var loadingPanels = {}
+    function loadPanel(id) {
+      if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
+      if (!loadingPanels[id]) {
+        loadingPanels[id] = new Promise(function (resolve, reject) {
+          var css = document.createElement('link')
+          css.rel = 'stylesheet'
+          css.href = '/games/' + id + '/screen.css'
+          document.head.appendChild(css)
+          var script = document.createElement('script')
+          script.src = '/games/' + id + '/screen.js'
+          script.onload = function () {
+            if (gamePanels[id]) resolve(gamePanels[id])
+            else reject(new Error('screen.js did not add ' + id))
+          }
+          script.onerror = function () {
+            loadingPanels[id] = null
+            css.parentNode.removeChild(css)
+            reject(new Error('screen.js did not load'))
+          }
+          document.head.appendChild(script)
+        })
+      }
+      return loadingPanels[id]
+    }
+
+    var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
+      load: loadPanel,
+      makeCtx: function (id) {
+        return {
+          el: el,
+          // art('dog') is a shared picture, art('boat.svg') one of the game's own.
+          art: function (key, alt) {
+            var img = makeArtImg(key, '', alt || '')
+            if (/^[a-z0-9-]+(\/[a-z0-9-]+)?\.svg$/.test(key)) img.src = '/games/' + id + '/' + key
+            return img
+          },
+          name: playerDisplayName,
+          // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
+          strip: function (marks) {
+            var done = (marks && marks.done) || []
+            var points = (marks && marks.points) || {}
+            var players = (currentView && currentView.players) || []
+            return buildPlayerStrip({
+              players: players,
+              playerProgress: players.map(function (p) { return { playerId: p.id, done: done.indexOf(p.id) !== -1 } }),
+              roundPoints: players.map(function (p) { return { playerId: p.id, points: points[p.id] || 0 } })
+            }, true)
+          }
+        }
+      },
+      problem: function () {
+        var box = el('div', 'center-state')
+        box.appendChild(el('h1', 'center-title', 'This game had a problem'))
+        box.appendChild(el('p', 'center-sub', 'End game brings back Hafa TV.'))
+        return box
+      }
+    }) : null
+
+    function renderPanel(view) {
+      var layout = screenRoot.querySelector('.panel-layout')
+      if (!layout) {
+        clearNode(screenRoot)
+        layout = el('div', 'panel-layout')
+        layout.appendChild(buildTimerBar())
+        layout.appendChild(el('div', 'panel-slot'))
+        screenRoot.appendChild(layout)
+      }
+      layout.className = isRoomFull(view) ? 'panel-layout is-full' : 'panel-layout'
+      layout.firstChild.hidden = !view.panel.durationMs
+      activeTimerFill = layout.firstChild.firstChild
+      setTimerSync(view.timeLeftMs, view.panel.durationMs)
+      panelHost.show(layout.lastChild, view.game, root.HafaPanels.panelView(view))
+    }
+
     function buildQrPanel(inviteText) {
       var panel = el('section', 'qr-panel')
       panel.setAttribute('aria-label', 'Join this game')
@@ -381,7 +463,8 @@
         screen === 'draw-ready' ||
         screen === 'draw-watch' ||
         screen === 'draw-guess' ||
-        screen === 'draw-reveal'
+        screen === 'draw-reveal' ||
+        screen === 'panel'
       ) && !isRoomFull(view) && Boolean(roomInfo && roomInfo.qr)
 
       cornerQrEl.hidden = !show
@@ -411,6 +494,13 @@
         } else {
           roundPill.hidden = true
         }
+      } else if (screen === 'panel') {
+        headerContext.textContent = view.title
+        roundPill.textContent = view.panel.pill || ''
+        roundPill.hidden = !view.panel.pill
+      } else if (screen === 'results' && view.title) {
+        headerContext.textContent = view.title + ' · Results'
+        roundPill.hidden = true
       } else if (screen === 'results') {
         headerContext.textContent = view && view.game === 'draw' ? 'Draw and Guess · Results' : 'Picture Match-Up · Results'
         roundPill.hidden = true
@@ -829,6 +919,18 @@
       if (full) {
         main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
       }
+      if (view.moment) {
+        var moment = el('div', 'results-moment')
+        for (var m = 0; m < view.moment.ids.length; m++) {
+          for (var s = 0; s < (view.standings || []).length; s++) {
+            if (view.standings[s].id === view.moment.ids[m]) {
+              moment.appendChild(makeArtImg(view.standings[s].avatar, 'results-moment-avatar', playerDisplayName(view.standings[s])))
+            }
+          }
+        }
+        moment.appendChild(el('p', 'results-moment-text', view.moment.text))
+        main.appendChild(moment)
+      }
       if (view.endMessage) {
         main.appendChild(el('p', 'results-note', view.endMessage))
       }
@@ -849,7 +951,7 @@
           if (compact) cls += ' is-compact'
           var row = el('div', cls)
 
-          row.appendChild(el('div', 'standing-place', '#' + entry.place))
+          row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
           row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
           if (entry.isHost) {
             var cr = el('span', 'standing-crown')
@@ -857,7 +959,7 @@
             row.appendChild(cr)
           }
           row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-          row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
+          row.appendChild(el('div', 'standing-score', entry.note || String(entry.score || 0)))
           list.appendChild(row)
         }
       }
@@ -906,6 +1008,13 @@
         clearDrawingModel(drawingModel, 0)
       }
 
+      if (panelHost) {
+        if (screen !== 'panel') panelHost.hide()
+        // The chosen game's files are ready before it starts.
+        var chosen = screen === 'lobby' || screen === 'results' ? currentView.setup && currentView.setup.settings.game : null
+        if (chosen && chosen !== 'match' && chosen !== 'draw') loadPanel(chosen).catch(function () {})
+      }
+
       updateHeader(screen, currentView)
       updateCornerQr(screen, currentView)
       if (endGameBtn) {
@@ -940,6 +1049,8 @@
         renderDrawReady(currentView)
       } else if (screen === 'draw-watch' || screen === 'draw-guess' || screen === 'draw-reveal') {
         ensureDrawPlayShell(currentView)
+      } else if (screen === 'panel') {
+        renderPanel(currentView)
       } else if (screen === 'results') {
         timerSync = null
         renderResults(currentView)

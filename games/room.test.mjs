@@ -618,8 +618,10 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   // Join 1 player; player view gains ONLY { game, packKind, needed } in setup.
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 20)
   const p1View = room.view({ role: 'player', tokenHash: 't1' }, 20)
-  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'little', 'needed', 'packKind'])
-  assert.deepEqual(p1View.setup, { game: 'match', packKind: 'kids', needed: 1, little: [] })
+  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind'])
+  const { games, ...p1Setup } = p1View.setup
+  assert.deepEqual(p1Setup, { game: 'match', packKind: 'kids', needed: 1, little: [] })
+  assert.deepEqual(games.map(({ id, ok, why }) => [id, ok, why]), [['match', true, null], ['draw', false, 'players']])
   assert.equal(p1View.canStartMatch, true)
 
   // Switch game to draw -> needed becomes 2, operator-start refuses with needs-players (2).

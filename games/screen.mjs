@@ -16,6 +16,7 @@ import {
   BODY_TIMEOUT_MS,
   GAME_SECURITY_HEADERS,
   HEADER_TIMEOUT_MS,
+  PANEL_HOST,
   addModuleFiles,
   applySecurityHeaders,
   attachServerGuards,
@@ -86,6 +87,7 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
       assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
     }
   }
+  assets.set('/screen/panel-host.js', PANEL_HOST)
   return addModuleFiles(assets, modules, 'tv')
 }
 

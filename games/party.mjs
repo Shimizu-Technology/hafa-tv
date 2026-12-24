@@ -11,6 +11,7 @@ import {
   HEADER_TIMEOUT_MS,
   HttpError,
   MAX_BODY_BYTES,
+  PANEL_HOST,
   addModuleFiles,
   applySecurityHeaders,
   attachServerGuards,
@@ -48,6 +49,7 @@ export function loadPartyAssets({ screenDir, art, modules = [] }) {
       assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
     }
   }
+  assets.set('/screen/panel-host.js', PANEL_HOST)
   return addModuleFiles(assets, modules, 'tv')
 }
 
