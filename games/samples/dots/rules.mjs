@@ -55,7 +55,7 @@ export function world(state) {
     left: state.seconds * 30,
     dots: state.players.map((id, i) => ({ id, x: STARTS[i][0], y: STARTS[i][1], dx: 0, dy: 0, held: false })),
     floor: new Uint8Array(COLUMNS * ROWS), // 0 is bare, 1 is the first player
-    painted: [], // [step, row, first column, last column, who], the newest last
+    painted: [], // [step, column, row, radius, who], the newest last
   }
 }
 
@@ -75,10 +75,11 @@ export function step(world, inputs) {
   return world
 }
 
-// A round patch of floor, kept as rows so it's short to send.
+// A round patch of floor. The TV gets the circle and fills the same cells.
 function paint(world, dot, who, radius) {
   const column = Math.floor(dot.x / CELL)
   const row = Math.floor(dot.y / CELL)
+  let changed = false
   for (let r = Math.max(0, row - radius); r <= Math.min(ROWS - 1, row + radius); r++) {
     const half = Math.floor(Math.sqrt((radius + 0.5) ** 2 - (r - row) ** 2))
     const first = Math.max(0, column - half)
@@ -86,15 +87,16 @@ function paint(world, dot, who, radius) {
     const cells = world.floor.subarray(r * COLUMNS + first, r * COLUMNS + last + 1)
     if (cells.every(cell => cell === who)) continue
     cells.fill(who)
-    world.painted.push([world.step, r, first, last, who])
+    changed = true
   }
+  if (changed) world.painted.push([world.step, column, row, radius, who])
 }
 
-// [seconds left, [x, y, thumb down, for each dot], [row, first, last, who, for each new stripe]]
+// [seconds left, [x, y, thumb down, for each dot], [column, row, radius, who, for each new patch]]
 export const frame = (world, since) => [
   Math.ceil(world.left / 30),
   world.dots.flatMap(dot => [Math.round(dot.x), Math.round(dot.y), dot.held ? 1 : 0]),
-  world.painted.filter(stripe => stripe[0] > since).flatMap(stripe => stripe.slice(1)),
+  world.painted.filter(patch => patch[0] > since).flatMap(patch => patch.slice(1)),
 ]
 
 export const scene = world => ({ columns: COLUMNS, rows: ROWS, floor: world.floor.join('') })

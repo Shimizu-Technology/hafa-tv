@@ -9,6 +9,7 @@ import { SAMPLES_DIR, loadModule } from '../modules.mjs'
 import { createRoom } from '../room.mjs'
 import { createRoomHub } from '../stream.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
+import { playLiveRound } from './play.mjs'
 import { MAX_FRAME_BYTES, MAX_ROUND_STEPS, STEP_MS, createSlots, openRound } from './world.mjs'
 
 const content = loadContent()
@@ -213,7 +214,7 @@ test('a TV that misses a little gets one frame with all that changed', () => {
   const { event, data } = p.tv.of('frame', 'scene').at(-1)
   assert.equal(event, 'frame')
   assert.ok(data.t - before >= 6)
-  assert.ok(data.f[2].length >= 4 * 4, 'the stripes of every step it missed')
+  assert.ok(data.f[2].length >= 4 * 4, 'what every step it missed painted')
 })
 
 test('a TV behind by 2 s is cut off, the round waits for it, and it starts again from the scene', () => {
@@ -284,8 +285,8 @@ test('the world alone gives the points, once, and the next round starts clean', 
   const { length } = p.tv.of('frame')
   p.say(0, { x: null, y: null, button: 1 }) // The first press of this round, though the last round had one too.
   p.pass(100)
-  const stripes = p.tv.of('frame').slice(length).flatMap(({ data }) => data.f[2]).length / 4
-  assert.ok(stripes >= 7, `a splash paints 9 rows, not ${stripes}`)
+  const painted = p.tv.of('frame').slice(length).flatMap(({ data }) => data.f[2])
+  assert.ok(painted.some((radius, i) => i % 4 === 2 && radius === 4), 'a splash')
 })
 
 test('Skip, End, too few players and a late outcome', () => {
@@ -360,7 +361,6 @@ test('a world that breaks ends the game with the scores so far, and one that nev
     scene: { scene: () => ({ big: 'x'.repeat(40_000) }) },
     letters: { frame: () => ['x'] },
     'not a number': { frame: () => [NaN] },
-    'a big frame': { frame: () => Array(600).fill(10) },
     'no outcome': { over: () => undefined },
   }
   for (const [what, rules] of Object.entries(breaks)) {
@@ -377,4 +377,14 @@ test('a world that breaks ends the game with the scores so far, and one that nev
   const steps = () => { for (let i = 0; i <= MAX_ROUND_STEPS; i++) round.step({}) }
   assert.throws(steps, /without ending/)
   assert.equal(round.tick * STEP_MS, 150_000)
+})
+
+test('a frame over 1 KiB: the scene goes instead and the game goes on, but in a builder\'s test it stops', async () => {
+  const rules = { frame: () => Array(600).fill(10) }
+  const p = party({ rules })
+  p.pass(500)
+  assert.equal(p.tv.of('frame').length, 0)
+  assert.ok(p.tv.of('scene').length >= 9)
+  assert.equal(p.state().status, 'playing')
+  assert.throws(() => playLiveRound({ room: p.room }, () => null), /over 1024 bytes/)
 })
