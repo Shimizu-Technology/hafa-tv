@@ -1,0 +1,26 @@
+{
+  "id": "canoe",
+  "title": "Canoe Race",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "races",
+      "label": "Races",
+      "value": "three",
+      "values": [{ "value": "one", "label": "1" }, { "value": "three", "label": "3" }, { "value": "five", "label": "5" }]
+    },
+    {
+      "key": "water",
+      "label": "Water",
+      "value": "normal",
+      "values": [{ "value": "calm", "label": "Calm" }, { "value": "normal", "label": "Normal" }, { "value": "wild", "label": "Wild" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}
