@@ -11,6 +11,8 @@
 #   hidden later can come back from it.
 # - "unfinished" marks a step that began replacing versions and hasn't ended.
 #   The next run then keeps the FOLDER.previous that's already saved.
+# - 'update-page' has its own way back, FOLDER.page-previous, and its own marker,
+#   "unfinished-page". It never stops, starts or changes the TV service.
 set -euo pipefail
 shopt -s nullglob
 umask 077
@@ -21,16 +23,18 @@ usage() {
   cat <<'EOF'
 Usage: sudo install-control.sh STEP [--dry-run]
 
-  account    create the control account and the shared group
-  folders    create the service's folders
-  code       install the control server from this release
-  private    start the control server with no network listener
-  verify     check accounts, folders and who can read what
-  stage      import the TV's photos into the control server
-  switch     move the TV service onto the published photos
-  network    open the control page on the home network
-  update     install this release over both services
-  rollback   go back to the versions before the last switch or update
+  account        create the control account and the shared group
+  folders        create the service's folders
+  code           install the control server from this release
+  private        start the control server with no network listener
+  verify         check accounts, folders and who can read what
+  stage          import the TV's photos into the control server
+  switch         move the TV service onto the published photos
+  network        open the control page on the home network
+  update         install this release over both services
+  rollback       go back to the versions before the last switch or update
+  update-page    install only this release's control page. The TV service keeps running
+  rollback-page  go back to the control page before the last update-page
 
 --dry-run prints every command that would change something and runs none.
 EOF
@@ -63,8 +67,10 @@ EXPECTED=$INSTALL/expected-hidden          # one file name per line, required
 ACCEPTED=$INSTALL/accepted-missing-hidden  # the same, optional
 STAGED=$INSTALL/staged                     # what 'stage' imported
 UNFINISHED=$INSTALL/unfinished
+PAGE_UNFINISHED=$INSTALL/unfinished-page
 
 CODE=$ROOT/usr/local/lib/hafa-control
+PAGE_PREVIOUS=$CODE.page-previous
 STATE="$ROOT/Library/Application Support/HafaControl"
 STAGING="$ROOT/Library/Application Support/HafaControl-staging"
 SHARED="$ROOT/Library/Application Support/HafaTVShared"
@@ -104,7 +110,7 @@ wait_for() { # SECONDS PROBLEM COMMAND...
   done
 }
 
-TV_STOPPED=
+TV_STOPPED= PAGE_CHANGING=
 finish() {
   local code=$?
   trap - EXIT INT TERM HUP
@@ -120,6 +126,17 @@ finish() {
       warn "  sudo launchctl kickstart -k system/$TV_JOB"
     else
       warn "  sudo launchctl bootstrap system $TV_PLIST"
+    fi
+  fi
+  if [ "$code" != 0 ] && [ -n "$PAGE_CHANGING" ]; then
+    trap '' INT TERM HUP PIPE
+    warn "The TV service wasn't touched. Putting the control page from before back."
+    (set -e; restore_page)
+    if [ $? = 0 ]; then
+      warn "The control page from before is running again."
+    else
+      warn "THE CONTROL PAGE IS NOT RUNNING. Run this to go back to the one from before:"
+      warn "  sudo $0 rollback-page"
     fi
   fi
   exit "$code"
@@ -327,6 +344,7 @@ ready() { # Everything 'account', 'folders' and 'code' set up is still as it sho
 
 CODE_SAVED= TV_SAVED=
 begin() { # From here until the step ends, FOLDER.previous is the version running now.
+  drop root "$PAGE_PREVIOUS" # It belongs to the TV version that's about to go.
   if [ -e "$UNFINISHED" ]; then
     [ ! -d "$CODE.previous" ] || CODE_SAVED=1
     ! tv test -d "$TV_LIB.previous" || TV_SAVED=1
@@ -346,9 +364,11 @@ drop() { # ACCOUNT FOLDER. Renamed first, so a half-deleted version never keeps 
 }
 
 mend() { # ACCOUNT FOLDER. Undoes a swap that stopped between its two renames.
-  if as "$1" test -e "$2" || ! as "$1" test -d "$2.previous"; then return; fi
+  local from=$2.page-previous # Only there when 'update-page' made the last swap.
+  as "$1" test -d "$from" || from=$2.previous
+  if as "$1" test -e "$2" || ! as "$1" test -d "$from"; then return; fi
   [ -z "$DRY" ] || die "$2 is half replaced. A real run repairs that first, so a dry run can't show the rest."
-  as "$1" mv "$2.previous" "$2"
+  as "$1" mv "$from" "$2"
 }
 
 swap_in() { # ACCOUNT FOLDER SAVED. Puts FOLDER.new in place.
@@ -408,16 +428,22 @@ build_tv() { # The version in place, with this release's program and pages and t
   run tv mkdir "$new/assets"
   copy_modules "$TV_USER" "$RELEASE" "$new/assets"
   run tv cp "$RELEASE/bin/hafa-tv-home" "$new/"
-  run tv "$NODE" -e "$PUBLISH_SETTINGS" "$new/config.json" "$PUBLISHED" "$CONTROL_USER" "$GROUP" "$SHARED/status"
+  run publish_settings write "$new"
   run tv chmod -R go= "$new"
   run tv "$new/hafa-tv-home" validate
 }
+
+publish_settings() { # write|changes FOLDER. 'changes' only prints the settings that 'write' would change.
+  tv "$NODE" -e "$PUBLISH_SETTINGS" "$1" "$2/config.json" "$PUBLISHED" "$CONTROL_USER" "$GROUP" "$SHARED/status"
+}
 # shellcheck disable=SC2016
 PUBLISH_SETTINGS='
-  const [file, publishedDir, publishedOwner, sharedGroup, statusDir] = process.argv.slice(1)
+  const [what, file, publishedDir, publishedOwner, sharedGroup, statusDir] = process.argv.slice(1)
   const settings = JSON.parse(fs.readFileSync(file, "utf8"))
-  Object.assign(settings, { publishedDir, publishedOwner, sharedGroup, statusDir })
-  fs.writeFileSync(file, JSON.stringify(settings, null, 2) + "\n")'
+  const wanted = { publishedDir, publishedOwner, sharedGroup, statusDir }
+  if (what === "changes") {
+    for (const name in wanted) if (settings[name] !== wanted[name]) console.log(`the ${name} setting in config.json`)
+  } else fs.writeFileSync(file, JSON.stringify({ ...settings, ...wanted }, null, 2) + "\n")'
 
 tv_setting() { # NAME [FOLDER]
   # shellcheck disable=SC2016
@@ -672,6 +698,7 @@ empty_photos() { # Leaves an empty photo folder, with whatever it held set aside
 step_switch() {
   local mode
   root_path "${CODE%/*}"
+  page_finished
   mend root "$CODE"
   mend "$TV_USER" "$TV_LIB"
   ready
@@ -717,16 +744,28 @@ sig() { # ACCOUNT DIR FIND-ARGS...
   as "$1" /bin/bash -c 'set -euo pipefail; cd "$1"; shift; find . ${1+"$@"} -type f -exec shasum -a 256 {} + | LC_ALL=C sort' sig "${@:2}"
 }
 
-same_release() { # Each listing is its own assignment, so one that fails counts as different.
-  local m=(-maxdepth 1 \( -name '*.mjs' -o -name '*.cjs' -o -name '*.html' \) ! -name '.*' ! -name '*.test.mjs' ! -name '*.fixture.mjs')
+MODULES=(-maxdepth 1 \( -name '*.mjs' -o -name '*.cjs' -o -name '*.html' \) ! -name '.*' ! -name '*.test.mjs' ! -name '*.fixture.mjs')
+
+# Names what this release changes for the TV service, one thing per line. Nothing
+# printed means nothing changes. It fails when it can't tell. It checks each result
+# itself, because a caller's 'if' or '||' switches off 'set -e' in here.
+tv_changes() {
   local want have
-  tv cmp -s "$RELEASE/bin/hafa-tv-home" "$TV_LIB/hafa-tv-home" && tv test -x "$TV_LIB/hafa-tv-home" &&
-    cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" && control test -x "$CODE/hafa-photo-convert" &&
+  { tv cmp -s "$RELEASE/bin/hafa-tv-home" "$TV_LIB/hafa-tv-home" && tv test -x "$TV_LIB/hafa-tv-home"; } ||
+    echo "the TV program (hafa-tv-home)"
+  want=$(sig root "$RELEASE" "${MODULES[@]}") && have=$(sig "$TV_USER" "$TV_LIB/assets") || return 1
+  # Each line is a SHA-256, two spaces and ./NAME. One that isn't on both sides was changed, added or removed.
+  { LC_ALL=C comm -3 <(printf '%s\n' "$want") <(printf '%s\n' "$have") | sed -e $'s/^\t//' | cut -c 69- | LC_ALL=C sort -u; } || return 1
+  publish_settings changes "$TV_LIB"
+}
+
+same_page() { # Each listing is its own assignment, so one that fails counts as different.
+  local want have
+  cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" && control test -x "$CODE/hafa-photo-convert" &&
     cmp -s "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE/$CONTROL_JOB.plist.tmpl" &&
-    want=$(sig root "$RELEASE" "${m[@]}") &&
-    have=$(sig "$TV_USER" "$TV_LIB/assets") && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE" "${MODULES[@]}") &&
     have=$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name "$CONTROL_JOB.plist.tmpl") && [ "$have" = "$want" ] &&
-    want=$(sig root "$RELEASE/control" "${m[@]}") &&
+    want=$(sig root "$RELEASE/control" "${MODULES[@]}") &&
     have=$(sig root "$CODE/control" -maxdepth 1) && [ "$have" = "$want" ] &&
     want=$(sig root "$RELEASE/control/public") &&
     have=$(sig root "$CODE/control/public") && [ "$have" = "$want" ] &&
@@ -734,9 +773,12 @@ same_release() { # Each listing is its own assignment, so one that fails counts 
     have=$(sig root "$CODE/games/look/icons") && [ "$have" = "$want" ]
 }
 
+same_release() { local changes; changes=$(tv_changes) && [ -z "$changes" ] && same_page; }
+
 step_update() {
   local mode
   root_path "${CODE%/*}"
+  page_finished
   mend root "$CODE"
   mend "$TV_USER" "$TV_LIB"
   ready
@@ -775,12 +817,19 @@ step_rollback() {
   [ ! -d "$CODE.previous" ] || restore_code=1
   [ ! -e "$UNFINISHED" ] || interrupted=1
   if [ -z "$restore_tv$interrupted" ]; then
-    echo "No version has been replaced, so there's nothing to go back to."
+    echo "No version has been replaced, so there's nothing to go back to. To go back to an earlier page only, use 'rollback-page'."
     return
   fi
   own_photo_folder "$TV_LIB${restore_tv:+.previous}"
   tv_free probably
   run touch "$UNFINISHED"
+  if [ -e "$PAGE_UNFINISHED" ]; then
+    # An 'update-page' was stopped halfway. Start from the page before it.
+    interrupted=1
+    put_page_back
+    run rm "$PAGE_UNFINISHED"
+  fi
+  drop root "$PAGE_PREVIOUS"
   if [ -n "$restore_tv" ]; then
     run tv rm -rf "$TV_LIB.new"
     run tv cp -Rp "$TV_LIB.previous" "$TV_LIB.new"
@@ -806,11 +855,89 @@ step_rollback() {
   check_tv
 }
 
+# --- Only the control page --------------------------------------------------
+
+# While "unfinished-page" is there, the page to go back to is FOLDER.page-previous,
+# or the one in place when that folder doesn't exist.
+
+page_finished() {
+  local step=rollback-page
+  [ ! -e "$UNFINISHED" ] || step=rollback
+  [ ! -e "$PAGE_UNFINISHED" ] || die "The last 'update-page' or 'rollback-page' didn't finish. Run '$step' first."
+}
+
+put_page_back() {
+  [ -d "$PAGE_PREVIOUS" ] || return 0
+  drop root "$CODE"
+  run mv "$PAGE_PREVIOUS" "$CODE"
+}
+
+restore_page() {
+  stop_control
+  put_page_back
+  start_control "$(control_mode)"
+  run rm -f "$PAGE_UNFINISHED"
+}
+
+step_update_page() {
+  local mode changes
+  root_path "${CODE%/*}"
+  [ ! -e "$UNFINISHED" ] || die "The last 'switch', 'update' or 'rollback' didn't finish. Run that again or 'rollback' first."
+  mend root "$CODE"
+  ready
+  check_release
+  mode=$(control_mode)
+  switched || die "Run 'switch' before the first update."
+  changes=$(tv_changes) || die "Can't compare this release with the TV service. Nothing was changed."
+  if [ -n "$changes" ]; then
+    warn "This release also changes the TV service:"
+    warn "$(sed 's/^/  /' <<< "$changes")"
+    die "Use 'update' for this release when nobody is watching. Nothing was changed."
+  fi
+  cmp -s "$RELEASE/MacPairing/deploy/$TV_JOB.plist" "$TV_PLIST" ||
+    die "This release has another job file for the TV service ($TV_JOB.plist), and no step installs that. See 'Update only the page' in the runbook. Nothing was changed."
+  if [ ! -e "$PAGE_UNFINISHED" ] && same_page; then
+    control_answers "$mode" || die "The control page already has this release but isn't answering. Run '$mode', or 'rollback-page' if there was a page before it."
+    echo "The control page already has this release. Nothing changed."
+    return
+  fi
+  build_code
+  [ -e "$PAGE_UNFINISHED" ] || drop root "$PAGE_PREVIOUS"
+  [ -n "$DRY" ] || PAGE_CHANGING=1
+  run touch "$PAGE_UNFINISHED"
+  stop_control
+  # A page that didn't finish the last time isn't one to go back to.
+  if [ -d "$PAGE_PREVIOUS" ]; then drop root "$CODE"; else run mv "$CODE" "$PAGE_PREVIOUS"; fi
+  run mv "$CODE.new" "$CODE"
+  start_control "$mode"
+  run rm "$PAGE_UNFINISHED"
+  PAGE_CHANGING=
+  [ -n "$DRY" ] || echo "The new control page answers. The TV service kept running."
+}
+
+step_rollback_page() {
+  local have want
+  root_path "${CODE%/*}"
+  [ ! -e "$UNFINISHED" ] || die "The last 'switch', 'update' or 'rollback' didn't finish. Run 'rollback'."
+  if [ ! -d "$PAGE_PREVIOUS" ] && [ ! -e "$PAGE_UNFINISHED" ]; then
+    echo "Only the last 'update-page' can be undone, and only once. There's none to undo."
+    return
+  fi
+  if [ ! -e "$PAGE_UNFINISHED" ]; then
+    # An older copy of this script can replace the TV service without dropping this page.
+    want=$(sig root "$PAGE_PREVIOUS" "${MODULES[@]}")
+    have=$(sig "$TV_USER" "$TV_LIB/assets")
+    [ "$have" = "$want" ] || die "The page from before belongs to another version of the TV service. Use 'rollback' to go back with both. Nothing was changed."
+  fi
+  run touch "$PAGE_UNFINISHED"
+  restore_page
+}
+
 # --- Command line -----------------------------------------------------------
 
 STEP=${1:-}
 case "$STEP" in
-  account|folders|code|private|verify|stage|switch|network|update|rollback) ;;
+  account|folders|code|private|verify|stage|switch|network|update|rollback|update-page|rollback-page) ;;
   *) usage; exit 2 ;;
 esac
 case "${2:-}" in
@@ -822,9 +949,9 @@ esac
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-for tool in awk cmp curl dscl dseditgroup find ipconfig launchctl lsof pgrep plutil shasum stat sudo tar; do
+for tool in awk cmp comm curl dscl dseditgroup find ipconfig launchctl lsof pgrep plutil shasum stat sudo tar; do
   command -v "$tool" >/dev/null || die "$tool isn't on this Mac."
 done
 load_config
-if [ "$STEP" = verify ]; then ready; else "step_$STEP"; fi
+if [ "$STEP" = verify ]; then ready; else "step_${STEP//-/_}"; fi
 if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi
