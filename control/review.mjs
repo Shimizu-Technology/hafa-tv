@@ -408,7 +408,10 @@ export function reviewStore(db, {
     "UPDATE review_items SET state = ?, version = version + 1, reason = NULL, photo = NULL, changed_by = NULL, changed_at = ? WHERE id = ? AND state IN ('waiting', 'gone') AND changed_by IS NULL"
   )
   const selectDigest = db.prepare('SELECT 1 AS found FROM digests WHERE hash = ?')
-  const selectDeletedDigest = db.prepare('SELECT 1 AS found FROM digests WHERE hash = ? AND deleted = 1')
+  const selectDeletedDigest = db.prepare(`
+    SELECT 1 AS found FROM digests LEFT JOIN photos ON photos.id = digests.photo
+    WHERE hash = ? AND (deleted = 1 OR photos.state = 'deleted')
+  `)
   const countWaitingStmt = db.prepare(`${WAITING_CTE} SELECT COUNT(*) AS count FROM ranked WHERE rn = 1`)
   const isWaitingItemStmt = db.prepare(`
     SELECT 1 AS found

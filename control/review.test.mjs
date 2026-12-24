@@ -217,18 +217,6 @@ async function createHarness(t, opts = {}) {
     return realPhotos.addPhoto(input)
   }
 
-  function photoStatus(id) {
-    const row = selectPhotoRow.get(id)
-    if (!row) return null
-    return {
-      id: row.id,
-      state: row.state,
-      version: row.version,
-      plays: row.state === 'shown',
-      inRotation: row.state === 'shown'
-    }
-  }
-
   function insertExistingPhoto({ state = 'shown', digests = [], source = 'upload' } = {}) {
     const photo = makeCleanJpeg(randomBytes(16))
     const thumbnail = makeCleanJpeg(randomBytes(16))
@@ -245,10 +233,11 @@ async function createHarness(t, opts = {}) {
     }).id)
   }
 
-  function deleteExistingPhoto(id) {
+  function deleteExistingPhoto(id, { forGood = true } = {}) {
     const row = selectPhotoRow.get(id)
     assert.ok(row, 'photo must exist to delete')
-    transaction(() => realPhotos.changePhoto(id, 'delete', row.version, 'owner-1'))
+    const deleted = transaction(() => realPhotos.changePhoto(id, 'delete', row.version, 'owner-1'))
+    if (forGood) transaction(() => realPhotos.removePhotos([deleted], 'owner-1'))
   }
 
   let convertFn = 'convert' in opts
@@ -282,7 +271,7 @@ async function createHarness(t, opts = {}) {
       transaction,
       reconciled: () => reconcilingPromise ?? Promise.resolve(),
       addPhoto,
-      photoStatus,
+      photoStatus: realPhotos.photoStatus,
       client: 'client' in overrides ? overrides.client : initialClient,
       background: overrides.background ?? opts.background ?? true,
       report: event => reports.push(event),
@@ -329,7 +318,7 @@ async function createHarness(t, opts = {}) {
     setBeforeTxOnce(fn) { beforeTxOnce = fn },
     realPhotos,
     insertExistingPhoto,
-    deleteExistingPhoto,
+    deleteExistingPhoto, photos: realPhotos,
     getRow: id => db.prepare('SELECT * FROM review_items WHERE id = ?').get(id),
     allRows: () => db.prepare('SELECT * FROM review_items ORDER BY id').all(),
     getProgress: () => db.prepare('SELECT * FROM review_progress WHERE one = 1').get(),
@@ -1683,7 +1672,13 @@ test('worker: digests order, bare sha256 hex, duplicate upload matched by every 
 
     // Delete the approved photo -> review_items.photo becomes NULL, recent shows photo: null,
     // and neither p1 nor p1Copy is ever offered again on future passes!
-    h.deleteExistingPhoto(approvedPhotoId)
+    h.deleteExistingPhoto(approvedPhotoId, { forGood: false })
+    assert.equal(store.overview('owner-1').recent.find(r => r.id === p1.id).photo, null)
+    store.checkNow()
+    await store.whenIdle()
+    assert.equal(store.overview('owner-1').waiting, 0, 'a recently deleted photo is not offered again')
+    assert.throws(() => store.approve(p1Copy.id, 1, 'owner-1'), { status: 409, message: 'review-changed' })
+    h.tx(() => h.photos.removePhotos([h.allPhotos()[0]], 'owner-1'))
     assert.equal(h.getRow(p1.id).state, 'approved')
     assert.equal(h.getRow(p1.id).photo, null)
     const rec = store.overview('owner-1').recent.find(r => r.id === p1.id)
@@ -2047,7 +2042,7 @@ test('rework 1: one failed write (full disk) defers photo A as Later and photo B
   assert.equal(h.allPhotos().length, 2)
 })
 
-test('rework 2: photo deleted from Hafa TV before step 5 marks approved with no photo and never calls addPhoto', async t => {
+for (const forGood of [true, false]) test('rework 2: photo ' + (forGood ? '' : 'recently ') + 'deleted from Hafa TV before step 5 marks approved with no photo and never calls addPhoto', async t => {
   const h = await createHarness(t, { deferOpen: true })
   const deletedPhoto = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
   const goodPhoto = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
@@ -2060,7 +2055,7 @@ test('rework 2: photo deleted from Hafa TV before step 5 marks approved with no 
         deletedMidway = true
         // Real photoStore add + delete: creates digests row with deleted = 1, photo = NULL.
         const existingId = h.insertExistingPhoto({ digests: [deletedPhoto.sha1] })
-        h.deleteExistingPhoto(existingId)
+        h.deleteExistingPhoto(existingId, { forGood })
       }
     }
   })
@@ -2076,9 +2071,9 @@ test('rework 2: photo deleted from Hafa TV before step 5 marks approved with no 
   assert.equal(row.photo, null)
   assert.equal(row.reason, null)
   assert.equal(h.addedCalls.some(c => c.digests.includes(deletedPhoto.sha1)), false, 'addPhoto must not be called')
-  assert.equal(h.db.prepare('SELECT deleted, photo FROM digests WHERE hash = ?').get(deletedPhoto.sha1).deleted, 1)
+  assert.equal(h.db.prepare('SELECT deleted, photo FROM digests WHERE hash = ?').get(deletedPhoto.sha1).deleted, Number(forGood))
   assert.equal(h.getRow(goodPhoto.id).state, 'approved')
-  assert.equal(h.allPhotos().length, 1, 'deleted photo must not come back in photos table')
+  assert.equal(h.allPhotos().filter(photo => photo.state !== 'deleted').length, 1, 'deleted photo must not come back')
 })
 
 test('rework 3: clock going back treats overdue pause (>30s) and Later (>8m) as due now and caps timers', async t => {

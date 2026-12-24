@@ -1607,7 +1607,7 @@ async function seedPhotos(config, { count, hidden = 0, waiting = 0, skipped = 0,
 
 const photoActor = () => ({ id: randomUUID(), browser: '__Host-hafa=' + token() })
 
-test('hide publishes immediately, stale changes return current state, and deletion removes both files', async t => {
+test('hide publishes immediately, stale changes return current state, and a deleted photo leaves for good after 30 days', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
   const member = photoActor()
@@ -1632,9 +1632,15 @@ test('hide publishes immediately, stale changes return current state, and deleti
   assert.deepEqual(published(config).photos, [photo.id])
   const deleted = await change(f, owner, restored.data, 'delete')
   assert.equal(deleted.status, 200)
+  assert.deepEqual(deleted.data, { id: photo.id, state: 'deleted', version: 4 })
   assert.deepEqual(published(config).photos, [])
-  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')), [])
+  assert.equal(readdirSync(join(config.state, 'photos')).length, 2)
   await control.close()
+  assert.deepEqual(readRows(config).map(row => ({ ...row })), [deleted.data])
+  const later = await startControl(config, { now: () => Date.now() + 30 * day })
+  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  await later.close()
   assert.deepEqual(readRows(config), [])
 })
 
@@ -2123,7 +2129,7 @@ test('missing or damaged private renditions stay out of the rotation after resta
   assert.equal((await change(f, owner, kept, 'hide')).status, 200)
   assert.deepEqual(published(config).photos, [])
   await control.close()
-  assert.deepEqual(readRows(config).map(photo => photo.id), [kept.id])
+  assert.deepEqual(readRows(config).filter(photo => photo.state !== 'deleted').map(photo => photo.id), [kept.id])
 })
 
 test('a photo whose file is put back returns to the TV by itself, and an import names a missing one', async t => {
@@ -2457,7 +2463,7 @@ test('photo events record import, hide, restore and delete and prune at 90 days'
   time += 88 * day
   const restarted = await startControl(config, { now })
   await restarted.close()
-  assert.deepEqual(events(), expectedEvents.slice(2))
+  assert.deepEqual(events(), [...expectedEvents.slice(2), [null, 'expired', photo.id, time]])
 })
 
 test('deleting a photo erases freed SQLite row bytes', async t => {
@@ -2474,6 +2480,7 @@ test('deleting a photo erases freed SQLite row bytes', async t => {
   t.after(() => control.close())
   assert.equal((await change(client(control), owner, photo, 'delete')).status, 200)
   await control.close()
+  await (await startControl(config, { now: () => Date.now() + 30 * day })).close()
   assert.equal(readFileSync(path).includes(sentinel), false)
 })
 
@@ -2799,7 +2806,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
   await upload()
   const [again] = (await listPhotos(f, f.owner)).waiting
-  assert.notEqual(again.id, waiting.id)
+  assert.equal(again.id, waiting.id, 'the recently deleted photo itself comes back, to be checked again')
   assert.deepEqual(await listPhotos(f, second), { shown: [] })
   assert.ok(timings.every(value => value >= 340), timings.join(', '))
   assert.deepEqual(readdirSync(f.work), [])

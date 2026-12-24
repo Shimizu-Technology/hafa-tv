@@ -13,6 +13,7 @@ import { controlHTTP } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
+import { movePhotos } from './photo-tables.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
 import { readDecidedLists, reviewStore } from './review.mjs'
 import { settingsStore } from './settings.mjs'
@@ -339,7 +340,10 @@ export async function startControl(config, {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
     const initialKey = readImmichKey(config.state, report)
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    // On a Mac only a full sync survives a power cut.
+    db.exec('PRAGMA fullfsync = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE')
+    movePhotos(db, photoCheckpoint)
+    db.exec('PRAGMA foreign_keys = ON; BEGIN EXCLUSIVE')
     for (const name of readdirSync(config.state)) {
       if (/^\.immich-key\.[0-9a-f]{16}\.tmp$/.test(name)) discardFile(join(config.state, name))
     }
@@ -425,6 +429,7 @@ export async function startControl(config, {
       prepareTvPause: tvStep('tv-pause', tv.preparePause),
       prepareTvResume: tvStep('tv-resume', tv.prepareResume)
     })
+    photos.removeExpired() // Also those whose 30 days ended while the server was off.
     db.exec('COMMIT')
     try {
       photos.finish({ starting: true })
@@ -433,7 +438,12 @@ export async function startControl(config, {
       await reconcile()
     }
     photoTimer = setInterval(() => {
-      if (reconciling || !photos.needsMaintenance()) return
+      if (reconciling) return
+      if (photos.hasExpired()) {
+        try { void Promise.resolve(transaction(() => photos.removeExpired())).catch(() => {}) } catch { /* The next look retries. */ }
+        return
+      }
+      if (!photos.needsMaintenance()) return
       photos.begin()
       try { photos.finish() } catch { void reconcile() }
     }, 1_000)
