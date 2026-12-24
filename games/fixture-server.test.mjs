@@ -1036,9 +1036,11 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p3.waitScreen('code-entry', 5000)
 
   // 3. Game 2: Draw and Guess from results to results, including RELOAD WHILE DRAWING!
-  await p1.evalJs(`document.querySelectorAll('.disclosure-btn')[0].click()`)
+  await p1.evalJs(`document.querySelector('.results-another-btn').click()`)
   await delay(100)
-  await p1.evalJs(`document.querySelector('.game-option-btn').click()`)
+  await p1.evalJs(`document.querySelector('.results-wall-slot [data-game-id="draw"]').click()`)
+  await delay(100)
+  await p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-btn').click()`)
   await tv.waitScreen('draw-ready')
   await p1.waitScreen('draw-drawer-ready')
   await p2.waitScreen('draw-guesser-watch')

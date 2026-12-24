@@ -36,7 +36,6 @@ async function openRoom(t, moduleDirs) {
   const press = async text => { await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `a button "${text}"`) }
   const room = () => server.getRoom().getState()
   const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })
-  await press('More games')
   return { server, phone, tv, bots, press, room, act }
 }
 
@@ -45,6 +44,7 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   if (!table) return
   const { server, phone, tv, bots, press, room, act } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(`document.activeElement !== null && document.querySelector('.secret-form input')`)
   await tv.until(says('Type a clue!'))
   assert.equal(await tv.run(`document.getElementById('round-pill').textContent`), 'Word 1 of 2')
@@ -108,6 +108,7 @@ test('a panel that breaks says so, on the phone and on the TV, and End game stil
   if (!table) return
   const { server, phone, tv, bots, press, act } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await tv.until(says('Type a clue!'))
   for (const bot of bots) act(bot, 'write', { text: 'word' })
   await phone.until(`document.querySelector('.secret-form input')`)

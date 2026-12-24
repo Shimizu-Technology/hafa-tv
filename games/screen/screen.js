@@ -1,4 +1,4 @@
-/* Hafa TV big screen client (party mode, TV-safe ES5 script style).
+/* Hafa TV big screen client (TV and party mode, TV-safe ES5 script style).
  * Connects to /stream for room, state, beat, drawing, draw, clear events.
  * Uses textContent only for every dynamic string.
  */
@@ -12,7 +12,12 @@
   var RECONNECT_DELAYS = [1000, 2000, 4000]
   var CONTROLS_HIDE_MS = 4000
   var MODAL_AUTO_CLOSE_MS = 15000
+  var HOWTO_MAX_MS = 15000
+  var DOUBLE_TAP_GUARD_MS = 450
+  var PENDING_SIGNAL_TIMEOUT_MS = 3500
   var SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
+  var SAFE_ICON_RE = /^\/(?:games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?|art\/|look\/icons\/)[a-z0-9-]+\.svg$/
+  var SVG_NS = 'http://www.w3.org/2000/svg'
 
   var AVATAR_NAMES = {
     'avatar-01': 'Lion',
@@ -27,6 +32,48 @@
     'avatar-10': 'Giraffe',
     'avatar-11': 'Tiger',
     'avatar-12': 'Whale'
+  }
+
+  var GAME_GROUPS = [
+    { id: 'little', label: 'Little kids' },
+    { id: 'everyone', label: 'Everyone' },
+    { id: 'grown', label: 'Teens and adults' }
+  ]
+
+  var CANONICAL_GROUP_ORDER = {
+    little: ['coconut', 'match', 'splash'],
+    everyone: ['canoe', 'sumo', 'draw', 'charades', 'photo'],
+    grown: ['fake', 'imposter', 'likely', 'year']
+  }
+
+  var GAME_GOALS = {
+    match: 'Match the picture on the TV!',
+    draw: 'Draw it fast. Guess what it is!',
+    splash: 'Paint the most floor!',
+    coconut: 'Catch coconuts. Fill the canoe!',
+    canoe: 'Steer round the reef. Ride the waves!',
+    sumo: 'Bump them off the island!',
+    photo: 'Who is it? Tap when you know!',
+    year: 'What year was this? Closest wins!',
+    fake: 'Make up an answer. Fool everyone!',
+    imposter: "One of you doesn't know the word.",
+    charades: 'Act it out. No talking!',
+    likely: "Who's most likely to\u2026 Point your phone!"
+  }
+
+  var GAME_DEFAULT_TITLES = {
+    match: 'Picture Match-Up',
+    draw: 'Draw and Guess',
+    splash: 'Color Splash',
+    coconut: 'Coconut Catch',
+    canoe: 'Canoe Race',
+    sumo: 'Crab Sumo',
+    photo: 'Photo Reveal',
+    year: 'Guess the Year',
+    fake: 'Fake Answer',
+    imposter: 'Imposter',
+    charades: 'Charades',
+    likely: "Who's Most Likely To"
   }
 
   // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads.
@@ -61,6 +108,11 @@
     return '/art/' + key + '.svg'
   }
 
+  function safeIconSrc(src) {
+    if (typeof src !== 'string' || !SAFE_ICON_RE.test(src)) return ''
+    return src
+  }
+
   function playerDisplayName(player) {
     if (player && typeof player.name === 'string' && player.name.length > 0) {
       return player.name
@@ -74,11 +126,367 @@
     return RECONNECT_DELAYS[idx]
   }
 
+  function gameGoalLine(gameId, view) {
+    if (view && typeof view.goal === 'string' && view.goal.length > 0) return view.goal
+    if (view && view.howTo && typeof view.howTo.goal === 'string' && view.howTo.goal.length > 0) {
+      return view.howTo.goal
+    }
+    if (gameId && Object.prototype.hasOwnProperty.call(GAME_GOALS, gameId)) {
+      return GAME_GOALS[gameId]
+    }
+    return 'Play together on the TV!'
+  }
+
+  function whyNotText(game) {
+    if (!game || game.ok) return ''
+    if (game.why === 'photos') return 'Needs photos'
+    if (game.why === 'words') return 'Needs words'
+    var min = typeof game.min === 'number' ? game.min : 1
+    return min === 1 ? 'Needs 1 player' : 'Needs ' + min + ' players'
+  }
+
+  function whyNotFullText(game, connectedCount) {
+    if (!game) return ''
+    if (game.ok) return 'Press OK to start'
+    if (game.why === 'photos') return 'Add family photos in Games settings first.'
+    if (game.why === 'words') return 'Needs a word pack first.'
+    var min = typeof game.min === 'number' ? game.min : 1
+    if ((connectedCount || 0) === 0 && min === 1) return 'Scan the code to join first.'
+    return game.title + ' needs ' + min + (min === 1 ? ' player.' : ' players.')
+  }
+
+  function countConnected(players) {
+    var count = 0
+    if (!Array.isArray(players)) return 0
+    for (var i = 0; i < players.length; i++) {
+      if (players[i] && players[i].connected !== false && !players[i].away) count += 1
+    }
+    return count
+  }
+
+  function buildV1Options(chosen, settings, packs) {
+    var rows = []
+    if (chosen === 'match') {
+      if (Array.isArray(packs) && packs.length > 1) {
+        var packVals = []
+        for (var i = 0; i < packs.length; i++) {
+          packVals.push({ value: packs[i].id, label: packs[i].title })
+        }
+        rows.push({
+          key: 'pack',
+          label: 'Cards',
+          value: settings.pack || packs[0].id,
+          values: packVals
+        })
+      }
+      rows.push({
+        key: 'matchLength',
+        label: 'Length',
+        value: settings.matchLength || 'normal',
+        values: [
+          { value: 'short', label: 'Short' },
+          { value: 'normal', label: 'Normal' },
+          { value: 'long', label: 'Long' }
+        ]
+      })
+      rows.push({
+        key: 'time',
+        label: 'Time',
+        value: settings.time || 'normal',
+        values: [
+          { value: 'normal', label: 'Normal' },
+          { value: 'relaxed', label: 'Relaxed' }
+        ]
+      })
+    } else if (chosen === 'draw') {
+      rows.push({
+        key: 'drawLength',
+        label: 'Length',
+        value: settings.drawLength || 'once',
+        values: [
+          { value: 'once', label: 'One each' },
+          { value: 'twice', label: 'Two each' }
+        ]
+      })
+      rows.push({
+        key: 'time',
+        label: 'Time',
+        value: settings.time || 'normal',
+        values: [
+          { value: 'normal', label: 'Normal' },
+          { value: 'relaxed', label: 'Relaxed' }
+        ]
+      })
+    }
+    return rows.slice(0, 3)
+  }
+
+  function normalizeTvSetup(view) {
+    var setup = (view && view.setup) || {}
+    var players = (view && view.players) || []
+    var connected = countConnected(players)
+    var isV2 = setup.v === 2 || typeof setup.chosen === 'string' || Array.isArray(setup.options) || Array.isArray(setup.games)
+    var chosen = setup.chosen || setup.game || (setup.settings && setup.settings.game) || 'match'
+
+    var rawGames = Array.isArray(setup.games) && setup.games.length > 0 ? setup.games : null
+    var games = []
+    if (rawGames) {
+      for (var i = 0; i < rawGames.length; i++) {
+        var g = rawGames[i]
+        if (!g || typeof g.id !== 'string') continue
+        games.push({
+          id: g.id,
+          title: g.title || GAME_DEFAULT_TITLES[g.id] || g.id,
+          group: g.group || 'everyone',
+          min: typeof g.min === 'number' ? g.min : 1,
+          max: typeof g.max === 'number' ? g.max : 8,
+          ok: Boolean(g.ok),
+          why: g.why || null,
+          icon: g.icon || null
+        })
+      }
+    } else {
+      games.push({
+        id: 'match',
+        title: 'Picture Match-Up',
+        group: 'little',
+        min: 1,
+        max: 8,
+        ok: connected >= 1,
+        why: connected < 1 ? 'players' : null,
+        icon: null
+      })
+      games.push({
+        id: 'draw',
+        title: 'Draw and Guess',
+        group: 'everyone',
+        min: 2,
+        max: 8,
+        ok: connected >= 2,
+        why: connected < 2 ? 'players' : null,
+        icon: null
+      })
+    }
+
+    var options = []
+    if (Array.isArray(setup.options)) {
+      for (var j = 0; j < setup.options.length && options.length < 3; j++) {
+        var row = setup.options[j]
+        if (!row || !Array.isArray(row.values) || row.values.length <= 1) continue
+        options.push(row)
+      }
+    } else {
+      var settings = setup.settings || { game: chosen, pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' }
+      var packs = setup.packs || (view && view.packs) || []
+      options = buildV1Options(chosen, settings, packs)
+    }
+
+    var chosenGame = null
+    for (var k = 0; k < games.length; k++) {
+      if (games[k].id === chosen) {
+        chosenGame = games[k]
+        break
+      }
+    }
+    if (!chosenGame && games.length > 0) {
+      chosenGame = games[0]
+      chosen = chosenGame.id
+    }
+
+    return {
+      v: isV2 ? 2 : 1,
+      chosen: chosen,
+      chosenGame: chosenGame,
+      games: games,
+      options: options,
+      connected: connected,
+      needed: chosenGame ? chosenGame.min : (typeof setup.needed === 'number' ? setup.needed : 1)
+    }
+  }
+
+  function groupGames(games) {
+    var result = []
+    if (!Array.isArray(games) || games.length === 0) return result
+    for (var gi = 0; gi < GAME_GROUPS.length; gi++) {
+      var grp = GAME_GROUPS[gi]
+      var order = CANONICAL_GROUP_ORDER[grp.id] || []
+      var inGroup = []
+      for (var i = 0; i < games.length; i++) {
+        var g = games[i]
+        var gGroup = g.group === 'little' || g.group === 'everyone' || g.group === 'grown' ? g.group : 'everyone'
+        if (gGroup === grp.id) inGroup.push(g)
+      }
+      if (inGroup.length === 0) continue
+      var ordered = []
+      var used = {}
+      for (var oi = 0; oi < order.length; oi++) {
+        for (var j = 0; j < inGroup.length; j++) {
+          if (inGroup[j].id === order[oi] && !used[inGroup[j].id]) {
+            ordered.push(inGroup[j])
+            used[inGroup[j].id] = true
+          }
+        }
+      }
+      for (var k = 0; k < inGroup.length; k++) {
+        if (!used[inGroup[k].id]) ordered.push(inGroup[k])
+      }
+      result.push({ id: grp.id, label: grp.label, games: ordered })
+    }
+    return result
+  }
+
+  function signalForChoose(setup, gameId) {
+    return (setup && setup.v === 2) ? 'Choose ' + gameId : 'Set game ' + gameId
+  }
+
+  function signalForOption(setup, gameId, key, value) {
+    return (setup && setup.v === 2) ? 'Set ' + gameId + ' ' + key + ' ' + value : 'Set ' + key + ' ' + value
+  }
+
+  function signalForStart(setup) {
+    return (setup && setup.v === 2) ? 'Start' : 'Start game'
+  }
+
+  function signalForContinue(setup) {
+    return (setup && setup.v === 2) ? 'Continue' : 'Start game'
+  }
+
+  function resultsWinnerLine(view) {
+    var standings = (view && Array.isArray(view.standings)) ? view.standings : []
+    var winners = []
+    var i
+    if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
+      for (var m = 0; m < view.moment.ids.length; m++) {
+        for (i = 0; i < standings.length; i++) {
+          if (standings[i].id === view.moment.ids[m]) winners.push(standings[i])
+        }
+      }
+    }
+    if (winners.length === 0) {
+      for (i = 0; i < standings.length; i++) {
+        if (standings[i].place === 1) winners.push(standings[i])
+      }
+    }
+    if (winners.length === 0 && standings.length > 0) {
+      winners.push(standings[0])
+    }
+    var names = []
+    for (i = 0; i < winners.length; i++) {
+      names.push(playerDisplayName(winners[i]))
+    }
+    var title = ''
+    if (names.length === 1) {
+      title = names[0] + ' won!'
+    } else if (names.length === 2) {
+      title = names[0] + ' & ' + names[1] + ' tied for 1st!'
+    } else if (names.length > 2) {
+      title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
+    } else {
+      title = 'Game finished'
+    }
+    var reason = ''
+    if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
+      reason = view.moment.text
+    } else if (winners.length > 0) {
+      var top = winners[0]
+      if (top.note) {
+        reason = top.note
+      } else {
+        reason = String(top.score || 0) + (top.score === 1 ? ' point' : ' points')
+      }
+    } else if (view && view.endMessage) {
+      reason = view.endMessage
+    }
+    return { title: title, reason: reason, winners: winners }
+  }
+
+  function createTvSound(opts) {
+    var options = opts || {}
+    var enabled = options.initialEnabled !== undefined ? Boolean(options.initialEnabled) : true
+    var ctx = null
+    var AudioCtor = options.AudioContext || (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)) || null
+
+    function ensureContext() {
+      if (!enabled || !AudioCtor) return null
+      try {
+        if (!ctx) ctx = new AudioCtor()
+        if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          var p = ctx.resume()
+          if (p && typeof p.catch === 'function') p.catch(function () {})
+        }
+        return ctx
+      } catch (_) {
+        return null
+      }
+    }
+
+    function tone(ac, freq, startOffset, duration, gainPeak, type) {
+      try {
+        var osc = ac.createOscillator()
+        var gain = ac.createGain()
+        osc.type = type || 'sine'
+        osc.frequency.value = freq
+        var t0 = ac.currentTime + startOffset
+        gain.gain.setValueAtTime(0.0001, t0)
+        gain.gain.exponentialRampToValueAtTime(gainPeak || 0.1, t0 + 0.012)
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration)
+        osc.connect(gain)
+        gain.connect(ac.destination)
+        osc.start(t0)
+        osc.stop(t0 + duration + 0.02)
+      } catch (_) {}
+    }
+
+    function play(kind) {
+      if (!enabled) return false
+      var ac = ensureContext()
+      if (!ac) return false
+      if (kind === 'move') {
+        tone(ac, 520, 0, 0.032, 0.055, 'triangle')
+      } else if (kind === 'pick') {
+        tone(ac, 523.25, 0, 0.06, 0.09, 'sine')
+        tone(ac, 659.25, 0.05, 0.09, 0.1, 'sine')
+      } else if (kind === 'start') {
+        tone(ac, 523.25, 0, 0.075, 0.1, 'sine')
+        tone(ac, 659.25, 0.06, 0.075, 0.1, 'sine')
+        tone(ac, 783.99, 0.12, 0.13, 0.11, 'sine')
+      } else if (kind === 'tick') {
+        tone(ac, 440, 0, 0.06, 0.08, 'sine')
+      } else if (kind === 'reveal') {
+        tone(ac, 587.33, 0, 0.08, 0.09, 'sine')
+        tone(ac, 880, 0.07, 0.14, 0.1, 'sine')
+      } else if (kind === 'win') {
+        tone(ac, 523.25, 0, 0.09, 0.1, 'sine')
+        tone(ac, 659.25, 0.07, 0.09, 0.1, 'sine')
+        tone(ac, 783.99, 0.14, 0.1, 0.1, 'sine')
+        tone(ac, 1046.5, 0.21, 0.22, 0.11, 'sine')
+      } else if (kind === 'blocked') {
+        tone(ac, 220, 0, 0.06, 0.08, 'triangle')
+        tone(ac, 185, 0.07, 0.08, 0.07, 'triangle')
+      }
+      return true
+    }
+
+    return {
+      isEnabled: function () { return enabled },
+      setEnabled: function (val) { enabled = Boolean(val); return enabled },
+      toggle: function () {
+        enabled = !enabled
+        if (enabled) play('pick')
+        return enabled
+      },
+      play: play
+    }
+  }
+
   function screenForView(view) {
     if (!view || typeof view !== 'object') return 'connecting'
     if (view.status === 'closed') return 'closed'
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
+    if (view.status === 'how-to' || view.howTo || (view.status === 'playing' && (view.stage === 'how-to' || view.stage === 'howto'))) {
+      return 'how-to'
+    }
     if (view.status === 'playing') {
       if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.game === 'match') {
@@ -267,6 +675,143 @@
     }
   }
 
+  function svgEl(tag, attrs) {
+    var node = document.createElementNS(SVG_NS, tag)
+    if (attrs) {
+      for (var k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+          node.setAttribute(k === 'cls' ? 'cl' + 'ass' : k, String(attrs[k]))
+        }
+      }
+    }
+    return node
+  }
+
+  function makeFallbackGameSvg(gameId, className) {
+    var svg = svgEl('svg', { viewBox: '0 0 256 256', 'aria-hidden': 'true' })
+    if (className) svg.setAttribute('cl' + 'ass', className)
+    var g = svgEl('g', { stroke: '#1A2332', 'stroke-width': '10', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+    if (gameId === 'match') {
+      var g1 = svgEl('g', { transform: 'rotate(-11 96 120)' })
+      g1.appendChild(svgEl('rect', { x: '30', y: '42', width: '122', height: '148', rx: '22', fill: '#FFF6E5' }))
+      g1.appendChild(svgEl('polygon', { points: '91,78 101,102 127,104 107,121 113,146 91,132 69,146 75,121 55,104 81,102', fill: '#FFD13B', 'stroke-width': '8' }))
+      g.appendChild(g1)
+      var g2 = svgEl('g', { transform: 'rotate(9 162 138)' })
+      g2.appendChild(svgEl('rect', { x: '100', y: '60', width: '124', height: '150', rx: '22', fill: '#FFFFFF' }))
+      g2.appendChild(svgEl('polygon', { points: '162,96 172,120 198,122 178,139 184,164 162,150 140,164 146,139 126,122 152,120', fill: '#FFD13B', 'stroke-width': '8' }))
+      g.appendChild(g2)
+      g.appendChild(svgEl('circle', { cx: '204', cy: '192', r: '34', fill: '#43C667' }))
+      g.appendChild(svgEl('path', { d: 'M188 192 L199 204 L222 178', fill: 'none', stroke: '#FFFFFF', 'stroke-width': '11' }))
+    } else if (gameId === 'draw') {
+      g.appendChild(svgEl('rect', { x: '24', y: '44', width: '174', height: '174', rx: '24', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('path', { d: 'M52 178 C54 134 94 126 106 154 C118 182 146 164 146 130 C146 98 112 86 84 100', fill: 'none', stroke: '#3BA3F8', 'stroke-width': '14' }))
+      g.appendChild(svgEl('circle', { cx: '80', cy: '102', r: '10', fill: '#EF4B4C', 'stroke-width': '6' }))
+      var pen = svgEl('g', { transform: 'rotate(38 184 108)' })
+      pen.appendChild(svgEl('rect', { x: '164', y: '28', width: '40', height: '130', rx: '8', fill: '#FFD13B' }))
+      pen.appendChild(svgEl('rect', { x: '164', y: '28', width: '40', height: '26', rx: '8', fill: '#FF9BB3' }))
+      pen.appendChild(svgEl('polygon', { points: '164,158 204,158 184,198', fill: '#F2C58D' }))
+      g.appendChild(pen)
+    } else {
+      g.appendChild(svgEl('rect', { x: '34', y: '34', width: '188', height: '188', rx: '36', fill: '#9FF3DC' }))
+      g.appendChild(svgEl('polygon', { points: '128,68 145,108 188,112 155,140 165,182 128,160 91,182 101,140 68,112 111,108', fill: '#FFD13B' }))
+    }
+    svg.appendChild(g)
+    return svg
+  }
+
+  function makeHowToDrawing(gameId) {
+    var svg = svgEl('svg', { viewBox: '0 0 360 220', cls: 'howto-svg', 'aria-hidden': 'true' })
+    var bg = svgEl('rect', { x: '8', y: '8', width: '344', height: '204', rx: '26', fill: '#122B3E', stroke: '#9FF3DC', 'stroke-width': '4' })
+    svg.appendChild(bg)
+    var g = svgEl('g', { stroke: '#1A2332', 'stroke-width': '5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+
+    if (gameId === 'splash') {
+      g.appendChild(svgEl('rect', { x: '36', y: '32', width: '288', height: '156', rx: '18', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('circle', { cx: '120', cy: '112', r: '36', fill: '#1294F0', opacity: '0.85', cls: 'howto-anim-pop' }))
+      g.appendChild(svgEl('circle', { cx: '215', cy: '108', r: '42', fill: '#C72646', opacity: '0.85', cls: 'howto-anim-pop-delay' }))
+      var crab = svgEl('g', { cls: 'howto-anim-glide' })
+      crab.appendChild(svgEl('ellipse', { cx: '165', cy: '112', rx: '26', ry: '19', fill: '#C72646' }))
+      crab.appendChild(svgEl('circle', { cx: '155', cy: '100', r: '5', fill: '#FFFFFF' }))
+      crab.appendChild(svgEl('circle', { cx: '175', cy: '100', r: '5', fill: '#FFFFFF' }))
+      g.appendChild(crab)
+    } else if (gameId === 'coconut') {
+      g.appendChild(svgEl('rect', { x: '36', y: '148', width: '288', height: '40', rx: '14', fill: '#F2C58D' }))
+      var coco = svgEl('g', { cls: 'howto-anim-drop' })
+      coco.appendChild(svgEl('circle', { cx: '180', cy: '56', r: '18', fill: '#8F4E24' }))
+      coco.appendChild(svgEl('circle', { cx: '245', cy: '44', r: '16', fill: '#FFD13B' }))
+      g.appendChild(coco)
+      var basket = svgEl('g', { cls: 'howto-anim-slide' })
+      basket.appendChild(svgEl('path', { d: 'M140 132 L220 132 L208 172 L152 172 Z', fill: '#B58E00' }))
+      g.appendChild(basket)
+    } else if (gameId === 'canoe') {
+      g.appendChild(svgEl('rect', { x: '36', y: '32', width: '288', height: '156', rx: '18', fill: '#1294F0' }))
+      g.appendChild(svgEl('path', { d: 'M56 80 Q95 66 135 80 T215 80 T295 80', fill: 'none', stroke: '#9FF3DC', 'stroke-width': '6', cls: 'howto-anim-wave' }))
+      g.appendChild(svgEl('ellipse', { cx: '255', cy: '138', rx: '34', ry: '18', fill: '#007C70' }))
+      var boat = svgEl('g', { cls: 'howto-anim-steer' })
+      boat.appendChild(svgEl('path', { d: 'M92 118 Q138 92 184 118 Q138 144 92 118 Z', fill: '#FFD13B' }))
+      g.appendChild(boat)
+    } else if (gameId === 'sumo') {
+      g.appendChild(svgEl('rect', { x: '36', y: '32', width: '288', height: '156', rx: '18', fill: '#1294F0' }))
+      g.appendChild(svgEl('circle', { cx: '180', cy: '110', r: '66', fill: '#F2C58D', cls: 'howto-anim-pulse' }))
+      var c1 = svgEl('circle', { cx: '148', cy: '110', r: '22', fill: '#C72646', cls: 'howto-anim-bump-l' })
+      var c2 = svgEl('circle', { cx: '212', cy: '110', r: '22', fill: '#7149F5', cls: 'howto-anim-bump-r' })
+      g.appendChild(c1)
+      g.appendChild(c2)
+    } else if (gameId === 'photo') {
+      g.appendChild(svgEl('rect', { x: '90', y: '32', width: '180', height: '156', rx: '20', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('rect', { x: '108', y: '48', width: '144', height: '112', rx: '12', fill: '#7CCBFF' }))
+      g.appendChild(svgEl('circle', { cx: '180', cy: '94', r: '24', fill: '#FFD13B' }))
+      g.appendChild(svgEl('path', { d: 'M122 152 Q180 110 238 152 Z', fill: '#1FA65E' }))
+      g.appendChild(svgEl('rect', { x: '108', y: '48', width: '144', height: '112', rx: '12', fill: '#153348', cls: 'howto-anim-clear' }))
+    } else if (gameId === 'year') {
+      g.appendChild(svgEl('rect', { x: '56', y: '124', width: '248', height: '16', rx: '8', fill: '#1B405A' }))
+      g.appendChild(svgEl('circle', { cx: '180', cy: '132', r: '20', fill: '#FFD13B', cls: 'howto-anim-slide' }))
+      g.appendChild(svgEl('rect', { x: '124', y: '42', width: '112', height: '62', rx: '14', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('line', { x1: '146', y1: '73', x2: '214', y2: '73', stroke: '#1294F0', 'stroke-width': '10' }))
+    } else if (gameId === 'fake') {
+      var cardA = svgEl('rect', { x: '54', y: '56', width: '76', height: '108', rx: '14', fill: '#FFFDF8', cls: 'howto-anim-bob' })
+      var cardB = svgEl('rect', { x: '142', y: '44', width: '76', height: '108', rx: '14', fill: '#9FF3DC', cls: 'howto-anim-bob-delay' })
+      var cardC = svgEl('rect', { x: '230', y: '56', width: '76', height: '108', rx: '14', fill: '#FFD13B', cls: 'howto-anim-bob' })
+      g.appendChild(cardA)
+      g.appendChild(cardB)
+      g.appendChild(cardC)
+    } else if (gameId === 'imposter') {
+      g.appendChild(svgEl('circle', { cx: '104', cy: '112', r: '30', fill: '#9FF3DC' }))
+      g.appendChild(svgEl('circle', { cx: '180', cy: '112', r: '30', fill: '#9FF3DC' }))
+      g.appendChild(svgEl('circle', { cx: '256', cy: '112', r: '30', fill: '#FFD13B', cls: 'howto-anim-bob' }))
+      g.appendChild(svgEl('path', { d: 'M248 104 Q256 92 264 104 Q264 112 256 116 L256 122', fill: 'none', stroke: '#1A2332', 'stroke-width': '6' }))
+    } else if (gameId === 'charades') {
+      var actor = svgEl('g', { cls: 'howto-anim-bob' })
+      actor.appendChild(svgEl('circle', { cx: '136', cy: '76', r: '22', fill: '#FFD13B' }))
+      actor.appendChild(svgEl('rect', { x: '114', y: '104', width: '44', height: '58', rx: '18', fill: '#9FF3DC' }))
+      g.appendChild(actor)
+      g.appendChild(svgEl('circle', { cx: '240', cy: '110', r: '42', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('line', { x1: '240', y1: '110', x2: '240', y2: '82', stroke: '#C72646', 'stroke-width': '7' }))
+      g.appendChild(svgEl('line', { x1: '240', y1: '110', x2: '264', y2: '118', stroke: '#1A2332', 'stroke-width': '7', cls: 'howto-anim-pulse' }))
+    } else if (gameId === 'likely') {
+      g.appendChild(svgEl('circle', { cx: '102', cy: '118', r: '28', fill: '#7CCBFF' }))
+      g.appendChild(svgEl('circle', { cx: '180', cy: '104', r: '34', fill: '#FFD13B', cls: 'howto-anim-bob' }))
+      g.appendChild(svgEl('circle', { cx: '258', cy: '118', r: '28', fill: '#FF99CB' }))
+      g.appendChild(svgEl('polygon', { points: '162,64 170,48 180,58 190,48 198,64', fill: '#FFD13B' }))
+    } else if (gameId === 'draw') {
+      g.appendChild(svgEl('rect', { x: '70', y: '38', width: '164', height: '144', rx: '18', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('path', { d: 'M98 144 C112 96 154 96 168 126 C180 150 202 132 208 88', fill: 'none', stroke: '#1294F0', 'stroke-width': '10' }))
+      var penG = svgEl('g', { cls: 'howto-anim-glide' })
+      penG.appendChild(svgEl('rect', { x: '220', y: '62', width: '24', height: '82', rx: '6', fill: '#FFD13B', transform: 'rotate(24 232 103)' }))
+      g.appendChild(penG)
+    } else {
+      var m1 = svgEl('rect', { x: '68', y: '52', width: '88', height: '116', rx: '16', fill: '#FFFDF8', cls: 'howto-anim-bob' })
+      var m2 = svgEl('rect', { x: '204', y: '52', width: '88', height: '116', rx: '16', fill: '#9FF3DC', cls: 'howto-anim-bob-delay' })
+      g.appendChild(m1)
+      g.appendChild(m2)
+      g.appendChild(svgEl('polygon', { points: '112,84 120,104 142,106 125,119 130,140 112,128 94,140 99,119 82,106 104,104', fill: '#FFD13B' }))
+      g.appendChild(svgEl('polygon', { points: '248,84 256,104 278,106 261,119 266,140 248,128 230,140 235,119 218,106 240,104', fill: '#FFD13B' }))
+    }
+
+    svg.appendChild(g)
+    return svg
+  }
+
   function createScreenRenderer(elements, opts) {
     var stageEl = elements.stageEl
     var screenRoot = elements.screenRoot
@@ -276,12 +821,16 @@
     var cornerQrCanvas = elements.cornerQrCanvas
     var cornerQrCode = elements.cornerQrCode
     var endGameBtn = elements.endGameBtn || null
+    var soundBtn = elements.soundBtn || (typeof document !== 'undefined' && document.getElementById ? document.getElementById('sound-toggle-btn') : null)
     var options = opts || {}
-    var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting…'
+    var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting\u2026'
     var connectingSub = options.connectingSub !== undefined ? options.connectingSub : 'Getting the game room ready'
     var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'Game over'
-    var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting a new room in a moment…'
+    var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting a new room in a moment\u2026'
     var onClosedRender = typeof options.onClosedRender === 'function' ? options.onClosedRender : null
+    var onSignal = typeof options.onSignal === 'function' ? options.onSignal : null
+    var sound = options.sound || createTvSound()
+    var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
 
     var roomInfo = null
     var currentView = null
@@ -296,6 +845,27 @@
     var preloadedKeys = {}
     var replaced = false
     var terminalMessage = null
+    var lastCountdownDigit = null
+
+    // Persistent DOM shells so live updates NEVER lose focus or press state.
+    var mountedLobby = null
+    var mountedResults = null
+    var mountedHowTo = null
+
+    // Interactive focus & action guards
+    var focusKey = null
+    var settingsOpen = false
+    var settingsReturnKey = 'action:settings'
+    var resultsChoosing = false
+    var pendingChoose = null // { id, sentAt }
+    var pendingOption = null // { game, key, value, sentAt }
+    var pendingStartStage = null // stageNumber where Start was pressed
+    var pendingContinueStage = null // stageNumber where Continue was pressed
+    var lastStartAt = -Infinity
+    var screenEnteredAt = 0
+    var statusNotice = ''
+    var statusNoticeTimer = null
+    var focusRows = [] // Array of arrays of { key, el }
 
     function nowMono() {
       return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
@@ -309,17 +879,14 @@
     }
 
     function makeCrownSvg() {
-      var ns = 'http://www.w3.org/2000/svg'
-      var svg = document.createElementNS(ns, 'svg')
-      svg.setAttribute('viewBox', '0 0 48 36')
-      svg.setAttribute('aria-hidden', 'true')
-      var path = document.createElementNS(ns, 'path')
-      path.setAttribute('d', 'M4 30 L8 10 L18 19 L24 5 L30 19 L40 10 L44 30 Z')
-      path.setAttribute('fill', '#FFD13B')
-      path.setAttribute('stroke', '#1A2332')
-      path.setAttribute('stroke-width', '3.5')
-      path.setAttribute('stroke-linejoin', 'round')
-      svg.appendChild(path)
+      var svg = svgEl('svg', { viewBox: '0 0 48 36', 'aria-hidden': 'true' })
+      svg.appendChild(svgEl('path', {
+        d: 'M4 30 L8 10 L18 19 L24 5 L30 19 L40 10 L44 30 Z',
+        fill: '#FFD13B',
+        stroke: '#1A2332',
+        'stroke-width': '3.5',
+        'stroke-linejoin': 'round'
+      }))
       return svg
     }
 
@@ -330,6 +897,31 @@
       img.alt = altText !== undefined ? altText : artLabel(key)
       img.draggable = false
       return img
+    }
+
+    function makeGameIconNode(game, className) {
+      var iconUrl = ''
+      if (game && typeof game.icon === 'string') {
+        iconUrl = safeIconSrc(game.icon)
+      } else if (game && game.id && game.id !== 'match' && game.id !== 'draw' && SAFE_KEY_RE.test(game.id)) {
+        iconUrl = '/games/' + game.id + '/icon.svg'
+      }
+      if (!iconUrl) {
+        return makeFallbackGameSvg(game ? game.id : '', className)
+      }
+      var wrap = el('span', 'wall-icon-host')
+      var img = document.createElement('img')
+      img.className = className || 'wall-tile-icon'
+      img.src = iconUrl
+      img.alt = ''
+      img.draggable = false
+      img.onerror = function () {
+        if (img.parentNode === wrap) {
+          wrap.replaceChild(makeFallbackGameSvg(game.id, className), img)
+        }
+      }
+      wrap.appendChild(img)
+      return wrap
     }
 
     function preloadArt(key) {
@@ -345,6 +937,152 @@
       while (node.firstChild) {
         node.removeChild(node.firstChild)
       }
+    }
+
+    function syncSoundButton() {
+      if (!soundBtn) return
+      var on = sound.isEnabled()
+      soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false')
+      soundBtn.setAttribute('aria-label', on ? 'TV sound on' : 'TV sound off')
+      var cls = 'sound-toggle-btn' + (on ? '' : ' is-muted') + (focusKey === 'action:sound' ? ' is-focused' : '')
+      soundBtn.className = cls
+      var lbl = soundBtn.querySelector('.sound-toggle-label')
+      if (lbl) lbl.textContent = on ? 'Sound on' : 'Sound off'
+    }
+
+    if (soundBtn) {
+      syncSoundButton()
+      soundBtn.addEventListener('click', function () {
+        sound.toggle()
+        syncSoundButton()
+      })
+    }
+
+    function flashNotice(text) {
+      statusNotice = text || ''
+      if (statusNoticeTimer) {
+        clearTimeout(statusNoticeTimer)
+        statusNoticeTimer = null
+      }
+      if (statusNotice) {
+        statusNoticeTimer = setTimeout(function () {
+          statusNoticeTimer = null
+          statusNotice = ''
+          refreshNoticeNodes()
+        }, 2800)
+      }
+      refreshNoticeNodes()
+    }
+
+    function refreshNoticeNodes() {
+      if (mountedLobby && mountedLobby.noticeEl) {
+        mountedLobby.noticeEl.textContent = statusNotice
+        mountedLobby.noticeEl.hidden = !statusNotice
+      }
+      if (mountedResults && mountedResults.noticeEl) {
+        mountedResults.noticeEl.textContent = statusNotice
+        mountedResults.noticeEl.hidden = !statusNotice
+      }
+    }
+
+    function emitSignal(signalName, meta) {
+      if (!onSignal || !signalName) return false
+      onSignal(signalName, meta || {})
+      return true
+    }
+
+    function applyFocusVisuals(moveDomFocus) {
+      syncSoundButton()
+      var foundEl = null
+      for (var r = 0; r < focusRows.length; r++) {
+        var row = focusRows[r]
+        for (var c = 0; c < row.length; c++) {
+          var item = row[c]
+          var active = item.key === focusKey
+          if (item.el && item.el.classList) {
+            if (active) {
+              item.el.classList.add('is-focused')
+              foundEl = item.el
+            } else {
+              item.el.classList.remove('is-focused')
+            }
+          }
+        }
+      }
+      if (moveDomFocus && foundEl && typeof foundEl.focus === 'function' && document.activeElement !== foundEl) {
+        try { foundEl.focus() } catch (_) {}
+      }
+      return foundEl
+    }
+
+    function findFocusCoords(key) {
+      for (var r = 0; r < focusRows.length; r++) {
+        for (var c = 0; c < focusRows[r].length; c++) {
+          if (focusRows[r][c].key === key) return { r: r, c: c }
+        }
+      }
+      return null
+    }
+
+    function ensureValidFocus(fallbackKey, moveDomFocus) {
+      if (focusKey && findFocusCoords(focusKey)) {
+        applyFocusVisuals(moveDomFocus)
+        return
+      }
+      if (fallbackKey && findFocusCoords(fallbackKey)) {
+        focusKey = fallbackKey
+      } else if (focusRows.length > 0 && focusRows[0].length > 0) {
+        focusKey = focusRows[0][0].key
+      } else {
+        focusKey = null
+      }
+      applyFocusVisuals(moveDomFocus)
+    }
+
+    function moveFocus(dir) {
+      if (!focusRows.length) return false
+      var pos = findFocusCoords(focusKey)
+      if (!pos) {
+        ensureValidFocus(null, true)
+        return true
+      }
+      var nextR = pos.r
+      var nextC = pos.c
+      if (dir === 'left') {
+        if (nextC > 0) nextC -= 1
+      } else if (dir === 'right') {
+        if (nextC < focusRows[nextR].length - 1) nextC += 1
+      } else if (dir === 'up') {
+        if (nextR > 0) {
+          nextR -= 1
+          var targetRowUp = focusRows[nextR]
+          if (pos.r > 0 && focusRows[pos.r].length > 1 && targetRowUp.length > 1) {
+            var ratioUp = pos.c / (focusRows[pos.r].length - 1)
+            nextC = Math.round(ratioUp * (targetRowUp.length - 1))
+          } else {
+            nextC = Math.min(pos.c, targetRowUp.length - 1)
+          }
+        }
+      } else if (dir === 'down') {
+        if (nextR < focusRows.length - 1) {
+          nextR += 1
+          var targetRowDown = focusRows[nextR]
+          if (focusRows[pos.r].length > 1 && targetRowDown.length > 1) {
+            var ratioDown = pos.c / (focusRows[pos.r].length - 1)
+            nextC = Math.round(ratioDown * (targetRowDown.length - 1))
+          } else {
+            nextC = Math.min(pos.c, targetRowDown.length - 1)
+          }
+        }
+      }
+      var nextItem = focusRows[nextR] && focusRows[nextR][nextC]
+      if (nextItem && nextItem.key !== focusKey) {
+        focusKey = nextItem.key
+        applyFocusVisuals(true)
+        sound.play('move')
+        return true
+      }
+      return true
     }
 
     var loadingPanels = {}
@@ -378,14 +1116,12 @@
       makeCtx: function (id) {
         return {
           el: el,
-          // art('dog') is a shared picture, art('boat.svg') one of the game's own.
           art: function (key, alt) {
             var img = makeArtImg(key, '', alt || '')
             if (/^[a-z0-9-]+(\/[a-z0-9-]+)?\.svg$/.test(key)) img.src = '/games/' + id + '/' + key
             return img
           },
           name: playerDisplayName,
-          // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
             var done = (marks && marks.done) || []
             var points = (marks && marks.points) || {}
@@ -422,14 +1158,11 @@
       panelHost.show(layout.lastChild, view.game, root.HafaPanels.panelView(view))
     }
 
-    function buildQrPanel(inviteText) {
-      var panel = el('section', 'qr-panel')
+    function buildQrPanel(inviteText, compactMode) {
+      var panel = el('section', compactMode ? 'qr-panel qr-panel-compact' : 'qr-panel')
       panel.setAttribute('aria-label', 'Join this game')
 
-      if (inviteText) {
-        panel.appendChild(el('p', 'qr-invite', inviteText))
-      }
-
+      var top = el('div', 'qr-top-row')
       var frame = el('div', 'qr-frame-lg')
       var canvas = document.createElement('canvas')
       canvas.className = 'qr-canvas-lg'
@@ -437,21 +1170,58 @@
       canvas.height = 410
       canvas.setAttribute('aria-label', 'QR code to join on your phone')
       frame.appendChild(canvas)
-      panel.appendChild(frame)
+      top.appendChild(frame)
+
+      var side = el('div', 'qr-side-info')
+      var inviteEl = el('p', 'qr-invite', inviteText || '')
+      inviteEl.hidden = !inviteText
+      side.appendChild(inviteEl)
+      var codeText = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
+      var codeEl = el('div', 'room-code-lg', codeText)
+      codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
+      side.appendChild(codeEl)
+      top.appendChild(side)
+      panel.appendChild(top)
+
+      var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
+      var addrEl = el('div', 'room-address', addrText)
+      panel.appendChild(addrEl)
+      var wifiEl = el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi')
+      panel.appendChild(wifiEl)
 
       if (roomInfo && roomInfo.qr) {
         renderQrToCanvas(canvas, roomInfo.qr)
       }
 
-      var codeText = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
-      var codeEl = el('div', 'room-code-lg', codeText)
-      codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
-      panel.appendChild(codeEl)
-
-      var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
-      panel.appendChild(el('div', 'room-address', addrText))
-      panel.appendChild(el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi'))
+      panel._refs = {
+        canvas: canvas,
+        inviteEl: inviteEl,
+        codeEl: codeEl,
+        addrEl: addrEl,
+        lastQrKey: roomInfo && roomInfo.code ? String(roomInfo.code) : ''
+      }
       return panel
+    }
+
+    function updateQrPanel(panel, inviteText, view) {
+      if (!panel || !panel._refs) return
+      var refs = panel._refs
+      refs.inviteEl.textContent = inviteText || ''
+      refs.inviteEl.hidden = !inviteText
+      var codeText = (view && view.code) || (roomInfo && roomInfo.code) || ''
+      if (refs.codeEl.textContent !== codeText) {
+        refs.codeEl.textContent = codeText
+        refs.codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
+      }
+      var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
+      if (refs.addrEl.textContent !== addrText) {
+        refs.addrEl.textContent = addrText
+      }
+      var qrKey = (roomInfo && roomInfo.qr ? String(roomInfo.code || '') + ':' + roomInfo.qr.length : '')
+      if (roomInfo && roomInfo.qr && refs.lastQrKey !== qrKey) {
+        refs.lastQrKey = qrKey
+        renderQrToCanvas(refs.canvas, roomInfo.qr)
+      }
     }
 
     function updateCornerQr(screen, view) {
@@ -464,7 +1234,8 @@
         screen === 'draw-watch' ||
         screen === 'draw-guess' ||
         screen === 'draw-reveal' ||
-        screen === 'panel'
+        screen === 'panel' ||
+        screen === 'how-to'
       ) && !isRoomFull(view) && Boolean(roomInfo && roomInfo.qr)
 
       cornerQrEl.hidden = !show
@@ -478,6 +1249,11 @@
       if (screen === 'lobby') {
         headerContext.textContent = 'Lobby'
         roundPill.hidden = true
+      } else if (screen === 'how-to') {
+        var gTitle = (view && view.title) || (view && GAME_DEFAULT_TITLES[view.game]) || 'Get ready'
+        headerContext.textContent = gTitle
+        roundPill.textContent = 'How to play'
+        roundPill.hidden = false
       } else if (screen === 'match-countdown' || screen === 'match-question' || screen === 'match-reveal') {
         headerContext.textContent = 'Picture Match-Up'
         if (view && view.questionNumber && view.totalQuestions) {
@@ -499,10 +1275,10 @@
         roundPill.textContent = view.panel.pill || ''
         roundPill.hidden = !view.panel.pill
       } else if (screen === 'results' && view.title) {
-        headerContext.textContent = view.title + ' · Results'
+        headerContext.textContent = view.title + ' \u00b7 Results'
         roundPill.hidden = true
       } else if (screen === 'results') {
-        headerContext.textContent = view && view.game === 'draw' ? 'Draw and Guess · Results' : 'Picture Match-Up · Results'
+        headerContext.textContent = view && view.game === 'draw' ? 'Draw and Guess \u00b7 Results' : 'Picture Match-Up \u00b7 Results'
         roundPill.hidden = true
       } else if (screen === 'closed' || screen === 'ended') {
         headerContext.textContent = 'Game over'
@@ -559,7 +1335,7 @@
         if (showRevealPoints && pointsMap[p.id] > 0) {
           card.appendChild(el('span', 'strip-points', '+' + pointsMap[p.id]))
         } else if (prog && prog.done) {
-          var tick = el('span', 'strip-tick', '✓')
+          var tick = el('span', 'strip-tick', '\u2713')
           tick.setAttribute('aria-label', 'Answered')
           card.appendChild(tick)
         }
@@ -617,6 +1393,10 @@
         var txt = String(secs)
         if (activeCountdownEl.textContent !== txt) {
           activeCountdownEl.textContent = txt
+          if (currentScreen === 'match-countdown' && secs !== lastCountdownDigit) {
+            lastCountdownDigit = secs
+            sound.play('tick')
+          }
         }
       }
     }
@@ -643,7 +1423,17 @@
       return null
     }
 
+    function clearPersistentShells() {
+      mountedLobby = null
+      mountedResults = null
+      mountedHowTo = null
+      settingsOpen = false
+      resultsChoosing = false
+      focusRows = []
+    }
+
     function renderCenterState(title, sub) {
+      clearPersistentShells()
       clearNode(screenRoot)
       var box = el('div', 'center-state')
       box.appendChild(el('h1', 'center-title', title))
@@ -665,67 +1455,666 @@
       renderCenterState('This game is open in another window.', 'Close this window or reload to take over.')
     }
 
-    function renderLobby(view) {
-      clearNode(screenRoot)
-      var full = isRoomFull(view)
-      var layout = el('div', full ? 'lobby-layout is-full' : 'lobby-layout')
-
-      if (!full) {
-        layout.appendChild(buildQrPanel('Scan to play'))
+    // --- TV Choosing Wall (shared by Lobby and Results "Another game") ---
+    function clearStalePending(setup) {
+      var now = nowMono()
+      if (pendingChoose && (setup.chosen === pendingChoose.id || now - pendingChoose.sentAt > PENDING_SIGNAL_TIMEOUT_MS)) {
+        pendingChoose = null
       }
-
-      var roster = el('section', 'lobby-roster')
-      roster.setAttribute('aria-label', 'Joined players')
-      var players = view.players || []
-      var count = players.length
-      var max = view.seatsMax || 8
-
-      roster.appendChild(el('h1', 'lobby-heading', full ? partyInviteCopy(view) : "Who's playing"))
-      var subText = full
-        ? 'Crown player starts the game'
-        : count === 0
-          ? 'Up to ' + max + ' players can join'
-          : count === 1
-            ? '1 of ' + max + ' players in · Crown player starts the game'
-            : count + ' of ' + max + ' players in · Crown player starts the game'
-      roster.appendChild(el('p', 'lobby-sub', subText))
-
-      if (count === 0) {
-        var empty = el('div', 'lobby-empty')
-        empty.appendChild(el('p', 'lobby-empty-title', 'Waiting for the first player'))
-        empty.appendChild(el('p', 'lobby-empty-sub', 'Point a phone camera at the QR code or type the address and code'))
-        roster.appendChild(empty)
-      } else {
-        var grid = el('div', 'lobby-grid')
-        for (var i = 0; i < players.length; i++) {
-          var p = players[i]
-          var cls = 'lobby-player'
-          if (p.isHost) cls += ' is-host'
-          if (p.away) cls += ' is-away'
-          var card = el('div', cls)
-
-          if (p.isHost) {
-            var crown = el('span', 'crown-badge')
-            crown.setAttribute('aria-label', 'Crown player')
-            crown.appendChild(makeCrownSvg())
-            card.appendChild(crown)
+      if (pendingOption) {
+        var matched = false
+        for (var i = 0; i < setup.options.length; i++) {
+          var row = setup.options[i]
+          if (row.key === pendingOption.key && row.value === pendingOption.value && setup.chosen === pendingOption.game) {
+            matched = true
+            break
           }
-
-          card.appendChild(makeArtImg(p.avatar, 'lobby-avatar', avatarLabel(p.avatar)))
-          card.appendChild(el('div', 'lobby-player-name', playerDisplayName(p)))
-          if (p.away) {
-            card.appendChild(el('div', 'away-tag', 'Away'))
-          }
-          grid.appendChild(card)
         }
-        roster.appendChild(grid)
+        if (matched || now - pendingOption.sentAt > PENDING_SIGNAL_TIMEOUT_MS) {
+          pendingOption = null
+        }
+      }
+    }
+
+    function triggerGameTileActivate(gameId) {
+      if (!currentView) return
+      var stage = currentView.stageNumber
+      var setup = normalizeTvSetup(currentView)
+      var game = null
+      for (var i = 0; i < setup.games.length; i++) {
+        if (setup.games[i].id === gameId) {
+          game = setup.games[i]
+          break
+        }
+      }
+      if (!game) return
+
+      if (setup.chosen !== game.id) {
+        // First OK picks the game (never claims chosen until server confirms!)
+        pendingChoose = { id: game.id, sentAt: nowMono() }
+        sound.play('pick')
+        emitSignal(signalForChoose(setup, game.id), {
+          kind: 'choose',
+          game: game.id,
+          stage: stage,
+          screen: currentScreen
+        })
+        syncMountedWall()
+        return
       }
 
-      layout.appendChild(roster)
+      // Already chosen: one more OK starts (if allowed)!
+      triggerStartActivate(stage)
+    }
+
+    function triggerStartActivate(capturedStage) {
+      if (!currentView) return
+      var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
+      // Protection 2: never act on a stale stage!
+      if (currentView.stageNumber !== stage) return
+      // Protection 3: ignore double-OK on the same stage while start is in flight!
+      if (pendingStartStage === stage) return
+      var setup = normalizeTvSetup(currentView)
+      var game = setup.chosenGame
+      if (!game || !game.ok) {
+        sound.play('blocked')
+        flashNotice(whyNotFullText(game, setup.connected))
+        return
+      }
+      pendingStartStage = stage
+      lastStartAt = nowMono()
+      sound.play('start')
+      emitSignal(signalForStart(setup), {
+        kind: 'start',
+        game: game.id,
+        stage: stage,
+        screen: currentScreen
+      })
+      syncMountedWall()
+      if (mountedResults && !resultsChoosing) syncMountedResults()
+    }
+
+    function triggerOptionActivate(gameId, key, value, capturedStage) {
+      if (!currentView) return
+      var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
+      if (currentView.stageNumber !== stage) return
+      var setup = normalizeTvSetup(currentView)
+      // Protection 2: a slow tap can't change a different game's option.
+      if (setup.chosen !== gameId) return
+      pendingOption = { game: gameId, key: key, value: value, sentAt: nowMono() }
+      sound.play('pick')
+      emitSignal(signalForOption(setup, gameId, key, value), {
+        kind: 'set',
+        game: gameId,
+        key: key,
+        value: value,
+        stage: stage,
+        screen: currentScreen
+      })
+      syncMountedWall()
+    }
+
+    function openSettingsOverlay(returnKey) {
+      if (!currentView) return
+      var setup = normalizeTvSetup(currentView)
+      if (!setup.options || setup.options.length === 0) return
+      settingsOpen = true
+      settingsReturnKey = returnKey || focusKey || 'action:settings'
+      var firstOpt = setup.options[0]
+      var firstVal = firstOpt ? firstOpt.value : null
+      focusKey = firstOpt && firstVal ? ('opt:' + firstOpt.key + ':' + firstVal) : 'settings:done'
+      sound.play('pick')
+      syncMountedWall()
+      applyFocusVisuals(true)
+    }
+
+    function closeSettingsOverlay() {
+      if (!settingsOpen) return false
+      settingsOpen = false
+      focusKey = settingsReturnKey || 'action:settings'
+      sound.play('move')
+      syncMountedWall()
+      ensureValidFocus('action:settings', true)
+      return true
+    }
+
+    function ensureLobbyShell() {
+      if (mountedLobby && screenRoot.contains(mountedLobby.layout)) return mountedLobby
+      clearNode(screenRoot)
+      var layout = el('div', 'tv-lobby-layout')
+
+      // Left column: QR + Who's in
+      var leftCol = el('div', 'tv-lobby-left')
+      var qrPanel = buildQrPanel('Scan to play', true)
+      leftCol.appendChild(qrPanel)
+
+      var roster = el('section', 'tv-lobby-roster')
+      roster.setAttribute('aria-label', 'Joined players')
+      var rosterHead = el('div', 'tv-roster-head')
+      var rosterTitle = el('h2', 'tv-roster-title', "Who's in")
+      var rosterCount = el('span', 'tv-roster-count', '')
+      rosterHead.appendChild(rosterTitle)
+      rosterHead.appendChild(rosterCount)
+      roster.appendChild(rosterHead)
+
+      var rosterEmpty = el('div', 'tv-roster-empty')
+      rosterEmpty.appendChild(el('p', 'tv-roster-empty-text', 'Scan the QR code to join'))
+      roster.appendChild(rosterEmpty)
+
+      var rosterGrid = el('div', 'tv-roster-grid')
+      roster.appendChild(rosterGrid)
+      leftCol.appendChild(roster)
+      layout.appendChild(leftCol)
+
+      // Right column: 3-group picture wall + Action bar
+      var rightCol = el('section', 'tv-wall-col')
+      rightCol.setAttribute('aria-label', 'Choose a game')
+
+      var wallGroupsEl = el('div', 'tv-wall-groups')
+      rightCol.appendChild(wallGroupsEl)
+
+      var actionBar = el('div', 'tv-action-bar')
+      var actionInfo = el('div', 'tv-action-info')
+      var actionTitle = el('div', 'tv-action-title', '')
+      var actionReason = el('div', 'tv-action-reason', '')
+      var noticeEl = el('div', 'tv-action-notice', '')
+      noticeEl.hidden = true
+      actionInfo.appendChild(actionTitle)
+      actionInfo.appendChild(actionReason)
+      actionInfo.appendChild(noticeEl)
+      actionBar.appendChild(actionInfo)
+
+      var actionBtns = el('div', 'tv-action-btns')
+      var startBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Start')
+      startBtn.type = 'button'
+      startBtn.setAttribute('data-focus-key', 'action:start')
+      startBtn.addEventListener('click', function () {
+        focusKey = 'action:start'
+        triggerStartActivate(startBtn._boundStage)
+      })
+
+      var settingsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Change settings')
+      settingsBtn.type = 'button'
+      settingsBtn.setAttribute('data-focus-key', 'action:settings')
+      settingsBtn.addEventListener('click', function () {
+        focusKey = 'action:settings'
+        openSettingsOverlay('action:settings')
+      })
+
+      var backResultsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Back to results')
+      backResultsBtn.type = 'button'
+      backResultsBtn.setAttribute('data-focus-key', 'action:back-results')
+      backResultsBtn.hidden = true
+      backResultsBtn.addEventListener('click', function () {
+        resultsChoosing = false
+        settingsOpen = false
+        mountedLobby = null
+        render()
+      })
+
+      actionBtns.appendChild(startBtn)
+      actionBtns.appendChild(settingsBtn)
+      actionBtns.appendChild(backResultsBtn)
+      actionBar.appendChild(actionBtns)
+      rightCol.appendChild(actionBar)
+      layout.appendChild(rightCol)
+
+      // Settings overlay (at most 3 rows, styled after games-setup-draft.html)
+      var settingsBackdrop = el('div', 'tv-settings-backdrop')
+      settingsBackdrop.setAttribute('role', 'dialog')
+      settingsBackdrop.setAttribute('aria-modal', 'true')
+      settingsBackdrop.setAttribute('aria-label', 'Game settings')
+      settingsBackdrop.hidden = true
+
+      var settingsPanel = el('div', 'tv-settings-panel')
+      var settingsTitle = el('h2', 'tv-settings-title', 'Settings')
+      var settingsRowsEl = el('div', 'tv-settings-rows')
+      var settingsFooter = el('div', 'tv-settings-footer')
+      var settingsDoneBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Done')
+      settingsDoneBtn.type = 'button'
+      settingsDoneBtn.setAttribute('data-focus-key', 'settings:done')
+      settingsDoneBtn.addEventListener('click', function () {
+        closeSettingsOverlay()
+      })
+      var settingsHint = el('span', 'tv-settings-hint', 'Arrows move \u00b7 OK chooses \u00b7 Back closes')
+      settingsFooter.appendChild(settingsDoneBtn)
+      settingsFooter.appendChild(settingsHint)
+      settingsPanel.appendChild(settingsTitle)
+      settingsPanel.appendChild(settingsRowsEl)
+      settingsPanel.appendChild(settingsFooter)
+      settingsBackdrop.appendChild(settingsPanel)
+      layout.appendChild(settingsBackdrop)
+
       screenRoot.appendChild(layout)
+
+      mountedLobby = {
+        layout: layout,
+        qrPanel: qrPanel,
+        rosterTitle: rosterTitle,
+        rosterCount: rosterCount,
+        rosterEmpty: rosterEmpty,
+        rosterGrid: rosterGrid,
+        playerNodes: {},
+        wallGroupsEl: wallGroupsEl,
+        groupSections: {},
+        tileNodes: {},
+        lastGamesSig: '',
+        actionBar: actionBar,
+        actionTitle: actionTitle,
+        actionReason: actionReason,
+        noticeEl: noticeEl,
+        startBtn: startBtn,
+        settingsBtn: settingsBtn,
+        backResultsBtn: backResultsBtn,
+        settingsBackdrop: settingsBackdrop,
+        settingsTitle: settingsTitle,
+        settingsRowsEl: settingsRowsEl,
+        settingsDoneBtn: settingsDoneBtn,
+        settingsRowNodes: {},
+        lastOptionsSig: ''
+      }
+      return mountedLobby
+    }
+
+    function syncLobbyPlayers(shell, view) {
+      var players = (view && view.players) || []
+      var count = players.length
+      var max = (view && view.seatsMax) || 8
+      var full = isRoomFull(view)
+
+      shell.layout.className = full ? 'tv-lobby-layout is-full' : 'tv-lobby-layout'
+      shell.qrPanel.hidden = full
+      if (!full) {
+        updateQrPanel(shell.qrPanel, 'Scan to play', view)
+      }
+
+      shell.rosterTitle.textContent = full ? partyInviteCopy(view) : "Who's in"
+      shell.rosterCount.textContent = count > 0 ? (count + '/' + max) : ''
+      shell.rosterEmpty.hidden = count > 0
+      shell.rosterGrid.hidden = count === 0
+
+      var keepIds = {}
+      for (var i = 0; i < players.length; i++) {
+        var p = players[i]
+        keepIds[p.id] = true
+        var entry = shell.playerNodes[p.id]
+        if (!entry) {
+          var card = el('div', 'tv-roster-chip')
+          var avatar = makeArtImg(p.avatar, 'tv-roster-avatar', avatarLabel(p.avatar))
+          var crown = el('span', 'tv-roster-crown')
+          crown.setAttribute('aria-label', 'Crown player')
+          crown.appendChild(makeCrownSvg())
+          var meta = el('div', 'tv-roster-meta')
+          var nameEl = el('div', 'tv-roster-name', '')
+          var awayEl = el('div', 'tv-roster-away', 'Away')
+          meta.appendChild(nameEl)
+          meta.appendChild(awayEl)
+          card.appendChild(avatar)
+          card.appendChild(crown)
+          card.appendChild(meta)
+          entry = { card: card, avatar: avatar, crown: crown, nameEl: nameEl, awayEl: awayEl }
+          shell.playerNodes[p.id] = entry
+        }
+        var cls = 'tv-roster-chip' + (p.isHost ? ' is-host' : '') + (p.away ? ' is-away' : '')
+        if (entry.card.className !== cls) entry.card.className = cls
+        entry.crown.hidden = !p.isHost
+        var dispName = playerDisplayName(p)
+        if (entry.nameEl.textContent !== dispName) entry.nameEl.textContent = dispName
+        entry.awayEl.hidden = !p.away
+        if (entry.card.parentNode !== shell.rosterGrid) {
+          shell.rosterGrid.appendChild(entry.card)
+        }
+      }
+      for (var oldId in shell.playerNodes) {
+        if (Object.prototype.hasOwnProperty.call(shell.playerNodes, oldId) && !keepIds[oldId]) {
+          var dead = shell.playerNodes[oldId].card
+          if (dead.parentNode) dead.parentNode.removeChild(dead)
+          delete shell.playerNodes[oldId]
+        }
+      }
+    }
+
+    function syncMountedWall() {
+      if (!mountedLobby || !currentView) return
+      var shell = mountedLobby
+      var view = currentView
+      var setup = normalizeTvSetup(view)
+      clearStalePending(setup)
+      syncLobbyPlayers(shell, view)
+
+      var groups = groupGames(setup.games)
+      var sigParts = []
+      for (var gIdx = 0; gIdx < groups.length; gIdx++) {
+        var ids = []
+        for (var j = 0; j < groups[gIdx].games.length; j++) {
+          ids.push(groups[gIdx].games[j].id)
+        }
+        sigParts.push(groups[gIdx].id + ':' + ids.join(','))
+      }
+      var gamesSig = sigParts.join('|')
+
+      // Only build wall DOM structure when the set of games changes (never on player join or pick!)
+      if (shell.lastGamesSig !== gamesSig) {
+        shell.lastGamesSig = gamesSig
+        clearNode(shell.wallGroupsEl)
+        shell.groupSections = {}
+        shell.tileNodes = {}
+        var totalGames = setup.games.length
+        shell.wallGroupsEl.className = totalGames <= 4 ? 'tv-wall-groups is-few' : 'tv-wall-groups'
+
+        for (var gi = 0; gi < groups.length; gi++) {
+          var grp = groups[gi]
+          var sec = el('div', 'tv-wall-group')
+          sec.setAttribute('data-group', grp.id)
+          sec.appendChild(el('div', 'tv-wall-group-label', grp.label))
+          var rowEl = el('div', 'tv-wall-row count-' + Math.min(grp.games.length, 5))
+          for (var ti = 0; ti < grp.games.length; ti++) {
+            var game = grp.games[ti]
+            var tile = el('button', 'tv-wall-tile')
+            tile.type = 'button'
+            tile.setAttribute('data-game-id', game.id)
+            tile.setAttribute('data-focus-key', 'game:' + game.id)
+
+            var iconBox = el('div', 'tv-wall-icon-box')
+            iconBox.appendChild(makeGameIconNode(game, 'tv-wall-icon'))
+            var reasonPill = el('span', 'tv-wall-reason', '')
+            reasonPill.hidden = true
+            iconBox.appendChild(reasonPill)
+            var chosenBadge = el('span', 'tv-wall-chosen-badge', '\u2713')
+            chosenBadge.setAttribute('aria-hidden', 'true')
+            chosenBadge.hidden = true
+            iconBox.appendChild(chosenBadge)
+            tile.appendChild(iconBox)
+
+            var titleEl = el('span', 'tv-wall-title', game.title)
+            tile.appendChild(titleEl)
+
+            ;(function (gid) {
+              tile.addEventListener('click', function () {
+                focusKey = 'game:' + gid
+                applyFocusVisuals(false)
+                triggerGameTileActivate(gid)
+              })
+            }(game.id))
+
+            rowEl.appendChild(tile)
+            shell.tileNodes[game.id] = {
+              btn: tile,
+              reasonPill: reasonPill,
+              chosenBadge: chosenBadge,
+              titleEl: titleEl
+            }
+          }
+          sec.appendChild(rowEl)
+          shell.wallGroupsEl.appendChild(sec)
+          shell.groupSections[grp.id] = sec
+        }
+      }
+
+      // Update every game tile IN PLACE (preserving DOM identity & focus!)
+      var wallFocusRows = []
+      if (soundBtn && !soundBtn.hidden) {
+        wallFocusRows.push([{ key: 'action:sound', el: soundBtn }])
+      }
+      for (var ug = 0; ug < groups.length; ug++) {
+        var rItems = []
+        for (var ut = 0; ut < groups[ug].games.length; ut++) {
+          var gm = groups[ug].games[ut]
+          var ref = shell.tileNodes[gm.id]
+          if (!ref) continue
+          var isChosen = setup.chosen === gm.id
+          var isPending = Boolean(pendingChoose && pendingChoose.id === gm.id && !isChosen)
+          var isFocused = focusKey === 'game:' + gm.id
+          var tileCls = 'tv-wall-tile' +
+            (isChosen ? ' is-chosen' : '') +
+            (!gm.ok ? ' is-unavailable' : '') +
+            (isPending ? ' is-pending' : '') +
+            (isFocused ? ' is-focused' : '')
+          if (ref.btn.className !== tileCls) ref.btn.className = tileCls
+          ref.btn.setAttribute('aria-pressed', isChosen ? 'true' : 'false')
+          ref.btn.setAttribute('aria-disabled', gm.ok ? 'false' : 'true')
+          var reasonShort = whyNotText(gm)
+          ref.reasonPill.textContent = reasonShort
+          ref.reasonPill.hidden = gm.ok || !reasonShort
+          ref.chosenBadge.hidden = !isChosen
+          if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
+          var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + (reasonShort ? ', ' + reasonShort : '')
+          ref.btn.setAttribute('aria-label', ariaLabel)
+          rItems.push({ key: 'game:' + gm.id, el: ref.btn })
+        }
+        if (rItems.length > 0) wallFocusRows.push(rItems)
+      }
+
+      // Update Action bar in place
+      var activeGame = setup.chosenGame
+      var focusedGame = null
+      if (focusKey && focusKey.indexOf('game:') === 0) {
+        var fId = focusKey.slice(5)
+        for (var fi = 0; fi < setup.games.length; fi++) {
+          if (setup.games[fi].id === fId) {
+            focusedGame = setup.games[fi]
+            break
+          }
+        }
+      }
+      var previewGame = focusedGame || activeGame
+      if (previewGame) {
+        shell.actionTitle.textContent = previewGame.title
+        var line = ''
+        if (!previewGame.ok) {
+          line = whyNotFullText(previewGame, setup.connected)
+        } else if (previewGame.id === setup.chosen) {
+          line = isTvMode ? 'Chosen \u00b7 Press OK again to start' : 'Chosen \u00b7 Crown player starts'
+        } else {
+          line = isTvMode ? 'Press OK to choose' : 'Ready to play'
+        }
+        shell.actionReason.textContent = line
+      }
+
+      var showActions = isTvMode || Boolean(onSignal)
+      shell.startBtn.hidden = !showActions
+      shell.settingsBtn.hidden = !showActions || setup.options.length === 0
+      shell.backResultsBtn.hidden = !resultsChoosing
+
+      shell.startBtn._boundStage = view.stageNumber
+      var canStartChosen = Boolean(activeGame && activeGame.ok)
+      var startingNow = pendingStartStage === view.stageNumber
+      shell.startBtn.disabled = !canStartChosen || startingNow
+      shell.startBtn.textContent = startingNow ? 'Starting\u2026' : 'Start'
+      shell.startBtn.setAttribute('aria-label', activeGame ? ('Start ' + activeGame.title) : 'Start')
+
+      var actionRow = []
+      if (!shell.startBtn.hidden) actionRow.push({ key: 'action:start', el: shell.startBtn })
+      if (!shell.settingsBtn.hidden) actionRow.push({ key: 'action:settings', el: shell.settingsBtn })
+      if (!shell.backResultsBtn.hidden) actionRow.push({ key: 'action:back-results', el: shell.backResultsBtn })
+      if (actionRow.length > 0) wallFocusRows.push(actionRow)
+
+      // Settings overlay (at most 3 rows)
+      shell.settingsBackdrop.hidden = !settingsOpen
+      if (settingsOpen) {
+        shell.settingsTitle.textContent = (activeGame ? activeGame.title + ' \u00b7 ' : '') + 'Settings'
+        var optSigParts = [setup.chosen]
+        for (var oi = 0; oi < setup.options.length; oi++) {
+          var orow = setup.options[oi]
+          var vIds = []
+          for (var vi = 0; vi < orow.values.length; vi++) vIds.push(orow.values[vi].value)
+          optSigParts.push(orow.key + '=' + vIds.join(','))
+        }
+        var optSig = optSigParts.join('|')
+        if (shell.lastOptionsSig !== optSig) {
+          shell.lastOptionsSig = optSig
+          clearNode(shell.settingsRowsEl)
+          shell.settingsRowNodes = {}
+          for (var ri = 0; ri < setup.options.length; ri++) {
+            var optRow = setup.options[ri]
+            var rowDom = el('div', 'tv-set-row')
+            rowDom.appendChild(el('span', 'tv-set-label', optRow.label))
+            var choicesDom = el('div', 'tv-set-choices')
+            shell.settingsRowNodes[optRow.key] = {}
+            for (var ci = 0; ci < optRow.values.length; ci++) {
+              var optVal = optRow.values[ci]
+              var cBtn = el('button', 'tv-set-opt', optVal.label)
+              cBtn.type = 'button'
+              cBtn.setAttribute('data-focus-key', 'opt:' + optRow.key + ':' + optVal.value)
+              ;(function (gId, oKey, oVal) {
+                cBtn.addEventListener('click', function () {
+                  focusKey = 'opt:' + oKey + ':' + oVal
+                  triggerOptionActivate(gId, oKey, oVal, cBtn._boundStage)
+                })
+              }(setup.chosen, optRow.key, optVal.value))
+              choicesDom.appendChild(cBtn)
+              shell.settingsRowNodes[optRow.key][optVal.value] = cBtn
+            }
+            rowDom.appendChild(choicesDom)
+            shell.settingsRowsEl.appendChild(rowDom)
+          }
+        }
+
+        var settingsFocusRows = []
+        for (var sri = 0; sri < setup.options.length; sri++) {
+          var sRow = setup.options[sri]
+          var sRowFocus = []
+          var mapBtns = shell.settingsRowNodes[sRow.key] || {}
+          for (var svi = 0; svi < sRow.values.length; svi++) {
+            var sVal = sRow.values[svi]
+            var sBtn = mapBtns[sVal.value]
+            if (!sBtn) continue
+            sBtn._boundStage = view.stageNumber
+            var isOn = sRow.value === sVal.value
+            var isOptPending = Boolean(
+              pendingOption &&
+              pendingOption.game === setup.chosen &&
+              pendingOption.key === sRow.key &&
+              pendingOption.value === sVal.value &&
+              !isOn
+            )
+            var sKey = 'opt:' + sRow.key + ':' + sVal.value
+            sBtn.className = 'tv-set-opt' +
+              (isOn ? ' is-on' : '') +
+              (isOptPending ? ' is-pending' : '') +
+              (focusKey === sKey ? ' is-focused' : '')
+            sBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false')
+            sRowFocus.push({ key: sKey, el: sBtn })
+          }
+          if (sRowFocus.length > 0) settingsFocusRows.push(sRowFocus)
+        }
+        settingsFocusRows.push([{ key: 'settings:done', el: shell.settingsDoneBtn }])
+        focusRows = settingsFocusRows
+        ensureValidFocus('settings:done', false)
+      } else {
+        focusRows = wallFocusRows
+        ensureValidFocus('game:' + setup.chosen, false)
+      }
+      refreshNoticeNodes()
+    }
+
+    function renderLobby(view) {
+      mountedResults = null
+      mountedHowTo = null
+      resultsChoosing = false
+      ensureLobbyShell()
+      syncMountedWall()
+    }
+
+    // --- Before each game (How-to screen, <= 15 s, goal line + 1 moving drawing) ---
+    function triggerContinueActivate(capturedStage) {
+      if (!currentView || currentScreen !== 'how-to') return
+      var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
+      // Protection 2: never fire on stale stage
+      if (currentView.stageNumber !== stage) return
+      // Protection 3: ignore double-OK right after starting from lobby/results!
+      if (nowMono() - lastStartAt < DOUBLE_TAP_GUARD_MS || nowMono() - screenEnteredAt < 180) return
+      if (pendingContinueStage === stage) return
+      pendingContinueStage = stage
+      sound.play('pick')
+      var setup = normalizeTvSetup(currentView)
+      var sig = (currentView.howTo && currentView.howTo.signal) || signalForContinue(setup)
+      emitSignal(sig, {
+        kind: 'continue',
+        game: currentView.game,
+        stage: stage,
+        screen: 'how-to'
+      })
+      if (mountedHowTo && mountedHowTo.okBtn) {
+        mountedHowTo.okBtn.disabled = true
+        mountedHowTo.okBtn.textContent = 'Starting\u2026'
+      }
+    }
+
+    function renderHowTo(view) {
+      mountedLobby = null
+      mountedResults = null
+      settingsOpen = false
+      resultsChoosing = false
+      var gameId = view.game || (view.howTo && view.howTo.game) || 'match'
+      var title = view.title || GAME_DEFAULT_TITLES[gameId] || 'Get ready'
+      var goal = gameGoalLine(gameId, view)
+      var rawDur = (view.howTo && view.howTo.durationMs) || view.durationMs || HOWTO_MAX_MS
+      var dur = Math.min(rawDur, HOWTO_MAX_MS)
+      var leftMs = typeof view.timeLeftMs === 'number' ? Math.min(view.timeLeftMs, HOWTO_MAX_MS) : dur
+
+      if (!mountedHowTo || !screenRoot.contains(mountedHowTo.layout) || mountedHowTo.gameId !== gameId) {
+        clearNode(screenRoot)
+        var layout = el('div', 'howto-layout')
+        var timerTrack = buildTimerBar()
+        var timerFill = activeTimerFill
+        layout.appendChild(timerTrack)
+
+        var card = el('div', 'howto-card')
+        var artBox = el('div', 'howto-art')
+        artBox.appendChild(makeHowToDrawing(gameId))
+        card.appendChild(artBox)
+
+        var textCol = el('div', 'howto-copy')
+        textCol.appendChild(el('div', 'howto-eyebrow', 'How to play'))
+        var titleEl = el('h1', 'howto-title', title)
+        var goalEl = el('p', 'howto-goal', goal)
+        textCol.appendChild(titleEl)
+        textCol.appendChild(goalEl)
+
+        var actions = el('div', 'howto-actions')
+        var okBtn = el('button', 'tv-cta-btn tv-cta-primary', 'OK \u00b7 Let\u2019s play')
+        okBtn.type = 'button'
+        okBtn.setAttribute('data-focus-key', 'howto:ok')
+        okBtn.addEventListener('click', function () {
+          triggerContinueActivate(okBtn._boundStage)
+        })
+        actions.appendChild(okBtn)
+        actions.appendChild(el('span', 'howto-hint', 'Crown phone or OK goes on'))
+        textCol.appendChild(actions)
+        card.appendChild(textCol)
+        layout.appendChild(card)
+        screenRoot.appendChild(layout)
+
+        mountedHowTo = {
+          layout: layout,
+          gameId: gameId,
+          timerFill: timerFill,
+          titleEl: titleEl,
+          goalEl: goalEl,
+          okBtn: okBtn
+        }
+        focusKey = 'howto:ok'
+      }
+
+      mountedHowTo.layout.className = isRoomFull(view) ? 'howto-layout is-full' : 'howto-layout'
+      mountedHowTo.titleEl.textContent = title
+      mountedHowTo.goalEl.textContent = goal
+      mountedHowTo.okBtn._boundStage = view.stageNumber
+      var waiting = pendingContinueStage === view.stageNumber
+      mountedHowTo.okBtn.disabled = waiting
+      mountedHowTo.okBtn.textContent = waiting ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play'
+      activeTimerFill = mountedHowTo.timerFill
+      setTimerSync(leftMs, dur)
+
+      focusRows = []
+      if (soundBtn && !soundBtn.hidden) focusRows.push([{ key: 'action:sound', el: soundBtn }])
+      focusRows.push([{ key: 'howto:ok', el: mountedHowTo.okBtn }])
+      ensureValidFocus('howto:ok', false)
     }
 
     function renderMatchCountdown(view) {
+      clearPersistentShells()
       clearNode(screenRoot)
       if (view.preloadKey) preloadArt(view.preloadKey)
       var layout = el('div', 'countdown-layout')
@@ -742,6 +2131,7 @@
     }
 
     function renderMatchQuestionOrReveal(view, isReveal) {
+      clearPersistentShells()
       clearNode(screenRoot)
       var full = isRoomFull(view)
       var layout = el('div', full ? 'match-layout is-full' : 'match-layout')
@@ -756,7 +2146,7 @@
         card.appendChild(makeArtImg(view.promptKey, '', artLabel(view.promptKey)))
       }
       if (isReveal) {
-        var chk = el('span', 'reveal-check', '✓')
+        var chk = el('span', 'reveal-check', '\u2713')
         chk.setAttribute('aria-label', 'Right answer')
         card.appendChild(chk)
       }
@@ -776,6 +2166,7 @@
     }
 
     function renderDrawReady(view) {
+      clearPersistentShells()
       clearNode(screenRoot)
       var full = isRoomFull(view)
       var layout = el('div', full ? 'draw-ready-layout is-full' : 'draw-ready-layout')
@@ -798,10 +2189,16 @@
     }
 
     function ensureDrawPlayShell(view) {
+      mountedLobby = null
+      mountedResults = null
+      mountedHowTo = null
+      settingsOpen = false
+      resultsChoosing = false
+      focusRows = []
+
       var turnKey = String(view.turnNumber || 1) + ':' + String(view.drawerId || '')
       var existing = screenRoot.querySelector('.draw-play-layout')
       if (existing && activeCanvas && currentTurnKey === turnKey) {
-        // Reuse existing canvas so live strokes are never wiped between draw-watch -> draw-guess -> reveal
         var full = isRoomFull(view)
         existing.className = full ? 'draw-play-layout is-full' : 'draw-play-layout'
         updateDrawSidebar(existing.querySelector('.draw-sidebar'), view)
@@ -843,7 +2240,7 @@
         ? 'Watch the drawing!'
         : view.stage === 'draw-guess'
           ? 'Guess on your phone!'
-          : (view.skipped ? 'Turn skipped' : 'The answer is…')
+          : (view.skipped ? 'Turn skipped' : 'The answer is\u2026')
       top.appendChild(el('h2', 'draw-phase-title', phaseText))
 
       var drawer = findPlayerById(view, view.drawerId)
@@ -864,7 +2261,7 @@
         pic.appendChild(makeArtImg(view.promptKey, '', artLabel(view.promptKey)))
         ansBox.appendChild(pic)
         var info = el('div', 'draw-answer-info')
-        var tag = el('span', view.skipped ? 'draw-answer-tag is-skipped' : 'draw-answer-tag', view.skipped ? (view.message || 'Skipped') : '✓ Answer')
+        var tag = el('span', view.skipped ? 'draw-answer-tag is-skipped' : 'draw-answer-tag', view.skipped ? (view.message || 'Skipped') : '\u2713 Answer')
         info.appendChild(tag)
         info.appendChild(el('div', 'draw-answer-word', view.word || artLabel(view.promptKey)))
         ansBox.appendChild(info)
@@ -893,7 +2290,7 @@
         if (view.stage === 'reveal' && pointsMap[p.id] > 0) {
           row.appendChild(el('span', 'draw-player-badge is-pts', '+' + pointsMap[p.id]))
         } else if (prog && prog.done) {
-          var tBadge = el('span', 'draw-player-badge is-tick', '✓')
+          var tBadge = el('span', 'draw-player-badge is-tick', '\u2713')
           tBadge.setAttribute('aria-label', 'Answered')
           row.appendChild(tBadge)
         }
@@ -908,47 +2305,142 @@
       }
     }
 
-    function renderResults(view) {
+    // --- TV Results (persistent shell, who won & why, everyone's place, Play again + Another game) ---
+    function ensureResultsShell() {
+      if (mountedResults && screenRoot.contains(mountedResults.layout)) return mountedResults
       clearNode(screenRoot)
-      var full = isRoomFull(view)
-      var layout = el('div', full ? 'results-layout is-full' : 'results-layout')
+      var layout = el('div', 'results-layout')
 
       var main = el('section', 'results-main')
       main.setAttribute('aria-label', 'Final scores')
-      main.appendChild(el('h1', 'results-heading', 'Results'))
-      if (full) {
-        main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
+
+      var winnerBox = el('div', 'results-winner-bar')
+      var winnerAvatars = el('div', 'results-winner-avatars')
+      var winnerCopy = el('div', 'results-winner-copy')
+      var winnerTitle = el('h1', 'results-winner-title', 'Results')
+      var winnerReason = el('p', 'results-winner-reason', '')
+      winnerCopy.appendChild(winnerTitle)
+      winnerCopy.appendChild(winnerReason)
+      winnerBox.appendChild(winnerAvatars)
+      winnerBox.appendChild(winnerCopy)
+      main.appendChild(winnerBox)
+
+      var partySub = el('p', 'results-party-sub', '')
+      partySub.hidden = true
+      main.appendChild(partySub)
+
+      var noteEl = el('p', 'results-note', '')
+      noteEl.hidden = true
+      main.appendChild(noteEl)
+
+      var list = el('div', 'standings-list')
+      main.appendChild(list)
+
+      var newcomersBox = el('div', 'results-newcomers')
+      newcomersBox.hidden = true
+      newcomersBox.appendChild(el('div', 'results-newcomers-title', 'Joined for the next round'))
+      var newcomersRow = el('div', 'results-newcomers-row')
+      newcomersBox.appendChild(newcomersRow)
+      main.appendChild(newcomersBox)
+
+      var actionsRow = el('div', 'results-actions')
+      var againBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Play again')
+      againBtn.type = 'button'
+      againBtn.setAttribute('data-focus-key', 'results:again')
+      againBtn.addEventListener('click', function () {
+        focusKey = 'results:again'
+        triggerStartActivate(againBtn._boundStage)
+      })
+      var anotherBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Another game')
+      anotherBtn.type = 'button'
+      anotherBtn.setAttribute('data-focus-key', 'results:another')
+      anotherBtn.addEventListener('click', function () {
+        resultsChoosing = true
+        mountedResults = null
+        var setup = normalizeTvSetup(currentView)
+        focusKey = 'game:' + setup.chosen
+        sound.play('pick')
+        render()
+        applyFocusVisuals(true)
+      })
+      var noticeEl = el('span', 'results-action-notice', '')
+      noticeEl.hidden = true
+      actionsRow.appendChild(againBtn)
+      actionsRow.appendChild(anotherBtn)
+      actionsRow.appendChild(noticeEl)
+      main.appendChild(actionsRow)
+
+      layout.appendChild(main)
+
+      var qrPanel = buildQrPanel('Scan to join the next round', true)
+      layout.appendChild(qrPanel)
+      screenRoot.appendChild(layout)
+
+      mountedResults = {
+        layout: layout,
+        winnerAvatars: winnerAvatars,
+        winnerTitle: winnerTitle,
+        winnerReason: winnerReason,
+        partySub: partySub,
+        noteEl: noteEl,
+        list: list,
+        newcomersBox: newcomersBox,
+        newcomersRow: newcomersRow,
+        actionsRow: actionsRow,
+        againBtn: againBtn,
+        anotherBtn: anotherBtn,
+        noticeEl: noticeEl,
+        qrPanel: qrPanel
       }
-      if (view.moment) {
-        var moment = el('div', 'results-moment')
-        for (var m = 0; m < view.moment.ids.length; m++) {
-          for (var s = 0; s < (view.standings || []).length; s++) {
-            if (view.standings[s].id === view.moment.ids[m]) {
-              moment.appendChild(makeArtImg(view.standings[s].avatar, 'results-moment-avatar', playerDisplayName(view.standings[s])))
-            }
-          }
-        }
-        moment.appendChild(el('p', 'results-moment-text', view.moment.text))
-        main.appendChild(moment)
-      }
-      if (view.endMessage) {
-        main.appendChild(el('p', 'results-note', view.endMessage))
+      return mountedResults
+    }
+
+    function syncMountedResults() {
+      if (!mountedResults || !currentView) return
+      var shell = mountedResults
+      var view = currentView
+      var full = isRoomFull(view)
+      var setup = normalizeTvSetup(view)
+
+      shell.layout.className = full ? 'results-layout is-full' : 'results-layout'
+      shell.qrPanel.hidden = full
+      if (!full) {
+        updateQrPanel(shell.qrPanel, 'Scan to join the next round', view)
       }
 
+      var win = resultsWinnerLine(view)
+      clearNode(shell.winnerAvatars)
+      var maxAvatars = Math.min(win.winners.length, 3)
+      for (var w = 0; w < maxAvatars; w++) {
+        shell.winnerAvatars.appendChild(
+          makeArtImg(win.winners[w].avatar, 'results-moment-avatar', playerDisplayName(win.winners[w]))
+        )
+      }
+      shell.winnerTitle.textContent = win.title
+      shell.winnerReason.textContent = win.reason
+      shell.winnerReason.hidden = !win.reason
+
+      shell.partySub.textContent = full ? partyInviteCopy(view) : ''
+      shell.partySub.hidden = !full
+
+      shell.noteEl.textContent = view.endMessage || ''
+      shell.noteEl.hidden = !view.endMessage
+
       var standings = view.standings || []
-      var compact = standings.length > 5
-      var list = el('div', 'standings-list')
+      var twoCol = standings.length > 4
+      shell.list.className = twoCol ? 'standings-list is-two-col' : 'standings-list'
+      clearNode(shell.list)
       if (standings.length === 0) {
         var empty = el('div', 'lobby-empty')
         empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
         empty.appendChild(el('p', 'lobby-empty-sub', 'Scan the QR code to play another round'))
-        list.appendChild(empty)
+        shell.list.appendChild(empty)
       } else {
         for (var i = 0; i < standings.length; i++) {
           var entry = standings[i]
           var cls = 'standing-row'
           if (entry.place === 1) cls += ' is-first'
-          if (compact) cls += ' is-compact'
+          if (twoCol) cls += ' is-compact'
           var row = el('div', cls)
 
           row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
@@ -960,33 +2452,157 @@
           }
           row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
           row.appendChild(el('div', 'standing-score', entry.note || String(entry.score || 0)))
-          list.appendChild(row)
+          shell.list.appendChild(row)
         }
       }
-      main.appendChild(list)
 
       var newcomers = resultsNewcomers(view)
-      if (newcomers.length > 0) {
-        var nextBox = el('div', 'results-newcomers')
-        nextBox.appendChild(el('div', 'results-newcomers-title', 'Joined for the next round'))
-        var nextRow = el('div', 'results-newcomers-row')
-        for (var n = 0; n < newcomers.length; n++) {
-          var np = newcomers[n]
-          var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
-          chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
-          chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
-          nextRow.appendChild(chip)
+      shell.newcomersBox.hidden = newcomers.length === 0
+      clearNode(shell.newcomersRow)
+      for (var n = 0; n < newcomers.length; n++) {
+        var np = newcomers[n]
+        var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
+        chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
+        chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
+        shell.newcomersRow.appendChild(chip)
+      }
+
+      var showActions = isTvMode || Boolean(onSignal)
+      shell.actionsRow.hidden = !showActions
+      shell.againBtn._boundStage = view.stageNumber
+      var canAgain = Boolean(setup.chosenGame && setup.chosenGame.ok)
+      var startingNow = pendingStartStage === view.stageNumber
+      shell.againBtn.disabled = !canAgain || startingNow
+      shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
+
+      focusRows = []
+      if (soundBtn && !soundBtn.hidden) focusRows.push([{ key: 'action:sound', el: soundBtn }])
+      if (showActions) {
+        focusRows.push([
+          { key: 'results:again', el: shell.againBtn },
+          { key: 'results:another', el: shell.anotherBtn }
+        ])
+      }
+      var expectedFocus = canAgain ? 'results:again' : 'results:another'
+      if (focusKey === 'results:again' && !canAgain) {
+        focusKey = 'results:another'
+      }
+      ensureValidFocus(expectedFocus, false)
+      refreshNoticeNodes()
+    }
+
+    function renderResults(view) {
+      mountedHowTo = null
+      if (resultsChoosing) {
+        mountedResults = null
+        ensureLobbyShell()
+        syncMountedWall()
+        return
+      }
+      mountedLobby = null
+      ensureResultsShell()
+      syncMountedResults()
+    }
+
+    function handleBack() {
+      if (settingsOpen) {
+        return closeSettingsOverlay()
+      }
+      if (currentScreen === 'results' && resultsChoosing) {
+        resultsChoosing = false
+        mountedLobby = null
+        focusKey = 'results:another'
+        sound.play('move')
+        render()
+        applyFocusVisuals(true)
+        return true
+      }
+      return false
+    }
+
+    function handleKey(e) {
+      if (!e) return false
+      var k = e.key
+      var c = e.keyCode
+      if (k === 'AudioVolumeMute' || c === 173 || k === 'm' || k === 'M') {
+        sound.toggle()
+        syncSoundButton()
+        return true
+      }
+      var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to'
+      if (!interactiveScreen) return false
+
+      if (c === 37 || k === 'ArrowLeft') return moveFocus('left')
+      if (c === 39 || k === 'ArrowRight') return moveFocus('right')
+      if (c === 38 || k === 'ArrowUp') return moveFocus('up')
+      if (c === 40 || k === 'ArrowDown') return moveFocus('down')
+      if (c === 13 || k === 'Enter') {
+        if (e.repeat) return true
+        if (!focusKey) ensureValidFocus(null, false)
+        if (focusKey === 'action:sound') {
+          sound.toggle()
+          syncSoundButton()
+          return true
         }
-        nextBox.appendChild(nextRow)
-        main.appendChild(nextBox)
+        if (currentScreen === 'how-to') {
+          triggerContinueActivate(currentView && currentView.stageNumber)
+          return true
+        }
+        if (settingsOpen) {
+          if (focusKey === 'settings:done') {
+            closeSettingsOverlay()
+            return true
+          }
+          if (focusKey && focusKey.indexOf('opt:') === 0) {
+            var parts = focusKey.split(':')
+            var setup = normalizeTvSetup(currentView)
+            triggerOptionActivate(setup.chosen, parts[1], parts.slice(2).join(':'), currentView && currentView.stageNumber)
+            return true
+          }
+          return true
+        }
+        if (currentScreen === 'results' && !resultsChoosing) {
+          if (focusKey === 'results:again') {
+            triggerStartActivate(currentView && currentView.stageNumber)
+            return true
+          }
+          if (focusKey === 'results:another') {
+            resultsChoosing = true
+            mountedResults = null
+            var resSetup = normalizeTvSetup(currentView)
+            focusKey = 'game:' + resSetup.chosen
+            sound.play('pick')
+            render()
+            applyFocusVisuals(true)
+            return true
+          }
+          return true
+        }
+        // Lobby or Results-choosing wall
+        if (focusKey && focusKey.indexOf('game:') === 0) {
+          triggerGameTileActivate(focusKey.slice(5))
+          return true
+        }
+        if (focusKey === 'action:start') {
+          triggerStartActivate(currentView && currentView.stageNumber)
+          return true
+        }
+        if (focusKey === 'action:settings') {
+          openSettingsOverlay('action:settings')
+          return true
+        }
+        if (focusKey === 'action:back-results') {
+          resultsChoosing = false
+          mountedLobby = null
+          focusKey = 'results:another'
+          sound.play('move')
+          render()
+          applyFocusVisuals(true)
+          return true
+        }
+        return true
       }
-
-      layout.appendChild(main)
-
-      if (!full) {
-        layout.appendChild(buildQrPanel('Scan to join the next round'))
-      }
-      screenRoot.appendChild(layout)
+      return false
     }
 
     function render() {
@@ -994,6 +2610,37 @@
       var prevScreen = currentScreen
       currentScreen = screen
       stageEl.setAttribute('data-screen', screen)
+
+      if (prevScreen !== screen) {
+        screenEnteredAt = nowMono()
+        lastCountdownDigit = null
+        pendingStartStage = null
+        pendingContinueStage = null
+        if (screen === 'lobby') {
+          var initSetup = normalizeTvSetup(currentView)
+          focusKey = 'game:' + initSetup.chosen
+          settingsOpen = false
+          resultsChoosing = false
+        } else if (screen === 'results') {
+          var resSetup = normalizeTvSetup(currentView)
+          var canAgain = Boolean(resSetup.chosenGame && resSetup.chosenGame.ok)
+          focusKey = canAgain ? 'results:again' : 'results:another'
+          settingsOpen = false
+          resultsChoosing = false
+          sound.play('win')
+        } else if (screen === 'how-to') {
+          focusKey = 'howto:ok'
+          settingsOpen = false
+          resultsChoosing = false
+        } else {
+          focusKey = null
+          settingsOpen = false
+          resultsChoosing = false
+          if (screen === 'match-reveal' || screen === 'draw-reveal') {
+            sound.play('reveal')
+          }
+        }
+      }
 
       activeTimerFill = null
       activeCountdownEl = null
@@ -1010,8 +2657,7 @@
 
       if (panelHost) {
         if (screen !== 'panel') panelHost.hide()
-        // The chosen game's files are ready before it starts.
-        var chosen = screen === 'lobby' || screen === 'results' ? currentView.setup && currentView.setup.settings.game : null
+        var chosen = screen === 'lobby' || screen === 'results' ? currentView && currentView.setup && (currentView.setup.chosen || (currentView.setup.settings && currentView.setup.settings.game)) : null
         if (chosen && chosen !== 'match' && chosen !== 'draw') loadPanel(chosen).catch(function () {})
       }
 
@@ -1019,6 +2665,10 @@
       updateCornerQr(screen, currentView)
       if (endGameBtn) {
         endGameBtn.hidden = (screen === 'replaced' || screen === 'ended')
+      }
+      if (soundBtn) {
+        soundBtn.hidden = (screen === 'connecting' || screen === 'closed' || screen === 'replaced' || screen === 'ended')
+        syncSoundButton()
       }
 
       if (screen === 'ended') {
@@ -1039,6 +2689,8 @@
       } else if (screen === 'lobby') {
         timerSync = null
         renderLobby(currentView)
+      } else if (screen === 'how-to') {
+        renderHowTo(currentView)
       } else if (screen === 'match-countdown') {
         renderMatchCountdown(currentView)
       } else if (screen === 'match-question') {
@@ -1050,6 +2702,7 @@
       } else if (screen === 'draw-watch' || screen === 'draw-guess' || screen === 'draw-reveal') {
         ensureDrawPlayShell(currentView)
       } else if (screen === 'panel') {
+        clearPersistentShells()
         renderPanel(currentView)
       } else if (screen === 'results') {
         timerSync = null
@@ -1086,6 +2739,20 @@
         clearDrawingModel(drawingModel, revision)
         if (activeCanvas) renderFullModel(activeCanvas, drawingModel)
       },
+      handleKey: handleKey,
+      handleBack: handleBack,
+      clearPending: function () {
+        pendingChoose = null
+        pendingOption = null
+        pendingStartStage = null
+        pendingContinueStage = null
+        if (mountedLobby) syncMountedWall()
+        if (mountedResults && !resultsChoosing) syncMountedResults()
+      },
+      getFocusKey: function () { return focusKey },
+      isSettingsOpen: function () { return settingsOpen },
+      isSoundEnabled: function () { return sound.isEnabled() },
+      toggleSound: function () { var on = sound.toggle(); syncSoundButton(); return on },
       render: render,
       getScreen: function () { return currentScreen },
       getView: function () { return currentView }
@@ -1097,11 +2764,27 @@
     LINE_WIDTH_UNITS: LINE_WIDTH_UNITS,
     SILENCE_TIMEOUT_MS: SILENCE_TIMEOUT_MS,
     RECONNECT_DELAYS: RECONNECT_DELAYS,
+    HOWTO_MAX_MS: HOWTO_MAX_MS,
+    GAME_GROUPS: GAME_GROUPS,
+    CANONICAL_GROUP_ORDER: CANONICAL_GROUP_ORDER,
+    GAME_GOALS: GAME_GOALS,
     avatarLabel: avatarLabel,
     artLabel: artLabel,
     safeArtSrc: safeArtSrc,
+    safeIconSrc: safeIconSrc,
     playerDisplayName: playerDisplayName,
     reconnectDelay: reconnectDelay,
+    gameGoalLine: gameGoalLine,
+    whyNotText: whyNotText,
+    whyNotFullText: whyNotFullText,
+    normalizeTvSetup: normalizeTvSetup,
+    groupGames: groupGames,
+    signalForChoose: signalForChoose,
+    signalForOption: signalForOption,
+    signalForStart: signalForStart,
+    signalForContinue: signalForContinue,
+    resultsWinnerLine: resultsWinnerLine,
+    createTvSound: createTvSound,
     screenForView: screenForView,
     isRoomFull: isRoomFull,
     partyInviteCopy: partyInviteCopy,
@@ -1133,6 +2816,7 @@
   var cornerQrCanvas = document.getElementById('corner-qr-canvas')
   var cornerQrCode = document.getElementById('corner-qr-code')
   var endGameBtn = document.getElementById('end-game-btn')
+  var soundBtn = document.getElementById('sound-toggle-btn')
   var endModal = document.getElementById('end-modal')
   var modalKeepBtn = document.getElementById('modal-keep-btn')
   var modalEndBtn = document.getElementById('modal-end-btn')
@@ -1148,7 +2832,6 @@
   var controlsTimer = null
   var modalTimer = null
 
-  // --- Party "End game" control & confirmation ---
   function showControlsTemporarily() {
     stageEl.className = 'stage controls-visible'
     if (controlsTimer) clearTimeout(controlsTimer)
@@ -1198,7 +2881,8 @@
     cornerQrEl: cornerQrEl,
     cornerQrCanvas: cornerQrCanvas,
     cornerQrCode: cornerQrCode,
-    endGameBtn: endGameBtn
+    endGameBtn: endGameBtn,
+    soundBtn: soundBtn
   }, {
     onClosedRender: closeEndModal
   })
@@ -1213,10 +2897,13 @@
   document.addEventListener('keydown', function (ev) {
     if (!endModal.hidden && ev.key === 'Escape') {
       closeEndModal()
+      return
+    }
+    if (endModal.hidden && (ev.key === 'm' || ev.key === 'M' || ev.key === 'AudioVolumeMute' || ev.keyCode === 173)) {
+      renderer.handleKey(ev)
     }
   })
 
-  // --- SSE stream + 9s silence watchdog + 1, 2, 4s reconnect ---
   function setReconnecting(on) {
     if (!reconnectBanner) return
     reconnectBanner.hidden = !on

@@ -85,6 +85,7 @@
   var cornerQrEl = document.getElementById('corner-qr')
   var cornerQrCanvas = document.getElementById('corner-qr-canvas')
   var cornerQrCode = document.getElementById('corner-qr-code')
+  var soundBtn = document.getElementById('sound-toggle-btn')
   var endModal = document.getElementById('end-modal')
   var modalKeepBtn = document.getElementById('modal-keep-btn')
   var modalEndBtn = document.getElementById('modal-end-btn')
@@ -102,6 +103,7 @@
   var moved = false
   var held = false
   var pendingEndGame = false
+  var pendingSignal = null
   var immediatePulse = false
   var streamKey = null
   var stream = null
@@ -138,6 +140,41 @@
     }, MODAL_AUTO_CLOSE_MS)
   }
 
+  function queueTvSignal(signalName, meta) {
+    if (ended || closing || !active || typeof signalName !== 'string' || !signalName) return
+    pendingSignal = {
+      name: signalName,
+      stage: meta && typeof meta.stage === 'number' ? meta.stage : null,
+      screen: meta && typeof meta.screen === 'string' ? meta.screen : null
+    }
+    if (!sending) {
+      flushPendingSignal()
+    }
+  }
+
+  function flushPendingSignal() {
+    if (!pendingSignal || ended || closing || !active || sending) return false
+    var next = pendingSignal
+    pendingSignal = null
+    // Protection 2: never send a queued TV signal after the screen or stage has already changed!
+    var curView = renderer.getView()
+    var curScreen = renderer.getScreen()
+    if (next.screen && curScreen !== next.screen) {
+      if (renderer.clearPending) renderer.clearPending()
+      return false
+    }
+    if (next.stage !== null && (!curView || curView.stageNumber !== next.stage)) {
+      if (renderer.clearPending) renderer.clearPending()
+      return false
+    }
+    if (pulseTimer) {
+      clearTimeout(pulseTimer)
+      pulseTimer = null
+    }
+    sendSigned(next.name)
+    return true
+  }
+
   var renderer = root.HafaGameScreen.createScreenRenderer({
     stageEl: stageEl,
     screenRoot: screenRoot,
@@ -145,13 +182,15 @@
     roundPill: roundPill,
     cornerQrEl: cornerQrEl,
     cornerQrCanvas: cornerQrCanvas,
-    cornerQrCode: cornerQrCode
+    cornerQrCode: cornerQrCode,
+    soundBtn: soundBtn
   }, {
     connectingTitle: 'Starting…',
     connectingSub: '',
     closedTitle: 'Game over',
     closedSub: 'Returning to Hafa TV…',
-    onClosedRender: closeEndModal
+    onClosedRender: closeEndModal,
+    onSignal: queueTvSignal
   })
 
   function closeStream() {
@@ -186,6 +225,7 @@
     ended = true
     closing = true
     pendingEndGame = false
+    pendingSignal = null
     immediatePulse = false
     pair = null
     session = null
@@ -394,6 +434,9 @@
       sendSigned(END_GAME_SIGNAL)
       return
     }
+    if (flushPendingSignal()) {
+      return
+    }
     if (immediatePulse) {
       immediatePulse = false
       sendSigned('pulse')
@@ -503,7 +546,7 @@
       moved = true
       if (modalOpen) {
         closeEndModal()
-      } else {
+      } else if (!renderer.handleBack || !renderer.handleBack()) {
         openEndModal()
       }
       return
@@ -541,11 +584,31 @@
       return
     }
     if (active && !closing) {
-      if (isArrowKey(e) || isEnterKey(e)) {
+      if (isEnterKey(e)) {
         e.preventDefault()
         e.stopImmediatePropagation()
         moved = true
-      } else if (e.key && e.key.length === 1) {
+        if (!held && !e.repeat) {
+          held = true
+          if (renderer.handleKey) renderer.handleKey(e)
+        }
+        return
+      }
+      if (isArrowKey(e)) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        moved = true
+        if (renderer.handleKey) renderer.handleKey(e)
+        return
+      }
+      if (e.key === 'AudioVolumeMute' || e.keyCode === 173) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        moved = true
+        if (renderer.handleKey) renderer.handleKey(e)
+        return
+      }
+      if (e.key && e.key.length === 1) {
         moved = true
       }
     }
