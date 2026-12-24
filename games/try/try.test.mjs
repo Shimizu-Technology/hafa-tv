@@ -667,6 +667,9 @@ test('joining branches stops at a collision and names both, and a decided one mu
       assert.equal(git('show', `${joined.head}:b.js`), 'let x')
     }
     assert.throws(() => joinBranches(list, { cwd, settled: { [exact]: { text: 'two(\n' } } }), /a\.js doesn't parse/)
+    // What is in there already isn't merged again, so a branch others stand on only grows.
+    const first = joinBranches(list, { cwd, settled: { [exact]: { keep: 'both' } } }).head
+    assert.equal(joinBranches([[first, 'There'], ...list], { cwd, settled: {} }).head, first)
     // One more word on either side, and the decision doesn't count any more.
     git('switch', '-q', 'one')
     write('start()\nsomething(other)\nend()\n')
