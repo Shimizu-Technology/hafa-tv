@@ -2164,12 +2164,15 @@ export function tvScreen({
   function applySettings(data) {
     view.offline = false
     forgetOldLines(data)
+    // The same speed is no choice any more, unless it is only the old one: a save is still
+    // on its way, or this reply was made before the speed we already know.
+    const speedSettled = !view.busySpeed && !(view.data?.secondsVersion > data.secondsVersion)
     view.data = data
     if (typeof data.serverTime === 'number') {
       view.serverTime = data.serverTime
       view.fetchedAt = performance.now()
     }
-    if (view.speedDraft === data.seconds) {
+    if (speedSettled && view.speedDraft === data.seconds) {
       view.speedDraft = null
       saveDraft(draftSpeedKey, null)
     }
@@ -2307,6 +2310,7 @@ export function tvScreen({
       })
       if (!view.active) return
       view.pendingSpeed = { version: result.secondsVersion }
+      view.busySpeed = false // Its own reply settles it.
       applySaved(result)
     } catch (error) {
       if (!view.active) return
@@ -2315,6 +2319,7 @@ export function tvScreen({
         return
       }
       if (error.status === 409 && error.current) {
+        view.busySpeed = false
         applySaved(error.current)
         const currentSpeed = error.current.seconds
         setInline(speedError, typeof currentSpeed !== 'number'
