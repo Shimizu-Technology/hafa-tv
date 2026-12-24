@@ -100,6 +100,8 @@ function within(ms, work) {
  *                  the list is noticed after at most `every` plus `timeout`.
  *
  * Names and years are answers. They must not reach a phone, the TV or a log before the reveal.
+ * The same goes for step 4, the sharp picture, in a game that starts with a blur. This reader gives
+ * any step to the game server, so that server must refuse step 4 until the reveal.
  */
 export function createGamePhotosReader({
   dir, ownerUid, groupGid, now = Date.now, every = 2_000, timeout = 3_000, read = readSharedFile
