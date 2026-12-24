@@ -7,7 +7,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -15,7 +14,7 @@ import {
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createConnection } from 'node:net'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -28,6 +27,7 @@ import { loadContent } from './content.mjs'
 import { COOKIE_NAME, GAME_SECURITY_HEADERS } from './http.mjs'
 import { SAMPLES_DIR } from './modules.mjs'
 import { startGames } from './server.mjs'
+import { openBrowser } from './test-browser.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 const exec = promisify(execFile)
@@ -988,37 +988,12 @@ test('walls: player and control cookies on each other routes are rejected', asyn
   assert.equal((await controlClient.send('/api/invites', { method: 'POST', cookie: playerCookie, body: { role: 'owner' } })).status, 403)
 })
 
-function findChromium() {
-  const cacheDirs = [
-    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
-    join(homedir(), '.cache', 'ms-playwright'),
-  ]
-  for (const dir of cacheDirs) {
-    if (!existsSync(dir)) continue
-    const entries = readdirSync(dir).filter(n => n.startsWith('chromium_headless_shell-') || n.startsWith('chromium-')).sort().reverse()
-    for (const entry of entries) {
-      const candidates = [
-        join(dir, entry, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-        join(dir, entry, 'chrome-linux', 'chrome'),
-      ]
-      for (const c of candidates) {
-        if (existsSync(c)) return c
-      }
-    }
-  }
-  for (const bin of ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']) {
-    if (existsSync(bin)) return bin
-  }
-  return null
-}
-
-test('real browser signed in to control page sends no control cookie to games host and cannot read or change control host', { timeout: 25_000 }, async t => {
-  const chromium = findChromium()
-  if (!chromium) {
-    t.skip('Chromium binary not available in this environment')
+test('real browser signed in to control page sends no control cookie to games host and cannot read or change control host', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t, {
+    args: ['--ignore-certificate-errors', '--host-resolver-rules=MAP control.example.test 127.0.0.1, MAP games.example.test 127.0.0.1'],
+  })
+  if (!browser) {
+    t.skip('no Chrome here')
     return
   }
 
@@ -1053,89 +1028,22 @@ test('real browser signed in to control page sends no control cookie to games ho
   // Intercept guest requests at the HTTP layer via a small wrapper or inspect via cookies on a separate listener?
   // Better: attach a tiny passive listener on the games guest request? Actually we can inspect via a
   // probe on gamesPublic + verifying document.cookie and CDP Network.getAllCookies!
-  const userDataDir = join(root, `chrome-profile-${++fixtureSeq}`)
-  mkdirSync(userDataDir)
-  const browser = spawn(chromium, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP control.example.test 127.0.0.1, MAP games.example.test 127.0.0.1',
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const browserExited = once(browser, 'exit')
-  t.after(async () => {
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
-    await browserExited
-  })
-
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = ''
-    const timer = setTimeout(() => reject(new Error(`Chromium startup timeout: ${stderr}`)), 10_000)
-    browser.stderr.on('data', chunk => {
-      stderr += chunk.toString('utf8')
-      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
-      if (match) {
-        clearTimeout(timer)
-        resolve(match[1])
-      }
-    })
-    browser.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`Chromium exited early (${code}): ${stderr}`))
-    })
-  })
-
-  const debugPort = new URL(wsUrl).port
-  const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`)
-  const targets = await targetsRes.json()
-  const pageTarget = targets.find(entry => entry.type === 'page')
-  assert.ok(pageTarget?.webSocketDebuggerUrl)
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
-  await once(ws, 'open')
-  t.after(() => ws.close())
-
-  let msgId = 0
-  const pending = new Map()
   const networkRequests = []
-  ws.addEventListener('message', event => {
-    const msg = JSON.parse(String(event.data))
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id)
-      pending.delete(msg.id)
-      if (msg.error) reject(new Error(msg.error.message))
-      else resolve(msg.result)
-    } else if (msg.method === 'Network.requestWillBeSentExtraInfo') {
-      networkRequests.push(msg.params)
-    }
+  browser.on(({ method, params }) => {
+    if (method === 'Network.requestWillBeSentExtraInfo') networkRequests.push(params)
   })
-
-  function cdp(method, params = {}) {
-    const id = ++msgId
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject })
-      ws.send(JSON.stringify({ id, method, params }))
-    })
-  }
-
-  async function evaluate(expression) {
-    const res = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-    if (res.exceptionDetails) throw new Error(res.exceptionDetails.text)
-    return res.result.value
-  }
-
-  await cdp('Page.enable')
-  await cdp('Network.enable')
-  await cdp('Runtime.enable')
+  const page = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
+  const evaluate = page.run
+  await page.send('Network.enable')
 
   // 1. Navigate to control host and sign in as an approved owner inside the real browser.
   const invite = await adminCommand(control.socket, ['first-owner'])
   const secret = new URL(invite.data.link).hash.slice(1)
-  await cdp('Page.navigate', { url: `${control.origin}/` })
-  await delay(400)
+  const open = async origin => {
+    await page.send('Page.navigate', { url: `${origin}/` })
+    await page.until(`location.origin === '${origin}' && document.readyState === 'complete'`)
+  }
+  await open(control.origin)
   const joinCode = await evaluate(`(async () => {
     await fetch('/api/join-cookie', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const r = await fetch('/api/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: ${JSON.stringify(secret)}, name: 'Browser owner' }) });
@@ -1154,8 +1062,7 @@ test('real browser signed in to control page sends no control cookie to games ho
 
   // 2. Navigate to games host in the SAME browser context (same-site sibling host: *.example.test).
   networkRequests.length = 0
-  await cdp('Page.navigate', { url: `${games.origin}/` })
-  await delay(400)
+  await open(games.origin)
   const gameResult = await evaluate(`(async () => {
     const s = await fetch('/api/session', { method: 'POST' });
     const session = await s.json();
@@ -1201,8 +1108,7 @@ test('real browser signed in to control page sends no control cookie to games ho
   assert.ok(seenGameCookies.length > 0, 'expected to inspect requests to games.example.test')
 
   // Verify zero invites were created on the control server by the game script!
-  await cdp('Page.navigate', { url: `${control.origin}/` })
-  await delay(300)
+  await open(control.origin)
   const afterOverview = await evaluate(`(async () => (await fetch('/api/devices')).json())()`)
   assert.equal(afterOverview.invites.length, 0)
   assert.equal(afterOverview.devices.length, 1)

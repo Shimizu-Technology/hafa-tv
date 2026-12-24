@@ -1231,6 +1231,46 @@ test('control socket: the results come in the order of their places, also when p
   assert.deepEqual(rows(await call('/state')), [['p3', 1, 0], ['p2', 2, 1], ['p1', 4, 9], ['p4', null, 5], ['p6', null, 0]])
 })
 
+test('control socket: places by points, Remove in the results, and a game without points', async t => {
+  const byPoints = { ...sample, rules: { ...sample.rules,
+    start: () => ({ state: { over: false }, points: { p1: 3, p2: 9, p3: 3 }, used: ['secret-id'] }),
+    deadline: () => null,
+    seat: state => ({ state }),
+    skip: () => ({ state: { over: true } }),
+    tv: () => ({}),
+    phone: () => ({}),
+    finished: ({ over }) => (over ? { moment: { text: 'Most coconuts' } } : null),
+  } }
+  const play = async module => {
+    const link = await openLink(t, { players: 4, modules: [module] })
+    await link.call('/choose', { game: 'sample-secret' })
+    const started = await link.call('/start', { game: 'sample-secret', room: 'room-1', stage: 1 })
+    assert.equal(started.data.room.status, 'playing')
+    assert.doesNotMatch(JSON.stringify(started.data), /used|secret-id/)
+    const over = await link.call('/skip', { room: 'room-1', stage: link.state().stageNumber })
+    return { ...link, started, over }
+  }
+  const rows = ({ data }) => data.room.players.map(({ id, place, score }) => [id, place, score])
+
+  const { over, call, room } = await play(byPoints)
+  assert.deepEqual(rows(over), [['p2', 1, 9], ['p1', 2, 3], ['p3', 2, 3], ['p4', 4, 0]])
+  const removed = await call('/remove', { room: 'room-1', playerId: 'p1' })
+  assert.deepEqual(rows(removed), [['p2', 1, 9], ['p3', 2, 3], ['p4', 4, 0]])
+  const tv = room().view({ role: 'tv' })
+  assert.deepEqual(tv.standings.map(({ id, place }) => [id, place]), [['p2', 1], ['p3', 2], ['p4', 4]])
+  assert.deepEqual(tv.players.map(({ id }) => id), ['p2', 'p3', 'p4'])
+
+  // The same fields, with null for every score and place, in the order people sit.
+  const quiet = await play({
+    ...byPoints,
+    manifest: { ...sample.manifest, points: false },
+    rules: { ...byPoints.rules, start: () => ({ state: { over: false } }) },
+  })
+  const seated = [1, 2, 3, 4].map(n => [`p${n}`, null, null])
+  assert.deepEqual([rows(quiet.started), rows(quiet.over)], [seated, seated])
+  assert.deepEqual(Object.keys(quiet.over.data.room.players[0]), Object.keys(over.data.room.players[0]))
+})
+
 test('the largest answer, TV view and phone view there can be, with 12 new games beside the older two', () => {
   const wide = '\u{1F965}'
   const values = Array.from({ length: 4 }, (_, i) => ({ value: `${'v'.repeat(14)}-${i}`, label: wide.repeat(20) }))

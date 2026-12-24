@@ -31,7 +31,7 @@ function makeTls(dir) {
   chmodSync(dir, 0o750)
 }
 
-export async function until(check, what, timeoutMs = 10_000) {
+export async function until(check, what, timeoutMs = 30_000) { // Only against hanging.
   for (const end = Date.now() + timeoutMs; Date.now() < end; await delay(15)) if (check()) return
   throw new Error(`Waited for ${what}`)
 }

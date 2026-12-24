@@ -13,4 +13,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test
+      # The long one plays both games in four browser pages and times them, so nothing else runs beside it.
+      - run: node --test --test-skip-pattern="real HTTPS game server"
+      - run: node --test games/fixture-server.test.mjs

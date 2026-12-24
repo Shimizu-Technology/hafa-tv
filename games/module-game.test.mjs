@@ -41,10 +41,10 @@ function next(state, seats, now) {
 
 const manifestOf = (id, min = 1) => ({ id, title: 'Sides', players: { min, max: 8 }, options: [], needs: [] })
 
-function table({ rules = {}, players = 3, min = 1, onProblem, now = 1_000, used } = {}) {
+function table({ rules = {}, players = 3, min = 1, manifest = {}, others = [], onProblem, now = 1_000, used } = {}) {
   const room = createRoom({
     now, random: mulberry32(7), packs: [makeKidsPack()], onProblem, used,
-    modules: [{ manifest: manifestOf('sides', min), rules: { ...sides, ...rules }, data: {} }],
+    modules: [{ manifest: { ...manifestOf('sides', min), ...manifest }, rules: { ...sides, ...rules }, data: {} }, ...others],
   })
   const { code } = room.getState()
   const run = command => room.dispatch(command, now)
@@ -53,7 +53,7 @@ function table({ rules = {}, players = 3, min = 1, onProblem, now = 1_000, used 
   for (let n = 1; n <= players; n++) assert.ok(join(n).ok)
   return {
     room, run, stage, join,
-    start: () => run({ type: 'start-game', tokenHash: 't1', game: 'sides', stage: stage() }),
+    start: (game = 'sides') => run({ type: 'start-game', tokenHash: 't1', game, stage: stage() }),
     act: (n, action, fields = {}, at = stage()) => run({ type: 'act', tokenHash: `t${n}`, stage: at, action, fields }),
     wait: ms => { now += ms; return run({ type: 'tick' }) },
     phone: n => room.view({ role: 'player', tokenHash: `t${n}` }, now),
@@ -236,6 +236,82 @@ test('too few players end the game kindly: at once when they left, after a while
   assert.deepEqual([u.tv().endReason, u.tv().standings.map(s => s.score)], ['too-few-players', [2]])
 })
 
+test('with too few players left, the game says itself how it ended so far', () => {
+  const asked = []
+  const rules = {
+    deadline: () => null,
+    finished(state, { seats, early }) {
+      asked.push([early, seats.map(({ id }) => id)])
+      return early ? { moment: { text: 'So far, so good' }, standings: [{ id: 'p2', place: 1, note: 'Quick' }, { id: 'p3', place: 1 }] } : null
+    },
+  }
+  const ending = t => {
+    const { endReason, endMessage, moment, standings } = t.tv()
+    assert.deepEqual([endReason, endMessage, moment.text], ['too-few-players', 'Sides needs 2 players.', 'So far, so good'])
+    return [moment.ids, standings.map(({ id, place, score, note }) => [id, place, score, note])]
+  }
+  const left = playing({ players: 2, min: 2, rules })
+  left.act(1, 'side', { side: 'left' })
+  assert.ok(asked.every(([early]) => early === false))
+  left.run({ type: 'leave', tokenHash: 't1' })
+  assert.deepEqual(asked.at(-1), [true, ['p2']])
+  assert.deepEqual(ending(left), [['p2'], [['p2', 1, 0, 'Quick']]]) // Never someone who has left.
+
+  const away = playing({ players: 2, min: 2, rules })
+  away.act(1, 'side', { side: 'left' })
+  away.run({ type: 'disconnect', tokenHash: 't2' })
+  away.wait(10_000)
+  away.wait(SHORT_OF_PLAYERS_MS)
+  assert.deepEqual(asked.at(-1), [true, ['p1', 'p2']])
+  assert.deepEqual(ending(away), [['p2'], [['p2', 1, 0, 'Quick'], ['p1', null, 2, undefined]]])
+})
+
+test('a game whose early ending breaks shows the points so far', () => {
+  const problems = []
+  const rules = { finished: (state, { early }) => { if (early) throw new Error('oops'); return null } }
+  const t = playing({ players: 2, min: 2, rules, onProblem: (id, error) => problems.push(error.message) })
+  t.act(1, 'side', { side: 'left' })
+  assert.ok(t.run({ type: 'leave', tokenHash: 't2' }).ok)
+  assert.deepEqual([problems, t.room.getState().players.length, t.tv().stage], [['oops'], 1, 'results'])
+  assert.deepEqual(t.tv().standings.map(({ id, place, score }) => [id, place, score]), [['p1', 1, 2], ['p2', 2, 0]])
+  assert.throws(() => playing({ players: 2, min: 2, rules }).run({ type: 'leave', tokenHash: 't2' }), /oops/)
+})
+
+test('a game without points sends no score and no place, and shows the notes in the order people sit', () => {
+  const act = (...args) => { const { points, ...result } = sides.act(...args); return result }
+  const notes = [{ id: 'p3', note: 'Snack Hider' }, { id: 'p1', note: 'Late again' }]
+  const finished = (state, { early }) => (early || state.q > 1 ? { moment: { text: 'The family has spoken' }, standings: notes } : null)
+  const manifest = { points: false }
+  const t = playing({ manifest, rules: { act, finished } })
+  const nothing = () => {
+    const views = [t.tv(), t.phone(1), t.phone(2)]
+    assert.doesNotMatch(JSON.stringify(views), /"(score|place|ownPlace)":[^n]/)
+    assert.deepEqual(views.map(view => (view.players ?? []).map(({ score }) => score)), [[null, null, null], [null, null, null], views[2].players ? [null, null, null] : []])
+    assert.deepEqual([views[1].you.score, views[2].you.score], [null, null])
+  }
+  nothing()
+  t.wait(10_000)
+  assert.equal(t.tv().stage, 'results')
+  nothing()
+  const rows = ({ standings }) => standings.map(({ id, place, score, note }) => [id, place, score, note])
+  const seated = [['p1', null, null, 'Late again'], ['p2', null, null, undefined], ['p3', null, null, 'Snack Hider']]
+  assert.deepEqual([rows(t.tv()), rows(t.phone(2))], [seated, seated])
+  assert.deepEqual([t.tv().moment.ids, t.phone(1).score, t.phone(1).ownPlace], [[], null, null])
+
+  // Without notes, and after the next game with points, too.
+  const u = playing({ manifest, rules: { act, finished: state => (state.q > 1 ? { moment: { text: 'Over' } } : null) }, others: [{ manifest: manifestOf('more'), rules: sides, data: {} }] })
+  u.wait(10_000)
+  assert.deepEqual(rows(u.tv()), [1, 2, 3].map(n => [`p${n}`, null, null, undefined]))
+  assert.ok(u.start('more').ok)
+  u.act(1, 'side', { side: 'left' })
+  assert.deepEqual(u.tv().players.map(({ score }) => score), [2, 0, 0])
+
+  // Points and places are mistakes there.
+  assert.throws(() => playing({ manifest }).act(1, 'side', { side: 'left' }), /no points/)
+  const placed = { finished: state => (state.q > 1 ? { moment: { text: 'Over' }, standings: [{ id: 'p1', place: 1 }] } : null) }
+  assert.throws(() => playing({ manifest, rules: placed }).wait(10_000), /no places/)
+})
+
 test('the standings are fixed at the results, except for someone who is removed', () => {
   const t = playing({ players: 3 })
   t.act(2, 'side', { side: 'left' })
@@ -338,6 +414,35 @@ test('a game remembers what it used, in the next room too, and no screen hears o
   const many = Array.from({ length: MAX_USED + 5 }, (_, i) => `q${i}`)
   const u = playing({ rules: { start: more => ({ ...sides.start(more), used: many }) } })
   assert.deepEqual(u.room.getState().used.sides.ids, many.slice(5))
+})
+
+test('two games keep what they used apart, and using nothing changes nothing', () => {
+  const given = []
+  const using = (name, ids) => ({ ...sides, start: more => {
+    given.push([name, more.used, Object.isFrozen(more.used)])
+    return { ...sides.start(more), used: ids[given.length - 1] }
+  } })
+  const ids = [['s1'], ['m1'], ['s2'], [], undefined]
+  const t = table({ rules: using('sides', ids), others: [{ manifest: manifestOf('more'), rules: using('more', ids), data: {} }] })
+  const play = game => {
+    const started = t.start(game)
+    assert.deepEqual(Object.keys(started.reply).sort(), ['game', 'stage', 'stageNumber']) // Not what it used.
+    while (t.tv().stage === 'playing') t.wait(10_000)
+    return t.room.getState().used
+  }
+  const first = play('sides')
+  assert.deepEqual(play('more').sides, first.sides)
+  const before = play('sides')
+  assert.deepEqual([before.sides.ids, before.more.ids], [['s1', 's2'], ['m1']])
+  // An empty list doesn't start the 12 hours again.
+  assert.deepEqual(play('more'), before)
+  play('sides')
+  assert.deepEqual(given, [
+    ['sides', [], true], ['more', [], true], ['sides', ['s1'], true], ['more', ['m1'], true], ['sides', ['s1', 's2'], true],
+  ])
+  for (const bad of [[''], ['x'.repeat(41)], [7], 'q1']) {
+    assert.throws(() => playing({ rules: { start: more => ({ ...sides.start(more), used: bad }) } }), /used must list ids/)
+  }
 })
 
 test('standings that name a player twice are refused', () => {
