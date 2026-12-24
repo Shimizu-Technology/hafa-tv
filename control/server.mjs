@@ -1,6 +1,6 @@
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import { once } from 'node:events'
-import { constants, openSync, fstatSync, lstatSync, readFileSync, closeSync, mkdirSync, unlinkSync } from 'node:fs'
+import { constants, openSync, fstatSync, lstatSync, readdirSync, readFileSync, closeSync, mkdirSync, unlinkSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join, isAbsolute } from 'node:path'
@@ -10,8 +10,11 @@ import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { controlHTTP } from './http.mjs'
+import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
+import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
+import { readDecidedLists, reviewStore } from './review.mjs'
 import { settingsStore } from './settings.mjs'
 import { photoUploads } from './uploads.mjs'
 
@@ -49,6 +52,40 @@ function verifyState(state) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
+  }
+}
+
+function validateImmichConfig(config) {
+  if (config.immichFrom !== undefined) {
+    try { parseStartDate(config.immichFrom) } catch {
+      throw new StartupError('invalid-immich-start')
+    }
+  }
+  if (config.immichAddress !== undefined) {
+    try { parseAddress(config.immichAddress) } catch {
+      throw new StartupError('invalid-immich-address')
+    }
+    if (config.immichFrom === undefined) throw new StartupError('invalid-immich-start')
+    return { address: config.immichAddress, start: config.immichFrom }
+  }
+  return null
+}
+
+// An unusable key file is never used, but it must not stop photos and TV control from working.
+function readImmichKey(state, report) {
+  let fd
+  try {
+    fd = openSync(join(state, 'immich-key'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.uid !== uid() || mode(stat) !== 0o600 || stat.nlink !== 1 || stat.size > 4096) {
+      throw Error('invalid-immich-key-file')
+    }
+    return parseKey(readFileSync(fd, 'utf8').replace(/\r?\n$/, ''))
+  } catch (error) {
+    if (error.code !== 'ENOENT') report('controlImmichKeyIgnored')
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -117,16 +154,18 @@ function closeServer(server, sockets) {
 
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
-  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
+  reviewClock, reviewCheckpoint, immichLimits
 } = {}) {
   const path = socketPath(config.state)
+  const immichConfig = validateImmichConfig(config)
   const initial = config.private ? null : address(config.interface)
   let origin = authority(config.name, config.port)
   const getOrigin = () => origin
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, review, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -135,9 +174,8 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), admin?.close(), uploads?.close()])
-      await importing?.catch(() => {})
-      await warming?.catch(() => {})
+      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close()])
+      await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
     return closing
@@ -163,6 +201,16 @@ export async function startControl(config, {
 
   function photoReady() {
     if (reconciling) throw new ControlError(503, 'photo-checking')
+  }
+
+  function reconciled() {
+    return reconciling ?? Promise.resolve()
+  }
+
+  function reviewTransaction(job) {
+    if (reconciling) throw new ControlError(503, 'photo-checking')
+    if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
+    return transaction(job)
   }
 
   function transaction(job, { waitForPublish = true, onPublishError } = {}) {
@@ -218,6 +266,61 @@ export async function startControl(config, {
       }).finally(() => { importing = null })
       return importing
     }
+    if (command === 'immich-decided') {
+      if (reconciling) throw new ControlError(503, 'photo-checking')
+      const lists = readDecidedLists(input.slice(1))
+      return transaction(() => review.decided(lists))
+    }
+    if (command === 'immich-key') {
+      if (keyChanging) throw new ControlError(409, 'immich-key-in-progress')
+      if (input.length === 2 && input[1] === 'remove') {
+        keyChanging = (async () => {
+          discardFile(join(config.state, 'immich-key'))
+          syncDirectory(config.state)
+          await review.setClient(null)
+          return { configured: false }
+        })().finally(() => { keyChanging = null })
+        return keyChanging
+      }
+      if (input.length === 3 && input[1] === 'set' && typeof input[2] === 'string') {
+        if (!immichConfig) throw new ControlError(409, 'immich-not-configured')
+        let validKey
+        try { validKey = parseKey(input[2]) } catch {
+          throw new ControlError(400, 'invalid-immich-key')
+        }
+        keyChanging = (async () => {
+          const candidate = createImmichClient({ ...immichConfig, key: validKey, limits: immichLimits })
+          let info
+          try {
+            info = await candidate.checkKey({ signal: stopped.signal })
+          } catch (err) {
+            await candidate.close()
+            if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
+            if (err instanceof ImmichError) {
+              const status = (err.code === 'key-refused' || err.code === 'key-permissions') ? 403 : 503
+              throw new ControlError(status, err.code)
+            }
+            throw new ControlError(503, 'unreachable')
+          }
+          if (stopped.signal.aborted) {
+            await candidate.close()
+            throw new ControlError(503, 'try-again')
+          }
+          try {
+            atomicPhotoFile(config.state, 'immich-key', Buffer.from(validKey, 'utf8'), {
+              permissions: 0o600, uid: uid()
+            })
+          } catch {
+            await candidate.close()
+            throw new ControlError(500, 'cannot-write-immich-key')
+          }
+          await review.setClient(candidate)
+          return { configured: true, version: info.version, permissions: info.permissions }
+        })().finally(() => { keyChanging = null })
+        return keyChanging
+      }
+      throw new ControlError(400, 'invalid-command')
+    }
     return transaction(() => {
       if (command === 'confirm' && input.length === 2 && typeof argument === 'string' && /^\d{4}$/.test(argument)) {
         return store.hostConfirm(argument)
@@ -233,9 +336,14 @@ export async function startControl(config, {
 
   try {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
+    const initialKey = readImmichKey(config.state, report)
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
     db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    for (const name of readdirSync(config.state)) {
+      if (/^\.immich-key\.[0-9a-f]{16}\.tmp$/.test(name)) discardFile(join(config.state, name))
+    }
     store = deviceStore(db, now)
+    const activeOwner = db.prepare("SELECT 1 FROM devices WHERE id = ? AND state = 'active' AND role = 'owner'")
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
       readSettings: time => settings.forManifest(time), maxPhotos
@@ -245,6 +353,24 @@ export async function startControl(config, {
       isPublished: (active, time) => !reconciling && photos.isSettingsPublished(active, time)
     })
     const albums = albumStore(db, now, photos)
+    uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
+      convertPhoto, availableBytes, checkpoint: uploadCheckpoint
+    }))
+    review = reviewStore(db, {
+      clock: reviewClock ?? now,
+      convert: uploads.convert ?? null,
+      workDir: uploads.work,
+      hasFreeSpace: uploads.hasFreeSpace,
+      isOwner: id => typeof id === 'string' && Boolean(activeOwner.get(id)),
+      transaction: reviewTransaction,
+      reconciled,
+      addPhoto: photos.addPhoto,
+      photoStatus: photos.photoStatus,
+      client: null,
+      background: Boolean(initial),
+      report,
+      checkpoint: reviewCheckpoint ?? null
+    })
     const requirePublished = () => {
       if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
     }
@@ -276,12 +402,16 @@ export async function startControl(config, {
       removeAlbum: (id, version, options) => { requirePublished(); return albums.remove(id, version, options) },
       changeAlbumPhotos: (id, options) => { requirePublished(); return albums.changePhotos(id, options) },
       chooseTv: (version, mode, ids, options) => { requirePublished(); return albums.choose(version, mode, ids, options) },
+      reviewOverview: review.overview,
+      listReviewSkipped: review.listSkipped,
+      approveReview: review.approve,
+      skipReview: review.skip,
+      backReview: review.back,
+      checkReview: review.checkNow,
+      visibleReview: review.visible,
       readSettings: settings.readSettings, setSpeed: settings.setSpeed,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage
     })
-    uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
-      convertPhoto, availableBytes, checkpoint: uploadCheckpoint
-    }))
     db.exec('COMMIT')
     try {
       photos.finish({ starting: true })
@@ -308,7 +438,8 @@ export async function startControl(config, {
       let pem = readTLS(config)
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets, routes, photoReady, readUpload: uploads.read
+        store, transaction, now, report, beforeReply, sockets, routes, photoReady,
+        readUpload: uploads.read, reviewPicture: review.picture
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
@@ -336,6 +467,9 @@ export async function startControl(config, {
           warned = true
         }
       }, 1_000)
+    }
+    if (immichConfig && initialKey) {
+      review.setClient(createImmichClient({ ...immichConfig, key: initialKey, limits: immichLimits }))
     }
     warming = photos.warmUp(stopped.signal, warmUpStep)
     void warming.catch(() => {})

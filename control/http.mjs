@@ -7,6 +7,7 @@ import { types } from 'node:util'
 import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
+import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
 
@@ -22,7 +23,8 @@ const jsonBody = { kind: 'json', size: 2048 }
 const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param'])
+const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -59,6 +61,20 @@ const photoChange = action => ({
   param: PHOTO_ID, photoState: true,
   visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
 })
+const reviewAccess = ({ id, store }) => store.visibleReview(id)
+const reviewImage = size => ({
+  ...read(owner, ({ prepared }) => prepared?.bytes),
+  type: ['image/jpeg', 'image/webp'],
+  param: REVIEW_ID,
+  photoState: true,
+  visible: reviewAccess,
+  prepare: ({ id, identity, reviewPicture }, signal) => reviewPicture(id, size, { signal, actor: identity.id })
+})
+const reviewChange = method => ({
+  ...write(owner, ({ id, data, identity, store }) => store[method](id, data.version, identity.id)),
+  param: REVIEW_ID,
+  photoState: true
+})
 
 const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
   readUpload(chunks, onCleanup, signal, identity)
@@ -72,6 +88,7 @@ export const controlRoutes = new Map(Object.entries({
   '/devices': shell,
   '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readAsset('albums.js', 'text/javascript; charset=utf-8'),
+  '/review.js': readAsset('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readAsset('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
@@ -142,6 +159,19 @@ export const controlRoutes = new Map(Object.entries({
     body: choiceBody,
     photoState: true
   },
+  '/api/review': { ...read(owner, ({ identity, store }) => store.reviewOverview(identity.id)), photoState: true },
+  '/api/review/skipped': { ...read(owner, ({ store }) => store.listReviewSkipped()), photoState: true },
+  '/api/review/skipped/:id': {
+    ...read(owner, ({ id, store }) => store.listReviewSkipped(id)),
+    param: SKIPPED_CURSOR,
+    photoState: true
+  },
+  '/api/review/:id/preview': reviewImage('preview'),
+  '/api/review/:id/thumb': reviewImage('thumb'),
+  '/api/review/:id/approve': reviewChange('approveReview'),
+  '/api/review/:id/skip': reviewChange('skipReview'),
+  '/api/review/:id/back': reviewChange('backReview'),
+  '/api/review/check': { ...write(owner, ({ store }) => store.checkReview()), photoState: true },
   '/api/settings': read(photoReaders, ({ identity, store }) => store.readSettings(identity)),
   '/api/settings/speed': {
     ...write(owner, ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
@@ -167,6 +197,27 @@ export const controlRoutes = new Map(Object.entries({
   }
 }))
 
+function validRouteType(type) {
+  if (typeof type === 'string') return mediaType.test(type.split(';')[0]) && !/[^ -~]/.test(type)
+  if (!Array.isArray(type) || !type.length) return false
+  const seen = new Set()
+  for (const item of type) {
+    if (typeof item !== 'string' || !sniffableTypes.has(item) || seen.has(item)) return false
+    seen.add(item)
+  }
+  return true
+}
+
+function sniffImageType(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return 'image/webp'
+  }
+  return null
+}
+
 function validateRoutes(routes) {
   const exact = new Map()
   const parameterized = []
@@ -182,8 +233,9 @@ function validateRoutes(routes) {
         !validPath || !methods.has(route.method) ||
         (takesId ? !(route.param instanceof RegExp) || !['', 'u'].includes(route.param.flags) : 'param' in route) ||
         typeof route.handler !== 'function' ||
-        typeof route.type !== 'string' || !mediaType.test(route.type.split(';')[0]) || /[^ -~]/.test(route.type) ||
+        !validRouteType(route.type) ||
         ('visible' in route && typeof route.visible !== 'function') ||
+        ('prepare' in route && (typeof route.prepare !== 'function' || route.method !== 'GET' || !route.visible || route.public === true)) ||
         (route.public !== true && route.type !== json && !route.visible) ||
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
@@ -364,6 +416,7 @@ function requestBudget(req, rule, timeout) {
   }
   // A queued pipelined response emits no close event, so follow the connection.
   req.socket.once('close', expire)
+  if (req.socket.destroyed) expire()
   return {
     signal,
     wait(pending) { return raceSignal(pending, signal) },
@@ -427,6 +480,7 @@ function runHandler(handler, context) {
 export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
   routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
+  reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
@@ -525,6 +579,7 @@ export function controlHTTP({
       // Give member commits a common reply window after preparation, including repeats.
       if (uploadSender?.role === 'member') replyAt = performance.now() + 350
       let result
+      let prepared
       if (req.method !== 'GET') {
         if (photoRoute || settingsWrite) {
           if (!response.socket) await once(response, 'socket', { signal: budget.signal })
@@ -533,6 +588,10 @@ export function controlHTTP({
         }
         const mutation = mutate(req, route, session, data, id, uploadSender)
         result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
+      } else if (route.prepare) {
+        if (photoRoute) photoReady()
+        checkVisibility(route, { identity: sender, session, store, data, id })
+        prepared = await budget.wait(route.prepare({ id, identity: sender, reviewPicture }, budget.signal))
       }
 
       if (replyAt) await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal })
@@ -563,7 +622,7 @@ export function controlHTTP({
       }
       if (photoRoute) photoReady()
       // Both reads and serialization are synchronous after this check.
-      const context = { identity, session, store, data, id }
+      const context = { identity, session, store, data, id, ...(route.prepare && { prepared }) }
       // Photo writes also check that the result still describes the photo at reply time.
       if (id !== undefined && (photoRoute || !result)) {
         checkVisibility(route, { ...context, payload: result?.result })
@@ -574,7 +633,11 @@ export function controlHTTP({
       if (!route.public && session.token && (identity.state === 'active' || identity.state === 'waiting' ||
         req.url === '/api/join-cookie' || req.url === '/api/join')) setCookie(response, session.token)
       if (route.type !== json && !Buffer.isBuffer(payload)) throw Error('invalid-byte-response')
-      response.setHeader('Content-Type', route.type)
+      const contentType = Array.isArray(route.type) ? sniffImageType(payload) : route.type
+      if (!contentType || (Array.isArray(route.type) && !route.type.includes(contentType))) {
+        throw Error('invalid-byte-response')
+      }
+      response.setHeader('Content-Type', contentType)
       response.end(route.type === json ? JSON.stringify(payload) : payload)
     } catch (error) {
       if (replyAt && !budget.signal.aborted) {

@@ -76,10 +76,15 @@ export function photoUploads({ state, publishedDir, converterPath }, {
     return { sourceHash, libraryHash, photo: prepared.photo, thumbnail: prepared.thumbnail }
   }
 
+  function hasFreeSpace() {
+    const paths = [work, join(state, 'photos'), ...(publishedDir ? [publishedDir] : [])]
+    return paths.every(path => availableBytes(path) >= minimumFreeBytes)
+  }
+
   function read(chunks, onCleanup, signal, identity) {
     if (closing || !publishedDir || !convert) throw conversionError('closed')
     if (active.size >= 3 || active.has(identity.id)) throw new ControlError(429, 'uploads-busy')
-    if ([work, join(state, 'photos'), publishedDir].some(path => availableBytes(path) < minimumFreeBytes)) {
+    if (!hasFreeSpace()) {
       throw new ControlError(507, 'photo-storage-full')
     }
     const task = prepare(chunks, signal)
@@ -92,7 +97,7 @@ export function photoUploads({ state, publishedDir, converterPath }, {
   }
 
   return {
-    read, convert,
+    read, convert, work, hasFreeSpace,
     async close() {
       closing = true
       await converter?.close()
