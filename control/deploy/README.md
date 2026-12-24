@@ -117,7 +117,7 @@ The page can have a second name that works wherever a phone has Tailscale on. It
 
 Before you start: Tailscale is installed and connected on this Mac, a control server that knows the setting is installed, and your Tailscale access rules let the family's phones reach port 8755 on this Mac. The second name sits in the same DNS zone as the first, and isn't the TV's or the first page's name. The page still asks every device to join. Being on Tailscale alone opens nothing.
 
-1. Install the current `MacPairing/deploy/dns-cert-keeper.sh` and add `HAFA_CONTROL_AWAY_HOST` to the keeper's private settings. Run the keeper once. Its log says `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If the request fails, the certificate that's there stays, and the keeper tries again on its next run.
+1. Install the current `MacPairing/deploy/dns-cert-keeper.sh` and add `HAFA_CONTROL_AWAY_HOST` to the keeper's private settings. Run the keeper once. Its log says `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If that certificate is refused, the page has no second address until a later run gets it. The home name never waits for it: when its own certificate is due, the keeper gets one for the home name alone.
 2. Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched.
 3. Check that it listens: `sudo tail -20 /private/var/log/hafa-control.log` shows `controlAwayOpened`. The other words are explained in `control/README.md`.
 4. Check it from this Mac. The first line must print `200`. The other two must fail, because each address only answers for its own name:
@@ -136,7 +136,7 @@ If a phone can't find the second name but step 4 works, its network may drop DNS
 
 If Tailscale stops on this Mac, only the second address goes. It comes back by itself, also with another address. The keeper then corrects the DNS record on its next run, within 15 minutes.
 
-**Take it out.** Remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name, which does no harm. Sign-ins made there stop working, and the ones at home stay.
+**Take it out.** Remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name until it's renewed, which does no harm. Sign-ins made there stop working, and the ones at home stay.
 
 ## Go back
 

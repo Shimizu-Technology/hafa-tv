@@ -68,7 +68,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
       id INTEGER PRIMARY KEY, actor TEXT REFERENCES devices(id), action TEXT NOT NULL,
       device TEXT REFERENCES devices(id), photo TEXT, created INTEGER NOT NULL
     ) STRICT;
-    -- A device signs in where it joined. This is its sign-in at the page's other address.
+    -- A device's sign-in at the second address, once it has one at home too. That one is in devices.
     CREATE TABLE IF NOT EXISTS other_sign_ins (
       device TEXT PRIMARY KEY REFERENCES devices(id), token_hash TEXT UNIQUE NOT NULL
     ) STRICT;
@@ -226,10 +226,15 @@ export function deviceStore(db, now, nextCode = randomInt) {
       crossings.delete(hashFor(place, secret))
       db.prepare("UPDATE joins SET state = 'declined' WHERE token_hash = ? AND state = 'waiting'").run(tokenHash)
       const joined = db.prepare('SELECT token_hash FROM devices WHERE id = ?').get(device).token_hash
-      if (placeOf(joined) === place) db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run(tokenHash, device)
+      const setMain = value => db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run(value, device)
+      const setOther = value => db.prepare(`INSERT INTO other_sign_ins VALUES (?, ?)
+        ON CONFLICT (device) DO UPDATE SET token_hash = excluded.token_hash`).run(device, value)
+      if (placeOf(joined) === place) setMain(tokenHash)
+      else if (place === 'away') setOther(tokenHash)
       else {
-        db.prepare(`INSERT INTO other_sign_ins VALUES (?, ?)
-          ON CONFLICT (device) DO UPDATE SET token_hash = excluded.token_hash`).run(device, tokenHash)
+        // Versions from before the second address only look in devices, so the home sign-in belongs there.
+        setMain(tokenHash)
+        setOther(joined)
       }
       event(device, 'device-crossed-' + place, device)
       return {}

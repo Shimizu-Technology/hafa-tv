@@ -162,7 +162,11 @@ sync_cert() {
   args=(run --accept-tos --dns cloudflare --domains "$target" --key-type RSA2048
         --path "$CERTS" --log.format text --log.level warn)
   # lego files the certificate under the first name, and asks for a new one when a name is added.
-  if [[ "$role" == control && -n "$AWAY_HOST" ]]; then second="$AWAY_HOST" args+=(--domains "$AWAY_HOST"); fi
+  if [[ "$role" == control ]]; then
+    # Without this, lego asks again for every name the old certificate has, wanted or not.
+    args+=(--force-cert-domains)
+    if [[ -n "$AWAY_HOST" && -z "${home_alone:-}" ]]; then second="$AWAY_HOST" args+=(--domains "$AWAY_HOST"); fi
+  fi
   if pair_matches "$crt" "$key"; then
     if ! openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
       log "$role: certificate due for renewal"
@@ -189,7 +193,16 @@ sync_cert() {
       if ($pid == 0) { exec @ARGV or exit 127; }
       local $SIG{ALRM} = sub { kill "TERM", $pid; sleep 1; kill "KILL", $pid; exit 124; };
       alarm $t; waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
-    ' "$CONTROL_LEGO_TIMEOUT" "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+    ' "$CONTROL_LEGO_TIMEOUT" "$LEGO" "${args[@]}" >/dev/null 2>&1 || {
+      status=$?
+      log "$role: ACME failed ($status)"
+      [[ -n "$second" ]] || return "$status"
+      # The away host must never cost the control host its certificate. This renews that one alone if it's due.
+      log "$role: carrying on without the away host until the next run"
+      away_status=1
+      home_alone=yes sync_cert "$role" "$target"
+      return
+    }
   else
     "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
   fi

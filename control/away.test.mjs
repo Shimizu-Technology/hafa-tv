@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
@@ -299,6 +301,30 @@ test('crossing again moves the sign-in to the newest browser and leaves nobody w
   const tablet = await f.invited(again, 'home')
   assert.equal((await tablet.cross((await second.ask('away', '/api/crossing', {})).data.link)).data.error, 'already-approved')
   assert.equal((await tablet.session('home')).id, tablet.id)
+})
+
+test('home sign-ins still work after going back to a version from before the second address', async t => {
+  const state = join(root, 'going-back')
+  const f = await fixture(t, { config: { state } })
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const tablet = await f.invited(phone, 'away')
+  await tablet.cross((await tablet.ask('away', '/api/crossing', {})).data.link)
+  // Crossing again, both ways, keeps each sign-in in its place.
+  const newer = f.browser()
+  assert.equal((await newer.cross((await tablet.ask('home', '/api/crossing', {})).data.link)).status, 200)
+  assert.equal((await tablet.session('home')).id, tablet.id)
+  assert.equal((await tablet.session('away')).state, 'signed-out')
+  assert.equal((await newer.session('away')).id, tablet.id)
+  await f.control.close()
+
+  // That version knows one kind of hash and one place to look.
+  const db = new DatabaseSync(join(state, 'control.sqlite'))
+  t.after(() => db.close())
+  const before = db.prepare('SELECT id, name, role, state, last_seen FROM devices WHERE token_hash = ?')
+  const find = cookie => before.get(createHash('sha256').update(cookie.split('=')[1]).digest('hex'))
+  for (const device of [phone, tablet]) assert.deepEqual([find(device.cookies.home)?.id, find(device.cookies.home)?.state], [device.id, 'active'])
+  for (const cookie of [phone.cookies.away, newer.cookies.away]) assert.equal(find(cookie), undefined, 'an away sign-in is worth nothing there')
 })
 
 test('the second address follows Tailscale while the home address stays', { timeout: 30_000 }, async t => {

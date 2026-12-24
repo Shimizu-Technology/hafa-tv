@@ -99,6 +99,10 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
       *"--domains ${controlHost}"*)
         if [ -f hang-lego-control ]; then sleep 30; fi
         if [ -f fail-lego-control ]; then exit 17; fi
+        # Like lego 5: the names of the old certificate are asked for too, unless told otherwise.
+        names="$*"
+        case "$*" in *--force-cert-domains*) ;; *) names="$names $(openssl x509 -in "$CONTROL_PAIR.crt" -noout -text 2>/dev/null || true)" ;; esac
+        case "$names" in *"${awayHost}"*) if [ -f refuse-away ]; then exit 17; fi ;; esac
         issued=issued-control
         case "$*" in *"--domains ${awayHost}"*) issued=issued-both ;; esac
         cp $issued.crt "$CONTROL_PAIR.crt"
@@ -554,4 +558,39 @@ test('keeper keeps the working certificate when the one with both names cannot b
   const { updates } = run({ awayRecord: { result: [] }, expectFail: true })
   assert.match(updates, new RegExp(awayHost), 'its address does not wait for the certificate')
   assert.ok(assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost).toString().startsWith(before))
+})
+
+test('keeper renews the control host alone when the certificate for both names is refused', t => {
+  const { run, file, issue, pair, controlPair, controlTlsDir, root } = fixture(t, { withControl: true, away: awayHost })
+  const installed = () => new X509Certificate(assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost))
+  issue(pair, 90)
+  issue(controlPair, 7, controlHost, { alsoFor: [awayHost] })
+  file('refuse-away', '1')
+  const { calls, log, exitCode } = run({ expectFail: true })
+  const [both, alone, ...more] = calls.split('\n')
+  assert.match(both, new RegExp(`--domains ${awayHost}`))
+  assert.match(alone, new RegExp(`--domains ${controlHost} `))
+  assert.doesNotMatch(alone, new RegExp(awayHost))
+  assert.deepEqual([more, exitCode], [[], 1])
+  assert.match(log, /control: carrying on without the away host until the next run/)
+  assert.ok(Date.parse(installed().validTo) - Date.now() > 80 * 86_400_000, 'the home page has a new certificate')
+  assert.equal(installed().checkHost(awayHost), undefined)
+
+  // While it's still refused, only the extra name is asked for, and the new certificate stays.
+  const kept = readFileSync(join(controlTlsDir, 'identity.pem'))
+  assert.equal(run({ expectFail: true }).calls.split('\n').length, 1)
+  assert.deepEqual(readFileSync(join(controlTlsDir, 'identity.pem')), kept)
+  rmSync(join(root, 'refuse-away'))
+  run()
+  assert.ok(installed().checkHost(awayHost), 'the next run that works brings the away host back')
+})
+
+test('keeper does not ask for an away host that was taken out of the settings', t => {
+  const { run, file, issue, pair, controlPair, controlTlsDir } = fixture(t, { withControl: true, away: awayHost })
+  issue(pair, 90)
+  issue(controlPair, 7, controlHost, { alsoFor: [awayHost] })
+  file('refuse-away', '1')
+  file('secrets/cloudflare.env', readFileSync(join(controlTlsDir, '../../secrets/cloudflare.env'), 'utf8').replace(/^HAFA_CONTROL_AWAY_HOST=.*\n/m, ''))
+  assert.doesNotMatch(run().calls, new RegExp(awayHost))
+  assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost)
 })
