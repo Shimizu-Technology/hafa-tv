@@ -381,7 +381,7 @@ function page(count, { key = KEY, reduced = false, hidden = false, decode, rando
   const document = {
     createElement(tag) {
       return { tag, children: [], style: {}, appendChild(child) { this.children.push(child); child.parentNode = this },
-        getContext() { return { drawImage: (...args) => { this.crop = args } } } }
+        getContext() { const context = { drawImage: (...args) => { this.crop = args; this.blur = context.filter } }; return context } }
     },
     hidden, body: { className: '' },
     querySelectorAll: () => Array.from({ length: 7 }, () => ({ setAttribute() {}, focus() {}, offsetTop: 0 })),
@@ -664,7 +664,10 @@ test('portrait contains the whole image over a dim cover crop, then wide returns
   assert.equal(canvas.crop[0], original)
   assert.deepEqual(canvas.crop.slice(1), [0, 546.875, 900, 506.25, 0, 0, 480, 270])
   assert.match(html, /\.portrait img\{object-fit:contain/)
-  assert.match(html, /canvas\{opacity:\.6;[^}]*filter:blur/)
+  // Blurred while it is drawn, never by CSS: snow moving over a CSS blur makes the TV redo it on every frame.
+  assert.equal(canvas.blur, 'blur(12px)')
+  assert.match(html, /canvas\{opacity:\.6;/)
+  assert.doesNotMatch(html, /blur\(/)
   Object.assign(p.images[1], { naturalWidth: 1600, naturalHeight: 900 }).onload()
   p.advance(8000)
   assert.equal(p.shown(), p.images[1])

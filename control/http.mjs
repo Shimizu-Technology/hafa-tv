@@ -211,6 +211,10 @@ export const controlRoutes = new Map(Object.entries({
     ...write('tv', ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
     allowPendingPublish: true
   },
+  '/api/settings/theme': {
+    ...write('tv', ({ data, identity, store }) => store.setTheme(data.theme, data.version, identity)),
+    allowPendingPublish: true
+  },
   '/api/settings/message': {
     ...write('tv-apps', ({ data, identity, store }) => store.setMessage(data.text, data.expiry, data.version, identity)),
     allowPendingPublish: true
