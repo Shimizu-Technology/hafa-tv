@@ -16,7 +16,7 @@ function albumValidName(raw) {
 }
 
 function albumErrorText(error, fallback) {
-  if (error?.status === undefined) return ALBUM_UNCONFIRMED
+  if (error?.status === undefined) return (error?.reason ? error.reason + ' ' : '') + ALBUM_UNCONFIRMED
   return {
     'invalid-album-name': 'Enter a name with 1 to 40 characters.',
     'album-name-taken': 'An album with that name already exists.',
@@ -31,7 +31,7 @@ function albumErrorText(error, fallback) {
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'photos-unavailable': 'Albums aren’t available right now. Try again later.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error.message] ?? fallback
 }
 
@@ -2066,7 +2066,7 @@ export function albumsScreen({
         loading.hidden = true
         const line = node('p', error.message === 'photo-checking'
           ? 'Still updating the TV from an earlier change. Try again in a moment.'
-          : 'Couldn’t load albums.', 'inline-error')
+          : 'Couldn’t load albums.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
         line.role = 'status'
         const retry = button('Try again', () => void refresh('manual'))
         retry.dataset.control = 'albums-try-again'

@@ -60,7 +60,7 @@ function cleanText(raw) {
 
 const countCharacters = raw => [...cleanText(raw)].length
 
-const UNCONFIRMED = 'Couldn’t reach Hafa TV, so this may not have been saved. Check what’s shown here, then try again.'
+const UNCONFIRMED = ' This may not have been saved. Check what’s shown here, then try again.'
 
 function previewExpiry(choice, time) {
   if (choice === '1h') return time + HOUR_MS
@@ -108,7 +108,7 @@ function speedLabel(seconds) {
 }
 
 function messageErrorText(error) {
-  if (error.status === undefined) return UNCONFIRMED
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + UNCONFIRMED
   return {
     'message-empty': 'Type a message before posting.',
     'message-too-long': 'Message is too long. Shorten it to 120 characters or fewer.',
@@ -117,17 +117,17 @@ function messageErrorText(error) {
     'invalid-expiry': 'Choose when the message should leave the TV.',
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error?.message] ?? 'Couldn’t save the message. Try again.'
 }
 
 function speedErrorText(error) {
-  if (error.status === undefined) return UNCONFIRMED
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + UNCONFIRMED
   return {
     'invalid-seconds': 'Choose a whole number between 5 and 60 seconds.',
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error?.message] ?? 'Couldn’t save the slideshow speed. Try again.'
 }
 
@@ -2257,7 +2257,7 @@ export function tvScreen({
         renderTvPanel()
       } else {
         loading.hidden = true
-        const line = node('p', 'Couldn’t load TV settings.', 'inline-error')
+        const line = node('p', 'Couldn’t load TV settings.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
         line.role = 'status'
         if (recoveryRetryBtn) guard.unregister(recoveryRetryBtn)
         recoveryRetryBtn = guardedButton('Try again', 'tv-retry', () => void refresh('manual'))

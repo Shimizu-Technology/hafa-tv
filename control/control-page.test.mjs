@@ -21,6 +21,7 @@ const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
 const invitation = { id: 'invite', role: 'member', expires: 1_800_000_000_000 }
 const secret = 'synthetic-invite'
+const repeatWaits = [600, 2500]
 const overview = (overrides = {}) => ({ devices: [owner, tablet], invites: [], waiting: [], ...overrides })
 
 function page(path, respond, storage = new Map(), env = {}) {
@@ -167,6 +168,9 @@ function page(path, respond, storage = new Map(), env = {}) {
       for (const fn of windowEvents.get('hashchange') ?? []) fn()
     }
   }
+  // Most tests need to know what happens when a change gets no answer at all. For them a lost change stays
+  // lost, and its repeats take no time. With env.repeats the test sees each repeat itself.
+  const lost = new Map()
   const uploads = []
   class XMLHttpRequest {
     headers = {}
@@ -232,7 +236,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     removeEventListener: removeWindowEvent
   }
   runInNewContext(script, {
-    document, location, history, navigator: {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
+    document, location, history, navigator: env.navigator ?? {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
     crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
     window: win,
@@ -241,13 +245,20 @@ function page(path, respond, storage = new Map(), env = {}) {
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key)
     },
-    setTimeout: timer,
+    setTimeout: (callback, ms) => !env.repeats && repeatWaits.includes(ms) ? queueMicrotask(callback) : timer(callback, ms),
     setInterval: (callback, ms) => timer(callback, ms, true),
     clearTimeout: key => timers.delete(key),
     fetch: async (path, options) => {
       const data = options.body && JSON.parse(options.body)
+      const number = options.headers?.['Hafa-Change']
+      if (data !== undefined) assert.match(number, /^[0-9a-f]{32}$/, 'a change without a number: ' + path)
+      if (lost.has(number)) throw lost.get(number)
       calls.push({ path, data })
-      const result = await respond(path, data)
+      let result
+      try { result = await respond(path, data, number) } catch (error) {
+        if (number && !env.repeats) lost.set(number, error)
+        throw error
+      }
       return { ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
     }
   })
@@ -357,7 +368,7 @@ test('Enter cannot approve, and an explicit retry recovers an approval whose rep
   await setImmediate()
   assert.equal(attempts, 1)
   assert.equal(p.dialog.open, true)
-  assert.match(p.dialog.textContent, /Try again/)
+  assert.match(p.dialog.textContent, /Can’t reach Hafa TV\. Check that you’re on home Wi-Fi\. This may not have gone through\./)
   p.button('Codes match').fire('click')
   await setImmediate()
   assert.equal(attempts, 2)
