@@ -205,6 +205,7 @@ function showEntry(title, ...content) {
 // itself twice, and whenever somebody comes back to the page, before anyone asks for a new invite.
 function signedOut(generation) {
   const line = status()
+  line.hidden = false // Empty until there's something to say, so a screen reader hears the change.
   const again = button('Check again', () => void check(true))
   showEntry('Ask to join Hafa TV',
     node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
@@ -212,21 +213,23 @@ function signedOut(generation) {
   let checking = false
   let tapped = false
   async function check(byHand = false) {
-    tapped ||= byHand // A tap during a check still gets its answer.
+    if (byHand) { // Also during a check: the tap still gets its answer.
+      tapped = true
+      line.textContent = ''
+      again.textContent = 'Checking…'
+    }
     if (checking) return
     checking = true
     try {
       const current = await api('/api/session')
       if (generation !== screenGeneration) return
       if (current.state !== 'signed-out') await load()
-      else if (tapped) {
-        line.textContent = 'This device isn’t signed in here. Use a normal tab, not a private one, in the browser you joined with.'
-        line.hidden = false
-      }
+      else if (tapped) line.textContent = 'This device isn’t signed in here. Use a normal tab, not a private one, in the browser you joined with.'
     } catch (error) {
       if (tapped && generation === screenGeneration) setStatus(line, error)
     } finally {
       checking = tapped = false
+      again.textContent = 'Check again'
     }
   }
   recheckSignIn = () => void check()

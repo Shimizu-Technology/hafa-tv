@@ -401,6 +401,8 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
 
+const statusLine = p => p.main.querySelectorAll('p').find(line => line.role === 'status')
+
 test('a page that opened before the saved sign-in was ready signs in by itself', async () => {
   let state = 'signed-out'
   let asked = 0
@@ -435,6 +437,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   await settle()
   assert.equal(asked, 4)
   assert.match(p.main.textContent, /isn’t signed in here/)
+  assert.equal(statusLine(p).hidden, false)
 
   // A slow first check doesn't use up the second one, and a tap meanwhile still gets an answer.
   const slow = Promise.withResolvers()
@@ -447,6 +450,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   await p.pass(9000)
   p.button('Check again').fire('click')
   assert.equal(turns, 2)
+  assert.ok(p.button('Checking…'))
   slow.resolve({ state: 'signed-out' })
   await settle()
   assert.match(p.main.textContent, /isn’t signed in here/)
@@ -472,6 +476,49 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   p.event('visibilitychange')
   await settle()
   assert.equal(asked, 1)
+})
+
+test('the signed-out screen checks only while somebody can see it, and only complains after a tap', async () => {
+  const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
+  let answer = () => ({ state: 'signed-out' })
+  let asked = 0
+  const p = page('/devices', path => {
+    if (path === '/api/devices') return overview()
+    assert.equal(path, '/api/session')
+    asked++
+    return answer()
+  })
+  await settle()
+  assert.equal(asked, 1)
+  await p.pass(999)
+  assert.equal(asked, 1)
+  answer = () => { throw new TypeError('offline') }
+  await p.pass(1)
+  await settle()
+  const line = statusLine(p)
+  assert.equal(asked, 2)
+  assert.equal(line.textContent, '') // Its own checks fail quietly.
+  p.button('Check again').fire('click')
+  await settle()
+  assert.equal(asked, 3)
+  assert.notEqual(line.textContent, '')
+
+  p.document.visibilityState = 'hidden'
+  p.event('visibilitychange')
+  await settle()
+  assert.equal(asked, 3)
+  answer = () => owner
+  p.document.visibilityState = 'visible'
+  p.event('visibilitychange')
+  await settle()
+  assert.equal(p.main.querySelector('h1').textContent, 'Devices')
+
+  // Signed in: neither coming back nor the old timers ask again.
+  const before = asked
+  p.event('visibilitychange')
+  await p.pass(60_000)
+  await settle()
+  assert.equal(p.calls.filter(call => call.path === '/api/session').length, before)
 })
 
 test('a read that drops is tried again quietly, and a change never is', async () => {
