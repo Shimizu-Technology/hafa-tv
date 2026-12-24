@@ -191,6 +191,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   // lost, and its repeats take no time. With env.repeats the test sees each repeat itself.
   const lost = new Map()
   const uploads = []
+  const lists = [] // Each answer to /api/photos: 'first' without a mark, then 'same' or a 'whole' new one.
   class XMLHttpRequest {
     headers = {}
     events = new Map()
@@ -294,7 +295,16 @@ function page(path, respond, storage = new Map(), env = {}) {
       if (path === '/api/session' && !result.error) access = result.state === 'active' ? accessLine(result) : null
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
-      return { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
+      const status = result.status ?? (result.error ? 500 : 200)
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
+      // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
+      const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
+      const same = options.headers?.['If-None-Match'] === mark
+      lists.push(same ? 'same' : options.headers?.['If-None-Match'] ? 'whole' : 'first')
+      const more = { ETag: mark, 'Hafa-On-TV': result.shown.filter(photo => photo.onTV).map(photo => photo.id).join(' ') }
+      const unread = async () => { throw new TypeError('there is no body') }
+      return { ...answer, headers: { get: name => more[name] ?? answer.headers.get(name) }, ...(same && { ok: false, status: 304, json: unread, text: unread }) }
     }
   }
   runInNewContext(script, world)
@@ -309,7 +319,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       assert.ok(link, 'no way to ' + path)
       this.event('click', { target: link })
     },
-    calls, uploads, location, storage, history,
+    calls, lists, uploads, location, storage, history,
     setAccess(role, ...rights) { access = accessLine({ role, rights }) },
     // The next answer was made before the rights changed.
     lateAccess(role, ...rights) { late = accessLine({ role, rights }) },
@@ -14328,6 +14338,88 @@ test('after a cut connection one tap sends everything again, and a list somebody
   assert.equal(screen.dialog.open, false)
   assert.equal(sendingStrip(screen).hidden, true)
   assert.equal(JSON.parse(screen.storage.get('hafa-control:photos:owner:uploads')).some(row => row.phase === 'failed'), false)
+})
+
+// What the grid and the line above it say.
+const onGrid = screen => [photoCountText(screen), ...grid(screen).children.map(tile =>
+  [tile.attributes.get('aria-label'), tile.classes.has('photo-dim'), tile.textContent].join('|'))]
+
+test('a page that hears nothing changed looks and works as after a whole list, also after a change and a cut connection', async () => {
+  const walk = async oldServer => {
+    const [a, b, c] = [photo(1), photo(2), photo(3)].map(item => ({ ...item, onTV: false, inRotation: true }))
+    let cut = false
+    const env = { oldServer }
+    const f = gallery([c, b, a], { env })
+    const { screen } = f
+    const { fetch } = screen.world
+    screen.world.fetch = async (path, options) => {
+      if (cut && path === '/api/photos') throw new TypeError('Failed to fetch')
+      return fetch(path, options)
+    }
+    const seen = []
+    const look = async (ms = 3000) => {
+      await screen.pass(ms)
+      await settled()
+      seen.push([...onGrid(screen), screen.strip.textContent, toastWords(screen)])
+    }
+    await settled()
+    await look()
+    await look()
+    // Another photo is on the TV, and that's all.
+    f.library.set(a.id, { ...a, onTV: true })
+    await look()
+    // A change of this page is there at once, and the next answers don't take it back.
+    openPhoto(screen, b)
+    toggle(screen, b).fire('click')
+    await settled()
+    f.confirm(b, 'hide')
+    await settled()
+    if (viewerOf(screen)) closePhoto(screen)
+    await look()
+    await look()
+    await look()
+    // No connection for a while. The list stays, and nothing changed meanwhile.
+    cut = true
+    await look(8000)
+    cut = false
+    await look(8000)
+    await look()
+    // Somebody else changes something while there's none.
+    cut = true
+    await look(8000)
+    f.library.set(c.id, { ...c, state: 'hidden', version: 2 })
+    cut = false
+    await look(8000)
+    await look()
+    return { seen, lists: screen.lists }
+  }
+  const [marked, whole] = [await walk(false), await walk(true)]
+  assert.deepEqual(marked.seen, whole.seen)
+  assert.equal(whole.lists.length, 0)
+  assert.equal(marked.lists[0], 'first')
+  assert.equal(marked.lists.filter(kind => kind === 'first').length, 1, 'a cut connection doesn’t cost the list')
+  assert.equal(marked.lists.filter(kind => kind === 'whole').length, 2, 'one for each change')
+  assert.ok(marked.lists.filter(kind => kind === 'same').length > 8)
+  assert.match(marked.seen[2].join(), /on the TV now/)
+  assert.match(marked.seen[5].join(), /hidden/)
+})
+
+test('all screens share the kept list, and it goes when somebody’s rights change', async () => {
+  const f = framePage('/photos', { role: { ...tablet, state: 'active', rights: ['tv-apps', 'photos'] } })
+  const { p } = f
+  await settle()
+  await f.tab('/albums')
+  await settle()
+  assert.deepEqual([p.lists[0], new Set(p.lists.slice(1))], ['first', new Set(['same'])])
+  p.setAccess('member', 'tv-apps')
+  await p.pass(6000)
+  await settle()
+  await f.tab('/photos')
+  await p.pass(3000)
+  await settle()
+  const after = p.lists.slice(p.lists.indexOf('whole'))
+  assert.equal(after[1], 'first', 'the kept list went: ' + p.lists.join())
+  assert.equal(after.at(-1), 'same')
 })
 
 // --- Home ---

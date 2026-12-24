@@ -148,6 +148,11 @@ answer that got lost.
 Every file here has its line in `controlRoutes` (`../http.mjs`). The server packs them once at the start (Brotli or
 gzip, about a quarter of the size), and the browser keeps them but asks each time whether they changed.
 
+Of the answers about the family only `/api/photos` is packed, because it's large and asked for every few seconds. It also
+has a mark (`ETag`) for this person with these rights. `api('/api/photos')` sends the mark along, and an unchanged list
+costs a few hundred bytes. A screen notices nothing: it gets a list of its own each time, to change as it likes. What's
+on the TV isn't in the mark. It comes with every answer (`Hafa-On-TV`), and `api` puts it in the list as `onTV`.
+
 ## Tests
 
 `node --test control/control-page.test.mjs`. It joins all the files into one script with a small stand-in for the

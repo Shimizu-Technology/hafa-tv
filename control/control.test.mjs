@@ -2236,7 +2236,8 @@ test('a browser may keep the page code but checks it each time, and nothing else
   }
 })
 
-test('the page itself travels packed for a browser that takes it, and answers about the family never do', async t => {
+// The one exception, the list of photos, has its own test in photo-actions.test.mjs.
+test('the page itself travels packed for a browser that takes it, and answers about the family don’t', async t => {
   const f = await fixture(t)
   const open = { br: brotliDecompressSync, gzip: gunzipSync }
   const { origin } = f.control
