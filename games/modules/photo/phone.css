@@ -1,0 +1,426 @@
+/* Phone styles for Photo Reveal (`photo`). Every selector starts with .game-photo. */
+
+.game-photo {
+  --photo-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
+  gap: 10px;
+}
+
+.game-photo .photo-hero {
+  margin: auto 0;
+  padding: 24px 18px;
+  border-radius: 22px;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.game-photo .photo-hero-icon {
+  width: 96px;
+  height: 96px;
+  display: block;
+}
+
+.game-photo .photo-eyebrow {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.game-photo .photo-hero-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.15;
+  color: #ffffff;
+}
+
+.game-photo .photo-hero-sub {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.game-photo .photo-hero-note {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--ink-muted);
+}
+
+/* Active play */
+.game-photo .photo-play {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 10px;
+}
+
+.game-photo .photo-hud {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.game-photo .photo-pips {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.game-photo .photo-pip {
+  width: 20px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: transform 180ms var(--photo-ease), opacity 180ms var(--photo-ease);
+}
+
+.game-photo .photo-pip.is-lit {
+  background: var(--accent);
+}
+
+.game-photo .photo-pip.is-now {
+  background: var(--gold);
+  transform: scale(1.15);
+}
+
+.game-photo .photo-points-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 209, 59, 0.18);
+  border: 1.5px solid var(--gold);
+  color: var(--gold);
+  font-size: 15px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-photo .photo-points-pill.is-last {
+  background: rgba(239, 75, 76, 0.22);
+  border-color: #ff9bb3;
+  color: #ffffff;
+}
+
+/* Fixed-height status band so locking in never shifts the buttons below. */
+.game-photo .photo-status {
+  margin: 0;
+  min-height: 24px;
+  line-height: 24px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  flex: 0 0 auto;
+}
+
+.game-photo .photo-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  justify-content: center;
+}
+
+.game-photo .photo-choices.is-two {
+  gap: 16px;
+}
+
+.game-photo .photo-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 62px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--ink-dark);
+  border: 3px solid transparent;
+  text-align: left;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+  transition: transform 140ms var(--photo-ease), opacity 160ms var(--photo-ease), border-color 140ms ease;
+}
+
+.game-photo .photo-play.is-little .photo-choice {
+  min-height: 92px;
+  padding: 16px 18px;
+  border-radius: 22px;
+}
+
+.game-photo .photo-choice:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.game-photo .photo-choice.is-picked {
+  border-color: var(--gold);
+  background: #fff8df;
+  opacity: 1;
+}
+
+.game-photo .photo-choice.is-dim {
+  opacity: 0.45;
+}
+
+.game-photo .photo-choice-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.game-photo .photo-play.is-little .photo-choice-text {
+  font-size: 23px;
+}
+
+.game-photo .photo-choice-tag {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 900;
+  color: #826400;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Distinct colorblind-safe shape badges (circle, diamond, triangle, square) */
+.game-photo .photo-shape {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-photo .photo-shape-circle {
+  background: #c72646;
+}
+
+.game-photo .photo-shape-diamond {
+  background: #1294f0;
+}
+
+.game-photo .photo-shape-triangle {
+  background: #b58e00;
+}
+
+.game-photo .photo-shape-square {
+  background: #7149f5;
+}
+
+.game-photo .photo-shape-mark {
+  display: block;
+}
+
+.game-photo .photo-shape-circle .photo-shape-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.game-photo .photo-shape-diamond .photo-shape-mark {
+  width: 12px;
+  height: 12px;
+  background: #1a2332;
+  transform: rotate(45deg);
+  border-radius: 2px;
+}
+
+.game-photo .photo-shape-triangle .photo-shape-mark {
+  width: 0;
+  height: 0;
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-bottom: 14px solid #1a2332;
+}
+
+.game-photo .photo-shape-square .photo-shape-mark {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  background: #ffffff;
+}
+
+/* Reveal screen */
+.game-photo .photo-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+}
+
+.game-photo .photo-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 2px solid var(--border);
+  background: var(--surface);
+}
+
+.game-photo .photo-banner.is-right {
+  background: rgba(36, 147, 74, 0.24);
+  border-color: var(--good);
+}
+
+.game-photo .photo-banner.is-wrong {
+  background: rgba(201, 46, 54, 0.22);
+  border-color: #ff9bb3;
+}
+
+.game-photo .photo-banner-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 900;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.game-photo .photo-banner.is-right .photo-banner-badge {
+  background: var(--good);
+  color: #1a2332;
+}
+
+.game-photo .photo-banner.is-wrong .photo-banner-badge {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.game-photo .photo-banner-copy {
+  min-width: 0;
+}
+
+.game-photo .photo-banner-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-photo .photo-banner-sub {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.game-photo .photo-answer-card {
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--ink-dark);
+  text-align: center;
+  border: 3px solid var(--accent);
+}
+
+.game-photo .photo-answer-eyebrow {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #54687e;
+}
+
+.game-photo .photo-answer-name {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.game-photo .photo-summary {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.game-photo .photo-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1.5px solid transparent;
+}
+
+.game-photo .photo-summary-row.is-right {
+  background: rgba(67, 198, 103, 0.2);
+  border-color: var(--good);
+}
+
+.game-photo .photo-summary-row.is-mine-wrong {
+  background: rgba(239, 75, 76, 0.16);
+  border-color: #ff9bb3;
+}
+
+.game-photo .photo-summary-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.game-photo .photo-summary-mark {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.game-photo .photo-summary-row.is-mine-wrong .photo-summary-mark {
+  color: #ff9bb3;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .game-photo .photo-choice:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-photo .photo-choice,
+  .game-photo .photo-pip {
+    transition: none;
+  }
+  .game-photo .photo-choice:active:not(:disabled),
+  .game-photo .photo-pip.is-now {
+    transform: none;
+  }
+}

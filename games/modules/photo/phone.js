@@ -1,0 +1,253 @@
+// Phone panel for Photo Reveal (`photo`).
+// Draws anew only when `view.stageNumber` changes; updates smoothly in place on every view.
+
+const SHAPES = ['circle', 'diamond', 'triangle', 'square']
+const SHAPE_NAMES = ['Circle', 'Diamond', 'Triangle', 'Square']
+const STEP_LABELS = ['Step 1 of 5', 'Step 2 of 5', 'Step 3 of 5', 'Step 4 of 5', 'Step 5 of 5']
+
+let root = null
+let ctx = null
+let drawnStage = null
+let refs = null
+
+function makeShapeBadge(index) {
+  const wrap = ctx.el('span', `photo-shape photo-shape-${SHAPES[index % SHAPES.length]}`)
+  wrap.setAttribute('aria-hidden', 'true')
+  wrap.append(ctx.el('span', 'photo-shape-mark'))
+  return wrap
+}
+
+function drawIntro(view) {
+  const card = ctx.el('section', 'photo-hero')
+  const icon = ctx.art('icon.svg', 'Photo Reveal')
+  icon.className = 'photo-hero-icon'
+  const ladder = view.pointsLadder || [6, 5, 4, 3, 2]
+  const topPts = ladder[0]
+  const lowPts = ladder[ladder.length - 1]
+  card.append(
+    icon,
+    ctx.el('p', 'photo-eyebrow', 'Photo Reveal'),
+    ctx.el('h1', 'photo-hero-title', 'Who is it? Tap when you know!'),
+    ctx.el('p', 'photo-hero-sub', `${view.total} photos · +${topPts} early down to +${lowPts}`),
+    ctx.el('p', 'photo-hero-note', 'One tap per photo — look closely!'),
+  )
+  root.append(card)
+  refs = { kind: 'intro' }
+}
+
+function drawBlur(view) {
+  const isLittle = view.choices.length === 2
+  const wrap = ctx.el('div', isLittle ? 'photo-play is-little' : 'photo-play')
+
+  // Fixed-height top HUD: clarity step pips + live points badge (zero layout shift).
+  const hud = ctx.el('div', 'photo-hud')
+  const pips = ctx.el('div', 'photo-pips')
+  pips.setAttribute('role', 'img')
+  const pipEls = []
+  for (let i = 0; i < (view.stepCount || 5); i++) {
+    const pip = ctx.el('span', 'photo-pip')
+    pips.append(pip)
+    pipEls.push(pip)
+  }
+  const pointsPill = ctx.el('span', 'photo-points-pill', `+${view.pointsNow} pts`)
+  pointsPill.setAttribute('aria-live', 'polite')
+  hud.append(pips, pointsPill)
+
+  const status = ctx.el('p', 'photo-status', 'Watch the TV — tap when you know!')
+  status.setAttribute('role', 'status')
+  status.setAttribute('aria-live', 'polite')
+
+  const list = ctx.el('div', isLittle ? 'photo-choices is-two' : 'photo-choices')
+  list.setAttribute('role', 'group')
+  list.setAttribute('aria-label', 'Photo choices')
+
+  const sendPick = ctx.act('pick') // Captures stageNumber at draw time.
+  const buttons = []
+
+  view.choices.forEach((label, index) => {
+    const btn = ctx.el('button', `photo-choice photo-choice-${index}`)
+    btn.type = 'button'
+    btn.setAttribute('aria-label', `${SHAPE_NAMES[index % SHAPE_NAMES.length]}: ${label}`)
+    btn.setAttribute('aria-pressed', 'false')
+
+    const text = ctx.el('span', 'photo-choice-text', label)
+    const tag = ctx.el('span', 'photo-choice-tag', '')
+    btn.append(makeShapeBadge(index), text, tag)
+
+    btn.addEventListener('click', async () => {
+      if (refs.locked) return
+      refs.locked = true
+      refs.localPick = index
+      ctx.buzz(18)
+      applyLockState(index, true)
+      status.textContent = 'Locked in! Watch the TV.'
+      const answer = await sendPick({ choice: index })
+      if (!answer.ok && answer.code !== 'already') {
+        refs.locked = false
+        refs.localPick = null
+        applyLockState(null, false)
+        status.textContent = 'Didn’t go through — tap again.'
+      }
+    })
+
+    list.append(btn)
+    buttons.push({ btn, tag })
+  })
+
+  wrap.append(hud, status, list)
+  root.append(wrap)
+  refs = {
+    kind: 'blur',
+    pips,
+    pipEls,
+    pointsPill,
+    status,
+    buttons,
+    locked: view.picked !== null,
+    localPick: view.picked,
+  }
+}
+
+function applyLockState(pickedIndex, locked) {
+  if (!refs || refs.kind !== 'blur') return
+  refs.buttons.forEach(({ btn, tag }, i) => {
+    const isPicked = pickedIndex === i
+    btn.disabled = locked
+    btn.classList.toggle('is-picked', isPicked)
+    btn.classList.toggle('is-dim', locked && !isPicked)
+    btn.setAttribute('aria-pressed', isPicked ? 'true' : 'false')
+    tag.textContent = isPicked ? 'Locked' : ''
+  })
+}
+
+function drawReveal(view) {
+  const wrap = ctx.el('div', 'photo-reveal')
+
+  let bannerClass = 'photo-banner is-missed'
+  let iconText = '•'
+  let headline = 'Time’s up!'
+  let subline = 'Next photo coming right up.'
+
+  if (view.skipped) {
+    bannerClass = 'photo-banner is-skipped'
+    iconText = '→'
+    headline = 'Round skipped'
+    subline = 'No points for this photo.'
+  } else if (view.gotRight) {
+    bannerClass = 'photo-banner is-right'
+    iconText = '✓'
+    headline = `You got it! +${view.earned} pts`
+    subline = view.pickedStep !== null && view.pickedStep <= 1
+      ? `Spotted on step ${view.pickedStep + 1} — sharp eyes!`
+      : `Caught on step ${(view.pickedStep ?? 0) + 1}`
+  } else if (view.picked !== null) {
+    bannerClass = 'photo-banner is-wrong'
+    iconText = '✕'
+    headline = 'Not quite!'
+    subline = 'Better luck on the next one.'
+  }
+
+  const banner = ctx.el('div', bannerClass)
+  const badge = ctx.el('span', 'photo-banner-badge', iconText)
+  badge.setAttribute('aria-hidden', 'true')
+  const copy = ctx.el('div', 'photo-banner-copy')
+  copy.append(
+    ctx.el('p', 'photo-banner-title', headline),
+    ctx.el('p', 'photo-banner-sub', subline),
+  )
+  banner.append(badge, copy)
+
+  const answerCard = ctx.el('section', 'photo-answer-card')
+  answerCard.append(
+    ctx.el('p', 'photo-answer-eyebrow', 'It was'),
+    ctx.el('h1', 'photo-answer-name', view.name),
+  )
+
+  const summary = ctx.el('ul', 'photo-summary')
+  view.choices.forEach((label, index) => {
+    const isRight = index === view.rightIndex
+    const isMine = index === view.picked
+    let cls = 'photo-summary-row'
+    if (isRight) cls += ' is-right'
+    else if (isMine) cls += ' is-mine-wrong'
+    const row = ctx.el('li', cls)
+    row.append(
+      makeShapeBadge(index),
+      ctx.el('span', 'photo-summary-text', label),
+      ctx.el('span', 'photo-summary-mark', isRight ? '✓ Right' : isMine ? 'Your pick' : ''),
+    )
+    summary.append(row)
+  })
+
+  wrap.append(banner, answerCard, summary)
+  root.append(wrap)
+  refs = { kind: 'reveal' }
+}
+
+function draw(view) {
+  root.replaceChildren()
+  if (view.phase === 'intro') drawIntro(view)
+  else if (view.phase === 'blur') drawBlur(view)
+  else if (view.phase === 'reveal') drawReveal(view)
+  else {
+    root.append(ctx.el('p', 'photo-status', 'Finishing up…'))
+    refs = { kind: 'over' }
+  }
+}
+
+function refresh(view) {
+  if (!refs || refs.kind !== 'blur' || view.phase !== 'blur') return
+
+  const step = view.photoStep || 0
+  const lastStep = step >= (view.stepCount || 5) - 1
+  refs.pips.setAttribute('aria-label', STEP_LABELS[step] || `Step ${step + 1}`)
+  refs.pipEls.forEach((pip, i) => {
+    pip.classList.toggle('is-lit', i <= step)
+    pip.classList.toggle('is-now', i === step)
+  })
+
+  refs.pointsPill.textContent = `+${view.pointsNow} pts`
+  refs.pointsPill.classList.toggle('is-last', lastStep)
+
+  const serverPicked = view.picked !== null
+  const pickedIndex = serverPicked ? view.picked : refs.localPick
+  const locked = serverPicked || refs.locked
+  if (serverPicked) {
+    refs.locked = true
+    refs.localPick = view.picked
+  }
+  applyLockState(pickedIndex, locked)
+
+  if (locked) {
+    const waiting = Math.max(0, (view.playerCount || 1) - (view.answeredCount || 0))
+    refs.status.textContent = waiting > 0
+      ? `Locked in · Waiting for ${waiting} ${waiting === 1 ? 'player' : 'players'}…`
+      : 'Locked in! Revealing…'
+  } else if (lastStep) {
+    refs.status.textContent = 'Last chance — tap now!'
+  } else if (view.replaced && step === 0) {
+    refs.status.textContent = 'Fresh photo — tap when you know!'
+  } else {
+    refs.status.textContent = 'Watch the TV — tap when you know!'
+  }
+}
+
+export default {
+  mount(to, tools) {
+    root = to
+    ctx = tools
+    drawnStage = null
+    refs = null
+  },
+  update(view) {
+    if (view.stageNumber !== drawnStage) {
+      draw(view)
+      drawnStage = view.stageNumber
+    }
+    refresh(view)
+  },
+  unmount() {
+    refs = null
+    drawnStage = null
+  },
+}

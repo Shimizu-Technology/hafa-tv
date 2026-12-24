@@ -1,0 +1,43 @@
+{
+  "id": "photo",
+  "title": "Photo Reveal",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "photos",
+      "label": "Photos",
+      "value": "p8",
+      "values": [
+        { "value": "p5", "label": "5 photos" },
+        { "value": "p8", "label": "8 photos" },
+        { "value": "p12", "label": "12 photos" }
+      ]
+    }
+  ],
+  "needs": ["photos"],
+  "kind": "turns",
+  "phone": ["phone.js", "phone.css"],
+  "tv": [
+    "screen.js",
+    "screen.css",
+    "cards/b6n4q9.svg",
+    "cards/c4m9x2.svg",
+    "cards/f7h4c2.svg",
+    "cards/g9x5b1.svg",
+    "cards/h7p2v5.svg",
+    "cards/j3v9m5.svg",
+    "cards/k5y1g8.svg",
+    "cards/m2f7j4.svg",
+    "cards/n4q2w7.svg",
+    "cards/p8s6l2.svg",
+    "cards/q1b6n8.svg",
+    "cards/r3w8k1.svg",
+    "cards/t9d3z6.svg",
+    "cards/v1c7h3.svg",
+    "cards/w6k3t9.svg",
+    "cards/z2l8r4.svg"
+  ],
+  "server": ["data/photos.json"]
+}

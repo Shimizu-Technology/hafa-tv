@@ -1,0 +1,345 @@
+/* TV styles for Photo Reveal (`photo`).
+ * Old-browser-safe: vw/vh sizes, text >= 1.25vw, no gap, no inset, no position: fixed, no grid.
+ * Every selector starts with .game-photo.
+ */
+
+.game-photo {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Intro */
+.game-photo .photo-tv-intro {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2vh 2vw;
+}
+
+.game-photo .photo-tv-intro-icon {
+  width: 13vw;
+  height: 13vw;
+  margin-bottom: 1.8vh;
+  display: block;
+}
+
+.game-photo .photo-tv-eyebrow {
+  margin: 0 0 0.8vh 0;
+  font-size: 1.5vw;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #9ff3dc;
+}
+
+.game-photo .photo-tv-intro-title {
+  margin: 0 0 2.6vh 0;
+  font-size: 4vw;
+  font-weight: 900;
+  line-height: 1.1;
+  color: #ffffff;
+}
+
+.game-photo .photo-tv-intro-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2.2vh;
+}
+
+.game-photo .photo-tv-intro-chip {
+  margin: 0 0.6vw;
+  padding: 1.2vh 1.6vw;
+  border-radius: 1.2vw;
+  background: rgba(18, 43, 62, 0.9);
+  border: 0.18vw solid rgba(255, 255, 255, 0.22);
+  text-align: center;
+}
+
+.game-photo .photo-tv-intro-chip.is-top {
+  border-color: #ffd13b;
+  background: rgba(255, 209, 59, 0.16);
+}
+
+.game-photo .photo-tv-intro-step {
+  display: block;
+  font-size: 1.25vw;
+  font-weight: 700;
+  color: #c6d7e3;
+}
+
+.game-photo .photo-tv-intro-pts {
+  display: block;
+  margin-top: 0.3vh;
+  font-size: 2vw;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.game-photo .photo-tv-intro-sub {
+  margin: 0;
+  font-size: 1.7vw;
+  font-weight: 700;
+  color: #c6d7e3;
+}
+
+/* Playing & reveal layout */
+.game-photo .photo-tv-play {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.game-photo .photo-tv-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.2vh 0;
+}
+
+.game-photo .photo-tv-polaroid {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 1.6vh 1.4vw 2vh 1.4vw;
+  border-radius: 1.8vw;
+  background: #fffdf8;
+  color: #1a2332;
+  border: 0.28vw solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 2vh 4.5vh rgba(0, 0, 0, 0.45);
+  margin-right: 3vw;
+}
+
+.game-photo .photo-tv-polaroid.is-reveal {
+  border-color: #9ff3dc;
+}
+
+.game-photo .photo-tv-frame {
+  width: 48vh;
+  height: 48vh;
+  border-radius: 1vw;
+  overflow: hidden;
+  background: #122b3e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-photo .photo-tv-canvas,
+.game-photo .photo-tv-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.game-photo .photo-tv-caption {
+  margin: 1.6vh 0 0 0;
+  max-width: 48vh;
+  font-size: 1.6vw;
+  font-weight: 800;
+  text-align: center;
+  color: #1a2332;
+}
+
+.game-photo .photo-tv-answer {
+  margin: 1.4vh 0 0 0;
+  max-width: 48vh;
+  font-size: 2.5vw;
+  font-weight: 900;
+  line-height: 1.15;
+  text-align: center;
+  color: #1a2332;
+  overflow-wrap: anywhere;
+}
+
+/* Side panel: clarity ladder during play, winners during reveal */
+.game-photo .photo-tv-side {
+  width: 24vw;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-photo .photo-tv-side.is-reveal {
+  width: 28vw;
+}
+
+.game-photo .photo-tv-now-box {
+  padding: 1.6vh 1.6vw;
+  border-radius: 1.4vw;
+  background: rgba(255, 209, 59, 0.16);
+  border: 0.22vw solid #ffd13b;
+  text-align: center;
+  margin-bottom: 1.8vh;
+}
+
+.game-photo .photo-tv-now-box.is-last {
+  background: rgba(239, 75, 76, 0.22);
+  border-color: #ff9bb3;
+}
+
+.game-photo .photo-tv-now-label {
+  display: block;
+  font-size: 1.3vw;
+  font-weight: 700;
+  color: #fff6e5;
+}
+
+.game-photo .photo-tv-now-value {
+  display: block;
+  margin-top: 0.3vh;
+  font-size: 3vw;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.game-photo .photo-tv-now-box.is-last .photo-tv-now-value {
+  color: #ffffff;
+}
+
+.game-photo .photo-tv-ladder {
+  display: flex;
+  flex-direction: column;
+}
+
+.game-photo .photo-tv-rung {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.1vh 1.4vw;
+  margin-bottom: 0.9vh;
+  border-radius: 1vw;
+  background: rgba(18, 43, 62, 0.85);
+  border: 0.16vw solid rgba(255, 255, 255, 0.16);
+  font-size: 1.45vw;
+  font-weight: 800;
+  color: #ffffff;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.game-photo .photo-tv-rung.is-now {
+  background: #ffd13b;
+  border-color: #fff6e5;
+  color: #1a2332;
+  transform: scale(1.04);
+}
+
+.game-photo .photo-tv-rung.is-past {
+  opacity: 0.42;
+}
+
+.game-photo .photo-tv-rung-step {
+  font-size: 1.35vw;
+}
+
+.game-photo .photo-tv-rung-pts {
+  font-size: 1.6vw;
+  font-weight: 900;
+}
+
+/* Reveal winner list */
+.game-photo .photo-tv-winners-head {
+  margin: 0 0 1.4vh 0;
+  font-size: 2vw;
+  font-weight: 900;
+  color: #9ff3dc;
+}
+
+.game-photo .photo-tv-winners {
+  display: flex;
+  flex-direction: column;
+  max-height: 46vh;
+  overflow: hidden;
+}
+
+.game-photo .photo-tv-nobody {
+  margin: 0;
+  padding: 2vh 1.6vw;
+  border-radius: 1.2vw;
+  background: rgba(18, 43, 62, 0.85);
+  border: 0.16vw solid rgba(255, 255, 255, 0.18);
+  font-size: 1.55vw;
+  font-weight: 700;
+  color: #c6d7e3;
+}
+
+.game-photo .photo-tv-winner {
+  display: flex;
+  align-items: center;
+  padding: 0.9vh 1.2vw;
+  margin-bottom: 0.8vh;
+  border-radius: 1vw;
+  background: rgba(18, 43, 62, 0.88);
+  border: 0.16vw solid rgba(255, 255, 255, 0.18);
+}
+
+.game-photo .photo-tv-winner.is-fastest {
+  background: rgba(67, 198, 103, 0.22);
+  border-color: #43c667;
+}
+
+.game-photo .photo-tv-winner-avatar {
+  width: 3vw;
+  height: 3vw;
+  margin-right: 0.9vw;
+  flex: 0 0 auto;
+  display: block;
+}
+
+.game-photo .photo-tv-winner-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.game-photo .photo-tv-winner-name {
+  display: block;
+  font-size: 1.45vw;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.game-photo .photo-tv-winner-when {
+  display: block;
+  font-size: 1.25vw;
+  font-weight: 600;
+  color: #c6d7e3;
+}
+
+.game-photo .photo-tv-winner-pts {
+  margin-left: 0.8vw;
+  padding: 0.4vh 0.9vw;
+  border-radius: 999px;
+  background: #ffd13b;
+  color: #1a2332;
+  font-size: 1.45vw;
+  font-weight: 900;
+  flex: 0 0 auto;
+}
+
+.game-photo .photo-tv-strip {
+  flex: 0 0 auto;
+  margin-top: 1vh;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-photo .photo-tv-rung {
+    transition: none;
+  }
+  .game-photo .photo-tv-rung.is-now {
+    transform: none;
+  }
+}
