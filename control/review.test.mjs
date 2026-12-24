@@ -3143,3 +3143,110 @@ test('rework 2 (#1 & #6): overview(deviceId, currentId) reports exact row state,
     err => err instanceof ControlError && err.status === 409 && err.details.current.mine === false
   )
 })
+
+test('last fixes (#3): file replaced in Immich under the same ID after being shown is never published unseen and returns to waiting with a new version', async t => {
+  await t.test('worker compares current sha1 with row.sha1 before downloading', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const bytesA = makeCleanJpeg('original-shown-file-A')
+    const bytesB = makeCleanJpeg('replaced-unseen-file-B')
+    const p = h.fake.addPhoto({
+      createdAt: BASE_TIME + 1000,
+      originalBytes: bytesA
+    })
+
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+
+    // Photo is waiting at version 1 and shown to the owner via preview.
+    const before = store.overview('owner-1')
+    assert.equal(before.next.length, 1)
+    assert.equal(before.next[0].id, p.id)
+    assert.equal(before.next[0].version, 1)
+    const pic = await store.picture(p.id, 'preview', { actor: 'owner-1' })
+    assert.ok(pic.bytes.length > 0)
+
+    // File is replaced in Immich under the SAME ID (different sha1) before approval runs.
+    h.fake.clearRequests()
+    h.fake.updatePhoto(p.id, {
+      originalBytes: bytesB,
+      updatedAt: h.fake.now() + 1000
+    })
+
+    // Owner approves the old version 1 that was shown.
+    store.approve(p.id, 1, 'owner-1')
+    await store.whenIdle()
+
+    // Nothing downloaded or published; row returned to waiting with a new version and new sha1.
+    assert.equal(h.addedCalls.length, 0, 'replaced file must never be published unseen')
+    assert.equal(h.allPhotos().length, 0, 'no photo may be added to Hafa TV')
+    assert.equal(
+      h.fake.requests.filter(r => r.path.includes('/original')).length,
+      0,
+      'worker must reject replaced sha1 before downloading original'
+    )
+    const row = h.getRow(p.id)
+    assert.equal(row.state, 'waiting')
+    assert.equal(row.sha1, sha1Digest(bytesB))
+    assert.equal(row.reason, null)
+    assert.ok(row.version > 1, 'version must advance for the replacement file')
+
+    const after = store.overview('owner-1')
+    assert.equal(after.waiting, 1)
+    assert.equal(after.approving, 0)
+    assert.equal(after.next[0].id, p.id)
+    assert.equal(after.next[0].version, row.version)
+
+    // Another approval using the old version gets the normal 409 review-changed answer.
+    assert.throws(
+      () => store.approve(p.id, 1, 'owner-1'),
+      err => err instanceof ControlError &&
+        err.status === 409 &&
+        err.message === 'review-changed' &&
+        err.details.current.state === 'waiting' &&
+        err.details.current.version === row.version
+    )
+
+    // Approving the new version (after seeing the new picture) publishes the replacement.
+    store.approve(p.id, row.version, 'owner-1')
+    await store.whenIdle()
+    assert.equal(h.getRow(p.id).state, 'approved')
+    assert.equal(h.allPhotos().length, 1)
+    assert.ok(h.addedCalls[0].digests.includes(sha1Digest(bytesB)))
+  })
+
+  await t.test('pass bumps version and updates sha1 when a waiting file is replaced', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const bytesA = makeCleanJpeg('pass-shown-file-A')
+    const bytesB = makeCleanJpeg('pass-replaced-file-B')
+    const p = h.fake.addPhoto({
+      createdAt: BASE_TIME + 1000,
+      originalBytes: bytesA
+    })
+
+    const store = h.openStore({ background: false })
+    store.checkNow()
+    await store.whenIdle()
+    assert.equal(h.getRow(p.id).version, 1)
+
+    h.fake.updatePhoto(p.id, {
+      originalBytes: bytesB,
+      updatedAt: h.fake.now() + 1000
+    })
+    store.checkNow()
+    await store.whenIdle()
+
+    const row = h.getRow(p.id)
+    assert.equal(row.state, 'waiting')
+    assert.equal(row.version, 2)
+    assert.equal(row.sha1, sha1Digest(bytesB))
+    assert.throws(
+      () => store.approve(p.id, 1, 'owner-1'),
+      err => err instanceof ControlError &&
+        err.status === 409 &&
+        err.message === 'review-changed' &&
+        err.details.current.state === 'waiting' &&
+        err.details.current.version === 2
+    )
+    assert.equal(h.allPhotos().length, 0)
+  })
+})
