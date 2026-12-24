@@ -10015,6 +10015,18 @@ test('End and Remove work however long the question is read while the game moves
   assert.deepEqual(f.writes(), [['remove', { room: room.id, playerId: 'p3' }], ['end', { room: room.id }]])
 })
 
+test('"Skipped." does not stay for the next game', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 2, 'match')
+  await f.tap(f.get('games-skip'))
+  assert.equal(f.said(), 'Skipped.')
+  Object.assign(room, { status: 'results', stage: 9 })
+  await f.screen.pass(1_000)
+  await f.tap(f.get('games-start'))
+  assert.equal(room.status, 'playing')
+  assert.equal(f.said(), '')
+})
+
 test('Skip is about the turn on the page, so a late one skips nothing', async () => {
   const f = await openGames({ fake: { moveMs: 60_000 } })
   const room = await inRoom(f, 2, 'draw')

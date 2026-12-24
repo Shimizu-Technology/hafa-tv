@@ -652,7 +652,8 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
   position: sticky; top: 8px; z-index: 2; width: fit-content; max-width: 100%; min-height: 1.4em;
   margin-block: 8px; font-weight: 600; line-height: 1.4; pointer-events: none;
 }
-.games-feedback:not(:empty) { padding: 8px 12px; margin-inline: -12px; border-radius: 10px; background: var(--bg); box-shadow: 0 1px 6px rgb(0 0 0 / .18); }
+/* Its padding takes the place of its margins, so a one-line message moves nothing when it comes and goes. */
+.games-feedback:not(:empty) { padding: 8px 12px; margin: 0 -12px; border-radius: 10px; background: var(--bg); box-shadow: 0 1px 6px rgb(0 0 0 / .18); }
 .games-content { display: flex; flex-direction: column; gap: 14px; }
 .games-stale { opacity: .6; }
 .games-play-link {

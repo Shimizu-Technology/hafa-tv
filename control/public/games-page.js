@@ -512,8 +512,7 @@ export function gamesScreen({
       if (!reply) return
       if (dialog) closeAction(dialog)
       if (reply.error) setFeedback(refusalText(reply.error, command, view.state), 'error')
-      else if (done) setFeedback(done)
-      else if (view.feedback?.tone === 'error') setFeedback('')
+      else setFeedback(done) // Start has nothing to say, and what was said before it is over.
     } finally {
       view.actionBusy = false
       if (view.active) {
