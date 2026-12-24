@@ -207,7 +207,7 @@ describe('settings and accounts', base, () => {
     const mac = await GamesMac.create(t)
     for (const [changes, reason] of [
       [{ GAMES_HOST: undefined }, /GAMES_HOST is missing or wrong/],
-      [{ GAMES_HOST: 'a|b.test' }, /GAMES_HOST is missing or wrong/],
+      ...['a|b.test', 'a-.test', 'a.test-', 'a..test', 'a.123', 'test'].map(name => [{ GAMES_HOST: name }, /GAMES_HOST is missing or wrong/]),
       [{ GAMES_HOST: 'a'.repeat(39) + '.test' }, /too long for the QR code/],
       [{ GAMES_INTERFACE: 'en0 ' }, /GAMES_INTERFACE is missing or wrong/],
       [{ GAMES_UID: 'auto' }, /GAMES_UID is missing or wrong/],
@@ -229,6 +229,11 @@ describe('settings and accounts', base, () => {
     assert.ok(!mac.records['/Users/_hafagames'])
     assert.ok(!mac.records['/Groups/_hafagameshare'])
     assert.ok(!mac.records['/Groups/_hafagamectl'])
+  })
+
+  test('both installers have the same rule for the host name', () => {
+    const rule = (file, name) => readFileSync(new URL(file, import.meta.url), 'utf8').match(new RegExp(`^ +setting ${name} '(.*)'$`, 'm'))[1]
+    assert.equal(rule('./install-games.sh', 'GAMES_HOST'), rule('../../control/deploy/install-control.sh', 'HAFA_CONTROL_GAMES'))
   })
 
   test('makes a hidden account and two groups of exactly two', async t => {
@@ -366,11 +371,10 @@ describe('folders and access', base, () => {
 
   test('removes access rules from its folders, and refuses to start with any', async t => {
     const mac = await installed(t, ...running)
-    for (const path of [mac.tls, mac.link, mac.controlLink]) {
-      mac.acls.set(mac.key(path), ['0: user:_www allow list,search'])
-      await fails(mac, 'verify', /has access rules/)
-      await fails(mac, 'start', /has access rules/)
-      await fails(mac, 'rollback', /has access rules/)
+    for (const path of [mac.tls, mac.link, mac.controlLink, mac.log]) {
+      mac.acls.set(mac.key(path), ['0: user:guest allow read'])
+      const reason = path === mac.log ? /hafa-games\.log is wrong\. Run 'folders'/ : /has access rules/
+      for (const step of ['verify', 'start', 'rollback']) await fails(mac, step, reason)
       await works(mac, 'folders')
       await works(mac, 'verify')
     }
@@ -410,7 +414,7 @@ describe('folders and access', base, () => {
       [mac.controlLink, 0o700, /games-control is '370 372 700/],
       [mac.log, 0o644, /hafa-games\.log is wrong/],
       [join(mac.gamesCode, 'games/server.mjs'), 0o666, /Only root may own or change the files/],
-      [join(mac.gamesCode, 'games/server.mjs'), 0o600, /_hafagames should have access/]
+      [join(mac.gamesCode, 'games/server.mjs'), 0o600, /changed, lost or added [^\n]*: \.\/games\/server\.mjs\n/]
     ]) {
       const right = lstatSync(path).mode & 0o777
       chmodSync(path, wrong)
@@ -541,6 +545,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
       'boat-part.mjs': 'export const later = 1',
       ...neverInstalled
     })
+    chmodSync(join(mac.source, 'games/modules/boat/phone.js'), 0o755) // Git keeps this bit, and a page doesn't need it.
     mac.sweep()
   }
   const neverInstalled = Object.fromEntries([
@@ -563,13 +568,15 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     addGames(mac)
     await does(mac, 'code', 'start', 'verify')
     const files = installedFiles(mac)
+    const list = lstatSync(join(mac.gamesCode, 'files.sha256'))
+    assert.equal(list.mode & 0o777, 0o600, 'root alone reads the list')
     const added = ['modules.mjs', 'live/tap.js', 'live/tap.css', 'riddles/riddles.mjs', 'riddles/reef.json', 'riddles/sources.json', 'boat-part.mjs',
       ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js', 'data/words.json'].map(name => 'modules/boat/' + name),
       ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js'].map(name => 'modules/kite/' + name)].map(name => 'games/' + name)
     assert.deepEqual(files, [...new Set([...without, ...added, 'worked'])].sort())
     for (const name of Object.keys(neverInstalled)) assert.ok(!files.includes('games/' + name), name)
     mac.walk(mac.gamesCode, path => {
-      if (path.endsWith('/worked')) return
+      if (/\/(worked|files\.sha256)$/.test(path)) return
       assert.deepEqual(mac.owner(path), { uid: 0, gid: 0 }, path)
       assert.equal(lstatSync(path).mode & 0o7777, lstatSync(path).isDirectory() ? 0o755 : 0o644, path)
     })
@@ -648,6 +655,74 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     await works(mac, 'verify')
   })
 
+  test('verify notices a file nobody can read and a missing or extra folder, and code repairs them', async t => {
+    const mac = await installed(t, 'account', 'folders')
+    mac.write(join(mac.source, 'games/quiet/.keep'), '')
+    mac.edit('games/content.mjs', text => text + "\nfs.readdirSync(path.join(MODULE_DIR, 'quiet'))\n")
+    await does(mac, 'code', 'start', 'verify')
+    for (const [name, change] of [
+      ['public/app.js', path => chmodSync(path, 0o600)], ['art', path => chmodSync(path, 0o700)],
+      ['quiet', path => rmSync(path, { recursive: true })], ['extra', path => mkdirSync(path)]
+    ]) {
+      change(join(mac.gamesCode, 'games', name))
+      mac.sweep()
+      await fails(mac, 'verify', new RegExp(`changed, lost or added [^\n]*: \\./games/${name}\n`))
+      assert.doesNotMatch((await works(mac, 'code')).text, /already installed/)
+      await works(mac, 'verify')
+    }
+  })
+
+  test("what the release's own code prints decides nothing, and odd names are refused", async t => {
+    const mac = await installed(t, ...running)
+    const release = change => { mac.release('two'); addGames(mac); change(); mac.sweep() }
+    release(() => mac.edit('games/server.mjs', text => `console.log("\\nlists ../printed\\nreads ../printed\\nlists games/printed")\n${text}`))
+    await works(mac, 'code')
+    assert.ok(!installedFiles(mac).some(name => name.includes('printed')))
+    assert.ok(!existsSync(join(dirname(mac.gamesCode), 'printed')))
+    // This one finds out what a real line looks like.
+    const forged = (line, name) => () => mac.edit('games/server.mjs', text => `const { log } = console
+console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${line} ${name}') : line)\n${text}`)
+    const real = name => () => {
+      mac.write(join(mac.source, 'games/riddles', name), '[]')
+      mac.edit('games/riddles/riddles.mjs', text => text + `\nfs.readFileSync(new URL(${JSON.stringify('./' + name)}, import.meta.url))`)
+    }
+    for (const [change, name] of [
+      [forged('lists', '../printed'), '../printed'], [forged('lists', '/tmp'), '/tmp'], [forged('lists', 'games/../../printed'), 'games/../../printed'],
+      [forged('reads', '../printed'), '../printed'], [forged('reads', '--use-compress-program=id'), '--use-compress-program=id'],
+      [real('-rf.json'), 'games/riddles/-rf.json'], [real('two words.json'), 'games/riddles/two words.json']
+    ]) {
+      release(change)
+      const { text } = await fails(mac, 'code', /isn't a name this installer accepts\. Nothing was changed/)
+      assert.ok(text.includes(`uses '${name}'`), text)
+      assert.equal(mac.changes, 0)
+    }
+    release(forged('lists', 'games/printed'))
+    await fails(mac, 'code', /games\/printed isn't a folder/)
+    assert.equal(mac.changes, 0)
+  })
+
+  test("the release's code can't write, start or read anything else while it's looked at, in a dry run too", async t => {
+    const mac = await installed(t, 'account', 'folders')
+    const place = JSON.stringify(join(mac.controlLink, 'written'))
+    for (const does of [
+      `(await import('node:fs')).writeFileSync(${place}, '')`,
+      "(await import('node:child_process')).execFileSync('/usr/bin/true')",
+      `(await import('node:fs')).readFileSync(${JSON.stringify(join(mac.tls, 'identity.pem'))})`
+    ]) {
+      mac.release('one')
+      mac.edit('games/server.mjs', text => `await (async () => { ${does} })()\n${text}`)
+      for (const options of [{ dry: true }, {}]) {
+        const before = mac.picture()
+        const { code, text, changes } = await mac.run('code', options)
+        assert.notEqual(code, 0, text)
+        assert.match(text, /ERR_ACCESS_DENIED/)
+        assert.equal(changes, 0)
+        same(mac.picture(), before, does)
+        assert.deepEqual(mac.problems, [])
+      }
+    }
+  })
+
   test('a damaged version is installed again, and never takes the place of the good one before it', async t => {
     const mac = await installed(t, ...running)
     mac.release('two')
@@ -656,8 +731,20 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     unlinkSync(join(mac.gamesCode, 'games/riddles/reef.json'))
     assert.doesNotMatch((await works(mac, 'code')).text, /already installed/)
     await does(mac, 'start', 'verify')
-    await works(mac, 'rollback')
-    assert.equal(mac.playing(), 'one')
+    // Every file is right here, but root isn't the only one who decides what's in it.
+    for (const change of [
+      dir => symlinkSync('/etc/hosts', join(dir, 'games/link')),
+      dir => mac.owners.set(mac.key(join(dir, 'games/art')), { uid: 501, gid: 0 })
+    ]) {
+      const { restore, remove } = mac.save()
+      change(mac.gamesCode)
+      mac.release('three')
+      await works(mac, 'code')
+      await works(mac, 'rollback')
+      assert.equal(mac.playing(), 'one')
+      restore()
+      remove()
+    }
   })
 
   test('says so when an earlier installer left no list of files', async t => {
@@ -796,6 +883,21 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
 })
 
 describe('starting', base, () => {
+  test('a broken launchd template is found while the old version still runs', async t => {
+    const mac = await installed(t, ...running)
+    for (const change of [
+      text => text.replace('</dict>\n</plist>', '<key>New</key><string>@NEW@</string>\n$&'),
+      text => text.replace('</dict>\n</plist>', '</plist>')
+    ]) {
+      mac.release('two')
+      mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, change)
+      await works(mac, 'code')
+      await fails(mac, 'start', /template has a name this script doesn't fill in|launchd file is not valid/)
+      assert.equal(mac.changes, 0)
+      assert.equal(mac.playing(), 'one')
+    }
+  })
+
   test('never starts, or stops, without a good certificate copy', async t => {
     const mac = await installed(t, ...running)
     const file = join(mac.tls, 'identity.pem')

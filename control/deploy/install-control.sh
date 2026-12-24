@@ -220,6 +220,7 @@ load_config() {
     setting HAFA_CONTROL_IMMICH_FROM '[0-9]{4}-[0-9]{2}-[0-9]{2}'
   fi
   # The control server doesn't start at all with some of these, or with a host name it can't use.
+  # The host name has the same rule as GAMES_HOST in the games installer.
   if [ -n "$HAFA_CONTROL_GAMES$HAFA_CONTROL_GAMES_DIR$HAFA_CONTROL_GAMES_UID$HAFA_CONTROL_GAMES_GID" ]; then
     setting HAFA_CONTROL_GAMES '[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?'
     setting HAFA_CONTROL_GAMES_DIR '/Library/Application Support/HafaTVShared/games-control'
@@ -506,7 +507,7 @@ control_answers() { # private|network
 knows_games() { # The installed server reads all four games settings, and its launchd template has them.
   local name
   for name in HAFA_CONTROL_GAMES HAFA_CONTROL_GAMES_DIR HAFA_CONTROL_GAMES_UID HAFA_CONTROL_GAMES_GID; do
-    grep -Eq "^[^/]*env\.$name([^A-Z_]|\$)" "$CODE/control/cli.mjs" || return 1
+    grep -Eq "^[^/]*env\.$name([^A-Z_]|\$)" "$CODE"/control/*.mjs || return 1
     grep -q "<key>$name</key>" "$CODE/$CONTROL_JOB.plist.tmpl" || return 1
   done
 }

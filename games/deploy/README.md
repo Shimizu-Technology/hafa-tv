@@ -61,9 +61,9 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 | `account` | Creates the hidden `_hafagames` account, with no shell or password, the `_hafagameshare` group holding it and `agent`, and the `_hafagamectl` group holding it and `_hafacontrol` | It refuses a missing `_hafacontrol` account, a taken ID, an existing account with other settings, or a group with anyone else in it, by name or by ID. Fix those by hand |
 | `folders` | Creates the three folders above and the log file | It names the link, owner or mode that's wrong |
 | The certificate | See below. The server can't start without it | |
-| `code` | Loads the game server from the release as `_hafagames` and copies the files it reads, and no others (see "Which files" below). Loads the copy too before putting it in place | It names the file that's missing or that it doesn't know. The installed version stays |
+| `code` | Loads the game server from the release and copies the files it reads, and no others (see "Which files" below). Loads the copy too before putting it in place | It names the file that's missing or that it doesn't know. The installed version stays |
 | `start` | Checks the certificate copy, passes `HAFA_GAMES_CONTROL` when the installed server reads it (and prints a line leaving it out if it doesn't yet), starts the server and waits until it holds port 8756 | `sudo tail -20 /private/var/log/hafa-games.log` says why |
-| `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused. Also that every installed file is the one `code` put there, with none changed, lost or added | It names what's wrong. `account` and `folders` repair their own part, and `code` then `start` the files |
+| `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused. Also that every installed file and folder is as `code` put it there: its content, owner and mode, with none lost or added | It names what's wrong. `account` and `folders` repair their own part, and `code` then `start` the files |
 
 `verify` lists the sockets that aren't there yet. Run it again when the TV service has made `games.sock` and the game server has made `control.sock`.
 
@@ -76,10 +76,13 @@ The server reads all its files when it starts: pages, pictures, words, and what 
 - the server looks for a file that isn't there, even if the server would go on without it
 - `games/` holds a file that the server didn't read and that isn't in `left_out` in `install-games.sh`, the list of tests, samples, tools and notes. Either the server should read it when it starts, or it belongs on that list
 - a module names a folder beside itself (`MODULE_DIR`) and nothing in it was read
+- a file's name isn't plain: letters, digits, `_`, `-` and `.`, and no `-` or `.` at its start
+
+Looking at a release runs its code, in a dry run too. So it runs as `_www`, which owns nothing here and is in none of the groups, and Node's `--permission` lets it read that one folder and nothing else, write nothing and start nothing. That needs Node 22.13 or later; with an older one `code` and `start` stop before they change anything. Checking the certificate is the one thing that still runs as `_hafagames`, because only that account can read the key. It has the same limits, plus reading `games-tls`.
 
 `games/look/` is on the list because no game server reads it yet. Any file in it that the server does read is installed.
 
-The list of installed files, with a checksum for each, is `files.sha256` beside them. `verify`, `start` and `rollback` compare the files with it. A version from an installer that kept no list is used as it is, with a line that says so.
+Installed files belong to `root:wheel` with mode 0644, and folders 0755, whatever Git says. The list of them, with owner, mode and checksum, is `files.sha256` beside them. `verify`, `start` and `rollback` compare what's there with it, and `code` installs a damaged version again. A version from an installer that kept no list is used as it is, with a line that says so.
 
 ### The certificate
 

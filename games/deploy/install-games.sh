@@ -144,12 +144,14 @@ folder() { # PATH OWNER GROUP MODE
   run chmod "$4" "$1"
 }
 
+has_rules() { [ -n "$(ls -lde "$1" | sed -n '/^ [0-9]*: /p')" ]; }
+
 expect_folder() { # PATH OWNER GROUP MODE HOW-TO-FIX
   local now
   root_path "${1%/*}"
   now=$(stat -f '%u %g %Lp %HT' "$1") || die "$1 is missing. $5"
   [ "$now" = "$2 $3 $4 Directory" ] || die "$1 is '$now'. It should be '$2 $3 $4 Directory'. $5"
-  [ -z "$(ls -lde "$1" | sed -n '/^ [0-9]*: /p')" ] || die "$1 has access rules. It should have none. $5"
+  ! has_rules "$1" || die "$1 has access rules. It should have none. $5"
 }
 
 shared_folder() { expect_folder "$SHARED" 0 0 755 "The control service's installer makes it."; }
@@ -185,7 +187,8 @@ load_config() {
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
-  setting GAMES_HOST '[a-z][a-z0-9-]*(\.[a-z0-9-]+)+'
+  # The same rule as HAFA_CONTROL_GAMES in the control installer.
+  setting GAMES_HOST '[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?'
   [ ${#GAMES_HOST} -le 43 ] || die "GAMES_HOST is too long for the QR code. It can have 43 letters."
   setting GAMES_INTERFACE '[a-z]+[0-9]+'
   setting GAMES_UID '[2-4][0-9][0-9]'
@@ -300,6 +303,7 @@ step_folders() {
   [ ! -L "$LOG" ] || die "$LOG is a link."
   [ ! -e "$LOG" ] || [ -f "$LOG" ] || die "$LOG must be a plain file."
   [ -f "$LOG" ] || run touch "$LOG"
+  run chmod -N "$LOG"
   run chown "$GAMES_UID:0" "$LOG"
   run chmod 600 "$LOG"
 }
@@ -312,7 +316,7 @@ ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still 
   shared_folder
   for path in "$TLS" "$LINK"; do expect_folder "$path" "$TV_UID" "$GAMES_GID" 750 "Run 'folders'."; done
   expect_folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750 "Run 'folders'."
-  [ "$(stat -f '%u %Lp %HT' "$LOG")" = "$GAMES_UID 600 Regular File" ] || die "$LOG is wrong. Run 'folders'."
+  [ "$(stat -f '%u %g %Lp %HT' "$LOG")" = "$GAMES_UID 0 600 Regular File" ] && ! has_rules "$LOG" || die "$LOG is wrong. Run 'folders'."
   [ -d "$1" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
   root_tree "$1"
   [ -f "$1/$LIST" ] || echo "An earlier installer put $1 there without a list of its files, so they're not compared."
@@ -383,40 +387,54 @@ left_out() { # FILE
     games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
     games/look/*) ;; # Shared drawings and styles. No game server reads them yet.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
-    games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/test-browser.mjs|games/test-helpers.mjs) ;;
+    games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/test-*.mjs) ;;
     games/live/measure.mjs|games/live/play.mjs|games/live/tv-server.mjs) ;;
     *) return 1 ;;
   esac
 }
 
-add() { [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1"); } # FILE
+# Adds a file or a folder of the release, once. The server's own code has a say in these names, and root
+# uses them, so they're plain names: nothing absolute, no '..', no leading '-' or '.', no spaces. The
+# release holds no links (root_tree), so such a name can't lead out of it.
+add() { # FILES|FOLDERS NAME
+  local name='[A-Za-z0-9_][A-Za-z0-9_.-]*'
+  [[ $2 =~ ^$name(/$name)*$ ]] || die "The game server uses '$2', which isn't a name this installer accepts. Nothing was changed."
+  if [ "$1" = FOLDERS ]; then
+    [ -d "$RELEASE/$2" ] || die "$RELEASE/$2 isn't a folder. Nothing was changed."
+    [[ " ${FOLDERS[*]-} " == *" $2 "* ]] || FOLDERS+=("$2")
+  else
+    [ -f "$RELEASE/$2" ] || die "$RELEASE/$2 is missing. See 'Prepare a release' in the runbook. Nothing was changed."
+    [[ " ${FILES[*]-} " == *" $2 "* ]] || FILES+=("$2")
+  fi
+}
 
 # Fills FILES with what the server needs: the modules it imports, and every file it reads when all of
 # them are loaded. Those can bring more modules, so it goes round until nothing new turns up.
 # FOLDERS gets the folders it lists, because one of them can be empty.
 find_files() {
   local at=0 loaded=0 file how next path found
-  FILES=(games/server.mjs "games/deploy/$JOB.plist.tmpl") FOLDERS=()
+  FILES=() FOLDERS=()
+  add FILES games/server.mjs
+  add FILES "games/deploy/$JOB.plist.tmpl"
   while [ "$loaded" -lt "${#FILES[@]}" ]; do
     while [ "$at" -lt "${#FILES[@]}" ]; do
       file=${FILES[$at]}
       at=$((at + 1))
-      [ -f "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
       case "$file" in *.mjs) ;; *) continue ;; esac
       found=$(sed -nE "s/.*(from|import)[ (]*['\"](\.\.?\/[^'\"]+)['\"].*/\2/p" "$RELEASE/$file")
       while IFS= read -r next; do
         [ -n "$next" ] || continue
         path=$(cd "$RELEASE/$(dirname "$file")/$(dirname "$next")" && pwd -P)/${next##*/} || die "$file uses $next, which is missing."
         [[ $path == "$RELEASE"/* ]] || die "$file uses $next, which is outside the release."
-        add "${path#"$RELEASE"/}"
+        add FILES "${path#"$RELEASE"/}"
       done <<< "$found"
     done
     loaded=${#FILES[@]}
     found=$(load_all "$RELEASE" "${FILES[@]}") || die "The game server in $RELEASE doesn't load. Nothing was changed."
     while read -r how file; do
       case "$how" in
-        reads) add "$file" ;;
-        lists) FOLDERS+=("$file") ;;
+        "$MARK-reads") add FILES "$file" ;;
+        "$MARK-lists") add FOLDERS "$file" ;;
       esac
     done <<< "$found"
   done
@@ -441,48 +459,68 @@ all_covered() { # Nothing the server may want later, in the middle of a game, is
   done
 }
 
-# The list of what was installed, with a checksum for each file. It stays beside the files.
+# The list of what was installed: the owner and mode of every file and folder, and each file's checksum.
+# It stays beside the files.
 LIST=files.sha256
-release_list() { (cd "$RELEASE" && shasum -a 256 "${FILES[@]/#/./}") | LC_ALL=C sort; }
+release_sums() { (cd "$RELEASE" && shasum -a 256 "${FILES[@]/#/./}") | LC_ALL=C sort; }
+listing() { # VERSION
+  {
+    find "$1" ! -path "$1/worked" ! -path "$1/$LIST" -exec stat -f '%Sp %u:%g %N' {} +
+    find "$1" -type f ! -path "$1/worked" ! -path "$1/$LIST" -exec shasum -a 256 {} +
+  } | sed "s|$1|.|" | LC_ALL=C sort
+}
 changed_files() { # VERSION. Prints what was changed, lost or added since 'code' put it there.
+  local now
   [ -f "$1/$LIST" ] || return 0 # From an installer that didn't keep a list.
-  { cat "$1/$LIST"; (cd "$1" && find . -type f ! -path ./worked ! -path "./$LIST" -exec shasum -a 256 {} +); } |
-    LC_ALL=C sort | uniq -u | sed 's/^[0-9a-f]* *//' | LC_ALL=C sort -u
+  now=$(listing "$1")
+  { cat "$1/$LIST"; printf '%s\n' "$now"; } | LC_ALL=C sort | uniq -u | sed 's/^[^.]*//' | LC_ALL=C sort -u
 }
-same_release() {
-  [ -f "$CODE/$LIST" ] && [ "$(release_list)" = "$(cat "$CODE/$LIST")" ] && [ -z "$(changed_files "$CODE")" ]
+intact() { # VERSION. It's still as 'code' put it there, and root's alone.
+  [ -d "$1" ] && (root_tree "$1") 2>/dev/null && [ -z "$(changed_files "$1")" ]
 }
+same_release() { [ -f "$CODE/$LIST" ] && [ "$(release_sums)" = "$(grep -E '^[0-9a-f]{64} ' "$CODE/$LIST")" ] && intact "$CODE"; }
 
 copy_files() {
-  COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - "${FILES[@]}" | tar -C "$CODE.new" -xf -
-  [ -z "${FOLDERS[*]-}" ] || (cd "$CODE.new" && mkdir -p "${FOLDERS[@]}")
-  release_list > "$CODE.new/$LIST"
+  COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - -- "${FILES[@]}" | tar -C "$CODE.new" -xf -
+  [ -z "${FOLDERS[*]-}" ] || (cd "$CODE.new" && mkdir -p -- "${FOLDERS[@]}")
+}
+write_list() { listing "$CODE.new" > "$CODE.new/$LIST"; }
+
+# Runs a script that loads the server's code. That code may be new, and this happens in a dry run too. So
+# it runs as an account that owns nothing here and is in none of the groups, and Node lets it read that
+# one folder, and write nothing and start nothing (--permission needs Node 22.13 or later).
+try_code() { # FOLDER SCRIPT [ARGUMENTS...]
+  local code=$1 script=$2; shift 2
+  as "$OTHER_USER" "$NODE" --permission "--allow-fs-read=$code" --input-type=module -e "$script" "$code" "$@"
 }
 
-check_code() { # FOLDER. Every module and page in it loads, as the account that runs the server.
+check_code() { # FOLDER. Every module and page in it loads.
   load_all "$1" >/dev/null || die "The game server in $1 doesn't load."
 }
 load_all() { # FOLDER [FILE...]. Without files, loads every module in the folder.
-  as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$@"
+  local code=$1; shift
+  try_code "$code" "$LOAD_ALL" "$MARK" "$@"
 }
 # Loads the modules and then all that the server loads when it starts. It prints each file that is read
 # ("reads") and each folder that is listed ("lists"), on a line of its own whatever else the modules print.
+# Only lines with this run's MARK count, so nothing the modules print can pass for one.
 # A file that isn't there is an error, also when the server itself would go on without it.
 # The server loads some modules only once it runs, so this doesn't stop at what server.mjs imports.
+MARK=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 # shellcheck disable=SC2016
 LOAD_ALL='
   import fs from "node:fs"
   import { syncBuiltinESMExports } from "node:module"
   import { resolve } from "node:path"
   import { fileURLToPath } from "node:url"
-  const [code, ...files] = process.argv.slice(1), loaded = {}, missing = new Set()
+  const [code, mark, ...files] = process.argv.splice(1), loaded = {}, missing = new Set()
   if (!files.length) files.push(...fs.readdirSync(code, { recursive: true }).sort())
-  for (const [name, what] of [["readFileSync", "reads"], ["readdirSync", "lists"], ["lstatSync", "looks at"]]) {
+  for (const [name, what] of [["readFileSync", "reads"], ["readdirSync", "lists"], ["lstatSync", "looks-at"]]) {
     const real = fs[name]
     fs[name] = (path, ...rest) => {
       const file = resolve(path instanceof URL ? fileURLToPath(path) : String(path))
       if (file.startsWith(code + "/")) {
-        if (fs.existsSync(file)) console.log("\n" + what + " " + file.slice(code.length + 1))
+        if (fs.existsSync(file)) console.log("\n" + mark + "-" + what + " " + file.slice(code.length + 1))
         else if (!missing.has(file)) { missing.add(file); console.error(file + " is missing.") }
       }
       return real(path, ...rest)
@@ -502,7 +540,7 @@ LOAD_ALL='
 
 knows_control() { # FOLDER. That version reads HAFA_GAMES_CONTROL, and its launchd template has it.
   local said
-  said=$(as "$GAMES_USER" "$NODE" --input-type=module -e "$READS_CONTROL" "$1") || die "The game server in $1 doesn't load."
+  said=$(try_code "$1" "$READS_CONTROL") || die "The game server in $1 doesn't load."
   grep -qx 'reads HAFA_GAMES_CONTROL' <<< "$said" && grep -q '<key>HAFA_GAMES_CONTROL</key>' "$1/games/deploy/$JOB.plist.tmpl"
 }
 # The answer is a line of its own, whatever else the modules print.
@@ -523,10 +561,12 @@ step_code() {
   run mkdir "$CODE.new"
   run copy_files
   run chown -R 0:0 "$CODE.new"
-  run chmod -R u=rwX,go=rX "$CODE.new"
+  run find "$CODE.new" -type d -exec chmod 755 {} +
+  run find "$CODE.new" -type f -exec chmod 644 {} + # Whatever Git says.
+  run write_list
   run check_code "$CODE.new"
   # The running server has read its files already, so it doesn't notice the swap.
-  if [ -e "$CODE/worked" ] && [ -z "$(changed_files "$CODE")" ]; then
+  if [ -e "$CODE/worked" ] && intact "$CODE"; then
     drop "$CODE.previous"
     run mv "$CODE" "$CODE.previous"
   else
@@ -546,7 +586,8 @@ stopped() {
 }
 
 certificate() { # VERSION. Its own checks: owner, mode, host name, dates and key.
-  as "$GAMES_USER" "$NODE" --input-type=module -e "$CHECK_CERTIFICATE" "$1" "$TLS" "$TV_UID" "$GAMES_GID" "$GAMES_HOST"
+  # Only the game account can read the key, so this one can't use try_code. It can't write either.
+  as "$GAMES_USER" "$NODE" --permission "--allow-fs-read=$1" "--allow-fs-read=$TLS" --input-type=module -e "$CHECK_CERTIFICATE" "$1" "$TLS" "$TV_UID" "$GAMES_GID" "$GAMES_HOST"
 }
 # shellcheck disable=SC2016
 CHECK_CERTIFICATE='
@@ -564,19 +605,25 @@ answers() {
   [ -n "$pid" ] && [ -n "$(lsof -nP -t -a -p "$pid" "-iTCP@$ADDRESS:8756" -sTCP:LISTEN)" ]
 }
 
-write_plist() {
-  local new=$PLIST.new leave_out=()
-  knows_control "$CODE" || leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
-  sed ${leave_out[@]+"${leave_out[@]}"} \
+make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing it anywhere.
+  local leave_out=()
+  if ! knows_control "$1"; then
+    echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
+    leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
+  fi
+  JOB_FILE=$(sed ${leave_out[@]+"${leave_out[@]}"} \
     -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
     -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \
-    "$CODE/games/deploy/$JOB.plist.tmpl" > "$new"
-  ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
-  plutil -lint "$new" >/dev/null || die "The launchd file is not valid."
-  chown 0:0 "$new"
-  chmod 644 "$new"
-  mv "$new" "$PLIST"
+    "$1/games/deploy/$JOB.plist.tmpl")
+  ! grep '@[A-Z_]*@' <<< "$JOB_FILE" || die "The launchd template has a name this script doesn't fill in."
+  plutil -lint - <<< "$JOB_FILE" >/dev/null || die "The launchd file is not valid."
+}
+
+write_plist() {
+  printf '%s\n' "$JOB_FILE" > "$PLIST.new"
+  chown 0:0 "$PLIST.new"
+  chmod 644 "$PLIST.new"
 }
 
 can_start() { # VERSION. Everything that could refuse a start, checked while nothing has changed.
@@ -588,7 +635,7 @@ can_start() { # VERSION. Everything that could refuse a start, checked while not
   ADDRESS=$(ipconfig getifaddr "$GAMES_INTERFACE") || die "$GAMES_INTERFACE has no address."
   other=$(lsof -nP -t -a -u "^$GAMES_UID" -iTCP:8756 -iTCP:8757 -sTCP:LISTEN || true)
   [ -z "$other" ] || die "Another program uses port 8756 or 8757 (process ${other//$'\n'/, }). If it's the party version, stop that first."
-  knows_control "$1" || echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
+  make_plist "$1"
 }
 
 step_start() {
@@ -597,11 +644,12 @@ step_start() {
 }
 
 restart() {
+  run write_plist # Whatever can go wrong with it does so while the old server still runs.
   [ -n "$DRY" ] || GAMES_STOPPED=1
   # bootout can report an error while the job is still shutting down. Only the wait decides.
   ! launchctl print "system/$JOB" >/dev/null 2>&1 || run launchctl bootout "system/$JOB" || true
   wait_for 45 "The game server is still running after 45 seconds." stopped
-  run write_plist
+  run mv "$PLIST.new" "$PLIST"
   run launchctl bootstrap system "$PLIST"
   wait_for 30 "The game server didn't open its port. See why: sudo tail -20 $LOG" answers
   run touch "$CODE/worked"

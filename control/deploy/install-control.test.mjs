@@ -183,7 +183,9 @@ describe('the phone games settings', base, () => {
     mac.write(template, readFileSync(template, 'utf8').replace(/^.*HAFA_CONTROL_GAMES.*\n/gm, ''))
     assert.match((await works(mac, 'update')).text, old)
     assert.equal(plist(mac), network)
-    mac.release('five', { games: names })
+    // One that reads them in another file than cli.mjs.
+    mac.release('five', { games: names.slice(1) })
+    mac.write(join(mac.source, 'control/settings.mjs'), `void process.env.${names[0]}\n`)
     assert.doesNotMatch((await works(mac, 'update')).text, old)
     assert.equal(Object.keys(given(mac)).length, 4)
     // Going back to a version from before the games drops them again.

@@ -52,6 +52,7 @@ export class GamesMac extends FakeMac {
     this.write(`Library/LaunchDaemons/${controlJob}.plist`, 'the control service')
     this.bootstrap(controlJob)
 
+    this.write('fakes/plutil-input', '#!/bin/bash\ntext=$(cat)\n[ "$(grep -c "<dict>" <<< "$text")" = "$(grep -c "</dict>" <<< "$text")" ]\n', 0o755)
     this.jobs[gamesJob] = { loaded: false }
     mkdirSync(this.gamesInstall, { mode: 0o700 })
     this.configure()
@@ -99,6 +100,7 @@ export class GamesMac extends FakeMac {
     }
     this.write(join(dir, 'games/server.mjs'), server + `\n// ${version} ${games}`)
     this.sweep()
+    this.owners.set(this.key(join(dir, 'games/art/dog.svg')), { uid: 0, gid: 20 }) // As in a folder of root's that belongs to staff.
   }
 
   edit(name, change) { // Changes one file of the release.
@@ -115,15 +117,28 @@ export class GamesMac extends FakeMac {
 
   answer(fields) {
     const [phase, user, name, , ...args] = fields
+    if (phase === 'after' && name === 'tar' && args.includes('-xf')) this.keepOwners(args[args.indexOf('-C') + 1])
     if (phase === 'before' && name === 'node') {
-      if (user === 'root') this.problems.push('Root ran Node')
-      if (args.some(arg => arg.includes('validateTLS'))) {
+      const certificate = args.some(arg => arg.includes('validateTLS'))
+      if (user !== (certificate ? '_hafagames' : '_www')) this.problems.push(user + ' ran Node')
+      if (!args.includes('--permission') || args.some(arg => /^--allow-(?!fs-read=)/.test(arg))) this.problems.push('Node could do more than read')
+      if (certificate) {
         const [code, tls, uid, gid, wanted] = args.slice(-5)
         const problem = existsSync(join(code, 'lan-tls.mjs')) ? this.certificateProblem(user, tls, Number(uid), Number(gid), wanted) : 'no code'
         return { code: problem ? 1 : 0, stream: 'err', text: problem ? problem + '\n' : '' }
       }
     }
+    // This plutil reads the file from its input, which only a real command can do.
+    if (phase === 'before' && name === 'plutil' && args.at(-1) === '-' && process.platform !== 'darwin') return { real: this.path('fakes/plutil-input') }
     return super.answer(fields)
+  }
+
+  keepOwners(dir) { // Root's tar gives every file the owner it had.
+    this.sweep()
+    this.walk(dir, path => {
+      const from = join(this.source, path.slice(dir.length + 1))
+      if (path !== dir && lstatSync(path).isFile() && existsSync(from)) this.owners.set(this.key(path), this.owner(from))
+    })
   }
 
   certificateProblem(user, tls, uid, gid, name) {
