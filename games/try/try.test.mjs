@@ -380,7 +380,7 @@ test('joining branches stops at a collision and names both, and a decided one mu
     assert.throws(() => joinBranches(list, { cwd, settled: { [exact]: { text: 'two(\n' } } }), /a\.js doesn't parse/)
     // One more word on either side, and the decision doesn't count any more.
     git('switch', '-q', 'one')
-    write('start()\nsomething(else)\nend()\n')
+    write('start()\nsomething(other)\nend()\n')
     assert.equal(joinBranches(list, { cwd, settled: { [exact]: { keep: 'both' } } }).head, null)
     assert.ok(joinBranches(list, { cwd, settled: { [any]: { keep: 'both' } } }).head)
   } finally {
