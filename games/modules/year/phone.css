@@ -1,0 +1,327 @@
+/* Guess the Year — phone panel styles. Every rule starts with .game-year. */
+
+.game-year .year-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.game-year .year-pin-badge {
+  width: 72px;
+  height: 72px;
+  margin-bottom: 12px;
+}
+
+.game-year .year-pin-badge img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.game-year .year-heading {
+  margin: 0 0 6px;
+  font-size: 26px;
+  line-height: 1.15;
+}
+
+.game-year .year-sub {
+  margin: 0 0 12px;
+  font-size: 16px;
+  color: var(--ink-muted);
+}
+
+.game-year .year-little-pill {
+  margin: 0 0 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.16);
+  border: 1px solid rgba(159, 243, 220, 0.45);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.game-year .year-guess {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0 4px;
+}
+
+.game-year .year-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.game-year .year-step-btn {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  border-radius: 16px;
+  background: var(--surface-strong);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  color: var(--ink);
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms ease;
+}
+
+.game-year .year-step-btn:active:not(:disabled) {
+  transform: scale(0.95);
+  background: rgba(159, 243, 220, 0.24);
+}
+
+.game-year .year-step-btn:disabled {
+  opacity: 0.38;
+}
+
+.game-year .year-readout-wrap {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+.game-year .year-readout {
+  font-size: 48px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+  color: var(--gold);
+}
+
+.game-year .year-readout.is-band {
+  font-size: 30px;
+}
+
+.game-year .year-band-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.game-year .year-wheel-shell {
+  position: relative;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  min-height: 82px;
+}
+
+.game-year .year-wheel-lens {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 50%;
+  width: 78px;
+  transform: translateX(-50%);
+  border-radius: 12px;
+  border: 2px solid var(--gold);
+  background: rgba(255, 209, 59, 0.12);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.game-year .year-wheel {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  padding: 10px calc(50% - 39px);
+  -webkit-overflow-scrolling: touch;
+}
+
+.game-year .year-wheel::-webkit-scrollbar {
+  display: none;
+}
+
+.game-year .year-tick {
+  flex: 0 0 78px;
+  height: 62px;
+  scroll-snap-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  transition: color 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-year .year-tick-mark {
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.game-year .year-tick.is-major .year-tick-mark {
+  height: 22px;
+  background: var(--accent);
+}
+
+.game-year .year-tick-label {
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.game-year .year-tick.is-active {
+  color: var(--gold);
+  transform: scale(1.06);
+}
+
+.game-year .year-tick.is-active .year-tick-mark {
+  background: var(--gold);
+}
+
+.game-year .year-range-wrap {
+  padding: 0 4px;
+}
+
+.game-year .year-range {
+  width: 100%;
+  height: 36px;
+  margin: 0;
+  accent-color: var(--gold);
+  touch-action: pan-x;
+}
+
+.game-year .year-range-bounds {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.game-year .year-lock-btn {
+  width: 100%;
+  min-height: 58px;
+  font-size: 20px;
+  font-weight: 800;
+  border-radius: 16px;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 180ms ease, opacity 160ms ease;
+}
+
+.game-year .year-lock-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.game-year .year-lock-btn.is-urgent {
+  box-shadow: 0 0 0 3px var(--gold);
+}
+
+.game-year .year-guess.is-locked .year-wheel-shell,
+.game-year .year-guess.is-locked .year-range-wrap {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.game-year .year-guess.is-locked .year-lock-btn {
+  background: var(--good);
+  color: var(--ink-dark);
+  opacity: 1;
+}
+
+.game-year .year-status {
+  margin: 0;
+  min-height: 24px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.game-year .year-reveal-kicker {
+  margin: 0 0 2px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.game-year .year-reveal-year {
+  margin: 0 0 6px;
+  font-size: 56px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--gold);
+}
+
+.game-year .year-reveal-caption {
+  margin: 0 0 14px;
+  font-size: 17px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.game-year .year-outcome {
+  width: 100%;
+  padding: 14px 12px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--surface-strong);
+  border: 2px solid var(--border);
+}
+
+.game-year .year-outcome.is-closest {
+  border-color: var(--gold);
+  background: rgba(255, 209, 59, 0.14);
+}
+
+.game-year .year-closest-tag {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--ink-dark);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.game-year .year-outcome-main {
+  margin: 0 0 4px;
+  font-size: 28px;
+  font-weight: 900;
+}
+
+.game-year .year-outcome-sub {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ink-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-year .year-step-btn,
+  .game-year .year-tick,
+  .game-year .year-lock-btn {
+    transition: none;
+  }
+}

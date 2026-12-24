@@ -1,0 +1,14 @@
+[
+  { "id": "ph-a7k2", "kind": "event", "name": "Red Sailboat at Dawn", "year": 1991 },
+  { "id": "ph-b9m4", "kind": "place", "name": "Old Lighthouse on the Point", "year": 1994 },
+  { "id": "ph-c3p8", "kind": "event", "name": "Paper Lantern Night", "year": 1998 },
+  { "id": "ph-d6q1", "kind": "event", "name": "Yellow Camp Bus", "year": 2001 },
+  { "id": "ph-e2r5", "kind": "place", "name": "Treehouse in the Mango Tree", "year": 2004 },
+  { "id": "ph-f8s3", "kind": "event", "name": "Blue Kite Festival", "year": 2007 },
+  { "id": "ph-g5t9", "kind": "place", "name": "Tide Pool Starfish", "year": 2010 },
+  { "id": "ph-h1v6", "kind": "place", "name": "Snowy Cabin Postcard", "year": 2013 },
+  { "id": "ph-j4w2", "kind": "event", "name": "Harbor Fireworks", "year": 2016 },
+  { "id": "ph-k7x5", "kind": "event", "name": "Giant Sandcastle", "year": 2019 },
+  { "id": "ph-l2y8", "kind": "place", "name": "Sunset Pier Walk", "year": 2022 },
+  { "id": "ph-m9z4", "kind": "place", "name": "Botanical Glasshouse", "year": 2025 }
+]

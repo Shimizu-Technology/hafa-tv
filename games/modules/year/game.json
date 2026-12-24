@@ -1,0 +1,40 @@
+{
+  "id": "year",
+  "title": "Guess the Year",
+  "group": "grown",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "photos",
+      "label": "Photos",
+      "value": "six",
+      "values": [
+        { "value": "four", "label": "4" },
+        { "value": "six", "label": "6" },
+        { "value": "ten", "label": "10" }
+      ]
+    }
+  ],
+  "needs": ["photos"],
+  "kind": "turns",
+  "phone": ["phone.js", "phone.css", "pin.svg"],
+  "tv": [
+    "screen.js",
+    "screen.css",
+    "pin.svg",
+    "scenes/ph-a7k2.svg",
+    "scenes/ph-b9m4.svg",
+    "scenes/ph-c3p8.svg",
+    "scenes/ph-d6q1.svg",
+    "scenes/ph-e2r5.svg",
+    "scenes/ph-f8s3.svg",
+    "scenes/ph-g5t9.svg",
+    "scenes/ph-h1v6.svg",
+    "scenes/ph-j4w2.svg",
+    "scenes/ph-k7x5.svg",
+    "scenes/ph-l2y8.svg",
+    "scenes/ph-m9z4.svg"
+  ],
+  "server": ["data/sample.json"]
+}
