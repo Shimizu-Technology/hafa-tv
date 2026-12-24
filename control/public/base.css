@@ -255,6 +255,8 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 .segments > :is([aria-current], [aria-pressed="true"]) { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline), 0 1px 3px #0a15121f; }
 @media (forced-colors: active) {
   .segments > :is([aria-current], [aria-pressed="true"]) { outline: 2px solid; }
+  .switch { outline: 2px solid; outline-offset: -2px; }
+  .switch::after { background: CanvasText; }
 }
 .screen > .segments { margin-bottom: var(--s4); max-width: 480px; }
 

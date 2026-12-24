@@ -42,6 +42,17 @@ export function accessSummary({ role, rights = [] }) {
   return sentence(parts.join(', '))
 }
 
+// The same for the person themselves, line by line.
+export function mayDo({ node }, person) {
+  if (person.role === 'owner') return [node('p', 'Owner · Does everything')]
+  const line = (picture, title) => listRow({ picture, title })
+  const rows = [line('photos', can(person, 'uploads') ? 'See the photos and add your own' : 'See the photos and send your own'),
+    can(person, 'photos') && line('album', words.photos.label),
+    can(person, 'tv') ? line('remote', words.tv.label) : can(person, earlierTv) && line('remote', 'Open apps on the TV, and put up a message'),
+    can(person, 'games') && line('games', words.games.label)]
+  return [node('p', 'Member · Here you can:'), listCard(...rows.filter(Boolean))]
+}
+
 // What the person themselves reads when an owner has just changed it.
 export function accessChange(before, after) {
   if (after.role === 'owner') return 'You’re an owner now. You can do everything, and invite and change people under People.'

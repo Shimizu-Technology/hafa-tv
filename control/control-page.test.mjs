@@ -397,8 +397,8 @@ test('changing the join hash uses the newest invite and preserves the waiting an
   await setImmediate()
   assert.deepEqual(p.calls.at(-1), { path: '/api/join', data: { secret: 'new', name: 'Test phone' } })
   assert.equal(p.location.hash, '')
-  assert.equal(p.main.querySelector('h1').textContent, 'Waiting for approval')
-  assert.equal(p.notice.textContent, 'Waiting for approval.')
+  assert.equal(p.main.querySelector('h1').textContent, 'Show this code')
+  assert.equal(p.notice.textContent, 'Waiting for them to let you in.')
   assert.ok(p.notice.classes.has('sr-only'))
 })
 
@@ -486,7 +486,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
 
   let p = open()
   await settle()
-  assert.equal(heading(p), 'Ask to join Hafa TV')
+  assert.equal(heading(p), 'Hafa TV')
   state = 'active'
   await p.pass(1000)
   await settle()
@@ -3519,7 +3519,7 @@ test('members see no Albums tab, /albums tells them what an owner can turn on, a
   removed.screen.buttonByKey('tick:' + a1).fire('click')
   removed.screen.buttonByKey('choice-apply').fire('click')
   await setImmediate()
-  assert.match(removed.screen.main.textContent, /Device removed/)
+  assert.match(removed.screen.main.textContent, /Your access ended/)
 })
 
 test('two owners changing choice at once keeps draft on 409, and lost reply never confirms or duplicates', async () => {
@@ -4407,7 +4407,7 @@ test('members see none of review, device removal mid-review clears screen, Immic
   removed.wait(700)
   removed.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
-  assert.match(removed.screen.main.textContent, /Device removed/)
+  assert.match(removed.screen.main.textContent, /Your access ended/)
   assert.equal(removed.screen.main.querySelector('img'), undefined)
 
   // 3. Immich hanging (/api/review never resolves): Shown photos still load and work normally.
@@ -7704,7 +7704,7 @@ test('join page pre-fills the invite name, allows editing, and shows browser-onl
   })
   await setImmediate()
   await setImmediate()
-  assert.match(p.main.textContent, /This works in this browser only\. Bookmark the page after you're approved\./)
+  assert.match(p.main.textContent, /You join with this browser only\. Keep using it for Hafa TV\./)
   const input = p.main.querySelector('input')
   assert.equal(input.value, "Pat's phone")
 
@@ -7752,10 +7752,10 @@ test('join page keeps the name box empty if the person typed and then cleared it
 
 test('join page says at once that a link is finished, and stays usable if the check itself fails', async () => {
   for (const [reply, title] of [
-    [{ state: 'cancelled', name: null }, 'Invite cancelled'],
-    [{ state: 'used', name: null }, 'Invite already used'],
-    [{ state: 'expired', name: null }, 'Invite expired'],
-    [{ error: 'invalid-invite' }, 'Invite link unavailable'],
+    [{ state: 'cancelled', name: null }, 'This invite was cancelled'],
+    [{ state: 'used', name: null }, 'This invite was already used'],
+    [{ state: 'expired', name: null }, 'This invite has ended'],
+    [{ error: 'invalid-invite' }, 'This link doesn’t work'],
     [{ error: 'slow-down' }, 'Join Hafa TV']
   ]) {
     const p = page('/join#some-secret', path => {
@@ -11291,7 +11291,7 @@ test('a sign-in that is lost on the Games page is looked for again, and Games co
   await f.tap(f.get('games-end'))
   lost = true
   await f.screen.pass(1_000)
-  assert.match(f.text(), /Already joined on this device\?/)
+  assert.match(f.text(), /Been here before with this browser\?/)
   assert.equal(f.screen.dialog.open, false)
   const asked = f.calls('/api/games').length
   lost = false
@@ -11339,7 +11339,7 @@ test('the away page says where phones join, beside the same link, and the home p
 test('without “Start games” there is no link to Games and its page says who can turn it on', async () => {
   const f = await openGames({ role: 'member', rights: ['photos', 'uploads', 'tv'] })
   assert.deepEqual(links(f), ['/', '/photos', '/tv'])
-  assert.match(f.text(), /An owner can turn on “Start games” for it under People/)
+  assert.match(f.text(), /An owner can turn on “Start games” for you under People/)
   await f.screen.pass(1_000)
   assert.equal(f.screen.calls.some(call => call.path.startsWith('/api/games')), false)
 })
@@ -11354,7 +11354,7 @@ test('Games closes with its question when “Start games” is turned off, and o
   await f.screen.pass(1_000)
   await settle()
   assert.equal(f.screen.dialog.open, false)
-  assert.match(f.text(), /An owner can turn on “Start games” for it under People/)
+  assert.match(f.text(), /An owner can turn on “Start games” for you under People/)
   assert.match(f.screen.notice.textContent, /You can’t start games any more\./)
   assert.deepEqual(links(f), ['/', '/photos'])
   const looks = f.calls('/api/games').length
@@ -12957,7 +12957,7 @@ test('an open page follows a changed right at the next answer, says it once, and
   await answered()
   assert.match(p.notice.textContent, /You can’t control the TV any more\./)
   assert.equal(p.main.querySelector('textarea'), undefined)
-  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for it under People/)
+  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for you under People/)
   assert.deepEqual(p.links, ['/', '/photos'])
   member.rights = ['tv']
   await p.pass(3000)
@@ -13035,7 +13035,7 @@ test('a line about what this device can do goes once the device is removed', asy
   me = { state: 'removed' }
   await p.pass(3000)
   await answered()
-  assert.equal(p.main.querySelector('h1').textContent, 'Device removed')
+  assert.equal(p.main.querySelector('h1').textContent, 'Your access ended')
   assert.equal(p.notice.textContent, '')
 })
 
@@ -13587,7 +13587,7 @@ test('nothing private stays on any tab once the device is removed, and Back brin
     assert.doesNotMatch(p.main.textContent, /Private name/)
     assert.equal(p.main.querySelectorAll('img').length, 0)
     assert.equal(p.nav.hidden, true)
-    assert.equal(f.heading(), 'Device removed')
+    assert.equal(f.heading(), 'Your access ended')
   }
   nothing()
   p.history.back()
@@ -13679,6 +13679,19 @@ test('on a laptop the side column has the picture of the TV and this device, and
   p.dialog.fire('cancel')
   assert.equal(p.document.activeElement, me)
   assert.match(pageStyle('base'), /@media \(min-width: 52\.5em\) \{[^@]*\.home-me \{ display: none; \}/)
+})
+
+test('on a laptop somebody reads line by line what they can do', async () => {
+  for (const [rights, wanted] of [
+    [[], /Member · Here you can:See the photos and send your ownAn owner can change this/],
+    [['uploads', 'photos', 'tv', 'games'], /See the photos and add your ownEdit photos and albumsControl the TVStart gamesAn owner/],
+    [['tv-apps'], /send your ownOpen apps on the TV, and put up a messageAn owner/]
+  ]) {
+    const { p } = framePage('/', { role: { ...tablet, state: 'active', rights }, env: { laptop: true } })
+    await settle()
+    p.nav.querySelectorAll('button').find(item => item.className === 'side-me').click()
+    assert.match(p.dialog.textContent, wanted)
+  }
 })
 
 test('a member with no switches has Home and Photos, and is told whom to ask for the rest', async () => {

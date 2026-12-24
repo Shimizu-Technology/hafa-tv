@@ -191,7 +191,7 @@ export function peopleScreen({
       }
       if (inviteLink?.id === item.id) removeInviteLink()
       return 'Invite cancelled.'
-    })
+    }, { danger: true })
   }
 
   const inviteTitle = item => 'Invite for ' + (item.name || (item.role === 'owner' ? 'an owner' : 'a member'))
@@ -251,7 +251,7 @@ export function peopleScreen({
         const message = device.name + ' was removed.'
         if (self) await reload(message)
         return message
-      })
+      }, { danger: true })
   }
 
   function changeRole(opener, device, role) {
