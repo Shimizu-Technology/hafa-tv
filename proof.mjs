@@ -29,7 +29,7 @@ export function handler(host, tv, trial, report) {
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
 export function gridHandler(host, tv, page, report, {
   jellyfinLocal, combinedTrial = false, nativeTrial = false,
-  photos, published, nowStatus, icons, clock, wallClock,
+  comesBack = false, photos, published, nowStatus, icons, clock, wallClock,
   manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
   schedule = setTimeout, cancel = clearTimeout
 } = {}) {
@@ -52,6 +52,10 @@ export function gridHandler(host, tv, page, report, {
   }
   if (published) {
     grid.set('/', grid.get('/').replace('<main id="proof-trial"', '<main id="proof-trial" data-published-photos="true"'))
+  }
+  // Only the TV service opens a lost page again, so only there may the page say so.
+  if (comesBack) {
+    grid.set('/', grid.get('/').replace('<main id="proof-trial"', '<main id="proof-trial" data-comes-back="true"'))
   }
   grid.set('/', grid.get('/').replace('Navigation test only. Use the arrows to move and OK to check a tile.',
     'Checking the TV connection…'))

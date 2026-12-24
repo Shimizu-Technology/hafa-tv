@@ -1205,7 +1205,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
 
 // --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
 
-function browserHarness({ rotate = 8000, decode = null, onEvent = null, published = true, random = () => 0 } = {}) {
+function browserHarness({ rotate = 8000, decode = null, onEvent = null, published = true, comesBack = false, random = () => 0 } = {}) {
   const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   const origin = 'https://tv.example.test:8754'
@@ -1218,7 +1218,10 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
     removeChild(node) { const i = layers.indexOf(node); if (i >= 0) layers.splice(i, 1); node.parentNode = null },
     replaceChild(node, old) { const i = layers.indexOf(old); if (i >= 0) layers[i] = node; node.parentNode = backdropHost }
   }
-  const rootAttrs = published ? { 'data-published-photos': 'true' } : {}
+  const rootAttrs = {
+    ...(published ? { 'data-published-photos': 'true' } : {}),
+    ...(comesBack ? { 'data-comes-back': 'true' } : {})
+  }
   const elements = {
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
@@ -2902,4 +2905,115 @@ test('photos shown before a slow read of the order file count, as the most recen
   assert.deepEqual(JSON.parse(readFileSync(path)).shown, [ids[1], ids[2], ids[0], ids[3]])
   // The two shown last rest at the start of the next round.
   assert.equal(order.next(ids), ids[1])
+})
+
+// The TV service opens a lost page again by itself, so the page waits for it with its photos on.
+async function reconnecting(options = {}) {
+  const net = { answer: async () => ({ key: '1'.repeat(32), count: 3 }) }
+  const b = browserHarness({ comesBack: true, onEvent: () => net.answer(), ...options })
+  await b.activate()
+  b.images[0].onload()
+  assert.equal(b.shown().length, 1)
+  return {
+    b, net,
+    says: () => [b.elements.check.textContent, b.elements.focused.textContent, b.elements.status.textContent].join(' | '),
+    fails() { net.answer = async () => { throw null } },
+    hangs() { net.answer = () => new Promise(() => {}) }
+  }
+}
+const WAITING = 'Connection lost | Reconnecting… | Hafa TV comes back by itself'
+
+test('a lost page says Reconnecting and keeps the photos it has, and asks for Home only after three minutes', async () => {
+  const { b, says, hangs } = await reconnecting()
+  b.images[1].onload() // the next photo is ready too
+  const loaded = b.images.length
+  hangs()
+  b.advance(8900) // past the 8 s photo lease, before the page gives up
+  assert.equal(b.shown().length, 1, 'no black gap before the page gives up')
+  b.advance(700)
+  assert.equal(says(), WAITING)
+  assert.match(b.document.body.className, /reconnecting/)
+  assert.doesNotMatch(b.document.body.className, /ended/)
+  b.advance(10000)
+  assert.equal(b.shown()[0], b.images[1], 'the photo that was ready still gets its turn')
+  b.advance(150000)
+  assert.equal(b.shown().length, 1)
+  assert.equal(b.images.length, loaded, 'nothing is asked of a server that is gone')
+  assert.equal(says(), WAITING)
+  b.advance(20000)
+  assert.match(b.elements.status.textContent, /couldn’t reconnect\. Press Home to return\./)
+  assert.equal(b.layers.length, 0)
+  assert.match(b.document.body.className, /ended/)
+})
+
+test('a request that fails at once keeps the photo, and the page still counts from its last contact', async () => {
+  const { b, net, says } = await reconnecting()
+  net.answer = async () => ({ rawReply: null })
+  b.advance(2000)
+  await b.until(() => b.elements.focused.textContent === 'Reconnecting…')
+  assert.equal(says(), WAITING)
+  assert.equal(b.shown().length, 1)
+  assert.equal(b.layers.length, 1, 'the photo that was still loading is dropped')
+  b.advance(177000)
+  assert.equal(b.shown().length, 1)
+  b.advance(2000)
+  assert.equal(b.layers.length, 0)
+  assert.match(b.elements.status.textContent, /Press Home/)
+})
+
+test('a slow answer just before the page gives up goes on as if nothing happened', async () => {
+  const { b, net, says } = await reconnecting()
+  let answer
+  net.answer = () => new Promise(resolve => { answer = resolve })
+  b.advance(2000)
+  await b.until(() => answer)
+  b.advance(6500) // 8.5 s: past the last photo lease
+  assert.equal(b.shown().length, 1)
+  const loaded = b.images.length
+  net.answer = async () => ({ key: '1'.repeat(32), count: 3 })
+  answer({ key: '1'.repeat(32), count: 3 })
+  await b.until(() => b.hasTimerAt(b.time + 2000))
+  assert.doesNotMatch(says(), /Reconnecting/)
+  assert.equal(b.images.length, loaded + 1, 'loading goes on')
+  b.images.at(-1).onload()
+  assert.equal(b.shown()[0], b.images.at(-1))
+})
+
+test('kept photos still go at once when the page is hidden, frozen, asleep for long or the clock steps back', async () => {
+  const ways = {
+    hidden(b) { b.document.hidden = true; b.emit('visibilitychange') },
+    left(b) { b.emit('pagehide') },
+    frozen(b) { b.emit('freeze') },
+    asleep(b) { b.sleep(200000); b.advance(250) },
+    'clock back'(b) { b.stepWall(-20000); b.advance(250) }
+  }
+  for (const [name, go] of Object.entries(ways)) {
+    for (const already of [false, true]) {
+      const { b, hangs } = await reconnecting()
+      hangs()
+      if (already) b.advance(12000)
+      go(b)
+      assert.equal(b.layers.length, 0, `${name}, ${already ? 'while reconnecting' : 'while connected'}`)
+    }
+  }
+})
+
+test('only the TV service page waits, and an unconfirmed Jellyfin still asks for Home', async () => {
+  const plain = await reconnecting({ comesBack: false })
+  plain.hangs()
+  plain.b.advance(8100)
+  assert.equal(plain.b.layers.length, 0)
+  plain.b.advance(1500)
+  assert.match(plain.says(), /ended.*Press Home/)
+
+  for (const [presses, expected] of [[0, /Jellyfin choice unconfirmed\. Press Home to return/],
+    [1, /Reconnecting… \| YouTube choice unconfirmed\.$/]]) {
+    const { b, hangs, says } = await reconnecting()
+    hangs()
+    b.advance(2000) // this heartbeat never comes back, so the choice behind it isn't sent
+    for (let i = 0; i < presses; i++) b.press('ArrowRight')
+    b.press('Enter')
+    b.advance(9000)
+    assert.match(says(), expected)
+  }
 })

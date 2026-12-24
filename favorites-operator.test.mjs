@@ -330,6 +330,9 @@ test('unattended launcher stays usable past the supervised deadline only with fr
   }
   f.advance(9000)
   assert.equal(f.last().state, 'pageEnded')
+  page.advance(0)
+  assert.equal(page.label, 'Reconnecting…')
+  assert.doesNotMatch(page.status, /Press Home/)
   assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
   await f.send('stop')
   await until(() => f.exit !== null)

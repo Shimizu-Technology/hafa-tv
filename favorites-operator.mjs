@@ -234,7 +234,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
         for (const [name, data] of loaded) icons.set(name, data)
       }).catch(quiet)
       serve = gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, photos, published, nowStatus, icons, clock: now })
+        { jellyfinLocal: local, combinedTrial: true, comesBack: unattended, photos, published, nowStatus, icons, clock: now })
       server = createLauncher(tls, unattended ? async (req, res) => {
         await serve(req, res)
         // Publish signed focus and activation without waiting for the
