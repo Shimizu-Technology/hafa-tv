@@ -1,6 +1,7 @@
 #!/bin/bash
 # Keeps the Hafa TV launcher hostname (and optional control and games hostnames) pointed at
-# this Mac's LAN address and their Let's Encrypt certificates current.
+# this Mac's LAN address and their Let's Encrypt certificates current. The control
+# page can have a second hostname, in the same certificate, at this Mac's Tailscale address.
 # Runs as the service user from launchd.
 # Never prints the API token, hostnames, addresses or record ids.
 set -euo pipefail
@@ -81,6 +82,29 @@ if [[ -n "$GAMES_HOST" && -n "${HAFA_GAMES_IFACE:-}" ]]; then
   [[ -n "$games_ip" ]] || log "games: no private LAN address; leaving DNS unchanged"
 fi
 
+# This Mac's own Tailscale address, or nothing. The interface's number changes, so only the
+# address range tells which tunnel it is. With more than one, any choice would be a guess.
+tailscale_address() {
+  local found
+  found="$(ifconfig 2>/dev/null | awk '
+    /^[^ \t]/ { tunnel = /^utun[0-9]+:/ }
+    tunnel && $1 == "inet" && $2 ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+$/ { print $2 }' || true)"
+  [[ "$found" == *$'\n'* ]] || printf '%s' "$found"
+}
+
+# A second name that can't be used must not stop the first one.
+AWAY_HOST="${HAFA_CONTROL_AWAY_HOST:-}"
+away_status=0
+if [[ -n "$AWAY_HOST" ]]; then
+  if [[ -z "$CONTROL_HOST" ]] || ! valid_host "$AWAY_HOST"; then
+    log "control: the away host is invalid or has no control host"
+    AWAY_HOST="" away_status=2
+  elif [[ "$AWAY_HOST" == "$HOST" || "$AWAY_HOST" == "$CONTROL_HOST" || "$AWAY_HOST" == "$GAMES_HOST" ]]; then
+    log "control: the away host must differ from the other hosts"
+    AWAY_HOST="" away_status=2
+  fi
+fi
+
 api() { # method path [json]
   local args=(-fsS --max-time 20 -X "$1" -H @- -H "Content-Type: application/json")
   [ $# -ge 3 ] && args+=(--data "$3")
@@ -96,6 +120,12 @@ pair_matches() {
   cert_public=$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null) || return 1
   public=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null) || return 1
   [[ -n "$public" && "$public" = "$cert_public" ]]
+}
+
+covers() { # CERTIFICATE HOST
+  local names
+  names=$(openssl x509 -in "$1" -noout -text 2>/dev/null | tr -d ' ' | tr '\n' ',') || return 1
+  [[ "$names" == *",DNS:$2,"* ]]
 }
 
 sync_dns() {
@@ -132,7 +162,7 @@ print(len(r), r[0]["id"] if r else "-", r[0]["content"] if r else "-",
 }
 
 sync_cert() {
-  local role="$1" target="$2" crt key resource backup status
+  local role="$1" target="$2" crt key resource backup status second=""
   local args
   crt="$CERTS/certificates/$target.crt"
   key="$CERTS/certificates/$target.key"
@@ -141,11 +171,22 @@ sync_cert() {
   # Provider errors can contain the hostname or account details. Keep only the exit status.
   args=(run --accept-tos --dns cloudflare --domains "$target" --key-type RSA2048
         --path "$CERTS" --log.format text --log.level warn)
+  # lego would first wait up to 8 minutes, which is longer than the time limit below and would look like a refusal.
+  if [[ "$role" != launcher ]]; then args+=(--no-random-sleep); fi
+  # lego files the certificate under the first name, and asks for a new one when a name is added.
+  if [[ "$role" == control ]]; then
+    # lego would ask again for every name the old certificate has, wanted or not.
+    args+=(--force-cert-domains)
+    if [[ -n "$AWAY_HOST" && -z "${home_alone:-}" ]]; then second="$AWAY_HOST" args+=(--domains "$AWAY_HOST"); fi
+  fi
   if pair_matches "$crt" "$key"; then
-    if openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
+    if ! openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
+      log "$role: certificate due for renewal"
+    elif [[ -n "$second" ]] && ! covers "$crt" "$second"; then
+      log "$role: adding the away host to the certificate"
+    else
       return 0
     fi
-    log "$role: certificate due for renewal"
     args+=(--renew-days 30)
   else
     # lego 5 reads the old certificate before checking --renew-force if
@@ -157,18 +198,28 @@ sync_cert() {
     log "$role: certificate or key missing or mismatched; requesting a new pair"
     args+=(--renew-force)
   fi
-  if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
+  if [[ -n ${HAFA_TV_NO_SLEEP:-} && "$role" == launcher ]]; then args+=(--no-random-sleep); fi
   if [[ "$role" != "launcher" ]]; then
     /usr/bin/perl -e '
       my $t = shift; my $pid = fork(); die $! unless defined $pid;
       if ($pid == 0) { exec @ARGV or exit 127; }
       local $SIG{ALRM} = sub { kill "TERM", $pid; sleep 1; kill "KILL", $pid; exit 124; };
       alarm $t; waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
-    ' "$CONTROL_LEGO_TIMEOUT" "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+    ' "$CONTROL_LEGO_TIMEOUT" "$LEGO" "${args[@]}" >/dev/null 2>&1 || {
+      status=$?
+      log "$role: ACME failed ($status)"
+      [[ -n "$second" ]] || return "$status"
+      # The away host must never cost the control host its certificate. This renews that one alone if it's due.
+      log "$role: carrying on without the away host until the next run"
+      away_status=1
+      home_alone=yes sync_cert "$role" "$target"
+      return
+    }
   else
     "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
   fi
   pair_matches "$crt" "$key" || { log "$role: ACME left an incomplete certificate pair"; return 1; }
+  [[ -z "$second" ]] || covers "$crt" "$second" || log "$role: the new certificate lacks the away host"
   log "$role: certificate checked or renewed"
   return 0
 }
@@ -388,6 +439,13 @@ if [[ -n "$CONTROL_HOST" ]]; then
     fi
   fi
 fi
+
+if [[ -n "$AWAY_HOST" ]]; then
+  away_ip="$(tailscale_address)"
+  [[ -n "$away_ip" ]] || log "away: no Tailscale address; leaving DNS unchanged"
+  ip="$away_ip" sync_dns "away" "$AWAY_HOST" "Hafa TV control (Tailscale only)" || away_status=1
+fi
+if [[ "$overall_status" -eq 0 ]]; then overall_status=$away_status; fi
 
 # Games go last, so whatever is wrong with them can't hold up the other two.
 if [[ -n "$GAMES_HOST" ]]; then

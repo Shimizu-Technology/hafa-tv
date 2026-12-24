@@ -203,7 +203,7 @@ cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test 
 
 # --- Settings ---------------------------------------------------------------
 
-CONTROL_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
+CONTROL_HOST= CONTROL_AWAY_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
 HAFA_CONTROL_IMMICH= HAFA_CONTROL_IMMICH_FROM=
 HAFA_CONTROL_GAMES= HAFA_CONTROL_GAMES_DIR= HAFA_CONTROL_GAMES_UID= HAFA_CONTROL_GAMES_GID=
 
@@ -218,13 +218,17 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      CONTROL_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
+      CONTROL_HOST|CONTROL_AWAY_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
       HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM|\
       HAFA_CONTROL_GAMES|HAFA_CONTROL_GAMES_DIR|HAFA_CONTROL_GAMES_UID|HAFA_CONTROL_GAMES_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
   setting CONTROL_HOST '[a-z][a-z0-9-]*(\.[a-z0-9-]+)+'
+  if [ -n "$CONTROL_AWAY_HOST" ]; then
+    setting CONTROL_AWAY_HOST '[a-z][a-z0-9-]*(\.[a-z0-9-]+)+'
+    [ "$CONTROL_AWAY_HOST" != "$CONTROL_HOST" ] || die "CONTROL_HOST and CONTROL_AWAY_HOST are the same name."
+  fi
   setting CONTROL_INTERFACE '[a-z]+[0-9]+'
   setting CONTROL_UID '[2-4][0-9][0-9]'
   setting SHARED_GID '[2-4][0-9][0-9]'
@@ -548,8 +552,11 @@ write_plist() { # private|network
     leave_out+=(-e '/HAFA_CONTROL_GAMES/d')
     echo "This version of the control server doesn't know the games settings yet, so they're left out of the job."
   fi
+  [ -n "$CONTROL_AWAY_HOST" ] || leave_out+=(-e '/HAFA_CONTROL_AWAY_NAME/d')
+  [ -z "$CONTROL_AWAY_HOST" ] || grep -q '@AWAY_NAME@' "$CODE/$CONTROL_JOB.plist.tmpl" ||
+    echo "The installed control page is older than its second address, so CONTROL_AWAY_HOST does nothing yet."
   sed ${leave_out[@]+"${leave_out[@]}"} -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@STATE@|$STATE|" \
-    -e "s|@SHARED@|$SHARED|" -e "s|@NAME@|$CONTROL_HOST|" -e "s|@INTERFACE@|$CONTROL_INTERFACE|" \
+    -e "s|@SHARED@|$SHARED|" -e "s|@NAME@|$CONTROL_HOST|" -e "s|@AWAY_NAME@|$CONTROL_AWAY_HOST|" -e "s|@INTERFACE@|$CONTROL_INTERFACE|" \
     -e "s|@TV_UID@|$TV_UID|" -e "s|@SHARED_GID@|$SHARED_GID|" -e "s|@LOG@|$LOG|" \
     -e "s|@IMMICH@|$HAFA_CONTROL_IMMICH|" -e "s|@IMMICH_FROM@|$HAFA_CONTROL_IMMICH_FROM|" \
     -e "s|@GAMES@|$HAFA_CONTROL_GAMES|" -e "s|@GAMES_DIR@|$ROOT$HAFA_CONTROL_GAMES_DIR|" \

@@ -7,6 +7,7 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 | `HAFA_CONTROL_CONVERTER` | Absolute path to the `hafa-photo-convert` executable from this repository |
 | `HAFA_CONTROL_STATE` | Absolute path to the service's private data directory |
 | `HAFA_CONTROL_NAME` | DNS name for the control page |
+| `HAFA_CONTROL_AWAY_NAME` | Optional second DNS name, for the page's Tailscale address |
 | `HAFA_CONTROL_PORT` | HTTPS port used in invite links |
 | `HAFA_CONTROL_INTERFACE` | Local interface for the HTTPS listener |
 | `HAFA_CONTROL_TLS` | Directory containing `identity.pem`, the certificate chain followed by its matching private key |
@@ -64,6 +65,19 @@ chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
 ```
 
 If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.
+
+## The second address
+
+With `HAFA_CONTROL_AWAY_NAME` set, the same page also listens on this Mac's own Tailscale address, on the same port and with the same certificate, which then has to hold both names. Everything the home address refuses is refused there too.
+
+- The server finds the Tailscale address by its range, `100.64.0.0/10`, on a tunnel interface, and looks again every second. The listener opens when the address appears, moves when it changes and closes when it goes. With two such tunnels it opens neither. Nothing here can stop the home address or the start of the server.
+- Each listener only answers callers from its own network and only for its own name.
+- A cookie, an invite or a link made at one address is worth nothing at the other. A signed-in device gets there with "Use this away from home", which makes a link that works once, for two minutes. The other page names the device and asks before it signs the browser in, because anybody could have sent the link. A browser that's already another device there can switch or stay. It can't switch to a member when it's the only browser where an owner is signed in. Both sign-ins belong to one device, so removing it or changing it counts at both addresses. The links are only in memory, and a restart ends them.
+- Without the setting, nothing about a second address shows. Someone who isn't signed in at home isn't told about it either.
+
+`devices` in the CLI then also lists where each device is signed in, as `signedInAt`.
+
+The log says `controlAwayOpened` and `controlAwayClosed` when the listener comes and goes, `controlAwayNoCertificate` when the certificate lacks the second name, `controlAwayUnavailable` when it can't listen, and `controlAwayIgnored` when the name is wrong or the same as the home name.
 
 ## Changes from the page
 
