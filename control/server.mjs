@@ -14,6 +14,7 @@ import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
+import { movePhotos } from './photo-tables.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
 import { can } from './public/rights.js'
 import { readDecidedLists, reviewStore } from './review.mjs'
@@ -169,7 +170,7 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions, awayAddress = tailscaleAddress
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, ran, awayAddress = tailscaleAddress
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
@@ -354,14 +355,17 @@ export async function startControl(config, {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
     const initialKey = readImmichKey(config.state, report)
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    // On a Mac only a full sync survives a power cut.
+    db.exec('PRAGMA fullfsync = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE')
+    movePhotos(db, photoCheckpoint)
+    db.exec('PRAGMA foreign_keys = ON; BEGIN EXCLUSIVE')
     for (const name of readdirSync(config.state)) {
       if (/^\.immich-key\.[0-9a-f]{16}\.tmp$/.test(name)) discardFile(join(config.state, name))
     }
     store = deviceStore(db, now)
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
-      readSettings: time => settings.forManifest(time), maxPhotos
+      readSettings: time => settings.forManifest(time), maxPhotos, ran
     }))
     settings = settingsStore(db, config, now, {
       markChanged: () => photos.markChanged(),
@@ -416,7 +420,8 @@ export async function startControl(config, {
     }
     Object.assign(store, {
       listPhotos, visiblePhoto: photos.visiblePhoto,
-      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
+      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
+      removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
       listAlbums: () => { requirePublished(); return albums.list() },
       createAlbum: name => { requirePublished(); return albums.create(name) },
@@ -447,7 +452,12 @@ export async function startControl(config, {
       await reconcile()
     }
     photoTimer = setInterval(() => {
-      if (reconciling || !photos.needsMaintenance()) return
+      if (reconciling) return
+      if (photos.keptTimeDue()) {
+        try { void Promise.resolve(transaction(() => photos.countKeptTime())).catch(() => {}) } catch { /* The next look retries. */ }
+        return
+      }
+      if (!photos.needsMaintenance()) return
       photos.begin()
       try { photos.finish() } catch { void reconcile() }
     }, 1_000)
@@ -465,7 +475,11 @@ export async function startControl(config, {
       let pem = readTLS(config)
       const shared = {
         store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
-        readUpload: uploads.read, reviewPicture: review.picture, tv
+        readUpload: uploads.read, reviewPicture: review.picture, tv,
+        async turnedPhoto(id, version, to, signal) {
+          const { quarters, original } = photos.planTurn(id, version, to)
+          return { quarters, ...(quarters && await uploads.turn(original, quarters, signal)) }
+        }
       }
       const awayName = usableAwayName(config, initial, report)
       server = controlHTTP({

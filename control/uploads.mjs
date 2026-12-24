@@ -3,7 +3,7 @@ import { readdirSync, realpathSync, rmSync, statfsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { createConverter } from './convert.mjs'
 import { ControlError } from './devices.mjs'
-import { anonymousInput, directory, preparedJpeg } from './photo-files.mjs'
+import { anonymousInput, directory, preparedJpeg, withQuarterTurns } from './photo-files.mjs'
 
 const minimumFreeBytes = 5 * 1024 ** 3
 
@@ -76,6 +76,23 @@ export function photoUploads({ state, publishedDir, converterPath }, {
     return { sourceHash, libraryHash, photo: prepared.photo, thumbnail: prepared.thumbnail }
   }
 
+  // Turns from the picture as it was added, so turning again and again loses nothing.
+  async function turn(jpeg, quarters, signal) {
+    if (closing || !convert) throw conversionError('closed')
+    if (!hasFreeSpace()) throw new ControlError(507, 'photo-storage-full')
+    const input = await anonymousInput(work)
+    try {
+      await input.writeFile(withQuarterTurns(jpeg, quarters))
+      const turned = await convert(input, { signal })
+      signal.throwIfAborted()
+      if (!turned?.ok) throw conversionError(turned?.reason)
+      if (!preparedJpeg(turned.photo) || !preparedJpeg(turned.thumbnail)) throw conversionError('invalid_output')
+      return { photo: turned.photo, thumbnail: turned.thumbnail }
+    } finally {
+      await input.close()
+    }
+  }
+
   function hasFreeSpace() {
     const paths = [work, join(state, 'photos'), ...(publishedDir ? [publishedDir] : [])]
     return paths.every(path => availableBytes(path) >= minimumFreeBytes)
@@ -97,7 +114,7 @@ export function photoUploads({ state, publishedDir, converterPath }, {
   }
 
   return {
-    read, convert, work, hasFreeSpace,
+    read, turn, convert, work, hasFreeSpace,
     async close() {
       closing = true
       await converter?.close()

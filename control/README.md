@@ -119,6 +119,42 @@ The server uses the configured converter for uploads and import. Set
 server still serves the existing photo library and reports that new photos
 cannot be prepared.
 
+### Deleted photos
+
+Deleting a photo moves it to **Recently deleted**. It leaves the TV's folder
+before the change is saved, and only people who may edit photos still see it.
+The server removes its files after 30 days. It counts the time since the server
+started, also while the Mac sleeps, with a clock nobody can set, and saves that
+once an hour. A computer clock that jumps a year ahead therefore removes nothing.
+Time the server was off doesn't count, so those photos stay that much longer.
+**Delete now** and **Empty** remove them at once. Afterwards only the photo's
+checksum stays, so the import and the Immich review don't bring it back. Adding
+the same photo again by hand does.
+
+Whoever has **Edit photos and albums** may delete and restore. **Delete now** and
+**Empty** are for owners.
+
+Every photo that gets hidden, deleted or removed for good goes through
+`photoLeaves` in `photos.mjs`, inside the change's transaction. Whatever else
+uses photos lets go of them there. A photo that only leaves the TV because other
+albums were chosen doesn't: `tv_photos` says which photos the TV may play.
+
+### Turned photos
+
+A turn never touches the photo as it was added. The server makes a second pair
+of files from it under a new name, so the TV loads the new picture. If those
+files are lost, the photo shows the way it was added and counts as not turned.
+
+### Databases from before "Recently deleted"
+
+At the first start the server rebuilds the photo table in one transaction. It
+checks that every photo, state and album is still there and otherwise leaves
+the old table alone. An older version of the server can still use the new
+database, and doesn't show recently deleted photos. In that version, deleting one
+photo is for good. A page that was left open from this version sends its deletes to
+`/api/photos/many/delete`, which the older one doesn't have, so nothing is lost.
+Going back also removes the turned files, and those photos show as they were added.
+
 ## Immich photo review
 
 Set `HAFA_CONTROL_IMMICH` (`http://127.0.0.1:PORT`) and `HAFA_CONTROL_IMMICH_FROM`

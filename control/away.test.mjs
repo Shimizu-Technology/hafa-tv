@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -9,12 +9,15 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { parseManifest } from '../published-manifest.mjs'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
+import { makeFolders, oldLibrary, plainJpeg } from './photo-library.fixture.mjs'
 import { switches } from './public/rights.js'
 import { startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 
 const homeName = 'home.example.test', awayName = 'away.example.test'
+const noPhoto = '0'.repeat(32)
 const atHome = '127.0.0.1', onTailscale = '100.101.102.103'
 let root, bothNames, homeOnly
 let index = 0
@@ -61,14 +64,14 @@ async function until(check, note) {
   assert.fail(note)
 }
 
-async function fixture(t, { config, address = () => '127.0.0.1', beforeReply } = {}) {
+async function fixture(t, { config, address = () => '127.0.0.1', beforeReply, convertPhoto } = {}) {
   let time = Date.now()
   const reports = []
   const control = await startControl({
     state: join(root, String(++index)), name: homeName, awayName, port: 0, interface: 'home0',
     tlsDirectory: bothNames, tlsUid: process.geteuid(), tlsGid: process.getegid(), ...config
   }, {
-    now: () => time, report: event => reports.push(event), awayAddress: address, beforeReply,
+    now: () => time, report: event => reports.push(event), awayAddress: address, beforeReply, convertPhoto,
     address: () => ({ address: '127.0.0.1', netmask: '255.0.0.0' })
   })
   t.after(() => control.close())
@@ -296,6 +299,10 @@ test('what a device may do is the same at both addresses, and a change counts at
       for (const [path, body, allowed] of [
         ['/api/photos', undefined, true],
         ['/api/albums', undefined, may('photos')],
+        ...['hide', 'restore', 'delete', 'undelete'].map(action => ['/api/photos/many/' + action, { photos: [] }, may('photos')]),
+        ['/api/photos/many/remove', { photos: [] }, role === 'owner'],
+        ...['hide', 'restore', 'delete', 'undelete'].map(action => [`/api/photos/${noPhoto}/${action}`, { version: 1 }, may('photos')]),
+        [`/api/photos/${noPhoto}/turn`, { version: 1, to: 'left' }, may('photos')],
         ['/api/settings', undefined, may('tv')],
         ['/api/devices', undefined, role === 'owner'],
         ['/api/invites', { role: 'owner' }, role === 'owner'],
@@ -318,6 +325,47 @@ test('what a device may do is the same at both addresses, and a change counts at
   await change('home', '/api/devices/right', { right: 'tv', on: false })
   assert.equal((await tablet.ask('away', '/api/settings')).status, 403)
   assert.equal((await tablet.ask('home', '/api/settings')).status, 403)
+})
+
+test('photos are hidden, turned, deleted, restored and removed for good at either address, and both show it', async t => {
+  const made = makeFolders()
+  t.after(() => rmSync(made.root, { recursive: true, force: true }))
+  oldLibrary(made, { count: 6, stateOf: () => 'shown' })
+  const { state, publishedDir, statusDir } = made
+  const f = await fixture(t, {
+    config: { state, publishedDir, statusDir, sharedGid: statSync(publishedDir).gid, statusUid: process.geteuid() },
+    convertPhoto: () => ({ ok: true, photo: plainJpeg(5000), thumbnail: plainJpeg(5000) })
+  })
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const list = async place => (await phone.ask(place, '/api/photos')).data
+  const many = async (place, action, photos) => {
+    const { status, data } = await phone.ask(place, '/api/photos/many/' + action, { photos: photos.map(({ id, version }) => ({ id, version })) })
+    assert.equal(status, 200, place + ' ' + action)
+    assert.deepEqual([data.changed.length, data.failed], [photos.length, []], place + ' ' + action)
+    return data.changed
+  }
+  const onTv = () => parseManifest(readFileSync(join(publishedDir, 'manifest.json'))).photos.length
+  for (const [here, there] of [['away', 'home'], ['home', 'away']]) {
+    const { shown } = await list(here)
+    const count = shown.length
+    const hidden = await many(here, 'hide', shown.slice(0, 2))
+    assert.equal((await list(there)).hidden.length, 2)
+    await many(there, 'restore', hidden)
+    const [photo, other] = (await list(here)).shown
+    const turned = await phone.ask(here, `/api/photos/${photo.id}/turn`, { version: photo.version, to: 'right' })
+    assert.equal(turned.status, 200)
+    assert.equal((await list(there)).shown.find(({ id }) => id === photo.id).turned, 1)
+    for (const place of [here, there]) assert.equal((await phone.ask(place, `/api/photos/${photo.id}/full?turned=1`)).status, 200)
+    const deleted = await many(here, 'delete', [turned.data, other])
+    assert.equal(onTv(), count - 2)
+    assert.deepEqual((await list(there)).deleted.map(({ daysLeft }) => daysLeft), [30, 30])
+    await many(there, 'undelete', deleted.filter(({ id }) => id === other.id))
+    await many(here, 'remove', deleted.filter(({ id }) => id === photo.id))
+    assert.deepEqual((await list(there)).deleted, [])
+    assert.equal((await phone.ask(there, `/api/photos/${photo.id}/full`)).status, 404)
+    assert.equal(onTv(), count - 1)
+  }
 })
 
 test('crossing again moves the sign-in to the newest browser and leaves nobody waiting', async t => {
