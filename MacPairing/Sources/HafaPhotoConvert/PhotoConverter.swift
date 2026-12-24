@@ -90,7 +90,7 @@ struct PhotoConverter: Sendable {
     static let maxPixels = 100_000_000
     static let maxPhotoSide = 1920
     static let maxThumbSide = 480
-    /// Smallest first. GAME_PHOTO_WIDTHS in games-photos.mjs has the same list.
+    /// Smallest first, for a photo at least this wide. gamePhotoWidths in games-photos.mjs has the same rule.
     static let gameWidths = [16, 48, 144, 432, 1280]
     static let defaultMaxOutputBytes = 4 * 1024 * 1024
     static let primaryQuality: CGFloat = 0.82
@@ -153,14 +153,17 @@ struct PhotoConverter: Sendable {
         try writeOutputs(zip(pictures, outputPaths).map { (data: $0, path: $1) })
     }
 
-    /// The picture drawn again in each width, never enlarged. Each is drawn from the next larger one,
-    /// so a small one holds no more detail than its own pixels.
+    /// The picture drawn again in each width. A smaller photo isn't enlarged, and all its widths shrink
+    /// with it, so the first four stay blurred beside the last. Each is drawn from the next larger one,
+    /// so it holds no more detail than its own pixels.
     func convertDataForGames(_ data: Data) throws(ConvertFailure) -> [Data] {
         let photo = try renderPhoto(data)
         var previous = photo
         var pictures: [Data] = []
-        for maxWidth in Self.gameWidths.reversed() {
-            let width = min(maxWidth, photo.width)
+        let largest = Self.gameWidths.last ?? 1
+        let sharp = min(photo.width, largest)
+        for fullWidth in Self.gameWidths.reversed() {
+            let width = max(1, fullWidth * sharp / largest)
             let height = max(1, Int((Double(photo.height) * Double(width) / Double(photo.width)).rounded()))
             if width != previous.width {
                 previous = try Self.renderSRGBOnBlack(previous, width: width, height: height)

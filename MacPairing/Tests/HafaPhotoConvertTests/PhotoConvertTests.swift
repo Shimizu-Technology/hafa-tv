@@ -826,7 +826,7 @@ private func assertSilent(
             let source = encodeFixture(image: makeQuadrantImage(width: width, height: height), uti: uti)
             let pictures = try converter.convertDataForGames(source)
             let sizes = pictures.map(jpegDimensions)
-            #expect(sizes.map(\.width) == [16, 48, 144, 432, min(1280, width)])
+            #expect(sizes.map(\.width) == (width == 1600 ? [16, 48, 144, 432, 1280] : [12, 37, 112, 337, 1000]))
             for (picture, size) in zip(pictures, sizes) {
                 assertCleanOutputJPEG(picture, maxSide: 1920)
                 #expect(size.height == Int((Double(height) * Double(size.width) / Double(width)).rounded()))
@@ -840,9 +840,9 @@ private func assertSilent(
     }
 }
 
-@Test func smallGamePicturesAreNeverEnlarged() throws {
-    let small = encodeFixture(image: makeQuadrantImage(width: 100, height: 60), uti: "public.jpeg")
-    #expect(try PhotoConverter().convertDataForGames(small).map(jpegDimensions).map(\.width) == [16, 48, 100, 100, 100])
+@Test func smallGamePicturesAreNeverEnlargedAndStayBlurredUntilTheLast() throws {
+    let small = encodeFixture(image: makeQuadrantImage(width: 400, height: 300), uti: "public.jpeg")
+    #expect(try PhotoConverter().convertDataForGames(small).map(jpegDimensions).map(\.width) == [5, 15, 45, 135, 400])
     let panorama = encodeFixture(image: makeQuadrantImage(width: 1900, height: 20), uti: "public.jpeg")
     let sizes = try PhotoConverter().convertDataForGames(panorama).map(jpegDimensions)
     #expect(sizes.map(\.width) == [16, 48, 144, 432, 1280])

@@ -3,7 +3,7 @@ import { readdirSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
-  GAME_KINDS, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, isGameYear,
+  GAME_KINDS, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, gamePhotoWidths, isGameYear,
   MAX_GAME_LIST_BYTES, MAX_GAME_PHOTOS, normalizeGameName, parseGameList, serializeGameList
 } from '../games-photos.mjs'
 import { SHARED_DIR_MODE, SHARED_FILE_MODE } from '../published-manifest.mjs'
@@ -176,14 +176,15 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     })
   }
 
-  // The last check before a picture goes to the games: only what the converter draws, no bigger
-  // than this step may be, and nothing hidden inside.
+  // The last check before a picture goes to the games: only what the converter draws, in exactly the
+  // widths that keep the first four blurred, and nothing hidden inside.
   function checkPictures(pictures) {
     if (!Array.isArray(pictures) || pictures.length !== GAME_PHOTO_WIDTHS.length) return null
+    const widths = gamePhotoWidths(checkJpegOutput(pictures.at(-1)).width)
     const sizes = []
     for (const [step, bytes] of pictures.entries()) {
       const { ok, width, height } = checkJpegOutput(bytes)
-      if (!ok || width > GAME_PHOTO_WIDTHS[step] || width < (sizes.at(-1)?.width ?? 1)) return null
+      if (!ok || width > GAME_PHOTO_WIDTHS[step] || width !== widths[step]) return null
       sizes.push({ width, height, bytes: bytes.length, sha256: sha256(bytes) })
     }
     return sizes

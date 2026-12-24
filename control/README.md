@@ -82,16 +82,17 @@ published library's group: the games must not be able to read the library. The
 control service account must be a member of the games' group so it can hand files
 to it.
 
-The folder has `list.json` and five JPEG files for each photo, from 16 to 1280
-pixels wide, mode `0640`. The converter draws them again from the prepared photo,
+The folder has `list.json` and five JPEG files for each photo, 16, 48, 144, 432
+and 1280 pixels wide, mode `0640`. For a photo narrower than 1280 pixels all five
+shrink with it, so the first four are always a blur beside the last. The converter draws them again from the prepared photo,
 without metadata. Their IDs are random and differ from the IDs in the library.
 Only marked photos that the TV may play are there: hiding or deleting a photo, or
 choosing albums it isn't in, takes it out of the list before the change is saved,
 and its files are removed right after. With nothing marked, nothing is written.
 
-The list is good for ten minutes and the server keeps renewing it. If the server
-stops, or an older version runs that doesn't know the folder, the games stop using
-family photos when the list runs out. After going back to an older version, empty
+The list is good for ten minutes, and the server renews it about every five. If
+the server stops, or an older version runs that doesn't know the folder, the games
+stop using family photos when the list runs out, also in the middle of a game. After going back to an older version, empty
 the folder to do that at once.
 
 If the folder can't be used, the log says `controlGamePhotosFailed`. The rest of

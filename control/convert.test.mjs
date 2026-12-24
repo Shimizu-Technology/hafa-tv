@@ -819,7 +819,7 @@ test(
     assert.equal(afterBad.ok, true)
 
     // 5. The games get five clean pictures, never larger than the photo.
-    for (const [path, widths] of [[dirtyJpg, [16, 16, 16, 16, 16]], [webpFixture, [16, 32, 32, 32, 32]]]) {
+    for (const [path, widths] of [[dirtyJpg, [1, 1, 1, 5, 16]], [webpFixture, [1, 1, 3, 10, 32]]]) {
       const games = await converter.convertForGames(path)
       assert.equal(games.ok, true)
       assert.deepEqual(games.pictures.map(picture => checkJpegOutput(picture).width), widths)

@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { inspectConverterJpeg } from './control/convert.mjs'
 import { drawnPictures, writeGamePhotos } from './games-photos.fixture.mjs'
 import {
-  createGamePhotosReader, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, MAX_GAME_LIST_BYTES,
+  createGamePhotosReader, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, gamePhotoWidths, MAX_GAME_LIST_BYTES,
   MAX_GAME_PHOTOS, normalizeGameName, parseGameList, serializeGameList
 } from './games-photos.mjs'
 import { readSharedFile } from './published.mjs'
@@ -56,7 +56,7 @@ test('the list is refused whole when anything in it is wrong, and the largest li
       { id: 'x' }, { id: '../../../../etc/passwd' }, { id: id(1).toUpperCase().replace('1', 'A') }, { kind: 'pet' }, { kind: undefined },
       { name: '' }, { name: ' Spaces ' }, { name: 'x'.repeat(31) }, { name: 'a\u202eb' }, { year: undefined }, { year: '1998' }, { year: 1799 },
       { year: 1998.5 }, { sizes: first.sizes.slice(1) }, { sizes: [...first.sizes].reverse() }, { sizes: sizes({ width: 1281 }) },
-      { sizes: sizes({ width: 100 }) }, { sizes: sizes({ height: 0 }) }, { sizes: sizes({ bytes: 0 }) },
+      { sizes: sizes({ width: 100 }) }, { sizes: first.sizes.with(3, size) }, { sizes: sizes({ height: 0 }) }, { sizes: sizes({ bytes: 0 }) },
       { sizes: sizes({ bytes: 5e6 }) }, { sizes: sizes({ sha256: 'x' }) }, { sizes: null }
     ].map(change => ({ ...good, photos: [{ ...first, ...change }] }))
   ]) {
@@ -76,6 +76,17 @@ test('the list is refused whole when anything in it is wrong, and the largest li
     assert.ok(serializeGameList({ until, photos: many(MAX_GAME_PHOTOS).map(photo => ({ ...photo, name: glyph.repeat(30) })) }).length < MAX_GAME_LIST_BYTES)
   }
   assert.throws(() => serializeGameList({ until, photos: many(MAX_GAME_PHOTOS + 1) }), /invalid-game-list/)
+})
+
+test('every step before the last is at most a third as wide as the sharp picture, for small photos too', () => {
+  assert.deepEqual(gamePhotoWidths(1920), [16, 48, 144, 432, 1280])
+  assert.deepEqual(gamePhotoWidths(1280), [16, 48, 144, 432, 1280])
+  assert.deepEqual(gamePhotoWidths(400), [5, 15, 45, 135, 400])
+  for (let width = 3; width <= 1920; width++) {
+    const widths = gamePhotoWidths(width)
+    assert.equal(widths[4], Math.min(width, 1280))
+    assert.ok(widths[3] <= widths[4] * 0.3375 && widths[2] <= widths[3] && widths[0] >= 1, String(width))
+  }
 })
 
 test('the reader gives the list without file details, and each step in its own width', async t => {

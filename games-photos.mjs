@@ -2,7 +2,7 @@
 // own (control/game-photos.mjs). The game server reads them with createGamePhotosReader.
 //
 //   list.json                 which photos there are, each with the size and hash of its five files
-//   ID-0.jpg to ID-4.jpg      the same picture, from 16 to 1280 pixels wide
+//   ID-0.jpg to ID-4.jpg      the same picture, from a blur to sharp, at most 1280 pixels wide
 //
 // The ID is random and made for the games. It is never the photo's own ID in the library.
 import { createHash } from 'node:crypto'
@@ -30,6 +30,14 @@ const FORBIDDEN = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
 
+// The widths for one photo. A smaller photo isn't enlarged, and its first four pictures shrink with
+// it. So the fourth is always about a third as wide as the sharp one, and never gives the answer away.
+export function gamePhotoWidths(photoWidth) {
+  const largest = GAME_PHOTO_WIDTHS.at(-1)
+  const sharp = Math.min(photoWidth, largest)
+  return GAME_PHOTO_WIDTHS.map(width => Math.max(1, Math.floor(width * sharp / largest)))
+}
+
 export const gamePhotoFile = (id, step) => id + '-' + step + '.jpg'
 export const isGameYear = value => integer(value, MIN_GAME_YEAR, MAX_GAME_YEAR)
 
@@ -42,9 +50,12 @@ export function normalizeGameName(raw) {
 
 function parseSizes(raw) {
   if (!Array.isArray(raw) || raw.length !== GAME_PHOTO_WIDTHS.length) return null
+  const sharp = raw.at(-1)?.width
+  if (!integer(sharp, 1, GAME_PHOTO_WIDTHS.at(-1))) return null
+  const widths = gamePhotoWidths(sharp)
   const sizes = []
   for (const [step, size] of raw.entries()) {
-    if (!size || !integer(size.width, sizes.at(-1)?.width ?? 1, GAME_PHOTO_WIDTHS[step]) ||
+    if (!size || size.width !== widths[step] ||
         !integer(size.height, 1, MAX_HEIGHT) || !integer(size.bytes, 1, MAX_PHOTO_BYTES) ||
         typeof size.sha256 !== 'string' || !SHA256.test(size.sha256)) return null
     const { width, height, bytes, sha256 } = size
@@ -102,6 +113,9 @@ function within(ms, work) {
  * Names and years are answers. They must not reach a phone, the TV or a log before the reveal.
  * The same goes for step 4, the sharp picture, in a game that starts with a blur. This reader gives
  * any step to the game server, so that server must refuse step 4 until the reveal.
+ *
+ * A list that ran out counts as no photos, so watch() reports every ID as removed. A game that
+ * needs photos then ends kindly, as it does when an owner takes them all away.
  */
 export function createGamePhotosReader({
   dir, ownerUid, groupGid, now = Date.now, every = 2_000, timeout = 3_000, read = readSharedFile

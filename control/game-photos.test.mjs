@@ -15,7 +15,7 @@ import { after, before, test } from 'node:test'
 import {
   createGamePhotosReader, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, MAX_GAME_PHOTOS, parseGameList
 } from '../games-photos.mjs'
-import { drawnPictures, withComment } from '../games-photos.fixture.mjs'
+import { drawing, drawnPictures, withComment } from '../games-photos.fixture.mjs'
 import { syntheticPhotoId } from '../published.fixture.mjs'
 import { hash, token } from './devices.mjs'
 import { validGamePhotosConfig } from './game-photos.mjs'
@@ -212,6 +212,15 @@ test('a marked photo reaches the games in five widths with an ID of its own, and
   assert.doesNotMatch(JSON.stringify(h.reports), /Captain|1987/)
 })
 
+test('a 400 px photo is a blur until the last step too', async t => {
+  const h = await harness(t)
+  h.converter.make = () => ({ ok: true, pictures: drawnPictures(1, 400, 300) })
+  await h.mark(h.photos[0], 'Small photo')
+  assert.deepEqual(await gamesSee(h), ['Small photo'])
+  const { photos: [{ sizes }] } = parseGameList(readFileSync(join(h.config.gamePhotosDir, 'list.json')))
+  assert.deepEqual(sizes.map(({ width, height }) => [width, height]), [[5, 4], [15, 11], [45, 34], [135, 101], [400, 300]])
+})
+
 test('with nothing marked nothing is written, and without the folder there is nothing to mark', async t => {
   const h = await harness(t, ['shown', 'hidden'])
   h.advance(6_000)
@@ -369,6 +378,8 @@ test('pictures with anything hidden inside, too wide, or missing never reach the
     { ok: false, reason: 'unreadable' },
     { ok: true, pictures: good.with(4, withComment(good[4], 'made-up camera')) },
     { ok: true, pictures: good.with(0, good[1]) },
+    { ok: true, pictures: drawnPictures(7, 400, 300).with(3, drawing(400, 300)) }, // The answer, one step early.
+    { ok: true, pictures: good.with(3, drawing(433, 325)) },
     { ok: true, pictures: good.slice(1) },
     { ok: true, pictures: good.with(2, Buffer.from('not a picture')) }
   ]
