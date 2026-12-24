@@ -61,7 +61,8 @@ private final class TestClock: @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var entries: [Entry] = []
     private var activeSleeps = 0
-    private var sleepWaiters: [@Sendable () -> Void] = []
+    /// Woken sleepers that are still at work and have not gone back to sleep.
+    private var awake = 0
 
     init(
         start: ContinuousClock.Instant = ContinuousClock.now,
@@ -96,13 +97,10 @@ private final class TestClock: @unchecked Sendable {
                         return true
                     }
                     s.continuation = cont
-                    let waiters: [@Sendable () -> Void] = self.lock.withLock {
+                    self.lock.withLock {
                         self.activeSleeps += 1
-                        let w = self.sleepWaiters
-                        self.sleepWaiters.removeAll()
-                        return w
+                        self.awake = max(0, self.awake - 1)
                     }
-                    for w in waiters { w() }
                     s.handle = self.schedule(after: duration) {
                         let c: CheckedContinuation<Void, Never>? = state.withLock { s in
                             guard !s.done else { return nil }
@@ -111,7 +109,7 @@ private final class TestClock: @unchecked Sendable {
                             defer { s.continuation = nil }
                             return s.continuation
                         }
-                        if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+                        if c != nil { self.woke() }
                         c?.resume()
                     }
                     return false
@@ -128,54 +126,32 @@ private final class TestClock: @unchecked Sendable {
                 s.continuation = nil
                 return (h, c)
             }
-            if cont != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+            if cont != nil { self.woke() }
             handle?.cancel()
             cont?.resume()
         }
     }
 
-    func waitUntilSleeping(fallback: Duration = .milliseconds(5)) async {
-        let alreadySleeping = lock.withLock { activeSleeps > 0 }
-        if alreadySleeping { return }
-        let gate = OSAllocatedUnfairLock<(done: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
-        let resumeOnce: @Sendable () -> Void = {
-            let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
-                guard !g.done else { return nil }
-                g.done = true
-                defer { g.cont = nil }
-                return g.cont
-            }
-            c?.resume()
+    private func woke() {
+        lock.withLock {
+            activeSleeps -= 1
+            awake += 1
         }
-        let timeoutTask = Task {
-            try? await Task.sleep(for: fallback)
-            resumeOnce()
+    }
+
+    /// Waits until everything that woke up sleeps again, so the clock can't run ahead of the daemon
+    /// on a busy Mac. A sleeper that ended, or that the test holds, is waited for once.
+    func waitUntilSleeping() async {
+        let started = ContinuousClock.now
+        while true {
+            let (sleeping, working) = lock.withLock { (activeSleeps > 0, awake > 0) }
+            if sleeping, !working { return }
+            let waited = started.duration(to: .now)
+            if working ? waited > .seconds(1) : waited > .milliseconds(5) { break }
+            for _ in 0..<20 { await Task.yield() }
+            try? await Task.sleep(for: .microseconds(100))
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let resumeNow: Bool = lock.withLock {
-                if activeSleeps > 0 { return true }
-                let registered: Bool = gate.withLock { g in
-                    guard !g.done else { return false }
-                    g.cont = cont
-                    return true
-                }
-                if registered {
-                    sleepWaiters.append(resumeOnce)
-                    return false
-                }
-                return true
-            }
-            if resumeNow {
-                let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
-                    guard !g.done else { return nil }
-                    g.done = true
-                    g.cont = nil
-                    return cont
-                }
-                c?.resume()
-            }
-        }
-        timeoutTask.cancel()
+        lock.withLock { awake = 0 }
     }
 
     private func schedule(after delay: Duration, action: @escaping @Sendable () async -> Void) -> any TurnTimerHandle {
@@ -197,6 +173,7 @@ private final class TestClock: @unchecked Sendable {
     }
 
     func advance(by duration: Duration) async {
+        await waitUntilSleeping()
         let target = lock.withLock { current + duration }
         while true {
             let next: Entry? = lock.withLock {
@@ -307,7 +284,8 @@ private func stepUntil(
         await clock.advance(by: step)
         if await condition() { return true }
     }
-    return false
+    // Saving and reading take real time, and a busy Mac may still be at it when the steps are used up.
+    return await waitCondition(condition: condition)
 }
 
 // MARK: - Fake Storage & Save Probe
@@ -754,7 +732,8 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
         gate: TurnGate,
         clock: TestClock,
         autoActivateOnLaunchAccepted: Bool = true,
-        onStartOrRelaunch: (@Sendable () -> Void)? = nil
+        onStartOrRelaunch: (@Sendable () -> Void)? = nil,
+        marksTiles: Bool = true
     ) {
         self.clock = clock
         self.autoActivateOnLaunchAccepted = autoActivateOnLaunchAccepted
@@ -770,6 +749,8 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
                 return .failed(.unavailable)
             }
         }
+        let timers = clock.scheduler()
+        let never: TurnTimerScheduler = { _, action in timers(.seconds(1_000_000), action) }
         self.nativeBridge = NativeBridgeHost(
             coordinator: coordinator,
             target: testTarget,
@@ -780,7 +761,7 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
             expectedLauncher: testLauncherURL,
             tileAppReader: readTile,
             now: clock.nowClosure(),
-            schedule: clock.scheduler()
+            schedule: marksTiles ? timers : never
         )
     }
 
@@ -966,9 +947,13 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
 private final class HarnessState: @unchecked Sendable {
     private let lock = NSLock()
     var paused = false
+    /// This Mac's address on its interface.
+    var local: String?
     var hosts: [FakeDaemonHost] = []
     var connections = 0
     var autoActivateOnLaunchAccepted = true
+    /// `false`: the timer that marks a tile as possibly opened never comes.
+    var marksTiles = true
     var publishedReports: [Report] = []
     var pollTransports: [SingleExchangeTransport] = []
     var tileTransports: [SingleExchangeTransport] = []
@@ -999,7 +984,9 @@ private func makeDaemon(
     clock: TestClock,
     probe: TurnSaveProbe,
     state: HarnessState = HarnessState(),
-    load: @escaping TurnLoadFunction = { nil }
+    load: @escaping TurnLoadFunction = { nil },
+    phoneActions: [PhoneAction] = [],
+    phoneHooks: PhoneActionHooks = .none
 ) async -> (Daemon, TurnGate, HarnessState) {
     let gate = TurnGate(
         load: load,
@@ -1033,7 +1020,8 @@ private func makeDaemon(
                 coordinator: coordinator,
                 reader: reader,
                 tileReader: tileReader,
-                phoneReader: phoneReader
+                phoneReader: phoneReader,
+                local: state.local
             )
         },
         makeHost: { connection, gate in
@@ -1044,7 +1032,8 @@ private func makeDaemon(
                 gate: gate,
                 clock: clock,
                 autoActivateOnLaunchAccepted: state.autoActivateOnLaunchAccepted,
-                onStartOrRelaunch: state.onStartOrRelaunch
+                onStartOrRelaunch: state.onStartOrRelaunch,
+                marksTiles: state.marksTiles
             )
             state.addHost(host)
             return host
@@ -1053,8 +1042,11 @@ private func makeDaemon(
         publishStatus: { report in state.recordReport(report) },
         clearNowStatus: {},
         launcherURL: testLauncherURL,
-        jellyfinURL: testJellyfinURL,
-        reconfirmDevice: {}
+        jellyfinURL: { $0.isEmpty ? testJellyfinURL : Configuration.jellyfinURL(at: $0) },
+        moved: { $0 != state.local },
+        reconfirmDevice: {},
+        phoneActions: phoneActions,
+        phoneHooks: phoneHooks
     )
     let daemon = await MainActor.run { Daemon(gate: gate, runtime: runtime) }
     return (daemon, gate, state)
@@ -2886,5 +2878,397 @@ struct SendersTurnGateTests {
             runTask.cancel()
             await runTask.value
         }
+    }
+}
+
+// MARK: - Hafa TV comes back by itself after its page went silent
+
+/// `Turn.json` as it is after our page came up, or after a tile opened Jellyfin.
+private func savedTurn(
+    _ kind: TurnKind, outcome: TurnOutcome = .opened, launcherPage: Bool?, leftOnHome: Bool? = nil
+) throws -> Data {
+    let turn = TurnRecord(id: "before-restart", turnNumber: 7, kind: kind, step: .closed, outcome: outcome,
+                          reason: nil, pauseEnded: false, updatedAt: Date(timeIntervalSince1970: 1_749_999_000))
+    return try TurnFile(turn: turn, lastPhoneAction: nil, launcherPage: launcherPage, leftOnHome: leftOnHome).encoded()
+}
+
+private func opensHome(_ body: Data) -> Bool {
+    String(decoding: body, as: UTF8.self).contains("synthetic-home")
+}
+
+@Suite(.timeLimit(.minutes(2)))
+struct PageRecoveryDaemonTests {
+    private let ourPage = try! savedTurn(.automaticReturn(attempt: 1), launcherPage: true)
+
+    private struct Running {
+        let clock: TestClock
+        let tv: FakeTV
+        let daemon: Daemon
+        let gate: TurnGate
+        let state: HarnessState
+        let probe: TurnSaveProbe
+        let host: FakeDaemonHost
+        let task: Task<Void, Never>
+
+        func pass(_ seconds: Int) async {
+            for _ in 0..<(seconds * 2) { await clock.advance(by: .milliseconds(500)) }
+        }
+        func stop() async {
+            task.cancel()
+            await task.value
+        }
+    }
+
+    /// A service that just started and finds the TV as it is, with `Turn.json` from before.
+    private func start(
+        _ screen: FakeTVScreen = .launcher, saved: Data?, phoneActions: [PhoneAction] = [],
+        phoneHooks: PhoneActionHooks = .none, state: HarnessState = HarnessState()
+    ) async throws -> Running {
+        let clock = TestClock()
+        let tv = FakeTV(clock: clock, screen: screen)
+        let probe = TurnSaveProbe(initialBytes: saved)
+        let (daemon, gate, _) = await makeDaemon(
+            tv: tv, clock: clock, probe: probe, state: state, load: { saved },
+            phoneActions: phoneActions, phoneHooks: phoneHooks
+        )
+        let task = Task { await daemon.run() }
+        let host = try await waitForReadyHost(clock: clock, state: state)
+        return Running(clock: clock, tv: tv, daemon: daemon, gate: gate, state: state, probe: probe, host: host, task: task)
+    }
+
+    @Test func silentPageIsOpenedAgainWithoutTheRemote() async throws {
+        let run = try await start(.home, saved: nil)
+        await run.tv.scriptDispatches([
+            .accept(switchTo: .launcher), // Hafa TV, the first time
+            .accept(switchTo: .home), .accept(switchTo: .launcher) // recovery
+        ])
+        #expect(await stepUntil(clock: run.clock) { run.host.actions.contains("match") })
+        await run.pass(60)
+        #expect(await run.tv.sendCount == 1, "a page that is alive is left alone")
+
+        await run.host.emitStateAndWaitConsumed("pageEnded")
+        await run.pass(14)
+        #expect(await run.tv.sendCount == 1, "a short gap heals by itself")
+        try #require(await stepUntil(clock: run.clock, step: .milliseconds(250), maxSteps: 40) {
+            await run.tv.sendCount == 3
+        })
+        let bodies = await run.tv.sentBodies
+        #expect(opensHome(bodies[1]))
+        #expect(!opensHome(bodies[2]))
+        #expect(await stepUntil(clock: run.clock) { run.host.actions.filter { $0 == "match" }.count == 2 })
+        await run.gate.flushWrites()
+        let turns = await run.probe.requests.compactMap { TurnFile.decoded(from: $0.payload)?.turn }
+        #expect(turns.contains { $0.kind == .pageRecovery && $0.outcome == .opened })
+        await run.pass(120)
+        #expect(await run.tv.sendCount == 3, "one recovery is enough")
+        await run.stop()
+    }
+
+    @Test func pageFromBeforeARestartIsOpenedAgain() async throws {
+        // `nil`: the update from a version that didn't save whose page it is.
+        for known in [true, nil] as [Bool?] {
+            let run = try await start(saved: try savedTurn(.automaticReturn(attempt: 1), launcherPage: known))
+            await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+            await run.pass(13)
+            #expect(await run.tv.sendCount == 0)
+            #expect(await stepUntil(clock: run.clock) { run.host.actions.contains("match") })
+            #expect(await run.tv.sendCount == 2)
+            await run.stop()
+        }
+    }
+
+    /// Jellyfin opened from our page can still read as the launcher address.
+    @Test func jellyfinBehindOurAddressIsNeverClosed() async throws {
+        // The turn also ends as `notSent` when its mark never came.
+        for (marks, outcome) in [(true, TurnOutcome.unconfirmed), (false, .notSent)] {
+            let state = HarnessState()
+            state.marksTiles = marks
+            let run = try await start(saved: ourPage, state: state)
+            // A tile that releases Jellyfin in the TV's browser: no send of ours.
+            let seq = run.host.sendTileCurrent(attempt: "film")
+            #expect(await run.host.waitTileReply(seq: seq)["status"] as? String == "app")
+            await run.pass(20)
+            #expect(await run.gate.snapshot().lastTurn?.outcome == outcome)
+            await run.host.emitStateAndWaitConsumed("pageEnded")
+            await run.pass(300)
+            #expect(await run.tv.sendCount == 0)
+            await run.gate.flushWrites()
+            let saved = try #require(await run.probe.savedBytes)
+            await run.stop()
+
+            // Nor after an update or restart in the middle of the film.
+            let later = try await start(saved: saved)
+            await later.pass(300)
+            #expect(await later.tv.sendCount == 0)
+            await later.stop()
+        }
+        let old = try await start(saved: try savedTurn(.tile, outcome: .unconfirmed, launcherPage: nil))
+        await old.pass(120)
+        #expect(await old.tv.sendCount == 0)
+        await old.stop()
+    }
+
+    /// A tile that got no reading can't have opened anything, so the page behind it is still ours.
+    @Test func pageWhoseTileGotNoReadingComesBack() async throws {
+        let run = try await start(saved: ourPage)
+        await run.tv.setScreen(.incompleteLauncherReply)
+        let look = run.host.sendTileCurrent(attempt: "film")
+        #expect(await run.host.waitTileReply(seq: look)["status"] as? String == "failed")
+        await run.tv.setScreen(.launcher)
+        await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { run.host.actions.contains("match") })
+        #expect(await run.tv.sendCount == 2)
+        await run.stop()
+    }
+
+    /// An app tile is a send of ours, so what's behind it is still our own page.
+    @Test func pageLeftBehindByAnAppThatDidNotOpenComesBack() async throws {
+        let run = try await start(saved: ourPage)
+        await run.tv.scriptDispatches([
+            .accept(switchTo: nil), .accept(switchTo: .home), .accept(switchTo: .launcher)
+        ])
+        let look = run.host.sendTileCurrent(attempt: "app")
+        #expect(await run.host.waitTileReply(seq: look)["status"] as? String == "app")
+        let launch = run.host.sendTileLaunch(attempt: "app", app: .youtube)
+        #expect(await run.host.waitTileReply(seq: launch)["status"] as? String == "accepted")
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { run.host.actions.contains("match") })
+        #expect(await run.tv.sendCount == 3)
+        await run.stop()
+    }
+
+    @Test func nothingElseOnTheTVIsEverClosed() async throws {
+        let others: [FakeTVScreen] = [.off, .otherInput, .jellyfin, .web, .native(.netflix),
+                                      .incompleteAppReply, .incompleteLauncherReply]
+        for screen in others {
+            let run = try await start(screen, saved: ourPage)
+            await run.pass(90)
+            #expect(await run.tv.sendCount == 0, "\(screen)")
+            await run.stop()
+        }
+    }
+
+    @Test func pauseHoldsItAndTheEndOfThePauseFreesIt() async throws {
+        let state = HarnessState()
+        state.isPaused = true
+        let run = try await start(saved: ourPage, state: state)
+        await run.pass(120)
+        #expect(await run.tv.sendCount == 0)
+        await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        state.isPaused = false
+        await run.pass(13)
+        #expect(await run.tv.sendCount == 0, "the quiet time starts again")
+        #expect(await stepUntil(clock: run.clock) { await run.tv.sendCount == 2 })
+        await run.stop()
+    }
+
+    @Test func someoneDecidingOnAPhoneIsNotOvertaken() async throws {
+        let run = try await start(saved: ourPage, phoneActions: [.youtube])
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        await run.pass(14)
+        guard case .ticket = await run.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("no question on the phone"); return
+        }
+        await run.pass(13)
+        #expect(await run.tv.sendCount == 0)
+        #expect(await stepUntil(clock: run.clock) { await run.tv.sendCount == 1 }, "the question is over after 15 s")
+        await run.stop()
+    }
+
+    @Test func theLastLookStopsItWhenAnythingChanged() async throws {
+        // Another screen, a pause, or a fresh page, each only after the turn was saved.
+        for change in ["app", "pause", "page"] {
+            let run = try await start(saved: ourPage)
+            await run.probe.setOnSaveCompleted { request in
+                guard let turn = TurnFile.decoded(from: request.payload)?.turn,
+                      turn.kind == .pageRecovery, turn.step == .sending else { return }
+                switch change {
+                case "app": await run.tv.setScreen(.native(.netflix))
+                case "pause": run.state.isPaused = true
+                default: await run.host.emitStateAndWaitConsumed("active")
+                }
+            }
+            #expect(await stepUntil(clock: run.clock, step: .milliseconds(250)) {
+                await run.gate.snapshot().lastTurn?.kind == .pageRecovery
+            })
+            await run.pass(30)
+            #expect(await run.gate.snapshot().lastTurn?.outcome == .notSent, "\(change)")
+            #expect(await run.tv.sendCount == 0, "\(change)")
+            await run.stop()
+        }
+    }
+
+    @Test func waitsGrowWhenTheTVDoesNotFollow() async throws {
+        let run = try await start(saved: ourPage)
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil)) // accepted, and nothing happens
+        let started = run.clock.now
+        let sentAt = OSAllocatedUnfairLock<[Double]>(initialState: [])
+        await run.tv.setAfterDispatch {
+            let passed = started.duration(to: run.clock.now)
+            sentAt.withLock { $0.append(Double(passed.components.seconds)) }
+        }
+        try #require(await stepUntil(clock: run.clock, step: .milliseconds(500), maxSteps: 3000) {
+            sentAt.withLock { $0.count } == 6
+        })
+        let times = sentAt.withLock { $0 }
+        let gaps = zip(times.dropFirst(), times).map { $0 - $1 }
+        for (gap, wait) in zip(gaps, [30.0, 60, 120, 300, 300]) {
+            // A busy Mac lets the test's clock run ahead of the daemon, so only the step has to be right.
+            #expect(gap >= wait && gap < wait * 1.5, "\(gaps)")
+        }
+        await run.stop()
+    }
+
+    @Test func anUnreachableTVIsLeftAloneAndPickedUpWhenItIsBack() async throws {
+        let run = try await start(saved: ourPage)
+        await run.pass(5)
+        await run.tv.setScreen(.unavailable)
+        await run.pass(300)
+        #expect(await run.tv.sendCount == 0)
+        await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        await run.tv.setScreen(.launcher)
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) {
+            run.state.latestHost?.actions.contains("match") == true
+        })
+        #expect(await run.tv.sendCount == 2)
+        await run.stop()
+    }
+
+    /// Three tries from Vizio Home are enough when a person went there, but we did.
+    @Test func hafaTVIsNotLeftOnVizioHome() async throws {
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, state: state)
+        await run.tv.scriptDispatches([.accept(switchTo: .home)])
+        await run.pass(480)
+        #expect(await run.tv.sendCount > 4)
+        await run.stop()
+    }
+
+    /// The network may still be out when the Mac comes back, so the tries go on after a restart too.
+    @Test func vizioHomeThatWeOpenedIsRememberedOverARestart() async throws {
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, state: state)
+        await run.tv.scriptDispatches([.accept(switchTo: .home)])
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { await run.tv.sendCount == 4 })
+        await run.pass(15)
+        await run.gate.flushWrites()
+        let ours = try #require(await run.probe.savedBytes)
+        // Somebody opened an app: from then on Vizio Home is theirs, also for the next service.
+        await run.tv.setScreen(.native(.netflix))
+        await run.pass(10)
+        await run.gate.flushWrites()
+        let theirs = try #require(await run.probe.savedBytes)
+        await run.stop()
+
+        for (saved, goesOn) in [(ours, true), (theirs, false)] {
+            let state = HarnessState()
+            state.autoActivateOnLaunchAccepted = false
+            let later = try await start(.home, saved: saved, state: state)
+            await later.tv.setDispatchBehavior(.accept(switchTo: nil))
+            await later.pass(300)
+            let sends = await later.tv.sendCount
+            #expect(goesOn ? sends > 3 : sends == 3, "\(sends)")
+            await later.stop()
+        }
+    }
+
+    /// Killed after Vizio Home was sent and before the TV showed it: the next service reads only the file.
+    @Test func aServiceKilledDuringTheRecoveryStillWaitsForAQuestion() async throws {
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, state: state)
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        try #require(await stepUntil(clock: run.clock, step: .milliseconds(250)) { await run.tv.sendCount == 1 })
+        await run.pass(2)
+        #expect(await run.gate.snapshot().activeTurn?.handle.kind == .pageRecovery, "still open")
+        await run.gate.flushWrites()
+        let left = try #require(await run.probe.savedBytes)
+        await run.stop()
+
+        let next = HarnessState()
+        next.autoActivateOnLaunchAccepted = false
+        let later = try await start(.home, saved: left, phoneActions: [.youtube], state: next)
+        await later.tv.setDispatchBehavior(.accept(switchTo: nil))
+        var asked = 0
+        for _ in 0..<12 {
+            let before = await later.tv.sendCount
+            let question = Task { await later.daemon.phoneActions.handle(.ask(what: .youtube)) }
+            await later.pass(5) // The next question comes while this one is still open.
+            guard case .ticket = await question.value else { continue }
+            asked += 1
+            #expect(await later.tv.sendCount == before)
+        }
+        #expect(asked > 3)
+        await later.stop()
+    }
+
+    /// Opening Hafa TV would throw the question away while somebody reads it.
+    @Test func aQuestionOnAPhoneHoldsTheTriesFromVizioHomeToo() async throws {
+        // After the first of the three tries, and after all of them.
+        for sends in [2, 4] {
+            let state = HarnessState()
+            state.autoActivateOnLaunchAccepted = false
+            let run = try await start(saved: ourPage, phoneActions: [.youtube], state: state)
+            await run.tv.scriptDispatches([.accept(switchTo: .home)])
+            #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { await run.tv.sendCount == sends })
+            var asked = 0
+            for _ in 0..<60 {
+                let before = await run.tv.sendCount
+                // The clock has to go on for a question that finds the TV busy.
+                let question = Task { await run.daemon.phoneActions.handle(.ask(what: .youtube)) }
+                await run.pass(5) // The next question comes while this one is still open.
+                guard case .ticket = await question.value else { continue }
+                asked += 1
+                #expect(await run.tv.sendCount == before)
+            }
+            #expect(asked > 20)
+            let sent = await run.tv.sendCount
+            await run.pass(360)
+            #expect(await run.tv.sendCount > sent)
+            await run.stop()
+        }
+    }
+
+    /// A question between the last look and the turn would be closed while somebody reads it.
+    @Test func aQuestionAskedWhileARecoveryStartsIsToldBusyAtOnce() async throws {
+        let daemon = OSAllocatedUnfairLock<Daemon?>(initialState: nil)
+        let answers = OSAllocatedUnfairLock<[(TurnRequest, SocketResponse)]>(initialState: [])
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, phoneActions: [.youtube], phoneHooks: PhoneActionHooks(beforeServiceTake: { request in
+            guard let phone = await daemon.withLock({ $0 })?.phoneActions else { return }
+            let answer = await phone.handle(.ask(what: .youtube))
+            answers.withLock { $0.append((request, answer)) }
+        }), state: state)
+        daemon.withLock { $0 = run.daemon }
+        await run.tv.scriptDispatches([.accept(switchTo: .home)])
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        // The page's recovery, then the tries from the Vizio Home that it opened.
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { await run.tv.sendCount == 3 })
+        let heard = answers.withLock { $0 }
+        #expect(heard.contains { $0.0 == .pageRecovery } && heard.contains { $0.0 == .automaticReturn })
+        for (_, answer) in heard {
+            guard case .refused(.busy) = answer else { Issue.record("\(answer)"); continue }
+        }
+        await run.stop()
+    }
+
+    @Test func aNewAddressOfThisMacStartsTheServiceAgainOnIt() async throws {
+        let state = HarnessState()
+        state.local = "10.0.0.10"
+        let run = try await start(.jellyfin, saved: ourPage, state: state)
+        await run.pass(20)
+        #expect(state.connectionCount == 1)
+        #expect(state.reports.last?.screen == .jellyfin)
+        state.local = "10.0.0.77"
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(250)) { state.connectionCount == 2 })
+        await run.pass(10)
+        #expect(state.connectionCount == 2)
+        // The old address is no longer Jellyfin's. The screen is only unknown, never ours.
+        #expect(state.reports.last?.screen == .unknown)
+        #expect(await run.tv.sendCount == 0)
+        await run.stop()
     }
 }

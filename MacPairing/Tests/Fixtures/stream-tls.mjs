@@ -21,6 +21,23 @@ try {
   const calls = []
   server = createServer({ cert, key: await readFile(join(cwd, 'key.pem')) }, (req, res) => {
     calls.push([req.method, req.url, Boolean(req.headers.auth)])
+    if (req.url === '/key_command/') {
+      let text = ''
+      req.on('data', chunk => { text += chunk })
+      req.on('end', () => {
+        const { CODESET, CODE } = JSON.parse(text).KEYLIST[0]
+        const key = CODESET + '/' + CODE
+        calls.at(-1).push(key)
+        if (key === '7/1') {
+          res.statusCode = 404
+          return res.end('{}')
+        }
+        if (key === '4/15') return req.socket.destroy() // Heard, and then the connection is gone.
+        if (key === '4/0') return // Never answers.
+        res.end(JSON.stringify({ STATUS: { RESULT: 'SUCCESS' } }))
+      })
+      return
+    }
     req.resume()
     res.end(JSON.stringify({ STATUS: { RESULT: 'SUCCESS' }, ITEM: {
       VALUE: { MODEL_NAME: 'V655-G9', SERIAL_NUMBER: 'synthetic-A', VERSION: 'fixture-fw' }
@@ -33,7 +50,7 @@ try {
       const start = text.indexOf('guard let ip = IPv4Address(address)')
       const end = text.indexOf('self.address = address', start)
       assert.ok(start > 0 && end > start)
-      text = text.slice(0, start) + 'guard address == "127.0.0.1" else { throw PairingFailure.unavailable }\n        ' + text.slice(end)
+      text = text.slice(0, start) + 'guard ["127.0.0.1", "10.254.253.252"].contains(address) else { throw PairingFailure.unavailable }\n        ' + text.slice(end)
       // Inject the race only at the I/O boundary in this disposable copy.
       // Both cancellation and a rejected pin must reach the real exchange catch.
       const read = 'let (stream, response) = try await session.bytes(for: request, delegate: peer)'
@@ -61,9 +78,16 @@ try {
     ['GET', '/state/device/deviceinfo', false],
     ['PUT', '/app/launch', true],
     ['GET', '/state/device/deviceinfo', false],
-    ['GET', '/state/device/deviceinfo', true]
+    ['GET', '/state/device/deviceinfo', true],
+    ...['5/1', '7/1', '4/15', '4/0', '5/4'].map(key => ['PUT', '/key_command/', true, key]) // Each once.
   ])
-  console.log('Observed leaf, verified identity, launched once and refused wrong pin even during cancellation')
+  calls.length = 0
+  await run('./probe', [String(server.address().port), '10.254.253.252'], 30000)
+  assert.deepEqual(calls, [
+    ['GET', '/state/device/deviceinfo', false],
+    ['PUT', '/app/launch', true]
+  ])
+  console.log('Observed leaf, verified identity, launched once, pressed each key once, told a refused connection apart and refused wrong pin even during cancellation')
 } finally {
   server?.close()
   server?.closeAllConnections()

@@ -353,7 +353,7 @@ private func runOneStressCase(_ cmd: StressCommand, loopDuration: Duration = .se
         publishStatus: { _ in },
         clearNowStatus: {},
         launcherURL: stressLauncherURL,
-        jellyfinURL: stressJellyfinURL,
+        jellyfinURL: { _ in stressJellyfinURL },
         reconfirmDevice: {},
         readPause: readPauseClosure,
         setPause: { try privDir.save($0, to: "Pause.json") },

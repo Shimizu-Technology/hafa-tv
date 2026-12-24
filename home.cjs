@@ -149,6 +149,8 @@
     var count = publishedMode ? 0 : photoCount(root), key = null, lease = null, lastMono = 0, lastWall = 0, order, index = 0, stopped = false
     var front = null, next = null, retiring = null, ready = false, shownAt = null
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
+    // While the page reconnects it keeps the photos it already has, for this long at most.
+    var keepFor = 0, held = false
     var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
     var resting = false, restTimer = null, choosing = false
     var wakingKey = null, wakingHeld = false, wakingClick = false, wakingTimer = null
@@ -194,7 +196,7 @@
       discard(retiring)
       front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
-      ready = false
+      ready = held = false
       awake() // Without a photo there is nothing to uncover.
     }
     function clearMessage() {
@@ -206,10 +208,33 @@
     }
     function clear() { reset() }
     function stop() { stopped = true; reset(); clearMessage() }
+    // Stop loading and rotating. A second photo that is ready still gets its turn.
+    function hold() {
+      if (!front || document.hidden) return false
+      var nowMono = monotonic(), nowWall = Date.now()
+      var from = lease || { monoFrom: nowMono, monoUntil: nowMono, wallFrom: nowWall, wallUntil: nowWall }
+      var longer = {
+        monoFrom: from.monoFrom, monoUntil: from.monoUntil + keepFor,
+        wallFrom: from.wallFrom, wallUntil: from.wallUntil + keepFor
+      }
+      if (!leaseValid(longer, nowMono, nowWall, lastMono, lastWall)) return false
+      held = true
+      lease = longer
+      lastMono = nowMono
+      lastWall = nowWall
+      clearTimeout(retry)
+      if (next && !ready) {
+        clearTimeout(deadline)
+        discard(next)
+        next = null
+      }
+      return true
+    }
     function checkLease() {
       if (!lease) return true
       var nowMono = monotonic(), nowWall = Date.now()
       if (!leaseValid(lease, nowMono, nowWall, lastMono, lastWall)) {
+        if (keepFor && !held && hold()) return true
         clear()
         return false
       }
@@ -312,7 +337,7 @@
       }, fade)
     }
     function preload() {
-      if (!visible() || next || retiring || !count || (front && count === 1)) return
+      if (!visible() || held || next || retiring || !count || (front && count === 1)) return
       var imageKey = key
       var image = next = new Image()
       image._key = imageKey
@@ -334,13 +359,14 @@
         if (next !== image) return
         clearTimeout(deadline)
         image.onload = image.onerror = null
-        if (key !== imageKey || !alive()) {
+        // Looking at the lease can start keeping the photos, and that drops this one.
+        if (key !== imageKey || !alive() || next !== image) {
           next = null
           discard(image)
           return
         }
         try { frame(image, host) } catch (_) { return failed() }
-        if (key !== imageKey || !alive()) {
+        if (key !== imageKey || !alive() || next !== image) {
           next = null
           discard(image)
           return
@@ -437,13 +463,15 @@
         }
         if (key) checkLease()
         if (key === value && count === nextCount) {
-          if (!lease || (leaseSpec.monoUntil >= lease.monoUntil && leaseSpec.wallUntil >= lease.wallUntil)) {
+          var back = held
+          held = false
+          if (back || !lease || (leaseSpec.monoUntil >= lease.monoUntil && leaseSpec.wallUntil >= lease.wallUntil)) {
             lease = leaseSpec
             lastMono = nowMono
             lastWall = nowWall
           }
           armLease()
-          if (!front && !next && !retiring) preload()
+          if ((back || !front) && !next && !retiring) preload()
           return
         }
         reset()
@@ -492,6 +520,18 @@
       clearMessage: function () {
         if (stopped) return
         clearMessage()
+      },
+      keep: function (ms) {
+        if (!stopped && ms > 0 && isFinite(ms)) keepFor = ms
+      },
+      // The page lost its connection for good. Its photos stay, and the tiles with the line that says so.
+      reconnect: function () {
+        if (stopped) return false
+        choosing = true
+        awake()
+        if (!alive() || !keepFor || (!held && !hold())) { stop(); return false }
+        armLease()
+        return true
       },
       // Any key starts the countdown again. True means this one only brings the tiles back. So do its
       // repeats, marked or not, until it is let go, another key comes or, without a keyup, it pauses.

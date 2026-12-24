@@ -494,6 +494,7 @@ export async function startControl(config, {
       prepareTvReturn: loggedStep('tv-return', tv.prepareReturn),
       prepareTvGame: loggedStep('tv-game', tv.prepareGame),
       prepareTvGo: loggedStep('tv-go', tv.prepareGo),
+      prepareTvKey: tv.prepareKey, // Not kept in the log: it would be mostly volume.
       prepareTvPause: loggedStep('tv-pause', tv.preparePause),
       prepareTvResume: loggedStep('tv-resume', tv.prepareResume),
       prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),

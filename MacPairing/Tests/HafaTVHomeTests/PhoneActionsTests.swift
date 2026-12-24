@@ -64,7 +64,10 @@ private final class PhoneTestClock: @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var entries: [Entry] = []
     private var activeSleeps = 0
-    private var sleepWaiters: [@Sendable () -> Void] = []
+    /// Woken sleepers that are still at work and have not gone back to sleep.
+    private var awake = 0
+    /// Waits for work that needs no clock, such as the last look and the send of a phone's turn.
+    private var beforeStep: (@Sendable () async -> Void)?
 
     init(
         start: ContinuousClock.Instant = ContinuousClock.now,
@@ -76,6 +79,8 @@ private final class PhoneTestClock: @unchecked Sendable {
 
     var now: ContinuousClock.Instant { lock.withLock { current } }
     var wallNow: Date { lock.withLock { wall } }
+    /// Time passes without anybody waking up for it.
+    func shiftNow(by duration: Duration) { lock.withLock { current += duration } }
     func shiftWall(by seconds: TimeInterval) { lock.withLock { wall = wall.addingTimeInterval(seconds) } }
     func nowClosure() -> @Sendable () -> ContinuousClock.Instant { { [self] in self.now } }
     func wallClosure() -> @Sendable () -> Date { { [self] in self.wallNow } }
@@ -98,13 +103,10 @@ private final class PhoneTestClock: @unchecked Sendable {
                         return true
                     }
                     s.cont = cont
-                    let waiters: [@Sendable () -> Void] = self.lock.withLock {
+                    self.lock.withLock {
                         self.activeSleeps += 1
-                        let w = self.sleepWaiters
-                        self.sleepWaiters.removeAll()
-                        return w
+                        self.awake = max(0, self.awake - 1)
                     }
-                    for w in waiters { w() }
                     s.handle = self.schedule(after: duration) {
                         let c: CheckedContinuation<Void, Never>? = state.withLock { s in
                             guard !s.done else { return nil }
@@ -113,7 +115,7 @@ private final class PhoneTestClock: @unchecked Sendable {
                             defer { s.cont = nil }
                             return s.cont
                         }
-                        if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+                        if c != nil { self.woke() }
                         c?.resume()
                     }
                     return false
@@ -130,53 +132,32 @@ private final class PhoneTestClock: @unchecked Sendable {
                 s.cont = nil
                 return (h, c)
             }
-            if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+            if c != nil { self.woke() }
             h?.cancel()
             c?.resume()
         }
     }
 
-    func waitUntilSleeping(fallback: Duration = .milliseconds(5)) async {
-        if lock.withLock({ activeSleeps > 0 }) { return }
-        let gate = OSAllocatedUnfairLock<(done: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
-        let resumeOnce: @Sendable () -> Void = {
-            let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
-                guard !g.done else { return nil }
-                g.done = true
-                defer { g.cont = nil }
-                return g.cont
-            }
-            c?.resume()
+    private func woke() {
+        lock.withLock {
+            activeSleeps -= 1
+            awake += 1
         }
-        let timeoutTask = Task {
-            try? await Task.sleep(for: fallback)
-            resumeOnce()
+    }
+
+    /// Waits until everything that woke up sleeps again, so the clock can't run ahead of the daemon
+    /// on a busy Mac. A sleeper that ended, or that the test holds, is waited for once.
+    func waitUntilSleeping() async {
+        let started = ContinuousClock.now
+        while true {
+            let (sleeping, working) = lock.withLock { (activeSleeps > 0, awake > 0) }
+            if sleeping, !working { return }
+            let waited = started.duration(to: .now)
+            if working ? waited > .seconds(1) : waited > .milliseconds(5) { break }
+            for _ in 0..<20 { await Task.yield() }
+            try? await Task.sleep(for: .microseconds(100))
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let resumeNow: Bool = lock.withLock {
-                if activeSleeps > 0 { return true }
-                let registered: Bool = gate.withLock { g in
-                    guard !g.done else { return false }
-                    g.cont = cont
-                    return true
-                }
-                if registered {
-                    sleepWaiters.append(resumeOnce)
-                    return false
-                }
-                return true
-            }
-            if resumeNow {
-                let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
-                    guard !g.done else { return nil }
-                    g.done = true
-                    g.cont = nil
-                    return cont
-                }
-                c?.resume()
-            }
-        }
-        timeoutTask.cancel()
+        lock.withLock { awake = 0 }
     }
 
     private func schedule(after delay: Duration, action: @escaping @Sendable () async -> Void) -> any TurnTimerHandle {
@@ -197,7 +178,11 @@ private final class PhoneTestClock: @unchecked Sendable {
         }
     }
 
+    func setBeforeStep(_ wait: @escaping @Sendable () async -> Void) { lock.withLock { beforeStep = wait } }
+
     func advance(by duration: Duration) async {
+        if let wait = lock.withLock({ beforeStep }) { await wait() }
+        await waitUntilSleeping()
         let target = lock.withLock { current + duration }
         while true {
             let next: Entry? = lock.withLock {
@@ -319,7 +304,8 @@ private func stepClock(
         await clock.advance(by: step)
         if await condition() { return true }
     }
-    return false
+    // Saving and reading take real time, and a busy Mac may still be at it when the steps are used up.
+    return await waitFor(condition)
 }
 
 // MARK: - Fake Storage, Pause Store, Fake TV & Fake Daemon Host
@@ -464,6 +450,9 @@ private enum FakeDispatchMode: Sendable {
     case dropAfterPUT(switchTo: FakeScreen?)
     case failBeforeClaim
     case advanceBeforeClaim(Duration)
+    case refuse
+    /// Takes the request, and answers only when the gate opens.
+    case answerAfter(StepGate)
 }
 
 private actor FakePhoneTV: LaunchTransport {
@@ -476,6 +465,7 @@ private actor FakePhoneTV: LaunchTransport {
     private var scriptedDispatches: [FakeDispatchMode] = []
     private(set) var sendCount = 0
     private(set) var sentBodies: [Data] = []
+    private(set) var keys: [RemoteKey] = []
     private(set) var appReadCount = 0
     private var readHoldGate: StepGate?
     private var beforeAppRead: (@Sendable (Int) async -> FakeScreen?)?
@@ -539,7 +529,21 @@ private actor FakePhoneTV: LaunchTransport {
 
     func performDispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
         let mode = scriptedDispatches.isEmpty ? dispatchMode : scriptedDispatches.removeFirst()
+        defer {
+            if window.wasClaimed, let key = RemoteKey.allCases.first(where: { (try? $0.body()) == request.body }) {
+                keys.append(key)
+            }
+        }
         switch mode {
+        case .refuse:
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            return Data(#"{"STATUS":{"RESULT":"INVALID_PARAMETER"}}"#.utf8)
+        case .answerAfter(let gate):
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            await gate.enterAndWait()
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"}}"#.utf8)
         case .failBeforeClaim:
             throw PairingFailure.unavailable
         case .advanceBeforeClaim(let delay):
@@ -837,6 +841,12 @@ private final class FakePhoneDaemonHost: DaemonHostChannel, @unchecked Sendable 
         return await nativeChannel.waitForReply(seq: seq)["status"] as? String
     }
 
+    func requestTileLaunch(attempt: String, app: NativeApp, ttlMs: Int = 5000) async -> String? {
+        let seq: Int = lock.withLock { nextSeq += 1; return nextSeq }
+        nativeChannel.sendChildJSON("{\"op\":\"launch\",\"seq\":\(seq),\"generation\":1,\"attempt\":\"\(attempt)\",\"app\":\"\(app.rawValue)\",\"ttlMs\":\(ttlMs)}")
+        return await nativeChannel.waitForReply(seq: seq)["status"] as? String
+    }
+
     func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
         await nativeBridge.observeTileProof(observation, jellyfin: jellyfin)
     }
@@ -912,6 +922,7 @@ private struct Harness {
         screen: FakeScreen = .launcher,
         phoneActions: [PhoneAction] = [.return, .youtube, .netflix, .hulu],
         phoneActionsIgnored: Bool = false,
+        remoteKeys: [RemoteKey] = [],
         clock: PhoneTestClock = PhoneTestClock(),
         turnStore: FakeTurnStore = FakeTurnStore(),
         pauseStore: FakePauseStore = FakePauseStore(),
@@ -934,6 +945,19 @@ private struct Harness {
             schedule: clock.scheduler(),
             save: turnStore.saveFunction()
         )
+        // A phone's turn has 1 s from its last look to its send. On a busy Mac the clock must not use
+        // that up. A turn that the test holds is waited for once.
+        let held = OSAllocatedUnfairLock<TurnHandle?>(initialState: nil)
+        clock.setBeforeStep {
+            @Sendable func preparing() async -> TurnHandle? {
+                guard let turn = await gate.snapshot().activeTurn, case .phone = turn.handle.kind,
+                      turn.step == .taken || turn.step == .sending(saved: false) || turn.step == .sending(saved: true),
+                      held.withLock({ $0 }) != turn.handle else { return nil }
+                return turn.handle
+            }
+            guard let turn = await preparing() else { return }
+            if await !waitFor(timeout: .seconds(1), { await preparing() != turn }) { held.withLock { $0 = turn } }
+        }
         let runtime = DaemonRuntime(
             now: clock.nowClosure(),
             wallNow: clock.wallClosure(),
@@ -961,13 +985,14 @@ private struct Harness {
             publishStatus: { _ in },
             clearNowStatus: {},
             launcherURL: phoneLauncherURL,
-            jellyfinURL: phoneJellyfinURL,
+            jellyfinURL: { _ in phoneJellyfinURL },
             reconfirmDevice: {},
             readPause: { try pauseStore.read() },
             setPause: { try pauseStore.set($0) },
             clearPause: { try pauseStore.clear() },
             phoneActions: phoneActions,
             phoneActionsIgnored: phoneActionsIgnored,
+            remoteKeys: remoteKeys,
             socketConfig: socketConfig,
             nextTicketID: makeTicketIDs(),
             phoneLog: phoneLog,
@@ -1376,6 +1401,8 @@ struct PhoneActionsTests {
             _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
             #expect(await waitFor { await h.tv.sendCount == 1 })
 
+            // The automatic return may already follow within these 10 s.
+            await h.tv.setDispatchMode(.accept(switchTo: .launcher))
             // Advance 10 s -> phone turn closes unconfirmed.
             await clock.advance(by: .seconds(10))
             #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
@@ -1383,7 +1410,6 @@ struct PhoneActionsTests {
             })
 
             // Automatic return now takes its own turn on Vizio Home and opens Hafa TV.
-            await h.tv.setDispatchMode(.accept(switchTo: .launcher))
             #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
                 (await h.state()).live == true
             })
@@ -1905,7 +1931,8 @@ struct PhoneActionsTests {
                 Issue.record("expected ticket"); await h.stop(); return
             }
             _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
-            #expect(await waitFor { await h.tv.sendCount == 1 })
+            // The ten seconds for the proof start when the TV's side is done, not with the send.
+            #expect(await waitFor { await h.gate.snapshot().activeTurn?.step == .sent(answered: true) })
             await clock.advance(by: .seconds(11))
             #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
                 (await h.state()).last?.outcome == .unconfirmed
@@ -2010,7 +2037,7 @@ struct PhoneActionsTests {
                 Issue.record("expected t2"); await h.stop(); return
             }
             _ = await h.daemon.phoneActions.handle(.go(ticket: t2.id))
-            #expect(await waitFor { await h.tv.sendCount == 1 })
+            #expect(await waitFor { await h.gate.snapshot().activeTurn?.step == .sent(answered: true) })
             await clock.advance(by: .seconds(10))
             #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
                 (await h.state()).last?.outcome == .unconfirmed
@@ -2711,6 +2738,35 @@ struct PhoneActionsTests {
         await h.stop()
     }
 
+    /// The service looks for an open question and takes its turn in one step. A turn would close the question.
+    @MainActor
+    @Test func theServiceTakesNoTurnWhileSomebodyDecides() async throws {
+        let beforeTakeHold = StepGate()
+        let h = await Harness.start(
+            screen: .native(.netflix), phoneActions: [.youtube],
+            hooks: PhoneActionHooks(beforeGoTake: { _ in await beforeTakeHold.enterAndWait() })
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+        let phone = h.daemon.phoneActions
+
+        guard case .ticket(let t) = await phone.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); beforeTakeHold.release(); await h.stop(); return
+        }
+        guard await phone.takeUnlessDeciding(.pageRecovery) == nil else {
+            Issue.record("the question is open"); beforeTakeHold.release(); await h.stop(); return
+        }
+        let goTask = Task { await phone.handle(.go(ticket: t.id)) }
+        await beforeTakeHold.waitEntered()
+        #expect(await phone.takeUnlessDeciding(.pageRecovery) == nil, "the answer is on its way")
+        beforeTakeHold.release()
+        guard case .result(let result) = await goTask.value else {
+            Issue.record("expected go result"); await h.stop(); return
+        }
+        #expect(result.outcome == .working)
+        await h.stop()
+    }
+
     // Item 11: damaged saved dates (extreme finite or non-finite TimeIntervals) clamp without crashing.
     @MainActor
     @Test func damagedSavedDatesClampWithoutCrashing() async throws {
@@ -2777,6 +2833,239 @@ struct PhoneActionsTests {
         #expect((await h.state()).actions.isEmpty)
         #expect(logs.withLock { $0.filter { $0 == "phoneActionsIgnored" }.count } == 1)
         #expect(await h.tv.sendCount == 1)
+        await h.stop()
+    }
+}
+
+// MARK: - The remote
+
+@Suite(.serialized)
+struct RemoteKeyActionTests {
+    @MainActor
+    private func waitForScreen(_ h: Harness, _ on: WireOn) async -> Bool {
+        await stepClock(h.clock, step: .milliseconds(100), maxSteps: 60) { (await h.state()).reading.on == on }
+    }
+
+    @MainActor
+    @Test func offersAndPressesOnlyTheListedKeysThatMakeSenseNow() async throws {
+        let h = await Harness.start(screen: .native(.netflix),
+                                    remoteKeys: [.powerOn, .powerOff, .volumeUp, .volumeDown, .ok])
+        await h.waitConnectedAndPolled()
+        #expect((await h.state()).keys == ["powerOff", "volumeUp", "volumeDown", "ok"])
+        let actions = h.daemon.phoneActions
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.sent))
+        #expect(await actions.handle(.key(.home)) == .refused(.notListed))
+        #expect(await actions.handle(.key(.powerOn)) == .refused(.alreadyOpen))
+        #expect(await h.tv.keys == [.volumeUp])
+
+        await h.tv.setScreen(.otherInput)
+        #expect(await waitForScreen(h, .otherInput))
+        #expect(await actions.handle(.key(.volumeDown)) == .key(.sent))
+
+        await h.tv.setScreen(.off)
+        #expect(await waitForScreen(h, .off))
+        #expect((await h.state()).keys == ["powerOn"])
+        #expect(await actions.handle(.key(.volumeUp)) == .refused(.off))
+        #expect(await actions.handle(.key(.powerOff)) == .refused(.off))
+        #expect(await h.tv.keys == [.volumeUp, .volumeDown])
+        await h.stop()
+
+        // Without the setting an older control page keeps getting the fields it knows.
+        let plain = await Harness.start(screen: .native(.netflix))
+        await plain.waitConnectedAndPolled()
+        #expect((await plain.state()).keys == nil)
+        let line = String(decoding: try SocketResponse.state(await plain.state()).encodedLine(), as: UTF8.self)
+        #expect(!line.contains("keys"))
+        #expect(await plain.daemon.phoneActions.handle(.key(.volumeUp)) == .refused(.notListed))
+        #expect(await plain.tv.sendCount == 0)
+        await plain.stop()
+    }
+
+    @MainActor
+    @Test func saysWhatTheTVDidWithItAndNeverPressesTwice() async throws {
+        let h = await Harness.start(screen: .native(.netflix), remoteKeys: [.volumeUp, .input])
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        await h.tv.scriptDispatches([.refuse, .dropAfterPUT(switchTo: nil), .failBeforeClaim])
+        #expect(await actions.handle(.key(.input)) == .key(.notTaken))
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.mayHaveSent))
+        #expect(await actions.handle(.key(.volumeUp)) == .refused(.unreachable))
+        #expect(await h.tv.keys == [.input, .volumeUp])
+        // The lost answer cost nobody the session, so Hafa TV's page stays up.
+        await h.clock.advance(by: .seconds(5))
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.sent))
+        #expect(await h.tv.keys == [.input, .volumeUp, .volumeUp])
+        #expect(h.connectCount.withLock { $0 } == 1)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func looksForItselfWhenTheLastReadingIsOld() async throws {
+        let h = await Harness.start(screen: .native(.netflix), remoteKeys: [.volumeUp])
+        await h.waitConnectedAndPolled()
+        await h.tv.setScreen(.off) // Nobody has seen this yet.
+        h.clock.shiftNow(by: .seconds(4))
+        #expect(await h.daemon.phoneActions.handle(.key(.volumeUp)) == .refused(.off))
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func waitsForNobodyWhileSomethingOpensExceptVolume() async throws {
+        let h = await Harness.start(screen: .native(.netflix), remoteKeys: [.volumeUp, .ok])
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        await h.tv.setDispatchMode(.accept(switchTo: nil)) // Sent, but never seen to open.
+        guard case .ticket(let ticket) = await actions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        _ = await actions.handle(.go(ticket: ticket.id))
+        #expect(await stepClock(h.clock, step: .milliseconds(20), maxSteps: 60) {
+            await h.gate.snapshot().activeTurn?.step == .sent(answered: true)
+        })
+        #expect(await actions.handle(.key(.ok)) == .refused(.busy))
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.sent))
+        #expect(await h.tv.keys == [.volumeUp])
+        await h.stop()
+    }
+
+    /// `Turn.json` as it is with our own page, or Jellyfin, behind the launcher's address.
+    private func saved(ourPage: Bool) throws -> Data {
+        let turn = TurnRecord(id: "before", turnNumber: 7, kind: ourPage ? .automaticReturn(attempt: 1) : .tile, step: .closed,
+                              outcome: ourPage ? .opened : .unconfirmed, reason: nil, pauseEnded: false,
+                              updatedAt: Date(timeIntervalSince1970: 1_759_000_000))
+        return try TurnFile(turn: turn, lastPhoneAction: nil, launcherPage: ourPage).encoded()
+    }
+
+    /// Faded logos: the first OK only brings them back, so our page asks for nothing. The next OK opens the tile.
+    @MainActor
+    @Test func okThatOnlyWakesTheLogosOpensNothingAndLeavesTheTVFree() async throws {
+        let h = await Harness.start(screen: .launcher, remoteKeys: [.ok, .left], initialTurnBytes: try saved(ourPage: true))
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        let host = try #require(h.host())
+        #expect(await actions.handle(.key(.ok)) == .key(.sent))
+        #expect(await h.gate.snapshot().activeTurn == nil)
+        #expect(await h.gate.snapshot().launcherPage == true, "still our page")
+        await h.clock.advance(by: .milliseconds(150))
+        #expect(await actions.handle(.key(.ok)) == .key(.sent), "the next key may follow at once")
+        #expect(await host.requestTileCurrent(attempt: "choice") == "app")
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+        #expect(await host.requestTileLaunch(attempt: "choice", app: .youtube) == "accepted")
+        #expect(await h.tv.keys == [.ok, .ok])
+        await h.stop()
+    }
+
+    /// OK on a tile makes our page ask for its turn while the TV may still owe the answer to that OK.
+    /// A page that got "busy" then would be lost.
+    @MainActor
+    @Test func okOnATileOpensItEvenWhenTheTVAnswersTheKeyLate() async throws {
+        for app in [nil, NativeApp.youtube] {
+            let h = await Harness.start(screen: .launcher, remoteKeys: [.ok, .left, .volumeUp],
+                                        initialTurnBytes: try saved(ourPage: true))
+            await h.waitConnectedAndPolled()
+            let actions = h.daemon.phoneActions
+            let host = try #require(h.host())
+            let answer = StepGate()
+            await h.tv.scriptDispatches([.answerAfter(answer)])
+            let press = Task { await actions.handle(.key(.ok)) }
+            await answer.waitEntered()
+
+            let look = Task { await host.requestTileCurrent(attempt: "choice") }
+            #expect(await waitFor { await h.gate.snapshot().activeTurn?.handle.kind == .tile })
+            // Still one thing at a time, whoever asks.
+            #expect(await actions.handle(.key(.left)) == .refused(.busy))
+            #expect(await actions.handle(.key(.volumeUp)) == .refused(.busy))
+            #expect(await h.gate.take(.automaticReturn) == .refused(.busy))
+            await h.clock.advance(by: .milliseconds(2900))
+            #expect(await h.gate.snapshot().activeTurn?.step == .taken, "the look waits for the key")
+            #expect(await h.tv.sendCount == 1)
+
+            await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+            answer.release()
+            #expect(await press.value == .key(.sent))
+            #expect(await look.value == "app")
+            if let app {
+                #expect(await host.requestTileLaunch(attempt: "choice", app: app) == "accepted")
+                #expect(await h.tv.sendCount == 2)
+            } else {
+                await h.clock.advance(by: .milliseconds(1200))
+                #expect(await h.gate.snapshot().activeTurn?.step == .sent(answered: true))
+                #expect(await h.gate.snapshot().launcherPage == false)
+            }
+            #expect(await h.tv.keys == [.ok])
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func turningTheTVOnBringsHafaTVUp() async throws {
+        // It comes on with Vizio Home, or with our page as it fell asleep. The pause from yesterday is still running.
+        for (first, sends) in [(FakeScreen.home, 2), (.launcher, 3)] {
+            let clock = PhoneTestClock()
+            let pause = FakePauseStore(until: clock.wallNow.addingTimeInterval(60 * 60))
+            let h = await Harness.start(screen: .off, remoteKeys: [.powerOn], clock: clock, pauseStore: pause,
+                                        initialTurnBytes: try saved(ourPage: true))
+            await h.waitConnectedAndPolled()
+            await h.tv.scriptDispatches([.accept(switchTo: first)] +
+                (first == .home ? [] : [.accept(switchTo: .home)]) + [.accept(switchTo: .launcher)])
+            #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+            #expect(try pause.read() == nil)
+            // Well before the 15 s that a page lost for another reason gets.
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 80) { (await h.state()).live }, "\(first)")
+            #expect(await h.tv.keys == [.powerOn])
+            #expect(await h.tv.sendCount == sends)
+            await h.stop()
+        }
+    }
+
+    /// Another input or an app may be somebody's choice, also right after the TV came on.
+    @MainActor
+    @Test func turningTheTVOnTakesNothingAway() async throws {
+        for (first, ourPage) in [(FakeScreen.otherInput, true), (.native(.netflix), true), (.jellyfin, true), (.web, true),
+                                 (.unknownApp("synthetic-other"), true), (.launcher, false)] {
+            let h = await Harness.start(screen: .off, remoteKeys: [.powerOn], initialTurnBytes: try saved(ourPage: ourPage))
+            await h.waitConnectedAndPolled()
+            await h.tv.scriptDispatches([.accept(switchTo: first)])
+            #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+            for _ in 0..<90 { await h.clock.advance(by: .seconds(1)) }
+            #expect(await h.tv.sendCount == 1, "\(first)")
+            await h.stop()
+        }
+    }
+
+    /// Only the first look after the press may bring Hafa TV up at once, and only soon after it.
+    @MainActor
+    @Test func theFirstLookAfterTurningOnDecidesOnce() async throws {
+        for (first, wait, atOnce) in [(PanelReading.off, 19, true), (.unknown, 19, true), (.off, 21, false),
+                                      (.otherInput, 1, false), (.smartCast(.none), 1, false)] {
+            let h = await Harness.start(screen: .off, remoteKeys: [.powerOn])
+            await h.waitConnectedAndPolled()
+            await h.tv.scriptDispatches([.accept(switchTo: nil)])
+            let actions = h.daemon.phoneActions
+            #expect(await !actions.justWoke(.otherInput), "nobody pressed yet")
+            #expect(await actions.handle(.key(.powerOn)) == .key(.sent))
+            if first == .off || first == .unknown {
+                #expect(await !actions.justWoke(first))
+            } else {
+                #expect(await actions.justWoke(first))
+            }
+            h.clock.shiftNow(by: .seconds(wait))
+            #expect(await actions.justWoke(.otherInput) == atOnce, "\(first)")
+            #expect(await !actions.justWoke(.otherInput))
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func anotherKeyAfterTurningOnIsAChoice() async throws {
+        let h = await Harness.start(screen: .off, remoteKeys: [.powerOn, .input])
+        await h.waitConnectedAndPolled()
+        await h.tv.scriptDispatches([.accept(switchTo: .launcher)])
+        #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+        h.clock.shiftNow(by: .seconds(4)) // The key looks for itself, before the daemon does.
+        #expect(await h.daemon.phoneActions.handle(.key(.input)) == .key(.sent))
+        #expect(await !h.daemon.phoneActions.justWoke(.otherInput))
         await h.stop()
     }
 }

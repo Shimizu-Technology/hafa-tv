@@ -55,6 +55,11 @@ enum PhoneActionLimits {
     static let maxActiveTickets = 8
     static let lastActionRetentionMs: Int64 = 3_600_000
     static let confirmPollInterval: Duration = .milliseconds(250)
+    /// A key press relies on what the daemon saw this recently, and looks for itself otherwise.
+    static let keyReadingFreshness: Duration = .seconds(3)
+    static let keyReadTimeout: Duration = .seconds(2)
+    /// How long the TV may take to come on after somebody turned it on from the page.
+    static let wakeWindow: Duration = .seconds(20)
 }
 
 /// Parsed command received over the control socket.
@@ -64,6 +69,7 @@ enum SocketCommand: Equatable, Sendable {
     case go(ticket: String)
     case pause(minutes: PhonePauseMinutes)
     case resume
+    case key(RemoteKey)
 }
 
 // MARK: - Wire Vocabulary
@@ -102,6 +108,12 @@ enum WireOutcome: String, Equatable, Sendable {
     case expired
     case notSent
     case busy
+    case mayHaveSent
+}
+
+enum WireKeyOutcome: String, Equatable, Sendable {
+    case sent
+    case notTaken
     case mayHaveSent
 }
 
@@ -150,8 +162,11 @@ struct WireState: Equatable, Sendable, Encodable {
     let actions: [String]
     let pause: WirePause?
     let last: WireResult?
+    /// The keys that make sense right now. Left out without `remoteKeys` in the settings,
+    /// because a control page from before the remote refuses fields it doesn't know.
+    var keys: [String]?
 
-    private enum CodingKeys: String, CodingKey { case reading, live, busy, actions, pause, last }
+    private enum CodingKeys: String, CodingKey { case reading, live, busy, actions, pause, last, keys }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -161,6 +176,7 @@ struct WireState: Equatable, Sendable, Encodable {
         try c.encode(actions, forKey: .actions)
         try c.encode(pause, forKey: .pause)
         try c.encode(last, forKey: .last)
+        try c.encodeIfPresent(keys, forKey: .keys)
     }
 }
 
@@ -190,9 +206,10 @@ enum SocketResponse: Equatable, Sendable, Encodable {
     case ticket(WireTicket)
     case result(WireResult)
     case pause(WirePause?)
+    case key(WireKeyOutcome)
     case refused(WireRefusal)
 
-    private enum CodingKeys: String, CodingKey { case state, ticket, result, pause, refused }
+    private enum CodingKeys: String, CodingKey { case state, ticket, result, pause, key, refused }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -201,6 +218,7 @@ enum SocketResponse: Equatable, Sendable, Encodable {
         case .ticket(let value): try c.encode(value, forKey: .ticket)
         case .result(let value): try c.encode(value, forKey: .result)
         case .pause(let value): try c.encode(value, forKey: .pause)
+        case .key(let value): try c.encode(value.rawValue, forKey: .key)
         case .refused(let value): try c.encode(value.rawValue, forKey: .refused)
         }
     }
@@ -220,6 +238,7 @@ struct PhoneActionHooks: Sendable {
     var onAskBeforeRead: (@Sendable () async -> Void)?
     var afterGoSnapshot: (@Sendable (String) async -> Void)?
     var beforeGoTake: (@Sendable (String) async -> Void)?
+    var beforeServiceTake: (@Sendable (TurnRequest) async -> Void)?
     var beforeBeginSending: (@Sendable (TurnHandle) async -> Void)?
     var afterSendingSaved: (@Sendable (TurnHandle) async -> Void)?
     var beforeIssuePass: (@Sendable (TurnHandle) async -> Void)?
@@ -344,6 +363,7 @@ actor PhoneActions {
         let registry: VerifiedNativeAppRegistry
         let home: VizioAppIdentifier?
         let reader: PanelReader
+        let jellyfinURL: String
     }
 
     private struct CachedReading {
@@ -378,8 +398,9 @@ actor PhoneActions {
 
     private let gate: TurnGate
     private let configuredActions: [PhoneAction]
+    private let configuredKeys: [RemoteKey]
     private let launcherURL: String
-    private let jellyfinURL: String
+    private let jellyfinURL: @Sendable (String) -> String
     private let now: @Sendable () -> ContinuousClock.Instant
     private let wallNow: @Sendable () -> Date
     private let schedule: TurnTimerScheduler
@@ -409,17 +430,23 @@ actor PhoneActions {
     private var retiredTickets: [String: RetiredTicket] = [:]
     private var lastAskAt: ContinuousClock.Instant?
     private var inFlightAsks = 0
+    /// Answers on their way from the closed question to a turn, and the service's own turn on its way.
+    private var answersTaking = 0
+    private var serviceTaking = false
 
     private var confirmingTurn: ConfirmingTurn?
     private var executionTask: Task<Void, Never>?
     private var confirmationTask: Task<Void, Never>?
     private var isShutDown = false
+    /// Somebody turned the TV on from the page. Until then it may still have to be brought to Hafa TV.
+    private var wakeUntil: ContinuousClock.Instant?
 
     init(
         gate: TurnGate,
         configuredActions: [PhoneAction],
+        configuredKeys: [RemoteKey] = [],
         launcherURL: String,
-        jellyfinURL: String,
+        jellyfinURL: @escaping @Sendable (String) -> String,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         wallNow: @escaping @Sendable () -> Date = { Date() },
         schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
@@ -433,6 +460,7 @@ actor PhoneActions {
     ) {
         self.gate = gate
         self.configuredActions = configuredActions
+        self.configuredKeys = configuredKeys
         self.launcherURL = launcherURL
         self.jellyfinURL = jellyfinURL
         self.now = now
@@ -510,7 +538,8 @@ actor PhoneActions {
             firmware: tv.context.registry.firmware,
             registry: tv.context.registry,
             home: tv.home,
-            reader: tv.phoneReader ?? tv.reader
+            reader: tv.phoneReader ?? tv.reader,
+            jellyfinURL: jellyfinURL(tv.local ?? "")
         )
         tvStatus = .connected
         childActive = false
@@ -557,6 +586,22 @@ actor PhoneActions {
         confirmingTurn != nil
     }
 
+    /// Someone has the "are you sure" question open on a phone, or just asked. Tickets last 15 s.
+    var isDeciding: Bool {
+        let current = now()
+        return inFlightAsks > 0 || answersTaking > 0 || activeTickets.values.contains { $0.expiresAt > current }
+    }
+
+    /// The service's own turn, unless somebody is deciding. Taking a turn closes every open question,
+    /// so no new one may start between the look and the turn. That phone hears "busy" at once.
+    func takeUnlessDeciding(_ request: TurnRequest) async -> TurnTakeResult? {
+        guard !isDeciding else { return nil }
+        serviceTaking = true
+        defer { serviceTaking = false }
+        if let hook = hooks.beforeServiceTake { await hook(request) }
+        return await gate.take(request)
+    }
+
     var needsPairingDetected: Bool {
         tvStatus == .needsPairing
     }
@@ -592,6 +637,8 @@ actor PhoneActions {
             return await handlePause(minutes: minutes)
         case .resume:
             return await handleResume()
+        case .key(let key):
+            return await handleKey(key)
         }
     }
 
@@ -623,8 +670,106 @@ actor PhoneActions {
             busy: busy,
             actions: actions,
             pause: pause,
-            last: last
+            last: last,
+            keys: configuredKeys.isEmpty ? nil : effectiveKeys().map(\.rawValue)
         ))
+    }
+
+    // MARK: - key
+
+    /// One press of the TV's own remote, sent at most once. Everybody's key goes through here one at a time,
+    /// and a press that can't go out now is refused, never kept for later.
+    private func handleKey(_ key: RemoteKey) async -> SocketResponse {
+        func refuse(_ why: WireRefusal) -> SocketResponse {
+            emitLog("phoneKeyRefused")
+            return .refused(why)
+        }
+        guard !isShutDown else { return refuse(.failed) }
+        guard configuredKeys.contains(key) else { return refuse(.notListed) }
+        if tvStatus == .needsPairing { return refuse(.needsPairing) }
+        guard tvStatus == .connected, let conn = connection else { return refuse(.unreachable) }
+
+        if lastReading.map({ now() >= $0.arrivedAt + PhoneActionLimits.keyReadingFreshness }) ?? true {
+            switch await readWithTimeout(reader: conn.reader, timeout: PhoneActionLimits.keyReadTimeout) {
+            case .success(let observation):
+                let screen = classify(observation.reading, registry: conn.registry, home: conn.home,
+                                      launcher: launcherURL, jellyfin: conn.jellyfinURL)
+                await recordObservation(screen: screen, observation: observation, registry: conn.registry)
+            case .failure(let error):
+                if let failure = error as? PairingFailure, [.pairingRejected, .forgetRequired].contains(failure) {
+                    noteNeedsPairing()
+                    return refuse(.needsPairing)
+                }
+                return refuse((error as? PairingFailure) == .busy ? .busy : .unreachable)
+            }
+        }
+        guard let reading = lastReading else { return refuse(.unreachable) }
+        switch reading.screen {
+        case .unreachable: return refuse(.unreachable)
+        case .off: guard key == .powerOn else { return refuse(.off) }
+        default: guard key != .powerOn else { return refuse(.alreadyOpen) }
+        }
+
+        guard let pass = await gate.takeKey(alongsideSent: key.isVolume) else { return refuse(.busy) }
+        guard !isShutDown, !Task.isCancelled, tvStatus == .connected, connection?.id == conn.id else {
+            await gate.finishKey(pass)
+            return refuse(.unreachable)
+        }
+        let result = await conn.coordinator.press(key, on: conn.target, window: pass)
+        await gate.finishKey(pass)
+        if result == .pairingRejected || result == .notSent(.forgetRequired) { noteNeedsPairing() }
+
+        switch result {
+        case .sent, .uncertain:
+            // Whoever presses something else after turning the TV on is choosing for themselves.
+            if !key.isVolume { wakeUntil = nil }
+            if key == .powerOn { await prepareWake() }
+            emitLog(result == .sent ? "phoneKeySent" : "phoneKeyUncertain")
+            return .key(result == .sent ? .sent : .mayHaveSent)
+        case .notTaken:
+            emitLog("phoneKeyNotTaken")
+            return .key(.notTaken)
+        case .pairingRejected:
+            return refuse(.needsPairing)
+        case .notSent(let reason):
+            switch reason {
+            case .busy: return refuse(.busy)
+            case .forgetRequired: return refuse(.needsPairing)
+            case .storageUnavailable: return refuse(.failed)
+            default: return refuse(.unreachable)
+            }
+        }
+    }
+
+    /// Turning the TV on brings Hafa TV up, so like Return it ends a pause and gives back every try.
+    private func prepareWake() async {
+        wakeUntil = now() + PhoneActionLimits.wakeWindow
+        let clearer = clearPause
+        do {
+            let (_, seq) = try await runPauseIO { try clearer() }
+            if seq > appliedPauseSeq {
+                appliedPauseSeq = seq
+                pauseUntil = nil
+            }
+        } catch {
+            emitLog("phonePauseFailed")
+        }
+        await gate.resetAutomaticTries()
+    }
+
+    /// `true` once, for the first reading of a TV that is on again after somebody turned it on from the page.
+    /// Whatever that reading shows ends it. Anything seen later may be somebody's choice.
+    func justWoke(_ reading: PanelReading) -> Bool {
+        guard let until = wakeUntil else { return false }
+        let inTime = now() < until
+        if inTime, reading == .off || reading == .unknown { return false }
+        wakeUntil = nil
+        return inTime
+    }
+
+    private func effectiveKeys() -> [RemoteKey] {
+        guard tvStatus == .connected, let screen = lastReading?.screen, screen != .unreachable else { return [] }
+        return configuredKeys.filter { ($0 == .powerOn) == (screen == .off) }
     }
 
     // MARK: - pause / resume
@@ -722,7 +867,7 @@ actor PhoneActions {
             emitLog("phoneAskRefused")
             return .refused(.failed)
         }
-        if initialSnap.activeTurn != nil || initialSnap.restartHoldActive {
+        if initialSnap.activeTurn != nil || initialSnap.restartHoldActive || serviceTaking {
             emitLog("phoneAskRefused")
             return .refused(.busy)
         }
@@ -740,6 +885,7 @@ actor PhoneActions {
         }
 
         lastAskAt = startTime
+        wakeUntil = nil // Somebody is choosing what to open.
         inFlightAsks += 1
         defer { inFlightAsks -= 1 }
 
@@ -804,7 +950,7 @@ actor PhoneActions {
             registry: currentConn.registry,
             home: currentConn.home,
             launcher: launcherURL,
-            jellyfin: jellyfinURL
+            jellyfin: currentConn.jellyfinURL
         )
         await recordObservation(screen: screen, observation: observation, registry: currentConn.registry)
 
@@ -910,6 +1056,8 @@ actor PhoneActions {
 
         // Row 3: a good ticket.
         if let ticket = activeTickets.removeValue(forKey: ticketID) {
+            answersTaking += 1
+            defer { answersTaking -= 1 }
             guard !isShutDown,
                   let conn = connection,
                   conn.id == ticket.connectionID,
@@ -1152,7 +1300,7 @@ actor PhoneActions {
             registry: conn.registry,
             home: conn.home,
             launcher: launcherURL,
-            jellyfin: jellyfinURL
+            jellyfin: conn.jellyfinURL
         )
         await recordObservation(screen: screen, observation: observation, registry: conn.registry)
 
@@ -1329,7 +1477,7 @@ actor PhoneActions {
                     registry: conn.registry,
                     home: conn.home,
                     launcher: launcherURL,
-                    jellyfin: jellyfinURL
+                    jellyfin: conn.jellyfinURL
                 )
                 await recordObservation(screen: screen, observation: obs, registry: conn.registry)
             } catch PairingFailure.pairingRejected, PairingFailure.forgetRequired {
@@ -1642,8 +1790,10 @@ actor PhoneActions {
                     defer { slot.finish(id: slotID) }
                     do {
                         let obs = try await reader.readObserved()
+                        slot.finish(id: slotID) // Before the answer, or the next question may still find it taken.
                         resolve(.success(obs))
                     } catch {
+                        slot.finish(id: slotID)
                         resolve(.failure(error))
                     }
                 }

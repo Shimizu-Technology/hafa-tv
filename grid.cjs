@@ -18,6 +18,10 @@
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
   var PHOTO_LEASE = 8000
+  // How long "Reconnecting…" stays before the page asks for Home. The Mac needs about half a
+  // minute to open Hafa TV again, and tries more than once in this time.
+  var RECONNECT = 180000
+  var comesBack = false
 
   var openingDeadline = started + 10000
 
@@ -30,10 +34,9 @@
       return String(Number(part)) === part && Number(part) <= 255
     })
   }
-  function end(message) {
-    if (ended) return
-    ended = true
-    if (focused) focused.textContent = ''
+  function dropPictures() {
+    photoKey = null
+    if (backdrop) backdrop.end()
     for (var n = 0; n < requestedIcons.length; n++) {
       var icon = requestedIcons[n]
       if (!icon) continue
@@ -41,21 +44,46 @@
       icon.removeAttribute('src')
       if (icon.parentNode) icon.parentNode.removeChild(icon)
     }
+  }
+  function close() {
+    ended = true
+    if (focused) focused.textContent = ''
     pair = session = null
     if (choiceRequest) choiceRequest.abort()
     clearTimeout(watchdog)
     clearTimeout(pulse)
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-disabled', 'true')
+  }
+  // This page can't sign in twice, but the Mac opens a new one by itself once it has missed this
+  // one for a while. Say so and keep the photos, and ask for Home only when that didn't happen.
+  // An unconfirmed Jellyfin may be on its way to the screen, so the Mac leaves that one alone.
+  function lost(message) {
+    if (ended) return
+    if (!comesBack || selected === 'Jellyfin') return end(message, comesBack)
+    close()
+    if (!backdrop || typeof backdrop.reconnect !== 'function' || !backdrop.reconnect()) dropPictures()
+    photoKey = null
+    if (document.body) document.body.className += ' reconnecting'
+    check.textContent = 'Connection lost'
+    if (focused) focused.textContent = 'Reconnecting…'
+    status.textContent = selected ? message : 'Hafa TV comes back by itself'
+    setTimeout(function () {
+      ended = false
+      end('Hafa TV couldn’t reconnect.', true)
+    }, Math.max(1, contact + RECONNECT - performance.now()))
+  }
+  function end(message, disconnected) {
+    if (ended) return
+    close()
     // Take any household photo off the screen with the session. home.cjs stops rotating too.
     if (document.body) document.body.className += ' ended'
-    photoKey = null
-    if (backdrop) backdrop.end()
-    check.textContent = launcher ? 'Launcher ended' : 'Test ended'
-    status.textContent = message + (unattended ? ' Press Home to return.' : launcher ?
+    dropPictures()
+    check.textContent = disconnected ? 'Connection lost' : launcher ? 'Launcher ended' : 'Test ended'
+    status.textContent = message + (unattended || comesBack ? ' Press Home to return.' : launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
   }
   function failed() {
-    end(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
+    lost(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
   }
   function deadline() {
     if (unattended && active) return contact + 9000
@@ -64,7 +92,7 @@
   function live() {
     if (ended) return false
     if (document.hidden || performance.now() >= deadline()) {
-      end(selected ? selected + ' choice unconfirmed.' : launcher ? 'Launcher expired or host unreachable.' : 'Test expired or host unreachable.')
+      lost(selected ? selected + ' choice unconfirmed.' : launcher ? 'Launcher expired or host unreachable.' : 'Test expired or host unreachable.')
       return false
     }
     return true
@@ -209,6 +237,9 @@
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
     var sentMono = performance.now(), sentWall = Date.now()
     return fetch(path, options).then(function (response) {
+      // The Mac is there and refuses this page. That is no lost connection, so nothing says that these
+      // photos may still be shown.
+      if (!response.ok) dropPictures()
       if (!response.ok || !live()) throw Error()
       return Promise.resolve(response.json()).then(function (data) {
         return { data: data, response: response, sentMono: sentMono, sentWall: sentWall }
@@ -257,7 +288,7 @@
           if (Object.keys(reply).length !== 1) return failed()
           choiceRequest = null
           if (reply.state === 'alreadyOpen') return end(selected + ' · Already open.')
-          if (reply.state === 'preDispatchFailed') return end('Could not check the current app. Nothing was sent.')
+          if (reply.state === 'preDispatchFailed') return lost('Could not check the current app. Nothing was sent.')
           if (reply.state === 'nativeChoice') return end(unattended ? 'Opening ' + selected + '…' : selected + ' choice received. Check the result on the Mac.')
           return failed()
         }
@@ -280,6 +311,7 @@
       contact = performance.now()
       if (!active && reply.state === 'active') {
         active = true
+        if (comesBack && backdrop && typeof backdrop.keep === 'function') backdrop.keep(RECONNECT)
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
           buttons[i].setAttribute('data-unavailable', String(!session.tiles[i].enabled))
@@ -380,6 +412,7 @@
   var nativeOnly = root && root.getAttribute && root.getAttribute('data-native-trial')
   var publishedAttr = root && root.getAttribute && root.getAttribute('data-published-photos')
   var publishedPhotos = publishedAttr === 'true'
+  comesBack = !!(root && root.getAttribute && root.getAttribute('data-comes-back') === 'true')
   var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
   var launcher = mode !== 'simulation'
   check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :

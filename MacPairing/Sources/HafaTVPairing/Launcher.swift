@@ -133,10 +133,15 @@ package final class LaunchWindow: @unchecked Sendable {
 /// Thrown by a launch transport once request bytes may have left the Mac.
 struct DispatchUncertain: Error {}
 
-/// A transport that can send the single fixed launch on a fresh pinned connection.
+/// A transport that can send one launch or one key press on a fresh pinned connection.
 /// Throw a PairingFailure only when nothing can have been written. Never retry.
 protocol LaunchTransport: VizioTransport {
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data
+}
+
+/// A channel whose validated session can press a key of the remote.
+protocol KeyChannel: PairingChannel {
+    func press(_ key: RemoteKey, boundTo: Target, window: LaunchWindow) async -> KeyDispatch
 }
 
 /// A channel whose validated session can open the fixed launcher.

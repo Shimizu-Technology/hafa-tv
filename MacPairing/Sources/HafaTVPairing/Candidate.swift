@@ -7,9 +7,13 @@ import os
 /// cancel this handshake, then require that exact pin on a separate session.
 private final class CandidateProbe: NSObject, URLSessionTaskDelegate, Sendable {
     let selected: SelectedAddress
+    let relay: UInt16?
     let observed = OSAllocatedUnfairLock<Data?>(initialState: nil)
 
-    init(_ selected: SelectedAddress) { self.selected = selected }
+    init(_ selected: SelectedAddress, relay: UInt16?) {
+        self.selected = selected
+        self.relay = relay
+    }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
@@ -32,7 +36,7 @@ private final class CandidateProbe: NSObject, URLSessionTaskDelegate, Sendable {
     func read() async throws -> Data {
         try Task.checkCancellation()
         let url = try selected.url(path: "/state/device/deviceinfo")
-        let session = URLSession(configuration: PinnedTransport.configuration(), delegate: self, delegateQueue: nil)
+        let session = URLSession(configuration: PinnedTransport.configuration(relay: relay), delegate: self, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
             // AsyncBytes needs the challenge handler on the streaming task itself.
@@ -60,9 +64,13 @@ public struct PairingCandidate: PrivateValue, Sendable {
     }
 
     public static func inspect(address: String, port: Int) async throws -> Self {
+        try await inspect(address: address, port: port, relay: nil)
+    }
+
+    package static func inspect(address: String, port: Int, relay: UInt16?) async throws -> Self {
         let selected = try SelectedAddress(address: address, port: port)
-        let digest = try await CandidateProbe(selected).read()
-        let endpoint = try PairingEndpoint(address: address, port: port, pin: digest)
+        let digest = try await CandidateProbe(selected, relay: relay).read()
+        let endpoint = try PairingEndpoint(address: address, port: port, pin: digest, relay: relay)
         let channel = VizioChannel(transport: PinnedTransport(endpoint))
         do {
             let target = try await channel.identity()

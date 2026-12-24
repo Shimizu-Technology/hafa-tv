@@ -47,16 +47,20 @@ struct PairingEndpoint: Sendable, PrivateValue {
     let selected: SelectedAddress
     let pin: Data
     let nativeApps: VerifiedNativeAppRegistry?
+    /// Loopback port of the `InterfaceRelay` that dials the TV, if an interface is configured.
+    let relay: UInt16?
 
-    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil) throws {
+    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil,
+         relay: UInt16? = nil) throws {
         guard pin.count == 32, nativeApps == nil || nativeApps?.target.leafSHA256 == pin else { throw PairingFailure.reconfirmDevice }
         selected = try SelectedAddress(address: address, port: port)
         self.pin = pin
         self.nativeApps = nativeApps
+        self.relay = relay
     }
 
     func withNativeApps(_ registry: VerifiedNativeAppRegistry) throws -> Self {
-        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry)
+        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry, relay: relay)
     }
 
     func accepts(host: String, port: Int, digest: Data) -> Bool {
@@ -78,6 +82,10 @@ struct PairingEndpoint: Sendable, PrivateValue {
         case FixedLauncher.path:
             guard let body = input.body, input.token != nil,
                   FixedLauncher.accepts(body) || (nativeApps?.acceptsLaunchBody(body) ?? false) else {
+                throw PairingFailure.unavailable
+            }
+        case RemoteKey.path:
+            guard nativeApps != nil, let body = input.body, input.token != nil, RemoteKey.accepts(body) else {
                 throw PairingFailure.unavailable
             }
         default:
@@ -119,6 +127,16 @@ final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
         return DispatchUncertain()
     }
 
+    /// No connection to the TV came up at all, directly or through the relay, so nothing was written.
+    /// A connection that broke or ran out of time proves nothing.
+    func neverConnected(_ error: any Error) -> Bool {
+        guard trustState.withLock({ !$0.accepted && !$0.rejected }) else { return false }
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCannotConnectToHost ||
+            error.domain == kCFErrorDomainCFNetwork as String &&
+            error.code == Int(CFNetworkErrors.cfErrorHTTPSProxyConnectionFailure.rawValue)
+    }
+
     init(_ endpoint: PairingEndpoint) { self.endpoint = endpoint }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -150,12 +168,13 @@ actor PinnedTransport: LaunchTransport {
     private var launch: URLSession?
     private var closed = false
     private var busy = false
+    private static let keyTimeout: TimeInterval = 3
 
     init(_ endpoint: PairingEndpoint, pollTimeout: TimeInterval? = nil) {
         nativeApps = endpoint.nativeApps
         leafSHA256 = endpoint.pin
         peer = PinnedPeer(endpoint)
-        let config = Self.configuration()
+        let config = Self.configuration(relay: endpoint.relay)
         if let pollTimeout {
             config.timeoutIntervalForRequest = pollTimeout
             config.timeoutIntervalForResource = pollTimeout
@@ -165,13 +184,18 @@ actor PinnedTransport: LaunchTransport {
 
     deinit { session.invalidateAndCancel() }
 
-    static func configuration() -> URLSessionConfiguration {
+    static func configuration(relay: UInt16? = nil) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.urlCredentialStorage = nil
-        config.connectionProxyDictionary = [:]
+        // Never the system's proxies. TLS stays between this process and the TV either way.
+        config.connectionProxyDictionary = relay.map { port in [
+            kCFNetworkProxiesHTTPSEnable as String: 1,
+            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPSPort as String: Int(port)
+        ] } ?? [:]
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.httpMaximumConnectionsPerHost = 1
         config.waitsForConnectivity = false
@@ -180,12 +204,12 @@ actor PinnedTransport: LaunchTransport {
         return config
     }
 
-    // Launches go only through dispatch.
+    // Launches and keys go only through dispatch.
     func exchange(_ input: VizioRequest) async throws -> Data {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
-        guard input.path != FixedLauncher.path else { throw PairingFailure.unavailable }
+        guard input.path != FixedLauncher.path, input.path != RemoteKey.path else { throw PairingFailure.unavailable }
         busy = true
         defer { busy = false }
         let request = try peer.endpoint.build(input)
@@ -204,12 +228,19 @@ actor PinnedTransport: LaunchTransport {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
-        guard input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
+        let isKey = input.path == RemoteKey.path
+        guard isKey || input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
         let request = try peer.endpoint.build(input)
         busy = true
         // Earlier pairing handshakes must not affect evidence for this launch.
         let launchPeer = PinnedPeer(peer.endpoint)
-        let once = URLSession(configuration: Self.configuration(), delegate: launchPeer, delegateQueue: nil)
+        let config = Self.configuration(relay: peer.endpoint.relay)
+        if isKey {
+            // Somebody is holding a phone and waiting.
+            config.timeoutIntervalForRequest = Self.keyTimeout
+            config.timeoutIntervalForResource = Self.keyTimeout
+        }
+        let once = URLSession(configuration: config, delegate: launchPeer, delegateQueue: nil)
         launch = once
         defer {
             busy = false
@@ -227,6 +258,8 @@ actor PinnedTransport: LaunchTransport {
         } catch {
             // Only rejection before any trust grant proves the PUT could not leave.
             if launchPeer.pinFailure { closed = true; session.invalidateAndCancel() }
+            else if isKey, error is TVRefused { throw error }
+            else if isKey, launchPeer.neverConnected(error) { throw PairingFailure.unavailable }
             throw launchPeer.launchFailure
         }
     }
@@ -257,7 +290,7 @@ actor PinnedTransport: LaunchTransport {
         let ok = (200..<300).contains(http.statusCode)
         let authenticated = request.value(forHTTPHeaderField: "AUTH") != nil
         guard ok || (authenticated && [401, 403].contains(http.statusCode)) else {
-            throw PairingFailure.unavailable
+            throw TVRefused()
         }
         var data = Data()
         var cancelled = false
@@ -279,7 +312,10 @@ actor PinnedTransport: LaunchTransport {
         // A status code alone never revokes pairing. Only a complete denial
         // on an authenticated request can survive a cancelled stream or 401/403.
         if !ok || cancelled {
-            guard authenticated, VizioChannel.isExplicitDenial(data) else { throw PairingFailure.unavailable }
+            guard authenticated, VizioChannel.isExplicitDenial(data) else {
+                if !ok, !cancelled { throw TVRefused() }
+                throw PairingFailure.unavailable
+            }
         }
         return data
     }

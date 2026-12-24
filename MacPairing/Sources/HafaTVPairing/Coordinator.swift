@@ -315,6 +315,42 @@ public actor PairingCoordinator {
         return await dispatch(on: selected, window: window, destination: .native(app, nativeApps))
     }
 
+    /// Presses one key of the remote on the bound TV, once, with the gate's key pass.
+    package func press(_ key: RemoteKey, on selected: Target, window: LaunchWindow) async -> KeyDispatch {
+        func ready() -> PairingFailure? {
+            if closing || working { return .busy }
+            guard connected, channel != nil, let bound = self.selected else { return .unconfirmed }
+            if bound != selected { return .reconfirmDevice }
+            return Task.isCancelled ? .cancelled : nil
+        }
+        if let reason = ready() { return .notSent(reason) }
+        guard let peer = channel, let keys = peer as? any KeyChannel, let gate,
+              await gate.accepts(window) else { return .notSent(.unavailable) }
+        if let reason = ready() { return .notSent(reason) }
+        guard channel === peer else { return .notSent(.unconfirmed) }
+        working = true
+        defer { finishReservation() }
+        let saved: Entry
+        switch reserveCredential(selected) {
+        case .success(let entry): saved = entry
+        case .failure(let reason):
+            await closePeer()
+            return .notSent(reason)
+        }
+        validatingAccount = selected.account
+        defer { validatingAccount = nil }
+        let reply = await keys.press(key, boundTo: selected, window: window)
+        let result: KeyDispatch = reply == .sent && (channel !== peer || Task.isCancelled) ? .uncertain : reply
+        do { try settle(selected, saved: saved, denied: result == .pairingRejected) }
+        catch {
+            await closePeer()
+            if result == .pairingRejected { return .pairingRejected }
+            return window.wasClaimed ? .uncertain : .notSent(.storageUnavailable)
+        }
+        if result == .pairingRejected || result == .notSent(.reconfirmDevice), channel === peer { await closePeer() }
+        return result
+    }
+
     private func finishReservation() {
         working = false
         drainingNativeOperation = false

@@ -4,16 +4,37 @@ import HafaTVOperator
 import HafaTVPairing
 import HafaTVOperatorPairing
 
-/// Decoded representation of `phoneActions` in settings so an invalid shape
+/// Decoded representation of `phoneActions` and `remoteKeys` in settings so an invalid shape
 /// (anything other than an array of strings) never stops the service.
-enum PhoneActionsSetting: Equatable, Sendable, PrivateValue {
+enum WordsSetting: Equatable, Sendable, PrivateValue {
     case absent
     case list([String])
     case invalid
+
+    /// The words as values of `Value`. One unknown or repeated word drops the whole list (`nil`).
+    func parsed<Value: RawRepresentable & Hashable>(_: Value.Type) -> [Value]? where Value.RawValue == String {
+        switch self {
+        case .absent: return []
+        case .invalid: return nil
+        case .list(let words):
+            let values = words.compactMap(Value.init(rawValue:))
+            return values.count == words.count && Set(values).count == values.count ? values : nil
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func words(_ key: Key) -> WordsSetting {
+        if !contains(key) || (try? decodeNil(forKey: key)) == true { return .absent }
+        return (try? decode([String].self, forKey: key)).map(WordsSetting.list) ?? .invalid
+    }
 }
 
 struct Settings: Decodable, PrivateValue {
-    let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir: String
+    let hostname, certificate, key, jellyfinServer, reviewFile, stateDir: String
+    /// Where the service listens: a fixed address, or an interface by name whose address may change.
+    /// With an interface the calls to the TV use it too, and `localAddress` is ignored.
+    let localAddress, localInterface: String?
 
     let photosDir: String?
     let iconsDir: String?
@@ -22,17 +43,20 @@ struct Settings: Decodable, PrivateValue {
     let publishedOwner: String?
     let sharedGroup: String?
     let statusDir: String?
-    let phoneActions: PhoneActionsSetting
+    let phoneActions: WordsSetting
+    /// The keys of the TV's remote that the control page offers, only ones this TV answers to.
+    let remoteKeys: WordsSetting
 
     private enum CodingKeys: String, CodingKey {
-        case hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir
-        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions
+        case hostname, localAddress, localInterface, certificate, key, jellyfinServer, reviewFile, stateDir
+        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions, remoteKeys
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hostname = try c.decode(String.self, forKey: .hostname)
-        localAddress = try c.decode(String.self, forKey: .localAddress)
+        localInterface = try c.decodeIfPresent(String.self, forKey: .localInterface)
+        localAddress = try c.decodeIfPresent(String.self, forKey: .localAddress)
         certificate = try c.decode(String.self, forKey: .certificate)
         key = try c.decode(String.self, forKey: .key)
         jellyfinServer = try c.decode(String.self, forKey: .jellyfinServer)
@@ -44,13 +68,8 @@ struct Settings: Decodable, PrivateValue {
         publishedOwner = try c.decodeIfPresent(String.self, forKey: .publishedOwner)
         sharedGroup = try c.decodeIfPresent(String.self, forKey: .sharedGroup)
         statusDir = try c.decodeIfPresent(String.self, forKey: .statusDir)
-        if !c.contains(.phoneActions) || (try? c.decodeNil(forKey: .phoneActions)) == true {
-            phoneActions = .absent
-        } else if let words = try? c.decode([String].self, forKey: .phoneActions) {
-            phoneActions = .list(words)
-        } else {
-            phoneActions = .invalid
-        }
+        phoneActions = c.words(.phoneActions)
+        remoteKeys = c.words(.remoteKeys)
     }
 
     static func load(file: URL) throws -> Settings {
@@ -66,12 +85,19 @@ struct Configuration: Sendable, PrivateValue {
     let store: FilePairingStore
     let launcher: FixedLauncher
     let apps: FavoriteAppsSource
-    let environment: [String: String]
+    /// The child's environment without what depends on this Mac's address.
+    private let baseEnvironment: [String: String]
+    private let review: String
+    private let interfaceAddress: @Sendable (String) -> String?
+    /// Keeps the calls to the TV on the configured interface. `nil` with a fixed address.
+    private let relay: InterfaceRelay?
     let assets: URL
     let publishedUID: uid_t?
     let sharedGID: gid_t?
     let phoneActions: [PhoneAction]
     let phoneActionsIgnored: Bool
+    let remoteKeys: [RemoteKey]
+    let remoteKeysIgnored: Bool
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -112,8 +138,16 @@ struct Configuration: Sendable, PrivateValue {
 
     init(_ values: Settings, assets: URL,
          resolveUser: (String) -> uid_t? = Configuration.lookupUser,
-         resolveGroup: (String) -> gid_t? = Configuration.lookupGroup) throws {
-        guard JellyfinSettings.privateIPv4(values.localAddress) else { throw HomeError.config }
+         resolveGroup: (String) -> gid_t? = Configuration.lookupGroup,
+         interfaceAddress: @escaping @Sendable (String) -> String? = LocalInterface.address(of:)) throws {
+        if let interface = values.localInterface {
+            guard LocalInterface.valid(interface) else { throw HomeError.config }
+            relay = InterfaceRelay(interface: interface)
+        } else {
+            guard let address = values.localAddress, JellyfinSettings.privateIPv4(address) else { throw HomeError.config }
+            relay = nil
+        }
+        self.interfaceAddress = interfaceAddress
         settings = values
         self.assets = assets
         state = try PrivateDirectory(values.stateDir)
@@ -140,46 +174,70 @@ struct Configuration: Sendable, PrivateValue {
             publishedUID = nil
             sharedGID = nil
         }
-        switch values.phoneActions {
-        case .absent:
-            phoneActions = []
-            phoneActionsIgnored = false
-        case .invalid:
-            phoneActions = []
-            phoneActionsIgnored = true
-        case .list(let rawList):
-            var parsedActions: [PhoneAction] = []
-            var seenActions: Set<PhoneAction> = []
-            var invalidEntry = false
-            for raw in rawList {
-                guard let action = PhoneAction(rawValue: raw), seenActions.insert(action).inserted else {
-                    invalidEntry = true
-                    break
-                }
-                parsedActions.append(action)
-            }
-            if invalidEntry {
-                phoneActions = []
-                phoneActionsIgnored = true
-            } else {
-                phoneActions = parsedActions
-                phoneActionsIgnored = false
-            }
-        }
+        let actions = values.phoneActions.parsed(PhoneAction.self)
+        phoneActions = actions ?? []
+        phoneActionsIgnored = actions == nil
+        let keys = values.remoteKeys.parsed(RemoteKey.self)
+        remoteKeys = keys ?? []
+        remoteKeysIgnored = keys == nil
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
               let data = try PrivateDirectory(review.deletingLastPathComponent().path).data(review.lastPathComponent, limit: 1024),
-              let text = String(data: data, encoding: .utf8), JellyfinSettings.approvedReview(text) else { throw HomeError.config }
-        environment = ["NAME": values.hostname, "CERT": values.certificate, "KEY": values.key,
-                       "LOCAL": values.localAddress, "JELLYFIN": values.jellyfinServer,
-                       "JELLYFIN_REVIEW": text, "HOME": values.stateDir]
-        guard JellyfinSettings.valid(environment) else { throw HomeError.config }
+              let text = String(data: data, encoding: .utf8) else { throw HomeError.config }
+        self.review = text
+        baseEnvironment = ["NAME": values.hostname, "CERT": values.certificate, "KEY": values.key,
+                           "JELLYFIN": values.jellyfinServer, "HOME": values.stateDir]
+        // The interface may be down right now, so check the review with a stand-in for its address.
+        _ = try environment(local: values.localInterface == nil ? values.localAddress ?? "" : Self.standIn)
     }
 
-    func validate() throws {
+    /// Stands for the interface's address in checks that don't need the real one.
+    private static let standIn = "10.0.0.1"
+
+    /// What the child gets when this Mac is at `local`.
+    func environment(local: String) throws -> [String: String] {
+        var text = review
+        if let interface = settings.localInterface {
+            guard let named = LocalInterface.review(review, on: interface, at: local) else { throw HomeError.interfaceReview }
+            text = named
+        }
+        var values = baseEnvironment
+        values["LOCAL"] = local
+        values["JELLYFIN_REVIEW"] = text
+        guard JellyfinSettings.approvedReview(text), JellyfinSettings.valid(values) else { throw HomeError.config }
+        return values
+    }
+
+    /// This Mac's address for the TV right now.
+    func localAddress() throws -> String {
+        guard let interface = settings.localInterface else { return settings.localAddress ?? "" }
+        guard let address = interfaceAddress(interface) else { throw HomeError.interfaceDown }
+        return address
+    }
+
+    /// Whether the service must start again because its interface got another address.
+    /// An interface that is only gone for a moment keeps its connections: the TV's silence decides then.
+    func moved(from local: String) -> Bool {
+        guard let interface = settings.localInterface, let address = interfaceAddress(interface) else { return false }
+        return address != local
+    }
+
+    static func jellyfinURL(at local: String) -> String { "http://\(local):8753/web/index.html" }
+
+    /// Checks everything that is on this Mac. An interface without an address at this moment is no fault
+    /// of the configuration, since the service waits for one: that comes back as a warning.
+    func validate(node testNode: String? = nil) throws -> String? {
+        var warning: String?
+        let local: String
+        do { local = try localAddress() }
+        catch HomeError.interfaceDown {
+            local = Self.standIn
+            warning = "Warning: the interface in localInterface has no private IPv4 address right now. The service waits for one."
+        }
+        let environment = try environment(local: local)
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: node)
+        process.executableURL = URL(fileURLWithPath: testNode ?? node)
         process.currentDirectoryURL = assets
         process.environment = environment
         process.arguments = ["--input-type=module", "-e",
@@ -189,11 +247,12 @@ struct Configuration: Sendable, PrivateValue {
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw HomeError.config }
+        return warning
     }
 
-    func host(for address: String, target: Target) throws -> HostConfiguration {
-        guard address != settings.localAddress, address != settings.jellyfinServer else { throw HomeError.config }
-        var env = environment
+    func host(for address: String, target: Target, local: String) throws -> HostConfiguration {
+        guard address != local, address != settings.jellyfinServer else { throw HomeError.config }
+        var env = try environment(local: local)
         env["TV"] = address
         let base = try HostConfiguration(node: node, script: assets.appendingPathComponent("favorites-operator.mjs").path,
                                          from: env, entry: .favorites)
@@ -288,9 +347,11 @@ extension Configuration {
     /// Inspect without credentials. A cache miss or address reuse falls through
     /// to Bonjour. Never select a replacement by model or by address alone.
     func find(pairing: Bool = false, address: String? = nil) async throws -> (Location, PairingCandidate) {
+        let through = try await relay?.start()
         func inspect(_ location: Location) async throws -> PairingCandidate? {
             try Task.checkCancellation()
-            guard let candidate = try? await PairingCandidate.inspect(address: location.address, port: location.port)
+            guard let candidate = try? await PairingCandidate.inspect(address: location.address, port: location.port,
+                                                                      relay: through)
             else { return nil }
             if pairing { return candidate }
             return try store.matches(candidate.target) ? candidate : nil
@@ -341,6 +402,7 @@ extension Configuration {
 
     func connect(daemon: Bool, gate: TurnGate? = nil) async throws -> Connection {
         guard try store.paired else { throw PairingFailure.forgetRequired }
+        let local = try localAddress()
         let (location, candidate) = try await find()
         _ = try state.data("Apps.json")
         guard let context = apps.context(for: candidate), context.status == .empty || context.status == .recorded
@@ -364,7 +426,7 @@ extension Configuration {
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
                               home: home, coordinator: coordinator, reader: reader,
-                              tileReader: tileReader, phoneReader: phoneReader)
+                              tileReader: tileReader, phoneReader: phoneReader, local: local)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -383,6 +445,8 @@ struct Connection: Sendable {
     let reader: PanelReader
     let tileReader: PanelReader?
     let phoneReader: PanelReader?
+    /// This Mac's address in this session, or `nil` in tests without one.
+    let local: String?
     var target: Target { context.registry.target }
 
     init(
@@ -392,7 +456,8 @@ struct Connection: Sendable {
         coordinator: PairingCoordinator,
         reader: PanelReader,
         tileReader: PanelReader? = nil,
-        phoneReader: PanelReader? = nil
+        phoneReader: PanelReader? = nil,
+        local: String? = nil
     ) {
         self.location = location
         self.context = context
@@ -401,6 +466,7 @@ struct Connection: Sendable {
         self.reader = reader
         self.tileReader = tileReader
         self.phoneReader = phoneReader
+        self.local = local
     }
 
     func close() async {

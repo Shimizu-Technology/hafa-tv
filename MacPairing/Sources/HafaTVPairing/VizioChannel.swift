@@ -2,9 +2,9 @@ import Foundation
 
 /// One identity observation, one PIN exchange or resume, one identity recheck.
 /// After acceptance, only the fixed launcher (and, when explicitly configured with
-/// a verified registry, current-app GET and verified native app PUT), one request at a time.
+/// a verified registry, current-app GET, verified native app PUT and the remote's keys), one request at a time.
 /// The transport must pin the leaf before each write and interrupt I/O on close.
-actor VizioChannel: LauncherChannel, NativeAppChannel {
+actor VizioChannel: LauncherChannel, NativeAppChannel, KeyChannel {
     private enum State {
         case fresh
         case identified(Target, firmware: String?)
@@ -259,6 +259,55 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         do { try check(observed, target) }
         catch { return .notSent(error as? PairingFailure ?? .unavailable) }
         return await dispatch(body, token: token, window: window)
+    }
+
+    /// Presses one key of the remote, once. Unlike a launch, a lost answer doesn't end the session:
+    /// one volume step can't be worth taking Hafa TV's own page down with the connection.
+    func press(_ key: RemoteKey, boundTo target: Target, window: LaunchWindow) async -> KeyDispatch {
+        let token: PairingToken
+        let body: Data
+        do {
+            try check()
+            guard case .authorized(let observed, let issued, let firmware) = state else { return .notSent(.unconfirmed) }
+            try check(observed, target)
+            guard let nativeApps, nativeApps.target == target, firmware == nativeApps.firmware else {
+                return .notSent(.unavailable)
+            }
+            token = issued
+            body = try key.body()
+        } catch {
+            if error as? PairingFailure == .reconfirmDevice { state = .spent }
+            return .notSent(error as? PairingFailure ?? .unavailable)
+        }
+        guard let transport = transport as? any LaunchTransport else { return .notSent(.unavailable) }
+        exchanging = true
+        defer { exchanging = false }
+        let data: Data
+        do {
+            data = try await transport.dispatch(.init(path: RemoteKey.path, body: body, token: token), window: window)
+        } catch let failure as PairingFailure {
+            if leaf != transport.leafSHA256 || failure == .reconfirmDevice {
+                if case .authorized = state { state = .spent }
+                return .notSent(.reconfirmDevice)
+            }
+            return .notSent(failure)
+        } catch is TVRefused {
+            return .notTaken
+        } catch {
+            return .uncertain
+        }
+        guard leaf == transport.leafSHA256 else {
+            if case .authorized = state { state = .spent }
+            return .uncertain
+        }
+        switch try? status(data) {
+        case "SUCCESS": return .sent
+        case "PAIRING_DENIED":
+            if case .authorized = state { state = .spent }
+            return .pairingRejected
+        case .some: return .notTaken
+        case nil: return .uncertain
+        }
     }
 
     private func dispatch(_ body: Data, token: PairingToken, window: LaunchWindow) async -> LauncherDispatch {

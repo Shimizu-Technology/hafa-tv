@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
-import { Socket } from 'node:net'
+import { createServer, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -22,6 +22,7 @@ import { adminCommand } from './socket.mjs'
 const homeName = 'home.example.test', awayName = 'away.example.test'
 const noPhoto = '0'.repeat(32)
 const atHome = '127.0.0.1', onTailscale = '100.101.102.103'
+const changeNumber = () => ({ 'Hafa-Change': randomUUID().replaceAll('-', '') })
 let root, bothNames, homeOnly
 let index = 0
 
@@ -160,7 +161,8 @@ test('neither network can use the other address, for anything', async t => {
   // The right cookie for each page, but from the wrong network. The connection is dropped before TLS.
   for (const [place, wrong] of [['away', [atHome, '192.0.2.8', '100.128.0.1', '100.63.255.255', '::1']], ['home', [onTailscale, '192.0.2.8', '100.64.0.1']]]) {
     for (const from of wrong) {
-      for (const [path, body] of [['/'], ['/api/session'], ['/api/photos'], ['/api/invites', { role: 'member' }], ['/api/join-cookie', {}]]) {
+      for (const [path, body] of [['/'], ['/api/session'], ['/api/photos'], ['/api/invites', { role: 'member' }], ['/api/join-cookie', {}],
+        ['/remote.js'], ['/api/tv/key', { key: 'ok' }]]) {
         await assert.rejects(phone.ask(place, path, body, { from }), /ECONNRESET|socket hang up|disconnected/, `${from} at ${place}${path}`)
       }
     }
@@ -309,11 +311,13 @@ test('what a device may do is the same at both addresses, and a change counts at
         [`/api/photos/${noPhoto}/games`, { version: 0, kind: 'person', name: 'Test', year: null }, may('photos')],
         [`/api/photos/${noPhoto}/games-remove`, { version: 1 }, may('photos')],
         ['/api/settings', undefined, may('tv')],
+        ['/api/tv/key', { key: 'ok' }, may('tv')],
+        ['/api/tv/pause', { minutes: 15 }, may('tv')],
         ['/api/devices', undefined, role === 'owner'],
         ['/api/invites', { role: 'owner' }, role === 'owner'],
         ['/api/devices/right', { id: tablet.id, right: 'photos', on: true }, role === 'owner']
       ]) {
-        const { status, data } = await tablet.ask(place, path, body)
+        const { status, data } = await tablet.ask(place, path, body, path === '/api/tv/key' ? { headers: changeNumber() } : {})
         assert.equal(status === 403 && data.error === 'access-denied', !allowed, `${place}${path} as ${role} with ${rights}`)
       }
     }
@@ -324,12 +328,52 @@ test('what a device may do is the same at both addresses, and a change counts at
   await check('member', ['photos', 'uploads'])
   await change('away', '/api/devices/right', { right: 'photos', on: false })
   await check('member', ['uploads'])
+  await change('home', '/api/devices/right', { right: 'tv', on: true })
+  await check('member', ['uploads', 'tv'])
   await change('away', '/api/devices/role', { role: 'owner' })
   await check('owner')
   await change('home', '/api/devices/role', { role: 'member' })
   await change('home', '/api/devices/right', { right: 'tv', on: false })
   assert.equal((await tablet.ask('away', '/api/settings')).status, 403)
   assert.equal((await tablet.ask('home', '/api/settings')).status, 403)
+})
+
+test('the remote works at both addresses, with one allowance and the checks of each', async t => {
+  const made = makeFolders()
+  const { state, publishedDir, statusDir } = made
+  const pressed = []
+  const service = createServer(socket => {
+    socket.on('error', () => {}).setEncoding('utf8').once('data', line => {
+      const { command, key } = JSON.parse(line)
+      if (command === 'key') pressed.push(key)
+      socket.end(JSON.stringify(command === 'key' ? { key: 'sent' } : { refused: 'busy' }) + '\n')
+    })
+  })
+  await new Promise(resolve => service.listen(join(statusDir, 'tv.sock'), resolve))
+  chmodSync(join(statusDir, 'tv.sock'), 0o660)
+  t.after(() => new Promise(resolve => service.close(resolve)))
+  t.after(() => rmSync(made.root, { recursive: true, force: true }))
+  const sharedGid = statSync(publishedDir).gid
+  const f = await fixture(t, { config: { state, publishedDir, statusDir, sharedGid, statusUid: process.geteuid() } })
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const press = (place, headers) => phone.ask(place, '/api/tv/key', { key: 'ok' }, { headers: { ...changeNumber(), ...headers } })
+  for (const [place, other] of [['home', f.control.awayOrigin()], ['away', f.control.origin]]) {
+    assert.equal((await phone.ask(place, '/remote.js')).status, 200)
+    const number = changeNumber()
+    for (let i = 0; i < 2; i++) assert.deepEqual((await press(place, number)).data, { key: 'sent' })
+    assert.equal(pressed.length, 1, 'sent again it is still one press')
+    pressed.length = 0
+    assert.equal((await press(place, { Host: new URL(other).host })).data.error, 'wrong-host')
+    assert.equal((await press(place, { Origin: new URL(other).origin })).data.error, 'origin-denied')
+    assert.equal((await press(place, { 'Sec-Fetch-Site': 'same-site' })).data.error, 'site-denied')
+    assert.equal((await press(place, { 'Hafa-Change': 'x' })).data.error, 'invalid-change-number')
+    assert.deepEqual(pressed, [])
+  }
+  f.advance(61_000)
+  let refused = 0
+  for (let i = 0; i < 304; i++) if ((await press(i % 2 ? 'home' : 'away')).status === 429) refused++
+  assert.deepEqual([refused, pressed.length], [4, 300], 'a device gets 300 keys a minute, not 300 at each address')
 })
 
 test('both addresses share one games client, so a game started away is on at home at once', async t => {

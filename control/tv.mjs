@@ -5,6 +5,11 @@ import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-s
 
 export const TV_APPS = Object.freeze(['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock'])
 export const TV_WHATS = Object.freeze(['return', 'game', ...TV_APPS])
+export const TV_KEYS = Object.freeze([
+  'powerOn', 'powerOff', 'volumeUp', 'volumeDown', 'mute',
+  'home', 'back', 'up', 'down', 'left', 'right', 'ok', 'input'
+])
+export const TV_KEY_OUTCOMES = Object.freeze(['sent', 'notTaken', 'mayHaveSent'])
 export const PAUSE_MINUTES = Object.freeze([15, 60, 120, 240])
 export const TV_ON = Object.freeze([
   'hafaTV', 'web', 'app', 'game', 'vizioHome', 'unknown', 'off', 'otherInput', 'unreachable', 'needsPairing'
@@ -27,6 +32,7 @@ export const STATE_MAX_AGE_MS = 5_000
 export const STATE_POLL_MS = 1_000
 export const ASK_TIMEOUT_MS = 8_000
 export const COMMAND_TIMEOUT_MS = 2_000
+export const KEY_TIMEOUT_MS = 6_000 // The TV service gives the TV 3 seconds, after a look of up to 2.
 export const WRITE_TIMEOUT_MS = 2_000
 
 const TICKET_RETENTION_MS = 65_000
@@ -77,14 +83,11 @@ function parseResultValue(value) {
 export function parseStateResponse(value) {
   if (!hasExactKeys(value, ['state'])) throw Error('invalid-state')
   const state = value.state
-  const hasGame = state && typeof state === 'object' && Object.hasOwn(state, 'game')
-  const expectedKeys = hasGame
-    ? ['reading', 'live', 'busy', 'actions', 'pause', 'last', 'game']
-    : ['reading', 'live', 'busy', 'actions', 'pause', 'last']
-  if (!hasExactKeys(state, expectedKeys)) throw Error('invalid-state')
-  if (hasGame && (typeof state.game !== 'string' || !TV_GAME_STATES.includes(state.game))) {
-    throw Error('invalid-state')
-  }
+  // A TV service without the remote or the games leaves those parts out.
+  const optional = state && typeof state === 'object' ? ['game', 'keys'].filter(part => Object.hasOwn(state, part)) : []
+  if (!hasExactKeys(state, ['reading', 'live', 'busy', 'actions', 'pause', 'last', ...optional])) throw Error('invalid-state')
+  const hasGame = optional.includes('game')
+  if (hasGame && !TV_GAME_STATES.includes(state.game)) throw Error('invalid-state')
   const reading = state.reading
   if (!hasExactKeys(reading, ['on', 'app', 'age'])) throw Error('invalid-reading')
   if (!isValidOnApp(reading.on, reading.app)) throw Error('invalid-reading')
@@ -98,6 +101,9 @@ export function parseStateResponse(value) {
     seen.add(item)
     actions.push(item)
   }
+  const keys = state.keys ?? []
+  if (!Array.isArray(keys) || state.keys === null || new Set(keys).size !== keys.length ||
+      keys.some(key => !TV_KEYS.includes(key))) throw Error('invalid-keys')
   const pause = parsePauseValue(state.pause)
   const last = state.last === null ? null : parseResultValue(state.last)
   return {
@@ -106,6 +112,7 @@ export function parseStateResponse(value) {
       live: state.live,
       busy: state.busy,
       actions,
+      keys: [...keys],
       pause,
       last,
       ...(hasGame ? { game: state.game } : {})
@@ -172,6 +179,15 @@ export function parseResumeResponse(value) {
   return { pause: null }
 }
 
+export function parseKeyResponse(value) {
+  if (hasExactKeys(value, ['refused'])) {
+    if (!TV_REFUSED.includes(value.refused)) throw Error('invalid-refusal')
+    return { refused: value.refused }
+  }
+  if (!hasExactKeys(value, ['key']) || !TV_KEY_OUTCOMES.includes(value.key)) throw Error('invalid-key')
+  return { key: value.key }
+}
+
 function adjustStateForAge(state, stateAge) {
   const readingAge = state.reading.age === null ? null : state.reading.age + stateAge
   const pauseLeft = state.pause ? state.pause.left - stateAge : 0
@@ -182,6 +198,7 @@ function adjustStateForAge(state, stateAge) {
     live: state.live,
     busy: state.busy,
     actions: [...state.actions],
+    keys: [...state.keys],
     pause,
     last,
     ...(state.game !== undefined ? { game: state.game } : {})
@@ -193,6 +210,7 @@ export function createTvClient(config = {}, {
   report = () => {},
   askTimeoutMs = ASK_TIMEOUT_MS,
   commandTimeoutMs = COMMAND_TIMEOUT_MS,
+  keyTimeoutMs = KEY_TIMEOUT_MS,
   writeTimeoutMs = WRITE_TIMEOUT_MS,
   pollMs = STATE_POLL_MS,
   watchTtlMs = WATCH_TTL_MS,
@@ -247,7 +265,7 @@ export function createTvClient(config = {}, {
   }
 
   // One JSON line out, one JSON line back.
-  function callSocket(payload, parse, { timeoutMs, signal, recheck, lane = 'action', deviceId } = {}) {
+  function callSocket(payload, parse, { timeoutMs, signal, recheck, lane = 'action', deviceId, onWrite } = {}) {
     const line = JSON.stringify(payload) + '\n'
     if (Buffer.byteLength(line, 'utf8') > MAX_REQUEST_BYTES) {
       return Promise.reject(new ControlError(400, 'invalid-request'))
@@ -263,6 +281,7 @@ export function createTvClient(config = {}, {
         let writeTimer
         connection.once('connect', () => {
           writeTimer = setTimeout(() => finish(unavailable()), Math.min(writeTimeoutMs, timeoutMs))
+          onWrite?.()
           connection.write(line, 'utf8', error => {
             clearTimeout(writeTimer)
             if (error) finish(unavailable())
@@ -356,6 +375,10 @@ export function createTvClient(config = {}, {
       }
       return { minutes: data.minutes }
     },
+    prepareKey(data) {
+      if (!hasExactKeys(data, ['key']) || !TV_KEYS.includes(data.key)) throw new ControlError(400, 'invalid-key')
+      return { key: data.key }
+    },
     prepareResume(data) {
       if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
       return {}
@@ -415,6 +438,22 @@ export function createTvClient(config = {}, {
         const elapsed = Math.max(0, clock() - shared.at)
         shared.patch({ pause: { left: response.pause.left + elapsed } })
       }
+      return response
+    },
+    // One press. Once it was handed to the TV service, no answer means nobody knows. Nothing sends it again.
+    async key(key, { signal, recheck } = {}) {
+      let handedOver = false
+      let response
+      try {
+        response = await callSocket({ command: 'key', key }, parseKeyResponse, {
+          timeoutMs: keyTimeoutMs, signal, recheck, lane: 'action', onWrite: () => { handedOver = true }
+        })
+      } catch (error) {
+        if (!handedOver) throw error
+        response = { key: 'mayHaveSent' }
+      }
+      // Volume changes nothing that the page shows.
+      if (!['volumeUp', 'volumeDown', 'mute'].includes(key)) shared.changed()
       return response
     },
     async resume({ signal, recheck } = {}) {
