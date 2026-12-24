@@ -218,7 +218,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/remote.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-page.js': { method: 'GET', who: 'public', status: [200] },
     '/upload-page.js': { method: 'GET', who: 'public', status: [200] },
-    ...Object.fromEntries(['parts.js', 'live.js', 'home-page.js', 'photos-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css', 'home.css',
+    ...Object.fromEntries(['parts.js', 'live.js', 'tv-now.js', 'screen-settings.js', 'home-page.js', 'photos-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css', 'home.css',
       'photos.css', 'albums.css', 'tv.css', 'games.css', 'people.css'].map(file => ['/' + file, { method: 'GET', who: 'public', status: [200] }])),
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
     '/api/join-cookie': { method: 'POST', body: {}, who: 'joining', status: [200] },
@@ -229,6 +229,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'joining', status: [200] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, who: 'joining', status: [200, 409] },
     '/api/photos': { method: 'GET', who: 'member', status: [200] },
+    '/api/now': { method: 'GET', who: 'member', status: [200] },
     '/api/photos/:id/thumb': { method: 'GET', who: 'member', status: [404] },
     '/api/photos/:id/full': { method: 'GET', who: 'member', status: [404] },
     '/api/photos/upload/:id': { method: 'POST', body: 'test', headers: rawPhotoHeaders, who: 'member', status: [503] },
@@ -2199,7 +2200,7 @@ test('hide publishes immediately, stale changes return current state, and a dele
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
   const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/base.css',
-    '/parts.js', '/live.js', '/home-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/home.css', '/photos.css',
+    '/parts.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/home-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/home.css', '/photos.css',
     '/albums.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js']
   const tags = new Set()
   for (const path of code) {
