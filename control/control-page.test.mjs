@@ -10345,12 +10345,13 @@ test('the button that deletes for good is never where the finger just was, and w
   // on a wide screen, one under the other on a small phone.
   const wide = 400
   const small = 200
-  for (const { width, finger, order, space } of [
+  for (const { width, finger, order, space = [] } of [
     { width: wide, finger: [210, 300, 60, 46], order: ['Delete for good', 'Cancel'] },
     { width: wide, finger: [0, 300, 60, 46], order: ['Cancel', 'Delete for good'] },
     { width: small, finger: [0, 354, 200, 46], order: ['Delete for good', 'Cancel'] },
-    { width: small, finger: [0, 300, 200, 46], order: ['Cancel', 'Delete for good'] },
-    { width: small, finger: [0, 290, 200, 120], order: ['Delete for good', 'Cancel'], space: '112px' },
+    { width: small, finger: [0, 292, 200, 46], order: ['Cancel', 'Delete for good'] },
+    { width: small, finger: [0, 320, 200, 40], order: ['Cancel', 'Delete for good'], space: ['32px', '0px'] },
+    { width: small, finger: [0, 350, 200, 12], order: ['Delete for good', 'Cancel'], space: ['0px', '16px'] },
     { width: small, finger: [0, 600, 200, 46], order: ['Cancel', 'Delete for good'] }
   ]) {
     for (const way of ['empty-deleted', 'menu', 'selected:remove']) {
@@ -10370,14 +10371,14 @@ test('the button that deletes for good is never where the finger just was, and w
         const actions = this.parentElement
         const index = actions?.className === 'actions' && f.screen.dialog.contains(actions) ? actions.children.indexOf(this) : -1
         if (index < 0) return rect([0, 0, 0, 0])
-        const down = 300 + (parseInt(actions.style?.marginTop) || 0)
+        const down = 300 + ((parseInt(actions.style.marginTop) || 0) - (parseInt(actions.style.marginBottom) || 0)) / 2 // A question is in the middle of the screen.
         return rect(width === wide ? [index * 200, down, 190, 46] : [0, down + index * 54, 200, 46])
       }
       opener.fire('click')
       const where = [way, width, ...finger].join(' ')
       const forGood = button('Delete for good', f.screen.dialog)
       assert.deepEqual(forGood.parentElement.children.map(child => child.textContent), order, where)
-      assert.equal(forGood.parentElement.style?.marginTop || undefined, space, where)
+      assert.deepEqual([forGood.parentElement.style.marginTop, forGood.parentElement.style.marginBottom].filter(Boolean), space, where)
       const [place, tapped] = [forGood.getBoundingClientRect(), rect(finger)]
       assert.ok(place.left >= tapped.right || place.right <= tapped.left || place.top >= tapped.bottom || place.bottom <= tapped.top, where)
       assert.equal(f.screen.document.activeElement.textContent, 'Cancel')

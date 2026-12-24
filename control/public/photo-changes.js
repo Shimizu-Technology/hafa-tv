@@ -126,17 +126,27 @@ export function photoChanges({
     })
   }
 
-  // The button that deletes for good is never where the finger just was. Cancel takes that place,
-  // and if the buttons are still in the way, they move down.
+  // The button that deletes for good is never where the finger just was: Cancel takes that place,
+  // and if that's not enough, some space above or below the buttons moves them away.
   function keepClear(tapped, confirm, cancel, actions) {
+    const near = 8
     const inTheWay = () => {
       const place = confirm.getBoundingClientRect?.()
-      return tapped && place && place.left < tapped.right && tapped.left < place.right &&
-        place.top < tapped.bottom && tapped.top < place.bottom
+      return place && place.left < tapped.right + near && place.right > tapped.left - near &&
+        place.top < tapped.bottom + near && place.bottom > tapped.top - near
     }
-    if (!inTheWay()) return
-    actions.replaceChildren(confirm, cancel)
-    for (let space = 16; inTheWay() && space <= 160; space += 16) actions.style.marginTop = space + 'px'
+    for (let space = 0; space <= 160; space += 16) {
+      for (const order of [[cancel, confirm], [confirm, cancel]]) {
+        actions.replaceChildren(...order)
+        for (const [above, below] of space ? [[space, 0], [0, space]] : [[0, 0]]) {
+          if (space) {
+            actions.style.marginTop = above + 'px'
+            actions.style.marginBottom = below + 'px'
+          }
+          if (!inTheWay()) return
+        }
+      }
+    }
   }
 
   // Every question looks the same: what happens, a way back, and the button that does it.
