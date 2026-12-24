@@ -23,13 +23,13 @@ export const SHARED_DIR_MODE = 0o750
 export const SHARED_FILE_MODE = 0o640
 
 // "Show on the TV now". The manifest may name one photo to show at once, with a request ID and the
-// time it was asked for. The TV takes it only while it is fresh, shows it for SHOW_MS and then goes
-// on. The control server takes it out of the manifest again after SHOW_LIFE_MS, and reports it as
+// time it was asked for. The TV takes it only while it is fresh, shows it for SHOW_MS, or as long as
+// the other photos when they stay longer, and then goes on. The control server takes it out of the manifest again after SHOW_LIFE_MS, and reports it as
 // missed when the TV hasn't listed it in now.json after SHOW_MISSED_MS.
 export const SHOW_MS = 30_000
 export const SHOW_FRESH_MS = 5_000
 export const SHOW_MISSED_MS = 15_000
-export const SHOW_LIFE_MS = 45_000
+export const SHOW_LIFE_MS = 80_000 // Longer than the slowest speed and SHOW_MISSED_MS together.
 
 export const PHOTO_ID = /^[0-9a-f]{32}$/
 export const SET_ID = /^[0-9a-f]{64}$/

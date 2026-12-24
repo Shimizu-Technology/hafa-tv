@@ -339,6 +339,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   let manifest = publishedDir ? readManifest() : null
+  // The TV names the manifest it last read. For a heartbeat after a change that leaves the photos alone
+  // (a message, a request to show one) that's an earlier one, and what it says is on the screen still holds.
+  let setsBefore = []
   let revision = manifest?.revision ?? -1
   let publishedDate
   let purgeDate
@@ -375,7 +378,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     })
     atomicPhotoFile(publishedDir, MANIFEST_FILENAME, bytes, shared, () => {
       renamed = true
+      const before = manifest
       manifest = parseManifest(bytes)
+      setsBefore = before?.photosId === manifest.photosId ? [before.setId, ...setsBefore].slice(0, 8) : []
       checkpoint('manifest-renamed')
     })
   }
@@ -471,7 +476,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const status = readNow()
       // The photo somebody asked for may be outside what plays.
       const allowed = new Set(manifest.show ? [...inRotation, manifest.show.photo] : inRotation)
-      if (status?.setId === manifest.setId && status.photos.every(id => allowed.has(id))) onTV = status.photos
+      if (status && [manifest.setId, ...setsBefore].includes(status.setId) && status.photos.every(id => allowed.has(id))) onTV = status.photos
     }
     const editor = can(identity, 'photos')
     const visible = photos => photos.flatMap(photo => {

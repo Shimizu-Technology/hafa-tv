@@ -216,6 +216,53 @@ test('only a photo that may be on the TV now, and only for whoever may control t
   assert.equal((await f.show(f.kiko, shown.id)).data.sent.photo, shown.id)
 })
 
+test('the photo on the TV stays marked while a request goes in and out, but not once the photos change', async t => {
+  const f = await library(t)
+  const [first, second, third] = f.photos
+  const onTV = async () => (await f.ask(f.ana, '/api/photos')).data.shown.filter(photo => photo.onTV).map(photo => photo.id)
+  f.report([first.id])
+  const { setId } = f.manifest()
+  assert.equal((await f.show(f.ana, second.id)).status, 200)
+  assert.deepEqual(await onTV(), [first.id], 'the TV has not read the request yet')
+  f.advance(1_000)
+  assert.equal((await f.show(f.ana, third.id)).status, 200)
+  assert.deepEqual(await onTV(), [first.id], 'nor the second one')
+  assert.equal((await f.showing()).state, 'sent')
+  f.report([third.id])
+  assert.equal((await f.showing()).state, 'on')
+  f.advance(SHOW_LIFE_MS)
+  f.report([second.id])
+  await until(() => f.manifest().show === null, 'the request leaves the manifest')
+  f.report([second.id], { setId })
+  assert.deepEqual(await onTV(), [second.id], 'the same photos, so still true once the request is gone')
+  assert.equal((await f.showing()).state, 'over')
+  assert.equal((await f.ask(f.ana, `/api/photos/${first.id}/hide`, { version: first.version })).status, 200)
+  assert.deepEqual(await onTV(), [], 'other photos now: a report from before counts for nothing')
+})
+
+test('a request that cannot be taken out of the manifest does no harm and goes later', async t => {
+  const f = await library(t)
+  const chosen = await f.ask(f.ana, '/api/tv-choice', { version: 1, mode: 'albums', albums: [albumId(0)] })
+  assert.equal(chosen.status, 200)
+  const odd = f.photos[1]
+  f.report([f.manifest().photos[0]])
+  assert.equal((await f.show(f.ana, odd.id)).status, 200)
+  f.report([odd.id])
+  assert.equal((await f.showing()).state, 'on')
+  chmodSync(f.publishedDir, 0o550) // Nothing can be written there.
+  f.advance(SHOW_LIFE_MS)
+  f.report([f.manifest().photos[0]])
+  await delay(1_500)
+  assert.equal((await f.showing()).state, 'over', 'the page knows it is over')
+  assert.notEqual(f.manifest().show, null)
+  // The server stops there too, and the next one cleans up.
+  await f.stop()
+  chmodSync(f.publishedDir, 0o750)
+  await f.start()
+  assert.equal(f.manifest().show, null)
+  assert.ok(!f.copies().includes(odd.id))
+})
+
 test('a photo outside the chosen albums gets its file for the show, and the clean-up takes it away afterwards', async t => {
   const f = await library(t, { count: 6 })
   // Album 0 has the even photos, so the odd ones don't play.

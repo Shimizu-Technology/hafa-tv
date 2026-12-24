@@ -14,7 +14,8 @@ import {
   MAX_MESSAGE_AHEAD_MS, MAX_MESSAGE_LENGTH, MAX_PHOTO_BYTES, MAX_PHOTOS,
   MAX_SECONDS, MIN_SECONDS, NOW_FILENAME, manifestPhotosId, manifestSetId,
   normalizeMessageText, parseManifest, parseNowStatus,
-  serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE, SHOW_FRESH_MS, SHOW_MS
+  serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE, SHOW_FRESH_MS, SHOW_LIFE_MS,
+  SHOW_MISSED_MS, SHOW_MS
 } from './published-manifest.mjs'
 import { createNowStatusWriter, createPhotoOrder, createPublishedReader, PHOTO_ORDER_FILENAME } from './published.mjs'
 import { createPublishedFixture, syntheticJpeg, syntheticPhotoId } from './published.fixture.mjs'
@@ -3624,6 +3625,25 @@ test('the host gives a fresh request once, to the page holding the key, and serv
   const next = await h.photo(r1.key, 1)
   assert.equal(next.status, 200)
   assert.ok(!next.body.equals(syntheticJpeg(ID3)))
+})
+
+test('the photo stays as long as the others when they stay longer than its usual time, and never over a minute', async t => {
+  for (const [seconds, stays] of [[8, SHOW_MS], [30, SHOW_MS], [45, 45_000], [60, 60_000]]) {
+    const h = hostHarness(t, { photos: [ID1, ID2] })
+    h.now = 60_000
+    h.fx.publish([ID1, ID2], { seconds, show: { photo: ID2, request: ASK, at: h.wall } })
+    const { key } = await h.event('pulse')
+    assert.equal((await h.get(`/photos/${key}/show/${ASK}/0`)).status, 200)
+    for (let left = stays; left > 0; left -= 2000) {
+      assert.deepEqual(homeOf(await h.event('pulse', key)).show, { ticket: ASK, left: stays }, `at ${seconds} s a photo`)
+      h.now += 2000
+      h.wall += 2000
+    }
+    h.now += 3001
+    h.wall += 3001
+    assert.equal(homeOf(await h.event('pulse', key)).show, undefined)
+    assert.ok(stays + SHOW_MISSED_MS < SHOW_LIFE_MS, 'the control server asks for longer than it can last')
+  }
 })
 
 test('a request counts only while fresh, only once, never from before the host started, and never across a clock jump', async t => {

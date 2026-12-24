@@ -204,7 +204,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   function showEnded(current, nowMono) {
     return current.servedAt === null
       ? nowMono - current.takenAt > SHOW_FRESH_MS + photoTimeoutMs
-      : nowMono - current.servedAt > SHOW_MS + SHOW_SLACK_MS
+      : nowMono - current.servedAt > current.stays + SHOW_SLACK_MS
   }
   // The manifest's request, for this grant. A new one is taken while it is at most SHOW_FRESH_MS old
   // by the wall clock, younger than this host by the monotonic one, and not from before a backward
@@ -219,10 +219,12 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       if (age >= 0 && age <= SHOW_FRESH_MS && age <= nowMono - startedMono) {
         taken.add(wanted.request)
         if (taken.size > 64) taken.delete(taken.values().next().value)
-        showing = { request: wanted.request, photo: wanted.photo, grant: current, takenAt: nowMono, servedAt: null }
+        // Never shorter than the other photos. The page takes at most 60 seconds, the slowest speed there is.
+        const stays = Math.min(60_000, Math.max(SHOW_MS, (manifest.seconds ?? 0) * 1000))
+        showing = { request: wanted.request, photo: wanted.photo, grant: current, takenAt: nowMono, servedAt: null, stays }
       }
     }
-    return showing ? { ticket: showing.request, left: SHOW_MS } : null
+    return showing ? { ticket: showing.request, left: showing.stays } : null
   }
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
