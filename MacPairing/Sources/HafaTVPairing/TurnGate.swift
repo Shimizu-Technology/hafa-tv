@@ -151,6 +151,12 @@ package struct TurnFile: Codable, Equatable, Sendable {
         return false
     }
 
+    /// Whose Vizio Home is on the TV after a restart. An open recovery may have opened it.
+    package var recoveredLeftOnHome: Bool {
+        if let turn, turn.step == .sending, turn.kind == .pageRecovery { return true }
+        return leftOnHome ?? false
+    }
+
     package func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -261,6 +267,7 @@ package actor TurnGate {
         var pass: LaunchWindow?
         /// Whose page the launcher address was before this turn could open another one.
         var launcherPageBefore: Bool
+        var leftOnHomeBefore: Bool
     }
 
     private struct SendingWaiter {
@@ -343,7 +350,7 @@ package actor TurnGate {
             return TurnRecovery(
                 kind: .closed, restartHoldUntil: nil, lastTurn: file.turn, lastPhoneAction: file.lastPhoneAction,
                 spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: file.turn?.turnNumber ?? 0,
-                launcherPage: file.recoveredLauncherPage, leftOnHome: file.leftOnHome ?? false
+                launcherPage: file.recoveredLauncherPage, leftOnHome: file.recoveredLeftOnHome
             )
         }
 
@@ -367,7 +374,7 @@ package actor TurnGate {
             lastTurn: closedTurn, lastPhoneAction: recoveredPhone,
             spentAutomaticTries: spentTries, powerOnReopenBlocked: turn.kind == .powerOnReopen,
             lastTurnNumber: turn.turnNumber, launcherPage: file.recoveredLauncherPage,
-            leftOnHome: file.leftOnHome ?? false
+            leftOnHome: file.recoveredLeftOnHome
         )
     }
 
@@ -455,7 +462,8 @@ package actor TurnGate {
             isExternalSend: false,
             pauseEnded: false,
             pass: nil,
-            launcherPageBefore: launcherPage
+            launcherPageBefore: launcherPage,
+            leftOnHomeBefore: leftOnHome
         )
         if case .phone(let action) = kind {
             lastPhoneAction = PhoneActionRecord(
@@ -560,9 +568,12 @@ package actor TurnGate {
 
         current.step = .sending(saved: false)
         current.launcherPageBefore = launcherPage
+        current.leftOnHomeBefore = leftOnHome
         active = current
         // Saved with `sending`, so before a tile can release Jellyfin.
         if Self.leavesLauncherPage(handle.kind) { launcherPage = false }
+        // Also before Vizio Home can open, so a service that ends right after it still leaves word whose it is.
+        if handle.kind == .pageRecovery { leftOnHome = true }
 
         let saveOutcome: TurnBeginResult = await withCheckedContinuation { continuation in
             let seq = enqueueCurrentFile(turnNumber: handle.turnNumber, turnID: handle.id)
@@ -951,6 +962,9 @@ package actor TurnGate {
            beforeHanding || current.pass != nil || current.step == .sending(saved: false)
                || current.handle.kind != .tile {
             launcherPage = current.launcherPageBefore
+        }
+        if outcome == .notSent, current.step != .taken, current.handle.kind == .pageRecovery {
+            leftOnHome = current.leftOnHomeBefore
         }
 
         if let waiter = sendingWaiter, waiter.turnNumber == current.handle.turnNumber {
