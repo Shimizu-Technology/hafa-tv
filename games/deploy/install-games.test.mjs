@@ -603,7 +603,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     }
     const lost = name => at => unlinkSync(at(name))
     await refused(lost('riddles/reef.json'), /games\/riddles\/reef\.json is missing/) // The game itself goes on without it.
-    await refused(lost('riddles/riddles.mjs'), /games\/riddles\/riddles\.mjs is missing/)
+    await refused(lost('riddles/riddles.mjs'), /Cannot find module '[^']*\/games\/riddles\/riddles\.mjs'/)
     await refused(lost('live/tap.js'), /games\/live\/tap\.js is missing/)
     await refused(lost('modules/boat/data/words.json'), /a game is damaged[^]*boat[^]*data\/words\.json/)
     await refused(lost('modules/kite/game.json'), /games\/modules\/kite\/game\.json is missing/)
@@ -720,11 +720,11 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     await refused(dir => mac.write(join(dir, 'destination.mjs'), readFileSync(join(dir, 'destination.mjs'), 'utf8') + "\nawait import('./' + 'hidden.mjs')"), /hidden\.mjs[^]*doesn't load/)
     await refused(dir => mac.write(join(dir, 'games/packs/broken.json'), '{'), /word pack is damaged/)
     assert.equal(mac.playing(), 'one')
-    // This one is in the release, and only loading the copy finds out that it wasn't copied.
+    // This one is in the release, read in a way that isn't noticed. Loading the copy finds out that it wasn't copied.
     mac.release('two')
-    mac.write(join(mac.source, 'hidden.mjs'), '')
-    mac.edit('destination.mjs', text => text + "\nawait import('./' + 'hidden.mjs')")
-    await fails(mac, 'code', /hidden\.mjs[^]*hafa-games\.new doesn't load/)
+    mac.write(join(mac.source, 'hidden.txt'), '')
+    mac.edit('destination.mjs', text => text + "\nawait (await import('node:fs/promises')).readFile(new URL('hidden.txt', import.meta.url))")
+    await fails(mac, 'code', /hidden\.txt[^]*hafa-games\.new doesn't load/)
     assert.match(readFileSync(join(mac.gamesCode, 'games/server.mjs'), 'utf8'), /one works$/)
   })
 
