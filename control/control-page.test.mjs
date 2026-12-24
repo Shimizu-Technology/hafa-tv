@@ -4,20 +4,16 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { accessLine } from './public/rights.js'
 
-const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
-const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8')
-const reviewScript = readFileSync(new URL('./public/review.js', import.meta.url), 'utf8')
-const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
-const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
-const script = albumsScript.replace('export function', 'function') +
-  qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
-  reviewScript.replace('export function', 'function') +
-  tvScript.replace('export function', 'function') +
-  uploadScript.replace('export function', 'function') +
-  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
+// All the page's files as one script, the way the browser puts them together.
+const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import.meta.url), 'utf8')
+  .replace(/^import [^\n]+\n/gm, '').replace(/^export (?=const|function)/gm, '')
+const albumsScript = pageFile('albums')
+const reviewScript = pageFile('rights') + pageFile('review')
+const script = ['rights', 'people', 'albums', 'qr', 'review', 'tv-page', 'upload-page', 'control'].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
-const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
+const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
 const invitation = { id: 'invite', role: 'member', expires: 1_800_000_000_000 }
 const secret = 'synthetic-invite'
@@ -30,6 +26,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   let elapsed = 0
   const timers = new Map()
   const calls = []
+  let access = null // What the server says this device may do, with every answer.
   const windowEvents = new Map()
   function addWindowEvent(name, callback) {
     const list = windowEvents.get(name) ?? []
@@ -72,8 +69,15 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.text = text
       this.replaceChildren()
     }
+    after(...elements) {
+      const parent = this.parentElement
+      const index = parent.children.indexOf(this) + 1
+      for (const element of elements) element.parentElement = parent
+      parent.children.splice(index, 0, ...elements)
+    }
     append(...children) {
       for (const child of children) {
+        child.parentElement?.children.splice(child.parentElement.children.indexOf(child), 1)
         child.parentElement = this
         this.children.push(child)
       }
@@ -248,11 +252,14 @@ function page(path, respond, storage = new Map(), env = {}) {
       const data = options.body && JSON.parse(options.body)
       calls.push({ path, data })
       const result = await respond(path, data)
-      return { ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
+      if (path === '/api/session' && !result.error) access = result.state === 'active' ? accessLine(result) : null
+      const line = result.error === 'access-denied' ? result.access ?? null : access
+      return { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
     }
   })
   return {
     document, main, nav, dialog, notice, calls, uploads, location, storage, history,
+    setAccess(role, ...rights) { access = accessLine({ role, rights }) },
     get scrollY() { return scrollY },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
@@ -379,6 +386,7 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
     assert.fail(path)
   })
   await setImmediate()
+  p.buttonByKey('person:tablet').fire('click')
   const rename = p.buttonByKey('rename:tablet')
   assert.notEqual(p.document.activeElement, rename)
   rename.fire('click')
@@ -396,7 +404,7 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   assert.notEqual(p.document.activeElement, retry)
   retry.fire('click')
   await setImmediate()
-  assert.equal(p.document.activeElement, p.button('Refresh'))
+  assert.equal(p.document.activeElement, p.button('Back to Devices'))
   assert.match(p.main.textContent, /New name/)
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
@@ -644,9 +652,7 @@ test('after an owner invite the next one is for a member', async () => {
   const p = page('/devices', path => path === '/api/session' ? owner :
     path === '/api/invites' ? { id: 'invite', secret } : overview())
   await setImmediate()
-  const select = p.main.querySelector('select')
-  select.value = 'owner'
-  select.fire('change')
+  p.buttonByKey('invite:role:owner').fire('click')
   for (let i = 0; i < 2; i++) {
     if (i > 0) p.advance(600)
     p.button('Create invite link').parentElement.fire('submit')
@@ -654,7 +660,7 @@ test('after an owner invite the next one is for a member', async () => {
     await setImmediate()
   }
   assert.deepEqual(p.calls.filter(call => call.path === '/api/invites').map(call => call.data.role), ['owner', 'member'])
-  assert.match(p.main.textContent, /Members can use Hafa TV/)
+  assert.equal(p.buttonByKey('invite:role:member').getAttribute('aria-pressed'), 'true')
 })
 
 test('a late list cannot replace a newer response', async () => {
@@ -684,9 +690,12 @@ test('a delayed rename leaves a newer dialog open and polling preserves typing a
       waiting: updated ? [waiting] : [] })
   })
   await setImmediate()
+  p.buttonByKey('person:tablet').fire('click')
   p.buttonByKey('rename:tablet').fire('click')
   p.dialog.querySelector('form').fire('submit')
   p.button('Back').fire('click')
+  p.button('Back to Devices').fire('click')
+  p.buttonByKey('person:owner').fire('click')
   p.buttonByKey('rename:owner').fire('click')
   const input = p.dialog.querySelector('input')
   input.value = 'Still typing'
@@ -702,8 +711,8 @@ test('a delayed rename leaves a newer dialog open and polling preserves typing a
   assert.equal(p.document.activeElement, input)
   assert.match(p.main.textContent, /Saved name/)
   assert.ok(p.buttonByKey('review:waiting'))
-  assert.equal(p.buttonByKey('remove:owner'), undefined)
-  assert.match(p.main.textContent, /Add another owner/)
+  assert.equal(p.buttonByKey('remove:owner').hidden, true)
+  assert.match(p.main.textContent, /This is the only owner/)
 })
 
 test('refresh removes the share panel for used or expired invites and still offers recovery for open links', async () => {
@@ -734,9 +743,9 @@ test('refresh removes the share panel for used or expired invites and still offe
     assert.equal(input.isConnected, false, outcome)
     assert.match(p.main.textContent, /No open invites/, outcome)
   }
-  const [left] = p.main.lastChild.children
-  assert.match(left.firstChild.textContent, /No devices waiting/)
-  assert.equal(left.lastChild.firstChild.textContent, 'Invite a device')
+  const [people, inviting] = p.buttonByKey('person:tablet').parentElement.parentElement.parentElement.parentElement.parentElement.parentElement.children
+  assert.match(people.firstChild.textContent, /No devices waiting/)
+  assert.equal(inviting.firstChild.firstChild.textContent, 'Invite a device')
 })
 
 const photo = (index, state = 'shown') => ({
@@ -1789,7 +1798,7 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
   const screen = page('/tv', (path, data) => {
     if (path === '/api/session') return role
     if (path === '/api/tv') {
-      return { available: false, state: null, canPause: role.role === 'owner' }
+      return { available: false, state: null }
     }
     if (path === '/api/settings') {
       if (getError) return getError
@@ -2043,7 +2052,8 @@ test('TV Clear preserves an unrelated text draft and an owner downgraded to memb
   assert.equal(textarea.value, 'Keep this draft')
   assert.match(f.screen.main.textContent, /Cleared\./)
 
-  // Downgrade to member on background poll -> speed section disappears and Devices tab hides.
+  // An owner turns them into a member with only the older TV right: the speed goes, and so does the Devices tab.
+  f.screen.setAccess('member', 'tv-apps')
   const memberOnly = { message: null, messageVersion: 2, published: true, serverTime: f.getState().serverTime }
   f.setState(memberOnly)
   delete f.getState().seconds
@@ -2818,12 +2828,12 @@ test('Photos page shows album counts, Not in an album filter, Isnt playing badge
   assert.ok(f.screen.button('Add to album', row))
 })
 
-test('members see no Albums tab, /albums tells them only owners can change this, and downgrade/removal clear owner controls', async () => {
+test('members see no Albums tab, /albums tells them what an owner can turn on, and downgrade/removal clear owner controls', async () => {
   const member = { ...tablet, state: 'active' }
   const memberAlbums = albumsHarness({ path: '/albums', role: member })
   await setImmediate()
   assert.deepEqual(memberAlbums.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
-  assert.match(memberAlbums.screen.main.textContent, /Only owners can manage albums/)
+  assert.match(memberAlbums.screen.main.textContent, /An owner can turn on “Edit photos and albums”/)
   assert.deepEqual(memberAlbums.screen.calls.map(c => c.path), ['/api/session'])
 
   // Owner downgraded to member on background poll while on /albums.
@@ -2835,9 +2845,10 @@ test('members see no Albums tab, /albums tells them only owners can change this,
   })
   await setImmediate()
   downgraded.setSession(member)
+  downgraded.screen.setAccess('member', 'tv-apps')
   downgraded.screen.tick(3000)
   await setImmediate()
-  assert.match(downgraded.screen.main.textContent, /Only owners can manage albums/)
+  assert.match(downgraded.screen.main.textContent, /An owner can turn on “Edit photos and albums”/)
   assert.deepEqual(downgraded.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
 
   // Device removed mid-way during Apply -> transitions to Device removed.
@@ -3410,7 +3421,7 @@ test('Just now renders last 10 choices with exact texts, already-had cases, and 
   ])
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(rows()[0].textContent, /You already have this photo\. It’s waiting for an owner/)
+  assert.match(rows()[0].textContent, /You already have this photo\. It’s waiting to be checked/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(20)).textContent, 'Open Waiting')
   assert.match(rows()[1].textContent, /You already have this photo\. It was skipped earlier/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(21)).textContent, 'Open Skipped')
@@ -5608,7 +5619,7 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
     return el
   }
   const realDoc = { body: bodyEl, visibilityState: 'visible', activeElement: bodyEl }
-  const realMod = runInNewContext(reviewScript.replace('export function reviewScreen', 'function reviewScreen') + '\nreviewScreen', {
+  const realMod = runInNewContext(reviewScript + '\nreviewScreen', {
     document: realDoc, performance, setTimeout, clearTimeout, queueMicrotask, Intl, Date, Map, Set, Array, Object, JSON, Math, String, Number, Boolean, Error, Promise
   })
   const realNode = (tag, text, cls) => { const e = makeEl(tag); if (text) e.text = text; if (cls) e.className = cls; return e }
@@ -5706,7 +5717,7 @@ test('review rework 2 (#3): 3s polls do not reset the 30s picture retry timer, a
     }
     return el
   }
-  const mod = runInNewContext(reviewScript.replace('export function reviewScreen', 'function reviewScreen') + '\nreviewScreen', {
+  const mod = runInNewContext(reviewScript + '\nreviewScreen', {
     document: { body: bodyEl, visibilityState: 'visible', activeElement: bodyEl },
     performance: { now: () => clockMs },
     setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, queueMicrotask,
@@ -6773,9 +6784,7 @@ test('guard addition (#4): double clicking Create invite link with Owner chosen 
   const p = page('/devices', path => path === '/api/session' ? owner :
     path === '/api/invites' ? { id: 'invite', secret } : overview())
   await setImmediate()
-  const select = p.main.querySelector('select')
-  select.value = 'owner'
-  select.fire('change')
+  p.buttonByKey('invite:role:owner').fire('click')
   const createBtn = p.button('Create invite link')
   const form = createBtn.parentElement
 
@@ -6850,9 +6859,7 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   const nameInput = p.main.querySelectorAll('input').find(el => !el.readOnly)
   nameInput.value = trickyName
   nameInput.fire('input')
-  const select = p.main.querySelector('select')
-  select.value = 'owner'
-  select.fire('change')
+  p.buttonByKey('invite:role:owner').fire('click')
   p.button('Create invite link').focus()
   p.main.querySelector('form').fire('submit')
   await setImmediate()
@@ -7009,9 +7016,7 @@ test('Create invite link holds button until reply and ignores double presses for
     assert.fail(path)
   })
   await setImmediate()
-  const select = p.main.querySelector('select')
-  select.value = 'owner'
-  select.fire('change')
+  p.buttonByKey('invite:role:owner').fire('click')
   const createBtn = p.button('Create invite link')
   const form = createBtn.parentElement
 
@@ -7028,7 +7033,7 @@ test('Create invite link holds button until reply and ignores double presses for
   await setImmediate()
   await setImmediate()
   assert.equal(createBtn.disabled, false)
-  assert.equal(select.value, 'member')
+  assert.equal(p.buttonByKey('invite:role:member').getAttribute('aria-pressed'), 'true')
 
   // Presses within 600 ms after the reply (even after a slow 900 ms reply!) are ignored
   p.advance(200)
@@ -7503,7 +7508,7 @@ test('last fixes (#7b): header counts as cover when checking unobstructed photo 
 })
 
 test('last fixes (#7c): version check inside canApproveCurrent refuses stale image version and stale stageGate version', () => {
-  const canApprove = runInNewContext(reviewScript.replace('export function', 'function') + '\n;reviewCanApprove', {})
+  const canApprove = runInNewContext(reviewScript + '\n;reviewCanApprove', {})
   const item = { id: reviewUuid(1), version: 2 }
 
   assert.equal(canApprove({
@@ -7616,7 +7621,6 @@ function tvActionsPage({
   tvAvailable = true,
   tvState = {},
   stateAge = 0,
-  canPause = role.role === 'owner',
   storage,
   onTvRequest
 } = {}) {
@@ -7630,7 +7634,6 @@ function tvActionsPage({
   }
   let available = tvAvailable
   let age = stateAge
-  let pauseCapable = canPause
   let state = {
     reading: { on: 'hafaTV', app: null, age: 100 },
     live: true,
@@ -7663,8 +7666,8 @@ function tvActionsPage({
     }
     if (path === '/api/tv') {
       return available
-        ? { available: true, stateAge: age, canPause: pauseCapable, state: structuredClone(state) }
-        : { available: false, state: null, canPause: pauseCapable }
+        ? { available: true, stateAge: age, state: structuredClone(state) }
+        : { available: false, state: null }
     }
     if (path === '/api/tv/open' || path === '/api/tv/return') {
       const what = path === '/api/tv/return' ? 'return' : data.app
@@ -7693,8 +7696,7 @@ function tvActionsPage({
     getState: () => state,
     setTv(patch) { state = { ...state, ...patch } },
     setAvailable(flag) { available = flag },
-    setAge(ms) { age = ms },
-    setCanPause(flag) { pauseCapable = flag }
+    setAge(ms) { age = ms }
   }
 }
 
@@ -8072,7 +8074,7 @@ test('TV page avoids the four mistakes and long-press races, and handles reload 
       if (path === '/api/tv' && stalePolls > 0 && state.last) {
         stalePolls -= 1
         return {
-          available: true, stateAge: 200, canPause: true,
+          available: true, stateAge: 200, 
           state: { ...structuredClone(state), busy: false, last: null }
         }
       }
@@ -8125,8 +8127,8 @@ test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly,
   assert.deepEqual(ownerPage.screen.calls.findLast(c => c.path === '/api/tv/pause').data, { minutes: 15 })
   assert.match(ownerPage.screen.main.textContent, /Hafa TV won't come back by itself for 15 minutes\./)
 
-  // Downgrade owner to member via /api/tv -> pause controls disappear immediately.
-  ownerPage.setCanPause(false)
+  // An owner makes them a member: the pause controls go at the next answer.
+  ownerPage.screen.setAccess('member', 'tv-apps')
   ownerPage.screen.tick(1000)
   await setImmediate()
   assert.equal(ownerPage.screen.buttonByKey('tv-pause:15'), undefined)
@@ -8460,7 +8462,7 @@ test('TV rework 1 (#7): slow /api/tv reply counts stateAge and reading age from 
   f.screen.tick(1000)
   f.screen.advance(4500)
   d1.resolve({
-    available: true, stateAge: 600, canPause: true,
+    available: true, stateAge: 600, 
     state: { reading: { on: 'hafaTV', app: null, age: 700 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   })
   await setImmediate()
@@ -8472,7 +8474,7 @@ test('TV rework 1 (#7): slow /api/tv reply counts stateAge and reading age from 
   f.screen.tick(1000)
   f.screen.advance(4200)
   d2.resolve({
-    available: true, stateAge: 0, canPause: true,
+    available: true, stateAge: 0, 
     state: { reading: { on: 'hafaTV', app: null, age: 1000 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   })
   await setImmediate()
@@ -8501,7 +8503,7 @@ test('TV rework 1 (#8): old poll started before pause, resume, or go is dropped 
   await setImmediate()
   assert.match(f.screen.main.textContent, /60 minutes\./)
   prePausePoll.resolve({
-    available: true, stateAge: 0, canPause: true,
+    available: true, stateAge: 0, 
     state: { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   })
   await setImmediate()
@@ -8519,7 +8521,7 @@ test('TV rework 1 (#8): old poll started before pause, resume, or go is dropped 
   await setImmediate()
   assert.doesNotMatch(f.screen.main.textContent, /won't come back/)
   preResumePoll.resolve({
-    available: true, stateAge: 0, canPause: true,
+    available: true, stateAge: 0, 
     state: { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: { left: 3_600_000 }, last: null }
   })
   await setImmediate()
@@ -8534,7 +8536,7 @@ test('TV rework 1 (#8): old poll started before pause, resume, or go is dropped 
   await setImmediate()
   assert.match(f.screen.main.textContent, /Opening YouTube…/)
   preGoPoll.resolve({
-    available: true, stateAge: 0, canPause: true,
+    available: true, stateAge: 0, 
     state: { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   })
   await setImmediate()

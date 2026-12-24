@@ -31,6 +31,8 @@ let dialogBusy = false
 let following = false // Whether a page is up that can follow a change of rights.
 let blocked = false // Whether that page only says it isn't allowed.
 let signedIn = false // What the last answer said about this device.
+let asked = 0 // Requests so far, so that
+let answered = 0 // an answer that was overtaken by a later one doesn't bring back old rights.
 const pageNeeds = { '/albums': 'photos', '/tv': 'tv-apps', '/devices': 'owner' }
 
 const problem = {
@@ -108,8 +110,12 @@ async function api(path, data) {
     options.headers = { 'Content-Type': 'application/json' }
     options.body = JSON.stringify(data)
   }
+  const request = ++asked
   const reply = await fetch(path, options)
-  followAccess(reply.headers.get('Hafa-Access'))
+  if (request > answered) {
+    answered = request
+    followAccess(reply.headers.get('Hafa-Access'))
+  }
   if (reply.status === 204) return {}
   const value = await reply.json()
   if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
@@ -2287,7 +2293,7 @@ async function refresh({ automatic = false, opener } = {}) {
     const overview = await read('/api/devices', current)
     if (!current()) return
     if (!dialog.open && (document.activeElement === view.retry ||
-        (opener === view.retry && document.activeElement === active))) view.refreshButton.focus()
+        (opener === view.retry && document.activeElement === active))) (view.screen?.back ?? view.refreshButton).focus()
     view.recovery.hidden = true
     updateDevices(view, overview)
   } catch (error) {
