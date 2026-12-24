@@ -586,7 +586,7 @@ test('Draw and Guess twice: 2, 7, and 8 players, leaver, and latecomer never exc
       now: 0,
       random: mulberry32(count * 13),
       packs: realContent.packs,
-      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'normal' },
+      settings: { chosen: 'draw', options: { draw: { length: 'twice' } } },
     })
     const code = room.getState().code
     for (let i = 1; i <= count; i++) {
@@ -609,7 +609,7 @@ test('Draw and Guess twice: 2, 7, and 8 players, leaver, and latecomer never exc
       now: 0,
       random: mulberry32(77),
       packs: realContent.packs,
-      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'normal' },
+      settings: { chosen: 'draw', options: { draw: { length: 'twice' } } },
     })
     const code = room.getState().code
     for (let i = 1; i <= 7; i++) {
@@ -635,7 +635,7 @@ test('Draw and Guess twice: 2, 7, and 8 players, leaver, and latecomer never exc
       now: 0,
       random: mulberry32(88),
       packs: realContent.packs,
-      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'normal' },
+      settings: { chosen: 'draw', options: { draw: { length: 'twice' } } },
     })
     const code = room.getState().code
     for (let i = 1; i <= 8; i++) {
@@ -665,7 +665,7 @@ test('Draw and Guess twice: 2, 7, and 8 players, leaver, and latecomer never exc
       now: 0,
       random: mulberry32(99),
       packs: realContent.packs,
-      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'relaxed' },
+      settings: { chosen: 'draw', options: { draw: { length: 'twice', time: 'relaxed' } } },
     })
     const code = room.getState().code
     room.dispatch({ type: 'join', code, tokenHash: 'tok-1', avatar: 'avatar-01' }, 0)
@@ -696,5 +696,34 @@ test('Draw and Guess twice: 2, 7, and 8 players, leaver, and latecomer never exc
     assert.equal(room.getState().game.stage, 'draw-guess')
     room.tick(now + DRAW_GUESS_RELAXED_MS + ANSWER_GRACE_MS)
     assert.equal(room.getState().game.stage, 'reveal')
+  }
+})
+
+test('Draw and Guess never plans more drawings than the pack has words, and plans the same number for everyone', () => {
+  const full = makeWordsPack('few')
+  const pack = { ...full, entries: full.entries.slice(0, 12) }
+  // Players who start, latecomers in turn 2, drawings planned at the start, drawings in the end.
+  for (const [count, late, planned, inTheEnd] of [[8, 0, 8, 8], [7, 0, 7, 7], [6, 0, 12, 12], [6, 1, 12, 12], [5, 1, 10, 12], [7, 1, 7, 8]]) {
+    const room = createRoom({
+      now: 0,
+      random: mulberry32(count),
+      packs: [pack],
+      settings: { chosen: 'draw', options: { draw: { length: 'twice' } } },
+    })
+    const join = (i, now) => room.dispatch({
+      type: 'join', code: room.getState().code, tokenHash: `tok-${i}`, avatar: `avatar-0${i}`,
+    }, now)
+    for (let i = 1; i <= count; i++) join(i, 0)
+    assert.equal(room.dispatch({ type: 'operator-start', stage: 1 }, 0).ok, true)
+    const name = `${count} players and ${late} late`
+    assert.equal(room.view({ role: 'tv' }).totalTurns, planned, name)
+    const { drawers } = playOutDrawGame(room, 0, ({ turnNumber, now }) => {
+      if (turnNumber === 2 && late) join(count + 1, now)
+      return now
+    })
+    assert.equal(drawers.length, inTheEnd, name)
+    const turnsOf = id => drawers.filter(drawer => drawer === id).length
+    for (let i = 1; i <= count; i++) assert.equal(turnsOf(`p${i}`), planned / count, `${name}: p${i}`)
+    assert.equal(room.getState().lastResult.endReason, 'completed', name)
   }
 })

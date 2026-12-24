@@ -36,7 +36,9 @@ import {
 } from './party.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
-import { createRoom, defaultSettings, validateSettingChange } from './room.mjs'
+import { createGames } from './registry.mjs'
+import { createRoom } from './room.mjs'
+import { changeSettings, defaultSettings } from './settings.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
@@ -197,17 +199,19 @@ export async function startGames(config, {
   let closing = null
   let closed = false
 
-  let settings = defaultSettings(content.packsById)
+  const games = createGames({ modules, packs: content.packsById })
+  let settings = defaultSettings(games)
   let lastCode = null
   function makeNewRoom(currentOrigin) {
     let room
     for (let tries = 0; tries < 5; tries++) {
       room = createRoom({
+        id: randomBytes(8).toString('hex'),
         now: now(),
         random,
         packs: content.packs,
         avatars: content.avatars,
-        settings: { ...settings },
+        settings,
         modules,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
@@ -235,7 +239,7 @@ export async function startGames(config, {
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
-      if (isTv) settings = { ...next } // Party mode always starts at the defaults.
+      if (isTv) settings = next // Party mode always starts at the defaults.
     },
     onRoomClosed: reason => {
       report('gamesRoomClosed')
@@ -330,7 +334,7 @@ export async function startGames(config, {
         getOrigin: () => screenOrigin,
         allowedPeer: peerGuard,
         assets: resolvedTvAssets,
-        packs: content.packs,
+        games,
         sockets: screenSockets,
         createRoomForAttempt: () => makeNewRoom(origin),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
@@ -351,21 +355,18 @@ export async function startGames(config, {
         controlLink = await controlLinkModule.startControlLink({
           controlDir: config.controlDir,
           hub,
-          packs: content.packs,
-          getSettings: () => ({ ...settings }),
-          setSetting: (key, value) => {
-            const check = validateSettingChange(content.packsById, key, value)
-            if (!check.ok) {
-              return { ok: false, status: 409, code: 'unknown-setting' }
-            }
+          games,
+          packs: content.packsById,
+          getSettings: () => settings,
+          changeSetting: change => {
             if (hub.getRoom()) {
-              const result = hub.dispatch({ type: 'set-up', key, value })
-              if (result.ok || result.code !== 'room-closed') {
-                return result
-              }
+              const result = hub.dispatch({ type: change.key === undefined ? 'choose' : 'set-up', ...change })
+              if (result.ok || result.code !== 'room-closed') return result
             }
-            settings = { ...settings, [key]: value }
-            return { ok: true, status: 200, reply: { settings: { ...settings } } }
+            const next = changeSettings(games, settings, change)
+            if (!next) return { ok: false, code: 'unknown-setting' }
+            settings = next
+            return { ok: true }
           },
           report,
           ...(controlOptions ?? {}),
@@ -409,7 +410,7 @@ export async function startGames(config, {
       screenController: screenServer.controller,
       tvLink,
       controlSocket: controlLink?.socketPath ?? null,
-      getSettings: () => ({ ...settings }),
+      getSettings: () => settings,
     }
   } catch (error) {
     await close()

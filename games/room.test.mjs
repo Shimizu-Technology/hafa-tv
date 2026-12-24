@@ -559,25 +559,32 @@ test('late joiner in Match-Up cannot answer current question, plays next; result
   assert.equal(room.getState().closeReason, 'tv-end-game')
 })
 
-test('set-up, operator commands, views setup shape, mid-game changes, late stage refusals, and __proto__ guards', () => {
+test('settings, operator commands, what the views say about them, mid-game changes, late stage refusals, and __proto__ guards', () => {
   const room = makeRoom(42)
   const code = room.getState().code
 
-  // Default TV view setup shape and existing fields preserved.
+  const time = value => ({
+    key: 'time', label: 'Time', value, values: [{ value: 'normal', label: 'Normal' }, { value: 'relaxed', label: 'More time' }],
+  })
   const tvLobby0 = room.view({ role: 'tv' }, 0)
   assert.deepEqual(tvLobby0.setup, {
-    settings: {
-      game: 'match',
-      pack: 'test-kids',
-      matchLength: 'normal',
-      drawLength: 'once',
-      time: 'normal',
-    },
-    packs: [
-      { id: 'test-kids', title: 'Test Pictures', kind: 'kids' },
-      { id: 'test-words', title: 'Test Words', kind: 'words' },
+    chosen: 'match',
+    packKind: 'kids',
+    options: [
+      {
+        key: 'pack', label: 'Pictures', value: 'test-kids',
+        values: [{ value: 'test-kids', label: 'Test Pictures' }, { value: 'test-words', label: 'Test Words' }],
+      },
+      {
+        key: 'length', label: 'Questions', value: 'normal',
+        values: [{ value: 'short', label: '5' }, { value: 'normal', label: '8' }, { value: 'long', label: '12' }],
+      },
+      time('normal'),
     ],
-    needed: 1,
+    games: [
+      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players' },
+      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players' },
+    ],
   })
   assert.equal(tvLobby0.packs.length, 2)
 
@@ -588,23 +595,29 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   assert.equal(noPlayers.code, 'needs-players')
   assert.equal(noPlayers.details.needed, 1)
 
-  // Unknown key/value/pack and __proto__ / prototype keys are refused and never pollute Object.prototype.
+  // Unknown games, keys and values are refused, change nothing and never reach Object.prototype.
+  const before = room.getState().settings
   for (const bad of [
-    { key: 'unknown', value: 'x' },
-    { key: 'game', value: 'chess' },
-    { key: 'pack', value: 'missing-pack' },
-    { key: 'pack', value: '__proto__' },
-    { key: 'matchLength', value: 'huge' },
-    { key: 'drawLength', value: 'thrice' },
-    { key: 'time', value: 'fast' },
-    { key: '__proto__', value: 'polluted' },
-    { key: 'constructor', value: 'polluted' },
-    { key: 'toString', value: 'polluted' },
+    { type: 'choose', game: 'chess' },
+    { type: 'choose', game: '__proto__' },
+    { type: 'choose' },
+    { type: 'set-up', game: 'draw' },
+    { type: 'set-up', game: 'chess', key: 'pack', value: 'test-kids' },
+    { type: 'set-up', key: 'pack', value: 'test-kids' },
+    { type: 'set-up', game: '__proto__', key: 'polluted', value: 'x' },
+    { type: 'set-up', game: 'match', key: 'unknown', value: 'x' },
+    { type: 'set-up', game: 'match', key: 'pack', value: 'missing-pack' },
+    { type: 'set-up', game: 'match', key: 'pack', value: '__proto__' },
+    { type: 'set-up', game: 'match', key: 'length', value: 'twice' },
+    { type: 'set-up', game: 'draw', key: 'length', value: 'long' },
+    { type: 'set-up', game: 'match', key: 'time', value: 'fast' },
+    { type: 'set-up', game: 'match', key: 'time', value: 1 },
+    { type: 'set-up', game: 'match', key: '__proto__', value: 'polluted' },
+    { type: 'set-up', game: 'match', key: 'constructor', value: 'polluted' },
   ]) {
-    const r = room.dispatch({ type: 'set-up', ...bad }, 10)
-    assert.equal(r.ok, false)
-    assert.equal(r.status, 409)
-    assert.equal(r.code, 'unknown-setting')
+    const r = room.dispatch(bad, 10)
+    assert.deepEqual([r.ok, r.status, r.code], [false, 409, 'unknown-setting'], JSON.stringify(bad))
+    assert.equal(room.getState().settings, before)
   }
   assert.equal(({}).polluted, undefined)
   // Prototype command type names are refused cleanly without throwing.
@@ -615,17 +628,19 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
     assert.equal(r.code, 'unknown-command')
   }
 
-  // Join 1 player; player view gains ONLY { game, packKind, needed } in setup.
+  // Join 1 player: they have the crown.
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 20)
   const p1View = room.view({ role: 'player', tokenHash: 't1' }, 20)
-  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind'])
+  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind', 'packs'])
   const { games, ...p1Setup } = p1View.setup
-  assert.deepEqual(p1Setup, { game: 'match', packKind: 'kids', needed: 1, little: [] })
+  assert.deepEqual(p1Setup, {
+    game: 'match', packKind: 'kids', needed: 1, little: [], packs: { match: 'test-kids', draw: 'test-kids' },
+  })
   assert.deepEqual(games.map(({ id, ok, why }) => [id, ok, why]), [['match', true, null], ['draw', false, 'players']])
   assert.equal(p1View.canStartMatch, true)
 
   // Switch game to draw -> needed becomes 2, operator-start refuses with needs-players (2).
-  const setDraw = room.dispatch({ type: 'set-up', key: 'game', value: 'draw' }, 30)
+  const setDraw = room.dispatch({ type: 'choose', game: 'draw' }, 30)
   assert.equal(setDraw.ok, true)
   assert.ok(setDraw.events.some(e => e.type === 'set-up-changed'))
   assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 30).setup.needed, 2)
@@ -634,17 +649,22 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   assert.equal(needTwo.code, 'needs-players')
   assert.equal(needTwo.details.needed, 2)
 
-  // Pack is Picture Match-Up only: even if pack is words, draw uses kids pack and packKind is kids.
-  assert.equal(room.dispatch({ type: 'set-up', key: 'pack', value: 'test-words' }, 40).ok, true)
-  assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 40).setup.packKind, 'kids')
-  assert.equal(room.dispatch({ type: 'set-up', key: 'game', value: 'match' }, 45).ok, true)
-  assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 45).setup.packKind, 'words')
+  // Each game has its own pack, and the views say which one goes with the chosen game.
+  const packKind = () => room.view({ role: 'player', tokenHash: 't1' }).setup.packKind
+  assert.equal(room.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' }, 40).ok, true)
+  assert.equal(packKind(), 'kids')
+  assert.equal(room.dispatch({ type: 'choose', game: 'match' }, 45).ok, true)
+  assert.equal(packKind(), 'words')
+  assert.equal(room.view({ role: 'tv' }, 45).setup.packKind, 'words')
 
-  // Join 2nd player, set matchLength short, start via operator-start.
+  // Join a 2nd player, make it short, start as an owner.
   room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 50)
-  assert.equal(room.dispatch({ type: 'set-up', key: 'matchLength', value: 'short' }, 55).ok, true)
+  assert.equal(room.dispatch({ type: 'set-up', game: 'match', key: 'length', value: 'short' }, 55).ok, true)
   const lobbyStage = room.getState().stageNumber
-  const started = room.dispatch({ type: 'operator-start', stage: lobbyStage }, 60)
+  // A slow Start for the game that was chosen before is refused.
+  assert.equal(room.dispatch({ type: 'operator-start', game: 'draw', stage: lobbyStage }, 58).code, 'game-changed')
+  assert.equal(room.getState().status, 'lobby')
+  const started = room.dispatch({ type: 'operator-start', game: 'match', stage: lobbyStage }, 60)
   assert.equal(started.ok, true)
   assert.equal(room.getState().game.kind, 'match')
   assert.equal(room.getState().game.packId, 'test-words')
@@ -655,8 +675,8 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 65).code, 'not-now')
 
   // Mid-game set-up change counts only from next game.
-  assert.equal(room.dispatch({ type: 'set-up', key: 'matchLength', value: 'long' }, 70).ok, true)
-  assert.equal(room.dispatch({ type: 'set-up', key: 'time', value: 'relaxed' }, 75).ok, true)
+  assert.equal(room.dispatch({ type: 'set-up', game: 'match', key: 'length', value: 'long' }, 70).ok, true)
+  assert.equal(room.dispatch({ type: 'set-up', game: 'draw', key: 'time', value: 'relaxed' }, 75).ok, true)
   assert.equal(room.getState().game.totalQuestions, 5)
   assert.equal(room.getState().game.question.displayDurationMs, 20_000)
 
@@ -666,7 +686,7 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   assert.equal(room.dispatch({ type: 'operator-remove', targetPlayerId: 'p99', stage: room.getState().stageNumber }, 80).code, 'unknown-player')
 
   // Finish the 5-question game, then crown player starts a new game with start-game:
-  // it uses the relaxed/long settings and updates settings.game & settings.pack to match!
+  // it uses that game's own options, and its pack becomes that game's pack, not the other's.
   let now = 80
   for (let i = 0; i < 5; i++) {
     if (room.getState().game?.stage === 'get-ready') {
@@ -691,9 +711,15 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   }, now + 10)
   assert.equal(phoneStart.ok, true)
   assert.ok(phoneStart.events.some(e => e.type === 'set-up-changed'))
-  assert.equal(room.getState().settings.game, 'draw')
-  assert.equal(room.getState().settings.pack, 'test-kids')
+  assert.deepEqual(room.getState().settings, {
+    chosen: 'draw',
+    options: {
+      match: { pack: 'test-words', length: 'long', time: 'normal' },
+      draw: { pack: 'test-kids', length: 'once', time: 'relaxed' },
+    },
+  })
   assert.equal(room.getState().game.guessDurationMs, 90_000)
+  assert.equal(room.view({ role: 'tv' }).setup, undefined, 'nothing to choose while a game is on')
 
   // operator-skip in draw-watch -> skips turn 1; late skip on turn 2 is refused and leaves turn 2 untouched.
   now += 10 + DRAW_READY_MS
@@ -721,4 +747,99 @@ test('set-up, operator commands, views setup shape, mid-game changes, late stage
   assert.equal(rmHost.ok, true)
   assert.equal(room.getState().hostId, 'p2')
   assert.equal(room.getState().players.length, 1)
+})
+
+function seats(room, count) {
+  const code = room.getState().code
+  for (let i = 1; i <= count; i++) {
+    assert.equal(room.dispatch({ type: 'join', code, tokenHash: `t${i}`, avatar: `avatar-0${i}` }, 0).ok, true)
+  }
+}
+
+test("a game's pack is the same however it starts, and every view says which", () => {
+  const starts = {
+    owner: room => ({ type: 'operator-start', game: 'draw', stage: room.getState().stageNumber }),
+    remote: room => ({ type: 'operator-start', stage: room.getState().stageNumber }),
+    crown: room => ({ type: 'start-game', tokenHash: 't1', game: 'draw', stage: room.getState().stageNumber }),
+  }
+  for (const [who, command] of Object.entries(starts)) {
+    const room = makeRoom(3)
+    seats(room, 2)
+    room.dispatch({ type: 'choose', game: 'draw' }, 0)
+    room.dispatch({ type: 'set-up', game: 'draw', key: 'pack', value: 'test-words' }, 0)
+    assert.equal(room.dispatch(command(room), 0).ok, true, who)
+    assert.equal(room.getState().game.packId, 'test-words', who)
+    for (const viewer of [{ role: 'tv' }, { role: 'player', tokenHash: 't1' }, { role: 'player', tokenHash: 't2' }]) {
+      assert.equal(room.view(viewer).packKind, 'words', who)
+    }
+    assert.equal(room.view({ role: 'player', tokenHash: 't2' }).setup.packKind, 'words', who)
+    assert.equal(room.getState().settings.options.match.pack, 'test-kids', who)
+  }
+
+  const room = makeRoom(3)
+  seats(room, 2)
+  const before = room.getState().settings
+  const bad = room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'draw', packId: 'nope', stage: 1 }, 0)
+  assert.deepEqual([bad.status, bad.code], [400, 'invalid-pack'])
+  assert.equal(room.getState().settings, before)
+})
+
+test('an owner removes, starts and skips: the phone stays out, only who is there counts, scores start again, a skip gives nothing', () => {
+  const room = makeRoom(4)
+  const code = room.getState().code
+  seats(room, 4)
+
+  // Removed is removed: the same cookie can't come back, and there is nothing to see any more.
+  assert.equal(room.dispatch({ type: 'operator-remove', targetPlayerId: 'p4' }, 10).ok, true)
+  assert.equal(room.dispatch({ type: 'join', code, tokenHash: 't4', avatar: 'avatar-05' }, 20).code, 'player-removed')
+  assert.equal(room.dispatch({ type: 'connect', tokenHash: 't4' }, 20).code, 'player-removed')
+  assert.equal(room.view({ role: 'player', tokenHash: 't4' }).status, 'removed')
+
+  // Three seats, but only one phone is there.
+  room.dispatch({ type: 'choose', game: 'draw' }, 30)
+  room.dispatch({ type: 'set-up', game: 'draw', key: 'time', value: 'relaxed' }, 30)
+  room.dispatch({ type: 'disconnect', tokenHash: 't2' }, 30)
+  room.dispatch({ type: 'disconnect', tokenHash: 't3' }, 30)
+  const tooFew = room.dispatch({ type: 'operator-start', stage: 1 }, 40)
+  assert.deepEqual([tooFew.code, tooFew.details], ['needs-players', { needed: 2, connected: 1 }])
+  room.dispatch({ type: 'connect', tokenHash: 't2' }, 50)
+  room.dispatch({ type: 'connect', tokenHash: 't3' }, 50)
+  assert.equal(room.dispatch({ type: 'operator-start', stage: 1 }, 50).ok, true)
+
+  let now = 50
+  const toGuess = () => {
+    now += DRAW_READY_MS
+    room.tick(now)
+    const { game, stageNumber } = room.getState()
+    const stroke = { type: 'draw-batch', stage: stageNumber, seq: 1, ops: [{ op: 'start', color: 1, points: [[1, 1], [9, 9]] }] }
+    assert.equal(room.dispatch({ ...stroke, tokenHash: game.turn.drawerId === 'p1' ? 't1' : 't2' }, now).ok, true)
+    now += DRAW_WATCH_MS
+    room.tick(now)
+    assert.equal(room.getState().game.stage, 'draw-guess')
+  }
+  const scores = () => room.getState().players.map(p => p.score)
+  const { answerIndex } = (toGuess(), room.getState().game.turn)
+
+  // Someone has already guessed right when the owner skips. Nobody gets a point for it.
+  room.dispatch({ type: 'answer', tokenHash: 't2', stage: room.getState().stageNumber, choice: answerIndex }, now + 5)
+  assert.equal(room.getState().game.stage, 'draw-guess')
+  assert.equal(room.dispatch({ type: 'operator-skip', stage: room.getState().stageNumber }, now + 6).ok, true)
+  assert.equal(room.getState().game.stage, 'reveal')
+  assert.deepEqual(scores(), [0, 0, 0])
+
+  // More time still holds for the second drawing.
+  now += 6_006
+  room.tick(now)
+  toGuess()
+  assert.equal(room.getState().game.turnNumber, 2)
+  assert.equal(room.view({ role: 'tv' }, now).durationMs, 90_000)
+
+  // Points from this game are gone when an owner starts the next one.
+  const right = room.getState().game.turn.answerIndex
+  room.dispatch({ type: 'answer', tokenHash: 't1', stage: room.getState().stageNumber, choice: right }, now + 5)
+  while (room.getState().status === 'playing') room.tick(room.nextDeadline())
+  assert.ok(scores().some(score => score > 0))
+  now = room.getState().lastNow
+  assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, now).ok, true)
+  assert.deepEqual(scores(), [0, 0, 0])
 })

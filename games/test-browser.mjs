@@ -5,6 +5,8 @@
 //   await page.run('document.title')                  the value of an expression
 //   await page.until('condition', 'what for')         tries until it's true
 //   await page.shot(path)                             a picture
+//   await page.send('Input.dispatchTouchEvent', {})   anything else its debugging socket takes
+// `openBrowser(t, { args })` starts Chrome with more flags.
 
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,12 +25,12 @@ function findChrome() {
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-export async function openBrowser(t) {
+export async function openBrowser(t, { args = [] } = {}) {
   const chrome = findChrome()
   if (!chrome) return null
   const profile = mkdtempSync(join(tmpdir(), 'hafa-browser-'))
   const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--mute-audio', '--no-first-run',
-    '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
+    '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, ...args, 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] })
   const gone = new Promise(resolve => child.once('exit', resolve))
   t.after(async () => {
@@ -86,7 +88,7 @@ export async function openBrowser(t) {
       const { data } = await send('Page.captureScreenshot', { format: 'png' }, sessionId)
       writeFileSync(path, Buffer.from(data, 'base64'))
     }
-    return { run, until, shot }
+    return { run, until, shot, send: (method, params) => send(method, params, sessionId) }
   }
   return { page }
 }

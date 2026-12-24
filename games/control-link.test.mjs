@@ -24,6 +24,7 @@ import { loadContent } from './content.mjs'
 import {
   CONTROL_MAX_CONNECTIONS,
   CONTROL_MAX_REQUEST_BYTES,
+  CONTROL_MAX_RESPONSE_BYTES,
   CONTROL_SOCKET_MODE,
   CONTROL_SOCKET_NAME,
   buildControlState,
@@ -34,9 +35,12 @@ import {
 import { DRAW_READY_MS, DRAW_REVEAL_MS, DRAW_WATCH_MS } from './draw.mjs'
 import { hashToken } from './http.mjs'
 import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
+import { SAMPLES_DIR, loadModule } from './modules.mjs'
 import { createRoom } from './room.mjs'
-import { START_GAME_SIGNAL } from './screen.mjs'
+import { createGames } from './registry.mjs'
+import { START_SIGNAL } from './screen.mjs'
 import { configFromEnv, startGames } from './server.mjs'
+import { defaultSettings } from './settings.mjs'
 import { createRoomHub } from './stream.mjs'
 import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
@@ -194,6 +198,46 @@ function controlRequest(socketPath, method, path, body, { headers = {}, rawBody 
     req.on('error', reject)
     req.end(bytes)
   })
+}
+
+// The answer for a room with no server around it.
+const answerFor = room => {
+  const { games, settings, packs } = room.getState()
+  return buildControlState({ games, settings, packs, room })
+}
+const change = hub => ({ game, key, value }) =>
+  hub.dispatch(key === undefined ? { type: 'choose', game } : { type: 'set-up', game, key, value })
+
+// A room, its hub and a real control socket, on a clock the test holds.
+async function openLink(t, { players = 0, ...options } = {}) {
+  let now = 50_000
+  const make = id => createRoom({
+    now, id, random: mulberry32(314), packs: [makeKidsPack(), makeWordsPack()], ...options,
+  })
+  let room = make('room-1')
+  const hub = createRoomHub({ room, now: () => now, random: mulberry32(315), autoTimer: false })
+  t.after(() => hub.destroy())
+  const link = await startControlLink({
+    controlDir: makeControlDir(),
+    hub,
+    games: room.getState().games,
+    packs: room.getState().packs,
+    getSettings: () => room.getState().settings,
+    changeSetting: change(hub),
+  })
+  t.after(() => link.close())
+  const seat = i => hub.join(hashToken(`tok-${i}`), room.getState().code, `avatar-0${i}`)
+  for (let i = 1; i <= players; i++) assert.equal(seat(i).ok, true)
+  return {
+    hub,
+    seat,
+    socketPath: link.socketPath,
+    room: () => room,
+    state: () => room.getState(),
+    wait(ms) { now += ms; hub.tick() },
+    newRoom(id) { room = make(id); hub.setRoom(room, null) },
+    call: (path, body) => controlRequest(link.socketPath, body ? 'POST' : 'GET', path, body),
+  }
 }
 
 function makeHttpsClient(port, originUrl) {
@@ -393,11 +437,13 @@ test('configFromEnv reads HAFA_GAMES_CONTROL; party mode refuses it; TV mode wit
 test('control folder and socket security: mode 0750, owner, no ACLs, not a link, stale-only removal, mode 0660', async t => {
   const hub = createRoomHub({ autoTimer: false })
   t.after(() => hub.destroy())
+  const games = createGames({ packs: content.packsById })
   const baseOpts = {
     hub,
-    packs: content.packs,
-    getSettings: () => ({ game: 'match', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' }),
-    setSetting: () => ({ ok: true }),
+    games,
+    packs: content.packsById,
+    getSettings: () => defaultSettings(games),
+    changeSetting: () => ({ ok: true }),
   }
 
   // Relative path refused.
@@ -535,7 +581,8 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
     now: time,
     random: mulberry32(123),
     packs,
-    settings: { game: 'match', pack: 'test-words', matchLength: 'short', drawLength: 'once', time: 'normal' },
+    settings: { chosen: 'match', options: { match: { pack: 'test-words', length: 'short' } } },
+    id: 'room-1',
   })
   const code = room.getState().code
   const rawTok1 = 'secret-raw-token-alpha-1111111111111111111'
@@ -544,15 +591,18 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
   const hash2 = hashToken(rawTok2)
 
   function assertControlStateClean(stateObj, { expectedStatus, expectedGame, expectedCanSkip, expectedTurnPlayerId, secrets }) {
-    assert.deepEqual(Object.keys(stateObj).sort(), ['packs', 'room', 'settings', 'v'])
-    assert.equal(stateObj.v, 1)
-    assert.deepEqual(Object.keys(stateObj.settings).sort(), ['drawLength', 'game', 'matchLength', 'pack', 'time'])
+    assert.deepEqual(Object.keys(stateObj).sort(), ['chosen', 'games', 'options', 'room', 'v'])
+    assert.equal(stateObj.v, 2)
+    for (const row of stateObj.options) assert.deepEqual(Object.keys(row).sort(), ['key', 'label', 'value', 'values'])
+    for (const game of stateObj.games) {
+      assert.deepEqual(Object.keys(game).sort(), ['group', 'id', 'max', 'min', 'ok', 'title', 'why'])
+    }
     if (expectedStatus === null) {
       assert.equal(stateObj.room, null)
     } else {
       assert.deepEqual(
         Object.keys(stateObj.room).sort(),
-        ['canSkip', 'game', 'needed', 'players', 'stage', 'status', 'turnPlayerId'],
+        ['canSkip', 'game', 'id', 'needed', 'players', 'stage', 'status', 'turnPlayerId'],
       )
       assert.equal(stateObj.room.status, expectedStatus)
       assert.equal(stateObj.room.game, expectedGame)
@@ -579,14 +629,14 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
 
   // No room open.
   assertControlStateClean(
-    buildControlState({ settings: room.getState().settings, packs, room: null }),
+    { ...answerFor(room), room: null },
     { expectedStatus: null, secrets: [code, rawTok1, hash1] },
   )
 
   // Lobby with unnamed player (name must be "").
   room.dispatch({ type: 'join', code, tokenHash: hash1, avatar: 'avatar-01' }, time)
   room.dispatch({ type: 'join', code, tokenHash: hash2, avatar: 'avatar-02' }, time)
-  const lobbyState = buildControlState({ settings: room.getState().settings, packs, room })
+  const lobbyState = answerFor(room)
   assert.equal(lobbyState.room.players[0].name, '')
   assertControlStateClean(lobbyState, {
     expectedStatus: 'lobby',
@@ -603,7 +653,7 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
     assert.equal(st.game.stage, stageCheck)
     const secrets = [code, rawTok1, rawTok2, hash1, hash2, st.game.question.promptKey, st.game.question.promptWord]
     assertControlStateClean(
-      buildControlState({ settings: st.settings, packs, room }),
+      answerFor(room),
       { expectedStatus: 'playing', expectedGame: 'match', expectedCanSkip: false, expectedTurnPlayerId: null, secrets },
     )
     if (stageCheck === 'get-ready') {
@@ -630,13 +680,16 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
     }
   }
   assertControlStateClean(
-    buildControlState({ settings: room.getState().settings, packs, room }),
+    answerFor(room),
     { expectedStatus: 'results', expectedGame: 'match', expectedCanSkip: false, expectedTurnPlayerId: null, secrets: [code, rawTok1, hash1] },
   )
 
   // Draw and Guess: ready, draw-watch (with strokes), draw-guess, reveal, results.
   room.dispatch({ type: 'start-game', tokenHash: hash1, game: 'draw', packId: 'test-words', stage: room.getState().stageNumber }, time)
-  for (const [stageCheck, expectedCanSkip] of [['ready', false], ['draw-watch', true], ['draw-guess', true], ['reveal', false]]) {
+  // On the answer screen nobody is drawing any more.
+  for (const [stageCheck, expectedCanSkip, expectedTurnPlayerId] of [
+    ['ready', false, 'p1'], ['draw-watch', true, 'p1'], ['draw-guess', true, 'p1'], ['reveal', false, null],
+  ]) {
     const st = room.getState()
     assert.equal(st.game.stage, stageCheck)
     if (stageCheck === 'draw-watch') {
@@ -656,8 +709,8 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
       '456', '789',
     ]
     assertControlStateClean(
-      buildControlState({ settings: curSt.settings, packs, room }),
-      { expectedStatus: 'playing', expectedGame: 'draw', expectedCanSkip, expectedTurnPlayerId: 'p1', secrets },
+      answerFor(room),
+      { expectedStatus: 'playing', expectedGame: 'draw', expectedCanSkip, expectedTurnPlayerId, secrets },
     )
     if (stageCheck === 'ready') {
       time += DRAW_READY_MS
@@ -702,17 +755,19 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   const s0 = await controlRequest(sock, 'GET', '/state')
   assert.equal(s0.status, 200)
   assert.equal(s0.data.room, null)
-  assert.equal(s0.data.settings.game, 'match')
+  assert.equal(s0.data.v, 2)
+  assert.equal(s0.data.chosen, 'match')
+  const optionValue = (answer, key) => answer.data.options.find(row => row.key === key).value
 
-  const preSet = await controlRequest(sock, 'POST', '/set', { key: 'matchLength', value: 'short' })
+  const preSet = await controlRequest(sock, 'POST', '/set', { game: 'match', key: 'length', value: 'short' })
   assert.equal(preSet.status, 200)
-  assert.equal(preSet.data.settings.matchLength, 'short')
+  assert.equal(optionValue(preSet, 'length'), 'short')
 
   for (const [path, body] of [
-    ['/start', { stage: 1 }],
-    ['/skip', { stage: 1 }],
-    ['/remove', { playerId: 'p1', stage: 1 }],
-    ['/end', { stage: 1 }],
+    ['/start', { game: 'match', room: 'none', stage: 1 }],
+    ['/skip', { room: 'none', stage: 1 }],
+    ['/remove', { room: 'none', playerId: 'p1' }],
+    ['/end', { room: 'none' }],
   ]) {
     const r = await controlRequest(sock, 'POST', path, body)
     assert.equal(r.status, 409)
@@ -720,18 +775,23 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   }
 
   // Bad framing, extra keys, __proto__, unknown settings.
-  assert.equal((await controlRequest(sock, 'POST', '/set', { key: 'game', value: 'draw', extra: 1 })).status, 400)
-  assert.equal((await controlRequest(sock, 'POST', '/set', undefined, { rawBody: '{"__proto__":{"polluted":true},"key":"game","value":"draw"}' })).status, 400)
-  assert.equal((await controlRequest(sock, 'POST', '/set', { key: '__proto__', value: 'polluted' })).status, 409)
-  assert.deepEqual((await controlRequest(sock, 'POST', '/set', { key: 'pack', value: 'nope' })).data, { error: 'unknown-setting' })
+  const good = { game: 'match', key: 'length', value: 'long' }
+  assert.equal((await controlRequest(sock, 'POST', '/set', { ...good, extra: 1 })).status, 400)
+  assert.equal((await controlRequest(sock, 'POST', '/set', undefined, { rawBody: '{"__proto__":{"polluted":true},"game":"match","key":"length","value":"long"}' })).status, 400)
+  for (const bad of [{ key: '__proto__' }, { key: 'nope' }, { value: 'nope' }, { game: '__proto__' }]) {
+    const r = await controlRequest(sock, 'POST', '/set', { ...good, ...bad })
+    assert.deepEqual([r.status, r.data], [409, { error: 'unknown-setting' }])
+  }
+  assert.deepEqual((await controlRequest(sock, 'POST', '/choose', { game: 'chess' })).data, { error: 'unknown-setting' })
   assert.equal((await controlRequest(sock, 'GET', '/state?extra=1')).status, 400)
+  assert.equal((await controlRequest(sock, 'GET', '/state', {})).status, 400, 'a read has no body')
   assert.equal((await controlRequest(sock, 'POST', '/state', {})).status, 400)
+  assert.equal((await controlRequest(sock, 'GET', '/set')).status, 400)
   assert.equal((await controlRequest(sock, 'GET', '/unknown')).status, 400)
-  assert.equal((await controlRequest(sock, 'POST', '/start', { stage: '1' })).status, 400)
-  assert.equal((await controlRequest(sock, 'POST', '/set', undefined, { rawBody: JSON.stringify({ key: 'game', value: 'x'.repeat(CONTROL_MAX_REQUEST_BYTES) }) })).status, 400)
+  assert.equal((await controlRequest(sock, 'POST', '/set', undefined, { rawBody: JSON.stringify({ ...good, value: 'x'.repeat(CONTROL_MAX_REQUEST_BYTES) }) })).status, 400)
   assert.equal(({}).polluted, undefined)
 
-  // 2. Open TV session -> new room inherits pre-configured matchLength: 'short'!
+  // 2. Open TV session -> new room inherits the short Picture Match-Up!
   await daemon.waitFor(() => daemon.isConnected() && srv.tvLink.isConnected())
   const screenSend = makeHttpsClient(srv.screenPort, srv.screenOrigin)
   const guestSend = makeHttpsClient(srv.guestPort, srv.origin)
@@ -740,21 +800,27 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   const tv = await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_1)
   const s1 = await controlRequest(sock, 'GET', '/state')
   assert.equal(s1.status, 200)
-  assert.equal(s1.data.settings.matchLength, 'short')
+  assert.equal(optionValue(s1, 'length'), 'short')
+  assert.match(s1.data.room.id, /^[0-9a-f]{16}$/)
+  const roomId = s1.data.room.id
   assert.equal(s1.data.room.status, 'lobby')
-  assert.equal(srv.hub.getRoom().getState().settings.matchLength, 'short')
+  assert.equal(srv.hub.getRoom().getState().settings.options.match.length, 'short')
 
   // 3. Two settings changed at once from the TV and control socket: both land cleanly!
   const [tvSetRes, ctlSetRes] = await Promise.all([
-    tv.sendSignal('Set time relaxed'),
-    controlRequest(sock, 'POST', '/set', { key: 'drawLength', value: 'twice' }),
+    tv.sendSignal('Set match time relaxed'),
+    controlRequest(sock, 'POST', '/set', { game: 'draw', key: 'length', value: 'twice' }),
   ])
   assert.equal(tvSetRes.status, 200)
   assert.equal(ctlSetRes.status, 200)
-  const afterBoth = await controlRequest(sock, 'GET', '/state')
-  assert.equal(afterBoth.data.settings.time, 'relaxed')
-  assert.equal(afterBoth.data.settings.drawLength, 'twice')
-  assert.equal(afterBoth.data.settings.matchLength, 'short')
+  const both = srv.hub.getRoom().getState().settings
+  assert.deepEqual(both, {
+    chosen: 'match',
+    options: {
+      match: { pack: 'kids', length: 'short', time: 'relaxed' },
+      draw: { pack: 'kids', length: 'twice', time: 'normal' },
+    },
+  })
 
   // 4. Join 2 phones. Start at the exact same instant from TV, crown player, and control socket -> ONE game!
   const code = srv.hub.getRoom().getState().code
@@ -764,13 +830,13 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
 
   const lobbyStage = srv.hub.getRoom().getState().stageNumber
   const [tvStart, phoneStart, ctlStart] = await Promise.all([
-    tv.sendSignal(START_GAME_SIGNAL),
+    tv.sendSignal(START_SIGNAL),
     guestSend('/api/do', {
       method: 'POST',
       cookie: p1.cookie,
       body: { connection: p1.connection, type: 'start-game', game: 'match', packId: 'kids', stage: lobbyStage },
     }),
-    controlRequest(sock, 'POST', '/start', { stage: lobbyStage }),
+    controlRequest(sock, 'POST', '/start', { game: 'match', room: roomId, stage: lobbyStage }),
   ])
   assert.equal(tvStart.status, 200)
   assert.equal(srv.hub.getRoom().getState().status, 'playing')
@@ -781,23 +847,20 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   if (phoneStart.status !== 200) assert.equal(phoneStart.status, 409)
   if (ctlStart.status !== 200) assert.equal(ctlStart.status, 409)
 
-  // 5. Late remove and late end with old lobbyStage are refused (stage-changed), game untouched.
-  const lateRm = await controlRequest(sock, 'POST', '/remove', { playerId: 'p2', stage: lobbyStage })
-  assert.equal(lateRm.status, 409)
-  assert.deepEqual(lateRm.data, { error: 'stage-changed' })
-  const lateEnd = await controlRequest(sock, 'POST', '/end', { stage: lobbyStage })
-  assert.equal(lateEnd.status, 409)
-  assert.deepEqual(lateEnd.data, { error: 'stage-changed' })
+  // 5. A late start is refused, and so is anything about another room.
+  const lateStart = await controlRequest(sock, 'POST', '/start', { game: 'match', room: roomId, stage: lobbyStage })
+  assert.deepEqual([lateStart.status, lateStart.data], [409, { error: 'stage-changed' }])
+  const otherRoom = await controlRequest(sock, 'POST', '/end', { room: 'f'.repeat(16) })
+  assert.deepEqual([otherRoom.status, otherRoom.data], [409, { error: 'stage-changed' }])
   assert.equal(srv.hub.getRoom().getState().players.length, 2)
   assert.equal(srv.hub.getRoom().getState().status, 'playing')
 
-  // 6. Valid POST /remove removes p2; valid POST /end closes room and sends `finish` to daemon (like TV End game).
-  const curStage = srv.hub.getRoom().getState().stageNumber
-  const rmOk = await controlRequest(sock, 'POST', '/remove', { playerId: 'p2', stage: curStage })
+  // 6. Remove removes p2, and End closes the room and sends `finish` to the daemon (like the TV's End game).
+  const rmOk = await controlRequest(sock, 'POST', '/remove', { room: roomId, playerId: 'p2' })
   assert.equal(rmOk.status, 200)
   assert.equal(rmOk.data.room.players.length, 1)
 
-  const endOk = await controlRequest(sock, 'POST', '/end', { stage: srv.hub.getRoom().getState().stageNumber })
+  const endOk = await controlRequest(sock, 'POST', '/end', { room: roomId })
   assert.equal(endOk.status, 200)
   assert.equal(endOk.data.room, null)
   await daemon.waitFor(() => daemon.received.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
@@ -807,13 +870,8 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   daemon.send({ type: 'gone', attempt: ATTEMPT_1 })
   await delay(20)
   await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_2)
-  assert.deepEqual(srv.hub.getRoom().getState().settings, {
-    game: 'match',
-    pack: 'kids',
-    matchLength: 'short',
-    drawLength: 'twice',
-    time: 'relaxed',
-  })
+  assert.deepEqual(srv.hub.getRoom().getState().settings, both)
+  assert.notEqual(srv.hub.getRoom().getState().id, roomId, 'every room has its own id')
 
   // 8. Restarting the server resets settings to defaults.
   await srv.close()
@@ -831,13 +889,8 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   }, { publicDir, screenDir, allowedPeer: () => true, watchIntervalMs: 0, socketReconnectMs: 50 })
   t.after(() => srv2.close())
   const freshState = await controlRequest(srv2.controlSocket, 'GET', '/state')
-  assert.deepEqual(freshState.data.settings, {
-    game: 'match',
-    pack: 'kids',
-    matchLength: 'normal',
-    drawLength: 'once',
-    time: 'normal',
-  })
+  assert.equal(optionValue(freshState, 'length'), 'normal')
+  assert.deepEqual(srv2.getSettings(), defaultSettings(createGames({ packs: content.packsById })))
 })
 
 test('control socket limits: max 4 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {
@@ -933,9 +986,10 @@ test('control socket limits: max 4 connections, 1 request per connection, 2 s ti
   const tinyLink = await startControlLink({
     controlDir: tinyDir,
     hub: srv.hub,
-    packs: content.packs,
+    games: createGames({ packs: content.packsById }),
+    packs: content.packsById,
     getSettings: () => srv.getSettings(),
-    setSetting: () => ({ ok: true }),
+    changeSetting: () => ({ ok: true }),
     maxResponseBytes: 32,
   })
   t.after(() => tinyLink.close())
@@ -945,91 +999,206 @@ test('control socket limits: max 4 connections, 1 request per connection, 2 s ti
 })
 
 test('control socket POST /skip: skips active drawing turn, refuses not-now and late skip leaving next turn untouched', async t => {
-  let now = 50_000
-  const packs = [makeKidsPack(), makeWordsPack()]
-  let settings = { game: 'draw', pack: 'test-kids', matchLength: 'normal', drawLength: 'once', time: 'normal' }
-  const room = createRoom({ now, random: mulberry32(314), packs, settings })
-  const hub = createRoomHub({
-    room,
-    now: () => now,
-    random: mulberry32(315),
-    autoTimer: false,
-    onSettingsChanged: next => { settings = { ...next } },
-  })
-  t.after(() => hub.destroy())
+  const { call, state, wait } = await openLink(t, { players: 2, settings: { chosen: 'draw' } })
+  const room = 'room-1'
 
-  const dir = makeControlDir()
-  const link = await startControlLink({
-    controlDir: dir,
-    hub,
-    packs,
-    getSettings: () => ({ ...settings }),
-    setSetting: (k, v) => hub.dispatch({ type: 'set-up', key: k, value: v }),
-  })
-  t.after(() => link.close())
+  // In the lobby there is nothing to skip.
+  const skipLobby = await call('/skip', { room, stage: state().stageNumber })
+  assert.deepEqual([skipLobby.status, skipLobby.data], [409, { error: 'not-now' }])
 
-  const code = room.getState().code
-  hub.join(hashToken('tok-1'), code, 'avatar-01')
-  hub.join(hashToken('tok-2'), code, 'avatar-02')
-
-  // In lobby: POST /skip returns 409 not-now.
-  const skipLobby = await controlRequest(link.socketPath, 'POST', '/skip', { stage: room.getState().stageNumber })
-  assert.equal(skipLobby.status, 409)
-  assert.deepEqual(skipLobby.data, { error: 'not-now' })
-
-  // Start Draw and Guess via POST /start.
-  const started = await controlRequest(link.socketPath, 'POST', '/start', { stage: room.getState().stageNumber })
+  const started = await call('/start', { game: 'draw', room, stage: state().stageNumber })
   assert.equal(started.status, 200)
   assert.equal(started.data.room.game, 'draw')
   assert.equal(started.data.room.canSkip, false)
   assert.equal(started.data.room.turnPlayerId, 'p1')
 
-  // Advance to turn 1 draw-watch -> canSkip becomes true.
-  now += DRAW_READY_MS
-  const sWatch = await controlRequest(link.socketPath, 'GET', '/state')
-  assert.equal(sWatch.status, 200)
+  // Drawing: canSkip becomes true.
+  wait(DRAW_READY_MS)
+  const sWatch = await call('/state')
   assert.equal(sWatch.data.room.canSkip, true)
   const turn1Stage = sWatch.data.room.stage
 
-  // Valid POST /skip skips turn 1 to reveal.
-  const skipped = await controlRequest(link.socketPath, 'POST', '/skip', { stage: turn1Stage })
+  // Skip goes to the answer, where nobody is drawing any more.
+  const skipped = await call('/skip', { room, stage: turn1Stage })
   assert.equal(skipped.status, 200)
   assert.equal(skipped.data.room.canSkip, false)
-  assert.equal(room.getState().game.stage, 'reveal')
+  assert.equal(skipped.data.room.turnPlayerId, null)
+  assert.equal(state().game.stage, 'reveal')
 
-  // Advance to turn 2 draw-watch (p2 drawing).
-  now += DRAW_REVEAL_MS + DRAW_READY_MS
-  const sTurn2 = await controlRequest(link.socketPath, 'GET', '/state')
+  wait(DRAW_REVEAL_MS + DRAW_READY_MS)
+  const sTurn2 = await call('/state')
   assert.equal(sTurn2.data.room.turnPlayerId, 'p2')
   assert.equal(sTurn2.data.room.canSkip, true)
 
-  // Late POST /skip with turn 1 stage is refused (stage-changed) and leaves turn 2 untouched!
-  const lateSkip = await controlRequest(link.socketPath, 'POST', '/skip', { stage: turn1Stage })
-  assert.equal(lateSkip.status, 409)
-  assert.deepEqual(lateSkip.data, { error: 'stage-changed' })
-  assert.equal(room.getState().game.stage, 'draw-watch')
-  assert.equal(room.getState().game.turn.drawerId, 'p2')
+  // A late Skip for turn 1 leaves turn 2 alone.
+  const lateSkip = await call('/skip', { room, stage: turn1Stage })
+  assert.deepEqual([lateSkip.status, lateSkip.data], [409, { error: 'stage-changed' }])
+  assert.equal(state().game.stage, 'draw-watch')
+  assert.equal(state().game.turn.drawerId, 'p2')
 
-  // The drawer is removed: the reveal still runs, but nobody who's gone is named.
-  const gone = await controlRequest(link.socketPath, 'POST', '/remove', { playerId: 'p2', stage: sTurn2.data.room.stage })
+  // The drawer is removed: the answer still shows, but nobody is drawing.
+  const gone = await call('/remove', { room, playerId: 'p2' })
   assert.equal(gone.status, 200)
   assert.equal(gone.data.room.turnPlayerId, null)
 })
 
-test('control socket: a 400 never changes anything, only the first request on a connection counts, and starting leaves the umask alone', async t => {
-  const packs = [makeKidsPack(), makeWordsPack()]
-  let settings = { game: 'match', pack: 'test-kids', matchLength: 'normal', drawLength: 'once', time: 'normal' }
-  const now = 50_000
-  const room = createRoom({ now, random: mulberry32(1), packs, settings })
-  const hub = createRoomHub({
-    room, now: () => now, random: mulberry32(2), autoTimer: false,
-    onSettingsChanged: next => { settings = { ...next } },
+test('control socket: every write takes exactly its own fields of the right kind', async t => {
+  const { call, state } = await openLink(t, { players: 1 })
+  const before = state()
+  const writes = {
+    '/choose': { game: 'draw' },
+    '/set': { game: 'match', key: 'length', value: 'long' },
+    '/start': { game: 'match', room: 'room-1', stage: 1 },
+    '/skip': { room: 'room-1', stage: 1 },
+    '/remove': { room: 'room-1', playerId: 'p1' },
+    '/end': { room: 'room-1' },
+  }
+  for (const [path, body] of Object.entries(writes)) {
+    for (const key of Object.keys(body)) {
+      const { [key]: _, ...missing } = body
+      const wrong = { ...body, [key]: key === 'stage' ? '1' : 1 }
+      const empty = { ...body, [key]: key === 'stage' ? 1.5 : '' }
+      for (const bad of [missing, wrong, empty]) {
+        assert.equal((await call(path, bad)).status, 400, `${path} ${JSON.stringify(bad)}`)
+      }
+    }
+    assert.equal((await call(path, { ...body, stage: 1, extra: 1 })).status, 400, path)
+  }
+  // The fields of version 1.
+  assert.equal((await call('/remove', { playerId: 'p1', stage: 1 })).status, 400)
+  assert.equal((await call('/end', { stage: 1 })).status, 400)
+  assert.equal((await call('/set', { key: 'game', value: 'draw' })).status, 400)
+  assert.deepEqual(state(), before)
+})
+
+test('control socket: Remove and End work in every stage of both games, and never reach the next room', async t => {
+  const stages = {
+    match: ['lobby', 'get-ready', 'question', 'reveal', 'results'],
+    draw: ['lobby', 'ready', 'draw-watch', 'draw-guess', 'reveal', 'results'],
+  }
+  for (const [game, names] of Object.entries(stages)) {
+    for (const [i, name] of names.entries()) {
+      const { call, hub, seat, state, room, newRoom } = await openLink(t, { players: 3, settings: { chosen: game } })
+      const nameNow = () => state().game?.stage ?? state().status
+      if (i > 0) assert.equal((await call('/start', { game, room: 'room-1', stage: 1 })).status, 200)
+      while (nameNow() !== name) {
+        assert.notEqual(state().status, name === 'results' ? 'closed' : 'results', `${game} never got to ${name}`)
+        room().tick(room().nextDeadline())
+      }
+
+      const remove = { room: 'room-1', playerId: 'p3' }
+      const removed = await call('/remove', remove)
+      assert.equal(removed.status, 200, `${game} ${name}`)
+      assert.deepEqual(removed.data.room.players.map(p => p.id), ['p1', 'p2'])
+      assert.equal((await call('/end', { room: 'room-1' })).status, 200, `${game} ${name}`)
+      assert.equal(state().status, 'closed')
+
+      // The next room has someone in the same seat. The same two, sent again, change nothing in it.
+      newRoom('room-2')
+      for (let i = 1; i <= 3; i++) seat(i)
+      const before = state()
+      for (const [path, body] of [['/remove', remove], ['/end', { room: 'room-1' }]]) {
+        const late = await call(path, body)
+        assert.deepEqual([late.status, late.data], [409, { error: 'stage-changed' }])
+      }
+      assert.deepEqual(state(), before)
+      hub.destroy()
+    }
+  }
+})
+
+test('control socket: a change is for the game it names, and Start for the game that is still chosen', async t => {
+  const { call, state } = await openLink(t, { players: 2 })
+  // Someone else picks another game before a slow tap on this one's settings arrives.
+  assert.equal((await call('/choose', { game: 'draw' })).data.chosen, 'draw')
+  const slow = await call('/set', { game: 'match', key: 'length', value: 'long' })
+  assert.equal(slow.status, 200)
+  assert.equal(slow.data.chosen, 'draw')
+  assert.deepEqual(slow.data.options.map(row => [row.key, row.value]), [['pack', 'test-kids'], ['length', 'once'], ['time', 'normal']])
+  assert.equal(state().settings.options.match.length, 'long')
+
+  const before = state()
+  const start = await call('/start', { game: 'match', room: 'room-1', stage: 1 })
+  assert.deepEqual([start.status, start.data], [409, { error: 'game-changed' }])
+  assert.deepEqual(state(), before)
+})
+
+const sample = await loadModule(join(SAMPLES_DIR, 'sample-secret'), 'sample-secret')
+
+test('control socket: says what a game needs, and answers when a game is broken', async t => {
+  const needing = need => ({ ...sample, manifest: { ...sample.manifest, id: `needs-${need}`, needs: [need] } })
+  const broken = { ...sample, manifest: { ...sample.manifest, id: 'broken' }, rules: { ...sample.rules, skip() { throw new Error('no') } } }
+  const problems = []
+  const { call, state } = await openLink(t, {
+    players: 5,
+    packs: [makeKidsPack()],
+    modules: [needing('photos'), needing('words'), broken],
+    onProblem: id => problems.push(id),
   })
+  const { games } = (await call('/state')).data
+  assert.deepEqual(games.map(({ id, ok, why }) => [id, ok, why]), [
+    ['match', true, null], ['draw', true, null], ['needs-photos', false, 'photos'], ['needs-words', false, 'words'], ['broken', true, null],
+  ])
+  for (const id of ['needs-photos', 'needs-words']) {
+    await call('/choose', { game: id })
+    assert.deepEqual((await call('/start', { game: id, room: 'room-1', stage: 1 })).data, { error: id })
+  }
+  assert.equal(state().status, 'lobby')
+
+  await call('/choose', { game: 'broken' })
+  const started = await call('/start', { game: 'broken', room: 'room-1', stage: 1 })
+  assert.equal(started.status, 200)
+  assert.equal(started.data.room.canSkip, false)
+  assert.equal((await call('/state')).data.room.status, 'results')
+  assert.deepEqual(problems, ['broken'])
+})
+
+test('the largest answer, TV view and phone view there can be', () => {
+  const wide = '\u{1F965}'
+  const values = Array.from({ length: 4 }, (_, i) => ({ value: `${'v'.repeat(14)}-${i}`, label: wide.repeat(20) }))
+  const options = [1, 2, 3].map(i => ({ key: `${'k'.repeat(14)}-${i}`, label: wide.repeat(20), value: values[3].value, values }))
+  const modules = Array.from({ length: 10 }, (_, i) => ({
+    ...sample,
+    manifest: { ...sample.manifest, id: `${'g'.repeat(18)}-${i}`, title: wide.repeat(24), needs: ['photos'], options },
+  }))
+  const room = createRoom({
+    now: 0, id: 'f'.repeat(16), random: mulberry32(5), packs: [makeKidsPack(), makeWordsPack()], modules,
+  })
+  const { code } = room.getState()
+  for (let i = 1; i <= 8; i++) {
+    assert.equal(room.dispatch({ type: 'join', code, tokenHash: `t${i}`, avatar: `avatar-0${i}`, little: true }, 0).ok, true)
+    assert.equal(room.dispatch({ type: 'set-name', tokenHash: `t${i}`, name: '\u{20000}'.repeat(12) }, 0).ok, true)
+  }
+  room.dispatch({ type: 'choose', game: modules[0].manifest.id }, 0)
+  const size = value => Buffer.byteLength(JSON.stringify(value), 'utf8')
+  assert.equal(CONTROL_MAX_RESPONSE_BYTES, 8 * 1024)
+  const sizes = () => ({
+    answer: size(answerFor(room)),
+    tv: size(room.view({ role: 'tv' })),
+    phone: size(room.view({ role: 'player', tokenHash: 't1' })),
+  })
+  const lobby = sizes()
+  room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', stage: 1 }, 0)
+  while (room.getState().status === 'playing') room.tick(room.nextDeadline())
+  room.dispatch({ type: 'choose', game: modules[0].manifest.id }, room.getState().lastNow)
+  const results = sizes()
+  for (const { answer, tv, phone } of [lobby, results]) {
+    assert.ok(answer < 7 * 1024, `the answer is ${answer} bytes`)
+    assert.ok(tv < 8 * 1024, `the TV's view is ${tv} bytes`)
+    assert.ok(phone < 8 * 1024, `the phone's view is ${phone} bytes`)
+  }
+})
+
+test('control socket: a 400 never changes anything, only the first request on a connection counts, and starting leaves the umask alone', async t => {
+  const now = 50_000
+  const room = createRoom({ now, random: mulberry32(1), packs: [makeKidsPack(), makeWordsPack()] })
+  const hub = createRoomHub({ room, now: () => now, random: mulberry32(2), autoTimer: false })
   t.after(() => hub.destroy())
+  const settings = () => room.getState().settings
   const options = {
-    controlDir: makeControlDir(), hub, packs,
-    getSettings: () => ({ ...settings }),
-    setSetting: (key, value) => hub.dispatch({ type: 'set-up', key, value }),
+    controlDir: makeControlDir(), hub, games: room.getState().games, packs: room.getState().packs,
+    getSettings: settings,
+    changeSetting: change(hub),
   }
   const mask = process.umask()
   const starting = startControlLink(options)
@@ -1052,14 +1221,14 @@ test('control socket: a 400 never changes anything, only the first request on a 
     socket.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
     socket.on('error', reject)
   })
-  const set = (key, value) => {
-    const body = JSON.stringify({ key, value })
-    return `POST /set HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`
+  const post = (path, fields) => {
+    const body = JSON.stringify(fields)
+    return `POST ${path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`
   }
-  const before = { ...settings }
-  assert.match(await raw(set('game', 'draw') + 'GARBAGE\r\n\r\n'), /^HTTP\/1\.1 400/)
-  assert.deepEqual(settings, before)
+  const before = settings()
+  assert.match(await raw(post('/choose', { game: 'draw' }) + 'GARBAGE\r\n\r\n'), /^HTTP\/1\.1 400/)
+  assert.deepEqual(settings(), before)
 
-  await raw(set('time', 'relaxed') + set('game', 'draw'))
-  assert.equal(settings.game, 'match', 'a second request on the same connection never counts')
+  await raw(post('/set', { game: 'match', key: 'time', value: 'relaxed' }) + post('/choose', { game: 'draw' }))
+  assert.equal(settings().chosen, 'match', 'a second request on the same connection never counts')
 })

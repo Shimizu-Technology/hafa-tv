@@ -1566,7 +1566,6 @@
 
     const panel = el('div', 'disclosure-panel')
     const packs = view.packs || []
-    const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
 
     panel.appendChild(el('p', 'section-label', 'Draw and Guess'))
     for (const pack of packs) {
@@ -1584,7 +1583,8 @@
       panel.appendChild(btn)
     }
 
-    const otherPacks = packs.filter(p => !kidsPack || p.id !== kidsPack.id)
+    // The big button plays the pack Picture Match-Up is set to, so the others are here.
+    const otherPacks = packs.filter(p => p.id !== view.setup.packs.match)
     if (otherPacks.length > 0) {
       panel.appendChild(el('p', 'section-label', 'Picture Match-Up'))
       for (const pack of otherPacks) {
@@ -1738,12 +1738,9 @@
 
     const you = view.you || {}
     if (you.isHost) {
-      const packs = view.packs || []
-      const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
-
       const heroBtn = el('button', 'kids-hero-btn')
       heroBtn.type = 'button'
-      heroBtn.disabled = !view.canStartMatch || !kidsPack
+      heroBtn.disabled = !view.canStartMatch
       heroBtn.setAttribute('aria-label', 'Play Picture Match-Up')
 
       const artWrap = el('span', 'kids-hero-art')
@@ -1757,9 +1754,8 @@
       heroBtn.appendChild(playIcon)
 
       heroBtn.addEventListener('click', () => {
-        if (!kidsPack) return
         const stage = state.view ? state.view.stageNumber : view.stageNumber
-        sendDo({ type: 'start-game', game: 'match', packId: kidsPack.id, stage })
+        sendDo({ type: 'start-game', game: 'match', stage })
       })
       shell.dynamicSlot.appendChild(heroBtn)
 
@@ -2220,18 +2216,12 @@
 
     const again = ((view.setup && view.setup.games) || []).find(game => game.id === view.game && !OLDER_GAMES.includes(game.id))
     if (you.isHost) {
-      const packs = view.packs || []
-      const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
       let replayGame = view.game || 'match'
-      let replayPackId = view.packId || (kidsPack && kidsPack.id)
-      if (replayGame === 'draw' && !view.canStartDraw) {
-        replayGame = 'match'
-        replayPackId = kidsPack && kidsPack.id
-      }
+      if (replayGame === 'draw' && !view.canStartDraw) replayGame = 'match'
 
       const replayBtn = el('button', 'kids-hero-btn kids-hero-btn-replay')
       replayBtn.type = 'button'
-      replayBtn.disabled = again ? !again.ok : !view.canStartMatch || !replayPackId
+      replayBtn.disabled = again ? !again.ok : !view.canStartMatch
       replayBtn.setAttribute('aria-label', 'Play again')
       const iconWrap = el('span', 'kids-hero-play')
       iconWrap.appendChild(makeReplayArrowSvg())
@@ -2239,9 +2229,7 @@
       replayBtn.appendChild(el('span', 'kids-hero-label', 'Play again'))
       replayBtn.addEventListener('click', () => {
         const stage = state.view ? state.view.stageNumber : view.stageNumber
-        if (again) return sendDo({ type: 'start-game', game: again.id, stage })
-        if (!replayPackId) return
-        sendDo({ type: 'start-game', game: replayGame, packId: replayPackId, stage })
+        sendDo({ type: 'start-game', game: again ? again.id : replayGame, stage })
       })
       card.appendChild(replayBtn)
     } else {

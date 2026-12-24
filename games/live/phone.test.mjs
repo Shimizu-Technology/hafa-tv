@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { startFixtureServer } from '../fixture-server.mjs'
 import { SAMPLES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
@@ -158,6 +159,7 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
     out.turnedBack = await last() // The centre came along: 30 px back from full right is half.
     fire(pad, 'pointerdown', 2, 300, 600)
     fire(pad, 'pointermove', 2, 300, 540)
+    fire(pad, 'pointermove', 1, 291, 690)
     out.second = await last()
     fire(pad, 'pointerup', 2, 300, 540)
     fire(pad, 'pointermove', 1, 200, 700)
@@ -173,9 +175,10 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
     fire(pad, 'pointermove', 1, 100, 760)
     out.afterTurn = await last()
 
-    fire(pad, 'pointerdown', 1, 200, 600) // The end of the touch before never came.
-    fire(pad, 'pointermove', 1, 140, 600)
-    fire(pad, 'pointercancel', 1, 140, 600)
+    const lost = { isPrimary: true } // The end of the touch before never came, and this one has a new number.
+    fire(pad, 'pointerdown', 7, 200, 600, lost)
+    fire(pad, 'pointermove', 7, 140, 600, lost)
+    fire(pad, 'pointercancel', 7, 140, 600, lost)
     out.cancelled = await last()
 
     fire(pad, 'pointerdown', 1, 200, 600)
@@ -209,4 +212,54 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
     both: [-100, 0, 1], call: [null, null, 2], noScroll: true, stopped: [null, null, 2], clean: 0, buzzed: true,
     slideRight: [100, 0, 2], slideMiddle: [0, 0, 2],
   })
+})
+
+test('the real phone page: a thumb on Dots steers, an answer that hangs is given up after 400 ms, and Skip lets go', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await page.until(`document.querySelector('.avatar-tile')`)
+  await page.run(`document.querySelector('.avatar-tile').click()`)
+  await page.until(`document.body.innerText.includes('Leave')`)
+  const { players: [{ tokenHash }], stageNumber } = server.getRoom().getState()
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: stageNumber }).ok)
+  await page.until(`document.querySelector('.dots-pad')`)
+  const live = () => server.getRoom().getState().game?.state.step === 'play'
+  for (let i = 0; i < 100 && !live(); i++) await delay(100)
+
+  const heard = []
+  const { input } = server.hub
+  server.hub.input = (...args) => { const reply = input(...args); heard.push({ ...args[2], ok: reply.ok }); return reply }
+  const touch = (type, ...at) => page.send('Input.dispatchTouchEvent', { type, touchPoints: at })
+  await touch('touchStart', { x: 195, y: 500 })
+  await touch('touchMove', { x: 255, y: 500 })
+  await delay(600)
+  assert.ok(heard.some(({ ok, x }) => ok && x === 100), JSON.stringify(heard))
+  assert.equal(await page.run('scrollY'), 0)
+
+  await page.run(`(() => {
+    const real = fetch
+    window.hung = []
+    window.fetch = (url, options) => (url !== '/api/input' ? real(url, options) : new Promise((_, stop) => {
+      const began = performance.now()
+      options.signal.addEventListener('abort', () => { hung.push(performance.now() - began); stop(new Error('gave up')) })
+    }))
+    window.back = () => { window.fetch = real }
+  })()`)
+  await delay(1_500)
+  const hung = await page.run('hung')
+  assert.ok(hung.length >= 2 && hung.every(ms => ms > 380 && ms < 900), `gave up after ${hung}`)
+
+  await page.run('back()')
+  await touch('touchMove', { x: 135, y: 500 })
+  await delay(900)
+  assert.deepEqual([heard.at(-1).x, heard.at(-1).ok], [-100, true])
+  assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
+  await page.until(`!document.querySelector('.dots-pad')`)
+  await delay(300)
+  const { length } = heard
+  await delay(700)
+  assert.equal(heard.length, length, 'nothing more after the panel went')
 })
