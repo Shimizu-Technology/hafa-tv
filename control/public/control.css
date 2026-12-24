@@ -672,7 +672,7 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 .games-player-row > .games-player-info { flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; display: grid; gap: 2px; }
 .games-player-info .details { overflow-wrap: break-word; }
 .games-player-name { overflow-wrap: anywhere; }
-.games-player-right { flex: none; gap: 8px; margin-left: auto; }
+.games-player-right { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .games-score { font-weight: 750; font-variant-numeric: tabular-nums; color: var(--accent); }
 .games-owner { margin-top: 14px; }
 .games-owner button { flex: 1 1 8rem; min-height: 48px; }

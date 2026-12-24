@@ -191,6 +191,10 @@ export function createButtonGuard({ main, onObserve } = {}) {
   }
   const onBodyKeyUp = event => endKeyPress(event)
   const onResize = () => syncAll(performance.now())
+  // A pinned button leaves the edge of the screen at the end of the page. Notice it then, not at the next tap.
+  const onScroll = () => {
+    for (const [el, rec] of records) if (rec.pinned) syncRecord(el, rec, performance.now())
+  }
 
   document.body?.addEventListener?.('pointerdown', onBodyPointerDown, true)
   document.body?.addEventListener?.('pointerup', onBodyPointerUp, true)
@@ -198,6 +202,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
   document.body?.addEventListener?.('keydown', onBodyKeyDown, true)
   document.body?.addEventListener?.('keyup', onBodyKeyUp, true)
   window?.addEventListener?.('resize', onResize)
+  window?.addEventListener?.('scroll', onScroll, { passive: true })
   if (typeof ResizeObserver === 'function' && main) {
     resizeObserver = new ResizeObserver(() => {
       syncAll(performance.now())
@@ -291,6 +296,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
       document.body?.removeEventListener?.('keydown', onBodyKeyDown, true)
       document.body?.removeEventListener?.('keyup', onBodyKeyUp, true)
       window?.removeEventListener?.('resize', onResize)
+      window?.removeEventListener?.('scroll', onScroll)
       records.clear()
       activePress = null
       pointerHeld = 0

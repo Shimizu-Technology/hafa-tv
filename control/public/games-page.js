@@ -917,7 +917,7 @@ export function gamesScreen({
     const game = games.find(item => item.id === chosen)
     const here = room.players.filter(player => player.connected).length
     if (!canChoose(game)) return { text, hint: game.title + ' ' + shortReason(game).toLowerCase() + '.' }
-    if (!here) return { text, hint: 'Scan the code to join first.' }
+    if (!here) return { text, hint: room.players.length ? 'Everyone is away. Open the game on a phone again.' : 'Scan the code to join first.' }
     if (here < room.needed) return { text, hint: game.title + ' needs ' + players(room.needed) + '.' }
     return { text, off: view.actionBusy }
   }

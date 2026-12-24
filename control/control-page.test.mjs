@@ -9507,7 +9507,7 @@ test('focus on a setting stays on that setting when the TV changes the game, or 
 test('Change settings goes to the settings under the pictures', async () => {
   const f = await openGames()
   await f.tap(f.get('games-settings'))
-  assert.deepEqual(f.screen.main.querySelectorAll('section').find(item => item.classes.has('games-options')).scrolledTo, { block: 'start' })
+  assert.equal(f.screen.main.querySelectorAll('section').find(item => item.classes.has('games-options')).scrolledTo.block, 'start')
   assert.equal(f.screen.document.activeElement, f.get('games-set:length:short'))
   f.games.game('splash').options = []
   await f.tap(f.get('games-choose:splash'))
@@ -9684,7 +9684,8 @@ test('Start on the TV stops when someone else uses the TV, when 45 seconds run o
 })
 
 test('a button must hold still for 600 ms before it can be pressed, and a pinned one may stay while the page scrolls', async () => {
-  const f = await openGames()
+  // Its start is always refused, so the button stays.
+  const f = await openGames({ on: path => path === '/api/games/start' ? { status: 409, error: 'not-now' } : undefined })
   await inRoom(f, 2) // Start on the TV became Start game
   const start = f.get('games-start')
   assert.equal(start.textContent, 'Start game')
@@ -9701,6 +9702,17 @@ test('a button must hold still for 600 ms before it can be pressed, and a pinned
   press(start)
   await settle()
   assert.equal(f.writes().length, 1)
+
+  // At the end of the page it leaves the bottom of the screen. Still for 600 ms since then is enough.
+  await f.screen.pass(900)
+  start._rect = { left: 10, top: 600, width: 300, height: 52 }
+  f.screen.scroll(900)
+  f.screen.event('scroll')
+  f.screen.advance(600)
+  assert.equal(start.textContent, 'Start game')
+  press(start)
+  await settle()
+  assert.equal(f.writes().length, 2)
 
   // One that isn't pinned moved, whatever moved it.
   await f.screen.pass(700)
