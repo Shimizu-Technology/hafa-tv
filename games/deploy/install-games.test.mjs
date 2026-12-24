@@ -143,7 +143,7 @@ describe('the installer, end to end', base, () => {
   test('finds out whether the server knows HAFA_GAMES_CONTROL, whatever else it prints', async t => {
     const mac = await installed(t, 'account', 'folders')
     const server = 'games/server.mjs'
-    mac.edit(server, text => 'process.stdout.write("loading")\n' + text.replace(/\n\/\/ one works$/, '\nconsole.log("loaded")$&'))
+    mac.edit(server, text => 'process.stdout.write("loading")\n' + text.replace(/\n\/\/ one works$/, '\nprocess.stdout.write("loaded")$&'))
     await does(mac, 'code', 'start')
     assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, mac.controlLink)
     // The words alone, in something else a server prints, don't count.
