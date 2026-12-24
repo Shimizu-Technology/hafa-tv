@@ -261,8 +261,11 @@ test('keeper can point the control name at another interface', t => {
 
 test('keeper leaves the control name alone while its interface has no address', t => {
   const f = fixture(t, { withControl: true })
-  f.run({ env: { HAFA_CONTROL_IFACE: 'en9' } })
-  assert.equal(readFileSync(join(f.root, 'updates'), 'utf8'), '')
+  // Both records need an update, so only the missing address can hold the control one back.
+  const { updates, log } = f.run({ proxied: true, controlProxied: true, env: { HAFA_CONTROL_IFACE: 'en9' } })
+  assert.match(updates, new RegExp(`-X PUT .*${host}`))
+  assert.doesNotMatch(updates, new RegExp(controlHost))
+  assert.match(log, /control: no private LAN address; leaving DNS unchanged/)
 })
 
 test('keeper isolates failures: launcher failing DNS or issuance never stops control host', t => {
