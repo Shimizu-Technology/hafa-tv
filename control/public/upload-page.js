@@ -563,6 +563,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   void recover(unsettled())
   return {
     add, wrapper, resume, render, sendingSlow,
+    choose() { if (!add.disabled) picker.click() },
     show(value) {
       visible = value
       updateVisibility()

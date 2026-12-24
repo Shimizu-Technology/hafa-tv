@@ -272,7 +272,7 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
 }
 
 export function tvScreen({
-  main, node, box, panel, button, api, sendOnce, notify, enterScreen, readDraft, saveDraft,
+  main, node, box, panel, button, api, sendOnce, notify, enterScreen, readDraft, saveDraft, awake,
   viewer, openModal, closeModal, untilBack, onAccessLost
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
@@ -535,13 +535,9 @@ export function tvScreen({
     scheduleMessageTimer()
   }
 
-  const heading = node('h1', 'TV')
-  const refreshButton = guardedButton('Refresh', 'tv-refresh', () => {
-    void refresh('manual')
-    void refreshTv('manual')
-  })
+  const heading = node('h1', 'Remote')
   const header = node('div', '', 'heading')
-  header.append(heading, refreshButton)
+  header.append(heading)
 
   const loading = node('p', 'Loading TV settings…')
   loading.role = 'status'
@@ -638,7 +634,7 @@ export function tvScreen({
     pauseSection = pauseButtons = resumeButton = resumeActions = pauseErrorLine = null
     setPauseMessage('')
     if (hadFocus) {
-      const target = (!returnButton.hidden && returnButton.isConnected) ? returnButton : refreshButton
+      const target = (!returnButton.hidden && returnButton.isConnected) ? returnButton : heading
       target.focus({ preventScroll: true })
     }
   }
@@ -674,7 +670,7 @@ export function tvScreen({
     const hadFocus = remote.element.contains(document.activeElement)
     remote.stop()
     remote = null
-    if (hadFocus) refreshButton.focus({ preventScroll: true })
+    if (hadFocus) heading.focus({ preventScroll: true })
   }
 
   function renderRemote(live) {
@@ -1429,7 +1425,7 @@ export function tvScreen({
       const hadFocus = tvAppsWrap.contains(document.activeElement)
       tvEmptyActions.hidden = false
       tvAppsWrap.hidden = true
-      if (hadFocus) refreshButton.focus({ preventScroll: true })
+      if (hadFocus) heading.focus({ preventScroll: true })
     } else {
       view.tv.everHadActions = true
       tvEmptyActions.hidden = true
@@ -1441,7 +1437,7 @@ export function tvScreen({
         const nodes = listedApps.map(app => tvAppButtons.get(app))
         tvAppButtonsGrid.replaceChildren(...nodes)
         if (focusedApp) {
-          const target = focusedApp.isConnected ? focusedApp : (nodes[0] ?? (hasReturn ? returnButton : refreshButton))
+          const target = focusedApp.isConnected ? focusedApp : (nodes[0] ?? (hasReturn ? returnButton : heading))
           target.focus({ preventScroll: true })
         }
       }
@@ -1451,7 +1447,7 @@ export function tvScreen({
         setAriaDisabled(control, disableActions)
       }
       if (!hasReturn && document.activeElement === returnButton) {
-        const target = listedApps.length ? tvAppButtons.get(listedApps[0]) : refreshButton
+        const target = listedApps.length ? tvAppButtons.get(listedApps[0]) : heading
         target.focus({ preventScroll: true })
       }
       returnButton.hidden = !hasReturn
@@ -1532,7 +1528,7 @@ export function tvScreen({
     if (!view.active) return
     view.tv.timer = setTimeout(() => {
       if (!view.active) return
-      if (document.visibilityState === 'visible') {
+      if (awake()) {
         renderTvPanel()
         void refreshTv('background')
       }
@@ -1989,7 +1985,7 @@ export function tvScreen({
     const interval = view.data?.published === false ? 1000 : 3000
     view.timer = setTimeout(() => {
       if (!view.active) return
-      if (document.visibilityState === 'visible') {
+      if (awake()) {
         render()
         void refresh('background')
       }
@@ -2010,6 +2006,8 @@ export function tvScreen({
 
   return {
     refresh() {
+      renderTvPanel() // What's known has grown old meanwhile.
+      render()
       void refresh('background')
       void refreshTv('background')
     },
@@ -2026,7 +2024,18 @@ export function tvScreen({
         discardQuestion({ closeDialog: true, fromHistory: true })
       }
     },
-    fallbackFocus: () => refreshButton,
+    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    // Nothing that was only asked goes on, and a held key lets go. What was sent stays sent.
+    onHide() {
+      remote?.release()
+      discardQuestion({ closeDialog: false, fromHistory: true })
+      if (!view.tv.asking) return
+      view.tv.epoch += 1
+      view.tv.asking = false
+      clearTvMessage()
+      renderTvPanel()
+    },
+    fallbackFocus: () => heading,
     stop() {
       view.active = false
       clearTimeout(view.timer)

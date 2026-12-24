@@ -43,7 +43,7 @@ export function accessSummary({ role, rights = [] }) {
 
 // What the person themselves reads when an owner has just changed it.
 export function accessChange(before, after) {
-  if (after.role === 'owner') return 'You’re an owner now. You can do everything, and invite and change people under Devices.'
+  if (after.role === 'owner') return 'You’re an owner now. You can do everything, and invite and change people under People.'
   const tv = person => can(person, 'tv') ? 2 : can(person, earlierTv) ? 1 : 0
   function between(from, to) {
     const found = switches.filter(right => right !== 'tv' && can(to, right) && !can(from, right)).map(right => words[right].does)
@@ -140,9 +140,9 @@ export function accessChooser({ node, button }, name, { onRole, onRight }) {
   }
 }
 
-// One person's own page under Devices. Each switch saves by itself as soon as it's tapped.
+// One person's own page under People. Each switch saves by itself as soon as it's tapped.
 export function personScreen({ node, panel, button, api, notify, isViewer, onBack, onRename, onRole, onRemove, onSaved, errorText }, person) {
-  const back = button('Back to Devices', onBack)
+  const back = button('Back to People', onBack)
   back.dataset.control = 'person-back'
   const heading = node('h1')
   const seen = node('p', '', 'details')
@@ -174,7 +174,7 @@ export function personScreen({ node, panel, button, api, notify, isViewer, onBac
   const others = node('div', '', 'actions')
   others.append(rename, remove)
   // In view wherever the page is scrolled to, and nothing moves when it appears.
-  const message = node('div', '', 'photo-message person-message')
+  const message = node('div', '', 'person-message')
   message.append(line, undo)
   const element = node('div', '', 'stack person')
   element.append(back, title, panel(node('h2', 'What they can do'), chooser.element), others, message)

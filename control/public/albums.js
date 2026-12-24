@@ -75,8 +75,8 @@ function albumBuildBatches(toAdd, toRemove) {
 }
 
 export function albumsScreen({
-  main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, onAccessLost, openModal, closeModal, setDialogBusy,
+  main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft, isShown, awake,
+  viewer, onAccessLost, openModal, closeModal, setDialogBusy, photoSections, tell,
   formatAlbumNames, confirmEmptyTv
 }) {
   const draftPrefix = 'albums:' + viewer.id + ':'
@@ -177,10 +177,8 @@ export function albumsScreen({
   }
 
   const heading = node('h1', 'Albums')
-  const refreshButton = button('Refresh', () => void refresh('manual'))
-  refreshButton.dataset.control = 'albums-refresh'
   const header = node('div', '', 'heading')
-  header.append(heading, refreshButton)
+  header.append(heading)
 
   const loading = node('p', 'Loading albums…')
   loading.role = 'status'
@@ -507,10 +505,15 @@ export function albumsScreen({
       view.detailErrors.delete(view.albumId)
       view.albumId = null
       view.picking = false
-      history.replaceState(null, '', '/albums')
+      setAddress(null, '/albums')
       notify('That album is no longer there.')
     }
     return true
+  }
+
+  // A slow answer can come once another screen shows, and then the address is that one's.
+  function setAddress(state, address) {
+    if (isShown()) history.replaceState(state, '', address)
   }
 
   function saveOverviewScroll() {
@@ -535,6 +538,7 @@ export function albumsScreen({
       const fresh = await api('/api/photos')
       if (!view.active) return { ok: false, stopped: true }
       if (view.sequence !== seq) return { ok: false, stale: true }
+      tell({ list: fresh, failed: null })
       if (!applyLibraryData(fresh)) return { ok: false, stopped: true }
       return { ok: true }
     } catch (error) {
@@ -1002,7 +1006,7 @@ export function albumsScreen({
       if (view.albumId === album.id) {
         view.albumId = null
         view.picking = false
-        history.replaceState(null, '', '/albums')
+        setAddress(null, '/albums')
       }
       notify('Album removed.')
       render()
@@ -1197,13 +1201,13 @@ export function albumsScreen({
     if (!view.albumId) return
     view.lastOpenedAlbumId = view.albumId
     view.restoreOverviewScroll = true
-    if (history.state?.album === view.albumId && !view.picking) {
+    if (isShown() && history.state?.album === view.albumId && !view.picking) {
       history.back()
       return
     }
     view.albumId = null
     view.picking = false
-    history.replaceState(null, '', '/albums')
+    setAddress(null, '/albums')
     render(true)
   }
 
@@ -1224,12 +1228,12 @@ export function albumsScreen({
     }
     if (!view.picking || view.albumId !== forAlbumId) return
     view.picking = false
-    if (history.state?.pick) {
+    if (isShown() && history.state?.pick) {
       history.back()
       return
     }
-    if (view.albumId) history.replaceState({ album: view.albumId }, '', '/albums#album=' + view.albumId)
-    else history.replaceState(null, '', '/albums')
+    if (view.albumId) setAddress({ album: view.albumId }, '/albums#album=' + view.albumId)
+    else setAddress(null, '/albums')
     render(true)
   }
 
@@ -2015,6 +2019,7 @@ export function albumsScreen({
   }
 
   function render(navigate = false) {
+    if (!isShown()) navigate = false // The focus and the place belong to another screen.
     offlineNotice.hidden = !view.offline
     offlineNotice.textContent = view.offline ? 'Can’t reach Hafa TV. Trying again…' : ''
     if (!view.loaded) return
@@ -2050,6 +2055,7 @@ export function albumsScreen({
     try {
       const data = await api('/api/photos')
       if (!current()) return
+      tell({ list: data, failed: null })
       if (!applyLibraryData(data)) return
       loading.hidden = true
       recovery.replaceChildren()
@@ -2082,7 +2088,7 @@ export function albumsScreen({
     if (!view.active) return
     view.timer = setTimeout(() => {
       if (!view.active) return
-      if (document.visibilityState === 'visible') void refresh('background')
+      if (awake()) void refresh('background')
       schedulePoll()
     }, 3000)
   }
@@ -2118,23 +2124,29 @@ export function albumsScreen({
         if (firstOpen) return firstOpen
       }
       if (!createBtn.disabled) return createBtn
-      return refreshButton
+      return heading
     }
     if (view.picking) return pickerCancelBtn
-    return findControlIn(detailWrap, 'album-back') ?? refreshButton
+    return findControlIn(detailWrap, 'album-back') ?? heading
   }
 
-  main.replaceChildren(header, loading, recovery, offlineNotice, overviewWrap, detailWrap, pickerWrap)
+  main.replaceChildren(header, photoSections(), loading, recovery, offlineNotice, overviewWrap, detailWrap, pickerWrap)
   enterScreen(heading)
   void refresh('initial')
   schedulePoll()
 
   return {
-    refresh: () => refresh('background'),
+    refresh: () => refresh('return'), // Somebody came back, so a look from before that doesn't count.
     onHashChange,
+    // Another tab led here, with or without an album in the address.
+    onShow() {
+      const { albumId, picking } = albumParseHash()
+      if (albumId !== view.albumId || picking !== view.picking) onHashChange()
+    },
+    onHide: saveOverviewScroll,
     fallbackFocus,
     stop() {
-      saveOverviewScroll()
+      if (isShown()) saveOverviewScroll()
       view.active = false
       clearTimeout(view.timer)
     }

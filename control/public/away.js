@@ -75,12 +75,12 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
       if (place() === 'away' || recall(hintDone)) return []
       return [card(words.home.action, 'With Tailscale on, this device can open Hafa TV from anywhere.', crossButton(words.home.open))]
     },
-    // Under Devices, for good.
+    // Under People, for good.
     panels() {
       return place() ? [panel(node('h2', words[place()].action), node('p', words[place()].about), crossButton(words[place()].open))] : []
     },
-    // Members have no Devices page, so they find it at the bottom.
-    footer(hasDevices) { return place() && !hasDevices ? [crossButton()] : [] },
+    // In the sheet "This phone", for everybody.
+    button() { return place() ? crossButton() : null },
     // No answer came. What to check depends on the address, and here the page may not know it yet.
     noAnswer(code) {
       const where = place() ?? (recall(awayPage) ? 'away' : location.pathname === '/across' ? 'either' : 'home')
@@ -127,7 +127,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
       if (link.here) {
         showEntry('Switch to ' + link.name + '?',
           node('p', 'On this page, this browser is ' + link.here + ' now. If you switch, it becomes ' + link.name + ' here.'),
-          node('p', link.here + ' stays under Devices until an owner removes it.'),
+          node('p', link.here + ' stays under People until an owner removes it.'),
           go, problem, button('Stay ' + link.here, () => {
             leaveLink()
             reload()
