@@ -80,6 +80,7 @@
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
   var LEASE_CHECK = 250
   var REST_AFTER = 10000
+  var KEY_PAUSE = 1000 // A held key repeats sooner than this, also the first time.
   var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
   function codePointLength(text) {
     var count = 0
@@ -149,7 +150,8 @@
     var front = null, next = null, retiring = null, ready = false, shownAt = null
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
     var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
-    var resting = false, restTimer = null, wakingKey = false, choosing = false
+    var resting = false, restTimer = null, choosing = false
+    var wakingKey = null, wakingHeld = false, wakingClick = false, wakingTimer = null
     // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
     // Only opacity changes, so focus and what a screen reader finds stay where they are.
     // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
@@ -163,9 +165,13 @@
       } catch (_) {}
     }
     function rest() {
-      root.className = 'resting'
-      resting = true
+      try {
+        if (choosing || !visible() || !front) return
+        root.className = 'resting'
+        resting = true
+      } catch (_) {}
     }
+    function letGo() { wakingHeld = wakingClick = false }
     function endedBody() {
       return /(^| )ended( |$)/.test(document.body && document.body.className || '')
     }
@@ -487,12 +493,32 @@
         if (stopped) return
         clearMessage()
       },
-      // Any key starts the countdown again. True means this key only brought the tiles back,
-      // and so do the repeats while it is held down.
-      wake: function (repeat) {
-        wakingKey = resting || !!repeat && wakingKey
+      // Any key starts the countdown again. True means this one only brings the tiles back. So do its
+      // repeats, marked or not, until it is let go, another key comes or, without a keyup, it pauses.
+      // Without a key this is a click. A browser can make one from the waking key, and that never chooses.
+      wake: function (key, repeat) {
+        var woke = resting
+        if (key === undefined) {
+          woke = woke || wakingClick
+          wakingClick = false
+        } else {
+          woke = woke || key === wakingKey && (wakingHeld || !!repeat)
+          wakingKey = woke ? key : null
+          wakingHeld = wakingClick = woke
+          clearTimeout(wakingTimer)
+          if (woke) wakingTimer = setTimeout(letGo, KEY_PAUSE)
+        }
         awake()
-        return wakingKey
+        return woke
+      },
+      // A key went up, or without one the page lost the keys. A click made from the key follows its keyup.
+      release: function (key) {
+        if (key !== undefined && key !== wakingKey) return
+        wakingKey = null
+        wakingHeld = false
+        wakingClick = key !== undefined
+        clearTimeout(wakingTimer)
+        wakingTimer = setTimeout(letGo, 100)
       },
       // A choice is under way. It ends with the page, so the tiles stay from here on.
       hold: function () {

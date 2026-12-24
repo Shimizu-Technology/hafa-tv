@@ -1347,6 +1347,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     window: win, images, layers, events, buttons, document, elements,
     get time() { return mono },
     get wall() { return wall },
+    timerAt: at => [...timers.values()].find(tm => tm.at === at)?.fn,
     hasTimerAt: at => [...timers.values()].some(tm => tm.at === at),
     jump(ms) { mono += ms; wall += ms },
     stepMono(delta) { mono += delta },
@@ -3011,6 +3012,104 @@ test('the first key only wakes: no move, no choice, also while it is held down',
   assert.deepEqual(b.events.filter(event => !['focus', 'pulse', 'move'].includes(event)), [])
   b.press('Enter')
   await b.until(() => b.events.at(-1) === 'Disney+')
+})
+
+test('Space, Tab or a click made from the waking key never choose or move', async () => {
+  for (const [key, keyCode] of [[' ', 32], ['Tab', 9]]) {
+    const b = await withPhoto({}, 10000)
+    assert.equal(b.emit('keydown', { key, keyCode }), true, 'the browser does nothing with a waking ' + key)
+    assert.equal(b.emit('keydown', { key, keyCode }), true, 'nor with its repeats')
+    b.emit('keyup', { key, keyCode })
+    assert.equal(b.emit('keydown', { key, keyCode }), false, 'the next one is the browser\'s again')
+  }
+  // Whatever key the browser makes a click from: with the key, or right after its keyup.
+  for (const early of [false, true]) {
+    const b = await withPhoto({}, 10000)
+    b.emit('keydown', { key: 'Select', keyCode: 41 })
+    if (early) b.buttons[0].onclick()
+    b.emit('keyup', { key: 'Select', keyCode: 41 })
+    if (!early) b.buttons[0].onclick()
+    await b.heartbeat(2000)
+    assert.equal(b.events.includes('Jellyfin'), false)
+    b.emit('keydown', { key: 'Select', keyCode: 41 })
+    b.emit('keyup', { key: 'Select', keyCode: 41 })
+    b.buttons[0].onclick()
+    await b.until(() => b.events.at(-1) === 'Jellyfin')
+  }
+})
+
+test('a waking key held down stays one key, also on a remote that never marks repeats or sends no keyup', async () => {
+  const right = { key: 'ArrowRight', keyCode: 39 }
+  const held = async () => {
+    const b = await withPhoto({}, 10000)
+    for (let i = 0; i < 4; i++) {
+      b.emit('keydown', right)
+      assert.equal(b.document.activeElement, b.buttons[0], 'held down it moves nothing')
+      b.advance(i ? 100 : 700) // The first repeat takes longer.
+    }
+    return b
+  }
+  const lets = {
+    keyup: b => b.emit('keyup', right),
+    blur: b => b.emit('blur'),
+    pause: b => b.advance(1000)
+  }
+  for (const [name, letGo] of Object.entries(lets)) {
+    const b = await held()
+    letGo(b)
+    b.emit('keydown', right)
+    assert.equal(b.document.activeElement, b.buttons[1], 'after a ' + name + ' the same key works again')
+  }
+  const b = await held()
+  b.emit('keyup', { key: 'ArrowLeft', keyCode: 37 })
+  b.emit('keydown', right)
+  assert.equal(b.document.activeElement, b.buttons[0], 'the keyup of another key changes nothing')
+  b.emit('keydown', { key: 'ArrowLeft', keyCode: 37 })
+  assert.equal(b.document.activeElement, b.buttons[6], 'another key works at once')
+  b.emit('keydown', right)
+  assert.equal(b.document.activeElement, b.buttons[0])
+
+  // OK without any keyup: it wakes, and after the pause it opens.
+  const c = await withPhoto({}, 10000)
+  c.emit('keydown', { key: 'Enter', keyCode: 13 })
+  c.advance(1000)
+  c.emit('keydown', { key: 'Enter', keyCode: 13 })
+  await c.until(() => c.events.at(-1) === 'Jellyfin')
+})
+
+test('a countdown that runs late looks again before it fades, and a fault in it stays there', async () => {
+  const late = async options => {
+    const b = await withPhoto(options)
+    const fade = b.timerAt(b.time + 10000)
+    assert.equal(typeof fade, 'function')
+    return { b, fade }
+  }
+  const changes = {
+    stopped: b => b.window.hafaBackdrop.end(),
+    ended: b => { b.document.body.className = 'ended' },
+    choosing: b => b.window.hafaBackdrop.hold(),
+    hidden: b => { b.document.hidden = true },
+    'without a photo': b => b.window.hafaBackdrop.clear(),
+    'past its photo lease': b => b.jump(8000)
+  }
+  for (const [name, change] of Object.entries(changes)) {
+    const { b, fade } = await late({ published: name === 'past its photo lease' })
+    change(b)
+    fade()
+    assert.equal(resting(b), false, name)
+  }
+  // A new photo key is in, its photo is still loading.
+  const { b, fade } = await late()
+  b.window.hafaBackdrop.key('b'.repeat(32), 1, { monoFrom: b.time, monoUntil: b.time + 8000, wallFrom: b.wall, wallUntil: b.wall + 8000 })
+  assert.equal(b.shown().length, 0)
+  fade()
+  assert.equal(resting(b), false, 'photo still loading')
+
+  const c = await late()
+  Object.defineProperty(c.b.elements['proof-trial'], 'className', { get: () => '', set() { throw new Error('synthetic') } })
+  c.fade()
+  c.b.press('ArrowRight')
+  assert.equal(c.b.document.activeElement, c.b.buttons[1], 'nothing faded, so the first key works')
 })
 
 test('the tiles stay while there is something to say or do', async () => {

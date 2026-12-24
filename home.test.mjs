@@ -368,7 +368,9 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
         document.getAnimations().forEach(a => a.finish());
         const resting = look(), focus = document.activeElement.textContent;
         const out = { awake, moves, resting, focus, rest: box('#rest'), date: box('#rest-date'), message: box('#message') };
-        main.className = '';
+        document.body.className = 'ended';
+        out.ended = look();
+        document.body.className = main.className = '';
         out.back = look();
         message.textContent = '';
         return out;
@@ -376,10 +378,12 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
       const tag = `${width}x${height}${reduced ? ' reduced motion' : ''}`
       assert.deepEqual(rest.awake, [1, 1, 1, 1, 1, 0, 1, 1], tag)
       assert.deepEqual(rest.resting, [0, 0, 0, 0, 0, 1, 1, 1], `${tag}: the message, the lights and the snow stay and the small clock appears`)
+      assert.deepEqual(rest.ended.slice(0, 6), rest.awake.slice(0, 6), `${tag}: an ended page shows what to press even if it never woke`)
       assert.deepEqual(rest.back, rest.awake, `${tag}: everything is back at once`)
       assert.ok(rest.moves.every(move => reduced ? / 0s$/.test(move) : move === 'opacity 1.5s'), `${tag}: ${rest.moves}`)
       assert.equal(rest.focus, 'Jellyfin', `${tag}: focus stays`)
-      assert.ok(rest.rest.left === 0 && rest.rest.bottom === height && rest.rest.right < width * 0.5 && rest.rest.top > height * 0.6, `${tag}: a corner, not a bar`)
+      assert.ok(rest.rest.left === 0 && rest.rest.bottom === height && rest.rest.right < width * 0.5, `${tag}: a corner, not a bar`)
+      assert.ok(rest.rest.top >= height * 0.88 - 1, `${tag}: text and shade stay below the faces`)
       assert.ok(rest.date.height > 0 && rest.date.bottom < height * 0.97, `${tag}: the date is on screen`)
       assert.equal(rectsOverlap(rest.rest, rest.message), false, `${tag}: clear of the message`)
     }
