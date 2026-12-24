@@ -46,11 +46,10 @@ export default {
   points(state) {
     if (state.stage !== 'result') return null
     const here = state.who.filter(id => !state.gone.includes(id))
-    const votes = here.map(id => Object.values(state.votes).filter(vote => vote === id).length)
-    const most = Math.max(...votes)
-    const caught = most > 0 && votes.filter(n => n === most).length === 1 && here[votes.indexOf(most)] === state.imposter
+    // What the count showed stands, also when somebody leaves after it.
+    const caught = state.accused === state.imposter
     if (!caught) return { [state.imposter]: 3 }
     const others = Object.fromEntries(here.filter(id => id !== state.imposter).map(id => [id, 2]))
-    return state.named === state.deck[state.n - 1].word ? { ...others, [state.imposter]: 1 } : others
+    return state.named === state.deck[state.n - 1].word && here.includes(state.imposter) ? { ...others, [state.imposter]: 1 } : others
   },
 }

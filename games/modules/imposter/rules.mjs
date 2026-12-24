@@ -219,6 +219,8 @@ export function seat(state, { seats, player, change, now, random }) {
   if (!left(state).includes(player.id)) return { state: { ...state, score } }
   const next = { ...state, score, gone: [...state.gone, player.id] }
   if (state.stage === 'result' || state.stage === 'dropped') return { state: next }
+  // Once caught, leaving takes nothing away from the others, however few they are.
+  if (player.id === state.imposter && isCaught(state)) return toResult(next, now)
   if (player.id === state.imposter || left(next).length < LEAST) {
     const why = player.id === state.imposter ? 'imposter' : 'few'
     return { state: to(next, 'dropped', TIMES.dropped, now, { why }), window: true }

@@ -169,6 +169,8 @@
   }
 
   function why() {
+    /* The imposter may have left by now. */
+    if (!view.imposter) return view.caught ? 'You caught the imposter!' : 'The imposter got away!'
     var who = nameOf(view.imposter)
     if (!view.caught) return who + ' got away!'
     if (view.named === view.word) return 'You caught ' + who + ', but ' + who + ' named it!'

@@ -24,10 +24,10 @@ async function table({ players = 5, seed = 7, words, talk, little = [] } = {}) {
     vote: (id, target) => t.act(id, 'vote', { entry: at().who.indexOf(target) }),
     others: () => at().who.filter(id => id !== at().imposter),
     // Everyone votes for the imposter, and the imposter for somebody else.
-    catch() {
+    catch(name = 'guess') {
       more.until('vote')
       for (const id of at().who) more.vote(id, id === at().imposter ? more.others()[0] : at().imposter)
-      more.until('guess')
+      more.until(name)
     },
   }
   return { ...t, ...more }
@@ -256,11 +256,10 @@ test('caught: everyone else gets 2, and the imposter 1 for naming the word', asy
   }
 })
 
-test('the imposter leaving, or fewer than three left, drops the word without points', async () => {
-  for (const at of ['look', 'clue', 'talk', 'vote', 'count', 'reveal', 'guess']) {
+test('an uncaught imposter leaving, or fewer than three left, drops the word without points', async () => {
+  for (const at of ['look', 'clue', 'talk', 'vote', 'count', 'reveal']) {
     const t = await table({ players: 5 })
-    if (at === 'guess') t.catch()
-    else t.until(at)
+    t.until(at)
     t.leave(t.at().imposter)
     assert.deepEqual([t.at().stage, t.tv().why], ['dropped', 'imposter'])
     assert.equal(t.phone(t.at().who.find(id => !t.at().gone.includes(id))).word, t.at().deck[0].word)
@@ -273,6 +272,26 @@ test('the imposter leaving, or fewer than three left, drops the word without poi
   assert.deepEqual([t.at().stage, t.tv().why], ['dropped', 'few'])
   t.waitForDeadline()
   assert.ok(t.at().who.includes('p4'))
+})
+
+test('a caught imposter who leaves before the result still gives everyone else 2', async () => {
+  for (const players of [3, 5, 7]) {
+    for (const at of ['count', 'reveal', 'guess']) {
+      const t = await table({ players })
+      t.join() // with only three in the room the room itself ends the game
+      t.catch(at)
+      const { imposter, deck: [{ word }] } = t.at()
+      const others = t.others()
+      t.leave(imposter)
+      assert.equal(t.at().stage, 'result')
+      assert.deepEqual(t.scores(), { ...Object.fromEntries(others.map(id => [id, 2])), [`p${players + 1}`]: 0 })
+      for (const panel of [t.tv(), ...others.map(id => t.phone(id))]) {
+        assert.deepEqual([panel.stage, panel.word, panel.caught, panel.imposter, panel.named], ['result', word, true, null, null])
+      }
+      t.waitForDeadline()
+      assert.deepEqual([t.at().stage, t.at().n], ['look', 2])
+    }
+  }
 })
 
 test('a vote for somebody who leaves is given back with time to use it', async () => {
