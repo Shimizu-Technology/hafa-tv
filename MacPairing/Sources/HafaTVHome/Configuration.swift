@@ -23,10 +23,15 @@ struct Settings: Decodable, PrivateValue {
     let sharedGroup: String?
     let statusDir: String?
     let phoneActions: PhoneActionsSetting
+    let gamesHost: String?
+    let gamesDir: String?
+    let gamesOwner: String?
+    let gamesGroup: String?
 
     private enum CodingKeys: String, CodingKey {
         case hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir
         case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions
+        case gamesHost, gamesDir, gamesOwner, gamesGroup
     }
 
     init(from decoder: Decoder) throws {
@@ -51,6 +56,10 @@ struct Settings: Decodable, PrivateValue {
         } else {
             phoneActions = .invalid
         }
+        gamesHost = try c.decodeIfPresent(String.self, forKey: .gamesHost)
+        gamesDir = try c.decodeIfPresent(String.self, forKey: .gamesDir)
+        gamesOwner = try c.decodeIfPresent(String.self, forKey: .gamesOwner)
+        gamesGroup = try c.decodeIfPresent(String.self, forKey: .gamesGroup)
     }
 
     static func load(file: URL) throws -> Settings {
@@ -58,6 +67,13 @@ struct Settings: Decodable, PrivateValue {
         guard let values = try directory.load(file.lastPathComponent, as: Settings.self) else { throw HomeError.config }
         return values
     }
+}
+
+struct GamesConfiguration: Equatable, Sendable, PrivateValue {
+    let host: String
+    let link: GameLinkConfiguration
+
+    var destinationURL: String { "https://\(host):8757/" }
 }
 
 struct Configuration: Sendable, PrivateValue {
@@ -72,6 +88,7 @@ struct Configuration: Sendable, PrivateValue {
     let sharedGID: gid_t?
     let phoneActions: [PhoneAction]
     let phoneActionsIgnored: Bool
+    let games: GamesConfiguration?
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -166,6 +183,27 @@ struct Configuration: Sendable, PrivateValue {
                 phoneActionsIgnored = false
             }
         }
+        if values.gamesHost != nil || values.gamesDir != nil || values.gamesOwner != nil || values.gamesGroup != nil {
+            guard let gamesHost = values.gamesHost,
+                  let gamesDir = values.gamesDir,
+                  let gamesOwner = values.gamesOwner,
+                  let gamesGroup = values.gamesGroup,
+                  gamesHost != values.hostname,
+                  (try? FixedLauncher(host: gamesHost)) != nil,
+                  Self.validSharedPath(gamesDir),
+                  Self.validAccountName(gamesOwner),
+                  Self.validAccountName(gamesGroup),
+                  let gamesUID = resolveUser(gamesOwner),
+                  let gamesGID = resolveGroup(gamesGroup) else {
+                throw HomeError.config
+            }
+            games = GamesConfiguration(
+                host: gamesHost,
+                link: GameLinkConfiguration(directory: gamesDir, group: gamesGID, peerUID: gamesUID)
+            )
+        } else {
+            games = nil
+        }
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
@@ -201,7 +239,8 @@ struct Configuration: Sendable, PrivateValue {
         return try bound.unattended(photos: settings.publishedDir == nil ? settings.photosDir : nil,
                                     icons: settings.iconFolder,
                                     published: settings.publishedDir, status: settings.statusDir,
-                                    publishedUID: publishedUID, sharedGID: sharedGID)
+                                    publishedUID: publishedUID, sharedGID: sharedGID,
+                                    gamesHost: games?.host)
     }
 
     /// Best-effort cleanup of status/now.json if the Node child exits without clearing it.
@@ -359,12 +398,13 @@ extension Configuration {
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
             let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             let phoneReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
+            let gameReader = (daemon && games != nil) ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
                               home: home, coordinator: coordinator, reader: reader,
-                              tileReader: tileReader, phoneReader: phoneReader)
+                              tileReader: tileReader, phoneReader: phoneReader, gameReader: gameReader)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -383,6 +423,7 @@ struct Connection: Sendable {
     let reader: PanelReader
     let tileReader: PanelReader?
     let phoneReader: PanelReader?
+    let gameReader: PanelReader?
     var target: Target { context.registry.target }
 
     init(
@@ -392,7 +433,8 @@ struct Connection: Sendable {
         coordinator: PairingCoordinator,
         reader: PanelReader,
         tileReader: PanelReader? = nil,
-        phoneReader: PanelReader? = nil
+        phoneReader: PanelReader? = nil,
+        gameReader: PanelReader? = nil
     ) {
         self.location = location
         self.context = context
@@ -401,12 +443,14 @@ struct Connection: Sendable {
         self.reader = reader
         self.tileReader = tileReader
         self.phoneReader = phoneReader
+        self.gameReader = gameReader
     }
 
     func close() async {
         await reader.close()
         if let tileReader { await tileReader.close() }
         if let phoneReader { await phoneReader.close() }
+        if let gameReader { await gameReader.close() }
         await coordinator.stop()
     }
 

@@ -18,7 +18,11 @@ const NATIVE_OUTCOME_STATE = Object.freeze({
 // warning (from journal) or failed (e.g. blocked synthetic frontend).
 export async function supervisedFavoritesTrial(options) {
   if (!options || typeof options !== 'object') throw Error('Trial options required')
-  const { origin, store, mac, frontend, unattended = false, now = () => performance.now() } = options
+  const { origin, store, mac, frontend, unattended = false, now = () => performance.now(), games = null } = options
+  if (games !== null && !unattended) {
+    try { store?.close?.() } catch {}
+    throw Error('Games require unattended mode')
+  }
   if (frontend === undefined) {
     try { store?.close?.() } catch {}
     throw Error('Explicit synthetic frontend required')
@@ -34,7 +38,8 @@ export async function supervisedFavoritesTrial(options) {
       frontend,
       now,
       supervisedLaunch: true, unattended,
-      onOutcome: () => syncNativeOutcome()
+      onOutcome: () => syncNativeOutcome(),
+      games
     })
   } catch (error) {
     try { store?.close?.() } catch {}
@@ -106,10 +111,13 @@ export async function supervisedFavoritesTrial(options) {
       const pendingMatch = settling?.state === 'comparing'
       // The proof rotates its challenge synchronously on entry. Bind the evidence there too.
       const evidence = saved
-      const reply = await signed.submit(packet, signal, release)
+      const passRelease = (settling || saved) ? undefined : release
+      const reply = await signed.submit(packet, signal, passRelease)
       if (closed || broken) return null
       syncNativeOutcome()
-      if (pendingMatch && reply?.state === 'active') return { ...reply, state: 'comparing' }
+      if (pendingMatch && reply?.state === 'active') {
+        return { state: 'comparing', challenge: reply.challenge }
+      }
       // The first pulse after the save receives active and a fresh challenge.
       // Only a pulse signed over that challenge proves this page left its opening deadline.
       if (evidence && evidence === saved && reply?.state === 'active') {

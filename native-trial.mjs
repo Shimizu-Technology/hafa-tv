@@ -15,10 +15,12 @@ export async function nativeTrial({
   now = () => performance.now(),
   frontend,
   supervisedLaunch = false, unattended = false,
-  onOutcome = null
+  onOutcome = null,
+  games = null
 }) {
   if (typeof supervisedLaunch !== 'boolean') throw Error('Boolean supervisedLaunch required')
   if (onOutcome !== null && typeof onOutcome !== 'function') throw Error('Optional onOutcome callback required')
+  if (games !== null && !unattended) throw Error('Games require unattended mode')
   let selection
   try { selection = mac?.snapshot() } catch {}
   const { generation, firmware, binding } = selection ?? {}
@@ -70,7 +72,7 @@ export async function nativeTrial({
   let op, page
   try {
     ({ operator: op, page } = await simulation({
-      origin, store, now, mappings, observedFirmware: firmware, supervisedLaunch, unattended
+      origin, store, now, mappings, observedFirmware: firmware, supervisedLaunch, unattended, games
     }))
   } catch (error) {
     await Promise.allSettled([jelly?.stop(), Promise.resolve().then(() => mac.stop())])
@@ -206,7 +208,7 @@ export async function nativeTrial({
   async function submit(packet, signal, release) {
     if (!valid() || signal?.aborted) return null
     const source = op.status().session
-    const pending = page.submit(packet)
+    const pending = page.submit(packet, signal, release)
     const choice = op.status().attempt
     if (!source || choice?.kind !== 'tile') return pending
     const disconnect = () => {

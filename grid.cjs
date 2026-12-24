@@ -15,7 +15,9 @@
   var backdrop = window.hafaBackdrop || null
   var ended = false, active = false, sending = false, moved = false, held = false, answering = false
   var unattended = false
-  var selected = null, jellyfinDestination, choiceRequest
+  var selected = null, jellyfinDestination, gamesDestination, choiceRequest
+  var gamesState = 'down', gamesOpening = false, gamesAskPending = false, gamesOpeningTimer = null
+  var gamesBtn = null
   var started = performance.now(), contact = started, input = started
   var PHOTO_LEASE = 8000
 
@@ -23,6 +25,15 @@
 
   function hasOwn(object, key) {
     return Object.prototype.hasOwnProperty.call(object, key)
+  }
+  function hostName(value) {
+    if (typeof value !== 'string' || value.length > 253 || !/^[a-z]/.test(value)) return false
+    var labels = value.split('.')
+    var last = labels[labels.length - 1]
+    return labels.length >= 2 && last !== 'localhost' && /^[a-z]+$/.test(last) &&
+      labels.every(function (label) {
+        return /^[a-z0-9-]{1,63}$/.test(label) && label.charAt(0) !== '-' && label.charAt(label.length - 1) !== '-'
+      })
   }
   function ipv4(value) {
     if (typeof value !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return false
@@ -45,7 +56,11 @@
     if (choiceRequest) choiceRequest.abort()
     clearTimeout(watchdog)
     clearTimeout(pulse)
+    clearTimeout(gamesOpeningTimer)
+    gamesOpening = false
+    gamesAskPending = false
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-disabled', 'true')
+    if (gamesBtn) gamesBtn.setAttribute('aria-disabled', 'true')
     // Take any household photo off the screen with the session. home.cjs stops rotating too.
     if (document.body) document.body.className += ' ended'
     photoKey = null
@@ -216,6 +231,52 @@
       (unattended ? tile.name + ' is unavailable. Choose another app.' :
         (tile.reason || tile.name + ' is unavailable. Choose another tile or press Home.'))
   }
+  function describeGames() {
+    if (gamesOpening) return
+    if (unattended && focused) {
+      focused.textContent = 'Games'
+      status.textContent = gamesState === 'ready' ? 'OK to open' : "Games aren't ready. Try again in a minute."
+      return
+    }
+    status.textContent = gamesState === 'ready' ? 'Press OK to open Games.' : "Games aren't ready. Try again in a minute."
+  }
+  function endGamesOpening() {
+    clearTimeout(gamesOpeningTimer)
+    gamesOpeningTimer = null
+    gamesOpening = false
+    gamesAskPending = false
+    if (!ended) {
+      if (focused) focused.textContent = ''
+      status.textContent = "Games didn't open. Try again in a few seconds."
+    }
+  }
+  function startGamesOpening(fromButton) {
+    gamesOpening = true
+    if (fromButton) gamesAskPending = true
+    if (focused) focused.textContent = ''
+    status.textContent = 'Opening games…'
+    clearTimeout(gamesOpeningTimer)
+    gamesOpeningTimer = setTimeout(function () {
+      if (!ended && gamesOpening) endGamesOpening()
+    }, 10000)
+  }
+  function applyGames(next) {
+    if (next !== 'down' && next !== 'ready' && next !== 'opening') return
+    var prev = gamesState
+    var wasOpening = gamesOpening
+    gamesState = next
+    if (gamesBtn) {
+      gamesBtn.setAttribute('aria-disabled', String(next !== 'ready'))
+      gamesBtn.setAttribute('data-unavailable', String(next !== 'ready'))
+    }
+    if (next === 'opening') {
+      if (!gamesOpening) startGamesOpening(false)
+    } else if (wasOpening && !gamesAskPending) {
+      endGamesOpening()
+    } else if (!gamesOpening && prev !== 'opening' && next !== prev && gamesBtn && document.activeElement === gamesBtn) {
+      describeGames()
+    }
+  }
   function send(event, publicKey) {
     if (!live() || sending) return
     sending = true
@@ -227,6 +288,19 @@
       if (!live()) return
       var reply = result.data
       sending = false
+      if (gamesDestination && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.state === 'gameHandoff') {
+        if (reply.destination !== gamesDestination || Object.keys(reply).length !== 2) return failed()
+        clearTimeout(gamesOpeningTimer)
+        gamesOpeningTimer = null
+        gamesOpening = false
+        gamesAskPending = false
+        choiceRequest = null
+        end('Opening games…')
+        try { location.replace(gamesDestination) } catch (_) {
+          status.textContent = 'Press Home to try again.'
+        }
+        return
+      }
       if (event === selected) {
         if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return failed()
         if (unattended && selected === 'Vizio Home' && reply.state === 'vizioHome') {
@@ -281,12 +355,19 @@
         // ready only after that pulse, so a choice always follows it.
         answering = session.activationPulse === true
       }
-      if (reply.state === 'active' && (event === 'pulse' || event === 'move')) {
+      if (reply.state === 'active' && (event === 'pulse' || event === 'move' || (gamesDestination && event === 'Games'))) {
         if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)
         applyPhotos(result.response, result.sentMono, result.sentWall)
       }
+      if (gamesDestination && reply.state === 'active') {
+        applyGames(reply.games)
+      }
       arm()
       if (selected) return send(selected)
+      if (gamesAskPending) {
+        gamesAskPending = false
+        return send('Games')
+      }
       if (answering) {
         answering = false
         return send('pulse')
@@ -296,11 +377,27 @@
         var next = moved ? 'move' : 'pulse'
         moved = false
         send(next)
-      }, active ? 2000 : unattended && performance.now() - started < 2000 ? 100 : 500)
+      }, active ? (gamesOpening ? 500 : 2000) : unattended && performance.now() - started < 2000 ? 100 : 500)
     }).catch(failed)
   }
+  function chooseGames() {
+    if (!live() || !active || selected || gamesOpening || !gamesDestination) return
+    input = performance.now()
+    if (gamesState !== 'ready') {
+      if (focused) focused.textContent = 'Games'
+      status.textContent = "Games aren't ready. Try again in a minute."
+      return
+    }
+    startGamesOpening(true)
+    clearTimeout(pulse)
+    if (!sending) {
+      gamesAskPending = false
+      send('Games')
+    }
+  }
   function choose() {
-    if (!live() || !active || selected) return
+    if (!live() || !active || selected || gamesOpening) return
+    if (gamesBtn && document.activeElement === gamesBtn) return chooseGames()
     var index = Array.prototype.indexOf.call(buttons, document.activeElement)
     if (index < 0) return
     input = performance.now()
@@ -326,6 +423,11 @@
     var enter = e.keyCode === 13 || e.key === 'Enter'
     var arrow = (e.keyCode >= 37 && e.keyCode <= 40) || /^Arrow(Left|Up|Right|Down)$/.test(e.key)
     if (!enter && !arrow) return
+    if (gamesOpening) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      return
+    }
     if (arrow && live() && active && !selected) {
       moved = true
       input = performance.now()
@@ -348,12 +450,12 @@
   window.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   function bind(button, index) {
     button.onclick = function () {
-      if (!live() || !active || selected || held) return
+      if (!live() || !active || selected || gamesOpening || held) return
       button.focus()
       choose()
     }
     button.addEventListener('focus', function () {
-      if (live() && active && !selected) describe(index)
+      if (live() && active && !selected && !gamesOpening) describe(index)
     })
   }
   for (var i = 0; i < buttons.length; i++) bind(buttons[i], i)
@@ -363,9 +465,23 @@
   var combined = root && root.getAttribute && root.getAttribute('data-combined-trial')
   var nativeOnly = root && root.getAttribute && root.getAttribute('data-native-trial')
   var publishedAttr = root && root.getAttribute && root.getAttribute('data-published-photos')
+  var gamesHostAttr = root && root.getAttribute && root.getAttribute('data-games-host')
   var publishedPhotos = publishedAttr === 'true'
   var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
   var launcher = mode !== 'simulation'
+  if (gamesHostAttr != null) {
+    gamesBtn = document.getElementById('games')
+    if (gamesBtn) {
+      gamesBtn.onclick = function () {
+        if (!live() || !active || selected || gamesOpening || held) return
+        gamesBtn.focus()
+        chooseGames()
+      }
+      gamesBtn.addEventListener('focus', function () {
+        if (live() && active && !selected && !gamesOpening) describeGames()
+      })
+    }
+  }
   check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
     local ? 'Jellyfin only · Waiting for the Mac' : 'No apps will open'
   arm()
@@ -375,7 +491,9 @@
         (combined != null && (combined !== 'true' || !local)) ||
         (nativeOnly != null && (nativeOnly !== 'true' || local != null || combined != null)) ||
         (publishedAttr != null && publishedAttr !== 'true') ||
+        (gamesHostAttr != null && (!hostName(gamesHostAttr) || !gamesBtn || mode !== 'combined')) ||
         document.activeElement !== buttons[0] || (local != null && !ipv4(local)) || !live()) return failed()
+    if (gamesHostAttr != null) gamesDestination = 'https://' + gamesHostAttr + ':8757/'
     api = window.crypto.subtle
     encoder = new TextEncoder()
     request('/begin', null).then(function (result) {
@@ -401,6 +519,9 @@
         jellyfinDestination = fixed
       } else if (hasOwn(start, 'jellyfinDestination')) throw Error()
       unattended = combinedMode && start.unattended === true
+      if (gamesDestination) {
+        if (!unattended || start.gamesDestination !== gamesDestination) throw Error()
+      } else if (hasOwn(start, 'gamesDestination')) throw Error()
       session = start
       return api.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign', 'verify'])
     }).then(function (keys) {

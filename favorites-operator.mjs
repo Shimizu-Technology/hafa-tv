@@ -17,10 +17,161 @@ import { supervisedJournal } from './journal.mjs'
 import { createNativeBridge } from './native-bridge.mjs'
 import { channel, trackConnections } from './operator.mjs'
 import { photoSource, loadPhotos, loadIcons } from './photos.mjs'
-import { gridHandler } from './proof.mjs'
+import { gridHandler, launcherName } from './proof.mjs'
 import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
 const quiet = () => {}
+
+const GAMES_CONTROL_LINES = new Set([
+  '{"games":"ready"}',
+  '{"games":"down"}',
+  '{"games":"offer"}',
+  '{"games":"readingOk"}',
+  '{"games":"readingNo"}'
+])
+const isGamesControlLine = text => GAMES_CONTROL_LINES.has(text)
+
+function createGamesBridge({ host, output, onReleased, now = () => performance.now(), setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
+  const destination = 'https://' + host + ':8757/'
+  let state = 'down'
+  let offer = null
+  let offerSeq = 0
+  let openingTimer = null
+  let openingUntil = null
+  let closed = false
+
+  function writeNotice(name) {
+    if (!closed && output.writable && !output.destroyed) {
+      output.write(JSON.stringify({ notice: name }) + '\n')
+    }
+  }
+  function clearOpeningTimer() {
+    if (openingTimer !== null) {
+      clearTimeoutFn(openingTimer)
+      openingTimer = null
+    }
+    openingUntil = null
+  }
+  function currentState() {
+    if (!closed && state === 'opening' && !offer && openingUntil !== null && now() >= openingUntil) {
+      clearOpeningTimer()
+      state = 'ready'
+    }
+    return state
+  }
+  function resolveReading(ok) {
+    const waiting = offer?.waiting
+    if (!waiting) return
+    offer.waiting = null
+    clearTimeoutFn(waiting.timer)
+    waiting.signal?.removeEventListener('abort', waiting.onAbort)
+    waiting.resolve(ok)
+  }
+  function clearOffer() {
+    resolveReading(false)
+    offer = null
+  }
+  function onControlLine(text) {
+    if (text === '{"games":"ready"}') {
+      clearOffer()
+      clearOpeningTimer()
+      state = 'ready'
+      return true
+    }
+    if (text === '{"games":"down"}') {
+      clearOffer()
+      clearOpeningTimer()
+      state = 'down'
+      return true
+    }
+    if (text === '{"games":"offer"}') {
+      clearOffer()
+      clearOpeningTimer()
+      state = 'opening'
+      offer = { token: ++offerSeq, taken: false, waiting: null }
+      return true
+    }
+    if (text === '{"games":"readingOk"}') {
+      resolveReading(true)
+      return true
+    }
+    if (text === '{"games":"readingNo"}') {
+      resolveReading(false)
+      return true
+    }
+    return false
+  }
+  function onAsked() {
+    if (closed || currentState() !== 'ready' || offer) return
+    state = 'opening'
+    clearOpeningTimer()
+    openingUntil = now() + 10000
+    openingTimer = setTimeoutFn(() => {
+      openingTimer = null
+      if (!closed && state === 'opening' && !offer) {
+        openingUntil = null
+        state = 'ready'
+      }
+    }, 10000)
+    openingTimer?.unref?.()
+    writeNotice('gameAsked')
+  }
+  function hasOffer() {
+    return !closed && Boolean(offer && !offer.taken)
+  }
+  function claimOffer() {
+    if (!hasOffer()) return null
+    offer.taken = true
+    return offer.token
+  }
+  function stillOffered(token) {
+    return !closed && Boolean(offer && offer.token === token)
+  }
+  function requestReading(token, signal) {
+    if (!stillOffered(token) || signal?.aborted) return Promise.resolve(false)
+    return new Promise(resolve => {
+      const onAbort = () => resolveReading(false)
+      const timer = setTimeoutFn(() => resolveReading(false), 3000)
+      timer?.unref?.()
+      offer.waiting = { resolve, timer, signal, onAbort }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      writeNotice('gameReading')
+    })
+  }
+  function onNotTaken(token) {
+    if (offer && offer.token === token) {
+      resolveReading(false)
+      offer = null
+    }
+    writeNotice('gameNotTaken')
+  }
+  function markReleased(token) {
+    if (offer && offer.token === token) {
+      resolveReading(false)
+      offer = null
+    }
+    clearOpeningTimer()
+    onReleased?.()
+  }
+  function close() {
+    closed = true
+    clearOffer()
+    clearOpeningTimer()
+  }
+  return Object.freeze({
+    destination,
+    state: currentState,
+    onControlLine,
+    onAsked,
+    hasOffer,
+    claimOffer,
+    stillOffered,
+    requestReading,
+    onNotTaken,
+    markReleased,
+    close
+  })
+}
 
 function memoryJournal(binding) {
   let closed = false
@@ -81,7 +232,12 @@ export function favoritesOperator({ env, input, output, unattended = false,
   createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600,
   handshakeTimeoutMs = 5000, readTLS }) {
   const startup = new AbortController()
-  const duplex = createDuplexPipe({ input, output })
+  const allowGamesPipe = unattended && typeof env?.GAMES_HOST === 'string' && env.GAMES_HOST.length > 0 &&
+    launcherName(env.GAMES_HOST) && env.GAMES_HOST !== env.NAME
+  const duplex = createDuplexPipe({
+    input, output,
+    allowOperatorLine: allowGamesPipe ? isGamesControlLine : null
+  })
   const operatorIn = duplex.operator.input, operatorOut = duplex.operator.output
   let session = null, bridge = null, bridgeFailed = false, code = 0, early = '', listenerFailed = false, quitting = false, finish
   const done = new Promise(resolve => { finish = resolve })
@@ -136,11 +292,11 @@ export function favoritesOperator({ env, input, output, unattended = false,
     release().then(ok => finish(clean && ok && !bridgeFailed ? code : 1), () => finish(1))
   }
 
-  function run(trial, shutdown = quiet) {
+  function run(trial, shutdown = quiet, onControlLine = null) {
     operatorIn.pause()
     detach()
     if (early) operatorIn.unshift(Buffer.from(early, 'latin1'))
-    session = channel({ trial, input: operatorIn, output: operatorOut, shutdown, schedule, cancel })
+    session = channel({ trial, input: operatorIn, output: operatorOut, shutdown, schedule, cancel, onControlLine })
     operatorIn.resume()
     session.done.then(async result => {
       const clean = await release().catch(() => false)
@@ -159,6 +315,14 @@ export function favoritesOperator({ env, input, output, unattended = false,
       config = favoritesSettings(env, unattended ? (readTLS ?? renewal.homeTLS)(env) : undefined)
     } catch { return failed() }
     const { local, tv, host, origin, tls, jellyfin, review, binding } = config
+    const rawGamesHost = unattended && typeof env.GAMES_HOST === 'string' && env.GAMES_HOST.length > 0
+      ? env.GAMES_HOST : null
+    if (rawGamesHost !== null && (!launcherName(rawGamesHost) || rawGamesHost === env.NAME)) {
+      return failed()
+    }
+    const gamesBridge = rawGamesHost !== null
+      ? createGamesBridge({ host: rawGamesHost, output: operatorOut, now, onReleased: () => session?.tick() })
+      : null
 
     // The Mac's ready line names the verified TV. It must be the same TV as the journal binding.
     try {
@@ -192,7 +356,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
         })
         return server
       }
-      trial = await supervisedFavoritesTrial({ origin, store, now, unattended, mac: bridge.mac, frontend: {
+      trial = await supervisedFavoritesTrial({ origin, store, now, unattended, mac: bridge.mac, games: gamesBridge, frontend: {
         local, tv, jellyfin, review: { ...review, observedVersion }, createFrontend: frontend,
         quickConnectEnabled: ({ jellyfin, signal }) =>
           bounded(quickConnectEnabled, jellyfin, AbortSignal.any([signal, startup.signal]), limit) } })
@@ -228,7 +392,8 @@ export function favoritesOperator({ env, input, output, unattended = false,
         for (const [name, data] of loaded) icons.set(name, data)
       }).catch(quiet)
       serve = gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, photos, published, nowStatus, icons, clock: now })
+        { jellyfinLocal: local, combinedTrial: true, photos, published, nowStatus, icons, clock: now,
+          ...(rawGamesHost ? { gamesHost: rawGamesHost } : {}) })
       server = createLauncher(tls, unattended ? async (req, res) => {
         await serve(req, res)
         // Publish signed focus and activation without waiting for the
@@ -239,7 +404,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
       const timer = unattended && setInterval(renewal.reloadTLS(server, env, tls, notice => {
         if (operatorOut.writable) operatorOut.write(JSON.stringify({ notice }) + '\n')
       }), 30000)
-      shutdown = () => { clearInterval(timer); serve.close(); closeServer() }
+      shutdown = () => { clearInterval(timer); gamesBridge?.close(); serve.close(); closeServer() }
       await new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(8754, local, () => {
@@ -269,7 +434,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
         return trial.close(options)
       }
     })
-    run(supervised, shutdown)
+    run(supervised, shutdown, gamesBridge ? gamesBridge.onControlLine : null)
   }
   begin().catch(() => { if (!session) failed(false) })
 

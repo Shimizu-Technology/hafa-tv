@@ -247,14 +247,14 @@ struct ControlSocketTests {
         #expect(legacy.controlSocketConfig == nil)
 
         // All six allowed phone actions parse cleanly, and socket config appears with shared settings.
-        let allSix = ["return", "YouTube", "Disney+", "Netflix", "Hulu", "Peacock"]
+        let allSeven = ["return", "YouTube", "Disney+", "Netflix", "Hulu", "Peacock", "game"]
         let shared = try Configuration(
-            try makeSettings(phoneActions: allSix, shared: true),
+            try makeSettings(phoneActions: allSeven, shared: true),
             assets: assets,
             resolveUser: { _ in geteuid() },
             resolveGroup: { _ in getegid() }
         )
-        #expect(shared.phoneActions.map(\.rawValue) == allSix)
+        #expect(shared.phoneActions.map(\.rawValue) == allSeven)
         #expect(shared.phoneActionsIgnored == false)
         #expect(shared.controlSocketConfig == ControlSocketConfig(
             statusDir: status.path, allowedUID: geteuid(), sharedGID: getegid()
@@ -264,7 +264,7 @@ struct ControlSocketTests {
         // The whole list counts as empty and phoneActionsIgnored is flagged for log + status.
         let badLists: [Any] = [
             ["Spotify"],
-            ["game"],
+            ["Game"],
             ["Jellyfin"],
             ["youtube"],
             ["Return"],
@@ -441,7 +441,7 @@ struct ControlSocketTests {
             Data("{\"command\":\"state\",\"command\":\"resume\"}\n".utf8),
             Data("{\"command\":\"ask\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"Spotify\"}\n".utf8),
-            Data("{\"command\":\"ask\",\"what\":\"game\"}\n".utf8),
+            Data("{\"command\":\"ask\",\"what\":\"Game\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"Jellyfin\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"youtube\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"YouTube\",\"extra\":true}\n".utf8),
