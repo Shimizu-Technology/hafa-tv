@@ -1,6 +1,8 @@
 import { albumsScreen } from './albums.js'
+import { accessChange, accessChooser, accessSummary, personScreen, roleName, switchLabel } from './people.js'
 import { qrSvg } from './qr.js'
 import { reviewScreen } from './review.js'
+import { accessLine, can, readAccessLine, switches, withRight } from './rights.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
 
@@ -26,6 +28,10 @@ let discardDialogDraft
 let dialogOpener
 let dialogOpenerKey
 let dialogBusy = false
+let following = false // Whether a page is up that can follow a change of rights.
+let blocked = false // Whether that page only says it isn't allowed.
+let signedIn = false // What the last answer said about this device.
+const pageNeeds = { '/albums': 'photos', '/tv': 'tv-apps', '/devices': 'owner' }
 
 const problem = {
   'invalid-name': 'Enter a device name with up to 64 characters.',
@@ -35,7 +41,7 @@ const problem = {
   cancelled: 'This invite was cancelled. Ask for a new link.',
   declined: 'This request was declined. Ask for a new invite if you still need access.',
   removed: 'This device’s access ended. Ask an owner for a new invite.',
-  'last-owner': 'Add another owner before removing this device.',
+  'last-owner': 'This is the only owner. Make somebody else an owner first.',
   'code-mismatch': 'The codes don’t match. Check the code on the other device.',
   'already-approved': 'This device already has access.',
   'join-unavailable': 'This request has changed. Refresh Devices to see who is waiting.',
@@ -92,7 +98,7 @@ function notify(message, announceOnly = false) {
   clearTimeout(toast)
   notice.classList.toggle('sr-only', announceOnly)
   notice.textContent = message
-  toast = setTimeout(() => { notice.textContent = '' }, 4000)
+  toast = setTimeout(() => { notice.textContent = '' }, Math.max(4000, message.length * 90)) // Longer lines take longer to read.
 }
 
 async function api(path, data) {
@@ -103,10 +109,34 @@ async function api(path, data) {
     options.body = JSON.stringify(data)
   }
   const reply = await fetch(path, options)
+  followAccess(reply.headers.get('Hafa-Access'))
   if (reply.status === 204) return {}
   const value = await reply.json()
   if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
   return value
+}
+
+// Every answer says what this device may do now. When an owner changes that, the open page
+// follows: it keeps what was typed, shows only what's allowed, and says once what changed.
+function followAccess(line) {
+  signedIn = Boolean(line)
+  if (!line || !following || line === accessLine(viewer)) return
+  const before = { role: viewer.role, rights: viewer.rights }
+  Object.assign(viewer, readAccessLine(line))
+  const text = accessChange(before, viewer)
+  const need = pageNeeds[location.pathname]
+  if ((!need || can(viewer, need)) === blocked) return void load(text)
+  clearDrafts(viewer)
+  renderNav()
+  if (photosView) followPhotoAccess(photosView)
+  tvView?.accessChanged()
+  notify(text)
+}
+
+// A refusal means the device was removed, unless the answer says it's still signed in. Then only
+// a right was taken away, and the page has followed that already.
+async function accessLost() {
+  if (!signedIn) await load()
 }
 
 // Opening a page or its list: a request that drops is tried twice more before the page
@@ -127,7 +157,7 @@ async function run(control, errorLine, action) {
   control.disabled = true
   setStatus(errorLine)
   try { await action() } catch (error) {
-    if (error.message === 'access-denied' && errorLine.isConnected) await load()
+    if (error.message === 'access-denied' && errorLine.isConnected) await accessLost()
     else setStatus(errorLine, error)
   } finally {
     control.disabled = false
@@ -170,12 +200,13 @@ function saveDraft(key, value) {
   }
 }
 
-function clearOwnerDrafts(owner = null) {
+// An owner's drafts go when they stop being one. The rest goes with the device's access.
+function clearDrafts(person = null) {
+  const kept = person ? ['albums:' + person.id + ':', ...(person.role === 'owner' ? ['owner:' + person.id + ':'] : [])] : []
   try {
     for (const key of Object.keys(sessionStorage)) {
-      if (key.startsWith(draftPrefix + 'owner:') && (!owner || !key.startsWith(draftPrefix + 'owner:' + owner + ':'))) {
-        sessionStorage.removeItem(key)
-      }
+      const name = key.startsWith(draftPrefix) ? key.slice(draftPrefix.length) : ''
+      if (/^(?:owner|albums):/.test(name) && !kept.some(prefix => name.startsWith(prefix))) sessionStorage.removeItem(key)
     }
   } catch {
     // Tab storage is optional.
@@ -352,23 +383,31 @@ function waiting(session, generation) {
 }
 
 function renderNav() {
-  const owner = viewer.role === 'owner'
   nav.hidden = false
   for (const anchor of nav.querySelectorAll('a')) {
-    anchor.hidden = (anchor.pathname === '/devices' || anchor.pathname === '/albums') && !owner
+    anchor.hidden = Boolean(pageNeeds[anchor.pathname]) && !can(viewer, pageNeeds[anchor.pathname])
     if (anchor.pathname === location.pathname) anchor.setAttribute('aria-current', 'page')
     else anchor.removeAttribute('aria-current')
   }
 }
 
-function showAlbumsMemberOnly() {
+// The page a member opens without the switch for it. It opens by itself once an owner turns that on.
+function showBlocked(title, right) {
+  blocked = true
   const back = node('a', 'Back to Photos', 'text-link')
   back.href = '/'
   const linkLine = node('p')
   linkLine.append(back)
-  showEntry('Albums',
-    node('p', 'Only owners can manage albums and choose what plays on the TV.'),
+  showEntry(title,
+    node('p', 'This device can’t do this yet. An owner can turn on “' + switchLabel(right) + '” for it under Devices.'),
     linkLine)
+  poll = setInterval(async () => {
+    if (document.visibilityState !== 'visible') return
+    try {
+      const session = await api('/api/session')
+      if (blocked && session.state !== 'active') await load()
+    } catch { /* The next one may get through. */ }
+  }, 3000)
 }
 
 function formatAlbumNameList(names) {
@@ -443,7 +482,7 @@ function confirmEmptyTvAction(opener, {
 }
 
 async function togglePhotoAlbum(view, photo, album, opener) {
-  if (view !== photosView || viewer.role !== 'owner') return
+  if (view !== photosView || !can(viewer, 'photos')) return
   const key = photo.id + ':' + album.id
   if (view.albumPending.has(key)) return
   const currentAlbums = Array.isArray(photo.albums) ? photo.albums : []
@@ -458,7 +497,7 @@ async function togglePhotoAlbum(view, photo, album, opener) {
       payload.choiceVersion = choiceVersion
     }
     const result = await api('/api/albums/' + album.id + '/photos', payload)
-    if (view !== photosView || viewer.role !== 'owner') return
+    if (view !== photosView || !can(viewer, 'photos')) return
     if (view.data) {
       view.data.choice = result.choice
       view.data.albums = result.albums
@@ -474,7 +513,7 @@ async function togglePhotoAlbum(view, photo, album, opener) {
 
   async function reconcileLostToggle() {
     const fresh = await refreshPhotos(view, 'change')
-    if (view !== photosView || viewer.role !== 'owner') return true
+    if (view !== photosView || !can(viewer, 'photos')) return true
     if (fresh) {
       const latest = findPhoto(view, photo.id)
       const nowIn = Array.isArray(latest?.albums) && latest.albums.includes(album.id)
@@ -543,7 +582,7 @@ async function togglePhotoAlbum(view, photo, album, opener) {
   try {
     await sendToggle(false)
   } catch (error) {
-    if (view !== photosView || viewer.role !== 'owner') return
+    if (view !== photosView || !can(viewer, 'photos')) return
     if (error.message === 'access-denied') {
       await reloadPhotoAccess()
       return
@@ -577,7 +616,7 @@ async function togglePhotoAlbum(view, photo, album, opener) {
 }
 
 function openAddToAlbum(view, photo, opener) {
-  if (view !== photosView || viewer.role !== 'owner' || !view.data) return
+  if (view !== photosView || !can(viewer, 'photos') || !view.data) return
   const livePhoto = findPhoto(view, photo.id) ?? photo
   const albums = view.data.albums ?? []
   const title = node('h2', 'Add to album')
@@ -854,7 +893,7 @@ function photos() {
   const filter = readDraft(key + 'filter')
   const view = {
     heading, refreshButton, loading, recovery, feedback, tabs, grid, count, collection, full, key,
-    filter: viewer.role === 'owner' && ['unassigned', 'hidden', 'immich', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
+    filter: can(viewer, 'photos') && ['unassigned', 'hidden', 'immich', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
     position: Number(readDraft(key + 'scroll')) || 0, sequence: 0, epoch: 0,
     tiles: new Map(), changes: new Map(), pending: new Map(), albumPending: new Set(),
     trackedUploads: new Map(),
@@ -864,7 +903,7 @@ function photos() {
   }
   view.uploads = uploadPanel({
     node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
-    refresh: () => refreshPhotos(view), role: () => viewer.role,
+    refresh: () => refreshPhotos(view), canEdit: () => can(viewer, 'photos'),
     onSendingChange: () => { if (view === photosView) renderPhotoMessage(view) },
     albumContext(uploadedPhoto) {
       const live = findPhoto(view, uploadedPhoto.id)
@@ -875,7 +914,7 @@ function photos() {
       } else if (!live && seenInData && view.data) {
         uploadedPhoto.state = 'deleted'
       }
-      const inAlbums = uploadedPhoto.state === 'shown' && viewer.role === 'owner' && view.data?.choice?.mode === 'albums'
+      const inAlbums = uploadedPhoto.state === 'shown' && can(viewer, 'photos') && view.data?.choice?.mode === 'albums'
       const notPlaying = inAlbums ? (live ? live.plays === false : true) : false
       const showing = inAlbums ? showingAlbumsText(view.data) : null
       const rendered = JSON.stringify([uploadedPhoto.state, notPlaying, notPlaying ? (showing ?? '') : ''])
@@ -891,38 +930,71 @@ function photos() {
       else photoMessage(view, 'This photo is no longer available.')
     }
   })
-  if (viewer.role === 'owner') {
-    view.reviewPanel = reviewScreen({
-      node, box, panel, button, api, notify, viewer,
-      showingAlbums: () => showingAlbumsText(view.data),
-      addToAlbum: (itemPhoto, opener) => openAddToAlbum(view, itemPhoto, opener),
-      openTab: tabName => filterPhotos(view, tabName),
-      onWaitingCount: () => {
-        if (view === photosView && view.data) renderPhotos(view)
-      },
-      onPhotoMutated: () => {
-        if (view === photosView) void refreshPhotos(view, 'change')
-      },
-      onAccessLost: () => reloadPhotoAccess()
-    })
-    collection.append(view.reviewPanel.skippedWrapper)
-  }
+  if (can(viewer, 'photos')) mountReviewPanel(view)
   photosView = view
   collection.hidden = full.hidden = true
   const header = node('div', '', 'heading photo-header')
   const actions = node('div', '', 'actions')
   actions.append(refreshButton, view.uploads.add)
   header.append(heading, actions)
-  if (view.reviewPanel) {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
-  } else {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
-  }
+  main.replaceChildren(...[header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel?.wrapper, collection, full, feedback].filter(Boolean))
   enterScreen(heading)
   void refreshPhotos(view)
   poll = setInterval(() => {
     if (document.visibilityState === 'visible') void refreshPhotos(view)
   }, 3000)
+}
+
+function mountReviewPanel(view) {
+  view.reviewPanel = reviewScreen({
+    node, box, panel, button, api, notify, viewer,
+    showingAlbums: () => showingAlbumsText(view.data),
+    addToAlbum: (itemPhoto, opener) => openAddToAlbum(view, itemPhoto, opener),
+    openTab: tabName => filterPhotos(view, tabName),
+    onWaitingCount: () => {
+      if (view === photosView && view.data) renderPhotos(view)
+    },
+    onPhotoMutated: () => {
+      if (view === photosView) void refreshPhotos(view, 'change')
+    },
+    onAccessLost: () => reloadPhotoAccess()
+  })
+  view.collection.append(view.reviewPanel.skippedWrapper)
+}
+
+// Edit photos and albums was turned on or off while Photos is open. Uploads carry on either way.
+function followPhotoAccess(view) {
+  const editing = can(viewer, 'photos')
+  if (editing !== Boolean(view.reviewPanel)) {
+    view.tabs.replaceChildren()
+    if (editing) {
+      mountReviewPanel(view)
+      view.collection.remove()
+      view.full.remove()
+      view.feedback.remove()
+      main.append(view.reviewPanel.wrapper, view.collection, view.full, view.feedback)
+    } else {
+      view.reviewPanel.stop()
+      view.reviewPanel.wrapper.remove()
+      view.reviewPanel.skippedWrapper.remove()
+      view.reviewPanel = null
+      if (dialog.open) {
+        dialog.close()
+        notifyDialogChange()
+      }
+      saveDraft(view.key + 'filter', null)
+      if (view.filter !== 'shown') resetPhotoGrid(view)
+      view.filter = 'shown'
+      view.epoch++
+      view.changes.clear()
+      photoMessage(view, '')
+      // Take what only an editor may see off the page now, before the next list arrives.
+      if (view.data) view.data = { shown: view.data.shown.map(({ albums, plays, ...photo }) => photo) }
+    }
+    renderPhotos(view)
+    void refreshPhotos(view, 'change')
+  }
+  view.uploads.render()
 }
 
 function renderPhotoMessage(view) {
@@ -1116,7 +1188,7 @@ function describePhoto(photo, number) {
 
 function photoActions(view, photo, description, full) {
   const actions = node('div', '', 'actions photo-actions')
-  if (viewer.role !== 'owner') return actions
+  if (!can(viewer, 'photos')) return actions
   const pending = view.pending.get(photo.id)
   if (photo.state === 'waiting' || photo.state === 'skipped') {
     const decisions = photo.state === 'waiting' ? [['show', 'Show'], ['skip', 'Skip']] : [['reconsider', 'Move to Waiting']]
@@ -1186,7 +1258,7 @@ function confirmPhotoDelete(view, photo, opener) {
 }
 
 async function changePhoto(view, photo, action, { undo = false, content, confirm } = {}) {
-  if (view !== photosView || viewer.role !== 'owner') return
+  if (view !== photosView || !can(viewer, 'photos')) return
   if (action === 'show' && !canShowWaiting(view, photo)) return
   if (view.pending.has(photo.id)) {
     photoMessage(view, 'This change is still in progress.')
@@ -1207,7 +1279,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
   let result
   try {
     result = await api('/api/photos/' + photo.id + '/' + action, { version: photo.version })
-    if (view !== photosView || viewer.role !== 'owner') return
+    if (view !== photosView || !can(viewer, 'photos')) return
     closeOrigin()
     if (photo.state === 'waiting') view.ownWaitingAction = photo.id
     updatePhoto(view, result)
@@ -1217,7 +1289,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       view.changes.set(photo.id, result.version)
     }
   } catch (error) {
-    if (view !== photosView || viewer.role !== 'owner') return
+    if (view !== photosView || !can(viewer, 'photos')) return
     closeOrigin()
     if (error.message === 'access-denied') {
       await reloadPhotoAccess()
@@ -1271,7 +1343,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
 
 function renderPhotoActions(view, parent, photo, description, full) {
   const inAlbum = view.filter === 'unassigned' && photo.state === 'shown' && Array.isArray(photo.albums) && photo.albums.length > 0
-  const key = JSON.stringify([photo.id, photo.state, photo.version, photo.fileMissing, viewer.role, view.pending.get(photo.id),
+  const key = JSON.stringify([photo.id, photo.state, photo.version, photo.fileMissing, can(viewer, 'photos'), view.pending.get(photo.id),
     view.changes.has(photo.id), view.filter, inAlbum, description, canShowWaiting(view, photo)])
   if (parent.dataset.actions === key) return
   parent.dataset.actions = key
@@ -1287,7 +1359,7 @@ function renderPhotoActions(view, parent, photo, description, full) {
 
 function renderPhotoFullAlbums(view, photo) {
   if (!view.fullAlbums) return
-  if (viewer.role !== 'owner' || !Array.isArray(view.data?.albums) ||
+  if (!can(viewer, 'photos') || !Array.isArray(view.data?.albums) ||
       (photo.state !== 'shown' && photo.state !== 'hidden')) {
     view.fullAlbums.hidden = true
     view.fullAlbums.replaceChildren()
@@ -1475,7 +1547,7 @@ function renderPhotos(view, navigate = false) {
   } else if (view.filter !== 'shown') {
     delete view.count.dataset.emptyLink
     view.count.textContent = !photos.length ? '' : count + ' ' + view.filter
-  } else if (viewer.role === 'owner' && view.data.choice?.mode === 'albums') {
+  } else if (can(viewer, 'photos') && view.data.choice?.mode === 'albums') {
     const playing = shown.filter(item => item.plays).length
     if (playing === 0) {
       const prefix = shown.length ? count + '. ' : ''
@@ -1541,7 +1613,7 @@ function renderPhotos(view, navigate = false) {
     if (view.tiles.has(item.id)) continue
     const entry = node('article', '', 'photo-tile')
     entry.tabIndex = -1
-    entry.classList.toggle('photo-owned', viewer.role === 'owner')
+    entry.classList.toggle('photo-owned', can(viewer, 'photos'))
     const media = node('div')
     const controls = node('div')
     entry.append(media, controls)
@@ -1563,7 +1635,7 @@ function renderPhotos(view, navigate = false) {
     }
     if (!entry.childElementCount) entry.append(media, controls)
     entry.removeAttribute('aria-hidden')
-    entry.classList.toggle('photo-owned', viewer.role === 'owner')
+    entry.classList.toggle('photo-owned', can(viewer, 'photos'))
     const inAlbum = view.filter === 'unassigned' && item.state === 'shown' && Array.isArray(item.albums) && item.albums.length > 0
     entry.classList.toggle('photo-moved', item.state !== expectedState || inAlbum)
     const description = describePhoto(item, number)
@@ -1607,6 +1679,7 @@ function renderPhotos(view, navigate = false) {
 }
 
 function reloadPhotoAccess() {
+  if (signedIn) return // As in accessLost.
   main.replaceChildren(node('p', 'Checking access…'))
   if (dialog.open) {
     dialog.close()
@@ -1623,28 +1696,7 @@ async function refreshPhotos(view, mode = 'background') {
   try {
     const data = await read('/api/photos', current)
     if (!current()) return
-    if (!data.hidden && viewer.role === 'owner') {
-      viewer.role = 'member'
-      if (view.reviewPanel) {
-        view.reviewPanel.stop()
-        view.reviewPanel.wrapper.remove()
-        view.reviewPanel.skippedWrapper.remove()
-        view.reviewPanel = null
-      }
-      view.uploads.render()
-      renderNav()
-      clearOwnerDrafts()
-      view.filter = 'shown'
-      saveDraft(view.key + 'filter', null)
-      view.tabs.replaceChildren()
-      if (dialog.open) {
-        dialog.close()
-        notifyDialogChange()
-      }
-      view.epoch++
-      view.changes.clear()
-      photoMessage(view, '')
-    } else if (mode === 'manual') resetPhotoGrid(view)
+    if (mode === 'manual') resetPhotoGrid(view)
     view.data = data
     for (const [id, version] of view.changes) {
       if (findPhoto(view, id)?.version !== version) view.changes.delete(id)
@@ -1690,7 +1742,7 @@ function syncTrackedUploads(view) {
     const live = findPhoto(view, id)
     if (live) entry.seenInData = true
     const nextState = live ? live.state : (entry.seenInData && view.data ? 'deleted' : entry.photoRef.state)
-    const inAlbums = nextState === 'shown' && viewer.role === 'owner' && mode === 'albums'
+    const inAlbums = nextState === 'shown' && can(viewer, 'photos') && mode === 'albums'
     const notPlaying = inAlbums ? (live ? live.plays === false : true) : false
     const nextRendered = JSON.stringify([nextState, notPlaying, notPlaying ? showing : ''])
     if (nextState !== entry.photoRef.state) {
@@ -1705,7 +1757,6 @@ function syncTrackedUploads(view) {
   if (changed) view.uploads.render()
 }
 
-const roleName = role => role === 'owner' ? 'Owner' : 'Member'
 const ownerDraft = item => 'owner:' + viewer.id + ':' + item
 
 function inviteShareLinks(link, name) {
@@ -1728,29 +1779,24 @@ function inviteForm() {
   nameInput.value = readDraft(nameDraft) ?? ''
   nameInput.addEventListener('input', () => saveDraft(nameDraft, nameInput.value))
   nameWrapper.append(nameInput)
-  const label = node('label', '', 'access-field')
-  const labelText = node('span', 'Access')
-  labelText.id = 'invite-access-label'
-  const select = node('select')
-  select.setAttribute('aria-labelledby', labelText.id)
-  for (const role of ['member', 'owner']) {
-    const option = node('option', roleName(role))
-    option.value = role
-    select.append(option)
+  const draft = ownerDraft('invite-access')
+  const starting = { role: 'member', rights: switches }
+  let access = starting
+  try {
+    const { role, rights } = JSON.parse(readDraft(draft))
+    access = { role: role === 'owner' ? role : 'member', rights: switches.filter(right => rights.includes(right)) }
+  } catch { /* Start with a member who may do everything. */ }
+  const chooser = accessChooser({ node, button }, 'invite', {
+    onRole: role => choose({ ...access, role }),
+    onRight: (right, on) => choose({ ...access, rights: withRight(access.rights, right, on) })
+  })
+  function choose(next) {
+    access = next
+    saveDraft(draft, access === starting ? null : JSON.stringify(access))
+    chooser.update(access)
   }
-  const draft = ownerDraft('invite-role')
-  select.value = readDraft(draft) === 'owner' ? 'owner' : 'member'
-  select.addEventListener('change', () => saveDraft(draft, select.value))
-  label.append(labelText, select)
-  const explanation = node('p', '', 'details')
-  function explain() {
-    explanation.textContent = select.value === 'owner'
-      ? 'Owners can invite, approve, and remove devices.'
-      : 'Members can use Hafa TV without managing devices.'
-  }
-  select.addEventListener('change', explain)
-  explain()
-  form.append(nameWrapper, label, explanation)
+  choose(access)
+  form.append(nameWrapper, chooser.element)
   const error = status()
   const control = node('button', 'Create invite link', 'primary')
   control.type = 'submit'
@@ -1763,13 +1809,13 @@ function inviteForm() {
     void run(control, error, async () => {
       const generation = screenGeneration
       const rawName = nameInput.value
-      const payload = rawName ? { role: select.value, name: rawName } : { role: select.value }
+      const payload = { role: access.role }
+      if (access.role === 'member') payload.rights = access.rights
+      if (rawName) payload.name = rawName
       const invitation = await api('/api/invites', payload)
       cooldownUntil = performance.now() + 600
       if (generation !== screenGeneration) return
-      select.value = 'member' // The next invite shouldn't make an owner by accident.
-      saveDraft(draft, select.value)
-      explain()
+      choose(starting) // The next invite shouldn't make an owner by accident.
       nameInput.value = ''
       saveDraft(nameDraft, null)
       setInviteLink({
@@ -2029,7 +2075,8 @@ function editName(opener, device, approval) {
   const draft = ownerDraft((approval ? 'confirm:' : 'rename:') + device.id)
   const field = inputWithDraft('Device name', draft, device.name)
   const description = approval
-    ? box(node('p', 'Check that they see this same code on their device.'), node('output', device.code, 'code'))
+    ? box(node('p', 'Check that they see this same code on their device.'), node('output', device.code, 'code'),
+      node('p', roleName(device.role) + ' · ' + accessSummary(device), 'details'))
     : node('p', 'Use a name that helps you recognize this device.')
   showDialog(opener, approval ? 'Match the codes' : 'Rename device', description,
     approval ? 'Codes match' : 'Save name', async () => {
@@ -2063,6 +2110,77 @@ function removeDevice(opener, device) {
     })
 }
 
+function changeRole(opener, device, role) {
+  const self = device.id === viewer.id
+  const owner = role === 'owner'
+  const text = owner
+    ? device.name + ' will be able to do everything, and to invite, change and remove people, you too.'
+    : self
+      ? 'You won’t see Devices any more, and only another owner can change that back. Invites you made are cancelled.'
+      : device.name + ' won’t be able to invite, change or remove people any more. Invites they made are cancelled. You can choose what else they can do next.'
+  showDialog(opener, 'Make ' + (self ? 'yourself' : device.name) + (owner ? ' an owner?' : ' a member?'),
+    node('p', text), owner ? 'Make owner' : 'Make member', async () => {
+      await api('/api/devices/role', { id: device.id, role })
+      return owner ? device.name + ' is an owner now.' : device.name + ' is a member now.'
+    }, { explicit: owner })
+}
+
+function personFragment() {
+  return /^#device=([\w-]+)$/.exec(location.hash)?.[1]
+}
+
+function showPerson(view, device) {
+  view.scroll = window.scrollY
+  history.pushState({ device: device.id }, '', '#device=' + device.id)
+  renderPerson(view)
+}
+
+function backToDevices(view) {
+  if (history.state?.device && history.state.device === personFragment()) history.back()
+  else {
+    history.replaceState(null, '', location.pathname)
+    renderPerson(view)
+  }
+}
+
+// Devices is a list, or one person from it. The address says which, so Back and reload work.
+function renderPerson(view) {
+  if (!view.overview) return
+  const { devices } = view.overview
+  const id = personFragment()
+  const person = devices.find(device => device.id === id)
+  if (id && !person) {
+    history.replaceState(null, '', location.pathname)
+    if (!notice.textContent) notify('That device was removed.')
+  }
+  const previous = view.screen
+  if (previous && previous.id !== person?.id) {
+    previous.stop()
+    view.screen = null
+    view.person.replaceChildren()
+  }
+  view.header.hidden = view.columns.hidden = Boolean(person)
+  view.person.hidden = !person
+  if (person && !view.screen) {
+    view.screen = personScreen({
+      node, panel, button, api, isViewer: device => device.id === viewer.id,
+      onBack: () => backToDevices(view),
+      onRename: (opener, device) => editName(opener, device, false),
+      onRole: changeRole, onRemove: removeDevice, onSaved: () => void refresh(),
+      errorText: error => problem[error.message] ?? problem['try-again']
+    }, person)
+    view.person.append(view.screen.element)
+    window.scrollTo(0, 0)
+    enterScreen(view.screen.heading)
+  }
+  view.screen?.update(person, devices.filter(device => device.role === 'owner').length === 1)
+  if (previous && !person) {
+    document.title = 'Devices · Hafa TV'
+    window.scrollTo(0, view.scroll ?? 0)
+    if (!dialog.open) restoreControl(view, 'person:' + previous.id)
+  }
+}
+
 function rowButton(key, label, action, className) {
   const control = button(label, event => action(event.currentTarget), className)
   control.dataset.control = key
@@ -2073,18 +2191,21 @@ const deviceSections = [
   ['waiting', 'Waiting for approval', 'No devices waiting for approval.', item =>
     row(item.name, roleName(item.role) + ' · Code ' + item.code,
       rowButton('review:' + item.id, 'Review code', opener => editName(opener, item, true), 'primary'))],
-  ['devices', 'Approved devices', 'No approved devices.', (item, soleOwner) => {
-    const onlyOwner = item.role === 'owner' && soleOwner
-    const details = roleName(item.role) + (item.id === viewer.id ? ' · This device' : '')
-    return row(item.name, details + (onlyOwner ? ' · Add another owner before removing this device.' : ''),
-      rowButton('rename:' + item.id, 'Rename', opener => editName(opener, item, false)),
-      ...(onlyOwner ? [] : [rowButton('remove:' + item.id, 'Remove', opener => removeDevice(opener, item), 'danger')]))
+  ['devices', 'People', 'No approved devices.', item => {
+    const control = rowButton('person:' + item.id, '', () => showPerson(devicesView, item), 'person-row')
+    const text = node('span', '', 'person-row-text')
+    text.append(node('strong', item.name),
+      node('span', roleName(item.role) + ' · ' + accessSummary(item) + (item.id === viewer.id ? ' · This device' : ''), 'details'))
+    const arrow = node('span', '', 'person-row-arrow')
+    arrow.setAttribute('aria-hidden', 'true')
+    control.append(text, arrow)
+    return control
   }],
   ['invites', 'Open invites', 'No open invites.', item => {
     const expires = new Date(item.expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
     const recovery = inviteLink?.id === item.id ? '' : '. This link can’t be shown again. If you lost it, cancel this invite and make a new one.'
     const title = item.name ? item.name + ' · ' + roleName(item.role) : roleName(item.role) + ' invite'
-    return row(title, 'Expires ' + expires + recovery,
+    return row(title, accessSummary(item) + '. Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
           await api('/api/invites/cancel', { id: item.id })
@@ -2104,8 +2225,9 @@ function mountDevices() {
   const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.'), inviteForm(), share)
   const sections = deviceSections.map(([, title]) => panel(node('h2', title), node('div')))
   const columns = node('div', '', 'controls')
-  const [waiting, approved, openInvites] = sections
-  columns.append(box(waiting, invite), box(approved, openInvites))
+  const [waiting, people, openInvites] = sections
+  people.firstChild.after(node('p', 'Tap somebody to change what they can do.', 'details'))
+  columns.append(box(waiting, people), box(invite, openInvites))
   const heading = node('h1', 'Devices')
   const refreshButton = button('Refresh', () => void refresh())
   const error = node('p', 'Couldn’t refresh Devices.', 'inline-error')
@@ -2115,38 +2237,42 @@ function mountDevices() {
   recovery.hidden = true
   const loading = node('p', 'Loading devices…')
   loading.role = 'status'
-  main.replaceChildren(box(heading, loading), recovery, columns)
-  main.firstChild.classList.add('heading')
-  main.firstChild.append(refreshButton)
-  columns.hidden = true
-  devicesView = { lists: sections.map(section => section.lastChild), columns, loading, recovery, retry, refreshButton, share }
+  const header = box(heading, loading)
+  header.classList.add('heading')
+  header.append(refreshButton)
+  const person = node('div')
+  main.replaceChildren(header, recovery, columns, person)
+  columns.hidden = person.hidden = true
+  devicesView = {
+    lists: sections.map(section => section.lastChild), header, columns, person, loading, recovery, retry, refreshButton, share,
+    overview: null, screen: null
+  }
   enterScreen(heading)
 }
 
 function updateDevices(view, overview) {
   if (inviteLink && !overview.invites.some(item => item.id === inviteLink.id)) removeInviteLink()
   const active = document.activeElement
-  const soleOwner = overview.devices.filter(device => device.role === 'owner').length === 1
   for (const [index, [kind, , empty, render]] of deviceSections.entries()) {
     const list = view.lists[index]
     const items = overview[kind]
-    const signature = JSON.stringify([items, kind === 'invites' ? inviteLink?.id : null])
+    // Last seen changes all the time and the list doesn't show it.
+    const signature = JSON.stringify([items.map(({ lastSeen, ...item }) => item), kind === 'invites' ? inviteLink?.id : null])
     if (list.dataset.signature === signature) continue
     list.dataset.signature = signature
     list.parentElement.classList.toggle('empty-list', !items.length)
     list.parentElement.firstChild.hidden = !items.length
-    list.replaceChildren(rows(items, empty, item => render(item, soleOwner)))
+    list.replaceChildren(rows(items, empty, render))
   }
   if (!dialog.open && active.dataset.control && !active.isConnected) restoreControl(view, active.dataset.control)
   view.loading.hidden = true
-  view.columns.hidden = false
+  view.overview = overview
+  renderPerson(view)
 }
 
 function restoreControl(view, key) {
   if (!view) return
-  const replacement = Array.from(view.columns.querySelectorAll('[data-control]'))
-    .find(control => control.dataset.control === key)
-  const target = replacement ?? view.refreshButton
+  const target = findControl(main, key) ?? view.screen?.back ?? view.refreshButton
   target.focus({ preventScroll: true })
 }
 
@@ -2166,7 +2292,7 @@ async function refresh({ automatic = false, opener } = {}) {
     updateDevices(view, overview)
   } catch (error) {
     if (!current()) return
-    if (error.message === 'access-denied') await load()
+    if (error.message === 'access-denied') await accessLost()
     else {
       view.loading.hidden = true
       view.recovery.hidden = false
@@ -2178,6 +2304,7 @@ async function refresh({ automatic = false, opener } = {}) {
 
 async function load(message) {
   const generation = ++screenGeneration
+  following = blocked = false
   const inviteSecret = location.pathname === '/join' ? location.hash.slice(1) : ''
   clearTimeout(poll)
   recheckSignIn = null
@@ -2199,10 +2326,11 @@ async function load(message) {
     if (generation !== screenGeneration) return
     viewer = session
     if (viewer.state === 'active') {
-      clearOwnerDrafts(viewer.role === 'owner' ? viewer.id : null)
+      clearDrafts(viewer)
       if (location.pathname === '/join') {
         history.replaceState(null, '', '/')
-        message ??= 'This device already has access.'
+        message ??= viewer.role === 'owner' ? 'This device is already an owner.'
+          : 'This device is already a member. An owner can change that under Devices.'
       } else if (location.pathname === '/devices' && viewer.role !== 'owner') history.replaceState(null, '', '/')
       renderNav()
       if (location.pathname === '/devices') {
@@ -2212,45 +2340,31 @@ async function load(message) {
           if (document.visibilityState === 'visible') void refresh({ automatic: true })
         }, 3000)
       } else if (location.pathname === '/albums') {
-        if (viewer.role !== 'owner') {
-          showAlbumsMemberOnly()
-        } else {
+        if (!can(viewer, 'photos')) showBlocked('Albums', 'photos')
+        else {
           albumsView = albumsScreen({
             main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
             viewer, openModal, closeModal, setDialogBusy,
             formatAlbumNames: formatAlbumNameList,
             confirmEmptyTv: confirmEmptyTvAction,
-            onRoleChange(role) {
-              viewer.role = role
-              albumsView?.stop()
-              albumsView = null
-              renderNav()
-              clearOwnerDrafts(role === 'owner' ? viewer.id : null)
-              if (dialog.open) {
-                dialog.close()
-                notifyDialogChange()
-              }
-              if (role !== 'owner') showAlbumsMemberOnly()
-            },
-            onAccessLost: () => load()
+            onAccessLost: accessLost
           })
         }
       } else if (location.pathname === '/tv') {
-        tvView = tvScreen({
-          main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-          viewer, openModal, closeModal, setDialogBusy,
-          onRoleChange(role) {
-            viewer.role = role
-            renderNav()
-            clearOwnerDrafts(role === 'owner' ? viewer.id : null)
-          },
-          onAccessLost: () => load()
-        })
+        if (!can(viewer, 'tv-apps')) showBlocked('TV', 'tv')
+        else {
+          tvView = tvScreen({
+            main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
+            viewer, openModal, closeModal, setDialogBusy,
+            onAccessLost: accessLost
+          })
+        }
       } else photos()
+      following = true
       if (message) notify(message)
       return
     }
-    clearOwnerDrafts()
+    clearDrafts()
     setInviteLink(null)
     if (viewer.state === 'waiting') {
       if (inviteSecret) clearInvite()
@@ -2269,6 +2383,7 @@ async function load(message) {
 
 window.addEventListener('hashchange', () => {
   if (location.pathname === '/join') void load()
+  else if (devicesView) renderPerson(devicesView)
   else if (albumsView) albumsView.onHashChange()
   else if (tvView) tvView.onHashChange?.()
   else if (photosView) {
@@ -2320,6 +2435,7 @@ window.addEventListener('pagehide', () => {
     main.replaceChildren()
   }
   ++screenGeneration
+  following = false
   clearTimeout(poll)
   recheckSignIn = null
   devicesView = photosView = tvView = albumsView = null
