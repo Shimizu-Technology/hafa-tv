@@ -267,7 +267,7 @@ async function createHarness(t, opts = {}) {
       convert: 'convert' in overrides ? overrides.convert : (convertFn ? (...args) => convertFn(...args) : null),
       workDir,
       hasFreeSpace: () => freeSpace,
-      isOwner: deviceId => owners.has(deviceId),
+      mayApprove: deviceId => owners.has(deviceId),
       transaction,
       reconciled: () => reconcilingPromise ?? Promise.resolve(),
       addPhoto,
@@ -923,8 +923,8 @@ test('pictures: WebP thumb, JPEG preview, nothing on disk, trashed/archived, dev
 
 test('decideWorkerOutcome covers every row of the section 6 table', () => {
   assert.deepEqual(decideWorkerOutcome(1, 'changed'), { row: 'keep', worker: 'next' })
-  assert.deepEqual(decideWorkerOutcome(1, 'not-owner'), { row: 'waiting', reason: null, worker: 'next' })
-  assert.deepEqual(decideWorkerOutcome(5, 'not-owner'), { row: 'waiting', reason: null, worker: 'next' })
+  assert.deepEqual(decideWorkerOutcome(1, 'not-allowed'), { row: 'waiting', reason: null, worker: 'next' })
+  assert.deepEqual(decideWorkerOutcome(5, 'not-allowed'), { row: 'waiting', reason: null, worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(1, 'not-eligible'), { row: 'gone', reason: null, worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(4, 'gone'), { row: 'gone', reason: null, worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(1, 'sharing-off'), { row: 'keep', worker: 'pause', immich: 'sharing-off' })
@@ -981,8 +981,8 @@ test('worker rows: immediate-next and later failures never hold up a second phot
     })
   }
 
-  // Clean step 1 not-owner with two distinct actors
-  await t.test('step 1 not-owner with second photo by active owner', async st => {
+  // Clean step 1 not-allowed with two distinct actors
+  await t.test('step 1 not-allowed with second photo by active owner', async st => {
     const h = await createHarness(st, { deferOpen: true })
     const bad = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
     const good = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
@@ -1001,7 +1001,7 @@ test('worker rows: immediate-next and later failures never hold up a second phot
     assert.equal(h.getRow(good.id).state, 'approved')
   })
 
-  await t.test('step 5 not-owner (approver removed after step 1)', async st => {
+  await t.test('step 5 not-allowed (approver removed after step 1)', async st => {
     const h = await createHarness(st, { deferOpen: true })
     const bad = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
     const good = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
@@ -2329,14 +2329,14 @@ test('rework 5: database read errors during a pass count as a failed pass with n
   })
 })
 
-test('rework 6: picture() requires actor and rejects when missing or empty even if isOwner returns true', async t => {
+test('rework 6: picture() requires actor and rejects when missing or empty even if mayApprove returns true', async t => {
   const h = await createHarness(t, { deferOpen: true })
   const p = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
   const store = reviewStore(h.db, {
     clock: h.clock,
     workDir: h.workDir,
     hasFreeSpace: () => true,
-    isOwner: () => true,
+    mayApprove: () => true,
     transaction: h.tx,
     reconciled: () => Promise.resolve(),
     addPhoto: () => { throw new Error('unused') },

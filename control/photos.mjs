@@ -8,11 +8,11 @@ import {
 } from '../published-manifest.mjs'
 import { createAlbumTables } from './albums.mjs'
 import { ControlError } from './devices.mjs'
+import { can } from './public/rights.js'
 import {
   atomicPhotoFile, directory, discardFile, preparedJpeg, readPhotoFile, syncDirectory
 } from './photo-files.mjs'
 
-import { mayDoWithPhotos } from './photo-rights.mjs'
 import { createPhotoTables } from './photo-tables.mjs'
 import { uploadRecords } from './upload-records.mjs'
 
@@ -51,8 +51,7 @@ const date = new Intl.DateTimeFormat('sv-SE', {
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const fullName = id => id + '.jpg'
 const thumbName = id => id + '.thumb.jpg'
-const mayEdit = identity => mayDoWithPhotos(identity, 'edit')
-const canSee = (identity, state) => state === 'shown' || mayEdit(identity)
+const canSee = (identity, state) => state === 'shown' || can(identity, 'photos')
 const missing = () => new ControlError(404, 'not-found')
 
 // Every shown photo plays. Only a library too big for one published set takes turns by day.
@@ -83,7 +82,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     WHERE state = 'deleted' ORDER BY deleted_at DESC, added DESC, photos.id DESC
   `)
   const expired = db.prepare(`
-    SELECT photos.id FROM photos JOIN deleted_photos ON deleted_photos.photo = photos.id
+    SELECT photos.id, state FROM photos JOIN deleted_photos ON deleted_photos.photo = photos.id
     WHERE state = 'deleted' AND deleted_at <= ?
   `)
   const stateBefore = db.prepare('SELECT was FROM deleted_photos WHERE photo = ?')
@@ -195,14 +194,23 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     return { id, alreadyKnown: next !== 'shown' }
   }
 
-  function removeForGood(id, actor, action) {
-    for (const file of filesOf(id)) {
-      checkedAssets.delete(fullName(file))
-      checkedAssets.delete(thumbName(file))
+  // The only way a photo gets hidden, deleted or removed for good, always inside the change's
+  // transaction. `to` is 'hidden', 'deleted' or null for good. Whatever else uses a photo lets go of it here.
+  function photoLeaves({ id, state }, to, action, actor, time) {
+    if (to === null) {
+      for (const file of filesOf(id)) {
+        checkedAssets.delete(fullName(file))
+        checkedAssets.delete(thumbName(file))
+      }
+      tombstone.run(id)
+      remove.run(id)
+    } else {
+      update.run(to, actor, time, id)
+      // Its albums keep the photo's place. Only shown and hidden photos count there.
+      if (to === 'deleted') noteDeleted.run(id, state, time)
+      else forgetDeleted.run(id)
     }
-    tombstone.run(id)
-    remove.run(id)
-    event.run(actor, action, id, now())
+    event.run(actor, action, id, time)
     changed = true
   }
 
@@ -378,13 +386,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
             status.photos.every(id => inRotation.has(id))) onTV = status.photos
       } catch { /* The status is advisory. */ }
     }
-    const owner = mayEdit(identity)
+    const editor = can(identity, 'photos')
     const visible = photos => photos.flatMap(photo => {
       if (available(photo.id)) return [photo]
-      return owner ? [{ ...photo, fileMissing: true }] : []
+      return editor ? [{ ...photo, fileMissing: true }] : []
     })
-    const resent = owner ? uploads.resends() : new Set()
-    const from = new Map(owner ? origins.all().map(row => [row.id, row]) : [])
+    const resent = editor ? uploads.resends() : new Set()
+    const from = new Map(editor ? origins.all().map(row => [row.id, row]) : [])
     const marked = photos => visible(photos).map(photo => {
       const { source, name } = from.get(photo.id) ?? {}
       const turned = turnOf.get(photo.id)?.quarters
@@ -408,7 +416,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
           onTV: !photo.fileMissing && onTV.includes(file)
         }
       }),
-      ...(owner && {
+      ...(editor && {
         hidden: marked(hidden.all()), waiting: marked(review.all('waiting')), skipped: marked(review.all('skipped')),
         deleted: marked(deletedPhotos.all()).map(({ deleted_at: at, ...photo }) => ({ ...photo, daysLeft: daysLeft(at) }))
       })
@@ -427,13 +435,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 
   function apply({ id, state }, action, actor, time) {
     const to = changes[action].to ?? stateBefore.get(id)?.was ?? 'hidden'
-    update.run(to, actor, time, id)
-    // Its albums keep the photo's place. Only shown and hidden photos count there.
-    if (to === 'deleted') noteDeleted.run(id, state, time)
-    else forgetDeleted.run(id)
+    if (to === 'hidden' || to === 'deleted') photoLeaves({ id, state }, to, action, actor, time)
+    else {
+      update.run(to, actor, time, id)
+      forgetDeleted.run(id)
+      event.run(actor, action, id, time)
+      changed = true
+    }
     uploads.clearResend(id)
-    event.run(actor, action, id, time)
-    changed = true
     return select.get(id)
   }
 
@@ -564,7 +573,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)
-      return !!photo && canSee(identity, photo.state) && (mayEdit(identity) || available(id))
+      return !!photo && canSee(identity, photo.state) && (can(identity, 'photos') || available(id))
     },
     confirmPhotoResult(result) {
       const current = select.get(result.id)
@@ -597,9 +606,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return result
     },
     removePhotos(photos, actor) {
-      return forEach(photos, current => !current, ['deleted'], ({ id }) => {
-        removeForGood(id, actor, 'remove')
-        return { id }
+      return forEach(photos, current => !current, ['deleted'], (current, time) => {
+        photoLeaves(current, null, 'remove', actor, time)
+        return { id: current.id }
       })
     },
     planTurn(id, version, to) {
@@ -628,7 +637,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     },
     hasExpired: () => !!expired.get(now() - DELETED_DAYS * day),
     removeExpired() {
-      for (const { id } of expired.all(now() - DELETED_DAYS * day)) removeForGood(id, null, 'expired')
+      const time = now()
+      for (const photo of expired.all(time - DELETED_DAYS * day)) photoLeaves(photo, null, 'expired', null, time)
     },
     importPhoto(sourceHash, photo, thumbnail, state) {
       const { alreadyKnown, matchedStates, fileMissing } = addPhoto({

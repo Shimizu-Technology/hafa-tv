@@ -112,7 +112,7 @@ async function seed(config, { owner, secondOwner, member, member2, now } = {}) {
     const time = now ? now() : Date.now()
     for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member'], [member2, 'member']]) {
       if (!device) continue
-      db.prepare("INSERT INTO devices VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
         .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time)
     }
   } finally {
@@ -674,7 +674,7 @@ test('socket hanging at each step, tampered lines, and oversized lines return 50
   // Hang at state -> GET /api/tv returns available: false, settings still work!
   sock.setHandler(msg => msg.command === 'state' ? 'HANDLED' : undefined)
   const hungState = await f.http('/api/tv', { cookie: owner.browser })
-  assert.deepEqual([hungState.status, hungState.data], [200, { available: false, state: null, canPause: true }])
+  assert.deepEqual([hungState.status, hungState.data], [200, { available: false, state: null }])
   const settingsOk = await f.http('/api/settings', { cookie: owner.browser })
   assert.equal(settingsOk.status, 200)
   assert.equal(settingsOk.data.seconds, 8)
@@ -780,7 +780,7 @@ test('without a TV service socket, GET /api/tv says unavailable while speed and 
   const f = client(control)
 
   const tvRes = await f.http('/api/tv', { cookie: owner.browser })
-  assert.deepEqual([tvRes.status, tvRes.data], [200, { available: false, state: null, canPause: true }])
+  assert.deepEqual([tvRes.status, tvRes.data], [200, { available: false, state: null }])
 
   const speedRes = await f.post('/api/settings/speed', { seconds: 15, version: 1 }, owner.browser)
   assert.equal(speedRes.status, 200)

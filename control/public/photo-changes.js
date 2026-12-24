@@ -61,7 +61,7 @@ export function photoDownload(node, photo) {
 // `now()` gives the page's current photos and album choice, `applied` puts an answer on the page,
 // `say` shows a line at the bottom with an optional button.
 export function photoChanges({
-  node, button, box, api, now, isCurrent, mayRemoveForGood, openModal, closeModal, setDialogBusy,
+  node, button, box, api, changeNumber, untilBack, now, isCurrent, mayRemoveForGood, openModal, closeModal, setDialogBusy,
   confirmEmptyTv, applied, say, reload, onAccessLost, onBusy, changeOne, askDeleteOne, addOneToAlbum
 }) {
   let busy = false
@@ -108,9 +108,14 @@ export function photoChanges({
       error.hidden = true
       try { await act(() => closeModal(content)) } catch (problem) {
         if (!isCurrent()) return
-        if (problem.message === 'access-denied') return onAccessLost()
+        if (problem.message === 'access-denied') {
+          closeModal(content) // The page has already said what changed.
+          return onAccessLost()
+        }
         error.textContent = problemText(problem)
         error.hidden = false
+        error.classList.toggle('inline-error', true)
+        if (problem.status === undefined) untilBack(error)
       } finally {
         setDialogBusy(false, content)
         cancel.disabled = confirm.disabled = false
@@ -330,9 +335,14 @@ export function photoChanges({
       error.hidden = true
       try { await step() } catch (problem) {
         if (!isCurrent()) return
-        if (problem.message === 'access-denied') return onAccessLost()
+        if (problem.message === 'access-denied') {
+          closeModal(content) // The page has already said what changed.
+          return onAccessLost()
+        }
         error.textContent = problemText(problem)
         error.hidden = false
+        error.classList.toggle('inline-error', true)
+        if (problem.status === undefined) untilBack(error)
       } finally {
         setDialogBusy(false, content)
         for (const item of controls) item.disabled = item.dataset.full !== undefined
@@ -360,16 +370,20 @@ export function photoChanges({
       name.placeholder = 'New album'
       name.setAttribute('aria-label', 'Name for a new album')
       name.enterKeyHint = 'done'
-      let made = null // Somebody who tries again after a lost answer shouldn't get "already exists".
+      // Somebody who tries again after a lost answer gets the same album, not "already exists".
+      let made = null
+      let asked = null
       const add = button('Create and add', () => void create())
       const create = () => {
         if (!name.value.trim()) return name.focus()
         return act(add, async () => {
           if (made?.name !== name.value.trim()) {
-            const known = new Set(now().albums.map(({ id }) => id))
-            const reply = await api('/api/albums/create', { name: name.value })
+            if (asked?.name !== name.value) {
+              asked = { name: name.value, number: changeNumber(), before: new Set(now().albums.map(({ id }) => id)) }
+            }
+            const reply = await api('/api/albums/create', { name: name.value }, asked.number)
             if (!isCurrent()) return
-            made = reply.albums.find(({ id }) => !known.has(id))
+            made = reply.albums.find(({ id }) => !asked.before.has(id))
           }
           await albumStep(made, photos, false, opener, { close })
         })

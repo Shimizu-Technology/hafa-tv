@@ -29,7 +29,8 @@ async function library(t, { count = 6, stateOf = () => 'shown', settings, conver
       control = await startControl(f.config, { now: () => time, ...settings, ...more })
     },
     async stop() { await control?.close() },
-    ask: (someone, path, data) => ask(control, someone, path, data),
+    ask: (someone, path, data, headers) => ask(control, someone, path, data, headers),
+    right: async (someone, on) => assert.equal((await ask(control, ana, '/api/devices/right', { id: someone.id, right: 'photos', on })).status, 200),
     many: (someone, action, photos, more) => ask(control, someone, '/api/photos/many/' + action,
       { photos: photos.map(({ id, version }) => ({ id, version })), ...more }),
     list: async (someone = ana) => (await ask(control, someone, '/api/photos')).data,
@@ -153,6 +154,40 @@ test('"Delete now" is for owners, only takes recently deleted photos, and leaves
   assert.equal((await f.ask(f.ana, `/api/photos/${first.id}/full`)).status, 404)
   assert.deepEqual((await f.many(f.ana, 'undelete', [changed[0]])).data.failed, [{ id: first.id }])
   assert.deepEqual((await f.many(f.ana, 'remove', [changed[0]])).data.already, [{ id: first.id }])
+})
+
+test('a member who may edit photos deletes and restores like an owner, but removes nothing for good', async t => {
+  const f = await library(t)
+  const { shown } = await f.list()
+  await f.right(f.kiko, true)
+  const { changed } = (await f.many(f.kiko, 'delete', shown.slice(0, 3))).data
+  assert.equal(changed.length, 3)
+  assert.deepEqual(ids((await f.list(f.kiko)).deleted), ids(changed))
+  assert.equal((await f.ask(f.kiko, `/api/photos/${changed[0].id}/full`)).status, 200)
+  assert.equal((await f.many(f.kiko, 'remove', changed)).status, 403)
+  assert.equal((await f.list()).deleted.length, 3)
+  assert.equal((await f.many(f.kiko, 'undelete', changed.slice(0, 1))).data.changed.length, 1)
+  assert.equal((await f.ask(f.kiko, `/api/photos/${changed[1].id}/undelete`, { version: changed[1].version })).status, 200)
+
+  await f.right(f.kiko, false)
+  assert.deepEqual(Object.keys(await f.list(f.kiko)), ['shown'])
+  assert.equal((await f.ask(f.kiko, `/api/photos/${changed[2].id}/full`)).status, 404)
+  assert.equal((await f.many(f.kiko, 'undelete', changed.slice(2))).status, 403)
+})
+
+test('every way a photo is hidden, deleted or removed goes through photoLeaves', () => {
+  const code = readdirSync(import.meta.dirname).filter(name => /^[^.]+\.mjs$/.test(name))
+    .map(name => [name, readFileSync(join(import.meta.dirname, name), 'utf8')])
+  const photos = code.find(([name]) => name === 'photos.mjs')[1]
+  const leaves = /\n  function photoLeaves\([^]*?\n  }\n/.exec(photos)[0]
+  for (const step of ['remove.run(', 'tombstone.run(', 'noteDeleted.run(']) {
+    assert.equal(leaves.split(step).length, 2, step)
+    assert.equal(photos.split(step).length, 2, step + ' belongs in photoLeaves')
+  }
+  for (const [name, text] of code) {
+    const found = text.match(/(?:UPDATE|DELETE FROM) photos\b/g) ?? []
+    assert.equal(found.length, name === 'photos.mjs' ? 2 : 0, name)
+  }
 })
 
 test('two people at once: what is already done counts as done, what changed meanwhile is left alone and named', async t => {
@@ -313,6 +348,29 @@ test('turning a photo changes it on the TV too, always from the picture as it wa
   assert.equal(f.files().length, 12)
   await f.many(f.ana, 'remove', (await f.many(f.ana, 'delete', [last.data])).data.changed)
   assert.equal(f.files().length, 10)
+})
+
+test('a turn sent again turns once, and one by somebody who may not any more does nothing', async t => {
+  let converting = 0
+  let during = () => {}
+  const f = await library(t, { settings: { async convertPhoto() {
+    converting++
+    await during()
+    return { ok: true, photo: plainJpeg(5000), thumbnail: plainJpeg(5000) }
+  } } })
+  const [photo, other] = (await f.list()).shown
+  const turn = ({ id, version }, number) => f.ask(f.kiko, `/api/photos/${id}/turn`, { version, to: 'right' }, { 'Hafa-Change': number.repeat(32) })
+  await f.right(f.kiko, true)
+  const replies = await Promise.all([turn(photo, 'a'), turn(photo, 'a')])
+  replies.push(await turn(photo, 'a'))
+  assert.deepEqual(replies.map(({ status, data }) => [status, data.version]), Array(3).fill([200, photo.version + 1]))
+  assert.equal(converting, 1)
+
+  during = () => f.right(f.kiko, false)
+  assert.equal((await turn(other, 'b')).status, 403)
+  assert.equal(converting, 2)
+  assert.equal((await f.list()).shown.find(({ id }) => id === other.id).turned, undefined)
+  assert.equal(f.files().length, 14, 'only the first turn left files')
 })
 
 test('a turn that fails leaves the photo and its files as they were', async t => {

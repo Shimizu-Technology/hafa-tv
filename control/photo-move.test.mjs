@@ -28,7 +28,11 @@ function rows(path) {
   } finally { if (db !== path) db.close() }
 }
 function assertKept(before, after) {
-  for (const [name, content] of before) assert.deepEqual(after.get(name), content, name)
+  // Newer versions may add columns, and never change what was there.
+  for (const [name, content] of before) {
+    const columns = content.length ? Object.keys(JSON.parse(content[0])) : []
+    assert.deepEqual(after.get(name).map(row => JSON.stringify(JSON.parse(row), columns)).sort(), content, name)
+  }
 }
 function files(folder) {
   return new Map(readdirSync(folder).sort().map(name => [name, readFileSync(join(folder, name), 'base64')]))

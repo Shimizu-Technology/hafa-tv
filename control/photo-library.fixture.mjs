@@ -26,7 +26,8 @@ export function plainJpeg(number = 0) {
 
 export function person(name, role = 'owner') {
   const token = randomBytes(32).toString('base64url')
-  return { id: name.toLowerCase().padEnd(36, '-'), name, role, cookie: '__Host-hafa=' + token, tokenHash: sha256(token) }
+  const id = sha256('made-up person ' + name).replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-4$3-8$4-$5')
+  return { id, name, role, cookie: '__Host-hafa=' + token, tokenHash: sha256(token) }
 }
 
 export function makeFolders() {
@@ -62,7 +63,7 @@ export function configuration({ root, state, publishedDir, statusDir }) {
   }
 }
 
-export async function ask(control, someone, path, data) {
+export async function ask(control, someone, path, data, headers) {
   const raw = Buffer.isBuffer(data)
   const body = data === undefined || raw ? data : JSON.stringify(data)
   const origin = new URL(control.origin)
@@ -70,7 +71,8 @@ export async function ask(control, someone, path, data) {
     host: '127.0.0.1', port: control.port, path, method: body === undefined ? 'GET' : 'POST', rejectUnauthorized: false, agent: false,
     headers: {
       Host: origin.host, Cookie: someone.cookie,
-      ...(body !== undefined && { Origin: origin.origin, 'Content-Type': raw ? 'application/octet-stream' : 'application/json', 'Content-Length': Buffer.byteLength(body) })
+      ...(body !== undefined && { Origin: origin.origin, 'Content-Type': raw ? 'application/octet-stream' : 'application/json', 'Content-Length': Buffer.byteLength(body) }),
+      ...headers
     }
   }, resolve).on('error', reject).end(body))
   const parts = []

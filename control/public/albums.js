@@ -31,7 +31,7 @@ function albumErrorText(error, fallback) {
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'photos-unavailable': 'Albums aren’t available right now. Try again later.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error.message] ?? fallback
 }
 
@@ -76,10 +76,10 @@ function albumBuildBatches(toAdd, toRemove) {
 
 export function albumsScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, onRoleChange, onAccessLost, openModal, closeModal, setDialogBusy,
+  viewer, onAccessLost, openModal, closeModal, setDialogBusy,
   formatAlbumNames, confirmEmptyTv
 }) {
-  const draftPrefix = 'owner:' + viewer.id + ':albums:'
+  const draftPrefix = 'albums:' + viewer.id + ':'
   const choiceDraftKey = draftPrefix + 'choice'
   const createDraftKey = draftPrefix + 'create'
   const scrollDraftKey = draftPrefix + 'scroll'
@@ -476,7 +476,7 @@ export function albumsScreen({
 
   function applyLibraryData(data, { fromSave = false } = {}) {
     if (!data.hidden || !data.choice || !Array.isArray(data.albums)) {
-      onRoleChange('member')
+      void onAccessLost()
       return false
     }
     view.loaded = true
@@ -2066,7 +2066,7 @@ export function albumsScreen({
         loading.hidden = true
         const line = node('p', error.message === 'photo-checking'
           ? 'Still updating the TV from an earlier change. Try again in a moment.'
-          : 'Couldn’t load albums.', 'inline-error')
+          : 'Couldn’t load albums.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
         line.role = 'status'
         const retry = button('Try again', () => void refresh('manual'))
         retry.dataset.control = 'albums-try-again'

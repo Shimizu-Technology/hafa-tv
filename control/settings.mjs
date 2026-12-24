@@ -3,6 +3,7 @@ import {
   isValidSeconds, normalizeMessageText
 } from '../published-manifest.mjs'
 import { ControlError } from './devices.mjs'
+import { can } from './public/rights.js'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -87,7 +88,7 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
       published: live,
       serverTime: time
     }
-    return identity.role === 'owner'
+    return can(identity, 'tv')
       ? { seconds: state.seconds, secondsVersion: state.secondsVersion, ...base }
       : base
   }
