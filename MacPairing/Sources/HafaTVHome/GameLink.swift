@@ -319,6 +319,7 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
     static let lineLimit = 256
     static let maxWriteBuffer = 4096
     static let maxReadsPerWakeup = 8
+    static let maxAcceptsPerWakeup = 16
     static let maxInboundLinesPerSecond = 100
     static let inboundRateWindow: Duration = .seconds(1)
     static let maxEventBuffer = 64
@@ -938,7 +939,10 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
     private func handleAccept(kqFD: Int32, listenFD: Int32,
                               readBuffer: inout Data, writeFilterActive: inout Bool,
                               rateLimiter: inout InboundRateLimiter) {
-        while true {
+        // Bounded, so somebody connecting without end can hold up neither the game's own lines nor stop().
+        // The event stays set while more wait, and the loop comes back for them.
+        for _ in 0..<Self.maxAcceptsPerWakeup {
+            guard lock.withLock({ !stopping && !stopped }) else { return }
             let accepted = Darwin.accept(listenFD, nil, nil)
             if accepted < 0 {
                 if errno == EINTR { continue }

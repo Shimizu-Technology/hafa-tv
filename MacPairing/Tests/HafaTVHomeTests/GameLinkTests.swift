@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import HafaTVHome
 
@@ -1531,4 +1532,40 @@ private final class FloodHandle: @unchecked Sendable {
     defer { healthy.close() }
     #expect(await collector.event(at: GameLink.maxEventBuffer + 2) == .ready)
     #expect(link.isReady)
+}
+
+@Test(.timeLimit(.minutes(1))) func connectingWithoutEndHoldsUpNeitherTheGameNorStopping() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let link = GameLink(sandbox.config())
+    let stream = try link.start()
+    let drainTask = Task { for await _ in stream {} }
+    defer { drainTask.cancel(); link.stop() }
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    let deadline = ContinuousClock.now + .seconds(1)
+    while !link.isReady && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+    try #require(link.isReady)
+
+    // Always more waiting than one round takes.
+    let going = OSAllocatedUnfairLock(initialState: true)
+    let done = DispatchGroup()
+    for _ in 0..<4 {
+        DispatchQueue.global().async(group: done) {
+            while going.withLock({ $0 }) { _ = try? FakeGameServer(socketPath: sandbox.socketPath) }
+        }
+    }
+    defer { going.withLock { $0 = false }; done.wait() }
+    try await Task.sleep(for: .milliseconds(100))
+
+    for _ in 0..<20 {
+        let attempt = try #require(link.open(tv: "192.0.2.10"))
+        let line = try #require(server.readRawLine(timeoutMs: 1000))
+        #expect(String(decoding: line, as: UTF8.self).contains(attempt.rawValue))
+        #expect(link.gone(attempt))
+        _ = try #require(server.readRawLine(timeoutMs: 1000))
+    }
+    let started = ContinuousClock.now
+    link.stop()
+    #expect(ContinuousClock.now - started < .milliseconds(500))
 }

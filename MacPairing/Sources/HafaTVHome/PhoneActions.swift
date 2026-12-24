@@ -77,6 +77,7 @@ enum SocketCommand: Equatable, Sendable {
 
 enum WireOn: String, Equatable, Sendable {
     case hafaTV
+    case game
     case web
     case app
     case vizioHome
@@ -97,6 +98,9 @@ enum WireRefusal: String, Equatable, Sendable {
     case notListed
     case tooSoon
     case failed
+    /// Games start from Hafa TV's own page only.
+    case notLive
+    case gamesDown
 }
 
 enum WireOutcome: String, Equatable, Sendable {
@@ -245,7 +249,8 @@ enum SocketResponse: Equatable, Sendable, Encodable {
 struct PhoneGameBridge: Sendable {
     let destinationURL: String
     let currentState: @Sendable () async -> WireGameState
-    let executePhoneStart: @Sendable (TurnHandle, ContinuousClock.Instant) async -> Void
+    /// The connection is the one the phone's question was about. Another one refuses the start.
+    let executePhoneStart: @Sendable (TurnHandle, ContinuousClock.Instant, PairingCoordinator) async -> Void
 }
 
 // MARK: - Optional Test Checkpoints
@@ -866,7 +871,7 @@ actor PhoneActions {
 
     private func handleAsk(what: PhoneAction) async -> SocketResponse {
         guard !isShutDown else { return .refused(.failed) }
-        guard configuredActions.contains(what) else {
+        guard configuredActions.contains(what), what != .game || gameBridge != nil else {
             emitLog("phoneAskRefused")
             return .refused(.notListed)
         }
@@ -884,11 +889,7 @@ actor PhoneActions {
             emitLog("phoneAskRefused")
             return .refused(.unreachable)
         }
-        if what == .game {
-            guard let bridge = gameBridge else {
-                emitLog("phoneAskRefused")
-                return .refused(.notListed)
-            }
+        if what == .game, let bridge = gameBridge {
             let currentGame = await bridge.currentState()
             if currentGame == .on {
                 emitLog("phoneAskRefused")
@@ -896,7 +897,7 @@ actor PhoneActions {
             }
             if currentGame != .ready {
                 emitLog("phoneAskRefused")
-                return .refused(.failed)
+                return .refused(.gamesDown)
             }
         }
         if let app = what.nativeApp, conn.registry.mapping(for: app) == nil {
@@ -1031,7 +1032,7 @@ actor PhoneActions {
             }
             if afterGame != .ready {
                 emitLog("phoneAskRefused")
-                return .refused(.failed)
+                return .refused(.gamesDown)
             }
         }
 
@@ -1047,7 +1048,7 @@ actor PhoneActions {
             afterSnap.activeTurn == nil && afterGame != .on
         if what == .game && !isLive {
             emitLog("phoneAskRefused")
-            return .refused(.failed)
+            return .refused(.notLive)
         }
         let (wireOn, wireApp) = wireScreen(
             screen: screen,
@@ -1311,7 +1312,7 @@ actor PhoneActions {
                 await hook(handle)
             }
             guard !Task.isCancelled, !isShutDown else { return }
-            await bridge.executePhoneStart(handle, ticket.expiresAt)
+            await bridge.executePhoneStart(handle, ticket.expiresAt, conn.coordinator)
             return
         }
 
@@ -1694,7 +1695,8 @@ actor PhoneActions {
         case .unreachable: return (.unreachable, nil)
         case .home, .bootHome: return (.vizioHome, nil)
         case .launcher: return isLive ? (.hafaTV, nil) : (.web, nil)
-        case .jellyfin, .game, .web: return (.web, nil)
+        case .game: return (.game, nil)
+        case .jellyfin, .web: return (.web, nil)
         case .native:
             if let appName { return (.app, appName) }
             return (.unknown, nil)

@@ -119,7 +119,7 @@ package struct TurnFile: Codable, Equatable, Sendable {
     /// still read as the launcher address, so the address alone never proves whose page it is.
     /// Files from before this field have none.
     package let launcherPage: Bool?
-    /// Whether the TV is on Vizio Home because we opened it for a lost page, and nobody used it since.
+    /// Whether the TV is on Vizio Home because we opened it, for a lost page or after a game, and nobody used it since.
     package let leftOnHome: Bool?
 
     package init(
@@ -142,7 +142,7 @@ package struct TurnFile: Codable, Equatable, Sendable {
         if let turn, turn.step == .sending {
             switch turn.kind {
             case .automaticReturn: return true
-            case .tile, .gameStart: return false
+            case .tile: return false
             default: break
             }
         }
@@ -151,9 +151,9 @@ package struct TurnFile: Codable, Equatable, Sendable {
         return false
     }
 
-    /// Whose Vizio Home is on the TV after a restart. An open recovery may have opened it.
+    /// Whose Vizio Home is on the TV after a restart. An open recovery, or the end of a game, may have opened it.
     package var recoveredLeftOnHome: Bool {
-        if let turn, turn.step == .sending, turn.kind == .pageRecovery { return true }
+        if let turn, turn.step == .sending, TurnGate.opensOurHome(turn.kind) { return true }
         return leftOnHome ?? false
     }
 
@@ -286,7 +286,7 @@ package actor TurnGate {
     private var active: ActiveTurn?
     /// One press of the remote on its way. No turn starts meanwhile.
     private var keyPass: LaunchWindow?
-    /// The tile's turn that waits in `beginSending` until the key before it is done.
+    /// The tile's or game's turn that waits in `beginSending` until the key before it is done.
     private var keyWaiter: CheckedContinuation<Void, Never>?
     private var lastTurn: TurnRecord?
     private var lastPhoneAction: PhoneActionRecord?
@@ -414,7 +414,8 @@ package actor TurnGate {
         }
         // OK on a phone opens a tile, and our page asks for its turn while the TV still owes the answer
         // to that OK. A page that is refused is lost, so its turn starts and `beginSending` waits.
-        if active != nil || (keyPass != nil && request != .tile) { return .refused(.busy) }
+        // OK on the Games button is the same: refused, that press would do nothing.
+        if active != nil || (keyPass != nil && request != .tile && request != .gameStart) { return .refused(.busy) }
         guard turnNumber < UInt64.max else { return .refused(.storageUnavailable) }
 
         let kind: TurnKind
@@ -573,7 +574,7 @@ package actor TurnGate {
         // Saved with `sending`, so before a tile can release Jellyfin.
         if Self.leavesLauncherPage(handle.kind) { launcherPage = false }
         // Also before Vizio Home can open, so a service that ends right after it still leaves word whose it is.
-        if handle.kind == .pageRecovery { leftOnHome = true }
+        if Self.opensOurHome(handle.kind) { leftOnHome = true }
 
         let saveOutcome: TurnBeginResult = await withCheckedContinuation { continuation in
             let seq = enqueueCurrentFile(turnNumber: handle.turnNumber, turnID: handle.id)
@@ -756,15 +757,19 @@ package actor TurnGate {
     /// because a save of its own could replace the one that turn waits for.
     package func noteLeftOnHome(_ value: Bool) {
         guard value != leftOnHome, !shutDown else { return }
+        // A turn that is opening our own Vizio Home has the last word until it closes.
+        if let active, active.step != .taken, Self.opensOurHome(active.handle.kind) { return }
         leftOnHome = value
         guard active == nil, !storageBlocked else { return }
         _ = enqueueCurrentFile(turnNumber: lastTurn?.turnNumber ?? 0, turnID: lastTurn?.id)
     }
 
-    /// Jellyfin and a game open from our page and can keep its address.
-    private static func leavesLauncherPage(_ kind: TurnKind) -> Bool {
-        kind == .tile || kind == .gameStart
-    }
+    /// Jellyfin opens from our page and can keep its address. A game can too, but it never outlives its
+    /// attempt: once that is over, the page on the TV is ours to bring back.
+    private static func leavesLauncherPage(_ kind: TurnKind) -> Bool { kind == .tile }
+
+    /// The turns that put Vizio Home on the TV without anybody asking for Vizio Home.
+    fileprivate static func opensOurHome(_ kind: TurnKind) -> Bool { kind == .pageRecovery || kind == .gameEnd }
 
     /// Returns the recorded current or last phone action if its ID matches.
     package func phoneAction(for id: String) -> PhoneActionRecord? {
@@ -959,11 +964,10 @@ package actor TurnGate {
         // may open Jellyfin by itself, and a late or failed mark still closes the turn as `notSent`.
         // A wrong "left" leaves our page waiting for Home. A wrong "ours" would close a film.
         if outcome == .notSent, current.step != .taken, Self.leavesLauncherPage(current.handle.kind),
-           beforeHanding || current.pass != nil || current.step == .sending(saved: false)
-               || current.handle.kind != .tile {
+           beforeHanding || current.pass != nil || current.step == .sending(saved: false) {
             launcherPage = current.launcherPageBefore
         }
-        if outcome == .notSent, current.step != .taken, current.handle.kind == .pageRecovery {
+        if outcome == .notSent, current.step != .taken, Self.opensOurHome(current.handle.kind) {
             leftOnHome = current.leftOnHomeBefore
         }
 

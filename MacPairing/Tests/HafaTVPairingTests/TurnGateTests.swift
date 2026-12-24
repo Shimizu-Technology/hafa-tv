@@ -2372,10 +2372,13 @@ struct TurnGateProtectionTests {
         await clock.advance(by: .seconds(9))
         #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
         #expect(await gate.snapshot().launcherPage)
-        // A game has no page that could open it by itself: it always needs a pass.
+        // A game ends with its attempt, so whatever page is left under our address is ours to bring back.
         guard case .taken(let game) = await gate.take(.gameStart) else { Issue.record("no turn"); return }
         #expect(await gate.beginSending(for: game) == .ready)
-        #expect(await gate.refuse(for: game))
+        #expect(await gate.snapshot().launcherPage)
+        #expect(await gate.markExternalSend(for: game))
+        await clock.advance(by: .seconds(14))
+        #expect(await gate.snapshot().lastTurn?.outcome == .unconfirmed)
         #expect(await gate.snapshot().launcherPage)
         await gate.shutdown()
 
@@ -2389,7 +2392,8 @@ struct TurnGateProtectionTests {
     }
 
     /// A service that is killed during the recovery must leave word that Vizio Home is its own doing.
-    @Test func aRecoveryIsOnDiskAsOursBeforeVizioHomeCanOpen() async throws {
+    @Test(arguments: [TurnRequest.pageRecovery, .gameEnd])
+    func ourOwnVizioHomeIsOnDiskAsOursBeforeItCanOpen(request: TurnRequest) async throws {
         func saved(_ probe: SaveProbe) async throws -> TurnFile {
             let last = try #require(await probe.requests.last)
             return try #require(TurnFile.decoded(from: last.payload))
@@ -2398,16 +2402,19 @@ struct TurnGateProtectionTests {
             let (gate, clock, probe) = makeGate()
             await gate.noteLeftOnHome(before)
             // Closed without sending: as it was.
-            guard case .taken(let refused) = await gate.take(.pageRecovery) else { Issue.record("no turn"); return }
+            guard case .taken(let refused) = await gate.take(request) else { Issue.record("no turn"); return }
             #expect(await gate.snapshot().leftOnHome == before)
             #expect(await gate.beginSending(for: refused) == .ready)
             #expect(try await saved(probe).leftOnHome == true)
+            // The daemon's polls go on meanwhile, and one that doesn't know yet changes nothing.
+            await gate.noteLeftOnHome(false)
+            #expect(await gate.snapshot().leftOnHome)
             #expect(await gate.refuse(for: refused, reason: .changed))
             #expect(await gate.snapshot().leftOnHome == before)
             await gate.flushWrites()
             #expect(try await saved(probe).leftOnHome == before)
 
-            guard case .taken(let sent) = await gate.take(.pageRecovery) else { Issue.record("no turn"); return }
+            guard case .taken(let sent) = await gate.take(request) else { Issue.record("no turn"); return }
             #expect(await gate.beginSending(for: sent) == .ready)
             let pass = try #require(await gate.issuePass(for: sent, readingArrivedAt: clock.now))
             #expect(pass.claim())
@@ -2419,6 +2426,7 @@ struct TurnGateProtectionTests {
         }
         // An open recovery counts as ours whatever else the file says. Any other open turn changes nothing.
         for (kind, said, ours) in [(TurnKind.pageRecovery, false, true), (.pageRecovery, nil, true),
+                                   (.gameEnd, false, true), (.gameStart, false, false),
                                    (.powerOnReopen, false, false), (.powerOnReopen, true, true)] as [(TurnKind, Bool?, Bool)] {
             let turn = TurnRecord(id: "open", turnNumber: 4, kind: kind, step: .sending, outcome: nil, reason: nil,
                                   pauseEnded: false, updatedAt: Date(timeIntervalSince1970: 1_760_000_000))

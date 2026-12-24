@@ -163,8 +163,6 @@ actor PageOfferGameMove: GameMove {
         let onSent: @Sendable (ContinuousClock.Instant) async -> Void
         let onNotTaken: @Sendable () async -> Void
         var readingReceived = false
-        /// The child gave the offer up while the TV was being read.
-        var notTaken = false
         var cancelled = false
         var waiter: CheckedContinuation<GameMoveOutcome, Never>?
         var timer: (any TurnTimerHandle)?
@@ -324,6 +322,10 @@ actor PageOfferGameMove: GameMove {
             finishPending(token: token, outcome: .notSent(.timedOut))
             return
         }
+        guard isPending(token) else {
+            _ = await gate.externalNotReleased(for: offer.handle, reason: .refused)
+            return
+        }
         let sentAt = now()
 
         // The last look: power on, SmartCast, exact Hafa TV address, and live.
@@ -333,14 +335,10 @@ actor PageOfferGameMove: GameMove {
             observation = try await reader.readObserved()
         } catch PairingFailure.pairingRejected, PairingFailure.forgetRequired {
             await onPairingRejected()
-            _ = childSend?(GamePipeLines.readingNo)
-            _ = await gate.externalNotReleased(for: offer.handle, reason: .failed)
-            finishPending(token: token, outcome: .notSent(.failed))
+            await decline(token: token, handle: offer.handle, reason: .failed)
             return
         } catch {
-            _ = childSend?(GamePipeLines.readingNo)
-            _ = await gate.externalNotReleased(for: offer.handle, reason: .failed)
-            finishPending(token: token, outcome: .notSent(.failed))
+            await decline(token: token, handle: offer.handle, reason: .failed)
             return
         }
 
@@ -349,8 +347,7 @@ actor PageOfferGameMove: GameMove {
         await offer.onSent(sentAt)
         let coordConnected = await conn.coordinator.isConnected
         let afterLook = now()
-        let notTaken = pending?.notTaken == true
-        let cancelledNow = (pending == nil || offerToken != token || pending?.cancelled == true)
+        let cancelledNow = !isPending(token) || pending?.cancelled == true
         let deadlinePassed = offer.deadline.map { afterLook >= $0 } ?? false
         let readingWindowPassed = afterLook >= requestedAt + GameTimingLimits.readingWindow
         let stillConnected = (connection?.target == conn.target) && coordConnected
@@ -363,19 +360,16 @@ actor PageOfferGameMove: GameMove {
             games: gamesURL
         )
 
-        guard !notTaken,
-              !cancelledNow,
+        guard !cancelledNow,
               !deadlinePassed,
               !readingWindowPassed,
               stillConnected,
               childActive,
               screen == .launcher,
               observation.identity.isPresent else {
-            let reason: TurnRefusalReason = notTaken ? .refused : (deadlinePassed || readingWindowPassed) ? .timedOut :
+            let reason: TurnRefusalReason = (deadlinePassed || readingWindowPassed) ? .timedOut :
                 (cancelledNow ? .cancelled : (screen != .launcher || !childActive ? .changed : .failed))
-            _ = childSend?(GamePipeLines.readingNo)
-            _ = await gate.externalNotReleased(for: offer.handle, reason: reason)
-            finishPending(token: token, outcome: .notSent(reason))
+            await decline(token: token, handle: offer.handle, reason: reason)
             return
         }
 
@@ -395,17 +389,28 @@ actor PageOfferGameMove: GameMove {
 
     func handleNotTakenNotice() async {
         if let offer = pending {
-            if offer.readingReceived {
-                pending?.notTaken = true
-            } else {
-                finishPending(token: offerToken, outcome: .notSent(.refused))
-            }
+            // Also while the TV is being read: nothing moves any more, so the turn is free at once.
+            // That read ends by itself and finds that its offer is gone.
+            finishPending(token: offerToken, outcome: .notSent(.refused))
+            if offer.readingReceived { _ = await gate.externalNotReleased(for: offer.handle, reason: .refused) }
             return
         }
         if let awaiting = awaitingRelease {
             awaitingRelease = nil
             await awaiting.onNotTaken()
         }
+    }
+
+    private func isPending(_ token: UInt64) -> Bool { offerToken == token && pending != nil }
+
+    /// Ends a move after its reading was asked for. The turn closes first: a tile that took this offer
+    /// goes on with its own choice as soon as the child hears `readingNo`, and needs the turn then.
+    private func decline(token: UInt64, handle: TurnHandle, reason: TurnRefusalReason) async {
+        _ = await gate.externalNotReleased(for: handle, reason: reason)
+        // Given up meanwhile. A `readingNo` now could hit the child's next offer.
+        guard isPending(token) else { return }
+        _ = childSend?(GamePipeLines.readingNo)
+        finishPending(token: token, outcome: .notSent(reason))
     }
 
     private func handleOfferTimeout(token: UInt64) {
@@ -445,6 +450,8 @@ actor GameCoordinator {
         var armed = false
         var sentAt: ContinuousClock.Instant?
         var shownAt: ContinuousClock.Instant?
+        /// Somebody already pressed End game, while the turn was still being confirmed.
+        var finishAsked = false
         var endedByLink = false
         var armedWaiter: CheckedContinuation<Bool, Never>?
         var armedTimer: (any TurnTimerHandle)?
@@ -507,6 +514,8 @@ actor GameCoordinator {
     private var childUp = false
     private var childActive = false
     private var confirmingEndHandle: TurnHandle?
+    /// Vizio Home went out at the end of a game and the daemon hasn't been told yet.
+    private var endHomeSent = false
     private var pairingRejected = false
     private var isShutDown = false
     private var eventTask: Task<Void, Never>?
@@ -676,6 +685,18 @@ actor GameCoordinator {
 
     var isChildActive: Bool { childActive }
 
+    /// The attempt of the game that is on.
+    var currentAttempt: GameAttemptID? {
+        if case .matched(let st) = phase { return st.attempt }
+        return nil
+    }
+
+    /// `true` once after each Vizio Home sent at the end of a game: Hafa TV comes next.
+    func takeEndHomeSent() -> Bool {
+        defer { endHomeSent = false }
+        return endHomeSent
+    }
+
     var isFinishing: Bool {
         if case .finishing = phase { return true }
         return false
@@ -768,10 +789,18 @@ actor GameCoordinator {
         }
     }
 
-    func executeStartTurn(handle: TurnHandle, deadline: ContinuousClock.Instant?) async {
+    /// `chosenOn` is the TV connection the choice was made on. Without one it was the page's own.
+    func executeStartTurn(
+        handle: TurnHandle, deadline: ContinuousClock.Instant?, chosenOn: PairingCoordinator? = nil
+    ) async {
         _ = ownTurnNumbers.withLock { $0.insert(handle.turnNumber) }
         guard !isShutDown, linkReady, case .idle = phase, let conn = tvConnection else {
             _ = await gate.refuse(for: handle, reason: .failed)
+            sendChildStatus()
+            return
+        }
+        if let chosenOn, chosenOn !== conn.coordinator {
+            _ = await gate.refuse(for: handle, reason: .changed)
             sendChildStatus()
             return
         }
@@ -807,6 +836,10 @@ actor GameCoordinator {
         }
         guard case .starting(let st) = phase, st.attempt == attempt, !st.endedByLink, linkReady else {
             abortStartBeforeSend(handle: handle, attempt: attempt, reason: .failed)
+            return
+        }
+        guard tvConnection?.coordinator === conn.coordinator else {
+            abortStartBeforeSend(handle: handle, attempt: attempt, reason: .changed)
             return
         }
 
@@ -931,6 +964,8 @@ actor GameCoordinator {
             var done = false
             if screen == .home && observation.identity.isPresent {
                 done = await gate.confirmOpened(for: endHandle, proofArrivedAt: observation.arrivedAt)
+                // We opened Vizio Home, so Hafa TV gets its full set of tries from there.
+                if done { await gate.resetAutomaticTries() }
             }
             if !done { done = await gate.snapshot().activeTurn?.handle != endHandle }
             if done, confirmingEndHandle == endHandle { confirmingEndHandle = nil }
@@ -957,7 +992,7 @@ actor GameCoordinator {
             guard gameLink.matched(attempt) else { return }
             let opened = await gate.confirmOpened(for: st.handle, proofArrivedAt: observation.arrivedAt)
             // The game server or the turn may have ended while the gate answered.
-            if opened, isStillStarting(attempt) {
+            if opened, case .starting(let current) = phase, isStillStarting(attempt) {
                 var matched = MatchedState(
                     attempt: attempt,
                     matchedAt: now(),
@@ -965,6 +1000,7 @@ actor GameCoordinator {
                 )
                 armMatchedSilenceTimer(for: &matched)
                 phase = .matched(matched)
+                if current.finishAsked { handleFinish(attempt: attempt, at: now()) }
             } else {
                 if case .starting(let current) = phase, current.attempt == attempt { phase = .idle }
                 _ = gameLink.gone(attempt)
@@ -1148,6 +1184,11 @@ actor GameCoordinator {
     }
 
     private func handleFinish(attempt: GameAttemptID, at arrival: ContinuousClock.Instant) {
+        if case .starting(var st) = phase, st.attempt == attempt, st.shownAt != nil, !st.endedByLink {
+            st.finishAsked = true
+            phase = .starting(st)
+            return
+        }
         guard case .matched(let matched) = phase, matched.attempt == attempt else { return }
         matched.silenceTimer?.cancel()
 
@@ -1379,6 +1420,14 @@ actor GameCoordinator {
                     return
                 }
 
+                // Our page came alive while the pass was being issued. It stays.
+                guard !childActive else {
+                    _ = await gate.refuse(for: handle, reason: .changed)
+                    clearActiveEndHandle(attempt: attempt, handle: handle)
+                    abandonFinishingGame(attempt: attempt, sendGone: true)
+                    return
+                }
+
                 let result = await conn.coordinator.openRecordedHome(on: conn.target, window: pass)
                 if result == .pairingRejected || result == .notSent(.forgetRequired) {
                     notePairingRejected()
@@ -1387,6 +1436,7 @@ actor GameCoordinator {
                     // One send per game, ever.
                     _ = await gate.tvAnswered(for: handle)
                     confirmingEndHandle = handle
+                    endHomeSent = true // Together with `phase` below, so no poll sees one without the other.
                     if case .finishing(var doneState) = phase, doneState.attempt == attempt {
                         doneState.homeSent = true
                         doneState.silenceTimer?.cancel()
@@ -1768,8 +1818,8 @@ final class Daemon {
             await phoneActions.setGameBridge(PhoneGameBridge(
                 destinationURL: gamesURL,
                 currentState: { await gameCoordinator.wireGameState },
-                executePhoneStart: { handle, deadline in
-                    await gameCoordinator.executeStartTurn(handle: handle, deadline: deadline)
+                executePhoneStart: { handle, deadline, chosenOn in
+                    await gameCoordinator.executeStartTurn(handle: handle, deadline: deadline, chosenOn: chosenOn)
                 }
             ))
             await gameCoordinator.start()
@@ -2143,6 +2193,10 @@ final class Daemon {
                     } else {
                         let ready = [.idle, .active, .pageEnded, .ended, .acknowledged,
                             .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(event?.state)
+                        if let gameCoordinator, await gameCoordinator.takeEndHomeSent() {
+                            recovery.recordGameEnded(at: elapsed())
+                            watcher.noteRecoveryHomeSent()
+                        }
                         let gameActive: Bool = if let gameCoordinator {
                             await gameCoordinator.hasMatchedOrFinishingGame
                         } else {
@@ -2162,7 +2216,8 @@ final class Daemon {
                         let look = PageRecovery.Look(
                             screen: screen,
                             ours: gateSnap.launcherPage,
-                            pageActive: event?.state == .active,
+                            // A game that is on is our page being well, and its page never signs in here.
+                            pageActive: event?.state == .active || gameActive,
                             childBusy: !ready || event?.state == .confirmedJellyfin,
                             turnOpen: gateSnap.activeTurn != nil || gateSnap.restartHoldActive,
                             deciding: await phoneActions.isDeciding,
@@ -2191,7 +2246,7 @@ final class Daemon {
                         } else if recoveryDue {
                             // Only this child's page counts: any newer revision is a page or a choice.
                             let sent = try await reopenHome(
-                                .pageRecovery, from: .launcher, seen: screen,
+                                .pageRecovery, from: screen, seen: screen,
                                 message: "Hafa TV's page is gone. Opening it again.",
                                 stillWanted: { [phoneActions] in
                                     let deciding = await phoneActions.isDeciding

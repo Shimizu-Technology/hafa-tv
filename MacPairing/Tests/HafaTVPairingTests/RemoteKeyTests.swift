@@ -140,7 +140,9 @@ struct RemoteKeyTests {
         #expect(await untouched.pressed.isEmpty)
     }
 
-    @Test func aKeyAndATurnNeverGoOutTogether() async throws {
+    // OK on a tile and OK on the Games button both ask for a turn while the TV still owes the answer to OK.
+    @Test(arguments: [TurnRequest.tile, .gameStart])
+    func aKeyAndATurnNeverGoOutTogether(pressed: TurnRequest) async throws {
         let gate = TurnGate(save: { _ in })
         let (coordinator, pad) = try await connected([.hold], gate: gate)
         let pass = try #require(await gate.takeKey(alongsideSent: false))
@@ -149,9 +151,10 @@ struct RemoteKeyTests {
         #expect(await gate.takeKey(alongsideSent: true) == nil)
         #expect(await gate.take(.automaticReturn) == .refused(.busy))
         #expect(await gate.take(.pageRecovery) == .refused(.busy))
+        #expect(await gate.take(.gameEnd) == .refused(.busy))
         #expect(await gate.take(.phone(action: "Netflix"), id: "zero") == .refused(.busy))
-        // Only a tile may start, and it goes on when the key is done.
-        guard case .taken(let tile) = await gate.take(.tile) else { Issue.record("expected a turn"); return }
+        // Only what the key pressed on our page may start, and it goes on when the key is done.
+        guard case .taken(let tile) = await gate.take(pressed) else { Issue.record("expected a turn"); return }
         let begin = Task { await gate.beginSending(for: tile) }
         #expect(await gate.takeKey(alongsideSent: true) == nil)
         try await Task.sleep(for: .milliseconds(20))
@@ -164,7 +167,7 @@ struct RemoteKeyTests {
 
         // A turn that ends meanwhile doesn't wait on.
         let other = try #require(await gate.takeKey(alongsideSent: false))
-        guard case .taken(let left) = await gate.take(.tile) else { Issue.record("expected a turn"); return }
+        guard case .taken(let left) = await gate.take(pressed) else { Issue.record("expected a turn"); return }
         let ended = Task { await gate.beginSending(for: left) }
         try await Task.sleep(for: .milliseconds(20))
         #expect(await gate.refuse(for: left, reason: .cancelled))
