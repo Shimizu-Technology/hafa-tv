@@ -58,7 +58,7 @@ What's in the context, besides the parts:
   load. On the error `access-denied` call `onAccessLost()`.
 - `toast(…)`, `notify(text)`, `strip(text)`: something happened; the same in short; something stays wrong (`''` ends it).
 - `openModal(opener, content, { focus, discard })`, `closeModal(content)`, `setDialogBusy(on, content)`, and
-  `showDialog` for a plain question with one button.
+  `showDialog` for a plain question with one button (`danger: true` when it takes something away).
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
 - `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos.
 - `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and Home.
@@ -89,6 +89,11 @@ from the context.
 Two things in `base.css` for anything fixed to the bottom: `--dock` is what the tabs take there (nearly nothing on a
 laptop), and a screen with its own bar sets `--raise`, so messages show above it. Every hidden screen is still in the
 page, so a rule with `:has()` starts with `.screen:not([hidden])`.
+
+## How they travel
+
+Every file here has its line in `controlRoutes` (`../http.mjs`). The server packs them once at the start (Brotli or
+gzip, about a quarter of the size), and the browser keeps them but asks each time whether they changed.
 
 ## Tests
 

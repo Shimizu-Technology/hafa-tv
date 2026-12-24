@@ -6,7 +6,7 @@ import { homeScreen } from './home-page.js'
 import { liveCard, liveNews } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
-import { accessChange, accessSummary, roleName } from './people.js'
+import { accessChange, mayDo } from './people.js'
 import { formatAlbumNameList, photosScreen } from './photos-page.js'
 import { accessLine, can, readAccessLine } from './rights.js'
 import { tvScreen } from './tv-page.js'
@@ -294,8 +294,8 @@ async function run(control, errorLine, action) {
   }
 }
 
-function submit(form, text, errorLine, action) {
-  const control = node('button', text, 'primary')
+function submit(form, text, errorLine, action, look = 'primary') {
+  const control = node('button', text, look)
   control.type = 'submit'
   control.dataset.singleTap = ''
   form.append(control, errorLine)
@@ -620,7 +620,7 @@ function openThisPhone(opener) {
   const title = node('h2', viewer.name ?? 'This phone')
   title.id = 'dialog-title'
   const joining = news.joining ?? 0
-  const content = box(title, node('p', roleName(viewer.role) + ' · ' + accessSummary(viewer)))
+  const content = box(title, ...mayDo({ node }, viewer))
   if (viewer.role === 'owner' && !wide?.matches) {
     content.append(listCard(listRow({
       picture: 'people', title: 'People and invites', value: joining ? joining + ' waiting' : '',
@@ -654,7 +654,7 @@ const sheet = sheets({
   }
 })
 
-function showDialog(opener, title, description, label, action, { field, explicit = false, discard } = {}) {
+function showDialog(opener, title, description, label, action, { field, explicit = false, danger = false, discard } = {}) {
   const heading = node('h2', title)
   heading.id = 'dialog-title'
   const form = node('form')
@@ -674,7 +674,7 @@ function showDialog(opener, title, description, label, action, { field, explicit
     const confirm = button(label, () => void run(confirm, error, finish), 'primary')
     form.append(confirm, error)
     form.addEventListener('submit', event => event.preventDefault())
-  } else submit(form, label, error, finish)
+  } else submit(form, label, error, finish, danger ? 'danger' : 'primary')
   form.append(back)
   sheet.open(opener, form, {
     discard,

@@ -968,7 +968,7 @@ export function pauseSheet({ node, box, guard, tv }) {
   const status = node('p', '', 'tv-pause-status')
   status.role = 'status'
   const current = node('div', '', 'tv-current')
-  const row = node('div', '', 'actions tv-choices')
+  const row = node('div', '', 'even-choices tv-choices')
   row.setAttribute('role', 'group')
   row.setAttribute('aria-label', 'Pause automatic return')
   function guarded(text, key, onActivate, className) {

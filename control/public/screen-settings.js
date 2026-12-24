@@ -260,7 +260,7 @@ export function screenSettings({
   metaRow.append(countLine, replaceHint)
 
   const expiryWrap = node('div', '', 'stack tv-expiry')
-  const expiryGroup = node('div', '', 'actions tv-choices')
+  const expiryGroup = node('div', '', 'even-choices message-times tv-choices')
   expiryGroup.setAttribute('role', 'group')
   expiryGroup.setAttribute('aria-label', 'How long the message stays up')
   const expiryButtons = new Map(EXPIRY_OPTIONS.map(([value, label]) => {
@@ -320,7 +320,7 @@ export function screenSettings({
   speedRange.addEventListener('input', () => selectSpeed(Number(speedRange.value)))
   const sliderWrap = node('div', '', 'tv-speed-slider')
   sliderWrap.append(speedRange)
-  const presetGroup = node('div', '', 'actions tv-choices')
+  const presetGroup = node('div', '', 'even-choices speed-choices tv-choices')
   presetGroup.setAttribute('role', 'group')
   presetGroup.setAttribute('aria-label', 'Quick speed choices')
   const speedPresets = new Map(SPEED_PRESETS.map(preset => {
