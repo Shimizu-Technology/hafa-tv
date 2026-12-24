@@ -206,6 +206,43 @@ private func waitFor(
     }
 }
 
+// MARK: - The real link, counting what the daemon has handled
+
+/// Passes everything on to the real link. It also counts each `shown` once the daemon has
+/// finished with it, so a test never checks a rule before the daemon has applied it.
+private final class CountingLink: GameLinkClient, @unchecked Sendable {
+    private let link: GameLink
+    private let handled = OSAllocatedUnfairLock(initialState: 0)
+    // Used only by the one task that reads the events.
+    private var events: AsyncStream<GameLinkEvent>.Iterator?
+    private var handling: GameLinkEvent?
+
+    init(_ link: GameLink) { self.link = link }
+
+    var shownHandled: Int { handled.withLock { $0 } }
+
+    func start() throws -> AsyncStream<GameLinkEvent> {
+        events = try link.start().makeAsyncIterator()
+        return AsyncStream { await self.next() }
+    }
+
+    /// The daemon asks for the next event only when it's done with the last one.
+    private func next() async -> GameLinkEvent? {
+        if case .shown = handling { handled.withLock { $0 += 1 } }
+        var iterator = events
+        handling = await iterator?.next()
+        return handling
+    }
+
+    var isReady: Bool { link.isReady }
+    var activeAttempt: GameAttemptID? { link.activeAttempt }
+    func lastShown(for attempt: GameAttemptID) -> ContinuousClock.Instant? { link.lastShown(for: attempt) }
+    func open(tv address: String) -> GameAttemptID? { link.open(tv: address) }
+    func matched(_ attempt: GameAttemptID) -> Bool { link.matched(attempt) }
+    func gone(_ attempt: GameAttemptID) -> Bool { link.gone(attempt) }
+    func stop() { link.stop() }
+}
+
 // MARK: - Fake Game Server (Unix Socket Client from #83)
 
 private final class FakeGamePeer: @unchecked Sendable {
@@ -577,7 +614,7 @@ private final class DaemonHarness: @unchecked Sendable {
     let daemon: Daemon
     let runTask: Task<Void, Never>
     private let hosts = OSAllocatedUnfairLock<[FakeChildHost]>(initialState: [])
-    private let link = OSAllocatedUnfairLock<GameLink?>(initialState: nil)
+    private let link = OSAllocatedUnfairLock<CountingLink?>(initialState: nil)
     private let savedTurn: OSAllocatedUnfairLock<Data?>
     private let logs = OSAllocatedUnfairLock<[String]>(initialState: [])
     private let finishedAt = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
@@ -621,7 +658,7 @@ private final class DaemonHarness: @unchecked Sendable {
         if let dir = socketDir {
             let config = GameLinkConfiguration(directory: dir.dir.path, group: dir.gid, peerUID: geteuid())
             makeLink = {
-                let made = GameLink(config, now: clock.nowClosure())
+                let made = CountingLink(GameLink(config, now: clock.nowClosure()))
                 link.withLock { $0 = made }
                 return made
             }
@@ -795,10 +832,18 @@ private final class DaemonHarness: @unchecked Sendable {
 
     /// Sends `shown` and waits until it was read at the current time.
     func deliverShown(_ peer: FakeGamePeer, _ attempt: GameAttemptID) async throws {
-        try #require(peer.send("shown", attempt: attempt))
         let link = try #require(link.withLock { $0 })
-        let now = clock.now
-        try #require(await waitFor { link.lastShown(for: attempt) == now || link.activeAttempt != attempt })
+        let before = link.shownHandled
+        try #require(peer.send("shown", attempt: attempt))
+        try #require(await waitFor { link.shownHandled > before || link.activeAttempt != attempt })
+    }
+
+    /// A `shown` that comes too soon after `finish`: the daemon has seen it and it doesn't count.
+    func deliverEarlyShown(_ peer: FakeGamePeer, _ attempt: GameAttemptID) async throws {
+        try await deliverShown(peer, attempt)
+        let games = try await games
+        #expect(await games.isFinishing)
+        #expect(await games.lastShownAt == nil)
     }
 
     /// Starts a game from the TV's Games button and follows it until it's on.
@@ -1591,9 +1636,9 @@ struct GameServiceTests {
         #expect(try await h.state().game == .on)
         #expect(await h.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.alreadyOpen))
 
-        try await h.deliverShown(peer, attempt)
+        try await h.deliverEarlyShown(peer, attempt)
         try await h.advance(by: .milliseconds(299))
-        try await h.deliverShown(peer, attempt)
+        try await h.deliverEarlyShown(peer, attempt)
         try await h.advance(by: .milliseconds(1))
         #expect(await h.tv.sendCount == 0)
         try await h.deliverShown(peer, attempt)
@@ -1620,7 +1665,7 @@ struct GameServiceTests {
         let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
         try await h.finish(peer, attempt)
         try await h.advance(by: .milliseconds(200))
-        try await h.deliverShown(peer, attempt)
+        try await h.deliverEarlyShown(peer, attempt)
         try await h.advance(by: .seconds(2))
         try await h.expectNext("gone", attempt, from: peer)
         #expect(await h.tv.sendCount == 0)
