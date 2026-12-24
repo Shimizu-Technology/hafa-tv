@@ -168,6 +168,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/join': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/qr.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/games-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/review.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -176,6 +177,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/session': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/join-cookie': { method: 'POST', body: {}, status: [200, 200, 200, 200, 409, 409] },
+    '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, status: [200, 200, 200, 200, 409, 409] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, status: [409, 200, 409, 409, 409, 409] },
     '/api/photos': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
     '/api/photos/:id/thumb': { method: 'GET', status: [403, 403, 403, 403, 404, 404] },
@@ -829,7 +831,7 @@ test('startup cancels incompatible host invites and declines their joins', async
   const db = new DatabaseSync(join(f.configs.state, 'control.sqlite'))
   const raw = token()
   const browser = token()
-  db.prepare("INSERT INTO invites VALUES (?, ?, 'owner', 'first-owner', NULL, NULL, ?, ?, 'open')")
+  db.prepare("INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state) VALUES (?, ?, 'owner', 'first-owner', NULL, NULL, ?, ?, 'open')")
     .run(idMissing, hash(raw), Date.now(), Date.now() + day)
   db.prepare("INSERT INTO joins VALUES ('pending', ?, ?, 'Test', '1111', 'waiting', ?)").run(idMissing, hash(browser), Date.now())
   db.close()
@@ -5229,6 +5231,241 @@ test('stopping the server during a pass, a picture, and a download ends promptly
       assert.deepEqual(readdirSync(join(config.state, 'work')), [], `work/ must be empty after stopping during ${phase}`)
     })
   }
+})
+
+test('qr.js is served with the same content security policy and headers as control.js', async t => {
+  const f = await fixture(t)
+  const controlRes = await f.http('/control.js')
+  const qrRes = await f.http('/qr.js')
+  assert.equal(qrRes.status, 200)
+  assert.equal(qrRes.headers['content-type'], controlRes.headers['content-type'])
+  assert.equal(qrRes.headers['content-security-policy'], controlRes.headers['content-security-policy'])
+  assert.equal(qrRes.headers['cache-control'], controlRes.headers['cache-control'])
+  assert.equal(qrRes.headers['x-content-type-options'], 'nosniff')
+  assert.match(qrRes.text, /export function encodeQR/)
+})
+
+test('named invites follow device-name rules, appear in overview, pre-fill via join-preview, and stop leaking when closed', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+
+  // Invalid invite names are rejected with the same rules as device names
+  for (const bad of ['\u200b', '\u2800', 'a'.repeat(65), 'bad\nname', 'bad\u202ename', 'half\ud83d', 123, {}]) {
+    const reply = await f.post('/api/invites', { role: 'member', name: bad }, owner.browser)
+    assert.equal(reply.status, 400)
+    assert.deepEqual(reply.data, { error: 'invalid-name' })
+  }
+
+  // Blank or whitespace-only optional name becomes null
+  const blank = await f.post('/api/invites', { role: 'member', name: '   ' }, owner.browser)
+  assert.equal(blank.status, 200)
+  assert.equal(blank.data.name, null)
+
+  // Valid named invite is trimmed and stored
+  const named = await f.post('/api/invites', { role: 'owner', name: "  Pat's phone  " }, owner.browser)
+  assert.equal(named.status, 200)
+  assert.equal(named.data.name, "Pat's phone")
+
+  const devices = await f.http('/api/devices', { cookie: owner.browser })
+  assert.equal(devices.status, 200)
+  const namedRow = devices.data.invites.find(item => item.id === named.data.id)
+  const blankRow = devices.data.invites.find(item => item.id === blank.data.id)
+  assert.equal(namedRow.name, "Pat's phone")
+  assert.equal(namedRow.role, 'owner')
+  assert.equal(blankRow.name, null)
+
+  // /api/join-preview returns the name without setting a cookie or using up the invite
+  const preview = await f.post('/api/join-preview', { secret: named.data.secret })
+  assert.equal(preview.status, 200)
+  assert.equal(preview.cookie, undefined)
+  assert.deepEqual(preview.data, { state: 'open', name: "Pat's phone" })
+
+  // Active devices get 409 already-approved
+  assert.equal((await f.post('/api/join-preview', { secret: named.data.secret }, owner.browser)).status, 409)
+
+  // Cancelling stops leaking the invite name
+  const toCancel = await f.post('/api/invites', { role: 'member', name: 'Guest tablet' }, owner.browser)
+  assert.equal((await f.post('/api/invites/cancel', { id: toCancel.data.id }, owner.browser)).status, 200)
+  const afterCancel = await f.post('/api/join-preview', { secret: toCancel.data.secret })
+  assert.equal(afterCancel.status, 200)
+  assert.deepEqual(afterCancel.data, { state: 'cancelled', name: null })
+
+  // Approving (used) stops leaking the invite name
+  const joined = await f.ask(named.data.secret, "Pat's phone")
+  assert.equal(joined.status, 200)
+  const list = await f.http('/api/devices', { cookie: owner.browser })
+  assert.equal((await f.confirm(owner, list.data.waiting[0])).status, 200)
+  const afterUse = await f.post('/api/join-preview', { secret: named.data.secret })
+  assert.equal(afterUse.status, 200)
+  assert.deepEqual(afterUse.data, { state: 'used', name: null })
+
+  // Expiring stops leaking the invite name
+  const toExpire = await f.post('/api/invites', { role: 'member', name: 'Kitchen tablet' }, owner.browser)
+  f.advance(day)
+  const afterExpire = await f.post('/api/join-preview', { secret: toExpire.data.secret })
+  assert.equal(afterExpire.status, 200)
+  assert.deepEqual(afterExpire.data, { state: 'expired', name: null })
+
+  // Invalid secrets return 404 and are rate-limited in the failed-secret bucket
+  for (let i = 0; i < 5; i++) {
+    const miss = await f.post('/api/join-preview', { secret: token() })
+    assert.equal(miss.status, 404)
+    assert.deepEqual(miss.data, { error: 'invalid-invite' })
+  }
+  const limited = await f.post('/api/join-preview', { secret: token() })
+  assert.equal(limited.status, 429)
+  assert.deepEqual(limited.data, { error: 'slow-down' })
+  // Joining draws on the same allowance, so checking first gives no extra guesses.
+  assert.equal((await f.ask(token())).status, 429)
+})
+
+test('member cannot create invites with or without a name and SQLite invites table stays unchanged', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const member = await f.addDevice(owner, 'member', 'Member phone')
+
+  for (const payload of [
+    { role: 'member' },
+    { role: 'owner' },
+    { role: 'member', name: "Pat's phone" },
+    { role: 'owner', name: 'Second owner' }
+  ]) {
+    const reply = await f.post('/api/invites', payload, member.browser)
+    assert.equal(reply.status, 403)
+    assert.deepEqual(reply.data, { error: 'access-denied' })
+  }
+  const overview = await f.http('/api/devices', { cookie: owner.browser })
+  assert.deepEqual(overview.data.invites, [])
+})
+
+test('invites name column migrates pre-change databases and supports rollback to a pre-change server', async t => {
+  const configs = configuration()
+  mkdirSync(configs.state, { mode: 0o700 })
+  const dbPath = join(configs.state, 'control.sqlite')
+  const now = Date.now()
+  const ownerToken = token()
+  const ownerId = randomUUID()
+  const legacySecret = token()
+  const legacyInviteId = randomUUID()
+
+  // 1. Seed a database using the exact pre-change schema (no `name` column on `invites`).
+  const preDb = new DatabaseSync(dbPath)
+  preDb.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE devices (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      token_hash TEXT UNIQUE NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('active', 'removed')),
+      created INTEGER NOT NULL, last_seen INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE invites (
+      id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      purpose TEXT NOT NULL CHECK (purpose IN ('normal', 'first-owner', 'replace-owner')),
+      target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
+      created INTEGER NOT NULL, expires INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled'))
+    ) STRICT;
+    CREATE TABLE joins (
+      id TEXT PRIMARY KEY, invite TEXT NOT NULL REFERENCES invites(id),
+      token_hash TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('waiting', 'approved', 'declined')),
+      created INTEGER NOT NULL, UNIQUE (invite, token_hash)
+    ) STRICT;
+    CREATE INDEX recent_codes ON joins(created, code);
+    CREATE UNIQUE INDEX waiting_codes ON joins(code) WHERE state = 'waiting';
+    CREATE UNIQUE INDEX waiting_tokens ON joins(token_hash) WHERE state = 'waiting';
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY, actor TEXT REFERENCES devices(id), action TEXT NOT NULL,
+      device TEXT REFERENCES devices(id), photo TEXT, created INTEGER NOT NULL
+    ) STRICT;
+  `)
+  preDb.prepare("INSERT INTO devices VALUES (?, 'Primary owner', 'owner', ?, 'active', ?, ?)").run(ownerId, hash(ownerToken), now, now)
+  preDb.prepare("INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state) VALUES (?, ?, 'member', 'normal', NULL, ?, ?, ?, 'open')")
+    .run(legacyInviteId, hash(legacySecret), ownerId, now, now + day)
+  preDb.close()
+  chmodSync(dbPath, 0o600)
+
+  // 2. Start the new server against the pre-change DB -> migrates cleanly and creates a named invite.
+  const upgraded = await startControl(configs, { now: () => now })
+  let upgradedOpen = true
+  t.after(() => upgradedOpen && upgraded.close())
+  const c1 = client(upgraded)
+  const ownerCookie = '__Host-hafa=' + ownerToken
+  const devList1 = await c1.http('/api/devices', { cookie: ownerCookie })
+  assert.equal(devList1.status, 200)
+  assert.equal(devList1.data.invites.length, 1)
+  assert.equal(devList1.data.invites[0].id, legacyInviteId)
+  assert.equal(devList1.data.invites[0].name, null)
+
+  const namedInvite = await c1.post('/api/invites', { role: 'owner', name: "Pat's phone" }, ownerCookie)
+  assert.equal(namedInvite.status, 200)
+  assert.equal(namedInvite.data.name, "Pat's phone")
+  await upgraded.close()
+  upgradedOpen = false
+
+  // 3. Roll back: open the exact same database using pre-change DDL and queries (no `name` column referenced).
+  const rolledBackDb = new DatabaseSync(dbPath)
+  try {
+    rolledBackDb.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS invites (
+        id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+        purpose TEXT NOT NULL CHECK (purpose IN ('normal', 'first-owner', 'replace-owner')),
+        target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
+        created INTEGER NOT NULL, expires INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled'))
+      ) STRICT;
+    `)
+    // Pre-change overview query
+    const open = rolledBackDb.prepare(`
+      SELECT invites.id, invites.role, invites.expires FROM invites
+      JOIN devices ON devices.id = invites.inviter
+      WHERE invites.purpose = 'normal' AND invites.state = 'open'
+        AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
+      ORDER BY invites.created DESC, invites.id
+    `).all(now)
+    assert.equal(open.length, 2)
+
+    // Pre-change 9-column INSERT (omits `name`)
+    const rollbackInviteId = randomUUID()
+    const rollbackSecret = token()
+    rolledBackDb.prepare(`
+      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')
+    `).run(rollbackInviteId, hash(rollbackSecret), 'member', 'normal', null, ownerId, now, now + day)
+
+    // Pre-change SELECT * lookup works on both the named invite and the rollback-created invite
+    const namedRow = rolledBackDb.prepare('SELECT * FROM invites WHERE secret_hash = ?').get(hash(namedInvite.data.secret))
+    const rollbackRow = rolledBackDb.prepare('SELECT * FROM invites WHERE secret_hash = ?').get(hash(rollbackSecret))
+    assert.equal(namedRow.id, namedInvite.data.id)
+    assert.equal(rollbackRow.id, rollbackInviteId)
+    assert.equal(rollbackRow.name, null)
+
+    // Pre-change join + approve works against the named invite created before rollback
+    const joinerToken = token()
+    const joinId = randomUUID()
+    rolledBackDb.prepare("INSERT INTO joins VALUES (?, ?, ?, ?, ?, 'waiting', ?)")
+      .run(joinId, namedRow.id, hash(joinerToken), "Pat's phone", '4321', now)
+    rolledBackDb.prepare("UPDATE invites SET state = 'used' WHERE id = ?").run(namedRow.id)
+    rolledBackDb.prepare("UPDATE joins SET state = 'approved' WHERE id = ?").run(joinId)
+    rolledBackDb.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, ?, ?, ?, 'active', ?, ?)")
+      .run(randomUUID(), "Pat's phone", namedRow.role, hash(joinerToken), now, now)
+  } finally {
+    rolledBackDb.close()
+  }
+
+  // 4. Re-upgrade: new server opens the DB written by the rolled-back server cleanly.
+  const reupgraded = await startControl(configs, { now: () => now })
+  t.after(() => reupgraded.close())
+  const c2 = client(reupgraded)
+  const devList2 = await c2.http('/api/devices', { cookie: ownerCookie })
+  assert.equal(devList2.status, 200)
+  assert.equal(devList2.data.devices.length, 2)
+  assert.equal(devList2.data.invites.length, 2) // legacyInviteId + rollbackInviteId
+  assert.ok(devList2.data.invites.every(item => item.name === null))
 })
 
 test('GET /api/review?current=<id> is owner-only, strict on query syntax, and 409 current reports mine', { timeout: 20_000 }, async t => {

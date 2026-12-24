@@ -90,6 +90,7 @@ export const controlRoutes = new Map(Object.entries({
   '/join': shell,
   '/devices': shell,
   '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
+  '/qr.js': readAsset('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readAsset('albums.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readAsset('games-page.js', 'text/javascript; charset=utf-8'),
   '/review.js': readAsset('review.js', 'text/javascript; charset=utf-8'),
@@ -107,6 +108,7 @@ export const controlRoutes = new Map(Object.entries({
     }
     return {}
   }),
+  '/api/join-preview': write(participant, ({ data, store }) => store.invitePreview(data.secret)),
   '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
   '/api/photos': { ...read(photoReaders, ({ identity, store }) => store.listPhotos(identity)), photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
@@ -263,7 +265,7 @@ export const controlRoutes = new Map(Object.entries({
     act: ({ prepared, games, recheck }, signal) => games.end(prepared.stage, { signal, recheck })
   },
   '/api/devices': read(owner, ({ store }) => store.overview()),
-  '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id)),
+  '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id, data.name)),
   '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
   '/api/joins/confirm': write(owner, ({ data, identity, store }) =>
     store.confirm(id(data), data.code, data.name, identity.id)),
@@ -625,6 +627,17 @@ export function controlHTTP({
     }
   }
 
+  // Looking at an invite and using one share one allowance of wrong links.
+  function inviteState(secret, peer) {
+    const state = store.joinInviteState(secret)
+    if (state === 'invalid-invite') {
+      limits.check(`failed:${peer}`, 5)
+      limits.take(`failed:${peer}`)
+      throw new ControlError(404, state)
+    }
+    return state
+  }
+
   function mutate(req, route, session, data, id, uploadSender) {
     const options = route.allowPendingPublish
       ? { onPublishError: value => ({ ...value, result: { ...value.result, published: false } }) }
@@ -636,15 +649,11 @@ export function controlHTTP({
         throw new ControlError(403, 'access-denied')
       }
       const peer = req.socket.remoteAddress
+      if (req.url === '/api/join-preview') inviteState(data.secret, peer)
       const joining = req.url === '/api/join'
       if (joining) {
         if (!session.hash) throw new ControlError(409, 'cookie-required')
-        const state = store.joinInviteState(data.secret)
-        if (state === 'invalid-invite') {
-          limits.check(`failed:${peer}`, 5)
-          limits.take(`failed:${peer}`)
-          throw new ControlError(404, state)
-        }
+        const state = inviteState(data.secret, peer)
         if (state === 'open') {
           limits.check(`join:${peer}`, 10)
           limits.check('join-all', 30)

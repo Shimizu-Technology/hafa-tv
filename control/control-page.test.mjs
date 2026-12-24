@@ -7,11 +7,13 @@ import { runInNewContext } from 'node:vm'
 
 const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
 const gamesScript = readFileSync(new URL('./public/games-page.js', import.meta.url), 'utf8')
+const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8')
 const reviewScript = readFileSync(new URL('./public/review.js', import.meta.url), 'utf8')
 const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
 const script = albumsScript.replace('export function', 'function') +
   gamesScript.replace('export function', 'function') +
+  qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
   reviewScript.replace('export function', 'function') +
   tvScript.replace('export function', 'function') +
   uploadScript.replace('export function', 'function') +
@@ -129,6 +131,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.fire('click')
     }
     focus(options) { focused = this; this.lastFocusOptions = options }
+    scrollIntoView(options) { this.scrolledTo = options }
     showModal() { this.open = true }
     close() { this.open = false }
     reportValidity() { return Boolean(this.value) }
@@ -154,7 +157,8 @@ function page(path, respond, storage = new Map(), env = {}) {
     removeEventListener: removeWindowEvent,
     get activeElement() { return focused?.isConnected ? focused : body },
     querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload, header: env.header ?? null })[selector],
-    createElement: tag => new Element(tag)
+    createElement: tag => new Element(tag),
+    createElementNS: (_ns, tag) => new Element(tag)
   }
   const entries = [{ state: null, url: location.href }]
   const history = {
@@ -226,7 +230,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   }
   function timer(callback, ms, interval = false) {
     const key = Symbol()
-    timers.set(key, { callback, ms, interval })
+    timers.set(key, { callback, ms, interval, due: elapsed + ms })
     return key
   }
   const win = {
@@ -239,7 +243,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     removeEventListener: removeWindowEvent
   }
   runInNewContext(script, {
-    document, location, history, navigator: {}, AbortSignal, performance: { now: () => elapsed },
+    document, location, history, navigator: {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
     crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
     window: win,
@@ -263,6 +267,21 @@ function page(path, respond, storage = new Map(), env = {}) {
     get scrollY() { return scrollY },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
+    // Let time go by and run each timer when it's due, in order.
+    async pass(ms) {
+      const end = elapsed + ms
+      for (;;) {
+        const next = [...timers].filter(([, job]) => job.due <= end).sort((a, b) => a[1].due - b[1].due)[0]
+        if (!next) break
+        const [key, job] = next
+        elapsed = Math.max(elapsed, job.due)
+        if (job.interval) job.due += job.ms
+        else timers.delete(key)
+        job.callback()
+        await setImmediate()
+      }
+      elapsed = end
+    },
     event: (name, detail = {}) => {
       let prevented = false
       let stopped = false
@@ -307,6 +326,7 @@ test('changing the join hash uses the newest invite and preserves the waiting an
   let sessions = 0
   const p = page('/join#old', path => {
     if (path === '/api/session') return sessions++ === 0 ? older.promise : { state: 'signed-out' }
+    if (path === '/api/join-preview') return { state: 'open', name: null }
     if (path === '/api/join-cookie') return {}
     if (path === '/api/join') return { state: 'waiting', code: '0123' }
     assert.fail(path)
@@ -435,6 +455,7 @@ test('after an owner invite the next one is for a member', async () => {
   select.value = 'owner'
   select.fire('change')
   for (let i = 0; i < 2; i++) {
+    if (i > 0) p.advance(600)
     p.button('Create invite link').parentElement.fire('submit')
     await setImmediate()
     await setImmediate()
@@ -507,13 +528,16 @@ test('refresh removes the share panel for used or expired invites and still offe
     invites = [invitation]
     form.fire('submit')
     await setImmediate()
-    const input = p.main.querySelector('input')
+    const input = p.main.querySelectorAll('input').find(el => el.readOnly)
     assert.equal(input.value, 'https://example.test/join#' + secret)
+    assert.ok(p.main.querySelector('svg'), outcome)
     assert.doesNotMatch(p.main.textContent, /This link can’t be shown again/)
     invites = []
+    p.advance(3000)
     p.tick(3000)
     await setImmediate()
-    assert.equal(p.main.querySelector('input'), undefined, outcome)
+    assert.equal(p.main.querySelectorAll('input').find(el => el.readOnly), undefined, outcome)
+    assert.equal(p.main.querySelector('svg'), undefined, outcome)
     assert.equal(input.isConnected, false, outcome)
     assert.match(p.main.textContent, /No open invites/, outcome)
   }
@@ -870,13 +894,15 @@ test('waiting list disables Show until the photo loads for 700 ms, stays off on 
   assert.equal(show1().disabled, true)
 })
 
-test('Choose file again after reload checks the receipt first and never labels an old receipt with a new file name', async () => {
+test('Choose file again opens the picker synchronously in the click, checks the receipt after a file is chosen, and never labels an old receipt with a new file name', async () => {
   const id1 = 'a'.repeat(32)
   const id2 = 'b'.repeat(32)
+  const id3 = 'c'.repeat(32)
   const storage = new Map([
     ['hafa-control:photos:owner:uploads', JSON.stringify([
       { id: id1, phase: 'unknown' },
-      { id: id2, phase: 'unknown' }
+      { id: id2, phase: 'unknown' },
+      { id: id3, phase: 'missing' }
     ])]
   ])
   const receipts = new Map()
@@ -894,18 +920,24 @@ test('Choose file again after reload checks the receipt first and never labels a
   failChecks = false
   receipts.set(id1, { photo: photo(1) })
   const [, retryPicker] = uploadPickers(screen)
+  const callsBeforeClick = screen.calls.filter(call => call.path.startsWith('/api/photos/receipt/')).length
   const firstChoose = screen.button('Choose file again', uploadRows(screen)[0])
   firstChoose.fire('click')
+  // Picker must open synchronously inside the tap without waiting on a receipt request.
+  assert.equal(retryPicker.clicks, 1)
+  assert.equal(screen.calls.filter(call => call.path.startsWith('/api/photos/receipt/')).length, callsBeforeClick)
+
+  pickFiles(screen, [synthFile('picked-after-arrival.jpg')], true)
   await setImmediate()
-  assert.equal(retryPicker.clicks ?? 0, 0)
   assert.match(uploadRows(screen)[0].textContent, /Photo 1/)
   assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.doesNotMatch(uploadRows(screen)[0].textContent, /picked-after-arrival\.jpg/)
+  assert.equal(screen.uploads.length, 0)
 
   // Even if the receipt arrives while the picker is open, the new file's name must never be attached.
   const secondChoose = screen.button('Choose file again', uploadRows(screen)[1])
   secondChoose.fire('click')
-  await setImmediate()
-  assert.equal(retryPicker.clicks, 1)
+  assert.equal(retryPicker.clicks, 2)
   receipts.set(id2, { photo: photo(2) })
   pickFiles(screen, [synthFile('different-photo.jpg')], true)
   await setImmediate()
@@ -913,6 +945,453 @@ test('Choose file again after reload checks the receipt first and never labels a
   assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
   assert.doesNotMatch(uploadRows(screen)[1].textContent, /different-photo\.jpg/)
   assert.equal(screen.uploads.length, 0)
+
+  // When the receipt says the photo did not arrive, choosing a file sends with the same upload id.
+  const thirdChoose = screen.button('Choose file again', uploadRows(screen)[2])
+  thirdChoose.fire('click')
+  assert.equal(retryPicker.clicks, 3)
+  pickFiles(screen, [synthFile('resent.jpg')], true)
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id3)
+  screen.uploads[0].respond(200, { photo: photo(3) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[2].textContent, /Received · Shown/)
+})
+
+test('receipt checks distinguish confirmed missing from unreachable before and after reload', async () => {
+  const storage = new Map()
+  let failChecks = true
+  const f = gallery([], {
+    storage,
+    receipt() {
+      if (failChecks) throw Error('offline')
+      return { received: false }
+    }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('first.jpg'), synthFile('second.jpg')])
+  await setImmediate()
+  screen.uploads[0].fail('error')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+
+  // Receipt check that cannot reach the server keeps the lost-connection message.
+  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.ok(screen.button('Check receipt', uploadRows(screen)[0]))
+  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+
+  // Receipt check that confirms it was not received says so while the file is held.
+  failChecks = false
+  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
+  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+  assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check receipt'), false)
+
+  // Send the second photo, lose connection, and fail its receipt check so one row is missing and one is unknown.
+  screen.button('Continue uploads').fire('click')
+  await setImmediate()
+  screen.uploads[1].fail('error')
+  await setImmediate()
+  failChecks = true
+  screen.button('Check receipt', uploadRows(screen)[1]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+
+  // Stored draft keeps the difference and never stores file names.
+  const rawDraft = storage.get('hafa-control:photos:owner:uploads')
+  assert.doesNotMatch(rawDraft, /first\.jpg|second\.jpg/)
+
+  // Reload while offline: row 0 keeps confirmed-missing wording for reload, row 1 keeps lost-connection wording.
+  const reloaded = gallery([], {
+    storage,
+    receipt() {
+      if (failChecks) throw Error('offline')
+      return { received: false }
+    }
+  })
+  await setImmediate()
+  assert.match(uploadRows(reloaded.screen)[0].textContent, /This photo didn’t arrive\. Choose it again\./)
+  assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[0]))
+  assert.match(uploadRows(reloaded.screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.ok(reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]))
+  assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[1]))
+
+  // Once the server is reachable after reload, Check receipt updates row 1 to confirmed-missing wording.
+  failChecks = false
+  reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(reloaded.screen)[1].textContent, /This photo didn’t arrive\. Choose it again\./)
+})
+
+test('failed list check shows slow notice while upload progress moved in the last 20 seconds and returns to normal', async () => {
+  const f = gallery([photo(1)])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('slow.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+
+  // No progress has moved yet (including a 0-byte event), so a failed list check still reports unreachable.
+  screen.uploads[0].progress(0, 2000)
+  f.listError(Error('offline'))
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+
+  // Once progress moves, the notice switches to the slow-connection message.
+  screen.uploads[0].progress(500, 2000)
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+
+  // Still slow just under 20 seconds later; a duplicate non-advancing progress event does not extend the window.
+  screen.advance(19_000)
+  screen.uploads[0].progress(500, 2000)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+
+  // At 20 seconds with no progress, it returns to Can't reach Hafa TV.
+  screen.advance(1_000)
+  screen.tick(20_000)
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+
+  // Progress moving again restores the slow notice; a successful list check clears it.
+  screen.uploads[0].progress(1000, 2000)
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+  f.listError(null)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, '')
+
+  // If the list fails again while sending and then the upload finishes, it stops saying Still sending.
+  f.listError(Error('offline'))
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+  screen.uploads[0].respond(200, { photo: photo(2) })
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+
+  // When the list recovers, the notice clears completely.
+  f.listError(null)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, '')
+})
+
+test('an upload that keeps moving is never cut, and one that stops is given up after 90 seconds', async () => {
+  const f = gallery([])
+  const { screen } = f
+  await setImmediate()
+  pickFiles(screen, [synthFile('slow.jpg', 2000)])
+  await setImmediate()
+  const [upload] = screen.uploads
+
+  // Far longer than the limit in all, with a long silence before each step.
+  for (const loaded of [400, 800, 1200]) {
+    await screen.pass(80_000)
+    upload.progress(loaded, 2000)
+  }
+  assert.equal(upload.aborted, false)
+  assert.match(uploadRows(screen)[0].textContent, /Sending 60%/)
+
+  // Reports that say nothing new don't count as moving.
+  await screen.pass(50_000)
+  upload.progress(1200, 2000)
+  await screen.pass(39_000)
+  assert.equal(upload.aborted, false)
+  await screen.pass(1_000)
+  assert.equal(upload.aborted, true)
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+})
+
+test('a phone waking up lets waiting progress arrive before giving an upload up', async () => {
+  const { screen } = gallery([])
+  await setImmediate()
+  pickFiles(screen, [synthFile('locked.jpg', 2000), synthFile('gone.jpg', 2000)])
+  await setImmediate()
+  const [upload] = screen.uploads
+  upload.progress(400, 2000)
+  // Asleep for ten minutes: the timer runs first, then the progress that was waiting.
+  screen.advance(600_000)
+  screen.tick(90_000)
+  await setImmediate()
+  assert.equal(upload.aborted, false)
+  upload.progress(1600, 2000)
+  await screen.pass(60_000)
+  assert.equal(upload.aborted, false)
+  upload.respond(200, { photo: photo(1) })
+  await setImmediate()
+
+  // Nothing was waiting: it's given up half a minute after waking.
+  const second = screen.uploads[1]
+  screen.advance(600_000)
+  screen.tick(90_000)
+  await setImmediate()
+  assert.equal(second.aborted, false)
+  await screen.pass(30_000)
+  assert.equal(second.aborted, true)
+})
+
+test('a photo that is being prepared gets two minutes, then its receipt is checked', async () => {
+  let receipt = { received: false }
+  const { screen } = gallery([], { receipt: () => receipt })
+  await setImmediate()
+  pickFiles(screen, [synthFile('one.jpg', 2000), synthFile('two.jpg', 2000)])
+  await setImmediate()
+  const [first] = screen.uploads
+  first.progress(1000, 2000)
+  first.progress(2000, 2000)
+  await screen.pass(119_000)
+  assert.equal(first.aborted, false)
+  assert.match(uploadRows(screen)[0].textContent, /Preparing…/)
+  receipt = { photo: photo(1) }
+  await screen.pass(1_000)
+  await setImmediate()
+  assert.equal(first.aborted, true)
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.equal(screen.uploads.length, 2, 'the next photo goes on')
+
+  // Leaving the page stops the one being sent.
+  screen.event('pagehide')
+  assert.equal(screen.uploads[1].aborted, true)
+})
+
+test('retry after a stall reuses the upload id and saves one photo when the first upload had arrived', async () => {
+  const receipts = new Map()
+  const saved = []
+  const f = gallery([], {
+    receipt(id) { return receipts.get(id) ?? { received: false } }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  // Case 1: First upload stalls on the client, but had in fact arrived on the server before Retry.
+  pickFiles(screen, [synthFile('first-arrived.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  const firstId = screen.uploads[0].path.slice('/api/photos/upload/'.length)
+
+  screen.advance(90_000)
+  screen.tick(90_000)
+  await setImmediate()
+  assert.equal(screen.uploads[0].aborted, true)
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+
+  const savedFirst = photo(1)
+  saved.push(savedFirst)
+  receipts.set(firstId, { photo: savedFirst })
+
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1, 'must not re-upload once the receipt confirms arrival')
+  assert.equal(saved.length, 1)
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+
+  // Case 2: Stall -> Check receipt says missing -> first upload then arrives -> Retry still saves only one photo.
+  pickFiles(screen, [synthFile('late-arrival.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 2)
+  const secondId = screen.uploads[1].path.slice('/api/photos/upload/'.length)
+
+  screen.advance(90_000)
+  screen.tick(90_000)
+  await setImmediate()
+  assert.equal(screen.uploads[1].aborted, true)
+
+  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
+
+  const savedSecond = photo(2)
+  saved.push(savedSecond)
+  receipts.set(secondId, { photo: savedSecond })
+
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 2, 'Retry checks the receipt again even after an earlier missing result')
+  assert.equal(saved.length, 2)
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+
+  // Case 3: Stall -> did not arrive -> Retry reuses the exact same upload id so server idempotency applies.
+  pickFiles(screen, [synthFile('resend-same-id.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 3)
+  const thirdPath = screen.uploads[2].path
+
+  screen.advance(90_000)
+  screen.tick(90_000)
+  await setImmediate()
+  assert.equal(screen.uploads[2].aborted, true)
+
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 4)
+  assert.equal(screen.uploads[3].path, thirdPath)
+  screen.uploads[3].respond(200, { photo: photo(3) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+})
+
+test('Choose file again handles visibilitychange recovery while the picker is open without dropping the choice or sending duplicates', async () => {
+  const id1 = 'd'.repeat(32)
+  const id2 = 'e'.repeat(32)
+  const storage = new Map([
+    ['hafa-control:photos:owner:uploads', JSON.stringify([
+      { id: id1, phase: 'unknown' },
+      { id: id2, phase: 'unknown' }
+    ])]
+  ])
+  let failChecks = true
+  let heldReceipt
+  const receipts = new Map()
+  const f = gallery([photo(1)], {
+    storage,
+    receipt(id) {
+      if (failChecks) throw Error('offline')
+      if (heldReceipt) return heldReceipt.promise.then(() => receipts.get(id) ?? { received: false })
+      return receipts.get(id) ?? { received: false }
+    }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  // Tap Choose file again for row 1 while picker opens, then visibilitychange triggers recovery before change fires.
+  failChecks = false
+  heldReceipt = Promise.withResolvers()
+  screen.button('Choose file again', uploadRows(screen)[1]).fire('click')
+  screen.event('visibilitychange')
+  pickFiles(screen, [synthFile('picked-during-recovery.jpg')], true)
+  heldReceipt.resolve()
+  heldReceipt = null
+  await setImmediate()
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id2)
+  screen.uploads[0].respond(200, { photo: photo(2) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
+
+  // If recovery confirms arrival while the picker is open, the chosen file is neither sent nor named on the row.
+  const id3 = 'f'.repeat(32)
+  const storage2 = new Map([
+    ['hafa-control:photos:owner:uploads', JSON.stringify([{ id: id3, phase: 'unknown' }])]
+  ])
+  let failChecks2 = true
+  let heldReceipt2
+  const f2 = gallery([photo(3)], {
+    storage: storage2,
+    receipt() {
+      if (failChecks2) throw Error('offline')
+      if (heldReceipt2) return heldReceipt2.promise.then(() => ({ photo: photo(3) }))
+      return { photo: photo(3) }
+    }
+  })
+  await setImmediate()
+  failChecks2 = false
+  heldReceipt2 = Promise.withResolvers()
+  f2.screen.button('Choose file again', uploadRows(f2.screen)[0]).fire('click')
+  f2.screen.event('visibilitychange')
+  pickFiles(f2.screen, [synthFile('wrong-name.jpg')], true)
+  heldReceipt2.resolve()
+  heldReceipt2 = null
+  await setImmediate()
+  await setImmediate()
+  assert.equal(f2.screen.uploads.length, 0)
+  assert.match(uploadRows(f2.screen)[0].textContent, /Photo 1/)
+  assert.match(uploadRows(f2.screen)[0].textContent, /Received · Shown/)
+  assert.doesNotMatch(uploadRows(f2.screen)[0].textContent, /wrong-name\.jpg/)
+})
+
+test('a photo chosen again is kept when its receipt check fails, and a photo that arrives late is noticed', async () => {
+  const id1 = 'a'.repeat(32)
+  const storage = new Map([['hafa-control:photos:owner:uploads', JSON.stringify([{ id: id1, phase: 'unknown' }])]])
+  let online = false
+  let saved = false
+  const { screen } = gallery([], {
+    storage,
+    receipt() {
+      if (!online) throw Error('offline')
+      return saved ? { photo: photo(1) } : { received: false }
+    }
+  })
+  await setImmediate()
+  screen.button('Choose file again', uploadRows(screen)[0]).fire('click')
+  pickFiles(screen, [synthFile('second-try.jpg')], true)
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost/)
+  assert.doesNotMatch(uploadRows(screen)[0].textContent, /second-try\.jpg/)
+  assert.equal(screen.uploads.length, 0)
+
+  // Back online: the choice is still there, so one tap sends it.
+  online = true
+  screen.event('online')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id1)
+  assert.equal(screen.uploads[0].file.name, 'second-try.jpg')
+
+  // The connection drops while the server prepares it. The first check comes too early.
+  screen.uploads[0].fail('error')
+  await setImmediate()
+  screen.event('online')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive/)
+  // Losing the server for a moment doesn't change what's known.
+  online = false
+  screen.event('online')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive/)
+  online = true
+  saved = true
+  screen.event('online')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+})
+
+test('photos chosen while receipts are being checked are sent afterwards', async () => {
+  const held = Promise.withResolvers()
+  let checks = 0
+  const storage = new Map([['hafa-control:photos:owner:uploads', JSON.stringify([{ id: 'a'.repeat(32), phase: 'unknown' }])]])
+  const { screen } = gallery([], {
+    storage,
+    receipt() {
+      if (checks++ === 0) throw Error('offline')
+      return held.promise
+    }
+  })
+  await setImmediate()
+  screen.event('online')
+  await setImmediate()
+  pickFiles(screen, [synthFile('new-1.jpg'), synthFile('new-2.jpg')])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 0)
+  held.resolve({ received: false })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(screen.uploads[0].file.name, 'new-1.jpg')
+  assert.match(uploadRows(screen)[1].textContent, /new-2\.jpg/)
+})
+
+test('one unreachable receipt check stops the rest', async () => {
+  let checks = 0
+  const rows = ['a', 'b', 'c'].map(letter => ({ id: letter.repeat(32), phase: 'unknown' }))
+  const storage = new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]])
+  const { screen } = gallery([], { storage, receipt() { checks++; throw Error('offline') } })
+  await setImmediate()
+  assert.equal(checks, 1)
+  assert.equal(uploadRows(screen).filter(row => /Connection lost/.test(row.textContent)).length, 3)
 })
 
 test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue uploads', async () => {
@@ -6126,6 +6605,7 @@ test('guard addition (#4): double clicking Create invite link with Owner chosen 
     'double click on Create invite link must create only one invite'
   )
   // After 700 ms, a deliberate second click works and creates a member invite.
+  p.advance(800)
   await clickCreate(1800, 1)
   assert.deepEqual(
     p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role),
@@ -6156,6 +6636,347 @@ test('guard addition (#5): double tapping Add photos opens the file picker only 
   // After 700 ms, tapping Add photos again opens it normally.
   tapAdd(1800)
   assert.equal(picker.clicks, 2)
+})
+
+test('share panel draws one inline SVG QR code with accessible label and exact mailto:/sms: links', async () => {
+  const trickySecret = "tok'en&1#2"
+  const trickyName = "Pat's & Sam's #1"
+  let invites = []
+  const p = page('/devices', (path, data) => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') return overview({ invites })
+    if (path === '/api/invites') {
+      const created = { id: 'inv-1', role: data.role, expires: invitation.expires, name: data.name ?? null, secret: trickySecret }
+      invites = [{ id: created.id, role: created.role, expires: created.expires, name: created.name }]
+      return created
+    }
+    assert.fail(path)
+  })
+  await setImmediate()
+
+  const nameInput = p.main.querySelectorAll('input').find(el => !el.readOnly)
+  nameInput.value = trickyName
+  nameInput.fire('input')
+  const select = p.main.querySelector('select')
+  select.value = 'owner'
+  select.fire('change')
+  p.button('Create invite link').focus()
+  p.main.querySelector('form').fire('submit')
+  await setImmediate()
+  await setImmediate()
+
+  // Inline SVG QR code: single path, white rect, black path, accessible name, no <img>
+  const svg = p.main.querySelector('svg')
+  assert.ok(svg, 'QR SVG rendered')
+  assert.equal(svg.getAttribute('role'), 'img')
+  assert.equal(svg.scrolledTo?.block, 'nearest', 'a small window scrolls to the code')
+  assert.equal(svg.getAttribute('aria-label'), 'QR code for the invite link')
+  assert.equal(p.main.querySelectorAll('img').length, 0)
+  const paths = svg.querySelectorAll('path')
+  const rects = svg.querySelectorAll('rect')
+  assert.equal(paths.length, 1)
+  assert.equal(rects.length, 1)
+  assert.equal(rects[0].getAttribute('fill'), '#ffffff')
+  assert.equal(paths[0].getAttribute('fill'), '#000000')
+  assert.ok(paths[0].getAttribute('d').length > 20)
+
+  // Invite link input remains available and read-only
+  const linkInput = p.main.querySelectorAll('input').find(el => el.readOnly)
+  const expectedUrl = 'https://example.test/join#' + trickySecret
+  assert.equal(linkInput.value, expectedUrl)
+
+  // Exact mailto: and sms: links with apostrophe, &, and # encoded via encodeURIComponent
+  const expectedSubject = 'Join Hafa TV — ' + trickyName
+  const expectedBody = 'Open this on the home Wi-Fi, then press Ask to join:\n' + expectedUrl +
+    '\nIt works once and lasts 24 hours. Keep using the same browser.'
+  const links = p.main.querySelectorAll('a')
+  const emailLink = links.find(a => a.textContent === 'Email')
+  const smsLink = links.find(a => a.textContent === 'Text message')
+  assert.ok(emailLink)
+  assert.ok(smsLink)
+  assert.equal(emailLink.href, 'mailto:?subject=' + encodeURIComponent(expectedSubject) + '&body=' + encodeURIComponent(expectedBody))
+  assert.equal(smsLink.href, 'sms:?&body=' + encodeURIComponent(expectedBody))
+  assert.ok(emailLink.href.includes('%26') && emailLink.href.includes('%23') && emailLink.href.includes("'"))
+  assert.ok(smsLink.href.includes('%26') && smsLink.href.includes('%23') && smsLink.href.includes("'"))
+  assert.ok(p.button('Copy link'))
+
+  // Open invites list shows "Name · Role"
+  assert.match(p.main.textContent, /Pat's & Sam's #1 · Owner/)
+  // Invite secret is never stored in sessionStorage
+  for (const value of p.storage.values()) {
+    assert.equal(String(value).includes(trickySecret), false)
+  }
+})
+
+test('QR code and invite link disappear after approval, cancel, expiry, replacement, and leaving the page', async () => {
+  let invites = []
+  let waitingList = []
+  let nextNum = 0
+  const p = page('/devices', (path, data) => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') return overview({ invites, waiting: waitingList })
+    if (path === '/api/invites') {
+      const n = ++nextNum
+      const item = { id: 'inv-' + n, role: data.role, expires: invitation.expires, name: data.name ?? null }
+      invites = [item, ...invites]
+      return { ...item, secret: 'synthetic-secret-' + n }
+    }
+    if (path === '/api/invites/cancel') {
+      invites = invites.filter(item => item.id !== data.id)
+      return {}
+    }
+    if (path === '/api/joins/confirm') {
+      waitingList = []
+      invites = []
+      return { id: 'new-dev' }
+    }
+    assert.fail(path)
+  })
+  await setImmediate()
+  const form = () => p.main.querySelector('form')
+  const qr = () => p.main.querySelector('svg')
+  const linkInput = () => p.main.querySelectorAll('input').find(el => el.readOnly)
+
+  // 1. Approval removes QR and link
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(qr())
+  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-1')
+  waitingList = [{ id: 'w1', name: "Pat's phone", role: 'member', code: '1234' }]
+  p.advance(3000)
+  p.tick(3000)
+  await setImmediate()
+  p.buttonByKey('review:w1').fire('click')
+  p.button('Codes match', p.dialog).fire('click')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR removed after approval')
+  assert.equal(linkInput(), undefined, 'link removed after approval')
+
+  // 2. Cancel removes QR and link immediately
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(qr())
+  p.buttonByKey('cancel:inv-2').fire('click')
+  p.dialog.querySelector('form').fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR removed after cancel')
+  assert.equal(linkInput(), undefined, 'link removed after cancel')
+
+  // 3. Expiry removes QR and link on refresh
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(qr())
+  invites = []
+  p.advance(3000)
+  p.tick(3000)
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR removed after expiry')
+  assert.equal(linkInput(), undefined, 'link removed after expiry')
+
+  // 4. Replacement by a new invite replaces the QR code and link
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  const firstPath = qr().querySelector('path').getAttribute('d')
+  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-4')
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  const secondPath = qr().querySelector('path').getAttribute('d')
+  assert.notEqual(secondPath, firstPath, 'replacement invite draws a new QR path')
+  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-5')
+  assert.equal(p.main.querySelectorAll('svg').length, 1)
+
+  // 5. Leaving the page (pagehide + persisted pageshow) clears QR and link
+  p.event('pagehide')
+  assert.equal(qr(), undefined, 'QR removed on pagehide')
+  assert.equal(linkInput(), undefined, 'link removed on pagehide')
+  p.event('pageshow', { persisted: true })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR does not return after persisted pageshow')
+  assert.equal(linkInput(), undefined, 'link does not return after persisted pageshow')
+})
+
+test('Create invite link holds button until reply and ignores double presses for 600 ms after reply', async () => {
+  let pendingReply = Promise.withResolvers()
+  const p = page('/devices', path => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') return overview()
+    if (path === '/api/invites') return pendingReply.promise
+    assert.fail(path)
+  })
+  await setImmediate()
+  const select = p.main.querySelector('select')
+  select.value = 'owner'
+  select.fire('change')
+  const createBtn = p.button('Create invite link')
+  const form = createBtn.parentElement
+
+  // Press 1: starts request and disables button
+  form.fire('submit')
+  assert.equal(createBtn.disabled, true, 'button held disabled while request is in flight')
+  // Press 2 while request is still in flight (after 900 ms slow reply wait)
+  p.advance(900)
+  form.fire('submit')
+  assert.equal(p.calls.filter(c => c.path === '/api/invites').length, 1)
+
+  // Reply arrives at t = 900
+  pendingReply.resolve({ id: 'inv-1', role: 'owner', expires: invitation.expires, name: null, secret })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(createBtn.disabled, false)
+  assert.equal(select.value, 'member')
+
+  // Presses within 600 ms after the reply (even after a slow 900 ms reply!) are ignored
+  p.advance(200)
+  form.fire('submit')
+  p.advance(399)
+  form.fire('submit')
+  await setImmediate()
+  assert.deepEqual(p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role), ['owner'])
+
+  // At 600 ms after the reply, a deliberate press creates the next invite
+  p.advance(1)
+  pendingReply = Promise.withResolvers()
+  pendingReply.resolve({ id: 'inv-2', role: 'member', expires: invitation.expires, name: null, secret: 'second' })
+  form.fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.deepEqual(p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role), ['owner', 'member'])
+})
+
+test('join page pre-fills the invite name, allows editing, and shows browser-only bookmark guidance', async () => {
+  const p = page('/join#named-secret', path => {
+    if (path === '/api/session') return { state: 'signed-out' }
+    if (path === '/api/join-preview') return { state: 'open', name: "Pat's phone" }
+    if (path === '/api/join-cookie') return {}
+    if (path === '/api/join') return { state: 'waiting', code: '2468' }
+    assert.fail(path)
+  })
+  await setImmediate()
+  await setImmediate()
+  assert.match(p.main.textContent, /This works in this browser only\. Bookmark the page after you're approved\./)
+  const input = p.main.querySelector('input')
+  assert.equal(input.value, "Pat's phone")
+
+  // Recipient can change the pre-filled name before submitting
+  input.value = "Pat's work phone"
+  input.fire('input')
+  p.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.deepEqual(p.calls.at(-1), { path: '/api/join', data: { secret: 'named-secret', name: "Pat's work phone" } })
+})
+
+test('join page does not overwrite what the person already typed when join-preview arrives late', async () => {
+  const preview = Promise.withResolvers()
+  const p = page('/join#late-secret', path => {
+    if (path === '/api/session') return { state: 'signed-out' }
+    if (path === '/api/join-preview') return preview.promise
+    assert.fail(path)
+  })
+  await setImmediate()
+  const input = p.main.querySelector('input')
+  input.value = 'Custom device'
+  input.fire('input')
+  preview.resolve({ state: 'open', name: "Pat's phone" })
+  await setImmediate()
+  assert.equal(input.value, 'Custom device')
+})
+
+test('join page keeps the name box empty if the person typed and then cleared it', async () => {
+  const preview = Promise.withResolvers()
+  const p = page('/join#late-secret', path => {
+    if (path === '/api/session') return { state: 'signed-out' }
+    if (path === '/api/join-preview') return preview.promise
+    assert.fail(path)
+  })
+  await setImmediate()
+  const input = p.main.querySelector('input')
+  input.value = 'x'
+  input.fire('input')
+  input.value = ''
+  input.fire('input')
+  preview.resolve({ state: 'open', name: "Pat's phone" })
+  await setImmediate()
+  assert.equal(input.value, '')
+})
+
+test('join page says at once that a link is finished, and stays usable if the check itself fails', async () => {
+  for (const [reply, title] of [
+    [{ state: 'cancelled', name: null }, 'Invite cancelled'],
+    [{ state: 'used', name: null }, 'Invite already used'],
+    [{ state: 'expired', name: null }, 'Invite expired'],
+    [{ error: 'invalid-invite' }, 'Invite link unavailable'],
+    [{ error: 'slow-down' }, 'Join Hafa TV']
+  ]) {
+    const p = page('/join#some-secret', path => {
+      if (path === '/api/session') return { state: 'signed-out' }
+      if (path === '/api/join-preview') return reply
+      assert.fail(path)
+    })
+    await setImmediate()
+    await setImmediate()
+    assert.equal(p.main.querySelector('h1').textContent, title)
+    assert.equal(p.main.querySelector('form') === undefined, title !== 'Join Hafa TV')
+    assert.equal(p.location.hash, title === 'Join Hafa TV' ? '#some-secret' : '')
+  }
+})
+
+test('a finished invite disappears on time even when the server cannot be reached', async () => {
+  const life = 24 * 60 * 60 * 1000
+  let reachable = true
+  let invites = []
+  const p = page('/devices', (path, data) => {
+    if (path === '/api/session') return owner
+    if (!reachable) return { error: 'try-again' }
+    if (path === '/api/devices') return overview({ invites })
+    if (path === '/api/invites') {
+      // Further ahead than an invite can last, as when this device's clock is wrong.
+      const item = { id: 'inv', role: data.role, expires: Date.now() + 10 * life, name: null }
+      invites = [item]
+      return { ...item, secret }
+    }
+    assert.fail(path)
+  })
+  await setImmediate()
+  p.button('Create invite link').focus()
+  p.main.querySelector('form').fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(p.main.querySelector('svg'))
+  reachable = false
+  p.tick(3000)
+  await setImmediate()
+  assert.ok(p.main.querySelector('svg'), 'one failed refresh does not remove it')
+  p.tick(life)
+  assert.equal(p.main.querySelector('svg'), undefined)
+  assert.equal(p.main.querySelectorAll('input').find(el => el.readOnly), undefined)
+  assert.equal(p.document.activeElement.textContent, 'Refresh', 'focus moves off the removed link')
+})
+
+test('member cannot open Devices or see the invite form', async () => {
+  const member = { id: 'member', name: 'Test tablet', role: 'member', state: 'active' }
+  const p = page('/devices', path => {
+    if (path === '/api/session') return member
+    if (path === '/api/photos') return { shown: [], choice: { mode: 'all' } }
+    assert.fail(path)
+  })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(p.location.pathname, '/')
+  assert.equal(p.main.querySelector('h1').textContent, 'Photos')
+  assert.equal(p.nav.querySelectorAll('a').find(a => a.pathname === '/devices').hidden, true)
+  assert.equal(p.calls.some(c => c.path === '/api/invites'), false)
 })
 
 test('last fixes (#1): zoomed visualViewport uses offsetLeft/offsetTop — panned to bottom (<50%) refuses Approve, over half allows, and 2x on 768x1024 allows when what fits (69%) is in view', async () => {
@@ -6748,6 +7569,7 @@ test('TV page shows every section 7 on-now, can’t-act, empty, stale and unavai
 test('TV page renders every refusal word and every outcome word including pauseEnded suffix', async () => {
   const refusals = [
     ['busy', 'The TV is busy. Try again in a few seconds.', { busy: true }],
+    ['busy', 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, actions: ['return', 'YouTube'], busy: false }],
     ['off', 'The TV is off. Turn it on with the TV remote.', { reading: { on: 'off', app: null, age: 10 }, busy: false }],
     ['otherInput', 'The TV is on another input. Switch it back with the TV remote.', { reading: { on: 'otherInput', app: null, age: 10 }, busy: false }],
     ['unreachable', "Can't reach the TV. Trying again.", { reading: { on: 'unreachable', app: null, age: null }, busy: false }],
@@ -6807,6 +7629,7 @@ test('TV page renders every refusal word and every outcome word including pauseE
     ['YouTube', 'expired', false, 'That question ran out. Nothing was sent.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'notSent', false, "Couldn't send it. Nothing was sent.", { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: true, last: null }],
+    ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'mayHaveSent', false, 'This may have been sent. Look at the TV before trying again.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['return', 'changed', true, 'The TV changed first. Nothing was sent. The pause is over.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['return', 'notSent', true, "Couldn't send it. Nothing was sent. The pause is over.", { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }]
@@ -7400,6 +8223,10 @@ test('TV rework 1 (#6): another person’s working, opened, or failed result is 
 
   // Other phone's action fails with notSent -> idle phone MUST NOT show "Couldn't send it".
   f.setTv({ busy: false, last: { id: '2'.repeat(32), what: 'YouTube', outcome: 'notSent', pauseEnded: false, age: 20 } })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Couldn't send it/)
+  f.screen.advance(4000)
   f.screen.tick(1000)
   await setImmediate()
   assert.equal(feedbackEl().textContent, '')
@@ -8266,6 +9093,73 @@ test('Undo stays in the banner when it can be tried again', async () => {
     assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + a.id + '/back').length, 2, failure)
     assert.equal(banner.hidden, true, failure)
   }
+})
+
+test('a lost Undo keeps the focus on Undo, so a second Enter never skips another photo', async () => {
+  for (const recheck of ['answers', 'lost']) {
+    const [a, b] = [reviewItem(1), reviewItem(2)]
+    let lost = false
+    const f = reviewHarness({
+      next: [a, b],
+      onRequest(reqPath, _data, h) {
+        if (reqPath === '/api/review/' + a.id + '/skip') {
+          h.setWaiting([b])
+          h.setRowState(a.id, { state: 'approving', version: 2, mine: false, waiting: false })
+          return { status: 409, error: 'review-changed', current: { ...a, state: 'approving', version: 2, photo: null, mine: false } }
+        }
+        if (reqPath === '/api/review/' + a.id + '/back') {
+          lost = recheck === 'lost'
+          throw new TypeError('Load failed')
+        }
+        if (lost && reqPath.startsWith('/api/review?')) throw new TypeError('Load failed')
+      }
+    })
+    await setImmediate()
+    f.screen.button('From Immich (2)').fire('click')
+    f.wait(700)
+    f.screen.buttonByKey('review-skip').fire('click')
+    await setImmediate()
+    f.wait(700)
+    for (const press of [1, 2]) {
+      const undo = f.screen.buttonByKey('review-banner-action')
+      if (press === 1) undo.focus()
+      assert.equal(f.screen.document.activeElement, undo, recheck + ' press ' + press)
+      f.screen.document.activeElement.fire('click')
+      await setImmediate()
+      await setImmediate()
+    }
+    assert.equal(f.screen.document.activeElement, f.screen.buttonByKey('review-banner-action'), recheck)
+    assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + a.id + '/back').length, 2, recheck)
+    assert.deepEqual(f.screen.calls.filter(c => c.path === '/api/review/' + b.id + '/skip'), [], recheck)
+  }
+})
+
+test('Hide can be tried again when its reply is lost and someone else approved the photo', async () => {
+  const [a, b] = [reviewItem(1), reviewItem(2)]
+  const photo = { id: 'f'.repeat(32), state: 'shown', version: 1 }
+  const f = reviewHarness({
+    next: [a, b],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/review/' + a.id + '/skip') {
+        h.setWaiting([b])
+        return { status: 409, error: 'review-changed', current: { ...a, state: 'approved', version: 2, photo, mine: false } }
+      }
+      if (reqPath === '/api/photos/' + photo.id + '/hide') throw new TypeError('Load failed')
+    }
+  })
+  await setImmediate()
+  f.screen.button('From Immich (2)').fire('click')
+  f.wait(700)
+  f.screen.buttonByKey('review-skip').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('review-banner-action').textContent, 'Hide')
+  for (const press of [1, 2]) {
+    f.screen.buttonByKey('review-banner-action').fire('click')
+    await setImmediate()
+    await setImmediate()
+    assert.equal(f.screen.buttonByKey('review-banner-action')?.textContent, 'Hide', 'press ' + press)
+  }
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/photos/' + photo.id + '/hide').length, 2)
 })
 
 test('Refresh in Skipped reloads the list even while the page is already checking', async () => {
