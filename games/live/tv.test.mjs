@@ -202,6 +202,29 @@ test('a picture that stands still for too long is given up: it asks for a fresh 
   assert.equal(s.behind.length, 1)
 })
 
+test('without a panel the list is emptied and nobody asks for a fresh start, until a panel comes that has nothing to start from', () => {
+  const s = screen()
+  const panel = { scene: ({ floor }) => s.order.push('scene', floor), frame: ({ x }) => s.order.push(x), draw() {} }
+  const flood = (r, from) => { for (let step = from; step < from + 4000; step += 2) s.player.frame(at(r, step)) }
+  s.player.round(1)
+  s.player.detach() // It broke, or it hasn't loaded yet.
+  for (let i = 0; i < 3; i++) { s.player.scene(scene(1, 10_000 * i)); flood(1, 10_000 * i + 2) }
+  assert.deepEqual(s.behind, [])
+
+  s.player.attach(panel)
+  assert.equal(s.behind.length, 1)
+  s.player.scene(scene(1, 40_000))
+  s.paint()
+  assert.deepEqual(s.order, ['scene', 40_000, 40_000])
+
+  s.player.detach()
+  s.player.scene(scene(1, 50_000))
+  flood(1, 50_002)
+  s.player.round(2) // What was missed is over.
+  s.player.attach(panel)
+  assert.equal(s.behind.length, 1)
+})
+
 test('the label beside the round is right after any key wakes the sound', async () => {
   const listeners = {}
   const node = () => ({ style: {}, appendChild() {}, setAttribute(name, value) { this[name] = value }, getAttribute: () => 'tv', addEventListener() {}, blur() {} })
@@ -334,6 +357,21 @@ test('the real TV page of a party that nobody looks at lets go of a live round, 
   assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: server.getRoom().getState().stageNumber }).ok)
   await tv.until(`document.body.innerText.includes('seconds left')`, 'the round')
+
+  // Another page may use the same screen without a way to start again.
+  const view = JSON.stringify(server.getRoom().view({ role: 'tv' }, 0))
+  await tv.run(`(() => {
+    const node = () => document.createElement('div')
+    window.other = HafaGameScreen.createScreenRenderer({ stageEl: node(), screenRoot: node(), headerContext: node(), roundPill: node(), cornerQrEl: node(), cornerQrCanvas: document.createElement('canvas'), cornerQrCode: node() })
+    other.setView(${view})
+  })()`)
+  await delay(500) // Its panel is loaded already, and attached a moment later.
+  assert.equal(await tv.run(`(() => {
+    const at = t => ({ r: ${server.getRoom().getState().stageNumber}, t, f: [1, [], []] })
+    other.liveScene({ ...at(1), s: { columns: 48, rows: 27, floor: '0'.repeat(48 * 27) } })
+    for (let i = 2; i < 1000; i++) other.liveFrame(at(i))
+    return 'fine'
+  })()`), 'fine')
 
   await tv.run(`Object.defineProperty(document, 'hidden', { configurable: true, value: true })`)
   assert.equal(await tv.run(flood(server.hub)), 2, 'closed')

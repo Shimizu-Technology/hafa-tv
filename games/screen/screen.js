@@ -285,6 +285,7 @@
     var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'Game over'
     var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting a new room in a moment…'
     var onClosedRender = typeof options.onClosedRender === 'function' ? options.onClosedRender : null
+    var onLiveBehind = typeof options.onLiveBehind === 'function' ? options.onLiveBehind : null
 
     var roomInfo = null
     var currentView = null
@@ -360,7 +361,7 @@
         liveError = error
         render()
       },
-      behind: function () { options.onLiveBehind() }
+      behind: function () { if (onLiveBehind) onLiveBehind() }
     }) : null
 
     function livePanel(panel) {

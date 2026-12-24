@@ -35,6 +35,7 @@
     var loop = null
     var paintedAt = 0
     var paints = []
+    var emptied = false // With no panel: one that still comes has nothing to start from.
 
     function reset() {
       from = null
@@ -42,6 +43,7 @@
       if (loop !== null) cancel(loop)
       loop = null
       paints = []
+      emptied = false
     }
 
     function arrived(step, at) {
@@ -115,7 +117,8 @@
       waiting.push(data)
       if (waiting.length > MOST_WAITING) {
         reset()
-        options.behind()
+        if (panel) options.behind()
+        else emptied = true
         return
       }
       start()
@@ -130,6 +133,10 @@
       },
       attach: function (to) {
         panel = to
+        if (emptied && !started()) {
+          emptied = false
+          options.behind()
+        }
         start()
       },
       detach: function () {
