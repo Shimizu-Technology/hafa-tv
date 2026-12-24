@@ -299,9 +299,12 @@ test('Start stays in view with twelve games on every size, nothing sticks out, a
   await tap(crown, disclosure('Players'))
   await everySize(crown, 'lobby, players open')
 
+  // The next screen begins at its top, also from the end of a long one.
   await choose('splash')
+  await crown.run(`document.documentElement.style.fontSize = '200%'; scrollTo(0, 1e6)`)
   await tap(crown, START)
   await crown.until(onScreen('how-to'))
+  assert.deepEqual(await crown.run('[scrollY, document.documentElement.scrollHeight > innerHeight]'), [0, true])
   await everySize(crown, 'how-to', name => inView(`document.querySelector('.howto-ok-btn')`, name))
   await toGame()
   await crown.until(onScreen('panel'))

@@ -1899,7 +1899,6 @@
   // that would throw away the one chosen on another screen.
   async function requestStart(game, stage) {
     if (state.pendingChooseGame && state.pendingChooseGame !== game.id) return // The button is about to change.
-    if (state.pendingStartStage === stage) return
     if (!game.ok) return setFeedback(whyNotText(game))
     state.pendingStartStage = stage
     lastStartAt = nowMono()
