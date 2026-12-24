@@ -38,7 +38,6 @@ import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
 import { SAMPLES_DIR, loadModule } from './modules.mjs'
 import { createRoom } from './room.mjs'
 import { createGames } from './registry.mjs'
-import { START_SIGNAL } from './screen.mjs'
 import { configFromEnv, startGames } from './server.mjs'
 import { defaultSettings } from './settings.mjs'
 import { MAX_PHONE_VIEW_BYTES, MAX_TV_VIEW_BYTES, createRoomHub } from './stream.mjs'
@@ -826,7 +825,7 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
 
   const lobbyStage = srv.hub.getRoom().getState().stageNumber
   const [tvStart, phoneStart, ctlStart] = await Promise.all([
-    tv.sendSignal(START_SIGNAL),
+    tv.sendSignal('Start match'),
     guestSend('/api/do', {
       method: 'POST',
       cookie: p1.cookie,
@@ -917,6 +916,7 @@ test('TV mode: what a game has asked is kept for the next room after End game, a
       assert.ok(srv.hub.dispatch({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
     }
     assert.ok(srv.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+    assert.ok(srv.hub.dispatch({ type: 'operator-continue', game: 'sample-secret' }).ok)
     return state().game.state.words
   }
   await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_1)
@@ -1310,7 +1310,7 @@ test('the largest answer, TV view and phone view there can be, with 12 new games
   for (const { answer, tv, phone } of [lobby, results]) {
     assert.ok(answer < 7 * 1024, `the answer is ${answer} bytes`)
     assert.ok(tv < MAX_TV_VIEW_BYTES - 1024, `the TV's view is ${tv} bytes`)
-    assert.ok(phone < MAX_PHONE_VIEW_BYTES, `the phone's view is ${phone} bytes`)
+    assert.ok(phone < MAX_PHONE_VIEW_BYTES - 1024, `the phone's view is ${phone} bytes`)
   }
 })
 

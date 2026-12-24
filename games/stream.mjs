@@ -4,10 +4,11 @@
 import { randomBytes } from 'node:crypto'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
-export const MAX_PHONE_VIEW_BYTES = 8 * 1024
-// The TV's results hold the menu, everyone twice and their notes: up to 9 KiB with 14 games. The TV takes
-// drawings of 80 KB on the same stream, and the cut-off for what it hasn't read yet is far above this.
+// The results hold the menu, the options, everyone twice and their notes: up to 10 KiB with 14 games, on the
+// TV and on the crown player's phone. The TV takes drawings of 80 KB on the same stream, and the cut-off for
+// what a page hasn't read yet is far above this.
 export const MAX_TV_VIEW_BYTES = 12 * 1024
+export const MAX_PHONE_VIEW_BYTES = 12 * 1024
 export const BEAT_INTERVAL_MS = 3_000
 export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000

@@ -24,6 +24,9 @@ export const COMMAND_PER_SEC_LIMIT = 5
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
   'set-name',
+  'choose-game',
+  'set-option',
+  'continue',
   'start-game',
   'answer',
   'draw-batch',

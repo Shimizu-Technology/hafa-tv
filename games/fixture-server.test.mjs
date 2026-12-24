@@ -347,6 +347,8 @@ test('screenForView and phoneScreenForState map every real room stage accurately
   let t = 1000
   const room = createRoom({ now: t, random: rand, packs: content.packs, avatars: content.avatars })
   const code = room.getState().code
+  const howTo = { status: 'playing', stage: 'how-to', game: 'match' }
+  assert.deepEqual([Screen.screenForView(howTo), App.phoneScreenForState({ view: { viewer: 'player', ...howTo } })], ['how-to', 'how-to'])
 
   assert.equal(Screen.screenForView(room.view({ role: 'tv' }, t)), 'lobby')
   assert.equal(
@@ -795,6 +797,10 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   const p2 = await openPage({ width: 390, height: 844, mobile: true })
 
   const player = n => games.hub.getRoom().getState().players[n]
+  async function goOnFromHowTo() {
+    for (const page of [tv, p1, p2]) await page.waitScreen('how-to')
+    await p1.evalJs(`document.querySelector('.btn-primary').click()`)
+  }
 
   // 1. Open big screen and join two phones via real HTTPS scan link
   await tv.goto(`${games.partyOrigin}/`)
@@ -853,6 +859,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
 
   // 2. Game 1: Picture Match-Up from lobby to results
   await p1.evalJs(`document.querySelector('.kids-hero-btn').click()`)
+  await goOnFromHowTo()
   await tv.waitScreen('match-countdown')
   fastForwardAlive(3050)
   await tv.waitScreen('match-question')
@@ -981,6 +988,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p1.evalJs(`document.querySelectorAll('.disclosure-btn')[0].click()`)
   await waitFor(() => p1.evalJs(`Boolean(document.querySelector('.game-option-btn'))`), 'the other games')
   await p1.evalJs(`document.querySelector('.game-option-btn').click()`)
+  await goOnFromHowTo()
   await tv.waitScreen('draw-ready')
   await p1.waitScreen('draw-drawer-ready')
   await p2.waitScreen('draw-guesser-watch')
