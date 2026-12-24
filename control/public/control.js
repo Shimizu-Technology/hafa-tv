@@ -5,11 +5,13 @@ import { reviewScreen } from './review.js'
 import { accessLine, can, readAccessLine, switches, withRight } from './rights.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
+import { awayScreens } from './away.js'
 
 const main = document.querySelector('main')
 const nav = document.querySelector('nav')
 const dialog = document.querySelector('dialog')
 const notice = document.querySelector('#notice')
+const footer = document.querySelector('footer')
 const draftPrefix = 'hafa-control:'
 if (location.pathname === '/' || location.pathname === '/albums') history.scrollRestoration = 'manual'
 let viewer
@@ -45,6 +47,7 @@ const problem = {
   declined: 'This request was declined. Ask for a new invite if you still need access.',
   removed: 'This device’s access ended. Ask an owner for a new invite.',
   'last-owner': 'This is the only owner. Make somebody else an owner first.',
+  'only-owner-here': 'This is the only browser where an owner is signed in. If it switched, nobody could manage people any more. Make somebody else an owner first.',
   'code-mismatch': 'The codes don’t match. Check the code on the other device.',
   'already-approved': 'This device already has access.',
   'join-unavailable': 'This request has changed. Refresh Devices to see who is waiting.',
@@ -56,12 +59,21 @@ const problem = {
   'invite-full': 'This invite has too many requests. Ask for a new link.',
   'slow-down': 'Wait a minute and try again.',
   'access-denied': 'Access changed. Reload the page to continue.',
+  'link-finished': 'This link was already used or is more than 2 minutes old.',
+  'away-off': 'Hafa TV isn’t connected to Tailscale right now, so the away page can’t open. Try again later.',
   'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
   // No answer came. Every page shows these two through error.reason.
-  offline: 'This device isn’t connected. Check its Wi-Fi.',
-  unreachable: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.',
+  get offline() { return away.noAnswer('offline') },
+  get unreachable() { return away.noAnswer('unreachable') },
   'try-again': 'Something went wrong on Hafa TV. Try again.'
 }
+
+const away = awayScreens({
+  node, box, panel, button, api, run, status, showDialog, showEntry, newNumber: () => changeNumber(), reload: () => void load(),
+  place: () => viewer?.place,
+  remember: key => { try { localStorage.setItem(draftPrefix + key, '1') } catch { /* The hint just shows again. */ } },
+  recall: key => { try { return localStorage.getItem(draftPrefix + key) !== null } catch { return false } }
+})
 
 function node(tag, text, className) {
   const element = document.createElement(tag)
@@ -332,6 +344,7 @@ function signedOut(generation) {
   const again = button('Check again', () => void check(true))
   showEntry('Ask to join Hafa TV',
     node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
+    ...(viewer.place === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
     node('p', 'Already joined on this device?'), again, line)
   let checking = null
   let tapped = false
@@ -481,6 +494,7 @@ function renderNav() {
     if (anchor.pathname === location.pathname) anchor.setAttribute('aria-current', 'page')
     else anchor.removeAttribute('aria-current')
   }
+  footer.replaceChildren(...away.footer(viewer.role === 'owner'))
 }
 
 // The page a member opens without the switch for it. It opens by itself once an owner turns that on.
@@ -1029,7 +1043,7 @@ function photos() {
   const actions = node('div', '', 'actions')
   actions.append(refreshButton, view.uploads.add)
   header.append(heading, actions)
-  main.replaceChildren(...[header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel?.wrapper, collection, full, feedback].filter(Boolean))
+  main.replaceChildren(...[header, ...away.cards(), view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel?.wrapper, collection, full, feedback].filter(Boolean))
   enterScreen(heading)
   void refreshPhotos(view)
   poll = setInterval(() => {
@@ -1855,7 +1869,7 @@ const ownerDraft = item => 'owner:' + viewer.id + ':' + item
 
 function inviteShareLinks(link, name) {
   const subject = name ? 'Join Hafa TV — ' + name : 'Join Hafa TV'
-  const body = 'Open this on the home Wi-Fi, then press Ask to join:\n' + link +
+  const body = (viewer.place === 'away' ? 'Turn on Tailscale and open this' : 'Open this on the home Wi-Fi') + ', then press Ask to join:\n' + link +
     '\nIt works once and lasts 24 hours. Keep using the same browser.'
   return {
     mailto: 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body),
@@ -1993,7 +2007,7 @@ function sharePanel() {
       if (error.name !== 'AbortError') notify('Sharing is unavailable. Copy the link instead.')
     }
   }))
-  const details = box(label, actions)
+  const details = box(label, ...(viewer.place ? [node('p', away.inviteKind(viewer.place) + '.', 'details')] : []), actions)
   details.classList.add('invite-share-details')
   const result = node('div', '', 'invite-link')
   if (qrWrap.childElementCount) result.append(qrWrap)
@@ -2305,7 +2319,7 @@ const deviceSections = [
     const expires = new Date(item.expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
     const recovery = inviteLink?.id === item.id ? '' : '. This link can’t be shown again. If you lost it, cancel this invite and make a new one.'
     const title = item.name ? item.name + ' · ' + roleName(item.role) : roleName(item.role) + ' invite'
-    return row(title, accessSummary(item) + '. Expires ' + expires + recovery,
+    return row(title, (viewer.place ? away.inviteKind(item.place) + ' · ' : '') + accessSummary(item) + '. Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
           if (devicesView) devicesView.lastInvite = null // It may be this one, and it won't work anymore.
@@ -2325,12 +2339,13 @@ const deviceSections = [
 function mountDevices() {
   const share = node('div', '', 'share-slot')
   if (inviteLink) share.append(sharePanel())
-  const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.'), inviteForm(), share)
+  const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.' +
+    (viewer.place === 'away' ? ' Links made on this page need Tailscale. For someone without it, make the link on the home page.' : '')), inviteForm(), share)
   const sections = deviceSections.map(([, title]) => panel(node('h2', title), node('div')))
   const columns = node('div', '', 'controls')
   const [waiting, people, openInvites] = sections
   people.firstChild.after(node('p', 'Tap somebody to change what they can do.', 'details'))
-  columns.append(box(waiting, people), box(invite, openInvites))
+  columns.append(box(waiting, people), box(invite, openInvites, ...away.panels()))
   const heading = node('h1', 'Devices')
   const refreshButton = button('Refresh', () => void refresh())
   const error = node('p', 'Couldn’t refresh Devices.', 'inline-error')
@@ -2423,15 +2438,18 @@ async function load(message) {
   devicesView = photosView = tvView = albumsView = null
   setInviteLink(null)
   nav.hidden = true
+  footer.replaceChildren()
   if (dialog.open) {
     dialog.close()
     notifyDialogChange()
   }
   main.setAttribute('aria-busy', 'true')
   try {
+    if (location.pathname === '/across' && !await away.arrive(() => generation === screenGeneration)) return
     const session = await read('/api/session', () => generation === screenGeneration)
     if (generation !== screenGeneration) return
     viewer = session
+    away.signedIn()
     if (viewer.state === 'active') {
       clearDrafts(viewer)
       if (location.pathname === '/join') {
