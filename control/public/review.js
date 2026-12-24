@@ -2577,7 +2577,8 @@ export function reviewScreen({
     }
 
     offlineLine.hidden = !view.loaded || !view.offline
-    offlineLine.textContent = view.offline ? 'Can’t reach Hafa TV. Trying again…' : ''
+    offlineLine.textContent = !view.offline ? ''
+      : navigator.onLine === false ? 'This device isn’t connected. Check its Wi-Fi.' : 'Can’t reach Hafa TV. Trying again…'
 
     renderTrouble()
     renderBanner()
