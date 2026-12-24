@@ -13,8 +13,8 @@ import { after, before, test } from 'node:test'
 import { hash, token } from './devices.mjs'
 import { startControl } from './server.mjs'
 import {
-  createTvClient, parseAskResponse, parseGoResponse, parsePauseResponse,
-  parseResumeResponse, parseStateResponse, TV_APPS, TV_OUTCOMES, TV_REFUSED
+  createTvClient, parseAskResponse, parseGoResponse, parseKeyResponse, parsePauseResponse,
+  parseResumeResponse, parseStateResponse, TV_APPS, TV_KEYS, TV_OUTCOMES, TV_REFUSED
 } from './tv.mjs'
 
 let root, tlsDirectory
@@ -300,6 +300,23 @@ test('wire parser validates exact schema and rejects every tampered shape', () =
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['Spotify'], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['game'], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['YouTube', 'YouTube'], pause: null, last: null } }))
+
+  // The keys of the remote: a TV service from before them, or without any in its settings, leaves them out.
+  const withKeys = keys => ({ state: {
+    reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: [], pause: null, last: null, keys
+  } })
+  assert.deepEqual(parseStateResponse(withKeys(['ok', 'mute'])).state.keys, ['ok', 'mute'])
+  assert.deepEqual(parseStateResponse(withKeys([])).state.keys, [])
+  const { keys: _none, ...older } = withKeys([]).state
+  assert.deepEqual(parseStateResponse({ state: older }).state.keys, [])
+  for (const bad of [null, 'ok', ['ok', 'ok'], ['powerToggle'], [1], { ok: true }]) {
+    assert.throws(() => parseStateResponse(withKeys(bad)), JSON.stringify(bad))
+  }
+  for (const word of ['sent', 'notTaken', 'mayHaveSent']) assert.deepEqual(parseKeyResponse({ key: word }), { key: word })
+  assert.deepEqual(parseKeyResponse({ refused: 'busy' }), { refused: 'busy' })
+  for (const bad of [{ key: 'opened' }, { key: 'sent', more: 1 }, { refused: 'no' }, {}, { key: null }]) {
+    assert.throws(() => parseKeyResponse(bad))
+  }
 
   // ask: ticket what must match expectedWhat; refused must be in allowed list.
   assert.ok(parseAskResponse({ ticket: { id, what: 'YouTube', question: false, on: 'hafaTV', app: null, left: 15000 } }, 'YouTube'))
@@ -1029,4 +1046,91 @@ test('tv.mjs drops state reads started before pause, resume, or go, and rejects 
   const postOpen = await tvClient.readState()
   assert.equal(postOpen.state.reading.on, 'app')
   assert.equal(postOpen.state.reading.app, 'YouTube')
+})
+
+test('a key of the remote is pressed once, by whoever may control the TV, with room for holding the volume', async t => {
+  const config = tvConfiguration()
+  const owner = actor()
+  const member = actor()
+  await seed(config, { owner, member })
+  const sock = await createFakeTvSocket(config.statusDir)
+  t.after(() => sock.close())
+  const presses = () => sock.calls.filter(call => call.command === 'key').map(call => call.key)
+  let answer = () => ({ key: 'sent' })
+  sock.setHandler((msg, socket) => msg.command === 'key' ? answer(socket) : undefined)
+  let time = Date.now()
+  const control = await startControl(config, { now: () => time })
+  t.after(() => control.close())
+  const f = client(control)
+  const number = () => randomBytes(16).toString('hex')
+  const press = (body, browser = owner.browser, headers = {}) =>
+    f.post('/api/tv/key', body, browser, { 'Hafa-Change': number(), ...headers })
+
+  assert.equal((await press({ key: 'ok' }, member.browser)).status, 403)
+  assert.equal((await press({ key: 'ok' }, null)).status, 403)
+  for (const bad of [{ key: 'powerToggle' }, { key: 'ok', times: 3 }, {}, { key: ['ok'] }, { key: 1 }]) {
+    const reply = await press(bad)
+    assert.deepEqual([reply.status, reply.data], [400, { error: 'invalid-key' }])
+  }
+  assert.equal((await press({ key: 'ok' }, owner.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  // Without a number a repeat by the browser itself couldn't be told from a second press.
+  assert.deepEqual((await press({ key: 'ok' }, owner.browser, { 'Hafa-Change': undefined })).data, { error: 'invalid-change-number' })
+  assert.deepEqual(presses(), [])
+
+  for (const key of TV_KEYS) assert.deepEqual((await press({ key })).data, { key: 'sent' })
+  assert.deepEqual(presses(), [...TV_KEYS])
+
+  // The same request twice, at once or later, is one press with one answer.
+  const same = number()
+  const twice = await Promise.all([1, 2].map(() => press({ key: 'volumeUp' }, owner.browser, { 'Hafa-Change': same })))
+  assert.deepEqual(twice.map(reply => reply.data), [{ key: 'sent' }, { key: 'sent' }])
+  assert.deepEqual((await press({ key: 'volumeUp' }, owner.browser, { 'Hafa-Change': same })).data, { key: 'sent' })
+  assert.equal(presses().length, TV_KEYS.length + 1)
+
+  // An answer that got lost after the TV service had the key: nobody knows, and nothing sends it again.
+  for (const lose of [socket => { socket.destroy(); return 'HANDLED' }, () => 'garbage\n', () => ({ key: 'maybe' })]) {
+    answer = lose
+    const count = presses().length
+    const lost = number()
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual((await press({ key: 'ok' }, owner.browser, { 'Hafa-Change': lost })).data, { key: 'mayHaveSent' })
+    }
+    assert.equal(presses().length, count + 1)
+  }
+  answer = () => ({ refused: 'busy' })
+  assert.deepEqual((await press({ key: 'ok' })).data, { refused: 'busy' })
+
+  // Holding the volume has its own allowance. It takes nothing from the other buttons, nor they from it.
+  answer = () => ({ key: 'sent' })
+  time += 61_000
+  for (let i = 0; i < 300; i++) assert.equal((await press({ key: 'volumeUp' })).status, 200, 'press ' + i)
+  assert.deepEqual((await press({ key: 'volumeUp' })).data, { error: 'slow-down' })
+  assert.equal((await f.post('/api/tv/pause', { minutes: 15 }, owner.browser)).status, 200)
+
+  time += 61_000
+  await sock.close()
+  const gone = await press({ key: 'ok' })
+  assert.deepEqual([gone.status, gone.data], [503, { error: 'tv-unavailable' }], 'nothing was sent, and it says so')
+})
+
+test('someone who loses the right just before the TV hears the key presses nothing', async t => {
+  const config = tvConfiguration()
+  const owner = actor()
+  const secondOwner = actor()
+  await seed(config, { owner, secondOwner })
+  const sock = await createFakeTvSocket(config.statusDir)
+  t.after(() => sock.close())
+  sock.setHandler(msg => msg.command === 'key' ? { key: 'sent' } : undefined)
+  let hold = null
+  const control = await startControl(config, { tvOptions: { beforeConnect: command => command === 'key' ? hold?.() : undefined } })
+  t.after(() => control.close())
+  const f = client(control)
+  const press = () => f.post('/api/tv/key', { key: 'powerOff' }, owner.browser, { 'Hafa-Change': randomBytes(16).toString('hex') })
+  assert.deepEqual((await press()).data, { key: 'sent' })
+  hold = async () => {
+    const reply = await f.post('/api/devices/remove', { id: owner.id }, secondOwner.browser)
+    assert.equal(reply.status, 200)
+  }
+  assert.equal((await press()).status, 403)
+  assert.equal(sock.calls.filter(call => call.command === 'key').length, 1)
 })

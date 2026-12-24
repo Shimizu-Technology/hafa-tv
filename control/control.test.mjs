@@ -201,6 +201,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/people.js': { method: 'GET', who: 'public', status: [200] },
     '/rights.js': { method: 'GET', who: 'public', status: [200] },
     '/review.js': { method: 'GET', who: 'public', status: [200] },
+    '/remote.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-page.js': { method: 'GET', who: 'public', status: [200] },
     '/upload-page.js': { method: 'GET', who: 'public', status: [200] },
     '/control.css': { method: 'GET', who: 'public', status: [200] },
@@ -242,6 +243,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/tv/open': { method: 'POST', body: { app: 'YouTube' }, who: 'tv-apps', status: [503] },
     '/api/tv/return': { method: 'POST', body: {}, who: 'tv-apps', status: [503] },
     '/api/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, who: 'tv-apps', status: [404] },
+    '/api/tv/key': { method: 'POST', body: { key: 'ok' }, headers: { 'Hafa-Change': 'a'.repeat(32) }, who: 'tv', status: [503] },
     '/api/tv/pause': { method: 'POST', body: { minutes: 15 }, who: 'tv', status: [503] },
     '/api/tv/resume': { method: 'POST', body: {}, who: 'tv', status: [503] },
     '/api/devices': { method: 'GET', who: 'owner', status: [200] },
@@ -2006,7 +2008,7 @@ test('hide publishes immediately, stale changes return current state, and deleti
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/control.css']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)

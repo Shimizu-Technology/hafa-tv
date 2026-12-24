@@ -1,3 +1,4 @@
+import { tvRemote } from './remote.js'
 import { can } from './rights.js'
 
 const MAX_MESSAGE = 120
@@ -133,13 +134,17 @@ function speedErrorText(error) {
   }[error?.message] ?? 'Couldn’t save the slideshow speed. Try again.'
 }
 
-function tvOnNowText(state, readingAge) {
+function tvOnNowText(state, readingAge, keys = []) {
   const reading = state.reading
   if (reading.on === 'unreachable') return "Can't reach the TV. Trying again."
   if (reading.on === 'needsPairing') return "The TV needs pairing again. That's done on the Mac mini."
   if (readingAge === null || readingAge > TV_READING_MAX_AGE_MS) return TV_STALE_READING_TEXT
-  if (reading.on === 'off') return 'The TV is off. Turn it on with the TV remote.'
-  if (reading.on === 'otherInput') return 'The TV is on another input. Switch it back with the TV remote.'
+  if (reading.on === 'off') return keys.includes('powerOn') ? 'The TV is off.' : 'The TV is off. Turn it on with the TV remote.'
+  if (reading.on === 'otherInput') {
+    return keys.includes('input') || keys.includes('home')
+      ? 'The TV is on another input.'
+      : 'The TV is on another input. Switch it back with the TV remote.'
+  }
   if (state.busy) return 'The TV is busy. Try again in a few seconds.'
   if (reading.on === 'hafaTV') return 'Hafa TV is on.'
   if (reading.on === 'app' && reading.app) return reading.app + ' is on.'
@@ -576,7 +581,7 @@ function createButtonGuard({ main, onObserve } = {}) {
 }
 
 export function tvScreen({
-  main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
+  main, node, box, panel, button, api, sendOnce, notify, enterScreen, readDraft, saveDraft,
   viewer, openModal, closeModal, untilBack, onAccessLost
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
@@ -954,6 +959,39 @@ export function tvScreen({
     tvEmptyActions,
     tvAppsWrap
   )
+
+  // --- The remote, for whoever has the whole TV switch ---
+  let remote = null
+
+  function mountRemote() {
+    if (remote) return
+    remote = tvRemote({
+      node, guard, onAccessLost,
+      send: key => sendOnce('/api/tv/key', { key }),
+      onSent(key) {
+        if (!['volumeUp', 'volumeDown', 'mute'].includes(key)) {
+          invalidateTvPolls()
+          void refreshTv('background')
+        }
+      }
+    })
+    tvControlPanel.after(remote.element)
+  }
+
+  function unmountRemote() {
+    if (!remote) return
+    const hadFocus = remote.element.contains(document.activeElement)
+    remote.stop()
+    remote = null
+    if (hadFocus) refreshButton.focus({ preventScroll: true })
+  }
+
+  function renderRemote(live) {
+    if (!can(viewer, 'tv')) return unmountRemote()
+    if (!remote && !live?.state.keys?.length) return
+    mountRemote()
+    remote.render({ list: live ? live.state.keys ?? [] : null, busy: live?.state.busy, paused: live?.pauseLeft > 0 })
+  }
 
   // --- Home screen message section ---
   const currentWrap = node('div', '', 'tv-current stack')
@@ -1776,6 +1814,7 @@ export function tvScreen({
       } else {
         unmountPauseSection()
       }
+      renderRemote(null)
       renderTvFeedback()
       guard.syncAll()
       return
@@ -1783,7 +1822,7 @@ export function tvScreen({
 
     const { state, readingAge, pauseLeft } = live
     tvStatusCard.classList.toggle('tv-empty', false)
-    setTextIfChanged(tvStatusText, tvOnNowText(state, readingAge))
+    setTextIfChanged(tvStatusText, tvOnNowText(state, readingAge, can(viewer, 'tv') ? state.keys : []))
     if (pauseLeft > 0) {
       setTextIfChanged(tvPauseStatus, tvPauseText(pauseLeft))
       tvPauseStatus.removeAttribute('aria-hidden')
@@ -1859,6 +1898,7 @@ export function tvScreen({
       unmountPauseSection()
     }
 
+    renderRemote(live)
     renderTvFeedback()
     guard.syncAll()
   }
@@ -2319,6 +2359,7 @@ export function tvScreen({
       clearPauseCooldownTimer()
       clearMessageTimer()
       discardQuestion({ closeDialog: false, fromHistory: true })
+      remote?.stop()
       guard.stop()
     }
   }

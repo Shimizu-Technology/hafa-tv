@@ -11,7 +11,7 @@ const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import
   .replace(/^import [^\n]+\n/gm, '').replace(/^export (?=const|function)/gm, '')
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('review')
-const script = ['rights', 'people', 'albums', 'qr', 'review', 'tv-page', 'upload-page', 'control'].map(pageFile).join('\n')
+const script = ['rights', 'people', 'albums', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'control'].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
@@ -782,7 +782,8 @@ test('every request of the page goes through one place, so every change can be r
   const uses = pattern => files.flatMap(name =>
     [...readFileSync(new URL('./public/' + name, import.meta.url), 'utf8').matchAll(pattern)].map(() => name))
   assert.deepEqual(uses(/\bfetch\s*\(/g), ['control.js'], 'send changes with api(path, data)')
-  assert.deepEqual(uses(/\bask\(path/g), ['control.js', 'control.js', 'control.js'], 'only api() may use ask()')
+  assert.deepEqual(uses(/\bask\(path/g), Array(4).fill('control.js'), 'only api() and sendOnce() may use ask()')
+  assert.deepEqual(uses(/\bsendOnce\(/g), ['tv-page.js'], 'only for the keys of the TV remote')
   assert.deepEqual(uses(/\bXMLHttpRequest\b/g), ['upload-page.js'], 'only for sending photos, which have receipts')
   assert.deepEqual(uses(/\b(?:sendBeacon|WebSocket|EventSource)\b|<form[^>]+action/g), [])
   assert.doesNotMatch(files.map(name => readFileSync(new URL('./public/' + name, import.meta.url), 'utf8')).join(''), /Couldn’t connect/)
@@ -9980,4 +9981,248 @@ test('an approved phone that opens an invite is told how to become an owner', as
     assert.equal(p.notice.textContent, wanted)
     assert.equal(p.calls.some(call => call.path.startsWith('/api/join')), false, 'the invite is still good for somebody else')
   }
+})
+
+const allKeys = ['powerOff', 'volumeUp', 'volumeDown', 'mute', 'home', 'back', 'up', 'down', 'left', 'right', 'ok', 'input']
+
+function remotePage({ keys = allKeys, answer = () => ({ key: 'sent' }), ...options } = {}) {
+  const f = tvActionsPage({
+    ...options,
+    tvState: { ...(keys && { keys }), ...options.tvState }, // An older server sends none.
+    onTvRequest: (path, data) => path === '/api/tv/key' ? answer(data.key) : undefined
+  })
+  const key = name => f.screen.buttonByKey('tv-key:' + name)
+  return {
+    ...f, key,
+    pressed: () => f.screen.calls.filter(call => call.path === '/api/tv/key').map(call => call.data.key),
+    shown: () => ['powerOn', ...allKeys].filter(name => {
+      for (let el = key(name); el; el = el.parentElement) if (el.hidden) return false
+      return Boolean(key(name))
+    }),
+    off: name => key(name).getAttribute('aria-disabled') === 'true',
+    says: () => f.screen.main.querySelectorAll('p').find(p => p.className === 'remote-feedback')?.textContent,
+    onNow: () => f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-on-now').textContent,
+    async poll(patch) {
+      if (patch) f.setTv(patch)
+      await f.screen.pass(1000)
+      await setImmediate()
+    }
+  }
+}
+const readingOf = (on, app = null) => ({ on, app, age: 100 })
+
+test('the remote shows only the keys this TV has, only to whoever may control the TV', async () => {
+  const some = remotePage({ keys: ['powerOff', 'volumeUp', 'volumeDown'] })
+  await setImmediate()
+  assert.deepEqual(some.shown(), ['powerOff', 'volumeUp', 'volumeDown'])
+  assert.equal(some.key('volumeUp').getAttribute('aria-label'), 'Volume up')
+
+  for (const f of [remotePage({ keys: null }), remotePage({ keys: [] }), remotePage({ role: { ...tablet, state: 'active' } })]) {
+    await setImmediate()
+    assert.deepEqual(f.shown(), [])
+    assert.equal(f.key('ok'), undefined)
+  }
+
+  // The right comes and goes while the page is open.
+  const member = remotePage({ role: { ...tablet, state: 'active', rights: ['tv'] } })
+  await setImmediate()
+  assert.deepEqual(member.shown(), allKeys)
+  member.screen.setAccess('member', 'tv-apps')
+  await member.poll()
+  assert.equal(member.key('ok'), undefined)
+  member.screen.setAccess('member', 'tv')
+  await member.poll()
+  assert.deepEqual(member.shown(), allKeys)
+})
+
+test('a TV that is off offers one thing, and nothing can be pressed while nobody answers for it', async () => {
+  const f = remotePage()
+  await setImmediate()
+  await f.poll({ reading: readingOf('off'), live: false, keys: ['powerOn'] })
+  assert.deepEqual(f.shown(), ['powerOn'])
+  assert.equal(f.onNow(), 'The TV is off.')
+  await f.screen.pass(700)
+  f.key('powerOn').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.pressed(), ['powerOn'])
+  assert.equal(f.says(), 'Turning the TV on…')
+  // While it starts it can't be reached for a moment.
+  await f.poll({ reading: readingOf('unreachable'), keys: [] })
+  assert.ok(f.off('powerOn'))
+  assert.equal(f.says(), 'Turning the TV on…')
+  await f.poll({ reading: readingOf('vizioHome'), keys: allKeys })
+  assert.equal(f.says(), '')
+  assert.deepEqual(f.shown(), allKeys)
+
+  await f.poll({ reading: readingOf('otherInput') })
+  assert.equal(f.onNow(), 'The TV is on another input.')
+  assert.ok(!f.off('ok'))
+
+  await f.poll({ busy: true })
+  assert.ok(f.off('ok') && f.off('powerOff') && f.off('home'))
+  assert.ok(!f.off('volumeUp') && !f.off('mute'))
+  f.key('ok').fire('click')
+  f.key('mute').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.pressed(), ['powerOn', 'mute'])
+
+  f.setAvailable(false)
+  await f.poll()
+  assert.ok(allKeys.every(f.off))
+  f.key('mute').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.pressed(), ['powerOn', 'mute'])
+})
+
+test('one tap is one key, a lost answer is never sent again, and the page says what the TV did', async () => {
+  let reply = () => ({ key: 'sent' })
+  const f = remotePage({ answer: () => reply() })
+  await setImmediate()
+  const press = async name => { f.key(name).fire('click'); for (let i = 0; i < 4; i++) await setImmediate() }
+  await press('ok')
+  assert.equal(f.says(), '')
+  const cases = [
+    [() => ({ key: 'notTaken' }), "The TV didn't take it."],
+    [() => ({ key: 'mayHaveSent' }), "The TV didn't answer. Look at it before you press again."],
+    [() => { throw TypeError('Load failed') }, 'No answer from Hafa TV. Look at the TV before you press again.'],
+    [() => { throw new DOMException('Too slow', 'TimeoutError') }, 'No answer from Hafa TV. Look at the TV before you press again.'],
+    [() => ({ refused: 'busy' }), 'The TV is busy. Try again in a few seconds.'],
+    [() => ({ refused: 'off' }), 'The TV is off.'],
+    [() => ({ refused: 'unreachable' }), "Can't reach the TV. Nothing was sent."],
+    [() => ({ refused: 'notListed' }), "This TV's remote doesn't have that key here."],
+    [() => ({ refused: 'failed' }), "Couldn't send it. Nothing was sent."],
+    [() => ({ error: 'tv-unavailable', status: 503 }), "The TV service isn't answering. Nothing was sent."],
+    [() => ({ error: 'slow-down', status: 429 }), 'That was a lot at once. Wait a minute and try again.']
+  ]
+  let presses = 1
+  for (const [answer, text] of cases) {
+    reply = answer
+    await press('back')
+    await f.screen.pass(5000) // Long enough for every repeat the page makes for other changes.
+    assert.equal(f.says(), text)
+    assert.equal(f.pressed().length, ++presses, text)
+    await f.screen.pass(4000)
+    assert.equal(f.says(), '')
+  }
+  reply = () => ({ key: 'notTaken' })
+  await press('ok')
+  reply = () => ({ key: 'sent' })
+  await press('ok')
+  assert.equal(f.says(), '', 'a key that works clears the old line')
+})
+
+test('quick taps follow each other in order, but none waits long or outlives a failure', async () => {
+  const answers = []
+  const f = remotePage({ answer: () => { const d = Promise.withResolvers(); answers.push(d); return d.promise } })
+  const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
+  await settle()
+  for (const name of ['down', 'down', 'right', 'ok', 'left', 'left', 'left']) f.key(name).fire('click')
+  await settle()
+  assert.deepEqual(f.pressed(), ['down'], 'one at a time')
+  for (let i = 0; i < 5; i++) { answers[i]?.resolve({ key: 'sent' }); await settle() }
+  assert.deepEqual(f.pressed(), ['down', 'down', 'right', 'ok', 'left'], 'four may wait')
+
+  for (const name of ['up', 'up', 'up']) f.key(name).fire('click')
+  await settle()
+  answers.at(-1).resolve({ key: 'mayHaveSent' })
+  await settle()
+  assert.equal(f.pressed().length, 6, 'the rest is dropped when nobody knows what the TV did')
+
+  f.key('up').fire('click')
+  f.key('ok').fire('click')
+  await settle()
+  await f.screen.pass(1200)
+  assert.equal(f.says(), 'Sending…')
+  answers.at(-1).resolve({ key: 'sent' })
+  await settle()
+  assert.equal(f.pressed().length, 7, 'an OK from a second ago would press something else by now')
+  assert.equal(f.says(), '')
+})
+
+test('holding the volume repeats with the answers and stops with the finger, a lost answer or the page', async () => {
+  let slow = null
+  let reply = { key: 'sent' }
+  const f = remotePage({ answer: () => slow ? slow.promise : reply })
+  await setImmediate()
+  const up = f.key('volumeUp')
+  const count = () => f.pressed().length
+  const down = (more = {}) => up.fire('pointerdown', { button: 0, clientX: 50, clientY: 50, ...more })
+  const lift = () => { up.fire('pointerup'); up.fire('click', { detail: 1 }) }
+
+  down()
+  await f.screen.pass(100)
+  lift()
+  await setImmediate()
+  assert.equal(count(), 1, 'a tap is one step')
+
+  down()
+  await f.screen.pass(1000)
+  const during = count()
+  assert.ok(during >= 5 && during <= 8, 'steps: ' + during)
+  lift()
+  await f.screen.pass(1000)
+  assert.equal(count(), during, 'nothing after letting go, and the hold is no extra tap')
+  up.fire('click', { detail: 0 })
+  await setImmediate()
+  assert.equal(count(), during + 1, 'the keyboard still works')
+
+  // A slow TV gets the next step only after it answered.
+  slow = Promise.withResolvers()
+  down()
+  await f.screen.pass(3000)
+  assert.equal(count(), during + 2)
+  lift()
+  slow.resolve({ key: 'sent' })
+  slow = null
+  await f.screen.pass(1000)
+  assert.equal(count(), during + 2)
+
+  let before = count()
+  for (const [end, why] of [
+    [() => up.fire('pointercancel'), 'scrolling'],
+    [() => up.fire('pointermove', { clientX: 50, clientY: 90 }), 'moving away'],
+    [() => f.screen.event('blur'), 'leaving'],
+    [() => f.screen.event('visibilitychange'), 'hiding']
+  ]) {
+    down()
+    await f.screen.pass(100)
+    end()
+    await f.screen.pass(1000)
+    assert.equal(count(), before, why)
+    down()
+    await f.screen.pass(400)
+    end()
+    assert.ok(count() > before)
+    before = count()
+    await f.screen.pass(1000)
+    assert.equal(count(), before, why)
+  }
+
+  reply = { key: 'mayHaveSent' }
+  down()
+  await f.screen.pass(3000)
+  assert.equal(count(), before + 1, 'a lost answer ends it')
+  lift()
+  reply = { key: 'sent' }
+  down({ button: 2 })
+  await f.screen.pass(1000)
+  assert.equal(count(), before + 1, 'not with the other mouse button')
+
+  // Other keys never repeat.
+  f.key('down').fire('pointerdown', { button: 0, clientX: 0, clientY: 0 })
+  await f.screen.pass(2000)
+  assert.equal(count(), before + 1)
+})
+
+test('leaving the TV page or losing the right stops the remote at once', async () => {
+  const f = remotePage()
+  await setImmediate()
+  f.key('volumeUp').fire('pointerdown', { button: 0, clientX: 0, clientY: 0 })
+  await f.screen.pass(400)
+  f.screen.setAccess('member', 'tv-apps')
+  await f.poll()
+  const count = f.pressed().length
+  assert.equal(f.key('volumeUp'), undefined)
+  await f.screen.pass(2000)
+  assert.equal(f.pressed().length, count)
 })
