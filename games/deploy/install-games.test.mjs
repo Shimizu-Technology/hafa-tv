@@ -727,6 +727,18 @@ console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${l
     }
   })
 
+  test('code that keeps something running holds nothing up, and code that never finishes loading is given up on', async t => {
+    const mac = await installed(t, 'account', 'folders')
+    mac.edit('games/server.mjs', text => 'setInterval(() => {}, 1000)\n' + text)
+    assert.equal((await mac.run('code', { dry: true })).code, 0)
+    await does(mac, 'code', 'start', 'verify')
+    mac.release('two')
+    mac.edit('games/server.mjs', text => 'setInterval(() => {}, 1000)\nawait new Promise(() => {})\n' + text)
+    mac.edit('games/deploy/install-games.sh', text => text.replace(', 60000)', ', 1000)')) // The test needn't wait a minute.
+    await fails(mac, 'code', /Loading took more than a minute\.\n[^]*doesn't load\. Nothing was changed/)
+    assert.equal(mac.changes, 0)
+  })
+
   test('a damaged version is installed again, and never takes the place of the good one before it', async t => {
     const mac = await installed(t, ...running)
     mac.release('two')

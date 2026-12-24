@@ -489,8 +489,14 @@ write_list() { listing "$CODE.new" > "$CODE.new/$LIST"; }
 # Runs a script that loads the server's code. That code may be new, and this happens in a dry run too. So
 # it runs as an account that owns nothing here and is in none of the groups, and Node lets it read that
 # one folder, and write nothing and start nothing (--permission needs Node 22.13 or later).
+# It ends when the script does, whatever the code still has running, such as a timer. The time limit is for
+# code that keeps the script waiting. It can't stop a loop that never lets go; Control-C does.
 try_code() { # FOLDER SCRIPT [ARGUMENTS...]
-  local code=$1 script=$2; shift 2
+  local code=$1 script="
+    setTimeout(() => { console.error('Loading took more than a minute.'); process.exit(1) }, 60000).unref()
+    $2
+    process.stdout.write('', () => process.exit(0))"
+  shift 2
   as "$OTHER_USER" "$NODE" --permission "--allow-fs-read=$code" --input-type=module -e "$script" "$code" "$@"
 }
 
