@@ -1745,6 +1745,7 @@ struct TurnGateProtectionTests {
             }
             #expect(await gate.snapshot().spentAutomaticTries == 2)
 
+            await gate.flushWrites() // The save of the second try's end must not be the one that is held.
             await probe.script([.hold, .succeed])
             guard case .taken(let t3) = await gate.take(.automaticReturn) else { Issue.record("expected 3rd"); return }
             #expect(t3.kind == .automaticReturn(attempt: 3))
@@ -2006,6 +2007,7 @@ struct TurnGateProtectionTests {
         #expect(await gate.externalNotReleased(for: t3))
 
         // 9. Storage blocked -> refused.
+        await gate.flushWrites() // The save of t3's end must not use up the scripted failure.
         await probe.script([.fail])
         guard case .taken(let t4) = await gate.take(.tile) else { Issue.record("expected t4"); return }
         #expect(await gate.beginSending(for: t4) == .refused(.storageUnavailable))
