@@ -51,7 +51,7 @@ export default {
     const due = Object.fromEntries(Object.entries(turn.responses)
       .filter(([, { selectedChoice }]) => selectedChoice === turn.answerIndex)
       .map(([id, { fadedChoices }]) => [id, [10, 6, 3, 1][fadedChoices.length]]))
-    const drawn = turn.skipReason !== 'nothing-drawn'
-    return Object.keys(due).length > 0 && drawn ? { ...due, [turn.drawerId]: 10 } : due
+    // Nobody is paid for an empty canvas, also not when the drawer left.
+    return Object.keys(due).length > 0 && turn.hasDrawn ? { ...due, [turn.drawerId]: 10 } : due
   },
 }
