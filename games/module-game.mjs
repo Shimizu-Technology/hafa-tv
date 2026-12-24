@@ -2,8 +2,8 @@
 //
 //   games/modules/<id>/game.json              what it is, its settings and its files (checked in modules.mjs)
 //   games/modules/<id>/rules.mjs              the rules, below
-//   games/modules/<id>/phone.js, phone.css    the panel on each phone (games/public/panel.js)
-//   games/modules/<id>/screen.js, screen.css  the panel on the TV (games/screen/screen.js, HafaGames)
+//   games/modules/<id>/phone.js, phone.css    the panel on each phone
+//   games/modules/<id>/screen.js, screen.css  the panel on the TV
 //   games/modules/<id>/icon.svg               its picture
 //   games/modules/<id>/data/*.json            words and questions: only the rules ever see them
 //   games/modules/<id>/*.test.mjs             never served
@@ -46,8 +46,9 @@
 //   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
 //   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
 //     stop waiting for whoever left, and read `little` when a round starts. games/rounds.mjs has the helpers.
-//   - A view is at most 6 KiB and names nothing `players`, `you` or `timeLeftMs`: the shells add those
-//     (names and animals, this phone's player, time to the deadline). `durationMs` in a view draws a timer.
+//   - A view is at most 6 KiB and names nothing `players`, `you`, `timeLeftMs` or `stageNumber`: the page
+//     adds those (names, animals and scores, this phone's player, time to the deadline, the stage number).
+//     Two names mean something to the page: `durationMs` draws a timer bar, `pill` is the small "2 of 3".
 //   - Anything outside these rules throws, so a test sees it. In the real server the game ends with the
 //     scores so far instead.
 
@@ -65,7 +66,7 @@ export const RULE_FUNCTIONS = Object.freeze([
 ])
 
 const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply'])
-const SHELL_KEYS = ['players', 'you', 'timeLeftMs']
+const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber']
 const FIELD_KINDS = new Set(['max,min', 'words', 'letters'])
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -234,6 +235,8 @@ export function moduleGame({ manifest, rules, data = {} }) {
   return Object.freeze({
     id,
     title,
+    group: manifest.group,
+    needs: manifest.needs,
     min,
     manifest,
 

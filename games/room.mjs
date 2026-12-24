@@ -312,6 +312,16 @@ function currentResultsStandings(state) {
   return computeStandings(remaining, state.hostId)
 }
 
+// Every game with whether it can start now, and if not, what is missing. Photos come later.
+export function gameList({ games, packs, players }) {
+  const connected = players.filter(p => p.connected).length
+  const missing = { photos: true, words: ![...packs.values()].some(pack => pack.kind === 'words') }
+  return [...games.values()].map(({ id, title, group, min, needs = [] }) => {
+    const why = needs.find(need => missing[need]) ?? (connected < min ? 'players' : null)
+    return { id, title, group, min, max: MAX_SEATS, ok: why === null, why }
+  })
+}
+
 const resultsMoment = ({ lastResult }) =>
   (lastResult.standings ? { title: lastResult.title, moment: lastResult.moment } : {})
 
@@ -1214,6 +1224,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         packKind: setupPack.kind,
         needed: neededPlayersForGame(state.settings.game, state.games),
         ...(isHost ? { little: state.players.filter(p => p.little).map(p => p.id) } : {}),
+        ...(isHost && state.status !== 'playing' ? { games: gameList(state) } : {}),
       },
       ...(isHost ? { players: publicPlayers(state.players, state.hostId) } : {}),
     }
@@ -1263,6 +1274,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     // playing
     return {
       ...base,
+      ...(playing(state).manifest ? { players: publicPlayers(state.players, state.hostId) } : {}),
       ...playing(state).phone(state, player, now),
     }
   }
