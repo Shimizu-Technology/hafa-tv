@@ -435,7 +435,8 @@ export function photoChanges({
     try {
       const result = await change('/api/photos/' + photo.id + '/turn', { version: photo.version, to })
       if (!isCurrent()) return
-      applied([result], false)
+      const turned = ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4 || undefined
+      applied([{ ...result, turned }], false)
       await reload()
       if (isCurrent()) say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
     } catch (error) {

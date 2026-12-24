@@ -10424,7 +10424,8 @@ test('no page asks to delete one photo at the address where an older server dele
     const [a] = [...f.library.values()]
     const { version } = a
     await way(f, a)
-    assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/delete', data: { photos: [{ id: a.id, version: name === 'undo' ? version + 1 : version }], allowEmpty: true } }, name)
+    assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/delete', data: name === 'undo'
+      ? { photos: [{ id: a.id, version: version + 1 }], allowEmpty: true } : { photos: [{ id: a.id, version }] } }, name)
     assert.equal(a.state, 'deleted', name)
     assert.ok(f.changes().every(({ path }) => !/[0-9a-f]{32}.delete/.test(path)), name)
 
@@ -10445,6 +10446,41 @@ test('no page asks to delete one photo at the address where an older server dele
   assert.equal(feedback(f.screen).textContent, 'Someone already deleted this photo.')
   await ways.menu(f, b)
   assert.equal(feedback(f.screen).textContent, 'This photo is no longer available.')
+})
+
+test('deleting one photo that turns out to be the last one playing asks again and says so', async () => {
+  const f = photoTools(several(2))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-delete:' + a.id))
+  assert.doesNotMatch(f.screen.dialog.textContent, /plain background/)
+  f.answers.push(() => { b.state = 'hidden'; b.version++; return { status: 409, error: 'nothing-to-show' } })
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(a.state, 'shown')
+  assert.equal(f.screen.dialog.open, true)
+  assert.equal(f.changes().at(-1).data.allowEmpty, undefined)
+  assert.match(f.screen.dialog.textContent, /the TV will show the plain background/)
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(f.changes().at(-1).data.allowEmpty, true)
+  assert.equal(a.state, 'deleted')
+  assert.equal(f.screen.dialog.open, false)
+})
+
+test('a turned photo shows the new way even when the list can’t be loaded afterwards', async () => {
+  const f = photoTools(several(2))
+  await f.settle()
+  const [a] = [...f.library.values()]
+  const address = () => grid(f.screen).querySelectorAll('img').map(image => image.src).find(src => src.includes(a.id))
+  f.line.losesLists = true
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-left:' + a.id))
+  assert.match(address(), /thumb\?turned=3$/)
+  await f.screen.pass(12_000) // It gives up on the list.
+  await f.settle()
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-right:' + a.id))
+  assert.match(address(), /thumb$/)
 })
 
 test('a member who may edit photos has all of it but Delete now and Empty, and an open page follows a change', async () => {
@@ -10526,6 +10562,20 @@ test('dragging sideways chooses everything on the way, and up and down stays scr
   send('pointermove', 280, 300)
   send('pointerup', 280, 300)
   assert.deepEqual(chosen(), [1, 3], 'starting on a chosen photo takes photos out')
+
+  // A photo that comes while the finger is down isn't on the way. What's chosen stays.
+  await f.screen.pass(1)
+  send('pointerdown', 450, 300)
+  send('pointermove', 550, 300)
+  const late = { ...photo(9), added: 1, albums: [] }
+  f.library.set(late.id, late)
+  await f.screen.pass(3000)
+  await f.settle()
+  assert.ok(f.key('pick:' + late.id))
+  f.screen.document.elementFromPoint = () => ({ closest: () => ({ dataset: { photo: late.id } }) })
+  send('pointermove', 850, 300)
+  assert.deepEqual(chosen(), [1, 3, 4, 5])
+  send('pointerup', 850, 300)
   f.screen.event('keydown', { key: 'Escape' })
   assert.equal(f.key('pick:' + ids[0]), undefined)
 })

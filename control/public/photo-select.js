@@ -160,7 +160,7 @@ export function photoSelection({ node, button, grid, tiles, listed, actions, get
 
   function dragTo(x, y) {
     const id = tileAt(x, y)
-    if (!id || id === drag.at) return
+    if (!id || id === drag.at || !drag.ids.includes(id)) return // It may have come after the drag began.
     drag.at = id
     range(drag.ids, drag.from, id, drag.picked, drag.before)
     render()

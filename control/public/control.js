@@ -1495,7 +1495,7 @@ function photoActions(view, photo, description, full) {
   return actions
 }
 
-function confirmPhotoDelete(view, photo, opener) {
+function confirmPhotoDelete(view, photo, opener, allowEmpty = view.many.leavesNothingPlaying([photo])) {
   if (view.pending.has(photo.id)) {
     photoMessage(view, 'This change is still in progress.')
     return
@@ -1506,24 +1506,24 @@ function confirmPhotoDelete(view, photo, opener) {
   const actions = node('div', '', 'actions')
   const lines = ['It leaves the TV and albums now, and stays in Recently deleted for 30 days. Until then you can restore it.']
   if (photo.fromLibrary) lines.push('This only removes it from Hafa TV. It stays in your photo library.')
-  if (view.many.leavesNothingPlaying([photo])) lines.push('No other photo is playing, so the TV will show the plain background.')
+  if (allowEmpty) lines.push('No other photo is playing, so the TV will show the plain background.')
   const content = box(heading, ...lines.map(line => node('p', line)), actions)
-  const confirm = button('Delete photo', () => void changePhoto(view, photo, 'delete', { content, confirm }), 'danger')
+  const confirm = button('Delete photo', () => void changePhoto(view, photo, 'delete', { content, confirm, allowEmpty, opener }), 'danger')
   actions.append(cancel, confirm)
   openModal(opener, content, { focus: () => cancel.focus() })
 }
 
 // One photo is deleted at the address for many. An older version of the server deletes for good at the
 // one for a single photo, and doesn't know this one, so a page left open can't do that by accident.
-async function sendPhotoChange({ id, version }, action) {
+async function sendPhotoChange({ id, version }, action, allowEmpty) {
   if (action !== 'delete') return api('/api/photos/' + id + '/' + action, { version })
-  const { changed, already, failed } = await api('/api/photos/many/delete', { photos: [{ id, version }], allowEmpty: true })
+  const { changed, already, failed } = await api('/api/photos/many/delete', { photos: [{ id, version }], ...(allowEmpty && { allowEmpty: true }) })
   if (changed.length) return changed[0]
   const [current] = [...already, ...failed]
   throw Object.assign(new Error(current.state ? 'photo-changed' : 'not-found'), current.state ? { status: 409, current } : { status: 404 })
 }
 
-async function changePhoto(view, photo, action, { undo = false, content, confirm } = {}) {
+async function changePhoto(view, photo, action, { undo = false, content, confirm, allowEmpty = undo, opener } = {}) {
   if (view !== photosView || !can(viewer, 'photos')) return
   if (action === 'show' && !canShowWaiting(view, photo)) return
   if (view.pending.has(photo.id)) {
@@ -1543,8 +1543,9 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     if (content && dialog.open && dialog.firstChild === content) closeDialog()
   }
   let result
+  let wouldEmpty = false
   try {
-    result = await sendPhotoChange(photo, action)
+    result = await sendPhotoChange(photo, action, allowEmpty)
     if (view !== photosView || !can(viewer, 'photos')) return
     closeOrigin()
     if (photo.state === 'waiting') view.ownWaitingAction = photo.id
@@ -1565,7 +1566,8 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       await reloadPhotoAccess()
       return
     }
-    if (error.status === 409 && error.current) {
+    if (error.message === 'nothing-to-show') wouldEmpty = true
+    else if (error.status === 409 && error.current) {
       if (photo.state === 'waiting') view.ownWaitingAction = photo.id
       updatePhoto(view, error.current)
       view.changes.delete(photo.id)
@@ -1598,6 +1600,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
   }
   const data = await refreshPhotos(view, 'change')
   if (view !== photosView) return
+  if (wouldEmpty && !dialog.open) return confirmPhotoDelete(view, findPhoto(view, photo.id) ?? photo, opener, true) // Now it says so.
   const updated = data && findPhoto(view, photo.id)
   if (result && action === 'delete' && !undo && findPhoto(view, photo.id)?.version === result.version) {
     photoMessage(view, 'Photo moved to Recently deleted.', () => findPhoto(view, photo.id)?.version === result.version, {

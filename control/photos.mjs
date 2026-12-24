@@ -190,15 +190,18 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     }
   }
 
-  // Somebody sent a recently deleted photo again. A member's still needs an owner's check,
-  // and one that was hidden goes back to being hidden.
+  // Somebody sent a recently deleted photo again. One that was hidden goes back to being hidden.
+  // When it needs a check first, it waits, and whoever checks it decides whether it's shown.
   function bringBack(id, state, actor) {
     const next = state === 'shown' && stateBefore.get(id)?.was === 'hidden' ? 'hidden' : state
     const time = now()
-    update.run(next, actor, time, id)
-    forgetDeleted.run(id)
-    event.run(actor, 'upload', id, time)
-    changed = true
+    if (next === 'hidden') photoLeaves({ id, state: 'deleted' }, next, 'upload', actor, time)
+    else {
+      update.run(next, actor, time, id)
+      forgetDeleted.run(id)
+      event.run(actor, 'upload', id, time)
+      changed = true
+    }
     return { id, alreadyKnown: next !== 'shown' }
   }
 
@@ -612,7 +615,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     // meanwhile stays as it is and comes back in "failed".
     changePhotos(action, photos, actor, { allowEmpty } = {}) {
       const { from, to } = changes[action]
-      const done = current => current && (to ? current.state === to : !from.includes(current.state))
+      // Restored means shown or hidden. One that somebody sent again meanwhile may still wait for a check.
+      const done = current => current && (to ? [to] : ['shown', 'hidden']).includes(current.state)
       const before = ['hidden', 'deleted'].includes(to) && allowEmpty !== true && anyPlayable()
       const result = forEach(photos, done, from, (current, time) => apply(current, action, actor, time))
       if (before && !anyPlayable()) throw new ControlError(409, 'nothing-to-show')

@@ -245,6 +245,15 @@ test('two people at once: what is already done counts as done, what changed mean
   assert.ok(f.onTv().includes(shownAgain.id))
 })
 
+test('restoring a photo that somebody sent again and that waits for a check doesn’t count as restored', async t => {
+  const f = await library(t, { stateOf: index => index ? 'shown' : 'waiting' })
+  const { shown, waiting } = await f.list()
+  const { changed } = (await f.many(f.ana, 'delete', [shown[0], waiting[0]])).data
+  assert.equal((await f.many(f.ben, 'undelete', changed)).data.changed.length, 2)
+  const late = (await f.many(f.ana, 'undelete', changed)).data
+  assert.deepEqual([late.already, late.failed].map(list => list.map(({ state }) => state)), [['shown'], ['waiting']])
+})
+
 test('the last photo on the TV asks first, and one on the TV right now goes at once', async t => {
   const f = await library(t, { count: 2 })
   const { shown } = await f.list()
