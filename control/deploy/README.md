@@ -115,28 +115,62 @@ sudo "$installer" update-page
 
 The page can have a second name that works wherever a phone has Tailscale on. It needs no route, port forwarding or Funnel: the page listens on this Mac's own Tailscale address, and Tailscale brings the phone there. Phones on the home Wi-Fi keep using the first name with Tailscale off. The TV service isn't involved, whichever interface it listens on.
 
-Before you start: Tailscale is installed and connected on this Mac, a control server that knows the setting is installed, and your Tailscale access rules let the family's phones reach port 8755 on this Mac. The second name sits in the same DNS zone as the first, and isn't the TV's or the first page's name. The page still asks every device to join. Being on Tailscale alone opens nothing.
+Before you start: Tailscale is installed and connected on this Mac, the installed control server knows the setting (`update-page` from this version or a later one), and your Tailscale access rules let the family's phones reach port 8755 on this Mac. The second name sits in the same DNS zone as the first, and isn't the TV's or the first page's name. The page still asks every device to join. Being on Tailscale alone opens nothing.
 
-1. Install the current `MacPairing/deploy/dns-cert-keeper.sh` and add `HAFA_CONTROL_AWAY_HOST` to the keeper's private settings. Run the keeper once. Its log says `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If that certificate is refused, the page has no second address until a later run gets it. The home name never waits for it: when its own certificate is due, the keeper gets one for the home name alone.
-2. Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched.
-3. Check that it listens: `sudo tail -20 /private/var/log/hafa-control.log` shows `controlAwayOpened`. The other words are explained in `control/README.md`.
-4. Check it from this Mac. The first line must print `200`. The other two must fail, because each address only answers for its own name:
+1. **The certificate and the DNS name.** The keeper runs as `agent`, by itself every 15 minutes. Put the current one in place, with `release` as in "Prepare a release":
 
    ```sh
-   home=control.example.test away=control-away.example.test interface=en0 # your names, and CONTROL_INTERFACE
-   tailnet=$(tailscale ip -4) lan=$(ipconfig getifaddr "$interface")
-   curl -sS -o /dev/null -w '%{http_code}\n' --resolve "$away:8755:$tailnet" "https://$away:8755/"
-   curl -fsS -o /dev/null --resolve "$home:8755:$tailnet" "https://$home:8755/"
-   curl -fsS -o /dev/null --resolve "$away:8755:$lan" "https://$away:8755/"
+   state=/Users/agent/.local/share/hafa-tv-home
+   sudo -u agent cp -p "$state/bin/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh.previous"
+   sudo -u agent install -m 700 "$release/MacPairing/deploy/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh"
    ```
 
-5. Check it from a phone that's already signed in at home. Turn Tailscale on, open Devices and tap "Open the away page". Then turn Wi-Fi off and reload. Turn Tailscale off and reload: now it must not open.
+   Its settings are in `$state/secrets/cloudflare.env`. Add one line with your second name. The file must stay `agent`'s own, with mode 0600, or the keeper refuses it:
+
+   ```sh
+   sudo -u agent nano "$state/secrets/cloudflare.env"
+   ```
+
+   ```sh
+   HAFA_CONTROL_AWAY_HOST=control-away.example.test
+   ```
+
+   Run it once and read its log. Don't start the script by hand: from another account it stops without a word. The certificate can take a few minutes, so repeat the second line until the log says how it went:
+
+   ```sh
+   sudo launchctl kickstart system/com.shimizu.hafa-tv-dns-cert
+   sudo tail -20 "$state/logs/dns-cert.log"
+   ```
+
+   It should say `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If the certificate for both names is refused, the page has no second address until a later run gets it. The home name never waits for it: when its own certificate is due, the keeper gets one for the home name alone.
+2. **The page.** Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched.
+3. **Does it listen?** `sudo tail -20 /private/var/log/hafa-control.log` shows `controlAwayOpened`. The other words are explained in `control/README.md`.
+4. **Does each address answer only for its own name?** Check from this Mac. Set the first three lines to your names and to the `CONTROL_INTERFACE` in this installer's settings, then paste the whole block. Each line prints what came back and what it should be. If a value is missing, it says which one and stops:
+
+   ```sh
+   (
+     home=control.example.test
+     away=control-away.example.test
+     interface=en0
+     tailscale=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+     tailnet=$("$tailscale" ip -4)
+     lan=$(ipconfig getifaddr "$interface")
+     : "${home:?is empty}" "${away:?is empty}" "${tailnet:?is empty, so Tailscale is not connected}" "${lan:?is empty, so this is the wrong interface}"
+     ask() { curl -sS -o /dev/null -w "got %{http_code}, should be $1\n" --resolve "$2:8755:$3" "https://$2:8755/"; }
+     ask 200 "$away" "$tailnet"
+     ask 421 "$home" "$tailnet"
+     ask 421 "$away" "$lan"
+     ask 200 "$home" "$lan"
+   )
+   ```
+
+5. Check it from a phone that's already signed in at home. Turn Tailscale on, open Devices, tap "Open the away page", and say yes to the question with this device's name. Then turn Wi-Fi off and reload. Turn Tailscale off and reload: now it must not open.
 
 If a phone can't find the second name but step 4 works, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
 
 If Tailscale stops on this Mac, only the second address goes. It comes back by itself, also with another address. The keeper then corrects the DNS record on its next run, within 15 minutes.
 
-**Take it out.** Remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name until it's renewed, which does no harm. Sign-ins made there stop working, and the ones at home stay.
+**Take it out.** First make sure every owner can still get in at home. Run `control devices`, with the `control` line from "The first owner". Each owner's `signedInAt` must include `home`. An owner who only has `away` opens the second address and taps "Open the home page", at home. Ask the owners to open the home page once before you go on. Then remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name until it's renewed, which does no harm. Sign-ins made there stop working, and the ones at home stay.
 
 ## Go back
 

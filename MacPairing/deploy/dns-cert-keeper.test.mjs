@@ -515,7 +515,11 @@ test('keeper puts the away host in the control certificate and points it at the 
   assert.match(run({ awayRecord: { result: [{ id: 'synthetic-away', content: '100.64.0.7', proxied: false }] } }).updates,
     new RegExp(`-X PUT .*${awayHost}.*"content":"${awayAddress}"`), 'the address changed')
   issue(controlPair, 7, controlHost, { alsoFor: [awayHost] })
-  assert.match(run().calls, new RegExp(`--domains ${controlHost} .*--domains ${awayHost} .*--renew-days 30`))
+  const renewal = run().calls
+  assert.match(renewal, new RegExp(`--domains ${controlHost} .*--domains ${awayHost} .*--renew-days 30`))
+  assert.match(renewal, /--no-random-sleep/, 'waiting first would run into the time limit and look like a refusal')
+  issue(pair, 7)
+  assert.doesNotMatch(run().calls, /--no-random-sleep|--force-cert-domains/, 'the launcher asks as before')
 })
 
 test('keeper leaves the away name alone while Tailscale has no address or more than one', t => {

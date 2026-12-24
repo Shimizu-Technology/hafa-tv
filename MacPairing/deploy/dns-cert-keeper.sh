@@ -163,8 +163,9 @@ sync_cert() {
         --path "$CERTS" --log.format text --log.level warn)
   # lego files the certificate under the first name, and asks for a new one when a name is added.
   if [[ "$role" == control ]]; then
-    # Without this, lego asks again for every name the old certificate has, wanted or not.
-    args+=(--force-cert-domains)
+    # lego would ask again for every name the old certificate has, wanted or not. And it would first
+    # wait up to 8 minutes, which is longer than the time limit below and would look like a refusal.
+    args+=(--force-cert-domains --no-random-sleep)
     if [[ -n "$AWAY_HOST" && -z "${home_alone:-}" ]]; then second="$AWAY_HOST" args+=(--domains "$AWAY_HOST"); fi
   fi
   if pair_matches "$crt" "$key"; then
@@ -186,7 +187,7 @@ sync_cert() {
     log "$role: certificate or key missing or mismatched; requesting a new pair"
     args+=(--renew-force)
   fi
-  if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
+  if [[ -n ${HAFA_TV_NO_SLEEP:-} && "$role" != control ]]; then args+=(--no-random-sleep); fi
   if [[ "$role" == "control" ]]; then
     /usr/bin/perl -e '
       my $t = shift; my $pid = fork(); die $! unless defined $pid;
