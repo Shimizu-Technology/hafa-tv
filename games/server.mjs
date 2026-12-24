@@ -220,7 +220,7 @@ export async function startGames(config, {
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
-      settings = { ...next }
+      if (isTv) settings = { ...next } // Party mode always starts at the defaults.
     },
     onRoomClosed: reason => {
       report('gamesRoomClosed')
@@ -327,6 +327,11 @@ export async function startGames(config, {
         ...(socketIdle !== undefined ? { socketIdle } : {}),
       })
 
+      guestServer.listen({ host: initial.address, port: guestPort })
+      screenServer.listen({ host: initial.address, port: screenPort })
+      await Promise.all([once(guestServer, 'listening'), once(screenServer, 'listening')])
+
+      // After the ports: only one server can hold them, so two can't both clear away an old socket.
       if (hasControlDir) {
         controlLink = await controlLinkModule.startControlLink({
           controlDir: config.controlDir,
@@ -351,10 +356,6 @@ export async function startGames(config, {
           ...(controlOptions ?? {}),
         })
       }
-
-      guestServer.listen({ host: initial.address, port: guestPort })
-      screenServer.listen({ host: initial.address, port: screenPort })
-      await Promise.all([once(guestServer, 'listening'), once(screenServer, 'listening')])
     }
 
     const boundGuestPort = guestServer.address().port

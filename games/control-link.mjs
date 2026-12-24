@@ -11,7 +11,7 @@ import { once } from 'node:events'
 import { lstatSync, unlinkSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createConnection } from 'node:net'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
 import { neededPlayersForGame } from './room.mjs'
@@ -83,7 +83,8 @@ export function verifyControlDirectory(controlDir, {
   statFn = lstatSync,
   checkNoAcl = hasNoAcl,
 } = {}) {
-  if (typeof controlDir !== 'string' || !isAbsolute(controlDir)) {
+  // `link/` and `link/.` would be followed before the link check below.
+  if (typeof controlDir !== 'string' || !isAbsolute(controlDir) || resolve(controlDir) !== controlDir) {
     throw new StartupError('invalid-control-directory')
   }
   let stat
@@ -193,7 +194,9 @@ export function buildControlState({ settings, packs, room }) {
       stage: state.stageNumber,
       needed: neededPlayersForGame(settings.game),
       canSkip,
-      turnPlayerId: isDraw ? state.game.turn.drawerId : null,
+      turnPlayerId: isDraw && state.players.some(player => player.id === state.game.turn.drawerId)
+        ? state.game.turn.drawerId
+        : null,
       players: state.players.map(player => ({
         id: player.id,
         avatar: player.avatar,
@@ -249,6 +252,7 @@ export async function startControlLink({
   const sockets = new Set()
   const timers = new WeakMap()
   const seenRequest = new WeakSet()
+  const badSockets = new WeakSet()
   let closed = false
 
   function sendJson(req, res, status, payload, destroyAfter = false) {
@@ -335,7 +339,8 @@ export async function startControlLink({
       return
     }
 
-    if (closed || res.destroyed || socket?.destroyed) return
+    // Bytes after the body already got a 400, so nothing in the request may count.
+    if (closed || res.destroyed || socket.destroyed || badSockets.has(socket)) return
 
     if (path === '/set') {
       if (!hasExactKeys(body, ['key', 'value']) || typeof body.key !== 'string' || typeof body.value !== 'string') {
@@ -473,6 +478,7 @@ export async function startControlLink({
     sendJson(req, res, 400, { error: 'bad-request' }, true)
   })
   server.on('clientError', (_error, socket) => {
+    badSockets.add(socket)
     if (!socket.writable || socket.writableEnded) {
       socket.destroy()
       return
@@ -507,16 +513,19 @@ export async function startControlLink({
     return closing
   }
 
-  const prevMask = process.umask(SOCKET_UMASK)
   try {
-    server.listen(socketPath)
+    // listen() makes the socket file before it returns, so no other code ever runs under this mask.
+    const prevMask = process.umask(SOCKET_UMASK)
+    try {
+      server.listen(socketPath)
+    } finally {
+      process.umask(prevMask)
+    }
     await once(server, 'listening')
   } catch (error) {
     await close()
     if (error instanceof StartupError) throw error
     throw new StartupError('invalid-control-socket')
-  } finally {
-    process.umask(prevMask)
   }
 
   try {

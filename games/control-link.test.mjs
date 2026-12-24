@@ -425,6 +425,13 @@ test('control folder and socket security: mode 0750, owner, no ACLs, not a link,
     /invalid-control-directory/,
   )
 
+  // A link is refused, also when a slash or a dot after it would follow it.
+  const linkedDir = join(root, 'control-link-to-dir')
+  symlinkSync(realDir, linkedDir)
+  for (const path of [linkedDir, linkedDir + '/', linkedDir + '/.']) {
+    assert.throws(() => verifyControlDirectory(path), /invalid-control-directory/, path)
+  }
+
   // ACL rule on folder refused (via injected check AND real macOS chmod +a).
   assert.throws(
     () => verifyControlDirectory(realDir, { checkNoAcl: () => false }),
@@ -445,10 +452,10 @@ test('control folder and socket security: mode 0750, owner, no ACLs, not a link,
 
   if (process.platform === 'darwin') {
     const aclDir = makeControlDir()
-    execFileSync('chmod', ['+a', 'everyone allow read', aclDir])
+    execFileSync('/bin/chmod', ['+a', 'everyone allow read', aclDir])
     assert.equal(hasNoAcl(aclDir), false)
     assert.throws(() => verifyControlDirectory(aclDir), /invalid-control-directory/)
-    execFileSync('chmod', ['-N', aclDir])
+    execFileSync('/bin/chmod', ['-N', aclDir])
     assert.equal(hasNoAcl(aclDir), true)
   }
 
@@ -1002,4 +1009,57 @@ test('control socket POST /skip: skips active drawing turn, refuses not-now and 
   assert.deepEqual(lateSkip.data, { error: 'stage-changed' })
   assert.equal(room.getState().game.stage, 'draw-watch')
   assert.equal(room.getState().game.turn.drawerId, 'p2')
+
+  // The drawer is removed: the reveal still runs, but nobody who's gone is named.
+  const gone = await controlRequest(link.socketPath, 'POST', '/remove', { playerId: 'p2', stage: sTurn2.data.room.stage })
+  assert.equal(gone.status, 200)
+  assert.equal(gone.data.room.turnPlayerId, null)
+})
+
+test('control socket: a 400 never changes anything, only the first request on a connection counts, and starting leaves the umask alone', async t => {
+  const packs = [makeKidsPack(), makeWordsPack()]
+  let settings = { game: 'match', pack: 'test-kids', matchLength: 'normal', drawLength: 'once', time: 'normal' }
+  const now = 50_000
+  const room = createRoom({ now, random: mulberry32(1), packs, settings })
+  const hub = createRoomHub({
+    room, now: () => now, random: mulberry32(2), autoTimer: false,
+    onSettingsChanged: next => { settings = { ...next } },
+  })
+  t.after(() => hub.destroy())
+  const options = {
+    controlDir: makeControlDir(), hub, packs,
+    getSettings: () => ({ ...settings }),
+    setSetting: (key, value) => hub.dispatch({ type: 'set-up', key, value }),
+  }
+  const mask = process.umask()
+  const starting = startControlLink(options)
+  const masks = new Set()
+  const watch = setInterval(() => masks.add(process.umask()), 0)
+  for (let i = 0; i < 20; i++) {
+    masks.add(process.umask())
+    await Promise.resolve()
+  }
+  const link = await starting
+  clearInterval(watch)
+  t.after(() => link.close())
+  assert.deepEqual([...masks], [mask])
+  assert.equal(lstatSync(link.socketPath).mode & 0o777, CONTROL_SOCKET_MODE)
+
+  const raw = text => new Promise((resolve, reject) => {
+    const socket = createConnection(link.socketPath, () => socket.write(text))
+    const chunks = []
+    socket.on('data', chunk => chunks.push(chunk))
+    socket.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    socket.on('error', reject)
+  })
+  const set = (key, value) => {
+    const body = JSON.stringify({ key, value })
+    return `POST /set HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`
+  }
+  const before = { ...settings }
+  assert.match(await raw(set('game', 'draw') + 'GARBAGE\r\n\r\n'), /^HTTP\/1\.1 400/)
+  assert.deepEqual(settings, before)
+
+  await raw(set('time', 'relaxed') + set('game', 'draw'))
+  assert.equal(settings.game, 'match', 'a second request on the same connection never counts')
 })

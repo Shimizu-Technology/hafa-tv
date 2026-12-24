@@ -386,6 +386,8 @@ test('party mode auto-restarts with a new room code after close and sends new ro
   assert.equal(firstRoom.qr.length, 33)
   assert.equal(firstRoom.address, `${games.origin}/`)
 
+  assert.equal(games.hub.dispatch({ type: 'set-up', key: 'game', value: 'draw' }).ok, true)
+
   // Close the room from the party screen.
   const endReply = await partyPost(games.partyPort, '/key', { key: 'end' })
   assert.equal(endReply.status, 200)
@@ -399,6 +401,7 @@ test('party mode auto-restarts with a new room code after close and sends new ro
   const lastState = screen.events.filter(e => e.event === 'state').at(-1).data
   assert.equal(lastState.status, 'lobby')
   assert.equal(lastState.code, secondRoom.code)
+  assert.equal(lastState.setup.settings.game, 'match', 'a new party room starts at the defaults')
 })
 
 test('8 simulated phones play both Picture Match-Up and Draw and Guess to results over real HTTPS with zero answer leaks', async t => {
