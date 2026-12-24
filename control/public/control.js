@@ -922,9 +922,9 @@ function photos() {
   actions.append(refreshButton, view.games.start, view.uploads.add)
   header.append(heading, actions)
   if (view.reviewPanel) {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
+    main.replaceChildren(header, view.games.warning, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
   } else {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
+    main.replaceChildren(header, view.games.warning, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
   }
   enterScreen(heading)
   void refreshPhotos(view)
@@ -1421,7 +1421,7 @@ function renderPhotos(view, navigate = false) {
     activeTab.scrollIntoView?.({ inline: 'center', block: 'nearest' })
   }
   view.uploads.show(!photo)
-  view.games.renderStart()
+  view.games.renderStart(view.data.gamesBehind)
 
   const inImmich = !photo && view.filter === 'immich' && Boolean(view.reviewPanel)
   const returning = !view.full.hidden && !photo

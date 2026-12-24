@@ -78,7 +78,8 @@ Set `HAFA_CONTROL_GAME_PHOTOS` to the absolute path of a folder for them and
 the games. Set both or neither. The folder must exist, belong to the control
 service account and that group, and use mode `0750`. It can't be inside the
 published, status or state directory, or contain one of them. Don't use the
-published library's group: the games must not be able to read the library. The
+published library's group: the server refuses to start with it, because everyone
+who may read the library could then read the names and years. The
 control service account must be a member of the games' group so it can hand files
 to it.
 
@@ -96,7 +97,11 @@ stop using family photos when the list runs out, also in the middle of a game. A
 the folder to do that at once.
 
 If the folder can't be used, the log says `controlGamePhotosFailed`. The rest of
-the control page keeps working and the server tries again every few seconds.
+the control page keeps working and the server tries again every few seconds. If
+the right list can't be written, for example because the disk is full, the list is
+removed, so the games have no family photos instead of a hidden one. Only when it
+can't be removed or emptied either does the page say that a game may still show a
+photo until the list runs out.
 
 `games-photos.mjs` in the repository root has the reader for the game server.
 

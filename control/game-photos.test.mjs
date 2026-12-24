@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import fs, {
-  chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync
+  chmodSync, chownSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync
 } from 'node:fs'
 import { request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
@@ -18,7 +18,7 @@ import {
 import { drawing, drawnPictures, withComment } from '../games-photos.fixture.mjs'
 import { syntheticPhotoId } from '../published.fixture.mjs'
 import { hash, token } from './devices.mjs'
-import { validGamePhotosConfig } from './game-photos.mjs'
+import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { startControl } from './server.mjs'
 
 let root, tlsDirectory
@@ -40,6 +40,8 @@ after(() => { if (root) rmSync(root, { recursive: true, force: true }) })
 
 const uid = process.geteuid()
 const gid = process.getegid()
+// The games' folder needs a group other than the library's. Any other group of this account will do.
+const gamesGid = process.getgroups().find(id => id > 0 && id !== gid)
 const [stored] = drawnPictures(1, 64, 48).slice(-1)
 
 function configuration(overrides) {
@@ -50,10 +52,12 @@ function configuration(overrides) {
     chmodSync(dir, 0o750)
     return dir
   })
+  assert.ok(gamesGid, 'these tests need an account with a second group')
+  chownSync(gamePhotosDir, uid, gamesGid)
   return {
     state: join(root, 'state-' + index), name: 'localhost', port: 0, interface: process.platform === 'darwin' ? 'lo0' : 'lo',
     tlsDirectory, tlsUid: uid, tlsGid: gid, publishedDir, statusDir, sharedGid: gid, statusUid: uid,
-    gamePhotosDir, gamePhotosGid: gid, ...overrides
+    gamePhotosDir, gamePhotosGid: gamesGid, ...overrides
   }
 }
 
@@ -157,7 +161,7 @@ async function harness(t, states = ['shown'], { config = configuration(), settin
       return result
     },
     folder: () => readdirSync(config.gamePhotosDir).sort(),
-    reader: createGamePhotosReader({ dir: config.gamePhotosDir, ownerUid: uid, groupGid: gid, now: () => time }),
+    reader: createGamePhotosReader({ dir: config.gamePhotosDir, ownerUid: uid, groupGid: gamesGid, now: () => time }),
     game: async photo => {
       const data = await h.list(owner)
       return [...data.shown, ...data.hidden].find(({ id }) => id === photo.id).game
@@ -191,7 +195,9 @@ test('a marked photo reaches the games in five widths with an ID of its own, and
   const [photo, other] = h.photos
   assert.deepEqual(h.folder(), [])
   const marked = await h.mark(photo, '  Captain   Test ', { year: 1987 })
-  assert.deepEqual(marked, { id: photo.id, game: { kind: 'person', name: 'Captain Test', year: 1987, version: 1, state: 'preparing' } })
+  const { version, ...rest } = marked.game
+  assert.deepEqual([marked.id, rest], [photo.id, { kind: 'person', name: 'Captain Test', year: 1987, state: 'preparing' }])
+  assert.ok(Number.isSafeInteger(version) && version >= 1)
   assert.deepEqual(await gamesSee(h), ['Captain Test'])
 
   const { photos: [entry] } = parseGameList(readFileSync(join(h.config.gamePhotosDir, 'list.json')))
@@ -201,7 +207,7 @@ test('a marked photo reaches the games in five widths with an ID of its own, and
     const bytes = readFileSync(join(h.config.gamePhotosDir, name))
     assert.ok(!name.includes(photo.id) && !bytes.includes(photo.id), 'the library’s ID stays out of the folder')
     const info = lstatSync(join(h.config.gamePhotosDir, name))
-    assert.deepEqual([info.mode & 0o7777, info.uid, info.gid], [0o640, uid, gid])
+    assert.deepEqual([info.mode & 0o7777, info.uid, info.gid], [0o640, uid, gamesGid])
   }
   assert.equal(h.converter.calls, 1)
 
@@ -238,18 +244,25 @@ test('with nothing marked nothing is written, and without the folder there is no
 test('editing changes the list and not the pictures, and taking a photo out leaves nothing', async t => {
   const h = await harness(t)
   const [photo] = h.photos
-  await h.mark(photo, 'Captain Test', { year: 1987 })
+  const { game: { version } } = await h.mark(photo, 'Captain Test', { year: 1987 })
   const [{ id }] = await h.reader.list()
-  const edited = await h.use(h.owner, photo, { version: 1, kind: 'place', name: 'Lantern Cove', year: null })
-  assert.deepEqual(edited.data.game, { kind: 'place', name: 'Lantern Cove', year: null, version: 2, state: 'ready' })
+  const edited = await h.use(h.owner, photo, { version, kind: 'place', name: 'Lantern Cove', year: null })
+  assert.equal(edited.status, 200)
+  assert.deepEqual(await h.game(photo), { kind: 'place', name: 'Lantern Cove', year: null, version: version + 1, state: 'ready' })
   assert.deepEqual(await h.reader.list(), [{ id, kind: 'place', name: 'Lantern Cove', year: null }])
   assert.equal(h.converter.calls, 1)
 
-  assert.deepEqual((await h.stop(h.owner, photo, 2)).data, { id: photo.id, game: null })
+  assert.deepEqual((await h.stop(h.owner, photo, version + 1)).data, { id: photo.id, game: null })
   assert.deepEqual(h.folder(), [])
-  // Marked again, it gets a new ID, so an old address leads nowhere.
+  // Marked again, it gets a new ID, so an old address leads nowhere, and a page that still shows the
+  // photo from before can neither rename it nor take it out.
   await h.mark(photo, 'Lantern Cove')
   assert.notEqual((await h.reader.list())[0].id, id)
+  for (const old of [version, version + 1]) {
+    for (const reply of [await h.use(h.owner, photo, { version: old, name: 'Stale name' }), await h.stop(h.owner, photo, old)]) {
+      assert.deepEqual([reply.status, reply.data.error, reply.data.current.name], [409, 'game-photo-changed', 'Lantern Cove'])
+    }
+  }
   assert.deepEqual(await h.restart(db => db.prepare(
     "SELECT action, actor, photo FROM events WHERE action LIKE 'game-%' ORDER BY id").all().map(row => ({ ...row }))),
   ['use', 'edit', 'remove', 'use'].map(action => ({ action: 'game-photo-' + action, actor: h.owner.id, photo: photo.id })))
@@ -263,7 +276,7 @@ test('wrong input and old versions change nothing', async t => {
     [{ kind: undefined }, 'invalid-game-kind'], [{ kind: 'pet' }, 'invalid-game-kind'], [{ kind: ['person'] }, 'invalid-game-kind'],
     [{ name: undefined }, 'invalid-game-name'], [{ name: '' }, 'invalid-game-name'], [{ name: '  \u200b ' }, 'invalid-game-name'],
     [{ name: 'x'.repeat(31) }, 'invalid-game-name'], [{ name: 'one\ntwo' }, 'invalid-game-name'], [{ name: 7 }, 'invalid-game-name'],
-    [{ name: 'a\u202eb' }, 'invalid-game-name'], [{ name: { toString: 'x' } }, 'invalid-game-name'],
+    [{ name: 'a\u202eb' }, 'invalid-game-name'], [{ name: { toString: 'x' } }, 'invalid-game-name'], [{ name: 'Aun\u200dtie' }, 'invalid-game-name'],
     [{ year: undefined }, 'invalid-game-year'], [{ year: '1987' }, 'invalid-game-year'], [{ year: 1799 }, 'invalid-game-year'],
     [{ year: 1987.5 }, 'invalid-game-year'], [{ year: thisYear + 2 }, 'invalid-game-year'],
     [{ version: undefined }, 'invalid-version'], [{ version: -1 }, 'invalid-version'], [{ version: '0' }, 'invalid-version']
@@ -337,11 +350,12 @@ test('hiding, deleting, or choosing other albums takes a photo from the games be
 })
 
 test('a photo hidden, deleted or taken out while its pictures are being made never arrives', async t => {
-  const h = await harness(t, ['shown', 'shown', 'shown'])
+  const steps = []
+  const h = await harness(t, ['shown', 'shown', 'shown'], { settings: { gamePhotoCheckpoint: step => steps.push(step) } })
   const leave = [
     photo => h.change(h.owner, photo, 'hide'),
     photo => h.change(h.owner, photo, 'delete'),
-    photo => h.stop(h.owner, photo, 1)
+    async photo => h.stop(h.owner, photo, (await h.game(photo)).version)
   ]
   for (const [index, photo] of h.photos.entries()) {
     const held = h.converter.held = Promise.withResolvers()
@@ -353,6 +367,7 @@ test('a photo hidden, deleted or taken out while its pictures are being made nev
     held.resolve()
     await delay(50)
     assert.deepEqual(h.folder(), [])
+    assert.ok(!steps.includes('file-written'), 'not even for a moment')
   }
 })
 
@@ -360,9 +375,9 @@ test('a name changed while the pictures are being made is the one that arrives',
   const h = await harness(t)
   const [photo] = h.photos
   const held = h.converter.held = Promise.withResolvers()
-  await h.use(h.owner, photo, { name: 'Old name' })
+  const { data: { game: { version } } } = await h.use(h.owner, photo, { name: 'Old name' })
   await until(() => h.converter.calls === 1, 'conversion')
-  await h.use(h.owner, photo, { version: 1, name: 'New name' })
+  await h.use(h.owner, photo, { version, name: 'New name' })
   h.converter.held = null
   held.resolve()
   await h.ready(photo)
@@ -397,25 +412,42 @@ test('pictures with anything hidden inside, too wide, or missing never reach the
   assert.deepEqual(await gamesSee(h), ['Captain Test'])
 })
 
-test('hiding works on a full disk or with a broken folder, and the games lose the photo', async t => {
-  const h = await harness(t, ['shown', 'shown', 'shown'])
-  const [first, second, third] = h.photos
-  for (const [index, photo] of h.photos.entries()) await h.mark(photo, 'Name ' + index)
-  let full = true
-  const original = fs.openSync
-  const mock = t.mock.method(fs, 'openSync', (path, flags, ...rest) => {
-    if (full && String(path).startsWith(h.config.gamePhotosDir) && String(path).endsWith('.tmp')) {
-      throw Object.assign(Error('full'), { code: 'ENOSPC' })
-    }
-    return original(path, flags, ...rest)
-  })
+// Makes writes in the games' folder fail while `broken.writes`, and changes to the list file while `broken.list`.
+function breakDisk(t, dir) {
+  const broken = { writes: false, list: false }
+  const fail = code => { throw Object.assign(Error('test disk failure'), { code }) }
+  const { openSync, unlinkSync } = fs
+  const mocks = [
+    t.mock.method(fs, 'openSync', (path, flags, ...rest) => {
+      const inside = String(path).startsWith(dir)
+      if (inside && broken.writes && String(path).endsWith('.tmp')) fail('ENOSPC')
+      if (inside && broken.list === 'all' && String(path).endsWith('/list.json') && flags & fs.constants.O_WRONLY) fail('EROFS')
+      return openSync(path, flags, ...rest)
+    }),
+    t.mock.method(fs, 'unlinkSync', path => {
+      if (broken.list && path === join(dir, 'list.json')) fail('EROFS')
+      return unlinkSync(path)
+    })
+  ]
   syncBuiltinESMExports()
-  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  t.after(() => { for (const { mock } of mocks) mock.restore(); syncBuiltinESMExports() })
+  return broken
+}
 
+test('hiding works on a full disk or with a broken folder, and the games lose the photo and its files', async t => {
+  const h = await harness(t, ['shown', 'shown', 'shown', 'shown'])
+  const [first, second, third, fourth] = h.photos
+  for (const [index, photo] of h.photos.entries()) await h.mark(photo, 'Name ' + index)
+  const broken = breakDisk(t, h.config.gamePhotosDir)
+  broken.writes = true
   assert.equal((await h.change(h.owner, first, 'hide')).status, 200)
   assert.deepEqual(await h.reader.list(), [], 'no list is better than an old one')
+  assert.equal(h.folder().length, 15, 'the hidden photo’s files are gone too')
+  assert.equal((await h.change(h.owner, fourth, 'delete')).status, 200)
+  assert.equal(h.folder().length, 10)
   assert.ok(h.reports.includes('controlGamePhotosFailed'))
-  full = false
+  assert.equal((await h.list(h.owner)).gamesBehind, undefined)
+  broken.writes = false
   h.advance(6_000)
   await until(async () => (await h.reader.list()).length === 2, 'the list is back')
   assert.deepEqual(await gamesSee(h), ['Name 1', 'Name 2'])
@@ -430,6 +462,138 @@ test('hiding works on a full disk or with a broken folder, and the games lose th
   assert.deepEqual(await gamesSee(h), ['Name 2'])
   assert.equal((await h.change(h.owner, third, 'hide')).status, 200)
   assert.deepEqual(await gamesSee(h), [])
+})
+
+test('a list that can’t be replaced or removed is emptied, and if that fails too the owner is told', async t => {
+  const h = await harness(t, ['shown', 'shown'])
+  const [first, second] = h.photos
+  await h.mark(first, 'First')
+  await h.mark(second, 'Second')
+  const [{ id }] = (await h.reader.list()).filter(({ name }) => name === 'First')
+  const broken = breakDisk(t, h.config.gamePhotosDir)
+  Object.assign(broken, { writes: true, list: 'all' })
+  assert.equal((await h.change(h.owner, first, 'hide')).status, 200)
+  assert.equal((await h.list(h.owner)).gamesBehind, true)
+  assert.equal('gamesBehind' in await h.list(h.member), false)
+  assert.equal((await h.reader.list()).length, 2)
+  assert.equal(await h.reader.photo(id, 4), null, 'its pictures went, as far as the disk allows')
+
+  broken.list = 'can be written'
+  h.advance(6_000)
+  await until(async () => !(await h.reader.list()).length, 'an emptied list')
+  assert.equal((await h.list(h.owner)).gamesBehind, undefined)
+  Object.assign(broken, { writes: false, list: false })
+  h.advance(6_000)
+  await until(async () => (await h.reader.list()).length === 1, 'the right list')
+  assert.deepEqual(await gamesSee(h), ['Second'])
+})
+
+test('a corrected name that can’t be written takes the wrong one away, and isn’t called ready', async t => {
+  const h = await harness(t)
+  const [photo] = h.photos
+  const { game: { version } } = await h.mark(photo, 'Wrong name')
+  const broken = breakDisk(t, h.config.gamePhotosDir)
+  broken.writes = true
+  const reply = await h.use(h.owner, photo, { version, name: 'Right name' })
+  assert.equal(reply.status, 200)
+  assert.notEqual(reply.data.game.state, 'ready')
+  assert.deepEqual(await h.reader.list(), [])
+  assert.equal((await h.game(photo)).state, 'stuck')
+  broken.writes = false
+  h.advance(6_000)
+  await h.ready(photo)
+  assert.deepEqual(await gamesSee(h), ['Right name'])
+})
+
+test('a photo whose own file is lost leaves the games, also on a full disk', async t => {
+  const h = await harness(t, ['shown', 'shown'])
+  await h.mark(h.photos[0], 'Lost')
+  await h.mark(h.photos[1], 'Stays')
+  const broken = breakDisk(t, h.config.gamePhotosDir)
+  broken.writes = true
+  rmSync(join(h.config.state, 'photos', h.photos[0].id + '.jpg'))
+  h.advance(6_000)
+  await until(async () => !(await h.reader.list()).some(({ name }) => name === 'Lost'), 'gone without anyone changing it')
+})
+
+test('a clock set back delays nothing: the list, missing files, and another try', async t => {
+  const h = await harness(t, ['shown', 'shown'])
+  await h.mark(h.photos[0], 'First')
+  h.advance(-86_400_000)
+  assert.deepEqual(await h.reader.list(), [], 'a list from the future is refused')
+  await until(async () => (await h.reader.list()).length === 1, 'a list with the new time')
+
+  h.advance(-86_400_000)
+  rmSync(join(h.config.gamePhotosDir, gamePhotoFile((parseGameList(readFileSync(join(h.config.gamePhotosDir, 'list.json')))).photos[0].id, 4)))
+  await until(() => h.converter.calls === 2, 'the missing file is noticed')
+  await h.ready(h.photos[0])
+
+  h.converter.make = () => ({ ok: false, reason: 'unreadable' })
+  await h.use(h.owner, h.photos[1], { name: 'Second' })
+  await until(async () => (await h.game(h.photos[1])).state === 'stuck', 'a failure')
+  h.converter.make = () => ({ ok: true, pictures: drawnPictures(5) })
+  h.advance(-86_400_000)
+  await h.ready(h.photos[1])
+  assert.deepEqual(await gamesSee(h), ['First', 'Second'])
+})
+
+test('nothing is made while the disk is nearly full', async t => {
+  let free = 1
+  const h = await harness(t, ['shown'], { settings: { availableBytes: () => free } })
+  await h.use(h.owner, h.photos[0], { name: 'Captain Test' })
+  await until(async () => (await h.game(h.photos[0])).state === 'stuck', 'waiting for space')
+  assert.equal(h.converter.calls, 0)
+  free = 20 * 1024 ** 3
+  h.advance(31_000)
+  await h.ready(h.photos[0])
+})
+
+test('a change that couldn’t be saved leaves the games as they were at once', async t => {
+  const h = await harness(t)
+  const [photo] = h.photos
+  await h.mark(photo, 'Captain Test')
+  const { exec } = DatabaseSync.prototype
+  let fail = true
+  const mock = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (fail && sql === 'COMMIT') {
+      fail = false
+      throw Error('test commit failure')
+    }
+    return exec.call(this, sql)
+  })
+  t.after(() => mock.mock.restore())
+  assert.equal((await h.change(h.owner, photo, 'hide')).status, 503)
+  assert.equal(fail, false)
+  // Its files were never removed, so nothing has to be made again.
+  assert.deepEqual(await gamesSee(h), ['Captain Test'])
+  assert.equal(h.converter.calls, 1)
+})
+
+test('taking a photo out doesn’t wait for the TV, and adding one does', async t => {
+  let fail = false
+  const h = await harness(t, ['shown', 'shown', 'shown'], { settings: { photoCheckpoint(step) { if (fail && step === 'manifest-renamed') throw Error('test publish failure') } } })
+  const [marked, other, hidden] = h.photos
+  const { game: { version } } = await h.mark(marked, 'Captain Test')
+  fail = true
+  const pending = h.change(h.owner, hidden, 'hide').catch(() => {})
+  await until(async () => (await h.list(h.owner)).error === 'photo-checking', 'the TV is still being updated')
+  assert.deepEqual((await h.use(h.owner, other, { name: 'Too early' })).data, { error: 'photo-checking' })
+  const reply = await h.stop(h.owner, marked, version)
+  assert.deepEqual([reply.status, reply.data], [200, { id: marked.id, game: null }])
+  assert.deepEqual(await h.reader.list(), [])
+  fail = false
+  await pending
+})
+
+test('a deleted photo loses its place in the games, however long the photo itself is kept', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  // A later version may keep a deleted photo for a while. Its place in the games must not wait there.
+  db.exec("CREATE TABLE photos (id TEXT PRIMARY KEY) STRICT; CREATE TABLE review_items (photo TEXT, taken INTEGER) STRICT; CREATE TABLE events (actor, action, photo, created); INSERT INTO photos VALUES ('a'), ('b')")
+  const store = gamePhotoStore(db, configuration(), { now: Date.now, photoStatus: () => ({ state: 'shown', plays: true }) })
+  for (const photo of ['a', 'b']) store.use(photo, { version: 0, kind: 'person', name: 'Captain Test', year: null }, 'owner')
+  store.forget('a')
+  assert.deepEqual([...store.marks().keys()], ['b'])
 })
 
 test('the list is renewed while the control server runs, and runs out after it stops', async t => {
@@ -486,17 +650,20 @@ test('the year comes from the photo’s own date when there is one', async t => 
 })
 
 test('the folder must be its own, and both settings are needed', async t => {
-  const base = { publishedDir: '/a/published', statusDir: '/a/status', state: '/a/state' }
+  const base = { publishedDir: '/a/published', statusDir: '/a/status', state: '/a/state', sharedGid: 30 }
   assert.equal(validGamePhotosConfig(base), true)
   assert.equal(validGamePhotosConfig({ ...base, gamePhotosDir: '/a/games-photos', gamePhotosGid: 20 }), true)
   for (const wrong of [
     { gamePhotosDir: '/a/games-photos' }, { gamePhotosGid: 20 }, { gamePhotosDir: 'games-photos', gamePhotosGid: 20 },
+    { gamePhotosDir: '/a/games-photos', gamePhotosGid: 30 }, // The library's own group.
     { gamePhotosDir: '/a/games-photos', gamePhotosGid: -1 }, { gamePhotosDir: '/a/games-photos', gamePhotosGid: NaN },
     { gamePhotosDir: '/a', gamePhotosGid: 20 }, { gamePhotosDir: '/a/published', gamePhotosGid: 20 },
     { gamePhotosDir: '/a/published/photos', gamePhotosGid: 20 }, { gamePhotosDir: '/a/state/../status', gamePhotosGid: 20 },
     { gamePhotosDir: '/a/games-photos', gamePhotosGid: 20, publishedDir: undefined }
   ]) assert.equal(validGamePhotosConfig({ ...base, ...wrong }), false, JSON.stringify(wrong))
-  await assert.rejects(startControl(configuration({ gamePhotosGid: undefined })), { message: 'invalid-game-photos' })
+  for (const gamePhotosGid of [undefined, gid]) {
+    await assert.rejects(startControl(configuration({ gamePhotosGid })), { message: 'invalid-game-photos' })
+  }
 })
 
 test('an older server opens the new database, and what it deletes or hides is gone from the games', async t => {
@@ -529,12 +696,12 @@ async function crashingServer(t, config, at) {
     let armed = false
     let count = 0
     const reach = (kind, step) => {
-      if (!armed || kind !== at.kind || (kind === 'photo' && step !== at.step)) return
-      if (kind === 'photo' || ++count === at.step) process.kill(process.pid, 'SIGKILL')
+      if (!armed || kind !== at.kind || (kind !== 'game' && step !== at.step)) return
+      if (kind !== 'game' || ++count === at.step) process.kill(process.pid, 'SIGKILL')
     }
     const control = await startControl(config, {
       convertGamePhoto: async () => ({ ok: true, pictures: drawnPictures(9) }),
-      gamePhotoCheckpoint: () => reach('game'),
+      gamePhotoCheckpoint: step => reach(step === 'committed' ? 'saved' : 'game', 1),
       photoCheckpoint: step => reach('photo', step)
     })
     armed = true
@@ -557,7 +724,7 @@ test('SIGKILL at every step: a hidden or deleted photo is never in the list, and
     const baseline = await harness(t, ['shown', 'shown', 'shown'])
     const [stays, leaves, arrives] = baseline.photos
     await baseline.mark(stays, 'Stays')
-    await baseline.mark(leaves, 'Leaves')
+    const { game: { version } } = await baseline.mark(leaves, 'Leaves')
     await baseline.control.close()
 
     // The list, then five files. For a photo that arrives, five files and then the list.
@@ -566,7 +733,9 @@ test('SIGKILL at every step: a hidden or deleted photo is never in the list, and
     const runs = [
       ...everyStep.map(at => ['arrive', at]),
       ...[...everyStep, ...publishSteps].flatMap(at => [['hide', at], ['delete', at]]),
-      ...everyStep.map(at => ['take out', at])
+      ...everyStep.map(at => ['take out', at]),
+      // Right after COMMIT, before anything else runs.
+      ...['hide', 'delete', 'take out'].map(action => [action, { kind: 'saved', step: 1 }])
     ]
     for (const [action, at] of runs) {
       await t.test(`${action}, ${at.kind} step ${at.step}`, async t => {
@@ -578,15 +747,17 @@ test('SIGKILL at every step: a hidden or deleted photo is never in the list, and
         for (const dir of [config.publishedDir, join(config.publishedDir, 'photos'), config.gamePhotosDir]) chmodSync(dir, 0o750)
         const crashed = await crashingServer(t, config, at)
         const reply = action === 'arrive' ? crashed.use(baseline.owner, arrives, { name: 'Arrives' })
-          : action === 'take out' ? crashed.stop(baseline.owner, leaves, 1) : crashed.change(baseline.owner, leaves, action)
+          : action === 'take out' ? crashed.stop(baseline.owner, leaves, version) : crashed.change(baseline.owner, leaves, action)
         await reply.catch(() => {}) // Most often the reply is lost with the server.
         assert.deepEqual(await crashed.exited, [null, 'SIGKILL'])
+        const lost = at.kind === 'saved'
 
         // Right after the crash, before anything repairs it. No list at all would be safe too.
         const gone = query(config, db => !db.prepare(
           "SELECT 1 FROM game_photos JOIN photos ON photos.id = photo WHERE photo = ? AND state = 'shown'").get(leaves.id))
-        const reader = createGamePhotosReader({ dir: config.gamePhotosDir, ownerUid: uid, groupGid: gid })
+        const reader = createGamePhotosReader({ dir: config.gamePhotosDir, ownerUid: uid, groupGid: gamesGid })
         const listed = await reader.list()
+        if (lost) assert.ok(gone, 'saved')
         if (gone) assert.ok(!listed.some(({ name }) => name === 'Leaves'), 'gone from the list with the change')
         for (const { id } of listed) assert.ok(await reader.photo(id, 4), 'every listed photo is whole')
 

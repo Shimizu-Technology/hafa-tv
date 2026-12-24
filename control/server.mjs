@@ -157,7 +157,7 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions, convertGamePhoto, gamePhotoCheckpoint
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, convertGamePhoto, gamePhotoCheckpoint = () => {}
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
@@ -246,7 +246,10 @@ export async function startControl(config, {
       }
       throw error
     }
-    if (photos.changed || gamePhotos.changed) gamePhotos.settle()
+    if (photos.changed || gamePhotos.changed) {
+      gamePhotoCheckpoint('committed')
+      gamePhotos.settle()
+    }
     try {
       photos.committed()
       return result
@@ -413,15 +416,21 @@ export async function startControl(config, {
         shown: withAlbums(result.shown),
         hidden: withAlbums(result.hidden),
         choice,
-        albums: albumList
+        albums: albumList,
+        ...(gamePhotos.behind() && { gamesBehind: true })
       }
     }
     Object.assign(store, {
       listPhotos, visiblePhoto: photos.visiblePhoto,
-      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
+      photoBytes: photos.photoBytes,
+      changePhoto(id, action, ...rest) {
+        const result = photos.changePhoto(id, action, ...rest)
+        if (action === 'delete') gamePhotos.forget(id)
+        return result
+      },
+      confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
-      useInGames: (id, data, actor) => { requirePublished(); return gamePhotos.use(id, data, actor) },
-      stopUsingInGames: (id, version, actor) => { requirePublished(); return gamePhotos.stopUsing(id, version, actor) },
+      useInGames: gamePhotos.use, stopUsingInGames: gamePhotos.stopUsing,
       listAlbums: () => { requirePublished(); return albums.list() },
       createAlbum: name => { requirePublished(); return albums.create(name) },
       renameAlbum: (id, version, name) => { requirePublished(); return albums.rename(id, version, name) },

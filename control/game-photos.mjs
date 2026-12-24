@@ -1,5 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto'
-import { readdirSync } from 'node:fs'
+import { createHash, randomBytes, randomInt } from 'node:crypto'
+import { closeSync, constants, fsyncSync, openSync, readdirSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
@@ -17,11 +17,12 @@ const MANAGED = /^(?:\.(?:[0-9a-f]{32}-[0-4]\.jpg|list\.json)\.[0-9a-f]{16}\.tmp
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const guamYear = time => new Date(time + 10 * 60 * 60_000).getUTCFullYear()
 
-// Both settings or neither, and never inside the folders that hold the whole library.
-export function validGamePhotosConfig({ gamePhotosDir: dir, gamePhotosGid: gid, publishedDir, statusDir, state }) {
+// Both settings or neither, never inside the folders that hold the whole library, and never with the
+// library's own group: everyone who may read the library could then read the names and years.
+export function validGamePhotosConfig({ gamePhotosDir: dir, gamePhotosGid: gid, publishedDir, statusDir, state, sharedGid }) {
   if (dir === undefined && gid === undefined) return true
   if (typeof dir !== 'string' || !isAbsolute(dir) || !publishedDir ||
-      !Number.isInteger(gid) || gid < 0 || gid >= 0xffffffff) return false
+      !Number.isInteger(gid) || gid < 0 || gid >= 0xffffffff || gid === sharedGid) return false
   const inside = (parent, child) => {
     const path = relative(parent, child)
     return !isAbsolute(path) && path.split('/')[0] !== '..'
@@ -57,7 +58,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   const rows = db.prepare('SELECT photo, id, kind, name, year, version FROM game_photos ORDER BY id')
   const byPhoto = db.prepare('SELECT photo, id, kind, name, year, version FROM game_photos WHERE photo = ?')
   const count = db.prepare('SELECT COUNT(*) AS count FROM game_photos')
-  const insert = db.prepare('INSERT INTO game_photos (photo, id, kind, name, year, version) VALUES (?, ?, ?, ?, ?, 1)')
+  const insert = db.prepare('INSERT INTO game_photos (photo, id, kind, name, year, version) VALUES (?, ?, ?, ?, ?, ?)')
   const update = db.prepare('UPDATE game_photos SET kind = ?, name = ?, year = ?, version = version + 1 WHERE photo = ?')
   const remove = db.prepare('DELETE FROM game_photos WHERE photo = ?')
   const event = db.prepare('INSERT INTO events(actor, action, photo, created) VALUES (?, ?, ?, ?)')
@@ -67,11 +68,11 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   const uid = process.geteuid()
   const shared = { uid, gid, permissions: SHARED_FILE_MODE }
   const stopped = new AbortController()
-  const made = new Map() // Game ID to its five sizes, once all five files are in the folder.
+  const made = new Map() // Game ID to its five sizes, while all five files are in the folder.
   const failures = new Map()
   let unchecked = [] // Photos from the last run whose files haven't been read again yet.
-  let list = null // What list.json says now.
-  let rewrite = false
+  let list = null // What list.json says now, or null when the games can't read one.
+  let rewrite = false // The last attempt failed, perhaps halfway.
   let healthy = true
   let checkedAt = null
   let changed = false
@@ -80,42 +81,32 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   // Only photos the TV may play: shown, in a chosen album if there are any, and with a good file.
   const usable = () => rows.all().filter(row => photoStatus(row.photo)?.plays)
 
-  function putList(next) {
-    atomicPhotoFile(dir, GAME_LIST_FILENAME, serializeGameList(next), shared, () => {
-      list = next
-      checkpoint('list-renamed')
-    })
+  // What the games may be told now: the one answer to which photos, under which name and year.
+  const allowed = () => usable().filter(({ id }) => made.has(id))
+    .map(({ id, kind, name, year }) => ({ id, kind, name, year, sizes: made.get(id) }))
+
+  const listed = () => new Set(list?.photos.map(photo => JSON.stringify(photo)))
+
+  // Does the list hold a photo, name or year that it may not? Only a broken disk leaves it that way.
+  function behind() {
+    if (!list) return false
+    const may = new Set(allowed().map(photo => JSON.stringify(photo)))
+    return [...listed()].some(photo => !may.has(photo))
   }
 
   function dropList() {
-    discardFile(join(dir, GAME_LIST_FILENAME))
+    const path = join(dir, GAME_LIST_FILENAME)
+    try { discardFile(path) } catch {
+      // Not even that. A list with nothing in it is unreadable, and so are no photos.
+      const fd = openSync(path, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try { fsyncSync(fd) } finally { closeSync(fd) }
+    }
     list = null
     checkpoint('list-removed')
     syncDirectory(dir)
   }
 
-  // Takes photos that may no longer be used out of the list. If the smaller list can't be written,
-  // for example on a full disk, the whole list goes. This never stops someone from hiding a photo.
-  function withdraw() {
-    if (!list) return
-    const allowed = new Set(usable().map(({ id }) => id))
-    const photos = list.photos.filter(({ id }) => allowed.has(id))
-    if (photos.length === list.photos.length) return
-    try {
-      if (photos.length) putList({ until: list.until, photos })
-      else dropList()
-    } catch {
-      rewrite = true
-      try { dropList() } catch { unhealthy() }
-    }
-  }
-
-  function unhealthy() {
-    if (healthy) report('controlGamePhotosFailed')
-    healthy = false
-  }
-
-  function updateList(photos) {
+  function putList(photos) {
     if (!photos.length) {
       if (list || rewrite) dropList()
       return
@@ -124,46 +115,73 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     const left = list ? list.until - time : 0
     const fresh = left > GAME_LIST_LIFE_MS / 2 && left <= GAME_LIST_LIFE_MS
     if (fresh && !rewrite && JSON.stringify(list.photos) === JSON.stringify(photos)) return
-    putList({ until: time + GAME_LIST_LIFE_MS, photos })
+    const next = { until: time + GAME_LIST_LIFE_MS, photos }
+    atomicPhotoFile(dir, GAME_LIST_FILENAME, serializeGameList(next), shared, () => {
+      list = next
+      checkpoint('list-renamed')
+    })
+  }
+
+  // If the right list can't be written, for example on a full disk, a wrong one doesn't stay.
+  function updateList() {
+    try {
+      directory(dir, SHARED_DIR_MODE, uid, gid)
+      putList(allowed())
+    } catch (error) {
+      rewrite = true
+      if (behind()) dropList()
+      throw error
+    }
+  }
+
+  // Before a change is saved. A broken folder never stops someone from hiding a photo.
+  function withdraw() {
+    if (!enabled) return
+    try { updateList() } catch { unhealthy() }
+  }
+
+  function unhealthy() {
+    if (healthy) report('controlGamePhotosFailed')
+    healthy = false
   }
 
   function cleanup(names) {
     const keep = new Set([...made.keys()].flatMap(id => GAME_PHOTO_WIDTHS.map((_, step) => gamePhotoFile(id, step))))
     if (list) keep.add(GAME_LIST_FILENAME)
     const leftover = names.filter(name => MANAGED.test(name) && !keep.has(name))
+    let failure = null
     for (const name of leftover) {
-      discardFile(join(dir, name))
+      try { discardFile(join(dir, name)) } catch (error) { failure = error } // The others still go.
       checkpoint('file-removed')
     }
     if (leftover.length) syncDirectory(dir)
+    if (failure) throw failure
   }
 
   function settle() {
     if (!enabled) return
     checkedAt = now()
-    try {
-      const wanted = usable()
-      const ids = new Set(wanted.map(({ id }) => id))
-      for (const known of [made, failures]) {
-        for (const id of known.keys()) if (!ids.has(id)) known.delete(id)
-      }
-      directory(dir, SHARED_DIR_MODE, uid, gid)
-      const names = readdirSync(dir)
-      const present = new Set(names)
+    const ids = new Set(usable().map(({ id }) => id))
+    for (const known of [made, failures]) {
+      for (const id of known.keys()) if (!ids.has(id)) known.delete(id)
+    }
+    // Each step runs even if the one before it failed: a full disk doesn't keep a deleted photo's files.
+    let failed = false
+    const attempt = step => { try { step() } catch { failed = true } }
+    attempt(() => {
+      const present = new Set(readdirSync(dir))
       for (const id of made.keys()) {
         if (!GAME_PHOTO_WIDTHS.every((_, step) => present.has(gamePhotoFile(id, step)))) made.delete(id)
       }
-      updateList(wanted.filter(({ id }) => made.has(id))
-        .map(({ id, kind, name, year }) => ({ id, kind, name, year, sizes: made.get(id) })))
-      cleanup(names)
-      rewrite = false
-      healthy = true
-    } catch {
-      rewrite = true
-      unhealthy()
-      try { withdraw() } catch { /* The next check tries again, and the list runs out by itself. */ }
-      return
-    }
+    })
+    attempt(updateList)
+    attempt(() => {
+      directory(dir, SHARED_DIR_MODE, uid, gid)
+      cleanup(readdirSync(dir))
+    })
+    if (failed) return unhealthy()
+    rewrite = false
+    healthy = true
     if (convert && !working && !stopped.signal.aborted) {
       working = work().catch(unhealthy).finally(() => { working = null })
     }
@@ -192,7 +210,8 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
 
   // Returns false if it should be tried again later.
   function save(id, pictures) {
-    if (!usable().some(row => row.id === id)) return true // Hidden, deleted or taken out meanwhile.
+    // Hidden, deleted or taken out meanwhile. Its pictures mustn't touch the folder, not even briefly.
+    if (!usable().some(row => row.id === id)) return true
     const sizes = checkPictures(pictures)
     if (!sizes) return false
     try {
@@ -221,7 +240,11 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     }
     for (;;) {
       const time = now()
-      const next = usable().find(({ id }) => !made.has(id) && !(failures.get(id)?.retryAt > time))
+      const waits = id => {
+        const left = failures.get(id)?.retryAt - time
+        return left > 0 && left <= RETRY_MS.at(-1) // More than that means the clock was set back.
+      }
+      const next = usable().find(({ id }) => !made.has(id) && !waits(id))
       if (!next) return
       const result = hasFreeSpace() ? await convert(photoPath(next.photo), { signal: stopped.signal }) : null
       if (stopped.signal.aborted) return
@@ -234,10 +257,11 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     }
   }
 
-  function view(row) {
+  function view(row, inGames = listed()) {
     if (!row) return null
     const { photo, id, kind, name, year, version } = row
-    const state = !photoStatus(photo)?.plays ? 'resting' : made.has(id) ? 'ready'
+    const ready = made.has(id) && inGames.has(JSON.stringify({ id, kind, name, year, sizes: made.get(id) }))
+    const state = !photoStatus(photo)?.plays ? 'resting' : ready ? 'ready'
       : !convert || !healthy || failures.has(id) ? 'stuck' : 'preparing'
     return { kind, name, year, version, state }
   }
@@ -271,7 +295,13 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       stopped.abort()
       await working
     },
-    marks: () => new Map(rows.all().map(row => [row.photo, view(row)])),
+    marks() {
+      const inGames = listed()
+      return new Map(rows.all().map(row => [row.photo, view(row, inGames)]))
+    },
+    behind: () => enabled && behind(),
+    // Deleting a photo ends its place in the games. If the photo comes back, an owner adds it again.
+    forget: photo => { remove.run(photo) },
     takenYears: () => new Map(takenRows.all().map(({ photo, taken }) => [photo, new Date(taken).getUTCFullYear()])
       .filter(([, year]) => isGameYear(year) && year <= guamYear(now()))),
     use(photo, { version, kind, name: rawName, year }, actor) {
@@ -284,7 +314,8 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       if (row) update.run(kind, name, year, photo)
       else {
         if (count.get().count >= MAX_GAME_PHOTOS) throw new ControlError(409, 'too-many-game-photos', { current: null })
-        insert.run(photo, randomBytes(16).toString('hex'), kind, name, year)
+        // A random first version, so an old page can't change a photo that was taken out and added again.
+        insert.run(photo, randomBytes(16).toString('hex'), kind, name, year, randomInt(1, 2 ** 48 - 1))
       }
       event.run(actor, row ? 'game-photo-edit' : 'game-photo-use', photo, now())
       changed = true

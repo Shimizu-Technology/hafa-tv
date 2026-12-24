@@ -34,9 +34,10 @@ function folder(t, photos = people, options) {
 
 test('a name is one line of 1 to 30 characters with something to see', () => {
   for (const [raw, name] of [
-    ['  Auntie   Example ', 'Auntie Example'], ['Nåna', 'Nåna'], ['Na\u030ana', 'Nåna'], ['🌴'.repeat(30), '🌴'.repeat(30)], ["O'Test", "O'Test"]
+    ['  Auntie   Example ', 'Auntie Example'], ['Nåna', 'Nåna'], ['Na\u030ana', 'Nåna'], ['🌴'.repeat(30), '🌴'.repeat(30)], ['Kite 👩‍👩‍👧 🏴󠁧󠁢󠁷󠁬󠁳󠁿 ❤️', 'Kite 👩‍👩‍👧 🏴󠁧󠁢󠁷󠁬󠁳󠁿 ❤️'],
+    ['Nguyễn Thị Ví Dụ', 'Nguyễn Thị Ví Dụ'], ["O'Test", "O'Test"]
   ]) assert.equal(normalizeGameName(raw), name)
-  for (const raw of ['', '   ', 'x'.repeat(31), 'two\nlines', 'tab\there', 'a\u202eb', 'a\u2066b', 'a\u2028b', '\u200b', '\u0301', '\ud800', null, 7, ['Name'], {}]) {
+  for (const raw of ['', '   ', 'x'.repeat(31), 'two\nlines', 'tab\there', 'a\u202eb', 'a\u2066b', 'a\u2028b', 'Aun\u200dtie', 'Aun\u00adtie', 'Aun\u2060tie', 'Auntie\ufe0f', '👩\u200d', 'n' + '\u0330'.repeat(29), '\u200b', '\u0301', '\ud800', null, 7, ['Name'], {}]) {
     assert.equal(normalizeGameName(raw), null, JSON.stringify(raw))
   }
 })
@@ -211,6 +212,48 @@ test('a removed photo is noticed within ten seconds, and new facts are told too'
   assert.equal(seen.length, 3)
 })
 
+test('an error in the game doesn’t lose a removal: it is told again until it arrives', { timeout: 20_000 }, async t => {
+  const f = folder(t)
+  const seen = []
+  let failures = 2
+  t.after(f.reader({ every: 20 }).watch(change => {
+    if (change.removed.length && failures > 0) {
+      failures--
+      throw Error('test game failure')
+    }
+    seen.push(change)
+  }))
+  while (!seen.length) await delay(5)
+  writeGamePhotos(f.dir, people.slice(1))
+  while (seen.length < 2) await delay(5)
+  assert.equal(failures, 0)
+  assert.deepEqual(seen, [{ photos: people, removed: [] }, { photos: people.slice(1), removed: [id(1)] }])
+})
+
+test('a stuck picture ends as null in time, and more requests never pile up', { timeout: 20_000 }, async t => {
+  const f = folder(t)
+  const release = Promise.withResolvers()
+  let pictures = 0
+  const reader = f.reader({ timeout: 100, read: async (dirs, name, ...rest) => {
+    if (name !== GAME_LIST_FILENAME) {
+      pictures++
+      await release.promise
+    }
+    return readSharedFile(dirs, name, ...rest)
+  } })
+  const awake = setInterval(() => {}, 1_000) // The reader's own time limit doesn't keep a process running.
+  t.after(() => clearInterval(awake))
+  const started = performance.now()
+  const replies = await Promise.all(Array.from({ length: 50 }, () => reader.photo(id(1), 4)))
+  assert.ok(replies.every(bytes => bytes === null))
+  assert.ok(performance.now() - started < 5_000)
+  assert.equal(await reader.photo(id(1), 4), null)
+  assert.ok(pictures <= 2, String(pictures))
+  release.resolve()
+  await delay(50)
+  assert.ok(await reader.photo(id(1), 4), 'and it works again')
+})
+
 test('a stuck disk counts as no photos and never piles up reads', async t => {
   const f = folder(t)
   let stuck = false
@@ -226,6 +269,8 @@ test('a stuck disk counts as no photos and never piles up reads', async t => {
     seen.push(change)
     if (change.removed.length) gone.resolve()
   }))
+  const awake = setInterval(() => {}, 1_000)
+  t.after(() => clearInterval(awake))
   while (!seen.length) await delay(5)
   stuck = true
   await gone.promise

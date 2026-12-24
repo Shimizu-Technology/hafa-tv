@@ -7,7 +7,7 @@
 // The ID is random and made for the games. It is never the photo's own ID in the library.
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { readSharedFile } from './published.mjs'
+import { createReadLimiter, readSharedFile } from './published.mjs'
 import { isPhotoId, MAX_PHOTO_BYTES } from './published-manifest.mjs'
 
 export const GAME_LIST_FILENAME = 'list.json'
@@ -26,7 +26,10 @@ export const GAME_LIST_LIFE_MS = 10 * 60_000
 
 const SHA256 = /^[0-9a-f]{64}$/
 const VISIBLE = /[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u
-const FORBIDDEN = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u
+// Nothing that breaks the line, turns it around or can't be seen, so two answers never look the same.
+// Emoji need some of those inside. Four accents on one letter is no name either.
+const FORBIDDEN = /[\p{Cc}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\u2028\u2029]|\p{M}{4}/u
+const EMOJI = /\p{RGI_Emoji}/gv
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
 
@@ -43,7 +46,7 @@ export const isGameYear = value => integer(value, MIN_GAME_YEAR, MAX_GAME_YEAR)
 
 // One line of 1 to 30 characters with something to see in it. Returns null for anything else.
 export function normalizeGameName(raw) {
-  if (typeof raw !== 'string' || !raw.isWellFormed() || FORBIDDEN.test(raw)) return null
+  if (typeof raw !== 'string' || !raw.isWellFormed() || FORBIDDEN.test(raw.normalize('NFC').replace(EMOJI, '.'))) return null
   const name = raw.normalize('NFC').replace(/\p{White_Space}+/gu, ' ').trim()
   return VISIBLE.test(name) && [...name].length <= MAX_GAME_NAME ? name : null
 }
@@ -94,21 +97,17 @@ export function serializeGameList({ until, photos }) {
   return bytes
 }
 
-function within(ms, work) {
-  let timer
-  const late = new Promise(resolve => { timer = setTimeout(resolve, ms, null) })
-  return Promise.race([work, late]).finally(() => clearTimeout(timer))
-}
-
 /**
  * Reads the folder for the game server. It keeps no picture, and a list that is missing, damaged,
  * too old, or in a folder or file with another owner, group or mode counts as no photos.
  *
  * list()           [{ id, kind, name, year }], read from the disk each time
- * photo(id, step)  the JPEG bytes, or null if that photo isn't in the list now or its file is wrong
+ * photo(id, step)  the JPEG bytes, or null if that photo isn't in the list now, its file is wrong, or
+ *                  two pictures are being read already
  * watch(changed)   calls changed({ photos, removed }) now and after every change, and returns a
  *                  function that stops it. `removed` has the IDs to forget. A photo taken out of
- *                  the list is noticed after at most `every` plus `timeout`.
+ *                  the list is noticed after at most `every` plus `timeout`. If changed() throws, the
+ *                  same change is told again at the next look. It must not return a promise.
  *
  * Names and years are answers. They must not reach a phone, the TV or a log before the reveal.
  * The same goes for step 4, the sharp picture, in a game that starts with a blur. This reader gives
@@ -120,6 +119,9 @@ function within(ms, work) {
 export function createGamePhotosReader({
   dir, ownerUid, groupGid, now = Date.now, every = 2_000, timeout = 3_000, read = readSharedFile
 }) {
+  // A read that takes too long gives null, and nothing more is read until it ends.
+  const limitList = createReadLimiter(timeout, setTimeout, clearTimeout)
+  const limitPicture = createReadLimiter(timeout, setTimeout, clearTimeout)
   let reading = null
 
   async function readList() {
@@ -135,10 +137,10 @@ export function createGamePhotosReader({
     return []
   }
 
-  // One read at a time, so a stuck disk can't pile them up.
+  // Everyone who asks at the same moment shares one read of the list.
   async function entries() {
-    reading ??= readList().catch(() => []).finally(() => { reading = null })
-    return await within(timeout, reading) ?? []
+    reading ??= limitList(readList).finally(() => { reading = null })
+    return await reading ?? []
   }
 
   const list = async () => (await entries()).map(({ id, kind, name, year }) => ({ id, kind, name, year }))
@@ -147,8 +149,7 @@ export function createGamePhotosReader({
     if (!isPhotoId(id) || !integer(step, 0, GAME_PHOTO_WIDTHS.length - 1)) return null
     const size = (await entries()).find(entry => entry.id === id)?.sizes[step]
     if (!size) return null
-    const file = read([dir], gamePhotoFile(id, step), { ownerUid, groupGid, maxBytes: size.bytes }).catch(() => null)
-    const bytes = await within(timeout, file)
+    const bytes = await limitPicture(() => read([dir], gamePhotoFile(id, step), { ownerUid, groupGid, maxBytes: size.bytes }))
     return bytes?.length === size.bytes &&
       createHash('sha256').update(bytes).digest('hex') === size.sha256 ? bytes : null
   }
@@ -166,9 +167,9 @@ export function createGamePhotosReader({
       if (text === shown) return
       const ids = new Set(photos.map(({ id }) => id))
       const removed = known.filter(id => !ids.has(id))
+      try { changed({ photos, removed }) } catch { return } // Not told yet, so the next look tells it.
       known = [...ids]
       shown = text
-      changed({ photos, removed })
     }
     void look()
     return () => {

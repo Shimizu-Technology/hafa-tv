@@ -757,7 +757,8 @@ export function controlHTTP({
         identity = store.identity(session.hash)
         authorize(route, identity)
       }
-      if (photoRoute) photoReady()
+      // Something taken off the TV or out of the games is gone already, so say so.
+      if (photoRoute && !route.allowWhileUpdating) photoReady()
       // Both reads and serialization are synchronous after this check.
       const context = {
         identity, session, store, data, id, query,

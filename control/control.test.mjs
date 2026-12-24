@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { constants, chmodSync, chownSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { createConnection } from 'node:net'
@@ -3090,9 +3090,11 @@ test('the real converter accepts prepared photo uploads and import over the shar
   const converterPath = process.env.HAFATV_PHOTO_CONVERT ??
     realpathSync('MacPairing/.build/debug/hafa-photo-convert')
   const gamePhotosDir = join(realpathSync(root), 'games-real')
+  const gamePhotosGid = process.getgroups().find(id => id > 0 && id !== process.getegid())
   mkdirSync(gamePhotosDir)
+  chownSync(gamePhotosDir, process.geteuid(), gamePhotosGid)
   chmodSync(gamePhotosDir, 0o750)
-  const f = await fixture(t, { photos: true, config: { converterPath, gamePhotosDir, gamePhotosGid: process.getegid() } })
+  const f = await fixture(t, { photos: true, config: { converterPath, gamePhotosDir, gamePhotosGid } })
   const owner = await f.firstOwner()
   const fixtureDir = realpathSync('MacPairing/Tests/HafaPhotoConvertTests/Fixtures')
   const still = 'synthetic-upload.heic'
@@ -3112,7 +3114,7 @@ test('the real converter accepts prepared photo uploads and import over the shar
   // The same photo in the games' five sizes, through the reader the game server will use.
   const marked = await f.post(photoURL(id, 'games'), { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 }, owner.browser)
   assert.equal(marked.status, 200, marked.text)
-  const reader = createGamePhotosReader({ dir: gamePhotosDir, ownerUid: process.geteuid(), groupGid: process.getegid() })
+  const reader = createGamePhotosReader({ dir: gamePhotosDir, ownerUid: process.geteuid(), groupGid: gamePhotosGid })
   let games = []
   for (let i = 0; i < 200 && !games.length; i++) {
     await delay(50)

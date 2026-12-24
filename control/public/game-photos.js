@@ -8,7 +8,7 @@ const GAME_NAMES_NEEDED = 4
 const GAME_NAME_CHIPS = 12
 const GAME_ERRORS = {
   'invalid-game-kind': 'Choose Person, Place or Event.',
-  'invalid-game-name': 'Enter a name with 1 to 30 characters.',
+  'invalid-game-name': 'Enter a name with 1 to 30 characters. If you pasted it, type it instead.',
   'invalid-game-year': 'Enter a year like 1998, or choose Not sure.',
   'photo-not-shown': 'This photo is hidden now, so the games can’t use it.',
   'too-many-game-photos': 'The games can hold 300 photos. Take one out before adding another.',
@@ -56,6 +56,10 @@ export function gamePhotosPanel({
   const start = button('Photos for games', () => openOverview(start))
   start.dataset.control = 'game-photos'
   start.hidden = true
+
+  const warning = node('p', 'The games couldn’t be updated. A photo or name you just changed, hid or took out may still show in a game for up to 10 minutes.', 'inline-error')
+  warning.setAttribute('role', 'status')
+  warning.hidden = true
 
   const marked = () => photos().filter(photo => photo.game)
   const next = () => photos().filter(photo =>
@@ -401,7 +405,11 @@ export function gamePhotosPanel({
 
   return {
     start,
+    warning,
     render,
-    renderStart() { start.hidden = !photos().some(photo => photo.game !== undefined) }
+    renderStart(behind) {
+      start.hidden = !photos().some(photo => photo.game !== undefined)
+      warning.hidden = !behind
+    }
   }
 }
