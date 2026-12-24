@@ -120,7 +120,7 @@ async function openHouse(t, { folder, photoOptions = { every: 40 }, reports = []
   }
   const state = () => games.hub.getRoom().getState()
   return {
-    server, games, sent, screen, phone, control, state, reports,
+    server, games, sent, screen, stream, phone, control, state, reports,
     command: more => post('/api/do', { connection: phone.connection, stage: phone.view.stageNumber, ...more }),
     start: async game => {
       await control('/choose', { game })
@@ -257,6 +257,19 @@ test('a picture is asked for again from the list: a photo taken out a moment ago
   assert.equal((await house.picture(house.screen.view.photo.src)).status, 404)
 })
 
+test('when the TV stops listening, the address it had last ends with its step all the same', { timeout: 60_000 }, async t => {
+  const folder = makeFolder(t)
+  folder.write(PHOTOS)
+  const house = await openHouse(t, { folder })
+  assert.equal((await house.start('photo')).status, 200)
+  await until(() => house.screen.view.photo, 'a photo')
+  const { src } = house.screen.view.photo
+  assert.equal((await house.picture(src)).status, 200)
+  house.stream.destroy()
+  await until(() => playing(house).roundData.clarity > 0, 'the next blur', 12_000)
+  assert.equal((await house.picture(src)).status, 404)
+})
+
 test('a list that is missing, broken, too old or somebody else\'s means no photos, and the other games go on', { timeout: 120_000 }, async t => {
   const folder = makeFolder(t)
   const house = await openHouse(t, { folder })
@@ -330,7 +343,7 @@ test('no phone can send a list of photos', { timeout: 60_000 }, async t => {
 
 function table({ photos = [], year = () => 2031, games = modules } = {}) {
   let time = 1_000
-  const room = createRoom({ now: time, random: mulberry32(3), packs: [makeKidsPack()], modules: games, photos, year })
+  const room = createRoom({ now: time, random: mulberry32(3), packs: [makeKidsPack()], modules: games, photos, ...(year ? { year } : {}) })
   const run = command => room.dispatch(command, time)
   run({ type: 'join', code: room.getState().code, tokenHash: 't1', avatar: DEFAULT_AVATARS[0], connectionId: 'c1' })
   return {
@@ -410,10 +423,13 @@ test('the rules get the list and the year each time, the year from the calendar 
 })
 
 test('the real clock says the year, a whole number', () => {
-  const t = table({ photos: PHOTOS, year: undefined })
+  const t = table({ photos: PHOTOS, year: null })
   assert.equal(t.card('year').ok, true)
-  const born = new Date().getFullYear()
-  t.tell(PHOTOS.slice(0, 2).map((photo, i) => ({ ...photo, year: born + 1 + i }))) // Nobody has a photo from next year.
+  const now = new Date().getFullYear()
+  const with2 = year => PHOTOS.slice(0, 2).map((photo, i) => ({ ...photo, year: i ? year : now - 20 }))
+  t.tell(with2(now))
+  assert.equal(t.card('year').ok, true)
+  t.tell(with2(now + 1)) // Nobody has a photo from next year, so that one doesn't count.
   assert.equal(t.card('year').ok, false)
 })
 

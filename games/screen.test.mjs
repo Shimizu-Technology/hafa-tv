@@ -72,7 +72,7 @@ function makeSigner(originStr = ORIGIN.origin) {
   }
 }
 
-function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs } = {}) {
+function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs, readPhoto, screenPhoto } = {}) {
   let time = 10_000
   const random = mulberry32(42)
   const sentToDaemon = []
@@ -91,7 +91,8 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
   })
 
   controller = createTvScreenController({
-    hub,
+    hub: screenPhoto ? { ...hub, screenPhoto } : hub,
+    readPhoto,
     getOrigin: () => ORIGIN,
     allowedPeer,
     assets: makeAssets(),
@@ -370,6 +371,43 @@ test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, b
   // `gone` for old attempt ATTEMPT_1 is ignored and leaves ATTEMPT_2 open.
   h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
   assert.equal(h.controller.getAttempt()?.id, ATTEMPT_2)
+})
+
+test('a family photo goes only to a TV that is signed in to the running game, and not when that ended while it was read', async () => {
+  const path = `/photos/${'7'.repeat(32)}`
+  let onRead = () => {}
+  let shown = { id: 'a photo', step: 2 }
+  const read = []
+  const h = makeHarness({
+    screenPhoto: () => shown,
+    readPhoto: async (id, step) => { read.push([id, step]); onRead(); return Buffer.from('a picture') },
+  })
+  const status = async opts => (await h.call(path, opts)).status
+  assert.equal(await status(), 404) // No game.
+  h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+  assert.equal(await status(), 404) // Not signed in.
+  const { data } = await h.call('/begin', { method: 'POST', body: null })
+  const { signPacket } = makeSigner()
+  assert.equal((await h.call('/event', { method: 'POST', body: signPacket(data.id, data.challenge, 'focus') })).data.state, 'comparing')
+  assert.equal(await status(), 404) // Signed in, but the TV service hasn't said it's the TV.
+  h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+  assert.deepEqual(read, [])
+
+  const tv = await h.openAndActivate(ATTEMPT_2)
+  assert.equal(await status(), 200)
+  assert.deepEqual(read, [['a photo', 2]])
+  assert.equal(await status({ peer: '192.0.2.99' }), 404)
+  assert.equal(await status({ method: 'POST', body: null }), 404)
+  assert.equal(read.length, 1)
+
+  onRead = () => { shown = null } // The game goes on while the file is read.
+  assert.equal(await status(), 404)
+  shown = { id: 'a photo', step: 3 }
+  onRead = () => h.controller.handleRoomClosed('tv-end-game') // Or it ends.
+  assert.equal(await status(), 404)
+  onRead = () => {}
+  assert.equal(await status(), 404)
+  assert.ok(tv.streamKey)
 })
 
 test('lost-answer retry cache: exact newest bytes return cached reply with no shown, no new challenge, no effect, and no silence refresh', async () => {

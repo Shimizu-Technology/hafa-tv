@@ -87,7 +87,7 @@ function readPhotosConfig({ photosDir, photosUid, photosGid, screen }) {
   const given = [photosDir, photosUid, photosGid].filter(value => value !== undefined && value !== null)
   if (given.length === 0) return null
   if (screen !== 'tv') throw new StartupError('family-photos-in-party-mode')
-  if (given.length < 3 || typeof photosDir !== 'string' || !isAbsolute(photosDir)) throw new StartupError('invalid-game-photos')
+  if (typeof photosDir !== 'string' || !isAbsolute(photosDir)) throw new StartupError('invalid-game-photos')
   const [ownerUid, groupGid] = [photosUid, photosGid].map(value => parseNumericId(value, 'invalid-game-photos'))
   return { dir: photosDir, ownerUid, groupGid }
 }
