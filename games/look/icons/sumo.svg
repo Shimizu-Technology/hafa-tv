@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="128" cy="128" r="110" fill="#3BA3F8" stroke="none"/>
+    <circle cx="128" cy="128" r="98" fill="#FFFFFF" stroke="none"/>
+    <circle cx="128" cy="128" r="88" fill="#F2C58D"/>
+    <circle cx="128" cy="128" r="64" fill="#FFF6E5" stroke="#C87D44" stroke-width="5"/>
+    <circle cx="76" cy="138" r="36" fill="#EF4B4C"/>
+    <path d="M98 112 C112 96 122 86 126 78" fill="none" stroke="#1A2332" stroke-width="14"/>
+    <path d="M98 112 C112 96 122 86 126 78" fill="none" stroke="#EF4B4C" stroke-width="6"/>
+    <path d="M104 162 C116 172 122 180 124 188" fill="none" stroke="#1A2332" stroke-width="14"/>
+    <path d="M104 162 C116 172 122 180 124 188" fill="none" stroke="#EF4B4C" stroke-width="6"/>
+    <circle cx="94" cy="126" r="10" fill="#FFFFFF" stroke-width="6"/>
+    <circle cx="96" cy="126" r="4.5" fill="#1A2332" stroke="none"/>
+    <circle cx="94" cy="150" r="10" fill="#FFFFFF" stroke-width="6"/>
+    <circle cx="96" cy="150" r="4.5" fill="#1A2332" stroke="none"/>
+    <circle cx="180" cy="118" r="36" fill="#2174C9"/>
+    <path d="M158 144 C144 160 134 170 130 178" fill="none" stroke="#1A2332" stroke-width="14"/>
+    <path d="M158 144 C144 160 134 170 130 178" fill="none" stroke="#2174C9" stroke-width="6"/>
+    <path d="M152 94 C140 84 134 76 132 68" fill="none" stroke="#1A2332" stroke-width="14"/>
+    <path d="M152 94 C140 84 134 76 132 68" fill="none" stroke="#2174C9" stroke-width="6"/>
+    <circle cx="162" cy="106" r="10" fill="#FFFFFF" stroke-width="6"/>
+    <circle cx="160" cy="106" r="4.5" fill="#1A2332" stroke="none"/>
+    <circle cx="162" cy="130" r="10" fill="#FFFFFF" stroke-width="6"/>
+    <circle cx="160" cy="130" r="4.5" fill="#1A2332" stroke="none"/>
+    <polygon points="128,84 136,112 164,104 144,126 168,144 138,144 128,172 118,144 88,144 112,126 92,104 120,112" fill="#FFD13B" stroke-width="7"/>
+  </g>
+</svg>

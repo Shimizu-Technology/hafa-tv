@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="72" cy="70" r="34" fill="#8F4E24"/>
+    <path d="M46 58 C52 44 68 40 84 44 C70 50 56 58 46 58 Z" fill="#C87D44" stroke="none"/>
+    <circle cx="72" cy="70" r="34" fill="none"/>
+    <circle cx="62" cy="60" r="5" fill="#1A2332" stroke="none"/>
+    <circle cx="78" cy="58" r="5" fill="#1A2332" stroke="none"/>
+    <circle cx="70" cy="72" r="5" fill="#1A2332" stroke="none"/>
+    <circle cx="176" cy="58" r="36" fill="#FFD13B"/>
+    <path d="M150 48 C158 34 176 28 192 36" fill="none" stroke="#FFFFFF" stroke-width="6"/>
+    <circle cx="176" cy="58" r="36" fill="none"/>
+    <circle cx="166" cy="48" r="5" fill="#8F4E24" stroke="none"/>
+    <circle cx="182" cy="46" r="5" fill="#8F4E24" stroke="none"/>
+    <circle cx="174" cy="60" r="5" fill="#8F4E24" stroke="none"/>
+    <path d="M224 22 L228 34 L240 38 L228 42 L224 54 L220 42 L208 38 L220 34 Z" fill="#FFFFFF" stroke-width="5"/>
+    <line x1="126" y1="40" x2="126" y2="82" stroke="#9FF3DC" stroke-width="7"/>
+    <ellipse cx="128" cy="142" rx="84" ry="22" fill="#8F4E24"/>
+    <path d="M46 144 L64 218 C70 232 96 238 128 238 C160 238 186 232 192 218 L210 144 C184 158 156 164 128 164 C100 164 72 158 46 144 Z" fill="#C87D44"/>
+    <path d="M56 176 C86 188 170 188 200 176 L196 202 C168 214 88 214 60 202 Z" fill="#F2C58D" stroke="none"/>
+    <path d="M54 176 C86 188 170 188 202 176" fill="none" stroke-width="6"/>
+    <path d="M60 204 C88 214 168 214 196 204" fill="none" stroke-width="6"/>
+    <line x1="88" y1="160" x2="96" y2="234" stroke-width="6"/>
+    <line x1="128" y1="164" x2="128" y2="236" stroke-width="6"/>
+    <line x1="168" y1="160" x2="160" y2="234" stroke-width="6"/>
+    <path d="M46 144 L64 218 C70 232 96 238 128 238 C160 238 186 232 192 218 L210 144" fill="none"/>
+    <path d="M38 142 C38 126 78 118 128 118 C178 118 218 126 218 142 C218 158 178 168 128 168 C78 168 38 158 38 142 Z" fill="none" stroke="#1A2332" stroke-width="18"/>
+    <path d="M38 142 C38 126 78 118 128 118 C178 118 218 126 218 142 C218 158 178 168 128 168 C78 168 38 158 38 142 Z" fill="none" stroke="#F2C58D" stroke-width="8"/>
+  </g>
+</svg>
