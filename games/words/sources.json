@@ -1,28 +1,6 @@
 {
   "words": [
     {
-      "word": "Hagåtña",
-      "meaning": "The capital of Guam",
-      "spelling": "Kumisión i Fino' CHamoru",
-      "checkedByGrandparents": false,
-      "sources": [
-        {
-          "title": "Kumisión i Fino' CHamoru word finder",
-          "entry": "Hagåtña",
-          "url": "https://kumisionchamoru.guam.gov/listan-palabra-word-lists/fanoddaan-fino-siha-word-search-app/",
-          "found": "Hagåtña",
-          "read": "2026-12-24"
-        },
-        {
-          "title": "Hagåtña, Guampedia",
-          "entry": "Whole page",
-          "url": "https://www.guampedia.com/hagatna/",
-          "found": "Hagåtña",
-          "read": "2026-12-24"
-        }
-      ]
-    },
-    {
       "word": "latte stone",
       "meaning": "A stone pillar with a stone cap on top that held up houses long ago",
       "spelling": "Kumisión i Fino' CHamoru",
@@ -147,8 +125,9 @@
       {"title": "Thousands of Dead Mice Parachuted Into Guam", "url": "https://livescience.com/41706-thousands-of-dead-mice-parachuted-into-guam.html", "read": "2026-12-24"}
     ],
     "guam-biathlon": [
-      {"title": "Olympedia, athlete page 83832", "url": "https://www.olympedia.org/athletes/83832", "read": "2026-12-24"},
-      {"title": "Guam at the Winter Olympics, Topend Sports", "url": "https://topendsports.com/events/winter/countries/guam.htm", "read": "2026-12-24"}
+      {"title": "Olympedia, Guam (GUM)", "url": "https://www.olympedia.org/countries/GUM", "read": "2026-12-24"},
+      {"title": "Guam at the Winter Olympics, Topend Sports", "url": "https://topendsports.com/events/winter/countries/guam.htm", "read": "2026-12-24"},
+      {"title": "Biathlon | History, Rules, & Facts | Britannica", "url": "https://www.britannica.com/sports/biathlon", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.britannica.com/sports/biathlon"}
     ],
     "deep-chocolate": [
       {"title": "Deep-sea pioneer dives into history", "url": "https://news.mit.edu/2003/dive-0319", "read": "2026-12-24"},
@@ -174,9 +153,9 @@
       {"title": "Hear the Mysterious Deep-Ocean Sound Called ‘Biotwang’ that Scientists Have Finally Identified", "url": "https://www.scientificamerican.com/article/mystery-of-deep-ocean-biotwang-sound-has-finally-been-solved/", "read": "2026-12-24"},
       {"title": "Creepy 'biotwang' noises coming from the Mariana Trench finally explained after 10 years", "url": "https://www.livescience.com/animals/whales/mysterious-sound-coming-from-the-mariana-trench-has-finally-been-explained", "read": "2026-12-24"}
     ],
-    "whistle-law": [
-      {"title": "Navy Blues: US Naval Rule on Guam and the Rough Road to Assimilation (PDF)", "url": "https://www.uog.edu/_resources/files/schools-and-colleges/college-of-liberal-arts-and-social-sciences/pai/pai5-hattori-navy-blues.pdf", "read": "2026-12-24"},
-      {"title": "US Naval Era Governors: Contributions and Controversies - Guampedia", "url": "https://www.guampedia.com/us-naval-era-governors-contributions-and-controversies/", "read": "2026-12-24"}
+    "guam-rail": [
+      {"title": "How did the Guam Rail come back from extinction in the wild? - BirdLife International", "url": "https://birdlife.org/guam-rail", "read": "2026-12-24"},
+      {"title": "Conserving the Last of Guam's Avifauna: The Recovery of the Guam Rail | Smithsonian's National Zoo", "url": "https://nationalzoo.si.edu/node/11446", "read": "2026-12-24"}
     ],
     "hair-net": [
       {"title": "Folktale: The Young Maidens - Guampedia", "url": "https://www.guampedia.com/how-the-young-maidens-saved-guam-folktale/", "read": "2026-12-24"},
@@ -267,7 +246,7 @@
       {"title": "Meet the World’s Largest Land Crab", "url": "https://blog.nature.org/2022/08/08/meet-the-worlds-largest-land-crab/", "read": "2026-12-24"}
     ],
     "tin-can-mail": [
-      {"title": "Tonga tagged posts", "url": "https://postcrossing.com/blog/tag/tonga", "read": "2026-12-24"},
+      {"title": "Tin can mail - Postcrossing", "url": "https://www.postcrossing.com/blog/2009/08/16/tin-can-mail", "read": "2026-12-24"},
       {"title": "Niuafo'ou - Tin Can Island | Stamps and postal history | StampWorldHistory", "url": "https://stampworldhistory.nl/country-profiles-2/oceania-antarctica/niuafoou-tin-can-island/", "read": "2026-12-24"}
     ],
     "smiley-spider": [
@@ -327,7 +306,7 @@
       {"title": "Raccoons at the White House", "url": "https://www.whitehousehistory.org/raccoons-at-the-white-house", "read": "2026-12-24"}
     ],
     "elevator-pony": [
-      {"title": "The Roosevelt Pets - Theodore Roosevelt Birthplace National Historic Site (U.S. National Park Service)", "url": "https://www.nps.gov/thrb/learn/historyculture/the-roosevelt-pets.htm", "read": "2026-12-24"},
+      {"title": "The Roosevelt Pets - Theodore Roosevelt Birthplace National Historic Site (U.S. National Park Service)", "url": "https://www.nps.gov/thrb/learn/historyculture/the-roosevelt-pets.htm", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.nps.gov/thrb/learn/historyculture/the-roosevelt-pets.htm"},
       {"title": "Quentin and Kermit Roosevelt brought pony Algonquin up to the second floor of the White House residence in an elevator", "url": "https://whitehousehistory.org/photos/photo-3-44", "read": "2026-12-24"}
     ],
     "rice-wall": [
@@ -364,7 +343,7 @@
     ],
     "mirror-town": [
       {"title": "The Norwegian town that built mirrors to experience the sun", "url": "https://www.popsci.com/technology/rjukan-norway-mirrors", "read": "2026-12-24"},
-      {"title": "Giant solar mirrors help Norwegian town see the light", "url": "https://www.pbs.org/newshour/nation/giant-solar-mirrors-help-norwegian-town-see-the-light", "read": "2026-12-24"}
+      {"title": "Rjukan sun: the Norwegian town that does it with mirrors | The Guardian", "url": "https://www.theguardian.com/world/2013/nov/06/rjukan-sun-norway-town-mirrors", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.theguardian.com/world/2013/nov/06/rjukan-sun-norway-town-mirrors"}
     ],
     "elf-roads": [
       {"title": "Iceland's hidden elves delay road projects", "url": "https://www.nbcnews.com/news/world/icelands-hidden-elves-delay-road-projects-flna2d11792552", "read": "2026-12-24"},
@@ -400,7 +379,7 @@
     ],
     "hotel-ducks": [
       {"title": "Tennessee's Most Historic Hotel Is Also Home to the Greatest Duck Tradition", "url": "https://www.audubon.org/magazine/tennessees-most-historic-hotel-also-home-greatest-duck-tradition", "read": "2026-12-24"},
-      {"title": "The Peabody Ducks - The Peabody Memphis", "url": "https://www.peabodymemphis.com/peabody-ducks", "read": "2026-12-24"}
+      {"title": "The Peabody Ducks - The Peabody Memphis", "url": "https://www.peabodymemphis.com/peabody-ducks", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.peabodymemphis.com/peabody-ducks"}
     ],
     "wombat-cubes": [
       {"title": "Wombats poop in cubes. Scientists are figuring out how | NOVA | PBS", "url": "https://www.pbs.org/wgbh/nova/article/wombats-poop-cubes", "read": "2026-12-24"},
@@ -412,7 +391,7 @@
     ],
     "uranus-smell": [
       {"title": "What Uranus Cloud Tops Have in Common With Rotten Eggs", "url": "https://www.jpl.nasa.gov/news/what-uranus-cloud-tops-have-in-common-with-rotten-eggs/", "read": "2026-12-24"},
-      {"title": "Uranus Smells Like Rotten Eggs", "url": "https://www.space.com/40374-uranus-clouds-smell-rotten-eggs.html", "read": "2026-12-24"}
+      {"title": "Uranus Smells Like Rotten Eggs", "url": "https://www.space.com/40374-uranus-clouds-smell-rotten-eggs.html", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.space.com/40374-uranus-clouds-smell-rotten-eggs.html"}
     ],
     "bee-balls": [
       {"title": "First-ever study shows bumble bees ‘play’", "url": "https://www.qmul.ac.uk/news/latest-news/2022/se/first-ever-study-shows-bumble-bees-play.html", "read": "2026-12-24"},

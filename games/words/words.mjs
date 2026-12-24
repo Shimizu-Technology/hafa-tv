@@ -24,13 +24,28 @@
 //                    sources for its spelling. Other Chamorro words can't be
 //                    told from English by their letters, so mark them by hand.
 //
+// WHAT IS HELD BACK
+//
+// A Chamorro word whose `checkedByGrandparents` is false never reaches a game:
+//
+//   - `fake`:                leaves out each question that uses the word anywhere.
+//   - `imposter`:            leaves out only the word. A group goes when its name
+//                            uses the word, or when too few words are left.
+//   - `charades`, `likely`:  leave out each line that uses the word.
+//
+// `heldBack` lists all of it. Setting the word to true brings it back. If the
+// list of words can't be read, nobody can tell which ones were checked, so every
+// game is left out.
+//
 // Exports:
 //   loadWords({ dir }?)        -> frozen { fake, imposter, charades, likely,
-//                                          localWords, rejectedWords }
+//                                          localWords, heldBack, rejectedWords }
 //                                 (a game that was left out is `null`)
 //   checkFake(raw, sources)    -> { ok: true, value } | { ok: false, code, message }
 //   checkImposter(raw, sources), checkCharades(raw, sources),
-//   checkLikely(raw, sources), checkSources(raw)      -> the same shape
+//   checkLikely(raw, sources)  -> the same shape; `sources` is { words, facts }
+//   checkLocalWords(raw), checkFacts(raw)
+//                              -> the same shape, for the two parts of sources.json
 //   isNearRepeat(a, b)         -> boolean
 //   answerKey(text)            -> how a typed answer is compared with another
 //   LIMITS, MINIMUMS, GAMES, DEFAULT_WORDS_DIR
@@ -62,6 +77,9 @@ export const MINIMUMS = Object.freeze({
   likely: 8,
 })
 
+/** The fewest words an imposter group may have after unchecked ones are held back. */
+const GROUP_WORDS_LEFT = 5
+
 export const LEVELS = Object.freeze(['easy', 'middle', 'hard'])
 
 const MAX_FILE_BYTES = 512 * 1024
@@ -69,6 +87,9 @@ const BLANK = '___'
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TEXT_RE = /^[A-Za-z0-9åÅǻǺñÑáÁéÉíÍóÓúÚ .,!?'"$&:-]+$/
+// A word that sounds like it starts with a vowel, close enough for "a" or "an":
+// "umbrella", but not "unicorn", "used car" or "ukulele".
+const VOWEL_SOUND_RE = /^(?:[aeio]|u(?!ni|se|ku))/i
 const LOCAL_LETTER_RE = /[åÅǻǺñÑ]/
 // English words that are spelled with one of those letters.
 const ENGLISH_WITH_ACCENT = new Set(['pinata'])
@@ -189,11 +210,11 @@ function listOf(raw, min, max, where) {
   return raw
 }
 
-function plainText(raw, limit, where) {
+function plainText(raw, limit, where, { allowBlank = false } = {}) {
   if (typeof raw !== 'string' || raw === '') refuse('bad-shape', `${where} must be a text`)
   if (raw !== raw.normalize('NFC')) refuse('bad-letters', `${where} must use composed letters (NFC)`)
   if (raw !== raw.trim() || raw.includes('  ')) refuse('bad-letters', `${where} has extra spaces: "${raw}"`)
-  if (!TEXT_RE.test(raw.replace(BLANK, ''))) refuse('bad-letters', `${where} has a letter the games can't show: "${raw}"`)
+  if (!TEXT_RE.test(allowBlank ? raw.replace(BLANK, '') : raw)) refuse('bad-letters', `${where} has a letter the games can't show: "${raw}"`)
   const length = [...raw].length
   if (length > limit) refuse('too-long', `${where} has ${length} letters, and may have ${limit}: "${raw}"`)
   return raw
@@ -248,10 +269,10 @@ function twoSources(raw, extraKeys, where) {
   return Object.freeze(list)
 }
 
-export function checkSources(raw) {
+/** The `words` part of sources.json: the Chamorro words, and which are checked. */
+export function checkLocalWords(raw) {
   return attempt(() => {
-    objectWith(raw, ['words', 'facts'], 'sources.json')
-    const words = listOf(raw.words, 0, 200, 'words').map((entry, i) => {
+    const words = listOf(raw?.words, 0, 200, 'words').map((entry, i) => {
       const where = `words[${i}]`
       objectWith(entry, ['word', 'meaning', 'spelling', 'checkedByGrandparents', 'sources'], where)
       for (const key of ['word', 'meaning', 'spelling']) plainText(entry[key], 90, `${where}.${key}`)
@@ -264,7 +285,14 @@ export function checkSources(raw) {
       })
     })
     refuseRepeats(words.map(entry => entry.word), 'words')
+    return Object.freeze(words)
+  })
+}
 
+/** The `facts` part of sources.json: the pages behind each `fake` question. */
+export function checkFacts(raw) {
+  return attempt(() => {
+    objectWith(raw, ['words', 'facts'], 'sources.json')
     if (raw.facts === null || typeof raw.facts !== 'object' || Array.isArray(raw.facts)) {
       refuse('bad-shape', 'facts must be an object')
     }
@@ -272,7 +300,7 @@ export function checkSources(raw) {
     for (const [id, list] of Object.entries(raw.facts)) {
       facts.set(id, twoSources(list, [], `The fact "${id}"`))
     }
-    return Object.freeze({ words: Object.freeze(words), facts })
+    return facts
   })
 }
 
@@ -288,8 +316,9 @@ export function checkFake(raw, sources) {
       ids.add(id)
       if (about !== 'pacific' && about !== 'world') refuse('bad-shape', `"${id}" must be about "pacific" or "world"`)
 
+      if (typeof entry.question !== 'string') refuse('bad-shape', `"${id}" question must be a text`)
       if (!/^[^_]*___[^_]*$/.test(entry.question)) refuse('bad-blank', `"${id}" must have one blank, written ${BLANK}`)
-      const question = plainText(entry.question, LIMITS.question, `"${id}" question`)
+      const question = plainText(entry.question, LIMITS.question, `"${id}" question`, { allowBlank: true })
       const answer = plainText(entry.answer, LIMITS.answer, `"${id}" answer`)
       const accept = listOf(entry.accept, 2, 3, `"${id}" accept`)
         .map(text => plainText(text, LIMITS.answer, `"${id}" accept`))
@@ -310,10 +339,10 @@ export function checkFake(raw, sources) {
         refuse('answer-shown', `"${id}" gives its answer away in the question`)
       }
       const article = /\b(an?) ___/i.exec(question)?.[1].toLowerCase()
-      const misfit = article && [answer, ...decoys].find(text => /^[aeio]/i.test(text) !== (article === 'an'))
+      const misfit = article && [answer, ...decoys].find(text => VOWEL_SOUND_RE.test(text) !== (article === 'an'))
       if (misfit) refuse('article-hint', `"${id}" says "${article} ${BLANK}", which does not fit "${misfit}"`)
 
-      if (!sources) refuse('missing-source', 'sources.json could not be used')
+      if (!sources?.facts) refuse('missing-source', 'The facts in sources.json could not be used')
       const facts = sources.facts.get(id)
       if (!facts) refuse('missing-source', `"${id}" has no sources`)
 
@@ -381,6 +410,7 @@ export function checkLikely(raw, sources) {
       if (!text.startsWith(LIKELY_START) || !text.endsWith('?')) {
         refuse('bad-shape', `lines[${i}] must start with "${LIKELY_START}" and end with "?"`)
       }
+      if (!/[a-z]/i.test(text.slice(LIKELY_START.length, -1))) refuse('bad-shape', `lines[${i}] asks nothing`)
       if (typeof entry.kids !== 'boolean') refuse('bad-shape', `lines[${i}].kids must be true or false`)
       refuseUnmarkedWords(text, sources, `lines[${i}]`)
       return Object.freeze({ text, kids: entry.kids })
@@ -397,15 +427,81 @@ const CHECKS = Object.freeze({
   likely: checkLikely,
 })
 
+// ---------------------------------------------------------------------------
+// Holding back words the grandparents have not checked
+// ---------------------------------------------------------------------------
+
+/**
+ * Leave out what uses an unchecked word. `note(word, text)` is told about each
+ * thing left out. The files themselves were already checked in full.
+ */
+const HOLD_BACK = Object.freeze({
+  fake(value, uncheckedIn, note) {
+    const questions = value.questions.filter(entry => {
+      const texts = [entry.question, entry.answer, ...entry.accept, ...entry.decoys]
+      const word = texts.map(uncheckedIn).find(Boolean)
+      if (word) note(word, entry.question)
+      return !word
+    })
+    listOf(questions, MINIMUMS.fake, 500, 'questions, without unchecked words,')
+    return { questions: Object.freeze(questions) }
+  },
+  imposter(value, uncheckedIn, note) {
+    const keep = text => {
+      const word = uncheckedIn(text)
+      if (word) note(word, text)
+      return !word
+    }
+    const groups = value.groups
+      .filter(group => keep(group.name))
+      .map(group => Object.freeze({ name: group.name, words: Object.freeze(group.words.filter(keep)) }))
+      .filter(group => group.words.length >= GROUP_WORDS_LEFT)
+    listOf(groups, MINIMUMS.groups, 200, 'groups, without unchecked words,')
+    return { groups: Object.freeze(groups) }
+  },
+  charades(value, uncheckedIn, note) {
+    const left = { pictures: value.pictures }
+    for (const level of LEVELS) {
+      left[level] = Object.freeze(value[level].filter(text => {
+        const word = uncheckedIn(text)
+        if (word) note(word, text)
+        return !word
+      }))
+      listOf(left[level], MINIMUMS.charadesPerLevel, 500, `${level}, without unchecked words,`)
+    }
+    return left
+  },
+  likely(value, uncheckedIn, note) {
+    const lines = value.lines.filter(line => {
+      const word = uncheckedIn(line.text)
+      if (word) note(word, line.text)
+      return !word
+    })
+    listOf(lines, MINIMUMS.likely, 500, 'lines, without unchecked words,')
+    return { lines: Object.freeze(lines) }
+  },
+})
+
+/** Finds the first unchecked word in a text, whatever its accents, capitals or plural. */
+function uncheckedFinder(localWords) {
+  const unchecked = localWords
+    .filter(entry => !entry.checkedByGrandparents)
+    .map(entry => ({ word: entry.word, key: ` ${answerKey(entry.word)} ` }))
+  return text => {
+    const key = ` ${answerKey(text)} `
+    return unchecked.find(entry => key.includes(entry.key))?.word
+  }
+}
+
 function readJson(file) {
   return attempt(() => {
     let stats
     try {
-      stats = fs.statSync(file)
+      stats = fs.lstatSync(file)
     } catch {
       refuse('missing-file', 'The file is missing')
     }
-    if (!stats.isFile()) refuse('missing-file', 'This is not a file')
+    if (!stats.isFile()) refuse('missing-file', 'This is not a plain file')
     if (stats.size > MAX_FILE_BYTES) refuse('too-big', `The file is larger than ${MAX_FILE_BYTES} bytes`)
     try {
       return JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -419,33 +515,57 @@ function readJson(file) {
  * Read and check all the words once. Never throws for a missing or bad file.
  *
  * `localWords` is the list of Chamorro words with their sources and whether the
- * grandparents have checked them. `rejectedWords` says which file was left out
- * and why. When `sources.json` itself is bad, `fake` is left out (it has no
- * proof), and so is any game that uses a word that needs a mark.
+ * grandparents have checked them. It is for showing them what to check, not for a
+ * game. `heldBack` says what was left out because of an unchecked word, and
+ * `rejectedWords` says which file was left out and why.
+ *
+ * When the facts in `sources.json` are bad, `fake` is left out, because it has no
+ * proof. When its list of words is bad, all four games are left out.
  */
 export function loadWords({ dir = DEFAULT_WORDS_DIR } = {}) {
   const rejected = []
-  const load = (name, check) => {
-    const file = `${name}.json`
-    const read = readJson(path.join(dir, file))
-    const result = read.ok ? check(read.value) : read
-    if (result.ok) return result.value
-    rejected.push(Object.freeze({
-      file,
-      game: GAMES.includes(name) ? name : null,
-      code: result.code,
-      reason: result.message,
-    }))
-    return null
+  const reject = (name, { code, message }) => rejected.push(Object.freeze({
+    file: `${name}.json`,
+    game: GAMES.includes(name) ? name : null,
+    code,
+    reason: message,
+  }))
+  const read = name => readJson(path.join(dir, `${name}.json`))
+
+  const file = read('sources')
+  const localWords = file.ok ? checkLocalWords(file.value) : file
+  const facts = file.ok ? checkFacts(file.value) : file
+  if (!localWords.ok) reject('sources', localWords)
+  else if (!facts.ok) reject('sources', facts)
+
+  const heldBack = []
+  const sources = { words: localWords.value, facts: facts.value }
+  const uncheckedIn = uncheckedFinder(localWords.value ?? [])
+
+  const load = game => {
+    const raw = read(game)
+    if (!raw.ok) return raw
+    if (!localWords.ok) {
+      return { ok: false, code: 'unknown-words', message: 'sources.json does not say which Chamorro words are checked' }
+    }
+    const checked = CHECKS[game](raw.value, sources)
+    if (!checked.ok) return checked
+    return attempt(() => Object.freeze(HOLD_BACK[game](checked.value, uncheckedIn, (word, text) => {
+      heldBack.push(Object.freeze({ file: `${game}.json`, game, word, text }))
+    })))
   }
 
-  const sources = load('sources', checkSources)
   const games = {}
-  for (const game of GAMES) games[game] = load(game, raw => CHECKS[game](raw, sources))
+  for (const game of GAMES) {
+    const result = load(game)
+    games[game] = result.ok ? result.value : null
+    if (!result.ok) reject(game, result)
+  }
 
   return Object.freeze({
     ...games,
-    localWords: sources?.words ?? Object.freeze([]),
+    localWords: localWords.value ?? Object.freeze([]),
+    heldBack: Object.freeze(heldBack),
     rejectedWords: Object.freeze(rejected),
   })
 }

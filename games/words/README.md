@@ -24,6 +24,7 @@ const words = loadWords()
 // words.charades             { pictures, easy, middle, hard }
 // words.likely.lines[0]      { text, kids }
 // words.localWords           Chamorro words, with sources and whether they are checked
+// words.heldBack             [{ file, game, word, text }], see "Chamorro words"
 // words.rejectedWords        [{ file, game, code, reason }]
 ```
 
@@ -31,9 +32,12 @@ Everything returned is frozen. A game whose file is missing or bad is `null`, an
 `rejectedWords` says why. `loadWords` never throws because of a bad file, so the
 other games and the server keep going.
 
-If `sources.json` itself is bad, `fake` is left out, because nothing proves its
-answers. `imposter` is left out too, because it uses a Chamorro name that must be
-marked there.
+If the facts in `sources.json` are bad, only `fake` is left out, because nothing
+proves its answers. If its list of Chamorro words is bad or the whole file is
+missing, all four games are left out: nobody can tell which words were checked.
+
+Games must take their words from `loadWords()`. A game that reads these files, or
+a copy of them, by itself skips the checks and can show an unchecked word.
 
 ## Fields
 
@@ -42,7 +46,9 @@ marked there.
   for when few people play. `about` is `pacific` (Guam, the Marianas and the wider
   Pacific) or `world`. Compare typed answers with `answerKey(text)`, which ignores
   capitals, accents, plurals and small words such as "the".
-- **`imposter`**: the imposter may see the group's `name`, and never the word.
+- **`imposter`**: the imposter may see the group's `name`, and never the word. The
+  file has at least 10 words in each group. A loaded group can have fewer, down to
+  5, while some of its words are held back, so use `words.length`.
 - **`charades`**: `pictures` names the pictures in `games/packs/kids.json` that a
   child who can't read yet can act out.
 - **`likely`**: `kids` is `true` when the line also works with children voting.
@@ -61,8 +67,8 @@ A new `fake` question also needs these:
 1. Open two pages on two different websites that both say it. Don't use a wiki,
    and don't trust your memory.
 2. Add both to `facts` in `sources.json` under the question's `id`, with the
-   page's title, its address and the date you read it. If the website blocked the
-   reader and you read the Internet Archive's copy, put that address in `copy`.
+   page's title, its address and the date you read it. If the website blocks some
+   readers, open the Internet Archive's copy too and put that address in `copy`.
 3. Leave it out if it is disputed, sad, likely to change soon, or a claim about a
    private person who is alive.
 4. Read each decoy again and make sure it is false.
@@ -75,5 +81,11 @@ the way the Kumisión i Fino' CHamoru spells them. Each one is in `words` in
 second source.
 
 `checkedByGrandparents` stays `false` until a grandparent has read the word and
-said yes. The checker only finds a missing mark by the letters å and ñ, so add
-other Chamorro words, such as kelaguen, to the list yourself.
+said yes. Until then the word never reaches a game. `loadWords` leaves out the
+word in `imposter`, the whole question in `fake`, and the line in `charades` and
+`likely`, and lists them in `heldBack`. Change `false` to `true` and restart the
+server, and they appear.
+
+The checker finds a missing mark only by the letters å and ñ. Add other Chamorro
+words, such as kelaguen, to the list yourself, spelled as the game spells them.
+Capitals, accents, apostrophes and a plural "s" don't matter.
