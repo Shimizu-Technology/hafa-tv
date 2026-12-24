@@ -716,6 +716,7 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
   font-weight: 700; text-decoration: none; text-align: center;
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
+.games-guest-wrap p { margin-top: 6px; }
 .games-turn {
   padding: 12px 14px; border-radius: 12px; overflow-wrap: anywhere;
   background: var(--wash); border: 1px solid var(--accent); color: var(--ink); font-weight: 650;
@@ -809,3 +810,9 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
   .games-bar:has(.games-start-hint:not([hidden])) { border-top-color: transparent; }
   html:has(.games-bar:not([hidden])) { scroll-padding-bottom: 14rem; }
 }
+
+.away-card { display: grid; gap: 16px; margin-top: 20px; background: var(--wash); }
+.away-card p { color: var(--ink); }
+@media (min-width: 770px) { .away-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } }
+footer:empty { display: none; }
+footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); }

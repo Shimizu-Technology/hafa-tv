@@ -13,7 +13,7 @@ const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('review')
 const script = [
-  'rights', 'people', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'qr', 'review', 'tv-page', 'upload-page', 'control'
+  'rights', 'people', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'qr', 'review', 'tv-page', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -150,6 +150,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   const nav = new Element('nav')
   const dialog = new Element('dialog')
   const notice = new Element('div')
+  const footer = new Element('footer')
   const reload = new Element('button')
   main.append(new Element('h1', 'Connecting to Hafa TV'), reload)
   for (const pathname of ['/', '/albums', '/tv', '/games', '/devices']) {
@@ -158,13 +159,13 @@ function page(path, respond, storage = new Map(), env = {}) {
     if (pathname === '/games') anchor.hidden = true
     nav.append(anchor)
   }
-  body.append(nav, notice, main, dialog)
+  body.append(nav, notice, main, footer, dialog)
   const document = {
     body, visibilityState: 'visible',
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent,
     get activeElement() { return focused?.isConnected ? focused : body },
-    querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload, header: env.header ?? null })[selector],
+    querySelector: selector => ({ main, nav, dialog, footer, '#notice': notice, '#reload': reload, header: env.header ?? null })[selector],
     createElement: tag => new Element(tag),
     createElementNS: (_ns, tag) => new Element(tag)
   }
@@ -267,6 +268,10 @@ function page(path, respond, storage = new Map(), env = {}) {
       getOwnPropertyDescriptor: (target, key) => storage.has(key)
         ? { value: storage.get(key), enumerable: true, configurable: true } : { ...Reflect.getOwnPropertyDescriptor(target, key), enumerable: false }
     }),
+    localStorage: {
+      getItem: key => storage.get('kept:' + key) ?? null,
+      setItem: (key, value) => storage.set('kept:' + key, value)
+    },
     setTimeout: (callback, ms) => !env.repeats && repeatWaits.includes(ms) ? queueMicrotask(callback) : timer(callback, ms),
     setInterval: (callback, ms) => timer(callback, ms, true),
     clearTimeout: key => timers.delete(key),
@@ -9942,7 +9947,7 @@ test('Show more still reaches every skipped photo after more than a page of new 
 })
 
 // The Games page in front of a made-up game server that moves on by itself, and a made-up TV.
-function gamesPage({ role = 'owner', rights = ['games'], configured = true, on, fake = {}, tv: tvOver = {}, storage, env } = {}) {
+function gamesPage({ role = 'owner', rights = ['games'], place, configured = true, on, fake = {}, tv: tvOver = {}, storage, env } = {}) {
   let screen
   const games = fakeGames({ now: () => screen?.now ?? 0, ...fake })
   const tv = {
@@ -9975,7 +9980,7 @@ function gamesPage({ role = 'owner', rights = ['games'], configured = true, on, 
   }
   const live = () => tv.reading.on === 'hafaTV' && tv.live
   const answers = {
-    '/api/session': () => ({ id: role, name: 'Test ' + role, role, rights: f.rights, state: 'active', ...(configured && { games: true }) }),
+    '/api/session': () => ({ id: role, name: 'Test ' + role, role, rights: f.rights, state: 'active', ...(place && { place }), ...(configured && { games: true }) }),
     '/api/games': () => ({
       configured: true, available: true, stateAge: 0, state: games.state(),
       guestUrl: 'https://games.example.test:8756/'
@@ -10013,7 +10018,7 @@ function press(control) {
 }
 
 async function settle() {
-  for (let i = 0; i < 4; i++) await setImmediate()
+  for (let i = 0; i < 6; i++) await setImmediate()
 }
 
 async function openGames(options) {
@@ -11136,6 +11141,21 @@ test('somebody with only “Start games” brings the TV from another app to a g
   ])
 })
 
+test('the away page says where phones join, beside the same link, and the home page does not', async () => {
+  for (const place of [undefined, 'home', 'away']) {
+    const f = await openGames({ role: 'member', place })
+    const line = () => f.text().split('Phones join on the home Wi-Fi.').length - 1
+    assert.equal(line(), 0, 'nothing to join yet')
+    await inRoom(f, 2)
+    assert.equal(line(), place === 'away' ? 1 : 0, String(place))
+    assert.equal(f.link().href, 'https://games.example.test:8756/')
+    assert.equal(f.link().parentElement.hidden, false)
+    await f.tap(f.get('games-start'))
+    assert.equal(f.games.room.status, 'playing', 'starting works the same')
+    assert.equal(line(), place === 'away' ? 1 : 0)
+  }
+})
+
 test('without “Start games” there is no link to Games and its page says who can turn it on', async () => {
   const f = await openGames({ role: 'member', rights: ['photos', 'uploads', 'tv'] })
   assert.deepEqual(links(f), ['/', '/albums', '/tv'])
@@ -11205,6 +11225,172 @@ test('TV page reports A game is on when reading.on is game or state.game is on',
   })
   await setImmediate()
   assert.match(screen.main.textContent, /A game is on\./)
+})
+
+test('the way to the second address shows only when there is one, and the hint only until it is answered', async () => {
+  const text = app => app.main.textContent + app.document.querySelector('footer').textContent
+  const respond = place => path => path === '/api/session' ? { ...owner, ...(place && { place }) }
+    : path === '/api/devices' ? overview() : path === '/api/photos' ? { shown: [], hidden: [] } : {}
+  for (const path of ['/', '/devices']) {
+    const app = page(path, respond())
+    await settle()
+    assert.doesNotMatch(text(app), /Tailscale|away from home/i, path)
+  }
+  const kept = new Map()
+  const photos = page('/', respond('home'), kept)
+  await settle()
+  assert.match(photos.main.textContent, /Use this away from home.*from anywhere/)
+  photos.button('Not now', photos.main).click()
+  assert.doesNotMatch(photos.main.textContent, /away from home/)
+  const later = page('/', respond('home'), kept)
+  await settle()
+  assert.doesNotMatch(later.main.textContent, /away from home/)
+  assert.doesNotMatch(text(later), /away from home/, 'an owner finds it under Devices')
+  const devices = page('/devices', respond('home'), kept)
+  await settle()
+  assert.match(devices.main.textContent, /Use this away from home/)
+  const member = page('/', path => path === '/api/session' ? { ...tablet, state: 'active', place: 'home' } : { shown: [] }, kept)
+  await settle()
+  assert.match(member.document.querySelector('footer').textContent, /Use this away from home/, 'a member has no Devices page')
+  member.setAccess('owner')
+  await member.pass(3000)
+  assert.doesNotMatch(text(member), /away from home/, 'made an owner, it has Devices')
+})
+
+test('going to the second address asks about Tailscale first, then opens the link once', async () => {
+  let answer = { error: 'away-off', status: 503 }
+  const link = 'https://away.example.test/across#synthetic'
+  const app = page('/devices', path => path === '/api/session' ? { ...owner, place: 'home' }
+    : path === '/api/devices' ? overview() : path === '/api/crossing' ? answer : {})
+  app.location.assign = to => { app.went = to }
+  await settle()
+  app.button('Open the away page', app.main).click()
+  assert.match(app.dialog.textContent, /Is Tailscale on\?/)
+  assert.equal(app.calls.filter(call => call.path === '/api/crossing').length, 0)
+  const send = () => app.dialog.firstChild.fire('submit')
+  send()
+  await settle()
+  assert.match(app.dialog.textContent, /isn’t connected to Tailscale right now/)
+  assert.equal(app.went, undefined)
+  answer = { link, expires: 0 }
+  send()
+  await settle()
+  assert.equal(app.went, link)
+})
+
+test('arriving with a link asks first, then signs in, clears the link and says what to bookmark', async () => {
+  let signedIn = false, lost = 0
+  const numbers = new Set()
+  const link = { name: 'Kid tablet', already: false, here: null }
+  const respond = (path, data, number) => {
+    if (path === '/api/session') return signedIn ? { ...owner, place: 'away' } : { state: 'signed-out', place: 'away' }
+    if (path === '/api/cross-preview') return link
+    if (path === '/api/join-cookie') return signedIn ? { error: 'already-approved', status: 409 } : {}
+    if (path === '/api/cross') {
+      assert.deepEqual(data, { secret: 'synthetic' })
+      numbers.add(number)
+      signedIn = true
+      if (lost++ < 4) throw new TypeError('Failed to fetch')
+      return { device: 'owner' }
+    }
+    return { shown: [], hidden: [] }
+  }
+  const app = page('/across#synthetic', respond, new Map(), { repeats: true })
+  const sent = path => app.calls.filter(call => call.path === path)
+  await settle()
+  assert.match(app.main.textContent, /Use this as Kid tablet\?.*Did somebody else send you this link\? Then close this page/)
+  assert.equal(app.main.querySelectorAll('button').length, 1)
+  assert.deepEqual([...new Set(app.calls.map(call => call.path))], ['/api/cross-preview'], 'nothing is signed in before the yes')
+  assert.equal(app.location.hash, '#synthetic', 'a reload asks again')
+  // The answer gets lost, also each time the page sends it again by itself. Another tap finds out how it went.
+  app.button('Yes, sign in', app.main).click()
+  await settle()
+  await app.pass(12_000)
+  await settle()
+  assert.match(app.main.textContent, /Can’t reach Hafa TV\. Check that you’re on home Wi-Fi, or that Tailscale is on\. This may not have gone through/)
+  app.button('Yes, sign in', app.main).click()
+  await settle(); await settle()
+  assert.equal(app.location.pathname + app.location.hash, '/')
+  assert.match(app.main.textContent, /You’re signed in here too.*Bookmark this page/)
+  assert.equal(sent('/api/cross').length, 5)
+  assert.equal(numbers.size, 1, 'every try is the same change')
+
+  link.already = true
+  const known = page('/across#synthetic', respond)
+  await settle()
+  assert.equal(known.location.pathname, '/')
+  assert.doesNotMatch(known.main.textContent, /signed in here too|Use this as/, 'there is nothing to ask')
+
+  const finished = page('/across#synthetic', path => path === '/api/cross-preview' ? { error: 'link-finished', status: 404 } : { state: 'signed-out', place: 'away' })
+  await settle()
+  assert.match(finished.main.textContent, /This link is finished.*once, for 2 minutes/)
+  assert.equal(finished.location.hash, '')
+})
+
+test('a browser that is another device here is told so, and can switch or stay', async () => {
+  for (const choice of ['Switch', 'Stay Living room tablet']) {
+    let now = { ...tablet, state: 'active', place: 'away' }
+    const app = page('/across#synthetic', path => path === '/api/session' ? now
+      : path === '/api/cross-preview' ? { name: 'Kid tablet', already: false, here: 'Living room tablet' }
+        : path === '/api/cross' ? (now = { ...owner, place: 'away' }, { device: 'owner' }) : { shown: [], hidden: [] })
+    await settle()
+    assert.match(app.main.textContent, /Switch to Kid tablet\?.*this browser is Living room tablet now.*Living room tablet stays under Devices/)
+    app.button(choice, app.main).click()
+    await settle(); await settle()
+    const paths = app.calls.map(call => call.path)
+    assert.equal(paths.includes('/api/cross'), choice === 'Switch')
+    assert.ok(!paths.includes('/api/join-cookie'), 'it keeps its cookie')
+    assert.equal(app.location.pathname + app.location.hash, '/')
+    assert.equal(/signed in here too/.test(app.main.textContent), choice === 'Switch')
+  }
+})
+
+test('the only owner’s browser is told why it can’t switch', async () => {
+  const app = page('/across#synthetic', path => path === '/api/cross-preview' ? { name: 'Kid tablet', already: false, here: 'Kitchen laptop' }
+    : path === '/api/cross' ? { error: 'only-owner-here', status: 409 } : { shown: [], hidden: [] })
+  await settle()
+  app.button('Switch', app.main).click()
+  await settle()
+  assert.match(app.main.textContent, /only browser where an owner is signed in.*nobody could manage people any more\. Make somebody else an owner first/)
+  assert.ok(app.button('Stay Kitchen laptop', app.main))
+})
+
+test('without a connection the page says what to check at each address', async () => {
+  const words = async (path, storage, answers = () => {}) => {
+    const app = page(path, name => answers(name) ?? Promise.reject(new TypeError('Failed to fetch')), storage, { })
+    await settle(); await app.pass(2000); await settle()
+    return app.main.textContent
+  }
+  const home = /Check that you’re on home Wi-Fi\./, away = /Can’t reach Hafa TV\. Check that Tailscale is on\./
+  assert.match(await words('/', new Map()), home)
+  assert.match(await words('/across#synthetic', new Map()), /home Wi-Fi, or that Tailscale is on\./)
+  // The away page remembers which one it is, for the next time it opens without a connection.
+  const kept = new Map()
+  const app = page('/', path => path === '/api/session' ? { ...owner, place: 'away' } : { shown: [], hidden: [] }, kept)
+  await settle()
+  assert.equal(app.main.querySelector('h1').textContent, 'Photos')
+  assert.match(await words('/', kept), away)
+})
+
+test('an invite says which address it works at', async () => {
+  for (const [place, kind, message] of [['home', 'Works on home Wi-Fi', /Open this on the home Wi-Fi/], ['away', 'Works with Tailscale', /Turn on Tailscale and open this/]]) {
+    let invites = [{ ...invitation, id: 'older', place: place === 'home' ? 'away' : 'home' }]
+    const app = page('/devices', path => {
+      if (path === '/api/session') return { ...owner, place }
+      if (path === '/api/invites') {
+        invites = [{ ...invitation, place }, ...invites]
+        return { id: 'invite', secret, expires: invitation.expires, name: null }
+      }
+      return overview({ invites })
+    })
+    await settle()
+    assert.match(app.main.textContent, new RegExp((place === 'home' ? 'Works with Tailscale' : 'Works on home Wi-Fi') + ' · .*\\. Expires'))
+    app.main.querySelectorAll('form')[0].fire('submit')
+    await settle()
+    assert.match(app.main.textContent, new RegExp(kind + '\\.'))
+    const sms = app.main.querySelectorAll('a').find(anchor => anchor.textContent === 'Text message')
+    assert.match(decodeURIComponent(sms.href), message)
+  }
 })
 
 // Devices with people who really change, like on the server.

@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer as createHttpServer } from 'node:http'
 import { request } from 'node:https'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -13,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
 import { hash, token } from './devices.mjs'
 import { readGameIcons } from './game-icons.mjs'
-import { fakeGames, largestState, player } from './games.fixture.mjs'
+import { createFakeGameServer, fakeGames, largestState, player, sendJson } from './games.fixture.mjs'
 import {
   createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES,
   parseGameRefusal, parseGameState
@@ -126,42 +125,6 @@ async function seed(config, { owner, secondOwner, member, member2, now, rights =
     }
   } finally {
     db.close()
-  }
-}
-
-const sendJson = (res, status, value) => {
-  const body = typeof value === 'string' ? value : JSON.stringify(value)
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Connection: 'close' })
-  res.end(body)
-}
-
-// The made-up game server on a Unix socket. A handler may answer in its place, and returns true when it did.
-async function createFakeGameServer(gamesDir, options) {
-  const sockPath = join(gamesDir, 'control.sock')
-  const games = fakeGames(options)
-  const calls = []
-  let handler = null
-  const server = createHttpServer(async (req, res) => {
-    const chunks = []
-    for await (const chunk of req) chunks.push(chunk)
-    const text = Buffer.concat(chunks).toString()
-    const entry = { method: req.method, path: req.url, body: text ? JSON.parse(text) : null }
-    calls.push(entry)
-    if (await handler?.(entry, res)) return
-    if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
-    const { status, body } = games.handle(req.url.slice(1), entry.body)
-    sendJson(res, status, body)
-  })
-  server.listen(sockPath)
-  await once(server, 'listening')
-  chmodSync(sockPath, 0o660)
-  return {
-    sockPath, games, calls,
-    setHandler(next) { handler = next },
-    close() {
-      server.closeAllConnections()
-      return new Promise(resolve => server.close(resolve))
-    }
   }
 }
 
@@ -442,6 +405,7 @@ test('startup config requires both games host and socket directory or neither', 
     { gamesHost: undefined },
     { gamesUid: undefined },
     { gamesHost: 'bad host!' },
+    { gamesHost: 'away.example.test', awayName: 'away.example.test' }, // Phones join at home only.
     { gamesDir: 'relative/path' },
     { gamesUid: -1 },
     { gamesGid: -1 }

@@ -1,6 +1,11 @@
 // A made-up game server for the tests, speaking version 2 of the private socket.
 // A game in it moves on by itself, as a real one does while someone reads a question.
 
+import { once } from 'node:events'
+import { chmodSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import { join } from 'node:path'
+
 const choices = pairs => pairs.map(([value, label]) => ({ value, label }))
 const time = ['time', 'Time', choices([['normal', 'Normal'], ['relaxed', 'More time']])]
 const rounds = ['rounds', 'Rounds', choices([['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']])]
@@ -164,4 +169,40 @@ export function largestState() {
     players: Array.from({ length: 8 }, (_, n) => player(n + 1, { name: four.repeat(12), score: 999_999, place: n + 1 }))
   }
   return state
+}
+
+export const sendJson = (res, status, value) => {
+  const body = typeof value === 'string' ? value : JSON.stringify(value)
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Connection: 'close' })
+  res.end(body)
+}
+
+// The made-up game server on a Unix socket. A handler may answer in its place, and returns true when it did.
+export async function createFakeGameServer(gamesDir, options) {
+  const sockPath = join(gamesDir, 'control.sock')
+  const games = fakeGames(options)
+  const calls = []
+  let handler = null
+  const server = createHttpServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const text = Buffer.concat(chunks).toString()
+    const entry = { method: req.method, path: req.url, body: text ? JSON.parse(text) : null }
+    calls.push(entry)
+    if (await handler?.(entry, res)) return
+    if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
+    const { status, body } = games.handle(req.url.slice(1), entry.body)
+    sendJson(res, status, body)
+  })
+  server.listen(sockPath)
+  await once(server, 'listening')
+  chmodSync(sockPath, 0o660)
+  return {
+    sockPath, games, calls,
+    setHandler(next) { handler = next },
+    close() {
+      server.closeAllConnections()
+      return new Promise(resolve => server.close(resolve))
+    }
+  }
 }

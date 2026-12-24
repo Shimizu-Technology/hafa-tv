@@ -75,6 +75,7 @@ try {
       state: env.HAFA_CONTROL_STATE,
       converterPath: env.HAFA_CONTROL_CONVERTER,
       name: env.HAFA_CONTROL_NAME,
+      awayName: env.HAFA_CONTROL_AWAY_NAME,
       port: Number(env.HAFA_CONTROL_PORT ?? 8755),
       interface: env.HAFA_CONTROL_INTERFACE,
       tlsDirectory: env.HAFA_CONTROL_TLS,

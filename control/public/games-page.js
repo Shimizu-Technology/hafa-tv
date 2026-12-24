@@ -651,6 +651,8 @@ export function gamesScreen({
   guestLink.rel = 'noopener noreferrer'
   const guestLinkWrap = node('div', '', 'games-guest-wrap')
   guestLinkWrap.append(guestLink)
+  // The games have only a home address, so this link and the code on the TV work there.
+  if (viewer.place === 'away') guestLinkWrap.append(node('p', 'Phones join on the home Wi-Fi.', 'details'))
 
   const turnLine = node('p', '', 'games-turn')
   const playersHeading = node('h2', 'Players')
