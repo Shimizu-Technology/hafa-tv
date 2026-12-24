@@ -7,6 +7,7 @@ import { MAX_NOTE_LETTERS, MAX_REPLY_BYTES, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS 
 import { loadModules } from '../../modules.mjs'
 import { DEFAULT_AVATARS } from '../../packs.mjs'
 import { AWAY_MS, createRoom } from '../../room.mjs'
+import { startTable } from '../../table.mjs'
 import { makeKidsPack, mulberry32 } from '../../test-helpers.mjs'
 import * as rules from './rules.mjs'
 
@@ -797,5 +798,30 @@ test('40 seeded games for every player count (2 to 8): always finishes, zero lea
     }
     const pct = totalTurns > 0 ? inBand / totalTurns : 1
     assert.ok(pct >= 0.95, `players=${players}: only ${(pct * 100).toFixed(1)}% of turns in 45-75 s`)
+  }
+})
+
+test('games/table.mjs chaos fuzz across 2 to 8 players: random locks, leaves, joins, skips, and taps always finish cleanly', async () => {
+  const folder = new URL('.', import.meta.url)
+  for (let players = 2; players <= 8; players++) {
+    for (let seed = 1; seed <= 10; seed++) {
+      const t = await startTable({
+        folder,
+        players,
+        seed: players * 100 + seed,
+        little: seed % 2 === 0 ? ['p1'] : [],
+      })
+      t.playRandomly(({ id, pick, chance }) => {
+        const panel = t.phone(id)
+        if (panel && panel.role === 'actor' && panel.phase === 'pick') {
+          const list = panel.guessers || []
+          const guesser = chance(0.25) || list.length === 0 ? 'everyone' : list[pick(list.length)]
+          return ['pick', { guesser }]
+        }
+        return chance(0.3) ? ['pass', {}] : ['got-it', {}]
+      })
+      const finalTv = t.view()
+      assert.equal(finalTv.stage, 'results')
+    }
   }
 })
