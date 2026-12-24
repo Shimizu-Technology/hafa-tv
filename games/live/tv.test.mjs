@@ -5,6 +5,8 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { startFixtureServer } from '../fixture-server.mjs'
+import { SAMPLES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
 import { HOST, startTvServer, until } from './tv-server.mjs'
 
@@ -20,9 +22,10 @@ const STEP = HafaLive.STEP_MS
 function screen({ panel: more } = {}) {
   let time = 1_000
   let next = null
-  const seen = { scenes: [], frames: [], draws: [], broke: [], order: [] }
+  const seen = { scenes: [], frames: [], draws: [], broke: [], behind: [], order: [] }
   const player = HafaLive.createPlayer({
     now: () => time, raf: run => { next = run; return 1 }, cancel: () => { next = null }, broke: error => seen.broke.push(error.message),
+    behind: () => seen.behind.push(time),
   })
   const s = {
     ...seen, player,
@@ -148,13 +151,55 @@ test('a scene in the middle of a round waits its turn, and its numbers come as a
   assert.deepEqual(s.order, ['scene', 0, 2, 'scene', 4, 6])
 })
 
-test('a page nobody looks at for a long time loses nothing that was painted', () => {
+test('a TV that stands still for ten seconds loses nothing that was painted', () => {
   const s = screen()
   s.player.round(1)
   s.player.scene(scene(1, 0))
-  for (let step = 2; step <= 2000; step += 2) { s.wait(2 * STEP); s.player.frame(at(1, step)) }
+  for (let step = 2; step <= 400; step += 2) { s.wait(2 * STEP); s.player.frame(at(1, step)) }
   for (let i = 0; i < 60; i++) s.paint()
-  assert.deepEqual(s.frames, Array.from({ length: 1001 }, (_, i) => 2 * i))
+  assert.deepEqual(s.frames, Array.from({ length: 201 }, (_, i) => 2 * i))
+  assert.deepEqual(s.behind, [])
+})
+
+test('behind by many crowded moments, it goes to the newest one that is due and leaves out what that replaces', () => {
+  for (const started of [true, false]) {
+    const s = screen()
+    s.player.round(1)
+    s.player.scene(scene(1, 0))
+    if (started) s.paint()
+    const before = s.order.length
+    for (let step = 2; step <= 100; step += 2) { s.wait(2 * STEP); s.player.scene(scene(1, step)) }
+    for (let step = 102; step <= 120; step += 2) { s.wait(2 * STEP); s.player.frame(at(1, step)) }
+    s.player.scene(scene(1, 122)) // Its moment hasn't come.
+    s.paint()
+    assert.deepEqual(s.scenes.slice(started ? 1 : 0), [{ floor: 100 }])
+    assert.deepEqual(s.order.slice(before, before + 4), ['scene', 100, 102, 104])
+    for (let i = 0; i < 20; i++) s.paint()
+    assert.deepEqual(s.order.slice(-3), [120, 'scene', 122])
+  }
+})
+
+test('a picture that stands still for too long is given up: it asks for a fresh start, once, and goes on from there', () => {
+  const s = screen()
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  s.paint()
+  let step = 0
+  const more = () => { step += 2; s.wait(2 * STEP); (step % 4 ? s.player.scene : s.player.frame)(step % 4 ? scene(1, step) : at(1, step)) }
+  while (s.behind.length === 0 && step < 10_000) more()
+  const seconds = step / 30
+  assert.ok(seconds > 15 && seconds < 40, `after ${seconds} s`)
+  assert.ok(s.asleep())
+  s.player.frame(at(1, step + 2)) // Still on its way when the page let go of the stream.
+  assert.ok(s.asleep())
+  assert.equal(s.behind.length, 1)
+  const { length } = s.order
+
+  s.player.scene(scene(1, step + 40))
+  s.player.frame(at(1, step + 42))
+  for (let i = 0; i < 20; i++) s.paint()
+  assert.deepEqual(s.order.slice(length), ['scene', step + 40, step + 42])
+  assert.equal(s.behind.length, 1)
 })
 
 test('the label beside the round is right after any key wakes the sound', async () => {
@@ -264,6 +309,41 @@ test('what the TV loads keeps to the old browser\'s language', () => {
   }
 })
 
+const KEEP_STREAMS = `(() => {
+  const Real = EventSource
+  window.streams = []
+  window.EventSource = function (url) { const stream = new Real(url); streams.push(stream); return stream }
+})()`
+const flood = hub => `(() => {
+  const old = streams[streams.length - 1]
+  window.before = streams.length
+  for (let i = 0; i < 2000; i++) old.dispatchEvent(new MessageEvent('frame', { data: JSON.stringify({ r: ${hub.getRoom().getState().stageNumber}, t: 100000 + i, f: [1, [], []] }) }))
+  return old.readyState
+})()`
+
+test('the real TV page of a party that nobody looks at lets go of a live round, and is back when it is seen', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: KEEP_STREAMS })
+  await tv.send('Page.reload')
+  await tv.until('window.streams && streams.length === 1 && streams[0].readyState === 1', 'the stream')
+  const { tokenHash } = server.addBotPlayer({ name: 'One' })
+  assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: server.getRoom().getState().stageNumber }).ok)
+  await tv.until(`document.body.innerText.includes('seconds left')`, 'the round')
+
+  await tv.run(`Object.defineProperty(document, 'hidden', { configurable: true, value: true })`)
+  assert.equal(await tv.run(flood(server.hub)), 2, 'closed')
+  await delay(2_500) // It would have come back after one second.
+  assert.equal(await tv.run('streams.length - before'), 0)
+  await tv.run(`delete document.hidden; void document.dispatchEvent(new Event('visibilitychange'))`)
+  await tv.until('streams.length > before && streams[streams.length - 1].readyState === 1', 'a new stream')
+  await tv.until(`document.body.innerText.includes('seconds left')`, 'the round again')
+})
+
 test('the real TV page plays a live game, keeps signing while painting is slow, and OK turns the sound off', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t, { args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors'] })
   if (!browser) return t.skip('no Chrome here')
@@ -272,6 +352,7 @@ test('the real TV page plays a live game, keeps signing while painting is slow, 
   const { hub, screenOrigin, screenController } = server.games
   const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })
   await until(() => server.said.length > 1, 'the TV page')
+  await tv.run(KEEP_STREAMS)
   server.matched()
   await until(() => hub.getRoom(), 'the room')
   const { code } = hub.getRoom().getState()
@@ -285,6 +366,11 @@ test('the real TV page plays a live game, keeps signing while painting is slow, 
   assert.ok(hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok) // Longer than any computer needs.
   assert.ok(hub.dispatch({ type: 'start-game', tokenHash: token, game: 'dots', stage: hub.getRoom().getState().stageNumber }).ok)
   await tv.until(`document.body.innerText.includes('seconds left')`, 'the round')
+
+  // Far too much at once, and no time to paint any of it. It lets go of the stream and starts again with a new one.
+  assert.equal(await tv.run(flood(hub)), 2, 'closed')
+  await tv.until('streams.length > before && streams[streams.length - 1].readyState === 1', 'a new stream')
+  await tv.until(`document.body.innerText.includes('seconds left')`, 'the round again')
   await tv.run(`(() => {
     const { arc } = CanvasRenderingContext2D.prototype
     window.painted = 0

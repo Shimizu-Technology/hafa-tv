@@ -57,10 +57,11 @@ export function openRound(roomState, seed) {
   // Everything, as the JSON the TV gets. With the numbers of the frame it stands in for, or of one with no changes.
   function scene(frameNumbers = numbers(tick)) {
     const text = JSON.stringify(live.scene(world))
-    if (text === undefined || sizeOf(text) > MAX_SCENE_BYTES) {
-      throw new RangeError(`a live scene is ${sizeOf(text)} bytes, more than ${MAX_SCENE_BYTES}`)
+    const json = wrap(`"f":${frameNumbers},"s":${text}`)
+    if (text === undefined || sizeOf(json) > MAX_SCENE_BYTES) {
+      throw new RangeError(`a live scene is ${sizeOf(json)} bytes with its numbers, and may be ${MAX_SCENE_BYTES}`)
     }
-    return { event: 'scene', json: wrap(`"f":${frameNumbers},"s":${text}`) }
+    return { event: 'scene', json }
   }
 
   // What changed after step `since`. When that's too much for a frame, everything instead: the TV missed a lot, or

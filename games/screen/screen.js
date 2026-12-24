@@ -359,7 +359,8 @@
       broke: function (error) {
         liveError = error
         render()
-      }
+      },
+      behind: function () { options.onLiveBehind() }
     }) : null
 
     function livePanel(panel) {
@@ -1259,7 +1260,8 @@
     cornerQrCode: cornerQrCode,
     endGameBtn: endGameBtn
   }, {
-    onClosedRender: closeEndModal
+    onClosedRender: closeEndModal,
+    onLiveBehind: handleStreamDrop // Also when nobody looks at this page: it opens the stream again when it's seen.
   })
 
   document.addEventListener('mousemove', showControlsTemporarily)

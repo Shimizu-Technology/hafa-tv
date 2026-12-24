@@ -5,7 +5,8 @@
  *   reply()                                    how long the server took to answer lately, in ms, or null
  *
  * One request at a time, the newest thumb only, at most 20 a second, again every 200 ms while held, and at
- * once on letting go. games/live/world.mjs is the other end.
+ * once on letting go. When the phone locks or the page closes, letting go of everything doesn't even wait for the
+ * request that is running. games/live/world.mjs is the other end.
  */
 (function (root) {
   'use strict'
@@ -16,7 +17,7 @@
   const PAD_RADIUS = 60
   const STILL = 0.12
 
-  // post(body) -> Promise of { ok, status }.  aim() -> { connection, round }, or null when there's nobody to tell.
+  // post(body, { keepalive }) -> Promise of { ok, status }.  aim() -> { connection, round }, or null when there's nobody to tell.
   function createThumb({ post, aim, now, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let x = null
     let y = null
@@ -27,7 +28,7 @@
     let changed = false
     let urgent = false
     let failed = false
-    let sending = false
+    let sending = 0 // The number of the request that is running, or 0.
     let lastSentAt = -Infinity
     let timer = null
     let reply = null
@@ -69,13 +70,15 @@
         return
       }
       const sentAt = now()
+      const number = ++n
       lastSentAt = sentAt
-      sending = true
+      sending = number
       changed = false
       urgent = false
-      n += 1
-      post({ connection: target.connection, round: target.round, n, x, y, button }).then(res => {
-        sending = false
+      // Letting go must still arrive when the page closes right after it.
+      post({ connection: target.connection, round: target.round, n, x, y, button }, { keepalive: !held() }).then(res => {
+        if (sending !== number) return // `release` went after it, and the server keeps the higher number.
+        sending = 0
         failed = !res.ok && (res.status === 0 || res.status === 429 || res.status >= 500)
         if (failed) changed = true
         else if (res.ok) reply = reply === null ? now() - sentAt : reply * 0.8 + (now() - sentAt) * 0.2
@@ -104,6 +107,17 @@
         button += 1
         changed = true
         plan()
+      },
+      // Everything at once, now: the page may not get another turn.
+      release() {
+        if (!held() && !changed) return
+        x = null
+        y = null
+        down = false
+        button += button % 2
+        changed = true
+        clearTimer(timer)
+        send()
       },
       // The shell calls this with each new view: a held thumb steers on in the new round at once.
       refresh() {
@@ -205,9 +219,8 @@
     // No scroll, zoom, magnifier or selection while steering.
     on(surface, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
 
-    let releaseButton = () => {}
+    let holder = null // The finger on the button.
     if (button) {
-      let holder = null
       const press = (id, down) => {
         holder = down ? id : null
         button.classList.toggle('is-down', down)
@@ -227,12 +240,14 @@
         press(null, true)
         press(null, false)
       })
-      releaseButton = () => press(null, false)
     }
 
     const everything = () => {
-      letGo(() => true)
-      releaseButton()
+      fingers.clear()
+      holder = null
+      button?.classList.remove('is-down')
+      rest()
+      thumb.release()
     }
     on(window, 'blur pagehide', everything)
     on(document, 'visibilitychange', () => { if (document.hidden) everything() })
@@ -271,8 +286,7 @@
       stop() {
         for (const stop of pads) stop()
         pads = []
-        thumb.press(false)
-        thumb.lift()
+        thumb.release()
       },
     }
   }
