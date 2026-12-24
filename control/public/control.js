@@ -3,10 +3,10 @@ import { awayScreens } from './away.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen } from './games-page.js'
 import { homeScreen } from './home-page.js'
-import { liveCard } from './live.js'
-import { box, button, icon, isVisible, node, panel, segments, sheets, toaster } from './parts.js'
+import { liveCard, liveNews } from './live.js'
+import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
-import { accessChange } from './people.js'
+import { accessChange, accessSummary, roleName } from './people.js'
 import { formatAlbumNameList, photosScreen } from './photos-page.js'
 import { accessLine, can, readAccessLine } from './rights.js'
 import { tvScreen } from './tv-page.js'
@@ -401,7 +401,7 @@ function context(slot, path) {
     setDialogBusy: sheet.setBusy, dialog,
     confirmEmptyTv: (opener, options) => isShown() ? confirmEmptyTvAction(opener, options) : options.onCancel?.(), formatAlbumNames: formatAlbumNameList,
     findControl, focusNearestControl, isVisible, away, reload: load,
-    visit, renderNav, news: () => news, tell, addPhotos
+    visit, renderNav, news: () => ({ ...news, toCheck: photosToCheck() }), tell, addPhotos, openThisPhone
   }
 }
 
@@ -506,12 +506,13 @@ const tabLinks = new Map(tabs.map(({ path, name, picture }) => {
   return [path, { link, count, name }]
 }))
 const sideCard = liveCard({ node, small: true })
+const thisPhone = button('', () => openThisPhone(thisPhone), 'side-me')
 {
   const brand = node('div', '', 'brand')
   brand.append(icon('tv'), node('strong', 'Hafa TV'))
   const links = node('div', '', 'tab-links')
   links.append(...[...tabLinks.values()].map(({ link }) => link))
-  nav.append(brand, links, sideCard.element)
+  nav.append(brand, links, sideCard.element, thisPhone)
 }
 
 function setCount({ link, count, name }, number, words) {
@@ -530,11 +531,16 @@ function renderNav() {
     else link.removeAttribute('aria-current')
   }
   const editing = can(viewer, 'photos')
-  const toCheck = editing ? (news.list?.waiting?.length ?? 0) + (news.review ?? 0) : 0
+  const toCheck = photosToCheck() ?? 0
   const joining = viewer.role === 'owner' ? news.joining ?? 0 : 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
   setCount(tabLinks.get('/devices'), joining, 'waiting to join')
   if (wide?.matches) sideCard.update(news)
+  if (thisPhone.dataset.name !== viewer.name) {
+    thisPhone.dataset.name = viewer.name
+    thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'side-me-name'))
+    thisPhone.setAttribute('aria-label', 'This device, ' + viewer.name)
+  }
   for (const { sections } of opened.values()) {
     if (!sections) continue
     sections.element.hidden = !editing
@@ -544,8 +550,17 @@ function renderNav() {
 
 // What the frame knows about the rest, for the numbers on the tabs, the live picture and Home:
 // `list` is the last answer of /api/photos, `review` how many photos from the library wait, `joining` how many people.
-// `failed` is why there's no newer list. The screens tell what they hear, and the frame asks for what nobody else asks.
+// `failed` is why there's nothing newer for the live picture. The screens tell what they hear, and the frame asks for
+// what nobody else asks.
 let news = {}
+const LIST = '/api/photos'
+
+// Sent photos and photos from the library together. Half of it would be a wrong number, so until both are known
+// there's none (undefined).
+function photosToCheck() {
+  if (!can(viewer, 'photos')) return 0
+  return news.list && news.review !== undefined ? (news.list.waiting?.length ?? 0) + news.review : undefined
+}
 const PULSE_MS = 5000
 const SLOW_BEATS = 6 // Numbers matter less than the picture.
 let pulseTimer
@@ -575,12 +590,17 @@ async function pulse(now = false) {
     } catch (error) {
       if (generation !== screenGeneration || !following) return
       if (error.message === 'access-denied') await accessLost()
-      else if (path === '/api/photos') tell({ failed: error })
+      else if (path === liveNews.path) tell({ failed: error })
+      else if (path === '/api/review' && news.review === undefined) tell({ review: 0 }) // At least the rest counts.
     }
   }
   pulsing = true
   try {
-    await hear('/api/photos', (picture || (slow && can(viewer, 'photos'))) && !showing('/photos') && !showing('/albums'), list => ({ list, failed: null }))
+    const listShows = showing('/photos') || showing('/albums') // They ask for it themselves.
+    const numbers = slow && can(viewer, 'photos')
+    await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST),
+      answer => ({ ...liveNews.hear(answer), failed: null }))
+    await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
     await hear('/api/review', slow && can(viewer, 'photos') && !showing('/photos'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
     await hear('/api/devices', slow && viewer.role === 'owner' && !showing('/devices'), ({ waiting }) => ({ joining: waiting.length }))
@@ -591,7 +611,29 @@ function startPulse() {
   clearInterval(pulseTimer)
   beats = 0
   pulseTimer = setInterval(() => void pulse(), PULSE_MS)
-  if (location.pathname === '/' || wide?.matches) void pulse(true)
+  if (location.pathname === '/' || wide?.matches || can(viewer, 'photos')) void pulse(true)
+}
+
+// Who this browser is for Hafa TV, what they may do, and the way to its other address. On a phone it's behind the
+// initial on Home and also leads to People. In the side column People is a link of its own.
+function openThisPhone(opener) {
+  const title = node('h2', viewer.name ?? 'This phone')
+  title.id = 'dialog-title'
+  const joining = news.joining ?? 0
+  const content = box(title, node('p', roleName(viewer.role) + ' · ' + accessSummary(viewer)))
+  if (viewer.role === 'owner' && !wide?.matches) {
+    content.append(listCard(listRow({
+      picture: 'people', title: 'People and invites', value: joining ? joining + ' waiting' : '',
+      onTap() {
+        sheet.dismiss()
+        visit('/devices')
+      }
+    })))
+  }
+  const cross = away.button()
+  if (cross) content.append(cross)
+  if (viewer.role !== 'owner') content.append(node('p', 'An owner can change this under People.', 'details'))
+  sheet.open(opener, content, { focus: () => focusHeading(title) })
 }
 
 // --- The sheet ---

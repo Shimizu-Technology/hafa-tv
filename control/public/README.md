@@ -61,7 +61,14 @@ What's in the context, besides the parts:
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
 - `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos.
 - `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and Home.
+  `news().toCheck` is the number of photos to check, and `undefined` until it's known whole. Use it, and add up nothing.
+- `openThisPhone(opener)`: the sheet with who this is and what they may do. On a laptop the side column opens it.
 - `readDraft`, `saveDraft`: text that survives a reload.
+
+## The live picture (`live.js`)
+
+`liveCard()` draws it, on Home and in the side column. `liveNews` at the top says which address it comes from and how to
+read the answer. To take it from somewhere else, change only that.
 
 ## The shared parts (`parts.js`)
 
