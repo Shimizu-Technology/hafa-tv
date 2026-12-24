@@ -13962,6 +13962,14 @@ test('a member hears that somebody checks the photos first', async () => {
   assert.equal(toastWords(p), '2 photos sent. Somebody checks them first.')
   assert.equal(p.notice.querySelectorAll('button').length, 0)
   assert.equal(sendingStrip(p).hidden, true)
+
+  // Also when an answer has the photo in it: choosing albums takes the photos right.
+  pickFiles(p, [synthFile('three.jpg')])
+  await settle()
+  p.uploads[2].respond(200, { photo: photo(41) })
+  await settle()
+  assert.equal(toastWords(p), 'Photo added.')
+  assert.equal(p.notice.querySelectorAll('button').length, 0)
 })
 
 test('photos sent straight into an album are filed together, from any page, and a problem keeps its own Try again', async () => {
