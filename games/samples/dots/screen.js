@@ -2,21 +2,33 @@
 (function () {
   'use strict'
   var CELL = 20
-  var COLOURS = ['#ff6b6b', '#4fc3ff', '#ffd13b', '#b79bff', '#4be0c0', '#ff8ac6', '#7be07b', '#ffa552']
+  var FALLBACK_COLOURS = ['#C72646', '#1294F0', '#B58E00', '#7149F5', '#007C70', '#F0489A', '#1FA65E', '#D96B00']
   var ctx
   var g // the picture
   var floor // the painted floor, on a canvas of its own, so a frame only paints what's new
   var words
   var numbers
   var faces
+  var seatColours
   var view
   var step
   var seconds
   var lastNumbers
 
+  function paletteHex(slot) {
+    var list = window.HafaGameScreen && window.HafaGameScreen.PLAYER_COLORS
+    if (list && list[slot] && list[slot].hex) return list[slot].hex
+    return FALLBACK_COLOURS[slot] || FALLBACK_COLOURS[0]
+  }
+
+  function colourForWho(who) {
+    if (seatColours && seatColours[who - 1]) return seatColours[who - 1]
+    return paletteHex(who - 1)
+  }
+
   // The same cells as `paint` in rules.mjs. A radius of 0 is one cell.
   function patch(column, row, radius, who) {
-    floor.fillStyle = COLOURS[who - 1]
+    floor.fillStyle = colourForWho(who)
     for (var r = -radius; r <= radius; r++) {
       var half = Math.floor(Math.sqrt((radius + 0.5) * (radius + 0.5) - r * r))
       floor.fillRect((column - half) * CELL, (row + r) * CELL, (half * 2 + 1) * CELL, CELL)
@@ -44,6 +56,7 @@
     clearFloor()
     g.drawImage(floor.canvas, 0, 0)
     faces = {}
+    seatColours = []
     step = null
     seconds = null
     lastNumbers = 0
@@ -51,9 +64,19 @@
 
   function update(next) {
     view = next
+    var byId = {}
     for (var i = 0; i < view.players.length; i++) {
       var player = view.players[i]
+      byId[player.id] = player
       if (!faces[player.id]) faces[player.id] = ctx.art(player.avatar)
+    }
+    seatColours = []
+    if (view.who) {
+      for (var w = 0; w < view.who.length; w++) {
+        var p = byId[view.who[w]]
+        var slot = p && typeof p.colorSlot === 'number' ? p.colorSlot : w
+        seatColours.push(paletteHex(slot))
+      }
     }
     if (view.step === 'ready') words.textContent = 'Get ready! Paint the floor with your thumb.'
     if (view.step === 'play' && step !== 'play') ctx.sound('go')
@@ -93,7 +116,7 @@
       g.fill()
       g.beginPath()
       g.arc(x, y, 20, 0, Math.PI * 2)
-      g.fillStyle = COLOURS[i]
+      g.fillStyle = colourForWho(i + 1)
       g.fill()
       var face = faces[view.who[i]]
       if (face && face.complete && face.naturalWidth) g.drawImage(face, x - 16, y - 16, 32, 32)

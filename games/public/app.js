@@ -48,8 +48,26 @@
     fake: 'Make up an answer. Fool everyone!',
     imposter: "One of you doesn't know the word.",
     charades: 'Act it out. No talking!',
-    likely: "Who's most likely to\u2026 Point your phone!",
+    likely: "Who's most likely to\u2026 Tap a name!",
   })
+
+  const PLAYER_COLORS = Object.freeze([
+    Object.freeze({ slot: 0, id: 'coral', hex: '#C72646', light: '#FF8096' }),
+    Object.freeze({ slot: 1, id: 'sky', hex: '#1294F0', light: '#7CCBFF' }),
+    Object.freeze({ slot: 2, id: 'marigold', hex: '#B58E00', light: '#FFD13B' }),
+    Object.freeze({ slot: 3, id: 'orchid', hex: '#7149F5', light: '#BBA3FF' }),
+    Object.freeze({ slot: 4, id: 'lagoon', hex: '#007C70', light: '#6BEAD6' }),
+    Object.freeze({ slot: 5, id: 'hibiscus', hex: '#F0489A', light: '#FF99CB' }),
+    Object.freeze({ slot: 6, id: 'mint', hex: '#1FA65E', light: '#7CE8A8' }),
+    Object.freeze({ slot: 7, id: 'amber', hex: '#D96B00', light: '#FFB56B' }),
+  ])
+
+  function playerColorOf(player) {
+    const slot = player && typeof player.colorSlot === 'number' ? player.colorSlot : 0
+    return PLAYER_COLORS[slot] || PLAYER_COLORS[0]
+  }
+
+  const RESULTS_GUARD_MS = 1500
 
   const MESSAGES = Object.freeze({
     full: 'This game is full. 8 can play.',
@@ -689,6 +707,9 @@
     GAME_GROUPS,
     CANONICAL_GROUP_ORDER,
     GAME_GOALS,
+    PLAYER_COLORS,
+    RESULTS_GUARD_MS,
+    playerColorOf,
     MESSAGES,
     avatarLabel,
     artLabel,
@@ -784,6 +805,7 @@
   let timerSync = null
   let rafId = null
   let lastRenderedScreen = null
+  let resultsGuardTimer = null
   let mountedShell = null // { screen, dynamicSlot, nameSlot }
   let mountedAvatarPick = null
   let mountedCrownWall = null
@@ -1661,9 +1683,20 @@
     const bar = el('header', 'player-bar')
     const me = el('div', 'player-bar-me')
     const you = view.you || {}
+    const myColor = playerColorOf(you)
+    bar.setAttribute('data-color-slot', String(myColor.slot))
+
+    const colorPill = el('span', 'player-bar-color')
+    colorPill.setAttribute('aria-hidden', 'true')
+    colorPill.style.backgroundColor = myColor.hex
+    me.appendChild(colorPill)
+
+    const avatarRing = el('span', 'player-bar-avatar-ring')
+    avatarRing.style.borderColor = myColor.light
     const img = makeArtImg(you.avatar, avatarLabel(you.avatar))
     img.className = 'player-bar-avatar'
-    me.appendChild(img)
+    avatarRing.appendChild(img)
+    me.appendChild(avatarRing)
 
     const txt = el('div', 'player-bar-text')
     const nameRow = el('div', 'player-bar-name')
@@ -1865,54 +1898,107 @@
     return wrap
   }
 
-  function makeHowToDrawing(gameId) {
-    const svg = svgEl('svg', { viewBox: '0 0 360 200', class: 'howto-svg', 'aria-hidden': 'true' })
-    svg.appendChild(svgEl('rect', { x: '8', y: '8', width: '344', height: '184', rx: '24', fill: '#122B3E', stroke: '#9FF3DC', 'stroke-width': '4' }))
-    const g = svgEl('g', { stroke: '#1A2332', 'stroke-width': '5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
-    if (gameId === 'splash') {
-      g.appendChild(svgEl('rect', { x: '36', y: '28', width: '288', height: '144', rx: '16', fill: '#FFFDF8' }))
-      g.appendChild(svgEl('circle', { cx: '125', cy: '100', r: '34', fill: '#1294F0', opacity: '0.85', class: 'howto-anim-pop' }))
-      g.appendChild(svgEl('circle', { cx: '220', cy: '98', r: '38', fill: '#C72646', opacity: '0.85', class: 'howto-anim-pop-delay' }))
-      const crab = svgEl('g', { class: 'howto-anim-glide' })
-      crab.appendChild(svgEl('ellipse', { cx: '172', cy: '102', rx: '24', ry: '17', fill: '#C72646' }))
-      g.appendChild(crab)
-    } else if (gameId === 'coconut') {
-      g.appendChild(svgEl('rect', { x: '36', y: '138', width: '288', height: '34', rx: '12', fill: '#F2C58D' }))
-      const coco = svgEl('g', { class: 'howto-anim-drop' })
-      coco.appendChild(svgEl('circle', { cx: '180', cy: '50', r: '16', fill: '#8F4E24' }))
-      coco.appendChild(svgEl('circle', { cx: '242', cy: '40', r: '14', fill: '#FFD13B' }))
-      g.appendChild(coco)
-      const basket = svgEl('g', { class: 'howto-anim-slide' })
-      basket.appendChild(svgEl('path', { d: 'M144 124 L216 124 L206 160 L154 160 Z', fill: '#B58E00' }))
-      g.appendChild(basket)
-    } else if (gameId === 'canoe') {
-      g.appendChild(svgEl('rect', { x: '36', y: '28', width: '288', height: '144', rx: '16', fill: '#1294F0' }))
-      g.appendChild(svgEl('path', { d: 'M56 76 Q95 62 135 76 T215 76 T295 76', fill: 'none', stroke: '#9FF3DC', 'stroke-width': '6', class: 'howto-anim-wave' }))
-      const boat = svgEl('g', { class: 'howto-anim-steer' })
-      boat.appendChild(svgEl('path', { d: 'M98 110 Q142 86 186 110 Q142 134 98 110 Z', fill: '#FFD13B' }))
-      g.appendChild(boat)
-    } else if (gameId === 'sumo') {
-      g.appendChild(svgEl('rect', { x: '36', y: '28', width: '288', height: '144', rx: '16', fill: '#1294F0' }))
-      g.appendChild(svgEl('circle', { cx: '180', cy: '100', r: '58', fill: '#F2C58D' }))
-      g.appendChild(svgEl('circle', { cx: '150', cy: '100', r: '20', fill: '#C72646', class: 'howto-anim-bump-l' }))
-      g.appendChild(svgEl('circle', { cx: '210', cy: '100', r: '20', fill: '#7149F5', class: 'howto-anim-bump-r' }))
-    } else if (gameId === 'photo') {
-      g.appendChild(svgEl('rect', { x: '96', y: '28', width: '168', height: '144', rx: '18', fill: '#FFFDF8' }))
-      g.appendChild(svgEl('rect', { x: '112', y: '44', width: '136', height: '100', rx: '10', fill: '#7CCBFF' }))
-      g.appendChild(svgEl('circle', { cx: '180', cy: '86', r: '22', fill: '#FFD13B' }))
-      g.appendChild(svgEl('rect', { x: '112', y: '44', width: '136', height: '100', rx: '10', fill: '#153348', class: 'howto-anim-clear' }))
-    } else if (gameId === 'year') {
-      g.appendChild(svgEl('rect', { x: '56', y: '118', width: '248', height: '14', rx: '7', fill: '#1B405A' }))
-      g.appendChild(svgEl('circle', { cx: '180', cy: '125', r: '18', fill: '#FFD13B', class: 'howto-anim-slide' }))
-      g.appendChild(svgEl('rect', { x: '124', y: '38', width: '112', height: '56', rx: '12', fill: '#FFFDF8' }))
-    } else {
-      g.appendChild(svgEl('rect', { x: '72', y: '46', width: '82', height: '108', rx: '14', fill: '#FFFDF8', class: 'howto-anim-bob' }))
-      g.appendChild(svgEl('rect', { x: '206', y: '46', width: '82', height: '108', rx: '14', fill: '#9FF3DC', class: 'howto-anim-bob-delay' }))
-      g.appendChild(svgEl('polygon', { points: '113,78 121,98 142,100 126,112 131,132 113,120 95,132 100,112 84,100 105,98', fill: '#FFD13B' }))
-      g.appendChild(svgEl('polygon', { points: '247,78 255,98 276,100 260,112 265,132 247,120 229,132 234,112 218,100 239,98', fill: '#FFD13B' }))
+  function makeHowToDrawing(gameId, iconUrl) {
+    const stage = el('div', 'howto-stage howto-svg')
+    stage.setAttribute('aria-hidden', 'true')
+    stage.setAttribute('data-howto-game', gameId || '')
+
+    const spriteImg = (src, cls) => {
+      const img = document.createElement('img')
+      img.className = cls
+      img.src = src
+      img.alt = ''
+      img.draggable = false
+      return img
     }
-    svg.appendChild(g)
-    return svg
+
+    const mainIconNode = cls => {
+      let src = typeof iconUrl === 'string' && iconUrl ? safeIconSrc(iconUrl) : ''
+      if (!src && gameId && gameId !== 'match' && gameId !== 'draw' && SAFE_KEY_RE.test(gameId)) {
+        src = '/games/' + gameId + '/icon.svg'
+      }
+      if (!src) return makeFallbackGameSvg(gameId, cls)
+      const wrap = el('div', 'howto-main-icon-host')
+      const img = spriteImg(src, cls)
+      img.onerror = () => {
+        if (img.parentNode === wrap) wrap.replaceChild(makeFallbackGameSvg(gameId, cls), img)
+      }
+      wrap.appendChild(img)
+      return wrap
+    }
+
+    if (gameId === 'match') {
+      const pair = el('div', 'howto-scene howto-scene-match')
+      const c1 = el('div', 'howto-match-card howto-anim-bob')
+      c1.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
+      const c2 = el('div', 'howto-match-card is-accent howto-anim-bob-delay')
+      c2.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
+      c2.appendChild(el('span', 'howto-badge-check', '\u2713'))
+      pair.append(c1, c2)
+      stage.appendChild(pair)
+    } else if (gameId === 'draw') {
+      const dScene = el('div', 'howto-scene howto-scene-draw')
+      const pad = el('div', 'howto-draw-pad')
+      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-anim-bob'))
+      const chip = el('div', 'howto-prompt-chip howto-anim-bob-delay')
+      chip.appendChild(spriteImg('/art/crab.svg', 'howto-sprite-sm'))
+      dScene.append(pad, chip)
+      stage.appendChild(dScene)
+    } else if (gameId === 'coconut') {
+      const coScene = el('div', 'howto-scene howto-scene-coconut')
+      const dropRow = el('div', 'howto-drop-row howto-anim-drop')
+      dropRow.append(spriteImg('/art/coconut.svg', 'howto-sprite-md'), spriteImg('/art/coconut.svg', 'howto-sprite-sm'))
+      const catchWrap = el('div', 'howto-anim-slide')
+      catchWrap.appendChild(mainIconNode('howto-hero-icon'))
+      coScene.append(dropRow, catchWrap)
+      stage.appendChild(coScene)
+    } else if (gameId === 'splash') {
+      const spScene = el('div', 'howto-scene howto-scene-splash')
+      spScene.append(
+        el('span', 'howto-splash-dot is-a howto-anim-pop'),
+        el('span', 'howto-splash-dot is-b howto-anim-pop-delay'),
+        el('span', 'howto-splash-dot is-c howto-anim-pop'),
+      )
+      const spIcon = el('div', 'howto-anim-glide')
+      spIcon.appendChild(mainIconNode('howto-hero-icon'))
+      spScene.appendChild(spIcon)
+      stage.appendChild(spScene)
+    } else if (gameId === 'canoe') {
+      const caScene = el('div', 'howto-scene howto-scene-canoe')
+      caScene.appendChild(el('div', 'howto-wave-band howto-anim-wave'))
+      const caIcon = el('div', 'howto-anim-steer')
+      caIcon.appendChild(mainIconNode('howto-hero-icon'))
+      caScene.appendChild(caIcon)
+      stage.appendChild(caScene)
+    } else if (gameId === 'sumo') {
+      const suScene = el('div', 'howto-scene howto-scene-sumo')
+      const ring = el('div', 'howto-sumo-ring')
+      ring.append(
+        spriteImg('/art/crab.svg', 'howto-sprite-md howto-anim-bump-l'),
+        mainIconNode('howto-hero-icon-sm'),
+        spriteImg('/art/crab.svg', 'howto-sprite-md howto-anim-bump-r'),
+      )
+      suScene.appendChild(ring)
+      stage.appendChild(suScene)
+    } else if (gameId === 'imposter' || gameId === 'likely') {
+      const grScene = el('div', 'howto-scene howto-scene-group')
+      grScene.appendChild(mainIconNode('howto-hero-icon-sm howto-anim-bob'))
+      const row = el('div', 'howto-avatar-trio')
+      row.append(
+        spriteImg('/art/avatar-01.svg', 'howto-sprite-md'),
+        spriteImg('/art/avatar-05.svg', 'howto-sprite-md howto-anim-bob-delay'),
+        spriteImg('/art/avatar-08.svg', 'howto-sprite-md'),
+      )
+      grScene.appendChild(row)
+      stage.appendChild(grScene)
+    } else {
+      const defScene = el('div', 'howto-scene')
+      const defIcon = el('div', 'howto-anim-bob')
+      defIcon.appendChild(mainIconNode('howto-hero-icon'))
+      defScene.appendChild(defIcon)
+      stage.appendChild(defScene)
+    }
+    return stage
   }
 
   function makeSwitchRow({ label, sub, checked, pending, ariaLabel, onToggle }) {
@@ -2295,10 +2381,11 @@
       if (!rowRef) {
         const row = el('div', 'manage-row')
         const left = el('div', 'manage-row-left')
+        const colorBar = el('span', 'manage-row-color')
+        colorBar.setAttribute('aria-hidden', 'true')
         const avatarImg = makeArtImg(p.avatar, avatarLabel(p.avatar))
         const nameEl = el('span', 'manage-row-name', '')
-        left.appendChild(avatarImg)
-        left.appendChild(nameEl)
+        left.append(colorBar, avatarImg, nameEl)
 
         const controls = el('div', 'manage-row-controls')
         const sw = el('button', 'little-pill-switch')
@@ -2333,9 +2420,12 @@
 
         row.appendChild(left)
         row.appendChild(controls)
-        rowRef = { row, nameEl, sw, rmBtn }
+        rowRef = { row, colorBar, nameEl, sw, rmBtn }
         wall.playerRowNodes[p.id] = rowRef
       }
+      const pColor = playerColorOf(p)
+      rowRef.row.setAttribute('data-color-slot', String(pColor.slot))
+      rowRef.colorBar.style.backgroundColor = pColor.hex
 
       rowRef.nameEl._baseName = label
       const displayLabel = isMe ? (label + ' (You)') : (p.away ? label + ' (Away)' : label)
@@ -2598,8 +2688,14 @@
     okBtn.hidden = !isHost
     okBtn.disabled = busy
     okBtn.textContent = busy ? 'Starting\u2026' : 'Got it \u2014 let\u2019s play!'
-    if (view.waiting) statusEl.textContent = 'Waiting for everyone to come back.'
-    else statusEl.textContent = isHost ? 'Tap when everyone is ready.' : 'Watch the TV \u2014 starting soon!'
+    if (view.waiting) {
+      const missing = (view.players || [])
+        .filter(p => p && p.connected === false && !p.away)
+        .map(p => p.name || avatarLabel(p.avatar))
+      statusEl.textContent = missing.length > 0
+        ? 'Waiting for everyone to come back. (' + missing.join(', ') + ')'
+        : 'Waiting for everyone to come back.'
+    } else statusEl.textContent = isHost ? 'Tap when everyone is ready.' : 'Watch the TV \u2014 starting soon!'
   }
 
   function renderHowTo(view) {
@@ -2609,7 +2705,9 @@
       shell.appendChild(buildTimerBar())
       const card = el('section', 'center-card howto-phone-card')
       const artWrap = el('div', 'howto-phone-art')
-      artWrap.appendChild(makeHowToDrawing(view.game))
+      const iconUrl = view.icon || (view.setup && view.setup.icon) ||
+        (view.setup && Array.isArray(view.setup.games) && (view.setup.games.find(g => g.id === view.game) || {}).icon) || ''
+      artWrap.appendChild(makeHowToDrawing(view.game, iconUrl))
       const okBtn = el('button', 'btn btn-primary howto-ok-btn')
       okBtn.type = 'button'
       okBtn.addEventListener('click', () => requestHowToContinue(mountedHowTo.stage))
@@ -2636,6 +2734,9 @@
     rootEl.appendChild(buildTimerBar())
     const card = el('section', 'center-card')
     const wrap = el('div', 'hero-animal-wrap')
+    const myColor = playerColorOf(view.you)
+    wrap.setAttribute('data-color-slot', String(myColor.slot))
+    wrap.style.borderColor = myColor.light
     wrap.appendChild(makeArtImg(view.you && view.you.avatar, avatarLabel(view.you && view.you.avatar)))
     card.appendChild(wrap)
     card.appendChild(el('h1', 'screen-title', view.message || MESSAGES.lateJoiner))
@@ -3112,7 +3213,10 @@
     iconWrap.appendChild(makeReplayArrowSvg())
     const replayLabel = el('span', 'kids-hero-label', 'Play again')
     replayBtn.append(iconWrap, replayLabel)
-    replayBtn.addEventListener('click', () => requestStart(mountedPhoneResults.game, mountedPhoneResults.stage))
+    replayBtn.addEventListener('click', () => {
+      if (nowMono() - screenEnteredAt < RESULTS_GUARD_MS) return
+      requestStart(mountedPhoneResults.game, mountedPhoneResults.stage)
+    })
     const anotherBtn = el('button', 'btn btn-secondary results-another-btn', 'Another game')
     anotherBtn.type = 'button'
     anotherBtn.addEventListener('click', () => {
@@ -3173,6 +3277,9 @@
       // Non-winner: keep your own animal/place at top and attribute the winner's highlight clearly beside their animal.
       if (you.avatar) {
         const ownWrap = el('div', 'hero-animal-wrap hero-animal-sm')
+        const ownColor = playerColorOf(you)
+        ownWrap.setAttribute('data-color-slot', String(ownColor.slot))
+        ownWrap.style.borderColor = ownColor.light
         ownWrap.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
         ui.winnerAvatars.appendChild(ownWrap)
       }
@@ -3190,6 +3297,9 @@
     } else {
       for (const w of win.winners.slice(0, 3)) {
         const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
+        const wColor = playerColorOf(w)
+        wrap.setAttribute('data-color-slot', String(wColor.slot))
+        wrap.style.borderColor = wColor.light
         wrap.appendChild(makeArtImg(w.avatar, avatarLabel(w.avatar)))
         ui.winnerAvatars.appendChild(wrap)
       }
@@ -3227,7 +3337,13 @@
     clearNode(ui.standingsList)
     if (Array.isArray(view.standings) && view.standings.length > 0) {
       for (const entry of view.standings) {
+        const entryColor = playerColorOf(entry)
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
+        row.setAttribute('data-color-slot', String(entryColor.slot))
+        const colorBar = el('span', 'mini-standing-color')
+        colorBar.setAttribute('aria-hidden', 'true')
+        colorBar.style.backgroundColor = entryColor.hex
+        row.appendChild(colorBar)
         if (entry.score !== null) {
           row.appendChild(el('span', 'mini-standing-place', entry.place ? '#' + entry.place : ''))
         }
@@ -3249,9 +3365,10 @@
     if (you.isHost) {
       const playedGame = setup.games.find(g => g.id === view.game)
       const startingNow = state.pendingStartStage === view.stageNumber
+      const settling = (nowMono() - screenEnteredAt) < RESULTS_GUARD_MS
       ui.stage = view.stageNumber
       ui.game = playedGame
-      ui.replayBtn.disabled = !playedGame.ok || startingNow
+      ui.replayBtn.disabled = !playedGame.ok || startingNow || settling
       ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : 'Play again'
       let rStatus = ''
       let rErr = false
@@ -3364,12 +3481,25 @@
   function render() {
     const screen = phoneScreenForState(state)
     if (screen !== lastRenderedScreen) {
+      const prevScreen = lastRenderedScreen
       screenEnteredAt = nowMono()
+      if (resultsGuardTimer) {
+        clearTimeout(resultsGuardTimer)
+        resultsGuardTimer = null
+      }
       state.pendingStartStage = null
       state.pendingContinueStage = null
-      state.startFeedback = ''
+      state.startFeedback = (prevScreen === 'how-to' && screen === 'lobby') ? 'Not enough players \u2014 back in the lobby.' : ''
       state.startFeedbackError = false
       if (screen !== 'results') state.resultsChoosingOpen = false
+      if (screen === 'results') {
+        resultsGuardTimer = setTimeout(() => {
+          resultsGuardTimer = null
+          if (mountedPhoneResults && state.view && lastRenderedScreen === 'results') {
+            syncPhoneResults(state.view)
+          }
+        }, RESULTS_GUARD_MS + 20)
+      }
       window.scrollTo(0, 0)
     }
     appEl.setAttribute('data-screen', screen)

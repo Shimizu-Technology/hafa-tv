@@ -118,7 +118,7 @@
   var moved = false
   var held = false
   var pendingEndGame = false
-  var pendingSignal = null
+  var signalQueue = []
   var immediatePulse = false
   var streamKey = null
   var stream = null
@@ -157,12 +157,33 @@
 
   function queueTvSignal(signalName, meta) {
     if (ended || closing || !active || typeof signalName !== 'string' || !signalName) return
-    pendingSignal = {
+    var item = {
       name: signalName,
       kind: meta && typeof meta.kind === 'string' ? meta.kind : null,
       game: meta && typeof meta.game === 'string' ? meta.game : null,
+      key: meta && typeof meta.key === 'string' ? meta.key : null,
       stage: meta && typeof meta.stage === 'number' ? meta.stage : null,
       screen: meta && typeof meta.screen === 'string' ? meta.screen : null
+    }
+    if (item.kind === 'set' && item.game && item.key) {
+      for (var i = signalQueue.length - 1; i >= 0; i--) {
+        if (signalQueue[i].kind === 'set' && signalQueue[i].game === item.game && signalQueue[i].key === item.key) {
+          signalQueue.splice(i, 1)
+        }
+      }
+      signalQueue.push(item)
+    } else if (item.kind === 'choose') {
+      for (var j = signalQueue.length - 1; j >= 0; j--) {
+        if (signalQueue[j].kind === 'choose') signalQueue.splice(j, 1)
+      }
+      signalQueue.push(item)
+    } else if (item.kind === 'start' || item.kind === 'continue') {
+      for (var k = signalQueue.length - 1; k >= 0; k--) {
+        if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
+      }
+      signalQueue.push(item)
+    } else {
+      signalQueue.push(item)
     }
     if (!sending) {
       flushPendingSignal()
@@ -170,22 +191,26 @@
   }
 
   function flushPendingSignal() {
-    if (!pendingSignal || ended || closing || !active || sending) return false
-    var next = pendingSignal
-    pendingSignal = null
-    // Never send a queued TV signal after the screen, stage, or chosen game has already changed.
-    var curView = renderer.getView()
-    var curScreen = renderer.getScreen()
-    if (!shouldSendQueuedSignal(next, curView, curScreen)) {
-      if (renderer.clearPending) renderer.clearPending()
-      return false
+    if (signalQueue.length === 0 || ended || closing || !active || sending) return false
+    var curView = renderer.getView ? renderer.getView() : null
+    var curScreen = renderer.getScreen ? renderer.getScreen() : null
+    var dropped = false
+    while (signalQueue.length > 0) {
+      var next = signalQueue.shift()
+      // Never send a queued TV signal after the screen, stage, or chosen game has already changed.
+      if (!shouldSendQueuedSignal(next, curView, curScreen)) {
+        dropped = true
+        continue
+      }
+      if (pulseTimer) {
+        clearTimeout(pulseTimer)
+        pulseTimer = null
+      }
+      sendSigned(next.name)
+      return true
     }
-    if (pulseTimer) {
-      clearTimeout(pulseTimer)
-      pulseTimer = null
-    }
-    sendSigned(next.name)
-    return true
+    if (dropped && renderer.clearPending) renderer.clearPending()
+    return false
   }
 
   var renderer = root.HafaGameScreen.createScreenRenderer({
@@ -238,7 +263,7 @@
     ended = true
     closing = true
     pendingEndGame = false
-    pendingSignal = null
+    signalQueue.length = 0
     immediatePulse = false
     pair = null
     session = null

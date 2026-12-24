@@ -225,10 +225,30 @@ body.playing-locked .phone-root {
   min-width: 0;
 }
 
+.player-bar-color {
+  width: 6px;
+  height: 30px;
+  border-radius: 999px;
+  flex: 0 0 6px;
+  display: block;
+}
+
+.player-bar-avatar-ring {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 2.5px solid var(--accent);
+  background: rgba(8, 19, 28, 0.72);
+  padding: 2px;
+  flex: 0 0 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .player-bar-avatar {
-  width: 38px;
-  height: 38px;
-  flex: 0 0 auto;
+  width: 100%;
+  height: 100%;
   display: block;
 }
 
@@ -510,6 +530,28 @@ body.playing-locked .phone-root {
   transform: scale(0.97);
 }
 
+.kids-hero-btn:disabled {
+  background: #1a2d3a;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: var(--ink-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.kids-hero-btn:disabled .kids-hero-label {
+  color: var(--ink-muted);
+}
+
+.kids-hero-btn:disabled .kids-hero-art {
+  opacity: 0.55;
+}
+
+.kids-hero-btn:disabled .kids-hero-play {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--ink-muted);
+}
+
 .kids-hero-art {
   width: 74px;
   height: 74px;
@@ -698,6 +740,14 @@ body.playing-locked .phone-root {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.manage-row-color {
+  width: 6px;
+  height: 26px;
+  border-radius: 999px;
+  flex: 0 0 6px;
+  display: block;
 }
 
 .manage-row-left img {
@@ -1122,6 +1172,14 @@ body.playing-locked .phone-root {
   flex: 0 0 auto;
 }
 
+.mini-standing-color {
+  width: 6px;
+  height: 26px;
+  border-radius: 999px;
+  flex: 0 0 6px;
+  display: block;
+}
+
 .mini-standing-who {
   flex: 1;
   min-width: 0;
@@ -1422,13 +1480,15 @@ body.playing-locked .phone-root {
   color: #ffb0b0;
 }
 
-/* Always at the bottom of the screen, above the end of the wall. */
+/* Always at the bottom of the screen, above the end of the wall, with its own opaque background for status text. */
 .start-dock {
   position: sticky;
   bottom: 0;
   z-index: 5;
-  padding: 4px 0 calc(10px + env(safe-area-inset-bottom, 0px));
-  background: linear-gradient(to bottom, transparent, var(--bg-deep) 20px);
+  padding: 6px 0 calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-deep);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 -10px 24px rgba(8, 19, 28, 0.92);
 }
 
 .start-dock-row {
@@ -1872,7 +1932,198 @@ body.playing-locked .phone-root {
 
 .howto-phone-art {
   width: 100%;
-  max-width: 280px;
+  max-width: 320px;
+}
+
+.howto-stage {
+  position: relative;
+  width: 100%;
+  height: 184px;
+  border-radius: 20px;
+  background: #102739;
+  border: 3px solid #9ff3dc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.howto-scene {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.howto-scene-coconut,
+.howto-scene-group {
+  flex-direction: column;
+}
+
+.howto-main-icon-host {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.howto-hero-icon {
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  display: block;
+}
+
+.howto-hero-icon-sm {
+  width: 78px;
+  height: 78px;
+  object-fit: contain;
+  display: block;
+}
+
+.howto-sprite-lg {
+  width: 68px;
+  height: 68px;
+  object-fit: contain;
+  display: block;
+}
+
+.howto-sprite-md {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  display: block;
+}
+
+.howto-sprite-sm {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  display: block;
+}
+
+.howto-match-card {
+  position: relative;
+  width: 96px;
+  height: 120px;
+  margin: 0 8px;
+  border-radius: 14px;
+  background: #fffdf8;
+  border: 3px solid #1a2332;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.howto-match-card.is-accent {
+  background: #9ff3dc;
+}
+
+.howto-badge-check {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #1fa65e;
+  border: 3px solid #1a2332;
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 900;
+  line-height: 24px;
+  text-align: center;
+}
+
+.howto-draw-pad {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.howto-prompt-chip {
+  margin-left: 10px;
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  background: #fffdf8;
+  border: 3px solid #ffd13b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.howto-drop-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.howto-scene-splash {
+  background: #122c40;
+}
+
+.howto-splash-dot {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.howto-splash-dot.is-a {
+  width: 72px;
+  height: 72px;
+  left: 12%;
+  top: 16%;
+  background: rgba(18, 148, 240, 0.72);
+}
+
+.howto-splash-dot.is-b {
+  width: 84px;
+  height: 84px;
+  right: 10%;
+  bottom: 12%;
+  background: rgba(199, 38, 70, 0.72);
+}
+
+.howto-splash-dot.is-c {
+  width: 60px;
+  height: 60px;
+  left: 26%;
+  bottom: 14%;
+  background: rgba(255, 209, 59, 0.65);
+}
+
+.howto-scene-canoe {
+  background: #0d4b7a;
+}
+
+.howto-wave-band {
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  bottom: 16px;
+  height: 16px;
+  border-top: 6px solid rgba(159, 243, 220, 0.75);
+  border-radius: 50%;
+}
+
+.howto-sumo-ring {
+  width: 210px;
+  height: 140px;
+  border-radius: 70px;
+  background: rgba(242, 197, 141, 0.22);
+  border: 4px solid #ffd13b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.howto-avatar-trio {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
 }
 
 .howto-svg {

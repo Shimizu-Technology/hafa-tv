@@ -219,12 +219,24 @@ test('a double tap keeps the how-to, the results have one big button at a time, 
   await crown.until(onScreen('panel'))
   assert.equal((await sent(crown, 'continue')).length, 1)
 
-  // The results: one big button at a time.
+  // The results: one big button at a time, and Play again ignores immediate taps for 1.5 s so results can't vanish.
   endGame()
   await crown.until(onScreen('results'))
   await guest.until(`${says('Next game: Color Splash')} && ${says('Lion is choosing')}`)
+  // Each phone shows its own player colour (slot 0 vs slot 1) on the header ring and results card!
+  assert.equal(await crown.run(`document.querySelector('.player-bar').getAttribute('data-color-slot')`), '0')
+  assert.equal(await guest.run(`document.querySelector('.player-bar').getAttribute('data-color-slot')`), '1')
+  assert.notEqual(
+    await crown.run(`getComputedStyle(document.querySelector('.hero-animal-wrap')).borderColor`),
+    await guest.run(`getComputedStyle(document.querySelector('.hero-animal-wrap')).borderColor`),
+    'crown and guest results avatar rings must show their own distinct player colours',
+  )
   const big = `[...document.querySelectorAll('.kids-hero-btn')].filter(btn => btn.offsetParent).map(btn => btn.textContent)`
   assert.deepEqual(await crown.run(big), ['Play again'])
+  assert.equal(await crown.run(`${REPLAY}.disabled`), true, 'Play again settles for 1.5 s after results appear')
+  await tap(crown, REPLAY)
+  assert.equal(room().status, 'results', 'immediate tap on Play again keeps results on screen')
+  await crown.until(`!${REPLAY}.disabled`, 'Play again enables after 1.5 s guard')
   await tap(crown, REPLAY)
   await crown.until(onScreen('panel')) // No how-to for the same game.
   endGame()
