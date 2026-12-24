@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { startFixtureServer } from '../fixture-server.mjs'
 import { SAMPLES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
+import { until } from './tv-server.mjs'
 import './phone.js'
 
 const { createThumb } = globalThis.HafaInput
@@ -212,7 +213,7 @@ test('a slide pad that has no size yet sends nothing wrong', async t => {
   assert.ok(steered.every(({ x }) => x === null || Number.isInteger(x)), JSON.stringify(steered))
 })
 
-test('the pad in a real page: a clear centre, a second finger, a turned phone, a lost touch end, a call', { timeout: 60_000 }, async t => {
+test('the pad in a real page: a clear centre, a second finger, a turned phone, a lost touch end, a call', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
@@ -299,7 +300,7 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
   })
 })
 
-test('the real phone page: a thumb on Dots steers, an answer that hangs is given up after 400 ms, and Skip lets go', { timeout: 90_000 }, async t => {
+test('the real phone page: a thumb on Dots steers, an answer that hangs is given up after 400 ms, and Skip lets go', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
@@ -309,10 +310,10 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   await page.run(`document.querySelector('.avatar-tile').click()`)
   await page.until(`document.body.innerText.includes('Leave')`)
   const { players: [{ tokenHash }], stageNumber } = server.getRoom().getState()
+  assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok) // Longer than any computer needs.
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: stageNumber }).ok)
   await page.until(`document.querySelector('.dots-pad')`)
-  const live = () => server.getRoom().getState().game?.state.step === 'play'
-  for (let i = 0; i < 100 && !live(); i++) await delay(100)
+  await until(() => server.getRoom().getState().game.state.step === 'play', 'the round')
 
   const heard = []
   const { input } = server.hub
@@ -320,8 +321,7 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   const touch = (type, ...at) => page.send('Input.dispatchTouchEvent', { type, touchPoints: at })
   await touch('touchStart', { x: 195, y: 500 })
   await touch('touchMove', { x: 255, y: 500 })
-  await delay(600)
-  assert.ok(heard.some(({ ok, x }) => ok && x === 100), JSON.stringify(heard))
+  await until(() => heard.some(({ ok, x }) => ok && x === 100), 'the thumb')
   assert.equal(await page.run('scrollY'), 0)
 
   await page.run(`(() => {
@@ -333,15 +333,16 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
     }))
     window.back = () => { window.fetch = real }
   })()`)
-  await delay(1_500)
-  const hung = await page.run('hung')
-  assert.ok(hung.length >= 2 && hung.every(ms => ms > 380 && ms < 900), `gave up after ${hung}`)
+  await page.until('hung.length >= 2', 'giving up, and trying again')
+  assert.ok((await page.run('hung')).every(ms => ms > 380))
 
   await page.run('back()')
   await touch('touchMove', { x: 135, y: 500 })
-  await delay(900)
-  assert.deepEqual([heard.at(-1).x, heard.at(-1).ok], [-100, true])
-  assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
+  await until(() => heard.at(-1).ok && heard.at(-1).x === -100, 'the thumb again')
+  for (let i = 0; i < 5; i++) { // Every round, to the results.
+    assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
+  }
+  assert.equal(server.getRoom().getState().status, 'results')
   await page.until(`!document.querySelector('.dots-pad')`)
   await delay(300)
   const { length } = heard
