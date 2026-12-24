@@ -2,7 +2,7 @@ import Foundation
 import HafaTVPairing
 
 enum Screen: String, Codable {
-    case off, otherInput, home, native, launcher, jellyfin, web, unknown, unreachable
+    case off, otherInput, home, native, launcher, jellyfin, game, web, unknown, unreachable
     /// Vizio Home in its power-on state: the recorded Home slot with a different
     /// MESSAGE. The TV accepts launches here without switching, so the daemon
     /// reopens the recorded Home first and never counts this as a launch attempt.
@@ -117,7 +117,7 @@ struct Watcher {
         guard !repair, !paused else { since = nil; waking = false; return false }
         guard screen == .home else {
             since = nil
-            if screen == .web || screen == .launcher { waking = false }
+            if screen == .web || screen == .launcher || screen == .game { waking = false }
             return false
         }
         since = since ?? now
@@ -159,7 +159,7 @@ struct RecordedHome: Codable, PrivateValue {
 }
 
 func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: VizioAppIdentifier?,
-              launcher: String, jellyfin: String) -> Screen {
+              launcher: String, jellyfin: String, games: String? = nil) -> Screen {
     switch panel {
     case .off: return .off
     case .otherInput: return .otherInput
@@ -167,6 +167,7 @@ func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: 
         if registry.runtime.contains(where: { $0.slot == id.slot }) {
             if id.message == launcher { return .launcher }
             if id.message == jellyfin { return .jellyfin }
+            if let games, id.message == games { return .game }
             return id.message == nil ? .web : .unknown
         }
         if registry.mappings.values.contains(where: { $0.readback.contains(id) }) { return .native }

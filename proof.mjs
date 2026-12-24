@@ -31,13 +31,17 @@ export function gridHandler(host, tv, page, report, {
   jellyfinLocal, combinedTrial = false, nativeTrial = false,
   comesBack = false, photos, published, nowStatus, icons, clock, wallClock,
   manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
-  schedule = setTimeout, cancel = clearTimeout
+  schedule = setTimeout, cancel = clearTimeout,
+  gamesHost
 } = {}) {
   if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
     throw Error('Combined grid requires a local frontend')
   }
   if (typeof nativeTrial !== 'boolean' || (nativeTrial && jellyfinLocal !== undefined)) {
     throw Error('Native-only grid cannot use a local frontend')
+  }
+  if (gamesHost !== undefined && (!launcherName(gamesHost) || gamesHost === host.replace(/:8754$/, ''))) {
+    throw Error('Expected a valid distinct games host')
   }
   const grid = new Map(files)
   if (nativeTrial) {
@@ -57,11 +61,18 @@ export function gridHandler(host, tv, page, report, {
   if (comesBack) {
     grid.set('/', grid.get('/').replace('<main id="proof-trial"', '<main id="proof-trial" data-comes-back="true"'))
   }
+  if (gamesHost !== undefined) {
+    grid.set('/', grid.get('/')
+      .replace('<main id="proof-trial"', `<main id="proof-trial" data-games-host="${gamesHost}"`)
+      .replace('<nav aria-label="Favorites">',
+        '<button id="games" type="button" aria-disabled="true" data-unavailable="true">Games</button>\n<nav aria-label="Favorites">'))
+  }
   grid.set('/', grid.get('/').replace('Navigation test only. Use the arrows to move and OK to check a tile.',
     'Checking the TV connection…'))
   grid.set('/proof.cjs', asset('grid.cjs'))
   return serveProof(host, tv, page, report, grid, photos, clock, icons, {
-    published, nowStatus, wallClock, manifestTimeoutMs, photoTimeoutMs, schedule, cancel
+    published, nowStatus, wallClock, manifestTimeoutMs, photoTimeoutMs, schedule, cancel,
+    gamesEnabled: gamesHost !== undefined
   })
 }
 
@@ -133,7 +144,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   {
     published, nowStatus, wallClock = () => Date.now(),
     manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
-    schedule = setTimeout, cancel = clearTimeout
+    schedule = setTimeout, cancel = clearTimeout,
+    gamesEnabled = false
   } = {}) {
   const pictures = published ? new Map() : (photos?.assets ?? new Map())
   const limitManifest = published ? createReadLimiter(manifestTimeoutMs, schedule, cancel) : null
@@ -339,7 +351,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       // result, so access closes before the choice is processed, including any storage wait.
       ownedGrant = grant && req.headers['x-hafa-photos'] === grant.token ? grant : null
       const event = req.url === '/event' ? packet?.[0] : null
-      const heartbeat = event === 'pulse' || event === 'move'
+      const heartbeat = event === 'pulse' || event === 'move' || (gamesEnabled && event === 'Games')
       const choice = req.url === '/event' && !heartbeat && event !== 'focus'
       if (choice && ownedGrant) retireGrant(ownedGrant, true)
       const epoch = photoEpoch
@@ -349,9 +361,12 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       const release = (value, dispatch) => {
         if (!writable()) { disconnected(); return false }
         if (!dispatch()) return false
+        if (ownedGrant) retireGrant(ownedGrant, true)
         released = true
         res.end(JSON.stringify(value))
-        report('Jellyfin handoff authorized. Awaiting local confirmation.')
+        report(value?.state === 'gameHandoff'
+          ? 'Game handoff authorized.'
+          : 'Jellyfin handoff authorized. Awaiting local confirmation.')
         return true
       }
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)

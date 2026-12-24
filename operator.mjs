@@ -45,7 +45,7 @@ function wire(revision, snap) {
   return JSON.stringify({ revision, ...snap }) + '\n'
 }
 
-export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
+export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet, onControlLine = null }) {
   let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
   let grant = null, requireClear = false
   let homeRevision = null, lastLine = null
@@ -130,6 +130,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
 
   function receive(text) {
     if (closing) return
+    if (onControlLine && onControlLine(text)) return
     const message = parse(text)
     if (!message) return close(1)
     // The Mac may stop before reading the grant. Bind its terminal proof to

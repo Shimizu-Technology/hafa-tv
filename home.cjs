@@ -561,8 +561,9 @@
         wakingTimer = setTimeout(letGo, 100)
       },
       // A choice is under way. It ends with the page, so the tiles stay from here on.
-      hold: function () {
-        choosing = true
+      // Only a game that didn't open gives the page back, with `false`.
+      hold: function (on) {
+        choosing = on !== false
         awake()
       },
       end: stop
@@ -570,14 +571,16 @@
   }
 
   var tiles = document.querySelectorAll('nav button')
+  var gamesBtn = document.getElementById('games')
   var status = document.getElementById('status')
   var current = 0
+  var onGames = false
   var held = false
   var keys = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13 }
   var shortcut = !!document.getElementById('jellyfin-trial')
   var opening = false
   function select() {
-    if (opening) return
+    if (opening || onGames) return
     if (shortcut && current === 0) {
       opening = true
       status.textContent = 'Opening Jellyfin…'
@@ -597,6 +600,7 @@
     tile.setAttribute('aria-disabled', shortcut && index === 0 ? 'false' : 'true')
     tile.onfocus = function () {
       if (opening) return
+      onGames = false
       current = index
       if (document.getElementById('proof-trial')) return
       if (shortcut) {
@@ -608,6 +612,12 @@
     tile.onclick = function () { if (!opening) { tile.focus(); select() } }
   }
   for (var i = 0; i < tiles.length; i++) bind(tiles[i], i)
+  if (gamesBtn) {
+    gamesBtn.onfocus = function () {
+      if (opening) return
+      onGames = true
+    }
+  }
   document.addEventListener('keydown', function (event) {
     var code = event.keyCode || keys[event.key]
     if (code === 13) {
@@ -617,7 +627,15 @@
     } else if (code >= 37 && code <= 40) {
       event.preventDefault()
       if (opening) return
-      if (code === 37 || code === 39) tiles[move(current, code)].focus()
+      if (code === 38 && gamesBtn && !onGames) {
+        onGames = true
+        gamesBtn.focus()
+      } else if (code === 40 && onGames) {
+        onGames = false
+        tiles[current].focus()
+      } else if (!onGames && (code === 37 || code === 39)) {
+        tiles[move(current, code)].focus()
+      }
     }
   })
   document.addEventListener('keyup', function (event) {

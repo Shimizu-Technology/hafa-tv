@@ -5,7 +5,8 @@ import { favorites, recoveryTiles, currentKey, baselineKey } from './destination
 import { recovery } from './recovery.mjs'
 
 export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
-  supervisedLaunch = false, unattended = false, onSimulatedSelection = null }) {
+  supervisedLaunch = false, unattended = false, onSimulatedSelection = null, games = null }) {
+  if (games !== null && !unattended) throw Error('Games require unattended mode')
   const registry = favorites(mappings, observedFirmware)
   const tiles = Object.freeze(registry.tiles.map(({ name, enabled, reason }) =>
     Object.freeze({ name, enabled, reason })))
@@ -42,7 +43,9 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   }
 
   function dispatchOpening(id) {
-    const proof = choiceTrial(origin, now, enabled, unattended)
+    const proof = games
+      ? choiceTrial(origin, now, enabled, unattended, ['Games'])
+      : choiceTrial(origin, now, enabled, unattended)
     if (!state.dispatch(id)) return false
     current = { id, proof }
     return true
@@ -59,20 +62,65 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     begin() {
       tick()
       const start = current?.proof.begin()
-      return start ? { ...start, tiles } : null
+      if (!start) return null
+      return games ? { ...start, tiles, gamesDestination: games.destination } : { ...start, tiles }
     },
     comparison() {
       tick()
       return current?.proof.comparison() ?? null
     },
-    async submit(packet) {
+    async submit(packet, signal, release) {
       tick()
       const source = current
+      const wasActive = Boolean(source && state.status().session === source.id)
       const reply = source?.proof.submit(packet)
       if (!reply) return null
       const event = packet[0]
-      if (event === 'move') state.input(source.id)
-      if (reply.state !== 'simulated') return reply
+      if (event === 'move' || (games && event === 'Games')) state.input(source.id)
+      if (games && wasActive && (reply.state === 'active' || reply.state === 'simulated') && games.hasOffer()) {
+        const token = games.claimOffer()
+        const isChoice = reply.state === 'simulated'
+        if (isChoice) current = null
+        const askedAt = now()
+        const stillHere = () => !signal?.aborted && state.status().session === source.id && (isChoice || current === source)
+        let gotAt = askedAt
+        const withinWindow = () => {
+          const t = now()
+          return t >= askedAt && t >= gotAt && t - askedAt < 3000 && t - gotAt < 1000
+        }
+        const mayMove = () => stillHere() && withinWindow() && games.stillOffered(token)
+        const sendHandoff = () => {
+          if (!mayMove()) return false
+          if (current === source) {
+            source.proof.stop()
+            current = null
+          }
+          state.pageLost(source.id)
+          games.markReleased(token)
+          return true
+        }
+        let ok = false
+        if (stillHere() && typeof release === 'function') {
+          ok = await games.requestReading(token, signal)
+          gotAt = now()
+        }
+        if (ok && mayMove() && release({ state: 'gameHandoff', destination: games.destination }, sendHandoff)) return null
+        games.onNotTaken(token)
+        if (!isChoice) return { ...reply, games: games.state() }
+        // The choice can't be made again: its page has already signed it. So it goes on as if there had
+        // been no game, unless the page went away meanwhile.
+        if (!stillHere()) {
+          state.pageLost(source.id)
+          return null
+        }
+      }
+      if (games && wasActive && event === 'Games' && reply.state === 'active') {
+        games.onAsked()
+        return { ...reply, games: games.state() }
+      }
+      if (reply.state !== 'simulated') {
+        return games && reply.state === 'active' ? { ...reply, games: games.state() } : reply
+      }
       // Retire before yielding. Duplicate OK and stale pages can never enqueue another choice.
       current = null
       if (unattended && event === 'Vizio Home') {

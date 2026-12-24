@@ -23,7 +23,7 @@ const OPERATOR_BYTE = 0x4f
 const LF = 0x0a
 const ASCII_LINE = /^[\x20-\x7e]+$/
 
-export function parseInboundFrame(frame, { expectReady = false } = {}) {
+export function parseInboundFrame(frame, { expectReady = false, allowOperatorLine = null } = {}) {
   const buf = Buffer.isBuffer(frame)
     ? frame
     : typeof frame === 'string'
@@ -63,7 +63,12 @@ export function parseInboundFrame(frame, { expectReady = false } = {}) {
   }
 
   const parsed = parseOperator(payload)
-  if (!parsed) return { ok: false, reason: 'malformed' }
+  if (!parsed) {
+    if (allowOperatorLine && allowOperatorLine(payload)) {
+      return { ok: true, channel, payload, parsed: null }
+    }
+    return { ok: false, reason: 'malformed' }
+  }
   return { ok: true, channel, payload, parsed }
 }
 
@@ -80,7 +85,7 @@ export function formatOutboundFrame(channel, payload) {
   return Buffer.from(channel + text + '\n', 'latin1')
 }
 
-export function createDuplexPipe({ input, output }) {
+export function createDuplexPipe({ input, output, allowOperatorLine = null }) {
   if (!input || !output) throw Error('Duplex input and output streams required')
 
   const nativeIn = new PassThrough()
@@ -182,7 +187,7 @@ export function createDuplexPipe({ input, output }) {
       const frame = inBuffer.subarray(0, lf)
       inBuffer = inBuffer.subarray(lf + 1)
 
-      const parsed = parseInboundFrame(frame, { expectReady: !sawReady })
+      const parsed = parseInboundFrame(frame, { expectReady: !sawReady, allowOperatorLine })
       if (!parsed.ok) return fail(parsed.reason)
 
       if (!sawReady) sawReady = true

@@ -84,11 +84,20 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .caption{position:absolute;z-index:2;left:5vw;right:5vw;top:93.33vh;height:6.67vh;line-height:1.35;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
 #focused:not(:empty){margin-right:.73vw}
 #status{display:inline;margin:0;color:#d3dde3}
+#games{position:absolute;right:5vw;bottom:25.56vh;width:auto;height:auto;padding:.95vw 1.85vw;border-radius:1.25vw;font-size:1.6vw;font-weight:700;line-height:1.2;letter-spacing:.01em;background:rgba(15,40,58,.88);color:#9ff3dc;box-shadow:0 .52vw 1.35vw rgba(0,0,0,.4),inset 0 0 0 .1vw rgba(159,243,220,.35)}
+#games:focus{transform:scale(1.08);z-index:1;background:#143a52;color:#fff;box-shadow:0 0 0 .26vw #fff,0 1.04vw 2.29vw rgba(0,0,0,.55)}
+#games[data-unavailable="true"]{opacity:.42;color:rgba(255,255,255,.72)}
+.ended #games{display:none}
+.resting #games{opacity:0;transition:opacity 1.5s ease}
+.reconnecting #games{opacity:.45;transform:none;transition:none;box-shadow:none}
 @media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest{transition:none}}
+@media(prefers-reduced-motion:reduce){#games:focus{transform:none}.resting #games{transition:none}}
 @media(max-aspect-ratio:4/3){
   .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
   #message{top:18vh;max-width:90vw;padding:1.2vw 1.8vw;border-radius:1.8vw;font-size:2.6vw}
   time{font-size:13vw}.date{font-size:3.2vw}.clock{bottom:calc(13vh + 12vw)}
+  #games{bottom:calc(13vh + 12vw);padding:1.6vw 3vw;border-radius:2vw;font-size:3vw}
+  #games:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
   nav{bottom:10vh}button{width:11.4vw;height:11.4vw;border-radius:2.5vw}button+button{margin-left:1.7vw}
   button:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
   .art{font-size:5.5vw}.disney .art:before,.hulu .art:before{font-size:3.7vw}.netflix .art:before{font-size:5.7vw}

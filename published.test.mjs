@@ -1205,7 +1205,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
 
 // --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
 
-function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice = null, published = true, comesBack = false, random = () => 0 } = {}) {
+function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice = null, published = true, comesBack = false, games = false, random = () => 0 } = {}) {
   const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   const origin = 'https://tv.example.test:8754'
@@ -1220,8 +1220,14 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
   }
   const rootAttrs = {
     ...(published ? { 'data-published-photos': 'true' } : {}),
-    ...(comesBack ? { 'data-comes-back': 'true' } : {})
+    ...(comesBack ? { 'data-comes-back': 'true' } : {}),
+    ...(games ? { 'data-jellyfin-local': '10.0.0.10', 'data-combined-trial': 'true', 'data-games-host': 'games.example.test' } : {})
   }
+  const trial = games ? {
+    combinedTrial: true, unattended: true, jellyfinDestination: 'http://10.0.0.10:8753/web/index.html',
+    gamesDestination: 'https://games.example.test:8757/'
+  } : {}
+  const navigation = []
   const elements = {
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
     'rest-clock': {}, 'rest-date': {}, date: {},
@@ -1233,12 +1239,14 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     if (capture) list.unshift(fn)
     else list.push(fn)
   }
-  const buttons = names.map(name => ({
+  const button = name => ({
     textContent: name,
     setAttribute(k, v) { this[k] = v },
     addEventListener(k, fn) { this[k + 'Listener'] = fn },
     focus() { document.activeElement = this; this.onfocus(); this.focusListener?.() }
-  }))
+  })
+  const buttons = names.map(button)
+  if (games) elements.games = button('Games')
   const document = {
     hidden: false, body: { className: '' },
     addEventListener: on,
@@ -1261,7 +1269,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     try {
       const body = JSON.parse(options.body)
       if (path === '/begin') {
-        return { ok: true, headers: { get: () => null }, json: async () => ({ id, challenge, tiles }) }
+        return { ok: true, headers: { get: () => null }, json: async () => ({ id, challenge, tiles, ...trial }) }
       }
       const [event, pub] = body
       if (event === 'focus') pubKey = pub
@@ -1292,7 +1300,8 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
         },
         json: async () => ({
           state: 'active', challenge,
-          ...(plan.home !== undefined ? { home: plan.home } : {})
+          ...(plan.home !== undefined ? { home: plan.home } : {}),
+          ...(games ? { games: plan.games ?? (event === 'Games' ? 'opening' : 'ready') } : {})
         })
       }
     } catch (e) { errors.push(e); throw e }
@@ -1307,8 +1316,8 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     static now() { return wall }
   }
   const ctx = {
-    window: win, document, Image: FakeImage, location: { origin }, Date: FakeDate,
-    btoa, TextEncoder, fetch, performance: { now: () => mono },
+    window: win, document, Image: FakeImage, location: { origin, replace: url => navigation.push(url) }, Date: FakeDate,
+    AbortController, btoa, TextEncoder, fetch, performance: { now: () => mono },
     Math: Object.assign(Object.create(Math), { random }),
     setTimeout(fn, ms) { timers.set(++seq, { fn, at: timerClock + ms }); return seq },
     clearTimeout(n) { timers.delete(n) }, setInterval() {}
@@ -1348,7 +1357,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     return stopped || prevented
   }
   return {
-    window: win, images, layers, events, buttons, document, elements,
+    window: win, images, layers, events, buttons, document, elements, timers, navigation,
     get time() { return mono },
     get wall() { return wall },
     timerAt: at => [...timers.values()].find(tm => tm.at === at)?.fn,
@@ -1364,14 +1373,15 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     setPlan(fn) { responsePlan = fn },
     shown: () => layers.filter(n => n.className === 'on'),
     press(key) { emit('keydown', { key }); emit('keyup', { key }) },
-    async heartbeat(ms = 2000) {
+    async heartbeat(ms = 2000, next = 2000) {
       advance(ms)
-      await until(() => [...timers.values()].some(tm => tm.at === timerClock + 2000))
+      await until(() => [...timers.values()].some(tm => tm.at === timerClock + next))
     },
     async activate() {
-      await until(() => events.includes('focus') && [...timers.values()].some(tm => tm.at === 500))
-      advance(500)
-      await until(() => elements.check.textContent?.includes('Test only') &&
+      const first = games ? 100 : 500 // The TV service's page asks sooner.
+      await until(() => events.includes('focus') && [...timers.values()].some(tm => tm.at === first))
+      advance(first)
+      await until(() => elements.check.textContent?.includes(games ? 'Shared TV' : 'Test only') &&
         [...timers.values()].some(tm => tm.at === timerClock + 2000))
     }
   }
@@ -3482,4 +3492,69 @@ test('the fade moves only opacity and brings no CSS filter with it', () => {
     assert.doesNotMatch(body, /filter|animation|will-change/)
     for (const [, value] of body.matchAll(/transition:([^;}]*)/g)) assert.match(value, /^(?:opacity [\d.]+s ease|none)$/)
   }
+})
+
+// --- The Games button on the page with photos ---
+
+test('with the tiles faded, one arrow brings them back and the next one reaches Games', async () => {
+  const b = await withPhoto({ games: true }, 10000)
+  assert.equal(resting(b), true)
+  b.press('ArrowUp')
+  assert.equal(resting(b), false)
+  assert.equal(b.document.activeElement, b.buttons[0], 'the first arrow only wakes')
+  b.press('ArrowUp')
+  assert.equal(b.document.activeElement, b.elements.games)
+  await pass(b, 10000)
+  assert.equal(resting(b), true, 'they fade from here too')
+  b.press('Enter')
+  assert.equal(resting(b), false)
+  await pass(b, 4000)
+  assert.equal(b.events.includes('Games'), false, 'OK on a button nobody sees only wakes too')
+  await pass(b, 6000)
+  b.elements.games.onclick()
+  await pass(b, 4000)
+  assert.equal(b.events.includes('Games'), false, 'so does a click')
+  b.press('Enter')
+  await b.until(() => b.events.at(-1) === 'Games')
+  assert.equal(b.elements.status.textContent, 'Opening games…')
+})
+
+test('a game started from a phone wakes the page to say so, and one that fails lets it fade again', async () => {
+  let games = 'ready'
+  const b = await withPhoto({ games: true, onEvent: () => ({ key: 'a'.repeat(32), count: 1, games }) }, 10000)
+  assert.equal(resting(b), true)
+  games = 'opening'
+  await b.heartbeat(2000, 500)
+  assert.equal(resting(b), false)
+  assert.equal(b.elements.status.textContent, 'Opening games…')
+  // The line has to stay in sight however long opening takes.
+  for (let i = 0; i < 19; i++) await b.heartbeat(500, 500)
+  assert.equal(b.elements.status.textContent, 'Opening games…')
+  games = 'ready'
+  await b.heartbeat(500, 2000)
+  assert.equal(b.elements.status.textContent, "Games didn't open. Try again in a few seconds.")
+  assert.equal(resting(b), false)
+  await pass(b, 8000)
+  assert.equal(resting(b), false)
+  await pass(b, 2000)
+  assert.equal(resting(b), true)
+})
+
+test('nothing of the page goes on working once it moves to a game', async () => {
+  let rawReply
+  const home = { seconds: 8, message: { text: 'Dinner at 6', left: 60000 } }
+  const b = await withPhoto({ games: true, comesBack: true, onEvent: () => ({ key: 'a'.repeat(32), count: 3, home, rawReply }) }, 4000)
+  assert.ok(b.timers.size > 2, 'photos, their lease, the message, the fade and the heartbeat')
+  rawReply = { state: 'gameHandoff', destination: 'https://games.example.test:8757/' }
+  b.advance(2000)
+  await b.until(() => b.navigation.length)
+  assert.deepEqual(b.navigation, ['https://games.example.test:8757/'])
+  assert.equal(b.timers.size, 0)
+  assert.equal(b.layers.length, 0)
+  assert.ok(b.images.every(image => !image.src && !image.onload), 'no photo is still loading')
+  assert.equal(b.document.body.className, ' ended', 'which also takes the snow and the lights away')
+  // The browser closing the page is no lost connection.
+  b.emit('pagehide')
+  assert.match(b.elements.status.textContent, /^Opening games…/)
+  assert.equal(b.timers.size, 0)
 })

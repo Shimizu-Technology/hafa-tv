@@ -22,7 +22,7 @@ struct PageRecovery {
         let screen: Screen
         /// A launcher address on the TV is our page, not Jellyfin opened from it.
         let ours: Bool
-        /// The child has a signed page, or one is being opened or chosen from.
+        /// The child has a signed page or a game is on, or a page is being opened or chosen from.
         let pageActive, childBusy: Bool
         /// Another turn is open, or the gate is holding after a restart.
         let turnOpen: Bool
@@ -69,10 +69,11 @@ struct PageRecovery {
             quietSince = nil
             leftOnHome = false
             return false
-        case .launcher:
+        case .launcher, .game:
             break
         }
-        guard look.ours, !look.childBusy, !look.turnOpen, !look.paused else {
+        // Games have an address of their own, so there the question of whose page it is doesn't come up.
+        guard look.ours || look.screen == .game, !look.childBusy, !look.turnOpen, !look.paused else {
             quietSince = nil
             return false
         }
@@ -86,6 +87,14 @@ struct PageRecovery {
     mutating func recordSent(at now: TimeInterval) {
         notBefore = now + Self.waits[min(sent, Self.waits.count - 1)]
         sent += 1
+        quietSince = nil
+        leftOnHome = true
+    }
+
+    /// A game ended and Vizio Home was sent so that Hafa TV comes next. That is no fault, so the waits
+    /// don't grow, but until Hafa TV is up this Vizio Home is our doing.
+    mutating func recordGameEnded(at now: TimeInterval) {
+        notBefore = max(notBefore, now + Self.waits[0])
         quietSince = nil
         leftOnHome = true
     }

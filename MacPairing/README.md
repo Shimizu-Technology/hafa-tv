@@ -133,6 +133,16 @@ through `FavoritesHost`, which starts the native
 bridge for the verified TV before opening the operator channel. Run
 `swift test --filter packagedFavorites` with `HAFATV_E2E_NODE` set.
 
+### Games, end to end
+
+From the repository root, run `HAFATV_E2E_GAMES=1 HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter GameJourneyTests`
+with Node 22.13 or later and Chrome. It takes about a minute. The daemon, the page
+process, the game server and both pages are the real ones, joined by their real pipes,
+socket and HTTPS on this Mac. A headless Chrome is the TV's browser, and only the TV's
+own interface is played. A game starts from the Games button and from a phone, two
+phones join, a live game runs, and Hafa TV comes back after End game and after the game
+server dies. CI doesn't run it.
+
 ### One child for operator and driver
 
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --filter SevenDuplex`

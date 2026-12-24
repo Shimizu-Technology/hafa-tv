@@ -1745,6 +1745,7 @@ struct TurnGateProtectionTests {
             }
             #expect(await gate.snapshot().spentAutomaticTries == 2)
 
+            await gate.flushWrites() // The save of the second try's end must not be the one that is held.
             await probe.script([.hold, .succeed])
             guard case .taken(let t3) = await gate.take(.automaticReturn) else { Issue.record("expected 3rd"); return }
             #expect(t3.kind == .automaticReturn(attempt: 3))
@@ -2006,6 +2007,7 @@ struct TurnGateProtectionTests {
         #expect(await gate.externalNotReleased(for: t3))
 
         // 9. Storage blocked -> refused.
+        await gate.flushWrites() // The save of t3's end must not use up the scripted failure.
         await probe.script([.fail])
         guard case .taken(let t4) = await gate.take(.tile) else { Issue.record("expected t4"); return }
         #expect(await gate.beginSending(for: t4) == .refused(.storageUnavailable))
@@ -2372,10 +2374,13 @@ struct TurnGateProtectionTests {
         await clock.advance(by: .seconds(9))
         #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
         #expect(await gate.snapshot().launcherPage)
-        // A game has no page that could open it by itself: it always needs a pass.
+        // A game ends with its attempt, so whatever page is left under our address is ours to bring back.
         guard case .taken(let game) = await gate.take(.gameStart) else { Issue.record("no turn"); return }
         #expect(await gate.beginSending(for: game) == .ready)
-        #expect(await gate.refuse(for: game))
+        #expect(await gate.snapshot().launcherPage)
+        #expect(await gate.markExternalSend(for: game))
+        await clock.advance(by: .seconds(14))
+        #expect(await gate.snapshot().lastTurn?.outcome == .unconfirmed)
         #expect(await gate.snapshot().launcherPage)
         await gate.shutdown()
 
@@ -2389,7 +2394,8 @@ struct TurnGateProtectionTests {
     }
 
     /// A service that is killed during the recovery must leave word that Vizio Home is its own doing.
-    @Test func aRecoveryIsOnDiskAsOursBeforeVizioHomeCanOpen() async throws {
+    @Test(arguments: [TurnRequest.pageRecovery, .gameEnd])
+    func ourOwnVizioHomeIsOnDiskAsOursBeforeItCanOpen(request: TurnRequest) async throws {
         func saved(_ probe: SaveProbe) async throws -> TurnFile {
             let last = try #require(await probe.requests.last)
             return try #require(TurnFile.decoded(from: last.payload))
@@ -2398,16 +2404,19 @@ struct TurnGateProtectionTests {
             let (gate, clock, probe) = makeGate()
             await gate.noteLeftOnHome(before)
             // Closed without sending: as it was.
-            guard case .taken(let refused) = await gate.take(.pageRecovery) else { Issue.record("no turn"); return }
+            guard case .taken(let refused) = await gate.take(request) else { Issue.record("no turn"); return }
             #expect(await gate.snapshot().leftOnHome == before)
             #expect(await gate.beginSending(for: refused) == .ready)
             #expect(try await saved(probe).leftOnHome == true)
+            // The daemon's polls go on meanwhile, and one that doesn't know yet changes nothing.
+            await gate.noteLeftOnHome(false)
+            #expect(await gate.snapshot().leftOnHome)
             #expect(await gate.refuse(for: refused, reason: .changed))
             #expect(await gate.snapshot().leftOnHome == before)
             await gate.flushWrites()
             #expect(try await saved(probe).leftOnHome == before)
 
-            guard case .taken(let sent) = await gate.take(.pageRecovery) else { Issue.record("no turn"); return }
+            guard case .taken(let sent) = await gate.take(request) else { Issue.record("no turn"); return }
             #expect(await gate.beginSending(for: sent) == .ready)
             let pass = try #require(await gate.issuePass(for: sent, readingArrivedAt: clock.now))
             #expect(pass.claim())
@@ -2417,14 +2426,43 @@ struct TurnGateProtectionTests {
             await gate.flushWrites()
             #expect(try await saved(probe).leftOnHome == true)
         }
-        // An open recovery counts as ours whatever else the file says. Any other open turn changes nothing.
-        for (kind, said, ours) in [(TurnKind.pageRecovery, false, true), (.pageRecovery, nil, true),
+        // An open recovery is saved as ours before it can open anything. Any other open turn changes nothing.
+        for (kind, said, ours) in [(TurnKind.pageRecovery, true, true), (.pageRecovery, nil, true),
+                                   (.pageRecovery, false, false), (.gameEnd, nil, true), (.gameStart, false, false),
                                    (.powerOnReopen, false, false), (.powerOnReopen, true, true)] as [(TurnKind, Bool?, Bool)] {
             let turn = TurnRecord(id: "open", turnNumber: 4, kind: kind, step: .sending, outcome: nil, reason: nil,
                                   pauseEnded: false, updatedAt: Date(timeIntervalSince1970: 1_760_000_000))
             let bytes = try TurnFile(turn: turn, lastPhoneAction: nil, launcherPage: true, leftOnHome: said).encoded()
             #expect(TurnGate.recover(from: { bytes }, now: .now).leftOnHome == ours, "\(kind) \(String(describing: said))")
         }
+    }
+
+    /// Somebody opens an app before the recovery's Vizio Home was seen, goes back to Vizio Home, and the
+    /// service is killed. That Vizio Home is theirs, and the next service must not take it for its own.
+    @Test func usingTheTVDuringARecoveryIsRememberedThroughAKill() async throws {
+        let (gate, clock, probe) = makeGate()
+        guard case .taken(let turn) = await gate.take(.pageRecovery) else { Issue.record("no turn"); return }
+        #expect(await gate.beginSending(for: turn) == .ready)
+        let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+        #expect(pass.claim())
+        await gate.noteLeftOnHome(true)
+        #expect(await probe.requests.count == 1)
+
+        await gate.noteLeftOnHome(false)
+        await gate.flushWrites()
+        #expect(await gate.snapshot().activeTurn?.handle == turn)
+        #expect(await probe.requests.count == 2)
+        let bytes = try #require(await probe.lastSavedPayload)
+        #expect(TurnFile.decoded(from: bytes)?.turn?.step == .sending)
+        #expect(!TurnGate.recover(from: { bytes }, now: clock.now).leftOnHome)
+
+        // Its own end doesn't bring the claim back either.
+        #expect(await gate.tvAnswered(for: turn))
+        await clock.advance(by: .seconds(11))
+        await gate.flushWrites()
+        let closed = try #require(await probe.lastSavedPayload)
+        #expect(!TurnGate.recover(from: { closed }, now: clock.now).leftOnHome)
+        await gate.shutdown()
     }
 
     @Test func remembersWhosePageTheLauncherAddressIs() async throws {

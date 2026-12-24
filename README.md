@@ -387,6 +387,44 @@ host makes a best-effort atomic write of the last two served photo IDs and
 current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
 clears it when the set or session ends without blocking requests or shutdown.
 
+### Optional games
+
+Four more keys connect the TV service to the separate game server. Leave them
+out and the home screen has no Games button. Set all four or none:
+
+```json
+  "gamesHost": "<games server DNS name>",
+  "gamesDir": "/path/to/shared/games",
+  "gamesOwner": "<games account>",
+  "gamesGroup": "<games shared group>"
+```
+
+- `gamesHost` is the name in the game page's address, `https://<gamesHost>:8757/`.
+  It's a lowercase DNS name and can't be the same as `hostname`.
+- `gamesDir` is the folder where the TV service opens its socket, `games.sock`.
+  The service account must own it, with group `gamesGroup`, mode 0750 and no
+  extended ACL. Use a real path without links.
+- `gamesOwner` is the only account that may connect to that socket.
+- `gamesGroup` is the group that lets that account reach the folder.
+
+If a setting is missing or wrong, games stay off and everything else works. The
+log says `gamesIgnored` once and `status` ends with `games=ignored`. If the
+socket can't be opened, the log says `gameLinkFailed` once and the service tries
+again every 30 seconds. Until the game server connects, the Games button is dimmed.
+
+To let phones start a game too, add `"game"` to the `phoneActions` list.
+Update the control page before you do: an older one refuses the service's answer
+once games are in it.
+
+A game ends with **End game** on the TV or a phone, or with Home on a remote. After
+**End game** the service opens the TV's own Home, and from there Hafa TV opens again
+as it does at any other time. If the game server stops or its page goes quiet, the same happens
+after about 20 seconds. The service never opens Hafa TV over a game that is
+starting, on or ending. A pause set during a game leaves the game alone, and
+Hafa TV comes back when the pause is over. Starting a game ends a pause.
+
+To switch games off, take the four keys and `"game"` out and restart the service.
+
 ### Optional private app icons
 
 The built-in glyphs appear immediately. To replace them on the unattended

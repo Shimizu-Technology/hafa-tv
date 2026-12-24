@@ -68,7 +68,8 @@ struct Home {
                     paired: config.store.paired,
                     paused: config.paused(),
                     phoneActionsIgnored: config.phoneActionsIgnored,
-                    remoteKeysIgnored: config.remoteKeysIgnored
+                    remoteKeysIgnored: config.remoteKeysIgnored,
+                    gamesIgnored: config.gamesIgnored
                 )
             default:
                 let owner = try config.state.lock()

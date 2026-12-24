@@ -12,10 +12,11 @@ enum PhoneAction: String, CaseIterable, Hashable, Codable, Sendable {
     case netflix = "Netflix"
     case hulu = "Hulu"
     case peacock = "Peacock"
+    case game = "game"
 
     var nativeApp: NativeApp? {
         switch self {
-        case .return: nil
+        case .return, .game: nil
         case .youtube: .youtube
         case .disneyPlus: .disneyPlus
         case .netflix: .netflix
@@ -76,6 +77,7 @@ enum SocketCommand: Equatable, Sendable {
 
 enum WireOn: String, Equatable, Sendable {
     case hafaTV
+    case game
     case web
     case app
     case vizioHome
@@ -96,6 +98,9 @@ enum WireRefusal: String, Equatable, Sendable {
     case notListed
     case tooSoon
     case failed
+    /// Games start from Hafa TV's own page only.
+    case notLive
+    case gamesDown
 }
 
 enum WireOutcome: String, Equatable, Sendable {
@@ -155,6 +160,12 @@ struct WireResult: Equatable, Sendable, Encodable {
     }
 }
 
+enum WireGameState: String, Equatable, Sendable {
+    case down
+    case ready
+    case on
+}
+
 struct WireState: Equatable, Sendable, Encodable {
     let reading: WireReading
     let live: Bool
@@ -162,11 +173,13 @@ struct WireState: Equatable, Sendable, Encodable {
     let actions: [String]
     let pause: WirePause?
     let last: WireResult?
+    /// Left out without the game settings, because a control page from before the games refuses it.
+    var game: WireGameState?
     /// The keys that make sense right now. Left out without `remoteKeys` in the settings,
     /// because a control page from before the remote refuses fields it doesn't know.
     var keys: [String]?
 
-    private enum CodingKeys: String, CodingKey { case reading, live, busy, actions, pause, last, keys }
+    private enum CodingKeys: String, CodingKey { case reading, live, busy, actions, pause, last, game, keys }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -176,6 +189,7 @@ struct WireState: Equatable, Sendable, Encodable {
         try c.encode(actions, forKey: .actions)
         try c.encode(pause, forKey: .pause)
         try c.encode(last, forKey: .last)
+        try c.encodeIfPresent(game?.rawValue, forKey: .game)
         try c.encodeIfPresent(keys, forKey: .keys)
     }
 }
@@ -230,6 +244,13 @@ enum SocketResponse: Equatable, Sendable, Encodable {
         bytes.append(0x0a)
         return bytes
     }
+}
+
+struct PhoneGameBridge: Sendable {
+    let destinationURL: String
+    let currentState: @Sendable () async -> WireGameState
+    /// The connection is the one the phone's question was about. Another one refuses the start.
+    let executePhoneStart: @Sendable (TurnHandle, ContinuousClock.Instant, PairingCoordinator) async -> Void
 }
 
 // MARK: - Optional Test Checkpoints
@@ -411,6 +432,7 @@ actor PhoneActions {
     private let nextTicketID: @Sendable () -> String
     private let logLimiter: EventLogLimiter
     private let hooks: PhoneActionHooks
+    private var gameBridge: PhoneGameBridge?
 
     private let turnTimes = OSAllocatedUnfairLock<[UInt64: ContinuousClock.Instant]>(initialState: [:])
     private let pauseIOQueue = DispatchQueue(label: "hafa.tv.pause-io", qos: .utility)
@@ -456,7 +478,8 @@ actor PhoneActions {
         clearPause: @escaping @Sendable () throws -> Void = {},
         nextTicketID: @escaping @Sendable () -> String = PhoneActions.randomTicketID,
         log: @escaping @Sendable (String) -> Void = log,
-        hooks: PhoneActionHooks = .none
+        hooks: PhoneActionHooks = .none,
+        gameBridge: PhoneGameBridge? = nil
     ) {
         self.gate = gate
         self.configuredActions = configuredActions
@@ -473,6 +496,11 @@ actor PhoneActions {
         self.nextTicketID = nextTicketID
         self.logLimiter = EventLogLimiter(now: now, emit: log)
         self.hooks = hooks
+        self.gameBridge = gameBridge
+    }
+
+    func setGameBridge(_ bridge: PhoneGameBridge?) {
+        gameBridge = bridge
     }
 
     private func emitLog(_ word: String) {
@@ -653,7 +681,12 @@ actor PhoneActions {
         }
 
         let busy = snap.activeTurn != nil || snap.restartHoldActive
-        let isLive = currentIsLive(activeTurn: snap.activeTurn)
+        let gameState: WireGameState? = if let bridge = gameBridge {
+            await bridge.currentState()
+        } else {
+            nil
+        }
+        let isLive = currentIsLive(activeTurn: snap.activeTurn, gameOn: gameState == .on)
         let reading = currentWireReading(isLive: isLive, current: current)
         let actions = effectiveActions().map(\.rawValue)
         let pause = currentWirePause()
@@ -671,6 +704,7 @@ actor PhoneActions {
             actions: actions,
             pause: pause,
             last: last,
+            game: gameState,
             keys: configuredKeys.isEmpty ? nil : effectiveKeys().map(\.rawValue)
         ))
     }
@@ -693,7 +727,8 @@ actor PhoneActions {
             switch await readWithTimeout(reader: conn.reader, timeout: PhoneActionLimits.keyReadTimeout) {
             case .success(let observation):
                 let screen = classify(observation.reading, registry: conn.registry, home: conn.home,
-                                      launcher: launcherURL, jellyfin: conn.jellyfinURL)
+                                      launcher: launcherURL, jellyfin: conn.jellyfinURL,
+                                      games: gameBridge?.destinationURL)
                 await recordObservation(screen: screen, observation: observation, registry: conn.registry)
             case .failure(let error):
                 if let failure = error as? PairingFailure, [.pairingRejected, .forgetRequired].contains(failure) {
@@ -836,7 +871,7 @@ actor PhoneActions {
 
     private func handleAsk(what: PhoneAction) async -> SocketResponse {
         guard !isShutDown else { return .refused(.failed) }
-        guard configuredActions.contains(what) else {
+        guard configuredActions.contains(what), what != .game || gameBridge != nil else {
             emitLog("phoneAskRefused")
             return .refused(.notListed)
         }
@@ -853,6 +888,17 @@ actor PhoneActions {
         guard let conn = connection else {
             emitLog("phoneAskRefused")
             return .refused(.unreachable)
+        }
+        if what == .game, let bridge = gameBridge {
+            let currentGame = await bridge.currentState()
+            if currentGame == .on {
+                emitLog("phoneAskRefused")
+                return .refused(.alreadyOpen)
+            }
+            if currentGame != .ready {
+                emitLog("phoneAskRefused")
+                return .refused(.gamesDown)
+            }
         }
         if let app = what.nativeApp, conn.registry.mapping(for: app) == nil {
             emitLog("phoneAskRefused")
@@ -950,7 +996,8 @@ actor PhoneActions {
             registry: currentConn.registry,
             home: currentConn.home,
             launcher: launcherURL,
-            jellyfin: currentConn.jellyfinURL
+            jellyfin: currentConn.jellyfinURL,
+            games: gameBridge?.destinationURL
         )
         await recordObservation(screen: screen, observation: observation, registry: currentConn.registry)
 
@@ -973,6 +1020,22 @@ actor PhoneActions {
             return .refused(.failed)
         }
 
+        let afterGame: WireGameState? = if let bridge = gameBridge {
+            await bridge.currentState()
+        } else {
+            nil
+        }
+        if what == .game {
+            if afterGame == .on {
+                emitLog("phoneAskRefused")
+                return .refused(.alreadyOpen)
+            }
+            if afterGame != .ready {
+                emitLog("phoneAskRefused")
+                return .refused(.gamesDown)
+            }
+        }
+
         if let targetApp = what.nativeApp,
            case .smartCast(.app(let observed)) = observation.reading,
            let mapping = currentConn.registry.mapping(for: targetApp),
@@ -981,7 +1044,12 @@ actor PhoneActions {
             return .refused(.alreadyOpen)
         }
 
-        let isLive = (screen == .launcher) && observation.identity.isPresent && childActive && afterSnap.activeTurn == nil
+        let isLive = (screen == .launcher) && observation.identity.isPresent && childActive &&
+            afterSnap.activeTurn == nil && afterGame != .on
+        if what == .game && !isLive {
+            emitLog("phoneAskRefused")
+            return .refused(.notLive)
+        }
         let (wireOn, wireApp) = wireScreen(
             screen: screen,
             appName: recordedPhoneAppName(observation.reading, registry: currentConn.registry),
@@ -1193,8 +1261,8 @@ actor PhoneActions {
             return
         }
 
-        // 1. Return ends the pause and restores automatic tries once it has the turn, before beginSending.
-        if ticket.what == .return {
+        // 1. Return and starting a game end any pause once they have the turn, before beginSending.
+        if ticket.what == .return || ticket.what == .game {
             let reader = readPause
             let clearer = clearPause
             let wallClock = wallNow
@@ -1223,12 +1291,28 @@ actor PhoneActions {
                 _ = await gate.markPauseEnded(for: handle)
                 emitLog("phonePauseCleared")
             }
-            await gate.resetAutomaticTries()
+            if ticket.what == .return {
+                await gate.resetAutomaticTries()
+            }
         }
 
         if now() >= ticket.expiresAt {
             _ = await gate.refuse(for: handle, reason: .timedOut)
             emitLog("phoneGoNotSent")
+            return
+        }
+
+        if ticket.what == .game {
+            guard configuredActions.contains(.game), let bridge = gameBridge else {
+                _ = await gate.refuse(for: handle, reason: .refused)
+                emitLog("phoneGoNotSent")
+                return
+            }
+            if let hook = hooks.beforeBeginSending {
+                await hook(handle)
+            }
+            guard !Task.isCancelled, !isShutDown else { return }
+            await bridge.executePhoneStart(handle, ticket.expiresAt, conn.coordinator)
             return
         }
 
@@ -1300,7 +1384,8 @@ actor PhoneActions {
             registry: conn.registry,
             home: conn.home,
             launcher: launcherURL,
-            jellyfin: conn.jellyfinURL
+            jellyfin: conn.jellyfinURL,
+            games: gameBridge?.destinationURL
         )
         await recordObservation(screen: screen, observation: observation, registry: conn.registry)
 
@@ -1477,7 +1562,8 @@ actor PhoneActions {
                     registry: conn.registry,
                     home: conn.home,
                     launcher: launcherURL,
-                    jellyfin: conn.jellyfinURL
+                    jellyfin: conn.jellyfinURL,
+                    games: gameBridge?.destinationURL
                 )
                 await recordObservation(screen: screen, observation: obs, registry: conn.registry)
             } catch PairingFailure.pairingRejected, PairingFailure.forgetRequired {
@@ -1567,13 +1653,15 @@ actor PhoneActions {
     private func effectiveActions() -> [PhoneAction] {
         configuredActions.filter { action in
             if action == .return { return true }
+            if action == .game { return gameBridge != nil }
             guard let app = action.nativeApp, let conn = connection else { return false }
             return conn.registry.mapping(for: app) != nil
         }
     }
 
-    private func currentIsLive(activeTurn: ActiveTurnInfo?) -> Bool {
+    private func currentIsLive(activeTurn: ActiveTurnInfo?, gameOn: Bool = false) -> Bool {
         guard tvStatus == .connected,
+              !gameOn,
               let reading = lastReading,
               reading.screen == .launcher,
               reading.hasIdentity,
@@ -1607,6 +1695,7 @@ actor PhoneActions {
         case .unreachable: return (.unreachable, nil)
         case .home, .bootHome: return (.vizioHome, nil)
         case .launcher: return isLive ? (.hafaTV, nil) : (.web, nil)
+        case .game: return (.game, nil)
         case .jellyfin, .web: return (.web, nil)
         case .native:
             if let appName { return (.app, appName) }

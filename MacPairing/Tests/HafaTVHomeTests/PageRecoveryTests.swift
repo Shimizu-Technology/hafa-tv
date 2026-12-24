@@ -37,6 +37,36 @@ private final class Subject {
         }
     }
 
+    @Test func aGamePageWithoutItsGameIsOursWhateverElseIsKnown() {
+        let recovery = Subject()
+        #expect(!recovery.isDue(look(.game, ours: false), at: 100))
+        #expect(!recovery.isDue(look(.game, ours: false), at: 114.9))
+        #expect(recovery.isDue(look(.game, ours: false), at: 115))
+        #expect(Subject().isDue(look(.game, ours: false, woken: true), at: 100))
+        for other in [look(.game, active: true, woken: true), look(.game, busy: true, woken: true),
+                      look(.game, turn: true, woken: true), look(.game, deciding: true, woken: true),
+                      look(.game, paused: true, woken: true)] {
+            #expect(!Subject().isDue(other, at: 100), "\(other)")
+        }
+    }
+
+    @Test func theHomeAfterAGameIsOursButNoFault() {
+        let recovery = Subject()
+        for at in stride(from: 0.0, to: 500, by: 100) {
+            _ = recovery.isDue(look(active: true), at: at)
+            #expect(!recovery.value.leftOnHome)
+            recovery.value.recordGameEnded(at: at + 50)
+            #expect(recovery.value.leftOnHome)
+        }
+        // Five games later the next lost page still gets the first wait.
+        #expect(!recovery.isDue(look(), at: 451))
+        #expect(recovery.isDue(look(), at: 480))
+        // And if Hafa TV doesn't open from there, it gets new tries.
+        let early = recovery.value.shouldRetryFromHome(look(.home), triesSpent: true, at: 479)
+        let later = recovery.value.shouldRetryFromHome(look(.home), triesSpent: true, at: 480)
+        #expect(!early && later)
+    }
+
     @Test func everyOtherSituationStartsTheQuietTimeAgain() {
         let others = [look(ours: false), look(active: true), look(busy: true), look(turn: true), look(paused: true),
                       look(.off), look(.otherInput), look(.home), look(.bootHome), look(.native), look(.jellyfin), look(.web)]
