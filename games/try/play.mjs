@@ -37,6 +37,8 @@ const ANIMALS = ['Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 
 const SIZES = [[390, 844], [360, 740], [320, 568], [430, 932], [375, 667], [412, 915], [390, 844], [360, 640]]
 const TITLES = { match: 'Picture Match-Up', draw: 'Draw and Guess' }
 
+class BadSetting extends Error {}
+
 const round = n => Math.round(n)
 function spread(list) {
   if (list.length === 0) return null
@@ -71,6 +73,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   const problems = [] // What people ran into: a button that wasn't there, a tap that did nothing.
   const commands = [] // Every command a player sent, and whether it changed anything.
   const stages = [] // { label, stage, at }
+  const badPoints = new Set()
   let over = null
 
   // --- The secrets, marked the moment the state changes and before anything about it is sent ---
@@ -99,6 +102,15 @@ export async function playGame(gameId, options, closers, say = () => {}) {
         })
       }
       if (after.stageNumber !== before.stageNumber) stages.push({ stage: after.stageNumber, at: Date.now(), label: null })
+      if (before.status === 'playing' && after.status === 'playing' && after.stageNumber !== before.stageNumber) {
+        const due = bot.points?.(gameState(after)) ?? null
+        for (const seat of after.players) {
+          const old = before.players.find(({ id }) => id === seat.id)
+          if (due && old && seat.score - old.score !== (due[seat.id] ?? 0)) {
+            badPoints.add(`at stage ${after.stageNumber} ${seat.id} should get ${due[seat.id] ?? 0} and got ${seat.score - old.score}`)
+          }
+        }
+      }
       if (before.status === 'playing' && after.status === 'results') over = { at: Date.now(), reason: after.lastResult.endReason }
     },
   })
@@ -127,7 +139,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     const [width, height] = SIZES[i]
     const webkit = Boolean(browsers.webkit) && i === (options.players > 1 ? 1 : 0)
     const relay = await newRelay(name, `127.0.0.${11 + i}`, server.guestPort)
-    if (options.slow) relay.set({ delayMs: options.slow, jitterMs: options.slow / 2 })
+    relay.set({ delayMs: options.slow, jitterMs: options.slow / 2, dropEveryMs: options.drops * 1_000 })
     const phone = await openScreen(webkit ? browsers.webkit : browsers.chromium, {
       name, relay, url: `${server.phoneUrl}#${code}`, width, height, webkit,
     })
@@ -154,15 +166,18 @@ export async function playGame(gameId, options, closers, say = () => {}) {
 
   const refused = []
   for (const [key, value] of Object.entries(options.set)) {
-    const result = server.hub.dispatch({ type: 'set-up', key, value })
+    const result = server.hub.dispatch({ type: 'set-up', game: gameId, key, value })
     if (!result.ok) refused.push(`${key}=${value}: ${result.code}`)
   }
-  if (refused.length > 0) throw new Error(`The room refused these settings: ${refused.join(', ')}`)
+  if (refused.length > 0) {
+    const rows = (module?.manifest.options ?? []).map(({ key, values }) => `${key}=${values.map(({ value }) => value).join('|')}`)
+    throw new BadSetting(`The room refused ${refused.join(', ')}.${rows.length > 0 ? ` This game has ${rows.join(', ')}` : ''}`)
+  }
 
   // --- Film and pictures ---
   let film = null
   if (folder && options.canFilm) {
-    film = startFilm(screens.filter(screen => screen !== null), join(folder, '.reels'))
+    film = startFilm([...screens], join(folder, '.reels'))
     closers.push(() => rmSync(join(folder, '.reels'), { recursive: true, force: true }))
     await film.ready
   }
@@ -177,7 +192,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
       await pause(waitMs)
       const same = () => room.getState().stageNumber === stage
       if (!same()) return
-      const shots = await Promise.all(screens.map(screen =>
+      const shots = await Promise.all(screens.filter(({ gone }) => !gone).map(screen =>
         screen.page.screenshot({ timeout: 8_000, animations: 'allow' }).then(bytes => [screen, bytes], () => null)))
       if (!same() || shots.includes(null)) return // Some screens were already on the next one.
       taken.set(label, count + 1)
@@ -215,6 +230,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     let lastTry = null
     let tries = 0
     while (isOn()) {
+      phone.resting = Boolean(phone.busy) // Somebody in trouble.mjs has this phone in their hands.
       await pause(120)
       if (phone.busy || !phone.seat() || !person.looking(Date.now() - startedAt)) continue
       const view = phone.view()
@@ -251,6 +267,55 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     }
   }
 
+  // A live game: a thumb on the pad, moved ten times a second to where the bot wants it.
+  async function steer(phone) {
+    const { person, hand } = phone
+    let held = false
+    let pressed = false
+    const press = down => hand.page.evaluate(([where, type]) => {
+      document.querySelector(where)?.dispatchEvent(new PointerEvent(type, { pointerId: 9, pointerType: 'touch', bubbles: true }))
+    }, [bot.button, down ? 'pointerdown' : 'pointerup'])
+    while (isOn()) {
+      phone.resting = Boolean(phone.busy)
+      await pause(100)
+      const view = phone.view()
+      const free = !phone.busy && phone.seat() && view.panel && person.looking(Date.now() - startedAt)
+      try {
+        const pad = hand.page.locator('.live-pad').first()
+        const box = free && await pad.count() > 0 ? await pad.boundingBox() : null
+        const wish = box && picture.stage === view.stageNumber
+          ? bot.found
+            ? bot.steer({ view: view.panel, state: gameState(room.getState()), ...picture, id: phone.id, me: person })
+            : { x: Math.sin(Date.now() / 700 + phone.width), y: Math.cos(Date.now() / 900), down: person.chance(0.05) }
+          : null
+        const { mouse } = hand.page
+        if (wish) {
+          const middle = [box.x + box.width / 2, box.y + box.height / 2]
+          if (!held && !bot.slide) await mouse.move(...middle)
+          const reach = bot.slide ? [box.width / 2, 0] : [60, 60]
+          if (!held) await mouse.down()
+          held = true
+          await mouse.move(middle[0] + wish.x * reach[0], middle[1] + (wish.y ?? 0) * reach[1])
+        } else if (held) {
+          await mouse.up()
+          held = false
+        }
+        if (bot.button && Boolean(wish?.down) !== pressed) await press(pressed = !pressed)
+      } catch (error) {
+        if (isOn() && !phone.busy && phone.seat()) problems.push(`${phone.name} couldn't steer: ${String(error.message).split('\n')[0]}`)
+      }
+    }
+  }
+
+  // What everybody sees on the TV of a live round.
+  let picture = { stage: null, scene: null, frame: null }
+  async function watchTv() {
+    while (isOn()) {
+      picture = await tv.page.evaluate(() => window.__try.live).catch(() => picture)
+      await pause(100)
+    }
+  }
+
   async function takeStock() {
     let seen = 0
     while (playing) {
@@ -273,10 +338,28 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   }, 100)
   closers.push(() => clearInterval(beat))
 
-  const lives = phones.map(live)
-  const stock = takeStock()
-  const context = { room, server, tv, phones, join: async () => { const phone = await sitDown(phones.length); lives.push(live(phone)); return phone }, check, say, isOn, film, random, commands, startedAt, stages, gameState }
-  const troubled = trouble ? TROUBLES[trouble].run(context).catch(error => check(trouble, false, error.message)) : Promise.resolve()
+  const play = module?.manifest.kind === 'live' ? steer : live
+  const lives = phones.map(play)
+  const stock = Promise.all([takeStock(), module?.manifest.kind === 'live' ? watchTv() : null])
+  const context = {
+    room, server, tv, phones, check, say, isOn, film, commands, stages,
+    async join() {
+      const phone = await sitDown(phones.length)
+      lives.push(play(phone))
+      return phone
+    },
+    // What this player would do now if they were right, or null.
+    turnOf(phone) {
+      const view = phone.view()
+      if (view.status !== 'playing' || (Object.hasOwn(view, 'panel') && view.panel === null) || !bot.choose) return null
+      const me = { ...phone.person, knows: () => true }
+      const choice = bot.choose({ view: view.panel ?? view, state: gameState(room.getState()), id: phone.id, me, seats: room.getState().players })
+      if (!choice) return null
+      const [action, fields] = choice
+      return { stage: view.stageNumber, action, fields, command: bot.commands?.[action]?.(fields) ?? { type: 'act', action, fields }, press: () => bot.press(phone.hand, ...choice, view.panel ?? view) }
+    },
+  }
+  const troubled = trouble ? TROUBLES[trouble].run(context).catch(error => check(TROUBLES[trouble].what, false, String(error.message).split('\n')[0])) : null
 
   const timeUp = startedAt + seconds * 1_000
   while (isOn() && Date.now() < timeUp && !options.stopped?.()) await pause(100)
@@ -285,10 +368,9 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   await troubled
   if (over) {
     await pause(film ? 3_000 : 900)
-    const expected = room.getState().players.length
-    const on = await Promise.all(phones.filter(phone => phone.seat()).map(async phone => [phone.name, await phone.showing()]))
+    const on = await Promise.all(phones.filter(phone => phone.seat() && !phone.gone).map(async phone => [phone.name, await phone.showing()]))
     const wrong = on.filter(([, showing]) => showing !== 'results')
-    check('every phone shows the results', wrong.length === 0 && on.length === expected, wrong.map(([name, showing]) => `${name} shows "${showing}"`).join(', '))
+    check('every phone shows the results', wrong.length === 0, wrong.map(([name, showing]) => `${name} shows "${showing}"`).join(', '))
   }
   playing = false
   await Promise.all([...lives, stock])
@@ -309,18 +391,24 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   watch.see(null)
   const leaks = new Set()
   const sentBy = new Map(screens.map(screen => [screen.name, screen.relay.chunks]))
-  // The pages that are the same for every game can't know anything about this round.
+  // The pages that are the same for every game can't know anything about this round. A game's own files can:
+  // a word that was in one of them before its round is no secret.
   const shared = path => /^\/(?:$|app\.|panel-host|screen\/|art\/)/.test(path ?? '')
+  const text = part => part.map(({ bytes }) => bytes.toString('utf8')).join('')
   for (const { secret, from, to } of watch.done) {
     for (const screen of screens) {
       if (mayKnow(secret, screen === tv ? 'tv' : screen.id)) continue
       const chunks = sentBy.get(screen.name)
-      const text = part => part.filter(({ path }) => !shared(path)).map(({ bytes }) => bytes.toString('utf8')).join('')
-      const found = findSecret(secret, text(chunks.slice(from.get(screen.name) ?? 0, to.get(screen.name) ?? undefined)), secret.text ? text(chunks.slice(0, from.get(screen.name) ?? 0)) : '')
+      const start = from.get(screen.name) ?? 0
+      const during = chunks.slice(start, to.get(screen.name)).filter(({ path }) => !shared(path))
+      const earlier = secret.text ? chunks.slice(0, start).filter(({ path }) => path?.startsWith('/games/')) : []
+      const found = findSecret(secret, text(during), text(earlier))
       if (found) leaks.add(`${screen.name} was sent ${found}${secret.text ? ` of "${secret.text}"` : ''}`)
     }
   }
   if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
+
+  if (bot.points) check('the points add up', badPoints.size === 0, [...badPoints].slice(0, 4).join('; '))
 
   const logs = await Promise.all(screens.map(screen => screen.log()))
   const errors = screens.flatMap(screen => screen.errors.map(text => `${screen.name}: ${text}`))
@@ -431,7 +519,7 @@ async function main() {
       }
       console.log(`\n${gameId}${trouble ? `, ${trouble}: ${TROUBLES[trouble].what}` : ''}`)
       const numbers = await playGame(gameId, {
-        players: Number(values.players), seconds: Number(values.seconds), seed: Number(values.seed), folder, trouble, canFilm,
+        players: Math.min(Number(values.players), trouble === 'latecomer' ? 7 : 8), seconds: Number(values.seconds), seed: Number(values.seed), folder, trouble, canFilm,
         slow: Number(values.slow), drops: Number(values.drops), tv: values.tv.split('x').map(Number), everyStage: values['every-stage'],
         types: values.types.split(',').filter(Boolean), set: Object.fromEntries(values.set.map(pair => pair.split('='))),
         browsers: { chromium, webkit },
@@ -443,7 +531,7 @@ async function main() {
     }
     await stop(failed ? 1 : 0)
   } catch (error) {
-    console.error(error instanceof NoPlaywright ? error.message : error)
+    console.error(error instanceof NoPlaywright || error instanceof BadSetting ? error.message : error)
     await stop(1)
   }
 }

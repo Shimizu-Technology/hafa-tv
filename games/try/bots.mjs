@@ -58,14 +58,15 @@ export async function loadBot(gameId) {
   const file = places.find(existsSync)
   if (!file) return { found: false, secrets: null }
   const { default: bot } = await import(pathToFileURL(file).href)
-  for (const name of ['choose', 'press']) {
-    if (typeof bot?.[name] !== 'function') throw new Error(`${file} needs ${name}()`)
+  if (typeof bot?.steer !== 'function' && !(typeof bot?.choose === 'function' && typeof bot.press === 'function')) {
+    throw new Error(`${file} needs choose() and press(), or steer() for a live game`)
   }
   return { found: true, ...bot }
 }
 
 // What to do when nobody wrote a bot: any action the rules know, with any fields they accept.
 export function anyAction(actions, person) {
+  if (Object.keys(actions).length === 0) return null
   const names = Object.keys(actions).filter(name => actions[name].from === 'any' || person.chance(0.05))
   const name = names[person.pick(names.length)]
   const fields = Object.fromEntries(Object.entries(actions[name].fields).map(([key, { min, max, words, letters }]) => [

@@ -48,7 +48,8 @@ export function findSecret(secret, during, earlier = '') {
   const bare = letters(secret.text)
   if (bare.length >= 6) {
     for (const line of during.split('\n')) {
-      const values = [...line.matchAll(/"((?:[^"\\]|\\.)*)"(?!\s*:)/g)].map(([, value]) => value)
+      // Every string, also the names, or a name's last quote would look like the start of the next one.
+      const values = [...line.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)].filter(([, , name]) => !name).map(([, value]) => value)
       if (letters(values.join('')).includes(bare)) return 'spelled out in parts'
     }
   }

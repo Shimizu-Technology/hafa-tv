@@ -9,7 +9,7 @@
 // nobody touches anything. Every game must end, never be stuck, give the points it should, and tell nobody
 // a secret. When one doesn't, its number is shown: --seed <number> --games 1 plays it again.
 
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { loadContent } from '../content.mjs'
@@ -25,6 +25,8 @@ import { findSecret, mayKnow } from './secrets.mjs'
 const LONGEST_MS = 60 * 60_000
 const MOST_STEPS = 50_000
 const { packs, avatars } = loadContent()
+const WORLD = new URL('../live/world.mjs', import.meta.url)
+const { STEP_MS, createSlots, openRound } = existsSync(WORLD) ? await import(WORLD.href) : {}
 
 const KINDS = ['same', 'mixed', 'same', 'trouble', 'mixed', 'same', 'idle', 'mixed', 'same', 'trouble']
 export const kindOf = seed => KINDS[seed % KINDS.length]
@@ -34,7 +36,6 @@ export async function loadGame(id) {
   const module = modules.find(({ manifest }) => manifest.id === id) ?? null
   const why = rejected.find(other => other.id === id)?.reason
   if (!module && !['match', 'draw'].includes(id)) throw new Error(why ? `${id} doesn't load: ${why}` : `There is no game "${id}"`)
-  if (module?.manifest.kind === 'live') throw new Error(`${id} is a live game, and only turn games can be simulated so far`)
   const game = createGames({ modules: module ? [module] : [], packs: new Map(packs.map(pack => [pack.id, pack])) }).get(id)
   return { id, module, min: game.min, bot: await loadBot(id) }
 }
@@ -151,6 +152,52 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     return step({ type: 'operator-skip', stage: state().stageNumber })
   }
 
+  // A live round, step by step: a thumb from everybody 15 times a second, as their phones send it.
+  function liveRound(round, somethingElse) {
+    const slots = createSlots()
+    const buttons = new Map()
+    let picture = JSON.parse(round.scene().json)
+    let shown = 0
+    let outcome = null
+    const scan = json => {
+      for (const secret of secretsNow()) {
+        const found = secret.tv ? null : findSecret(secret, json)
+        if (found) problems.add(`the TV was sent ${found} in a frame before the reveal`)
+      }
+    }
+    while (outcome === null) {
+      if (round.tick % 2 === 0) {
+        for (const one of people.values()) {
+          const seat = state().players.find(({ id: who }) => who === one.id)
+          if (!seat?.connected) continue
+          const looks = kind !== 'idle' && one.person.looking(now)
+          const thumb = !looks ? null : bot.found
+            ? bot.steer({ view: one.view.panel, state: inner(), scene: picture.s, frame: picture.f, id: one.id, me: one.person })
+            : { x: Math.sin(now / 700 + one.person.pick(3)), y: Math.cos(now / 900), down: chance(0.05) }
+          const count = buttons.get(one.id) ?? 0
+          const button = count + (Boolean(thumb?.down) === (count % 2 === 1) ? 0 : 1)
+          buttons.set(one.id, button)
+          const whole = value => Math.round(Math.max(-1, Math.min(1, value ?? 0)) * 100)
+          slots.put(one.id, 'one', { n: round.tick + 1, x: thumb ? whole(thumb.x) : null, y: thumb ? whole(thumb.y) : null, button }, now)
+        }
+      }
+      now += STEP_MS
+      outcome = round.step(slots.read(state().players, now))
+      if (round.tick % 3 !== 1) {
+        const next = round.frame(shown)
+        scan(next.json)
+        const { s = picture.s, f } = JSON.parse(next.json)
+        picture = { s, f }
+        shown = round.tick
+      }
+      somethingElse()
+      if (state().status !== 'playing' || state().stageNumber !== round.stage) return
+    }
+    scan(round.scene().json)
+    const result = step({ type: 'world', stage: round.stage, outcome })
+    if (!result.ok) throw new Error(`the round's end was refused with "${result.code}"`)
+  }
+
   function decide(token, one) {
     one.at = Infinity
     const seat = state().players.find(({ tokenHash }) => tokenHash === token)
@@ -158,6 +205,7 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     if (!one.person.looking(now)) { one.at = now + 1_000; return }
     const view = one.view
     if (Object.hasOwn(view, 'panel') && view.panel === null) return
+    if (bot.found && !bot.choose) return
     const choice = bot.found
       ? bot.choose({ view: view.panel ?? view, state: inner(), id: one.id, me: one.person, seats: state().players })
       : anyAction(module?.rules.actions ?? { answer: { from: 'any', fields: { choice: { min: 0, max: 3 } } } }, one.person)
@@ -184,18 +232,29 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     if (!started.ok) throw new Error(`it doesn't start: ${started.code}`)
 
     const startedAt = now
-    let trouble_at = kind === 'trouble' ? now + random() * 15_000 : Infinity
+    let troubleAt = kind === 'trouble' ? now + random() * 15_000 : Infinity
+    const someTrouble = () => {
+      troubleAt = now + 2_000 + random() * 25_000
+      trouble()
+    }
     for (let steps = 0; state().status === 'playing'; steps++) {
       if (now - startedAt > LONGEST_MS || steps > MOST_STEPS) throw new Error('it never ends')
+      const round = openRound?.(state(), Math.floor(random() * 2 ** 32))
+      if (round) {
+        liveRound(round, () => {
+          if (room.nextDeadline() <= now) step({ type: 'tick' })
+          else if (troubleAt <= now) someTrouble()
+        })
+        if (state().status === 'closed') throw new Error('it was stuck until the room closed itself')
+        continue
+      }
       const due = room.nextDeadline()
       const [token, one] = [...people].reduce((first, next) => (next[1].at < first[1].at ? next : first), [null, { at: Infinity }])
-      const next = Math.min(due, one.at, trouble_at)
+      const next = Math.min(due, one.at, troubleAt)
       now = Math.max(now, next)
       if (next === due) step({ type: 'tick' })
-      else if (next === trouble_at) {
-        trouble_at = now + 2_000 + random() * 25_000
-        trouble()
-      } else decide(token, one)
+      else if (next === troubleAt) someTrouble()
+      else decide(token, one)
       if (state().status === 'closed') throw new Error('it was stuck until the room closed itself')
     }
     const result = room.view({ role: 'tv' }, now)

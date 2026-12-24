@@ -38,7 +38,7 @@ export async function openBrowser(name) {
 
 // Runs in every page before its own code. It only watches, and can pretend the screen is locked.
 function watchPage() {
-  const log = window.__try = { events: [], taps: [], freezes: [], errors: [], locked: false }
+  const log = window.__try = { events: [], taps: [], freezes: [], painted: [], locked: false, connection: null, live: { scene: null, frame: null } }
   const now = () => performance.timeOrigin + performance.now()
 
   for (const [key, value] of [['hidden', () => log.locked], ['visibilityState', () => (log.locked ? 'hidden' : 'visible')]]) {
@@ -49,24 +49,49 @@ function watchPage() {
     document.dispatchEvent(new Event('visibilitychange'))
   }
 
-  // What came in over the stream, and which stage it was about.
+  // What came in over the stream, and which stage (and step of a live round) it was about.
   const RealEventSource = window.EventSource
   let streams = 0
   window.EventSource = class extends RealEventSource {
     constructor(...args) {
       super(...args)
       const stream = ++streams
-      for (const type of ['state', 'frame', 'scene', 'replaced']) {
+      for (const type of ['connection', 'state', 'frame', 'scene', 'replaced']) {
         super.addEventListener(type, event => {
           let data = null
           try { data = JSON.parse(event.data) } catch { /* only counted */ }
           if (this.readyState === 2) return
-          log.events.push({ at: now(), stream, type, stage: data?.stageNumber ?? null, round: data?.round ?? null, tick: data?.tick ?? null })
+          if (type === 'connection') log.connection = event.data
+          if (type === 'scene') log.live = { stage: data.r, scene: data.s, frame: data.f }
+          if (type === 'frame') log.live.frame = data.f
+          log.events.push({ at: now(), stream, type, stage: data?.stageNumber ?? data?.r ?? null, step: data?.t ?? null })
           if (log.events.length > 20_000) log.events.splice(0, 10_000)
         })
       }
     }
   }
+
+  // The TV's own code hands every view it draws to its renderer's setView.
+  let drawn = null
+  let screens
+  Object.defineProperty(window, 'HafaGameScreen', {
+    configurable: true,
+    get: () => screens,
+    set(value) {
+      screens = value
+      const make = value.createScreenRenderer
+      if (!make) return
+      value.createScreenRenderer = (...args) => {
+        const renderer = make(...args)
+        const { setView } = renderer
+        renderer.setView = view => {
+          drawn = view?.stageNumber ?? drawn
+          return setView(view)
+        }
+        return renderer
+      }
+    },
+  })
 
   // From a finger to the first thing that changes. The timer bar always moves, so it doesn't count.
   let touchedAt = null
@@ -84,6 +109,9 @@ function watchPage() {
     const at = now()
     if (at - last > 250 && !log.locked) log.freezes.push({ at: last, ms: Math.round(at - last) })
     last = at
+    // Which stage was really on the TV, and since when.
+    const stage = drawn
+    if (stage !== null && stage !== log.painted.at(-1)?.stage) log.painted.push({ at, stage })
     requestAnimationFrame(step)
   })
 }
@@ -118,8 +146,8 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
       return page
     },
     log: () => screen.page.evaluate(() => {
-      const { events, taps, freezes } = window.__try
-      return { events, taps, freezes, memory: performance.memory?.usedJSHeapSize ?? null }
+      const { events, taps, freezes, painted } = window.__try
+      return { events, taps, freezes, painted, memory: performance.memory?.usedJSHeapSize ?? null }
     }).catch(() => null),
     showing: () => screen.page.evaluate(() => (document.querySelector('[data-screen]')?.getAttribute('data-screen') ?? '')).catch(() => ''),
     text: () => screen.page.evaluate(() => document.body.innerText).catch(() => ''),
@@ -156,7 +184,7 @@ export function makeHand(screen, person, pause) {
     }
   }
   return {
-    page: screen.page,
+    get page() { return screen.page }, // Another one after a second tab.
     async tap(where) { await (await reach(where)).tap({ timeout: 3_000 }) },
     async write(where, text) {
       const target = await reach(where)

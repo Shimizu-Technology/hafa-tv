@@ -67,6 +67,7 @@ export async function startRelay({ name, address, to, random = Math.random }) {
       })
     })
     from.on('end', () => { void last.then(() => into.end()) })
+    from.on('close', () => { void last.then(() => into.destroySoon()) }) // What's on its way still gets there.
   }
 
   function open(req, client, head) {
@@ -86,17 +87,20 @@ export async function startRelay({ name, address, to, random = Math.random }) {
     })
     links.add(link)
     const gone = () => {
-      client.destroy()
-      up.destroy()
+      if (!client.destroyed || !up.destroyed) return
       links.delete(link)
       if (byPort.get(link.port) === link) byPort.delete(link.port)
     }
     for (const socket of [client, up]) {
       socket.setNoDelay(true)
-      socket.on('error', gone)
+      socket.on('error', () => {
+        client.destroy()
+        up.destroy()
+      })
       socket.on('close', gone)
     }
     up.once('connect', () => {
+      if (client.destroyed) return up.destroy()
       client.write('HTTP/1.1 200 Connection established\r\n\r\n')
       if (head.length > 0) up.write(head)
       carry(client, up, {})
