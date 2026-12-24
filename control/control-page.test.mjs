@@ -12965,6 +12965,17 @@ test('an open page follows a changed right at the next answer, says it once, and
   assert.equal(p.main.querySelector('textarea').value, 'Dinner at six')
 })
 
+test('somebody who is removed while a page tells them to ask for more is told that instead', async () => {
+  let me = { ...tablet, state: 'active', rights: [] }
+  const p = page('/tv', path => path === '/api/session' ? me : { status: 503, error: 'try-again' })
+  await answered()
+  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for you under People/)
+  me = { state: 'removed' }
+  await p.pass(3000)
+  await answered()
+  assert.equal(p.main.querySelector('h1').textContent, 'Your access ended')
+})
+
 test('an answer that was overtaken by a newer one doesn’t bring back the old rights', async () => {
   const slow = Promise.withResolvers()
   const f = tvPage({}, { role: { ...tablet, state: 'active' }, onPost: path => path.endsWith('/clear') ? slow.promise : undefined })
