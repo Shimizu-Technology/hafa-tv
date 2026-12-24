@@ -588,5 +588,5 @@ export async function openParty(options, closers, say = () => {}) {
     await pause(300)
   }
 
-  return { server, room, tv, phones, screens, modules, here, sitDown, comeBack, play, end, makeFilms }
+  return { server, room, tv, album, phones, screens, modules, here, sitDown, comeBack, play, end, makeFilms }
 }
