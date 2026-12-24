@@ -36,6 +36,19 @@
 
   var PANEL_AGAIN_MS = 2000
 
+  var PLAYER_COLORS = [
+    { slot: 1, id: 'coral', hex: '#C72646', light: '#FF8096' },
+    { slot: 2, id: 'sky', hex: '#1294F0', light: '#7CCBFF' },
+    { slot: 3, id: 'marigold', hex: '#B58E00', light: '#FFD13B' },
+    { slot: 4, id: 'orchid', hex: '#7149F5', light: '#BBA3FF' },
+    { slot: 5, id: 'lagoon', hex: '#007C70', light: '#6BEAD6' },
+    { slot: 6, id: 'hibiscus', hex: '#F0489A', light: '#FF99CB' },
+    { slot: 7, id: 'mint', hex: '#1FA65E', light: '#7CE8A8' },
+    { slot: 8, id: 'amber', hex: '#D96B00', light: '#FFB56B' }
+  ]
+
+  var REMOTE_PICK_GUARD_MS = 2500
+
   var GAME_GROUPS = [
     { id: 'little', label: 'Little kids' },
     { id: 'everyone', label: 'Everyone' },
@@ -141,10 +154,10 @@
 
   function whyNotText(game) {
     if (!game || game.ok) return ''
-    if (game.why === 'photos') return 'Needs photos'
-    if (game.why === 'words') return 'Needs words'
+    if (game.why === 'photos') return 'Add photos'
+    if (game.why === 'words') return 'Add words'
     var min = typeof game.min === 'number' ? game.min : 1
-    return min === 1 ? 'Needs 1 player' : 'Needs ' + min + ' players'
+    return min === 1 ? '1+ player' : min + '+ players'
   }
 
   function whyNotFullText(game, connectedCount) {
@@ -345,12 +358,14 @@
     return (setup && setup.v === 2) ? 'Set ' + gameId + ' ' + key + ' ' + value : 'Set ' + key + ' ' + value
   }
 
-  function signalForStart(setup) {
-    return (setup && setup.v === 2) ? 'Start' : 'Start game'
+  function signalForStart(setup, gameId) {
+    var id = gameId || (setup && setup.chosen) || ''
+    return (setup && setup.v === 2 && id) ? 'Start ' + id : 'Start game'
   }
 
-  function signalForContinue(setup) {
-    return (setup && setup.v === 2) ? 'Continue' : 'Start game'
+  function signalForContinue(setup, gameId) {
+    var id = gameId || (setup && setup.chosen) || ''
+    return id ? 'Continue ' + id : ((setup && setup.v === 2) ? 'Continue' : 'Start game')
   }
 
   function resultsWinnerLine(view) {
@@ -529,6 +544,25 @@
       return 'Scan to play'
     }
     return 'Scan to join the next round'
+  }
+
+  function roomFullCopy(view) {
+    var max = (view && typeof view.seatsMax === 'number') ? view.seatsMax : 8
+    if (view && view.status === 'lobby') {
+      return 'Room full \u00b7 ' + max + ' of ' + max
+    }
+    if (view && view.status === 'results') {
+      return max + ' of ' + max + ' in the room'
+    }
+    return max + ' of ' + max + ' playing. Take turns!'
+  }
+
+  function hostPlayerOf(view) {
+    var players = (view && Array.isArray(view.players)) ? view.players : []
+    for (var i = 0; i < players.length; i++) {
+      if (players[i] && players[i].isHost) return players[i]
+    }
+    return null
   }
 
   function resultsNewcomers(view) {
@@ -869,13 +903,86 @@
     var resultsChoosing = false
     var pendingChoose = null // { id, sentAt }
     var pendingOption = null // { game, key, value, sentAt }
-    var pendingStartStage = null // stageNumber where Start was pressed
-    var pendingContinueStage = null // stageNumber where Continue was pressed
+    var pendingStart = null // { stage, game, sentAt }
+    var pendingStartTimer = null
+    var pendingPlayAgain = null // { stage, game, sentAt }
+    var pendingPlayAgainTimer = null
+    var pendingContinue = null // { stage, sentAt }
+    var pendingContinueTimer = null
+    var lastConfirmedChosen = null
+    var remotePickGuard = null // { id, at }
     var lastStartAt = -Infinity
     var screenEnteredAt = 0
     var statusNotice = ''
     var statusNoticeTimer = null
     var focusRows = [] // Array of arrays of { key, el }
+    var playerColorById = {} // playerId -> slot 1..8 (never renumbered when someone leaves)
+    var lastColorRoomCode = ''
+
+    function resolvePlayerColor(player, activeIds) {
+      if (!player) return PLAYER_COLORS[0]
+      if (typeof player.colorSlot === 'number' && player.colorSlot >= 1 && player.colorSlot <= 8) {
+        if (player.id) playerColorById[player.id] = player.colorSlot
+        return PLAYER_COLORS[player.colorSlot - 1]
+      }
+      if (player.id && playerColorById[player.id]) {
+        return PLAYER_COLORS[playerColorById[player.id] - 1]
+      }
+      var usedSlots = {}
+      if (activeIds) {
+        for (var aid in activeIds) {
+          if (Object.prototype.hasOwnProperty.call(activeIds, aid) && playerColorById[aid]) {
+            usedSlots[playerColorById[aid]] = true
+          }
+        }
+      }
+      var picked = 1
+      for (var s = 1; s <= 8; s++) {
+        if (!usedSlots[s]) {
+          picked = s
+          break
+        }
+      }
+      if (player.id) playerColorById[player.id] = picked
+      return PLAYER_COLORS[picked - 1]
+    }
+
+    function clearPendingStart(resync) {
+      if (pendingStartTimer) {
+        clearTimeout(pendingStartTimer)
+        pendingStartTimer = null
+      }
+      var had = Boolean(pendingStart)
+      pendingStart = null
+      if (resync && had) {
+        if (mountedLobby) syncMountedWall()
+        if (mountedResults && !resultsChoosing) syncMountedResults()
+      }
+    }
+
+    function clearPendingPlayAgain(resync) {
+      if (pendingPlayAgainTimer) {
+        clearTimeout(pendingPlayAgainTimer)
+        pendingPlayAgainTimer = null
+      }
+      var had = Boolean(pendingPlayAgain)
+      pendingPlayAgain = null
+      if (resync && had && mountedResults && !resultsChoosing) {
+        syncMountedResults()
+      }
+    }
+
+    function clearPendingContinue(resync) {
+      if (pendingContinueTimer) {
+        clearTimeout(pendingContinueTimer)
+        pendingContinueTimer = null
+      }
+      var had = Boolean(pendingContinue)
+      pendingContinue = null
+      if (resync && had && mountedHowTo && currentView && currentScreen === 'how-to') {
+        renderHowTo(currentView)
+      }
+    }
 
     function nowMono() {
       return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
@@ -986,13 +1093,84 @@
 
     function refreshNoticeNodes() {
       if (mountedLobby && mountedLobby.noticeEl) {
-        mountedLobby.noticeEl.textContent = statusNotice
-        mountedLobby.noticeEl.hidden = !statusNotice
+        var reasonText = mountedLobby.actionReason ? mountedLobby.actionReason.textContent : ''
+        var sameAsReason = Boolean(statusNotice && statusNotice === reasonText)
+        if (sameAsReason) {
+          mountedLobby.noticeEl.textContent = ''
+          mountedLobby.noticeEl.hidden = true
+          if (mountedLobby.actionReason) {
+            mountedLobby.actionReason.hidden = false
+            mountedLobby.actionReason.className = 'tv-action-reason is-flash'
+          }
+        } else if (statusNotice) {
+          mountedLobby.noticeEl.textContent = statusNotice
+          mountedLobby.noticeEl.hidden = false
+          if (mountedLobby.actionReason) {
+            mountedLobby.actionReason.hidden = true
+            mountedLobby.actionReason.className = 'tv-action-reason'
+          }
+        } else {
+          mountedLobby.noticeEl.textContent = ''
+          mountedLobby.noticeEl.hidden = true
+          if (mountedLobby.actionReason) {
+            mountedLobby.actionReason.hidden = false
+            mountedLobby.actionReason.className = 'tv-action-reason'
+          }
+        }
       }
       if (mountedResults && mountedResults.noticeEl) {
         mountedResults.noticeEl.textContent = statusNotice
         mountedResults.noticeEl.hidden = !statusNotice
       }
+    }
+
+    function updateLobbyActionBar() {
+      if (!mountedLobby || !currentView) return
+      var shell = mountedLobby
+      var view = currentView
+      var setup = normalizeTvSetup(view)
+      var activeGame = setup.chosenGame
+      var focusedGame = null
+      if (focusKey && focusKey.indexOf('game:') === 0) {
+        var fId = focusKey.slice(5)
+        for (var fi = 0; fi < setup.games.length; fi++) {
+          if (setup.games[fi].id === fId) {
+            focusedGame = setup.games[fi]
+            break
+          }
+        }
+      }
+      var previewGame = focusedGame || activeGame
+      if (previewGame) {
+        shell.actionTitle.textContent = previewGame.title
+        var line = ''
+        if (!previewGame.ok) {
+          line = whyNotFullText(previewGame, setup.connected)
+        } else if (previewGame.id === setup.chosen) {
+          if (remotePickGuard && remotePickGuard.id === previewGame.id) {
+            line = isTvMode ? 'Chosen \u00b7 Press OK to confirm' : 'Chosen \u00b7 Crown player starts'
+          } else {
+            line = isTvMode ? 'Chosen \u00b7 Press OK again to start' : 'Chosen \u00b7 Crown player starts'
+          }
+        } else {
+          line = isTvMode ? 'Press OK to choose' : 'Ready to play'
+        }
+        shell.actionReason.textContent = line
+      }
+
+      var showActions = isTvMode || Boolean(onSignal)
+      shell.startBtn.hidden = !showActions
+      shell.settingsBtn.hidden = !showActions || setup.options.length === 0
+      shell.backResultsBtn.hidden = !resultsChoosing
+
+      shell.startBtn._boundStage = view.stageNumber
+      shell.startBtn._boundGameId = activeGame ? activeGame.id : null
+      var canStartChosen = Boolean(activeGame && activeGame.ok)
+      var startingNow = Boolean(pendingStart && pendingStart.stage === view.stageNumber)
+      shell.startBtn.disabled = !canStartChosen || startingNow
+      shell.startBtn.textContent = startingNow ? 'Starting\u2026' : 'Start'
+      shell.startBtn.setAttribute('aria-label', activeGame ? ('Start ' + activeGame.title) : 'Start')
+      refreshNoticeNodes()
     }
 
     function emitSignal(signalName, meta) {
@@ -1089,6 +1267,10 @@
       if (nextItem && nextItem.key !== focusKey) {
         focusKey = nextItem.key
         applyFocusVisuals(true)
+        if (mountedLobby && !settingsOpen) {
+          statusNotice = ''
+          updateLobbyActionBar()
+        }
         sound.play('move')
         return true
       }
@@ -1499,6 +1681,23 @@
           pendingOption = null
         }
       }
+      if (pendingStart && (
+        !currentView ||
+        pendingStart.stage !== currentView.stageNumber ||
+        now - pendingStart.sentAt > PENDING_SIGNAL_TIMEOUT_MS
+      )) {
+        clearPendingStart(false)
+      }
+      if (pendingPlayAgain && (
+        !currentView ||
+        pendingPlayAgain.stage !== currentView.stageNumber ||
+        now - pendingPlayAgain.sentAt > PENDING_SIGNAL_TIMEOUT_MS
+      )) {
+        clearPendingPlayAgain(false)
+      }
+      if (remotePickGuard && (setup.chosen !== remotePickGuard.id || now - remotePickGuard.at > REMOTE_PICK_GUARD_MS)) {
+        remotePickGuard = null
+      }
     }
 
     function triggerGameTileActivate(gameId) {
@@ -1516,6 +1715,7 @@
 
       if (setup.chosen !== game.id) {
         // First OK picks the game (never claims chosen until server confirms!)
+        remotePickGuard = null
         pendingChoose = { id: game.id, sentAt: nowMono() }
         sound.play('pick')
         emitSignal(signalForChoose(setup, game.id), {
@@ -1528,35 +1728,91 @@
         return
       }
 
-      // Already chosen: one more OK starts (if allowed)!
-      triggerStartActivate(stage)
+      // If another player just switched to this game, the first OK confirms rather than instant-starting.
+      if (remotePickGuard && remotePickGuard.id === game.id) {
+        remotePickGuard = null
+        sound.play('pick')
+        updateLobbyActionBar()
+        flashNotice('Chosen \u00b7 Press OK again to start')
+        return
+      }
+
+      // Already chosen: one more OK starts (only this exact game!).
+      triggerStartActivate(stage, game.id)
     }
 
-    function triggerStartActivate(capturedStage) {
+    function triggerStartActivate(capturedStage, expectedGameId) {
       if (!currentView) return
       var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
       // Protection 2: never act on a stale stage!
       if (currentView.stageNumber !== stage) return
       // Protection 3: ignore double-OK on the same stage while start is in flight!
-      if (pendingStartStage === stage) return
+      if (pendingStart && pendingStart.stage === stage) return
       var setup = normalizeTvSetup(currentView)
       var game = setup.chosenGame
+      // Never start a different game than the one shown when OK was pressed.
+      if (expectedGameId && (!game || game.id !== expectedGameId)) return
       if (!game || !game.ok) {
         sound.play('blocked')
         flashNotice(whyNotFullText(game, setup.connected))
         return
       }
-      pendingStartStage = stage
+      clearPendingStart(false)
+      pendingStart = { stage: stage, game: game.id, sentAt: nowMono() }
+      pendingStartTimer = setTimeout(function () {
+        clearPendingStart(true)
+      }, PENDING_SIGNAL_TIMEOUT_MS)
       lastStartAt = nowMono()
       sound.play('start')
-      emitSignal(signalForStart(setup), {
+      emitSignal(signalForStart(setup, game.id), {
         kind: 'start',
         game: game.id,
         stage: stage,
         screen: currentScreen
       })
-      syncMountedWall()
+      if (mountedLobby) syncMountedWall()
       if (mountedResults && !resultsChoosing) syncMountedResults()
+    }
+
+    function triggerPlayAgainActivate(capturedStage) {
+      if (!currentView || currentScreen !== 'results' || resultsChoosing) return
+      var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
+      if (currentView.stageNumber !== stage) return
+      if ((pendingStart && pendingStart.stage === stage) || (pendingPlayAgain && pendingPlayAgain.stage === stage)) return
+      var setup = normalizeTvSetup(currentView)
+      var playedId = currentView.game || setup.chosen
+      var playedGame = null
+      for (var i = 0; i < setup.games.length; i++) {
+        if (setup.games[i].id === playedId) {
+          playedGame = setup.games[i]
+          break
+        }
+      }
+      if (!playedGame) playedGame = setup.chosenGame
+      if (!playedGame || !playedGame.ok) {
+        sound.play('blocked')
+        flashNotice(whyNotFullText(playedGame, setup.connected))
+        return
+      }
+      if (setup.chosen === playedGame.id) {
+        triggerStartActivate(stage, playedGame.id)
+        return
+      }
+      // Choose the game that just finished first; syncMountedResults will start it once confirmed.
+      clearPendingPlayAgain(false)
+      pendingChoose = { id: playedGame.id, sentAt: nowMono() }
+      pendingPlayAgain = { stage: stage, game: playedGame.id, sentAt: nowMono() }
+      pendingPlayAgainTimer = setTimeout(function () {
+        clearPendingPlayAgain(true)
+      }, PENDING_SIGNAL_TIMEOUT_MS)
+      sound.play('start')
+      emitSignal(signalForChoose(setup, playedGame.id), {
+        kind: 'choose',
+        game: playedGame.id,
+        stage: stage,
+        screen: currentScreen
+      })
+      syncMountedResults()
     }
 
     function triggerOptionActivate(gameId, key, value, capturedStage) {
@@ -1622,6 +1878,15 @@
       rosterHead.appendChild(rosterCount)
       roster.appendChild(rosterHead)
 
+      var chooserBanner = el('div', 'tv-chooser-banner')
+      var chooserCrown = el('span', 'tv-chooser-crown')
+      chooserCrown.appendChild(makeCrownSvg())
+      var chooserText = el('span', 'tv-chooser-text', '')
+      chooserBanner.appendChild(chooserCrown)
+      chooserBanner.appendChild(chooserText)
+      chooserBanner.hidden = true
+      roster.appendChild(chooserBanner)
+
       var rosterEmpty = el('div', 'tv-roster-empty')
       rosterEmpty.appendChild(el('p', 'tv-roster-empty-text', 'Scan the QR code to join'))
       roster.appendChild(rosterEmpty)
@@ -1655,7 +1920,7 @@
       startBtn.setAttribute('data-focus-key', 'action:start')
       startBtn.addEventListener('click', function () {
         focusKey = 'action:start'
-        triggerStartActivate(startBtn._boundStage)
+        triggerStartActivate(startBtn._boundStage, startBtn._boundGameId)
       })
 
       var settingsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Change settings')
@@ -1717,6 +1982,8 @@
         qrPanel: qrPanel,
         rosterTitle: rosterTitle,
         rosterCount: rosterCount,
+        chooserBanner: chooserBanner,
+        chooserText: chooserText,
         rosterEmpty: rosterEmpty,
         rosterGrid: rosterGrid,
         playerNodes: {},
@@ -1753,35 +2020,59 @@
         updateQrPanel(shell.qrPanel, 'Scan to play', view)
       }
 
-      shell.rosterTitle.textContent = full ? partyInviteCopy(view) : "Who's in"
+      shell.rosterTitle.textContent = full ? roomFullCopy(view) : "Who's in"
       shell.rosterCount.textContent = count > 0 ? (count + '/' + max) : ''
+
+      var host = hostPlayerOf(view)
+      if (host) {
+        shell.chooserText.textContent = playerDisplayName(host) + ' is choosing'
+        shell.chooserBanner.hidden = false
+      } else {
+        shell.chooserText.textContent = ''
+        shell.chooserBanner.hidden = true
+      }
+
       shell.rosterEmpty.hidden = count > 0
       shell.rosterGrid.hidden = count === 0
+      // Use a single wide column whenever names fit vertically so long names are never cut beside empty space.
+      var singleCol = full || count <= 5
+      shell.rosterGrid.className = singleCol ? 'tv-roster-grid is-single-col' : 'tv-roster-grid is-two-col'
 
       var keepIds = {}
+      for (var ai = 0; ai < players.length; ai++) {
+        if (players[ai] && players[ai].id) keepIds[players[ai].id] = true
+      }
+
       for (var i = 0; i < players.length; i++) {
         var p = players[i]
-        keepIds[p.id] = true
+        var pColor = resolvePlayerColor(p, keepIds)
         var entry = shell.playerNodes[p.id]
         if (!entry) {
           var card = el('div', 'tv-roster-chip')
+          var colorBar = el('span', 'tv-roster-color')
+          colorBar.setAttribute('aria-hidden', 'true')
           var avatar = makeArtImg(p.avatar, 'tv-roster-avatar', avatarLabel(p.avatar))
+          var meta = el('div', 'tv-roster-meta')
+          var nameRow = el('div', 'tv-roster-name-row')
           var crown = el('span', 'tv-roster-crown')
           crown.setAttribute('aria-label', 'Crown player')
           crown.appendChild(makeCrownSvg())
-          var meta = el('div', 'tv-roster-meta')
           var nameEl = el('div', 'tv-roster-name', '')
+          nameRow.appendChild(crown)
+          nameRow.appendChild(nameEl)
           var awayEl = el('div', 'tv-roster-away', 'Away')
-          meta.appendChild(nameEl)
+          meta.appendChild(nameRow)
           meta.appendChild(awayEl)
+          card.appendChild(colorBar)
           card.appendChild(avatar)
-          card.appendChild(crown)
           card.appendChild(meta)
-          entry = { card: card, avatar: avatar, crown: crown, nameEl: nameEl, awayEl: awayEl }
+          entry = { card: card, colorBar: colorBar, avatar: avatar, crown: crown, nameEl: nameEl, awayEl: awayEl }
           shell.playerNodes[p.id] = entry
         }
         var cls = 'tv-roster-chip' + (p.isHost ? ' is-host' : '') + (p.away ? ' is-away' : '')
         if (entry.card.className !== cls) entry.card.className = cls
+        entry.card.setAttribute('data-color-slot', String(pColor.slot))
+        entry.colorBar.style.backgroundColor = pColor.hex
         entry.crown.hidden = !p.isHost
         var dispName = playerDisplayName(p)
         if (entry.nameEl.textContent !== dispName) entry.nameEl.textContent = dispName
@@ -1804,6 +2095,18 @@
       var shell = mountedLobby
       var view = currentView
       var setup = normalizeTvSetup(view)
+      if (lastConfirmedChosen !== null && setup.chosen !== lastConfirmedChosen) {
+        var tvPicked = Boolean(
+          (pendingChoose && pendingChoose.id === setup.chosen) ||
+          (pendingPlayAgain && pendingPlayAgain.game === setup.chosen)
+        )
+        if (!tvPicked) {
+          remotePickGuard = { id: setup.chosen, at: nowMono() }
+        } else {
+          remotePickGuard = null
+        }
+      }
+      lastConfirmedChosen = setup.chosen
       clearStalePending(setup)
       syncLobbyPlayers(shell, view)
 
@@ -1842,22 +2145,28 @@
 
             var iconBox = el('div', 'tv-wall-icon-box')
             iconBox.appendChild(makeGameIconNode(game, 'tv-wall-icon'))
-            var reasonPill = el('span', 'tv-wall-reason', '')
-            reasonPill.hidden = true
-            iconBox.appendChild(reasonPill)
+            tile.appendChild(iconBox)
+
             var chosenBadge = el('span', 'tv-wall-chosen-badge', '\u2713')
             chosenBadge.setAttribute('aria-hidden', 'true')
             chosenBadge.hidden = true
-            iconBox.appendChild(chosenBadge)
-            tile.appendChild(iconBox)
+            tile.appendChild(chosenBadge)
 
+            var textStack = el('div', 'tv-wall-text')
             var titleEl = el('span', 'tv-wall-title', game.title)
-            tile.appendChild(titleEl)
+            textStack.appendChild(titleEl)
+
+            // Reason sits below the title so the picture always stays clear.
+            var reasonPill = el('span', 'tv-wall-reason', '')
+            reasonPill.hidden = true
+            textStack.appendChild(reasonPill)
+            tile.appendChild(textStack)
 
             ;(function (gid) {
               tile.addEventListener('click', function () {
                 focusKey = 'game:' + gid
                 applyFocusVisuals(false)
+                updateLobbyActionBar()
                 triggerGameTileActivate(gid)
               })
             }(game.id))
@@ -1910,43 +2219,8 @@
         if (rItems.length > 0) wallFocusRows.push(rItems)
       }
 
-      // Update Action bar in place
       var activeGame = setup.chosenGame
-      var focusedGame = null
-      if (focusKey && focusKey.indexOf('game:') === 0) {
-        var fId = focusKey.slice(5)
-        for (var fi = 0; fi < setup.games.length; fi++) {
-          if (setup.games[fi].id === fId) {
-            focusedGame = setup.games[fi]
-            break
-          }
-        }
-      }
-      var previewGame = focusedGame || activeGame
-      if (previewGame) {
-        shell.actionTitle.textContent = previewGame.title
-        var line = ''
-        if (!previewGame.ok) {
-          line = whyNotFullText(previewGame, setup.connected)
-        } else if (previewGame.id === setup.chosen) {
-          line = isTvMode ? 'Chosen \u00b7 Press OK again to start' : 'Chosen \u00b7 Crown player starts'
-        } else {
-          line = isTvMode ? 'Press OK to choose' : 'Ready to play'
-        }
-        shell.actionReason.textContent = line
-      }
-
-      var showActions = isTvMode || Boolean(onSignal)
-      shell.startBtn.hidden = !showActions
-      shell.settingsBtn.hidden = !showActions || setup.options.length === 0
-      shell.backResultsBtn.hidden = !resultsChoosing
-
-      shell.startBtn._boundStage = view.stageNumber
-      var canStartChosen = Boolean(activeGame && activeGame.ok)
-      var startingNow = pendingStartStage === view.stageNumber
-      shell.startBtn.disabled = !canStartChosen || startingNow
-      shell.startBtn.textContent = startingNow ? 'Starting\u2026' : 'Start'
-      shell.startBtn.setAttribute('aria-label', activeGame ? ('Start ' + activeGame.title) : 'Start')
+      updateLobbyActionBar()
 
       var actionRow = []
       if (!shell.startBtn.hidden) actionRow.push({ key: 'action:start', el: shell.startBtn })
@@ -2049,11 +2323,15 @@
       if (currentView.stageNumber !== stage) return
       // Protection 3: ignore double-OK right after starting from lobby/results!
       if (nowMono() - lastStartAt < DOUBLE_TAP_GUARD_MS || nowMono() - screenEnteredAt < 180) return
-      if (pendingContinueStage === stage) return
-      pendingContinueStage = stage
+      if (pendingContinue && pendingContinue.stage === stage) return
+      clearPendingContinue(false)
+      pendingContinue = { stage: stage, sentAt: nowMono() }
+      pendingContinueTimer = setTimeout(function () {
+        clearPendingContinue(true)
+      }, PENDING_SIGNAL_TIMEOUT_MS)
       sound.play('pick')
       var setup = normalizeTvSetup(currentView)
-      var sig = (currentView.howTo && currentView.howTo.signal) || signalForContinue(setup)
+      var sig = (currentView.howTo && currentView.howTo.signal) || signalForContinue(setup, currentView.game)
       emitSignal(sig, {
         kind: 'continue',
         game: currentView.game,
@@ -2104,8 +2382,9 @@
         okBtn.addEventListener('click', function () {
           triggerContinueActivate(okBtn._boundStage)
         })
+        var hintEl = el('span', 'howto-hint', 'Crown phone or OK goes on')
         actions.appendChild(okBtn)
-        actions.appendChild(el('span', 'howto-hint', 'Crown phone or OK goes on'))
+        actions.appendChild(hintEl)
         textCol.appendChild(actions)
         card.appendChild(textCol)
         layout.appendChild(card)
@@ -2117,7 +2396,8 @@
           timerFill: timerFill,
           titleEl: titleEl,
           goalEl: goalEl,
-          okBtn: okBtn
+          okBtn: okBtn,
+          hintEl: hintEl
         }
         focusKey = 'howto:ok'
       }
@@ -2126,11 +2406,15 @@
       mountedHowTo.titleEl.textContent = title
       mountedHowTo.goalEl.textContent = goal
       mountedHowTo.okBtn._boundStage = view.stageNumber
-      var waiting = pendingContinueStage === view.stageNumber
-      mountedHowTo.okBtn.disabled = waiting
-      mountedHowTo.okBtn.textContent = waiting ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play'
+      var phoneLocked = Boolean(view.waiting)
+      var startingNow = Boolean(pendingContinue && pendingContinue.stage === view.stageNumber)
+      mountedHowTo.okBtn.disabled = phoneLocked || startingNow
+      mountedHowTo.okBtn.textContent = phoneLocked ? 'Waiting\u2026' : (startingNow ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play')
+      if (mountedHowTo.hintEl) {
+        mountedHowTo.hintEl.textContent = phoneLocked ? 'Waiting for a phone to come back\u2026' : 'Crown phone or OK goes on'
+      }
       activeTimerFill = mountedHowTo.timerFill
-      setTimerSync(leftMs, dur)
+      setTimerSync(phoneLocked ? 0 : leftMs, dur)
 
       focusRows = []
       if (soundBtn && !soundBtn.hidden) focusRows.push([{ key: 'action:sound', el: soundBtn }])
@@ -2374,12 +2658,13 @@
       againBtn.setAttribute('data-focus-key', 'results:again')
       againBtn.addEventListener('click', function () {
         focusKey = 'results:again'
-        triggerStartActivate(againBtn._boundStage)
+        triggerPlayAgainActivate(againBtn._boundStage)
       })
       var anotherBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Another game')
       anotherBtn.type = 'button'
       anotherBtn.setAttribute('data-focus-key', 'results:another')
       anotherBtn.addEventListener('click', function () {
+        clearPendingPlayAgain(false)
         resultsChoosing = true
         mountedResults = null
         var setup = normalizeTvSetup(currentView)
@@ -2407,11 +2692,15 @@
         winnerAvatars: winnerAvatars,
         winnerTitle: winnerTitle,
         winnerReason: winnerReason,
+        lastWinnerSig: '',
         partySub: partySub,
         noteEl: noteEl,
         list: list,
+        standingNodes: {},
+        emptyNode: null,
         newcomersBox: newcomersBox,
         newcomersRow: newcomersRow,
+        lastNewcomersSig: '',
         actionsRow: actionsRow,
         againBtn: againBtn,
         anotherBtn: anotherBtn,
@@ -2427,9 +2716,18 @@
       var view = currentView
       var full = isRoomFull(view)
       var setup = normalizeTvSetup(view)
+      clearStalePending(setup)
       var standings = view.standings || []
       // A game without points sends null for every score, and nobody has a place.
       var hasPoints = !standings.some(function (entry) { return entry.score === null })
+
+      // If Play again chose the finished game and server just confirmed it, start now!
+      if (pendingPlayAgain && pendingPlayAgain.stage === view.stageNumber && setup.chosen === pendingPlayAgain.game) {
+        var readyGameId = pendingPlayAgain.game
+        clearPendingPlayAgain(false)
+        triggerStartActivate(view.stageNumber, readyGameId)
+        return
+      }
 
       shell.main.setAttribute('aria-label', hasPoints ? 'Final scores' : 'Results')
       shell.layout.className = full ? 'results-layout is-full' : 'results-layout'
@@ -2439,71 +2737,195 @@
       }
 
       var win = resultsWinnerLine(view)
-      clearNode(shell.winnerAvatars)
+      var winSigParts = []
       var maxAvatars = Math.min(win.winners.length, 3)
       for (var w = 0; w < maxAvatars; w++) {
-        shell.winnerAvatars.appendChild(
-          makeArtImg(win.winners[w].avatar, 'results-moment-avatar', playerDisplayName(win.winners[w]))
-        )
+        winSigParts.push(win.winners[w].id + ':' + win.winners[w].avatar)
       }
-      shell.winnerTitle.textContent = win.title
-      shell.winnerReason.textContent = win.reason
+      var winSig = winSigParts.join('|')
+      if (shell.lastWinnerSig !== winSig) {
+        shell.lastWinnerSig = winSig
+        clearNode(shell.winnerAvatars)
+        for (var w2 = 0; w2 < maxAvatars; w2++) {
+          shell.winnerAvatars.appendChild(
+            makeArtImg(win.winners[w2].avatar, 'results-moment-avatar', playerDisplayName(win.winners[w2]))
+          )
+        }
+      }
+      if (shell.winnerTitle.textContent !== win.title) shell.winnerTitle.textContent = win.title
+      if (shell.winnerReason.textContent !== win.reason) shell.winnerReason.textContent = win.reason
       shell.winnerReason.hidden = !win.reason
 
-      shell.partySub.textContent = full ? partyInviteCopy(view) : ''
+      var fullText = full ? roomFullCopy(view) : ''
+      if (shell.partySub.textContent !== fullText) shell.partySub.textContent = fullText
       shell.partySub.hidden = !full
 
-      shell.noteEl.textContent = view.endMessage || ''
-      shell.noteEl.hidden = !view.endMessage
+      var endMsg = view.endMessage || ''
+      if (shell.noteEl.textContent !== endMsg) shell.noteEl.textContent = endMsg
+      shell.noteEl.hidden = !endMsg
 
       var twoCol = standings.length > 4
-      shell.list.className = twoCol ? 'standings-list is-two-col' : 'standings-list'
-      clearNode(shell.list)
+      var listCls = twoCol ? 'standings-list is-two-col' : 'standings-list'
+      if (shell.list.className !== listCls) shell.list.className = listCls
+
+      // Update standing rows IN PLACE so scores never blink when someone joins or edits a name.
       if (standings.length === 0) {
-        var empty = el('div', 'lobby-empty')
-        empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
-        empty.appendChild(el('p', 'lobby-empty-sub', 'Scan the QR code to play another round'))
-        shell.list.appendChild(empty)
+        for (var deadKey in shell.standingNodes) {
+          if (Object.prototype.hasOwnProperty.call(shell.standingNodes, deadKey)) {
+            var dn = shell.standingNodes[deadKey].row
+            if (dn.parentNode) dn.parentNode.removeChild(dn)
+            delete shell.standingNodes[deadKey]
+          }
+        }
+        if (!shell.emptyNode) {
+          var empty = el('div', 'lobby-empty')
+          empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
+          empty.appendChild(el('p', 'lobby-empty-sub', 'Scan the QR code to play another round'))
+          shell.emptyNode = empty
+        }
+        if (shell.emptyNode.parentNode !== shell.list) shell.list.appendChild(shell.emptyNode)
       } else {
+        if (shell.emptyNode && shell.emptyNode.parentNode) {
+          shell.emptyNode.parentNode.removeChild(shell.emptyNode)
+        }
+        var activeIds = {}
+        var viewPlayers = (view && view.players) || []
+        for (var vp = 0; vp < viewPlayers.length; vp++) {
+          if (viewPlayers[vp] && viewPlayers[vp].id) activeIds[viewPlayers[vp].id] = true
+        }
+        var keepStandingIds = {}
+        for (var sIdx = 0; sIdx < standings.length; sIdx++) {
+          if (standings[sIdx] && standings[sIdx].id) {
+            keepStandingIds[standings[sIdx].id] = true
+            activeIds[standings[sIdx].id] = true
+          }
+        }
+        for (var oldS in shell.standingNodes) {
+          if (Object.prototype.hasOwnProperty.call(shell.standingNodes, oldS) && !keepStandingIds[oldS]) {
+            var oldRow = shell.standingNodes[oldS].row
+            if (oldRow.parentNode) oldRow.parentNode.removeChild(oldRow)
+            delete shell.standingNodes[oldS]
+          }
+        }
         for (var i = 0; i < standings.length; i++) {
           var entry = standings[i]
+          var entryColor = resolvePlayerColor(entry, activeIds)
+          var ref = shell.standingNodes[entry.id]
+          if (!ref) {
+            var row = el('div', 'standing-row')
+            var colorBar = el('span', 'standing-color')
+            colorBar.setAttribute('aria-hidden', 'true')
+            var avatarImg = makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar))
+            var who = el('div', 'standing-who')
+            var nameEl = el('div', 'standing-name', '')
+            who.appendChild(nameEl)
+            row.appendChild(colorBar)
+            row.appendChild(avatarImg)
+            row.appendChild(who)
+            ref = {
+              row: row,
+              colorBar: colorBar,
+              placeEl: null,
+              avatarImg: avatarImg,
+              who: who,
+              nameEl: nameEl,
+              noteEl: null,
+              scoreEl: null
+            }
+            shell.standingNodes[entry.id] = ref
+          }
+
           var cls = 'standing-row'
           if (hasPoints && entry.place === 1) cls += ' is-first'
           if (twoCol) cls += ' is-compact'
-          var row = el('div', cls)
+          if (ref.row.className !== cls) ref.row.className = cls
+          ref.row.setAttribute('data-color-slot', String(entryColor.slot))
+          ref.colorBar.style.backgroundColor = entryColor.hex
 
-          if (hasPoints) row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
-          row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
-          if (entry.isHost) {
-            var cr = el('span', 'standing-crown')
-            cr.appendChild(makeCrownSvg())
-            row.appendChild(cr)
+          if (hasPoints) {
+            var placeText = entry.place ? '#' + entry.place : ''
+            if (!ref.placeEl) {
+              ref.placeEl = el('div', 'standing-place', placeText)
+              ref.row.insertBefore(ref.placeEl, ref.avatarImg)
+            } else if (ref.placeEl.textContent !== placeText) {
+              ref.placeEl.textContent = placeText
+            }
+          } else if (ref.placeEl) {
+            if (ref.placeEl.parentNode) ref.placeEl.parentNode.removeChild(ref.placeEl)
+            ref.placeEl = null
           }
-          var who = el('div', 'standing-who')
-          who.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-          if (entry.note) who.appendChild(el('div', 'standing-note', entry.note))
-          row.appendChild(who)
-          if (hasPoints) row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
-          shell.list.appendChild(row)
+
+          var dispName = playerDisplayName(entry)
+          if (ref.nameEl.textContent !== dispName) ref.nameEl.textContent = dispName
+
+          if (entry.note) {
+            if (!ref.noteEl) {
+              ref.noteEl = el('div', 'standing-note', entry.note)
+              ref.who.appendChild(ref.noteEl)
+            } else if (ref.noteEl.textContent !== entry.note) {
+              ref.noteEl.textContent = entry.note
+            }
+          } else if (ref.noteEl) {
+            if (ref.noteEl.parentNode) ref.noteEl.parentNode.removeChild(ref.noteEl)
+            ref.noteEl = null
+          }
+
+          if (hasPoints) {
+            var scoreText = String(entry.score || 0)
+            if (!ref.scoreEl) {
+              ref.scoreEl = el('div', 'standing-score', scoreText)
+              ref.row.appendChild(ref.scoreEl)
+            } else if (ref.scoreEl.textContent !== scoreText) {
+              ref.scoreEl.textContent = scoreText
+            }
+          } else if (ref.scoreEl) {
+            if (ref.scoreEl.parentNode) ref.scoreEl.parentNode.removeChild(ref.scoreEl)
+            ref.scoreEl = null
+          }
+
+          var currentAtIdx = shell.list.children[i]
+          if (currentAtIdx !== ref.row) {
+            shell.list.insertBefore(ref.row, currentAtIdx || null)
+          }
         }
       }
 
       var newcomers = resultsNewcomers(view)
       shell.newcomersBox.hidden = newcomers.length === 0
-      clearNode(shell.newcomersRow)
+      var ncParts = []
       for (var n = 0; n < newcomers.length; n++) {
-        var np = newcomers[n]
-        var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
-        chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
-        chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
-        shell.newcomersRow.appendChild(chip)
+        ncParts.push(newcomers[n].id + ':' + playerDisplayName(newcomers[n]) + ':' + (newcomers[n].away ? '1' : '0'))
+      }
+      var ncSig = ncParts.join('|')
+      if (shell.lastNewcomersSig !== ncSig) {
+        shell.lastNewcomersSig = ncSig
+        clearNode(shell.newcomersRow)
+        for (var n2 = 0; n2 < newcomers.length; n2++) {
+          var np = newcomers[n2]
+          var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
+          chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
+          chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
+          shell.newcomersRow.appendChild(chip)
+        }
       }
 
       var showActions = isTvMode || Boolean(onSignal)
       shell.actionsRow.hidden = !showActions
       shell.againBtn._boundStage = view.stageNumber
-      var canAgain = Boolean(setup.chosenGame && setup.chosenGame.ok)
-      var startingNow = pendingStartStage === view.stageNumber
+      var playedId = view.game || setup.chosen
+      var playedGame = null
+      for (var pg = 0; pg < setup.games.length; pg++) {
+        if (setup.games[pg].id === playedId) {
+          playedGame = setup.games[pg]
+          break
+        }
+      }
+      if (!playedGame) playedGame = setup.chosenGame
+      var canAgain = Boolean(playedGame && playedGame.ok)
+      var startingNow = Boolean(
+        (pendingStart && pendingStart.stage === view.stageNumber) ||
+        (pendingPlayAgain && pendingPlayAgain.stage === view.stageNumber)
+      )
       shell.againBtn.disabled = !canAgain || startingNow
       shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
 
@@ -2595,10 +3017,11 @@
         }
         if (currentScreen === 'results' && !resultsChoosing) {
           if (focusKey === 'results:again') {
-            triggerStartActivate(currentView && currentView.stageNumber)
+            triggerPlayAgainActivate(currentView && currentView.stageNumber)
             return true
           }
           if (focusKey === 'results:another') {
+            clearPendingPlayAgain(false)
             resultsChoosing = true
             mountedResults = null
             var resSetup = normalizeTvSetup(currentView)
@@ -2616,7 +3039,8 @@
           return true
         }
         if (focusKey === 'action:start') {
-          triggerStartActivate(currentView && currentView.stageNumber)
+          var startSetup = normalizeTvSetup(currentView)
+          triggerStartActivate(currentView && currentView.stageNumber, startSetup.chosenGame && startSetup.chosenGame.id)
           return true
         }
         if (focusKey === 'action:settings') {
@@ -2643,11 +3067,27 @@
       currentScreen = screen
       stageEl.setAttribute('data-screen', screen)
 
+      var roomCode = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
+      if (screen === 'closed' || screen === 'ended' || (roomCode && lastColorRoomCode && roomCode !== lastColorRoomCode)) {
+        playerColorById = {}
+      }
+      if (roomCode) lastColorRoomCode = roomCode
+
       if (prevScreen !== screen) {
         screenEnteredAt = nowMono()
         lastCountdownDigit = null
-        pendingStartStage = null
-        pendingContinueStage = null
+        pendingChoose = null
+        pendingOption = null
+        statusNotice = ''
+        if (statusNoticeTimer) {
+          clearTimeout(statusNoticeTimer)
+          statusNoticeTimer = null
+        }
+        clearPendingStart(false)
+        clearPendingPlayAgain(false)
+        clearPendingContinue(false)
+        remotePickGuard = null
+        lastConfirmedChosen = null
         if (screen === 'lobby') {
           var initSetup = normalizeTvSetup(currentView)
           focusKey = 'game:' + initSetup.chosen
@@ -2655,7 +3095,16 @@
           resultsChoosing = false
         } else if (screen === 'results') {
           var resSetup = normalizeTvSetup(currentView)
-          var canAgain = Boolean(resSetup.chosenGame && resSetup.chosenGame.ok)
+          var playedId = (currentView && currentView.game) || resSetup.chosen
+          var playedGame = null
+          for (var rp = 0; rp < resSetup.games.length; rp++) {
+            if (resSetup.games[rp].id === playedId) {
+              playedGame = resSetup.games[rp]
+              break
+            }
+          }
+          if (!playedGame) playedGame = resSetup.chosenGame
+          var canAgain = Boolean(playedGame && playedGame.ok)
           focusKey = canAgain ? 'results:again' : 'results:another'
           settingsOpen = false
           resultsChoosing = false
@@ -2777,8 +3226,9 @@
       clearPending: function () {
         pendingChoose = null
         pendingOption = null
-        pendingStartStage = null
-        pendingContinueStage = null
+        clearPendingStart(false)
+        clearPendingPlayAgain(false)
+        clearPendingContinue(false)
         if (mountedLobby) syncMountedWall()
         if (mountedResults && !resultsChoosing) syncMountedResults()
       },
@@ -2798,9 +3248,11 @@
     SILENCE_TIMEOUT_MS: SILENCE_TIMEOUT_MS,
     RECONNECT_DELAYS: RECONNECT_DELAYS,
     HOWTO_MAX_MS: HOWTO_MAX_MS,
+    PLAYER_COLORS: PLAYER_COLORS,
     GAME_GROUPS: GAME_GROUPS,
     CANONICAL_GROUP_ORDER: CANONICAL_GROUP_ORDER,
     GAME_GOALS: GAME_GOALS,
+    roomFullCopy: roomFullCopy,
     avatarLabel: avatarLabel,
     artLabel: artLabel,
     safeArtSrc: safeArtSrc,

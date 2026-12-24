@@ -8,6 +8,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 import { startFixtureServer } from './fixture-server.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
+import Screen from './screen/screen.js'
 import { openBrowser } from './test-browser.mjs'
 import { writeTestGames } from './test-games.mjs'
 import { makeWordsPack, mulberry32 } from './test-helpers.mjs'
@@ -75,11 +76,12 @@ async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {
 test('what the phone reads from the server: the chosen game, who has the crown, and why it can wait', () => {
   const sandbox = { module: { exports: {} } }
   vm.runInNewContext(readFileSync(new URL('./public/app.js', import.meta.url), 'utf8'), sandbox)
-  const { crownLine, safeIconSrc, whyNotText } = sandbox.module.exports
+  const { crownLine, gameGoalLine, safeIconSrc, whyNotText } = sandbox.module.exports
   assert.equal(crownLine({ id: 'p1', name: 'Tasi', avatar: 'avatar-01' }), 'Tasi is choosing')
   assert.equal(crownLine({ id: 'p1', name: null, avatar: 'avatar-01' }), 'Lion is choosing')
   assert.equal(whyNotText({ ok: false, why: 'players', min: 3 }), 'Needs 3 players')
   assert.equal(whyNotText({ ok: false, why: 'photos', min: 1 }), 'Needs photos')
+  for (const id of ALL) assert.equal(gameGoalLine(id), Screen.gameGoalLine(id)) // The TV says the same.
   assert.equal(safeIconSrc('/games/canoe/icon.svg'), '/games/canoe/icon.svg')
   for (const src of ['javascript:alert(1)', 'https://example.test/a.svg', '/games/../a.svg', '//example.test/a.svg', null]) {
     assert.equal(safeIconSrc(src), '')

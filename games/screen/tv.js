@@ -49,6 +49,21 @@
     return active ? ACTIVE_BEAT_MS : COMPARE_BEAT_MS
   }
 
+  function shouldSendQueuedSignal(next, curView, curScreen) {
+    if (!next || typeof next.name !== 'string' || !next.name) return false
+    if (next.screen && curScreen !== next.screen) return false
+    if (next.stage !== null && next.stage !== undefined && (!curView || curView.stageNumber !== next.stage)) {
+      return false
+    }
+    if (next.kind === 'start' && next.game) {
+      var curChosen = curView && curView.setup && (
+        curView.setup.chosen || curView.setup.game || (curView.setup.settings && curView.setup.settings.game)
+      )
+      if (curChosen && curChosen !== next.game) return false
+    }
+    return true
+  }
+
   var exported = {
     COMPARE_BEAT_MS: COMPARE_BEAT_MS,
     ACTIVE_BEAT_MS: ACTIVE_BEAT_MS,
@@ -64,7 +79,8 @@
     isLeftKey: isLeftKey,
     isRightKey: isRightKey,
     isArrowKey: isArrowKey,
-    beatIntervalMs: beatIntervalMs
+    beatIntervalMs: beatIntervalMs,
+    shouldSendQueuedSignal: shouldSendQueuedSignal
   }
 
   root.HafaTvScreen = exported
@@ -144,6 +160,8 @@
     if (ended || closing || !active || typeof signalName !== 'string' || !signalName) return
     pendingSignal = {
       name: signalName,
+      kind: meta && typeof meta.kind === 'string' ? meta.kind : null,
+      game: meta && typeof meta.game === 'string' ? meta.game : null,
       stage: meta && typeof meta.stage === 'number' ? meta.stage : null,
       screen: meta && typeof meta.screen === 'string' ? meta.screen : null
     }
@@ -156,14 +174,10 @@
     if (!pendingSignal || ended || closing || !active || sending) return false
     var next = pendingSignal
     pendingSignal = null
-    // Protection 2: never send a queued TV signal after the screen or stage has already changed!
+    // Never send a queued TV signal after the screen, stage, or chosen game has already changed.
     var curView = renderer.getView()
     var curScreen = renderer.getScreen()
-    if (next.screen && curScreen !== next.screen) {
-      if (renderer.clearPending) renderer.clearPending()
-      return false
-    }
-    if (next.stage !== null && (!curView || curView.stageNumber !== next.stage)) {
+    if (!shouldSendQueuedSignal(next, curView, curScreen)) {
       if (renderer.clearPending) renderer.clearPending()
       return false
     }
