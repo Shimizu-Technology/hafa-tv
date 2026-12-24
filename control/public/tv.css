@@ -1,103 +1,121 @@
-/* Remote: the apps, the keys, the message and the speed (tv-page.js, remote.js, tv-shared.js). */
+/* Remote (tv-page.js, remote.js), and the sheets for the screen's settings (screen-settings.js, tv-now.js). */
 
-.tv-content { max-width: 680px; gap: var(--s4); }
-.tv-recovery { justify-items: start; }
-.tv-publish-notice {
-  max-width: 680px; margin-bottom: var(--s3); padding: var(--s3) var(--s4); border-radius: var(--r-control);
-  background: var(--accent-soft); color: var(--ink); font-weight: 600;
-}
-.tv-offline { margin-bottom: var(--s3); }
-.tv-current { padding: 14px 16px; border-radius: var(--r-control); background: var(--sunken); }
+.sheet-body { gap: var(--s4); }
+/* What a sheet says about the last tap has its room at the end, so its buttons stay where they are. */
+.sheet-said { display: grid; align-content: start; gap: var(--s1); min-height: 4.4em; font-size: var(--small); line-height: 1.45; }
+.sheet-said p { font-size: var(--small); line-height: 1.45; }
+
+.tv-current { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--sunken); }
 .tv-current.tv-empty { background: none; box-shadow: inset 0 0 0 1px var(--hairline); }
-.tv-current-info { gap: 4px; flex: 1 1 200px; }
-.tv-current-label { font-weight: 600; color: var(--ink); }
+.tv-current-info { display: grid; align-content: center; gap: 2px; flex: 1 1 auto; min-width: 0; min-height: 4.6em; }
+.tv-current-label { font-weight: 600; font-size: var(--small); }
+.tv-current.tv-empty .tv-current-label { color: var(--ink); font-size: var(--body); }
 .tv-live-text { color: var(--ink); font-size: var(--large); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.tv-current button { flex: 0 1 auto; background: var(--surface); }
+.settings-sheet textarea { font-weight: 400; }
 .tv-meta { align-items: baseline; }
 .tv-count { font-variant-numeric: tabular-nums; }
 .tv-field-label { font-weight: 600; color: var(--ink); }
-.tv-choices { gap: 8px; }
-.tv-expiry { gap: 8px; }
-.tv-expiry-preview { color: var(--dim); }
 .tv-status { color: var(--ink); font-weight: 600; }
 .tv-speed-value { font-size: var(--title); font-weight: 700; letter-spacing: -.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.tv-speed-note { min-height: 1.45em; }
 .tv-speed-slider input[type="range"] {
-  min-height: 44px; padding: 0; border: 0; background: none; accent-color: var(--accent);
-  cursor: pointer; touch-action: manipulation;
+  min-height: var(--touch); padding: 0; border: 0; background: none; accent-color: var(--accent); cursor: pointer; touch-action: manipulation;
 }
 .tv-save-unchanged:disabled { cursor: default; opacity: .45; }
-.tv-on-now { color: var(--ink); font-size: var(--large); font-weight: 600; line-height: 1.4; min-height: 1.4em; }
-.tv-pause-status { color: var(--ink); font-weight: 600; min-height: 1.5em; }
-.tv-action-feedback { font-weight: 600; line-height: 1.4; min-height: 1.4em; }
-.tv-actions-wrap { gap: 12px; }
-.tv-app-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: 8px; }
-.tv-app-button { min-height: 48px; min-width: 0; width: 100%; overflow-wrap: anywhere; }
-.tv-return-button { width: 100%; min-height: var(--action); }
-.tv-app-button[aria-disabled="true"],
-.tv-return-button[aria-disabled="true"],
-.tv-pause-section button[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
-.tv-return-hint { min-height: 1.5em; }
-.tv-jellyfin-note { color: var(--dim); }
-.tv-pause-section { padding-top: 12px; border-top: 1px solid var(--hairline); gap: 10px; }
-.tv-resume-slot { min-height: 46px; }
-.tv-pause-error { min-height: 1.5em; }
-.remote { gap: 14px; }
-.remote-key {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 60px;
-  padding-inline: 6px; border-radius: var(--r-card); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-  transition: transform var(--press) var(--ease), background-color var(--press) var(--ease);
-}
-.remote-key.primary { background: var(--accent); }
-.remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.97); background: color-mix(in srgb, var(--sunken), var(--ink) 12%); }
-.remote-key.primary:active:not([aria-disabled="true"]) { background: var(--accent); }
-.remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
-.remote-icon { width: 26px; height: 26px; flex: none; }
-.remote-label { overflow-wrap: break-word; min-width: 0; }
-.remote-top, .remote-steps, .remote-sound {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px;
-}
-.remote-top .remote-key { min-height: 50px; }
-.remote-power-off { color: var(--bad); }
-.remote-power-on { width: 100%; min-height: 72px; font-size: var(--large); }
-.remote-keys, .remote-side { display: grid; gap: 14px; }
-.remote-pad {
-  display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 72px 80px 72px;
-  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; max-width: 360px; margin-inline: auto;
-}
-.remote-pad-up { grid-area: up; }
-.remote-pad-left { grid-area: left; }
-.remote-pad-ok { grid-area: ok; font-size: var(--large); }
-.remote-pad-right { grid-area: right; }
-.remote-pad-down { grid-area: down; }
-.remote-sound .remote-key { flex-direction: column; gap: 2px; min-height: 76px; }
-.remote-sound .remote-label { font-size: var(--small); }
-.remote-feedback {
-  display: grid; align-content: center; min-height: 2.8em; font-weight: 600; line-height: 1.4; text-align: center; color: var(--ink);
-}
-@media (max-height: 640px) { /* The arrows and the volume fit on a small phone together. */
-  .remote-pad { grid-template-rows: 60px 64px 60px; }
-  .remote-sound .remote-key { min-height: 64px; }
-}
-@media (min-width: 640px) {
-  .remote-keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 14px 28px; }
-  .remote-feedback { grid-column: 1 / -1; grid-row: 2; min-height: 1.4em; }
-  .remote-keys:has(> [hidden]) { grid-template-columns: minmax(0, 1fr); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .remote-key { transition: none; }
-  .remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: none; }
-}
+.settings-sheet .tv-choices button { flex: 1 1 auto; }
+
+.theme-choices .list-row { min-height: 68px; padding-block: var(--s3); }
+.theme-choices .list-row[aria-pressed="true"] { background: var(--accent-soft); box-shadow: none; }
+.theme-choices .list-row:disabled { opacity: 1; }
+.theme-choices .icon { visibility: hidden; color: var(--accent); }
+.theme-choices [aria-pressed="true"] .icon { visibility: visible; }
+
+.tv-pause-status { color: var(--ink); font-weight: 600; }
+dialog .tv-pause-status { display: grid; align-content: center; flex: 1 1 auto; min-width: 0; min-height: 4.5em; }
+.tv-current ~ .tv-choices button { flex: 1 1 auto; }
+:is(.tv-app-button, .tv-return-button, .live-over button, .tv-choices button, .tv-current button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+
+.tv-app-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: var(--s2); }
+.tv-app-button { min-height: var(--action); min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.tv-app-button[aria-current] { background: var(--inverse); color: var(--on-inverse); }
+
 .tv-question-on-now { color: var(--ink); font-weight: 600; }
 .tv-question-expired { min-height: 1.5em; }
-@media (max-width: 520px) {
-  .tv-on-now { min-height: 2.8em; }
-  .tv-pause-status { min-height: 3em; }
-  .tv-action-feedback { min-height: 2.8em; }
-  .tv-pause-error { min-height: 3em; }
+
+/* --- Remote --- */
+
+.remote-screen { --key: 56px; max-width: 520px; margin-inline: auto; }
+.remote-screen > .heading { flex-wrap: nowrap; margin-bottom: var(--s3); }
+.tv-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+
+.tv-strip {
+  display: flex; align-items: center; gap: var(--s3); min-height: 74px; padding: var(--s2) var(--s2) var(--s2) var(--s3);
+  border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
 }
-@media (max-width: 360px) {
-  .tv-on-now { min-height: 4.2em; }
-  .tv-action-feedback { min-height: 4.2em; }
-  .tv-return-hint { min-height: 3em; }
-  .tv-pause-error { min-height: 4.5em; }
-  .tv-question-expired { min-height: 3em; }
+.tv-strip-picture { display: grid; flex: none; color: var(--dim); }
+.tv-strip-words { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.tv-on-now { color: var(--ink); font-weight: 600; line-height: 1.35; }
+.tv-strip .tv-pause-status { font-weight: 400; color: var(--dim); }
+.tv-on-now span { display: block; }
+.tv-on-now .details { font-weight: 400; }
+button.tv-return-button { flex: none; min-height: var(--touch); padding-inline: var(--s3); font-size: var(--body); }
+
+/* How the last tap went. Its two lines are always free. */
+.tv-said { display: grid; align-content: center; min-height: 2.7em; font-size: var(--small); line-height: 1.35; text-align: center; }
+.tv-said p { font-size: inherit; line-height: inherit; font-weight: 600; color: var(--ink); }
+.tv-said p.inline-error { color: var(--bad); }
+
+.remote, .remote-keys, .remote-side { display: grid; gap: var(--s3); }
+.remote-top { display: flex; gap: var(--s2); }
+.remote-key {
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: var(--key); padding: var(--s1);
+  border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--small);
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.97); background: color-mix(in srgb, var(--surface), var(--ink) 12%); }
+.remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+.remote-label { overflow-wrap: anywhere; min-width: 0; }
+.remote-round { width: var(--touch); min-height: var(--touch); padding: 0; border-radius: 50%; }
+.remote-power-off { color: var(--bad); }
+.remote-steps, .remote-sound { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); }
+
+/* The round pad. It takes what the rest leaves of the screen, so the volume stays in view with it. */
+.remote-pad {
+  --pad: clamp(172px, 100svh - var(--dock) - 27rem, 264px);
+  display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 1fr 1.15fr 1fr; grid-template-columns: 1fr 1.15fr 1fr;
+  width: var(--pad); height: var(--pad); margin-inline: auto; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
+}
+.remote-pad .remote-key { min-height: 0; background: none; box-shadow: none; border-radius: 40%; }
+.remote-pad .remote-key .icon { width: 28px; height: 28px; }
+.remote-pad .remote-key:active:not([aria-disabled="true"]) { background: var(--sunken); }
+.remote-pad-up { grid-area: up; }
+.remote-pad-left { grid-area: left; }
+.remote-pad .remote-pad-ok { grid-area: ok; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: var(--large); font-weight: 700; }
+.remote-pad .remote-pad-ok:active:not([aria-disabled="true"]) { background: var(--accent); }
+.remote-pad-right { grid-area: right; }
+.remote-pad-down { grid-area: down; }
+
+.remote-wake { display: grid; justify-items: center; gap: var(--s3); padding: var(--s6) var(--s4); text-align: center; }
+.remote-power-on { flex-direction: row; gap: var(--s2); width: 100%; min-height: 72px; background: var(--accent); font-size: var(--large); }
+.remote-power-on:active:not([aria-disabled="true"]) { background: var(--accent); }
+.remote-hint { padding-inline: var(--s4); }
+
+.tv-apps, .tv-more { display: grid; gap: var(--s2); min-width: 0; }
+.tv-more { margin-top: var(--s2); }
+/* Beside the keys the apps are one row that slides. Alone they have the whole width. */
+.remote:not([hidden]) ~ .tv-apps .tv-app-grid {
+  display: flex; margin-inline: calc(-1 * var(--gutter)); padding: 2px var(--gutter); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-padding-inline: var(--gutter);
+}
+.remote:not([hidden]) ~ .tv-apps .tv-app-button { flex: none; width: auto; }
+.remote-screen .tv-app-button:not([aria-current]) { background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
+
+@media (max-width: 52.49em) and (max-height: 40em) { /* A small phone. */
+  .remote-screen { --key: 46px; }
+  .remote-screen > .heading { margin-bottom: var(--s1); }
+  .tv-page, .remote, .remote-keys, .remote-side { gap: var(--s2); }
+}
+@media (max-width: 24em) {
+  .tv-strip-picture { display: none; }
+  .tv-strip { padding-left: var(--s4); }
 }

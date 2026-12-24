@@ -7,7 +7,7 @@ import { can } from './rights.js'
 // What Home and Remote know about the TV and do with it: read it, open an app, go back to the photos, and pause Hafa TV
 // coming back by itself. What it says about that is kept here too. The two screens only draw it.
 
-const HOUR_MS = 60 * 60 * 1000
+const TV_UNCONFIRMED_MS = 60 * 60 * 1000 // How long an unconfirmed switch is worth telling.
 const TV_MESSAGE_TTL_MS = 8_000
 const TV_BUSY_READ_MS = 4_000
 const TV_PAUSE_COOLDOWN_MS = 1_000
@@ -119,7 +119,7 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
     if (!live || !state) return false
     const last = state.last
     if (!last || last.id !== claim.resultId || last.outcome !== 'unconfirmed') return true
-    return last.age >= HOUR_MS
+    return last.age >= TV_UNCONFIRMED_MS
   }
   if (!live || !state) return true
   const reading = state.reading
@@ -149,9 +149,10 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
   return false
 }
 
-// `changed` is called whenever there may be something new to draw, and `pollMs()` says how soon to look again.
+// `onChange` is called whenever there may be something new to draw, `mayAsk()` says whether this person may know about the
+// TV, and `pollMs(isActing)` how soon to look again.
 export function tvNow({
-  path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange, pollMs = () => 1_000
+  path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange, mayAsk = () => true, pollMs = () => 1_000
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
   forgetTvQuestion(path)
@@ -227,7 +228,7 @@ export function tvNow({
     for (const msg of [tv.message, tv.pauseMessage]) {
       if (!msg || msg.inProgress) continue
       if (msg.claim?.kind === 'unconfirmed') {
-        const left = HOUR_MS - (msg.originAgeMs + Math.max(0, now - msg.at))
+        const left = TV_UNCONFIRMED_MS - (msg.originAgeMs + Math.max(0, now - msg.at))
         nextDelay = Math.min(nextDelay, Math.max(0, left))
       } else {
         const left = TV_MESSAGE_TTL_MS - Math.max(0, now - msg.at)
@@ -295,7 +296,7 @@ export function tvNow({
     const now = performance.now()
     const elapsed = Math.max(0, Math.round(now - sentAt))
     const totalAge = last.age + elapsed
-    if (totalAge >= HOUR_MS) return
+    if (totalAge >= TV_UNCONFIRMED_MS) return
     if (last.id === tv.supersededUnconfirmedId) return
     const cur = tv.message
     if (cur?.owner === 'self') {
@@ -329,7 +330,7 @@ export function tvNow({
     if (!msg || msg.inProgress) return false
     const msgSeq = msg.seq ?? 0
     if (msg.claim?.kind === 'unconfirmed') {
-      if (msg.originAgeMs + Math.max(0, now - msg.at) >= HOUR_MS) return true
+      if (msg.originAgeMs + Math.max(0, now - msg.at) >= TV_UNCONFIRMED_MS) return true
       if (live && tv.stateSeq >= msgSeq) {
         return isTvClaimContradicted(msg.claim, {
           live: Boolean(live),
@@ -827,7 +828,7 @@ export function tvNow({
   }
 
   async function refreshTv(mode = 'background') {
-    if (!active || (mode === 'background' && tv.refreshing)) return
+    if (!active || !mayAsk() || (mode === 'background' && tv.refreshing)) return
     const sequence = ++tv.sequence
     const pollSeq = ++tv.eventSeq
     const sentAt = performance.now()
@@ -861,7 +862,7 @@ export function tvNow({
         void refreshTv('background')
       }
       scheduleTvPoll()
-    }, pollMs())
+    }, pollMs(isTvActionBusy()))
   }
 
   scheduleTvPoll()
@@ -921,13 +922,51 @@ export function tvNow({
   }
 }
 
+// One button per app the TV service lists. They stay in place while it doesn't answer.
+//   list(names, heading)    which ones there are. When one with the focus goes, the next one gets it, or the heading.
+//   render({ enabled, on }) whether they work now, and which one is on
+export function appButtons({ node, guard, onApp }) {
+  const element = node('div', '', 'tv-app-grid')
+  element.setAttribute('role', 'group')
+  element.setAttribute('aria-label', 'Open an app on the TV')
+  const buttons = new Map(TV_APPS.map(app => {
+    const control = node('button', app, 'tv-app-button')
+    control.type = 'button'
+    control.dataset.control = 'tv-app:' + app
+    guard.register(control, { key: control.dataset.control, onActivate: opener => onApp(app, opener) })
+    return [app, control]
+  }))
+  let listed = ''
+  return {
+    element,
+    list(names, heading) {
+      if (names.join() === listed) return
+      listed = names.join()
+      const focused = element.contains(document.activeElement) ? document.activeElement : null
+      const now = names.map(app => buttons.get(app))
+      element.replaceChildren(...now)
+      element.hidden = !now.length
+      if (focused) (now.includes(focused) ? focused : now[0] ?? heading).focus({ preventScroll: true })
+    },
+    render({ enabled, on }) {
+      for (const [app, control] of buttons) {
+        setAriaDisabled(control, !enabled)
+        if (app === on) control.setAttribute('aria-current', 'true')
+        else control.removeAttribute('aria-current')
+      }
+    }
+  }
+}
+
 // "Stay on other things": how long Hafa TV doesn't come back by itself. Home and Remote open it as a sheet.
 export function pauseSheet({ node, box, guard, tv }) {
   const title = node('h2', 'Stay on other things')
   title.id = 'dialog-title'
+  title.tabIndex = -1
   const status = node('p', '', 'tv-pause-status')
   status.role = 'status'
-  const row = node('div', '', 'choice-grid')
+  const current = node('div', '', 'tv-current')
+  const row = node('div', '', 'actions tv-choices')
   row.setAttribute('role', 'group')
   row.setAttribute('aria-label', 'Pause automatic return')
   function guarded(text, key, onActivate, className) {
@@ -937,40 +976,36 @@ export function pauseSheet({ node, box, guard, tv }) {
     guard.register(control, { key, onActivate })
     return control
   }
-  const choices = PAUSE_OPTIONS.map(([minutes, label]) => {
-    const control = guarded(label, 'tv-pause:' + minutes, () => void tv.pause(minutes))
-    row.append(control)
-    return control
-  })
-  const resume = guarded('Let it come back now', 'tv-resume', () => void tv.resume(), 'primary')
-  const slot = node('div', '', 'sheet-action')
-  slot.append(resume)
-  const error = node('p', '', 'inline-error tv-pause-error')
+  const choices = PAUSE_OPTIONS.map(([minutes, label]) => guarded(label, 'tv-pause:' + minutes, () => void tv.pause(minutes)))
+  row.append(...choices)
+  const resume = guarded('Let it come back', 'tv-resume', () => void tv.resume())
+  resume.hidden = true
+  current.append(status, resume)
+  const error = node('p', '', 'inline-error sheet-said tv-pause-error')
   error.role = 'status'
   const content = box(title,
-    node('p', 'Hafa TV comes back by itself when the TV is on its own home screen. Pause that to stay there longer.'),
-    status, row, slot, error)
+    node('p', 'When the TV is on its own home screen, Hafa TV comes back by itself. Pause that to stay there longer.'),
+    current, row, error)
+
+  function render() {
+    const live = tv.live()
+    const paused = live?.pauseLeft > 0
+    current.classList.toggle('tv-empty', !paused)
+    setTextIfChanged(status, !live ? tv.onNow() : paused ? tvPauseText(live.pauseLeft) : 'Not paused now.')
+    for (const control of [...choices, resume]) setAriaDisabled(control, !live || tv.pauseWaits())
+    if (live && !paused && document.activeElement === resume) choices[0].focus({ preventScroll: true })
+    if (live) resume.hidden = !paused
+    setTextIfChanged(error, tv.pauseSaid)
+  }
 
   return {
     content,
     open(opener, openModal) {
-      openModal(opener, content, { focus() {
-        title.tabIndex = -1
-        title.focus({ preventScroll: true })
-      } })
+      render()
+      openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
       guard.resetAll()
-      this.render()
     },
-    render() {
-      const live = tv.live()
-      const paused = live?.pauseLeft > 0
-      setTextIfChanged(status, !live ? TV_SERVER_DOWN_TEXT : paused ? tvPauseText(live.pauseLeft) : 'Not paused now.')
-      for (const control of [...choices, resume]) setAriaDisabled(control, !live || tv.pauseWaits())
-      if (live && !paused && document.activeElement === resume) choices[0].focus({ preventScroll: true })
-      if (live) resume.hidden = !paused
-      setTextIfChanged(error, tv.pauseSaid)
-    },
-    stop() { for (const control of [...choices, resume]) guard.unregister(control) }
+    render
   }
 }
 
@@ -978,5 +1013,30 @@ export function pauseSheet({ node, box, guard, tv }) {
 export function pauseValue(left) {
   if (!(left > 0)) return 'Off'
   const minutes = Math.max(1, Math.ceil(left / 60_000))
-  return minutes < 60 ? minutes + ' min left' : Math.floor(minutes / 60) + ' h ' + (minutes % 60 ? minutes % 60 + ' min ' : '') + 'left'
+  return minutes < 60 ? minutes + ' min left' : Math.floor(minutes / 60) + ' h' + (minutes % 60 ? ' ' + minutes % 60 + ' min' : '') + ' left'
+}
+
+// Something else that's on, for the live picture: a name and a line. Without a title the photos speak for themselves.
+// `sure` goes before a photo the TV has just reported. `on` is what the TV itself said.
+export function tvForPicture(tv) {
+  const at = performance.now()
+  const live = tv.live()
+  if (!live) return { at }
+  const { reading, game } = live.state
+  const fresh = live.readingAge !== null && live.readingAge <= TV_READING_MAX_AGE_MS
+  if (reading.on === 'needsPairing') return { at, sure: true, on: reading.on, title: 'The TV needs pairing', line: 'That’s done on the Mac mini.' }
+  if (reading.on === 'unreachable') return { at, on: reading.on, title: 'Can’t reach the TV', line: 'Trying again. It shows here by itself.' }
+  if (!fresh) return { at }
+  if (reading.on === 'off') {
+    return { at, sure: true, on: 'off', title: 'The TV is off', line: live.state.keys?.includes('powerOn') ? 'Turn it on below.' : 'Turn it on with the TV remote.' }
+  }
+  if (reading.on === 'otherInput') return { at, sure: true, on: reading.on, title: 'Another input', line: 'The TV shows something that’s plugged into it.' }
+  if (reading.on === 'game' || game === 'on') return { at, sure: true, on: 'game', title: 'A game', line: 'On the TV now' }
+  if (reading.on === 'app' && reading.app) return { at, sure: true, on: 'app', title: reading.app, line: 'On the TV now' }
+  if (reading.on === 'vizioHome') {
+    return { at, sure: true, on: reading.on, title: 'The TV’s home screen', line: live.pauseLeft > 0 ? tvPauseText(live.pauseLeft) : 'Hafa TV comes back by itself.' }
+  }
+  if (reading.on === 'web') return { at, on: reading.on, title: 'Hafa TV or Jellyfin', line: 'The TV can’t say which.' }
+  if (reading.on === 'hafaTV') return { at, on: reading.on }
+  return { at, on: reading.on, title: 'The TV is on', line: 'We can’t tell what’s showing.' }
 }
