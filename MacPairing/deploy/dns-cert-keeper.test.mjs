@@ -13,6 +13,7 @@ import { createSecureContext } from 'node:tls'
 const host = 'placeholder.shimizu-technology.com'
 const controlHost = 'ctrl-unit.shimizu-technology.com'
 const address = '192.0.2.11'
+const controlAddress = '192.0.2.12'
 
 function currentGroup() {
   return String(process.getgid())
@@ -59,7 +60,7 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
     '%Su %Lp') /usr/bin/stat -c '%U %a' "$3" ;;
     *) exit 1 ;;
   esac`)
-  stub('ipconfig', 'echo ' + address)
+  stub('ipconfig', `case "$2" in en1) echo ${controlAddress} ;; en9) exit 1 ;; *) echo ${address} ;; esac`)
   stub('curl', `cat >/dev/null
     case "$*" in
       *"name=${controlHost}"*)
@@ -248,6 +249,20 @@ test('keeper manages optional control host DNS, certificate and combined chain+k
   const third = run()
   assert.equal(third.calls, '')
   assertValidCombinedPem(pemPath, controlHost)
+})
+
+test('keeper can point the control name at another interface', t => {
+  const f = fixture(t, { withControl: true })
+  f.run({ env: { HAFA_CONTROL_IFACE: 'en1' } })
+  const updates = readFileSync(join(f.root, 'updates'), 'utf8')
+  assert.match(updates, new RegExp(`-X PUT .*${controlHost}.*"content":"${controlAddress}"`))
+  assert.equal(updates.trim().split('\n').length, 1, 'the launcher record stays as it is')
+})
+
+test('keeper leaves the control name alone while its interface has no address', t => {
+  const f = fixture(t, { withControl: true })
+  f.run({ env: { HAFA_CONTROL_IFACE: 'en9' } })
+  assert.equal(readFileSync(join(f.root, 'updates'), 'utf8'), '')
 })
 
 test('keeper isolates failures: launcher failing DNS or issuance never stops control host', t => {
