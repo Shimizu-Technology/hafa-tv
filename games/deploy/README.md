@@ -189,13 +189,15 @@ What goes where:
 
 ### Update first
 
-On a Mac where the games already run without photos, prepare the new release for both installers and run these. Nothing about photos changes yet, and the settings files stay as they are:
+On a Mac that has the games without photos, prepare the new release for both installers and run these. Nothing about photos changes yet, and the settings files stay as they are:
 
-1. `sudo "$control_installer" update-page` (see "Update only the page" in `control/deploy/README.md`, also for reusing the installed programs). If it says the release needs `update`, run that instead.
-2. `sudo "$installer" code`, then `sudo "$installer" start`. This ends any game in progress.
+1. `sudo "$control_installer" update`, when nobody is watching. It restarts the TV service, so press Home on the TV remote afterwards. `update-page` refuses the first release with this section, because the TV service has a copy of the files that changed. Later releases may work with `update-page`: it says so itself, before it changes anything.
+2. `sudo "$installer" code`, then `sudo "$installer" start`. This ends any game in progress. It's the same when an earlier release was installed with `code` and never started.
 3. `sudo "$control_installer" verify` and `sudo "$installer" verify`.
 
 `account` and `folders` don't have to run again for this. From then on use only the new release's installers, because the older ones stop at the new settings with `unknown setting`.
+
+If the Swift code is the same as in the control service's installed release, the programs can be copied from it instead of built. "Reuse the installed programs" in `control/deploy/README.md` has the check and the command.
 
 ### Switch it on
 
@@ -232,7 +234,7 @@ Whenever the control server that's about to start doesn't look after `games-phot
 Always use the newest release's control installer to go back. An older one doesn't know the folder and leaves the files in it. The games stop using them when the list runs out, within 10 minutes, but a photo hidden in that time stays in the games until then. Empty the folder by hand if you did use an older one:
 
 ```sh
-sudo find "/Library/Application Support/HafaTVShared/games-photos" -mindepth 1 -delete
+sudo find -x "/Library/Application Support/HafaTVShared/games-photos" -mindepth 1 -delete
 ```
 
 If an installer says it couldn't empty the folder, do the same.

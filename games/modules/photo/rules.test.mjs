@@ -912,3 +912,43 @@ test('phone panel: reveal drawn before sendPick resolves does not throw (ok and 
     })
   }
 })
+
+test('a name that is written differently on two photos has one spelling in the game, so how it looks says nothing', () => {
+  const others = ['Captain Koa', 'Chef Nani', 'Auntie Tala', 'Scout Pip', 'Coach Mako']
+  const seats = [{ id: 'p1', colorSlot: 0, connected: true, away: false, little: false }, { id: 'p2', colorSlot: 1, connected: true, away: false, little: true }]
+  for (const [one, two] of [
+    ['Uncle Bo', 'uncle bo'], ['Uncle Bo', 'Uncle  Bo'], ['Uncle Bo', 'Uncle\u00a0Bo'], ['Uncle Bo', 'UncleBo'], ['Uncle Bo', 'Uncle Bo.'],
+    ['Uncle Bo', 'Uncle-Bo…'], ['Uncle Jos\u00e9', 'Uncle Jose\u0301'], ["Bo's Beach", 'Bo\u2019s beach'], ['Onkel Stra\u00dfe', 'ONKEL STRASSE'],
+    ['Bo \u2764', 'Bo \u2764\ufe0f'],
+  ]) {
+    const photos = [one, two, ...others].map((name, i) => ({ id: `${i}`.repeat(32), kind: 'person', name, year: null }))
+    const seen = new Set()
+    const answers = new Set()
+    for (let seed = 1; seed <= 40; seed++) {
+      const random = mulberry32(seed)
+      let { state } = rules.start({ seats, options: { photos: 'p12' }, photos, now: 0, random })
+      while (state.phase !== 'over') {
+        const { choices } = rules.phone(state, { seats, player: seats[0], now: 0 })
+        assert.equal(new Set(choices).size, 4)
+        for (const player of seats) for (const choice of rules.phone(state, { seats, player, now: 0 }).choices) if (!others.includes(choice)) seen.add(choice)
+        state = rules.skip ? rules.skip(state, { seats, now: 0, random }).state : state
+        if (state.phase !== 'reveal') break
+        const { name } = rules.tv(state, { seats, now: 0 })
+        assert.ok(choices.includes(name), `${name} is written as one of the choices`)
+        if (!others.includes(name)) answers.add(state.roundData.photoId)
+        state = rules.advance(state, { seats, photos, now: 1e9, random }).state
+      }
+    }
+    assert.deepEqual([...seen], [one], `${one} and ${two}`)
+    assert.equal(answers.size, 2, 'both photos were the answer')
+  }
+})
+
+test('names that are not the same stay two, and a name of only punctuation is one too', () => {
+  const needed = names => rules.photosNeeded(names.map((name, i) => ({ id: `${i}`.repeat(32), kind: 'person', name }))).more
+  assert.equal(needed(['Jose', 'Jos\u00e9']), 2)
+  assert.equal(needed(['Party 1/23', 'Party 12/3']), 2)
+  assert.equal(needed(['Uncle Bo', 'Uncle Bob', '???']), 1)
+  assert.equal(needed(['???', '!!!']), 2)
+  assert.equal(needed(['Uncle Bo', 'uncle bo', 'UNCLE BO.']), 3)
+})

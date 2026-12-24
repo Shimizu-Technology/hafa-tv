@@ -244,7 +244,7 @@ describe('the photos for the games', base, () => {
   function emptied(mac) {
     assert.deepEqual(files(mac), [])
     const at = what => mac.calls.findLastIndex(({ name, args }) => what.test(name + ' ' + args.join(' ')))
-    const empty = at(/^find .*games-photos -mindepth 1 -delete$/)
+    const empty = at(/^find -x .*games-photos -mindepth 1 -delete$/) // -x: not into another disk.
     assert.ok(at(/^launchctl bootout .*hafa-control$/) < empty && empty < at(/^launchctl bootstrap .*hafa-control/), 'between the stop and the start')
     assert.equal(mac.calls[empty].user, '_hafacontrol')
     assert.ok(existsSync(mac.path('Library/Application Support/HafaControl/control.sqlite')))
@@ -268,7 +268,7 @@ describe('the photos for the games', base, () => {
       await works(mac, step)
       assert.deepEqual(given(mac), on(mac), step)
       assert.equal(files(mac).length, 2, step)
-      assert.ok(!mac.calls.some(({ name, args }) => name === 'find' && args.includes('-delete') && args[0].endsWith('games-photos')), step)
+      assert.ok(!mac.calls.some(({ name, args }) => name === 'find' && args.includes('-delete') && args.some(arg => arg.endsWith('games-photos'))), step)
     }
   })
 
@@ -363,6 +363,25 @@ describe('the photos for the games', base, () => {
     const { text } = await works(mac, 'network')
     assert.match(text, /Couldn't empty .*games-photos\. .*Empty it by hand/)
     assert.ok(mac.controlRuns())
+  })
+
+  test('a link in place of the folder stops every step before anything changes, also when nothing uses the folder any more', async t => {
+    const mac = await playing(t)
+    mac.pageRelease('zero')
+    await works(mac, 'update-page') // The page to go back to knows them, the one that runs doesn't.
+    const elsewhere = join(mac.shared, 'elsewhere')
+    renameSync(mac.gamePhotos, elsewhere)
+    symlinkSync(elsewhere, mac.gamePhotos)
+    mac.write(join(elsewhere, 'list.json'), 'for the games', 0o640)
+    mac.configure()
+    for (const step of ['private', 'network', 'verify', 'update', 'update-page', 'rollback', 'rollback-page']) {
+      await fails(mac, step, /games-photos is a link, so the photos for the games can't be emptied.*Nothing was changed/)
+      assert.equal(mac.changes, 0, step)
+      assert.ok(mac.controlRuns(), step)
+    }
+    assert.deepEqual(readdirSync(elsewhere), ['list.json'])
+    unlinkSync(mac.gamePhotos)
+    await works(mac, 'network')
   })
 
   test('verify and every start notice a wrong folder, group or access', async t => {

@@ -16,6 +16,8 @@
 //   - During `blur`, `phone()` receives ONLY uniformly shuffled `choices` (4 for regular, 2 for Little)
 //     and never `photoId`. Points are awarded ONLY on entering `reveal`.
 //   - Little players are never marked on the TV (not even indirectly via capped per-round point badges).
+//   - One spelling per name in the whole game (`normalizePhotos`), by the same comparison (`gameNameKey`) that
+//     decides whether two photos show the same person, so how a choice is written says nothing.
 // - Anti-gaming selection:
 //   - Pick the answer evenly among names of a kind that still have unused photos (ignoring earlier answers
 //     and ignoring how many photos each name has). Pick wrong choices from that same active group first.
@@ -26,6 +28,7 @@
 //     active `blur` round without points and replaces it if the current photo is removed OR if a shown
 //     wrong-choice name is completely removed from the pool; during `reveal` it advances immediately.
 
+import { gameNameKey } from '../../../game-names.mjs'
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 
 export const PHOTO_COUNTS = Object.freeze({
@@ -74,14 +77,13 @@ function cleanPhotoName(raw) {
     : chars.slice(0, MAX_PHOTO_NAME_LETTERS).join('').trim()
 }
 
-function nameKey(name) {
-  return cleanPhotoName(name).toLowerCase()
-}
+const nameKey = name => gameNameKey(cleanPhotoName(name))
 
 export function normalizePhotos(raw) {
   if (!Array.isArray(raw)) return []
   const out = []
   const seen = new Set()
+  const spelling = new Map() // kind and nameKey -> how that name is written in the whole game
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const id = typeof item.id === 'string' ? item.id.trim() : ''
@@ -89,8 +91,12 @@ export function normalizePhotos(raw) {
     const name = cleanPhotoName(item.name)
     if (!id || !KINDS.includes(kind) || !name || seen.has(id)) continue
     seen.add(id)
+    // One spelling for each name, whichever photo it comes from. A choice that's written as on one photo and
+    // not as on another would say which photo is on the TV.
+    const same = `${kind} ${nameKey(name)}`
+    if (!spelling.has(same)) spelling.set(same, name)
     // Intentionally omit `year` from internal state so it can never appear in any byte sent out.
-    out.push({ id, kind, name })
+    out.push({ id, kind, name: spelling.get(same) })
   }
   return out
 }

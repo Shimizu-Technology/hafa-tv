@@ -144,17 +144,23 @@ export function createGamePhotosReader({
     return await reading ?? []
   }
 
+  // A read that began after this was asked. The one that's running may have seen the list from before.
+  async function entriesFromNow() {
+    await reading
+    return entries()
+  }
+
   const list = async () => (await entries()).map(({ id, kind, name, year }) => ({ id, kind, name, year }))
 
   async function photo(id, step) {
     if (!isPhotoId(id) || !integer(step, 0, GAME_PHOTO_SIDES.length - 1)) return null
-    const find = async () => (await entries()).find(entry => entry.id === id)?.sizes[step]
-    const size = await find()
+    const sizeIn = photos => photos.find(entry => entry.id === id)?.sizes[step]
+    const size = sizeIn(await entries())
     if (!size) return null
     const bytes = await limitPicture(() => read([dir], gamePhotoFile(id, step), { ownerUid, groupGid, maxBytes: size.bytes }))
     if (bytes?.length !== size.bytes || createHash('sha256').update(bytes).digest('hex') !== size.sha256) return null
     // Reading can take a few seconds. The photo may have been hidden meanwhile, or the list run out.
-    return (await find())?.sha256 === size.sha256 ? bytes : null
+    return sizeIn(await entriesFromNow())?.sha256 === size.sha256 ? bytes : null
   }
 
   function watch(changed) {

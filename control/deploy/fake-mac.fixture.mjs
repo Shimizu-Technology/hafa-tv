@@ -4,7 +4,7 @@
 // Every command is the same small bash script. It asks this process what to do
 // over a loopback connection. File commands run for real, and this process keeps
 // track of which account would own the result.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync, chownSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
@@ -313,7 +313,7 @@ export class FakeMac {
       case 'chmod': return paths.slice(1)
       case 'chown': return paths.slice(1)
       case 'tar': return args.includes('-xf') ? [join(args[args.indexOf('-C') + 1], 'new')] : []
-      case 'find': return args.includes('-delete') ? [join(args[0], 'any')] : []
+      case 'find': return args.includes('-delete') ? [join(args.find(arg => arg !== '-x'), 'any')] : []
       case 'rm': return paths.filter(path => existsSync(path) || this.isLink(path))
       case 'mv': case 'mkdir': case 'rmdir': case 'touch': case 'tee': return paths
       case 'launchctl': return args[0] === 'print' ? [] : ['launchd']
@@ -360,6 +360,10 @@ export class FakeMac {
     if (name === 'ls' && args[0] === '-lde') return this.lsAcl(args.slice(1))
     if (name === 'plutil' && systemCommand('plutil')) return { real: systemCommand('plutil') }
     if (name === 'test') return { code: this.test(user, args) ? 0 : 1 }
+    if (name === 'find' && args[0] === '-x' && process.platform !== 'darwin') { // Only the Mac's has -x.
+      const { status, stderr } = spawnSync(systemCommand('find'), [args[1], '-xdev', ...args.slice(2)], { encoding: 'utf8' })
+      return { code: status, stream: 'err', text: stderr }
+    }
     if (fileCommands.includes(name)) return { real: systemCommand(name) }
     const reply = this[name === 'hafa-tv-home' ? 'tvProgram' : name](args, user, self)
     if (!looks) this.sweep()

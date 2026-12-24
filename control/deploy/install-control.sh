@@ -614,7 +614,7 @@ write_plist() { # private|network
 # and a later version that knows them fills the folder again. The old server has to be stopped, or it would too.
 empty_unused_game_photos() {
   if [ -n "$HAFA_CONTROL_GAME_PHOTOS" ] && knows_game_photos; then return; fi
-  control find "$GAME_PHOTOS" -mindepth 1 -delete ||
+  control find -x "$GAME_PHOTOS" -mindepth 1 -delete || # -x: never into another disk.
     warn "Couldn't empty $GAME_PHOTOS. The games stop using what's in it within 10 minutes. Empty it by hand."
 }
 
@@ -1035,5 +1035,7 @@ for tool in awk cmp comm curl dscl dseditgroup find ipconfig launchctl lsof pgre
   command -v "$tool" >/dev/null || die "$tool isn't on this Mac."
 done
 load_config
+# Emptying it would do nothing behind a link, so this stops before any service does.
+[ ! -L "$GAME_PHOTOS" ] || die "$GAME_PHOTOS is a link, so the photos for the games can't be emptied. Look where it leads, empty that by hand, remove the link, and run this again. Nothing was changed."
 if [ "$STEP" = verify ]; then ready; else "step_${STEP//-/_}"; fi
 if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi

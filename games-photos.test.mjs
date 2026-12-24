@@ -200,6 +200,33 @@ test('a picture that was being read when its photo left the list, or the list ra
   }
 })
 
+test('a look at the list that began before the photo left it does not count as the look after reading', { timeout: 20_000 }, async t => {
+  const f = folder(t)
+  const [pictureRead, oldLook, goOn] = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()]
+  let holding = false
+  const reader = f.reader({ read: async (dirs, name, ...rest) => {
+    const bytes = await readSharedFile(dirs, name, ...rest)
+    if (name !== GAME_LIST_FILENAME) {
+      pictureRead.resolve()
+      await goOn.promise
+    } else if (holding) {
+      holding = false
+      oldLook.resolve() // It has the list with the photo, and takes its time.
+      await delay(200)
+    }
+    return bytes
+  } })
+  const picture = reader.photo(id(1), 4)
+  await pictureRead.promise
+  holding = true
+  const old = reader.list() // As the game server does every two seconds.
+  await oldLook.promise
+  writeGamePhotos(f.dir, people.slice(1))
+  goOn.resolve()
+  assert.equal(await picture, null)
+  assert.deepEqual(await old, people)
+})
+
 test('a removed photo is noticed within ten seconds, and new facts are told too', { timeout: 30_000 }, async t => {
   const f = folder(t)
   const seen = []

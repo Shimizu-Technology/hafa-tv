@@ -282,6 +282,19 @@ describe('the photos for the games', base, () => {
     assert.deepEqual(given(mac), on(mac))
   })
 
+  test('go onto a Mac where the games were installed without them and never started', async t => {
+    const mac = await GamesMac.create(t)
+    mac.release('old', { photos: false })
+    await does(mac, 'account', 'folders', 'code')
+    mac.release('new')
+    for (const step of ['code', 'start', 'verify']) await works(mac, step)
+    assert.equal(mac.playing(), 'new')
+    assert.deepEqual(given(mac), [])
+    // The one from before never worked, so there's nothing to go back to.
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'new')
+  })
+
   test('refuses anything but on', async t => {
     const mac = await GamesMac.create(t)
     for (const value of ['off', 'yes', 'On', '/tmp', 'on ']) {

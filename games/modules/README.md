@@ -62,7 +62,8 @@ A game that plays with the photos the family chose says `"needs": ["photos"]` in
 - `start` and `advance` also get `photos`, a list of `{ id, kind, name, year }`, and `year`, the calendar year it is now. `kind` is `person`, `place` or `event`, and a photo's `year` is a number or `null`.
 - `rules.mjs` exports three more functions. `checkPhotos(photos, year)` says whether the game can start with these. When it can't, `photosNeeded(photos, year)` returns `{ more, what }`, such as `{ more: 1, what: '1 more photo with a year' }`, and every screen says `what`. `photos(state, { seats, photos, year, now, random })` is asked whenever the list changes: a photo that isn't in it any more must be gone from both views.
 - `tv` returns `photoId` and `photoStep`, from 0, a blur, to 4, sharp. Only that one picture can be loaded, and only by the TV. The panel gets it with `ctx.photo(photoId, photoStep)`. The `photoId` a panel sees is a random one for this round.
-- **`phone` never returns `photoId`, `photoStep`, or a name or year that's still to be guessed**, except as one of the choices. `tv` doesn't return the answer before it's shown either.
+- **`phone` never returns `photoId`, or a name or year that's still to be guessed**, except as one of the choices. It may say how far the round is: Photo Reveal's phones get `photoStep` for the points. `tv` doesn't return the answer before it's shown either.
+- **A choice must be written the same way whether it's the answer or not.** Two photos may say "Uncle Bo" and "uncle bo". `gameNameKey` in `game-names.mjs` says whether two names are the same, and Photo Reveal uses one spelling for each.
 - `node games/try/play.mjs <id>` plays it in real pages with drawn pictures and made-up names. `--trouble photo-hidden` takes a photo away in the middle.
 
 ## Live games

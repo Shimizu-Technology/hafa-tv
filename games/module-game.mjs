@@ -48,8 +48,8 @@
 //   photos(state, { seats, photos, year, now, random })       -> result   the list changed. A photo that isn't in
 //                                                                it any more must be gone from both views
 // Its `tv` says which picture may be seen now: `photoId`, and `photoStep` from 0, a blur, to 4, sharp. The TV's
-// panel gets it with ctx.photo(photoId, photoStep). A phone's view must never have either, nor a name or year
-// that's still to be guessed.
+// panel gets it with ctx.photo(photoId, photoStep). A phone's view must never have the photoId, nor a name or
+// year that's still to be guessed. How far the round is, `photoStep`, is no secret.
 //
 // A live game (kind "live") also exports world, step, frame, scene and over: games/modules/README.md. When a
 // round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
