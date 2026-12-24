@@ -222,7 +222,7 @@ export function createRoomHub({
     const events = result.events ?? []
 
     if (state?.settings && events.some(ev => ev.type === 'set-up-changed')) {
-      onSettingsChanged({ ...state.settings })
+      onSettingsChanged(state.settings)
     }
 
     // 1. Forward drawing events only to the screen (never phones).

@@ -1011,7 +1011,7 @@
       if (panelHost) {
         if (screen !== 'panel') panelHost.hide()
         // The chosen game's files are ready before it starts.
-        var chosen = screen === 'lobby' || screen === 'results' ? currentView.setup && currentView.setup.settings.game : null
+        var chosen = screen === 'lobby' || screen === 'results' ? currentView.setup && currentView.setup.chosen : null
         if (chosen && chosen !== 'match' && chosen !== 'draw') loadPanel(chosen).catch(function () {})
       }
 

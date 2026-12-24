@@ -348,12 +348,13 @@ test('phone sending any operator command or set-up key is refused (400) and chan
 
   // Every operator command is refused with 400 on /api/do.
   const operatorPayloads = [
-    { connection: conn, type: 'set-up', key: 'game', value: 'draw' },
-    { connection: conn, type: 'set-up', key: 'matchLength', value: 'short' },
-    { connection: conn, type: 'set-up', key: 'drawLength', value: 'twice' },
-    { connection: conn, type: 'set-up', key: 'time', value: 'relaxed' },
-    { connection: conn, type: 'set-up', key: 'pack', value: 'kids' },
+    { connection: conn, type: 'choose', game: 'draw' },
+    { connection: conn, type: 'set-up', game: 'match', key: 'length', value: 'short' },
+    { connection: conn, type: 'set-up', game: 'draw', key: 'length', value: 'twice' },
+    { connection: conn, type: 'set-up', game: 'match', key: 'time', value: 'relaxed' },
+    { connection: conn, type: 'set-up', game: 'match', key: 'pack', value: 'kids' },
     { connection: conn, type: 'operator-start', stage: initialStage },
+    { connection: conn, type: 'operator-start', game: 'match', stage: initialStage },
     { connection: conn, type: 'operator-skip', stage: initialStage },
     { connection: conn, type: 'operator-remove', targetPlayerId: 'p1', stage: initialStage },
   ]
@@ -367,11 +368,9 @@ test('phone sending any operator command or set-up key is refused (400) and chan
   for (const smuggled of [
     { connection: conn, type: 'set-name', name: 'A', game: 'draw' },
     { connection: conn, type: 'set-name', name: 'A', pack: 'kids' },
-    { connection: conn, type: 'set-name', name: 'A', matchLength: 'short' },
-    { connection: conn, type: 'set-name', name: 'A', drawLength: 'twice' },
+    { connection: conn, type: 'set-name', name: 'A', length: 'short' },
     { connection: conn, type: 'set-name', name: 'A', time: 'relaxed' },
-    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, matchLength: 'short' },
-    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, drawLength: 'twice' },
+    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, length: 'short' },
     { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, time: 'relaxed' },
     { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, pack: 'kids' },
   ]) {
