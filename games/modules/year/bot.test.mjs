@@ -2,6 +2,8 @@
 // never serves or installs it. Exports only — running `node --test` on it does nothing.
 
 const BAND_SIZE = 5
+const LITTLE_MAX_POINTS = 3
+const SOLO_CLOSE_DIFF = 3
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n))
@@ -72,6 +74,8 @@ export default {
     if (!current) return {}
     const ids = Object.keys(state.guesses)
     if (ids.length === 0) return {}
+    const solo = state.players.length === 1
+    const littleSet = new Set(state.little)
     const diffs = ids.map(id => {
       const { year, bandEnd } = state.guesses[id]
       const eff = clamp(current.year, year, bandEnd)
@@ -81,7 +85,9 @@ export default {
     const due = {}
     for (const { id, diff } of diffs) {
       const base = Math.max(0, 5 - diff)
-      const pts = diff === best ? Math.max(base, 2) : base
+      const closest = solo ? diff <= SOLO_CLOSE_DIFF : diff === best
+      const raw = solo ? base : (closest ? Math.max(base, 2) : base)
+      const pts = littleSet.has(id) ? Math.min(LITTLE_MAX_POINTS, raw) : raw
       if (pts > 0) due[id] = pts
     }
     return due

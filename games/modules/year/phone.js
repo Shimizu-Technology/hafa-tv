@@ -3,6 +3,8 @@
 // so wheel position and touch interaction are never lost when other players lock in.
 
 const BAND_SIZE = 5
+const AUTO_LOCK_BEFORE_END_MS = 1_000
+const URGENT_WINDOW_MS = 5_000
 
 let root = null
 let ctx = null
@@ -12,6 +14,8 @@ let holdTimer = null
 let holdInterval = null
 let scrollSyncRaf = null
 let scrollEndTimer = null
+let autoLockTimer = null
+let urgentTimer = null
 
 function clearHold() {
   if (holdTimer !== null) {
@@ -24,7 +28,8 @@ function clearHold() {
   }
 }
 
-function clearRaf() {
+function clearTimers() {
+  clearHold()
   if (scrollSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(scrollSyncRaf)
     scrollSyncRaf = null
@@ -32,6 +37,14 @@ function clearRaf() {
   if (scrollEndTimer !== null) {
     clearTimeout(scrollEndTimer)
     scrollEndTimer = null
+  }
+  if (autoLockTimer !== null) {
+    clearTimeout(autoLockTimer)
+    autoLockTimer = null
+  }
+  if (urgentTimer !== null) {
+    clearTimeout(urgentTimer)
+    urgentTimer = null
   }
 }
 
@@ -162,9 +175,12 @@ function drawGuess(view) {
   wrap.append(status)
 
   let selected = initial
+  let touched = false
   let locked = view.guessOffset !== null
   let submitting = false
+  let urgentNow = false
   let programmaticScroll = false
+  let lastView = view
 
   function scrollToChoice(y, instant) {
     const tick = ticks.get(y)
@@ -178,10 +194,32 @@ function drawGuess(view) {
     }, 240)
   }
 
-  function setSelected(nextYear, { scroll = true, instant = false, buzz = false } = {}) {
+  function updateStatusText() {
+    if (locked) {
+      const waiting = lastView.totalCount > 1 && lastView.lockedCount < lastView.totalCount
+      status.textContent = waiting
+        ? `Waiting for others… (${lastView.lockedCount} of ${lastView.totalCount})`
+        : 'Locked in! Watch the TV.'
+      return
+    }
+    if (submitting) return
+    const label = formatChoice(selected, maxYear, band)
+    if (touched) {
+      status.textContent = `We’ll use ${label} unless you change it`
+    } else if (urgentNow) {
+      status.textContent = 'Almost out of time — lock in!'
+    } else if (lastView.lockedCount > 0 && lastView.totalCount > 1) {
+      status.textContent = `${lastView.lockedCount} of ${lastView.totalCount} locked in`
+    } else {
+      status.textContent = 'Look at the TV, then lock in your year.'
+    }
+  }
+
+  function setSelected(nextYear, { scroll = true, instant = false, buzz = false, byUser = false } = {}) {
     const snapped = snapChoice(nextYear, choices)
     const changed = snapped !== selected
     selected = snapped
+    if (byUser) touched = true
     const label = formatChoice(selected, maxYear, band)
     readout.textContent = label
     const idx = choices.indexOf(selected)
@@ -197,13 +235,14 @@ function drawGuess(view) {
     plus.disabled = locked || submitting || idx >= choices.length - 1
     if (scroll) scrollToChoice(selected, instant)
     if (buzz && changed) ctx.buzz(8)
+    if (byUser) updateStatusText()
   }
 
   function stepBy(delta) {
     if (locked || submitting) return
     const idx = choices.indexOf(selected)
     const nextIdx = Math.max(0, Math.min(choices.length - 1, idx + delta))
-    setSelected(choices[nextIdx], { scroll: true, buzz: true })
+    setSelected(choices[nextIdx], { scroll: true, buzz: true, byUser: true })
   }
 
   function bindStepper(btn, delta) {
@@ -234,12 +273,16 @@ function drawGuess(view) {
     if (locked || submitting) return
     const btn = event.target.closest('.year-tick')
     if (!btn) return
-    setSelected(Number(btn.dataset.year), { scroll: true, buzz: true })
+    setSelected(Number(btn.dataset.year), { scroll: true, buzz: true, byUser: true })
   })
 
   wheel.addEventListener('scroll', () => {
     if (locked || submitting || programmaticScroll) return
-    clearRaf()
+    clearHold()
+    if (scrollSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollSyncRaf)
+      scrollSyncRaf = null
+    }
     scrollSyncRaf = requestAnimationFrame(() => {
       scrollSyncRaf = null
       const rect = wheel.getBoundingClientRect()
@@ -254,18 +297,24 @@ function drawGuess(view) {
           nearest = y
         }
       }
-      if (nearest !== selected) setSelected(nearest, { scroll: false, buzz: true })
+      if (nearest !== selected) setSelected(nearest, { scroll: false, buzz: true, byUser: true })
     })
   }, { passive: true })
 
   range.addEventListener('input', () => {
     if (locked || submitting) return
     const idx = Math.max(0, Math.min(choices.length - 1, Number(range.value)))
-    setSelected(choices[idx], { scroll: true, instant: true, buzz: true })
+    setSelected(choices[idx], { scroll: true, instant: true, buzz: true, byUser: true })
   })
 
   function applyLockedUi(isLocked) {
     locked = isLocked
+    if (locked) {
+      urgentNow = false
+      lockBtn.classList.remove('is-urgent')
+      if (autoLockTimer !== null) { clearTimeout(autoLockTimer); autoLockTimer = null }
+      if (urgentTimer !== null) { clearTimeout(urgentTimer); urgentTimer = null }
+    }
     wrap.classList.toggle('is-locked', locked)
     range.disabled = locked || submitting
     lockBtn.disabled = locked || submitting
@@ -279,26 +328,61 @@ function drawGuess(view) {
     }
   }
 
-  lockBtn.addEventListener('click', async () => {
+  async function submitGuess(auto) {
     if (locked || submitting) return
     clearHold()
-    ctx.buzz(20)
+    if (!auto) ctx.buzz(20)
     submitting = true
-    lockBtn.textContent = 'Locking in…'
+    lockBtn.textContent = auto ? 'Using your year…' : 'Locking in…'
     applyLockedUi(false)
     status.textContent = 'Sending your year…'
     const answer = await sendGuess({ year: selected })
     submitting = false
     if (answer.ok) {
       applyLockedUi(true)
-      status.textContent = 'Locked in! Watch the TV.'
+      updateStatusText()
       return
     }
     applyLockedUi(false)
     status.textContent = answer.code === 'already'
       ? 'Already locked in!'
       : 'That didn’t go through. Tap again.'
-  })
+  }
+
+  lockBtn.addEventListener('click', () => { void submitGuess(false) })
+
+  function syncTimers(nextView) {
+    lastView = nextView
+    if (autoLockTimer !== null) { clearTimeout(autoLockTimer); autoLockTimer = null }
+    if (urgentTimer !== null) { clearTimeout(urgentTimer); urgentTimer = null }
+    if (locked || typeof nextView.timeLeftMs !== 'number' || nextView.timeLeftMs <= 0) return
+
+    const untilUrgent = nextView.timeLeftMs - URGENT_WINDOW_MS
+    if (untilUrgent <= 0) {
+      urgentNow = true
+      lockBtn.classList.add('is-urgent')
+    } else {
+      urgentNow = false
+      lockBtn.classList.remove('is-urgent')
+      urgentTimer = setTimeout(() => {
+        urgentTimer = null
+        if (locked) return
+        urgentNow = true
+        lockBtn.classList.add('is-urgent')
+        updateStatusText()
+      }, untilUrgent)
+    }
+
+    const untilAuto = nextView.timeLeftMs - AUTO_LOCK_BEFORE_END_MS
+    if (untilAuto > 0) {
+      autoLockTimer = setTimeout(() => {
+        autoLockTimer = null
+        if (touched && !locked && !submitting) void submitGuess(true)
+      }, untilAuto)
+    } else if (touched && !submitting) {
+      void submitGuess(true)
+    }
+  }
 
   parts = {
     step: 'guess',
@@ -310,11 +394,13 @@ function drawGuess(view) {
     status,
     setSelected,
     applyLockedUi,
+    syncTimers,
+    updateStatusText,
     isLocked: () => locked,
     isSubmitting: () => submitting,
   }
   root.append(wrap)
-  setSelected(initial, { scroll: true, instant: true, buzz: false })
+  setSelected(initial, { scroll: true, instant: true, buzz: false, byUser: false })
   applyLockedUi(locked)
 }
 
@@ -339,9 +425,15 @@ function drawShow(view) {
       : `${view.mine.diff} year${view.mine.diff === 1 ? '' : 's'} off`
     if (view.mine.closest) {
       box.classList.add('is-closest')
-      box.append(ctx.el('span', 'year-closest-tag', view.mine.diff === 0 ? 'Spot on!' : 'Closest!'))
+      const badgeText = view.mine.diff === 0
+        ? 'Spot on!'
+        : (view.solo ? 'Close!' : 'Closest!')
+      box.append(ctx.el('span', 'year-closest-tag', badgeText))
     }
-    box.append(ctx.el('p', 'year-outcome-main', `+${view.mine.points} pt${view.mine.points === 1 ? '' : 's'}`))
+    const ptsText = view.mine.points > 0
+      ? `+${view.mine.points} pt${view.mine.points === 1 ? '' : 's'}`
+      : (view.solo ? 'Tricky one!' : '0 pts')
+    box.append(ctx.el('p', 'year-outcome-main', ptsText))
     box.append(ctx.el('p', 'year-outcome-sub', `You picked ${pickedText} · ${diffText}`))
   }
   card.append(box)
@@ -354,8 +446,7 @@ function drawShow(view) {
 }
 
 function draw(view) {
-  clearHold()
-  clearRaf()
+  clearTimers()
   root.replaceChildren()
   if (view.step === 'ready') drawReady(view)
   else if (view.step === 'guess') drawGuess(view)
@@ -365,21 +456,11 @@ function draw(view) {
 function refresh(view) {
   if (!parts || parts.step !== 'guess') return
   if (view.guessOffset !== null && !parts.isLocked()) {
-    parts.setSelected(view.minYear + view.guessOffset, { scroll: true, instant: true, buzz: false })
+    parts.setSelected(view.minYear + view.guessOffset, { scroll: true, instant: true, buzz: false, byUser: false })
     parts.applyLockedUi(true)
   }
-  const urgent = !parts.isLocked() && typeof view.timeLeftMs === 'number' && view.timeLeftMs > 0 && view.timeLeftMs <= 5_000
-  parts.lockBtn.classList.toggle('is-urgent', urgent)
-  if (parts.isLocked()) {
-    const waiting = view.totalCount > 1 && view.lockedCount < view.totalCount
-    parts.status.textContent = waiting
-      ? `Waiting for others… (${view.lockedCount} of ${view.totalCount})`
-      : 'Locked in! Watch the TV.'
-  } else if (!parts.isSubmitting()) {
-    if (urgent) parts.status.textContent = 'Almost out of time — lock in!'
-    else if (view.lockedCount > 0 && view.totalCount > 1) parts.status.textContent = `${view.lockedCount} of ${view.totalCount} locked in`
-    else parts.status.textContent = 'Look at the TV, then lock in your year.'
-  }
+  parts.syncTimers(view)
+  parts.updateStatusText()
 }
 
 export default {
@@ -397,8 +478,7 @@ export default {
     refresh(view)
   },
   unmount() {
-    clearHold()
-    clearRaf()
+    clearTimers()
     parts = null
     drawnStage = null
   },

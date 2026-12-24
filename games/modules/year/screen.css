@@ -150,7 +150,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 1vh;
+  margin-bottom: 0.6vh;
 }
 
 .game-year .year-show-photo {
@@ -163,7 +163,7 @@
 
 .game-year .year-show-img {
   display: block;
-  height: 22vh;
+  height: 20vh;
   width: auto;
   max-width: 24vw;
   border-radius: 0.6vw;
@@ -175,23 +175,23 @@
 }
 
 .game-year .year-show-kicker {
-  margin: 0 0 0.4vh 0;
-  font-size: 1.5vw;
+  margin: 0 0 0.3vh 0;
+  font-size: 1.45vw;
   font-weight: 700;
   color: #9ff3dc;
 }
 
 .game-year .year-show-year {
-  margin: 0 0 0.6vh 0;
-  font-size: 5.4vw;
+  margin: 0 0 0.5vh 0;
+  font-size: 5vw;
   font-weight: 900;
   line-height: 1;
   color: #ffd13b;
 }
 
 .game-year .year-show-caption {
-  margin: 0 0 0.5vh 0;
-  font-size: 1.8vw;
+  margin: 0 0 0.4vh 0;
+  font-size: 1.75vw;
   font-weight: 700;
   color: #ffffff;
   overflow-wrap: anywhere;
@@ -199,7 +199,7 @@
 
 .game-year .year-show-winner {
   margin: 0;
-  font-size: 1.5vw;
+  font-size: 1.45vw;
   font-weight: 700;
   color: #9ff3dc;
 }
@@ -207,8 +207,8 @@
 .game-year .year-timeline {
   position: relative;
   flex: 1;
-  min-height: 30vh;
-  margin: 0.5vh 2vw 1vh 2vw;
+  min-height: 36vh;
+  margin: 0.4vh 2vw 0.8vh 2vw;
 }
 
 .game-year .year-axis {
@@ -253,19 +253,23 @@
 }
 
 .game-year .year-pin-stem {
-  width: 0.24vw;
-  height: 2.4vh;
+  width: 0.22vw;
+  height: 2.2vh;
   margin: 0 auto;
 }
 
 .game-year .year-pin-card {
   display: flex;
   align-items: center;
-  padding: 0.45vh 0.75vw;
-  border: 0.26vw solid #ffffff;
+  padding: 0.4vh 0.7vw;
+  border: 0.24vw solid #ffffff;
   border-radius: 999px;
   background: #122b3e;
   box-shadow: 0 0.6vh 1.4vw rgba(0, 0, 0, 0.4);
+}
+
+.game-year .year-pin.is-compact .year-pin-card {
+  padding: 0.3vh 0.55vw;
 }
 
 .game-year .year-pin.shape-square .year-pin-card {
@@ -281,55 +285,83 @@
   border-style: dashed;
 }
 
+.game-year .year-pin.shape-group .year-pin-card {
+  border-radius: 1vw;
+}
+
 .game-year .year-pin.tier-0 {
-  margin-top: -9.8vh;
+  margin-top: -8.6vh;
 }
 
 .game-year .year-pin.tier-0 .year-pin-stem {
   position: absolute;
-  top: 6.4vh;
+  top: 5.6vh;
   left: 50%;
-  margin-left: -0.12vw;
+  margin-left: -0.11vw;
 }
 
 .game-year .year-pin.tier-1 {
-  margin-top: 3.4vh;
+  margin-top: 3vh;
 }
 
 .game-year .year-pin.tier-1 .year-pin-stem {
   position: absolute;
-  top: -2.4vh;
+  top: -2.2vh;
   left: 50%;
-  margin-left: -0.12vw;
+  margin-left: -0.11vw;
 }
 
 .game-year .year-pin.tier-2 {
-  margin-top: -16.8vh;
+  margin-top: -14.8vh;
 }
 
 .game-year .year-pin.tier-2 .year-pin-stem {
   position: absolute;
-  top: 6.4vh;
+  top: 5.6vh;
   left: 50%;
-  height: 9.4vh;
-  margin-left: -0.12vw;
+  height: 8.6vh;
+  margin-left: -0.11vw;
 }
 
 .game-year .year-pin.tier-3 {
-  margin-top: 10.2vh;
+  margin-top: 9.2vh;
 }
 
 .game-year .year-pin.tier-3 .year-pin-stem {
   position: absolute;
-  top: -9.2vh;
+  top: -8.4vh;
   left: 50%;
-  height: 9.2vh;
-  margin-left: -0.12vw;
+  height: 8.4vh;
+  margin-left: -0.11vw;
+}
+
+.game-year .year-pin.tier-4 {
+  margin-top: -20.8vh;
+}
+
+.game-year .year-pin.tier-4 .year-pin-stem {
+  position: absolute;
+  top: 5.6vh;
+  left: 50%;
+  height: 14.6vh;
+  margin-left: -0.11vw;
+}
+
+.game-year .year-pin.tier-5 {
+  margin-top: 15.2vh;
+}
+
+.game-year .year-pin.tier-5 .year-pin-stem {
+  position: absolute;
+  top: -14.4vh;
+  left: 50%;
+  height: 14.4vh;
+  margin-left: -0.11vw;
 }
 
 .game-year .year-pin.is-closest {
   z-index: 6;
-  transform: translateX(-50%) scale(1.1);
+  transform: translateX(-50%) scale(1.08);
 }
 
 .game-year .year-pin.is-closest .year-pin-card {
@@ -337,11 +369,32 @@
   color: #1a2332;
 }
 
+.game-year .year-pin-avatars {
+  display: flex;
+  align-items: center;
+  margin-right: 0.45vw;
+}
+
 .game-year .year-pin-avatar {
-  width: 2.8vw;
-  height: 2.8vw;
-  margin-right: 0.5vw;
+  width: 2.5vw;
+  height: 2.5vw;
+  margin-right: 0.22vw;
+  border: 0.16vw solid transparent;
+  border-radius: 999px;
   flex-shrink: 0;
+}
+
+.game-year .year-pin.is-compact .year-pin-avatar {
+  width: 2.1vw;
+  height: 2.1vw;
+}
+
+.game-year .year-pin-avatar.shape-square {
+  border-radius: 0.4vw;
+}
+
+.game-year .year-pin-avatar.shape-diamond {
+  border-radius: 0.7vw 0.15vw 0.7vw 0.15vw;
 }
 
 .game-year .year-pin-avatar img {
@@ -353,11 +406,11 @@
 .game-year .year-pin-meta {
   display: flex;
   flex-direction: column;
-  line-height: 1.1;
+  line-height: 1.08;
 }
 
 .game-year .year-pin-yr {
-  font-size: 1.3vw;
+  font-size: 1.25vw;
   font-weight: 800;
 }
 

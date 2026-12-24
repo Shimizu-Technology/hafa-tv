@@ -7,6 +7,7 @@
     '#007C70', '#F0489A', '#1FA65E', '#AD6306'
   ]
   var SLOT_SHAPES = ['circle', 'square', 'diamond', 'pill', 'circle', 'square', 'diamond', 'pill']
+  var URGENT_WINDOW_MS = 5000
 
   var root = null
   var ctx = null
@@ -14,6 +15,7 @@
   var parts = null
   var revealRaf = null
   var revealTimer = null
+  var urgentTimer = null
 
   function clearTimers() {
     if (revealRaf !== null && typeof cancelAnimationFrame === 'function') {
@@ -23,6 +25,10 @@
     if (revealTimer !== null) {
       clearTimeout(revealTimer)
       revealTimer = null
+    }
+    if (urgentTimer !== null) {
+      clearTimeout(urgentTimer)
+      urgentTimer = null
     }
   }
 
@@ -62,12 +68,40 @@
     return img
   }
 
+  // Scales years linearly into [4, 96]% instead of clamping, so adjacent years never stack on one spot.
   function percentFor(year, minYear, span) {
     if (span <= 0) return 50
-    var raw = ((year - minYear) / span) * 100
-    if (raw < 4) return 4
-    if (raw > 96) return 96
-    return raw
+    var ratio = (year - minYear) / span
+    if (ratio < 0) ratio = 0
+    if (ratio > 1) ratio = 1
+    return 4 + ratio * 92
+  }
+
+  function setUrgentPrompt(isUrgent) {
+    if (!parts || parts.step !== 'guess') return
+    parts.prompt.textContent = isUrgent ? 'Lock in now!' : 'What year was this?'
+    parts.prompt.className = isUrgent ? 'year-prompt is-urgent' : 'year-prompt'
+  }
+
+  function syncUrgentTimer(timeLeftMs) {
+    if (urgentTimer !== null) {
+      clearTimeout(urgentTimer)
+      urgentTimer = null
+    }
+    if (typeof timeLeftMs !== 'number' || timeLeftMs <= 0) {
+      setUrgentPrompt(false)
+      return
+    }
+    var untilUrgent = timeLeftMs - URGENT_WINDOW_MS
+    if (untilUrgent <= 0) {
+      setUrgentPrompt(true)
+    } else {
+      setUrgentPrompt(false)
+      urgentTimer = setTimeout(function () {
+        urgentTimer = null
+        setUrgentPrompt(true)
+      }, untilUrgent)
+    }
   }
 
   function drawReady(view) {
@@ -129,14 +163,40 @@
   function refreshGuess(view) {
     var doneCount = view.done ? view.done.length : 0
     var total = view.totalPlayers || (view.players ? view.players.length : 0)
-    var urgent = typeof view.timeLeftMs === 'number' && view.timeLeftMs > 0 && view.timeLeftMs <= 5000
-    parts.prompt.textContent = urgent ? 'Lock in now!' : 'What year was this?'
-    parts.prompt.className = urgent ? 'year-prompt is-urgent' : 'year-prompt'
+    syncUrgentTimer(view.timeLeftMs)
     parts.counter.textContent = total > 1
       ? String(doneCount) + ' of ' + String(total) + ' locked in'
       : (doneCount > 0 ? 'Locked in!' : 'Pick a year on your phone')
     clearNode(parts.stripWrap)
     parts.stripWrap.appendChild(ctx.strip({ done: view.done || [] }))
+  }
+
+  function groupGuessesByYear(guesses, players) {
+    var sorted = (guesses || []).slice().sort(function (a, b) {
+      return a.year - b.year
+    })
+    var groups = []
+    for (var i = 0; i < sorted.length; i++) {
+      var g = sorted[i]
+      var found = findPlayer(players || [], g.id)
+      if (!found) continue
+      var item = {
+        id: g.id,
+        year: g.year,
+        points: g.points,
+        closest: Boolean(g.closest),
+        player: found.player,
+        index: found.index
+      }
+      var last = groups.length > 0 ? groups[groups.length - 1] : null
+      if (last && last.year === g.year) {
+        last.items.push(item)
+        if (item.closest) last.closest = true
+      } else {
+        groups.push({ year: g.year, closest: item.closest, items: [item] })
+      }
+    }
+    return groups
   }
 
   function buildTimeline(view) {
@@ -147,12 +207,15 @@
     var axis = ctx.el('div', 'year-axis')
     wrap.appendChild(axis)
 
-    // Tick labels along the axis
+    // Tick labels along the axis; drop interior ticks too close to either end so labels never overlap
     var tickStep = span > 45 ? 10 : 5
     var firstTick = Math.ceil(minYear / tickStep) * tickStep
     var tickYears = [minYear]
     for (var y = firstTick; y <= maxYear; y += tickStep) {
-      if (y > minYear && y < maxYear) tickYears.push(y)
+      if (y > minYear && y < maxYear) {
+        var pctCheck = percentFor(y, minYear, span)
+        if (pctCheck >= 11 && pctCheck <= 89) tickYears.push(y)
+      }
     }
     if (tickYears[tickYears.length - 1] !== maxYear) tickYears.push(maxYear)
 
@@ -166,21 +229,19 @@
       wrap.appendChild(tickEl)
     }
 
-    // Place player markers with anti-overlap tiers (above and below the line)
-    var guesses = (view.guesses || []).slice().sort(function (a, b) {
-      return a.year - b.year
-    })
-    var tierLastPct = [-99, -99, -99, -99]
+    // Group equal guesses and place across up to 6 non-overlapping tiers (3 above, 3 below)
+    var groups = groupGuessesByYear(view.guesses, view.players)
+    var compact = groups.length >= 6
+    var minGap = compact ? 9 : 11
+    var tierLastPct = [-99, -99, -99, -99, -99, -99]
     var markerEls = []
 
-    for (var i = 0; i < guesses.length; i++) {
-      var g = guesses[i]
-      var found = findPlayer(view.players || [], g.id)
-      if (!found) continue
-      var pct = percentFor(g.year, minYear, span)
+    for (var i = 0; i < groups.length; i++) {
+      var grp = groups[i]
+      var pct = percentFor(grp.year, minYear, span)
       var tier = -1
       for (var k = 0; k < tierLastPct.length; k++) {
-        if (pct - tierLastPct[k] >= 10) {
+        if (pct - tierLastPct[k] >= minGap) {
           tier = k
           break
         }
@@ -193,9 +254,12 @@
       }
       tierLastPct[tier] = pct
 
-      var color = SLOT_COLORS[found.index % SLOT_COLORS.length]
-      var shape = SLOT_SHAPES[found.index % SLOT_SHAPES.length]
+      var primary = grp.items[0]
+      var color = SLOT_COLORS[primary.index % SLOT_COLORS.length]
+      var shape = grp.items.length === 1 ? SLOT_SHAPES[primary.index % SLOT_SHAPES.length] : 'group'
       var cls = 'year-pin tier-' + String(tier) + ' shape-' + shape
+      if (compact) cls += ' is-compact'
+      if (grp.items.length > 1) cls += ' is-grouped'
       var pin = ctx.el('div', cls)
       pin.style.left = String(pct) + '%'
 
@@ -204,21 +268,35 @@
       var card = ctx.el('div', 'year-pin-card')
       card.style.borderColor = color
 
-      var avatarWrap = ctx.el('div', 'year-pin-avatar')
-      avatarWrap.appendChild(ctx.art(found.player.avatar, ctx.name(found.player)))
-      card.appendChild(avatarWrap)
+      var avatars = ctx.el('div', 'year-pin-avatars')
+      var samePts = true
+      for (var a = 0; a < grp.items.length; a++) {
+        var entry = grp.items[a]
+        if (entry.points !== primary.points) samePts = false
+        var badge = ctx.el('div', 'year-pin-avatar shape-' + SLOT_SHAPES[entry.index % SLOT_SHAPES.length])
+        badge.style.borderColor = SLOT_COLORS[entry.index % SLOT_COLORS.length]
+        badge.appendChild(ctx.art(entry.player.avatar, ctx.name(entry.player)))
+        avatars.appendChild(badge)
+      }
+      card.appendChild(avatars)
 
       var meta = ctx.el('div', 'year-pin-meta')
-      meta.appendChild(ctx.el('span', 'year-pin-yr', String(g.year)))
-      if (g.points > 0) {
-        meta.appendChild(ctx.el('span', 'year-pin-pts', '+' + String(g.points)))
+      meta.appendChild(ctx.el('span', 'year-pin-yr', String(grp.year)))
+      if (samePts) {
+        if (primary.points > 0) meta.appendChild(ctx.el('span', 'year-pin-pts', '+' + String(primary.points)))
+      } else {
+        var ptsList = []
+        for (var p = 0; p < grp.items.length; p++) {
+          ptsList.push('+' + String(grp.items[p].points))
+        }
+        meta.appendChild(ctx.el('span', 'year-pin-pts', ptsList.join('/')))
       }
       card.appendChild(meta)
 
       pin.appendChild(stem)
       pin.appendChild(card)
       wrap.appendChild(pin)
-      markerEls.push({ el: pin, closest: Boolean(g.closest) })
+      markerEls.push({ el: pin, closest: grp.closest })
     }
 
     // True year pin that slides along the axis to the exact year
@@ -239,6 +317,28 @@
     return { wrap: wrap, target: target, markerEls: markerEls }
   }
 
+  function showSummary(view) {
+    if (view.skipped) return 'No points this round'
+    if (!view.guesses || view.guesses.length === 0) return 'Nobody locked in a guess!'
+    if (view.solo) {
+      var only = view.guesses[0]
+      if (only.diff === 0) return 'Spot on!'
+      if (only.diff <= 3) return 'So close — ' + String(only.diff) + ' year' + (only.diff === 1 ? '' : 's') + ' off!'
+      return 'Tricky one — ' + String(only.diff) + ' years off!'
+    }
+    var names = []
+    var bestDiff = 999
+    for (var i = 0; i < view.guesses.length; i++) {
+      if (view.guesses[i].closest) {
+        bestDiff = view.guesses[i].diff
+        var found = findPlayer(view.players || [], view.guesses[i].id)
+        if (found) names.push(ctx.name(found.player))
+      }
+    }
+    if (names.length === 0) return ''
+    return names.join(' & ') + (bestDiff === 0 ? ' nailed it!' : ' came closest!')
+  }
+
   function drawShow(view) {
     var stage = ctx.el('div', 'year-stage year-show-stage')
 
@@ -253,25 +353,7 @@
     if (view.caption) {
       info.appendChild(ctx.el('p', 'year-show-caption', view.caption))
     }
-    var summary = ''
-    if (view.skipped) {
-      summary = 'No points this round'
-    } else if (!view.guesses || view.guesses.length === 0) {
-      summary = 'Nobody locked in a guess!'
-    } else {
-      var names = []
-      var bestDiff = 999
-      for (var i = 0; i < view.guesses.length; i++) {
-        if (view.guesses[i].closest) {
-          bestDiff = view.guesses[i].diff
-          var p = findPlayer(view.players || [], view.guesses[i].id)
-          if (p) names.push(ctx.name(p.player))
-        }
-      }
-      if (names.length > 0) {
-        summary = names.join(' & ') + (bestDiff === 0 ? ' nailed it!' : ' came closest!')
-      }
-    }
+    var summary = showSummary(view)
     if (summary) info.appendChild(ctx.el('p', 'year-show-winner', summary))
     top.appendChild(info)
     stage.appendChild(top)
@@ -286,30 +368,28 @@
     root.appendChild(stage)
     parts = { step: 'show', stripWrap: stripWrap }
 
-    // Slide the true year marker smoothly into place, then highlight closest players
-    var settle = function () {
-      timeline.target.style.transform = 'translateX(0)'
+    var highlightClosest = function () {
       for (var j = 0; j < timeline.markerEls.length; j++) {
         if (timeline.markerEls[j].closest) {
           timeline.markerEls[j].el.className += ' is-closest'
         }
       }
     }
+
     if (!reducedMotion() && typeof requestAnimationFrame === 'function') {
+      // Force layout so the initial off-center transform paints before transitioning to 0
+      void timeline.target.offsetWidth
       revealRaf = requestAnimationFrame(function () {
         revealRaf = null
         timeline.target.style.transform = 'translateX(0)'
         revealTimer = setTimeout(function () {
           revealTimer = null
-          for (var j = 0; j < timeline.markerEls.length; j++) {
-            if (timeline.markerEls[j].closest) {
-              timeline.markerEls[j].el.className += ' is-closest'
-            }
-          }
+          highlightClosest()
         }, 420)
       })
     } else {
-      settle()
+      timeline.target.style.transform = 'translateX(0)'
+      highlightClosest()
     }
   }
 

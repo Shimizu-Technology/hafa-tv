@@ -1,7 +1,7 @@
 // Guess the Year (`year`): look at a sharp photo on the TV, dial the year on your phone, and lock in.
 // Closest wins!
 //
-// A game goes: ready (4 s) -> [guess (25 s) -> show (10 s)] x N -> over.
+// A game goes: ready (5 s) -> [guess (25 s) -> show (11 s)] x N -> over.
 //
 // Anti-leak guarantees:
 // - Neither the photo's true year nor its name/caption ever leaves the server before `show`.
@@ -20,12 +20,14 @@ export const READY_MS = 5_000
 export const GUESS_MS = 25_000
 export const SHOW_MS = 11_000
 export const BAND_SIZE = 5
+export const LITTLE_MAX_POINTS = 3
+export const SOLO_CLOSE_DIFF = 3
 export const MIN_SPREAD_YEARS = 3 // Sets where all photos fall within 2 years (max - min <= 2) are not used.
 
 const EARLIEST_PHOTO_YEAR = 1850
 const WHEEL_FLOOR_MIN = 1800
 const DEFAULT_CURRENT_YEAR = 2026
-const EPOCH_2000_MS = Date.UTC(2000, 0, 1)
+const EPOCH_2000_MS = new Date(2000, 0, 1).getTime()
 const VALID_KINDS = new Set(['person', 'place', 'event'])
 const MAX_CAPTION_LETTERS = 80
 
@@ -33,9 +35,11 @@ export const actions = {
   guess: { from: 'any', fields: { year: { min: WHEEL_FLOOR_MIN, max: 2150 } } },
 }
 
+// Reads the current year in the server's local time zone, falling back to DEFAULT_CURRENT_YEAR
+// only when a test harness uses a synthetic epoch near 1970.
 export function currentYearOf(now) {
   return Number.isFinite(now) && now >= EPOCH_2000_MS
-    ? new Date(now).getUTCFullYear()
+    ? new Date(now).getFullYear()
     : DEFAULT_CURRENT_YEAR
 }
 
@@ -64,29 +68,6 @@ export function usablePhotos(list, now) {
   return out
 }
 
-// Checks whether a photo list is usable for Guess the Year (at least 1 usable photo, not all within 2 years).
-export function checkPhotos(list, now) {
-  const usable = usablePhotos(list, now)
-  if (usable.length === 0) return { ok: false, reason: 'no-photos', usable: [] }
-  let oldest = usable[0].year
-  let newest = usable[0].year
-  for (const photo of usable) {
-    if (photo.year < oldest) oldest = photo.year
-    if (photo.year > newest) newest = photo.year
-  }
-  if (newest - oldest < MIN_SPREAD_YEARS) return { ok: false, reason: 'narrow-span', usable, oldest, newest }
-  return { ok: true, usable, oldest, newest }
-}
-
-// Computes the wheel range [minYear, maxYear] without leaking the oldest photo's year or matching any true year.
-export function computeWheelRange(oldest, currentYear, random) {
-  const base = Math.floor((oldest - 5) / 5) * 5
-  const extra = [0, 5, 10][Math.floor(random() * 3)]
-  const minYear = Math.max(WHEEL_FLOOR_MIN, base - extra)
-  const maxYear = Math.max(currentYear, oldest)
-  return { minYear, maxYear }
-}
-
 function spreadOf(photos) {
   if (photos.length < 2) return 0
   let lo = photos[0].year
@@ -98,29 +79,86 @@ function spreadOf(photos) {
   return hi - lo
 }
 
-// Draws `wanted` photos from a usable pool, ensuring the drawn set itself is not all within 2 years.
-function drawDeck(usable, wanted, random) {
-  const shuffled = shuffle(usable, random)
-  const count = Math.min(wanted, shuffled.length)
-  const deck = shuffled.slice(0, count)
-  const reserve = shuffled.slice(count)
-  if (deck.length >= 2 && spreadOf(deck) < MIN_SPREAD_YEARS && reserve.length > 0) {
+function oldestOf(photos) {
+  let oldest = photos[0].year
+  for (const photo of photos) if (photo.year < oldest) oldest = photo.year
+  return oldest
+}
+
+// Shared pre-start gate shape for photo games: returns `{ ok, reason }`.
+export function checkPhotos(list, now) {
+  const usable = usablePhotos(list, now)
+  if (usable.length === 0) return { ok: false, reason: 'no-photos' }
+  if (spreadOf(usable) < MIN_SPREAD_YEARS) return { ok: false, reason: 'narrow-span' }
+  return { ok: true, reason: null }
+}
+
+// Computes the wheel range [minYear, maxYear] without leaking the oldest photo's year or matching any true year.
+export function computeWheelRange(oldest, currentYear, random) {
+  const base = Math.floor((oldest - 5) / 5) * 5
+  const extra = [0, 5, 10][Math.floor(random() * 3)]
+  const minYear = Math.max(WHEEL_FLOOR_MIN, base - extra)
+  const maxYear = Math.max(currentYear, oldest)
+  return { minYear, maxYear }
+}
+
+// Draws `wanted` photos preferring distinct years first, repeating a year only when fewer than
+// `wanted` distinct years exist. Guarantees spread >= MIN_SPREAD_YEARS when the pool allows it.
+function drawDeck(usable, wanted, random, existingYears = new Set()) {
+  const byYear = new Map()
+  for (const photo of usable) {
+    const bucket = byYear.get(photo.year) ?? []
+    bucket.push(photo)
+    byYear.set(photo.year, bucket)
+  }
+  for (const [year, bucket] of byYear) byYear.set(year, shuffle(bucket, random))
+
+  const count = Math.min(wanted, usable.length)
+  const freshYears = shuffle([...byYear.keys()].filter(y => !existingYears.has(y)), random)
+  const repeatYears = shuffle([...byYear.keys()].filter(y => existingYears.has(y)), random)
+  const yearOrder = [...freshYears, ...repeatYears]
+
+  const deck = []
+  let active = yearOrder
+  while (deck.length < count && active.length > 0) {
+    const nextRound = []
+    for (const year of active) {
+      if (deck.length >= count) break
+      const bucket = byYear.get(year)
+      if (bucket.length > 0) {
+        deck.push(bucket.pop())
+        if (bucket.length > 0) nextRound.push(year)
+      }
+    }
+    active = shuffle(nextRound, random)
+  }
+
+  const reserve = []
+  for (const bucket of byYear.values()) {
+    for (const photo of bucket) reserve.push(photo)
+  }
+  const shuffledReserve = shuffle(reserve, random)
+
+  if (deck.length >= 2 && spreadOf(deck) < MIN_SPREAD_YEARS && shuffledReserve.length > 0) {
     const baseYear = deck[0].year
-    const idx = reserve.findIndex(photo => Math.abs(photo.year - baseYear) >= MIN_SPREAD_YEARS)
+    const idx = shuffledReserve.findIndex(photo => Math.abs(photo.year - baseYear) >= MIN_SPREAD_YEARS)
     if (idx !== -1) {
       const swapped = deck[deck.length - 1]
-      deck[deck.length - 1] = reserve[idx]
-      reserve[idx] = swapped
-      return { deck: shuffle(deck, random), reserve }
+      deck[deck.length - 1] = shuffledReserve[idx]
+      shuffledReserve[idx] = swapped
     }
   }
-  return { deck, reserve }
+  return { deck: shuffle(deck, random), reserve: shuffledReserve }
 }
 
 // Computes distance and points for a round from scratch.
-export function scoreGuesses(guesses, trueYear) {
+// - Multi-player: exact 5 down to 1 at 4 off; closest player(s) always get at least 2 (ties share it).
+// - Solo: pure distance points (exact 5 down to 1 at 4 off, 0 beyond); `closest` only if diff <= 3.
+// - Little player: 5-year band, capped at LITTLE_MAX_POINTS (3) so an equally good normal player stays ahead.
+export function scoreGuesses(guesses, trueYear, { solo = false, little = [] } = {}) {
   const ids = Object.keys(guesses)
   if (ids.length === 0) return { points: {}, closestIds: [], rows: [] }
+  const littleSet = new Set(little)
   const rows = ids.map(id => {
     const { year, bandEnd } = guesses[id]
     const effective = Math.max(year, Math.min(bandEnd, trueYear))
@@ -132,8 +170,10 @@ export function scoreGuesses(guesses, trueYear) {
   const closestIds = []
   const scored = rows.map(row => {
     const base = Math.max(0, 5 - row.diff)
-    const closest = row.diff === minDiff
-    const pts = closest ? Math.max(base, 2) : base
+    const isLittle = littleSet.has(row.id)
+    const closest = solo ? row.diff <= SOLO_CLOSE_DIFF : row.diff === minDiff
+    const rawPts = solo ? base : (closest ? Math.max(base, 2) : base)
+    const pts = isLittle ? Math.min(LITTLE_MAX_POINTS, rawPts) : rawPts
     if (closest) closestIds.push(row.id)
     if (pts > 0) points[row.id] = pts
     return { ...row, closest, points: pts }
@@ -141,15 +181,10 @@ export function scoreGuesses(guesses, trueYear) {
   return { points, closestIds, rows: scored }
 }
 
-function photoListFrom(data) {
-  if (Array.isArray(data?.photos)) return data.photos
-  if (Array.isArray(data?.sample)) return data.sample
-  return []
-}
-
-export function start({ seats, options, data, now, random }) {
+// Takes ONLY `photos` (array of { id, kind, name, year|null }). Never falls back to sample pictures.
+export function start({ seats, options, photos, now, random }) {
   const targetCount = PHOTO_COUNTS[options?.photos] ?? PHOTO_COUNTS.six
-  const checked = checkPhotos(photoListFrom(data), now)
+  const checked = checkPhotos(photos, now)
   const seated = seats.map(seat => seat.id)
   if (!checked.ok) {
     return {
@@ -176,9 +211,11 @@ export function start({ seats, options, data, now, random }) {
       },
     }
   }
+  const usable = usablePhotos(photos, now)
   const currentYear = currentYearOf(now)
-  const { minYear, maxYear } = computeWheelRange(checked.oldest, currentYear, random)
-  const { deck, reserve } = drawDeck(checked.usable, targetCount, random)
+  const { minYear, maxYear } = computeWheelRange(oldestOf(usable), currentYear, random)
+  const { deck, reserve } = drawDeck(usable, targetCount, random)
+  const present = whoPlays(seats)
   return {
     state: {
       step: 'ready',
@@ -190,7 +227,7 @@ export function start({ seats, options, data, now, random }) {
       round: 0,
       minYear,
       maxYear,
-      players: whoPlays(seats),
+      players: present.length > 0 ? present : seated,
       little: littleOnes(seats),
       guesses: {},
       roundPoints: {},
@@ -211,13 +248,17 @@ function startRound(state, seats, now) {
   const nextRound = state.round + 1
   const current = state.deck[nextRound - 1]
   const playedIds = state.playedIds.includes(current.id) ? state.playedIds : [...state.playedIds, current.id]
+  const present = whoPlays(seats)
+  // If everyone is briefly away when a round starts (e.g., solo player locked during reveal),
+  // include all seated players so returning doesn't lock them out for 25 s.
+  const players = present.length > 0 ? present : seats.map(seat => seat.id)
   return {
     state: {
       ...state,
       step: 'guess',
       round: nextRound,
       playedIds,
-      players: whoPlays(seats),
+      players,
       little: littleOnes(seats),
       guesses: {},
       roundPoints: {},
@@ -231,7 +272,8 @@ function startRound(state, seats, now) {
 
 function showRound(state, now) {
   const current = state.deck[state.round - 1]
-  const { points, closestIds, rows } = scoreGuesses(state.guesses, current.year)
+  const solo = state.players.length === 1
+  const { points, closestIds, rows } = scoreGuesses(state.guesses, current.year, { solo, little: state.little })
   const scores = { ...state.scores }
   const stats = { ...state.stats }
   for (const row of rows) {
@@ -283,11 +325,9 @@ export function act(state, { seats, player, action, now }) {
   if (action.year < state.minYear || action.year > state.maxYear) return { refuse: 'bad-choice' }
 
   const isLittle = state.little.includes(player.id)
+  const bandStart = state.minYear + Math.floor((action.year - state.minYear) / BAND_SIZE) * BAND_SIZE
   const picked = isLittle
-    ? {
-        year: state.minYear + Math.floor((action.year - state.minYear) / BAND_SIZE) * BAND_SIZE,
-        bandEnd: Math.min(state.minYear + Math.floor((action.year - state.minYear) / BAND_SIZE) * BAND_SIZE + BAND_SIZE - 1, state.maxYear),
-      }
+    ? { year: bandStart, bandEnd: Math.min(bandStart + BAND_SIZE - 1, state.maxYear) }
     : { year: action.year, bandEnd: action.year }
 
   const guessOffset = picked.year - state.minYear
@@ -308,13 +348,15 @@ export function seat(state, { seats, player, change, now }) {
       scores: Object.hasOwn(next.scores, player.id) ? next.scores : { ...next.scores, [player.id]: 0 },
     }
     if (next.step === 'ready') {
-      next = { ...next, players: whoPlays(seats), little: littleOnes(seats) }
+      const present = whoPlays(seats)
+      next = { ...next, players: present.length > 0 ? present : seated, little: littleOnes(seats) }
     }
     return { state: next }
   }
   if (change === 'left' || change === 'removed') {
     if (next.step === 'ready') {
-      return { state: { ...next, players: whoPlays(seats), little: littleOnes(seats) } }
+      const present = whoPlays(seats)
+      return { state: { ...next, players: present.length > 0 ? present : seated, little: littleOnes(seats) } }
     }
     if (next.step === 'guess') {
       const players = next.players.filter(id => id !== player.id)
@@ -351,35 +393,56 @@ export function skip(state, { now }) {
   }
 }
 
-// Handles live changes to the photo list (e.g., an owner hides or deletes a photo mid-game).
-// A removed photo is dropped immediately without points or revealing its name/year, and replaced
-// from the remaining pool if one is available.
+// Handles live changes to the photo list (e.g., an owner hides, deletes, adds, or edits a photo mid-game).
+// Photos outside the active wheel [minYear, maxYear] are excluded. If removing photos drops the remaining
+// library spread to <= 2 years, the game ends kindly with scores so far. A removed current photo is dropped
+// without points during `guess` or hidden immediately during `show`.
 function reconcilePhotos(state, list, seats, now, random) {
   if (state.step === 'over') return { state }
-  const usable = usablePhotos(list, now)
-  const byId = new Map(usable.map(photo => [photo.id, photo]))
+  const inWheel = usablePhotos(list, now).filter(photo => photo.year >= state.minYear && photo.year <= state.maxYear)
+  const narrowNow = inWheel.length === 0 || spreadOf(inWheel) < MIN_SPREAD_YEARS
+  const byId = new Map(inWheel.map(photo => [photo.id, photo]))
   const currentIdx = state.round - 1
   const current = currentIdx >= 0 ? state.deck[currentIdx] : null
   const currentGone = current !== null && !byId.has(current.id)
 
   const past = currentIdx > 0 ? state.deck.slice(0, currentIdx) : []
-  const upcoming = state.deck.slice(Math.max(0, currentIdx + (current ? 1 : 0))).filter(photo => byId.has(photo.id)).map(photo => byId.get(photo.id))
+  const upcoming = state.deck
+    .slice(Math.max(0, currentIdx + (current ? 1 : 0)))
+    .filter(photo => byId.has(photo.id))
+    .map(photo => byId.get(photo.id))
+
   const usedIds = new Set([
     ...state.playedIds,
     ...past.map(p => p.id).filter(Boolean),
     ...upcoming.map(p => p.id),
     ...(current && !currentGone ? [current.id] : []),
   ])
-  const freshReserve = shuffle(usable.filter(photo => !usedIds.has(photo.id)), random)
+  const existingYears = new Set([
+    ...past.map(p => p.year).filter(Number.isInteger),
+    ...upcoming.map(p => p.year),
+    ...(current && !currentGone ? [byId.get(current.id).year] : []),
+  ])
+  const poolForRefill = inWheel.filter(photo => !usedIds.has(photo.id))
 
   const keepCurrent = current && !currentGone
     ? [byId.get(current.id)]
     : current && currentGone && state.step === 'show'
       ? [{ id: null, kind: null, name: null, year: null, removed: true }]
       : []
+
+  if (narrowNow) {
+    // If currently revealing a still-valid photo, let that reveal finish and end immediately after.
+    if (state.step === 'show' && !currentGone) {
+      return { state: { ...state, deck: [...past, ...keepCurrent], reserve: [] } }
+    }
+    return { state: { ...state, deck: past, reserve: [], step: 'over', dueAt: null }, window: true }
+  }
+
   const needed = Math.max(0, state.targetCount - (past.length + keepCurrent.length + upcoming.length))
-  const additions = freshReserve.slice(0, needed)
-  const reserve = freshReserve.slice(needed)
+  const { deck: additions, reserve } = needed > 0
+    ? drawDeck(poolForRefill, needed, random, existingYears)
+    : { deck: [], reserve: shuffle(poolForRefill, random) }
   const deck = [...past, ...keepCurrent, ...upcoming, ...additions]
 
   if (state.step === 'ready') {
@@ -388,12 +451,10 @@ function reconcilePhotos(state, list, seats, now, random) {
   }
 
   if (currentGone) {
-    // During `show`, this round was already scored: hide the removed photo immediately and move to the next round.
     if (state.step === 'show') {
       if (state.round >= deck.length) return { state: { ...state, deck, reserve, step: 'over', dueAt: null }, window: true }
       return startRound({ ...state, deck, reserve }, seats, now)
     }
-    // During `guess`, drop this round without points and play a replacement photo in its slot.
     const nextRoundIdx = past.length
     if (nextRoundIdx >= deck.length) {
       return { state: { ...state, deck, reserve, step: 'over', dueAt: null }, window: true }
@@ -441,7 +502,8 @@ export function tv(state) {
     }
   }
   if (state.step === 'show') {
-    const { rows } = scoreGuesses(state.guesses, current.year)
+    const solo = state.players.length === 1
+    const { rows } = scoreGuesses(state.guesses, current.year, { solo, little: state.little })
     return {
       pill: pillOf(state),
       step: 'show',
@@ -453,6 +515,7 @@ export function tv(state) {
       year: current.year,
       caption: current.name,
       skipped: state.skipped,
+      solo,
       guesses: rows.map(row => ({
         id: row.id,
         year: row.effective,
@@ -501,7 +564,8 @@ export function phone(state, { player }) {
   }
   if (state.step === 'show') {
     const current = state.deck[state.round - 1]
-    const { rows } = scoreGuesses(state.guesses, current.year)
+    const solo = state.players.length === 1
+    const { rows } = scoreGuesses(state.guesses, current.year, { solo, little: state.little })
     const row = rows.find(entry => entry.id === player.id) ?? null
     return {
       pill: pillOf(state),
@@ -510,6 +574,7 @@ export function phone(state, { player }) {
       minYear: state.minYear,
       span,
       band,
+      solo,
       year: current.year,
       caption: current.name,
       skipped: state.skipped,
