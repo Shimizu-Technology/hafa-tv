@@ -370,7 +370,7 @@ drop() { # Renamed first, so a half-deleted version never keeps its name.
 }
 
 add() { # FILE. Tests, samples and what's only for trying games out are never installed.
-  case "$1" in *.test.mjs|games/samples/*|games/try/*|games/recorded*|games/fixture-server.mjs) return ;; esac
+  case "$1" in *.test.mjs|games/samples/*|games/try/*|games/recorded*|games/fixture-server.mjs) return 0 ;; esac
   [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1")
 }
 

@@ -480,7 +480,7 @@ describe('versions', base, () => {
     }
     assert.deepEqual(inside('games/deploy'), [gamesJob + '.plist.tmpl'])
     assert.ok(files.includes('games/later-part.mjs'))
-    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), [])
+    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name) && name !== 'games/modules/README.md'), [])
   })
 
   // Made-up games, in the shape that games/modules/ has: rules, panels, and words in data/.
@@ -508,7 +508,7 @@ export async function loadModules() {
       'modules/boat/game.json': '{ "files": ["phone.js", "data/words.json"] }',
       'modules/boat/rules.mjs': "import { later } from '../../boat-part.mjs'\nexport const start = later",
       'modules/boat/rules.test.mjs': 'never installed', 'modules/boat/phone.js': 'var boat',
-      'modules/boat/data/words.json': '["reef"]', 'modules/boat/data/more/words.json': '["net"]', 'modules/boat/data/more/words.test.mjs': 'never installed',
+      'modules/boat/data/words.json': '["reef"]', 'modules/boat/data/more/words.json': '["net"]', 'modules/boat/data/more/words.test.mjs': 'never installed', 'modules/boat/.DS_Store': '',
       'modules/kite/game.json': '{ "files": [] }', 'modules/kite/rules.mjs': '',
       'boat-part.mjs': 'export const later = 1',
       'samples/sample/rules.mjs': 'never installed', 'samples/sample/game.json': '{}', 'try/tool.mjs': 'never installed',

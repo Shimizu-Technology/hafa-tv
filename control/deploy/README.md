@@ -78,6 +78,8 @@ control first-owner     # open the link on the owner's device and tap "Ask to jo
 control confirm CODE    # after comparing the code on that device
 ```
 
+**The phone games.** Four optional lines in the settings file put the Games page in touch with the game server. When to add them, and how to take them out, is in `games/deploy/README.md`, under "Tell the control service".
+
 ## Update both services
 
 Prepare the new release, then run `update` from it. It installs the TV service first, waits until it's listening, then installs the control server in the mode it was in. It keeps the version it replaced for `rollback`. If an update fails, you can fix the release and run `update` again. The version to go back to stays the last one that worked.

@@ -9,7 +9,7 @@ The control service has to be installed first (see `control/deploy/README.md`), 
 - Host names, addresses and account IDs go in the private settings file, never in Git.
 - Run each step with `--dry-run` first. It prints every command that would change something and runs none. A few lines name a function in the script instead of a command.
 - Every step can be run again after a failure, a power cut included. It ends in the same place.
-- No step stops, restarts or changes the TV service or the control service. Both services are updated by hand in the last sections of the setup.
+- No step of this installer stops, restarts or changes the TV service or the control service. They're told about the games at the end: the TV service by hand, the control service by its own installer.
 - `start` and `rollback` restart the game server, which ends any game in progress.
 
 ## Check by hand first
@@ -58,10 +58,10 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 
 | Step | What it does | If it doesn't work |
 | --- | --- | --- |
-| `account` | Creates the hidden `_hafagames` account, with no shell or password, the `_hafagameshare` group holding it and `agent`, and the `_hafagamectl` group holding it and `_hafacontrol` | It refuses a missing `_hafacontrol` account, a taken ID, an existing account with other settings, or a group with anyone else in it. Fix those by hand |
+| `account` | Creates the hidden `_hafagames` account, with no shell or password, the `_hafagameshare` group holding it and `agent`, and the `_hafagamectl` group holding it and `_hafacontrol` | It refuses a missing `_hafacontrol` account, a taken ID, an existing account with other settings, or a group with anyone else in it, by name or by ID. Fix those by hand |
 | `folders` | Creates the three folders above and the log file | It names the link, owner or mode that's wrong |
 | The certificate | See below. The server can't start without it | |
-| `code` | Finds what the server imports, copies that and nothing else, and loads all of it as `_hafagames` before putting it in place | It names the missing file. The installed version stays |
+| `code` | Finds what the server imports and every game in `games/modules`, copies that without tests, samples and tools, and loads every module of it as `_hafagames` before putting it in place | It names the missing file. The installed version stays |
 | `start` | Checks the certificate copy, passes `HAFA_GAMES_CONTROL` when the installed server reads it (and prints a line leaving it out if it doesn't yet), starts the server and waits until it holds port 8756 | `sudo tail -20 /private/var/log/hafa-games.log` says why |
 | `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused | It names what's wrong. `account` and `folders` repair their own part |
 
@@ -121,41 +121,58 @@ To undo it, move `config.json.before-games` back over `config.json` as `agent` a
 
 ### Tell the control service
 
-Do this only when both the installed game server (with `HAFA_GAMES_CONTROL`) and the installed control service know the game control socket. No step of `install-games.sh` touches the control service.
+Do this after `account`, `folders` and `start`, when the installed control server is a version with the Games page. The control service's own installer does it. It restarts the control page, which is away for a few seconds, and leaves the TV service alone.
 
-A running service doesn't see a new group until it's restarted. The control service won't be able to enter `games-control` through `_hafagamectl` until it is reloaded below.
-
-1. Save a copy of the control service's launchd file, then add the two settings below inside its `EnvironmentVariables` dictionary (with `games.example.test` replaced by `GAMES_HOST`):
+1. Add these four lines to the control installer's settings file. The first is `GAMES_HOST`, and the last two are `GAMES_UID` and `GAMES_CONTROL_GID`, all three from the games' settings file:
 
    ```sh
-   plist=/Library/LaunchDaemons/com.shimizu.hafa-control.plist
-   sudo cp -p "$plist" /private/var/db/hafa-games-install/com.shimizu.hafa-control.plist.before-games
-   sudo nano "$plist"
+   sudo nano /private/var/db/hafa-control-install/config
    ```
 
-   ```xml
-   <key>HAFA_CONTROL_GAMES</key><string>games.example.test</string>
-   <key>HAFA_CONTROL_GAMES_DIR</key><string>/Library/Application Support/HafaTVShared/games-control</string>
+   ```text
+   HAFA_CONTROL_GAMES=games.example.test
+   HAFA_CONTROL_GAMES_DIR=/Library/Application Support/HafaTVShared/games-control
+   HAFA_CONTROL_GAMES_UID=000
+   HAFA_CONTROL_GAMES_GID=000
    ```
 
-2. Check the file: `sudo plutil -lint "$plist"` prints `OK`. If not, put the saved copy back.
-3. Reload the control service so it reads the new settings and picks up the `_hafagamectl` group (`kickstart` alone doesn't re-read the plist):
+2. Run its `network` step from this release. It refuses a missing or wrong line before it stops anything. The restart also gives the service its new group, `_hafagamectl`, which a running service doesn't see:
 
    ```sh
-   sudo launchctl bootout system/com.shimizu.hafa-control
-   # Wait until `sudo launchctl print system/com.shimizu.hafa-control` says the job is gone, then:
-   sudo launchctl bootstrap system "$plist"
+   control_installer="$release/control/deploy/install-control.sh"
+   sudo "$control_installer" network --dry-run
+   sudo "$control_installer" network
    ```
 
-4. Check `sudo tail -20 /private/var/log/hafa-control.log`, open the control page and confirm the Games page loads. Run `sudo "$installer" verify` again once `control.sock` exists.
+3. Check it. This prints `4`:
 
-To undo it, copy `/private/var/db/hafa-games-install/com.shimizu.hafa-control.plist.before-games` back over `$plist`, verify with `plutil -lint`, and repeat step 3. If you later run `install-control.sh` with a version that rewrites `$plist`, re-add the two settings after it finishes.
+   ```sh
+   sudo grep -c HAFA_CONTROL_GAMES /Library/LaunchDaemons/com.shimizu.hafa-control.plist
+   ```
+
+   If it prints `0`, the step also said that this version of the control server doesn't know the games settings yet. Nothing is wrong: the control page works without games. Update both services with `update` first (see `control/deploy/README.md`), which adds the lines by itself.
+
+   Then open the control page and its Games page, and run `sudo "$installer" verify` again. It now checks `control.sock` too.
+
+From then on every step of the control installer keeps the four lines, `update` and `rollback` included. Older control installers stop at them with `unknown setting`, before changing anything, so use only this version or a later one, also for `rollback`.
+
+To undo it, take the four lines out of the settings file and run `sudo "$control_installer" network` again. The check then prints `0`, and the file is exactly what it was before.
 
 ## Update and go back
 
 Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
 
 `rollback` puts back the last version that worked and starts it. If there's no earlier version, it starts the one that's installed. To go forward again, run `code` and `start` from the newer release.
+
+### From the installer before the control socket
+
+A Mac whose games were installed before there was a `games-control` folder goes up like this. The game server keeps running until `start`:
+
+1. Prepare the new release. Choose a free group ID (see "Check by hand first"), and add it to `/private/var/db/hafa-games-install/config` as a new line, `GAMES_CONTROL_GID=` and the number. Without that line every step stops before it changes anything.
+2. Run `account`, `folders`, `code` and `start`, in that order, then `verify`. The first two add the new group and folder and leave the rest as it is.
+3. Do "Tell the control service" above.
+
+From then on use only the new release's installer, also for `rollback`: `sudo "$installer" rollback` brings the earlier game server back and leaves out the setting that one doesn't know. The old installer stops at the new line in the settings file with `unknown setting`, before changing anything.
 
 To stop the games for now: `sudo launchctl bootout system/com.shimizu.hafa-games`. They come back when the Mac restarts, or with `start`.
 
@@ -164,7 +181,7 @@ To stop the games for now: `sudo launchctl bootout system/com.shimizu.hafa-games
 There's no script for this. In order:
 
 1. Take the four settings out of the TV service, as described above, when nobody is using the TV.
-2. Take `HAFA_CONTROL_GAMES` and `HAFA_CONTROL_GAMES_DIR` out of `/Library/LaunchDaemons/com.shimizu.hafa-control.plist` (or restore the saved copy) and reload `com.shimizu.hafa-control` (`bootout` then `bootstrap`).
+2. Take the four `HAFA_CONTROL_GAMES` lines out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. This has to come before step 6, so that the control service no longer runs with a group that's gone.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
 4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`.
 5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv` and `games-control` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install` and `/private/var/log/hafa-games.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
