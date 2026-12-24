@@ -242,6 +242,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/review/check': { method: 'POST', body: {}, who: 'photos', status: [200] },
     '/api/settings': { method: 'GET', who: 'tv-apps', status: [200] },
     '/api/settings/speed': { method: 'POST', body: { seconds: 8, version: 1 }, who: 'tv', status: [200, 409] },
+    '/api/settings/theme': { method: 'POST', body: { theme: 'none', version: 1 }, who: 'tv', status: [200, 409] },
     '/api/settings/message': { method: 'POST', body: { text: 'Test', expiry: 'midnight', version: 1 }, who: 'tv-apps', status: [200, 409] },
     '/api/settings/message/clear': { method: 'POST', body: { version: 2 }, who: 'tv-apps', status: [200, 409] },
     '/api/tv': { method: 'GET', who: 'tv-apps', status: [200] },

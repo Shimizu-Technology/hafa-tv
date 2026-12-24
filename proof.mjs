@@ -164,10 +164,14 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     lastMono = nowMono
     lastOffset = offset
   }
-  // The manifest reader has already checked the speed and the message text.
-  function homeSettings({ seconds, message, setId }, nowWall) {
+  // The manifest reader has already checked the speed, the message text and the theme.
+  function homeSettings({ seconds, message, theme, setId }, nowWall) {
     const left = message && messageBlockedSetId !== setId ? message.until - nowWall : 0
-    return { seconds, message: left > 0 && left <= MAX_MESSAGE_AHEAD_MS ? { text: message.text, left } : null }
+    return {
+      seconds,
+      ...(theme === 'auto' ? {} : { theme }), // The page goes by the date unless it is told otherwise.
+      message: left > 0 && left <= MAX_MESSAGE_AHEAD_MS ? { text: message.text, left } : null
+    }
   }
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()

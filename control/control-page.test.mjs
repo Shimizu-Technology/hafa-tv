@@ -10445,3 +10445,49 @@ test('an approved phone that opens an invite is told how to become an owner', as
     assert.equal(p.calls.some(call => call.path.startsWith('/api/join')), false, 'the invite is still good for somebody else')
   }
 })
+
+test('TV theme: one tap saves, another device\'s change is said, and it goes away with the TV switch', async () => {
+  let conflict = false
+  const f = tvPage({ theme: 'auto', themeVersion: 1 }, {
+    onPost(path, data) {
+      if (path !== '/api/settings/theme') return undefined
+      if (conflict) {
+        conflict = false
+        f.setState({ theme: 'auto', themeVersion: 3 })
+        return { status: 409, error: 'settings-changed', current: f.getState() }
+      }
+      f.setState({ theme: data.theme, themeVersion: f.getState().themeVersion + 1 })
+      return f.getState()
+    }
+  })
+  await setImmediate()
+  const pressed = () => ['By date', 'Christmas', 'None'].filter(name => f.screen.button(name).attributes.get('aria-pressed') === 'true')
+  assert.deepEqual(f.screen.main.querySelectorAll('h2').map(h => h.textContent),
+    ['On the TV', 'Home screen message', 'Theme', 'Slideshow speed'])
+  assert.deepEqual(pressed(), ['By date'])
+  assert.match(f.screen.main.textContent, /Christmas is up from December 1 to 26/)
+
+  f.screen.advance(600)
+  f.screen.button('Christmas').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'christmas', version: 1 })
+  assert.deepEqual(pressed(), ['Christmas'])
+  assert.match(f.screen.main.textContent, /Theme saved\./)
+
+  conflict = true
+  f.screen.advance(600)
+  f.screen.button('None').fire('click')
+  await setImmediate()
+  assert.deepEqual(pressed(), ['By date'])
+  assert.match(f.screen.main.textContent, /Someone else just changed the theme/)
+  f.screen.advance(600)
+  f.screen.button('None').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'none', version: 3 })
+  assert.deepEqual(pressed(), ['None'])
+
+  f.setState({ theme: undefined, themeVersion: undefined })
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.main.querySelectorAll('h2').some(h => h.textContent === 'Theme'), false)
+})
