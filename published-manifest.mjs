@@ -12,6 +12,8 @@ export const MAX_MANIFEST_BYTES = 256 * 1024
 export const MAX_PHOTO_BYTES = 4 * 1024 * 1024
 export const MAX_NOW_BYTES = 4096
 export const MAX_PHOTOS = homePage.MAX_PHOTOS
+export const THEMES = Object.freeze([...homePage.THEMES])
+export const DEFAULT_THEME = 'auto'
 export const DEFAULT_SECONDS = 8
 export const MIN_SECONDS = 5
 export const MAX_SECONDS = 60
@@ -39,6 +41,10 @@ export function isSetId(value) {
 
 export function isValidSeconds(value) {
   return typeof value === 'number' && Number.isInteger(value) && value >= MIN_SECONDS && value <= MAX_SECONDS
+}
+
+export function isTheme(value) {
+  return typeof value === 'string' && THEMES.includes(value)
 }
 
 // Trim, collapse line breaks and runs of spaces to one space, normalize to NFC,
@@ -87,7 +93,7 @@ export function manifestPhotosId(photos) {
 }
 
 // Parse and validate manifest bytes. Unknown fields are ignored so later phases can extend it.
-// A bad speed or message never costs the photos. Returns null for any malformed, oversized or invalid manifest.
+// A bad speed, message or theme never costs the photos. Returns null for any malformed, oversized or invalid manifest.
 export function parseManifest(bytes) {
   if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array)) return null
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_MANIFEST_BYTES) return null
@@ -116,13 +122,14 @@ export function parseManifest(bytes) {
     photos: Object.freeze(photos),
     seconds,
     message,
+    theme: isTheme(parsed.theme) ? parsed.theme : DEFAULT_THEME,
     setId: manifestSetId(bytes),
     photosId: manifestPhotosId(photos)
   })
 }
 
 // Serialize a valid manifest to UTF-8 JSON bytes.
-export function serializeManifest({ revision, photos, seconds, message }) {
+export function serializeManifest({ revision, photos, seconds, message, theme = DEFAULT_THEME }) {
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
     throw new TypeError('Manifest revision must be a non-negative safe integer')
   }
@@ -150,6 +157,8 @@ export function serializeManifest({ revision, photos, seconds, message }) {
     }
     payload.message = { text: parsedMessage.text, until: parsedMessage.until }
   }
+  if (!isTheme(theme)) throw new TypeError('Manifest theme must be one of ' + THEMES.join(', '))
+  if (theme !== DEFAULT_THEME) payload.theme = theme
   const bytes = Buffer.from(JSON.stringify(payload), 'utf8')
   if (bytes.byteLength > MAX_MANIFEST_BYTES) throw new RangeError('Manifest exceeds size limit')
   return bytes

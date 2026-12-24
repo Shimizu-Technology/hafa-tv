@@ -8,13 +8,16 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
+import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
-import { controlHTTP } from './http.mjs'
+import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
+import { movePhotos } from './photo-tables.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
+import { can } from './public/rights.js'
 import { readDecidedLists, reviewStore } from './review.mjs'
 import { settingsStore } from './settings.mjs'
 import { createTvClient } from './tv.mjs'
@@ -146,6 +149,17 @@ function authority(name, port) {
   return origin
 }
 
+// The home address must work whatever is wrong with the second one, so this never stops the start.
+function usableAwayName(config, home, report) {
+  if (config.awayName === undefined) return null
+  try {
+    authority(config.awayName, config.port)
+    if (config.awayName !== config.name && !inTailscaleRange(home.address)) return config.awayName
+  } catch { /* Reported below. */ }
+  report('controlAwayIgnored')
+  return null
+}
+
 function closeServer(server, sockets) {
   if (!server?.listening) return Promise.resolve()
   return new Promise(resolve => {
@@ -157,7 +171,8 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions, convertGamePhoto, gamePhotoCheckpoint = () => {}
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, ran, awayAddress = tailscaleAddress,
+  convertGamePhoto, gamePhotoCheckpoint = () => {}
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
@@ -168,7 +183,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, closing, reconciling, importing, keyChanging, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, away, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -177,7 +192,7 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close(), tv?.close(), gamePhotos?.close()])
+      await Promise.all([closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), gamePhotos?.close()])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
@@ -264,7 +279,9 @@ export async function startControl(config, {
   function command(input) {
     if (!store || stopped.signal.aborted) throw new ControlError(503, 'try-again')
     const [command, argument] = Array.isArray(input) ? input : []
-    if (command === 'devices' && input.length === 1) return store.devices()
+    if (command === 'devices' && input.length === 1) {
+      return config.awayName === undefined ? store.devices() : store.devicesByAddress()
+    }
     if (command === 'import') {
       if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (importing) throw new ControlError(409, 'import-in-progress')
@@ -348,15 +365,18 @@ export async function startControl(config, {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
     const initialKey = readImmichKey(config.state, report)
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    // On a Mac only a full sync survives a power cut.
+    db.exec('PRAGMA fullfsync = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE')
+    movePhotos(db, photoCheckpoint)
+    db.exec('PRAGMA foreign_keys = ON; BEGIN EXCLUSIVE')
     for (const name of readdirSync(config.state)) {
       if (/^\.immich-key\.[0-9a-f]{16}\.tmp$/.test(name)) discardFile(join(config.state, name))
     }
     store = deviceStore(db, now)
-    const activeOwner = db.prepare("SELECT 1 FROM devices WHERE id = ? AND state = 'active' AND role = 'owner'")
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
-      readSettings: time => settings.forManifest(time), maxPhotos
+      readSettings: time => settings.forManifest(time), maxPhotos, ran,
+      photoGone: id => gamePhotos.forget(id), photoTurned: id => gamePhotos.renew(id)
     }))
     settings = settingsStore(db, config, now, {
       markChanged: () => photos.markChanged(),
@@ -378,7 +398,7 @@ export async function startControl(config, {
       convert: uploads.convert ?? null,
       workDir: uploads.work,
       hasFreeSpace: uploads.hasFreeSpace,
-      isOwner: id => typeof id === 'string' && Boolean(activeOwner.get(id)),
+      mayApprove: id => typeof id === 'string' && store.mayNow(id, 'photos'),
       transaction: reviewTransaction,
       reconciled,
       addPhoto: photos.addPhoto,
@@ -398,7 +418,7 @@ export async function startControl(config, {
     }
     function listPhotos(identity) {
       const result = photos.listPhotos(identity)
-      if (identity.role !== 'owner') return result
+      if (!can(identity, 'photos')) return result
       const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
       const { choice, albums: albumList } = albums.list(playable)
       const states = albums.photoStates(playable)
@@ -422,13 +442,8 @@ export async function startControl(config, {
     }
     Object.assign(store, {
       listPhotos, visiblePhoto: photos.visiblePhoto,
-      photoBytes: photos.photoBytes,
-      changePhoto(id, action, ...rest) {
-        const result = photos.changePhoto(id, action, ...rest)
-        if (action === 'delete') gamePhotos.forget(id)
-        return result
-      },
-      confirmPhotoResult: photos.confirmPhotoResult,
+      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
+      removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
       useInGames: gamePhotos.use, stopUsingInGames: gamePhotos.stopUsing,
       listAlbums: () => { requirePublished(); return albums.list() },
@@ -444,7 +459,7 @@ export async function startControl(config, {
       backReview: review.back,
       checkReview: review.checkNow,
       visibleReview: review.visible,
-      readSettings: settings.readSettings, setSpeed: settings.setSpeed,
+      readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
       prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
       prepareTvReturn: tvStep('tv-return', tv.prepareReturn),
@@ -462,7 +477,12 @@ export async function startControl(config, {
     gamePhotos.start()
     photoTimer = setInterval(() => {
       gamePhotos.maintain()
-      if (reconciling || !photos.needsMaintenance()) return
+      if (reconciling) return
+      if (photos.keptTimeDue()) {
+        try { void Promise.resolve(transaction(() => photos.countKeptTime())).catch(() => {}) } catch { /* The next look retries. */ }
+        return
+      }
+      if (!photos.needsMaintenance()) return
       photos.begin()
       try { photos.finish() } catch { void reconcile() }
     }, 1_000)
@@ -478,14 +498,49 @@ export async function startControl(config, {
     admin = await listenAdmin(path, command, report)
     if (initial) {
       let pem = readTLS(config)
+      const shared = {
+        store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
+        readUpload: uploads.read, reviewPicture: review.picture, tv,
+        async turnedPhoto(id, version, to, signal) {
+          const { quarters, original } = photos.planTurn(id, version, to)
+          return { quarters, ...(quarters && await uploads.turn(original, quarters, signal)) }
+        }
+      }
+      const awayName = usableAwayName(config, initial, report)
       server = controlHTTP({
-        tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets, routes, photoReady,
-        readUpload: uploads.read, reviewPicture: review.picture, tv
+        ...shared, tls: validateTLS(pem, config.name), getOrigin, sockets,
+        allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
+        otherAddress: awayName ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
       origin = authority(config.name, server.address().port)
+      if (awayName) {
+        away = followAddress({
+          find: awayAddress, report,
+          async open(host, broken) {
+            let awayOrigin
+            const awaySockets = new Set()
+            const listener = controlHTTP({
+              ...shared, tls: validateTLS(pem, awayName), getOrigin: () => awayOrigin, sockets: awaySockets,
+              allowedPeer: inTailscaleRange, place: 'away', otherAddress: { place: 'home', origin: () => origin }
+            })
+            listener.listen({ host, port: config.port })
+            await once(listener, 'listening')
+            listener.on('error', broken)
+            awayOrigin = authority(awayName, listener.address().port)
+            return {
+              origin: awayOrigin,
+              close: () => closeServer(listener, awaySockets),
+              // A certificate without this name closes the address. It's tried again with the next one.
+              useCertificate() {
+                try { listener.setSecureContext(validateTLS(pem, awayName)) } catch { broken() }
+              }
+            }
+          }
+        })
+        await away.check()
+      }
       let warned = false
       timer = setInterval(() => {
         let current
@@ -501,6 +556,7 @@ export async function startControl(config, {
           if (!next.equals(pem)) {
             server.setSecureContext(validateTLS(next, config.name))
             pem = next
+            away?.listener()?.useCertificate()
             report('controlTLSReloaded')
           }
           warned = false
@@ -508,6 +564,7 @@ export async function startControl(config, {
           if (!warned) report('controlTLSRetained')
           warned = true
         }
+        void away?.check()
       }, 1_000)
     }
     if (immichConfig && initialKey) {
@@ -515,7 +572,10 @@ export async function startControl(config, {
     }
     warming = photos.warmUp(stopped.signal, warmUpStep)
     void warming.catch(() => {})
-    return { close, origin: origin.origin, port: server?.address().port ?? null, socket: path }
+    return {
+      close, origin: origin.origin, port: server?.address().port ?? null, socket: path,
+      awayOrigin: () => away?.listener()?.origin.origin ?? null
+    }
   } catch (error) {
     await close()
     throw error

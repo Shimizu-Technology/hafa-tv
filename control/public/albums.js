@@ -31,7 +31,7 @@ function albumErrorText(error, fallback) {
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'photos-unavailable': 'Albums aren’t available right now. Try again later.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error.message] ?? fallback
 }
 
@@ -76,10 +76,10 @@ function albumBuildBatches(toAdd, toRemove) {
 
 export function albumsScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, onRoleChange, onAccessLost, openModal, closeModal, setDialogBusy,
+  viewer, onAccessLost, openModal, closeModal, setDialogBusy,
   formatAlbumNames, confirmEmptyTv
 }) {
-  const draftPrefix = 'owner:' + viewer.id + ':albums:'
+  const draftPrefix = 'albums:' + viewer.id + ':'
   const choiceDraftKey = draftPrefix + 'choice'
   const createDraftKey = draftPrefix + 'create'
   const scrollDraftKey = draftPrefix + 'scroll'
@@ -476,7 +476,7 @@ export function albumsScreen({
 
   function applyLibraryData(data, { fromSave = false } = {}) {
     if (!data.hidden || !data.choice || !Array.isArray(data.albums)) {
-      onRoleChange('member')
+      void onAccessLost()
       return false
     }
     view.loaded = true
@@ -747,11 +747,20 @@ export function albumsScreen({
     const actions = node('div', '', 'actions')
     const submitBtn = node('button', 'Create album', 'primary')
     submitBtn.type = 'submit'
-    const cancelBtn = button('Cancel', () => {
-      if (cancelBtn.disabled) return
+    let closed = false // Closing doesn't stop an album that's on its way. The page still says how it ended.
+    const discard = () => {
+      closed = true
       saveDraft(createDraftKey, null)
+    }
+    const cancelBtn = button('Cancel', () => {
+      discard()
       closeModal(form)
     })
+    function fail(text) {
+      err.textContent = text
+      err.hidden = false
+      if (closed) notify(text)
+    }
     actions.append(cancelBtn, submitBtn)
     form.append(title, label, actions, err)
     form.addEventListener('submit', async event => {
@@ -765,8 +774,6 @@ export function albumsScreen({
         return
       }
       const hadNameBefore = view.albums.some(a => a.name.toLowerCase() === check.name.toLowerCase())
-      setDialogBusy(true, form)
-      cancelBtn.disabled = true
       submitBtn.disabled = true
       submitBtn.textContent = 'Creating…'
       err.hidden = true
@@ -775,7 +782,6 @@ export function albumsScreen({
         if (!view.active) return
         saveDraft(createDraftKey, null)
         applyServerAlbums(result, { fromSave: true })
-        setDialogBusy(false, form)
         closeModal(form)
         notify('Album created.')
         render()
@@ -783,7 +789,6 @@ export function albumsScreen({
       } catch (error) {
         if (!view.active) return
         if (error.message === 'access-denied') {
-          setDialogBusy(false, form)
           closeModal(form)
           await onAccessLost()
           return
@@ -796,7 +801,6 @@ export function albumsScreen({
             render()
             if (!hadNameBefore && latest.albums.some(a => a.name.toLowerCase() === check.name.toLowerCase())) {
               saveDraft(createDraftKey, null)
-              setDialogBusy(false, form)
               closeModal(form)
               notify('Album created.')
               void refresh('background')
@@ -805,26 +809,22 @@ export function albumsScreen({
           } catch {
             // Still offline; fall through to unconfirmed message.
           }
-          err.textContent = 'Couldn’t confirm whether this album was created. Check the list and try again.'
-          err.hidden = false
+          fail('Couldn’t confirm whether this album was created. Check the list and try again.')
           return
         }
         if (error.status === 409 && error.current) {
           applyServerAlbums(error.current, { fromSave: true })
           render()
         }
-        err.textContent = albumErrorText(error, 'Couldn’t create this album. Try again.')
-        err.hidden = false
+        fail(albumErrorText(error, 'Couldn’t create this album. Try again.'))
       } finally {
-        setDialogBusy(false, form)
-        cancelBtn.disabled = false
         submitBtn.disabled = false
         submitBtn.textContent = 'Create album'
       }
     })
     openModal(opener, form, {
       focus: () => input.focus(),
-      discard: () => saveDraft(createDraftKey, null)
+      discard
     })
   }
 
@@ -2066,7 +2066,7 @@ export function albumsScreen({
         loading.hidden = true
         const line = node('p', error.message === 'photo-checking'
           ? 'Still updating the TV from an earlier change. Try again in a moment.'
-          : 'Couldn’t load albums.', 'inline-error')
+          : 'Couldn’t load albums.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
         line.role = 'status'
         const retry = button('Try again', () => void refresh('manual'))
         retry.dataset.control = 'albums-try-again'

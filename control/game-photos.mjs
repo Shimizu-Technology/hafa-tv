@@ -40,6 +40,8 @@ export function createGamePhotoTable(db) {
       year INTEGER,
       version INTEGER NOT NULL CHECK (version >= 1)
     ) STRICT;
+    -- An older version of the server deletes photos without knowing this table.
+    DELETE FROM game_photos WHERE photo IN (SELECT id FROM photos WHERE state = 'deleted');
   `)
 }
 
@@ -60,6 +62,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   const count = db.prepare('SELECT COUNT(*) AS count FROM game_photos')
   const insert = db.prepare('INSERT INTO game_photos (photo, id, kind, name, year, version) VALUES (?, ?, ?, ?, ?, ?)')
   const update = db.prepare('UPDATE game_photos SET kind = ?, name = ?, year = ?, version = version + 1 WHERE photo = ?')
+  const rename = db.prepare('UPDATE game_photos SET id = ? WHERE photo = ?')
   const remove = db.prepare('DELETE FROM game_photos WHERE photo = ?')
   const event = db.prepare('INSERT INTO events(actor, action, photo, created) VALUES (?, ?, ?, ?)')
   const takenRows = db.prepare('SELECT photo, MIN(taken) AS taken FROM review_items WHERE photo IS NOT NULL AND taken IS NOT NULL GROUP BY photo')
@@ -85,6 +88,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   const allowed = () => usable().filter(({ id }) => made.has(id))
     .map(({ id, kind, name, year }) => ({ id, kind, name, year, sizes: made.get(id) }))
 
+  const newId = () => randomBytes(16).toString('hex')
   const listed = () => new Set(list?.photos.map(photo => JSON.stringify(photo)))
 
   // The same, but nothing once the list ran out, because the reader refuses it then.
@@ -312,9 +316,13 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       return new Map(rows.all().map(row => [row.photo, view(row, inGames)]))
     },
     behind: () => enabled && behind(),
-    // Deleting a photo ends its place in the games. If the photo comes back, an owner adds it again.
+    // Deleting a photo ends its place in the games. If the photo comes back, somebody chooses it again.
     forget(photo) {
       if (remove.run(photo).changes) changed = true
+    },
+    // A turned photo gets a new ID, so its old pictures leave at once, also those being made just now.
+    renew(photo) {
+      if (rename.run(newId(), photo).changes) changed = true
     },
     takenYears: () => new Map(takenRows.all().map(({ photo, taken }) => [photo, new Date(taken).getUTCFullYear()])
       .filter(([, year]) => isGameYear(year) && year <= guamYear(now()))),
@@ -329,7 +337,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       else {
         if (count.get().count >= MAX_GAME_PHOTOS) throw new ControlError(409, 'too-many-game-photos', { current: null })
         // A random first version, so an old page can't change a photo that was taken out and added again.
-        insert.run(photo, randomBytes(16).toString('hex'), kind, name, year, randomInt(1, 2 ** 48 - 1))
+        insert.run(photo, newId(), kind, name, year, randomInt(1, 2 ** 48 - 1))
       }
       event.run(actor, row ? 'game-photo-edit' : 'game-photo-use', photo, now())
       changed = true

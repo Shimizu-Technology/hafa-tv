@@ -352,5 +352,98 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
     assert.equal(endedCheck.kids, 0, `${width}x${height}: markup creates no DOM nodes`)
     assert.equal(endedCheck.text, '<b>Hi</b><script>1</script>')
     assert.equal(endedCheck.endedDisplay, 'none', `${width}x${height}: .ended hides message`)
+
+    // Nobody uses the remote: only the photo, a message and the small clock are left.
+    for (const reduced of [false, true]) {
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }] })
+      const rest = await evalPage(`(() => {
+        const main = document.querySelector('main'), message = document.getElementById('message');
+        const parts = [[main, ':before'], ...['header', '.clock', 'nav', '.caption', '#rest', '#message', '#theme'].map(s => [document.querySelector(s)])];
+        const look = () => parts.map(([node, pseudo]) => Number(getComputedStyle(node, pseudo).opacity));
+        const box = s => document.querySelector(s).getBoundingClientRect().toJSON();
+        message.textContent = 'Dinner at 6';
+        const awake = look();
+        main.className = 'resting';
+        const moves = parts.slice(0, 6).map(([node, pseudo]) => { const s = getComputedStyle(node, pseudo); return s.transitionProperty + ' ' + s.transitionDuration; });
+        document.getAnimations().forEach(a => a.finish());
+        const resting = look(), focus = document.activeElement.textContent;
+        const out = { awake, moves, resting, focus, rest: box('#rest'), date: box('#rest-date'), message: box('#message') };
+        document.body.className = 'ended';
+        out.ended = look();
+        document.body.className = main.className = '';
+        out.back = look();
+        message.textContent = '';
+        return out;
+      })()`)
+      const tag = `${width}x${height}${reduced ? ' reduced motion' : ''}`
+      assert.deepEqual(rest.awake, [1, 1, 1, 1, 1, 0, 1, 1], tag)
+      assert.deepEqual(rest.resting, [0, 0, 0, 0, 0, 1, 1, 1], `${tag}: the message, the lights and the snow stay and the small clock appears`)
+      assert.deepEqual(rest.ended.slice(0, 6), rest.awake.slice(0, 6), `${tag}: an ended page shows what to press even if it never woke`)
+      assert.deepEqual(rest.back, rest.awake, `${tag}: everything is back at once`)
+      assert.ok(rest.moves.every(move => reduced ? / 0s$/.test(move) : move === 'opacity 1.5s'), `${tag}: ${rest.moves}`)
+      assert.equal(rest.focus, 'Jellyfin', `${tag}: focus stays`)
+      assert.ok(rest.rest.left === 0 && rest.rest.bottom === height && rest.rest.right < width * 0.5, `${tag}: a corner, not a bar`)
+      assert.ok(rest.rest.top >= height * 0.88 - 1, `${tag}: text and shade stay below the faces`)
+      assert.ok(rest.date.height > 0 && rest.date.bottom < height * 0.97, `${tag}: the date is on screen`)
+      assert.equal(rectsOverlap(rest.rest, rest.message), false, `${tag}: clear of the message`)
+    }
   }
+})
+
+// The page with only what a theme touches. `at` is the time in Guam.
+function themedPage(at) {
+  let now = Date.parse(at + '+10:00')
+  const timers = []
+  const elements = Object.fromEntries(['status', 'clock', 'date', 'greeting', 'check', 'backdrop', 'theme'].map(id => [id, {}]))
+  let drawn = 0
+  Object.defineProperty(elements.theme, 'innerHTML', { get: () => elements.theme.markup ?? '', set(value) { drawn += 1; elements.theme.markup = value } })
+  const window = { addEventListener() {} }
+  class Clock extends Date {
+    constructor(value = now) { super(value) }
+    static now() { return now }
+  }
+  runInNewContext(js, {
+    window, Date: Clock, Image: class {}, setTimeout() {}, clearTimeout() {}, setInterval: fn => timers.push(fn),
+    document: {
+      addEventListener() {}, getElementById: id => elements[id] ?? null, querySelector: () => null,
+      querySelectorAll: () => [{ setAttribute() {}, focus() {} }]
+    }
+  })
+  return {
+    theme: value => window.hafaBackdrop.theme(value),
+    look: () => ({ dressed: elements.theme.innerHTML !== '', greeting: elements.greeting.textContent }),
+    drawn: () => drawn,
+    goTo(later) { now = Date.parse(later + '+10:00'); timers.forEach(fn => fn()) }
+  }
+}
+
+test('the theme follows the date in Guam by itself: Christmas from December 1 to 26', () => {
+  const plain = { dressed: false, greeting: 'Buenas noches' }
+  const christmas = { dressed: true, greeting: 'Merry Christmas' }
+  const page = themedPage('2026-11-30T23:59:50')
+  page.theme(undefined) // A host that says nothing about a theme means the date decides.
+  assert.deepEqual(page.look(), plain)
+  page.goTo('2026-12-01T00:00:05')
+  assert.deepEqual(page.look(), christmas)
+  page.goTo('2026-12-26T23:59:59')
+  assert.deepEqual(page.look(), christmas)
+  assert.equal(page.drawn(), 1, 'drawn once, not on every tick')
+  page.goTo('2026-12-27T00:00:05')
+  assert.deepEqual(page.look(), plain)
+})
+
+test('a chosen theme wins over the date, and an unknown one goes by the date', () => {
+  const page = themedPage('2026-12-24T22:00:00')
+  assert.equal(page.look().dressed, false, 'nothing before a session says so')
+  page.theme('none')
+  assert.deepEqual(page.look(), { dressed: false, greeting: 'Buenas noches' })
+  page.theme('christmas')
+  page.goTo('2027-03-01T22:00:00')
+  assert.equal(page.look().dressed, true)
+  page.theme('auto')
+  assert.equal(page.look().dressed, false)
+  page.goTo('2027-12-24T22:00:00')
+  page.theme('<img src=x>')
+  assert.equal(page.look().dressed, true)
+  assert.doesNotMatch(move.christmas(), /<img|script|url\(|href|undefined|NaN/)
 })

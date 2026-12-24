@@ -1,3 +1,5 @@
+import { photoImagePath } from './photo-changes.js'
+
 const GAME_KIND_CHOICES = [
   ['person', 'Person', 'Who is it?'],
   ['place', 'Place', 'Where is it?'],
@@ -10,7 +12,7 @@ const GAME_ERRORS = {
   'invalid-game-kind': 'Choose Person, Place or Event.',
   'invalid-game-name': 'Enter a name with 1 to 30 characters. If you pasted it, type it instead.',
   'invalid-game-year': 'Enter a year like 1998, or choose Not sure.',
-  'photo-not-shown': 'This photo is hidden now, so the games can’t use it.',
+  'photo-not-shown': 'This photo was hidden or deleted, so the games can’t use it.',
   'too-many-game-photos': 'The games can hold 300 photos. Take one out before adding another.',
   'game-photos-unavailable': 'Photos for games aren’t set up on this Hafa TV.',
   'not-found': 'This photo was deleted.',
@@ -44,7 +46,7 @@ function gameNameCounts(marks) {
 }
 
 /**
- * "Use in games", for owners: a panel under one photo, and a dialog that goes through several in a row.
+ * "Use in games", for whoever may edit photos and albums: a panel under one photo, and a dialog that goes through several in a row.
  * `photos()` gives the latest list, `find(id)` one photo in it, and `refresh()` reads the list again.
  */
 export function gamePhotosPanel({
@@ -82,7 +84,7 @@ export function gamePhotosPanel({
     image.alt = ''
     image.decoding = 'async'
     if (size === 'thumb') image.loading = 'lazy'
-    image.src = '/api/photos/' + photo.id + '/' + size
+    image.src = photoImagePath(photo, size)
     return image
   }
 
@@ -310,7 +312,7 @@ export function gamePhotosPanel({
       drawSave()
     }
 
-    // Someone else got there first. Show what they saved and let this owner decide.
+    // Someone else got there first. Show what they saved and let this person decide.
     function conflict(current) {
       version = current?.version ?? 0
       say(current ? 'Someone else just saved “' + gameMarkText(current) + '”. Save again to replace it.'

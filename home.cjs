@@ -27,6 +27,40 @@
     }
     return order
   }
+  // The home screen's theme. 'auto' follows the date in Guam: Christmas from December 1 to 26.
+  var THEMES = ['auto', 'christmas', 'none']
+  function themeOn(theme, now) {
+    if (theme !== 'auto') return theme
+    var day = new Date(now + 10 * 3600000)
+    return day.getUTCMonth() === 11 && day.getUTCDate() <= 26 ? 'christmas' : 'none'
+  }
+  // A string of lights along the top edge and a little slow snow. All of it is fixed markup.
+  function christmas() {
+    var colors = ['#ff5a4f', '#ffd45e', '#58d68d', '#8fd3ff']
+    var wire = 'M0 3', bulbs = ['', ''], html = ''
+    for (var i = 0; i < 10; i++) wire += 'q80 34 160 0'
+    for (var j = 0; j < 30; j++) {
+      var t = (j % 3 + 1) / 4, x = Math.floor(j / 3) * 160 + t * 160, y = 3 + 68 * t * (1 - t)
+      bulbs[j % 2] += '<g transform="translate(' + x + ' ' + y + ')"><circle cy="10" r="13" fill="' + colors[j % 4] + '" opacity=".22"/>' +
+        '<path d="M-3 0h6v4h-6z" fill="#1d3b30"/><path d="M0 19C-7 13-6 4 0 4S7 13 0 19z" fill="' + colors[j % 4] + '"/></g>'
+    }
+    html += '<svg class="lights" viewBox="0 0 1600 80"><path d="' + wire + '" fill="none" stroke="#1d3b30" stroke-width="2.5"/></svg>'
+    html += '<svg class="lights glow" viewBox="0 0 1600 80">' + bulbs[0] + '</svg>'
+    html += '<svg class="lights glow late" viewBox="0 0 1600 80">' + bulbs[1] + '</svg>'
+    for (var k = 0; k < 20; k++) {
+      var crystal = k % 4 === 0, seconds = 17 + k * 7 % 13
+      var size = crystal ? 1.5 + k % 3 * 0.35 : 0.5 + k % 5 * 0.14
+      html += '<div class="flake' + (crystal ? '' : ' dot') + '" style="left:' + (k * 37 % 100 + 0.5) + '%;width:' + size.toFixed(2) + 'vw;height:' + size.toFixed(2) +
+        'vw;opacity:' + (0.5 + k % 4 * 0.1).toFixed(1) + ';animation-duration:' + seconds + 's;animation-delay:-' + k * 11 % seconds + 's">' +
+        (crystal ? '<svg viewBox="-12 -12 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round">' + arms() + '</svg>' : '') + '</div>'
+    }
+    return html
+  }
+  function arms() {
+    var out = ''
+    for (var a = 0; a < 360; a += 60) out += '<path d="M0 0V-10M-3-8.5 0-5.5 3-8.5" transform="rotate(' + a + ')"/>'
+    return out
+  }
   function photoCount(root) {
     var n = Number(root && root.getAttribute && root.getAttribute('data-photos'))
     return validCount(n) ? n : 0
@@ -36,12 +70,17 @@
     move.greet = greet
     move.photoCount = photoCount
     move.MAX_PHOTOS = MAX_PHOTOS
+    move.THEMES = THEMES
+    move.themeOn = themeOn
+    move.christmas = christmas
     return
   }
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
   var LEASE_CHECK = 250
+  var REST_AFTER = 10000
+  var KEY_PAUSE = 1000 // A held key repeats sooner than this, also the first time.
   var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
   function codePointLength(text) {
     var count = 0
@@ -68,6 +107,9 @@
     var context = canvas.getContext && canvas.getContext('2d')
     if (context) {
       var width = image.naturalWidth, height = width * canvas.height / canvas.width
+      // Blurred here, once. A CSS filter would be worked out again on every
+      // frame while the theme's snow moves over it.
+      context.filter = 'blur(12px)'
       context.drawImage(image, 0, (image.naturalHeight - height) / 2, width, height, 0, 0, canvas.width, canvas.height)
       portrait.appendChild(canvas)
     }
@@ -108,6 +150,28 @@
     var front = null, next = null, retiring = null, ready = false, shownAt = null
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
     var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
+    var resting = false, restTimer = null, choosing = false
+    var wakingKey = null, wakingHeld = false, wakingClick = false, wakingTimer = null
+    // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
+    // Only opacity changes, so focus and what a screen reader finds stay where they are.
+    // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
+    function awake() {
+      var faded = resting
+      resting = false
+      try {
+        clearTimeout(restTimer)
+        if (faded) root.className = ''
+        if (root && front && !choosing) restTimer = setTimeout(rest, REST_AFTER)
+      } catch (_) {}
+    }
+    function rest() {
+      try {
+        if (choosing || !visible() || !front) return
+        root.className = 'resting'
+        resting = true
+      } catch (_) {}
+    }
+    function letGo() { wakingHeld = wakingClick = false }
     function endedBody() {
       return /(^| )ended( |$)/.test(document.body && document.body.className || '')
     }
@@ -131,6 +195,7 @@
       front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = false
+      awake() // Without a photo there is nothing to uncover.
     }
     function clearMessage() {
       clearTimeout(msgTimer)
@@ -233,6 +298,7 @@
       shownAt = monotonic()
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
+      if (!retiring) awake() // The first photo starts the countdown.
       if (count === 1) return
       scheduleRotation(shownKey)
       if (!retiring) return preload()
@@ -427,6 +493,38 @@
         if (stopped) return
         clearMessage()
       },
+      // Any key starts the countdown again. True means this one only brings the tiles back. So do its
+      // repeats, marked or not, until it is let go, another key comes or, without a keyup, it pauses.
+      // Without a key this is a click. A browser can make one from the waking key, and that never chooses.
+      wake: function (key, repeat) {
+        var woke = resting
+        if (key === undefined) {
+          woke = woke || wakingClick
+          wakingClick = false
+        } else {
+          woke = woke || key === wakingKey && (wakingHeld || !!repeat)
+          wakingKey = woke ? key : null
+          wakingHeld = wakingClick = woke
+          clearTimeout(wakingTimer)
+          if (woke) wakingTimer = setTimeout(letGo, KEY_PAUSE)
+        }
+        awake()
+        return woke
+      },
+      // A key went up, or without one the page lost the keys. A click made from the key follows its keyup.
+      release: function (key) {
+        if (key !== undefined && key !== wakingKey) return
+        wakingKey = null
+        wakingHeld = false
+        wakingClick = key !== undefined
+        clearTimeout(wakingTimer)
+        wakingTimer = setTimeout(letGo, 100)
+      },
+      // A choice is under way. It ends with the page, so the tiles stay from here on.
+      hold: function () {
+        choosing = true
+        awake()
+      },
       end: stop
     }
   }
@@ -492,17 +590,39 @@
     'September', 'October', 'November', 'December']
   var dateLine = document.getElementById('date')
   var greeting = document.getElementById('greeting')
+  var restClock = document.getElementById('rest-clock')
+  var restDate = document.getElementById('rest-date')
+  var themeEl = document.getElementById('theme')
+  var theme = null, drawn = 'none' // No theme until this session says so.
+  function decorate() {
+    var next = theme === null ? 'none' : themeOn(theme, Date.now())
+    if (!themeEl || next === drawn) return
+    drawn = next
+    themeEl.innerHTML = next === 'christmas' ? christmas() : ''
+  }
   function tick() {
+    decorate()
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
-    document.getElementById('clock').textContent = (h % 12 || 12) + ':' +
-      ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
-    if (dateLine) dateLine.textContent = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
-    if (greeting) greeting.textContent = greet(h)
+    var time = (h % 12 || 12) + ':' + ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
+    var date = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
+    document.getElementById('clock').textContent = time
+    if (dateLine) dateLine.textContent = date
+    if (restClock) restClock.textContent = time
+    if (restDate) restDate.textContent = date
+    if (greeting) greeting.textContent = drawn === 'christmas' ? 'Merry Christmas' : greet(h)
   }
   tick()
   setInterval(tick, 15000)
   backdrop()
+  if (window.hafaBackdrop) {
+    window.hafaBackdrop.theme = function (value) {
+      if (THEMES.indexOf(value) < 0) value = 'auto'
+      if (value === theme) return
+      theme = value
+      tick()
+    }
+  }
   if (shortcut) {
     document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
     return

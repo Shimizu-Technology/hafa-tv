@@ -146,7 +146,7 @@ async function seed(config, { photos = 0, owner, secondOwner, member, now } = {}
     const time = now ? now() : Date.now()
     for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member']]) {
       if (!device) continue
-      db.prepare("INSERT INTO devices VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
         .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time)
     }
     return rows
@@ -587,4 +587,43 @@ test('Clear needs the current version, and versions must be whole numbers', asyn
     }
   }
   assert.equal(published(config).message.text, 'Dinner at 6')
+})
+
+test('the theme is saved, published and kept over a restart, and only the TV switch can change it', async t => {
+  const config = photoConfiguration()
+  const owner = actor()
+  const member = actor()
+  await seed(config, { owner, member })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const settings = async browser => (await f.http('/api/settings', { cookie: browser })).data
+
+  const first = await settings(owner.browser)
+  assert.deepEqual([first.theme, first.themeVersion], ['auto', 1])
+  assert.equal('theme' in JSON.parse(readFileSync(join(config.publishedDir, 'manifest.json'), 'utf8')), false,
+    'the usual theme leaves the shared file as it was')
+  assert.equal('theme' in await settings(member.browser), false)
+  assert.equal((await f.post('/api/settings/theme', { theme: 'none', version: 1 }, member.browser)).status, 403)
+  for (const theme of ['snow', '', null, 3, ['christmas']]) {
+    const bad = await f.post('/api/settings/theme', { theme, version: 1 }, owner.browser)
+    assert.deepEqual([bad.status, bad.data.error], [400, 'invalid-theme'])
+  }
+
+  const saved = await f.post('/api/settings/theme', { theme: 'christmas', version: 1 }, owner.browser)
+  assert.deepEqual([saved.status, saved.data.theme, saved.data.themeVersion, saved.data.published], [200, 'christmas', 2, true])
+  assert.equal(published(config).theme, 'christmas')
+  const late = await f.post('/api/settings/theme', { theme: 'none', version: 1 }, owner.browser)
+  assert.deepEqual([late.status, late.data.current.theme], [409, 'christmas'])
+  assert.equal(published(config).theme, 'christmas')
+
+  // The speed is a change of its own and leaves the theme alone.
+  assert.equal((await f.post('/api/settings/speed', { seconds: 12, version: 1 }, owner.browser)).status, 200)
+  assert.equal(published(config).theme, 'christmas')
+
+  await control.close()
+  const again = await startControl(config)
+  t.after(() => again.close())
+  const after = (await client(again).http('/api/settings', { cookie: owner.browser })).data
+  assert.deepEqual([after.theme, after.themeVersion, after.published], ['christmas', 2, true])
 })
