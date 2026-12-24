@@ -597,6 +597,18 @@ async function standalone(t, options = {}) {
   return { ...client({ origin, port }), origin: origin.origin, port, sockets, server }
 }
 
+test('the work before a change only starts for something this person may see', async t => {
+  let worked = 0
+  const f = await standalone(t, { routes: new Map([['/change/:id', syntheticRoute({
+    method: 'POST', body: { kind: 'json', size: 100 }, param: /[0-9a-f]{32}/, visible: ({ id }) => id === idSeen,
+    first: async () => ++worked, handler: ({ prepared }) => ({ prepared })
+  })]]) })
+  const idSeen = syntheticPhotoId(1)
+  assert.equal((await f.http('/change/' + syntheticPhotoId(2), { method: 'POST', body: {} })).status, 404)
+  assert.equal(worked, 0)
+  assert.deepEqual((await f.http('/change/' + idSeen, { method: 'POST', body: {} })).data, { prepared: 1 })
+})
+
 test('bodyless non-GET checks Origin and authorizes inside its transaction', async t => {
   let inTransaction = false
   let revokeAtBegin = true

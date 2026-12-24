@@ -10014,7 +10014,7 @@ test('a member who may edit photos has all of it but Delete now and Empty, and a
   f.answers.push(() => {
     role.role = 'member'
     f.screen.setAccess('member', 'photos')
-    return { status: 403, error: 'access-denied' }
+    return { status: 403, error: 'access-denied', access: accessLine(role) }
   })
   await f.tap(f.ask('Delete for good'))
   assert.equal(f.screen.dialog.open, false)
