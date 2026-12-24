@@ -113,7 +113,7 @@ function reviewCanApprove({ item, entry, stageGate, lastApprovedAt, nowMs }) {
 }
 
 export function reviewScreen({
-  node, box, panel, button, api, notify, viewer,
+  node, box, panel, button, api, notify, viewer, awake,
   now = () => Date.now(), showingAlbums, addToAlbum, openTab,
   onWaitingCount, onPhotoMutated, onAccessLost
 }) {
@@ -466,19 +466,20 @@ export function reviewScreen({
       const vvLeft = Number.isFinite(vv?.offsetLeft) ? vv.offsetLeft : 0
       const vvTop = Number.isFinite(vv?.offsetTop) ? vv.offsetTop : 0
       let visLeft = vvLeft
-      let visTop = vvTop
+      const visTop = vvTop
       const visRight = visLeft + vw
       let visBottom = visTop + vh
-      let headerCover = 0
+      let tabsCover = 0
       let actionsCover = 0
 
-      const headerEl = doc?.querySelector?.('header')
-      if (headerEl && typeof headerEl.getBoundingClientRect === 'function') {
-        const hr = headerEl.getBoundingClientRect()
-        if (hr && hr.width > 0 && hr.height > 0 && hr.bottom > visTop && hr.top < visBottom &&
-            hr.top <= visTop + 4 && Math.min(pic.right, hr.right) > Math.max(pic.left, hr.left)) {
-          visTop = Math.max(visTop, hr.bottom)
-          headerCover = Math.max(0, visTop - vvTop)
+      // The tabs lie over the page: at the bottom on a phone. Beside it, on a laptop, they cover nothing.
+      const tabsEl = doc?.querySelector?.('nav')
+      if (tabsEl && !tabsEl.hidden && typeof tabsEl.getBoundingClientRect === 'function') {
+        const tr = tabsEl.getBoundingClientRect()
+        if (tr && tr.width > 0 && tr.height > 0 && tr.bottom > visTop && tr.top < visBottom &&
+            tr.bottom >= visBottom - 4 && Math.min(pic.right, tr.right) > Math.max(pic.left, tr.left)) {
+          visBottom = Math.min(visBottom, tr.top)
+          tabsCover = Math.max(0, vvTop + vh - visBottom)
         }
       }
 
@@ -488,12 +489,12 @@ export function reviewScreen({
             ar.top < pic.bottom && ar.bottom > pic.top &&
             Math.min(pic.right, ar.right) > Math.max(pic.left, ar.left)) {
           visBottom = Math.min(visBottom, ar.top)
-          actionsCover = Math.max(0, Math.min(ar.bottom, vvTop + vh) - Math.max(ar.top, vvTop))
+          actionsCover = Math.max(0, Math.min(ar.bottom, vvTop + vh - tabsCover) - Math.max(ar.top, vvTop))
         }
       }
 
       const availW = Math.max(0, vw)
-      const availH = Math.max(0, vh - headerCover - actionsCover)
+      const availH = Math.max(0, vh - tabsCover - actionsCover)
       if (availW <= 0 || availH <= 0 || visRight <= visLeft || visBottom <= visTop) return false
 
       const ixW = Math.max(0, Math.min(pic.right, visRight) - Math.max(pic.left, visLeft))
@@ -667,7 +668,7 @@ export function reviewScreen({
 
   function syncStageGate() {
     const notSetUp = view.data?.immich === 'not-set-up'
-    const visible = view.active && view.mode === 'immich' && view.loaded && !notSetUp && document.visibilityState === 'visible'
+    const visible = view.active && view.mode === 'immich' && view.loaded && !notSetUp && awake()
     const head = visible ? view.queue[0] : null
     const blocked = Boolean(head && view.currentNotice?.id === head.id)
     const activeId = head && !blocked ? head.id : null
@@ -723,7 +724,7 @@ export function reviewScreen({
   function canSkipCurrent(at) {
     const item = view.queue[0]
     if (!view.active || view.mode !== 'immich' || !view.loaded || view.data?.immich === 'not-set-up') return false
-    if (document.visibilityState !== 'visible') return false
+    if (!awake()) return false
     if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
     if (!isStageInView()) return false
     if (view.stageGate.id !== item.id || view.stageGate.version !== item.version || view.stageGate.shownAt === null) return false
@@ -733,7 +734,7 @@ export function reviewScreen({
   function canApproveCurrent(at) {
     const item = view.queue[0]
     if (!view.active || view.mode !== 'immich' || !view.loaded || view.data?.immich === 'not-set-up') return false
-    if (document.visibilityState !== 'visible') return false
+    if (!awake()) return false
     if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
     if (!isStageInView()) return false
     return reviewCanApprove({
@@ -824,7 +825,7 @@ export function reviewScreen({
   }
 
   function schedulePictureRetry() {
-    const canRetry = view.active && view.mode === 'immich' && document.visibilityState === 'visible'
+    const canRetry = view.active && view.mode === 'immich' && awake()
     const hasFailed = canRetry && [...view.imagePool.values()].some(entry => entry.status === 'error')
     if (!hasFailed) {
       clearTimeout(view.retryTimer)
@@ -834,7 +835,7 @@ export function reviewScreen({
     if (view.retryTimer !== null) return
     view.retryTimer = setTimeout(() => {
       view.retryTimer = null
-      if (!view.active || view.mode !== 'immich' || document.visibilityState !== 'visible') return
+      if (!view.active || view.mode !== 'immich' || !awake()) return
       retryFailedPictures()
     }, REVIEW_PICTURE_RETRY_MS)
   }
@@ -2677,11 +2678,11 @@ export function reviewScreen({
   function schedulePoll() {
     clearTimeout(view.timer)
     view.timer = null
-    if (!view.active || !can(viewer, 'photos') || document.visibilityState !== 'visible') return
+    if (!view.active || !can(viewer, 'photos') || !awake()) return
     if (view.refreshing) return
     view.timer = setTimeout(() => {
       view.timer = null
-      if (!view.active || !can(viewer, 'photos') || document.visibilityState !== 'visible') return
+      if (!view.active || !can(viewer, 'photos') || !awake()) return
       void refresh('background')
     }, REVIEW_POLL_MS)
   }
@@ -2699,7 +2700,6 @@ export function reviewScreen({
     if (!view.active || !can(viewer, 'photos')) return
     if (view.refreshing) {
       if (mode !== 'background') view.needsRefresh = true
-      if (mode === 'manual' && view.mode === 'skipped') void loadSkipped('reset')
       return
     }
     clearTimeout(view.timer)
@@ -2746,12 +2746,9 @@ export function reviewScreen({
         }
       }
     }
-    if (mode === 'manual' && view.mode === 'skipped') {
-      void loadSkipped('reset')
-    }
   }
 
-  // mode: 'reset' (first load or manual Refresh), 'head' (re-enter tab preserving Show more pages), 'more' (Show more)
+  // mode: 'reset' (first load), 'head' (coming back, preserving Show more pages), 'more' (Show more)
   async function loadSkipped(mode = 'reset') {
     if (!view.active || !can(viewer, 'photos')) return
     if (mode === 'more' && (view.skippedMoreLoading || !view.skippedNext)) return
@@ -2886,7 +2883,7 @@ export function reviewScreen({
 
   function onVisibilityChange() {
     if (!view.active || !can(viewer, 'photos')) return
-    if (document.visibilityState !== 'visible') {
+    if (!awake()) {
       clearTimeout(view.timer)
       view.timer = null
       clearTimeout(view.retryTimer)
@@ -2895,13 +2892,14 @@ export function reviewScreen({
     } else {
       syncStageGate()
       void refresh('background')
+      if (view.mode === 'skipped' && view.skippedLoaded) void loadSkipped('head')
       schedulePictureRetry()
     }
   }
 
   function onOnline() {
     if (!view.active || !can(viewer, 'photos')) return
-    if (document.visibilityState === 'visible') {
+    if (awake()) {
       void refresh('background')
       retryFailedPictures()
     }
@@ -2924,7 +2922,7 @@ export function reviewScreen({
   }
 
   // Ask for the first overview (only when visible; otherwise wait for visibilitychange).
-  if (can(viewer, 'photos') && document.visibilityState === 'visible') {
+  if (can(viewer, 'photos') && awake()) {
     void refresh('initial')
   }
 
@@ -2938,6 +2936,7 @@ export function reviewScreen({
       else if (view.mode === 'skipped') renderSkipped()
     },
     waitingCount,
+    isLoading: () => !view.loaded && !view.loadError,
     hasSkippedItems: () => view.skippedItems.length > 0 || view.skippedLoading || Boolean(view.skippedError) || Boolean(view.skippedNotice),
     onVisibilityChange,
     onDialogChange: onViewportChange,

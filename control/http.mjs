@@ -136,6 +136,8 @@ const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
 const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
+  '/photos': shell,
+  '/check': shell,
   '/tv': shell,
   '/games': shell,
   '/albums': shell,
@@ -143,6 +145,12 @@ export const controlRoutes = new Map(Object.entries({
   '/devices': shell,
   '/across': shell,
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
+  '/parts.js': readCode('parts.js', 'text/javascript; charset=utf-8'),
+  '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
+  '/home-page.js': readCode('home-page.js', 'text/javascript; charset=utf-8'),
+  '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
+  '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),
+  '/entry.js': readCode('entry.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
@@ -158,7 +166,14 @@ export const controlRoutes = new Map(Object.entries({
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
-  '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
+  '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
+  '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
+  '/home.css': readCode('home.css', 'text/css; charset=utf-8'),
+  '/photos.css': readCode('photos.css', 'text/css; charset=utf-8'),
+  '/albums.css': readCode('albums.css', 'text/css; charset=utf-8'),
+  '/tv.css': readCode('tv.css', 'text/css; charset=utf-8'),
+  '/games.css': readCode('games.css', 'text/css; charset=utf-8'),
+  '/people.css': readCode('people.css', 'text/css; charset=utf-8'),
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
     [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
   '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured }) => {

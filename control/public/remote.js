@@ -292,6 +292,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
 
   return {
     element,
+    release: stopAll,
     // `list` is what the TV service offers now, or null while it doesn't answer.
     render({ list, busy = false, paused = false }) {
       if (!list) {

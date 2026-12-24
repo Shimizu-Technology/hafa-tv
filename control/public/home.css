@@ -1,0 +1,27 @@
+/* Home (home-page.js), and the picture of the TV (live.js), which is at the foot of the side column too. */
+
+.live { display: grid; gap: var(--s2); margin: 0; }
+.live-picture {
+  display: flex; gap: 2px; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--r-card); background: var(--shade); box-shadow: 0 0 0 1px var(--hairline);
+}
+.live-picture img { flex: 1 1 0; display: block; width: 100%; min-width: 0; height: 100%; object-fit: cover; }
+.live-words { display: grid; gap: 1px; }
+.live-words strong { font-size: var(--large); }
+.live-small .live-picture { border-radius: var(--r-control); }
+.live-small .live-words { padding-inline: 2px; }
+.live-small .live-words strong { font-size: var(--body); }
+
+.home-me { position: relative; min-width: var(--touch); padding: 2px; border-radius: 50%; background: none; }
+.home-me .count { position: absolute; top: -2px; right: -4px; }
+.home-round { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: var(--s3); max-width: 420px; margin: var(--s5) 0; justify-items: center; }
+.home-section { display: grid; gap: var(--s2); margin-top: var(--s6); }
+.home-section h2 { font-size: var(--large); }
+
+@media (min-width: 52.5em) {
+  .home { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); column-gap: var(--s8); align-items: start; }
+  .home > * { grid-column: 2; }
+  .home > .heading, .home > .away-card { grid-column: 1 / -1; }
+  .home > .live { grid-column: 1; grid-row: span 6; }
+  .home-round { margin-top: 0; }
+  .home > .home-section:first-of-type { margin-top: 0; }
+}

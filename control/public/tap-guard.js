@@ -31,6 +31,11 @@ export function createButtonGuard({ main, onObserve } = {}) {
     return !el.disabled && ariaDisabled !== 'true'
   }
 
+  function slideOf(dlg) {
+    if (typeof getComputedStyle !== 'function' || typeof DOMMatrixReadOnly !== 'function') return 0
+    return new DOMMatrixReadOnly(getComputedStyle(dlg).transform).m42
+  }
+
   function readPos(el) {
     if (typeof el.getBoundingClientRect !== 'function') return null
     const rect = el.getBoundingClientRect()
@@ -42,10 +47,12 @@ export function createButtonGuard({ main, onObserve } = {}) {
     const sy = dlg
       ? (typeof dlg.scrollTop === 'number' ? dlg.scrollTop : 0)
       : (typeof window.scrollY === 'number' ? window.scrollY : 0)
+    // While a sheet slides in, its buttons are read where they'll stop.
+    const slide = dlg ? slideOf(dlg) : 0
     return {
       left: Math.round(rect.left + sx),
-      top: Math.round(rect.top + sy),
-      fromBottom: Math.round((window.innerHeight ?? 0) - rect.top)
+      top: Math.round(rect.top - slide + sy),
+      fromBottom: Math.round((window.innerHeight ?? 0) - rect.top + slide)
     }
   }
 

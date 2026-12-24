@@ -1,0 +1,111 @@
+/* Games (games-page.js). */
+
+.games-sub { margin: calc(-1 * var(--s3)) 0 var(--s4); }
+.games-unavailable { max-width: 560px; font-weight: 600; }
+.games-content { display: flex; flex-direction: column; gap: 14px; }
+.games-stale { opacity: .6; }
+.games-play-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 100%; min-height: var(--action); padding: var(--s2) var(--s4); border-radius: var(--r-control); background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; text-decoration: none; text-align: center;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.games-guest-wrap p { margin-top: 6px; }
+.games-turn {
+  padding: 12px 14px; border-radius: var(--r-small); overflow-wrap: anywhere;
+  background: var(--sunken); color: var(--ink); font-weight: 600;
+}
+.games-players-panel { padding-block: 18px; }
+.games-players li { padding-block: 10px; }
+/* The score and Remove go under the name only when a word there would be broken. */
+.games-player-row > .games-player-info { flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; display: grid; gap: 2px; }
+.games-player-info .details { overflow-wrap: break-word; }
+.games-player-name { overflow-wrap: anywhere; }
+.games-place { color: var(--dim); font-variant-numeric: tabular-nums; }
+.games-player-right { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.games-score { font-weight: 700; font-variant-numeric: tabular-nums; }
+.games-room-actions { margin-top: 14px; }
+.games-room-actions button { flex: 1 1 8rem; min-height: 48px; }
+
+/* On a phone the setup's boxes are flattened, so the Start bar can stick for the whole length of the page. */
+.games-setup, .games-side { display: contents; }
+.games-group { display: grid; gap: 8px; }
+.games-group + .games-group { margin-top: 18px; }
+.games-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.4rem), 1fr)); gap: 8px; }
+.games-card {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  min-width: 0; padding: 8px 5px 10px; border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
+  text-align: center; line-height: 1.2; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+/* The pictures have dark outlines, so they sit on a light tile in the dark too. */
+.games-picture {
+  display: grid; place-items: center; width: 100%; max-width: 104px; margin-inline: auto; aspect-ratio: 1; padding: 6%;
+  border-radius: var(--r-small); background: var(--game-tile); color: var(--on-game-tile); font-size: var(--huge); font-weight: 700;
+}
+.games-picture img { display: block; width: 100%; height: 100%; }
+.games-card-title { font-size: var(--small); font-weight: 600; overflow-wrap: anywhere; }
+.games-card-details { margin-top: auto; font-size: var(--small); font-weight: 500; color: var(--dim); }
+.games-card[aria-pressed="true"] { background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent); }
+.games-card[aria-pressed="true"]::after {
+  content: ''; position: absolute; top: 5px; right: 11px; width: 7px; height: 13px;
+  border: solid var(--on-accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
+}
+.games-card[aria-pressed="true"]::before { content: ''; position: absolute; z-index: 1; top: 0; right: 2px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); }
+.games-card[aria-pressed="true"]::after { z-index: 2; }
+.games-grey .games-picture { filter: grayscale(1); opacity: .5; }
+.games-grey .games-card-title { color: var(--dim); }
+.games-grey .games-card-details { color: var(--ink); font-weight: 600; }
+.games-card[aria-disabled="true"] { cursor: not-allowed; }
+.games-waiting { box-shadow: none; outline: 2px dashed var(--accent); outline-offset: -2px; }
+
+.games-options { padding: 16px; }
+.games-options h2 { margin-bottom: 12px; }
+.games-options-list, .games-option { display: grid; gap: 8px; }
+.games-options-list { gap: 14px; }
+.games-option-label { font-weight: 600; color: var(--ink); }
+.games-values { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.games-values[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.games-values[data-count="many"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); }
+.games-value {
+  min-width: 0; padding: 10px 6px; border-radius: var(--r-small); font-size: var(--body); font-weight: 600; line-height: 1.25;
+  overflow-wrap: anywhere; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.games-value[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+
+.games-bar { position: relative; display: grid; gap: 4px; margin-bottom: 4rem; padding-block: 10px; background: var(--page); }
+/* Why Start is off. It lies in room kept free under the button, so nothing moves when it comes and goes. */
+.games-start-hint { position: absolute; top: calc(100% - 6px); inset-inline: 0; }
+.games-start-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.games-settings-button { flex: none; min-height: 44px; padding-inline: 8px; margin-right: -8px; background: none; color: var(--accent); }
+.games-options { scroll-margin-top: 12px; }
+.games-start-title { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.games-start { width: 100%; margin-top: 4px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.games-start[aria-disabled="true"], .games-asking [aria-disabled="true"], .games-room-actions [aria-disabled="true"], .games-remove[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+
+@media (min-width: 70em) {
+  /* The settings and Start stand beside everything else, so the players never push Start off the screen. */
+  .games-content {
+    display: grid; grid-template: repeat(4, auto) 1fr / minmax(0, 1.7fr) minmax(270px, 1fr); gap: 14px 32px; align-items: start;
+  }
+  .games-content > *, .games-setup > * { grid-column: 1; }
+  .games-setup > .games-side { display: grid; gap: 14px; grid-column: 2; grid-row: 1 / span 5; position: sticky; top: 56px; }
+  .games-side .games-bar { position: sticky; bottom: 4rem; }
+  .games-settings-button, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }
+  .games-cards { grid-template-columns: repeat(auto-fill, minmax(max(5.4rem, (100% - 33px) / 5), 1fr)); }
+  .games-guest-wrap, .games-turn, .games-players-panel { width: 100%; max-width: 680px; }
+}
+/* A short screen, or one with very large letters, needs the room more than the bar. */
+@media (max-width: 69.99em) and (min-height: 34em) {
+  .games-bar { position: sticky; bottom: var(--dock); z-index: 1; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); border-top: 1px solid var(--hairline); }
+  /* Here the hint lies over the page above the bar. The room above is for the end of the page, so it covers nothing there. */
+  .games-bar { margin-block: 4.5rem 0; }
+  .games-start-hint {
+    top: auto; bottom: 100%; padding: 10px var(--gutter) 0;
+    background: var(--page); border-top: 1px solid var(--hairline);
+  }
+  .games-bar:has(.games-start-hint:not([hidden])) { border-top-color: transparent; }
+  html:has(.screen:not([hidden]) .games-bar:not([hidden])) { scroll-padding-bottom: calc(var(--dock) + 14rem); }
+  main:has(.screen:not([hidden]) .games-bar:not([hidden])) { padding-bottom: var(--dock); }
+  /* Messages show above the bar, so they never lie on Start. */
+  body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden])) { --raise: 7.6rem; }
+}

@@ -7,7 +7,6 @@ import {
 const GAMES_POLL_MS = 1_000
 const GAMES_STATE_MAX_AGE_MS = 5_000
 const GAMES_FEEDBACK_TTL_MS = 8_000
-const GAMES_SHADE_MS = 600 // how long a tap where a message just was still does nothing
 const GAMES_RETURN_WAIT_MS = 45_000
 const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the page says so
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
@@ -27,7 +26,7 @@ const GAMES_ANIMALS = [
 const gamesAnimal = avatar => GAMES_ANIMALS[Number(avatar?.slice('avatar-'.length)) - 1] ?? 'Player'
 
 export function gamesScreen({
-  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost
+  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost, toast, isShown, awake
 }) {
   forgetTvQuestion('/games')
 
@@ -51,7 +50,6 @@ export function gamesScreen({
     actionBusy: false,
     feedback: null,
     feedbackTimer: null,
-    shadeTimer: null,
     dialog: null,
     openedUntil: 0,
     endedAt: -Infinity, // when this page saw a room end
@@ -121,18 +119,26 @@ export function gamesScreen({
     }
   }
 
+  let said = null // The toast that says `view.feedback`.
+
   // `text` is words, or a list of words and names. An error is over once the room is another one or at another
   // point than `room`. An `away` one, about a service that didn't answer, is over as soon as it does.
   function setFeedback(text, tone = 'status', { sticky = false, away = false, room = roomNow(view.state) } = {}) {
     clearTimeout(view.feedbackTimer)
-    view.feedback = text ? { parts: [text].flat(), tone, sticky, away, room, at: performance.now() } : null
-    if (text && !sticky) {
-      view.feedbackTimer = setTimeout(() => {
-        view.feedback = null
-        if (view.active) render()
-      }, GAMES_FEEDBACK_TTL_MS)
-    }
-    renderFeedback()
+    const before = said
+    said = null
+    const feedback = view.feedback = text ? { parts: [text].flat(), tone, sticky, away, room, at: performance.now() } : null
+    if (!text) return before?.close()
+    if (!sticky) view.feedbackTimer = setTimeout(() => { if (view.feedback === feedback) setFeedback('') }, GAMES_FEEDBACK_TTL_MS)
+    if (!isShown()) return // Another screen is up. It isn't about that one.
+    said = toast({
+      text: feedback.parts, tone: tone === 'error' ? 'bad' : 'info', stays: true,
+      onClose() {
+        if (view.feedback !== feedback) return
+        view.feedback = said = null
+        clearTimeout(view.feedbackTimer)
+      }
+    })
   }
 
   function showRefusal(error, command) {
@@ -542,7 +548,7 @@ export function gamesScreen({
       if (reply.error) showRefusal(reply.error, command)
       else setFeedback(done)
       // On a phone Start is a screen or more below what a game shows.
-      if (command === 'start' && !reply.error) window.scrollTo(0, 0)
+      if (command === 'start' && !reply.error && isShown()) window.scrollTo(0, 0)
     } finally {
       if (dialog) setDialogBusy(false, dialog.content)
       view.actionBusy = false
@@ -627,22 +633,9 @@ export function gamesScreen({
   // --- The page, built once. Every update changes only what's different, so taps, focus and scroll stay put. ---
 
   const heading = node('h1', 'Games')
-  const refreshButton = guardedButton('Refresh', 'games-refresh', () => {
-    void refreshGames('now')
-    void refreshTv('now')
-  })
   const header = node('div', '', 'heading')
-  header.append(heading, refreshButton)
+  header.append(heading)
   const subtitle = node('p', '', 'games-sub')
-  const feedbackLine = node('p', '', 'games-feedback')
-  feedbackLine.role = 'status'
-  // The line keeps the same room, and its words lie over the page, so nothing moves when they come and go.
-  // A tap on them closes them, and never reaches what they cover. The shade keeps that so for a moment after.
-  const feedbackWords = node('span', '', 'games-feedback-words')
-  feedbackWords.addEventListener('click', () => setFeedback(''))
-  const feedbackShade = node('span', '', 'games-feedback-shade')
-  feedbackShade.hidden = true
-  feedbackLine.append(feedbackShade, feedbackWords)
   const notice = node('p', '', 'inline-error games-unavailable')
   notice.role = 'status'
 
@@ -715,7 +708,7 @@ export function gamesScreen({
 
   // --- Drawing ---
 
-  // Runs `update`, and if that took the focused control away, moves focus to `next()` or Refresh.
+  // Runs `update`, and if that took the focused control away, moves focus to `next()` or the heading.
   function keepingFocus(area, next, update) {
     if (!area.contains(document.activeElement)) {
       update()
@@ -726,25 +719,11 @@ export function gamesScreen({
       if (!element || element.hidden) break
       if (element === main) return
     }
-    ;(next?.() ?? refreshButton).focus({ preventScroll: true })
+    ;(next?.() ?? heading).focus({ preventScroll: true })
   }
 
   function setPressed(button, on) {
     if (button.getAttribute('aria-pressed') !== String(on)) button.setAttribute('aria-pressed', String(on))
-  }
-
-  function renderFeedback() {
-    const { parts = [], tone } = view.feedback ?? {}
-    if (feedbackWords.textContent && feedbackWords.textContent !== plain(parts)) {
-      const { width, height } = feedbackWords.getBoundingClientRect()
-      Object.assign(feedbackShade.style, { width: width + 'px', height: height + 'px' })
-      feedbackShade.hidden = false
-      clearTimeout(view.shadeTimer)
-      view.shadeTimer = setTimeout(() => { feedbackShade.hidden = true }, GAMES_SHADE_MS)
-    }
-    fill(feedbackWords, parts)
-    feedbackLine.classList.toggle('inline-error', tone === 'error')
-    feedbackLine.classList.toggle('tv-status', tone === 'status')
   }
 
   function buildCard({ id, title }) {
@@ -1004,7 +983,6 @@ export function gamesScreen({
     // A look that's on its way says more in a moment, so what's there stays until it fails.
     const waiting = !state && view.configured && !view.failed
     drawn = state
-    refreshButton.hidden = !view.configured
     subtitle.hidden = !state && !waiting
     if (waiting) setTextIfChanged(subtitle, 'Checking games…')
     setTextIfChanged(notice, !view.configured ? "Games aren't set up on this Hafa TV yet."
@@ -1022,7 +1000,6 @@ export function gamesScreen({
       content.hidden = false
       renderContent(state)
     })
-    renderFeedback()
     guard.syncAll()
   }
 
@@ -1096,7 +1073,7 @@ export function gamesScreen({
   function schedulePoll() {
     if (!view.active || !view.configured) return
     view.timer = setTimeout(() => {
-      if (document.visibilityState === 'visible') {
+      if (awake()) {
         render()
         void refreshGames()
         if (needsTv()) void refreshTv()
@@ -1105,7 +1082,7 @@ export function gamesScreen({
     }, GAMES_POLL_MS)
   }
 
-  main.replaceChildren(header, subtitle, feedbackLine, notice, content)
+  main.replaceChildren(header, subtitle, notice, content)
   enterScreen(heading)
   render()
   void refreshGames()
@@ -1114,18 +1091,24 @@ export function gamesScreen({
 
   return {
     refresh() {
+      render() // What's known has grown old meanwhile.
       void refreshGames()
       if (needsTv()) void refreshTv()
     },
     onHashChange() {
       if (flow.question && location.hash !== TV_CONFIRM_HASH) cancelStart({ fromHistory: true, clearMessage: true })
     },
-    fallbackFocus: () => refreshButton,
+    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    // Like leaving the page always did: a start that waits for something isn't followed any further.
+    onHide() {
+      cancelStart({ closeDialog: false, fromHistory: true, clearMessage: true })
+      closeAction(view.dialog, { closeDialog: false })
+    },
+    fallbackFocus: () => heading,
     stop() {
       view.active = false
       clearTimeout(view.timer)
       clearTimeout(view.feedbackTimer)
-      clearTimeout(view.shadeTimer)
       cancelStart({ closeDialog: false, fromHistory: true })
       closeAction(view.dialog, { closeDialog: false })
       guard.stop()
