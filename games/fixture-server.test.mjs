@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,6 +12,7 @@ import { loadContent } from './content.mjs'
 import { encodeQR } from './qr.mjs'
 import { createRoom } from './room.mjs'
 import { DEFAULT_PUBLIC_DIR, DEFAULT_SCREEN_DIR, startGames } from './server.mjs'
+import { openBrowser } from './test-browser.mjs'
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const appJsSource = fs.readFileSync(path.join(MODULE_DIR, 'public/app.js'), 'utf8')
@@ -94,42 +94,6 @@ async function openSseReader(url, headers = {}) {
   }
 
   return { res, nextEvent, close }
-}
-
-function findBrowserBinary() {
-  const directCandidates = [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-  ]
-  for (const bin of directCandidates) {
-    if (fs.existsSync(bin)) return bin
-  }
-  const cacheDirs = [
-    path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
-    path.join(os.homedir(), '.cache', 'ms-playwright'),
-  ]
-  for (const dir of cacheDirs) {
-    if (!fs.existsSync(dir)) continue
-    const entries = fs.readdirSync(dir)
-      .filter(n => n.startsWith('chromium_headless_shell-') || n.startsWith('chromium-'))
-      .sort()
-      .reverse()
-    for (const entry of entries) {
-      const candidates = [
-        path.join(dir, entry, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
-        path.join(dir, entry, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
-        path.join(dir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
-        path.join(dir, entry, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-        path.join(dir, entry, 'chrome-linux', 'chrome'),
-      ]
-      for (const c of candidates) {
-        if (fs.existsSync(c)) return c
-      }
-    }
-  }
-  return null
 }
 
 function makeTempTlsIdentity(dir, hostName) {
@@ -672,22 +636,27 @@ test('fixture-server wraps real hub/handlers with real {error,...} refusals, rea
 //    Two phones + big screen play BOTH games from scan link to results,
 //    including: name focus preserved, in-place choice tap, 8 s cutoff & back,
 //    20 s locked & back, reload while drawing, second tab, and Game over rescan.
+//
+//    The game's clock stands still while the test clicks and looks, so a slow computer never runs out
+//    of a stage. It runs for the checks on the game's own times, and those are measured with it.
 // ---------------------------------------------------------------------------
 test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s lock, 60s outage, reload drawing, second tab, rescan', { timeout: 240_000 }, async t => {
-  const chromeBin = findBrowserBinary()
-  if (!chromeBin) {
+  const browser = await openBrowser(t, {
+    args: ['--ignore-certificate-errors', '--host-resolver-rules=MAP games.example.test 127.0.0.1'],
+  })
+  if (!browser) {
     t.skip('Chrome/Chromium binary not available in this environment')
     return
   }
+  const { send } = browser
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hafa-e2e-'))
   t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }))
   const tlsDir = makeTempTlsIdentity(path.join(tmpRoot, 'tls'), 'games.example.test')
-  const userDataDir = path.join(tmpRoot, 'chrome-profile')
-  fs.mkdirSync(userDataDir)
 
-  let clockOffsetMs = 0
-  const nowFn = () => performance.now() + clockOffsetMs
+  let clockAt = 1_000
+  let runsSince = null
+  const nowFn = () => clockAt + (runsSince === null ? 0 : performance.now() - runsSince)
 
   const games = await startGames({
     screen: 'party',
@@ -709,13 +678,25 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   })
   t.after(() => games.close())
 
+  function runClock() {
+    runsSince = performance.now()
+    games.hub.tick()
+  }
+  function stopClock() {
+    clockAt = nowFn()
+    runsSince = null
+  }
+  async function clockReaches(time) {
+    while (nowFn() < time) await delay(20)
+  }
+
   // Helper to fast-forward short stage pauses (get-ready/reveal/ready/draw-watch)
   // while keeping currently connected players' streams alive via hub.here.
   function fastForwardAlive(ms) {
     let left = ms
     while (left > 0) {
       const step = Math.min(2500, left)
-      clockOffsetMs += step
+      clockAt += step
       left -= step
       const room = games.hub.getRoom()
       if (room && room.getState().status !== 'closed') {
@@ -729,77 +710,33 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
     }
   }
 
-  const browser = spawn(chromeBin, [
-    '--headless=new',
-    '--no-sandbox',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP games.example.test 127.0.0.1',
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const browserExited = once(browser, 'exit')
-  t.after(async () => {
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGTERM')
-    await Promise.race([browserExited, delay(2000)])
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
-  })
-
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = ''
-    const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 15_000)
-    browser.stderr.on('data', chunk => {
-      stderr += chunk.toString('utf8')
-      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
-      if (m) {
-        clearTimeout(timer)
-        resolve(m[1])
-      }
-    })
-    browser.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`))
-    })
-  })
-
-  const ws = new WebSocket(wsUrl)
-  await once(ws, 'open')
-  t.after(() => ws.close())
-
-  let msgId = 0
-  const pending = new Map()
   const pageExceptions = []
-  ws.addEventListener('message', ev => {
-    const msg = JSON.parse(String(ev.data))
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id)
-      pending.delete(msg.id)
-      if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`))
-      else resolve(msg.result)
-      return
-    }
-    if (msg.method === 'Runtime.exceptionThrown') {
-      pageExceptions.push(msg.params.exceptionDetails?.text || 'exception')
-    }
+  browser.on(({ method, params }) => {
+    if (method === 'Runtime.exceptionThrown') pageExceptions.push(params.exceptionDetails?.text || 'exception')
   })
 
-  function send(method, params = {}, sessionId = undefined) {
-    const id = ++msgId
-    ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }))
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (pending.delete(id)) reject(new Error(`CDP timeout on ${method}`))
-      }, 15_000)
-      timer.unref?.()
-      pending.set(id, {
-        resolve: val => { clearTimeout(timer); resolve(val) },
-        reject: err => { clearTimeout(timer); reject(err) },
-      })
-    })
+  // Only against hanging: it ends as soon as the condition is true.
+  async function waitFor(predicate, label) {
+    let problem = ''
+    for (const end = performance.now() + 30_000; performance.now() < end; await delay(40)) {
+      try {
+        if (await predicate()) return
+        problem = ''
+      } catch (error) { // Between two pages there is nothing to ask.
+        problem = ` (${error.message})`
+      }
+    }
+    throw new Error(`Timed out waiting for: ${typeof label === 'function' ? label() : label}${problem}`)
   }
+
+  // Each page keeps the last view it was sent. These screens have none, or one that is over.
+  const WITHOUT_VIEW = new Set(['avatar-pick', 'code-entry', 'replaced', 'closed'])
+  const KEEP_VIEW = `window.EventSource = class extends EventSource {
+    constructor(...args) {
+      super(...args)
+      this.addEventListener('state', event => { window.__view = JSON.parse(event.data) })
+    }
+  }`
 
   async function openPage({ width, height, mobile = false, browserContextId: sharedCtx = null }) {
     const ownsCtx = !sharedCtx
@@ -809,6 +746,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
     await send('Page.enable', {}, sessionId)
     await send('Runtime.enable', {}, sessionId)
     await send('Network.enable', {}, sessionId)
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: KEEP_VIEW }, sessionId)
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }, sessionId)
 
     async function evalJs(expression) {
@@ -818,17 +756,24 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
     }
     async function goto(url) {
       await send('Page.navigate', { url }, sessionId)
-      await delay(250)
     }
-    async function waitScreen(expected, timeoutMs = 10_000) {
-      const end = Date.now() + timeoutMs
-      while (Date.now() < end) {
-        const cur = await evalJs(`(document.getElementById('stage') || document.getElementById('app'))?.getAttribute('data-screen')`)
-        if (cur === expected) return cur
-        await delay(80)
-      }
-      const cur = await evalJs(`(document.getElementById('stage') || document.getElementById('app'))?.getAttribute('data-screen')`)
-      throw new Error(`Timed out waiting for screen "${expected}", currently "${cur}"`)
+    // The screen, and drawn from the stage the server is in now: two questions in a row look the same.
+    async function waitScreen(expected) {
+      let seen = null
+      await waitFor(async () => {
+        seen = await evalJs(`({
+          screen: (document.getElementById('stage') || document.getElementById('app'))?.getAttribute('data-screen'),
+          stage: window.__view?.stageNumber,
+        })`)
+        return seen.screen === expected &&
+          (WITHOUT_VIEW.has(expected) || seen.stage === games.hub.getRoom()?.getState().stageNumber)
+      }, () => `screen "${expected}", currently ${JSON.stringify(seen)}`)
+    }
+    // A card takes no tap until its picture is there.
+    async function tapChoice(index) {
+      const card = `document.querySelectorAll('.choice-card')[${index}]`
+      await waitFor(() => evalJs(`Boolean(${card}) && !${card}.disabled && !${card}.hasAttribute('aria-disabled')`), `choice ${index} to take a tap`)
+      await evalJs(`${card}.click()`)
     }
     async function setOffline(offline) {
       await send('Network.emulateNetworkConditions', {
@@ -842,21 +787,14 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
       try { await send('Target.closeTarget', { targetId }) } catch {}
       if (ownsCtx) try { await send('Target.disposeBrowserContext', { browserContextId }) } catch {}
     }
-    return { evalJs, goto, waitScreen, setOffline, close, sessionId, browserContextId }
+    return { evalJs, goto, waitScreen, tapChoice, setOffline, close, sessionId, browserContextId }
   }
 
   const tv = await openPage({ width: 1280, height: 720, mobile: false })
   const p1 = await openPage({ width: 390, height: 844, mobile: true })
   const p2 = await openPage({ width: 390, height: 844, mobile: true })
 
-  async function waitFor(predicate, label, timeoutMs = 8000) {
-    const end = Date.now() + timeoutMs
-    while (Date.now() < end) {
-      if (await predicate()) return
-      await delay(80)
-    }
-    throw new Error(`Timed out waiting for: ${label}`)
-  }
+  const player = n => games.hub.getRoom().getState().players[n]
 
   // 1. Open big screen and join two phones via real HTTPS scan link
   await tv.goto(`${games.partyOrigin}/`)
@@ -897,7 +835,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.waitScreen('avatar-pick')
   await p2.evalJs(`document.querySelectorAll('.avatar-tile:not(:disabled)')[0].click()`)
   await p2.waitScreen('lobby')
-  await delay(250)
+  await waitFor(() => p1.evalJs(`window.__view.players.length === 2`), 'Phone 1 has heard of Phone 2')
 
   const namePreserved = await p1.evalJs(`(() => {
     const inp = document.querySelector('.name-input')
@@ -911,7 +849,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.deepEqual(namePreserved, { sameNode: true, focused: true, value: 'Lina', caret: 2 })
   // Save the name
   await p1.evalJs(`document.querySelector('.name-form button[type="submit"]').click()`)
-  await delay(200)
+  await waitFor(() => player(0).name === 'Lina', 'the name on the server')
 
   // 2. Game 1: Picture Match-Up from lobby to results
   await p1.evalJs(`document.querySelector('.kids-hero-btn').click()`)
@@ -925,8 +863,8 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   const q1Answer = games.hub.getRoom().getState().game.question.answerIndex
   const q1Wrong = (q1Answer + 1) % 4
   await p1.evalJs(`window.__choiceBtns = Array.from(document.querySelectorAll('.choice-card'))`)
-  await p1.evalJs(`document.querySelectorAll('.choice-card')[${q1Wrong}].click()`)
-  await delay(200)
+  await p1.tapChoice(q1Wrong)
+  await waitFor(() => p1.evalJs(`window.__view.fadedChoices?.length === 1`), 'the wrong choice to be faded')
   const sameButtons = await p1.evalJs(`(() => {
     const now = Array.from(document.querySelectorAll('.choice-card'))
     return now.length === 4 && now.every((b, i) => b === window.__choiceBtns[i])
@@ -934,26 +872,28 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.equal(sameButtons, true, 'choice buttons must update in place while on the same question')
 
   // Phone 1 answers Q1 right
-  await p1.evalJs(`document.querySelectorAll('.choice-card')[${q1Answer}].click()`)
-  await delay(150)
+  await p1.tapChoice(q1Answer)
+  await waitFor(() => games.hub.getRoom().getState().game.question.responses[player(0).id].finished, 'Phone 1 to have answered')
 
   // Item 7a: Phone 2 cut off for 8 s (past server's 6 s silence cutoff!) and back!
   await p2.setOffline(true)
-  await delay(8000)
-  assert.equal(games.hub.getRoom().getState().players[1].connected, false, 'server must disconnect silent phone after 6 s')
+  runClock()
+  const cutOffAt = nowFn()
+  await clockReaches(cutOffAt + 8000)
+  assert.equal(player(1).connected, false, 'server must disconnect silent phone after 6 s')
+  assert.ok(player(1).disconnectedAt - cutOffAt <= 8000)
   await p2.setOffline(false)
   // Phone 2 must reconnect cleanly, NEVER showing "Playing in another tab"
-  await waitFor(
-    () => games.hub.getRoom().getState().players[1].connected === true,
-    'Phone 2 reconnected after 8 s cutoff',
-    8000,
-  )
-  await p2.waitScreen('match-question', 5000)
+  const backAt = nowFn()
+  await waitFor(() => player(1).connected === true, 'Phone 2 reconnected after 8 s cutoff')
+  stopClock()
+  assert.ok(nowFn() - backAt < 8000, 'Phone 2 back within 8 s after the cutoff')
+  await p2.waitScreen('match-question')
   assert.notEqual(await p2.evalJs(`document.getElementById('app').getAttribute('data-screen')`), 'replaced')
-  assert.equal(await p2.evalJs(`document.getElementById('reconnect-bar').hidden`), true)
+  await waitFor(() => p2.evalJs(`document.getElementById('reconnect-bar').hidden`), 'Phone 2 without "Reconnecting"')
 
   // Phone 2 answers Q1 right -> moves to reveal!
-  await p2.evalJs(`document.querySelectorAll('.choice-card')[${q1Answer}].click()`)
+  await p2.tapChoice(q1Answer)
   await p1.waitScreen('match-reveal')
   await p2.waitScreen('match-reveal')
   await tv.waitScreen('match-reveal')
@@ -962,13 +902,15 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   for (let q = 2; q <= 8; q++) {
     fastForwardAlive(4050) // reveal -> get-ready
     await p1.waitScreen('match-get-ready')
+    await p2.waitScreen('match-get-ready')
     fastForwardAlive(3050) // get-ready -> question
     await p1.waitScreen('match-question')
     await p2.waitScreen('match-question')
     const ans = games.hub.getRoom().getState().game.question.answerIndex
-    await p1.evalJs(`document.querySelectorAll('.choice-card')[${ans}].click()`)
-    await p2.evalJs(`document.querySelectorAll('.choice-card')[${ans}].click()`)
+    await p1.tapChoice(ans)
+    await p2.tapChoice(ans)
     await p1.waitScreen('match-reveal')
+    await p2.waitScreen('match-reveal')
   }
   fastForwardAlive(4050) // Q8 reveal -> results!
   await tv.waitScreen('results')
@@ -983,20 +925,22 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
     document.dispatchEvent(new Event('visibilitychange'))
   })()`)
   await p2.setOffline(true)
-  await delay(17_500)
-  assert.equal(games.hub.getRoom().getState().players[1].away, true, 'Phone 2 should be marked away after 6s + 10s')
-  await delay(2500) // full 20 s locked!
+  runClock()
+  const lockedAt = nowFn()
+  await clockReaches(lockedAt + 17_500)
+  assert.equal(player(1).away, true, 'Phone 2 should be marked away after 6s + 10s')
+  assert.ok(player(1).awayAt - lockedAt <= 17_500)
+  await clockReaches(lockedAt + 20_000) // full 20 s locked!
   await p2.setOffline(false)
   await p2.evalJs(`(() => {
     delete document.hidden
     document.dispatchEvent(new Event('visibilitychange'))
   })()`)
-  await waitFor(
-    () => games.hub.getRoom().getState().players[1].away === false && games.hub.getRoom().getState().players[1].connected === true,
-    'Phone 2 back from 20 s lock',
-    8000,
-  )
-  await p2.waitScreen('results', 5000)
+  const unlockedAt = nowFn()
+  await waitFor(() => player(1).away === false && player(1).connected === true, 'Phone 2 back from 20 s lock')
+  stopClock()
+  assert.ok(nowFn() - unlockedAt < 8000, 'Phone 2 back within 8 s after the lock')
+  await p2.waitScreen('results')
   assert.equal(games.hub.getRoom().getState().players[1].score, p2ScoreBeforeLock, 'Phone 2 kept its score')
 
   // Item 12: Results replay button says "Play again"
@@ -1011,7 +955,6 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await waitFor(
     async () => /Could not connect to the TV\./.test(await p3.evalJs(`document.body.textContent`)),
     'Phone 3 initial /api/session failure banner',
-    5000,
   )
   await send('Network.setBlockedURLs', { urls: [] }, p3.sessionId)
   await p3.evalJs(`(() => {
@@ -1020,26 +963,25 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.form.requestSubmit()
   })()`)
-  await p3.waitScreen('avatar-pick', 8000)
+  await p3.waitScreen('avatar-pick')
   await p3.evalJs(`document.querySelector('.avatar-tile:not(:disabled)').click()`)
-  await p3.waitScreen('results', 8000)
+  await p3.waitScreen('results')
   await waitFor(
     async () => /Joined for the next round/.test(await tv.evalJs(`document.body.textContent`)),
     'TV results lists newcomer under standings',
-    5000,
   )
   assert.ok((await tv.evalJs(`document.querySelectorAll('.newcomer-chip').length`)) === 1, 'one newcomer chip shown')
   // Phone 3 leaves so Game 2 stays 2-player
   await p3.evalJs(`document.querySelector('[aria-label="Leave game"]').click()`)
-  await delay(80)
   await p3.evalJs(`document.getElementById('confirm-ok').click()`)
-  await p3.waitScreen('code-entry', 5000)
+  await p3.waitScreen('code-entry')
+  await waitFor(() => games.hub.getRoom().getState().players.length === 2, 'Phone 3 to have left')
 
   // 3. Game 2: Draw and Guess from results to results, including RELOAD WHILE DRAWING!
   await p1.evalJs(`document.querySelector('.results-another-btn').click()`)
-  await delay(100)
+  await waitFor(() => p1.evalJs(`Boolean(document.querySelector('.results-wall-slot [data-game-id="draw"]'))`), 'the choosing wall')
   await p1.evalJs(`document.querySelector('.results-wall-slot [data-game-id="draw"]').click()`)
-  await delay(100)
+  await waitFor(() => p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-label')?.textContent === 'Play Draw and Guess'`), 'Draw and Guess chosen')
   await p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-btn').click()`)
   await tv.waitScreen('draw-ready')
   await p1.waitScreen('draw-drawer-ready')
@@ -1078,15 +1020,18 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
       pointerId: 1, clientX: r.left + 0.8 * r.width, clientY: r.top + 0.2 * r.height, bubbles: true,
     }))
   })()`)
-  await delay(300)
-  assert.ok(games.hub.getRoom().getState().game.turn.drawing.pointCount >= 3, 'TV received live drawing batch')
+  await waitFor(() => games.hub.getRoom().getState().game.turn.drawing.pointCount >= 3, 'TV received live drawing batch')
 
   // Reload Phone 1 WHILE DRAWING!
+  await p1.evalJs('window.__oldPage = true')
   await send('Page.reload', {}, p1.sessionId)
-  await p1.waitScreen('draw-drawer-canvas', 10_000)
-  await delay(250)
-  const reloadNotice = await p1.evalJs(`document.getElementById('drawer-notice')?.textContent`)
-  assert.equal(reloadNotice, 'Your drawing is still on the TV. Keep going, or tap Clear.')
+  await waitFor(() => p1.evalJs('!window.__oldPage'), 'the page to be new')
+  await p1.waitScreen('draw-drawer-canvas')
+  let reloadNotice = null
+  await waitFor(async () => {
+    reloadNotice = await p1.evalJs(`document.getElementById('drawer-notice')?.textContent`)
+    return reloadNotice === 'Your drawing is still on the TV. Keep going, or tap Clear.'
+  }, () => `the notice after a reload, not ${JSON.stringify(reloadNotice)}`)
 
   // Drawer keeps drawing after reload (syncing expectedSeq!) -> more points arrive on TV!
   const ptsBefore = games.hub.getRoom().getState().game.turn.drawing.pointCount
@@ -1099,14 +1044,13 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
     await new Promise(res => setTimeout(res, 25))
     c.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, clientX: r.left + 0.7 * r.width, clientY: r.top + 0.7 * r.height, bubbles: true }))
   })()`)
-  await delay(300)
-  assert.ok(games.hub.getRoom().getState().game.turn.drawing.pointCount > ptsBefore, 'drawing continues cleanly after reload')
+  await waitFor(() => games.hub.getRoom().getState().game.turn.drawing.pointCount > ptsBefore, 'drawing continues cleanly after reload')
 
   // Advance to draw-guess -> Phone 2 guesses right!
   fastForwardAlive(5050)
   await p2.waitScreen('draw-guesser-guess')
   const d1Ans = games.hub.getRoom().getState().game.turn.answerIndex
-  await p2.evalJs(`document.querySelectorAll('.choice-card')[${d1Ans}].click()`)
+  await p2.tapChoice(d1Ans)
   await tv.waitScreen('draw-reveal')
 
   // Turn 2: Phone 2 draws, Phone 1 guesses -> also test Item 4 (Skip confirm closes when stage changes)!
@@ -1122,7 +1066,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p1.waitScreen('draw-guesser-guess')
   assert.equal(await p1.evalJs(`document.getElementById('confirm-dialog').hidden`), true, 'Skip confirm closes when stage changes')
   const d2Ans = games.hub.getRoom().getState().game.turn.answerIndex
-  await p1.evalJs(`document.querySelectorAll('.choice-card')[${d2Ans}].click()`)
+  await p1.tapChoice(d2Ans)
   await tv.waitScreen('draw-reveal')
   fastForwardAlive(6050)
   await tv.waitScreen('results')
@@ -1133,19 +1077,18 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   // while Phone 1 stays online, then recovers within a few seconds when Wi-Fi returns!
   const p2ScoreBeforeOutage = games.hub.getRoom().getState().players[1].score
   await p2.setOffline(true)
-  await delay(60_500)
-  assert.equal(games.hub.getRoom().getState().players[1].away, true, 'Phone 2 marked away during 60 s outage')
+  runClock()
+  const outageAt = nowFn()
+  await clockReaches(outageAt + 60_500)
+  assert.equal(player(1).away, true, 'Phone 2 marked away during 60 s outage')
   assert.equal(await p2.evalJs(`document.getElementById('reconnect-bar').hidden`), false, 'Phone 2 shows Reconnecting during outage')
   await p2.setOffline(false)
-  const recoverStart = Date.now()
-  await waitFor(
-    () => games.hub.getRoom().getState().players[1].away === false && games.hub.getRoom().getState().players[1].connected === true,
-    'Phone 2 recovers promptly after 60 s outage',
-    6000,
-  )
-  assert.ok(Date.now() - recoverStart < 6000, 'Phone 2 back within a few seconds after 60 s outage')
-  await p2.waitScreen('results', 5000)
-  assert.equal(await p2.evalJs(`document.getElementById('reconnect-bar').hidden`), true)
+  const wifiBackAt = nowFn()
+  await waitFor(() => player(1).away === false && player(1).connected === true, 'Phone 2 recovers promptly after 60 s outage')
+  stopClock()
+  assert.ok(nowFn() - wifiBackAt < 6000, 'Phone 2 back within a few seconds after 60 s outage')
+  await p2.waitScreen('results')
+  await waitFor(() => p2.evalJs(`document.getElementById('reconnect-bar').hidden`), 'Phone 2 without "Reconnecting"')
   assert.equal(games.hub.getRoom().getState().players[1].score, p2ScoreBeforeOutage, 'Phone 2 kept its score after 60 s outage')
 
   // 4. Second tab takeover in Phone 2's same browser context -> "Playing in another tab." + "Play here"
@@ -1161,8 +1104,8 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   // Item 8: Second big screen sends `replaced` to the first, which stops retrying and shows the message.
   const tv2 = await openPage({ width: 1280, height: 720 })
   await tv2.goto(`${games.partyOrigin}/`)
-  await tv2.waitScreen('results', 8000)
-  await tv.waitScreen('replaced', 5000)
+  await tv2.waitScreen('results')
+  await tv.waitScreen('replaced')
   assert.match(await tv.evalJs(`document.body.textContent`), /This game is open in another window\./)
   assert.equal(await tv.evalJs(`document.getElementById('end-game-btn').hidden`), true)
   await delay(1500)
@@ -1178,13 +1121,13 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.match(await p1.evalJs(`document.body.textContent`), /Join the next game/)
 
   // Wait for party server to open the next room (restartDelayMs: 250)
-  await tv2.waitScreen('lobby', 5000)
+  await tv2.waitScreen('lobby')
   const code2 = games.hub.getRoom().getState().code
   assert.ok(code2 && code2.length === 4)
 
   // Simulate iPhone QR scan reopening the same tab with only `#CODE2` changed!
   await p1.evalJs(`location.hash = '#' + ${JSON.stringify(code2)}`)
-  await p1.waitScreen('avatar-pick', 5000)
+  await p1.waitScreen('avatar-pick')
 
   // Also test "Join the next game" button on Phone 2's "Game over" screen!
   await p2.waitScreen('closed')
@@ -1192,6 +1135,15 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.waitScreen('code-entry')
 
   // Item 10: hitting rate limit (10/min on /api/room) shows "Wait a moment, then try again."
+  await p2.evalJs(`(() => {
+    const realFetch = fetch
+    window.__answers = 0
+    window.fetch = async (url, more) => {
+      const res = await realFetch(url, more)
+      if (url === '/api/room') window.__answers++
+      return res
+    }
+  })()`)
   for (let i = 0; i < 11; i++) {
     await p2.evalJs(`(() => {
       const input = document.querySelector('.code-input')
@@ -1200,12 +1152,11 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
       input.dispatchEvent(new Event('input', { bubbles: true }))
       input.form.requestSubmit()
     })()`)
-    await delay(50)
+    await waitFor(() => p2.evalJs(`window.__answers > ${i}`), `the answer to code ${i + 1}`)
   }
   await waitFor(
     async () => /Wait a moment, then try again\./.test(await p2.evalJs(`document.body.textContent`)),
     'rate limit shows Wait a moment, then try again.',
-    5000,
   )
 
   assert.deepEqual(pageExceptions, [], `Unexpected page exceptions: ${pageExceptions.join('; ')}`)

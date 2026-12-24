@@ -34,6 +34,8 @@
     'avatar-12': 'Whale'
   }
 
+  var PANEL_AGAIN_MS = 2000
+
   var GAME_GROUPS = [
     { id: 'little', label: 'Little kids' },
     { id: 'everyone', label: 'Everyone' },
@@ -353,6 +355,7 @@
 
   function resultsWinnerLine(view) {
     var standings = (view && Array.isArray(view.standings)) ? view.standings : []
+    var hasPoints = !standings.some(function (entry) { return entry.score === null })
     var winners = []
     var i
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
@@ -361,6 +364,13 @@
           if (standings[i].id === view.moment.ids[m]) winners.push(standings[i])
         }
       }
+    }
+    if (!hasPoints) {
+      var noPointsReason = ''
+      if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
+        noPointsReason = view.moment.text
+      }
+      return { title: 'Results', reason: noPointsReason, winners: winners }
     }
     if (winners.length === 0) {
       for (i = 0; i < standings.length; i++) {
@@ -1091,20 +1101,31 @@
       if (!loadingPanels[id]) {
         loadingPanels[id] = new Promise(function (resolve, reject) {
           var css = document.createElement('link')
+          var script = document.createElement('script')
+          var waiting = 2
+          var failed = false
+          // Once, whichever file it was: both go, and the next try asks for both again.
+          function fail(why) {
+            if (failed) return
+            failed = true
+            loadingPanels[id] = null
+            document.head.removeChild(css)
+            document.head.removeChild(script)
+            reject(new Error(why))
+          }
+          function loaded() {
+            if (--waiting > 0 || failed) return
+            if (gamePanels[id]) resolve(gamePanels[id])
+            else fail('screen.js did not add ' + id)
+          }
           css.rel = 'stylesheet'
           css.href = '/games/' + id + '/screen.css'
-          document.head.appendChild(css)
-          var script = document.createElement('script')
+          css.onload = loaded
+          css.onerror = function () { fail('screen.css did not load') }
           script.src = '/games/' + id + '/screen.js'
-          script.onload = function () {
-            if (gamePanels[id]) resolve(gamePanels[id])
-            else reject(new Error('screen.js did not add ' + id))
-          }
-          script.onerror = function () {
-            loadingPanels[id] = null
-            css.parentNode.removeChild(css)
-            reject(new Error('screen.js did not load'))
-          }
+          script.onload = loaded
+          script.onerror = function () { fail('screen.js did not load') }
+          document.head.appendChild(css)
           document.head.appendChild(script)
         })
       }
@@ -1113,6 +1134,10 @@
 
     var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
       load: loadPanel,
+      // Without a reload: a new page couldn't sign in again.
+      again: function () {
+        return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })
+      },
       makeCtx: function (id) {
         return {
           el: el,
@@ -1342,7 +1367,7 @@
 
         card.appendChild(makeArtImg(p.avatar, 'strip-avatar', avatarLabel(p.avatar)))
         card.appendChild(el('div', 'strip-name', playerDisplayName(p)))
-        card.appendChild(el('div', 'strip-score', String(p.score || 0)))
+        if (p.score !== null) card.appendChild(el('div', 'strip-score', String(p.score || 0)))
         if (p.away) {
           card.appendChild(el('div', 'strip-away', 'Away'))
         }
@@ -2378,6 +2403,7 @@
 
       mountedResults = {
         layout: layout,
+        main: main,
         winnerAvatars: winnerAvatars,
         winnerTitle: winnerTitle,
         winnerReason: winnerReason,
@@ -2401,7 +2427,11 @@
       var view = currentView
       var full = isRoomFull(view)
       var setup = normalizeTvSetup(view)
+      var standings = view.standings || []
+      // A game without points sends null for every score, and nobody has a place.
+      var hasPoints = !standings.some(function (entry) { return entry.score === null })
 
+      shell.main.setAttribute('aria-label', hasPoints ? 'Final scores' : 'Results')
       shell.layout.className = full ? 'results-layout is-full' : 'results-layout'
       shell.qrPanel.hidden = full
       if (!full) {
@@ -2426,7 +2456,6 @@
       shell.noteEl.textContent = view.endMessage || ''
       shell.noteEl.hidden = !view.endMessage
 
-      var standings = view.standings || []
       var twoCol = standings.length > 4
       shell.list.className = twoCol ? 'standings-list is-two-col' : 'standings-list'
       clearNode(shell.list)
@@ -2439,19 +2468,22 @@
         for (var i = 0; i < standings.length; i++) {
           var entry = standings[i]
           var cls = 'standing-row'
-          if (entry.place === 1) cls += ' is-first'
+          if (hasPoints && entry.place === 1) cls += ' is-first'
           if (twoCol) cls += ' is-compact'
           var row = el('div', cls)
 
-          row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
+          if (hasPoints) row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
           row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
           if (entry.isHost) {
             var cr = el('span', 'standing-crown')
             cr.appendChild(makeCrownSvg())
             row.appendChild(cr)
           }
-          row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-          row.appendChild(el('div', 'standing-score', entry.note || String(entry.score || 0)))
+          var who = el('div', 'standing-who')
+          who.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
+          if (entry.note) who.appendChild(el('div', 'standing-note', entry.note))
+          row.appendChild(who)
+          if (hasPoints) row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
           shell.list.appendChild(row)
         }
       }

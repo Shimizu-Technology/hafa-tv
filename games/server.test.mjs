@@ -7,7 +7,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -15,7 +14,7 @@ import {
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createConnection } from 'node:net'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -26,7 +25,9 @@ import { startControl } from '../control/server.mjs'
 import { adminCommand } from '../control/socket.mjs'
 import { loadContent } from './content.mjs'
 import { COOKIE_NAME, GAME_SECURITY_HEADERS } from './http.mjs'
+import { SAMPLES_DIR } from './modules.mjs'
 import { startGames } from './server.mjs'
+import { openBrowser } from './test-browser.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 const exec = promisify(execFile)
@@ -402,6 +403,88 @@ test('party mode auto-restarts with a new room code after close and sends new ro
   assert.equal(lastState.status, 'lobby')
   assert.equal(lastState.code, secondRoom.code)
   assert.equal(lastState.setup.chosen, 'match', 'a new party room starts at the defaults')
+})
+
+test("the log says where a game's rules broke, never what the error said", async t => {
+  const top = join(root, 'broken-game')
+  cpSync(SAMPLES_DIR, join(top, 'games'), { recursive: true })
+  cpSync(fileURLToPath(new URL('./rounds.mjs', import.meta.url)), join(top, 'rounds.mjs'))
+  cpSync(fileURLToPath(new URL('./packs.mjs', import.meta.url)), join(top, 'packs.mjs'))
+  const rules = join(top, 'games/sample-secret/rules.mjs')
+  const source = readFileSync(rules, 'utf8')
+  const broken = source.replace('export function act(state, {', "export function act(state, more) { throw new Error(more.action.text) }\nfunction unused(state, {")
+  assert.notEqual(broken, source)
+  writeFileSync(rules, broken)
+  const line = broken.slice(0, broken.indexOf('throw new Error(more')).split('\n').length
+
+  const log = []
+  const games = await startGames(baseConfig(), {
+    publicDir, screenDir, moduleDirs: [join(top, 'games')], report: event => log.push(event),
+    allowedPeer: peer => peer === '127.0.0.1', watchIntervalMs: 0,
+  })
+  t.after(() => games.close())
+  const { code } = games.hub.getRoom().getState()
+  for (const n of [1, 2, 3]) {
+    assert.ok(games.hub.dispatch({ type: 'join', code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
+  }
+  assert.ok(games.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+  const { stageNumber: stage } = games.hub.getRoom().getState()
+  games.hub.dispatch({ type: 'act', tokenHash: 't1', stage, action: 'write', fields: { text: 'typed by a guest' } })
+  assert.equal(games.hub.getRoom().getState().lastResult.endReason, 'problem')
+  assert.deepEqual(log.filter(event => event.startsWith('gamesModule')), [`gamesModuleProblem:sample-secret:rules.mjs:${line}`])
+  assert.doesNotMatch(log.join(), /typed/)
+})
+
+test('party mode: what a game has asked is not asked again in the next room, for 12 hours', async t => {
+  const log = []
+  let ahead = 0
+  const games = await startGames(baseConfig(), {
+    publicDir, screenDir, moduleDirs: [SAMPLES_DIR], report: event => log.push(event), now: () => performance.now() + ahead,
+    allowedPeer: peer => peer === '127.0.0.1', watchIntervalMs: 0, restartDelayMs: 20, random: mulberry32(3),
+  })
+  t.after(() => games.close())
+  const screen = openPartySSE(games.partyPort)
+  t.after(() => screen.close())
+  await screen.ready
+  const rooms = () => screen.events.filter(e => e.event === 'room').length
+  const state = () => games.hub.getRoom().getState()
+  const used = () => state().used['sample-secret']?.ids ?? []
+  function start() {
+    for (const n of [1, 2, 3]) {
+      assert.ok(games.hub.dispatch({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
+    }
+    assert.ok(games.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+    return state().game.state.words
+  }
+  async function endGame() {
+    const before = rooms()
+    assert.equal((await partyPost(games.partyPort, '/key', { key: 'end' })).status, 200)
+    await screen.waitFor(() => rooms() > before)
+  }
+  await screen.waitFor(() => rooms() === 1)
+
+  // Ended in the first of two rounds: only that word was shown.
+  const [shown, notShown] = start()
+  await endGame()
+  assert.deepEqual(used(), [shown])
+  const second = start()
+  assert.equal(second.includes(shown), false)
+  assert.deepEqual(used(), [shown, second[0]])
+  await endGame()
+
+  // The clock jumps, so the idle room closes and a new one opens.
+  const before = rooms()
+  ahead = 12 * 60 * 60_000
+  games.hub.tick()
+  await screen.waitFor(() => rooms() > before)
+  const [first] = start()
+  assert.deepEqual(used(), [first])
+
+  const views = JSON.stringify(screen.events)
+  for (const word of [shown, notShown, ...second, first]) {
+    assert.equal(views.includes(word), false)
+    assert.equal(log.join().includes(word), false)
+  }
 })
 
 test('8 simulated phones play both Picture Match-Up and Draw and Guess to results over real HTTPS with zero answer leaks', async t => {
@@ -905,37 +988,12 @@ test('walls: player and control cookies on each other routes are rejected', asyn
   assert.equal((await controlClient.send('/api/invites', { method: 'POST', cookie: playerCookie, body: { role: 'owner' } })).status, 403)
 })
 
-function findChromium() {
-  const cacheDirs = [
-    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
-    join(homedir(), '.cache', 'ms-playwright'),
-  ]
-  for (const dir of cacheDirs) {
-    if (!existsSync(dir)) continue
-    const entries = readdirSync(dir).filter(n => n.startsWith('chromium_headless_shell-') || n.startsWith('chromium-')).sort().reverse()
-    for (const entry of entries) {
-      const candidates = [
-        join(dir, entry, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-        join(dir, entry, 'chrome-linux', 'chrome'),
-      ]
-      for (const c of candidates) {
-        if (existsSync(c)) return c
-      }
-    }
-  }
-  for (const bin of ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']) {
-    if (existsSync(bin)) return bin
-  }
-  return null
-}
-
-test('real browser signed in to control page sends no control cookie to games host and cannot read or change control host', { timeout: 25_000 }, async t => {
-  const chromium = findChromium()
-  if (!chromium) {
-    t.skip('Chromium binary not available in this environment')
+test('real browser signed in to control page sends no control cookie to games host and cannot read or change control host', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t, {
+    args: ['--ignore-certificate-errors', '--host-resolver-rules=MAP control.example.test 127.0.0.1, MAP games.example.test 127.0.0.1'],
+  })
+  if (!browser) {
+    t.skip('no Chrome here')
     return
   }
 
@@ -970,89 +1028,22 @@ test('real browser signed in to control page sends no control cookie to games ho
   // Intercept guest requests at the HTTP layer via a small wrapper or inspect via cookies on a separate listener?
   // Better: attach a tiny passive listener on the games guest request? Actually we can inspect via a
   // probe on gamesPublic + verifying document.cookie and CDP Network.getAllCookies!
-  const userDataDir = join(root, `chrome-profile-${++fixtureSeq}`)
-  mkdirSync(userDataDir)
-  const browser = spawn(chromium, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP control.example.test 127.0.0.1, MAP games.example.test 127.0.0.1',
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const browserExited = once(browser, 'exit')
-  t.after(async () => {
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
-    await browserExited
-  })
-
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = ''
-    const timer = setTimeout(() => reject(new Error(`Chromium startup timeout: ${stderr}`)), 10_000)
-    browser.stderr.on('data', chunk => {
-      stderr += chunk.toString('utf8')
-      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
-      if (match) {
-        clearTimeout(timer)
-        resolve(match[1])
-      }
-    })
-    browser.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`Chromium exited early (${code}): ${stderr}`))
-    })
-  })
-
-  const debugPort = new URL(wsUrl).port
-  const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`)
-  const targets = await targetsRes.json()
-  const pageTarget = targets.find(entry => entry.type === 'page')
-  assert.ok(pageTarget?.webSocketDebuggerUrl)
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
-  await once(ws, 'open')
-  t.after(() => ws.close())
-
-  let msgId = 0
-  const pending = new Map()
   const networkRequests = []
-  ws.addEventListener('message', event => {
-    const msg = JSON.parse(String(event.data))
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id)
-      pending.delete(msg.id)
-      if (msg.error) reject(new Error(msg.error.message))
-      else resolve(msg.result)
-    } else if (msg.method === 'Network.requestWillBeSentExtraInfo') {
-      networkRequests.push(msg.params)
-    }
+  browser.on(({ method, params }) => {
+    if (method === 'Network.requestWillBeSentExtraInfo') networkRequests.push(params)
   })
-
-  function cdp(method, params = {}) {
-    const id = ++msgId
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject })
-      ws.send(JSON.stringify({ id, method, params }))
-    })
-  }
-
-  async function evaluate(expression) {
-    const res = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-    if (res.exceptionDetails) throw new Error(res.exceptionDetails.text)
-    return res.result.value
-  }
-
-  await cdp('Page.enable')
-  await cdp('Network.enable')
-  await cdp('Runtime.enable')
+  const page = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
+  const evaluate = page.run
+  await page.send('Network.enable')
 
   // 1. Navigate to control host and sign in as an approved owner inside the real browser.
   const invite = await adminCommand(control.socket, ['first-owner'])
   const secret = new URL(invite.data.link).hash.slice(1)
-  await cdp('Page.navigate', { url: `${control.origin}/` })
-  await delay(400)
+  const open = async origin => {
+    await page.send('Page.navigate', { url: `${origin}/` })
+    await page.until(`location.origin === '${origin}' && document.readyState === 'complete'`)
+  }
+  await open(control.origin)
   const joinCode = await evaluate(`(async () => {
     await fetch('/api/join-cookie', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const r = await fetch('/api/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: ${JSON.stringify(secret)}, name: 'Browser owner' }) });
@@ -1071,8 +1062,7 @@ test('real browser signed in to control page sends no control cookie to games ho
 
   // 2. Navigate to games host in the SAME browser context (same-site sibling host: *.example.test).
   networkRequests.length = 0
-  await cdp('Page.navigate', { url: `${games.origin}/` })
-  await delay(400)
+  await open(games.origin)
   const gameResult = await evaluate(`(async () => {
     const s = await fetch('/api/session', { method: 'POST' });
     const session = await s.json();
@@ -1118,8 +1108,7 @@ test('real browser signed in to control page sends no control cookie to games ho
   assert.ok(seenGameCookies.length > 0, 'expected to inspect requests to games.example.test')
 
   // Verify zero invites were created on the control server by the game script!
-  await cdp('Page.navigate', { url: `${control.origin}/` })
-  await delay(300)
+  await open(control.origin)
   const afterOverview = await evaluate(`(async () => (await fetch('/api/devices')).json())()`)
   assert.equal(afterOverview.invites.length, 0)
   assert.equal(afterOverview.devices.length, 1)

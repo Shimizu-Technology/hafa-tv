@@ -266,12 +266,17 @@
 
   function resultsWinnerLine(view) {
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
+    const hasPoints = !standings.some(entry => entry.score === null)
     const winners = []
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
       for (const id of view.moment.ids) {
         const found = standings.find(s => s.id === id)
         if (found) winners.push(found)
       }
+    }
+    if (!hasPoints) {
+      const reason = (view && view.moment && typeof view.moment.text === 'string') ? view.moment.text : ''
+      return { title: 'Results', reason, winners }
     }
     if (winners.length === 0) {
       for (const s of standings) {
@@ -1071,6 +1076,23 @@
     return res
   }
 
+  // Every picture is on the phone before a question needs it. What failed is asked for again with the next view.
+  let artAsked = false
+  async function keepArt() {
+    if (artAsked) return
+    artAsked = true
+    try {
+      const keys = await fetch('/art/list.json').then(res => res.json())
+      for (const key of keys) {
+        await new Promise((done, fail) => {
+          const img = makeArtImg(key, '')
+          img.onload = done
+          img.onerror = fail
+        })
+      }
+    } catch { artAsked = false }
+  }
+
   // --- New games: their own panel inside this page (panel-host.js) ---
   // One tap at a time, and the same tap again when the answer got lost: the server counts it once.
   let lastAct = Promise.resolve()
@@ -1084,6 +1106,34 @@
     return lastAct
   }
 
+  const pause = ms => new Promise(done => setTimeout(done, ms))
+  let panelRefusals = 0 // In a row, with the file there.
+  // Remembers over the reload that it was tried. False when it was already, or can't be remembered.
+  function markReload(id, on) {
+    try {
+      const key = 'panel-reload-' + id
+      const fresh = sessionStorage.getItem(key) === null
+      if (on) sessionStorage.setItem(key, '1')
+      else sessionStorage.removeItem(key)
+      return fresh
+    } catch { return false }
+  }
+
+  // Wi-Fi went while a panel loaded: wait until its file can be had, then load it again. Safari goes on
+  // refusing a file that another one imports until the page is new, so then the page reloads once.
+  async function panelAgain(id, wanted) {
+    for (let tries = panelRefusals; wanted(); tries++) {
+      await pause(reconnectDelay(tries))
+      const there = await Promise.race([
+        fetch('/games/' + id + '/phone.js').then(res => res.ok, () => false),
+        pause(REQUEST_TIMEOUT_MS).then(() => false),
+      ])
+      if (there) break
+    }
+    if (!wanted() || ++panelRefusals < 2) return
+    if (markReload(id, true)) location.reload()
+  }
+
   const panels = new Map()
   function loadPanel(id) {
     if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
@@ -1091,9 +1141,17 @@
       const css = document.createElement('link')
       css.rel = 'stylesheet'
       css.href = '/games/' + id + '/phone.css'
-      const styled = new Promise(done => { css.onload = css.onerror = done })
+      const styled = new Promise((done, fail) => {
+        css.onload = done
+        css.onerror = () => fail(new Error('phone.css did not load'))
+      })
       document.head.appendChild(css)
-      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => file.default)
+      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => {
+        if (!file.default) throw new Error('phone.js has no default export')
+        panelRefusals = 0
+        markReload(id, false)
+        return file.default
+      })
       ready.catch(() => {
         panels.delete(id)
         css.remove()
@@ -1131,6 +1189,7 @@
 
   const panelHost = root.HafaPanels.createPanelHost({
     load: loadPanel,
+    again: panelAgain,
     makeCtx: makePanelCtx,
     problem() {
       const card = el('section', 'center-card')
@@ -1467,6 +1526,7 @@
       }
     }
 
+    keepArt()
     // The chosen game's files are ready before it starts.
     const chosen = nextView.setup && nextView.setup.game
     if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
@@ -1662,7 +1722,7 @@
     if (you.isHost) nameRow.appendChild(makeCrownSvg())
     nameRow.appendChild(el('span', '', you.name || avatarLabel(you.avatar)))
     txt.appendChild(nameRow)
-    if (you.score > 0 || view.status === 'results') {
+    if (you.score > 0 || (view.status === 'results' && you.score !== null)) {
       txt.appendChild(el('div', 'player-bar-sub', String(you.score || 0) + ' pts'))
     }
     me.appendChild(txt)
@@ -2017,7 +2077,12 @@
 
     const payload = { type: 'start-game', game: targetGame.id, stage: capturedStage }
     if (OLDER_GAMES.includes(targetGame.id)) {
-      const explicitPack = packOverride || (targetGame.id === 'match' ? state.localPackId : null)
+      let explicitPack = packOverride || (targetGame.id === 'match' ? state.localPackId : null)
+      if (!explicitPack && targetGame.id === 'match' && setup.v !== 2) {
+        const packs = view.packs || []
+        const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
+        if (kidsPack) explicitPack = kidsPack.id
+      }
       if (explicitPack) payload.packId = explicitPack
     }
 
@@ -2760,8 +2825,19 @@
         const choiceLabel = choice.word || artLabel(choice.key)
         const btn = el('button', 'choice-card')
         btn.type = 'button'
+        const item = { btn, idx, choiceLabel, badge: null, blank: Boolean(choice.key) }
         if (choice.key) {
-          btn.appendChild(makeArtImg(choice.key, ''))
+          // Nobody answers with a picture they can't see. One that failed is asked for again.
+          const img = makeArtImg(choice.key, '')
+          img.addEventListener('load', () => {
+            item.blank = false
+            btn.removeAttribute('aria-disabled')
+          })
+          img.addEventListener('error', () => setTimeout(() => {
+            if (btn.isConnected) img.src = safeArtSrc(choice.key)
+          }, 1000))
+          btn.setAttribute('aria-disabled', 'true')
+          btn.appendChild(img)
         } else if (choice.word) {
           btn.appendChild(el('span', 'choice-word', choice.word))
         }
@@ -2771,11 +2847,12 @@
         btn.appendChild(badge)
 
         btn.addEventListener('click', () => {
-          if (btn.disabled || !state.view) return
+          if (btn.disabled || item.blank || !state.view) return
           sendDo({ type: 'answer', stage: state.view.stageNumber, choice: idx })
         })
         grid.appendChild(btn)
-        buttons.push({ btn, idx, choiceLabel, badge })
+        item.badge = badge
+        buttons.push(item)
       }
       shell.appendChild(grid)
 
@@ -3066,7 +3143,8 @@
       const skipBtn = el('button', 'chip-btn', 'Skip')
       skipBtn.type = 'button'
       skipBtn.addEventListener('click', () => {
-        openConfirm('Skip this round?', 'No points will be given for it.', 'Skip', stage => sendDo({ type: 'skip', stage }))
+        const more = state.view && state.view.you.score === null ? 'It won\'t count for anyone.' : 'No points will be given for it.'
+        openConfirm('Skip this round?', more, 'Skip', stage => sendDo({ type: 'skip', stage }))
       })
       head.appendChild(skipBtn)
       shell.appendChild(head)
@@ -3080,7 +3158,7 @@
     const { scoreEl, pillEl, skipBtn, track, timerFill, slot } = mountedPanel
     const panel = view.panel || {}
     activeTimerFill = timerFill
-    scoreEl.textContent = String(view.you.score || 0) + ' pts'
+    scoreEl.textContent = view.you.score === null ? '' : String(view.you.score || 0) + ' pts'
     pillEl.textContent = panel.pill || view.title
     skipBtn.hidden = !view.canSkip
     track.hidden = !panel.durationMs
@@ -3202,7 +3280,7 @@
     const you = view.you || {}
     const setup = normalizePhoneSetup(view, state.localChosenGame, state.localPackId)
 
-    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', view.score || you.score || 0].join('|')
+    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.score === null ? 'null' : String(you.score || 0), view.status].join('|')
     if (ui.lastBarSig !== barSig) {
       ui.lastBarSig = barSig
       clearNode(ui.barWrap)
@@ -3220,10 +3298,25 @@
     ui.winnerReason.textContent = win.reason
     ui.winnerReason.hidden = !win.reason
 
-    const ownParts = []
-    if (view.ownPlace) ownParts.push('#' + view.ownPlace)
-    ownParts.push(String(view.score || you.score || 0) + ' pts')
-    ui.ownLine.textContent = 'You: ' + ownParts.join(' \u00b7 ')
+    // A game without points sends null for every score. Then this player's note stands here.
+    const own = (view.standings || []).find(entry => entry.id === you.id)
+    clearNode(ui.ownLine)
+    if (view.score === null) {
+      if (own && own.note) {
+        ui.ownLine.appendChild(el('span', 'hero-score', own.note))
+        ui.ownLine.hidden = false
+      } else {
+        ui.ownLine.hidden = true
+      }
+    } else {
+      ui.ownLine.appendChild(el('span', 'results-own-prefix', 'You:'))
+      if (view.ownPlace) {
+        ui.ownLine.appendChild(el('span', 'hero-place', '#' + view.ownPlace))
+        ui.ownLine.appendChild(el('span', 'results-own-sep', '\u00b7'))
+      }
+      ui.ownLine.appendChild(el('span', 'hero-score', String(view.score || you.score || 0) + ' pts'))
+      ui.ownLine.hidden = false
+    }
 
     ui.endBanner.textContent = view.endMessage || ''
     ui.endBanner.hidden = !view.endMessage
@@ -3232,10 +3325,17 @@
     if (Array.isArray(view.standings) && view.standings.length > 0) {
       for (const entry of view.standings) {
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
-        row.appendChild(el('span', 'mini-standing-place', entry.place ? '#' + entry.place : ''))
+        if (entry.score !== null) {
+          row.appendChild(el('span', 'mini-standing-place', entry.place ? '#' + entry.place : ''))
+        }
         row.appendChild(makeArtImg(entry.avatar, avatarLabel(entry.avatar)))
-        row.appendChild(el('span', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
-        row.appendChild(el('span', 'mini-standing-score', entry.note || String(entry.score || 0)))
+        const who = el('div', 'mini-standing-who')
+        who.appendChild(el('div', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
+        if (entry.note) who.appendChild(el('div', 'mini-standing-note', entry.note))
+        row.appendChild(who)
+        if (entry.score !== null) {
+          row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
+        }
         ui.standingsList.appendChild(row)
       }
     }

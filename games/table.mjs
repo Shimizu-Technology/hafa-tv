@@ -5,6 +5,7 @@
 //   t.tv(), t.phone('p2')               the game's own views     t.view(), t.view('p2')   the whole view
 //   t.state(), t.players(), t.scores()
 //   t.wait(ms), t.waitForDeadline(), t.skip()
+//   t.again()                           the next game of the same evening, with the same people
 //   t.join(), t.leave('p2'), t.lock('p2'), t.unlock('p2')
 //   t.playRandomly(tap)                 people tap, lock, leave, join and skip until the game is over.
 //                                       tap({ id, pick, chance }) returns [action, fields]
@@ -57,9 +58,14 @@ export async function startTable({ folder, players = 4, seed = 1, options = {}, 
   const unlock = id => run({ type: 'connect', tokenHash: token(id) })
   const leave = id => run({ type: 'leave', tokenHash: token(id) })
 
+  function again() {
+    const { hostId, stageNumber } = room.getState()
+    const started = run({ type: 'start-game', tokenHash: token(hostId), game: manifest.id, stage: stageNumber })
+    if (!started.ok) throw new Error(`Could not start: ${started.code}`)
+  }
+
   for (let i = 0; i < players; i++) join()
-  const started = run({ type: 'start-game', tokenHash: token('p1'), game: manifest.id, stage: room.getState().stageNumber })
-  if (!started.ok) throw new Error(`Could not start: ${started.code}`)
+  again()
 
   function playRandomly(tap, { maxSteps = 5_000 } = {}) {
     const chance = share => random() < share
@@ -79,7 +85,7 @@ export async function startTable({ folder, players = 4, seed = 1, options = {}, 
   }
 
   return {
-    room, act, view, wait, waitForDeadline, skip, join, leave, lock, unlock, playRandomly,
+    room, act, view, wait, waitForDeadline, skip, again, join, leave, lock, unlock, playRandomly,
     tv: () => view().panel,
     phone: id => view(id).panel,
     state: () => room.getState().game.state,

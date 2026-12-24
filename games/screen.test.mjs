@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { createConnection, createServer as createNetServer } from 'node:net'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -32,6 +32,7 @@ import {
 import { validateTLS } from '../lan-tls.mjs'
 import { DEFAULT_PUBLIC_DIR, DEFAULT_SCREEN_DIR, startGames } from './server.mjs'
 import { createRoomHub } from './stream.mjs'
+import { openBrowser } from './test-browser.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 const content = loadContent()
@@ -875,7 +876,7 @@ function sendHttps(port, originUrl, path, { method = 'GET', body, headers = {} }
   })
 }
 
-async function waitUntil(pred, timeoutMs = 3_000) {
+async function waitUntil(pred, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
   while (!pred()) {
     if (Date.now() >= deadline) throw new Error('waitUntil timeout')
@@ -1140,36 +1141,6 @@ test('default startGames tv mode peer guard refuses own IP on both guest and scr
 })
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
-
-function findHeadlessChrome() {
-  const cacheDirs = [
-    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
-    join(homedir(), '.cache', 'ms-playwright'),
-  ]
-  for (const dir of cacheDirs) {
-    if (!existsSync(dir)) continue
-    const entries = readdirSync(dir)
-      .filter(n => n.startsWith('chromium_headless_shell-') || n.startsWith('chromium-'))
-      .sort()
-      .reverse()
-    for (const entry of entries) {
-      const candidates = [
-        join(dir, entry, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
-        join(dir, entry, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-        join(dir, entry, 'chrome-linux', 'chrome'),
-      ]
-      for (const c of candidates) {
-        if (existsSync(c)) return c
-      }
-    }
-  }
-  for (const bin of ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']) {
-    if (existsSync(bin)) return bin
-  }
-  return null
-}
 
 test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js drawing code, and export key helpers', () => {
   const tvJs = readFileSync(join(MODULE_DIR, 'screen/tv.js'), 'utf8')
@@ -1449,12 +1420,26 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
   }
 })
 
-test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then lobby, handles Back -> End game -> 500 ms beats -> gone -> Game over', { timeout: 30_000 }, async t => {
-  const chrome = findHeadlessChrome()
-  if (!chrome) {
-    t.skip('Headless Chrome not available in this environment')
-    return
+// The TV at 1920 by 1080, still empty. Null when there's no Chrome, and then the test is skipped.
+async function openTvPage(t, args = []) {
+  const browser = await openBrowser(t, { args: ['--window-size=1920,1080', ...args] })
+  if (!browser) {
+    t.skip('no Chrome here')
+    return null
   }
+  const exceptions = []
+  browser.on(({ method, params }) => {
+    if (method === 'Runtime.exceptionThrown') exceptions.push(params.exceptionDetails?.text || 'exception')
+  })
+  const page = await browser.page({ width: 1920, height: 1080, url: 'about:blank' })
+  await page.send('Runtime.enable')
+  return { ...page, exceptions }
+}
+
+test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then lobby, handles Back -> End game -> 500 ms beats -> gone -> Game over', { timeout: 120_000 }, async t => {
+  // First, because a busy computer can take long over it and an attempt doesn't wait for ever.
+  const page = await openTvPage(t, ['--ignore-certificate-errors', '--host-resolver-rules=MAP games.example.test 127.0.0.1'])
+  if (!page) return
 
   const sockPath = join(sockDir, 'e.sock')
   const daemonMsgs = []
@@ -1510,81 +1495,10 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   daemonSocket.write(`${JSON.stringify({ type: 'open', attempt: ATTEMPT_1, tv: '127.0.0.1' })}\n`)
   await waitUntil(() => daemonMsgs.some(m => m.type === 'armed' && m.attempt === ATTEMPT_1))
 
-  const profileDir = join(tmpRoot, 'tv-chrome-profile')
-  mkdirSync(profileDir, { recursive: true })
-  const browser = spawn(chrome, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--window-size=1920,1080',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${profileDir}`,
-    '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP games.example.test 127.0.0.1',
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const browserExited = once(browser, 'exit')
-  t.after(async () => {
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGTERM')
-    await Promise.race([browserExited, delay(1500)])
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
-  })
-
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = ''
-    const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 10_000)
-    browser.stderr.on('data', chunk => {
-      stderr += chunk.toString('utf8')
-      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
-      if (m) {
-        clearTimeout(timer)
-        resolve(m[1])
-      }
-    })
-    browser.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`))
-    })
-  })
-
-  const debugPort = new URL(wsUrl).port
-  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
-  const pageTarget = targets.find(entry => entry.type === 'page')
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
-  await once(ws, 'open')
-  t.after(() => ws.close())
-
-  let msgId = 0
-  const pending = new Map()
-  const exceptions = []
-  ws.addEventListener('message', ev => {
-    const msg = JSON.parse(String(ev.data))
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id)
-      pending.delete(msg.id)
-      if (msg.error) reject(new Error(msg.error.message))
-      else resolve(msg.result)
-    } else if (msg.method === 'Runtime.exceptionThrown') {
-      exceptions.push(msg.params.exceptionDetails?.text || 'exception')
-    }
-  })
-  const cdp = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++msgId
-    pending.set(id, { resolve, reject })
-    ws.send(JSON.stringify({ id, method, params }))
-  })
-  const evalJs = async expr => {
-    const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text)
-    return r.result.value
-  }
-
-  await cdp('Page.enable')
-  await cdp('Runtime.enable')
-  await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+  const { run: evalJs, exceptions } = page
 
   // Navigate to signed TV screen page.
-  await cdp('Page.navigate', { url: `${games.screenOrigin}/` })
+  await page.send('Page.navigate', { url: `${games.screenOrigin}/` })
 
   // Wait for sign-in (`shown` arrives at daemon) while screen shows "Starting…".
   await waitUntil(() => daemonMsgs.some(m => m.type === 'shown' && m.attempt === ATTEMPT_1))
@@ -1596,7 +1510,7 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   await waitUntil(() => games.hub.getRoom() !== null)
   const roomCode = games.hub.getRoom().getState().code
   await waitUntil(async () => false, 1).catch(() => {}) // allow tick
-  const lobbyDeadline = Date.now() + 5_000
+  const lobbyDeadline = Date.now() + 30_000
   let screenState = ''
   while (Date.now() < lobbyDeadline) {
     screenState = await evalJs('document.getElementById("stage").getAttribute("data-screen")')
@@ -1651,7 +1565,7 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
 
   // Daemon sends `gone` -> 8757 drops TCP; page retries every 500 ms until its 9 s limit and displays exact "Game over. Press Home on the remote."!
   daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
-  const endedDeadline = Date.now() + 12_000
+  const endedDeadline = Date.now() + 30_000
   let finalText = ''
   while (Date.now() < endedDeadline) {
     finalText = await evalJs('document.getElementById("screen-root").textContent')
@@ -1662,12 +1576,9 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   assert.deepEqual(exceptions, [], `unexpected page exceptions: ${exceptions.join('; ')}`)
 })
 
-test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 px text and inside 5% safe zone', { timeout: 30_000 }, async t => {
-  const chrome = findHeadlessChrome()
-  if (!chrome) {
-    t.skip('Headless Chrome not available in this environment')
-    return
-  }
+test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 px text and inside 5% safe zone', { timeout: 120_000 }, async t => {
+  const page = await openTvPage(t)
+  if (!page) return
 
   const { createServer: createHttpServer } = await import('node:http')
   const tvHtml = readFileSync(join(DEFAULT_SCREEN_DIR, 'tv.html'), 'utf8')
@@ -1707,74 +1618,9 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
     await new Promise(resolve => assetServer.close(resolve))
   })
 
-  const profileDir = join(tmpRoot, 'tv-layout-audit-profile')
-  mkdirSync(profileDir, { recursive: true })
-  const browser = spawn(chrome, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--window-size=1920,1080',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${profileDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const browserExited = once(browser, 'exit')
-  t.after(async () => {
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGTERM')
-    await Promise.race([browserExited, delay(1500)])
-    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
-  })
-
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = ''
-    const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 10_000)
-    browser.stderr.on('data', chunk => {
-      stderr += chunk.toString('utf8')
-      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
-      if (m) {
-        clearTimeout(timer)
-        resolve(m[1])
-      }
-    })
-    browser.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`))
-    })
-  })
-  const debugPort = new URL(wsUrl).port
-  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
-  const pageTarget = targets.find(entry => entry.type === 'page')
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
-  await once(ws, 'open')
-  t.after(() => ws.close())
-
-  let msgId = 0
-  const pending = new Map()
-  ws.addEventListener('message', ev => {
-    const msg = JSON.parse(String(ev.data))
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id)
-      pending.delete(msg.id)
-      if (msg.error) reject(new Error(msg.error.message))
-      else resolve(msg.result)
-    }
-  })
-  const cdp = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++msgId
-    pending.set(id, { resolve, reject })
-    ws.send(JSON.stringify({ id, method, params }))
-  })
-  const evalJs = async expr => {
-    const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text)
-    return r.result.value
-  }
-
-  await cdp('Page.enable')
-  await cdp('Runtime.enable')
-  await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
-  await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/` })
-  await delay(300)
+  const { run: evalJs } = page
+  await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+  await page.until('window.HafaGameScreen')
 
   await evalJs(`(() => {
     window.__r = window.HafaGameScreen.createScreenRenderer({

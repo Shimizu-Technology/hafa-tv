@@ -18,6 +18,23 @@ const PRESS = `const press = text => {
 }`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 
+// The sample with some of its files changed, in a folder of its own.
+function copySample(t, changes) {
+  const top = mkdtempSync(join(tmpdir(), 'hafa-broken-'))
+  t.after(() => rmSync(top, { recursive: true, force: true }))
+  writeFileSync(join(top, 'rounds.mjs'), `export * from ${JSON.stringify(new URL('./rounds.mjs', import.meta.url).href)}`)
+  const root = join(top, 'games')
+  cpSync(SAMPLES_DIR, root, { recursive: true })
+  for (const [file, change] of Object.entries(changes)) {
+    const path = join(root, 'sample-secret', file)
+    const source = readFileSync(path, 'utf8')
+    const changed = change(source)
+    assert.notEqual(changed, source)
+    writeFileSync(path, changed)
+  }
+  return root
+}
+
 // The crown player's phone and the TV are real pages. Two more players are made up.
 async function openRoom(t, moduleDirs, more = {}) {
   const browser = await openBrowser(t)
@@ -63,6 +80,7 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   // A question box closes as "no" when the stage changes, and a button from before does nothing.
   await press('Hide')
   await phone.until(says('Hide this clue?'))
+  await phone.run(`window.oldHide = document.querySelector('.secret-row .chip-btn:not([hidden])')`)
   await phone.run(`window.oldButton = document.querySelector('.secret-entry:not(:disabled)')`)
   server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
   await phone.until(`document.getElementById('confirm-dialog').hidden`)
@@ -70,6 +88,15 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   await phone.run(`oldButton.disabled = false; oldButton.click()`)
   assert.equal(room().game.state.entries.some(entry => entry.hidden), false)
   assert.deepEqual(room().game.state.votes, {})
+
+  // Hide is still allowed here, so only the stage number from when the button was made can refuse it.
+  await phone.run(`window.answers = []; window.realFetch = fetch
+    window.fetch = async (url, more) => { const res = await realFetch(url, more); if (url === '/api/do') answers.push(res.status); return res }
+    oldHide.click(); document.getElementById('confirm-ok').click()`)
+  await phone.until(`answers.length > 0`)
+  assert.deepEqual(await phone.run('answers'), [409])
+  assert.equal(room().game.state.entries.some(entry => entry.hidden), false)
+  await phone.run('window.fetch = realFetch')
 
   server.advanceTime(7_000)
   await phone.until(says('Word 2 of 2'))
@@ -101,26 +128,193 @@ test("a game started on the phone uses what was chosen for it, and the TV has th
   await tv.until(`document.querySelector('script[src*="sample-secret/screen.js"]') !== null`)
   server.hub.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' })
   await press('Picture Match-Up')
-  await phone.until(`document.querySelector('.setting-seg-btn.is-on')?.textContent === 'Test Words'`)
   await press('Play Picture Match-Up')
   await tv.until(says('Picture 1 of 8'))
-  assert.equal(room().game.packId, 'test-words')
+  assert.equal(room().game.packId, 'kids', 'the big button is for small children')
   assert.equal(room().settings.chosen, 'match')
 })
 
-test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {
-  const top = mkdtempSync(join(tmpdir(), 'hafa-broken-'))
-  t.after(() => rmSync(top, { recursive: true, force: true }))
-  writeFileSync(join(top, 'rounds.mjs'), `export * from ${JSON.stringify(new URL('./rounds.mjs', import.meta.url).href)}`)
-  const root = join(top, 'games')
-  cpSync(SAMPLES_DIR, root, { recursive: true })
-  for (const file of ['phone.js', 'screen.js']) {
-    const path = join(root, 'sample-secret', file)
-    const marker = file === 'phone.js' ? 'function refresh(view) {' : 'function update(view) {'
-    const source = readFileSync(path, 'utf8')
-    assert.ok(source.includes(marker))
-    writeFileSync(path, source.replace(marker, `${marker} if (view.step === 'vote') throw new Error('oops');`))
+test('a phone without Wi-Fi while the panel loads gets it by itself', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [SAMPLES_DIR])
+  if (!table) return
+  const { phone, press } = table
+  await phone.run('window.samePage = true')
+  await phone.block(['*/games/*'])
+  await press('Secret Clue')
+  await press('Play Secret Clue')
+  await phone.until(says('This game had a problem'))
+  await phone.block([])
+  await phone.until(`document.querySelector('.secret-form') && !${says('This game had a problem')}`)
+  assert.equal(await phone.run('window.samePage'), true, 'without a reload')
+})
+
+test('a tap whose request or answer gets lost is sent again and counts once', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [SAMPLES_DIR])
+  if (!table) return
+  const { server, phone, press, room } = table
+  await press('Secret Clue')
+  await press('Play Secret Clue')
+  await phone.until(`document.querySelector('.secret-form input')`)
+  // The first try never leaves the phone. The second is counted, and its answer never comes back.
+  await phone.run(`window.tries = []; window.realFetch = fetch
+    window.fetch = async (url, more) => {
+      if (url !== '/api/do') return realFetch(url, more)
+      tries.push(JSON.parse(more.body).fields.text)
+      if (tries.length === 1) throw new TypeError('lost')
+      const res = await realFetch(url, more)
+      if (tries.length === 2) throw new TypeError('lost')
+      tries.push(await res.clone().json())
+      return res
+    }
+    document.querySelector('.secret-form input').value = 'mine'; document.querySelector('.secret-form').requestSubmit()`)
+  await phone.until('tries.length === 4', 'the third try')
+  assert.deepEqual((await phone.run('tries')).slice(0, 3), ['mine', 'mine', 'mine'])
+  assert.deepEqual((await phone.run('tries'))[3].reply, { clue: 'mine' })
+  assert.deepEqual(room().game.state.clues, { p1: 'mine' })
+  await phone.until(says('Sent! Watch the TV.'))
+  assert.equal(server.getRoom().getState().game.stage, 'playing')
+})
+
+test('a TV without Wi-Fi while the panel loads gets it by itself, its style sheet too', { timeout: 90_000 }, async t => {
+  for (const [missing, seen] of [['*/games/*', 'both files'], ['*screen.css', 'only the style sheet'], ['*screen.js', 'only the script']]) {
+    const table = await openRoom(t, [SAMPLES_DIR])
+    if (!table) return
+    const { tv, press } = table
+    await tv.run(`window.samePage = true; window.errors = []; addEventListener('error', event => errors.push(event.message))`)
+    await tv.block([missing])
+    await press('Secret Clue')
+    await press('Play Secret Clue')
+    await tv.until(says('This game had a problem'), seen)
+    await new Promise(resolve => setTimeout(resolve, 2_500)) // It fails a second time as well.
+    await tv.block([])
+    await tv.until(`${says('Type a clue!')} && !${says('This game had a problem')}`, seen)
+    assert.equal(await tv.run('window.samePage'), true, 'without a reload')
+    assert.deepEqual(await tv.run('errors'), [], seen)
+    const files = `[document.querySelectorAll('link[href*="sample-secret"]').length, document.querySelectorAll('script[src*="sample-secret"]').length]`
+    assert.deepEqual(await tv.run(files), [1, 1], seen)
+    assert.ok(await tv.run(`document.querySelector('link[href*="sample-secret"]').sheet.cssRules.length > 0`), seen)
   }
+})
+
+test('a panel file without its default export shows the problem card, not an empty page', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [copySample(t, { 'phone.js': source => source.replace('export default {', 'export const panel = {') })])
+  if (!table) return
+  await table.press('Secret Clue')
+  await table.press('Play Secret Clue')
+  await table.phone.until(says('This game had a problem'))
+})
+
+test('a panel that never loads reloads the phone once, not again and again', { timeout: 90_000 }, async t => {
+  const root = copySample(t, { 'phone.js': source => `${source}\n)` })
+  const table = await openRoom(t, [root])
+  if (!table) return
+  const { phone, press } = table
+  await phone.run('window.samePage = true')
+  await press('Secret Clue')
+  await press('Play Secret Clue')
+  await phone.until(`!window.samePage && ${says('This game had a problem')}`, 'the page to be new')
+  await phone.run('window.samePage = true')
+  await new Promise(resolve => setTimeout(resolve, 6_000))
+  assert.equal(await phone.run('window.samePage'), true)
+})
+
+test('the pictures are on the phone before the question, and a card without its picture takes no tap', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [])
+  if (!table) return
+  const { server, phone, press, room } = table
+  const kept = `performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('.svg'))`
+  await phone.until(`fetch('/art/list.json').then(res => res.json()).then(keys => keys.every(key => ${kept}.some(entry => entry.name.endsWith('/art/' + key + '.svg'))))`, 'every picture')
+  assert.equal(await phone.run(`fetch('/art/coconut.svg').then(res => res.text()).then(() => ${kept}.at(-1).transferSize)`), 0, 'from the phone itself')
+
+  await phone.block(['*/art/*'])
+  await press('Play Picture Match-Up')
+  server.advanceTime(3_000)
+  await phone.until(`document.querySelectorAll('.choice-card').length === 4`)
+  const { answerIndex } = room().game.question
+  const answer = () => room().game.question.responses.p1
+  const before = structuredClone(answer())
+  const card = `document.querySelectorAll('.choice-card')[${answerIndex}]`
+  assert.equal(await phone.run(`${card}.querySelector('img').naturalWidth`), 0, 'the test needs a blank card')
+  await phone.run(`${card}.click()`)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.deepEqual(answer(), before)
+
+  // The picture comes by itself, and then the card works.
+  await phone.block([])
+  await phone.until(`${card}.querySelector('img').naturalWidth > 0 && !${card}.hasAttribute('aria-disabled')`, 'the picture')
+  await phone.run(`${card}.click()`)
+  await phone.until(`${card}.classList.contains('is-selected') || ${card}.classList.contains('is-correct')`)
+  assert.equal(answer().correct, true)
+})
+
+test("a note in the results comes with the player's points, on the phone and on the TV", { timeout: 90_000 }, async t => {
+  const note = 'Most likely to forget the coconut cake'
+  const root = copySample(t, {
+    'rules.mjs': source => source.replace("? { moment:", `? { standings: state.players.map((id, i) => ({ id, place: i + 1, note: '${note}' })), moment:`),
+  })
+  const table = await openRoom(t, [root])
+  if (!table) return
+  const { server, phone, tv, bots, press, room, act } = table
+  await press('Secret Clue')
+  await press('Play Secret Clue')
+  await phone.until(`document.querySelector('.secret-form input')`)
+  while (room().status === 'playing') {
+    if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
+    if (room().game.state.step === 'vote') for (const bot of bots) for (const entry of [0, 1, 2]) act(bot, 'vote', { entry })
+    server.advanceTime(3_000)
+  }
+  const scores = room().lastResult.standings.map(({ score }) => String(score))
+  const notes = room().lastResult.standings.filter(entry => entry.note).map(entry => entry.note)
+  assert.ok(notes.length > 0 && scores.some(score => score !== '0'))
+  const all = selector => `[...document.querySelectorAll('${selector}')].map(node => node.textContent)`
+  await tv.until(`document.querySelector('.standing-note')`)
+  await phone.until(`document.querySelector('.mini-standing-note')`)
+  for (const [page, start] of [[tv, '.standing'], [phone, '.mini-standing']]) {
+    assert.deepEqual(await page.run(all(`${start}-score`)), scores)
+    assert.deepEqual(await page.run(all(`${start}-note`)), notes)
+    const names = `[...document.querySelectorAll('${start}-name')].every(node => node.offsetWidth > 20 && node.scrollWidth <= node.clientWidth)`
+    assert.ok(await page.run(names), 'names still fit')
+  }
+})
+
+test('a game without points shows notes instead of points and places, on the phone and on the TV', { timeout: 90_000 }, async t => {
+  const root = copySample(t, {
+    'game.json': source => source.replace('{', '{ "points": false,'),
+    'rules.mjs': source => source.replace('? { moment:', "? { standings: ['p3', 'p1', 'p2'].map(id => ({ id, note: `Title of ${id}` })), moment:")
+      .replace(' points, window: true }', ' window: true }'),
+  })
+  const table = await openRoom(t, [root])
+  if (!table) return
+  const { server, phone, tv, bots, press, room, act } = table
+  await press('Secret Clue')
+  await press('Play Secret Clue')
+  await phone.until(`document.querySelector('.secret-form input')`)
+  const count = selector => `document.querySelectorAll('${selector}').length`
+  assert.equal(await phone.run(`document.querySelector('.play-me-score').textContent`), '')
+  while (room().status === 'playing') {
+    if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
+    if (room().game.state.step === 'vote') for (const bot of bots) for (const entry of [0, 1, 2]) act(bot, 'vote', { entry })
+    server.advanceTime(3_000)
+  }
+  assert.equal(room().lastResult.endReason, 'completed')
+  await tv.until(`document.querySelector('.standing-note')`)
+  await phone.until(`document.querySelector('.mini-standing-note')`)
+  const notes = ['Title of p1', 'Title of p2', 'Title of p3']
+  const all = selector => `[...document.querySelectorAll('${selector}')].map(node => node.textContent)`
+  assert.deepEqual(await tv.run(all('.standing-note')), notes)
+  assert.deepEqual(await phone.run(all('.mini-standing-note')), notes)
+  assert.deepEqual(await phone.run(all('.hero-score')), ['Title of p1'])
+  assert.equal(await tv.run(count('.standing-score, .standing-place, .strip-score')), 0)
+  assert.equal(await phone.run(count('.mini-standing-score, .hero-place, .player-bar-sub')), 0)
+  for (const page of [tv, phone]) assert.doesNotMatch(await page.run('document.body.innerText'), /#\d|\bpts\b/)
+})
+
+test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {
+  const oops = marker => source => source.replace(marker, `${marker} if (view.step === 'vote') throw new Error('oops');`)
+  const root = copySample(t, {
+    'phone.js': oops('function refresh(view) {'),
+    'screen.js': oops('function update(view) {'),
+  })
   const table = await openRoom(t, [root])
   if (!table) return
   const { server, phone, tv, bots, press, act } = table
