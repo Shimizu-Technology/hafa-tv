@@ -16,7 +16,7 @@ const FADE_MS = 1_500
 const DROP_MS = 45
 const HINT_MS = 2_500
 
-let root, ctx, parts, slot, view, drops, loop, hint, stops, still, send, at, shown, turn, lastAt, dropAt
+let root, ctx, parts, slot, view, drops, loop, hint, stops, still, send, at, shown, turn, lastAt, dropAt, fingers
 
 function build() {
   slot = view.slot
@@ -55,6 +55,7 @@ function build() {
   shown = 0.5
   turn = 0
   drops = []
+  fingers = []
   stops.push(ctx.input.pad(pad, { slide: true, look: false }))
   follow(pad, water)
 }
@@ -84,14 +85,18 @@ function follow(pad, water) {
     pad.addEventListener(type, handler)
     stops.push(() => pad.removeEventListener(type, handler))
   }
+  // With two thumbs down the newest one steers, like on the TV: a resting one may tremble.
   listen('pointerdown', ev => {
+    if (ev.isPrimary) fingers = []
+    fingers.push(ev.pointerId)
     box = pad.getBoundingClientRect()
     touch(ev)
     clearTimeout(hint)
     say()
   })
-  listen('pointermove', ev => { if (held()) touch(ev) })
-  const up = () => {
+  listen('pointermove', ev => { if (held() && ev.pointerId === fingers.at(-1)) touch(ev) })
+  const up = ev => {
+    fingers = fingers.filter(id => id !== ev.pointerId)
     clearTimeout(hint)
     hint = setTimeout(say, HINT_MS)
     run()
@@ -222,7 +227,7 @@ function say() {
   const words = {
     ready: 'This is your canoe!',
     race: held() ? 'Look at the TV!' : 'Slide your thumb!',
-    places: view.place === 1 ? 'You won the race!' : view.place === 2 ? 'So close!' : 'Good paddling!',
+    places: view.place === 1 ? 'You won the race!' : view.place === 2 && view.close ? 'So close!' : 'Good paddling!',
   }[view.step]
   if (parts.words.textContent !== words) parts.words.textContent = words
 }

@@ -224,6 +224,15 @@
   font-weight: 700;
 }
 
+/* The star that the leader has in a race, for whoever leads the whole game. */
+.game-canoe .canoe-total.is-most {
+  color: #ffd13b;
+}
+
+.game-canoe .canoe-total.is-most::before {
+  content: '★ ';
+}
+
 .game-canoe .canoe-who.is-first .canoe-place {
   color: #ffd13b;
 }

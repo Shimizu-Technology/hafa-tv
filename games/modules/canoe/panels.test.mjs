@@ -55,8 +55,23 @@ test('in real pages: the how-to moves, the canoe follows a thumb, and everyone s
   await pause(100)
   assert.ok(await phone.run(place) > 0.6, 'it stays there without the thumb')
 
+  // Two thumbs: the newest one steers, also when the other one trembles.
+  const [resting, newest] = [{ x: 100, y: 400, id: 0 }, { x: 230, y: 400, id: 1 }]
+  await touch('touchStart', resting)
+  await phone.until(`${place} < 0.4`)
+  await touch('touchStart', resting, newest)
+  await phone.until(`${place} > 0.6`)
+  await touch('touchMove', { ...resting, x: 106 }, newest)
+  await pause(300)
+  assert.ok(await phone.run(place) > 0.6, 'the resting thumb moves nothing')
+  await touch('touchEnd', { ...resting, x: 106 })
+  await touch('touchMove', { ...resting, x: 112 })
+  await phone.until(`${place} < 0.4`, 'the thumb that is left')
+  await touch('touchEnd')
+
   dispatch({ type: 'world', stage: room().stageNumber, outcome: { places: [2, 1], close: false } })
   await tv.until(says('Two wins!'))
   await phone.until(`${says('2nd')} && ${says('+1 point')}`)
+  assert.ok(await phone.run(says('Good paddling!')), 'not "So close!", because it was not')
   assert.equal(await tv.run(says('This game had a problem')), false)
 })

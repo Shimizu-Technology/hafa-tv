@@ -34,7 +34,7 @@
   var BOT_NAMES = ['Salty', 'Sandy']
   var PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
 
-  var still, ctx, view, g, art, tile, line, wake, badges
+  var still, ctx, view, g, art, tile, line, wake, swell, badges
   var avatars, faces, sprites, names, spritesKey
   var stage, cover, coverKind, bar, barAt, barWords, shoutEl, demo, stillDemo
   var course, reefs, clock, startedAt, effects, shaken, first, near
@@ -90,6 +90,7 @@
     sprites = []
     spritesKey = null
     art = {}
+    swell = null
     var files = ['paddle', 'coral-a', 'coral-b', 'coral-c', 'wave', 'palm', 'parasol']
     for (var i = 0; i < files.length; i++) loadArt(files[i])
     line = makeLine()
@@ -103,6 +104,7 @@
   function loadArt(name) {
     art[name] = ctx.art(name + '.svg')
     art[name].onload = function () {
+      if (name === 'wave') makeSwell()
       if (!view) return
       if (name === 'palm' || name === 'parasol') makeTile()
       if (name.indexOf('coral') === 0 && course) makeReefs()
@@ -206,6 +208,11 @@
       stroke(c, [54 + i * 2, 4 + i * 8, 56 + i * 2, 12 + i * 8])
     }
     return canvas
+  }
+
+  function makeSwell() {
+    swell = newCanvas(WAVE_SIZE, WAVE_SIZE)
+    swell.getContext('2d').drawImage(art.wave, 0, 0, WAVE_SIZE, WAVE_SIZE)
   }
 
   function makeBadge(place) {
@@ -534,7 +541,7 @@
       if (loaded(art['coral-a'])) c.drawImage(art['coral-a'], 424, reefY - 36, 72, 72)
       var riding = Math.max(0, seconds - 3.7)
       var up = Math.min(1, riding / 1.6) * 90
-      if (loaded(art.wave)) c.drawImage(art.wave, 500, 330 - Math.min(1, Math.max(0, seconds - 2.3) / 1.4) * 120 - up, 180, 180)
+      if (swell) c.drawImage(swell, 490, 326 - Math.min(1, Math.max(0, seconds - 2.3) / 1.4) * 120 - up)
       c.translate(565 + lag * 150, 190 - up)
       c.rotate(nose)
       c.drawImage(wake, -45, 34)
@@ -563,6 +570,8 @@
     if (winners.length === 1) title += nameOf(winners[0]) + ' wins!'
     cover.appendChild(ctx.el('div', 'canoe-goal', title || 'Over the line!'))
     var row = ctx.el('div', order.length > 4 ? 'canoe-row' : 'canoe-row is-few')
+    var most = 0
+    for (i = 0; i < view.players.length; i++) most = Math.max(most, view.players[i].score)
     for (i = 0; i < order.length; i++) {
       var n = order[i]
       var player = playerOf(n)
@@ -571,7 +580,9 @@
       card.appendChild(portrait(n))
       card.appendChild(ctx.el('div', 'canoe-name', nameOf(n)))
       card.appendChild(ctx.el('div', 'canoe-points', player ? '+' + view.points[player.id] : ''))
-      card.appendChild(ctx.el('div', 'canoe-total', player && view.race > 1 ? player.score + ' in all' : ''))
+      var total = ctx.el('div', 'canoe-total', player && view.race > 1 ? player.score + ' in all' : '')
+      if (player && view.race > 1 && player.score === most) total.className += ' is-most' // A star: who leads the game.
+      card.appendChild(total)
       row.appendChild(card)
     }
     cover.appendChild(row)
@@ -655,6 +666,7 @@
     for (i = 0; i < order.length; i++) drawCanoe(order[i], from[2], to[2], mix, now)
     if (clock[0] === 0 || now - startedAt < NAMES_MS) drawNames(to[2], order)
     drawEffects(cam, now)
+    drawBadges(from[2], to[2], mix)
     drawBar(cam)
     if (!near && clock[0] === 1 && course && cam + PACK_TOP > course.length * 0.8) {
       near = true
@@ -670,7 +682,7 @@
 
   // A wave comes and goes between two frames, so they're found by their number.
   function drawWaves(from, to, mix, now) {
-    if (!loaded(art.wave)) return
+    if (!swell) return
     for (var i = 0; i < to.length; i += WAVE_FIELDS) {
       var old = i
       for (var n = 0; n < from.length; n += WAVE_FIELDS) if (from[n] === to[i]) old = n
@@ -678,25 +690,37 @@
       var x = between(list[old + 1], to[i + 1], mix)
       var up = between(list[old + 2], to[i + 2], mix)
       var age = to[i + 3]
-      var swell = still ? 1 : 1 + Math.sin(now / 240 + to[i]) * 0.04
+      var bob = still ? 0 : Math.sin(now / 240 + to[i]) * 3
       g.globalAlpha = Math.max(0, Math.min(1, age / 12, (WAVE_STEPS - age) / 20))
-      g.drawImage(art.wave, x - WAVE_SIZE * swell / 2, HIGH - up - WAVE_SIZE * 0.3, WAVE_SIZE * swell, WAVE_SIZE)
+      g.drawImage(swell, x - WAVE_SIZE / 2, HIGH - up - WAVE_SIZE * 0.3 + bob)
     }
     g.globalAlpha = 1
   }
 
-  // The star changes hands only when somebody is clearly ahead, so it never flickers between two.
+  // The star changes hands only when somebody is clearly ahead, so it never flickers between two. Once a canoe is first
+  // over the line, that's who led.
   function lead(list, order) {
+    var i
+    if (first !== -1 && list[first * CANOE_FIELDS + 4] === 1) return
+    for (i = 0; i < order.length; i++) {
+      if (list[order[i] * CANOE_FIELDS + 4] !== 1) continue
+      first = order[i]
+      return
+    }
     var best = order[order.length - 1]
     if (first === -1 || list[first * CANOE_FIELDS + 3] & ON.gone ||
         list[best * CANOE_FIELDS + 1] - list[first * CANOE_FIELDS + 1] > 14) first = best
   }
 
+  // Somebody back from away comes in from below, and doesn't fly through the picture.
+  function heightOf(at, from, to, mix) {
+    return HIGH - (Math.abs(to[at + 1] - from[at + 1]) > 60 ? to[at + 1] : between(from[at + 1], to[at + 1], mix))
+  }
+
   function drawCanoe(i, from, to, mix, now) {
     var at = i * CANOE_FIELDS
     var x = between(from[at], to[at], mix)
-    // Somebody back from away comes in from below, and doesn't fly through the picture.
-    var y = HIGH - (Math.abs(to[at + 1] - from[at + 1]) > 60 ? to[at + 1] : between(from[at + 1], to[at + 1], mix))
+    var y = heightOf(at, from, to, mix)
     var state = to[at + 3]
     var place = to[at + 4]
     if (y > HIGH + 70) return
@@ -716,8 +740,17 @@
     g.drawImage(sprites[i][stroke], -SPRITE / 2, -SPRITE / 2)
     g.restore()
     g.globalAlpha = 1
-    if (place > 0) g.drawImage(badges[place - 1], x - 24, y - 92, 48, 48)
-    else if (racing && i === first && view.canoes.length > 1) star(x, y - 66, 15)
+    if (racing && i === first && view.canoes.length > 1) star(x, y - 66, 15)
+  }
+
+  // Over everything else, and the best place on top.
+  function drawBadges(from, to, mix) {
+    for (var place = badges.length; place > 0; place--) {
+      for (var at = 0; at < to.length; at += CANOE_FIELDS) {
+        if (to[at + 4] !== place) continue
+        g.drawImage(badges[place - 1], between(from[at], to[at], mix) - 24, heightOf(at, from, to, mix) - 92, 48, 48)
+      }
+    }
   }
 
   // On one line under the last canoe, and with many of them every other name is a line lower.

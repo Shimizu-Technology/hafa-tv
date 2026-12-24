@@ -84,7 +84,7 @@ const next = (state, seats, random) => (isLast(state)
 
 // One line that says why the winner won, for the races that were raced: a skipped one, or one cut short, gave no points.
 // `before` is how things stood before the last one.
-function momentOf({ totals, wins, before, alone, raced }, seats, early = false) {
+function momentOf({ totals, wins, before, alone, raced, canoes, places, close }, seats, early = false) {
   const here = seats.map(({ id }) => id)
   const top = list => Math.max(...here.map(id => list[id] ?? 0))
   const most = top(totals)
@@ -95,7 +95,11 @@ function momentOf({ totals, wins, before, alone, raced }, seats, early = false) 
     return { text: won === 0 ? 'Next time you catch them!' : `Won ${won === raced ? 'every race' : `${won} of ${raced} races`}!` }
   }
   const winners = here.filter(id => totals[id] === most)
-  if (winners.length > 1) return { text: early ? 'Neck and neck!' : 'Neck and neck to the end!' }
+  if (winners.length > 1) {
+    // Level on points can also be two easy wins against one double one. Neck and neck is only for a finish like that.
+    const together = !early && close && winners.every(id => places[canoes.findIndex(canoe => canoe.id === id)] <= 2)
+    return { text: together ? 'Neck and neck to the end!' : 'All square! You share it!' }
+  }
   const [winner] = winners
   if (raced === 1 && wins[winner]) return { text: 'First over the line!' }
   if (before && (before[winner] ?? 0) < top(before)) return { text: 'Came from behind in the last race!' }
@@ -160,6 +164,7 @@ export function phone(state, { player }) {
     ready: state.ready.includes(player.id),
     double: isDouble(state),
     place: counted ? state.places[me] : null,
+    close: counted && state.close,
     of: state.canoes.length,
     points: counted ? pointsOf(state)[player.id] : null,
     pill: pill(state),
@@ -208,6 +213,7 @@ const BUMP_STEPS = 40 // until the next one
 const PUSH = 0.7 // how far apart two in a line are moved, at most
 const KNOCK = 3.4
 const KNOCK_LITTLE = 1.2
+const ROOM = 96 // From canoe to canoe behind the finish, so every place number can be read.
 
 const LEAN = 5 // How hard a little player's canoe looks for the open water by itself.
 const SCRAPE_STEPS = STEPS
@@ -328,6 +334,7 @@ export function step(world, inputs, random) {
   })
   if (on) moveWaves(world, random)
   helps(world)
+  makeRoom(world)
   canoes.forEach((canoe, i) => paddle(world, canoe, i, on))
   bump(world)
   canoes.forEach((canoe, i) => reefs(world, canoe, i, on))
@@ -364,6 +371,12 @@ function helps(world) {
 
 function paddle(world, canoe, i, on) {
   const { speed } = WATER[world.water]
+  if (canoe.time !== null) {
+    canoe.dx += (clamp((canoe.berth - canoe.x) * 0.14, -TURN, TURN) - canoe.dx) * TURNING
+    canoe.x += canoe.dx
+    park(canoe)
+    return
+  }
   if (canoe.gone) {
     // Nobody there: it drifts to the nearer side and stays behind.
     const side = canoe.x < MIDDLE ? LEAST_X : MOST_X
@@ -380,15 +393,10 @@ function paddle(world, canoe, i, on) {
     canoe.dx += ((world.step <= WAIT_STEPS ? wanted : 0) - canoe.dx) * TURNING
     canoe.v *= 0.94
     canoe.d += canoe.v
-    if (canoe.time !== null) park(canoe)
     return
   }
   canoe.dx += (wanted - canoe.dx) * TURNING
   canoe.x += canoe.dx + lean(world, canoe)
-  if (canoe.time !== null) {
-    park(canoe)
-    return
-  }
   canoe.scraped = Math.max(0, canoe.scraped - 1)
   canoe.bumped = Math.max(0, canoe.bumped - 1)
   const back = clamp((world.cam + AHEAD - canoe.d) / PACK, 0, 1)
@@ -407,6 +415,21 @@ function paddle(world, canoe, i, on) {
   if (canoe.scraped > 0) goal *= SCRAPED
   canoe.v += (goal - canoe.v) * (canoe.scraped > 0 ? 0.3 : SPEEDING)
   canoe.d = Math.max(canoe.d + canoe.v, world.cam + BEHIND)
+}
+
+// Behind the finish everyone still goes where the thumb is, as far as the others leave room. Nobody passes anybody there.
+function makeRoom({ canoes }) {
+  const row = canoes.filter(({ time }) => time !== null).sort((a, b) => a.x - b.x)
+  let least = LEAST_X
+  for (const canoe of row) {
+    canoe.berth = Math.max(least, canoe.target)
+    least = canoe.berth + ROOM
+  }
+  let most = MOST_X
+  for (const canoe of row.reverse()) {
+    canoe.berth = Math.min(most, canoe.berth)
+    most = canoe.berth - ROOM
+  }
 }
 
 // Over the line a canoe glides on a little, out of the way.

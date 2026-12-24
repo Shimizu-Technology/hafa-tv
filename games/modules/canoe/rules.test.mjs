@@ -473,19 +473,30 @@ test('one player races two canoes, and the end says how that went', async () => 
 })
 
 test('the last line says why: from behind, neck and neck, every race, by a little, or simply fastest', async () => {
-  const end = async list => {
+  const end = async (list, { close = false } = {}) => {
     const t = await table({ players: list[0].length })
     t.waitForDeadline()
     for (const places of list) {
+      if (places === 'skip') {
+        t.skip()
+        continue
+      }
       const { stageNumber, lastNow } = t.room.getState()
-      assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { places, close: false } }, lastNow).ok)
+      const outcome = { places, close: close && places === list.at(-1) }
+      assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome }, lastNow).ok)
       t.waitForDeadline()
     }
     return t.view().moment
   }
   assert.deepEqual(await end([[1, 2, 3], [2, 1, 3], [3, 1, 2]]), { text: 'The fastest canoe on the water', ids: ['p2'] })
   assert.deepEqual(await end([[1, 2, 3], [1, 2, 3], [3, 1, 2]]), { text: 'Came from behind in the last race!', ids: ['p2'] })
-  assert.deepEqual(await end([[1, 2], [1, 2], [2, 1]]), { text: 'Neck and neck to the end!', ids: ['p1', 'p2'] })
+  // Level on points. Only a close finish between the two of them was neck and neck.
+  const twoEasyOnes = [[1, 2], [1, 2], [2, 1]]
+  assert.deepEqual(await end(twoEasyOnes), { text: 'All square! You share it!', ids: ['p1', 'p2'] })
+  assert.deepEqual(await end(twoEasyOnes, { close: true }), { text: 'Neck and neck to the end!', ids: ['p1', 'p2'] })
+  assert.deepEqual(await end([[1, 2], [2, 1], 'skip'], { close: true }), { text: 'All square! You share it!', ids: ['p1', 'p2'] })
+  const everyone = await end([[2, 1, 4, 3], [2, 1, 4, 3], [3, 4, 1, 2]], { close: true })
+  assert.deepEqual(everyone, { text: 'All square! You share it!', ids: ['p1', 'p2', 'p3', 'p4'] }, 'close, but not for all of them')
   assert.deepEqual(await end([[1, 2], [1, 2], [1, 2]]), { text: 'Won every race!', ids: ['p1'] })
   assert.deepEqual(await end([[1, 2, 3, 4], [2, 3, 1, 4], [2, 1, 3, 4]]), { text: 'Won by just 1 point!', ids: ['p1'] })
   assert.deepEqual(await end([[1, 2, 3, 4], [1, 2, 3, 4], [3, 1, 4, 2]]), { text: 'Came from behind in the last race!', ids: ['p2'] })
@@ -529,7 +540,7 @@ test('nobody is left: the game ends with a kind line for the races so far', asyn
   // Whoever was first has left, so nobody here was first over the line.
   assert.deepEqual(await cut([[2, 1, 3]], { leaves: 'p2' }), { text: 'The fastest canoe on the water', ids: ['p1'] })
   assert.deepEqual(await cut([[1, 2, 3], [1, 3, 2]], { leaves: 'p3' }), { text: 'Won every race!', ids: ['p1'] })
-  assert.deepEqual(await cut([[1, 2], [2, 1]], { players: 2 }), { text: 'Neck and neck!', ids: ['p1', 'p2'] })
+  assert.deepEqual(await cut([[1, 2], [2, 1]], { players: 2 }), { text: 'All square! You share it!', ids: ['p1', 'p2'] })
   assert.deepEqual(await cut([[1, 2, 3]], { players: 1 }), { text: 'First over the line!', ids: ['p1'] })
   assert.deepEqual(await cut([[1, 2, 3], [2, 1, 3]], { players: 1 }), { text: 'Won 1 of 2 races!', ids: ['p1'] })
   // A race that was skipped wasn't raced.
@@ -587,6 +598,56 @@ test('a canoe starts at the same place on its phone and on the TV', async () => 
       },
     })
   }
+})
+
+test('the start lanes are shuffled: another order for another race, and nobody is stuck in one lane', async () => {
+  const orders = new Set()
+  const lanes = [new Set(), new Set(), new Set()]
+  for (let seed = 1; seed <= 20; seed++) {
+    const t = await table({ players: 3, seed })
+    t.waitForDeadline()
+    for (let race = 1; race <= 3; race++) {
+      const across = t.players().map(id => t.phone(id).start)
+      const order = across.map(x => [...across].sort((a, b) => a - b).indexOf(x))
+      assert.deepEqual([...order].sort(), [0, 1, 2], 'a lane each')
+      orders.add(order.join())
+      order.forEach((lane, i) => lanes[i].add(lane))
+      t.skip()
+    }
+  }
+  assert.equal(orders.size, 6)
+  assert.deepEqual(lanes.map(({ size }) => size), [3, 3, 3])
+})
+
+test('"So close!" is for the phone too, and only after a close finish', async () => {
+  for (const close of [true, false]) {
+    const t = await table({ players: 2 })
+    t.waitForDeadline()
+    assert.equal(t.phone('p2').close, false)
+    const { stageNumber, lastNow } = t.room.getState()
+    assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { places: [1, 2], close } }, lastNow).ok)
+    assert.deepEqual([t.tv().close, t.phone('p2').close], [close, close])
+  }
+})
+
+test('behind the finish eight canoes make room for each other, wherever they came in', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+  for (const x of [LEAST_X, 480, MOST_X]) {
+    const round = started(ids)
+    round.world.canoes.forEach((canoe, i) => put(canoe, x, LENGTH - 60 - i * 30))
+    round.world.cam = LENGTH - 380
+    while (over(round.world) === null) round.run(1, () => at(x))
+    const row = round.world.canoes.map(canoe => canoe.x).sort((a, b) => a - b)
+    for (let i = 1; i < row.length; i++) assert.ok(row[i] - row[i - 1] > 60, `${x}: ${row.map(Math.round)}`)
+    assert.ok(row[0] >= LEAST_X && row.at(-1) <= MOST_X)
+  }
+  // With room to spare it still goes where the thumb is.
+  const round = started(['a', 'b'])
+  put(round.world.canoes[0], 300, LENGTH - 20)
+  put(round.world.canoes[1], 700, LENGTH - 600)
+  round.world.cam = LENGTH - 380
+  round.run(60, id => at(id === 'a' ? 420 : 700))
+  assert.ok(Math.abs(round.world.canoes[0].x - 420) < 5, String(round.world.canoes[0].x))
 })
 
 test('the same seed and the same thumbs give the same race', async () => {
