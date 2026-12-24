@@ -3148,10 +3148,11 @@ struct PageRecoveryDaemonTests {
             #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { await run.tv.sendCount == sends })
             var asked = 0
             for _ in 0..<60 {
-                let ticket = await run.daemon.phoneActions.handle(.ask(what: .youtube))
                 let before = await run.tv.sendCount
+                // The clock has to go on for a question that finds the TV busy.
+                let question = Task { await run.daemon.phoneActions.handle(.ask(what: .youtube)) }
                 await run.pass(5) // The next question comes while this one is still open.
-                guard case .ticket = ticket else { continue }
+                guard case .ticket = await question.value else { continue }
                 asked += 1
                 #expect(await run.tv.sendCount == before)
             }

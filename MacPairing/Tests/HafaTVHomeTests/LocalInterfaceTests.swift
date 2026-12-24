@@ -90,7 +90,8 @@ private final class Folder {
         let wrong = [#""frontendInterface":"en8""#, #""frontendAddress":"10.0.0.10""#,
                      #""frontendInterface":"en7","frontendInterface":"en7""#,
                      #""frontendInterface":"en7","frontendAddress":"10.0.0.10""#,
-                     #""frontendInterface":["en7"]"#, #""frontendInterface":"x","note":"en7""#]
+                     #""frontendInterface":["en7"]"#, #""frontendInterface":"x","note":"en7""#,
+                     #""other":{"frontendInterface":"en7"}"#]
         for text in wrong {
             let folder = try Folder(review: review(text))
             #expect(throws: HomeError.self, "\(text)") {
