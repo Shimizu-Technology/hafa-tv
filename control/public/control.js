@@ -12,6 +12,7 @@ const draftPrefix = 'hafa-control:'
 if (location.pathname === '/' || location.pathname === '/albums') history.scrollRestoration = 'manual'
 let viewer
 let poll
+let recheckSignIn = null
 let toast
 let inviteLink
 let inviteExpiry
@@ -200,8 +201,44 @@ function showEntry(title, ...content) {
   enterScreen(heading)
 }
 
-function signedOut() {
-  showEntry('Ask to join Hafa TV', node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'))
+// A phone's browser can open the page before its saved sign-in is ready. So look again by
+// itself twice, and whenever somebody comes back to the page, before anyone asks for a new invite.
+function signedOut(generation) {
+  const line = status()
+  line.hidden = false // Empty until there's something to say, so a screen reader hears the change.
+  const again = button('Check again', () => void check(true))
+  showEntry('Ask to join Hafa TV',
+    node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
+    node('p', 'Already joined on this device?'), again, line)
+  let checking = null
+  let tapped = false
+  function check(byHand = false) {
+    if (byHand) { // Also during a check: the tap still gets its answer.
+      tapped = true
+      line.textContent = ''
+      again.textContent = 'Checking…'
+    }
+    return checking ??= ask() // One at a time. Whoever asks meanwhile waits for the same answer.
+  }
+  async function ask() {
+    try {
+      const current = await api('/api/session')
+      if (generation !== screenGeneration) return
+      if (current.state !== 'signed-out') await load()
+      else if (tapped) line.textContent = 'This device isn’t signed in here. Use a normal tab, not a private one, in the browser you joined with.'
+    } catch (error) {
+      if (tapped && generation === screenGeneration) setStatus(line, error)
+    } finally {
+      checking = null
+      tapped = false
+      again.textContent = 'Check again'
+    }
+  }
+  recheckSignIn = () => void check()
+  poll = setTimeout(async () => {
+    await check()
+    if (generation === screenGeneration) poll = setTimeout(() => void check(), 4000)
+  }, 1000)
 }
 
 function clearInvite(error) {
@@ -2143,6 +2180,7 @@ async function load(message) {
   const generation = ++screenGeneration
   const inviteSecret = location.pathname === '/join' ? location.hash.slice(1) : ''
   clearTimeout(poll)
+  recheckSignIn = null
   clearReviewReady(photosView)
   photosView?.uploads.stop()
   photosView?.reviewPanel?.stop()
@@ -2219,7 +2257,7 @@ async function load(message) {
       waiting(viewer, generation)
     } else if (inviteSecret) joinForm(inviteSecret, generation)
     else if (history.state?.inviteError) terminal(history.state.inviteError)
-    else if (viewer.state === 'signed-out') signedOut()
+    else if (viewer.state === 'signed-out') signedOut(generation)
     else terminal(viewer.state)
     if (message) notify(message)
   } catch (error) {
@@ -2240,6 +2278,7 @@ window.addEventListener('hashchange', () => {
 })
 window.addEventListener('visibilitychange', () => {
   photosView?.reviewPanel?.onVisibilityChange()
+  if (document.visibilityState === 'visible') recheckSignIn?.()
   if (photosView && document.visibilityState === 'visible') {
     void refreshPhotos(photosView)
     void photosView.uploads.resume()
@@ -2282,6 +2321,7 @@ window.addEventListener('pagehide', () => {
   }
   ++screenGeneration
   clearTimeout(poll)
+  recheckSignIn = null
   devicesView = photosView = tvView = albumsView = null
   main.hidden = true
   nav.hidden = true
