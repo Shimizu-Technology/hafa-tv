@@ -54,11 +54,23 @@ if [[ -z "$CONTROL_HOST" ]]; then
   valid_host "$HOST" || { log "invalid launcher host"; exit 2; }
 fi
 
-ip="$(ipconfig getifaddr "$IFACE" 2>/dev/null || true)"
-case "$ip" in
-  10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) ;;
-  *) log "no private LAN address; leaving DNS unchanged"; ip="" ;;
-esac
+# Prints the interface's private address, or nothing. DNS then stays as it is.
+lan_address() {
+  local found
+  found="$(ipconfig getifaddr "$1" 2>/dev/null || true)"
+  case "$found" in
+    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) printf '%s' "$found" ;;
+  esac
+}
+
+ip="$(lan_address "$IFACE")"
+[[ -n "$ip" ]] || log "no private LAN address; leaving DNS unchanged"
+# The control page may use another interface than the TV service.
+control_ip="$ip"
+if [[ -n "$CONTROL_HOST" && -n "${HAFA_CONTROL_IFACE:-}" ]]; then
+  control_ip="$(lan_address "$HAFA_CONTROL_IFACE")"
+  [[ -n "$control_ip" ]] || log "control: no private LAN address; leaving DNS unchanged"
+fi
 
 api() { # method path [json]
   local args=(-fsS --max-time 20 -X "$1" -H @- -H "Content-Type: application/json")
@@ -79,6 +91,8 @@ pair_matches() {
 
 sync_dns() {
   local role="$1" target="$2" comment="$3" rec count rid current proxy body
+  local ip="$ip"
+  [[ "$role" == control ]] && ip="$control_ip"
   if [ -z "$ip" ]; then
     return 0
   fi
