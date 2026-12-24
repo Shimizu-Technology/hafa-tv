@@ -11,9 +11,9 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { SETTLED } from './settled.mjs'
 
@@ -53,9 +53,17 @@ export function settle(file, text, settled = SETTLED) {
       return all
     }
     used.push(name)
-    return how.text ?? { both: ours + theirs, first: ours, second: theirs }[how.keep]
+    return how.text ?? { both: ours + (how.between ?? '') + theirs, first: ours, second: theirs }[how.keep]
   })
   return { text: done, open, used }
+}
+
+// Both sides can be right and the two together no program.
+function broken(at, file, text) {
+  if (!/\.m?js$/.test(file)) return
+  writeFileSync(at, text)
+  const { status, stderr } = spawnSync(process.execPath, ['--check', at], { encoding: 'utf8' })
+  if (status !== 0) throw new Error(`${file} doesn't parse as settled.mjs has it: ${stderr.split('\n').find(line => /Error/.test(line))}`)
 }
 
 export function joinBranches(branches, { cwd = process.cwd(), settled = SETTLED, say = () => {} } = {}) {
@@ -91,6 +99,7 @@ export function joinBranches(branches, { cwd = process.cwd(), settled = SETTLED,
           // Without a hunk it's something else, like a file one branch deletes: nobody can settle that by its text.
           if (result.open.length > 0 || result.used.length === 0) open.push({ file, hunks: result.open })
           else {
+            broken(join(folder, basename(file)), file, result.text)
             const blob = git(['hash-object', '-w', '--stdin'], { input: result.text }).trim()
             git(['update-index', '--cacheinfo', `${mode},${blob},${file}`], { env })
           }
