@@ -1,0 +1,184 @@
+.game-canoe .canoe-top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  margin-bottom: 8px;
+}
+
+.game-canoe .canoe-words {
+  min-width: 0;
+  margin: 0;
+  font-size: 21px;
+  line-height: 24px;
+  font-weight: 800;
+}
+
+.game-canoe .canoe-pad {
+  flex: 1 1 260px;
+  min-height: 190px;
+  border-radius: 28px;
+  background: #58c6dc;
+  color: #1a2332;
+  text-align: center;
+}
+
+.game-canoe .canoe-pad > * {
+  pointer-events: none;
+}
+
+.game-canoe .canoe-water {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* phone.js says how big it is and where. */
+.game-canoe .canoe-me {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+
+.game-canoe .canoe-me img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.game-canoe .canoe-me .canoe-face {
+  inset: 25%;
+  width: 50%;
+  height: 50%;
+}
+
+.game-canoe .canoe-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  animation: canoe-card 0.25s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-canoe .canoe-card[hidden],
+.game-canoe .canoe-ready[hidden] {
+  display: none;
+}
+
+.game-canoe .canoe-big {
+  margin: 0;
+  font-size: 96px;
+  line-height: 1;
+  font-weight: 900;
+}
+
+.game-canoe .canoe-got {
+  margin: 8px 0 0;
+  font-size: 24px;
+  font-weight: 800;
+}
+
+@keyframes canoe-card {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.game-canoe .canoe-ready {
+  flex: 0 0 auto;
+  height: 64px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 32px;
+  background: #ffd13b;
+  color: #1a2332;
+  font: inherit;
+  font-size: 24px;
+  font-weight: 800;
+  transition: transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-canoe .canoe-ready:active {
+  transform: scale(0.97);
+}
+
+.game-canoe .canoe-ready:disabled {
+  background: #9ff3dc;
+  color: #08131c;
+  opacity: 1;
+}
+
+.game-canoe .canoe-ready {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* A phone on its side: the button goes beside the pad. */
+@media (max-height: 460px) {
+  .game-canoe {
+    position: relative;
+  }
+
+  .game-canoe .canoe-top {
+    height: 48px;
+  }
+
+  .game-canoe .canoe-ready {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 180px;
+    height: 48px;
+    margin: 0;
+    font-size: 20px;
+  }
+
+  .game-canoe .canoe-pad {
+    flex-basis: 150px;
+    min-height: 150px;
+  }
+
+  .game-canoe .canoe-big {
+    font-size: 64px;
+  }
+
+  .game-canoe .canoe-pad.is-places .canoe-me {
+    opacity: 0;
+  }
+
+  .game-canoe .canoe-card {
+    padding-top: 0 !important;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 621px) {
+  .game-canoe .canoe-words {
+    font-size: 30px;
+    line-height: 36px;
+  }
+
+  .game-canoe .canoe-big {
+    font-size: 150px;
+  }
+
+  .game-canoe .canoe-got {
+    font-size: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-canoe .canoe-card {
+    animation: none;
+  }
+
+  .game-canoe .canoe-ready {
+    transition: none;
+  }
+}
