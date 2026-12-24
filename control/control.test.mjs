@@ -5545,6 +5545,44 @@ test('end-to-end approval worker, GPS strip, free-space pause, no-converter paus
   assert.equal(readdirSync(join(config.state, 'work')).length, 0)
 })
 
+test('taking the photo right away while the photo is fetched from Immich sends it back to waiting', async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const photo = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z', originalBytes: reviewJpegWithGps('right') })
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner = photoActor()
+  const member = photoActor()
+  await seedPhotos(config, { count: 0, owner, member })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+  const control = await startControl(config, {
+    now: () => REVIEW_BASE_TIME, convertPhoto: reviewConverter(), availableBytes: () => 20 * 1024 ** 3
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  const mayEdit = async on =>
+    assert.equal((await f.post('/api/devices/right', { id: member.id, right: 'photos', on }, owner.browser)).status, 200)
+  const review = async () => (await f.http('/api/review', { cookie: owner.browser })).data
+  await mayEdit(true)
+
+  for (const keeps of [false, true]) {
+    const item = await waitUntil(async () => (await review()).next.find(entry => entry.id === photo.id))
+    const fetching = Promise.withResolvers()
+    const arrives = Promise.withResolvers()
+    immich.setFault({
+      endpoint: 'original', type: 'slow', once: true, hold: arrives.promise, onStart: () => fetching.resolve()
+    })
+    const approved = await f.post(`/api/review/${photo.id}/approve`, { version: item.version }, member.browser)
+    assert.equal(approved.status, 200)
+    await fetching.promise
+    if (!keeps) await mayEdit(false)
+    arrives.resolve()
+    await waitUntil(async () => (await review()).approving === 0)
+    assert.equal((await review()).waiting, keeps ? 0 : 1)
+    assert.equal((await f.http('/api/photos', { cookie: owner.browser })).data.shown.length, keeps ? 1 : 0)
+    if (!keeps) await mayEdit(true)
+  }
+})
+
 test('reconcile refuses all review routes, delays pass save, and catches a photo trashed before step 5', async t => {
   const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
   t.after(() => immich.close())

@@ -39,6 +39,8 @@ at the member's next request. An open page follows within three seconds.
 
 A new invite starts with all four on. Members from before these switches keep what they could do: everything
 under Control the TV except pause, speed and theme. That right is called `tv-apps` in the code and shows as **Partly**.
+Before you go back to a version without the switches, cancel the open invites: see
+[Go back](deploy/README.md#go-back).
 
 [`public/rights.js`](public/rights.js) is the one definition, for the server and the page. Every route in
 `http.mjs` names what it `needs`: a switch, `member`, `owner`, `joining` (devices without access that ask for
