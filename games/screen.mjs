@@ -22,6 +22,7 @@ import {
   attachServerGuards,
   readJsonBody,
 } from './http.mjs'
+import { PHOTO_ADDRESS } from './photo-names.mjs'
 
 export const TV_SCREEN_DEFAULT_PORT = 8757
 export const MAX_SCREEN_BODY_BYTES = 512
@@ -94,6 +95,7 @@ export function createTvScreenController({
   assets = new Map(),
   games = new Map(),
   createRoomForAttempt,
+  readPhoto = null, // (id, step) -> the JPEG of a family photo, or null
   sendDaemon = () => false,
   now = () => performance.now(),
   nextStreamKey = defaultStreamKey,
@@ -318,6 +320,24 @@ export function createTvScreenController({
       }
       hub.openScreenStream(req, res, { closeOnRoomClose: true })
       return { isStream: true }
+    }
+
+    const photoMatch = readPhoto && PHOTO_ADDRESS.exec(path)
+    if (photoMatch) {
+      if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      const site = req.headers['sec-fetch-site']
+      if (site !== undefined && site !== 'same-origin') return deny(req, res)
+      const mine = attempt
+      const asked = () => (attempt === mine && mine.matched && !mine.finishing && mine.trial?.live()
+        ? hub.screenPhoto(photoMatch[1])
+        : null)
+      const photo = asked()
+      const bytes = photo && await readPhoto(photo.id, photo.step).catch(() => null)
+      // Reading takes a moment. The round may be over by now, or the TV gone.
+      if (!bytes || !asked()) return deny(req, res)
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': bytes.length })
+      res.end(bytes)
+      return { isStream: false }
     }
 
     if (path !== '/begin' && path !== '/event') {

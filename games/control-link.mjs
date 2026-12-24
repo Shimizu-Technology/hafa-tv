@@ -196,7 +196,7 @@ function playersOf(state) {
 }
 
 // The whole answer, to a read and to every write. No code, token, prompt, answer or drawing is in it.
-export function buildControlState({ games, settings, packs, room }) {
+export function buildControlState({ games, settings, packs, room, photos }) {
   const state = room && room.getState().status !== 'closed' ? room.getState() : null
   return {
     v: 2,
@@ -212,7 +212,7 @@ export function buildControlState({ games, settings, packs, room }) {
     },
     chosen: settings.chosen,
     options: shownOptions(games, settings),
-    games: gameList({ games, packs, players: state?.players ?? [] }),
+    games: gameList({ games, packs, players: state?.players ?? [], photos }),
   }
 }
 
@@ -257,6 +257,7 @@ export async function startControlLink({
   games,
   packs,
   getSettings,
+  getPhotos = () => [],
   changeSetting,
   expectedUid = process.geteuid(),
   statFn = lstatSync,
@@ -314,6 +315,7 @@ export async function startControlLink({
       settings: getSettings(),
       packs,
       room: hub.getRoom(),
+      photos: getPhotos(),
     })
   }
 

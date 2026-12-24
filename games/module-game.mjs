@@ -39,6 +39,18 @@
 //   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
 //   standings = [{ id, place, note? }]  only when points don't decide. place: null ranks nobody
 //
+// A game with `"needs": ["photos"]` plays with the family photos an owner chose for the games. Its `start` and
+// `advance` also get `photos`, [{ id, kind: 'person'|'place'|'event', name, year }] with `year` a number or null,
+// and `year`, the calendar year it is now. It exports three more functions:
+//   checkPhotos(photos, year)                                 -> { ok, reason }   can it start with these?
+//   photosNeeded(photos, year)                                -> what's missing when it can't, for every screen:
+//                                                                { more: 2, what: 'photos of 2 more people' }
+//   photos(state, { seats, photos, year, now, random })       -> result   the list changed. A photo that isn't in
+//                                                                it any more must be gone from both views
+// Its `tv` says which picture may be seen now: `photoId`, and `photoStep` from 0, a blur, to 4, sharp. The TV's
+// panel gets it with ctx.photo(photoId, photoStep). A phone's view must never have either, nor a name or year
+// that's still to be guessed.
+//
 // A live game (kind "live") also exports world, step, frame, scene and over: games/modules/README.md. When a
 // round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
@@ -59,8 +71,9 @@
 //   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
 //   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
 //     stop waiting for whoever left, and read `little` when a round starts. games/rounds.mjs has the helpers.
-//   - A view is at most 6 KiB and names nothing `players`, `you`, `timeLeftMs` or `stageNumber`: the page
-//     adds those (names, animals and scores, this phone's player, time to the deadline, the stage number).
+//   - A view is at most 6 KiB and names nothing `players`, `you`, `timeLeftMs`, `stageNumber` or `photo`: the
+//     page adds those (names, animals and scores, this phone's player, time to the deadline, the stage number,
+//     where the TV finds a family photo).
 //     Two names mean something to the page: `durationMs` draws a timer bar, `pill` is the small "2 of 3".
 //   - Anything outside these rules throws, so a test sees it. In the real server the game ends with the
 //     scores so far instead.
@@ -81,10 +94,11 @@ export const RULE_FUNCTIONS = Object.freeze([
   'start', 'deadline', 'advance', 'act', 'seat', 'skip', 'tv', 'phone', 'finished',
 ])
 
+export const PHOTO_FUNCTIONS = Object.freeze(['checkPhotos', 'photosNeeded', 'photos'])
 export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over'])
 
 const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used'])
-const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber']
+const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber', 'photo']
 const FIELD_KINDS = new Set(['max,min', 'words', 'letters'])
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -139,8 +153,12 @@ function readFields(spec, given) {
   return fields
 }
 
-export function moduleGame({ manifest, rules, data = {} }) {
+// By this computer's own calendar, asked anew each time, so it changes at New Year in the middle of a game too.
+export const yearNow = () => new Date().getFullYear()
+
+export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   const { id, title } = manifest
+  const withPhotos = manifest.needs.includes('photos')
   const { min } = manifest.players
   const hasPoints = manifest.points !== false
 
@@ -153,6 +171,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
     crown: player.id === hostId,
   })
   const seatsOf = state => Object.freeze(state.players.map(player => seatOf(player, state.hostId)))
+  const photosFor = state => (withPhotos ? { photos: state.photos, year: year() } : {})
   const present = state => state.players.filter(player => !player.away).length
 
   function panel(view, who) {
@@ -290,10 +309,24 @@ export function moduleGame({ manifest, rules, data = {} }) {
     options: manifest.options,
     manifest,
 
+    // Null when it can start with these photos, or { short }: what's still needed, or null without any photo.
+    // Every screen's list of games asks this. A mistake in here must not take the other games away.
+    missingPhotos(photos) {
+      try {
+        if (rules.checkPhotos(photos, year()).ok === true) return null
+        if (photos.length === 0) return { short: null }
+        const { more, what } = rules.photosNeeded(photos, year())
+        if (!Number.isInteger(more) || more < 1) throw new TypeError(`${id}: photosNeeded must say how many more`)
+        return { short: { more, what: shortText(what) } }
+      } catch {
+        return { short: null }
+      }
+    },
+
     start(state, options, now, random, events) {
       const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null }
       const result = rules.start({
-        seats: seatsOf(state), options, data, used: usedBefore(state, now), now, random,
+        seats: seatsOf(state), options, data, used: usedBefore(state, now), now, random, ...photosFor(state),
       })
       return apply({ ...state, game }, result, now, events, { fresh: true })
     },
@@ -315,8 +348,13 @@ export function moduleGame({ manifest, rules, data = {} }) {
       }
       const due = dueAt(state.game.state)
       if (due === null || now < due) return state
-      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random }), now, events)
+      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state) }), now, events)
     },
+
+    // The list of family photos changed.
+    photos: (state, now, random, events) => (withPhotos
+      ? apply(state, rules.photos(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state) }), now, events)
+      : state),
 
     seat,
 

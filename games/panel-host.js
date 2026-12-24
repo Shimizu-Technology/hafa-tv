@@ -92,6 +92,7 @@
     out.stageNumber = view.stageNumber
     out.timeLeftMs = view.timeLeftMs
     if (view.you) out.you = view.you
+    if (view.photo) out.photo = view.photo
     return out
   }
 

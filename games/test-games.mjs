@@ -39,6 +39,9 @@ export const skip = () => ({ refuse: 'not-now' })
 export const tv = () => ({})
 export const phone = () => ({})
 export const finished = state => (state.over ? { moment: { text: 'That was quick!' } } : null)
+export const checkPhotos = photos => ({ ok: photos.length > 0, reason: null })
+export const photosNeeded = () => ({ more: 1, what: '1 more photo' })
+export const photos = state => ({ state })
 `
 const PANEL = "{ mount: function (root, ctx) { root.appendChild(ctx.el('p', 'test-panel', 'The game is on')) }, update: function () {}, unmount: function () {} }"
 

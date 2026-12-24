@@ -132,6 +132,20 @@ export function checkPhotos(list, _now) {
   return { ok: true, reason: null }
 }
 
+const MORE = Object.freeze({
+  person: Object.freeze(['person', 'people']),
+  place: Object.freeze(['place', 'places']),
+  event: Object.freeze(['event', 'events']),
+})
+
+// What's missing when checkPhotos says no: the kind that already has the most different names.
+export function photosNeeded(list) {
+  const stats = kindStats(normalizePhotos(list), [])
+  const kind = KINDS.reduce((best, next) => (stats[next].allNames.size > stats[best].allNames.size ? next : best))
+  const more = MIN_KIND_ANSWERS - stats[kind].allNames.size
+  return { more, what: `photos of ${more} more ${MORE[kind][more === 1 ? 0 : 1]}` }
+}
+
 // Upper bound on remaining playable rounds without repeating photos or letting low-name elimination
 // push blind odds near waiting-until-sure.
 function playableRoundsLeft(pool, usedIds, lowKindUsed) {

@@ -93,7 +93,8 @@ export function gamesScreen({
 
   function shortReason(game) {
     if (game.why === 'players') return 'Needs ' + players(game.min)
-    return game.why === 'photos' ? 'Needs photos' : 'Needs words'
+    if (game.why === 'words') return 'Needs words'
+    return 'Needs ' + (game.short?.what ?? 'photos')
   }
 
   function refusalText(error, what, state) {
@@ -107,7 +108,7 @@ export function gamesScreen({
         ? 'Someone chose another game first. Check the game, then start.'
         : "Someone chose another game first. That setting wasn't changed."
       case 'needs-players': return chosen ? chosen.title + ' needs ' + players(chosen.min) + '.' : 'More players need to join first.'
-      case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs photos.'
+      case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs ' + (chosen?.short?.what ?? 'photos') + '.'
       case 'needs-words': return (chosen?.title ?? 'This game') + ' needs words.'
       case 'game-problem': return 'That game had a problem. Choose another one.'
       case 'not-now': return "That can't be done right now."
@@ -958,7 +959,7 @@ export function gamesScreen({
     const text = room.status === 'results' && room.game === chosen ? 'Play again' : 'Start game'
     const game = games.find(item => item.id === chosen)
     const here = room.players.filter(player => player.connected).length
-    if (!canChoose(game)) return { text, hint: game.title + ' ' + shortReason(game).toLowerCase() + '.' }
+    if (!canChoose(game)) return { text, hint: game.title + ' needs ' + shortReason(game).slice('Needs '.length) + '.' }
     if (!here) return { text, hint: room.players.length ? 'Everyone is away. Open the game on a phone again.' : 'Somebody needs to join first.' }
     if (here < room.needed) return { text, hint: game.title + ' needs ' + players(room.needed) + '.' }
     return { text, off: view.actionBusy }

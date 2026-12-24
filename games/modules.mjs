@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
 import { validateSvg } from './content.mjs'
-import { LIVE_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
+import { LIVE_FUNCTIONS, PHOTO_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 export const MODULES_DIR = join(MODULE_DIR, 'modules')
@@ -141,7 +141,11 @@ export async function loadModule(dir, folder) {
   try { rules = await import(pathToFileURL(join(dir, 'rules.mjs')).href) } catch (error) {
     throw new Refusal(error instanceof SyntaxError ? 'syntax-error' : 'bad-rules', `rules.mjs: ${error.message}`)
   }
-  const needed = manifest.kind === 'live' ? [...RULE_FUNCTIONS, ...LIVE_FUNCTIONS] : RULE_FUNCTIONS
+  const needed = [
+    ...RULE_FUNCTIONS,
+    ...(manifest.kind === 'live' ? LIVE_FUNCTIONS : []),
+    ...(manifest.needs.includes('photos') ? PHOTO_FUNCTIONS : []),
+  ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
   try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
 

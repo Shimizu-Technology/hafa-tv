@@ -80,6 +80,18 @@ function parseNumericId(value, errorCode) {
   return num
 }
 
+// Family photos for the games: the folder the control server writes them to, its account and the folder's group.
+// All three, or none and there are no family photos. What's wrong with the folder itself never keeps the server
+// from starting: then there are no photos either.
+function readPhotosConfig({ photosDir, photosUid, photosGid, screen }) {
+  const given = [photosDir, photosUid, photosGid].filter(value => value !== undefined && value !== null)
+  if (given.length === 0) return null
+  if (screen !== 'tv') throw new StartupError('family-photos-in-party-mode')
+  if (given.length < 3 || typeof photosDir !== 'string' || !isAbsolute(photosDir)) throw new StartupError('invalid-game-photos')
+  const [ownerUid, groupGid] = [photosUid, photosGid].map(value => parseNumericId(value, 'invalid-game-photos'))
+  return { dir: photosDir, ownerUid, groupGid }
+}
+
 export function configFromEnv(env = process.env) {
   return {
     screen: env.HAFA_GAMES_SCREEN,
@@ -90,6 +102,9 @@ export function configFromEnv(env = process.env) {
     tlsGid: env.HAFA_GAMES_TLS_GID,
     socketPath: env.HAFA_GAMES_SOCKET,
     controlDir: env.HAFA_GAMES_CONTROL,
+    photosDir: env.HAFA_GAMES_PHOTOS,
+    photosUid: env.HAFA_GAMES_PHOTOS_UID,
+    photosGid: env.HAFA_GAMES_PHOTOS_GID,
     samples: env.HAFA_GAMES_SAMPLES === '1',
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
@@ -123,6 +138,7 @@ export async function startGames(config, {
   bodyTimeout,
   socketIdle,
   controlOptions,
+  photoOptions,
 } = {}) {
   if (!config || typeof config !== 'object') {
     throw new StartupError('invalid-games-config')
@@ -152,6 +168,8 @@ export async function startGames(config, {
     }
   }
 
+  const photosConfig = readPhotosConfig(config)
+
   let origin = authority(config.name, guestPort, 'invalid-games-address')
   let screenOrigin = isTv ? authority(config.name, screenPort, 'invalid-games-address') : null
   if (config.name.length > QR_MAX_HOST_LENGTH) {
@@ -178,6 +196,8 @@ export async function startGames(config, {
   for (const { id, code, reason } of rejectedModules) report(`gamesRejectedModule:${id}:${code}:${JSON.stringify(reason)}`)
 
   const tvScreenModule = isTv ? await import('./screen.mjs') : null
+  const photosModule = photosConfig ? await import('../games-photos.mjs') : null
+  const photoReader = photosModule?.createGamePhotosReader({ ...photosConfig, ...photoOptions }) ?? null
   const controlLinkModule = isTv && hasControlDir ? await import('./control-link.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art, modules }))
@@ -198,6 +218,8 @@ export async function startGames(config, {
   let controlLink = null
   let watchTimer = null
   let restartTimer = null
+  let stopWatchingPhotos = null
+  let photos = []
   let closing = null
   let closed = false
 
@@ -217,6 +239,7 @@ export async function startGames(config, {
         settings,
         modules,
         used: lastRoom?.getState().used,
+        photos,
         howToMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
@@ -278,6 +301,7 @@ export async function startGames(config, {
         clearTimeout(restartTimer)
         restartTimer = null
       }
+      stopWatchingPhotos?.()
       tvLink?.close()
       screenServer?.controller.destroy()
       hub.destroy()
@@ -343,6 +367,7 @@ export async function startGames(config, {
         games,
         sockets: screenSockets,
         createRoomForAttempt: () => makeNewRoom(origin),
+        ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
         now,
         autoTimer,
@@ -364,6 +389,7 @@ export async function startGames(config, {
           games,
           packs: content.packsById,
           getSettings: () => settings,
+          getPhotos: () => photos,
           changeSetting: change => {
             if (hub.getRoom()) {
               const result = hub.dispatch({ type: change.key === undefined ? 'choose' : 'set-up', ...change })
@@ -404,6 +430,10 @@ export async function startGames(config, {
     screenOrigin = authority(config.name, boundScreenPort, 'invalid-games-address')
     tvLink.start()
     startWatcher()
+    stopWatchingPhotos = photoReader?.watch(({ photos: list }) => {
+      photos = Object.freeze(list.map(Object.freeze))
+      hub.dispatch({ type: 'photos', photos })
+    }) ?? null
 
     return {
       close,

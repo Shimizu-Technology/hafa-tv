@@ -161,7 +161,7 @@
 
   function whyNotText(game) {
     if (!game || game.ok) return ''
-    if (game.why === 'photos') return 'Needs photos'
+    if (game.why === 'photos') return game.short ? 'Needs ' + game.short.more + (game.short.more === 1 ? ' more photo' : ' more photos') : 'Needs photos'
     if (game.why === 'words') return 'Needs words'
     var min = typeof game.min === 'number' ? game.min : 1
     return min === 1 ? '1+ player' : min + '+ players'
@@ -170,7 +170,7 @@
   function whyNotFullText(game, connectedCount) {
     if (!game) return ''
     if (game.ok) return 'Press OK to start'
-    if (game.why === 'photos') return 'Add family photos in Games settings first.'
+    if (game.why === 'photos') return game.title + ' needs ' + (game.short ? game.short.what : 'family photos') + '. Choose them on the control page.'
     if (game.why === 'words') return 'Needs a word pack first.'
     var min = typeof game.min === 'number' ? game.min : 1
     if ((connectedCount || 0) === 0 && min === 1) return 'Scan the code to join first.'
@@ -264,6 +264,7 @@
           max: typeof g.max === 'number' ? g.max : 8,
           ok: Boolean(g.ok),
           why: g.why || null,
+          short: g.short || null,
           icon: g.icon || null
         })
       }
@@ -1337,9 +1338,15 @@
       again: function () {
         return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })
       },
-      makeCtx: function (id) {
+      makeCtx: function (id, viewNow) {
+        // The address of a family photo at this step, or null when the round isn't there.
+        function photo(name, step) {
+          var may = viewNow().photo
+          return may && may.id === name && may.step === step ? may.src : null
+        }
         return {
           el: el,
+          photo: viewNow().photo ? photo : undefined, // Without a real photo the games draw a made-up one.
           art: function (key, alt) {
             var img = makeArtImg(key, '', alt || '')
             if (/^[a-z0-9-]+(\/[a-z0-9-]+)?\.svg$/.test(key)) img.src = '/games/' + id + '/' + key
