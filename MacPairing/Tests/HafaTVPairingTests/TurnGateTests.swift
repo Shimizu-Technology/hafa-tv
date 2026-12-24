@@ -2372,6 +2372,11 @@ struct TurnGateProtectionTests {
         await clock.advance(by: .seconds(9))
         #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
         #expect(await gate.snapshot().launcherPage)
+        // A game has no page that could open it by itself: it always needs a pass.
+        guard case .taken(let game) = await gate.take(.gameStart) else { Issue.record("no turn"); return }
+        #expect(await gate.beginSending(for: game) == .ready)
+        #expect(await gate.refuse(for: game))
+        #expect(await gate.snapshot().launcherPage)
         await gate.shutdown()
 
         let (blocked, _, failing) = try await opened()

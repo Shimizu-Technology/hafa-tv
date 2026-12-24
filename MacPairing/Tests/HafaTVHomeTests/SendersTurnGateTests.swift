@@ -3005,6 +3005,19 @@ struct PageRecoveryDaemonTests {
         await old.stop()
     }
 
+    /// A tile that got no reading can't have opened anything, so the page behind it is still ours.
+    @Test func pageWhoseTileGotNoReadingComesBack() async throws {
+        let run = try await start(saved: ourPage)
+        await run.tv.setScreen(.incompleteLauncherReply)
+        let look = run.host.sendTileCurrent(attempt: "film")
+        #expect(await run.host.waitTileReply(seq: look)["status"] as? String == "failed")
+        await run.tv.setScreen(.launcher)
+        await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { run.host.actions.contains("match") })
+        #expect(await run.tv.sendCount == 2)
+        await run.stop()
+    }
+
     /// An app tile is a send of ours, so what's behind it is still our own page.
     @Test func pageLeftBehindByAnAppThatDidNotOpenComesBack() async throws {
         let run = try await start(saved: ourPage)
