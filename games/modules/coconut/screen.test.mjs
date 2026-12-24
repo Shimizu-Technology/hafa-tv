@@ -97,8 +97,9 @@ test('whoever just caught something is in front, a wide basket behind, and what 
 
 test('a basket whose phone nobody touched is pale, without a number, and the TV says what to do', () => {
   const tv = openTV({ together: true })
-  const { baskets, says } = tv.show([[200, 4, 6], [480, 16, 0], [760, 4, 3]])
+  const { baskets, says, words } = tv.show([[200, 4, 6], [480, 16, 0], [760, 4, 3]])
   assert.deepEqual(says, ['6', '3', 'Touch your phone'])
+  assert.deepEqual(words.at(-1).faces, ['animal-1'], 'and who')
   assert.deepEqual(baskets, [['animal-1', 0.6], ['animal-0', 1], ['animal-2', 1]])
 })
 

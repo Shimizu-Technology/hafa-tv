@@ -261,7 +261,7 @@ test('a little player: a wider basket, and crabs step aside', () => {
   const round = open([{ id: 'a' }, { id: 'b', little: true }])
   assert.ok(round.baskets[1].half > round.baskets[0].half * 1.3)
   const solo = open([{ id: 'a' }, { id: 'b', little: true }], { play: 'solo' }).baskets
-  assert.equal(solo[1].half, solo[0].half * LITTLE_SOLO, 'wider still for yourself')
+  assert.equal(solo[1].half, Math.round(solo[0].half * LITTLE_SOLO), 'wider still for yourself')
   round.run(WAIT_STEPS, id => to(id === 'a' ? 200 : 600))
   drop(round.world, KINDS.crab, 640)
   round.run(FALLS, id => to(id === 'a' ? 200 : 600))

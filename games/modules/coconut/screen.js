@@ -200,6 +200,7 @@
   var STAR_WORDS_LAST = ['Off it sails!', 'One star!', 'Two stars!', 'A full canoe!']
   var NAMES_MS = 2500
   var WOBBLE_MS = 300
+  var TOUCH_WIDE = 172
   var TALLY_MS = 2700 // TALLY_MS in rules.mjs less 900
   var FILES = ['coconut.svg', 'golden.svg', 'crab.svg', 'gull.svg', 'palm.svg', 'bow.svg']
   var COCONUT = 0
@@ -250,7 +251,6 @@
     oval(s, 40, 10, 38, 9)
     s.fill()
     touchTag = phoneToTouch()
-    touchWords = null
     files = {}
     for (var i = 0; i < FILES.length; i++) loadFile(FILES[i])
     makePictures()
@@ -409,6 +409,7 @@
     sprites = []
     names = []
     pops = {}
+    touchWords = []
     for (i = 0; i < view.baskets.length; i++) {
       sprites.push([])
       names.push(wordsOf(shorten(nameOf(i)), 23, 210, 38))
@@ -421,7 +422,7 @@
       var canvas = newCanvas(SPRITE_WIDE, SPRITE_HIGH)
       var c = canvas.getContext('2d')
       c.translate(SPRITE_WIDE / 2, SPRITE_RIM)
-      drawBasket(c, view.baskets[i].slot, faceOf(view.baskets[i].id), Math.round(view.half * (!wide ? 1 : view.together ? 1.4 : 1.6)))
+      drawBasket(c, view.baskets[i].slot, faceOf(view.baskets[i].id), Math.round(view.half * (!wide ? 1 : view.together ? 1.4 : 1.65)))
       sprites[i][wide] = canvas
     }
     return sprites[i][wide]
@@ -470,14 +471,18 @@
     return canvas
   }
 
-  function wordsToTouch() {
-    if (!touchWords) {
-      touchWords = newCanvas(150, 60)
-      var c = touchWords.getContext('2d')
-      c.drawImage(wordsOf('Touch your', 21, 150, 32), 0, 0)
-      c.drawImage(wordsOf('phone', 21, 150, 32), 0, 24)
+  // With their animal and in their colour: another basket may stand in front of theirs.
+  function wordsToTouch(i) {
+    if (!touchWords[i]) {
+      var canvas = touchWords[i] = newCanvas(TOUCH_WIDE, 60)
+      var c = canvas.getContext('2d')
+      var colour = PAINTS[view.baskets[i].slot].light
+      var face = faceOf(view.baskets[i].id)
+      c.drawImage(wordsOf('Touch your', 21, 130, 32, colour), 42, 0)
+      c.drawImage(wordsOf('phone', 21, 130, 32, colour), 42, 24)
+      if (face) c.drawImage(face, 0, 8, 46, 46)
     }
-    return touchWords
+    return touchWords[i]
   }
 
   // --- The canoe ---
@@ -626,7 +631,7 @@
     for (var i = sparks.length - 1; i >= 0; i--) {
       if (sparks[i].crab) continue
       if (sparks[i].who === who) sparks.splice(i, 1)
-      else if (now - sparks[i].at < 800 && Math.abs(spots[sparks[i].who] - spots[who]) < 130) row = Math.max(row, (sparks[i].row + 1) % 3)
+      else if (now - sparks[i].at < 800 && Math.abs(spots[sparks[i].who] - spots[who]) < 180) row = Math.max(row, (sparks[i].row + 1) % 3)
     }
     if (sparks.length >= 8) sparks.shift()
     sparks.push({ text: text, who: who, row: row, at: now })
@@ -746,13 +751,13 @@
     for (var i = 0; i < view.baskets.length; i++) {
       var state = baskets[i * 3 + 1]
       if (state & 2 || (!naming && !(state & 16))) continue
-      var half = naming ? names[i].half : 62
+      var half = naming ? names[i].half : TOUCH_WIDE / 2
       var x = Math.max(half + 4, Math.min(956 - half, spots[i]))
       for (var row = 0; row < lines.length; row++) {
         if (!isFree(lines[row], x - half, x + half)) continue
         lines[row].push([x - half, x + half])
         if (naming) g.drawImage(names[i], x - 105, 314 - row * 27)
-        else g.drawImage(wordsToTouch(), x - 75, 290 - row * 50)
+        else g.drawImage(wordsToTouch(i), x - TOUCH_WIDE / 2, 290 - row * 50)
         break
       }
     }

@@ -256,7 +256,7 @@ const TIPPED_SPEED = 0.4
 // A basket's half. Together they're narrower in a big group, or eight that stand still would cover the beach.
 const halfOf = (baskets, together) => (together ? Math.min(50, 54 - 3 * baskets) : baskets <= 3 ? 50 : baskets <= 5 ? 46 : 42)
 const LITTLE = 1.4
-export const LITTLE_SOLO = 1.6 // Wider still for yourself, where a little one plays against the others.
+export const LITTLE_SOLO = 1.65 // Wider still for yourself, where a little one plays against the others.
 // For yourself, two middles this close to each other under a coconut are as near, and the one with fewer so far gets it.
 // It's a fifth of a basket, so on the TV the two are nearly one, and less for a few players, who meet less often.
 // Measured with mixed players: the best one of 5 to 8 wins about twice an equal share, and it was four to six times.
