@@ -272,7 +272,7 @@ test("a note in the results comes with the player's points, on the phone and on 
 test('a game without points shows notes instead of points and places, on the phone and on the TV', { timeout: 90_000 }, async t => {
   const root = copySample(t, {
     'game.json': source => source.replace('{', '{ "points": false,'),
-    'rules.mjs': source => source.replace('? { moment:', "? { standings: state.players.map(id => ({ id, note: `Title of ${id}` })), moment:")
+    'rules.mjs': source => source.replace('? { moment:', "? { standings: ['p3', 'p1', 'p2'].map(id => ({ id, note: `Title of ${id}` })), moment:")
       .replace(' points, window: true }', ' window: true }'),
   })
   const table = await openRoom(t, [root])
