@@ -176,7 +176,8 @@ const WISH_STEPS = 8 // A press that's a little early still counts.
 const DASH = 13.5
 const HIT = 0.55 // How much of the speed goes to the one that's hit,
 const LOST = 0.85 // and how much the one that hits loses.
-const LITTLE = 0.35
+const LITTLE = 0.25 // A little one is pushed this much as far,
+const littleHit = crabs => 1 + 1.25 / crabs // and pushes this much harder: most against just one other.
 const HARD = 8
 const COUNTS = 1.5 // A touch slower than this isn't a push.
 export const CREDIT_STEPS = 2 * STEPS
@@ -207,6 +208,7 @@ export function world(state, { random }) {
   const order = places.filter(i => !state.crabs[i].off)
   const made = {
     step: 0,
+    started: on, // This many crabs began on the island.
     left: PLAY_STEPS,
     island,
     radius: island,
@@ -305,7 +307,7 @@ function walk(world, crab, i, push, playing) {
 }
 
 // Two crabs that touch: each gets the speed the other came with, straight along the line between them.
-function meet({ step, crabs, events }) {
+function meet({ step, started, crabs, events }) {
   // Another pair goes first in every step, so nobody's place in the list is worth anything.
   const turn = n => (n + step) % crabs.length
   for (let first = 0; first < crabs.length; first++) {
@@ -321,7 +323,7 @@ function meet({ step, crabs, events }) {
       const fromA = Math.max(0, a.dx * nx + a.dy * ny)
       const fromB = Math.max(0, -(b.dx * nx + b.dy * ny))
       for (const [crab, way, own, other, by] of [[a, -1, fromA, fromB, j], [b, 1, fromB, fromA, i]]) {
-        const push = own * LOST + other * HIT * (crab.little ? LITTLE : 1)
+        const push = own * LOST + other * HIT * (crab.little ? LITTLE : 1) * (crabs[by].little ? littleHit(started) : 1)
         crab.x += nx * way * apart
         crab.y += ny * way * apart
         crab.dx += nx * way * push

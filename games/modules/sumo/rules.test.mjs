@@ -240,6 +240,20 @@ test('a little player is pushed less far, by crabs and by waves, and the TV is n
   assert.ok(!JSON.stringify(t.tv()).includes('little'))
 })
 
+test('a little player pushes a bit harder, most of all against just one other', () => {
+  const pushes = (little, people) => {
+    const round = open([{ little }, ...Array.from({ length: people - 1 }, () => ({}))])
+    round.crabs.forEach((crab, i) => place(crab, i * 60 - 70, i > 1 ? 90 : 0))
+    place(round.crabs[1], 0, 0)
+    const from = round.crabs[1].x
+    round.run(60, (id, i) => (id === 'a' && i < 8 ? go(1, 0, i === 0) : nobody))
+    return round.crabs[1].x - from
+  }
+  const more = people => pushes(true, people) / pushes(false, people)
+  assert.ok(more(2) > more(4) && more(4) > 1.1, `${more(2)} ${more(4)}`)
+  assert.ok(more(2) < 1.8, `${more(2)}`)
+})
+
 test('the tide carries a little one in, and takes anybody else who stands still', () => {
   const round = open([{ little: true }, {}, {}])
   place(round.crabs[0], 0, -120)
