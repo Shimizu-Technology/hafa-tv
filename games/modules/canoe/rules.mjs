@@ -356,7 +356,7 @@ function helps(world) {
   const pack = here(world).filter(canoe => canoe.time === null).sort((a, b) => b.d - a.d)
   const windy = pack.length > 1 ? Math.max(1, Math.floor(pack.length / 4)) : 0
   pack.forEach((canoe, i) => {
-    canoe.wind = i >= pack.length - windy && pack[0].d - canoe.d > 60
+    canoe.wind = windy > 0 && canoe.d <= pack[pack.length - windy].d && pack[0].d - canoe.d > 60
     canoe.tow = pack.slice(0, i).some(other =>
       other.d - canoe.d > TOW_FAR[0] && other.d - canoe.d < TOW_FAR[1] && Math.abs(other.x - canoe.x) < TOW_WIDE)
   })
@@ -456,9 +456,11 @@ function reefs(world, canoe, i, on) {
 
 // Two canoes that touch slide off to the sides. Nose to tail the front one is pushed on a little and the other waits a
 // little, which keeps eight canoes in one gap apart. Neither is ever held up.
+// Every push is worked out first and then all are given at once. One after the other, seat 8 would win more often than seat 1.
 function bump(world) {
   const { canoes } = world
   const on = racing(world)
+  const pushes = canoes.map(() => ({ x: 0, d: 0, dx: 0, hard: false }))
   for (let i = 0; i < canoes.length; i++) {
     for (let j = i + 1; j < canoes.length; j++) {
       const a = canoes[i]
@@ -472,16 +474,22 @@ function bump(world) {
       const side = across > 0 || (across === 0 && (i + world.step) % 2 === 0) ? 1 : -1
       const apart = Math.min(4, (touch - Math.abs(across)) / 2)
       const hard = on && a.bumped === 0 && b.bumped === 0 && (a.dx - b.dx) * side > HARD
-      for (const [canoe, way] of [[a, -side], [b, side]]) {
-        canoe.x = clamp(canoe.x + way * apart, LEAST_X, MOST_X)
-        if (on && canoe.time === null) canoe.d += way * side * along * PUSH
-        if (!hard) continue
-        canoe.dx += way * (canoe.little ? KNOCK_LITTLE : KNOCK)
-        canoe.bumped = BUMP_STEPS
+      for (const [push, way] of [[pushes[i], -side], [pushes[j], side]]) {
+        push.x += way * apart
+        push.d += way * side * along * PUSH
+        if (hard) Object.assign(push, { dx: push.dx + way, hard })
       }
       if (hard) world.events.push([world.step, EVENTS.bump, i])
     }
   }
+  canoes.forEach((canoe, i) => {
+    const { x, d, dx, hard } = pushes[i]
+    canoe.x = clamp(canoe.x + x, LEAST_X, MOST_X)
+    if (on && canoe.time === null) canoe.d += d
+    if (!hard) return
+    canoe.dx += clamp(dx, -1, 1) * (canoe.little ? KNOCK_LITTLE : KNOCK)
+    canoe.bumped = BUMP_STEPS
+  })
 }
 
 // Waves come from behind and are faster than any canoe. Whoever gets in front of one rides along.

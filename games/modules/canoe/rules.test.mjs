@@ -290,6 +290,22 @@ test('two canoes that touch slide off to the sides, and neither is held up', () 
   assert.ok(hop(true) < hop(false) - 2, 'a little player is pushed less')
 })
 
+test('in a crowd every seat is as good: eight canoes do the same when they sit the other way round', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+  for (let seed = 1; seed <= 40; seed++) {
+    const random = mulberry32(seed)
+    const heap = ids.map((_, i) => [400 + random() * 160, i < 3 ? 500 : 500 + random() * 120])
+    const after = places => {
+      const round = started(ids)
+      Object.assign(round.world, { cam: 400, reefs: [], nextWave: Infinity })
+      round.world.canoes.forEach((canoe, i) => put(canoe, ...places[i]))
+      round.run(48, () => at(480))
+      return round.world.canoes.map(({ x, d }) => `${x.toFixed(3)} ${d.toFixed(3)}`)
+    }
+    assert.deepEqual(after(heap), after([...heap].reverse()).reverse())
+  }
+})
+
 test('a wave takes along whoever is in front of it, and leaves behind whoever is beside it', () => {
   const round = started(['a', 'b'])
   const [a, b] = round.world.canoes
