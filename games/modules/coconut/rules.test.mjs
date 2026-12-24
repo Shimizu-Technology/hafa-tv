@@ -503,7 +503,8 @@ test('the busiest moment fits in a frame: eight baskets, the air full, and every
   made.things = Array.from({ length: MOST_THINGS + 1 }, (_, i) => ({ kind: KINDS.golden, x: 900 + i, way: -3, age: 30 }))
   // Four steps of news, twice as much as there is between two frames, and in each step all eight catch something.
   made.events = [3, 2, 1, 0].flatMap(ago => round.baskets.map((_, i) => [made.step - ago, EVENTS.golden, i, 900 + i]))
-  const bytes = JSON.stringify(frame(made, made.step - 4)).length
+  // Wrapped as the server sends it, or the TV would get a scene instead.
+  const bytes = JSON.stringify({ r: 99, t: made.step, f: frame(made, made.step - 4) }).length
   assert.ok(bytes <= MAX_FRAME_BYTES, `${bytes} bytes`)
 })
 

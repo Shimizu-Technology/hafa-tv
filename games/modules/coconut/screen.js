@@ -208,8 +208,8 @@
   var SPRITE_WIDE = 180
   var SPRITE_HIGH = 130
   var SPRITE_RIM = 58
-  var still = root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+  var still // Somebody asked for less movement.
   var ctx, view, g, stage, cover, wordsEl, clockEl, shoutEl
   var files, faces, avatars, beach, things, shadow, sprites, tags, names, spritesKey, pops
   var boat, boatKey, seats
@@ -217,6 +217,7 @@
 
   function mount(to, tools) {
     ctx = tools
+    still = ctx.reducedMotion
     var top = ctx.el('div', 'coconut-top')
     wordsEl = ctx.el('div', 'coconut-words')
     clockEl = ctx.el('div', 'coconut-clock')
@@ -539,8 +540,10 @@
 
   // --- The live wave ---
 
+  // Every frame says where everything is, so there is nothing to start again. This also comes in the middle of a wave:
+  // what was flying flies on. A new wave is cleared in update.
   function scene() {
-    clearWave()
+    boatKey = null
   }
 
   function frame(numbers) {
