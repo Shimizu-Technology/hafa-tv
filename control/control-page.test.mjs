@@ -250,6 +250,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     get innerHeight() { return env.viewport?.height ?? 0 },
     ...(env.visualViewport ? { visualViewport: env.visualViewport } : {}),
     scrollTo(x, y) { scrollY = y ?? x.top },
+    ...(env.matchMedia ? { matchMedia: env.matchMedia } : {}),
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent
   }
@@ -10153,7 +10154,7 @@ test('twelve picture cards in three groups, the chosen one marked, its settings 
   let gate
   const f = await openGames({ on: path => path === '/api/games/choose' ? gate?.promise : undefined })
   const groups = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-group')
-  assert.deepEqual(groups.map(item => item.querySelector('h2').textContent), ['Little kids', 'Everyone', 'Teens and adults'])
+  assert.deepEqual(groups.map(item => item.querySelector('h2').textContent), ['Little kids', 'Everyone', 'Grown-ups'])
   assert.deepEqual(groups.map(item => item.querySelectorAll('button').map(card => card.dataset.control.slice(13))), [
     ['coconut', 'match', 'splash'], ['canoe', 'sumo', 'draw', 'charades', 'photo'], ['fake', 'imposter', 'likely', 'year']
   ])
@@ -10299,10 +10300,11 @@ test('when two writes overlap, the answer to the older one never replaces the ne
   await f.tap(f.get('games-choose:draw'))
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
-  assert.match(f.text(), /Ready to play/)
+  const ended = () => f.get('games-start').textContent === 'Start on the TV' && !/End game|Players/.test(f.text())
+  assert.ok(ended())
   slow.resolve({ ...old, chosen: 'draw' })
   await settle()
-  assert.match(f.text(), /Ready to play/)
+  assert.ok(ended())
 })
 
 test('focus on a setting stays on that setting when the TV changes the game, or goes to the chosen card', async () => {
@@ -10317,14 +10319,61 @@ test('focus on a setting stays on that setting when the TV changes the game, or 
   assert.equal(f.screen.document.activeElement, f.get('games-choose:splash'))
 })
 
-test('Change settings goes to the settings under the pictures', async () => {
-  const f = await openGames()
+// The screen as narrow as a phone's, for the parts that aren't the same there.
+const phoneWide = { matchMedia: query => ({ matches: query.startsWith('(max-width'), addEventListener() {}, removeEventListener() {} }) }
+
+test('on a phone the settings are in a sheet, that follows the game, saves each tap and gives the focus back', async () => {
+  const f = await openGames({ env: phoneWide })
+  const dialog = () => f.screen.dialog
+  assert.match(f.text(), /Picture Match-Up Questions: 8 · Time: Normal *Change/)
+  assert.deepEqual(optionKeys(f), [], 'not under the pictures as well')
   await f.tap(f.get('games-settings'))
-  assert.equal(f.screen.main.querySelectorAll('section').find(item => item.classes.has('games-options')).scrolledTo.block, 'start')
-  assert.equal(f.screen.document.activeElement, f.get('games-set:length:short'))
+  assert.equal(dialog().open, true)
+  assert.equal(dialog().querySelector('h2').textContent, 'Picture Match-Up')
+  await f.tap(f.inDialog('games-set:time:relaxed'))
+  assert.deepEqual(f.writes(), [['set', { game: 'match', key: 'time', value: 'relaxed' }]])
+  assert.equal(f.inDialog('games-set:time:relaxed').getAttribute('aria-pressed'), 'true')
+
+  f.inDialog('games-set:length:short').focus()
+  f.games.chosen = 'draw' // changed on the TV
+  await f.screen.pass(1_000)
+  assert.equal(dialog().querySelector('h2').textContent, 'Draw and Guess')
+  assert.equal(f.screen.document.activeElement, f.inDialog('games-set:length:once'))
+  await f.tap(f.inDialog('games-settings-done'))
+  assert.equal(dialog().open, false)
+  assert.equal(f.screen.document.activeElement, f.get('games-settings'))
+
+  // Nothing to choose, or no games any more: the sheet goes.
+  await f.tap(f.get('games-settings'))
   f.games.game('splash').options = []
-  await f.tap(f.get('games-choose:splash'))
+  f.games.chosen = 'splash'
+  await f.screen.pass(1_000)
+  assert.equal(dialog().open, false)
   assert.equal(f.get('games-settings').hidden, true)
+
+  // While a game is on there's no bar, so the next game's settings have a button of their own.
+  await inRoom(f, 2, 'match')
+  await f.tap(f.get('games-next-settings'))
+  assert.equal(dialog().querySelector('h2').textContent, 'Picture Match-Up')
+  await f.tap(f.inDialog('games-set:length:long'))
+  assert.deepEqual(f.writes().at(-1), ['set', { game: 'match', key: 'length', value: 'long' }])
+  assert.equal(f.games.room.status, 'playing')
+})
+
+test('the groups show one kind of game at a time, and what is chosen stays chosen', async () => {
+  const f = await openGames()
+  const seen = () => f.games.list.map(({ id }) => id).filter(id => !f.get('games-choose:' + id).parentElement.parentElement.hidden)
+  assert.equal(seen().length, 12)
+  f.get('segment:little').click()
+  assert.deepEqual(seen(), ['coconut', 'match', 'splash'])
+  f.get('segment:grown').click()
+  assert.deepEqual(seen(), ['fake', 'imposter', 'likely', 'year'])
+  await f.screen.pass(2_000)
+  assert.equal(seen().length, 4, 'a new look keeps it')
+  assert.match(f.text(), /Picture Match-Up/)
+  assert.deepEqual([chosenCard(f), f.writes()], [['match'], []])
+  f.get('segment:all').click()
+  assert.equal(seen().length, 12)
 })
 
 test('a game server of another version asks for an update', async () => {
@@ -10620,11 +10669,12 @@ test('no message on the Games page moves what is below it', async () => {
   // Messages are in the toast, which lies over the page and above the Start bar.
   assert.match(rule('#notice:not(:empty, .sr-only)', pageStyle('base')), /position: fixed;[^}]* bottom: calc\(var\(--dock\) \+ var\(--raise\)/)
   assert.match(css, /\.games-bar:not\(\[hidden\]\)\) \{ --raise: /)
-  // Why Start is off: over the page above the bar on a phone, and in its own free room under the button elsewhere.
-  assert.match(rule('.games-start-hint'), /position: absolute; top:/)
-  assert.match(rule('.games-bar'), /margin-bottom: 4rem;/)
-  assert.match(rule('  .games-start-hint'), /top: auto; bottom: 100%;/)
-  assert.doesNotMatch(rule('  .games-start-hint'), /position:/)
+  // Why Start is off. On a phone the bar is held at its bottom edge and the line comes on top, so Start stays put.
+  // Beside the games it stands under Start, in room that's kept for it.
+  const phone = css.slice(css.indexOf('@media (max-width: 69.99em) {'))
+  assert.match(rule('  .games-bar', phone), /position: fixed;[^}]* bottom: var\(--dock\)/)
+  assert.match(rule('  .games-bar > .games-start-hint', phone), /order: -1;/)
+  assert.match(css.slice(css.indexOf('@media (min-width: 70em) {')), /\n  \.games-start-hint \{ min-height: 3em; \}/)
 
   const f = await openGames()
   const before = f.screen.main.querySelectorAll('p').length
@@ -11082,7 +11132,7 @@ test('names are plain text in their own direction everywhere, and an empty one i
   room.turnPlayerId = 'p1'
   await f.screen.pass(1_000)
   const alone = (root, text) => root.querySelectorAll('bdi').filter(item => item.textContent === text).length
-  assert.equal(f.screen.main.querySelectorAll('img').length, 12)
+  assert.equal(f.screen.main.querySelectorAll('img').length, 13) // the cards, and the game that's on
   assert.equal(alone(f.screen.main, name), 2) // its row, and the turn
   assert.equal(alone(f.screen.main, 'Monkey'), 1)
   assert.equal(f.get('games-remove:p2').getAttribute('aria-label'), 'Remove \u2068שלום\u2069')
@@ -11137,7 +11187,7 @@ test('results keep the order they come in, and Play again only for the same game
   Object.assign(room, { status: 'results', game: 'match', stage: 9 })
   await f.screen.pass(1_000)
   assert.deepEqual(f.screen.main.querySelectorAll('li').map(item => item.dataset.playerId), ['p2', 'p1', 'p3'])
-  assert.match(f.text(), /Picture Match-Up · Results/)
+  assert.match(f.text(), /Picture Match-Up Results/)
   assert.match(f.text(), /1 pt\b/)
   assert.equal(f.get('games-start').textContent, 'Play again')
   await f.tap(f.get('games-choose:draw'))
@@ -11185,7 +11235,7 @@ test('a game without points shows only names, in the order they come, and points
   Object.assign(room, { status: 'results', stage: 9 })
   await f.screen.pass(1_000)
   nothing('results')
-  assert.match(f.text(), /Who's Most Likely To · Results/)
+  assert.match(f.text(), /Who's Most Likely To Results/)
   assert.deepEqual(rows(), ['Guest 2', 'Guest 1', 'Guest 3'])
   assert.ok(f.get('games-remove:p1'))
 
