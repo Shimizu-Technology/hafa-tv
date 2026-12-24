@@ -61,7 +61,7 @@
   position: relative;
   flex: 0 0 auto;
   width: 100%;
-  height: 168px;
+  height: 196px;
   padding: 12px;
   border: 3px solid var(--border);
   border-radius: 22px;
@@ -71,7 +71,7 @@
 
 .game-imposter[data-stage='look'] .imp-card {
   flex: 1 1 auto;
-  min-height: 190px;
+  min-height: 196px;
   max-height: 420px;
 }
 
@@ -81,14 +81,29 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  gap: 0;
   pointer-events: none;
 }
 
+/* The thumb's place is low and the words are high, so a thumb never covers them. */
+.game-imposter .imp-back {
+  justify-content: flex-end;
+}
+
 .game-imposter .imp-back img {
-  width: 84px;
-  height: 84px;
+  width: 72px;
+  height: 72px;
+}
+
+/* While somebody holds it and the screen changes, the card stays where it is. */
+.game-imposter .imp-card.is-floating {
+  position: fixed;
+  z-index: 2;
+  max-height: none;
+}
+
+.game-imposter .imp-room {
+  flex: 0 0 196px;
 }
 
 .game-imposter .imp-hold {
@@ -103,7 +118,7 @@
 }
 
 .game-imposter .imp-middle {
-  min-height: 64px;
+  min-height: 56px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -112,11 +127,17 @@
 
 /* On the same pale circle, so a cat and no picture look alike from the sofa. */
 .game-imposter .imp-picture {
-  width: 64px;
-  height: 64px;
-  padding: 8px;
+  width: 56px;
+  height: 56px;
+  padding: 7px;
   border-radius: 50%;
   background: var(--card);
+}
+
+.game-imposter .imp-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 /* The same size for every word, so its size says nothing. */
@@ -176,9 +197,11 @@
   position: relative;
   min-width: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
   border: 4px solid transparent;
   border-radius: 18px;
   background: var(--card);
@@ -191,45 +214,34 @@
   transform: scale(0.97);
 }
 
-.game-imposter .imp-vote .imp-face {
-  width: 48px;
-  height: 48px;
+/* Everybody is asked about in the same way: the same size for all, the one left over in the middle. */
+.game-imposter .imp-votes {
+  grid-auto-rows: minmax(64px, 190px);
 }
 
-/* The last one alone in its row gets the whole row. */
+.game-imposter .imp-vote {
+  grid-column: span 2;
+}
+
 .game-imposter .imp-vote:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
+  grid-column: 2 / span 2;
 }
 
-/* Up to four others: big animals with the name underneath. */
-.game-imposter .imp-votes.is-few {
-  grid-auto-rows: minmax(60px, 190px);
-}
-
-.game-imposter .is-few .imp-vote {
-  flex-direction: column;
-  justify-content: center;
-}
-
-.game-imposter .is-few .imp-face {
+.game-imposter .imp-vote .imp-face {
   flex: 0 1 96px;
   width: auto;
   min-height: 0;
 }
 
-.game-imposter .is-few .imp-name {
-  flex: 0 0 auto;
-  max-width: 100%;
-  text-align: center;
-}
-
 .game-imposter .imp-name {
-  flex: 1;
-  min-width: 0;
+  flex: 0 0 auto;
+  width: 100%;
   font-size: 17px;
   line-height: 1.1;
   font-weight: 800;
-  text-align: left;
+}
+
+.game-imposter .imp-name.is-long {
   overflow-wrap: anywhere;
 }
 
@@ -270,6 +282,24 @@
   transition: transform 0.12s ease-out;
 }
 
+/* For somebody who can't read yet: big pictures, the word under them. */
+.game-imposter .imp-words.is-drawn {
+  grid-auto-rows: minmax(72px, 190px);
+}
+
+.game-imposter .is-drawn .imp-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-imposter .imp-choice img {
+  flex: 0 1 110px;
+  min-height: 0;
+  max-width: 100%;
+}
+
 .game-imposter .imp-choice:disabled {
   opacity: 0.5;
 }
@@ -300,7 +330,7 @@
   from { opacity: 0; }
 }
 
-/* Lying down: the words on the left, the card on the right. */
+/* The phone on its side. */
 @media (orientation: landscape) and (max-height: 480px) {
   .game-imposter .imp-face {
     width: 56px;
@@ -311,21 +341,48 @@
     height: 128px;
   }
 
+  .game-imposter .imp-room {
+    flex-basis: 128px;
+  }
+
+  /* Too low to have them above each other: the words on the left, the thumb on the right. */
+  .game-imposter .imp-front {
+    width: 65%;
+    justify-content: center;
+  }
+
+  .game-imposter .imp-back {
+    flex-direction: row;
+    padding-right: 12px;
+    gap: 12px;
+  }
+
   .game-imposter[data-stage='look'] .imp-card {
     min-height: 128px;
   }
 
-  .game-imposter .imp-back img {
-    width: 56px;
-    height: 56px;
+  /* Up to four in one row, five or six in rows of three, seven in rows of four. */
+  .game-imposter .imp-votes {
+    grid-template-columns: repeat(8, 1fr);
   }
 
-  .game-imposter .imp-votes {
+  .game-imposter .imp-votes.is-of-3,
+  .game-imposter .imp-votes.is-of-5,
+  .game-imposter .imp-votes.is-of-6 {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  .game-imposter .imp-votes.is-of-2 {
     grid-template-columns: repeat(4, 1fr);
   }
 
   .game-imposter .imp-vote:last-child:nth-child(odd) {
-    grid-column: auto;
+    grid-column: span 2;
+  }
+
+  .game-imposter .is-of-5 .imp-vote:nth-child(4),
+  .game-imposter .is-of-7 .imp-vote:nth-child(5) {
+    grid-column: 2 / span 2;
   }
 
   .game-imposter .imp-words {

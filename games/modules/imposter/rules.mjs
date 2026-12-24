@@ -11,6 +11,8 @@
 //     never shows on the TV.
 //   - Who starts, the talk lines and the seats in a list never depend on who the imposter is.
 
+import { readdirSync } from 'node:fs'
+import { DEFAULT_ART_DIR } from '../../content.mjs'
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 import { loadWords } from '../../words/words.mjs'
 
@@ -21,7 +23,27 @@ export function groupsOf({ imposter, rejectedWords }) {
   throw new Error(`no words: ${rejectedWords.map(({ file, reason }) => `${file}: ${reason}`).join('; ')}`)
 }
 export const GROUPS = groupsOf(loadWords())
-const MOST_WORDS = Math.max(...GROUPS.map(({ words }) => words.length))
+const FEWEST_PICTURES = 4 // for a Little imposter to choose from
+const MOST_WORDS = Math.max(FEWEST_PICTURES, ...GROUPS.map(({ words }) => words.length))
+
+// Every picture in games/art/ but the animals people play as. A new one counts as soon as it's there:
+// "ice-cream" for "ice cream", and "crab" also for "hermit crab". "Eggs" is an egg.
+const ART = new Set(readdirSync(DEFAULT_ART_DIR).filter(file => file.endsWith('.svg') && !file.startsWith('avatar-')).map(file => file.slice(0, -4)))
+export function pictureOf(word, art = ART) {
+  const parts = word.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  const names = [parts.join('-'), parts.at(-1)].flatMap(name => [name, name.replace(/s$/, ''), name.replace(/es$/, '')])
+  return names.find(name => art.has(name)) ?? null
+}
+// One word for each picture of a group: two words with the same picture couldn't be told apart.
+function drawnWords(words) {
+  const seen = new Set()
+  return words.filter(word => {
+    const picture = pictureOf(word)
+    if (picture === null || seen.has(picture)) return false
+    seen.add(picture)
+    return true
+  })
+}
 
 export const LEAST = 3
 export const TIMES = Object.freeze({
@@ -42,9 +64,6 @@ const LINE_MS = 12_000
 const TALK = { short: 45_000, normal: 60_000, long: 90_000 }
 
 export const CARD_BYTES = 240
-// The words games/packs/kids.json has a picture for.
-const PICTURES = new Set(['ball', 'banana', 'boat', 'butterfly', 'car', 'cat', 'chicken', 'coconut', 'crab', 'dog', 'egg', 'fish',
-  'flower', 'house', 'mango', 'moon', 'pig', 'rainbow', 'shoe', 'star', 'sun', 'tree', 'turtle', 'umbrella'])
 
 // "Mango, who do you suspect?" Anyone can be asked any of these, the imposter too.
 export const TALK_LINES = Object.freeze([
@@ -52,7 +71,6 @@ export const TALK_LINES = Object.freeze([
   'explain your clue!',
   'whose clue was strange?',
   'who do you trust most?',
-  'defend yourself!',
   'whose clue was too easy?',
   'who is too quiet?',
   'give one more clue!',
@@ -74,14 +92,40 @@ const left = state => state.who.filter(id => !state.gone.includes(id))
 const hereOf = (state, seats) => left(state).filter(id => seats.some(seat => seat.id === id && !seat.away))
 
 export function start({ seats, options, used, now, random }) {
-  // First the groups nobody has seen this evening. With too few left, those from longest ago.
-  const fresh = shuffle(GROUPS.filter(({ name }) => !used.includes(name)), random)
-  const before = used.flatMap(id => GROUPS.filter(({ name }) => name === id))
-  const deck = [...fresh, ...before]
-    .slice(0, ROUNDS[options?.words] ?? ROUNDS.three)
-    .map(({ name, words }) => ({ group: name, words: shuffle(words.map(big), random), word: big(pick(words, random)) }))
-  const state = { deck, n: 0, talkMs: TALK[options?.talk] ?? TALK.normal, been: [], score: {}, escapes: {}, who: [], gone: [] }
+  const state = {
+    rounds: ROUNDS[options?.words] ?? ROUNDS.three,
+    deck: [], // the words so far, the one being played last
+    asked: used, // this evening, in other games too, the oldest first
+    n: 0, played: 0, talkMs: TALK[options?.talk] ?? TALK.normal, been: [], score: {}, escapes: {}, who: [], gone: [],
+  }
   return deal(state, seats, now, random)
+}
+
+// A word nobody has had this evening, from the group that was longest ago. With a Little player it's one with
+// a picture, for as long as there are any left.
+export function pickWord(asked, little, random, groups = GROUPS) {
+  const when = new Map(asked.map((word, i) => [word, i]))
+  const all = groups.map(({ name, words }) => ({ name, words, last: Math.max(...words.map(word => when.get(word) ?? -1)) }))
+  const left = wordsOf => all.map(group => ({ ...group, words: wordsOf(group.words).filter(word => !when.has(word)) }))
+    .filter(({ words }) => words.length > 0)
+  let pool = little ? left(drawnWords) : []
+  if (pool.length === 0) pool = left(words => words)
+  if (pool.length === 0) return groups.flatMap(({ name, words }) => words.map(word => ({ name, word }))).sort((a, b) => when.get(a.word) - when.get(b.word))[0]
+  const longest = Math.min(...pool.map(({ last }) => last))
+  const { name, words } = pick(pool.filter(({ last }) => last === longest), random)
+  return { name, word: pick(words, random) }
+}
+
+// What a caught imposter chooses from: the group's words, or for a Little one the pictures of them. A group
+// with few pictures gets some from other groups.
+function choicesFor({ name, word }, littleImposter, random) {
+  const { words } = GROUPS.find(group => group.name === name)
+  if (!littleImposter || pictureOf(word) === null) return shuffle(words, random)
+  const own = [word, ...words.filter(other => other !== word)]
+  const others = shuffle(GROUPS.filter(group => group.name !== name).flatMap(group => group.words), random)
+  const drawn = drawnWords([...own, ...others])
+  const size = Math.max(FEWEST_PICTURES, drawn.filter(other => words.includes(other)).length)
+  return shuffle(drawn.slice(0, size), random)
 }
 
 // Nobody is it twice while at least three of the people playing could still be it. With fewer than that,
@@ -95,15 +139,22 @@ export function nextImposter(playing, been, random) {
 
 // The next word, the end after the last one, or a wait. The room ends a wait after 30 s.
 function deal(state, seats, now, random) {
-  if (state.n === state.deck.length) return { state: { ...state, stage: 'over', ms: 0, dueAt: null }, window: true }
+  if (state.n === state.rounds) return { state: { ...state, stage: 'over', ms: 0, dueAt: null }, window: true }
   const who = whoPlays(seats)
   if (who.length < LEAST) return { state: { ...state, stage: 'wait', ms: 0, dueAt: null, who, gone: [] }, window: true }
+  const little = littleOnes(seats).filter(id => who.includes(id))
+  const { imposter, been } = nextImposter(who, state.been, random)
+  const { name, word } = pickWord(state.asked, little.length > 0, random)
+  const words = choicesFor({ name, word }, little.includes(imposter), random)
   const next = to(state, 'look', TIMES.look, now, {
     n: state.n + 1,
+    deck: [...state.deck, { group: name, word: big(word), words: words.map(big) }],
+    asked: [...state.asked.filter(other => other !== word), word],
     who,
     gone: [],
-    little: littleOnes(seats).filter(id => who.includes(id)),
-    ...nextImposter(who, state.been, random),
+    little,
+    imposter,
+    been,
     order: shuffle(who, random),
     laps: who.length <= 4 ? 2 : 1,
     turn: 0,
@@ -114,7 +165,7 @@ function deal(state, seats, now, random) {
     accused: null,
     named: null,
   })
-  return { state: next, window: true, used: [state.deck[state.n].group] }
+  return { state: next, window: true, used: [word] }
 }
 
 const speaker = state => state.order[state.turn % state.order.length]
@@ -161,7 +212,7 @@ function toResult(state, now, named = null) {
   const score = { ...state.score }
   for (const [id, n] of Object.entries(points)) score[id] = (score[id] ?? 0) + n
   const escapes = caught ? state.escapes : { ...state.escapes, [state.imposter]: (state.escapes[state.imposter] ?? 0) + 1 }
-  return { state: to(state, 'result', TIMES.result, now, { named, gained: points, score, escapes }), points, window: true }
+  return { state: to(state, 'result', TIMES.result, now, { named, gained: points, score, escapes, played: state.played + 1 }), points, window: true }
 }
 
 export const deadline = state => state.dueAt
@@ -258,7 +309,7 @@ export const skip = (state, { seats, now, random }) =>
 const TIMED = ['look', 'clue', 'talk', 'vote', 'guess']
 const base = state => ({
   stage: state.stage,
-  pill: `Word ${Math.max(1, state.n)} of ${state.deck.length}`,
+  pill: `Word ${Math.max(1, state.n)} of ${state.rounds}`,
   ...(TIMED.includes(state.stage) ? { durationMs: state.ms } : {}),
 })
 
@@ -268,7 +319,7 @@ function told(state) {
   const { stage, imposter, accused } = state
   const seated = id => (left(state).includes(id) ? id : null)
   switch (stage) {
-    case 'count': return { group, votes: tally(state).counts, accused: seated(accused) }
+    case 'count': return { group, votes: tally(state).counts, accused: seated(accused), level: accused === null }
     case 'reveal': return { group, accused: seated(accused), imposter, caught: isCaught(state) }
     case 'guess': return { group, imposter, words }
     case 'result': return { group, imposter: seated(imposter), caught: isCaught(state), word, words, named: state.named, gained: state.gained }
@@ -302,13 +353,12 @@ export function tv(state, { seats }) {
 export function cardFor(state, id) {
   const { word } = state.deck[state.n - 1]
   const knows = id !== state.imposter
-  const drawn = word.toLowerCase().split(' ').at(-1).replace(/s$/, '') // "Beach ball" is a ball, "Eggs" an egg
   const card = {
     top: knows ? 'Your word is' : "You're the",
     big: knows ? word : 'Imposter',
     low: knows ? "Don't say it!" : 'Blend in!',
-    // Little ones always get a picture, a plain one when there's nothing to draw.
-    picture: state.little.includes(id) ? (knows && PICTURES.has(drawn) ? drawn : 'plain') : null,
+    // Little ones always get a picture: the word's, a plain one when nobody has drawn it, or the mask.
+    picture: state.little.includes(id) ? (knows ? pictureOf(word) ?? 'plain.svg' : 'mask.svg') : null,
     pad: '',
   }
   const size = Buffer.byteLength(JSON.stringify(card), 'utf8')
@@ -330,16 +380,24 @@ export function phone(state, { seats, player }) {
       entries: state.who.flatMap((id, entry) => (id === player.id || state.gone.includes(id) ? [] : [{ entry, id }])),
       chosen: state.who.indexOf(state.votes[player.id]),
     }
+    case 'guess': return {
+      ...base(state),
+      ...told(state),
+      // On the phone of a caught Little imposter, and nowhere else: the TV never shows who is little.
+      ...(player.id === state.imposter && state.little.includes(player.id) ? { pictures: told(state).words.map(word => pictureOf(word)) } : {}),
+    }
     default: return { ...base(state), ...told(state) }
   }
 }
 
-export function finished(state) {
-  if (state.stage !== 'over') return null
-  const most = Math.max(0, ...Object.values(state.score))
+// `early` is when too few are left to go on. A word that was skipped or dropped wasn't played.
+export function finished(state, { seats, early }) {
+  if (early ? state.played === 0 : state.stage !== 'over') return null
+  const score = Object.fromEntries(Object.entries(state.score).filter(([id]) => seats.some(seat => seat.id === id)))
+  const most = Math.max(0, ...Object.values(score))
   if (most === 0) return { moment: { text: 'No points this time!', ids: [] } }
   // It stands on everyone's phone, the losers' too, so it speaks about the winners.
-  const ids = Object.keys(state.score).filter(id => state.score[id] === most)
+  const ids = Object.keys(score).filter(id => score[id] === most)
   const fooled = ids.filter(id => state.escapes[id]).length
   const say = text => ({ moment: { text, ids } })
   if (ids.length > 1) {

@@ -1,16 +1,14 @@
 // The phone's part of Imposter. The game is played by talking, so the phone says little: a card to hold,
 // and one button when there's something to do. `draw` runs once for each stage, `refresh` with every view.
 //
-// The card looks the same held or not, and the same for the imposter and everyone else: three short lines
-// in the same places. The word is on the page only while the thumb is down.
+// The card looks the same held or not, and the same for the imposter and everyone else: three short lines at
+// the top, clear of the thumb. The word is on the page only while the thumb is down.
 
 const HOLD_MS = 350 // shorter than this is a tap, and nobody has read anything
 const PEEK_MS = 4_000 // for a screen reader or a switch, which press without holding
-// All of games/packs/kids.json, fetched together: asking for one picture would tell the network which word it is.
-const PICTURES = ['ball', 'banana', 'boat', 'butterfly', 'car', 'cat', 'chicken', 'coconut', 'crab', 'dog', 'egg', 'fish',
-  'flower', 'house', 'mango', 'moon', 'pig', 'rainbow', 'shoe', 'star', 'sun', 'tree', 'turtle', 'umbrella', 'plain.svg']
+const NAME_SIZES = [17, 15, 13, 12, 11]
 
-let root, ctx, view, drawnStage, parts, pictures, card
+let root, ctx, view, drawnStage, parts, pictures, loading, card
 
 const playerOf = id => view.players.find(player => player.id === id)
 const nameOf = id => (playerOf(id) ? ctx.name(playerOf(id)) : 'Someone')
@@ -66,7 +64,8 @@ function makeCard(to) {
   const top = add(front, 'span', 'imp-small')
   const middle = add(front, 'span', 'imp-middle')
   const low = add(front, 'span', 'imp-small')
-  const send = view.stage === 'look' ? ctx.act('look') : null
+  let send = view.stage === 'look' ? ctx.act('look') : null
+  let room = null // keeps its place while it floats
   let looked = false
   let pointer = null
   let timer = null
@@ -79,10 +78,10 @@ function makeCard(to) {
     low.textContent = said.low
     middle.replaceChildren()
     if (said.picture) {
-      loadPictures()
-      const picture = pictures.get(said.picture) ?? pictures.get('plain.svg')
-      picture.classList.add('imp-picture')
-      middle.append(picture)
+      const place = add(middle, 'span', 'imp-picture')
+      const picture = pictures.get(said.picture)
+      if (picture) place.append(picture)
+      else loadPictures().then(() => { if (!front.hidden && pictures.has(said.picture)) show() }) // no Wi-Fi before
     }
     add(middle, 'span', 'imp-word', said.big)
     back.hidden = true
@@ -95,6 +94,21 @@ function makeCard(to) {
     back.hidden = false
     top.textContent = low.textContent = ''
     middle.replaceChildren()
+    room?.remove()
+    room = null
+    el.classList.remove('is-floating')
+    for (const side of ['top', 'left', 'width', 'height']) el.style[side] = ''
+  }
+  // Somebody else's tap changed the screen while the thumb is down: the word stays where it is until it lifts.
+  function keep() {
+    clearTimeout(timer)
+    send = null
+    if (room) return
+    const box = el.getBoundingClientRect()
+    room = ctx.el('div', 'imp-room')
+    el.before(room)
+    el.classList.add('is-floating')
+    for (const side of ['top', 'left', 'width', 'height']) el.style[side] = `${box[side]}px`
   }
   // Sent while they're still reading, so how long anyone looks never shows on the TV.
   function tell() {
@@ -135,23 +149,40 @@ function makeCard(to) {
     clearTimeout(timer)
     timer = setTimeout(hide, PEEK_MS)
   })
-  return { el, hide }
+  return { el, hide, keep, held: () => !front.hidden, all: () => [el, room] }
 }
 
 const after = () => (view.stage === 'look' ? 'Look at the TV now.' : '')
 
+// Every picture there is, together, for the imposter too: asking for one would tell the network which word it is.
 function loadPictures() {
-  pictures ??= new Map(PICTURES.map(key => [key, ctx.art(key)]))
+  loading ??= fetch('/art/list.json').then(res => res.json()).then(keys => {
+    for (const key of ['plain.svg', 'mask.svg', ...keys]) if (!pictures.has(key)) pictures.set(key, ctx.art(key))
+  }).catch(() => { loading = null })
+  return loading
+}
+
+// Names stay whole: smaller letters for a long one, and only then broken.
+function fitNames() {
+  for (const node of root.querySelectorAll('.imp-vote .imp-name')) {
+    node.classList.remove('is-long')
+    const fits = NAME_SIZES.some(size => {
+      node.style.fontSize = `${size}px`
+      return node.scrollWidth <= node.clientWidth
+    })
+    if (!fits) node.classList.add('is-long')
+  }
 }
 
 const hideCard = () => card?.hide()
+const sameCard = before => Boolean(view.card) && before.pill === view.pill && JSON.stringify(before.card) === JSON.stringify(view.card)
 
 const draws = {
   look() {
     ctx.buzz(30)
     add(root, 'h1', 'imp-title', 'Keep this secret')
     add(root, 'p', 'imp-sub', `The word is from: ${view.group}`)
-    card = makeCard(root)
+    card ??= makeCard(root)
     parts.note = add(root, 'p', 'imp-note', 'Hold it close, so nobody sees.')
   },
 
@@ -167,7 +198,7 @@ const draws = {
       add(top, 'h1', 'imp-title', `Listen to ${nameOf(view.at)}`)
       parts.next = add(top, 'p', 'imp-sub')
     }
-    card = makeCard(root)
+    card ??= makeCard(root)
   },
 
   talk() {
@@ -176,14 +207,14 @@ const draws = {
     add(top, 'p', 'imp-sub', 'Who doesn’t know the word?')
     parts.ready = once(top, 'btn btn-primary imp-main', 'Ready to vote', 'Ready ✓', ctx.act('ready'))
     parts.count = add(top, 'p', 'imp-note')
-    card = makeCard(root)
+    card ??= makeCard(root)
   },
 
   vote() {
     add(root, 'h1', 'imp-title', 'Who is the imposter?')
     parts.note = add(root, 'p', 'imp-note')
     parts.note.setAttribute('role', 'status')
-    const grid = add(root, 'div', view.entries.length > 4 ? 'imp-votes' : 'imp-votes is-few')
+    const grid = add(root, 'div', `imp-votes is-of-${view.entries.length}`)
     const vote = ctx.act('vote')
     parts.pick = null
     parts.votes = view.entries.map(({ entry, id }) => {
@@ -202,6 +233,7 @@ const draws = {
       add(btn, 'span', 'imp-tick', '✓').setAttribute('aria-hidden', 'true')
       return { btn, entry }
     })
+    fitNames()
   },
 
   count() {
@@ -224,17 +256,23 @@ const draws = {
     }
     ctx.buzz(60)
     add(root, 'h1', 'imp-title', 'Name the word for 1 point')
-    const grid = add(root, 'div', view.words.length > 8 ? 'imp-words' : 'imp-words is-short')
+    const drawn = view.pictures?.some(Boolean) ? ' is-drawn' : ''
+    const grid = add(root, 'div', `imp-words${view.words.length > 8 ? '' : ' is-short'}${drawn}`)
     const name = ctx.act('name')
-    const all = view.words.map((word, entry) => button(grid, 'imp-choice', word, async () => {
-      ctx.buzz()
-      for (const btn of all) btn.disabled = true
-      all[entry].classList.add('is-picked')
-      const answer = await name({ entry })
-      if (answer.ok) return
-      for (const btn of all) btn.disabled = false
-      all[entry].classList.remove('is-picked')
-    }))
+    const all = view.words.map((word, entry) => {
+      const btn = button(grid, 'imp-choice', '', async () => {
+        ctx.buzz()
+        for (const other of all) other.disabled = true
+        btn.classList.add('is-picked')
+        const answer = await name({ entry })
+        if (answer.ok) return
+        for (const other of all) other.disabled = false
+        btn.classList.remove('is-picked')
+      })
+      if (view.pictures?.[entry]) btn.append(ctx.art(view.pictures[entry]))
+      add(btn, 'span', '', word)
+      return btn
+    })
   },
 
   result() {
@@ -293,9 +331,11 @@ export default {
     root = to
     ctx = tools
     drawnStage = null
-    pictures = undefined
+    pictures = new Map()
+    loading = null
     card = null
     if (ctx.little) loadPictures()
+    window.addEventListener('resize', fitNames)
     document.addEventListener('visibilitychange', hideCard)
     window.addEventListener('blur', hideCard)
   },
@@ -305,12 +345,16 @@ export default {
     // Somebody left, so the animals to vote for are others now.
     const fewer = drawnStage !== null && view.stage === 'vote' && before.entries?.length !== view.entries.length
     if (view.stageNumber !== drawnStage || fewer) {
-      hideCard()
-      card = null
+      const held = card?.held() && sameCard(before) ? card : null
+      if (held) held.keep()
+      else hideCard()
+      const stay = held?.all() ?? []
+      for (const node of [...root.children]) if (!stay.includes(node)) node.remove()
+      card = held
       parts = {}
-      root.replaceChildren()
       root.dataset.stage = view.stage
       draws[view.stage]()
+      if (held) stay[1].before(...[...root.children].filter(node => !stay.includes(node)))
     }
     drawnStage = view.stageNumber
     refresh()
@@ -319,5 +363,6 @@ export default {
     hideCard()
     document.removeEventListener('visibilitychange', hideCard)
     window.removeEventListener('blur', hideCard)
+    window.removeEventListener('resize', fitNames)
   },
 }

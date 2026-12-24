@@ -120,7 +120,7 @@
     },
 
     count: function (box) {
-      add(box, 'h1', 'imp-title is-late', view.accused ? 'Most votes: ' + nameOf(view.accused) : 'Nobody has the most votes.')
+      add(box, 'h1', 'imp-title is-late', mostVotes())
       var ids = []
       for (var i = 0; i < view.votes.length; i++) ids.push(view.votes[i].id)
       var cards = crowd(box, ids)
@@ -166,6 +166,14 @@
       add(box, 'p', 'imp-sub', 'Imposter needs 3 players.')
       parts.strip = add(root, 'div', 'imp-strip')
     }
+  }
+
+  function mostVotes() {
+    var any = false
+    for (var i = 0; i < view.votes.length; i++) if (view.votes[i].n > 0) any = true
+    if (view.accused) return 'Most votes: ' + nameOf(view.accused)
+    if (!view.level) return 'The one with the most votes has left.'
+    return any ? 'It\u2019s a tie!' : 'Nobody voted!'
   }
 
   function why() {

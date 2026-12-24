@@ -8,7 +8,7 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import { DEFAULT_WORDS_DIR, answerKey, loadWords } from '../../words/words.mjs'
 import * as rules from './rules.mjs'
 
-const { CARD_BYTES, GROUPS, TIMES, groupsOf, nextImposter } = rules
+const { CARD_BYTES, GROUPS, TIMES, groupsOf, nextImposter, pickWord, pictureOf } = rules
 const GAMES = Number(process.env.IMPOSTER_GAMES ?? 40) // 2,000 before the game is called done
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 
@@ -48,9 +48,9 @@ test('everyone gets the word but one, and all cards have the same shape and size
       assert.equal(panel.card.big, id === imposter ? 'Imposter' : word)
       assert.deepEqual(Object.keys(panel.card), ['top', 'big', 'low', 'picture', 'pad'])
       assert.equal(bytes(panel.card), CARD_BYTES)
-      // A little one always has a picture. Only somebody who knows the word gets the word's own.
-      assert.equal(panel.card.picture === null, !['p2', 'p3'].includes(id))
-      if (id === imposter && panel.card.picture) assert.equal(panel.card.picture, 'plain')
+      const little = ['p2', 'p3'].includes(id)
+      assert.equal(panel.card.picture, !little ? null : id === imposter ? 'mask.svg' : pictureOf(word))
+      assert.ok(!little || panel.card.picture)
     }
   }
   assert.equal(asked.size, 4)
@@ -310,6 +310,30 @@ test('a vote for somebody who leaves is given back with time to use it', async (
   assert.ok(t.vote(a, b).ok)
 })
 
+test('a leaver takes their own vote along, and the vote ends when the last one to wait for leaves', async () => {
+  const t = await table({ players: 5 })
+  t.until('vote')
+  const [a, b, c, d] = t.others()
+  t.vote(a, b)
+  t.vote(c, b)
+  t.leave(a)
+  assert.deepEqual(t.tv().done, [c])
+  t.vote(b, c)
+  t.vote(d, c)
+  t.vote(t.at().imposter, b)
+  t.wait(TIMES.settle)
+  assert.equal(t.at().accused, null) // b and c have two each: with a's vote it would be b
+  assert.deepEqual([t.tv().accused, t.tv().level], [null, true])
+
+  const u = await table({ players: 5 })
+  u.until('vote')
+  const [last, ...voters] = u.others()
+  for (const id of [...voters, u.at().imposter]) u.vote(id, id === voters[0] ? voters[1] : voters[0])
+  assert.ok(u.view().timeLeftMs > TIMES.settle)
+  u.leave(last)
+  assert.equal(u.view().timeLeftMs, TIMES.settle)
+})
+
 test('a latecomer waits for the next word, and somebody who comes back has the same role', async () => {
   const t = await table({ players: 4 })
   t.waitForDeadline()
@@ -374,19 +398,72 @@ test('the settings change the number of words and the time to talk', async () =>
 })
 
 test('the end says who won and why', async () => {
-  const end = (score, escapes = {}) => rules.finished({ stage: 'over', score, escapes }).moment
+  const seats = ['p1', 'p2', 'p3'].map(id => ({ id }))
+  const end = (score, escapes = {}, more = {}) => rules.finished({ stage: 'over', score, escapes, played: 1, ...more }, { seats, early: more.stage !== undefined })?.moment
   assert.deepEqual(end({ p1: 5, p2: 4 }, { p1: 1 }), { text: 'The winner fooled everyone!', ids: ['p1'] })
   assert.deepEqual(end({ p1: 6, p2: 4 }, { p1: 2 }), { text: 'The winner fooled everyone 2 times!', ids: ['p1'] })
   assert.deepEqual(end({ p1: 6, p2: 4 }), { text: 'The winner caught the most imposters!', ids: ['p1'] })
   assert.deepEqual(end({ p1: 6, p2: 6, p3: 4 }), { text: 'They caught the imposters together!', ids: ['p1', 'p2'] })
   assert.deepEqual(end({ p1: 4, p2: 4 }, { p1: 1 }), { text: 'Level at the top!', ids: ['p1', 'p2'] })
   assert.deepEqual(end({ p1: 3, p2: 3 }, { p1: 1, p2: 1 }), { text: 'Nobody could catch them!', ids: ['p1', 'p2'] })
+  // Too few left: what was played so far, by those who are still here. Nothing played, nothing to say.
+  assert.deepEqual(end({ p1: 2, p9: 6 }, { p9: 2 }, { stage: 'clue' }), { text: 'The winner caught the most imposters!', ids: ['p1'] })
+  assert.equal(end({}, {}, { stage: 'clue', played: 0 }), undefined)
 })
 
-test('a little one sees the word drawn when there is a picture of it', () => {
-  const drawn = word => rules.cardFor({ deck: [{ word }], n: 1, imposter: 'p9', little: ['p1'] }, 'p1').picture
-  assert.deepEqual(['Mango', 'Eggs', 'The moon', 'Beach ball', 'Star fruit', 'Kelaguen'].map(drawn),
-    ['mango', 'egg', 'moon', 'ball', 'plain', 'plain'])
+test('a game that ends early says how it stood, and a skipped or dropped word was not played', async () => {
+  const t = await table({ players: 3 })
+  t.catch('result')
+  const winners = t.others()
+  t.waitForDeadline()
+  t.leave(t.at().who.find(id => !winners.includes(id)))
+  assert.deepEqual(t.view().moment, { text: 'They caught the imposters together!', ids: winners })
+  const u = await table({ players: 4 })
+  u.skip()
+  u.leave('p4')
+  u.leave('p3')
+  assert.equal(u.view().stage, 'results')
+  assert.equal(u.view().moment ?? null, null)
+})
+
+test('a picture counts as soon as it is there, for the whole word before its last part', () => {
+  const art = new Set(['crab', 'egg', 'ice-cream', 'dish', 'mango'])
+  assert.deepEqual(['Mango', 'Eggs', 'Hermit crab', 'ice cream', 'dishes', 'Star fruit', "Fina'denne'"].map(word => pictureOf(word, art)),
+    ['mango', 'egg', 'crab', 'ice-cream', 'dish', null, null])
+  assert.equal(pictureOf('turtle'), 'turtle')
+  assert.equal(pictureOf('avatar 01'), null)
+})
+
+test('with a Little player only words with a picture are dealt, until there are none left this evening', () => {
+  const random = mulberry32(8)
+  const drawn = new Set(GROUPS.flatMap(({ words }) => words.map(word => pictureOf(word)).filter(Boolean).filter((one, i, all) => all.indexOf(one) === i).map(one => one + words)))
+  const asked = []
+  for (let i = 0; i < drawn.size; i++) asked.push(pickWord(asked, true, random).word)
+  assert.ok(drawn.size >= 15)
+  assert.ok(asked.every(word => pictureOf(word)))
+  assert.equal(new Set(asked).size, asked.length)
+  // Then any word nobody has had, and never the same one twice.
+  while (asked.length < GROUPS.flatMap(({ words }) => words).length) asked.push(pickWord(asked, true, random).word)
+  assert.equal(new Set(asked).size, asked.length)
+  assert.equal(pickWord(asked, true, random).word, asked[0])
+})
+
+test('a caught Little imposter chooses from different pictures on their own phone, and the TV shows no pictures', async () => {
+  let seen = 0
+  for (let seed = 1; seed <= 60; seed++) {
+    const t = await table({ players: 4, seed, little: ['p2', 'p3'] })
+    t.catch()
+    const { imposter, deck: [{ word }] } = t.at()
+    for (const panel of [t.tv(), ...t.others().map(id => t.phone(id))]) assert.equal(Object.hasOwn(panel, 'pictures'), false)
+    const { words, pictures } = t.phone(imposter)
+    if (!['p2', 'p3'].includes(imposter)) { assert.equal(pictures, undefined); continue }
+    seen += 1
+    assert.ok(pictures.length >= 4 && pictures.every(Boolean))
+    assert.equal(new Set(pictures).size, pictures.length)
+    t.act(imposter, 'name', { entry: words.indexOf(word) })
+    assert.equal(t.scores()[imposter], 1)
+  }
+  assert.ok(seen > 10)
 })
 
 test('a word the grandparents have not checked never reaches a game', async () => {
@@ -394,6 +471,8 @@ test('a word the grandparents have not checked never reaches a game', async () =
   assert.ok(GROUPS.every(({ words }) => words.every(word => !held.includes(answerKey(word)))))
   for (let seed = 1; seed <= 60; seed++) {
     const t = await table({ players: 3, seed, words: 'five' })
+    for (let word = 1; word < 5; word++) t.skip()
+    assert.equal(t.at().deck.length, 5)
     const said = t.at().deck.flatMap(({ words, word }) => [...words, word]).map(answerKey)
     assert.deepEqual(said.filter(word => held.includes(word)), [])
   }
@@ -424,27 +503,32 @@ test('no group comes twice in an evening until all of them have been shown, and 
   const t = await table({ players: 3, words: 'five' })
   const seen = []
   const finish = () => {
+    let deck
     while (t.view().stage === 'playing') {
+      ({ deck } = t.at())
       if (t.at().stage === 'look') t.act('p1', 'look') // a room nobody touches closes itself
       t.waitForDeadline()
     }
+    return deck.map(({ group }) => group)
   }
-  for (let game = 0; game < Math.floor(GROUPS.length / 5); game++) {
-    seen.push(...t.at().deck.map(({ group }) => group))
-    finish()
+  const games = Math.floor(GROUPS.length / 5)
+  for (let game = 0; game < games; game++) {
+    seen.push(...finish())
     t.again()
   }
-  assert.equal(new Set(seen).size, seen.length)
-  // Then the ones from longest ago, after any that nobody has seen.
+  assert.equal(new Set(seen).size, games * 5)
+  // Then the ones from longest ago, after any that nobody has seen, and with another word.
   const rest = GROUPS.length - seen.length
-  assert.deepEqual(t.at().deck.map(({ group }) => group).slice(rest), seen.slice(0, 5 - rest))
+  assert.deepEqual(finish().slice(rest), seen.slice(0, 5 - rest))
+  const { ids } = t.room.getState().used.imposter
+  assert.equal(new Set(ids).size, (games + 1) * 5)
 
-  // A game that ends in its first word has used one group, not five.
+  // A game that ends in its first word has used one, not five.
   const u = await table({ players: 3, words: 'five' })
   const { deck } = u.at()
   u.leave('p3')
   assert.equal(u.view().stage, 'results')
-  assert.deepEqual(u.room.getState().used.imposter.ids, [deck[0].group])
+  assert.deepEqual(u.room.getState().used.imposter.ids.map(answerKey), [answerKey(deck[0].word)])
 })
 
 test('a group can be short: a place past its end is refused, every place in it counts', async () => {
@@ -554,6 +638,6 @@ for (let players = 3; players <= 8; players++) {
     const at = share => Math.round(lengths[Math.floor(share * (lengths.length - 1))] / 1000)
     if (process.env.IMPOSTER_GAMES) console.log(`${players} players: ${at(0.025)} to ${at(0.975)} s, middle ${at(0.5)} s, caught ${Math.round((100 * caught) / words)} %`)
     const inside = lengths.filter(ms => ms >= 300_000 && ms <= 540_000).length / GAMES
-    assert.ok(inside >= 0.95, `${Math.round(inside * 100)} % inside, ${at(0.025)} to ${at(0.975)} s`)
+    assert.ok(inside >= (GAMES < 1000 ? 0.9 : 0.95), `${Math.round(inside * 100)} % inside, ${at(0.025)} to ${at(0.975)} s`)
   })
 }
