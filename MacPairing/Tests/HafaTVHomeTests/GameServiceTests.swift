@@ -352,9 +352,10 @@ private final class FakeGamePeer: @unchecked Sendable {
     }
 
     func readLineAsync(timeoutMs: Int32 = 30_000) async -> [String: String]? {
-        await Task.detached(priority: .utility) { [self] in
-            self.readLine(timeoutMs: timeoutMs)
-        }.value
+        // It blocks, so it gets a thread of its own. Tasks share only as many as the Mac has processors.
+        await withCheckedContinuation { done in
+            Thread.detachNewThread { done.resume(returning: self.readLine(timeoutMs: timeoutMs)) }
+        }
     }
 }
 
@@ -1476,7 +1477,7 @@ struct GameServiceTests {
                 _ = await waitFor { await games.wireGameState == .down }
                 seen.signal()
             }
-            seen.wait()
+            #expect(seen.wait(timeout: .now() + 30) == .success)
         }
         await games.observePoll(screen: .game, observation: reading(at: h.clock.now))
         #expect(await games.wireGameState == .down)
@@ -2075,7 +2076,7 @@ struct GameServiceTests {
                 try? await h.deliverShown(peer, start.attempt)
                 seen.signal()
             }
-            seen.wait()
+            #expect(seen.wait(timeout: .now() + 30) == .success)
         }
         await games.observePoll(screen: .game, observation: reading(at: h.clock.now))
         #expect(await games.isFinishing)
@@ -2104,7 +2105,7 @@ struct GameServiceTests {
                     await games.noteChildActive(true)
                     seen.signal()
                 }
-                seen.wait()
+                #expect(seen.wait(timeout: .now() + 30) == .success)
             }
         }
         while try await h.beat(peer, attempt) {}

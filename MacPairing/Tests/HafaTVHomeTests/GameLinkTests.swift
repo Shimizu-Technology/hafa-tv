@@ -1547,10 +1547,16 @@ private final class FloodHandle: @unchecked Sendable {
     while !link.isReady && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
     try #require(link.isReady)
 
-    // Always more waiting than one round takes.
+    // Always more waiting than one round takes. On threads of their own: as tasks they never let go, and on
+    // a Mac with three processors they took every one that tasks may use, so this test never went on.
     let going = OSAllocatedUnfairLock(initialState: true)
-    let floods = (0..<4).map { _ in
-        Task.detached { while going.withLock({ $0 }) { _ = try? FakeGameServer(socketPath: sandbox.socketPath) } }
+    let floods = DispatchGroup()
+    for _ in 0..<4 {
+        floods.enter()
+        Thread.detachNewThread {
+            while going.withLock({ $0 }) { _ = try? FakeGameServer(socketPath: sandbox.socketPath) }
+            floods.leave()
+        }
     }
     defer { going.withLock { $0 = false } }
     try await Task.sleep(for: .milliseconds(100))
@@ -1566,5 +1572,5 @@ private final class FloodHandle: @unchecked Sendable {
     link.stop()
     #expect(ContinuousClock.now - started < .milliseconds(500))
     going.withLock { $0 = false }
-    for flood in floods { await flood.value }
+    await withCheckedContinuation { done in floods.notify(queue: .global()) { done.resume() } }
 }
