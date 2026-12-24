@@ -23,7 +23,7 @@
 //
 // Exports:
 // - DRAW_MIN_PLAYERS, DRAW_MAX_TURNS, DRAW_TWICE_MAX_TURNS, DRAW_READY_MS, DRAW_WATCH_MS,
-//   DRAW_GUESS_MS, DRAW_GUESS_RELAXED_MS, DRAW_TOTAL_MS, DRAW_NO_DRAW_SKIP_MS, DRAW_REVEAL_MS,
+//   DRAW_GUESS_MS, DRAW_GUESS_RELAXED_MS, DRAW_NO_DRAW_SKIP_MS, DRAW_REVEAL_MS,
 //   DRAW_TOO_FEW_MESSAGE
 // - startDrawGame(pack, players, now, random, options?)
 // - addLatecomerToDrawQueue(game, playerId)
@@ -68,7 +68,6 @@ export const DRAW_READY_MS = 5_000
 export const DRAW_WATCH_MS = 5_000
 export const DRAW_GUESS_MS = 55_000
 export const DRAW_GUESS_RELAXED_MS = 90_000
-export const DRAW_TOTAL_MS = DRAW_WATCH_MS + DRAW_GUESS_MS
 export const DRAW_NO_DRAW_SKIP_MS = 20_000
 export const DRAW_REVEAL_MS = 6_000
 export const DRAW_TOO_FEW_MESSAGE = 'Draw and Guess needs 2 players.'

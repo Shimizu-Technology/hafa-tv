@@ -98,35 +98,8 @@ import {
   validatePacks,
 } from './packs.mjs'
 import { computeStandings } from './scoring.mjs'
-import {
-  MATCH_MIN_PLAYERS,
-  advanceMatchToQuestion,
-  finishMatchQuestionToReveal,
-  finishMatchReveal,
-  matchNextDeadline,
-  projectMatchForPhone,
-  projectMatchForTv,
-  shouldEndMatchQuestionEarly,
-  startMatchGame,
-  submitMatchAnswer,
-} from './match.mjs'
-import {
-  DRAW_MIN_PLAYERS,
-  addLatecomerToDrawQueue,
-  advanceDrawToGuess,
-  advanceDrawToWatch,
-  applyTurnDrawBatch,
-  applyTurnDrawClear,
-  drawNextDeadline,
-  finishDrawReveal,
-  finishDrawTurnToReveal,
-  projectDrawForPhone,
-  projectDrawForTv,
-  removePlayerFromDrawQueue,
-  shouldEndDrawGuessEarly,
-  startDrawGame,
-  submitDrawGuess,
-} from './draw.mjs'
+import { createGames } from './registry.mjs'
+import { endGameToResults, newStage } from './stages.mjs'
 
 export const MAX_SEATS = 8
 export const ROOM_FULL_MESSAGE = 'This game is full. 8 can play.'
@@ -229,7 +202,7 @@ export function effectivePackForSetup(packs, settings) {
 }
 
 export function neededPlayersForGame(game) {
-  return game === 'draw' ? DRAW_MIN_PLAYERS : MATCH_MIN_PLAYERS
+  return createGames().get(game).min
 }
 
 const COMMAND_KEYS = {
@@ -253,6 +226,9 @@ const COMMAND_KEYS = {
   'operator-skip': new Set(['type', 'stage']),
   'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
+
+// Only the game being played knows what these do.
+const GAME_COMMANDS = new Set(['answer', 'draw-batch', 'draw-clear'])
 
 function assertNow(now, minNow = -Infinity) {
   if (typeof now !== 'number' || !Number.isFinite(now)) {
@@ -318,40 +294,6 @@ function closeState(state, reason, events) {
   }
 }
 
-function endGameToResults(state, endReason, endMessage, events) {
-  const prevGame = state.game
-  const stageNumber = state.stageNumber + 1
-  const participantIds = state.players.map(p => p.id)
-  const lastResult = {
-    game: prevGame ? prevGame.kind : null,
-    packId: prevGame ? prevGame.packId : null,
-    packKind: prevGame ? prevGame.packKind : null,
-    endReason,
-    endMessage: endMessage ?? null,
-    participantIds,
-  }
-  events.push({
-    type: 'game-ended',
-    stageNumber,
-    reason: endReason,
-    message: endMessage ?? null,
-  })
-  events.push({
-    type: 'stage-changed',
-    status: 'results',
-    game: lastResult.game,
-    stage: 'results',
-    stageNumber,
-  })
-  return {
-    ...state,
-    status: 'results',
-    stageNumber,
-    game: null,
-    lastResult,
-  }
-}
-
 function currentResultsStandings(state) {
   if (!state.lastResult) return []
   const participantSet = new Set(state.lastResult.participantIds)
@@ -370,7 +312,10 @@ function checkUnexpectedField(command) {
   return null
 }
 
-function checkStage(state, stage, allowDrawWatch = false, mismatchCode = 'stale-stage') {
+// The game being played, and the one that goes with a game id.
+const playing = state => (state.status === 'playing' && state.game ? state.games.get(state.game.kind) : null)
+
+function checkStage(state, stage, { mismatchCode = 'stale-stage', command = null } = {}) {
   if (!Number.isInteger(stage)) {
     return {
       ok: false,
@@ -380,15 +325,7 @@ function checkStage(state, stage, allowDrawWatch = false, mismatchCode = 'stale-
     }
   }
   if (stage === state.stageNumber) return { ok: true }
-  if (
-    allowDrawWatch &&
-    state.status === 'playing' &&
-    state.game?.kind === 'draw' &&
-    state.game.stage === 'draw-guess' &&
-    state.game.turn.drawWatchStageNumber === stage
-  ) {
-    return { ok: true }
-  }
+  if (command !== null && playing(state)?.alsoStage?.(state.game, stage, command)) return { ok: true }
   return {
     ok: false,
     status: 409,
@@ -416,14 +353,8 @@ export function nextDeadline(state) {
     }
   }
 
-  if (state.status === 'playing' && state.game) {
-    const gameDeadline = state.game.kind === 'match'
-      ? matchNextDeadline(state.game)
-      : drawNextDeadline(state.game)
-    if (gameDeadline !== null && gameDeadline < earliest) {
-      earliest = gameDeadline
-    }
-  }
+  const gameDeadline = playing(state)?.deadline(state.game) ?? null
+  if (gameDeadline !== null && gameDeadline < earliest) earliest = gameDeadline
 
   return earliest
 }
@@ -437,25 +368,17 @@ function advanceSingleDeadline(state, now, random, events) {
   }
 
   // 2. Mark disconnected players as `away` after 10 s.
-  let anyBecameAway = false
-  let drawerBecameAway = false
+  const wentAway = []
   const nextPlayers = cur.players.map(p => {
     if (!p.connected && !p.away && p.disconnectedAt !== null && now >= p.disconnectedAt + AWAY_MS) {
-      anyBecameAway = true
+      const player = { ...p, away: true, awayAt: now }
+      wentAway.push(player)
       events.push({ type: 'player-away', playerId: p.id })
-      if (
-        cur.status === 'playing' &&
-        cur.game?.kind === 'draw' &&
-        (cur.game.stage === 'ready' || cur.game.stage === 'draw-watch' || cur.game.stage === 'draw-guess') &&
-        cur.game.turn.drawerId === p.id
-      ) {
-        drawerBecameAway = true
-      }
-      return { ...p, away: true, awayAt: now }
+      return player
     }
     return p
   })
-  if (anyBecameAway) {
+  if (wentAway.length > 0) {
     cur = { ...cur, players: nextPlayers }
   }
 
@@ -472,99 +395,8 @@ function advanceSingleDeadline(state, now, random, events) {
     }
   }
 
-  // 4. Game transitions triggered by away or stage deadlines.
-  if (cur.status !== 'playing' || !cur.game) return cur
-
-  if (cur.game.kind === 'match') {
-    const pack = cur.packs.get(cur.game.packId)
-    if (cur.game.stage === 'get-ready' && now >= cur.game.question.endsAt) {
-      const stageNumber = cur.stageNumber + 1
-      const nextGame = advanceMatchToQuestion(cur.game, now)
-      events.push({ type: 'stage-changed', status: 'playing', game: 'match', stage: 'question', stageNumber })
-      return { ...cur, stageNumber, game: nextGame }
-    }
-    if (cur.game.stage === 'question') {
-      if (now >= cur.game.question.deadlineAt || (anyBecameAway && shouldEndMatchQuestionEarly(cur.game, cur.players))) {
-        const stageNumber = cur.stageNumber + 1
-        const { game: nextGame, players: scoredPlayers } = finishMatchQuestionToReveal(cur.game, cur.players, now)
-        events.push({ type: 'stage-changed', status: 'playing', game: 'match', stage: 'reveal', stageNumber })
-        return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
-      }
-    }
-    if (cur.game.stage === 'reveal' && now >= cur.game.question.endsAt) {
-      const res = finishMatchReveal(cur.game, pack, cur.players, now, random)
-      if (res.done) {
-        return endGameToResults(cur, res.endReason, res.endMessage, events)
-      }
-      const stageNumber = cur.stageNumber + 1
-      events.push({ type: 'stage-changed', status: 'playing', game: 'match', stage: 'get-ready', stageNumber })
-      return { ...cur, stageNumber, game: res.game }
-    }
-    return cur
-  }
-
-  // Draw and Guess
-  const pack = cur.packs.get(cur.game.packId)
-  if (drawerBecameAway) {
-    const stageNumber = cur.stageNumber + 1
-    const { game: nextGame, players: scoredPlayers } = finishDrawTurnToReveal(
-      cur.game,
-      cur.players,
-      now,
-      { reason: 'drawer-away' },
-    )
-    events.push({ type: 'turn-skipped', stageNumber, reason: 'drawer-away' })
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-    return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
-  }
-
-  if (cur.game.stage === 'ready' && now >= cur.game.turn.endsAt) {
-    const stageNumber = cur.stageNumber + 1
-    const nextGame = advanceDrawToWatch(cur.game, stageNumber, now)
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'draw-watch', stageNumber })
-    return { ...cur, stageNumber, game: nextGame }
-  }
-
-  if (cur.game.stage === 'draw-watch' && now >= cur.game.turn.endsAt) {
-    const stageNumber = cur.stageNumber + 1
-    const nextGame = advanceDrawToGuess(cur.game, now)
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'draw-guess', stageNumber })
-    return { ...cur, stageNumber, game: nextGame }
-  }
-
-  if (cur.game.stage === 'draw-guess') {
-    const turn = cur.game.turn
-    if (!turn.hasDrawn && turn.noDrawAt !== null && now >= turn.noDrawAt) {
-      const stageNumber = cur.stageNumber + 1
-      const { game: nextGame, players: scoredPlayers } = finishDrawTurnToReveal(
-        cur.game,
-        cur.players,
-        now,
-        { reason: 'nothing-drawn' },
-      )
-      events.push({ type: 'turn-skipped', stageNumber, reason: 'nothing-drawn' })
-      events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-      return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
-    }
-    if (now >= turn.deadlineAt || (anyBecameAway && shouldEndDrawGuessEarly(cur.game, cur.players))) {
-      const stageNumber = cur.stageNumber + 1
-      const { game: nextGame, players: scoredPlayers } = finishDrawTurnToReveal(cur.game, cur.players, now)
-      events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-      return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
-    }
-  }
-
-  if (cur.game.stage === 'reveal' && now >= cur.game.turn.endsAt) {
-    const res = finishDrawReveal(cur.game, pack, cur.players, now, random)
-    if (res.done) {
-      return endGameToResults(cur, res.endReason, res.endMessage, events)
-    }
-    const stageNumber = cur.stageNumber + 1
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'ready', stageNumber })
-    return { ...cur, stageNumber, game: res.game }
-  }
-
-  return cur
+  // 4. The game's own next step, because of the time or because someone went away.
+  return playing(cur)?.advance(cur, now, random, events, wentAway) ?? cur
 }
 
 function advanceTime(state, targetNow, random, events) {
@@ -585,7 +417,7 @@ function advanceTime(state, targetNow, random, events) {
   return cur
 }
 
-function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, events) {
+function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, random, events) {
   let cur = state
   const remainingPlayers = cur.players.filter(p => p.id !== departingPlayer.id)
   const removedTokenHashes = wasRemoved
@@ -620,49 +452,42 @@ function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, events) 
     return endGameToResults(cur, 'everyone-left', null, events)
   }
 
-  if (cur.game.kind === 'match') {
-    if (shouldEndMatchQuestionEarly(cur.game, cur.players)) {
-      const stageNumber = cur.stageNumber + 1
-      const { game: nextGame, players: scoredPlayers } = finishMatchQuestionToReveal(cur.game, cur.players, now)
-      events.push({ type: 'stage-changed', status: 'playing', game: 'match', stage: 'reveal', stageNumber })
-      return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
-    }
-    return cur
+  return playing(cur).seat(cur, departingPlayer, wasRemoved ? 'removed' : 'left', now, random, events)
+}
+
+function removePlayer(state, target, now, random, events) {
+  events.push({ type: 'player-removed', playerId: target.id })
+  return {
+    ok: true,
+    status: 200,
+    reply: { removedPlayerId: target.id },
+    state: handlePlayerDeparture(state, target, true, now, random, events),
+    events,
   }
+}
 
-  // Draw and Guess
-  let game = removePlayerFromDrawQueue(cur.game, departingPlayer.id)
-  cur = { ...cur, game }
+function connectedAndNeeded(state, gameId) {
+  return { connected: state.players.filter(p => p.connected).length, needed: state.games.get(gameId).min }
+}
 
-  // A drawer who leaves (or is removed) is skipped at once.
-  if (
-    (game.stage === 'ready' || game.stage === 'draw-watch' || game.stage === 'draw-guess') &&
-    game.turn.drawerId === departingPlayer.id
-  ) {
-    const reason = wasRemoved ? 'drawer-removed' : 'drawer-left'
-    const stageNumber = cur.stageNumber + 1
-    const { game: nextGame, players: scoredPlayers, clearedRevision } = finishDrawTurnToReveal(
-      game,
-      cur.players,
-      now,
-      { reason },
-    )
-    if (clearedRevision !== null) {
-      events.push({ type: 'draw-cleared', stageNumber: cur.stageNumber, revision: clearedRevision })
-    }
-    events.push({ type: 'turn-skipped', stageNumber, reason })
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-    return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
+function startGame(state, gameId, pack, now, random, events) {
+  const players = state.players.map(p => ({ ...p, score: 0 }))
+  const game = state.games.get(gameId).start(pack, players, now, random, state.settings)
+  const next = newStage({ ...state, lastResult: null, lastActivityAt: now }, game.stage, events, { game, players })
+  return {
+    ok: true,
+    status: 200,
+    reply: { game: game.kind, packId: pack.id, stage: game.stage, stageNumber: next.stageNumber },
+    state: next,
+    events,
   }
+}
 
-  if (shouldEndDrawGuessEarly(game, cur.players)) {
-    const stageNumber = cur.stageNumber + 1
-    const { game: nextGame, players: scoredPlayers } = finishDrawTurnToReveal(game, cur.players, now)
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-    return { ...cur, stageNumber, game: nextGame, players: scoredPlayers }
-  }
-
-  return cur
+function skipRound(state, by, notNowCode, now, random, events) {
+  const game = playing(state)
+  if (!game?.canSkip?.(state)) return { ok: false, status: 409, code: notNowCode, state, events }
+  const next = { ...game.skip(state, now, random, by, events), lastActivityAt: now }
+  return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
 export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings: rawSettings }) {
@@ -690,6 +515,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     lastActivityAt: now,
     avatars: avatarsResult.avatars,
     packs: packsResult.packs,
+    games: createGames(),
     settings: settingsResult.settings,
     players: [],
     removedTokenHashes: new Set(),
@@ -812,98 +638,37 @@ export function stepRoom(state, command, now, random) {
     if (!Number.isInteger(command.stage)) {
       return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
     }
-    const stageCheck = checkStage(cur, command.stage, false, 'stage-changed')
+    const stageCheck = checkStage(cur, command.stage, { mismatchCode: 'stage-changed' })
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
     if (cur.status !== 'lobby' && cur.status !== 'results') {
       return { ok: false, status: 409, code: 'not-now', state: cur, events }
     }
-    const gameKind = cur.settings.game
     const pack = effectivePackForSetup(cur.packs, cur.settings)
-    const connectedCount = cur.players.filter(p => p.connected).length
-    const needed = neededPlayersForGame(gameKind)
-    if (connectedCount < needed) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'needs-players',
-        details: { needed, connected: connectedCount },
-        state: cur,
-        events,
-      }
+    const { needed, connected } = connectedAndNeeded(cur, cur.settings.game)
+    if (connected < needed) {
+      return { ok: false, status: 409, code: 'needs-players', details: { needed, connected }, state: cur, events }
     }
-    const resetPlayers = cur.players.map(p => ({ ...p, score: 0 }))
-    const game = gameKind === 'match'
-      ? startMatchGame(pack, resetPlayers, now, random, cur.settings)
-      : startDrawGame(pack, resetPlayers, now, random, cur.settings)
-    const stageNumber = cur.stageNumber + 1
-    events.push({
-      type: 'stage-changed',
-      status: 'playing',
-      game: game.kind,
-      stage: game.stage,
-      stageNumber,
-    })
-    const nextState = {
-      ...cur,
-      status: 'playing',
-      stageNumber,
-      players: resetPlayers,
-      game,
-      lastResult: null,
-      lastActivityAt: now,
-    }
-    return {
-      ok: true,
-      status: 200,
-      reply: { game: game.kind, packId: pack.id, stage: game.stage, stageNumber },
-      state: nextState,
-      events,
-    }
+    return startGame(cur, cur.settings.game, pack, now, random, events)
   }
 
   if (command.type === 'operator-skip') {
     if (!Number.isInteger(command.stage)) {
       return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
     }
-    const stageCheck = checkStage(cur, command.stage, true, 'stage-changed')
+    const stageCheck = checkStage(cur, command.stage, { mismatchCode: 'stage-changed', command: 'skip' })
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
-    if (
-      cur.status !== 'playing' ||
-      cur.game?.kind !== 'draw' ||
-      (cur.game.stage !== 'draw-watch' && cur.game.stage !== 'draw-guess')
-    ) {
-      return { ok: false, status: 409, code: 'not-now', state: cur, events }
-    }
-    const stageNumber = cur.stageNumber + 1
-    const { game: revealedGame, players: scoredPlayers, clearedRevision } = finishDrawTurnToReveal(
-      cur.game,
-      cur.players,
-      now,
-      { reason: 'host-skipped' },
-    )
-    if (clearedRevision !== null) {
-      events.push({ type: 'draw-cleared', stageNumber: cur.stageNumber, revision: clearedRevision })
-    }
-    events.push({ type: 'turn-skipped', stageNumber, reason: 'host-skipped' })
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-    return {
-      ok: true,
-      status: 200,
-      reply: { skipped: true, stageNumber },
-      state: { ...cur, stageNumber, game: revealedGame, players: scoredPlayers, lastActivityAt: now },
-      events,
-    }
+    return skipRound(cur, 'owner', 'not-now', now, random, events)
   }
 
   if (command.type === 'operator-remove') {
     if (!Number.isInteger(command.stage)) {
       return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
     }
-    const stageCheck = checkStage(cur, command.stage, false, 'stage-changed')
+    const stageCheck = checkStage(cur, command.stage, { mismatchCode: 'stage-changed' })
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
@@ -914,9 +679,7 @@ export function stepRoom(state, command, now, random) {
     if (!target) {
       return { ok: false, status: 409, code: 'unknown-player', state: cur, events }
     }
-    events.push({ type: 'player-removed', playerId: target.id })
-    const nextState = handlePlayerDeparture(cur, target, true, now, events)
-    return { ok: true, status: 200, reply: { removedPlayerId: target.id }, state: nextState, events }
+    return removePlayer(cur, target, now, random, events)
   }
 
   if (command.type === 'room-info') {
@@ -1047,11 +810,6 @@ export function stepRoom(state, command, now, random) {
     const nextHostId = becameHost ? playerId : cur.hostId
     const lateJoiner = cur.status === 'playing'
 
-    let nextGame = cur.game
-    if (lateJoiner && nextGame?.kind === 'draw') {
-      nextGame = addLatecomerToDrawQueue(nextGame, playerId)
-    }
-
     events.push({
       type: 'player-joined',
       playerId,
@@ -1069,7 +827,6 @@ export function stepRoom(state, command, now, random) {
       nextPlayerSeq: playerSeq + 1,
       nextConnectionSeq: cur.nextConnectionSeq + 1,
       hostId: nextHostId,
-      game: nextGame,
       lastActivityAt: now,
     }
 
@@ -1084,7 +841,7 @@ export function stepRoom(state, command, now, random) {
         rejoined: false,
         connectionId,
       },
-      state: nextState,
+      state: playing(nextState)?.seat(nextState, newPlayer, 'joined', now, random, events) ?? nextState,
       events,
     }
   }
@@ -1134,12 +891,6 @@ export function stepRoom(state, command, now, random) {
       events.push({ type: 'host-changed', hostId: player.id, reason: 'returned' })
     }
 
-    // If an away player returns mid-Draw-and-Guess and hasn't been scheduled yet, allow them in queue (< 8 turns).
-    let nextGame = cur.game
-    if (!player.connected && cur.status === 'playing' && nextGame?.kind === 'draw') {
-      nextGame = addLatecomerToDrawQueue(nextGame, player.id)
-    }
-
     if (!player.connected) {
       events.push({ type: 'player-connected', playerId: player.id })
     }
@@ -1148,7 +899,6 @@ export function stepRoom(state, command, now, random) {
       ...cur,
       players: nextPlayers,
       hostId: nextHostId,
-      game: nextGame,
       nextConnectionSeq: cur.nextConnectionSeq + 1,
     }
 
@@ -1161,7 +911,7 @@ export function stepRoom(state, command, now, random) {
         replacedTab: replacingActiveTab,
         isHost: player.id === nextHostId,
       },
-      state: nextState,
+      state: (!player.connected && playing(nextState)?.seat(nextState, player, 'back', now, random, events)) || nextState,
       events,
     }
   }
@@ -1215,7 +965,7 @@ export function stepRoom(state, command, now, random) {
 
   if (command.type === 'leave') {
     events.push({ type: 'player-left', playerId: player.id })
-    const nextState = handlePlayerDeparture(cur, player, false, now, events)
+    const nextState = handlePlayerDeparture(cur, player, false, now, random, events)
     return { ok: true, status: 200, reply: { left: true }, state: nextState, events }
   }
 
@@ -1239,9 +989,7 @@ export function stepRoom(state, command, now, random) {
     if (!target) {
       return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
     }
-    events.push({ type: 'player-removed', playerId: target.id })
-    const nextState = handlePlayerDeparture(cur, target, true, now, events)
-    return { ok: true, status: 200, reply: { removedPlayerId: target.id }, state: nextState, events }
+    return removePlayer(cur, target, now, random, events)
   }
 
   if (command.type === 'start-game') {
@@ -1255,7 +1003,7 @@ export function stepRoom(state, command, now, random) {
     if (cur.status !== 'lobby' && cur.status !== 'results') {
       return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
     }
-    if (command.game !== 'match' && command.game !== 'draw') {
+    if (!cur.games.has(command.game)) {
       return { ok: false, status: 400, code: 'invalid-game', state: cur, events }
     }
     const pack = typeof command.packId === 'string' ? cur.packs.get(command.packId) : null
@@ -1263,23 +1011,17 @@ export function stepRoom(state, command, now, random) {
       return { ok: false, status: 400, code: 'invalid-pack', state: cur, events }
     }
 
-    const connectedCount = cur.players.filter(p => p.connected).length
-    const minNeeded = command.game === 'match' ? MATCH_MIN_PLAYERS : DRAW_MIN_PLAYERS
-    if (connectedCount < minNeeded) {
+    const { needed, connected } = connectedAndNeeded(cur, command.game)
+    if (connected < needed) {
       return {
         ok: false,
         status: 409,
         code: 'too-few-players',
-        details: { required: minNeeded, connected: connectedCount },
+        details: { required: needed, connected },
         state: cur,
         events,
       }
     }
-
-    const resetPlayers = cur.players.map(p => ({ ...p, score: 0 }))
-    const game = command.game === 'match'
-      ? startMatchGame(pack, resetPlayers, now, random, cur.settings)
-      : startDrawGame(pack, resetPlayers, now, random, cur.settings)
 
     const settingsChanged = cur.settings.game !== command.game || cur.settings.pack !== pack.id
     const nextSettings = settingsChanged
@@ -1289,205 +1031,35 @@ export function stepRoom(state, command, now, random) {
       events.push({ type: 'set-up-changed' })
     }
 
-    const stageNumber = cur.stageNumber + 1
-    events.push({
-      type: 'stage-changed',
-      status: 'playing',
-      game: game.kind,
-      stage: game.stage,
-      stageNumber,
-    })
-
-    const nextState = {
-      ...cur,
-      status: 'playing',
-      stageNumber,
-      settings: nextSettings,
-      players: resetPlayers,
-      game,
-      lastResult: null,
-      lastActivityAt: now,
-    }
-
-    return {
-      ok: true,
-      status: 200,
-      reply: { game: game.kind, packId: pack.id, stage: game.stage, stageNumber },
-      state: nextState,
-      events,
-    }
+    return startGame({ ...cur, settings: nextSettings }, command.game, pack, now, random, events)
   }
 
-  if (command.type === 'answer') {
-    const stageCheck = checkStage(cur, command.stage)
+  if (GAME_COMMANDS.has(command.type)) {
+    const stageCheck = checkStage(cur, command.stage, { command: command.type })
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
-    if (cur.status !== 'playing' || !cur.game) {
+    const act = playing(cur)?.commands[command.type]
+    if (!act) {
       return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
     }
-
-    const pack = cur.packs.get(cur.game.packId)
-    if (cur.game.kind === 'match') {
-      const res = submitMatchAnswer(cur.game, pack, player.id, command.choice, now)
-      if (!res.ok) {
-        return { ok: false, status: res.status, code: res.code, state: cur, events }
-      }
-      let nextState = { ...cur, game: res.game, lastActivityAt: now }
-      if (!res.duplicate) {
-        events.push({
-          type: 'player-answered',
-          playerId: player.id,
-          stageNumber: cur.stageNumber,
-          finished: res.finished,
-        })
-      }
-      if (res.finished && shouldEndMatchQuestionEarly(nextState.game, nextState.players)) {
-        const stageNumber = nextState.stageNumber + 1
-        const { game: revealedGame, players: scoredPlayers } = finishMatchQuestionToReveal(
-          nextState.game,
-          nextState.players,
-          now,
-        )
-        events.push({ type: 'stage-changed', status: 'playing', game: 'match', stage: 'reveal', stageNumber })
-        nextState = { ...nextState, stageNumber, game: revealedGame, players: scoredPlayers }
-      }
-      return { ok: true, status: 200, reply: res.reply, state: nextState, events }
+    const result = act(cur, player, command, now, events)
+    if (!result.ok) {
+      const { status, code, message, details } = result
+      return { ok: false, status, code, ...(message ? { message } : {}), ...(details ? { details } : {}), state: cur, events }
     }
-
-    // Draw and Guess
-    const res = submitDrawGuess(cur.game, pack, player.id, command.choice, now)
-    if (!res.ok) {
-      return { ok: false, status: res.status, code: res.code, state: cur, events }
-    }
-    let nextState = { ...cur, game: res.game, lastActivityAt: now }
-    if (!res.duplicate) {
-      events.push({
-        type: 'player-answered',
-        playerId: player.id,
-        stageNumber: cur.stageNumber,
-        finished: res.finished,
-      })
-    }
-    if (res.finished && shouldEndDrawGuessEarly(nextState.game, nextState.players)) {
-      const stageNumber = nextState.stageNumber + 1
-      const { game: revealedGame, players: scoredPlayers } = finishDrawTurnToReveal(
-        nextState.game,
-        nextState.players,
-        now,
-      )
-      events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-      nextState = { ...nextState, stageNumber, game: revealedGame, players: scoredPlayers }
-    }
-    return { ok: true, status: 200, reply: res.reply, state: nextState, events }
-  }
-
-  if (command.type === 'draw-batch') {
-    const stageCheck = checkStage(cur, command.stage, true)
-    if (!stageCheck.ok) {
-      return { ...stageCheck, state: cur, events }
-    }
-    if (cur.status !== 'playing' || cur.game?.kind !== 'draw') {
-      return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
-    }
-    const res = applyTurnDrawBatch(cur.game, player.id, { seq: command.seq, ops: command.ops }, now)
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        code: res.code,
-        ...(res.message ? { message: res.message } : {}),
-        ...(res.expectedSeq !== undefined ? { details: { expectedSeq: res.expectedSeq } } : {}),
-        state: cur,
-        events,
-      }
-    }
-    const nextState = { ...cur, game: res.game, lastActivityAt: now }
-    if (!res.duplicate) {
-      events.push({
-        type: 'draw-batch',
-        stageNumber: cur.stageNumber,
-        seq: command.seq,
-        ops: res.normalizedOps,
-        pointCount: res.drawing.pointCount,
-        lineCount: res.drawing.lines.length,
-        full: res.drawing.pointCount >= 8000 || res.drawing.lines.length >= 200,
-      })
-    }
-    return {
-      ok: true,
-      status: 200,
-      reply: {
-        accepted: true,
-        duplicate: res.duplicate,
-        expectedSeq: res.expectedSeq,
-        pointsAdded: res.pointsAdded,
-      },
-      state: nextState,
-      events,
-    }
-  }
-
-  if (command.type === 'draw-clear') {
-    const stageCheck = checkStage(cur, command.stage, true)
-    if (!stageCheck.ok) {
-      return { ...stageCheck, state: cur, events }
-    }
-    if (cur.status !== 'playing' || cur.game?.kind !== 'draw') {
-      return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
-    }
-    const res = applyTurnDrawClear(cur.game, player.id)
-    if (!res.ok) {
-      return { ok: false, status: res.status, code: res.code, state: cur, events }
-    }
-    events.push({
-      type: 'draw-cleared',
-      stageNumber: cur.stageNumber,
-      revision: res.revision,
-    })
-    return {
-      ok: true,
-      status: 200,
-      reply: { cleared: true, revision: res.revision },
-      state: { ...cur, game: res.game, lastActivityAt: now },
-      events,
-    }
+    return { ok: true, status: 200, reply: result.reply, state: { ...result.state, lastActivityAt: now }, events }
   }
 
   if (command.type === 'skip-drawing') {
     if (player.id !== cur.hostId) {
       return { ok: false, status: 403, code: 'not-host', state: cur, events }
     }
-    const stageCheck = checkStage(cur, command.stage, true)
+    const stageCheck = checkStage(cur, command.stage, { command: 'skip' })
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
-    if (
-      cur.status !== 'playing' ||
-      cur.game?.kind !== 'draw' ||
-      (cur.game.stage !== 'draw-watch' && cur.game.stage !== 'draw-guess')
-    ) {
-      return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
-    }
-    const stageNumber = cur.stageNumber + 1
-    const { game: revealedGame, players: scoredPlayers, clearedRevision } = finishDrawTurnToReveal(
-      cur.game,
-      cur.players,
-      now,
-      { reason: 'host-skipped' },
-    )
-    if (clearedRevision !== null) {
-      events.push({ type: 'draw-cleared', stageNumber: cur.stageNumber, revision: clearedRevision })
-    }
-    events.push({ type: 'turn-skipped', stageNumber, reason: 'host-skipped' })
-    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-    return {
-      ok: true,
-      status: 200,
-      reply: { skipped: true, stageNumber },
-      state: { ...cur, stageNumber, game: revealedGame, players: scoredPlayers, lastActivityAt: now },
-      events,
-    }
+    return skipRound(cur, 'crown', 'wrong-stage', now, random, events)
   }
 
   return { ok: false, status: 400, code: 'unknown-command', state: cur, events }
@@ -1539,13 +1111,9 @@ export function viewFor(state, viewer, now = state.lastNow) {
       }
     }
     // playing
-    const pack = state.packs.get(state.game.packId)
-    const gameView = state.game.kind === 'match'
-      ? projectMatchForTv(state.game, pack, state.players, now)
-      : projectDrawForTv(state.game, pack, state.players, now)
     return {
       ...base,
-      ...gameView,
+      ...playing(state).tv(state, now),
     }
   }
 
@@ -1599,8 +1167,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
         stage: 'lobby',
         ...(isHost
           ? {
-              canStartMatch: connectedCount >= MATCH_MIN_PLAYERS,
-              canStartDraw: connectedCount >= DRAW_MIN_PLAYERS,
+              canStartMatch: connectedCount >= state.games.get('match').min,
+              canStartDraw: connectedCount >= state.games.get('draw').min,
               packs: packSummaries(state.packs),
             }
           : {
@@ -1626,8 +1194,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
         standings,
         ...(isHost
           ? {
-              canStartMatch: connectedCount >= MATCH_MIN_PLAYERS,
-              canStartDraw: connectedCount >= DRAW_MIN_PLAYERS,
+              canStartMatch: connectedCount >= state.games.get('match').min,
+              canStartDraw: connectedCount >= state.games.get('draw').min,
               packs: packSummaries(state.packs),
             }
           : {}),
@@ -1635,13 +1203,9 @@ export function viewFor(state, viewer, now = state.lastNow) {
     }
 
     // playing
-    const pack = state.packs.get(state.game.packId)
-    const gameView = state.game.kind === 'match'
-      ? projectMatchForPhone(state.game, pack, player, now)
-      : projectDrawForPhone(state.game, pack, player, state.players, state.hostId, now)
     return {
       ...base,
-      ...gameView,
+      ...playing(state).phone(state, player, now),
     }
   }
 
