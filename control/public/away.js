@@ -4,7 +4,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
   const words = {
     home: {
       action: 'Use this away from home',
-      about: 'Hafa TV has a second address that works anywhere this device has Tailscale on, at home too. You’ll be signed in there already.',
+      about: 'Hafa TV has a second address that works anywhere this device has Tailscale on, at home too. You won’t need a new invite.',
       ask: 'Is Tailscale on?',
       explain: 'Turn on Tailscale on this device first. The next page can’t open without it. If it doesn’t open, come back here.',
       open: 'Open the away page',
@@ -13,7 +13,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
     },
     away: {
       action: 'Use this without Tailscale',
-      about: 'Hafa TV’s home address works on home Wi-Fi with Tailscale off. You’ll be signed in there already.',
+      about: 'Hafa TV’s home address works on home Wi-Fi with Tailscale off. You won’t need a new invite.',
       ask: 'Are you at home?',
       explain: 'The home page only opens on home Wi-Fi. If it doesn’t open, come back here.',
       open: 'Open the home page',
