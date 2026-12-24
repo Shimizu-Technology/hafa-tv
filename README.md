@@ -416,9 +416,9 @@ To let phones start a game too, add `"game"` to the `phoneActions` list.
 Update the control page before you do: an older one refuses the service's answer
 once games are in it.
 
-A game ends with **End game** on the TV or a phone, or with Home on a remote. The
-service then puts the TV on its own Home and opens Hafa TV again, as it does at
-any other time. If the game server stops or its page goes quiet, the same happens
+A game ends with **End game** on the TV or a phone, or with Home on a remote. After
+**End game** the service opens the TV's own Home, and from there Hafa TV opens again
+as it does at any other time. If the game server stops or its page goes quiet, the same happens
 after about 20 seconds. The service never opens Hafa TV over a game that is
 starting, on or ending. A pause set during a game leaves the game alone, and
 Hafa TV comes back when the pause is over. Starting a game ends a pause.
