@@ -163,7 +163,10 @@ export function gamePhotosPanel({
     kinds.setAttribute('role', 'group')
     kinds.setAttribute('aria-label', 'Person, place or event')
     const kindButtons = GAME_KIND_CHOICES.map(([value, label]) => {
-      const control = button(label, () => choose(value))
+      const control = button(label, () => {
+        choose(value)
+        say('')
+      })
       control.dataset.control = 'game-kind:' + value
       return control
     })
@@ -172,6 +175,7 @@ export function gamePhotosPanel({
     const name = node('input')
     name.autocomplete = 'off'
     name.enterKeyHint = 'done'
+    name.addEventListener('input', () => say(''))
     name.maxLength = GAME_NAME_LIMIT * 2 // Letters are counted when saving. Some take two places here.
     const nameLabel = node('label')
     nameLabel.append(nameWords, name)

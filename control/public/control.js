@@ -919,7 +919,7 @@ function photos() {
   collection.hidden = full.hidden = true
   const header = node('div', '', 'heading photo-header')
   const actions = node('div', '', 'actions')
-  actions.append(refreshButton, view.games.start, view.uploads.add)
+  actions.append(refreshButton, view.uploads.add, view.games.start)
   header.append(heading, actions)
   if (view.reviewPanel) {
     main.replaceChildren(header, view.games.warning, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)

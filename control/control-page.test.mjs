@@ -9486,9 +9486,12 @@ test('an owner uses a photo in games with the year from its date, edits it, and 
   assert.match(p.dialog.textContent, /Choose Person, Place or Event\./)
   p.button('Place', p.dialog).click()
   assert.match(p.dialog.textContent, /Where is it\?/)
+  assert.doesNotMatch(p.dialog.textContent, /Choose Person, Place or Event\./) // Answered, so it goes.
   p.dialog.querySelector('form').fire('submit')
   assert.match(p.dialog.textContent, /Enter a name with 1 to 30 characters\./)
   name.value = '  Lantern   Cove '
+  name.fire('input')
+  assert.doesNotMatch(p.dialog.textContent, /Enter a name with/)
   for (const wrong of ['98', '19x8']) {
     year.value = wrong
     p.dialog.querySelector('form').fire('submit')
