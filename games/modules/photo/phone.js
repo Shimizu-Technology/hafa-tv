@@ -19,6 +19,29 @@ let root = null
 let ctx = null
 let drawnStage = null
 let refs = null
+let speechResetTimer = null
+
+function canSpeak() {
+  return typeof window !== 'undefined' &&
+    typeof window.speechSynthesis === 'object' &&
+    window.speechSynthesis !== null &&
+    typeof window.speechSynthesis.speak === 'function' &&
+    typeof window.SpeechSynthesisUtterance === 'function'
+}
+
+function stopSpeech() {
+  if (speechResetTimer !== null) {
+    clearTimeout(speechResetTimer)
+    speechResetTimer = null
+  }
+  if (canSpeak() && typeof window.speechSynthesis.cancel === 'function') {
+    try { window.speechSynthesis.cancel() } catch {}
+  }
+  if (refs && refs.hearBtn && refs.hearLabel) {
+    refs.hearBtn.classList.remove('is-speaking')
+    refs.hearLabel.textContent = 'Hear the names'
+  }
+}
 
 function makeShapeBadge(index) {
   const wrap = ctx.el('span', `photo-shape photo-shape-${SHAPES[index % SHAPES.length]}`)
@@ -27,22 +50,14 @@ function makeShapeBadge(index) {
   return wrap
 }
 
-function drawIntro(view) {
-  const card = ctx.el('section', 'photo-hero')
-  const icon = ctx.art('icon.svg', 'Photo Reveal')
-  icon.className = 'photo-hero-icon'
-  const ladder = view.pointsLadder || [5, 4, 3, 2]
-  const topPts = ladder[0]
-  const lowPts = ladder[ladder.length - 1]
-  card.append(
-    icon,
-    ctx.el('p', 'photo-eyebrow', 'Photo Reveal'),
-    ctx.el('h1', 'photo-hero-title', 'Who is it? Tap when you know!'),
-    ctx.el('p', 'photo-hero-sub', `${view.total} photos · +${topPts} early down to +${lowPts}`),
-    ctx.el('p', 'photo-hero-note', 'One tap per photo — look closely!'),
+function makeSpeakerIcon() {
+  const icon = ctx.el('span', 'photo-speaker')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.append(
+    ctx.el('span', 'photo-speaker-cone'),
+    ctx.el('span', 'photo-speaker-wave'),
   )
-  root.append(card)
-  refs = { kind: 'intro' }
+  return icon
 }
 
 function drawBlur(view) {
@@ -69,6 +84,44 @@ function drawBlur(view) {
   status.setAttribute('role', 'status')
   status.setAttribute('aria-live', 'polite')
 
+  // Little players who cannot read get a "Hear the names" button using the phone's own voice.
+  // If the phone has no speech synthesis support, no button is shown.
+  let hearBtn = null
+  let hearLabel = null
+  if (isLittle && canSpeak()) {
+    hearBtn = ctx.el('button', 'photo-hear-btn')
+    hearBtn.type = 'button'
+    hearBtn.setAttribute('aria-label', 'Hear the names')
+    hearLabel = ctx.el('span', 'photo-hear-label', 'Hear the names')
+    hearBtn.append(makeSpeakerIcon(), hearLabel)
+    hearBtn.addEventListener('click', () => {
+      if (refs && refs.locked) return
+      ctx.buzz(15)
+      stopSpeech()
+      const line = `${prompt} ${view.choices[0]}, or ${view.choices[1]}.`
+      const utter = new window.SpeechSynthesisUtterance(line)
+      utter.rate = 0.92
+      hearBtn.classList.add('is-speaking')
+      hearLabel.textContent = 'Reading names…'
+      const finish = () => {
+        if (speechResetTimer !== null) {
+          clearTimeout(speechResetTimer)
+          speechResetTimer = null
+        }
+        hearBtn.classList.remove('is-speaking')
+        hearLabel.textContent = 'Hear the names'
+      }
+      utter.onend = finish
+      utter.onerror = finish
+      speechResetTimer = setTimeout(finish, 8_000)
+      try {
+        window.speechSynthesis.speak(utter)
+      } catch {
+        finish()
+      }
+    })
+  }
+
   const list = ctx.el('div', isLittle ? 'photo-choices is-two' : 'photo-choices')
   list.setAttribute('role', 'group')
   list.setAttribute('aria-label', prompt)
@@ -92,6 +145,7 @@ function drawBlur(view) {
       refs.localPick = index
       refs.confirmedStep = null
       ctx.buzz(18)
+      stopSpeech()
       applyLockState(index, true)
       refs.pointsPill.textContent = 'Locked'
       refs.pointsPill.classList.remove('is-last')
@@ -120,7 +174,8 @@ function drawBlur(view) {
     buttons.push({ btn, tag })
   })
 
-  wrap.append(hud, status, list)
+  if (hearBtn) wrap.append(hud, status, hearBtn, list)
+  else wrap.append(hud, status, list)
   root.append(wrap)
   refs = {
     kind: 'blur',
@@ -128,6 +183,8 @@ function drawBlur(view) {
     pipEls,
     pointsPill,
     status,
+    hearBtn,
+    hearLabel,
     buttons,
     ladder: view.pointsLadder || [5, 4, 3, 2],
     locked: view.picked !== null,
@@ -138,6 +195,7 @@ function drawBlur(view) {
 
 function applyLockState(pickedIndex, locked) {
   if (!refs || refs.kind !== 'blur') return
+  if (refs.hearBtn) refs.hearBtn.disabled = locked
   refs.buttons.forEach(({ btn, tag }, i) => {
     const isPicked = pickedIndex === i
     btn.disabled = locked
@@ -211,9 +269,9 @@ function drawReveal(view) {
 }
 
 function draw(view) {
+  stopSpeech()
   root.replaceChildren()
-  if (view.phase === 'intro') drawIntro(view)
-  else if (view.phase === 'blur') drawBlur(view)
+  if (view.phase === 'blur') drawBlur(view)
   else if (view.phase === 'reveal') drawReveal(view)
   else {
     root.append(ctx.el('p', 'photo-status', 'Finishing up…'))
@@ -286,6 +344,7 @@ export default {
     refresh(view)
   },
   unmount() {
+    stopSpeech()
     refs = null
     drawnStage = null
   },

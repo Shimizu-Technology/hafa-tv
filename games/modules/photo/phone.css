@@ -9,55 +9,6 @@
   gap: 10px;
 }
 
-.game-photo .photo-hero {
-  margin: auto 0;
-  padding: 24px 18px;
-  border-radius: 22px;
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.game-photo .photo-hero-icon {
-  width: 96px;
-  height: 96px;
-  display: block;
-}
-
-.game-photo .photo-eyebrow {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent);
-}
-
-.game-photo .photo-hero-title {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 900;
-  line-height: 1.15;
-  color: #ffffff;
-}
-
-.game-photo .photo-hero-sub {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--gold);
-}
-
-.game-photo .photo-hero-note {
-  margin: 4px 0 0;
-  font-size: 15px;
-  color: var(--ink-muted);
-}
-
 /* Active play */
 .game-photo .photo-play {
   display: flex;
@@ -143,6 +94,65 @@
   font-weight: 800;
 }
 
+/* "Hear the names" button for Little players (only shown when phone speech synthesis exists). */
+.game-photo .photo-hear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  align-self: center;
+  min-height: 48px;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.16);
+  border: 2px solid var(--accent);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 800;
+  flex: 0 0 auto;
+  transition: transform 140ms var(--photo-ease), background-color 140ms ease;
+}
+
+.game-photo .photo-hear-btn:active {
+  transform: scale(0.97);
+}
+
+.game-photo .photo-hear-btn.is-speaking {
+  background: rgba(255, 209, 59, 0.24);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.game-photo .photo-hear-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.game-photo .photo-speaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.game-photo .photo-speaker-cone {
+  width: 0;
+  height: 0;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-right: 10px solid currentColor;
+  display: block;
+}
+
+.game-photo .photo-speaker-wave {
+  width: 8px;
+  height: 14px;
+  border-right: 2.5px solid currentColor;
+  border-top: 2px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: 0 999px 999px 0;
+  display: block;
+}
+
 .game-photo .photo-choices {
   display: flex;
   flex-direction: column;
@@ -154,7 +164,7 @@
 .game-photo .photo-choices.is-two {
   gap: 16px;
   flex: 0 1 auto;
-  margin-top: 12px;
+  margin-top: 6px;
 }
 
 .game-photo .photo-choice {
@@ -441,6 +451,11 @@
     line-height: 20px;
     font-size: 14px;
   }
+  .game-photo .photo-hear-btn {
+    min-height: 40px;
+    padding: 4px 16px;
+    font-size: 14px;
+  }
   .game-photo .photo-choices {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -451,6 +466,10 @@
     min-height: 54px;
     padding: 8px 10px;
     gap: 8px;
+  }
+  .game-photo .photo-play.is-little .photo-choice {
+    min-height: 68px;
+    padding: 10px 14px;
   }
   .game-photo .photo-choice-text {
     font-size: 16px;
@@ -499,17 +518,20 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .game-photo .photo-choice:hover:not(:disabled) {
+  .game-photo .photo-choice:hover:not(:disabled),
+  .game-photo .photo-hear-btn:hover {
     border-color: var(--accent);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .game-photo .photo-choice,
+  .game-photo .photo-hear-btn,
   .game-photo .photo-pip {
     transition: none;
   }
   .game-photo .photo-choice:active:not(:disabled),
+  .game-photo .photo-hear-btn:active,
   .game-photo .photo-pip.is-now {
     transform: none;
   }

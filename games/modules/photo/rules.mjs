@@ -2,17 +2,20 @@
 //
 // Core invariants:
 // - Photo list contract (shared with Guess the Year):
-//   - `start({ seats, options, photos, now, random })` reads ONLY `photos`, an array of
+//   - `start({ seats, options, photos, used, now, random })` reads ONLY `photos`, an array of
 //     `{ id, kind: 'person'|'place'|'event', name, year|null }` with random opaque `id`s (never `data.photos`).
 //   - `checkPhotos(list, now)` returns `{ ok: true, reason: null }` or `{ ok: false, reason }`.
 //   - With no usable list, `start` ends kindly instead of throwing.
+//   - No duplicate in-game intro: the room's own how-to screen precedes start, so round 1 begins at once.
 // - Secrecy before reveal:
-//   - Four guessing steps (`photoStep` 0..3). The sharp image (`photoStep` 4) is requested ONLY at reveal.
+//   - Four guessing steps (`photoStep` 0..3: longest side 12, 24, 48, 96 px). The sharp image (`photoStep` 4)
+//     is requested ONLY at reveal.
 //   - Before `phase === 'reveal'`, neither `name`, `year`, `rightIndex`, nor right/wrong leaves the server.
 //   - During `blur`, `tv()` receives ONLY opaque `photoId`, `photoStep` (0..3), and kind-specific prompt
-//     wording (`Who is it?`, `Where is it?`, `What's the event?`); never any answer or choice text.
+//     wording (`Who is it?`, `Where is it?`, `What’s the event?`); never any answer or choice text.
 //   - During `blur`, `phone()` receives ONLY uniformly shuffled `choices` (4 for regular, 2 for Little)
 //     and never `photoId`. Points are awarded ONLY on entering `reveal`.
+//   - Little players are never marked on the TV (not even indirectly via capped per-round point badges).
 // - Anti-gaming selection:
 //   - Pick the answer evenly among names of a kind that still have unused photos (ignoring earlier answers
 //     and ignoring how many photos each name has). Pick wrong choices from that same active group first.
@@ -34,9 +37,8 @@ export const DEFAULT_PHOTOS = 8
 export const KINDS = Object.freeze(['person', 'place', 'event'])
 export const MIN_KIND_ANSWERS = 4
 export const MAX_PHOTO_NAME_LETTERS = 80
-export const GUESS_STEPS = 4 // Blur steps 0..3 while guessing; step 4 (sharp) only at reveal.
+export const GUESS_STEPS = 4 // Blur steps 0..3 (12, 24, 48, 96 px); step 4 (sharp) only at reveal.
 export const REVEAL_STEP = 4
-export const INTRO_MS = 5_000
 export const STEP_MS = 5_500 // 4 steps * 5.5 s = 22 s guessing window.
 export const REVEAL_MS = 6_000
 
@@ -245,7 +247,10 @@ function finishGame(state, endedEarly = null) {
 
 function startRound(state, seats, now, random, { roundNumber = state.round + 1, replaced = false } = {}) {
   const drawn = drawNextPhoto(state.pool, state.usedIds, state.lowKindUsed, state.eveningUsed, random)
-  if (!drawn) return finishGame(state, state.doneRounds === 0 ? 'no-photos' : 'out-of-photos')
+  if (!drawn) {
+    const reason = state.doneRounds === 0 && !replaced ? 'no-photos' : 'out-of-photos'
+    return finishGame(state, reason)
+  }
 
   const nextUsedIds = [...state.usedIds, drawn.photo.id]
   const remainingAfter = playableRoundsLeft(state.pool, nextUsedIds, drawn.nextLowKindUsed)
@@ -346,17 +351,6 @@ function reconcilePhotos(state, rawPhotos, seats, now, random) {
   const allowedIds = new Set(nextPool.map(photo => photo.id))
   const updated = { ...state, pool: nextPool }
 
-  if (state.phase === 'intro') {
-    const available = playableRoundsLeft(nextPool, state.usedIds, state.lowKindUsed)
-    if (available === 0) return finishGame(updated, 'no-photos')
-    return {
-      state: {
-        ...updated,
-        total: Math.min(state.targetRounds, available),
-      },
-    }
-  }
-
   const round = state.roundData
   const currentId = round?.photoId
   const currentMissing = Boolean(currentId && !allowedIds.has(currentId))
@@ -392,7 +386,7 @@ function reconcilePhotos(state, rawPhotos, seats, now, random) {
   return startRound(updated, seats, now, random)
 }
 
-export function start({ seats: _seats, options = {}, photos: livePhotos, used = [], now, random: _random }) {
+export function start({ seats, options = {}, photos: livePhotos, used = [], now, random }) {
   const check = checkPhotos(livePhotos, now)
   const targetRounds = PHOTO_COUNTS[options.photos] ?? DEFAULT_PHOTOS
   const eveningUsed = Array.isArray(used) ? used.filter(id => typeof id === 'string') : []
@@ -418,24 +412,23 @@ export function start({ seats: _seats, options = {}, photos: livePhotos, used = 
 
   const pool = normalizePhotos(livePhotos)
   const playable = playableRoundsLeft(pool, [], [])
-  const total = Math.min(targetRounds, playable)
-  return {
-    state: {
-      phase: 'intro',
-      targetRounds,
-      total,
-      round: 0,
-      doneRounds: 0,
-      pool,
-      usedIds: [],
-      lowKindUsed: [],
-      eveningUsed,
-      stats: {},
-      endedEarly: null,
-      dueAt: now + INTRO_MS,
-      roundData: null,
-    },
+  const base = {
+    phase: 'blur',
+    targetRounds,
+    total: Math.min(targetRounds, playable),
+    round: 0,
+    doneRounds: 0,
+    pool,
+    usedIds: [],
+    lowKindUsed: [],
+    eveningUsed,
+    stats: {},
+    endedEarly: null,
+    dueAt: null,
+    roundData: null,
   }
+  // Room-level how-to already ran before start, so start straight on Photo 1.
+  return startRound(base, seats, now, random, { roundNumber: 1 })
 }
 
 export const deadline = state => state.dueAt
@@ -450,10 +443,6 @@ export function advance(state, { seats, now, random, photos: livePhotos }) {
     const sync = reconcilePhotos(cur, livePhotos, seats, now, random)
     if (sync.window || sync.state.phase === 'over') return sync
     cur = sync.state
-  }
-
-  if (cur.phase === 'intro') {
-    return startRound(cur, seats, now, random, { roundNumber: 1 })
   }
 
   if (cur.phase === 'blur') {
@@ -528,8 +517,7 @@ export function seat(state, { seats, player, change, now }) {
   return { state: cur }
 }
 
-export function skip(state, { seats, now, random }) {
-  if (state.phase === 'intro') return startRound(state, seats, now, random, { roundNumber: 1 })
+export function skip(state, { seats, now }) {
   if (state.phase === 'blur') return enterReveal(state, seats, now, { skipped: true })
   return { refuse: 'not-now' }
 }
@@ -540,16 +528,6 @@ function visibleWinners(winners, seats) {
 }
 
 export function tv(state, { seats }) {
-  if (state.phase === 'intro') {
-    return {
-      pill: `${state.total} photos`,
-      phase: 'intro',
-      total: state.total,
-      pointsLadder: POINTS,
-      durationMs: INTRO_MS,
-    }
-  }
-
   const round = state.roundData
   if (!round || state.phase === 'over') {
     return {
@@ -582,8 +560,9 @@ export function tv(state, { seats }) {
     }
   }
 
-  const winners = visibleWinners(round.winners, seats)
-  const points = Object.fromEntries(winners.map(entry => [entry.id, entry.points]))
+  // On the TV, winners list ONLY who got it and when (never per-round point pills that would
+  // single out a Little player who answered on the same step as another player).
+  const winners = visibleWinners(round.winners, seats).map(({ id, step }) => ({ id, step }))
   return {
     pill,
     phase: 'reveal',
@@ -597,22 +576,11 @@ export function tv(state, { seats }) {
     kind: round.kind,
     skipped: round.skipped,
     winners,
-    points,
     durationMs: REVEAL_MS,
   }
 }
 
 export function phone(state, { seats, player }) {
-  if (state.phase === 'intro') {
-    return {
-      pill: `${state.total} photos`,
-      phase: 'intro',
-      total: state.total,
-      pointsLadder: player.little ? LITTLE_POINTS : POINTS,
-      durationMs: INTRO_MS,
-    }
-  }
-
   const round = state.roundData
   if (!round || state.phase === 'over') {
     return {
@@ -655,7 +623,7 @@ export function phone(state, { seats, player }) {
   }
 
   const rightIndex = choices.findIndex(choice => nameKey(choice) === nameKey(round.name))
-  const winners = visibleWinners(round.winners, seats)
+  const winners = visibleWinners(round.winners, seats).map(({ id, step }) => ({ id, step }))
   return {
     pill,
     phase: 'reveal',
@@ -691,8 +659,11 @@ export function finished(state, { seats = null, early = false } = {}) {
       },
     }
   }
-  if ((state.endedEarly === 'no-photos' || state.endedEarly === 'too-few-answers') && entries.length === 0) {
-    return { moment: { text: 'Not enough photos to play yet' } }
+  if (state.endedEarly === 'out-of-photos') {
+    return { moment: { text: 'The photos ran out!' } }
+  }
+  if (state.endedEarly === 'no-photos' || state.endedEarly === 'too-few-answers') {
+    return { moment: { text: state.doneRounds > 0 ? 'The photos ran out!' : 'Not enough photos to play yet' } }
   }
   if (entries.length === 0) {
     return { moment: { text: 'Tough photos this round!' } }

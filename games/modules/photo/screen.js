@@ -4,10 +4,15 @@
 (function () {
   'use strict'
 
-  /* Pixelation widths simulating 4 blurred steps (0..3) + sharp reveal (4) when ctx.photo() is absent. */
-  var BLUR_SIZES = [10, 20, 40, 84, 512]
+  /* Fallback longest-side sizes matching p7.22 (12, 24, 48, 96 px for steps 0..3, then sharp). */
+  var BLUR_SIZES = [12, 24, 48, 96, 512]
   var CANVAS_W = 768
   var CANVAS_H = 480
+  var RETRY_DELAY_MS = 500
+  var MAX_RETRIES = 10
+
+  var STEP_NAMES = ['Blurriest', 'Clearing', 'Closer', 'Last chance']
+  var WHEN_NAMES = ['In the blur!', 'While clearing', 'Up close', 'Last chance']
 
   var root = null
   var ctx = null
@@ -20,9 +25,17 @@
   var displayedPhotoId = null
   var lastLiveNode = null
   var loadSeq = 0
+  var retryTimer = null
 
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild)
+  }
+
+  function clearRetry() {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
   }
 
   function findPlayer(players, id) {
@@ -32,15 +45,17 @@
     return null
   }
 
-  var STEP_NAMES = ['Blurriest', 'Clearing', 'Closer', 'Last chance']
-  var WHEN_NAMES = ['In the blur!', 'While clearing', 'Up close', 'Last chance']
-
   function stepLabel(step) {
     return STEP_NAMES[step] || ('Step ' + String(step + 1))
   }
 
   function whenLabel(step) {
     return WHEN_NAMES[step] || ('Step ' + String(step + 1))
+  }
+
+  function colorSlotClass(player) {
+    var slot = player && typeof player.colorSlot === 'number' ? (player.colorSlot % 8) : 0
+    return 'photo-tv-slot-' + String(slot)
   }
 
   /* Draws the whole photo (never cropped) with a cheap soft blurred-edge mat for portrait or landscape. */
@@ -83,8 +98,8 @@
       return
     }
 
-    var tinyW = Math.max(8, Math.round(target * (iw >= ih ? 1 : iw / ih)))
-    var tinyH = Math.max(8, Math.round(target * (ih >= iw ? 1 : ih / iw)))
+    var tinyW = Math.max(4, Math.round(target * (iw >= ih ? 1 : iw / ih)))
+    var tinyH = Math.max(4, Math.round(target * (ih >= iw ? 1 : ih / iw)))
     var tiny = document.createElement('canvas')
     tiny.width = tinyW
     tiny.height = tinyH
@@ -97,10 +112,63 @@
   }
 
   function swapLiveNode(frameEl, node, photoId) {
+    clearRetry()
     clear(frameEl)
     frameEl.appendChild(node)
     displayedPhotoId = photoId
     lastLiveNode = node
+  }
+
+  /* Loads live photo(id, step) with retry on failure (~500 ms) while that step is still showing. */
+  function loadLivePhoto(frameEl, photoId, photoStep, seq, attempt) {
+    if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+    var media = ctx.photo(photoId, photoStep)
+
+    function scheduleRetry() {
+      if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+      if (attempt >= MAX_RETRIES) return
+      clearRetry()
+      retryTimer = setTimeout(function () {
+        retryTimer = null
+        loadLivePhoto(frameEl, photoId, photoStep, seq, attempt + 1)
+      }, RETRY_DELAY_MS)
+    }
+
+    if (typeof media === 'string') {
+      var nextImg = document.createElement('img')
+      nextImg.className = 'photo-tv-img'
+      nextImg.alt = 'Mystery photo'
+      nextImg.onload = function () {
+        if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+        swapLiveNode(frameEl, nextImg, photoId)
+      }
+      nextImg.onerror = scheduleRetry
+      nextImg.src = media
+      if (nextImg.complete && nextImg.naturalWidth > 0) {
+        swapLiveNode(frameEl, nextImg, photoId)
+      }
+      return
+    }
+
+    if (media && media.nodeType === 1) {
+      media.className = media.className ? media.className + ' photo-tv-img' : 'photo-tv-img'
+      if (media.tagName === 'IMG') {
+        if (media.complete && media.naturalWidth > 0) {
+          swapLiveNode(frameEl, media, photoId)
+        } else {
+          media.onload = function () {
+            if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+            swapLiveNode(frameEl, media, photoId)
+          }
+          media.onerror = scheduleRetry
+        }
+      } else {
+        swapLiveNode(frameEl, media, photoId)
+      }
+      return
+    }
+
+    scheduleRetry()
   }
 
   function updatePhotoFrame(frameEl, photoId, photoStep) {
@@ -108,6 +176,7 @@
     var key = String(photoId) + ':' + String(photoStep)
     if (key === lastPhotoKey) return
     lastPhotoKey = key
+    clearRetry()
 
     var isNewPhoto = displayedPhotoId !== photoId
     if (isNewPhoto) {
@@ -124,30 +193,7 @@
 
     /* Live photo path (supplied by p7.22): TV asks for photo(id, step) with steps 0..3 (blur) or 4 (reveal). */
     if (ctx && typeof ctx.photo === 'function') {
-      var media = ctx.photo(photoId, photoStep)
-      if (typeof media === 'string') {
-        var nextImg = document.createElement('img')
-        nextImg.className = 'photo-tv-img'
-        nextImg.alt = 'Mystery photo'
-        nextImg.onload = function () {
-          if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
-          swapLiveNode(frameEl, nextImg, photoId)
-        }
-        nextImg.src = media
-        if (nextImg.complete && nextImg.naturalWidth > 0) {
-          swapLiveNode(frameEl, nextImg, photoId)
-        }
-      } else if (media && media.nodeType === 1) {
-        media.className = media.className ? media.className + ' photo-tv-img' : 'photo-tv-img'
-        if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth === 0)) {
-          media.onload = function () {
-            if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
-            swapLiveNode(frameEl, media, photoId)
-          }
-        } else {
-          swapLiveNode(frameEl, media, photoId)
-        }
-      }
+      loadLivePhoto(frameEl, photoId, photoStep, seq, 0)
       return
     }
 
@@ -175,38 +221,21 @@
           }
         }
       }
+      loadedImg.onerror = function () {
+        if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+        clearRetry()
+        retryTimer = setTimeout(function () {
+          retryTimer = null
+          loadedId = null
+          lastPhotoKey = null
+          updatePhotoFrame(frameEl, photoId, photoStep)
+        }, RETRY_DELAY_MS)
+      }
     }
     if (loadedImg.complete && loadedImg.naturalWidth > 0) {
       paintContained(canvas, loadedImg, photoStep)
       displayedPhotoId = photoId
     }
-  }
-
-  function drawIntro(view) {
-    clear(root)
-    var stage = ctx.el('div', 'photo-tv-intro')
-    var icon = ctx.art('icon.svg', 'Photo Reveal')
-    icon.className = 'photo-tv-intro-icon'
-    stage.appendChild(icon)
-    stage.appendChild(ctx.el('p', 'photo-tv-eyebrow', 'Photo Reveal'))
-    stage.appendChild(ctx.el('h1', 'photo-tv-intro-title', 'Who is it? Tap when you know!'))
-
-    var ladder = view.pointsLadder || [5, 4, 3, 2]
-    var hints = ['Blurriest', 'Clearing', 'Closer', 'Almost clear']
-    var row = ctx.el('div', 'photo-tv-intro-steps')
-    for (var i = 0; i < ladder.length; i++) {
-      var chip = ctx.el('div', i === 0 ? 'photo-tv-intro-chip is-top' : 'photo-tv-intro-chip')
-      chip.appendChild(ctx.el('span', 'photo-tv-intro-step', hints[i] || stepLabel(i)))
-      chip.appendChild(ctx.el('span', 'photo-tv-intro-pts', '+' + String(ladder[i])))
-      row.appendChild(chip)
-    }
-    stage.appendChild(row)
-    stage.appendChild(ctx.el('p', 'photo-tv-intro-sub', String(view.total) + ' photos \u00b7 One tap per photo'))
-    root.appendChild(stage)
-    refs = { kind: 'intro' }
-    lastPhotoKey = null
-    displayedPhotoId = null
-    lastLiveNode = null
   }
 
   function drawBlur(view) {
@@ -263,6 +292,9 @@
 
   function drawReveal(view) {
     clear(root)
+    var winners = view.winners || []
+    var compact = winners.length > 4
+
     var wrap = ctx.el('div', 'photo-tv-play is-reveal')
     var main = ctx.el('div', 'photo-tv-main')
 
@@ -272,8 +304,6 @@
     var answerEl = ctx.el('h1', 'photo-tv-answer', view.name || '')
     frameWrap.appendChild(answerEl)
 
-    var winners = view.winners || []
-    var compact = winners.length > 4
     var side = ctx.el('div', compact ? 'photo-tv-side is-reveal is-compact' : 'photo-tv-side is-reveal')
     var headText = view.skipped
       ? 'Round skipped'
@@ -289,7 +319,8 @@
         var entry = winners[i]
         var player = findPlayer(view.players, entry.id)
         if (!player) continue
-        var rowCls = entry.step === fastestStep ? 'photo-tv-winner is-fastest' : 'photo-tv-winner'
+        var rowCls = 'photo-tv-winner ' + colorSlotClass(player)
+        if (entry.step === fastestStep) rowCls += ' is-fastest'
         if (compact) rowCls += ' is-compact'
         var row = ctx.el('div', rowCls)
         var avatar = ctx.art(player.avatar, ctx.name(player))
@@ -299,7 +330,6 @@
         meta.appendChild(ctx.el('span', 'photo-tv-winner-name', ctx.name(player)))
         meta.appendChild(ctx.el('span', 'photo-tv-winner-when', whenLabel(entry.step)))
         row.appendChild(meta)
-        row.appendChild(ctx.el('span', 'photo-tv-winner-pts', '+' + String(entry.points)))
         list.appendChild(row)
       }
     }
@@ -308,8 +338,9 @@
     main.appendChild(frameWrap)
     main.appendChild(side)
 
+    /* No per-round point badges on TV strip so Little players are never singled out. */
     var stripSlot = ctx.el('div', 'photo-tv-strip')
-    stripSlot.appendChild(ctx.strip({ points: view.points || {} }))
+    stripSlot.appendChild(ctx.strip({}))
     wrap.appendChild(main)
     wrap.appendChild(stripSlot)
     root.appendChild(wrap)
@@ -355,10 +386,10 @@
     if (needDraw) {
       drawnStage = view.stageNumber
       drawnPhase = view.phase
-      if (view.phase === 'intro') drawIntro(view)
-      else if (view.phase === 'blur') drawBlur(view)
+      if (view.phase === 'blur') drawBlur(view)
       else if (view.phase === 'reveal') drawReveal(view)
       else {
+        clearRetry()
         clear(root)
         refs = null
       }
@@ -366,7 +397,7 @@
     if (view.phase === 'blur') refreshBlur(view)
     else if (view.phase === 'reveal' && refs && refs.kind === 'reveal') {
       clear(refs.stripSlot)
-      refs.stripSlot.appendChild(ctx.strip({ points: view.points || {} }))
+      refs.stripSlot.appendChild(ctx.strip({}))
     }
   }
 
@@ -383,9 +414,11 @@
       displayedPhotoId = null
       lastLiveNode = null
       loadSeq = 0
+      clearRetry()
     },
     update: update,
     unmount: function () {
+      clearRetry()
       refs = null
       drawnPhase = null
       drawnStage = null

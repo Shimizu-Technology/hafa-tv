@@ -15,7 +15,6 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import * as rules from './rules.mjs'
 import {
   GUESS_STEPS,
-  INTRO_MS,
   KIND_PROMPTS,
   LITTLE_POINTS,
   MAX_PHOTO_NAME_LETTERS,
@@ -179,7 +178,7 @@ test('module manifest, SVGs, asset boundaries, checkPhotos, and kindly refusing 
   assert.equal(noList.view().stage, 'results')
   assert.equal(noList.view().moment.text, 'Not enough photos to play yet')
 
-  const seats = [{ id: 'p1', connected: true, away: false, little: false, crown: true }]
+  const seats = [{ id: 'p1', colorSlot: 0, connected: true, away: false, little: false, crown: true }]
   const omitted = rules.start({ seats, options: {}, now: 1_000, random: mulberry32(1) })
   assert.equal(omitted.state.phase, 'over')
   assert.equal(rules.finished(omitted.state).moment.text, 'Not enough photos to play yet')
@@ -218,15 +217,13 @@ test('same-kind distractors, kind-specific wording, case/NFC deduplication, and 
   const fourDistinct = [...dupCases, { id: 'd7', kind: 'person', name: 'Uncle Bo', year: 2023 }]
   assert.deepEqual(checkPhotos(fourDistinct, 1_000), { ok: true, reason: null })
   const tDup = await startPhoto({ players: 2, photos: fourDistinct, options: { photos: 'p5' } })
-  tDup.wait(INTRO_MS)
   const normalizedChoices = tDup.phone('p1').choices.map(c => c.normalize('NFC').toLowerCase())
   assert.equal(new Set(normalizedChoices).size, 4)
 
-  // Kind-specific wording ("Who is it?", "Where is it?", "What's the event?") across all three kinds.
+  // Kind-specific wording ("Who is it?", "Where is it?", "What’s the event?") across all three kinds.
   for (const [kind, expectedPrompt] of Object.entries(KIND_PROMPTS)) {
     const subset = SAMPLE_PHOTOS.filter(p => p.kind === kind)
     const tk = await startPhoto({ players: 1, photos: subset, options: { photos: 'p5' } })
-    tk.wait(INTRO_MS)
     assert.equal(tk.tv().prompt, expectedPrompt)
     assert.equal(tk.phone('p1').prompt, expectedPrompt)
     const allowed = new Set(subset.map(p => p.name))
@@ -241,18 +238,32 @@ test('same-kind distractors, kind-specific wording, case/NFC deduplication, and 
     year: 2020,
   }))
   const tHuge = await startPhoto({ players: 4, photos: hugeNames, options: { photos: 'p5' } })
-  tHuge.wait(INTRO_MS)
   for (const choice of tHuge.phone('p1').choices) {
     assert.ok([...choice].length <= MAX_PHOTO_NAME_LETTERS)
   }
   assert.ok(Buffer.byteLength(JSON.stringify(tHuge.phone('p1')), 'utf8') < MAX_VIEW_BYTES)
+
+  // Wrong-name selection order: when 4+ active names AND exhausted names exist, wrong choices come
+  // from the active group first and NEVER pick an exhausted name.
+  const seats = [{ id: 'p1', colorSlot: 0, connected: true, away: false, little: false, crown: true }]
+  const pool = makePhotoSet({ Active1: 2, Active2: 2, Active3: 2, Active4: 2, Exhausted: 1 })
+  const exhaustedId = pool.find(p => p.name === 'Exhausted').id
+  for (let seed = 1; seed <= 30; seed++) {
+    const rng = mulberry32(seed * 919)
+    const s = rules.start({ seats, options: { photos: 'p5' }, photos: pool, now: 1_000, random: rng }).state
+    // Pretend Exhausted's only photo was already used in round 1.
+    const next = rules.advance(
+      { ...s, phase: 'reveal', usedIds: [exhaustedId], doneRounds: 1 },
+      { seats, now: 8_000, random: rng },
+    ).state
+    assert.equal(next.roundData.choices.includes('Exhausted'), false, 'active wrong names must be chosen before exhausted names')
+  }
 })
 
-test('4 guessing steps (0..3), sharp step 4 ONLY at reveal, points scale, early reveal, no change of mind', async () => {
+test('starts directly on Photo 1 (no duplicate intro), 4 guessing steps (0..3), sharp step 4 ONLY at reveal', async () => {
   const t = await startPhoto({ players: 3, options: { photos: 'p5' } })
-  assert.equal(t.tv().phase, 'intro')
-  t.wait(INTRO_MS)
-  assert.equal(t.tv().phase, 'blur')
+  assert.equal(t.tv().phase, 'blur', 'room how-to replaces in-game intro')
+  assert.equal(t.tv().round, 1)
   assert.equal(t.tv().photoStep, 0)
   assert.equal(t.tv().stepCount, GUESS_STEPS)
   assert.equal(t.tv().pointsNow, POINTS[0])
@@ -274,7 +285,7 @@ test('4 guessing steps (0..3), sharp step 4 ONLY at reveal, points scale, early 
   assert.equal(t.tv().phase, 'reveal')
   assert.equal(t.tv().photoStep, REVEAL_STEP)
 
-  // Round 2: test scoring across steps + no change of mind + early reveal when all answered.
+  // Round 2: scoring across steps + no change of mind + early reveal + no per-round point badges on TV.
   t.wait(REVEAL_MS)
   assert.equal(t.tv().phase, 'blur')
   assert.equal(t.tv().round, 2)
@@ -298,10 +309,8 @@ test('4 guessing steps (0..3), sharp step 4 ONLY at reveal, points scale, early 
   assert.equal(t.tv().phase, 'reveal')
   assert.equal(t.tv().photoStep, REVEAL_STEP)
   assert.deepEqual(t.scores(), { p1: POINTS[0], p2: POINTS[2], p3: 0 })
-  assert.deepEqual(t.tv().winners, [
-    { id: 'p1', step: 0, points: POINTS[0] },
-    { id: 'p2', step: 2, points: POINTS[2] },
-  ])
+  assert.deepEqual(t.tv().winners, [{ id: 'p1', step: 0 }, { id: 'p2', step: 2 }])
+  assert.equal(Object.hasOwn(t.tv(), 'points'), false, 'TV reveal must not expose per-round points that single out Little')
   assert.equal(t.act('p1', 'pick', { choice: 0 }).code, 'not-now')
 })
 
@@ -333,8 +342,6 @@ test('zero secret leakage in any byte sent to TV, phones, replies, or events bef
     }
   }
 
-  assertNoLeaks('intro')
-  t.wait(INTRO_MS)
   for (let step = 0; step < GUESS_STEPS; step++) {
     assertNoLeaks(`blur step ${step}`)
     if (step === 1) {
@@ -352,7 +359,6 @@ test('zero secret leakage in any byte sent to TV, phones, replies, or events bef
   const littleHits = [0, 0]
   for (let seed = 1; seed <= 200; seed++) {
     const u = await startPhoto({ players: 2, little: ['p2'], seed, options: { photos: 'p5' } })
-    u.wait(INTRO_MS)
     normalHits[u.rightIndexOf('p1')]++
     littleHits[u.rightIndexOf('p2')]++
   }
@@ -360,9 +366,8 @@ test('zero secret leakage in any byte sent to TV, phones, replies, or events bef
   for (const count of littleHits) assert.ok(count >= 75 && count <= 125, `biased 2-choice order: ${littleHits}`)
 })
 
-test('Little player: 2 choices from the same 4, at most 3 pts, read per round, never marked on TV', async () => {
+test('Little player: 2 choices from the same 4, at most 3 pts, read per round, never marked on TV even on same-step reveal', async () => {
   const t = await startPhoto({ players: 2, little: ['p2'], options: { photos: 'p8' } })
-  t.wait(INTRO_MS)
 
   // TV view never contains any little flag.
   assert.equal(JSON.stringify(t.view()).includes('little'), false)
@@ -374,7 +379,6 @@ test('Little player: 2 choices from the same 4, at most 3 pts, read per round, n
   // Removal #7 regression: Little player's wrong choice ALWAYS comes from the round's 4 choices!
   for (let seed = 1; seed <= 60; seed++) {
     const u = await startPhoto({ players: 2, little: ['p2'], seed, options: { photos: 'p5' } })
-    u.wait(INTRO_MS)
     const four = new Set(u.phone('p1').choices)
     for (const c of u.phone('p2').choices) {
       assert.ok(four.has(c), `Little choice "${c}" was outside the 4 choices`)
@@ -388,16 +392,20 @@ test('Little player: 2 choices from the same 4, at most 3 pts, read per round, n
   t.act('p2', 'pick', { choice: t.rightIndexOf('p2') })
   assert.deepEqual(t.scores(), { p1: POINTS[0], p2: LITTLE_POINTS[0] })
   assert.ok(LITTLE_POINTS[0] <= 3)
+  // TV reveal shows identical { id, step } entries for both players, with no point number singling out Little.
+  assert.deepEqual(t.tv().winners, [{ id: 'p1', step: 0 }, { id: 'p2', step: 0 }])
+  assert.equal(Object.hasOwn(t.tv(), 'points'), false)
+  // Each player still sees their own earned points privately on their own phone.
+  assert.equal(t.phone('p1').earned, POINTS[0])
+  assert.equal(t.phone('p2').earned, LITTLE_POINTS[0])
 
   t.wait(REVEAL_MS)
   assert.equal(t.phone('p2').choices.length, 4)
 })
 
-test('regressions for all 8 untested removals: leavers in winners/ending, skip, away, all-away, total cap', async () => {
-  // Removal #2: a leaver does NOT stay in "Who got it when" (`winners`), neither if leaving before
-  // reveal nor if leaving during reveal.
+test('regressions for all 8 untested removals: leavers in winners/ending, skip, away, all-away', async () => {
+  // Removal #2: a leaver does NOT stay in "Who got it when" (`winners`).
   const tLeave = await startPhoto({ players: 3, options: { photos: 'p5' } })
-  tLeave.wait(INTRO_MS)
   tLeave.act('p1', 'pick', { choice: tLeave.rightIndexOf('p1') })
   tLeave.act('p2', 'pick', { choice: tLeave.rightIndexOf('p2') })
   tLeave.leave('p1') // p1 answered right, then left before reveal!
@@ -410,11 +418,9 @@ test('regressions for all 8 untested removals: leavers in winners/ending, skip, 
 
   // Removal #3: a leaver's points (even leaving right before the last round finishes) NEVER shape the ending!
   const tEnd = await startPhoto({ players: 3, options: { photos: 'p5' } })
-  tEnd.wait(INTRO_MS)
   for (let r = 1; r <= 5; r++) {
     tEnd.act('p1', 'pick', { choice: tEnd.rightIndexOf('p1') })
     if (r === 5) {
-      // p1 got all 5 rounds right (and early!), then leaves before round 5 reveals while p2 & p3 have 0!
       tEnd.leave('p1')
       tEnd.act('p2', 'pick', { choice: (tEnd.rightIndexOf('p2') + 1) % 4 })
       tEnd.act('p3', 'pick', { choice: (tEnd.rightIndexOf('p3') + 1) % 4 })
@@ -429,13 +435,11 @@ test('regressions for all 8 untested removals: leavers in winners/ending, skip, 
 
   // Removal #4: Skip gives 0 points AND names NO ONE as right on TV or phone.
   const tSkip = await startPhoto({ players: 2, options: { photos: 'p5' } })
-  tSkip.wait(INTRO_MS)
   tSkip.act('p1', 'pick', { choice: tSkip.rightIndexOf('p1') })
   assert.equal(tSkip.skip('crown').ok, true)
   assert.equal(tSkip.tv().phase, 'reveal')
   assert.equal(tSkip.tv().skipped, true)
   assert.deepEqual(tSkip.tv().winners, [])
-  assert.deepEqual(tSkip.tv().points, {})
   assert.equal(tSkip.phone('p1').gotRight, false)
   assert.equal(tSkip.phone('p1').earned, 0)
   assert.deepEqual(tSkip.phone('p1').winners, [])
@@ -443,10 +447,9 @@ test('regressions for all 8 untested removals: leavers in winners/ending, skip, 
 
   // Removal #5: Away people are NOT put in a new round when it starts.
   const tAway = await startPhoto({ players: 2, options: { photos: 'p5' } })
-  tAway.wait(INTRO_MS)
   tAway.lock('p2')
   tAway.wait(10_000) // p2 becomes away during round 1
-  tAway.act('p1', 'pick', { choice: tAway.rightIndexOf('p1') }) // immediately reveals round 1
+  tAway.act('p1', 'pick', { choice: tAway.rightIndexOf('p1') })
   assert.equal(tAway.tv().phase, 'reveal')
   tAway.wait(REVEAL_MS) // round 2 starts while p2 is still away!
   assert.equal(tAway.tv().phase, 'blur')
@@ -456,12 +459,10 @@ test('regressions for all 8 untested removals: leavers in winners/ending, skip, 
   tAway.act('p1', 'pick', { choice: tAway.rightIndexOf('p1') })
   assert.equal(tAway.tv().phase, 'reveal', 'p1 alone finishes round 2 without waiting for away p2')
 
-  // Removal #6: When ALL players are away as a round starts (e.g. solo player locks during reveal),
-  // the round falls back to all seats so they can play as soon as they reconnect instead of running for nobody!
+  // Removal #6: When ALL players are away as a round starts, the round falls back to all seats.
   const tSoloAway = await startPhoto({ players: 1, options: { photos: 'p5' } })
-  tSoloAway.wait(INTRO_MS)
   tSoloAway.lock('p1')
-  tSoloAway.wait(10_000) // p1 is now away (still inside 30 s grace window before too-few-players)
+  tSoloAway.wait(10_000) // p1 is away (inside 30 s grace window before too-few-players)
   for (let i = 0; i < 6 && tSoloAway.tv().round < 2; i++) tSoloAway.waitForDeadline()
   assert.equal(tSoloAway.view().stage, 'playing')
   assert.equal(tSoloAway.tv().round, 2)
@@ -471,19 +472,16 @@ test('regressions for all 8 untested removals: leavers in winners/ending, skip, 
   assert.equal(tSoloAway.act('p1', 'pick', { choice: tSoloAway.rightIndexOf('p1') }).ok, true)
 })
 
-test('live photo removal: active photo, distractor-only name, reveal photo, and total lowered (Removal #8)', () => {
+test('live photo removal: active photo, distractor-only name, reveal photo, lowered total (same-kind & cross-kind), and ran-out ending', () => {
   const seats = [
-    { id: 'p1', connected: true, away: false, little: false, crown: true },
-    { id: 'p2', connected: true, away: false, little: false, crown: false },
+    { id: 'p1', colorSlot: 0, connected: true, away: false, little: false, crown: true },
+    { id: 'p2', colorSlot: 1, connected: true, away: false, little: false, crown: false },
   ]
   const random = mulberry32(42)
   let now = 1_000
   let state = rules.start({ seats, options: { photos: 'p8' }, photos: SAMPLE_PHOTOS, now, random }).state
+  assert.equal(state.phase, 'blur')
   assert.equal(state.total, 8)
-
-  // Enter round 1.
-  now += INTRO_MS
-  state = rules.advance(state, { seats, now, random }).state
   const firstId = state.roundData.photoId
 
   // 1) Active photo removed during blur -> dropped without points and replaced at same round number.
@@ -507,12 +505,28 @@ test('live photo removal: active photo, distractor-only name, reveal photo, and 
   assert.equal(replacedForWrong.state.round, 1)
   assert.equal(replacedForWrong.state.roundData.choices.includes(shownWrongName), false)
 
-  // 3) Removal #8 regression: removing unused photos lowers `total` immediately!
+  // 3) Removal #8 regression (both cross-kind AND same-kind unused photo removal lower `total` immediately!).
   const keptKind = replacedForWrong.state.roundData.kind
   const slimPool = withoutShownWrong.filter(p => p.kind === keptKind)
   const lowered = rules.photos(replacedForWrong.state, { photos: slimPool, seats, now: now + 1_000, random })
   assert.ok(lowered.state.total < 8, `expected total < 8 after removing other kinds, got ${lowered.state.total}`)
   assert.equal(rules.tv(lowered.state, { seats }).pill, `Photo 1 of ${lowered.state.total}`)
+
+  // Also test removing an unused same-kind photo via advance(..., { photos }) lowers `total`!
+  const sameKindPool = makePhotoSet({ A: 2, B: 2, C: 2, D: 2 }) // playable = 6
+  const sSame = rules.start({ seats, options: { photos: 'p8' }, photos: sameKindPool, now: 1_000, random: mulberry32(7) }).state
+  assert.equal(sSame.total, 6)
+  const shownName = sSame.roundData.name
+  // Removing one photo from another name (still 4 active names, 6 unused left) lowers total 6 -> 5.
+  const otherUnused = sameKindPool.find(p => p.name !== shownName)
+  const trimmedSame = sameKindPool.filter(p => p.id !== otherUnused.id)
+  const afterTrim = rules.advance(sSame, { seats, now: 1_000 + STEP_MS, random: mulberry32(7), photos: trimmedSame })
+  assert.equal(afterTrim.state.total, 5, 'removing an unused same-kind photo must lower total from 6 to 5')
+  // Removing the last unused photo of shownName drops active names to 3 -> capped to 1 grace round (total 2).
+  const lastOfShown = sameKindPool.find(p => p.id !== sSame.roundData.photoId && p.name === shownName)
+  const trimmedCap = sameKindPool.filter(p => p.id !== lastOfShown.id)
+  const afterCap = rules.advance(sSame, { seats, now: 1_000 + STEP_MS, random: mulberry32(7), photos: trimmedCap })
+  assert.equal(afterCap.state.total, 2, 'dropping active names to 3 caps total to current + 1 grace round')
 
   // 4) Active photo removed during reveal -> advances immediately off the hidden photo!
   const secondId = lowered.state.roundData.photoId
@@ -528,16 +542,18 @@ test('live photo removal: active photo, distractor-only name, reveal photo, and 
   })
   assert.notEqual(afterRevealRemove.state.roundData?.photoId, secondId)
 
-  // 5) Deleting ALL remaining photos ends the game kindly.
-  const emptyEnd = rules.photos(rev.state, { photos: [], seats, now: now + 2_000, random })
-  assert.equal(emptyEnd.state.phase, 'over')
-  assert.ok(rules.finished(emptyEnd.state).moment.text.length > 0)
+  // 5) Hiding every photo mid-game ends with "The photos ran out!" (never "Tough photos this round!").
+  const midBlurEmpty = rules.photos(state, { photos: [], seats, now: now + 2_000, random })
+  assert.equal(midBlurEmpty.state.phase, 'over')
+  assert.equal(rules.finished(midBlurEmpty.state).moment.text, 'The photos ran out!')
+
+  const midRevealEmpty = rules.photos(rev.state, { photos: [], seats, now: now + 2_000, random })
+  assert.equal(midRevealEmpty.state.phase, 'over')
+  assert.equal(rules.finished(midRevealEmpty.state).moment.text, 'The photos ran out!')
 })
 
 test('latecomer, away & back, ties, 1p/8p, and longest 4-byte UTF-8 names under 6 KiB', async () => {
-  // Latecomer waits for next round; disconnect/reconnect keeps pick; ties share 1st place.
   const t = await startPhoto({ players: 2, options: { photos: 'p5' } })
-  assert.equal(t.skip('crown').ok, true)
   const p3 = t.join()
   assert.equal(t.phone(p3), null)
   assert.equal(t.act(p3, 'pick', { choice: 0 }).code, 'not-you')
@@ -563,7 +579,6 @@ test('latecomer, away & back, ties, 1p/8p, and longest 4-byte UTF-8 names under 
 
   // 1-player solo game works start to finish.
   const solo = await startPhoto({ players: 1, options: { photos: 'p5' } })
-  solo.wait(INTRO_MS)
   for (let r = 1; r <= 5; r++) {
     solo.act('p1', 'pick', { choice: solo.rightIndexOf('p1') })
     solo.wait(REVEAL_MS)
@@ -581,7 +596,6 @@ test('latecomer, away & back, ties, 1p/8p, and longest 4-byte UTF-8 names under 
     year: 2015 + (i % 8),
   }))
   const eight = await startPhoto({ players: 8, options: { photos: 'p12' }, photos: longPhotos, names })
-  eight.wait(INTRO_MS)
   for (const id of eight.players()) {
     assert.ok(Buffer.byteLength(JSON.stringify(eight.tv()), 'utf8') < MAX_VIEW_BYTES)
     assert.ok(Buffer.byteLength(JSON.stringify(eight.phone(id)), 'utf8') < MAX_VIEW_BYTES)
@@ -593,7 +607,6 @@ test('latecomer, away & back, ties, 1p/8p, and longest 4-byte UTF-8 names under 
 })
 
 test('anti-gaming: reviewer trick players (unseen-first & most-common) lose to waiting until sure across every photo set', async () => {
-  // Exact photo sets from the review table, plus the 4-people-1-photo-each edge case.
   const photoSets = [
     ['4 people, 3 photos each', makePhotoSet({ A: 3, B: 3, C: 3, D: 3 })],
     ['6 people, 5 photos each', makePhotoSet({ A: 5, B: 5, C: 5, D: 5, E: 5, F: 5 })],
@@ -625,14 +638,12 @@ test('anti-gaming: reviewer trick players (unseen-first & most-common) lose to w
         options: { photos: 'p8' },
       })
       const seenAnswers = new Set()
-      t.wait(INTRO_MS)
 
       while (t.view().stage === 'playing') {
         roundsPlayed++
         const choices = t.phone('p1').choices
         const littleChoices = t.phone('p5').choices
 
-        // Trick 1 (p1): tap a name that hasn't been an answer yet at step 0.
         const unseenIdx = choices
           .map((name, i) => ({ i, unseen: !seenAnswers.has(name) }))
           .filter(x => x.unseen)
@@ -641,7 +652,6 @@ test('anti-gaming: reviewer trick players (unseen-first & most-common) lose to w
           : Math.floor(rng() * choices.length)
         t.act('p1', 'pick', { choice: p1Pick })
 
-        // Trick 2 (p2): always tap the most common name in the photo set at step 0.
         let bestFreq = -1
         let bestCommon = []
         choices.forEach((name, i) => {
@@ -651,7 +661,6 @@ test('anti-gaming: reviewer trick players (unseen-first & most-common) lose to w
         })
         t.act('p2', 'pick', { choice: bestCommon[Math.floor(rng() * bestCommon.length)] })
 
-        // Trick 3 (p3): combine both — most common among unseen answers at step 0.
         const pool3 = unseenIdx.length > 0 ? unseenIdx.map(x => x.i) : choices.map((_, i) => i)
         let bestComboFreq = -1
         let bestCombo = []
@@ -662,14 +671,12 @@ test('anti-gaming: reviewer trick players (unseen-first & most-common) lose to w
         }
         t.act('p3', 'pick', { choice: bestCombo[Math.floor(rng() * bestCombo.length)] })
 
-        // Trick 4 (p5, Little): unseen-first at step 0 with 2 choices.
         const lUnseen = littleChoices.map((name, i) => ({ i, unseen: !seenAnswers.has(name) })).filter(x => x.unseen)
         const p5Pick = lUnseen.length > 0
           ? lUnseen[Math.floor(rng() * lUnseen.length)].i
           : Math.floor(rng() * littleChoices.length)
         t.act('p5', 'pick', { choice: p5Pick })
 
-        // Patient players (p4 regular, p6 Little): wait until step 3 (sure) and pick right.
         t.wait(STEP_MS * (GUESS_STEPS - 1))
         t.act('p4', 'pick', { choice: t.rightIndexOf('p4') })
         t.act('p6', 'pick', { choice: t.rightIndexOf('p6') })
@@ -742,37 +749,34 @@ test('40 seeded games for every player count (1 to 8) always end with valid poin
   }
 })
 
-test('contract b5f4ef2: finished({ early: true }) summarizes scores so far, and evening `used` avoids repeats', async () => {
+test('contract edcf566: finished({ early: true }) summarizes scores so far, and evening `used` avoids repeats', async () => {
   const seats = [
-    { id: 'p1', connected: true, away: false, little: false, crown: true },
-    { id: 'p2', connected: true, away: false, little: false, crown: false },
+    { id: 'p1', colorSlot: 0, connected: true, away: false, little: false, crown: true },
+    { id: 'p2', colorSlot: 1, connected: true, away: false, little: false, crown: false },
   ]
   const rng = mulberry32(99)
-  let s = rules.start({ seats, options: { photos: 'p5' }, photos: SAMPLE_PHOTOS, used: [], now: 1_000, random: rng }).state
+  const r1 = rules.start({ seats, options: { photos: 'p5' }, photos: SAMPLE_PHOTOS, used: [], now: 1_000, random: rng })
+  assert.ok(Array.isArray(r1.used) && r1.used.length === 1, 'round 1 remembers shown photo id')
   // Early end before anyone scored returns null (shows just the scores so far).
-  assert.equal(rules.finished(s, { seats, early: true }), null)
+  assert.equal(rules.finished(r1.state, { seats, early: true }), null)
 
-  // Play 1 round so p1 scores, then ask finished({ early: true }).
-  const r1 = rules.advance(s, { seats, now: 1_000 + INTRO_MS, random: rng })
-  assert.ok(Array.isArray(r1.used) && r1.used.length === 1, 'round start remembers shown photo id')
-  const shownId = r1.used[0]
+  // Play round 1 so p1 scores, then ask finished({ early: true }).
   const rightIdx = r1.state.roundData.choices.findIndex(c => c === r1.state.roundData.name)
-  const a1 = rules.act(r1.state, { seats, player: seats[0], action: { type: 'pick', choice: rightIdx }, now: 7_000 })
-  const a2 = rules.act(a1.state, { seats, player: seats[1], action: { type: 'pick', choice: (rightIdx + 1) % 4 }, now: 7_100 })
+  const a1 = rules.act(r1.state, { seats, player: seats[0], action: { type: 'pick', choice: rightIdx }, now: 2_000 })
+  const a2 = rules.act(a1.state, { seats, player: seats[1], action: { type: 'pick', choice: (rightIdx + 1) % 4 }, now: 2_100 })
   assert.equal(a2.state.phase, 'reveal')
   assert.equal(rules.finished(a2.state, { seats, early: false }), null)
   assert.deepEqual(rules.finished(a2.state, { seats, early: true }), { moment: { text: 'Sharpest eyes so far!' } })
   // If p1 left before early end, p1 is excluded from early moment.
   assert.equal(rules.finished(a2.state, { seats: [seats[1]], early: true }), null)
 
-  // Evening `used`: passing 8 previously shown ids into a second game draws fresh photos first.
+  // Evening `used`: passing previously shown ids into a second game draws fresh photos first.
   const usedIds = SAMPLE_PHOTOS.filter(p => p.kind === 'person').slice(0, 2).map(p => p.id)
-  const g2 = rules.start({ seats, options: { photos: 'p5' }, photos: SAMPLE_PHOTOS, used: usedIds, now: 20_000, random: rng }).state
-  const g2r1 = rules.advance(g2, { seats, now: 20_000 + INTRO_MS, random: rng })
-  assert.equal(usedIds.includes(g2r1.state.roundData.photoId), false, 'fresh photos drawn before repeating evening used')
+  const g2 = rules.start({ seats, options: { photos: 'p5' }, photos: SAMPLE_PHOTOS, used: usedIds, now: 20_000, random: rng })
+  assert.equal(usedIds.includes(g2.state.roundData.photoId), false, 'fresh photos drawn before repeating evening used')
 })
 
-test('panel files satisfy phone module, ES5 TV, textContent-only, contain framing, and scoped CSS rules', async () => {
+test('panel files satisfy phone module, ES5 TV, textContent-only, full-frame contain, retry, and scoped CSS rules', async () => {
   const mod = await getModule()
   const text = asset => asset.bytes.toString('utf8')
   const all = [...mod.files.phone, ...mod.files.tv]
@@ -780,11 +784,17 @@ test('panel files satisfy phone module, ES5 TV, textContent-only, contain framin
     assert.doesNotMatch(text(asset), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/, `${path}: textContent only`)
   }
   for (const [path, asset] of [...mod.files.phone].filter(([name]) => name.endsWith('.js'))) {
-    assert.doesNotThrow(() => execFileSync(process.execPath, ['--input-type=module', '--check', '-'], { input: text(asset), stdio: 'pipe' }), path)
+    const code = text(asset)
+    assert.doesNotThrow(() => execFileSync(process.execPath, ['--input-type=module', '--check', '-'], { input: code, stdio: 'pipe' }), path)
+    assert.match(code, /Hear the names/, 'Little players have Hear the names button')
+    assert.match(code, /speechSynthesis/, 'Hear the names checks speech synthesis support')
   }
   for (const [path, asset] of [...mod.files.tv].filter(([name]) => name.endsWith('.js'))) {
-    const code = text(asset).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''")
+    const raw = text(asset)
+    const code = raw.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''")
     assert.doesNotMatch(code, /\b(?:const|let|class|async|await)\b|=>|`/, `${path}: the TV browser is old`)
+    assert.match(raw, /onerror/, 'TV photo loader retries on image error')
+    assert.match(raw, /colorSlot/, 'TV reveal uses player colorSlot')
   }
   for (const [path, asset] of all.filter(([name]) => name.endsWith('.css'))) {
     const css = text(asset).replace(/\/\*[\s\S]*?\*\//g, '')
@@ -794,7 +804,8 @@ test('panel files satisfy phone module, ES5 TV, textContent-only, contain framin
     }
     if (path.endsWith('/screen.css')) {
       assert.doesNotMatch(css, /(?:^|[;{\s])(?:(?:row-|column-)?gap|inset)\s*:|position\s*:\s*fixed|display\s*:\s*grid|clamp\(|dvh/, path)
-      assert.match(css, /object-fit\s*:\s*contain/, 'TV photo frame must never crop photos')
+      assert.match(css, /\.photo-tv-img\s*\{[^}]*width\s*:\s*100%[^}]*height\s*:\s*100%[^}]*object-fit\s*:\s*contain/s,
+        'TV photo img must fill frame at 100% with object-fit: contain (never tiny stamp)')
       assert.doesNotMatch(css, /object-fit\s*:\s*cover/, 'TV photo frame must not use cover')
     }
   }
