@@ -24,9 +24,9 @@ All paths, hostnames, and ports below are placeholders.
 You can stop the probe at any time (type `q`, press `Ctrl-C`, or close the terminal). Follow these exact lines in the labelled window on the Mac to restore the normal TV service:
 
 1. **`[agent window]`** If the probe is still running, press `Ctrl-C` and wait for the shell prompt to return.
-2. **`[agent window]`** Check that nothing is listening on your chosen `probePort` (for example `8758`):
+2. **`[agent window]`** Check that nothing is listening on ports `8753`, `8754`, or your chosen `probePort` (for example `8758`):
    ```sh
-   lsof -nP -iTCP:8758 -sTCP:LISTEN
+   lsof -nP -iTCP:8753,8754,8758 -sTCP:LISTEN
    ```
    - **You should see:** empty output.
    - **If a `node` line appears:** wait 2 seconds and run the check again; if it is still there, stop that exact PID with `kill <PID>`.
@@ -34,6 +34,11 @@ You can stop the probe at any time (type `q`, press `Ctrl-C`, or close the termi
    ```sh
    sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist
    ```
+   - **If `launchctl bootstrap` says `Bootstrap failed` (for example `Bootstrap failed: 5: Input/output error`):** check in the **`[agent window]`** whether the service is already loaded:
+     ```sh
+     launchctl print system/com.shimizu.hafa-tv-home | head -n 20
+     ```
+     If it is already loaded, continue to step 4 to confirm it is healthy. If it is not loaded, verify you are in the **`[Admin window]`** and re-check `lsof -nP -iTCP:8753,8754,8758 -sTCP:LISTEN` before retrying `bootstrap`.
 4. **`[agent window]`** Wait 5 seconds, then check service status:
    ```sh
    /path/to/installed/hafa-tv-home status
@@ -130,17 +135,28 @@ Do **not** copy assets from `/path/to/installed/assets/` (that can mix two diffe
    ```
    - **Mac person should see:** the private-output warning, the initial TV reading, a **QR code with the one-time phone link under it**, and then the prompt for Step 1.
    - **If the probe refuses to start:** read the `REFUSED:` line (service still loaded, TV off/wrong input, missing/forbidden `probePort`, or unfinished action in `Turn.json`/recovery journal) and fix that first.
-6. **Before pressing Enter on Step 1** (the 25-minute clock does **not** start until you press `Enter` on Step 1):
+   - **How to clear an unfinished `Turn.json` (do not delete or hand-edit it):**
+     1. **`[Admin window]`** Load the normal TV service:
+        ```sh
+        sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist
+        ```
+     2. **`[agent window]`** Wait about 15 seconds until the service settles, then confirm `/path/to/installed/hafa-tv-home status` shows `takeover=watching host=listening` (with no pending action).
+     3. **`[Admin window]`** Unload the normal TV service again:
+        ```sh
+        sudo launchctl bootout system/com.shimizu.hafa-tv-home
+        ```
+     4. **`[agent window]`** Confirm `launchctl print system/com.shimizu.hafa-tv-home` returns "Could not find service", then start the probe again.
+6. **Before pressing Enter on Step 1** (the 30-minute clock does **not** start until you press `Enter` on Step 1):
    - Have the TV person scan the QR code on the Mac screen with the phone's camera (phone must be on home Wi-Fi) and open the link in Safari/browser.
    - **Phone will say** "cannot connect" right now — that is expected! The throwaway test server only turns on during Step G1. Keep that browser tab open so you just tap Refresh during Step G1.
 
 ---
 
-## Part 2 · The 25-Minute Session (Two-Person Playbook)
+## Part 2 · The 30-Minute Session (Two-Person Playbook)
 
 ### Ground rules
 
-- **Clock:** The 25-minute clock starts when you press `Enter` on Step 1 (elapsed time is saved in the recording so `--resume` carries on from where you stopped). At **22:00**, the tool stops starting new steps and marks anything unrun as `not proven`.
+- **Clock:** The 30-minute clock starts when you press `Enter` on Step 1 (elapsed time is saved in the recording so `--resume` carries on from where you stopped). The 11 core steps total **~24.5 min** (**~26.5 min** including optional Step 7), fitting comfortably inside the 30:00 limit. At **30:00**, the tool stops starting new steps, marks anything unrun as `not proven`, and prints a resume command with `--more-time` if you want **15 more minutes** to finish remaining steps.
 - **If running behind, leave out steps in this order (first to drop -> last to drop):**
   1. **Step 7** (already last and optional — only decides whether phones may launch Jellyfin directly).
   2. **Step G2** (fallback game launch from Vizio Home).
@@ -152,10 +168,11 @@ Do **not** copy assets from `/path/to/installed/assets/` (that can mix two diffe
 - **Automatic return is paused** except when the tool explicitly runs Return or restores Hafa TV before a step that needs it.
 - **If you stop early or the TV connection drops:** The tool retries reads twice (3 strikes) before stopping, leaves any already-completed steps intact, saves the `0600` recording, and prints the exact ready-to-paste resume command for the **`[agent window]`**:
   ```sh
-  /path/to/probe-copy/hafa-tv-home --config /path/to/probe-copy/config.json probe --resume /path/to/probe-records/probe-YYYYMMDD-HHMMSS-xxxx.json --from <STEP>
+  /path/to/probe-copy/hafa-tv-home --config /path/to/probe-copy/config.json probe --resume '/path/to/probe-records/probe-YYYYMMDD-HHMMSS-xxxx.json' --from <STEP>
   ```
+  (If stopped at the 30:00 clock limit, the printed command includes `--more-time` to allow 15 more minutes.)
   - **Important after any `--resume`:** Each run generates a fresh one-time phone link and QR code. If Step G1 has not run yet, **the phone must scan the new QR code** (the old tab from before the stop will no longer work).
-- **Stop immediately** (`q` or `Ctrl-C`) if the TV refuses pairing, if Home fails to bring back Hafa TV twice in a row after Vizio Home was seen (the tool also stops automatically), or if the TV person wants to stop. Then run the **Emergency Restore** steps at the top of this page.
+- **Stop immediately** (`q` or `Ctrl-C`) if the TV refuses pairing, if the TV person wants to stop, or if Home stops bringing back Hafa TV (after 2 slow/failed returns over 10 s in a row, the tool pauses and asks whether to continue or stop with `q`). Then run the **Emergency Restore** steps at the top of this page.
 
 ---
 
@@ -201,7 +218,7 @@ Do **not** copy assets from `/path/to/installed/assets/` (that can mix two diffe
 
 ---
 
-### Step 3 · Launch YouTube while Jellyfin plays (~1 min)
+### Step 3 · Launch YouTube while Jellyfin plays (~1.5 min)
 
 - **Mac person:**
   1. Confirm Jellyfin is still playing from Step 2, then press `Enter` at `Ready?`. *(If you resumed at `--from 3`, the tool brings Hafa TV live first and prompts the TV person to press OK on Jellyfin and start playing.)*
@@ -241,7 +258,7 @@ Do **not** copy assets from `/path/to/installed/assets/` (that can mix two diffe
 
 ---
 
-### Step 5 · Launch Disney+, Hulu, Peacock, Netflix in turn (~4 min)
+### Step 5 · Launch Disney+, Hulu, Peacock, Netflix in turn (~4.5 min)
 
 Spotify is never tested. The four apps run one at a time in that order.
 
@@ -283,7 +300,7 @@ Spotify is never tested. The four apps run one at a time in that order.
 
 ---
 
-### Step G1 · Test page via Hafa TV handoff (~3 min)
+### Step G1 · Test page via Hafa TV handoff (~3.5 min)
 
 **Important:** Save the **Back** button on the TV remote for **LAST** (after Phase 2 scribbling), because Vizio may exit the page when Back is pressed.
 
@@ -292,11 +309,11 @@ Spotify is never tested. The four apps run one at a time in that order.
   2. Wait until the Mac prints `TV page loaded: yes`.
   3. Ask the TV person whether `å ñ ǻ '` look clear on the TV, and enter `y` or `n`.
   4. Tell the TV person to press **Left, Right, Up, Down, OK** (NOT Back yet), refresh the phone tab from before Step 1, and scribble on the phone square for **Phase 1 (SSE)**.
-  5. When lines appear on the TV, press `Enter` to switch to **Phase 2 (100 ms fetch)**.
-  6. Tell the TV person to scribble again on the phone square, then press `Enter` when done.
+  5. When done with Phase 1, press `Enter`, then enter `y` or `n` for whether lines appeared live on the TV during **Phase 1 (SSE)**.
+  6. Tell the TV person to scribble again on the phone square for **Phase 2 (100 ms fetch)**, press `Enter` when done, then enter `y` or `n` for whether lines appeared live during **Phase 2 (100 ms fetch)**.
   7. Now tell the TV person to press **Back** on the TV remote (saved for last), then press `Enter`.
   8. Wait for `Throwaway HTTPS server stopped`, then tell the TV person to press **Home** on the remote.
-  9. Wait for automatic return to bring Hafa TV back, enter what the TV person sees (`1` = Hafa TV), then enter `y` or `n`.
+  9. Wait for automatic return to bring Hafa TV back, enter what the TV person sees (`1` = Hafa TV), then enter `y` or `n` for whether pressing **Home** brought Hafa TV back cleanly.
 - **TV person:**
   1. Watch Hafa TV open the test page.
   2. Check that the letters `å ñ ǻ '` and the sun picture look clear; say `yes` or `no`.
@@ -335,61 +352,64 @@ Spotify is never tested. The four apps run one at a time in that order.
 
 ---
 
-### Step 8 · Return from Jellyfin via Vizio Home (~1.5 min)
+### Step 8 · Return from Jellyfin via Vizio Home (~2 min)
 
 - **Mac person:**
   1. Press `Enter` at `Ready?` (tool ensures Hafa TV is live first).
   2. Tell the TV person to press **OK** on **Jellyfin** and start playing a video, then press `Enter`.
-  3. Wait while the tool sends Vizio Home once and ends the pause for automatic return.
-  4. Enter what the TV person sees (`1` = Hafa TV), then enter `y` or `n`.
+  3. Just before sending Vizio Home, the tool asks what the TV person sees right now — enter `4` (Jellyfin). Any other answer refuses to send so a dead Hafa TV page, Home, or another app can never count as a pass.
+  4. Wait while the tool sends Vizio Home once and ends the pause for automatic return.
+  5. Enter what the TV person sees (`1` = Hafa TV), then enter `y` or `n`.
 - **TV person:**
-  1. On Hafa TV, press **OK** on **Jellyfin** and start playing any video.
+  1. On Hafa TV, press **OK** on **Jellyfin** and start playing any video, and confirm Jellyfin is on screen (`4`).
   2. Wait without touching the remote while Vizio Home opens and Hafa TV returns.
 - **What each should see:**
   - **TV:** Jellyfin plays, then Vizio Home opens, then Hafa TV returns automatically.
   - **Mac:** `Hafa TV signed session live`.
 - **If it doesn't happen:**
-  - If the Mac prints `Refused: target is already showing` (still on live Hafa TV), make sure Jellyfin actually opened and is playing, then type `r` once.
+  - If the Mac prints `Refused: person sees ... not Jellyfin (4)` or `Refused: target is already showing`, make sure Jellyfin actually opened and is playing, then type `r` once.
 
 ---
 
 ### Step 8b · Jellyfin OK immediately followed by YouTube, watch 15 s from OK (~1.5 min)
 
-On `main`, pressing OK on Jellyfin checks the TV first (which can take up to 3 s to release the page) and holds the turn for **13 s from OK**. This step times from OK and watches through 15 s from OK.
+On `main`, pressing OK on Jellyfin checks the TV first (which can take up to 3 s to release the page) and holds the turn for **13 s from OK**. This step times from OK using the child's own Jellyfin event and watches through 15 s from OK.
 
 - **Mac person:**
   1. Press `Enter` at `Ready?` (tool ensures Hafa TV is live first).
   2. Count down `3, 2, 1` with the TV person: as soon as they press **OK** on **Jellyfin**, press `Enter` **at once**.
-  3. Wait while the tool confirms Jellyfin began opening, checks that the send is not more than ~2 s late, sends YouTube once, and watches until **15 seconds from OK**.
-  4. Enter what the TV person sees after 15 seconds (`3` = the app if YouTube stayed), then enter `y` or `n`.
+  3. Wait while the tool confirms the child's own Jellyfin event (refusing Vizio Home, another app, or a dead page), checks that the send is not more than ~2 s after release, sends YouTube once, and watches until **15 seconds from OK**.
+  4. Enter what the TV person sees after 15 seconds (`3` = the app if YouTube stayed).
+  5. Answer `y` or `n` to **"Did Jellyfin start to open before YouTube?"** (requires `y` to pass), then enter `y` or `n` for whether YouTube opened and stayed for 15 s from OK.
 - **TV person:**
   1. Highlight **Jellyfin** on Hafa TV.
   2. On the Mac person's cue, press **OK** once and set the remote down.
-  3. Watch for 15 seconds from pressing OK to see whether **YouTube** opens and stays on screen without Jellyfin taking over.
+  3. Watch for 15 seconds from pressing OK to see whether Jellyfin started to open before **YouTube** opened and stayed on screen.
 - **What each should see:**
-  - **TV:** YouTube opens and stays on screen for the full 15 seconds from OK.
+  - **TV:** Jellyfin begins opening, then YouTube opens and stays on screen for the full 15 seconds from OK.
   - **Mac:** `YouTube opened at <ms> ms from send (<ms> ms from OK)` and `YouTube held for 15 s from OK without Jellyfin coming back: yes`.
 - **If it doesn't happen:**
-  - If the Mac prints `Refused: opening Jellyfin did not begin`, the Enter key beat the remote press; type `r` once and press Enter right after OK.
+  - If the Mac prints `Refused: opening Jellyfin did not begin` (or refused Vizio Home / another app), make sure Hafa TV is live and the person pressed OK on Jellyfin, then type `r` once.
   - If the Mac prints `Not proven: sent too late`, Enter was pressed too long after OK; type `r` once to try again right after OK.
   - If YouTube never opened, the summary records `YouTube never opened` separately from Jellyfin taking over.
-  - If Jellyfin came back over YouTube, the Mac records the exact milliseconds **from OK** and only says the 13 s hold must be longer if it happened **past 13 s from OK**.
+  - If another screen replaced YouTube, the summary names the screen seen and only says the 13 s hold must be longer if Jellyfin came back **past 13 s from OK**.
 
 ---
 
-### Step 9 · Power off, wait 10 s, power on, send YouTube at first `bootHome` reading (~1.5 min)
+### Step 9 · Power off, wait 10 s, power on, send YouTube at first `bootHome` reading (~2 min)
 
 - **Mac person:**
   1. Press `Enter` at `Ready?`.
-  2. Tell the TV person to turn the TV **off** with the TV remote.
-  3. Wait for `TV is off. Waiting 10 s…` and then `Ask the person to turn the TV ON`.
-  4. Tell the TV person to turn the TV **on** and not press anything else.
-  5. Wait up to 10 seconds while the tool confirms the first power-on reading is `bootHome` and sends YouTube once.
-  6. Enter what the TV person sees (`3` = YouTube or `2` = Vizio Home), then enter `y` or `n`.
+  2. First tell the TV person to press **Home** on the TV remote (so the TV is not left on YouTube from Step 8b), then turn the TV **off** within **60 seconds**.
+  3. Wait for `TV is off. Waiting 10 s…` and then `Ask the person to turn the TV ON` (limit: **60 seconds**).
+  4. Tell the TV person to turn the TV **on** within **60 seconds** and not press anything else.
+  5. If the TV's network drops while it turns off or restarts, the tool does **not** end the session — wait for the TV to come back on the network and press `Enter` when prompted to read again.
+  6. Wait up to 10 seconds while the tool confirms the first power-on reading is `bootHome` and sends YouTube once.
+  7. Enter what the TV person sees (`3` = YouTube or `2` = Vizio Home), then enter `y` or `n`.
 - **TV person:**
-  1. Press **Power** to turn the TV **off**.
+  1. First press **Home** on the TV remote, then press **Power** to turn the TV **off** (within 60 s).
   2. Wait until the Mac person says the 10 seconds are up.
-  3. Press **Power** to turn the TV **on** and do not touch any other button.
+  3. Press **Power** to turn the TV **on** (within 60 s) and do not touch any other button.
 - **What each should see:**
   - **TV:** Either YouTube opens right away, or the TV stays on Vizio Home (both outcomes are useful answers).
   - **Mac:** `First power-on reading: bootHome`, then either `Observed exact match` or `No exact readback for YouTube within 10 s`.
@@ -397,13 +417,13 @@ On `main`, pressing OK on Jellyfin checks the TV first (which can take up to 3 s
   - **Proves:** The TV accepts a direct native app launch (YouTube) while it is in the `bootHome` power-on state.
   - **Does not prove:** Live-service behavior on its own — on `main`, the normal TV service automatically sends recorded Vizio Home at the first `bootHome` reading before opening Hafa TV, and automatic return is paused during this step.
 - **If it doesn't happen:**
-  - If the first power-on reading is anything other than `bootHome` (such as `home`, `launcher`, or `otherInput`), the tool refuses to send; switch back to SmartCast / turn off from Hafa TV and type `r` once.
+  - If the first power-on reading is anything other than `bootHome` (such as `home`, `launcher`, or `otherInput`), the tool refuses to send; press Home first, turn off from Hafa TV / Vizio Home, and type `r` once.
 
 ---
 
-### Step 7 *(Optional — only if time is left before 22:00)* · Direct Jellyfin launch (~2 min)
+### Step 7 *(Optional — only if time is left before 30:00)* · Direct Jellyfin launch (~2 min)
 
-Skip (`s`) if you are close to 22 minutes.
+Skip (`s`) if you are close to 30 minutes (or finish later with `--resume ... --from 7 --more-time`).
 
 - **Mac person:**
   1. Press `Enter` at `Ready?`.
@@ -422,15 +442,17 @@ Skip (`s`) if you are close to 22 minutes.
 
 ## Part 3 · Put the Normal TV Service Back and Verify (Not Timed)
 
-1. **`[agent window]`** Confirm the probe exited and nothing is listening on `probePort` (for example `8758`):
+1. **`[agent window]`** Confirm the probe exited and nothing is listening on ports `8753`, `8754`, or `probePort` (for example `8758`):
    ```sh
-   lsof -nP -iTCP:8758 -sTCP:LISTEN
+   lsof -nP -iTCP:8753,8754,8758 -sTCP:LISTEN
    ```
    - **You should see:** empty output.
+   - **If a `node` line appears:** wait 2 seconds and check again; if still present, stop that exact PID with `kill <PID>`.
 2. **`[Admin window]`** Reload the normal TV service:
    ```sh
    sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist
    ```
+   - **If `launchctl bootstrap` says `Bootstrap failed`:** check whether the service is already loaded in the **`[agent window]`** with `launchctl print system/com.shimizu.hafa-tv-home | head -n 20`. If it is already loaded, continue to step 3; if not, confirm you are in the **`[Admin window]`** and re-check `lsof` above before retrying.
 3. **`[agent window]`** Confirm the job is loaded and healthy:
    ```sh
    launchctl print system/com.shimizu.hafa-tv-home | head -n 20
@@ -449,7 +471,7 @@ Skip (`s`) if you are close to 22 minutes.
 
 ## Part 4 · One-Page Sheet for the Person at the TV
 
-**Time:** 20–25 minutes (starts when Step 1 begins). You can pause or stop at any time.  
+**Time:** 25–30 minutes (starts when Step 1 begins; 11 core steps take ~24.5 min, ~26.5 min with optional Step 7). You can pause or stop at any time.  
 **You need:** the TV remote and one phone on the home Wi-Fi.  
 **Before we start:** scan the QR code on the Mac screen with the phone and leave that tab open (it will say "cannot connect" until Step G1 — that's normal). If we stop and resume later, **scan the new QR code** on the Mac screen before Step G1.  
 **After each step, tell the Mac person two things:**
@@ -460,19 +482,19 @@ Nothing turns the TV on or changes HDMI inputs for you.
 
 1. **Step 1 (1.5 min):** If asked, press **Home** once. Watch **Hafa TV** for 20 seconds without pressing anything. Tell the Mac person if it stayed clean.
 2. **Step 2 (2.5 min):** On Hafa TV, press **OK** on **Jellyfin**. Say when it loads, when the menu appears, and start any video for 30 seconds.
-3. **Step 3 (1 min):** Leave Jellyfin playing and confirm it is on screen (`4`), then wait. Tell the Mac person if **YouTube** opens within 10 seconds. *(If not, open YouTube with the remote before Step 4.)*
+3. **Step 3 (1.5 min):** Leave Jellyfin playing and confirm it is on screen (`4`), then wait. Tell the Mac person if **YouTube** opens within 10 seconds. *(If not, open YouTube with the remote before Step 4.)*
 4. **Step 4 (2.5 min):** Play any YouTube video for 60 seconds, then wait hands-off while **Vizio Home** opens and **Hafa TV** comes back on its own.
-5. **Step 5 (4 min):** Watch **Disney+**, **Hulu**, **Peacock**, and **Netflix** open one at a time. Say what you see and yes/no for each. *(If one fails, press **Home** when asked.)*
+5. **Step 5 (4.5 min):** Watch **Disney+**, **Hulu**, **Peacock**, and **Netflix** open one at a time. Say what you see and yes/no for each. *(If one fails, press **Home** when asked.)*
 6. **Step 6 (1.5 min):** Leave the last opened app on screen *(if none opened in Step 5, open YouTube with the remote)*. Wait for **Hafa TV** to return on its own, then press the **Right arrow** once.
-7. **Step G1 (3 min):** Watch the test page open.
+7. **Step G1 (3.5 min):** Watch the test page open.
    - Say if `å ñ ǻ '` and the sun picture look clear.
    - Press **Left, Right, Up, Down, OK** (**do not press Back yet**).
-   - Refresh the phone tab (or scan the newest QR if resumed) and scribble in the square (**Phase 1: SSE**).
-   - When the phone banner changes to **Phase 2: 100 ms Fetch**, scribble again.
+   - Refresh the phone tab (or scan the newest QR if resumed) and scribble in the square (**Phase 1: SSE**); say whether lines appeared live.
+   - When the phone banner changes to **Phase 2: 100 ms Fetch**, scribble again; say whether lines appeared live.
    - **Last:** press **Back** on the remote when asked.
-   - Then press **Home** when asked and wait for **Hafa TV** to return.
+   - Then press **Home** when asked and wait for **Hafa TV** to return; say whether Home brought Hafa TV back.
 8. **Step G2 (1.5 min):** Press **Home** so Vizio Home shows, watch the test page open directly, then press **Home** again and wait for **Hafa TV** to return.
-9. **Step 8 (1.5 min):** On Hafa TV, press **OK** on **Jellyfin**, start playing a video, then wait hands-off while **Vizio Home** opens and **Hafa TV** returns.
-10. **Step 8b (1.5 min):** Highlight **Jellyfin** on Hafa TV. On the Mac person's cue, press **OK** once and watch for 15 seconds from OK to see if **YouTube** opens and stays without Jellyfin coming back.
-11. **Step 9 (1.5 min):** Press **Power** to turn the TV **off**, wait for the Mac person's 10-second count, then press **Power** to turn it **on** and wait hands-off.
+9. **Step 8 (2 min):** On Hafa TV, press **OK** on **Jellyfin**, start playing a video, confirm Jellyfin is on screen (`4`), then wait hands-off while **Vizio Home** opens and **Hafa TV** returns.
+10. **Step 8b (1.5 min):** Highlight **Jellyfin** on Hafa TV. On the Mac person's cue, press **OK** once and watch for 15 seconds from OK to see if Jellyfin started opening before **YouTube** opened and stayed on screen.
+11. **Step 9 (2 min):** First press **Home** on the remote, then press **Power** to turn the TV **off** (within 60 s), wait for the Mac person's 10-second count, then press **Power** to turn it **on** (within 60 s) and wait hands-off.
 12. **Step 7 *(optional, only if time is left)* (2 min):** Press **Home** (it stays on Vizio Home until the Mac person presses Enter), wait for Hafa TV and watch whether Jellyfin opens and responds to **OK**; then open **YouTube** with the remote and watch whether Jellyfin opens again and responds to **OK**.
