@@ -52,7 +52,7 @@ export function advance(state, { seats, now, outcome }) {
 }
 
 const play = (state, seats) => ({
-  state: withPlayers({ ...state, step: 'play', wave: state.wave + 1, caught: [], golden: [], before: state.load, dueAt: null }, seats),
+  state: withPlayers({ ...state, step: 'play', wave: state.wave + 1, caught: [], golden: [], before: state.load, earlier: null, dueAt: null }, seats),
   window: true,
 })
 
@@ -154,7 +154,7 @@ const STAR_WORDS = [
   'Three stars! A full canoe!',
 ]
 
-// One line that says how it ended. `earlier` is how things stood before the last wave.
+// One line that says how it ended. `earlier` is how things stood before the last wave, or null when it was skipped.
 function momentOf({ together, load, stars, totals, earlier, levels }, seats, early = false) {
   const here = seats.map(({ id }) => id).filter(id => id in totals)
   if (here.length === 0 || load === 0) return null
@@ -165,7 +165,7 @@ function momentOf({ together, load, stars, totals, earlier, levels }, seats, ear
   const winners = here.filter(id => totals[id] === most)
   if (here.length === 1) return { text: `${some(most, 'coconut', 'coconuts')} caught!`, ids: here }
   if (winners.length > 1) return { text: 'They caught just as many!', ids: winners }
-  if (!early && levels.length > 1 && (earlier[winners[0]] ?? 0) < top(earlier)) return { text: 'Came from behind in the last wave!', ids: winners }
+  if (!early && earlier && levels.length > 1 && (earlier[winners[0]] ?? 0) < top(earlier)) return { text: 'Came from behind in the last wave!', ids: winners }
   const lead = most - Math.max(...here.filter(id => id !== winners[0]).map(id => totals[id]))
   if (lead <= 3) return { text: `Won by just ${some(lead, 'coconut', 'coconuts')}!`, ids: winners }
   return { text: 'Caught the most coconuts', ids: winners }

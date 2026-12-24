@@ -3,12 +3,12 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
-import { MAX_FRAME_BYTES } from '../../live/world.mjs'
+import { MAX_FRAME_BYTES, MAX_SCENE_BYTES } from '../../live/world.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import bot from './bot.test.mjs'
 import {
-  EVENTS, GIANT, KINDS, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, finished, frame, heightOf, over, skip, start, step, tv, world,
+  EVENTS, GIANT, KINDS, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, finished, frame, heightOf, over, scene, skip, start, step, tv, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.COCONUT_GAMES ?? 40) // for each number of players
@@ -436,6 +436,43 @@ test('Skip: past the explaining, out of a wave without points, and never over th
   assert.equal(none.view().moment, null, 'nothing was caught, so nothing is praised')
 })
 
+test('a skipped wave was not played: it gives no ending when everybody goes, and no words about it at the end', async () => {
+  for (const play of ['together', 'solo']) {
+    const goAway = async counted => {
+      const t = await table({ players: 2, options: { play } })
+      t.waitForDeadline()
+      if (counted) {
+        playLiveRound(t, wander(3))
+        t.waitForDeadline()
+        t.waitForDeadline()
+      }
+      const points = t.scores()
+      t.skip()
+      assert.equal(t.tv().step, 'play')
+      assert.equal(playLiveRound(t, wander(4), { onStep(tick) {
+        if (tick === 300) t.leave('p2')
+        if (tick === 400) t.lock('p1')
+        if (tick === 500) while (t.view().stage !== 'results') t.wait(5_000)
+      } }), null)
+      assert.equal(t.scores().p1, points.p1)
+      return t.view()
+    }
+    assert.equal((await goAway(false)).moment, null, 'one wave skipped, one cut short: nothing was played')
+    assert.deepEqual((await goAway(true)).moment.ids, ['p1'], 'but the wave before that was')
+  }
+  const seats = seatsOf(pair)
+  const none = { golden: 0, saves: 0, reach: 0, rain: 0, quick: 0, close: 0, crabs: 0, feet: 0 }
+  let { state } = start({ seats, options: { waves: 'three', play: 'solo' }, now: 0 })
+  state = advance(state, { seats, now: 0 }).state
+  for (const caught of [[30, 20], [10, 60]]) {
+    state = advance(state, { seats, now: 0, outcome: { needed: 50, stars: 0, players: caught.map(n => ({ ...none, caught: n })) } }).state
+    state = advance(state, { seats, now: 0 }).state
+    state = advance(state, { seats, now: 0 }).state
+  }
+  state = skip(state, { seats, now: 0 }).state
+  assert.deepEqual(finished(state, { seats, early: false }).moment, { text: 'Caught the most coconuts', ids: ['b'] })
+})
+
 test('nobody touches anything: the game still ends kindly', async () => {
   for (const play of ['together', 'solo']) {
     const t = await table({ players: 8, options: { play } })
@@ -561,6 +598,22 @@ test('the busiest moment fits in a frame: eight baskets, the air full, and every
   // Wrapped as the server sends it, or the TV would get a scene instead.
   const bytes = JSON.stringify({ r: 99, t: made.step, f: frame(made, made.step - 4) }).length
   assert.ok(bytes <= MAX_FRAME_BYTES, `${bytes} bytes`)
+})
+
+// A TV that was away gets a scene with the numbers of a frame, and over 32 KiB the game would end.
+test('a scene with the most news there can be stays far under its limit', () => {
+  const round = open(Array.from({ length: 8 }, (_, i) => ({ id: `p${i}` })), { wave: 3 })
+  const { world: made } = round
+  round.run(WAIT_STEPS + PLAY_STEPS - 200)
+  round.baskets.forEach((basket, i) => Object.assign(basket, { x: 940 - i * 4, caught: 999 }))
+  made.gulls = Array.from({ length: MOST_GULLS }, (_, n) => ({ x: 900 + n, way: -1, drop: 100, full: true }))
+  made.things = Array.from({ length: MOST_THINGS + MOST_GULLS + 1 }, (_, i) => ({ kind: KINDS.golden, x: 900 + i, way: -3, age: 30 }))
+  // Everything there is comes down in every one of the 31 steps that are kept.
+  made.events = Array.from({ length: 31 }, (_, ago) => made.things.map((_, i) => [made.step - ago, EVENTS.golden, i % 8, 900 + i])).flat()
+  const bytes = JSON.stringify({ r: 99, t: made.step, f: frame(made, 0), s: scene(made) }).length
+  assert.ok(bytes <= MAX_SCENE_BYTES / 2, `${bytes} bytes`)
+  round.run(40)
+  assert.ok(made.events.every(([at]) => at >= made.step - 31), 'and older news is forgotten')
 })
 
 test('the TV draws everything where the rules have it', async () => {
