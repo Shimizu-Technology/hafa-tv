@@ -489,7 +489,7 @@ export function createRoomHub({
     return result
   }
 
-  function join(tokenHash, code, avatar) {
+  function join(tokenHash, code, avatar, little) {
     const time = now()
     processOverdue(time)
     if (!room || room.getState().status === 'closed') {
@@ -498,7 +498,7 @@ export function createRoomHub({
     }
     const stepTime = Math.max(room.getState().lastNow, time)
     const hasStream = playerStreams.has(tokenHash)
-    const command = { type: 'join', code, tokenHash, avatar }
+    const command = { type: 'join', code, tokenHash, avatar, ...(little === undefined ? {} : { little }) }
     if (!hasStream) {
       command.connectionId = nextConnectionId()
     }

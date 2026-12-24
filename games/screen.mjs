@@ -16,6 +16,7 @@ import {
   BODY_TIMEOUT_MS,
   GAME_SECURITY_HEADERS,
   HEADER_TIMEOUT_MS,
+  addModuleFiles,
   applySecurityHeaders,
   attachServerGuards,
   readJsonBody,
@@ -67,7 +68,7 @@ function hasNoBody(req) {
   return !req.headers['transfer-encoding'] && !(len !== undefined && Number(len) > 0)
 }
 
-export function loadTvScreenAssets({ screenDir, art }) {
+export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
   const assets = new Map()
   const files = [
     ['/', 'tv.html', 'text/html; charset=utf-8'],
@@ -85,7 +86,7 @@ export function loadTvScreenAssets({ screenDir, art }) {
       assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
     }
   }
-  return assets
+  return addModuleFiles(assets, modules, 'tv')
 }
 
 export function createTvScreenController({

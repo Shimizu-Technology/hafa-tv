@@ -34,6 +34,7 @@ import {
   createPartyServer,
   loadPartyAssets,
 } from './party.mjs'
+import { loadModules } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createRoom, defaultSettings, validateSettingChange } from './room.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
@@ -55,6 +56,12 @@ export function cryptoRandom() {
 
 export function makeGuestPeerGuard(initial) {
   return peer => peerInSubnet(initial.address, initial.netmask, peer) && peer !== initial.address
+}
+
+// Only the place: the message may hold something a guest typed.
+export function whereItBroke(error) {
+  const frame = String(error?.stack).split('\n').find(line => /^ {4}at .*\.mjs:\d+/.test(line))
+  return frame ? frame.match(/([\w.-]+\.mjs:\d+)/)[1] : 'unknown'
 }
 
 function parseNumericId(value, errorCode) {
@@ -96,6 +103,7 @@ export async function startGames(config, {
   onAddressChange = () => {},
   artDir,
   packsDir,
+  moduleDirs,
   publicDir = DEFAULT_PUBLIC_DIR,
   screenDir = DEFAULT_SCREEN_DIR,
   guestAssets,
@@ -160,15 +168,18 @@ export async function startGames(config, {
     report(`gamesRejectedPacks:${content.rejectedPacks.length}`)
   }
 
+  const { modules, rejected: rejectedModules } = await loadModules(moduleDirs)
+  for (const { id, code, reason } of rejectedModules) report(`gamesRejectedModule:${id}:${code}:${JSON.stringify(reason)}`)
+
   const tvScreenModule = isTv ? await import('./screen.mjs') : null
   const controlLinkModule = isTv && hasControlDir ? await import('./control-link.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
-    loadGuestAssets({ publicDir, art: content.art }))
+    loadGuestAssets({ publicDir, art: content.art, modules }))
   const resolvedPartyAssets = !isTv
-    ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art })))
+    ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art, modules })))
     : null
   const resolvedTvAssets = isTv
-    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art })))
+    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules })))
     : null
 
   const guestSockets = new Set()
@@ -195,6 +206,8 @@ export async function startGames(config, {
         packs: content.packs,
         avatars: content.avatars,
         settings: { ...settings },
+        modules,
+        onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
       if (room.getState().code !== lastCode) break
     }

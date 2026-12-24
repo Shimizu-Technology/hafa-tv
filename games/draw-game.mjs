@@ -47,7 +47,10 @@ export const drawGame = Object.freeze({
   title: 'Draw and Guess',
   min: DRAW_MIN_PLAYERS,
 
-  start: startDrawGame,
+  start(state, options, now, random, events) {
+    const game = startDrawGame(state.packs.get(options.pack), state.players, now, random, options)
+    return newStage(state, game.stage, events, { game })
+  },
   deadline: drawNextDeadline,
 
   advance(state, now, random, events, wentAway) {

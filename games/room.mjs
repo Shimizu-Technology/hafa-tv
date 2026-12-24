@@ -201,17 +201,22 @@ export function effectivePackForSetup(packs, settings) {
   return defaultKidsPack(map) ?? map.get(settings.pack)
 }
 
-export function neededPlayersForGame(game) {
-  return createGames().get(game).min
+export function neededPlayersForGame(game, games = createGames()) {
+  return games.get(game).min
 }
+
+const defaultOptions = manifest => Object.fromEntries(manifest.options.map(row => [row.key, row.value]))
 
 const COMMAND_KEYS = {
   'tick': new Set(['type']),
   'room-info': new Set(['type', 'code']),
-  'join': new Set(['type', 'code', 'tokenHash', 'avatar', 'connectionId']),
+  'join': new Set(['type', 'code', 'tokenHash', 'avatar', 'connectionId', 'little']),
   'connect': new Set(['type', 'tokenHash', 'connectionId']),
   'disconnect': new Set(['type', 'tokenHash', 'connectionId']),
   'set-name': new Set(['type', 'tokenHash', 'name']),
+  'set-little': new Set(['type', 'tokenHash', 'targetPlayerId', 'little']),
+  'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
+  'skip': new Set(['type', 'tokenHash', 'stage']),
   'start-game': new Set(['type', 'tokenHash', 'game', 'packId', 'stage']),
   'answer': new Set(['type', 'tokenHash', 'stage', 'choice']),
   'draw-batch': new Set(['type', 'tokenHash', 'stage', 'seq', 'ops']),
@@ -227,7 +232,7 @@ const COMMAND_KEYS = {
   'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
 
-// Only the game being played knows what these do.
+// Only the older game being played knows what these do. New games use `act`.
 const GAME_COMMANDS = new Set(['answer', 'draw-batch', 'draw-clear'])
 
 function assertNow(now, minNow = -Infinity) {
@@ -296,10 +301,19 @@ function closeState(state, reason, events) {
 
 function currentResultsStandings(state) {
   if (!state.lastResult) return []
+  if (state.lastResult.standings) {
+    return state.lastResult.standings.map(entry => {
+      const seat = state.players.find(p => p.id === entry.id)
+      return { ...entry, name: seat ? seat.name : entry.name, isHost: entry.id === state.hostId }
+    })
+  }
   const participantSet = new Set(state.lastResult.participantIds)
   const remaining = state.players.filter(p => participantSet.has(p.id))
   return computeStandings(remaining, state.hostId)
 }
+
+const resultsMoment = ({ lastResult }) =>
+  (lastResult.standings ? { title: lastResult.title, moment: lastResult.moment } : {})
 
 function checkUnexpectedField(command) {
   if (typeof command.type !== 'string' || !Object.hasOwn(COMMAND_KEYS, command.type)) {
@@ -443,13 +457,19 @@ function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, random, 
     lastActivityAt: now,
   }
 
+  // Removing someone is how a rude name goes away, so it goes from fixed standings too.
+  if (wasRemoved && cur.lastResult?.standings) {
+    const standings = cur.lastResult.standings.filter(entry => entry.id !== departingPlayer.id)
+    cur = { ...cur, lastResult: { ...cur.lastResult, standings } }
+  }
+
   if (cur.status !== 'playing' || !cur.game) {
     return cur
   }
 
   // End the game at once when everyone leaves.
   if (remainingPlayers.length === 0) {
-    return endGameToResults(cur, 'everyone-left', null, events)
+    return playing(cur).end?.(cur, 'everyone-left', null, events) ?? endGameToResults(cur, 'everyone-left', null, events)
   }
 
   return playing(cur).seat(cur, departingPlayer, wasRemoved ? 'removed' : 'left', now, random, events)
@@ -471,13 +491,19 @@ function connectedAndNeeded(state, gameId) {
 }
 
 function startGame(state, gameId, pack, now, random, events) {
+  const game = state.games.get(gameId)
+  const options = game.manifest ? defaultOptions(game.manifest) : { ...state.settings, pack: pack.id }
   const players = state.players.map(p => ({ ...p, score: 0 }))
-  const game = state.games.get(gameId).start(pack, players, now, random, state.settings)
-  const next = newStage({ ...state, lastResult: null, lastActivityAt: now }, game.stage, events, { game, players })
+  const next = game.start({ ...state, players, lastResult: null, lastActivityAt: now }, options, now, random, events)
   return {
     ok: true,
     status: 200,
-    reply: { game: game.kind, packId: pack.id, stage: game.stage, stageNumber: next.stageNumber },
+    reply: {
+      game: gameId,
+      ...(game.manifest ? {} : { packId: pack.id }),
+      stage: currentStageName(next),
+      stageNumber: next.stageNumber,
+    },
     state: next,
     events,
   }
@@ -485,12 +511,12 @@ function startGame(state, gameId, pack, now, random, events) {
 
 function skipRound(state, by, notNowCode, now, random, events) {
   const game = playing(state)
-  if (!game?.canSkip?.(state)) return { ok: false, status: 409, code: notNowCode, state, events }
+  if (!game?.canSkip?.(state, now, by)) return { ok: false, status: 409, code: notNowCode, state, events }
   const next = { ...game.skip(state, now, random, by, events), lastActivityAt: now }
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings: rawSettings }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings: rawSettings, modules = [] }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -515,7 +541,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     lastActivityAt: now,
     avatars: avatarsResult.avatars,
     packs: packsResult.packs,
-    games: createGames(),
+    games: createGames(modules),
     settings: settingsResult.settings,
     players: [],
     removedTokenHashes: new Set(),
@@ -761,6 +787,9 @@ export function stepRoom(state, command, now, random) {
       }
     }
 
+    if (command.little !== undefined && typeof command.little !== 'boolean') {
+      return { ok: false, status: 400, code: 'invalid-little', state: cur, events }
+    }
     if (cur.players.length >= MAX_SEATS) {
       return {
         ok: false,
@@ -797,6 +826,7 @@ export function stepRoom(state, command, now, random) {
       tokenHash: command.tokenHash,
       avatar: command.avatar,
       name: null,
+      little: command.little === true,
       score: 0,
       joinedOrder: playerSeq,
       connected: true,
@@ -963,6 +993,17 @@ export function stepRoom(state, command, now, random) {
     }
   }
 
+  if (command.type === 'set-little') {
+    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
+    const { targetPlayerId, little } = command
+    if (typeof little !== 'boolean') return { ok: false, status: 400, code: 'invalid-little', state: cur, events }
+    if (!cur.players.some(p => p.id === targetPlayerId)) {
+      return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
+    }
+    const players = cur.players.map(p => (p.id === targetPlayerId ? { ...p, little } : p))
+    return { ok: true, status: 200, reply: { little }, state: { ...cur, players, lastActivityAt: now }, events }
+  }
+
   if (command.type === 'leave') {
     events.push({ type: 'player-left', playerId: player.id })
     const nextState = handlePlayerDeparture(cur, player, false, now, random, events)
@@ -1006,8 +1047,9 @@ export function stepRoom(state, command, now, random) {
     if (!cur.games.has(command.game)) {
       return { ok: false, status: 400, code: 'invalid-game', state: cur, events }
     }
+    const isModule = Boolean(cur.games.get(command.game).manifest)
     const pack = typeof command.packId === 'string' ? cur.packs.get(command.packId) : null
-    if (!pack) {
+    if (isModule ? command.packId !== undefined : !pack) {
       return { ok: false, status: 400, code: 'invalid-pack', state: cur, events }
     }
 
@@ -1023,9 +1065,10 @@ export function stepRoom(state, command, now, random) {
       }
     }
 
-    const settingsChanged = cur.settings.game !== command.game || cur.settings.pack !== pack.id
+    const packId = pack?.id ?? cur.settings.pack
+    const settingsChanged = cur.settings.game !== command.game || cur.settings.pack !== packId
     const nextSettings = settingsChanged
-      ? { ...cur.settings, game: command.game, pack: pack.id }
+      ? { ...cur.settings, game: command.game, pack: packId }
       : cur.settings
     if (settingsChanged) {
       events.push({ type: 'set-up-changed' })
@@ -1039,7 +1082,7 @@ export function stepRoom(state, command, now, random) {
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
-    const act = playing(cur)?.commands[command.type]
+    const act = playing(cur)?.commands?.[command.type]
     if (!act) {
       return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
     }
@@ -1051,7 +1094,19 @@ export function stepRoom(state, command, now, random) {
     return { ok: true, status: 200, reply: result.reply, state: { ...result.state, lastActivityAt: now }, events }
   }
 
-  if (command.type === 'skip-drawing') {
+  if (command.type === 'act') {
+    const game = playing(cur)
+    if (!game?.act) {
+      const stageCheck = checkStage(cur, command.stage)
+      const refusal = stageCheck.ok ? { ok: false, status: 409, code: 'not-now' } : stageCheck
+      return { ...refusal, state: cur, events }
+    }
+    const result = game.act(cur, player, command, now, random, events)
+    if (!result.ok) return { ...result, state: cur, events }
+    return { ok: true, status: 200, reply: result.reply, state: { ...result.state, lastActivityAt: now }, events }
+  }
+
+  if (command.type === 'skip-drawing' || command.type === 'skip') {
     if (player.id !== cur.hostId) {
       return { ok: false, status: 403, code: 'not-host', state: cur, events }
     }
@@ -1080,7 +1135,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     const setup = {
       settings: { ...state.settings },
       packs,
-      needed: neededPlayersForGame(state.settings.game),
+      needed: neededPlayersForGame(state.settings.game, state.games),
     }
     const base = {
       viewer: 'tv',
@@ -1108,6 +1163,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         endReason: state.lastResult.endReason,
         endMessage: state.lastResult.endMessage,
         standings: currentResultsStandings(state),
+        ...resultsMoment(state),
       }
     }
     // playing
@@ -1156,7 +1212,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
       setup: {
         game: state.settings.game,
         packKind: setupPack.kind,
-        needed: neededPlayersForGame(state.settings.game),
+        needed: neededPlayersForGame(state.settings.game, state.games),
+        ...(isHost ? { little: state.players.filter(p => p.little).map(p => p.id) } : {}),
       },
       ...(isHost ? { players: publicPlayers(state.players, state.hostId) } : {}),
     }
@@ -1192,6 +1249,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         ownPlace: ownStanding ? ownStanding.place : null,
         score: player.score,
         standings,
+        ...resultsMoment(state),
         ...(isHost
           ? {
               canStartMatch: connectedCount >= state.games.get('match').min,
@@ -1212,23 +1270,59 @@ export function viewFor(state, viewer, now = state.lastNow) {
   throw new TypeError(`Unknown viewer role: ${viewer.role}`)
 }
 
-export function createRoom(options) {
+// With `onProblem`, a rule that throws ends its game with the scores so far and the evening goes on.
+// Without it the error comes out, which is what a test wants.
+export function createRoom({ onProblem = null, ...options }) {
   let state = createRoomState(options)
+  let broken = false // A view threw. The game ends at the next step, which is due at once.
+
+  const inModule = () => (playing(state)?.manifest ? playing(state) : null)
+  const ended = events => inModule().end(state, 'problem', 'This game had a problem.', events)
+
+  function stepOver(command, now, random) {
+    const events = []
+    const after = stepRoom(ended(events), command, now, random)
+    broken = false
+    return { ...after, events: [...events, ...after.events] }
+  }
+
+  function step(command, now, random) {
+    if (broken && inModule()) return stepOver(command, now, random)
+    try {
+      return stepRoom(state, command, now, random)
+    } catch (error) {
+      if (!onProblem) throw error
+      if (inModule()) {
+        onProblem(inModule().id, error)
+        return stepOver(command, now, random)
+      }
+      const starting = command?.type === 'operator-start' ? state.settings.game : command?.game
+      if (!state.games.get(starting)?.manifest) throw error
+      onProblem(starting, error)
+      return { ok: false, status: 409, code: 'game-problem', state, events: [] }
+    }
+  }
+
+  function dispatch(command, now, random = options.random) {
+    const result = step(command, now, random)
+    state = result.state
+    return result
+  }
+
   return {
     getState: () => state,
-    nextDeadline: () => nextDeadline(state),
-    dispatch(command, now, random = options.random) {
-      const result = stepRoom(state, command, now, random)
-      state = result.state
-      return result
-    },
-    tick(now, random = options.random) {
-      const result = stepRoom(state, { type: 'tick' }, now, random)
-      state = result.state
-      return result
-    },
+    nextDeadline: () => (broken && inModule() ? state.lastNow : nextDeadline(state)),
+    dispatch,
+    tick: (now, random) => dispatch({ type: 'tick' }, now, random),
     view(viewer, now = state.lastNow) {
-      return viewFor(state, viewer, now)
+      try {
+        return viewFor(state, viewer, now)
+      } catch (error) {
+        if (!onProblem || !inModule()) throw error
+        if (!broken) onProblem(inModule().id, error)
+        broken = true
+        return viewFor(ended([]), viewer, now)
+      }
     },
   }
 }

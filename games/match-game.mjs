@@ -26,7 +26,10 @@ export const matchGame = Object.freeze({
   title: 'Picture Match-Up',
   min: MATCH_MIN_PLAYERS,
 
-  start: startMatchGame,
+  start(state, options, now, random, events) {
+    const game = startMatchGame(state.packs.get(options.pack), state.players, now, random, options)
+    return newStage(state, game.stage, events, { game })
+  },
   deadline: matchNextDeadline,
 
   advance(state, now, random, events, wentAway) {

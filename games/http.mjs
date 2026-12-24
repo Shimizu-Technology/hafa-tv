@@ -30,6 +30,9 @@ const ALLOWED_DO_TYPES = new Set([
   'skip-drawing',
   'remove-player',
   'leave',
+  'act',
+  'skip',
+  'set-little',
 ])
 const DRAWING_COMMANDS = new Set(['draw-batch', 'draw-clear'])
 
@@ -85,7 +88,16 @@ function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true } = {
   )
 }
 
-export function loadGuestAssets({ publicDir, art }) {
+// What a page may ask for by exact address. A game's own files are here only when game.json lists them for
+// that page, so its rules, data and tests are simply not there.
+export function addModuleFiles(assets, modules, list) {
+  for (const { files } of modules) {
+    for (const [route, asset] of files[list]) assets.set(route, asset)
+  }
+  return assets
+}
+
+export function loadGuestAssets({ publicDir, art, modules = [] }) {
   const assets = new Map()
   const files = [
     ['/', 'index.html', 'text/html; charset=utf-8'],
@@ -102,7 +114,7 @@ export function loadGuestAssets({ publicDir, art }) {
       assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
     }
   }
-  return assets
+  return addModuleFiles(assets, modules, 'phone')
 }
 
 function createWindowLimiter(now, windowMs) {
@@ -306,7 +318,7 @@ const API_METHODS = new Map([
 
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
-const JOIN_KEYS = new Set(['code', 'avatar'])
+const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const HERE_KEYS = new Set(['connection'])
 
 export function createGuestHandler({
@@ -448,7 +460,7 @@ export function createGuestHandler({
         minuteLimits.check('join-all', JOIN_GLOBAL_LIMIT)
         minuteLimits.take(`join:${peer}`)
         minuteLimits.take('join-all')
-        const result = hub.join(cookie.hash, data.code, data.avatar)
+        const result = hub.join(cookie.hash, data.code, data.avatar, data.little)
         sendRoomResult(res, result)
         return { isStream: false }
       }

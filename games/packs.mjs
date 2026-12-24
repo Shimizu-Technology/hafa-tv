@@ -5,6 +5,7 @@
 // - generateRoomCode(random): 4-letter code from CODE_ALPHABET (no vowels/Y)
 // - normalizeRoomCode(value): uppercase 4-letter code or null
 // - validateName(value): { ok: true, name: string | null } | { ok: false, code: 'invalid-name' }
+// - cleanText(value, letters): what a player typed, tidied, or null when it isn't allowed
 // - validatePack(rawPack): { ok: true, pack } | { ok: false, code, message }
 //   Validated pack has { id, title, kind: 'kids' | 'words', entries, byKey, avoidMap }
 //   where avoidMap is symmetric (A avoids B <=> B avoids A) and every entry has >= 3 fair wrong choices.
@@ -91,6 +92,17 @@ export function validateName(value) {
     return { ok: false, code: 'invalid-name' }
   }
   return { ok: true, name: trimmed }
+}
+
+// Counted in code points, so 30 letters are never more than 120 bytes.
+export function cleanText(value, letters) {
+  if (typeof value !== 'string' || value.length > letters * 8 || FORBIDDEN_NAME_RE.test(value) || /[\p{Zl}\p{Zp}]/u.test(value)) {
+    return null
+  }
+  const text = value.normalize('NFC').replace(/\p{Zs}+/gu, ' ').trim()
+  if ([...text].length > letters || !HAS_LETTER_OR_DIGIT_RE.test(text)) return null
+  if (STARTS_WITH_MARK_RE.test(text) || TOO_MANY_MARKS_RE.test(text) || TOO_MANY_MARKS_RE.test(text.normalize('NFD'))) return null
+  return text
 }
 
 export function validateAvatars(avatars) {

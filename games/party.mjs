@@ -11,6 +11,7 @@ import {
   HEADER_TIMEOUT_MS,
   HttpError,
   MAX_BODY_BYTES,
+  addModuleFiles,
   applySecurityHeaders,
   attachServerGuards,
   readJsonBody,
@@ -30,7 +31,7 @@ export function assertLoopbackBind(host) {
   }
 }
 
-export function loadPartyAssets({ screenDir, art }) {
+export function loadPartyAssets({ screenDir, art, modules = [] }) {
   const assets = new Map()
   const files = [
     ['/', 'party.html', 'text/html; charset=utf-8'],
@@ -47,7 +48,7 @@ export function loadPartyAssets({ screenDir, art }) {
       assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
     }
   }
-  return assets
+  return addModuleFiles(assets, modules, 'tv')
 }
 
 function allowedPartyHosts(port) {

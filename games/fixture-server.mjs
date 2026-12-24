@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRoom } from './room.mjs'
 import { loadContent } from './content.mjs'
+import { loadModules } from './modules.mjs'
 import { encodeQR } from './qr.mjs'
 import { createRoomHub } from './stream.mjs'
 import { GAME_SECURITY_HEADERS, createGuestHandler, hashToken, loadGuestAssets } from './http.mjs'
@@ -29,12 +30,15 @@ export async function startFixtureServer({
   manualClock = false,
   publicDir = PUBLIC_DIR,
   screenDir = SCREEN_DIR,
+  moduleDirs,
 } = {}) {
   const content = loadContent()
   const packs = [...content.packs, ...extraPacks]
   const avatars = content.avatars
-  const guestAssets = loadGuestAssets({ publicDir, art: content.art })
-  const partyAssets = loadPartyAssets({ screenDir, art: content.art })
+  const { modules, rejected } = await loadModules(moduleDirs)
+  for (const { id, reason } of rejected) console.error(`Left out ${id}: ${reason}`)
+  const guestAssets = loadGuestAssets({ publicDir, art: content.art, modules })
+  const partyAssets = loadPartyAssets({ screenDir, art: content.art, modules })
 
   let timeOffsetMs = 0
   const baseMono = performance.now()
@@ -48,7 +52,7 @@ export async function startFixtureServer({
   let closed = false
 
   function makeRoomAndMeta() {
-    const room = createRoom({ now: nowMs(), random, packs, avatars })
+    const room = createRoom({ now: nowMs(), random, packs, avatars, modules })
     const code = room.getState().code
     const address = `${guestUrl}/`
     return {

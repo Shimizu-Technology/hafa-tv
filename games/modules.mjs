@@ -1,0 +1,164 @@
+// Loads the games in games/modules/, each one a folder that must hold exactly what its game.json lists.
+//
+// - loadModules(folders?) -> { modules, rejected }
+//     modules:  [{ manifest, rules, data, files: { phone, tv } }]   files: Map of web path -> { type, bytes }
+//     rejected: [{ id, code, reason }]   a bad game is left out and the others start
+//
+// The folder belongs to root once installed and the games in it are reviewed. These checks are there to
+// keep a game simple and to catch a broken one before anybody plays it, not to cage it.
+
+import { lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Script } from 'node:vm'
+import { validateSvg } from './content.mjs'
+import { RULE_FUNCTIONS, validateActions } from './module-game.mjs'
+
+export const MODULES_DIR = join(dirname(fileURLToPath(import.meta.url)), 'modules')
+export const RESERVED_IDS = Object.freeze(['match', 'draw', 'lobby', 'results'])
+export const GROUPS = Object.freeze(['little', 'everyone', 'grown'])
+export const NEEDS = Object.freeze(['photos', 'words'])
+export const MAX_FILE_BYTES = 128 * 1024
+export const MAX_MODULE_BYTES = 512 * 1024
+
+const ID_RE = /^[a-z][a-z0-9-]{1,19}$/
+const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
+const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z]+$/
+const TEXT_RE = /^[^\p{C}<>&]+$/u
+const MANIFEST_KEYS = ['id', 'title', 'group', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
+const TYPES = {
+  js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  svg: 'image/svg+xml; charset=utf-8',
+}
+
+class Refusal extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+function must(ok, code, message) {
+  if (!ok) throw new Refusal(code, message)
+}
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isText = (value, letters) => typeof value === 'string' && value.trim() === value && [...value].length <= letters && TEXT_RE.test(value)
+const hasKeys = (value, keys) => isObject(value) && Object.keys(value).sort().join() === [...keys].sort().join()
+const ending = file => file.slice(file.lastIndexOf('.') + 1)
+
+export function validateManifest(manifest, folder) {
+  const check = (ok, message) => must(ok, 'bad-manifest', message)
+  check(hasKeys(manifest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}`)
+  const { id, title, group, players, icon, options, needs, kind } = manifest
+  must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
+  check(typeof id === 'string' && ID_RE.test(id) && id === folder, 'id must be the folder name, in small letters')
+  check(isText(title, 24), 'title must be 1 to 24 letters')
+  check(GROUPS.includes(group), `group must be one of ${GROUPS.join(', ')}`)
+  check(hasKeys(players, ['min', 'max']) && Number.isInteger(players.min) && players.min >= 1 && players.min <= 8 && players.max === 8,
+    'players must be { min: 1 to 8, max: 8 }, because every seat plays')
+  check(Array.isArray(needs) && needs.every(need => NEEDS.includes(need)), `needs may only name ${NEEDS.join(', ')}`)
+  check(kind === 'turns' || kind === 'live', 'kind must be turns or live')
+  check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
+    'options must be at most 3 different rows')
+  for (const row of options) {
+    check(hasKeys(row, ['key', 'label', 'value', 'values']) && KEY_RE.test(row.key) && isText(row.label, 20) &&
+      Array.isArray(row.values) && row.values.length >= 2 && row.values.length <= 4 &&
+      row.values.every(item => hasKeys(item, ['value', 'label']) && KEY_RE.test(item.value) && isText(item.label, 20)) &&
+      new Set(row.values.map(item => item.value)).size === row.values.length &&
+      row.values.some(item => item.value === row.value),
+    'an option needs key, label, value and 2 to 4 different values, one of them the default')
+  }
+  const lists = { phone: ['js', 'css', 'svg'], tv: ['js', 'css', 'svg'], server: ['json', 'mjs'] }
+  for (const [name, endings] of Object.entries(lists)) {
+    const files = manifest[name]
+    check(Array.isArray(files) && new Set(files).size === files.length &&
+      files.every(file => typeof file === 'string' && FILE_RE.test(file) && endings.includes(ending(file)) && !file.endsWith('.test.mjs')),
+    `${name} may only list ${endings.join(', ')} files`)
+  }
+  check(typeof icon === 'string' && FILE_RE.test(icon) && ending(icon) === 'svg', 'icon must be an svg file')
+  check(manifest.phone.includes('phone.js'), 'phone must list phone.js')
+  check(manifest.tv.includes('screen.js'), 'tv must list screen.js')
+  check(!manifest.server.includes('rules.mjs') && !manifest.server.includes('game.json'), 'game.json and rules.mjs are never listed')
+}
+
+// Every file in the folder, at most one folder deep. Never through a link.
+function listFiles(dir, prefix = '') {
+  return readdirSync(join(dir, prefix)).sort().flatMap(name => {
+    const file = `${prefix}${name}`
+    const stat = lstatSync(join(dir, file))
+    must(!stat.isSymbolicLink(), 'link', `${file} is a link`)
+    if (stat.isDirectory()) {
+      must(prefix === '', 'unlisted-file', `${file} is a folder too deep`)
+      return listFiles(dir, `${file}/`)
+    }
+    must(stat.isFile(), 'unlisted-file', `${file} isn't a plain file`)
+    if (file.endsWith('.test.mjs')) return []
+    must(stat.size <= MAX_FILE_BYTES, 'too-big', `${file} is over ${MAX_FILE_BYTES} bytes`)
+    return [{ file, size: stat.size }]
+  })
+}
+
+function parseJson(bytes, file) {
+  try {
+    return JSON.parse(bytes.toString('utf8'))
+  } catch (error) {
+    throw new Refusal('bad-json', `${file}: ${error.message}`)
+  }
+}
+
+async function loadModule(dir, folder) {
+  must(lstatSync(dir).isDirectory(), 'link', 'a game must be a real folder')
+  const found = listFiles(dir)
+  const names = found.map(({ file }) => file)
+  must(names.includes('game.json') && names.includes('rules.mjs'), 'missing-file', 'game.json and rules.mjs are needed')
+  must(found.reduce((sum, { size }) => sum + size, 0) <= MAX_MODULE_BYTES, 'too-big', `over ${MAX_MODULE_BYTES} bytes in all`)
+  const bytes = new Map(names.map(file => [file, readFileSync(join(dir, file))]))
+
+  const manifest = parseJson(bytes.get('game.json'), 'game.json')
+  validateManifest(manifest, folder)
+  const listed = new Set(['game.json', 'rules.mjs', manifest.icon, ...manifest.phone, ...manifest.tv, ...manifest.server])
+  for (const file of listed) must(bytes.has(file), 'missing-file', `${file} is listed but isn't there`)
+  for (const file of names) must(listed.has(file), 'unlisted-file', `${file} isn't in game.json`)
+
+  for (const file of names.filter(name => ending(name) === 'svg')) {
+    const svg = validateSvg(bytes.get(file))
+    must(svg.ok, 'bad-svg', `${file}: ${svg.reason}`)
+  }
+  for (const file of manifest.tv.filter(name => ending(name) === 'js')) {
+    try { new Script(bytes.get(file).toString('utf8'), { filename: file }) } catch (error) {
+      throw new Refusal('syntax-error', `${file}: ${error.message}`)
+    }
+  }
+
+  let rules
+  try { rules = await import(pathToFileURL(join(dir, 'rules.mjs')).href) } catch (error) {
+    throw new Refusal(error instanceof SyntaxError ? 'syntax-error' : 'bad-rules', `rules.mjs: ${error.message}`)
+  }
+  for (const name of RULE_FUNCTIONS) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
+  try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
+
+  const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>
+    [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
+  const data = Object.fromEntries(manifest.server.filter(file => ending(file) === 'json').map(file =>
+    [file.slice(file.lastIndexOf('/') + 1, -5), parseJson(bytes.get(file), file)]))
+  return { manifest, rules, data, files: { phone: web(manifest.phone), tv: web(manifest.tv) } }
+}
+
+export async function loadModules(folders = [MODULES_DIR]) {
+  const modules = []
+  const rejected = []
+  for (const folder of folders) {
+    for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (entry.isFile()) continue // README.md
+      const id = ID_RE.test(entry.name) ? entry.name : 'unnamed'
+      try {
+        must(!modules.some(({ manifest }) => manifest.id === entry.name), 'duplicate-id', `"${id}" is already loaded`)
+        modules.push(await loadModule(join(folder, entry.name), entry.name))
+      } catch (error) {
+        rejected.push({ id, code: error instanceof Refusal ? error.code : 'unreadable', reason: error.message })
+      }
+    }
+  }
+  return { modules, rejected }
+}
