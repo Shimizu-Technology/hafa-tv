@@ -54,6 +54,39 @@ export function thumbOnPad(box, wish, slide) {
 const isPlaying = state => state.status === 'playing' && state.game?.stage !== 'how-to'
 const gameState = state => (state.game ? state.game.state ?? state.game : null)
 
+// The points somebody got just now, against what the bot worked out. Also in the middle of a round.
+export function wrongPoints(bot, before, after) {
+  const changes = after.players.flatMap(seat => {
+    const old = before.players.find(({ id }) => id === seat.id)
+    return old ? [[seat.id, seat.score - old.score]] : []
+  })
+  if (!bot.points || (after.stageNumber === before.stageNumber && changes.every(([, got]) => got === 0))) return []
+  const due = bot.points(gameState(after), gameState(before))
+  if (due === undefined) return []
+  return changes.filter(([id, got]) => got !== (due?.[id] ?? 0))
+    .map(([id, got]) => `at stage ${after.stageNumber} ${id} should get ${due?.[id] ?? 0} and got ${got}`)
+}
+
+// Three presses of one button in one stage without one that was taken, whatever they chose: then it says so and
+// they stop. Somebody who chooses again after a refusal is still refused.
+export function countRefusals() {
+  let at = null
+  let refused = new Map()
+  const of = (stage, action) => {
+    if (stage !== at) [at, refused] = [stage, new Map()]
+    return refused.get(action) ?? 0
+  }
+  return {
+    now: (stage, action) => of(stage, action) >= 3,
+    after(stage, action, answers) {
+      const count = answers.some(({ ok }) => ok) ? 0 : of(stage, action) + 1
+      refused.set(action, count)
+      if (count !== 3) return null
+      return answers.length > 0 ? `it was refused: ${answers.at(-1).code}` : 'nothing happened'
+    },
+  }
+}
+
 export async function openParty(options, closers, say = () => {}) {
   const { players, browsers } = options
   const random = mulberry32(options.seed * 7_919)
@@ -192,19 +225,11 @@ export async function openParty(options, closers, say = () => {}) {
         const { tokenHash, type, stage, action, fields, choice } = command
         commands.push({
           at: Date.now(), who: before.players.find(seat => seat.tokenHash === tokenHash)?.id ?? null,
-          type, stage, action, fields: fields ?? choice, ok: result.ok, code: result.code ?? null, changed: after.game !== before.game,
+          type, stage, action, fields: fields ?? choice, ok: result.ok, status: result.status, code: result.code ?? null, changed: after.game !== before.game,
         })
       }
       if (after.stageNumber !== before.stageNumber) stages.push({ stage: after.stageNumber, at: Date.now(), label: null })
-      if (isPlaying(before) && isPlaying(after) && after.stageNumber !== before.stageNumber) {
-        const due = bot.points?.(gameState(after)) ?? null
-        for (const seat of after.players) {
-          const old = before.players.find(({ id }) => id === seat.id)
-          if (due && old && seat.score - old.score !== (due[seat.id] ?? 0)) {
-            badPoints.add(`at stage ${after.stageNumber} ${seat.id} should get ${due[seat.id] ?? 0} and got ${seat.score - old.score}`)
-          }
-        }
-      }
+      if (isPlaying(before) && isPlaying(after)) wrongPoints(bot, before, after).forEach(text => badPoints.add(text))
       if (['connect', 'disconnect'].includes(command.type) && after.stageNumber === before.stageNumber) {
         for (const seat of after.players) {
           const old = before.players.find(({ id }) => id === seat.id)
@@ -272,8 +297,7 @@ export async function openParty(options, closers, say = () => {}) {
 
     async function live(phone) {
       const { person, hand } = phone
-      let lastTry = null
-      let tries = 0
+      const isStuck = countRefusals()
       while (isOn()) {
         phone.resting = Boolean(phone.busy) // Somebody in trouble.mjs has this phone in their hands.
         await pause(120)
@@ -297,14 +321,14 @@ export async function openParty(options, closers, say = () => {}) {
           const seats = room.getState().players
           choice = bot.choose({ view: view.panel ?? view, state: gameState(room.getState()), id: phone.id, me: person, seats })
           if (!choice) continue
-          const key = JSON.stringify([stage, choice])
-          tries = key === lastTry ? tries + 1 : 1
-          lastTry = key
-          if (tries === 4) problems.push(`${phone.name} pressed ${choice[0]} three times at "${labelOf(room.getState())}" and nothing happened`)
-          if (tries > 3) continue
+          if (isStuck.now(stage, choice[0])) continue
           const before = commands.length
           await bot.press(hand, ...choice, view.panel ?? view)
-          await until(() => !onIt() || commands.slice(before).some(({ who }) => who === phone.id), 'an answer', 2_500).catch(() => {})
+          const theirs = () => commands.slice(before).filter(({ who, action, type }) => who === phone.id && (action ?? type) === choice[0])
+          await until(() => !onIt() || theirs().length > 0, 'an answer', 2_500).catch(() => {})
+          if (!onIt() && theirs().length === 0) continue // Too late, and that's nobody's fault.
+          const stuck = isStuck.after(stage, choice[0], theirs())
+          if (stuck) problems.push(`${phone.name} pressed ${choice[0]} three times at "${labelOf(room.getState())}" and ${stuck}`)
         } catch (error) {
           await pause(50)
           // The screen moved on while they reached for it. That happens to people too.
@@ -398,6 +422,7 @@ export async function openParty(options, closers, say = () => {}) {
     const stock = Promise.all([takeStock(), isLive ? watchTv() : null])
     const context = {
       room, server, tv, phones: here(), check, say, isOn, film, commands, stages, isLive,
+      hasPoints: module?.manifest.points !== false,
       // Grows as long as the game goes on. A live round is one long stage, so there the steps on the TV count too.
       progress: () => room.getState().stageNumber * 1e6 + (picture.stage === room.getState().stageNumber ? picture.step : 0),
       // Has this phone done anything that counted since then?
@@ -488,6 +513,14 @@ export async function openParty(options, closers, say = () => {}) {
     const logs = await Promise.all(screens.map(screen => screen.log()))
     const errors = screens.flatMap(screen => screen.errors.splice(0).map(text => `${screen.name}: ${text.split('\n')[0]}`))
     check('no page had an error', errors.length === 0, [...new Set(errors)].slice(0, 5).join('; '))
+    // Somebody who was taken out is told so with a 4xx, and that's right.
+    const bad = screens.flatMap(screen => {
+      const list = screen.bad.splice(0)
+      return screen !== tv && !screen.seat() ? [] : list.map(text => `${screen.name} ${text}`)
+    })
+    check('no page asked for something that is not there', bad.length === 0, [...new Set(bad)].slice(0, 5).join('; '))
+    const nonsense = commands.filter(({ status }) => status === 400).map(({ who, type, action, code }) => `${who} ${action ?? type}: ${code}`)
+    check('no button sent something the game does not know', nonsense.length === 0, [...new Set(nonsense)].slice(0, 5).join('; '))
     const trouble500 = server.reports.splice(0).filter(report => !/duplicate-id/.test(report) && /Problem|Oversized|Rejected|Failed/.test(report))
     check('the server had no trouble', trouble500.length === 0, trouble500.join(', '))
     check('everybody could do what they wanted to', problems.length === 0, [...new Set(problems)].slice(0, 6).join('; '))

@@ -52,7 +52,7 @@ Two thousand games for every number of players, on a clock that jumps. It checks
 
 ## Trouble
 
-`play.mjs <game> --trouble lock`, or `all`, or some of them with commas. Each is one game with one thing going wrong, and a pass or a fail for each thing that must hold:
+`play.mjs <game> --trouble lock`, or `all`, or some of them with commas. Each is one game with one thing going wrong, and a pass or a fail for each thing that must hold. A trouble that couldn't be tried, because the game was over or had moved on every time, is a fail and never a pass:
 
 | | |
 |---|---|
@@ -78,10 +78,12 @@ Without help the bots tap anything they can. To make them play properly, put `bo
 | `press(hand, action, fields, view)` | The same thing done on the page: `hand.tap(where)`, `hand.write(where, text)`, `hand.hold(where, ms)`, `hand.drag(where, [[0.5, 0.5], [0.9, 0.5]], ms)`. `where` is a CSS selector or a Playwright locator. Every one waits the 200 to 400 ms a person needs. `hand.page` is there for the rest |
 | `secrets(state)` | What nobody may have been sent yet: `{ text: 'coconut crab', knows: ['p2'] }` for words, `{ field: 'by' }` for a name in a view. Add `tv: true` when the TV may show it, and `wholeOnly: true` to a phrase of ordinary words ("Brushing your teeth"), so that only the whole phrase counts and not "your" and "teeth" apart. A secret is over when it's no longer in the list |
 | `look(view)` | Optional: a name for the stage on the TV, for the pictures. `view.step` when you leave it out |
-| `points(state)` | Optional: right after a round is shown, the points it should have given, worked out again from scratch. Null at any other time |
+| `points(state)` | Optional: right after a round is shown, the points it should have given, worked out again from scratch. Null at any other time: then any change of the scores is a fault, also in the middle of a round. `undefined` when it can't be worked out. Its second argument is the state just before |
 | `pace` | Optional: how long people take at a step, `{ clue: [4, 13] }` in seconds. The name is the one from `look`, or else `view.step`. Slow people take longer and good ones less. Any other step keeps the usual time |
 | `length` | Optional: `[shortest, longest]` in seconds, the band 95 of 100 games must be in |
 
 A live game has `steer({ view, state, scene, frame, id, me })` instead of `choose` and `press`: where this player's thumb is now, as `{ x, y, down }` from -1 to 1, or null for no thumb. `scene` and `frame` are what the TV got last. `button` is the selector of the second button, and `slide: true` goes with a pad that slides. A game with a button between its rounds has `choose` and `press` as well. Copy `games/try/bots/dots.mjs`.
+
+In real pages it's also a fail when a button is refused three times in one stage, whatever was chosen, when a command is answered with 400, and when a page asks for a file that isn't there. Points in the very last step, from the last round into the results, are only checked by `simulate.mjs`.
 
 People come in five types: normal, good, slow, wanders (puts the phone down now and then) and little (a little player). `--types good,slow,little` seats them in that order.

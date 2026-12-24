@@ -12,9 +12,10 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { anyAction, makePerson, stepOf } from './bots.mjs'
+import { isBadAnswer, whatAndWhere } from './browsers.mjs'
 import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
-import { thumbOnPad } from './party.mjs'
+import { countRefusals, thumbOnPad, wrongPoints } from './party.mjs'
 import { withPhotos } from './photos.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
@@ -399,6 +400,146 @@ test('a latecomer may wait four minutes for the next word, and no longer', async
   const never = await wait(250_000)
   assert.equal(never.pass, false)
   assert.match(never.detail, /nothing for 240 s/)
+})
+
+// A made-up game under one of the troubles: three phones and a TV that do what the test says. `tick(ms, world)`
+// runs every 40 ms of its own time. Returns the checks by name.
+async function troubled(t, name, { players = 3, tick = () => {}, more = {}, tv = null } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
+  const world = { stage: 2, on: true, scores: {}, commands: [], turn: true, press: async () => {} }
+  const relay = { cut() {}, mend() {}, set() {}, stopReading() {}, readAgain() { world.readAgainAt = Date.now() } }
+  const pageOf = () => ({
+    url: () => 'http://x/#1', reload: async () => {}, close: async () => {},
+    // Whatever the page is asked, it says that all is well, and that the old tab controls nothing.
+    evaluate: async (f, args) => (Array.isArray(args) ? args[0] ? [409, 409] : [200, 200]
+      : /connection/.test(f) ? '{"connection":"c"}' : /getAttribute/.test(f) ? 'replaced'
+        : /timeOrigin/.test(f) ? tv.clock() : { stage: world.stage, waiting: false }),
+  })
+  const phones = Array.from({ length: players }, (_, i) => {
+    const id = `p${i + 1}`
+    return {
+      id, name: id, token: id, relay, resting: true, page: pageOf(), open: async () => pageOf(),
+      showing: async () => (world.removed === id ? 'removed' : 'panel'), text: async () => '',
+      seat: () => ({ id, score: world.scores[id] ?? 0, tokenHash: id }),
+    }
+  })
+  const checks = []
+  const stages = [{ stage: 1, label: 'play' }, { stage: 2, label: 'play' }]
+  const action = { action: 'pick', fields: { n: 1 }, command: {} }
+  let done = false
+  const run = TROUBLES[name].run({
+    phones, stages, say() {}, isLive: false, hasPoints: true, film: null, commands: world.commands,
+    room: { getState: () => ({ stageNumber: world.stage, players: phones.map(phone => phone.seat()) }) },
+    server: { hub: { dispatch: ({ targetPlayerId }) => { world.removed = targetPlayerId; return { ok: true } } } },
+    tv: { name: 'TV', relay, page: pageOf(), showing: async () => 'panel', log: async () => tv.log(world) },
+    isOn: () => world.on, progress: () => world.stage * 1e6, didSince: () => world.on,
+    turnOf: phone => (world.on && world.turn ? { stage: world.stage, ...action, press: () => world.press(phone) } : null),
+    check: (what, pass, detail = '') => checks.push([what, Boolean(pass), detail]),
+    ...more,
+  }).catch(error => checks.push(['it ran', false, error.message])).then(() => { done = true })
+  for (let ms = 0; !done && ms < 900_000; ms += 40) {
+    const was = world.stage
+    tick(ms, world)
+    if (world.stage !== was) stages.push({ stage: world.stage, label: 'play' })
+    await new Promise(setImmediate)
+    t.mock.timers.tick(40)
+  }
+  await run
+  t.mock.timers.reset()
+  const failed = checks.filter(([, pass]) => !pass).map(([what, , detail]) => `${what}: ${detail}`).join('; ')
+  return { checks, failed }
+}
+const everyTenSeconds = (ms, world) => { if (ms % 10_000 === 0) world.stage++ }
+const until = end => (ms, world) => { everyTenSeconds(ms, world); if (ms >= end) world.on = false }
+
+test('a game that is over before a trouble was tried has not passed it', async t => {
+  assert.match((await troubled(t, 'lock', { tick: until(15_000) })).failed, /p2 can play on: the game was over/)
+  assert.equal((await troubled(t, 'lock', { tick: everyTenSeconds })).failed, '')
+
+  // Nobody ever has points to lose.
+  const reload = await troubled(t, 'reload', { tick: until(60_000) })
+  assert.match(reload.failed, /a reload with points: the game was over/)
+  assert.equal((await troubled(t, 'reload', { tick: until(60_000), more: { hasPoints: false } })).failed, '')
+  const scores = (ms, world) => { everyTenSeconds(ms, world); world.scores = { p3: 2 } }
+  assert.equal((await troubled(t, 'reload', { tick: scores })).failed, '')
+
+  // With four, the second one is taken out too. The game ends while they wait for a turn.
+  const leaver = await troubled(t, 'leaver', { players: 4, tick(ms, world) { until(30_000)(ms, world); if (world.stage > 3) world.turn = false } })
+  assert.match(leaver.failed, /taken out is told so: the game was over/)
+  assert.equal((await troubled(t, 'leaver', { players: 4, tick: everyTenSeconds })).failed, '')
+})
+
+test('a race of one stage goes on as long as its picture does', async t => {
+  let steps = 0
+  const race = goes => troubled(t, 'leaver', { tick: () => { steps += goes ? 1 : 0 }, more: { isLive: true, progress: () => 2e6 + steps } })
+  assert.equal((await race(true)).failed, '')
+  assert.match((await race(false)).failed, /still at stage 2/)
+})
+
+test('a tap under a second tab must have counted once, and one that came too late is tried again', async t => {
+  const second = press => troubled(t, 'second-tab', { tick(ms, world) { world.press = phone => press(world, phone); if (ms % 9_000 === 0) world.stage++ } })
+  const taken = (world, { id }) => world.commands.push({ who: id, stage: world.stage, action: 'pick', fields: { n: 1 }, changed: true })
+  assert.equal((await second(async (world, phone) => { taken(world, phone) })).failed, '')
+  assert.match((await second(async (world, phone) => { taken(world, phone); taken(world, phone) })).failed, /counted 2 times/)
+  assert.match((await second(async () => {})).failed, /counted 0 times/)
+  // The stage moves on under every tap: nothing was tried, so nothing was passed.
+  assert.match((await second(async world => { world.stage++ })).failed, /had gone on 6 times/)
+  let n = 0
+  assert.equal((await second(async (world, phone) => { if (n++ % 2 === 0) world.stage++; else taken(world, phone) })).failed, '')
+})
+
+test('a TV that shows an old stage after it was stuck is found, whatever its clock says', async t => {
+  // The page's clock is five minutes behind. After reading again it shows stage 3 for `ms`, and then the newest.
+  const stuck = oldMs => {
+    const clock = () => Date.now() - 300_000
+    return troubled(t, 'tv-stops-reading', {
+      tick: everyTenSeconds,
+      tv: { clock, log: async ({ readAgainAt, stage }) => ({
+        drawn: [],
+        painted: [{ at: 1, stage: 2 }, { at: readAgainAt - 299_950, stage: 3 }, ...(oldMs === null ? [] : [{ at: readAgainAt - 299_950 + oldMs, stage }])],
+      }) },
+    })
+  }
+  assert.equal((await stuck(100)).failed, '')
+  assert.match((await stuck(2_000)).failed, /for 2000 ms it showed stage 3/)
+  assert.match((await stuck(null)).failed, /never drew stage/)
+
+  // A live round: what the TV draws counts, not what comes in.
+  const live = drawnAfter => troubled(t, 'tv-stops-reading', {
+    more: { isLive: true },
+    tv: { clock: () => Date.now(), log: async ({ readAgainAt }) => ({
+      painted: [{ at: 1, stage: 2 }],
+      drawn: [{ at: readAgainAt - 40_000, stage: 2, step: 100 }, ...drawnAfter.map(([ms, step]) => ({ at: readAgainAt + ms, stage: 2, step }))],
+    }) },
+  })
+  assert.equal((await live([[300, 110], [350, 1_300], [400, 1_301]])).failed, '')
+  assert.match((await live([[300, 110], [900, 1_300]])).failed, /for 600 ms it drew step 110/)
+  assert.match((await live([])).failed, /never got to step/)
+  assert.match((await live([[300, 1_300], [350, 110]])).failed, /older frame/)
+})
+
+test('points in the middle of a round, a button that is always refused and a missing file are found', () => {
+  const state = (stageNumber, score, step) => ({ stageNumber, players: [{ id: 'p1', score }], game: { state: { step } } })
+  const bot = { points: ({ step }) => (step === 'show' ? { p1: 2 } : null) }
+  assert.deepEqual(wrongPoints(bot, state(1, 0, 'vote'), state(2, 2, 'show')), [])
+  assert.deepEqual(wrongPoints(bot, state(1, 0, 'vote'), state(1, 0, 'vote')), [])
+  assert.match(wrongPoints(bot, state(1, 0, 'vote'), state(1, 1, 'vote'))[0], /p1 should get 0 and got 1/)
+  assert.match(wrongPoints(bot, state(1, 0, 'vote'), state(2, 0, 'show'))[0], /p1 should get 2 and got 0/)
+  assert.deepEqual(wrongPoints({ points: () => undefined }, state(1, 0, 'vote'), state(2, 5, 'show')), [])
+
+  const refused = [{ ok: false, code: 'bad-choice' }]
+  const stuck = countRefusals()
+  assert.deepEqual([1, 2, 3].map(() => stuck.after(7, 'pick', refused)), [null, null, 'it was refused: bad-choice'])
+  assert.equal(stuck.now(7, 'pick'), true)
+  assert.equal(stuck.now(8, 'pick'), false)
+  const fine = countRefusals()
+  assert.deepEqual([refused, refused, [{ ok: true }], refused].map(answers => fine.after(7, 'pick', answers)), [null, null, null, null])
+  assert.deepEqual([1, 2, 3].map(() => countRefusals().after(7, 'pick', [])), [null, null, null])
+
+  const bad = (method, status, path = '/x.js') => isBadAnswer(method, status, `http://tv${path}`)
+  assert.deepEqual([bad('GET', 404), bad('GET', 500), bad('POST', 500), bad('POST', 400), bad('POST', 404)], [true, true, true, true, true])
+  assert.deepEqual([bad('GET', 200), bad('GET', 404, '/favicon.ico'), bad('POST', 409)], [false, false, false])
+  assert.equal(whatAndWhere({ message: 'x is not a function', stack: 'TypeError\n at y (https://tv/games/photo/phone.js?v=2:158:7)' }), 'x is not a function (phone.js:158)')
 })
 
 test('a relay is one phone\'s own line: late, cut, back, and not read', async t => {
