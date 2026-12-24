@@ -291,7 +291,7 @@ test('p7.20 pure helpers: 2 & 12 games, fixed 3-group order, v1/v2 signals, <=8-
   assert.equal(App.safeIconSrc('/games/canoe/icon.svg'), '/games/canoe/icon.svg')
   assert.equal(App.safeIconSrc('javascript:alert(1)'), '')
 
-  // 12-game canonical grouping in exact design-7 section 4 order (even when shuffled!)
+  // 12-game canonical grouping in fixed three-group order (even when shuffled!)
   const shuffled = [...makeTwelveGameEntries({ connected: 2 })].reverse()
   const grouped12 = JSON.parse(JSON.stringify(Screen.groupGames(shuffled)))
   assert.deepEqual(grouped12.map(g => g.id), ['little', 'everyone', 'grown'])

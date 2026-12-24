@@ -1659,7 +1659,7 @@
       rightCol.appendChild(actionBar)
       layout.appendChild(rightCol)
 
-      // Settings overlay (at most 3 rows, styled after games-setup-draft.html)
+      // Settings overlay (at most 3 rows)
       var settingsBackdrop = el('div', 'tv-settings-backdrop')
       settingsBackdrop.setAttribute('role', 'dialog')
       settingsBackdrop.setAttribute('aria-modal', 'true')

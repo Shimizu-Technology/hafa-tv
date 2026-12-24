@@ -2020,7 +2020,7 @@ body {
   box-shadow: 0 0 0 4px #ffffff, 0 10px 24px rgba(0, 0, 0, 0.55);
 }
 
-/* Settings overlay panel (styled after games-setup-draft.html, <= 3 rows) */
+/* Settings overlay panel (at most 3 rows) */
 .tv-settings-backdrop {
   position: absolute;
   top: 0;

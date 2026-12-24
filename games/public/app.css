@@ -1491,7 +1491,7 @@ body.playing-locked .phone-root {
   overflow-wrap: anywhere;
 }
 
-/* Settings rows (<= 3 rows, styled after games-setup-draft.html) */
+/* Settings rows (at most 3 rows) */
 .disclosure-group {
   display: flex;
   flex-direction: column;
