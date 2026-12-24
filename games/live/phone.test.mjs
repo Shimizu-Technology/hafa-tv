@@ -339,7 +339,10 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   await page.run('back()')
   await touch('touchMove', { x: 135, y: 500 })
   await until(() => heard.at(-1).ok && heard.at(-1).x === -100, 'the thumb again')
-  assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
+  for (let i = 0; i < 5; i++) { // Every round, to the results.
+    assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
+  }
+  assert.equal(server.getRoom().getState().status, 'results')
   await page.until(`!document.querySelector('.dots-pad')`)
   await delay(300)
   const { length } = heard
