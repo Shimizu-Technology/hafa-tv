@@ -11,8 +11,6 @@
 //     never shows on the TV.
 //   - Who starts, the talk lines and the seats in a list never depend on who the imposter is.
 
-import { readdirSync } from 'node:fs'
-import { DEFAULT_ART_DIR } from '../../content.mjs'
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 import { loadWords } from '../../words/words.mjs'
 
@@ -22,27 +20,17 @@ export function groupsOf({ imposter, rejectedWords }) {
   if (imposter) return imposter.groups
   throw new Error(`no words: ${rejectedWords.map(({ file, reason }) => `${file}: ${reason}`).join('; ')}`)
 }
-export const GROUPS = groupsOf(loadWords())
-const FEWEST_PICTURES = 4 // for a Little imposter to choose from
-const MOST_WORDS = Math.max(FEWEST_PICTURES, ...GROUPS.map(({ words }) => words.length))
+const loaded = loadWords()
+export const GROUPS = groupsOf(loaded)
+const FEWEST_PICTURES = 4 // in a group, for a Little imposter to choose from
+const MOST_WORDS = Math.max(...GROUPS.map(({ words }) => words.length))
 
-// Every picture in games/art/ but the animals people play as. A new one counts as soon as it's there:
-// "ice-cream" for "ice cream", and "crab" also for "hermit crab". "Eggs" is an egg.
-const ART = new Set(readdirSync(DEFAULT_ART_DIR).filter(file => file.endsWith('.svg') && !file.startsWith('avatar-')).map(file => file.slice(0, -4)))
-export function pictureOf(word, art = ART) {
-  const parts = word.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-  const names = [parts.join('-'), parts.at(-1)].flatMap(name => [name, name.replace(/s$/, ''), name.replace(/es$/, '')])
-  return names.find(name => art.has(name)) ?? null
-}
-// One word for each picture of a group: two words with the same picture couldn't be told apart.
+const PICTURES = new Map(Object.entries(loaded.imposter.pictures))
+export const pictureOf = word => PICTURES.get(word.toLowerCase()) ?? null
+// A group's words with a picture, or none when they're too few to choose from.
 function drawnWords(words) {
-  const seen = new Set()
-  return words.filter(word => {
-    const picture = pictureOf(word)
-    if (picture === null || seen.has(picture)) return false
-    seen.add(picture)
-    return true
-  })
+  const drawn = words.filter(word => pictureOf(word) !== null)
+  return drawn.length < FEWEST_PICTURES ? [] : drawn
 }
 
 export const LEAST = 3
@@ -116,16 +104,11 @@ export function pickWord(asked, little, random, groups = GROUPS) {
   return { name, word: pick(words, random) }
 }
 
-// What a caught imposter chooses from: the group's words, or for a Little one the pictures of them. A group
-// with few pictures gets some from other groups.
+// What a caught imposter chooses from: the group's words, or for a Little one those with a picture.
 function choicesFor({ name, word }, littleImposter, random) {
   const { words } = GROUPS.find(group => group.name === name)
-  if (!littleImposter || pictureOf(word) === null) return shuffle(words, random)
-  const own = [word, ...words.filter(other => other !== word)]
-  const others = shuffle(GROUPS.filter(group => group.name !== name).flatMap(group => group.words), random)
-  const drawn = drawnWords([...own, ...others])
-  const size = Math.max(FEWEST_PICTURES, drawn.filter(other => words.includes(other)).length)
-  return shuffle(drawn.slice(0, size), random)
+  const drawn = drawnWords(words)
+  return shuffle(littleImposter && drawn.includes(word) ? drawn : words, random)
 }
 
 // Nobody is it twice while at least three of the people playing could still be it. With fewer than that,

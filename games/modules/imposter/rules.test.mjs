@@ -426,21 +426,16 @@ test('a game that ends early says how it stood, and a skipped or dropped word wa
   assert.equal(u.view().moment ?? null, null)
 })
 
-test('a picture counts as soon as it is there, for the whole word before its last part', () => {
-  const art = new Set(['crab', 'egg', 'ice-cream', 'dish', 'mango'])
-  assert.deepEqual(['Mango', 'Eggs', 'Hermit crab', 'ice cream', 'dishes', 'Star fruit', "Fina'denne'"].map(word => pictureOf(word, art)),
-    ['mango', 'egg', 'crab', 'ice-cream', 'dish', null, null])
-  assert.equal(pictureOf('turtle'), 'turtle')
-  assert.equal(pictureOf('avatar 01'), null)
-})
-
 test('with a Little player only words with a picture are dealt, until there are none left this evening', () => {
   const random = mulberry32(8)
-  const drawn = new Set(GROUPS.flatMap(({ words }) => words.map(word => pictureOf(word)).filter(Boolean).filter((one, i, all) => all.indexOf(one) === i).map(one => one + words)))
+  const groups = GROUPS.map(({ words }) => words.filter(word => pictureOf(word)))
+  // In every group a Little one gets, each picture is there once.
+  for (const words of groups) assert.equal(new Set(words.map(pictureOf)).size, words.length)
+  const drawn = groups.filter(words => words.length >= 4).flat()
   const asked = []
-  for (let i = 0; i < drawn.size; i++) asked.push(pickWord(asked, true, random).word)
-  assert.ok(drawn.size >= 15)
-  assert.ok(asked.every(word => pictureOf(word)))
+  for (let i = 0; i < drawn.length; i++) asked.push(pickWord(asked, true, random).word)
+  assert.ok(drawn.length >= 40)
+  assert.deepEqual([...asked].sort(), [...drawn].sort())
   assert.equal(new Set(asked).size, asked.length)
   // Then any word nobody has had, and never the same one twice.
   while (asked.length < GROUPS.flatMap(({ words }) => words).length) asked.push(pickWord(asked, true, random).word)
