@@ -63,6 +63,17 @@ chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
 
 If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.
 
+## Changes from the page
+
+A phone can lose its connection without noticing. So the page gives every change
+its own number, in the `Hafa-Change` header, and sends the change again with the
+same number when no answer comes. The server does it once and remembers the
+answer for five minutes, for the same device, address and content.
+
+A new change gets this by using `api(path, data)` in the page and `write(...)` in
+the server's route table. If a second tap must not make a second thing, keep the
+number and pass it again: `api(path, data, number)`.
+
 ## Photo library
 
 Set `HAFA_CONTROL_PUBLISHED` to the absolute path of the published directory and

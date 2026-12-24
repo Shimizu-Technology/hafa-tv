@@ -76,7 +76,7 @@ function reviewFailureText(reason) {
 }
 
 function reviewWriteErrorText(error, fallback) {
-  if (error?.status === undefined) return (error?.reason ?? 'Can’t reach Hafa TV.') + ' This may not have been saved. Try again.'
+  if (error?.status === undefined) return 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.'
   return {
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'slow-down': 'Wait a minute and try again.',
