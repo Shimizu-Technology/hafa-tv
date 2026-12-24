@@ -1087,6 +1087,7 @@ function mountPhotoTools(view, tools) {
     reload: () => refreshPhotos(view, 'change'),
     onAccessLost: reloadPhotoAccess,
     onBusy: text => {
+      if (text) photoMessage(view, '') // An earlier Undo can't be tapped until this is done.
       if (view.selection.isOn()) view.selection.setWorking(text)
       else if (text && !dialog.open) photoMessage(view, text)
     },

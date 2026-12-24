@@ -10161,11 +10161,15 @@ test('a question can be closed while its change is on the way, and the page stil
   for (const works of [true, false]) {
     const f = photoTools(several(3), { env: { repeats: true } })
     await f.settle()
-    const [a] = [...f.library.values()]
+    const [a, b] = [...f.library.values()]
+    await f.select(b)
+    await f.tap(f.key('selected:hide'))
     await f.select(a)
+    assert.ok(f.screen.button('Undo', feedback(f.screen)))
     await f.tap(f.key('selected:delete'))
     f.line.losesAnswers = true
     await f.tap(f.ask('Delete'))
+    assert.equal(feedback(f.screen).textContent, '', 'no Undo of something earlier meanwhile')
     await f.tap(f.ask('Close'))
     assert.equal(f.screen.dialog.open, false)
     if (works) f.line.losesAnswers = false
