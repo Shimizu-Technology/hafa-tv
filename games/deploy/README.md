@@ -61,11 +61,25 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 | `account` | Creates the hidden `_hafagames` account, with no shell or password, the `_hafagameshare` group holding it and `agent`, and the `_hafagamectl` group holding it and `_hafacontrol` | It refuses a missing `_hafacontrol` account, a taken ID, an existing account with other settings, or a group with anyone else in it, by name or by ID. Fix those by hand |
 | `folders` | Creates the three folders above and the log file | It names the link, owner or mode that's wrong |
 | The certificate | See below. The server can't start without it | |
-| `code` | Finds what the server imports and every game in `games/modules`, copies that without tests, samples and tools, and loads every module of it as `_hafagames` before putting it in place | It names the missing file. The installed version stays |
+| `code` | Loads the game server from the release as `_hafagames` and copies the files it reads, and no others (see "Which files" below). Loads the copy too before putting it in place | It names the file that's missing or that it doesn't know. The installed version stays |
 | `start` | Checks the certificate copy, passes `HAFA_GAMES_CONTROL` when the installed server reads it (and prints a line leaving it out if it doesn't yet), starts the server and waits until it holds port 8756 | `sudo tail -20 /private/var/log/hafa-games.log` says why |
-| `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused | It names what's wrong. `account` and `folders` repair their own part |
+| `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused. Also that every installed file is the one `code` put there, with none changed, lost or added | It names what's wrong. `account` and `folders` repair their own part, and `code` then `start` the files |
 
 `verify` lists the sockets that aren't there yet. Run it again when the TV service has made `games.sock` and the game server has made `control.sock`.
+
+### Which files
+
+The server reads all its files when it starts: pages, pictures, words, and what each game's `game.json` names. So `code` loads it once from the release, before changing anything, and installs exactly the files it read and the modules it imports. A new game needs no change here.
+
+`code` stops, with the file's name, when:
+
+- the server looks for a file that isn't there, even if the server would go on without it
+- `games/` holds a file that the server didn't read and that isn't in `left_out` in `install-games.sh`, the list of tests, samples, tools and notes. Either the server should read it when it starts, or it belongs on that list
+- a module names a folder beside itself (`MODULE_DIR`) and nothing in it was read
+
+`games/look/` is on the list because no game server reads it yet. Any file in it that the server does read is installed.
+
+The list of installed files, with a checksum for each, is `files.sha256` beside them. `verify`, `start` and `rollback` compare the files with it. A version from an installer that kept no list is used as it is, with a line that says so.
 
 ### The certificate
 
@@ -160,7 +174,7 @@ To undo it, take the four lines out of the settings file and run `sudo "$control
 
 ## Update and go back
 
-Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
+Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked and its files are unchanged, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
 
 `rollback` puts back the last version that worked and starts it. If there's no earlier version, it starts the one that's installed. To go forward again, run `code` and `start` from the newer release.
 

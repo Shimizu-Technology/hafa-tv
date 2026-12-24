@@ -476,69 +476,198 @@ describe('versions', base, () => {
     edit('games/room.mjs', "\nexport * from './later-part.mjs'\n")
     mac.write(join(mac.source, 'games/later-part.mjs'), 'import "../later-shared.mjs"\nexport const later = 1')
     mac.write(join(mac.source, 'later-shared.mjs'), '')
-    edit('games/content.mjs', "\nexport const DEFAULT_SOUND_DIR = path.join(MODULE_DIR, 'sounds')\n")
+    edit('games/content.mjs', "\nexport const DEFAULT_SOUND_DIR = path.join(MODULE_DIR, 'sounds')\nfor (const name of fs.readdirSync(DEFAULT_SOUND_DIR)) fs.readFileSync(path.join(DEFAULT_SOUND_DIR, name))\n")
     mac.write(join(mac.source, 'games/sounds/tick.wav'), 'tick')
     mac.sweep()
     await works(mac, 'code')
     const files = []
     mac.walk(mac.gamesCode, path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 1)))
     const inside = folder => files.filter(name => name.startsWith(folder + '/')).map(name => name.slice(folder.length + 1)).sort()
-    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'lan-tls.mjs', 'later-shared.mjs'])
+    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs'])
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
       assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
     }
     assert.deepEqual(inside('games/deploy'), [gamesJob + '.plist.tmpl'])
     assert.ok(files.includes('games/later-part.mjs'))
-    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name) && name !== 'games/modules/README.md'), [])
+    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), [])
   })
 
-  // Made-up games, in the shape that games/modules/ has: rules, panels, and words in data/.
+  // Made-up games that read their files in every way the real ones do. No import names any of these files.
+  // - modules.mjs lists games/modules/ and reads what each game.json names, and two scripts for the pages
+  // - riddles.mjs reads its files when a game imports it, and goes on without one that isn't there
   function addGames(mac) {
     const put = files => { for (const [name, text] of Object.entries(files)) mac.write(join(mac.source, 'games', name), text) }
     mac.edit('games/server.mjs', text => "import './modules.mjs'\n" + text)
+    const game = files => JSON.stringify({ icon: 'icon.svg', phone: ['phone.js'], tv: ['screen.js'], server: [], ...files })
     put({
       'modules.mjs': `import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 export const MODULES_DIR = join(MODULE_DIR, 'modules')
-export const NOT_INSTALLED = [
-  join(MODULE_DIR, 'samples'),
-  join(MODULE_DIR, 'try'),
-  join(MODULE_DIR, 'recorded'),
-  join(MODULE_DIR, 'fixture-server.mjs')
-]
+export const SAMPLES_DIR = fileURLToPath(new URL('./samples', import.meta.url))
+const page = file => readFileSync(join(MODULE_DIR, 'live', file))
+export const PAGES = [page('tap.js'), page('tap.css')]
 export async function loadModules() {
-  const ids = readdirSync(MODULES_DIR).filter(name => !name.endsWith('.md'))
-  return { rejected: ids.filter(id => !JSON.parse(readFileSync(join(MODULES_DIR, id, 'game.json'))).files.every(file => existsSync(join(MODULES_DIR, id, file)))) }
+  const rejected = []
+  for (const id of readdirSync(MODULES_DIR).filter(name => !name.includes('.'))) {
+    const at = file => join(MODULES_DIR, id, file)
+    const { icon, phone, tv, server } = JSON.parse(readFileSync(at('game.json')))
+    const files = ['rules.mjs', icon, ...phone, ...tv, ...server]
+    const lost = files.filter(file => !existsSync(at(file)))
+    if (lost.length) { rejected.push({ id, lost }); continue }
+    for (const file of files) readFileSync(at(file))
+    await import(pathToFileURL(at('rules.mjs')))
+  }
+  return { modules: [], rejected }
 }
 `,
-      'modules/README.md': 'how to write a game',
-      'modules/boat/game.json': '{ "files": ["phone.js", "data/words.json"] }',
-      'modules/boat/rules.mjs': "import { later } from '../../boat-part.mjs'\nexport const start = later",
-      'modules/boat/rules.test.mjs': 'never installed', 'modules/boat/phone.js': 'var boat',
-      'modules/boat/data/words.json': '["reef"]', 'modules/boat/data/more/words.json': '["net"]', 'modules/boat/data/more/words.test.mjs': 'never installed', 'modules/boat/.DS_Store': '',
-      'modules/kite/game.json': '{ "files": [] }', 'modules/kite/rules.mjs': '',
+      'live/tap.js': 'var tap', 'live/tap.css': '',
+      'riddles/riddles.mjs': `import fs from 'node:fs'
+export const riddles = ['reef', 'sources'].flatMap(name => {
+  try {
+    const file = new URL(name + '.json', import.meta.url)
+    return fs.lstatSync(file).isFile() ? JSON.parse(fs.readFileSync(file, 'utf8')) : []
+  } catch { return [] }
+})
+`,
+      'riddles/reef.json': '["reef"]', 'riddles/sources.json': '[]',
+      'modules/boat/game.json': game({ server: ['data/words.json'] }),
+      'modules/boat/rules.mjs': "import { later } from '../../boat-part.mjs'\nimport '../../riddles/riddles.mjs'\nexport const start = later",
+      'modules/boat/icon.svg': '<svg/>', 'modules/boat/phone.js': 'var boat', 'modules/boat/screen.js': 'var boat',
+      'modules/boat/data/words.json': '["net"]',
+      'modules/kite/game.json': game(), 'modules/kite/rules.mjs': '', 'modules/kite/icon.svg': '<svg/>',
+      'modules/kite/phone.js': '', 'modules/kite/screen.js': '',
       'boat-part.mjs': 'export const later = 1',
-      'samples/sample/rules.mjs': 'never installed', 'samples/sample/game.json': '{}', 'try/tool.mjs': 'never installed',
-      'recorded/digests.json': '{}', 'recorded-late.json': '{}', 'fixture-server.mjs': 'never installed'
+      ...neverInstalled
     })
     mac.sweep()
   }
+  const neverInstalled = Object.fromEntries([
+    'modules/README.md', 'modules/boat/rules.test.mjs', 'modules/boat/data/words.test.mjs', 'modules/boat/.DS_Store', 'riddles/README.md',
+    'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
+    'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
+    'table.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/.gitignore', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
+    'look/sprites/crab.svg', 'look/gallery/tv.html'
+  ].map(name => [name, 'never installed']))
+  const installedFiles = mac => {
+    const files = []
+    mac.walk(mac.gamesCode, path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 1)))
+    return files.sort()
+  }
 
-  test('installs every game folder, however deep, without tests, samples and tools', async t => {
+  test('installs every file the new games read, and no tests, samples or tools', async t => {
+    const mac = await installed(t, 'account', 'folders', 'code')
+    const without = installedFiles(mac)
+    mac.release('two')
+    addGames(mac)
+    await does(mac, 'code', 'start', 'verify')
+    const files = installedFiles(mac)
+    const added = ['modules.mjs', 'live/tap.js', 'live/tap.css', 'riddles/riddles.mjs', 'riddles/reef.json', 'riddles/sources.json', 'boat-part.mjs',
+      ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js', 'data/words.json'].map(name => 'modules/boat/' + name),
+      ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js'].map(name => 'modules/kite/' + name)].map(name => 'games/' + name)
+    assert.deepEqual(files, [...new Set([...without, ...added, 'worked'])].sort())
+    for (const name of Object.keys(neverInstalled)) assert.ok(!files.includes('games/' + name), name)
+    mac.walk(mac.gamesCode, path => {
+      if (path.endsWith('/worked')) return
+      assert.deepEqual(mac.owner(path), { uid: 0, gid: 0 }, path)
+      assert.equal(lstatSync(path).mode & 0o7777, lstatSync(path).isDirectory() ? 0o755 : 0o644, path)
+    })
+    assert.match((await works(mac, 'code')).text, /already installed/)
+  })
+
+  test('a file on the list to leave out is installed once the server reads it, and a games folder may be empty', async t => {
     const mac = await installed(t, 'account', 'folders')
     addGames(mac)
+    for (const id of readdirSync(join(mac.source, 'games/modules'))) {
+      if (!id.includes('.')) rmSync(join(mac.source, 'games/modules', id), { recursive: true })
+    }
+    for (const name of ['riddles', 'boat-part.mjs']) rmSync(join(mac.source, 'games', name), { recursive: true })
+    mac.edit('games/modules.mjs', text => text + "export const LOOK = readFileSync(join(MODULE_DIR, 'look', 'tokens.css'))\n")
+    await does(mac, 'code', 'start', 'verify')
+    assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/modules')), [])
+    assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/look')), ['tokens.css'])
+  })
+
+  test('names a file that is missing or not covered, before it changes anything', async t => {
+    const mac = await installed(t, ...running)
+    const refused = async (change, reason) => {
+      mac.release('two')
+      addGames(mac)
+      change(name => join(mac.source, 'games', name))
+      mac.sweep()
+      const before = mac.picture()
+      const { text } = await fails(mac, 'code', reason)
+      assert.equal(mac.changes, 0, text)
+      same(mac.picture(), before, text)
+    }
+    const lost = name => at => unlinkSync(at(name))
+    await refused(lost('riddles/reef.json'), /games\/riddles\/reef\.json is missing/) // The game itself goes on without it.
+    await refused(lost('riddles/riddles.mjs'), /games\/riddles\/riddles\.mjs is missing/)
+    await refused(lost('live/tap.js'), /games\/live\/tap\.js is missing/)
+    await refused(lost('modules/boat/data/words.json'), /a game is damaged[^]*boat[^]*data\/words\.json/)
+    await refused(lost('modules/kite/game.json'), /games\/modules\/kite\/game\.json is missing/)
+    // Nobody reads these yet. Maybe the server does later, in the middle of a game.
+    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs']) {
+      await refused(at => mac.write(at(name), ''), new RegExp(`games/${name} isn't read when the game server loads`))
+    }
+    await refused(() => mac.edit('games/modules.mjs', text => text + "export const icon = id => readFileSync(join(MODULE_DIR, 'look', id))\n"),
+      /games\/modules\.mjs names games\/look, but nothing there is read/)
+    assert.equal(mac.playing(), 'one')
+  })
+
+  test('verify, start and rollback notice a changed, missing or extra file', async t => {
+    const mac = await installed(t, ...running)
+    const first = installedFiles(mac)
+    mac.release('two')
+    addGames(mac)
+    await does(mac, 'code', 'start', 'verify')
+    const at = (name, dir = mac.gamesCode) => join(dir, 'games', name)
+    const noticed = async (name, change, steps = ['verify', 'start'], dir = mac.gamesCode) => {
+      const old = existsSync(at(name, dir)) ? readFileSync(at(name, dir)) : null
+      change(at(name, dir))
+      mac.sweep()
+      for (const step of steps) {
+        await fails(mac, step, new RegExp(`changed, lost or added since 'code' put it there: \\./games/${name}\\n`))
+        assert.equal(mac.changes, 0)
+      }
+      if (old) mac.write(at(name, dir), old)
+      else unlinkSync(at(name, dir))
+      mac.sweep()
+    }
+    await noticed('riddles/reef.json', path => mac.write(path, '["another"]'))
+    await noticed('riddles/reef.json', unlinkSync)
+    await noticed('art/dog.svg', unlinkSync)
+    await noticed('modules/boat/extra.json', path => mac.write(path, ''))
+    await works(mac, 'verify')
+    await noticed('public/app.js', path => mac.write(path, 'another'), ['rollback'], mac.gamesCode + '.previous')
+    assert.equal(mac.playing(), 'two')
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'one')
+    assert.deepEqual(installedFiles(mac), first, 'the earlier files, and none of the new ones')
+    await works(mac, 'verify')
+  })
+
+  test('a damaged version is installed again, and never takes the place of the good one before it', async t => {
+    const mac = await installed(t, ...running)
+    mac.release('two')
+    addGames(mac)
     await does(mac, 'code', 'start')
-    const files = []
-    mac.walk(join(mac.gamesCode, 'games'), path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 7)))
-    assert.deepEqual(files.filter(name => name.startsWith('modules')).sort(), [
-      'modules.mjs', 'modules/README.md', 'modules/boat/data/more/words.json', 'modules/boat/data/words.json', 'modules/boat/game.json',
-      'modules/boat/phone.js', 'modules/boat/rules.mjs', 'modules/kite/game.json', 'modules/kite/rules.mjs'
-    ])
-    assert.ok(files.includes('boat-part.mjs'), 'what a game imports')
-    assert.deepEqual(files.filter(name => /test|^samples|^try|^recorded|fixture/.test(name)), [])
-    assert.match((await works(mac, 'code')).text, /already installed/)
+    unlinkSync(join(mac.gamesCode, 'games/riddles/reef.json'))
+    assert.doesNotMatch((await works(mac, 'code')).text, /already installed/)
+    await does(mac, 'start', 'verify')
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'one')
+  })
+
+  test('says so when an earlier installer left no list of files', async t => {
+    const mac = await installed(t, ...running)
+    rmSync(join(mac.gamesCode, 'files.sha256'))
+    for (const step of ['verify', 'start']) assert.match((await works(mac, step)).text, /without a list of its files/)
+    assert.doesNotMatch((await works(mac, 'code')).text, /already installed/)
+    assert.doesNotMatch((await works(mac, 'start')).text, /without a list/)
+    assert.match((await works(mac, 'rollback')).text, /without a list/)
+    assert.equal(mac.playing(), 'one')
   })
 
   test('refuses links and broken files in a game folder, and modules the server loads late', async t => {
@@ -549,6 +678,7 @@ export async function loadModules() {
       change(name => join(mac.source, 'games', name))
       mac.sweep()
       await fails(mac, 'code', reason)
+      assert.equal(mac.changes, 0)
       assert.match(readFileSync(join(mac.gamesCode, 'games/server.mjs'), 'utf8'), /one works$/, 'the installed version stays')
     }
     await refused(at => symlinkSync('words.json', at('modules/boat/data/link.json')), /Only root may own or change[^]*link\.json/)
@@ -577,6 +707,7 @@ export async function loadModules() {
       change(mac.source)
       mac.sweep()
       await fails(mac, 'code', reason)
+      assert.equal(mac.changes, 0)
       assert.match(readFileSync(join(mac.gamesCode, 'games/server.mjs'), 'utf8'), /one works$/, 'the installed version stays')
       assert.ok(!existsSync(mac.gamesCode + '.previous'))
     }
@@ -589,6 +720,12 @@ export async function loadModules() {
     await refused(dir => mac.write(join(dir, 'destination.mjs'), readFileSync(join(dir, 'destination.mjs'), 'utf8') + "\nawait import('./' + 'hidden.mjs')"), /hidden\.mjs[^]*doesn't load/)
     await refused(dir => mac.write(join(dir, 'games/packs/broken.json'), '{'), /word pack is damaged/)
     assert.equal(mac.playing(), 'one')
+    // This one is in the release, and only loading the copy finds out that it wasn't copied.
+    mac.release('two')
+    mac.write(join(mac.source, 'hidden.mjs'), '')
+    mac.edit('destination.mjs', text => text + "\nawait import('./' + 'hidden.mjs')")
+    await fails(mac, 'code', /hidden\.mjs[^]*hafa-games\.new doesn't load/)
+    assert.match(readFileSync(join(mac.gamesCode, 'games/server.mjs'), 'utf8'), /one works$/)
   })
 
   test('keeps only a version that has worked, however many broken ones follow', async t => {

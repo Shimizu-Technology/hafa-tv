@@ -305,7 +305,7 @@ step_folders() {
 }
 
 ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still as it should be.
-  local path
+  local path changed
   ids_free
   records has
   members
@@ -315,6 +315,9 @@ ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still 
   [ "$(stat -f '%u %Lp %HT' "$LOG")" = "$GAMES_UID 600 Regular File" ] || die "$LOG is wrong. Run 'folders'."
   [ -d "$1" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
   root_tree "$1"
+  [ -f "$1/$LIST" ] || echo "An earlier installer put $1 there without a list of its files, so they're not compared."
+  changed=$(changed_files "$1")
+  [ -z "$changed" ] || die "These files in $1 were changed, lost or added since 'code' put it there: ${changed//$'\n'/, }"
 }
 
 step_verify() {
@@ -371,65 +374,131 @@ drop() { # Renamed first, so a half-deleted version never keeps its name.
   fi
 }
 
-add() { # FILE. Tests, samples and what's only for trying games out are never installed.
-  case "$1" in *.test.mjs|games/samples/*|games/try/*|games/recorded*|games/fixture-server.mjs) return 0 ;; esac
-  [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1")
+# What a release's games/ folder holds that the game server doesn't need. Anything else in there has to be
+# a file the server reads when it loads, or 'code' stops and names it. What the server reads is always
+# installed, also from a folder on this list.
+left_out() { # FILE
+  case "${1##*/}" in .*|*.md|*.test.mjs) return 0 ;; esac
+  case "$1" in
+    games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
+    games/look/*) ;; # Shared drawings and styles. No game server reads them yet.
+    games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
+    games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/test-browser.mjs|games/test-helpers.mjs) ;;
+    games/live/measure.mjs|games/live/play.mjs|games/live/tv-server.mjs) ;;
+    *) return 1 ;;
+  esac
 }
 
-# Fills FILES with what the server needs: its first file, whatever that imports, and so on. A
-# module that names a folder beside itself (MODULE_DIR) brings everything in it, however deep.
+add() { [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1"); } # FILE
+
+# Fills FILES with what the server needs: the modules it imports, and every file it reads when all of
+# them are loaded. Those can bring more modules, so it goes round until nothing new turns up.
+# FOLDERS gets the folders it lists, because one of them can be empty.
 find_files() {
-  local at=0 file next found path
-  FILES=(games/server.mjs)
-  while [ "$at" -lt "${#FILES[@]}" ]; do
-    file=${FILES[$at]}
-    at=$((at + 1))
-    [ -f "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
-    case "$file" in *.mjs) ;; *) continue ;; esac
-    found=$(sed -nE -e "s/.*(from|import)[ (]*['\"](\.\.?\/[^'\"]+)['\"].*/\2/p" \
-      -e "s/.*MODULE_DIR, '([^']+)'.*/\.\/\1/p" "$RELEASE/$file")
-    while IFS= read -r next; do
-      [ -n "$next" ] || continue
-      path=$(cd "$RELEASE/$(dirname "$file")/$(dirname "$next")" && pwd -P)/${next##*/} || die "$file uses $next, which is missing."
-      [[ $path == "$RELEASE"/* ]] || die "$file uses $next, which is outside the release."
-      if [ -d "$path" ]; then
-        while IFS= read -r path; do
-          [ -z "$path" ] || add "${path#"$RELEASE"/}"
-        done <<< "$(find "$path" -name '.*' -prune -o ! -type d -print)"
-      else
+  local at=0 loaded=0 file how next path found
+  FILES=(games/server.mjs "games/deploy/$JOB.plist.tmpl") FOLDERS=()
+  while [ "$loaded" -lt "${#FILES[@]}" ]; do
+    while [ "$at" -lt "${#FILES[@]}" ]; do
+      file=${FILES[$at]}
+      at=$((at + 1))
+      [ -f "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
+      case "$file" in *.mjs) ;; *) continue ;; esac
+      found=$(sed -nE "s/.*(from|import)[ (]*['\"](\.\.?\/[^'\"]+)['\"].*/\2/p" "$RELEASE/$file")
+      while IFS= read -r next; do
+        [ -n "$next" ] || continue
+        path=$(cd "$RELEASE/$(dirname "$file")/$(dirname "$next")" && pwd -P)/${next##*/} || die "$file uses $next, which is missing."
+        [[ $path == "$RELEASE"/* ]] || die "$file uses $next, which is outside the release."
         add "${path#"$RELEASE"/}"
-      fi
+      done <<< "$found"
+    done
+    loaded=${#FILES[@]}
+    found=$(load_all "$RELEASE" "${FILES[@]}") || die "The game server in $RELEASE doesn't load. Nothing was changed."
+    while read -r how file; do
+      case "$how" in
+        reads) add "$file" ;;
+        lists) FOLDERS+=("$file") ;;
+      esac
     done <<< "$found"
   done
-  add "games/deploy/$JOB.plist.tmpl"
+  all_covered
 }
 
-sums() { (cd "$1" && shasum -a 256 "${FILES[@]}" 2>/dev/null); }
+all_covered() { # Nothing the server may want later, in the middle of a game, is left behind.
+  local file name names all
+  all=$(cd "$RELEASE" && find games ! -type d -print)
+  while IFS= read -r file; do
+    [[ " ${FILES[*]} " == *" $file "* ]] || left_out "$file" ||
+      die "$RELEASE/$file isn't read when the game server loads, and isn't in this installer's list of what to leave out."
+  done <<< "$all"
+  # A module that names something beside itself (MODULE_DIR) has to read it when it loads.
+  for file in "${FILES[@]}"; do
+    case "$file" in *.mjs) ;; *) continue ;; esac
+    names=$(sed -nE "s/.*MODULE_DIR, '([^']+)'.*/\1/p" "$RELEASE/$file")
+    for name in $names; do
+      name=$(dirname "$file")/$name
+      [[ " ${FILES[*]} ${FOLDERS[*]-} " == *" $name"[\ /]* ]] || die "$file names $name, but nothing there is read when the game server loads."
+    done
+  done
+}
+
+# The list of what was installed, with a checksum for each file. It stays beside the files.
+LIST=files.sha256
+release_list() { (cd "$RELEASE" && shasum -a 256 "${FILES[@]/#/./}") | LC_ALL=C sort; }
+changed_files() { # VERSION. Prints what was changed, lost or added since 'code' put it there.
+  [ -f "$1/$LIST" ] || return 0 # From an installer that didn't keep a list.
+  { cat "$1/$LIST"; (cd "$1" && find . -type f ! -path ./worked ! -path "./$LIST" -exec shasum -a 256 {} +); } |
+    LC_ALL=C sort | uniq -u | sed 's/^[0-9a-f]* *//' | LC_ALL=C sort -u
+}
 same_release() {
-  [ -d "$CODE" ] || return 1
-  [ "$(find "$CODE" -type f ! -path "$CODE/worked" | wc -l)" -eq "${#FILES[@]}" ] && [ "$(sums "$CODE")" = "$(sums "$RELEASE")" ]
+  [ -f "$CODE/$LIST" ] && [ "$(release_list)" = "$(cat "$CODE/$LIST")" ] && [ -z "$(changed_files "$CODE")" ]
 }
 
-copy_files() { COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - "${FILES[@]}" | tar -C "$CODE.new" -xf -; }
+copy_files() {
+  COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - "${FILES[@]}" | tar -C "$CODE.new" -xf -
+  [ -z "${FOLDERS[*]-}" ] || (cd "$CODE.new" && mkdir -p "${FOLDERS[@]}")
+  release_list > "$CODE.new/$LIST"
+}
 
 check_code() { # FOLDER. Every module and page in it loads, as the account that runs the server.
-  as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$1" >/dev/null || die "The game server in $1 doesn't load."
+  load_all "$1" >/dev/null || die "The game server in $1 doesn't load."
 }
+load_all() { # FOLDER [FILE...]. Without files, loads every module in the folder.
+  as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$@"
+}
+# Loads the modules and then all that the server loads when it starts. It prints each file that is read
+# ("reads") and each folder that is listed ("lists"), on a line of its own whatever else the modules print.
+# A file that isn't there is an error, also when the server itself would go on without it.
 # The server loads some modules only once it runs, so this doesn't stop at what server.mjs imports.
 # shellcheck disable=SC2016
 LOAD_ALL='
-  import { readdirSync } from "node:fs"
-  const code = process.argv[1], loaded = {}
-  for (const file of readdirSync(code, { recursive: true }).sort()) {
-    if (file.endsWith(".mjs")) loaded[file] = await import(code + "/" + file)
+  import fs from "node:fs"
+  import { syncBuiltinESMExports } from "node:module"
+  import { resolve } from "node:path"
+  import { fileURLToPath } from "node:url"
+  const [code, ...files] = process.argv.slice(1), loaded = {}, missing = new Set()
+  if (!files.length) files.push(...fs.readdirSync(code, { recursive: true }).sort())
+  for (const [name, what] of [["readFileSync", "reads"], ["readdirSync", "lists"], ["lstatSync", "looks at"]]) {
+    const real = fs[name]
+    fs[name] = (path, ...rest) => {
+      const file = resolve(path instanceof URL ? fileURLToPath(path) : String(path))
+      if (file.startsWith(code + "/")) {
+        if (fs.existsSync(file)) console.log("\n" + what + " " + file.slice(code.length + 1))
+        else if (!missing.has(file)) { missing.add(file); console.error(file + " is missing.") }
+      }
+      return real(path, ...rest)
+    }
   }
+  syncBuiltinESMExports()
+  for (const file of files) if (file.endsWith(".mjs")) loaded[file] = await import(code + "/" + file)
   const { DEFAULT_PUBLIC_DIR: publicDir, DEFAULT_SCREEN_DIR: screenDir } = loaded["games/server.mjs"]
   const { art, rejectedPacks } = loaded["games/content.mjs"].loadContent()
   if (rejectedPacks.length) throw Error("a word pack is damaged")
   const games = await loaded["games/modules.mjs"]?.loadModules()
   if (games?.rejected.length) throw Error("a game is damaged: " + JSON.stringify(games.rejected))
-  loaded["games/http.mjs"].loadGuestAssets({ publicDir, art })
-  loaded["games/screen.mjs"].loadTvScreenAssets({ screenDir, art })'
+  loaded["games/http.mjs"].loadGuestAssets({ publicDir, art, modules: games?.modules })
+  loaded["games/screen.mjs"].loadTvScreenAssets({ screenDir, art, modules: games?.modules })
+  loaded["games/party.mjs"].loadPartyAssets({ screenDir, art, modules: games?.modules })
+  if (missing.size) throw Error("files are missing")'
 
 knows_control() { # FOLDER. That version reads HAFA_GAMES_CONTROL, and its launchd template has it.
   local said
@@ -457,11 +526,11 @@ step_code() {
   run chmod -R u=rwX,go=rX "$CODE.new"
   run check_code "$CODE.new"
   # The running server has read its files already, so it doesn't notice the swap.
-  if [ -e "$CODE/worked" ]; then
+  if [ -e "$CODE/worked" ] && [ -z "$(changed_files "$CODE")" ]; then
     drop "$CODE.previous"
     run mv "$CODE" "$CODE.previous"
   else
-    drop "$CODE" # Never seen working, so it isn't worth going back to.
+    drop "$CODE" # Never seen working, or damaged since, so it isn't worth going back to.
   fi
   run mv "$CODE.new" "$CODE"
   echo "Run 'start' to use this version."
