@@ -111,6 +111,8 @@ export function accessChooser({ node, button }, name, { onRole, onRight }) {
 
   return {
     element,
+    // On a small screen the message can cover the switch it's about.
+    show(right) { rowViews.get(right).control.scrollIntoView({ block: 'nearest' }) },
     update({ role, rights = [], onlyOwner = false, saving = new Set() }) {
       for (const [value, control] of roleButtons) {
         control.setAttribute('aria-pressed', String(value === role))
@@ -205,6 +207,7 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
     unsure = null
     say('Saving…')
     render()
+    chooser.show(right === earlierTv ? 'tv' : right)
     try {
       await api('/api/devices/right', { id: person.id, right, on })
       person = { ...person, rights: withRight(person.rights, right, on) }

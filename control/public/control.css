@@ -146,6 +146,7 @@ dialog::backdrop { background: #1020189c; }
 .access-roles button:disabled { cursor: default; }
 .access-switches { display: grid; }
 .access-switch {
+  scroll-margin: 70px 0 96px;
   display: grid; grid-template-columns: minmax(0, 1fr) auto 50px; align-items: center; gap: 4px 10px;
   width: 100%; padding: 14px 0; text-align: left;
   border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
