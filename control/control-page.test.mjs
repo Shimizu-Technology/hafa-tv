@@ -436,7 +436,28 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   assert.equal(asked, 4)
   assert.match(p.main.textContent, /isn’t signed in here/)
 
+  // A slow first check doesn't use up the second one, and a tap meanwhile still gets an answer.
+  const slow = Promise.withResolvers()
+  let turns = 0
+  p = page('/devices', path => {
+    if (path === '/api/devices') return overview()
+    return ++turns === 2 ? slow.promise : turns < 3 ? { state: 'signed-out' } : owner
+  })
+  await settle()
+  await p.pass(9000)
+  p.button('Check again').fire('click')
+  assert.equal(turns, 2)
+  slow.resolve({ state: 'signed-out' })
+  await settle()
+  assert.match(p.main.textContent, /isn’t signed in here/)
+  await p.pass(4000)
+  await settle()
+  assert.equal(heading(p), 'Devices')
+
   // Coming back to the page looks again.
+  state = 'signed-out'
+  p = open()
+  await settle()
   state = 'active'
   p.event('visibilitychange')
   await settle()

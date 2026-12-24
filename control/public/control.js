@@ -210,7 +210,9 @@ function signedOut(generation) {
     node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
     node('p', 'Already joined on this device?'), again, line)
   let checking = false
-  async function check(tapped = false) {
+  let tapped = false
+  async function check(byHand = false) {
+    tapped ||= byHand // A tap during a check still gets its answer.
     if (checking) return
     checking = true
     try {
@@ -224,13 +226,13 @@ function signedOut(generation) {
     } catch (error) {
       if (tapped && generation === screenGeneration) setStatus(line, error)
     } finally {
-      checking = false
+      checking = tapped = false
     }
   }
   recheckSignIn = () => void check()
-  poll = setTimeout(() => {
-    void check()
-    poll = setTimeout(() => void check(), 4000)
+  poll = setTimeout(async () => {
+    await check()
+    if (generation === screenGeneration) poll = setTimeout(() => void check(), 4000)
   }, 1000)
 }
 
