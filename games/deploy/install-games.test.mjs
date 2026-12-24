@@ -734,7 +734,8 @@ console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${l
     // Every file is right here, but root isn't the only one who decides what's in it.
     for (const change of [
       dir => symlinkSync('/etc/hosts', join(dir, 'games/link')),
-      dir => mac.owners.set(mac.key(join(dir, 'games/art')), { uid: 501, gid: 0 })
+      dir => mac.owners.set(mac.key(join(dir, 'games/art')), { uid: 501, gid: 0 }),
+      dir => mac.acls.set(mac.key(join(dir, 'games/art')), ['0: user:guest allow add_file'])
     ]) {
       const { restore, remove } = mac.save()
       change(mac.gamesCode)
