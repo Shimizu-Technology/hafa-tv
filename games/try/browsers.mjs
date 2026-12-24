@@ -62,8 +62,8 @@ function watchPage() {
           try { data = JSON.parse(event.data) } catch { /* only counted */ }
           if (this.readyState === 2) return
           if (type === 'connection') log.connection = event.data
-          if (type === 'scene') log.live = { stage: data.r, scene: data.s, frame: data.f }
-          if (type === 'frame') log.live.frame = data.f
+          if (type === 'scene') log.live = { stage: data.r, step: data.t, scene: data.s, frame: data.f }
+          if (type === 'frame') Object.assign(log.live, { step: data.t, frame: data.f })
           log.events.push({ at: now(), stream, type, stage: data?.stageNumber ?? data?.r ?? null, step: data?.t ?? null })
           if (log.events.length > 20_000) log.events.splice(0, 10_000)
         })
@@ -129,7 +129,7 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
   context.setDefaultTimeout(20_000)
   await context.addInitScript(watchPage)
   const screen = {
-    name, relay, context, width, height, phone, webkit, page: null, errors: [], answers: {},
+    name, relay, context, width, height, phone, webkit, page: null, errors: [], answers: {}, steeredAt: 0,
     async open(address = url) {
       const page = await context.newPage()
       page.on('pageerror', error => screen.errors.push(String(error.message ?? error)))
@@ -140,7 +140,9 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
         if (message.type() === 'error' && !/^(Failed to load resource|WebSocket)|^[^\n]*net::ERR/.test(message.text())) screen.errors.push(message.text())
       })
       page.on('response', response => {
-        if (response.request().method() !== 'POST' || !response.url().endsWith('/api/do')) return
+        if (response.request().method() !== 'POST') return
+        if (response.url().endsWith('/api/input') && response.ok()) screen.steeredAt = Date.now() // A thumb that counted.
+        if (!response.url().endsWith('/api/do')) return
         const answer = String(response.status())
         screen.answers[answer] = (screen.answers[answer] ?? 0) + 1
       })

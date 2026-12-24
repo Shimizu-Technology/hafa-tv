@@ -6,6 +6,10 @@
 //   { field: 'by' }                                      a name in a view that nobody should have yet
 // `tv: true` means the TV may have it (a picture everyone looks at). When the list no longer holds a secret,
 // it has been shown.
+//
+// Two things look like a secret and aren't. The room talks around every game (the list of games has a "title",
+// a player is "playing"), so a field or one ordinary word only counts in the game's own part. And a question
+// may have one word of its answer in it, so a single word of several is listed for a person to look at.
 
 const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -31,26 +35,67 @@ function pieceForms(text) {
   return [only.slice(0, half), only.slice(half)].map(part => ({ how: `the piece "${part}"`, test: word(part) }))
 }
 
-function look(forms, text, lower) {
-  return forms.find(({ test, exact }) => (exact ? text.includes(exact) : test.test(lower)))?.how ?? null
+const fits = (text, lower) => ({ test, exact }) => (exact ? text.includes(exact) : test.test(lower))
+const look = (forms, text, lower) => forms.find(fits(text, lower))?.how ?? null
+const isPhrase = text => /[\p{L}\p{N}][^\p{L}\p{N}]+[\p{L}\p{N}]/u.test(text)
+
+// One message in two parts: `own` is what the game itself says, `rest` what the room says around it.
+function twoParts(value) {
+  const isObject = value !== null && typeof value === 'object'
+  if (isObject && Object.hasOwn(value, 'panel')) {
+    const { panel, ...rest } = value
+    return { own: JSON.stringify(panel), rest: JSON.stringify(rest) }
+  }
+  // The control page's state and what a stream says about itself. The two older games have no panel: all theirs.
+  if (isObject && (value.games || value.connection || value.code)) return { own: '', rest: JSON.stringify(value) }
+  return { own: JSON.stringify(value), rest: '' }
 }
 
-// `during` is what was sent while this was a secret.
-export function findSecret(secret, during) {
+export const readView = view => [twoParts(view)]
+// The lines around a message: headers, an event's name, and the length of a chunk, which may well be "dad".
+const AROUND = /^(HTTP\/1\.1 .*|[\w-]+: .*|[\da-f]*)\r?$/i
+export const readBytes = text => text.split('\n').map(line => {
+  const json = line.startsWith('data: ') ? line.slice(6) : line
+  if (json === line && AROUND.test(line)) return { own: '', rest: line }
+  try { return twoParts(JSON.parse(json)) } catch { return { own: line, rest: '' } }
+})
+
+// `sent` is what was sent while this was a secret, from readView or readBytes. `others` are all the secrets there
+// were: "a robot" isn't given away by "a robot learning to hula", which has its own turn to be looked for.
+export function findSecret(secret, sent, others = []) {
   if (secret.field !== undefined) {
-    return new RegExp(`\\\\?"${escape(secret.field)}\\\\?"\\s*:`).test(during) ? `the field "${secret.field}"` : null
+    const field = new RegExp(`\\\\?"${escape(secret.field)}\\\\?"\\s*:`)
+    return sent.some(({ own }) => field.test(own)) ? `the field "${secret.field}"` : null
   }
-  const lower = during.toLowerCase()
-  const found = look([...wholeForms(secret.text), ...pieceForms(secret.text)], during, lower)
-  if (found) return found
-  // Spelled out, letter by letter or in parts: {"a":"coco","b":"nut"}. Only values, one message at a time.
+  const whole = wholeForms(secret.text)
+  const pieces = pieceForms(secret.text)
   const bare = letters(secret.text)
-  if (bare.length >= 6) {
-    for (const line of during.split('\n')) {
+  const longer = [...others].filter(other => other.toLowerCase() !== secret.text.toLowerCase() && word(secret.text).test(other.toLowerCase()))
+  for (const { own: all, rest } of sent) {
+    const own = longer.reduce((text, other) => text.replace(new RegExp(escape(other), 'giu'), ''), all)
+    const lower = own.toLowerCase()
+    const found = look(whole, own, lower) ?? look(isPhrase(secret.text) ? whole : whole.slice(1), rest, rest.toLowerCase())
+    if (found) return found
+    if (pieces.length > 1 && pieces.every(fits(own, lower))) return 'in pieces'
+    const drawing = pieces.length > 0 && look(pieces, own, (lower.match(/[\w/-]+\.svg/g) ?? []).join(' '))
+    if (drawing) return `${drawing} as a picture's name`
+    // Spelled out, letter by letter or in parts: {"a":"coco","b":"nut"}. Only values, one message at a time.
+    for (const part of bare.length >= 6 ? [own, rest] : []) {
       // Every string, also the names, or a name's last quote would look like the start of the next one.
-      const values = [...line.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)].filter(([, , name]) => !name).map(([, value]) => value)
+      const values = [...part.matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g)].filter(([, , name]) => !name).map(([, value]) => value)
       if (letters(values.join('')).includes(bare)) return 'spelled out in parts'
     }
+  }
+  return null
+}
+
+// One word of a longer secret, in the game's own part. It may be the question's own word, so it's for a person.
+export function findPiece(secret, sent) {
+  if (secret.text === undefined) return null
+  const pieces = pieceForms(secret.text)
+  for (const { own } of sent) {
+    const found = look(pieces, own, own.toLowerCase())
+    if (found) return found
   }
   return null
 }
@@ -116,7 +161,7 @@ export function findInFile(texts, path, bytes) {
     .map(secret => ({ secret, how: look(wholeForms(secret), text, lower) }))
   const hits = there.filter(({ how }) => how !== null)
   const all = hits.length > 1 && hits.length === there.length
-  const proof = ({ secret, how }) => all || how !== 'whole' || /[\p{L}\p{N}][^\p{L}\p{N}]+[\p{L}\p{N}]/u.test(secret)
+  const proof = ({ secret, how }) => all || how !== 'whole' || isPhrase(secret)
   return { found: hits.filter(proof).map(({ secret }) => secret), words: hits.filter(hit => !proof(hit)).map(({ secret }) => secret) }
 }
 

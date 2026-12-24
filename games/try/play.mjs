@@ -29,7 +29,8 @@ import { CAST, TYPES, loadBot, makePerson, stepOf } from './bots.mjs'
 import { NoPlaywright, makeHand, openBrowser, openScreen, pressAnything } from './browsers.mjs'
 import { hasFfmpeg, sheet, startFilm } from './film.mjs'
 import { startRelay } from './relay.mjs'
-import { findInFile, findSecret, mayKnow, takeOutFiles, watchSecrets } from './secrets.mjs'
+import { withPhotos } from './photos.mjs'
+import { findInFile, findPiece, findSecret, mayKnow, readBytes, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { TV_ADDRESS, pause, startServer, until } from './server.mjs'
 import { TROUBLES } from './trouble.mjs'
 
@@ -47,9 +48,18 @@ function spread(list) {
   return { count: sorted.length, half: at(0.5), nearlyAll: at(0.95), most: round(sorted.at(-1)) }
 }
 
-export async function gameList() {
-  const { modules, rejected } = await loadModules([MODULES_DIR, SAMPLES_DIR])
+export async function gameList(dirs = [MODULES_DIR, SAMPLES_DIR]) {
+  const { modules, rejected } = await loadModules(dirs)
   return { modules, rejected, ids: ['match', 'draw', ...modules.map(({ manifest }) => manifest.id)] }
+}
+
+// Where a thumb goes down and where it goes then. On a sliding pad the place counts, so it lands where it wants
+// to be, and games/live/phone.js stretches the way by 1.15. On any other pad the middle is where it lands.
+export function thumbOnPad(box, wish, slide) {
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  if (!slide) return [[x, y], [x + wish.x * 60, y + (wish.y ?? 0) * 60]]
+  const at = [x + Math.max(-1, Math.min(1, wish.x)) * (box.width / 2 / 1.15), y]
+  return [at, at]
 }
 
 // One game from an empty room to End game. `closers` gets everything that must be stopped, in order.
@@ -57,7 +67,9 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   const { players, seconds, folder = null, trouble = null, browsers } = options
   const random = mulberry32(options.seed * 7_919)
   const bot = await loadBot(gameId)
-  const { modules, rejected } = await gameList()
+  const { dirs, close } = await withPhotos([MODULES_DIR, SAMPLES_DIR])
+  closers.push(close)
+  const { modules, rejected } = await gameList(dirs)
   const module = modules.find(({ manifest }) => manifest.id === gameId) ?? null
   if (!module && !TITLES[gameId]) {
     const why = rejected.find(({ id }) => id === gameId)
@@ -90,7 +102,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   }
 
   const server = await startServer({
-    moduleDirs: [MODULES_DIR, SAMPLES_DIR],
+    moduleDirs: dirs,
     random: mulberry32(options.seed * 104_729),
     onChange({ before, after, command, result }) {
       if (after.game !== before.game || after.status !== before.status) watch.see(after.status === 'playing' ? gameState(after) : null)
@@ -288,6 +300,13 @@ export async function playGame(gameId, options, closers, say = () => {}) {
       const view = phone.view()
       const free = !phone.busy && phone.seat() && view.panel && person.looking(Date.now() - startedAt)
       try {
+        // Between the rounds some live games have a button, like "I'm ready".
+        const choice = free && bot.choose?.({ view: view.panel, state: gameState(room.getState()), id: phone.id, me: person, seats: room.getState().players })
+        if (choice) {
+          await bot.press(hand, ...choice, view.panel)
+          await until(() => !isOn() || room.getState().stageNumber !== view.stageNumber || commands.some(({ who, stage }) => who === phone.id && stage === view.stageNumber), 'an answer', 2_500).catch(() => {})
+          continue
+        }
         const pad = hand.page.locator('.live-pad').first()
         const box = free && await pad.count() > 0 ? await pad.boundingBox() : null
         const wish = box && picture.stage === view.stageNumber
@@ -297,12 +316,13 @@ export async function playGame(gameId, options, closers, say = () => {}) {
           : null
         const { mouse } = hand.page
         if (wish) {
-          const middle = [box.x + box.width / 2, box.y + box.height / 2]
-          if (!held && !bot.slide) await mouse.move(...middle)
-          const reach = bot.slide ? [box.width / 2, 0] : [60, 60]
-          if (!held) await mouse.down()
+          const [first, to] = thumbOnPad(box, wish, bot.slide)
+          if (!held) {
+            await mouse.move(...first)
+            await mouse.down()
+          }
           held = true
-          await mouse.move(middle[0] + wish.x * reach[0], middle[1] + (wish.y ?? 0) * reach[1])
+          await mouse.move(...to)
         } else if (held) {
           await mouse.up()
           held = false
@@ -315,7 +335,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   }
 
   // What everybody sees on the TV of a live round.
-  let picture = { stage: null, scene: null, frame: null }
+  let picture = { stage: null, step: null, scene: null, frame: null }
   async function watchTv() {
     while (isOn()) {
       picture = await tv.page.evaluate(() => window.__try.live).catch(() => picture)
@@ -345,11 +365,17 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   }, 100)
   closers.push(() => clearInterval(beat))
 
-  const play = module?.manifest.kind === 'live' ? steer : live
+  const isLive = module?.manifest.kind === 'live'
+  const play = isLive ? steer : live
   const lives = phones.map(play)
-  const stock = Promise.all([takeStock(), module?.manifest.kind === 'live' ? watchTv() : null])
+  const stock = Promise.all([takeStock(), isLive ? watchTv() : null])
   const context = {
-    room, server, tv, phones, check, say, isOn, film, commands, stages,
+    room, server, tv, phones, check, say, isOn, film, commands, stages, isLive,
+    // Grows as long as the game goes on. A live round is one long stage, so there the steps on the TV count too.
+    progress: () => room.getState().stageNumber * 1e6 + (picture.stage === room.getState().stageNumber ? picture.step : 0),
+    // Has this phone done anything that counted since then?
+    didSince: (phone, since) => phone.steeredAt >= since || commands.some(({ who, ok, at, type }) =>
+      who === phone.id && ok && at >= since && !['connect', 'disconnect'].includes(type)),
     async join() {
       const phone = await sitDown(phones.length)
       lives.push(play(phone))
@@ -358,7 +384,9 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     // What this player would do now if they were right, or null.
     turnOf(phone) {
       const view = phone.view()
-      if (view.status !== 'playing' || (Object.hasOwn(view, 'panel') && view.panel === null) || !bot.choose) return null
+      if (view.status !== 'playing' || (Object.hasOwn(view, 'panel') && view.panel === null)) return null
+      if (isLive) return picture.stage === view.stageNumber ? { stage: view.stageNumber } : null // A round to steer in.
+      if (!bot.choose) return null
       const me = { ...phone.person, knows: () => true }
       const choice = bot.choose({ view: view.panel ?? view, state: gameState(room.getState()), id: phone.id, me, seats: room.getState().players })
       if (!choice) return null
@@ -399,18 +427,22 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   const leaks = new Set()
   const sentBy = new Map(screens.map(screen => [screen.name, screen.relay.chunks]))
   const ownFiles = new Map([...module?.files.phone ?? [], ...module?.files.tv ?? []].map(([path, { bytes }]) => [path, bytes]))
+  const pieces = new Set()
   const { files, rest } = takeOutFiles([...sentBy.values()].flat().sort((a, b) => a.at - b.at), ownFiles)
+  const texts = watch.done.flatMap(({ secret }) => secret.text ?? [])
   for (const { secret, from, to } of watch.done) {
     for (const screen of screens) {
       if (mayKnow(secret, screen === tv ? 'tv' : screen.id)) continue
       const chunks = sentBy.get(screen.name)
       const during = chunks.slice(from.get(screen.name) ?? 0, to.get(screen.name))
-      const found = findSecret(secret, during.map(chunk => (rest.get(chunk) ?? chunk.bytes).toString('utf8')).join(''))
+      const sent = readBytes(during.map(chunk => (rest.get(chunk) ?? chunk.bytes).toString('utf8')).join(''))
+      const found = findSecret(secret, sent, new Set(texts))
       if (found) leaks.add(`${screen.name} was sent ${found}${secret.text ? ` of "${secret.text}"` : ''}`)
+      const piece = findPiece(secret, sent)
+      if (piece) pieces.add(`${piece} of "${secret.text}"`)
     }
   }
   const wordsInFiles = {}
-  const texts = watch.done.flatMap(({ secret }) => secret.text ?? [])
   for (const [path, bytes] of files) {
     const { found, words } = findInFile(texts, path, bytes)
     if (found.length > 0) leaks.add(`${path}, which everybody gets, has "${found.slice(0, 3).join('", "')}" in it`)
@@ -440,7 +472,9 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     standings,
     checks,
     stagesMs: Object.fromEntries([...kinds].map(([label, list]) => [label, spread(list)])),
-    ...(Object.keys(wordsInFiles).length > 0 ? { wordsInFiles } : {}), // Ordinary words, no failure: look at them yourself.
+    // Ordinary words, no failure: look at them yourself.
+    ...(Object.keys(wordsInFiles).length > 0 ? { wordsInFiles } : {}),
+    ...(pieces.size > 0 ? { piecesSent: [...pieces] } : {}),
     refused: commands.filter(({ ok }) => !ok).reduce((all, { type, action, code: why }) => {
       const key = `${action ?? type}: ${why}`
       return { ...all, [key]: (all[key] ?? 0) + 1 }

@@ -21,7 +21,8 @@ import { createRoom, shownScore } from '../room.mjs'
 import { shuffle } from '../packs.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
 import { CAST, anyAction, loadBot, makePerson, stepOf } from './bots.mjs'
-import { findSecret, mayKnow } from './secrets.mjs'
+import { withPhotos } from './photos.mjs'
+import { findSecret, keyOf, mayKnow, readView } from './secrets.mjs'
 
 const LONGEST_MS = 60 * 60_000
 const MOST_STEPS = 50_000
@@ -33,7 +34,9 @@ const KINDS = ['same', 'mixed', 'same', 'trouble', 'mixed', 'same', 'idle', 'mix
 export const kindOf = seed => KINDS[seed % KINDS.length]
 
 export async function loadGame(id) {
-  const { modules, rejected } = await loadModules([MODULES_DIR, SAMPLES_DIR])
+  const { dirs, close } = await withPhotos([MODULES_DIR, SAMPLES_DIR])
+  const { modules, rejected } = await loadModules(dirs)
+  close()
   const module = modules.find(({ manifest }) => manifest.id === id) ?? null
   const why = rejected.find(other => other.id === id)?.reason
   if (!module && !['match', 'draw'].includes(id)) throw new Error(why ? `${id} doesn't load: ${why}` : `There is no game "${id}"`)
@@ -83,7 +86,12 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     return panel === null ? person.thinkMs() : person.paceMs(bot.pace, stepOf(bot, panel))
   }
 
-  const secretsNow = () => (state().status === 'playing' ? bot.secrets?.(inner()) ?? [] : [])
+  const texts = new Set() // Every secret there was so far.
+  function secretsNow() {
+    const secrets = state().status === 'playing' ? bot.secrets?.(inner()) ?? [] : []
+    for (const { text } of secrets) if (text !== undefined) texts.add(text)
+    return secrets
+  }
 
   // After every change: who needs a moment to think, and was anything sent that shouldn't have been?
   function lookAround() {
@@ -92,10 +100,10 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     const secrets = secretsNow()
     const scan = (who, view) => {
       if (secrets.length === 0) return
-      const text = JSON.stringify(view)
+      const sent = readView(view)
       for (const secret of secrets) {
         if (mayKnow(secret, who === 'control' ? 'tv' : who)) continue
-        const found = findSecret(secret, text)
+        const found = findSecret(secret, sent, texts)
         if (found) problems.add(`${/^p\d/.test(who) ? 'a phone' : `the ${who}`} was sent ${found} before the reveal`)
       }
     }
@@ -141,7 +149,11 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
         const due = bot.points?.(inner()) ?? null
         if (due && text(due) !== text(change)) problems.add(`points don't add up: this round should give ${text(due)} and gave ${text(change)}`)
       }
-      if (Object.keys(change).length > 0 && wasSecret.length > 0 && secretsNow().length > 0 && after.stageNumber === before.stageNumber) {
+      // Somebody's answer got points while the secrets stayed the same. The clock, or somebody who leaves, may
+      // settle an older word.
+      const answered = command.tokenHash && !['connect', 'disconnect', 'leave'].includes(command.type)
+      const same = answered && String(wasSecret.map(keyOf)) === String(secretsNow().map(keyOf))
+      if (Object.keys(change).length > 0 && wasSecret.length > 0 && same && after.stageNumber === before.stageNumber) {
         problems.add('the scores changed before the reveal, which gives the answer away')
       }
     }
@@ -166,8 +178,9 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     let shown = 0
     let outcome = null
     const scan = json => {
+      const sent = readView(JSON.parse(json))
       for (const secret of secretsNow()) {
-        const found = secret.tv ? null : findSecret(secret, json)
+        const found = secret.tv ? null : findSecret(secret, sent)
         if (found) problems.add(`the TV was sent ${found} in a frame before the reveal`)
       }
     }
