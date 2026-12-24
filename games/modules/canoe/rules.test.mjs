@@ -476,6 +476,49 @@ test('the last line says why: from behind, neck and neck, every race, by a littl
   assert.deepEqual(await end([[1, 2, 4, 3], [1, 3, 2, 4], [2, 1, 3, 4]]), { text: 'Won by just 3 points!', ids: ['p1'] })
 })
 
+test('nobody is left: the game ends with a kind line for the races so far', async () => {
+  // In the race after `list`, `leaves` goes home and then every other phone goes off.
+  const cut = async (list, { players = 3, leaves = null } = {}) => {
+    const t = await table({ players })
+    t.waitForDeadline()
+    for (const places of list) {
+      const { stageNumber, lastNow } = t.room.getState()
+      assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { places, close: false } }, lastNow).ok)
+      t.waitForDeadline()
+    }
+    assert.equal(t.tv().step, 'race')
+    const scores = t.scores()
+    if (leaves) {
+      t.leave(leaves)
+      assert.equal(t.view().stage, 'playing', 'the others race on')
+      delete scores[leaves]
+    }
+    for (const id of t.players()) t.lock(id)
+    t.wait(10_000)
+    t.wait(30_000)
+    const { stage, endReason, moment, standings } = t.view()
+    assert.deepEqual([stage, endReason], ['results', 'too-few-players'])
+    assert.deepEqual(Object.fromEntries(standings.map(({ id, score }) => [id, score])), scores)
+    return moment
+  }
+  // The first race never came to its end: no points, and nothing to say.
+  assert.equal(await cut([]), null)
+  assert.equal(await cut([], { leaves: 'p1' }), null)
+  assert.deepEqual(await cut([[2, 1, 3]]), { text: 'First over the line!', ids: ['p2'] })
+  assert.deepEqual(await cut([[2, 1, 3]], { leaves: 'p3' }), { text: 'First over the line!', ids: ['p2'] })
+  // Whoever was first has left, so nobody here was first over the line.
+  assert.deepEqual(await cut([[2, 1, 3]], { leaves: 'p2' }), { text: 'The fastest canoe on the water', ids: ['p1'] })
+  assert.deepEqual(await cut([[1, 2, 3], [1, 3, 2]], { leaves: 'p3' }), { text: 'Won every race!', ids: ['p1'] })
+  assert.deepEqual(await cut([[1, 2], [2, 1]], { players: 2 }), { text: 'Neck and neck!', ids: ['p1', 'p2'] })
+  assert.deepEqual(await cut([[1, 2, 3]], { players: 1 }), { text: 'First over the line!', ids: ['p1'] })
+  assert.deepEqual(await cut([[1, 2, 3], [2, 1, 3]], { players: 1 }), { text: 'Won 1 of 2 races!', ids: ['p1'] })
+
+  const t = await table({ players: 2 })
+  t.leave('p1')
+  t.leave('p2')
+  assert.notEqual(t.view().stage, 'playing')
+})
+
 test('after the first race whoever has the most points starts at the back', () => {
   const totals = { a: 8, b: 1, c: 5 }
   assert.deepEqual(open(['a', 'b', 'c'], { totals }).world.canoes.map(({ d }) => d), [-60, -60, -60])

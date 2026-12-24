@@ -69,26 +69,26 @@ function places(state, { places: order, close }, now) {
 }
 
 const next = (state, seats) => (isLast(state)
-  ? { state: { ...state, step: 'over', moment: momentOf(state, seats), dueAt: null }, window: true }
+  ? { state: { ...state, step: 'over', moment: momentOf(state, seats, state.races), dueAt: null }, window: true }
   : race(state, seats))
 
-// One line that says why the winner won. `before` is how things stood before the last race.
-function momentOf({ totals, wins, before, alone, races }, seats) {
+// One line that says why the winner won, for the races there were. `before` is how things stood before the last one.
+function momentOf({ totals, wins, before, alone, races }, seats, raced) {
   const here = seats.map(({ id }) => id)
   const top = list => Math.max(...here.map(id => list[id] ?? 0))
   const most = top(totals)
   if (here.length === 0 || most === 0) return null
   if (alone) {
     const won = wins[here[0]] ?? 0
-    if (races === 1) return { text: won ? 'First over the line!' : 'Over the line!' }
-    return { text: won === 0 ? 'Next time you catch them!' : `Won ${won === races ? 'every race' : `${won} of ${races} races`}!` }
+    if (raced === 1) return { text: won ? 'First over the line!' : 'Over the line!' }
+    return { text: won === 0 ? 'Next time you catch them!' : `Won ${won === raced ? 'every race' : `${won} of ${raced} races`}!` }
   }
   const winners = here.filter(id => totals[id] === most)
-  if (winners.length > 1) return { text: 'Neck and neck to the end!' }
+  if (winners.length > 1) return { text: raced < races ? 'Neck and neck!' : 'Neck and neck to the end!' }
   const [winner] = winners
-  if (races === 1) return { text: 'First over the line!' }
+  if (raced === 1 && wins[winner]) return { text: 'First over the line!' }
   if (before && (before[winner] ?? 0) < top(before)) return { text: 'Came from behind in the last race!' }
-  if (wins[winner] === races) return { text: 'Won every race!' }
+  if (wins[winner] === raced) return { text: 'Won every race!' }
   const lead = most - Math.max(0, ...here.filter(id => id !== winner).map(id => totals[id] ?? 0))
   if (lead <= 3) return { text: `Won by just ${lead} ${lead === 1 ? 'point' : 'points'}!` }
   return { text: 'The fastest canoe on the water' }
@@ -113,7 +113,12 @@ export function seat(state, { seats }) {
 
 export const skip = (state, { seats }) => (state.step === 'ready' ? race(state, seats) : next(state, seats))
 
-export const finished = state => (state.step === 'over' ? { moment: state.moment } : null)
+// `early`: nobody is left to play. Then it says how the races so far went. One that was cut short gave no points.
+export function finished(state, { seats, early }) {
+  if (state.step === 'over') return { moment: state.moment }
+  const moment = early ? momentOf(state, seats, state.step === 'places' ? state.race : state.race - 1) : null
+  return moment && { moment }
+}
 
 function pill(state) {
   if (state.step === 'ready' || state.races === 1) return ''
