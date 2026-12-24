@@ -217,7 +217,7 @@
   var ctx, view, g, stage, cover, wordsEl, clockEl, shoutEl
   var files, faces, avatars, beach, things, shadow, sprites, tags, names, spritesKey, pops, touchTag, touchWords
   var boat, boatKey, seats, sums
-  var clock, startedAt, wobbles, spots, flying, sparks, giantSeen, starsSeen, coverKey, timers, demo
+  var clock, startedAt, wobbles, spots, hinted, flying, sparks, giantSeen, starsSeen, coverKey, timers, demo
 
   function mount(to, tools) {
     ctx = tools
@@ -350,6 +350,7 @@
     startedAt = 0
     wobbles = [] // When each basket last caught something.
     spots = [] // Where each one is on the screen.
+    hinted = [] // And whether it says to touch the phone.
     flying = []
     sparks = []
     seats = []
@@ -624,7 +625,7 @@
     }
   }
 
-  // One at a time for each basket, and above a neighbor's when they'd cover each other.
+  // One at a time for each basket, and above a neighbor's, or above a neighbor's hint, when they'd cover each other.
   function spark(who, text, now) {
     if (EXTRAS < 2 && text !== 'Ouch!') return
     var row = 0
@@ -633,6 +634,7 @@
       if (sparks[i].who === who) sparks.splice(i, 1)
       else if (now - sparks[i].at < 800 && Math.abs(spots[sparks[i].who] - spots[who]) < 180) row = Math.max(row, (sparks[i].row + 1) % 3)
     }
+    for (var n = 0; n < spots.length; n++) if (hinted[n] && Math.abs(spots[n] - spots[who]) < 180) row = 2
     if (sparks.length >= 8) sparks.shift()
     sparks.push({ text: text, who: who, row: row, at: now })
   }
@@ -750,6 +752,7 @@
     var lines = [[], [], [], []]
     for (var i = 0; i < view.baskets.length; i++) {
       var state = baskets[i * 3 + 1]
+      hinted[i] = !naming && (state & 18) === 16
       if (state & 2 || (!naming && !(state & 16))) continue
       var half = naming ? names[i].half : TOUCH_WIDE / 2
       var x = Math.max(half + 4, Math.min(956 - half, spots[i]))
