@@ -815,6 +815,7 @@ test('a change that fails after its question was closed is still said', async ()
   }, new Map(), { repeats: true })
   await settled()
   down = true
+  p.buttonByKey('person:tablet').fire('click')
   p.buttonByKey('remove:tablet').fire('click')
   p.dialog.querySelector('form').fire('submit')
   await settled()
@@ -9796,15 +9797,15 @@ test('Show more still reaches every skipped photo after more than a page of new 
 })
 
 // Devices with people who really change, like on the server.
-function peoplePage({ people = [owner, tablet], path = '/devices', onRequest, storage } = {}) {
+function peoplePage({ people = [owner, tablet], path = '/devices', onRequest, storage, env } = {}) {
   let devices = structuredClone(people)
   const f = {
     get devices() { return devices },
     set(id, patch) { devices = devices.map(device => device.id === id ? { ...device, ...patch } : device) },
     remove(id) { devices = devices.filter(device => device.id !== id) }
   }
-  f.p = page(path, async (reqPath, data) => {
-    const override = await onRequest?.(reqPath, data, f)
+  f.p = page(path, async (reqPath, data, number) => {
+    const override = await onRequest?.(reqPath, data, f, number)
     if (override !== undefined) return override
     if (reqPath === '/api/session') return owner
     if (reqPath === '/api/devices') return overview({ devices: structuredClone(devices) })
@@ -9815,7 +9816,7 @@ function peoplePage({ people = [owner, tablet], path = '/devices', onRequest, st
     if (reqPath === '/api/devices/role') { f.set(data.id, { role: data.role }); return { status: 204 } }
     if (reqPath === '/api/devices/remove') { f.remove(data.id); return { status: 204 } }
     assert.fail(reqPath)
-  }, storage)
+  }, storage, env)
   f.right = right => f.p.buttonByKey('person:right:' + right)
   f.state = right => f.right(right).getAttribute('aria-checked')
   f.said = () => f.p.main.querySelectorAll('p').find(line => line.className === 'access-status').textContent
@@ -9933,9 +9934,128 @@ test('a switch whose answer got lost says whether it was saved once the server a
     assert.match(f.said(), /Checking whether that was saved/)
     cut = false
     for (let i = 0; i < 8 && /Checking/.test(f.said()); i++) await f.p.pass(1000)
-    assert.equal(f.said(), arrives ? 'Saved. Test tablet can now start games.' : 'That wasn’t saved. Try again.')
+    assert.equal(f.said(), arrives ? 'Saved. Test tablet can now start games.' : '“Start games” wasn’t saved. Try again.')
     assert.equal(f.state('games'), String(arrives))
   }
+})
+
+test('a switch and a new role are sent again with the same number when only the answer got lost', async () => {
+  const numbers = []
+  const f = peoplePage({ env: { repeats: true }, people: [owner, { ...tablet, rights: [] }], onRequest(path, data, f, number) {
+    if (!data) return
+    numbers.push(number)
+    if (numbers.length % 4) { // Saved the first time. The fourth try gets the answer.
+      f.set('tablet', path.endsWith('/role') ? { role: data.role } : { rights: ['photos'] })
+      throw new TypeError('Load failed')
+    }
+    return { status: 204 }
+  } })
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  f.right('photos').fire('click')
+  await answered()
+  await f.p.pass(3000) // Meanwhile the list has been read again.
+  assert.match(f.p.document.body.textContent, /Trying again…/)
+  assert.match(f.right('photos').textContent, /Saving…$/)
+  await f.p.pass(8000)
+  assert.equal(f.said(), 'Saved. Test tablet can now edit photos and albums.')
+  f.p.buttonByKey('person:role:owner').fire('click')
+  f.p.button('Make owner', f.p.dialog).fire('click')
+  await answered()
+  await f.p.pass(11_000)
+  await answered()
+  assert.equal(f.p.notice.textContent, 'Test tablet is an owner now.')
+  assert.deepEqual([numbers.length, new Set(numbers.slice(0, 4)).size, new Set(numbers.slice(4)).size, new Set(numbers).size], [8, 1, 1, 2])
+})
+
+test('somebody who leaves the person or closes the question before the answer still hears how it went', async () => {
+  for (const [end, wanted] of [
+    [answer => answer.resolve({ status: 204 }), /^Saved\. Test tablet can now start games\.$/],
+    [answer => answer.resolve({ status: 429, error: 'slow-down' }), /^Wait a minute and try again\.$/],
+    [answer => answer.reject(new TypeError('Load failed')), /Can’t reach Hafa TV.*“Start games” for Test tablet may not have been saved\.$/]
+  ]) {
+    const answer = Promise.withResolvers()
+    const f = peoplePage({ onRequest: path => path === '/api/devices/right' ? answer.promise : undefined })
+    await answered()
+    f.p.buttonByKey('person:tablet').fire('click')
+    f.right('games').fire('click')
+    f.p.button('Back to Devices').fire('click')
+    const reads = f.p.calls.filter(call => call.path === '/api/devices').length
+    end(answer)
+    await answered()
+    assert.match(f.p.notice.textContent, wanted)
+    assert.ok(f.p.calls.filter(call => call.path === '/api/devices').length > reads, 'and the list is read again')
+  }
+  for (const [role, label] of [['owner', 'Make owner'], ['member', 'Make member']]) {
+    const answer = Promise.withResolvers()
+    const f = peoplePage({ people: [owner, { ...tablet, role: role === 'owner' ? 'member' : 'owner' }],
+      onRequest: path => path === '/api/devices/role' ? answer.promise : undefined })
+    await answered()
+    f.p.buttonByKey('person:tablet').fire('click')
+    f.p.buttonByKey('person:role:' + role).fire('click')
+    const question = f.p.dialog.firstChild
+    if (role === 'owner') f.p.button(label, question).fire('click')
+    else question.fire('submit')
+    f.p.button('Back', question).fire('click')
+    answer.reject(new TypeError('Load failed'))
+    await answered()
+    assert.match(f.p.notice.textContent, /Can’t reach Hafa TV.*This may not have gone through\./)
+    assert.equal(f.p.buttonByKey('person:role:' + role).getAttribute('aria-pressed'), 'false')
+  }
+})
+
+test('several switches without an answer are each looked up afterwards', async () => {
+  let cut = true
+  const f = peoplePage({ people: [owner, { ...tablet, rights: ['tv-apps'] }], onRequest(path, data, f) {
+    if (path === '/api/devices/right' && cut) {
+      if (data.right === 'tv') f.set('tablet', { rights: ['tv'] })
+      throw new TypeError('Load failed')
+    }
+    if (cut && f.p?.calls.some(call => call.path === '/api/devices/right')) throw new TypeError('Load failed')
+  } })
+  const retry = async () => {
+    cut = false
+    for (let i = 0; i < 8 && /Checking/.test(f.said()); i++) await f.p.pass(1000)
+  }
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  for (const right of ['photos', 'games', 'tv']) f.right(right).fire('click')
+  await answered()
+  await retry()
+  assert.equal(f.said(), '“Edit photos and albums” and “Start games” weren’t saved. Try again.')
+  assert.deepEqual(['photos', 'games', 'tv'].map(f.state), ['false', 'false', 'true'])
+
+  // The earlier state can still be brought back when only the answer got lost.
+  f.set('tablet', { rights: ['tv-apps'] })
+  await f.p.pass(3000)
+  cut = true
+  f.right('tv').fire('click')
+  await answered()
+  await retry()
+  assert.equal(f.said(), 'Saved. Test tablet can now control the TV.')
+  assert.equal(f.p.buttonByKey('person-undo').hidden, false)
+})
+
+test('an invite asked for again after no answer is the same one only with the same switches', async () => {
+  const numbers = []
+  const f = peoplePage({ onRequest(path, data, f, number) {
+    if (path !== '/api/invites') return
+    numbers.push(number)
+    throw new TypeError('Load failed')
+  } })
+  await answered()
+  const ask = async () => {
+    f.p.button('Create invite link').parentElement.fire('submit')
+    await answered()
+  }
+  await ask()
+  const first = numbers.length
+  await ask()
+  assert.equal(new Set(numbers).size, 1)
+  f.p.buttonByKey('invite:right:uploads').fire('click')
+  await ask()
+  assert.ok(first > 0)
+  assert.equal(new Set(numbers).size, 2)
 })
 
 test('an open person page follows other owners, survives a reload, and closes when the person is gone', async () => {

@@ -2263,7 +2263,7 @@ function renderPerson(view) {
   view.person.hidden = !person
   if (person && !view.screen) {
     view.screen = personScreen({
-      node, panel, button, api, isViewer: device => device.id === viewer.id,
+      node, panel, button, api, notify, isViewer: device => device.id === viewer.id,
       onBack: () => backToDevices(view),
       onRename: (opener, device) => editName(opener, device, false),
       onRole: changeRole, onRemove: removeDevice, onSaved: () => void refresh(),
