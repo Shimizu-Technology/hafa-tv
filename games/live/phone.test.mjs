@@ -158,6 +158,7 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
     out.turnedBack = await last() // The centre came along: 30 px back from full right is half.
     fire(pad, 'pointerdown', 2, 300, 600)
     fire(pad, 'pointermove', 2, 300, 540)
+    fire(pad, 'pointermove', 1, 291, 690)
     out.second = await last()
     fire(pad, 'pointerup', 2, 300, 540)
     fire(pad, 'pointermove', 1, 200, 700)
@@ -173,9 +174,10 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
     fire(pad, 'pointermove', 1, 100, 760)
     out.afterTurn = await last()
 
-    fire(pad, 'pointerdown', 1, 200, 600) // The end of the touch before never came.
-    fire(pad, 'pointermove', 1, 140, 600)
-    fire(pad, 'pointercancel', 1, 140, 600)
+    const lost = { isPrimary: true } // The end of the touch before never came, and this one has a new number.
+    fire(pad, 'pointerdown', 7, 200, 600, lost)
+    fire(pad, 'pointermove', 7, 140, 600, lost)
+    fire(pad, 'pointercancel', 7, 140, 600, lost)
     out.cancelled = await last()
 
     fire(pad, 'pointerdown', 1, 200, 600)

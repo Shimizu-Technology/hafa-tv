@@ -235,6 +235,13 @@ test('a TV behind by 2 s is cut off, the round waits for it, and it starts again
   assert.ok(scene.data.s.floor.includes('1'))
   p.pass(100)
   assert.ok(p.tv.of('frame').length >= 1)
+
+  // Gone for a moment only: everything again all the same, as the page may have lost any of it.
+  p.tv.destroy()
+  p.pass(20)
+  p.tv = p.openTv()
+  p.pass(100)
+  assert.deepEqual(p.tv.of('scene', 'frame').slice(0, 2).map(({ event }) => event), ['scene', 'frame'])
 })
 
 test('a round waits 10 s in all for a TV that is gone, and then goes on without it', () => {
@@ -253,7 +260,7 @@ test('a round waits 10 s in all for a TV that is gone, and then goes on without 
 test('the world alone gives the points, once, and the next round starts clean', () => {
   const long = { ...dots, manifest: { ...dots.manifest, options: [{ key: 'length', value: 'long' }, { key: 'numbers', value: 'off' }] } }
   const p = party({ rules: { world: state => { const w = long.rules.world(state); return w && { ...w, left: 60 } } } })
-  p.say(0)
+  p.say(0, { button: 1 })
   p.pass(2_100)
   assert.equal(p.state().status, 'results')
   const { players } = p.state()
@@ -274,6 +281,11 @@ test('the world alone gives the points, once, and the next round starts clean', 
   assert.equal(last.t, 0)
   p.pass(300)
   assert.equal(p.x(0), last.f[1][0])
+  const { length } = p.tv.of('frame')
+  p.say(0, { x: null, y: null, button: 1 }) // The first press of this round, though the last round had one too.
+  p.pass(100)
+  const stripes = p.tv.of('frame').slice(length).flatMap(({ data }) => data.f[2]).length / 4
+  assert.ok(stripes >= 7, `a splash paints 9 rows, not ${stripes}`)
 })
 
 test('Skip, End, too few players and a late outcome', () => {
@@ -282,7 +294,10 @@ test('Skip, End, too few players and a late outcome', () => {
   const old = p.stage()
   p.hub.dispatch({ type: 'operator-skip', stage: old })
   assert.equal(p.state().status, 'results')
+  const seen = p.tv.of('frame', 'scene').length
+  assert.equal(p.say(0, {}, { round: old }).code, 'not-live')
   p.pass(500)
+  assert.equal(p.tv.of('frame', 'scene').length, seen)
   assert.equal(p.hub.dispatch({ type: 'world', stage: old, outcome: { points: { p1: 99 } } }).code, 'stale-stage')
   assert.deepEqual(p.state().players.map(player => player.score), [0, 0, 0])
 

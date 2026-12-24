@@ -121,6 +121,10 @@ test('after a stop of 2 s, or a new scene in the middle, it goes on from what is
   }
   assert.ok(s.picture() > 54 && s.picture() < 60, `at ${s.picture()}`)
 
+  for (let step = 62; step <= 72; step += 2) s.player.frame(at(1, step)) // Many at once: what each one painted counts.
+  for (let i = 0; i < 60; i++) s.paint()
+  assert.deepEqual(s.frames, Array.from({ length: 36 }, (_, i) => 2 + 2 * i))
+
   s.player.scene(scene(1, 300))
   s.paint()
   assert.deepEqual(s.scenes.at(-1), { floor: 300 })
