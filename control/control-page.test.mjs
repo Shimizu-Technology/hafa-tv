@@ -834,6 +834,14 @@ test('a quick second tap in the same place never presses a different button', as
   assert.equal(tap(hide, 100, 141), true, 'two photos can be tapped quickly')
   assert.equal(tap(back, 100, 141, 0), true, 'a keyboard press works')
   assert.equal(tap(null, 100, 141), true, 'only buttons and links count')
+  // Remote keys lie next to each other and never change places.
+  const [up, ok, power] = [{ dataset: { steady: '' } }, { dataset: { steady: '' } }, { dataset: {} }]
+  p.advance(800)
+  assert.equal(tap(up), true)
+  p.advance(100)
+  assert.equal(tap(ok, 100, 120), true, 'quick taps on two keys of the remote both count')
+  p.advance(100)
+  assert.equal(tap(power), false, 'but not on a button that came there')
 
   let prevented = 0
   const press = (repeat, key = 'Enter', control = hide) => p.event('keydown', {
@@ -10054,11 +10062,16 @@ test('a TV that is off offers one thing, and nothing can be pressed while nobody
   assert.equal(f.says(), '')
   assert.deepEqual(f.shown(), allKeys)
 
-  await f.poll({ reading: readingOf('otherInput') })
+  await f.poll({ keys: [] })
+  assert.equal(f.says(), "Can't reach the TV right now.")
+  await f.poll({ reading: readingOf('otherInput'), keys: allKeys })
+  assert.equal(f.says(), '')
+  assert.ok(allKeys.every(name => (f.key(name).dataset.steady !== undefined) === (name !== 'powerOff')))
   assert.equal(f.onNow(), 'The TV is on another input.')
   assert.ok(!f.off('ok'))
 
   await f.poll({ busy: true })
+  assert.equal(f.says(), 'The TV is busy for a moment.')
   assert.ok(f.off('ok') && f.off('powerOff') && f.off('home'))
   assert.ok(!f.off('volumeUp') && !f.off('mute'))
   f.key('ok').fire('click')
@@ -10069,6 +10082,7 @@ test('a TV that is off offers one thing, and nothing can be pressed while nobody
   f.setAvailable(false)
   await f.poll()
   assert.ok(allKeys.every(f.off))
+  assert.equal(f.says(), "The TV service isn't answering.")
   f.key('mute').fire('click')
   await setImmediate()
   assert.deepEqual(f.pressed(), ['powerOn', 'mute'])
@@ -10212,6 +10226,15 @@ test('holding the volume repeats with the answers and stops with the finger, a l
   f.key('down').fire('pointerdown', { button: 0, clientX: 0, clientY: 0 })
   await f.screen.pass(2000)
   assert.equal(count(), before + 1)
+})
+
+test('every arrow of the remote has its own place', () => {
+  const css = readFileSync(new URL('./public/control.css', import.meta.url), 'utf8')
+  const pad = css.match(/\n\.remote-pad \{([^}]*)\}/)[1]
+  assert.doesNotMatch(pad, /grid-template:/, 'the short form drops everything when it holds a repeat()')
+  const areas = pad.match(/grid-template-areas: ([^;]*);/)[1].match(/\w+/g)
+  assert.deepEqual(areas, ['up', 'left', 'ok', 'right', 'down'])
+  for (const area of areas) assert.ok(css.includes(`.remote-pad-${area} { grid-area: ${area};`), area)
 })
 
 test('leaving the TV page or losing the right stops the remote at once', async () => {

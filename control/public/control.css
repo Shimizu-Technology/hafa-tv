@@ -323,28 +323,31 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 .remote-icon { width: 26px; height: 26px; flex: none; }
 .remote-label { overflow-wrap: anywhere; }
-.remote-top, .remote-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.remote-top, .remote-steps, .remote-sound {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px;
+}
 .remote-top .remote-key { min-height: 50px; background: transparent; }
 .remote-power-off { color: var(--danger); }
 .remote-power-on { width: 100%; min-height: 72px; font-size: 1.1rem; }
 .remote-keys, .remote-side { display: grid; gap: 14px; }
 .remote-pad {
-  display: grid; grid-template: "none up none2" 72px "left ok right" 80px "none3 down none4" 72px / repeat(3, minmax(0, 1fr));
-  gap: 10px; width: 100%; max-width: 360px; margin-inline: auto;
+  display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 72px 80px 72px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; max-width: 360px; margin-inline: auto;
 }
 .remote-pad-up { grid-area: up; }
 .remote-pad-left { grid-area: left; }
 .remote-pad-ok { grid-area: ok; border-color: var(--accent); font-size: 1.15rem; }
 .remote-pad-right { grid-area: right; }
 .remote-pad-down { grid-area: down; }
-.remote-sound { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 .remote-sound .remote-key { flex-direction: column; gap: 2px; min-height: 76px; }
 .remote-sound .remote-label { font-size: .9rem; }
-.remote-feedback { font-weight: 600; line-height: 1.4; min-height: 2.8em; color: var(--ink); }
+.remote-feedback {
+  display: grid; align-content: center; min-height: 2.8em; font-weight: 600; line-height: 1.4; text-align: center; color: var(--ink);
+}
 @media (min-width: 640px) {
-  .remote-keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 28px; }
+  .remote-keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 14px 28px; }
+  .remote-feedback { grid-column: 1 / -1; grid-row: 2; min-height: 1.4em; }
   .remote-keys:has(> [hidden]) { grid-template-columns: minmax(0, 1fr); }
-  .remote-feedback { min-height: 1.4em; }
 }
 @media (prefers-reduced-motion: reduce) {
   .remote-key { transition: none; }

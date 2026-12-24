@@ -73,6 +73,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   let skipClick = null
   let offered = []
   let blocked = { all: true, screen: true }
+  let whyBlocked = ''
   let note = null
   let noteTimer = null
   let slowTimer = null
@@ -126,7 +127,6 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   const side = node('div', '', 'remote-side')
   side.append(steps, sound)
   const keys = node('div', '', 'remote-keys')
-  keys.append(pad, side)
 
   const onHint = node('p', 'Hafa TV comes up by itself.', 'details')
   const wake = node('div', '', 'stack remote-wake')
@@ -135,9 +135,10 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   const homeHint = node('p', '', 'details remote-hint')
   const feedback = node('p', '', 'remote-feedback')
   feedback.role = 'status'
+  keys.append(pad, feedback, side) // In the middle: on a small phone that's in view whatever key was pressed.
 
   const element = node('section', '', 'panel stack remote')
-  element.append(heading, top, wake, keys, feedback, homeHint)
+  element.append(heading, top, wake, keys, homeHint)
   element.hidden = true
 
   // --- Sending ---
@@ -146,9 +147,13 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
     clearTimeout(noteTimer)
     note = text ? { text, tone } : null
     if (note) noteTimer = setTimeout(() => say(''), forMs)
-    if (feedback.textContent !== (text || '')) feedback.textContent = text || ''
-    feedback.classList.toggle('inline-error', Boolean(note) && tone === 'error')
-    feedback.classList.toggle('tv-status', Boolean(note) && tone !== 'error')
+    showFeedback()
+  }
+
+  function showFeedback() {
+    const text = note?.text ?? whyBlocked
+    if (feedback.textContent !== text) feedback.textContent = text
+    feedback.classList.toggle('inline-error', note?.tone === 'error')
   }
 
   function mayPress(name) {
@@ -260,6 +265,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
 
   for (const [name, control] of buttons) {
     if (name === 'powerOn' || name === 'powerOff') continue
+    control.dataset.steady = ''
     control.addEventListener('click', event => {
       if (skipClick === name && event.detail !== 0) { skipClick = null; return } // The end of a hold, already sent.
       press(name)
@@ -300,6 +306,10 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
           showsOff = off
         }
       }
+      whyBlocked = !list ? "The TV service isn't answering."
+        : blocked.all ? "Can't reach the TV right now."
+          : busy && !list.includes('powerOn') ? 'The TV is busy for a moment.' : ''
+      showFeedback()
       if (blocked.all || (held && !mayPress(held.name))) forget()
       const focused = [...buttons.values()].find(control => control === document.activeElement)
       element.hidden = offered.length === 0
@@ -314,7 +324,6 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
       steps.hidden = !shows(['back', 'home'])
       sound.hidden = !shows(['volumeUp', 'volumeDown', 'mute'])
       side.hidden = steps.hidden && sound.hidden
-      keys.hidden = pad.hidden && side.hidden
       homeHint.hidden = !shows(['home'])
       const hint = paused
         ? 'Hafa TV is paused, so it won’t come back by itself after Home.'
