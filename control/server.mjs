@@ -497,6 +497,17 @@ export async function startControl(config, {
       prepareTvKey: tv.prepareKey, // Not kept in the log: it would be mostly volume.
       prepareTvPause: loggedStep('tv-pause', tv.preparePause),
       prepareTvResume: loggedStep('tv-resume', tv.prepareResume),
+      // The request is logged once it goes to the TV (photos.showOnTv), not when it is refused.
+      prepareTvShow(data, identity) {
+        const { photo } = tv.prepareShow(data)
+        const why = photos.showRefusal(photo, identity)
+        return why ? { refused: why } : { photo }
+      },
+      showOnTv(id, actor) {
+        photoReady()
+        return transaction(() => photos.showOnTv(id, actor))
+      },
+      tvShowing: () => photos.showing(),
       prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),
       prepareGames: (command, data, identity) =>
         loggedStep('games-' + command, value => games.prepare(command, value))(data, identity)

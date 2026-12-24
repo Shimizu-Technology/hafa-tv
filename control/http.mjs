@@ -12,7 +12,7 @@ import { accessLine, can, rightNames } from './public/rights.js'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { createGamesClient } from './games.mjs'
-import { createTvClient } from './tv.mjs'
+import { createTvClient, tvShowRefusal } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
 
@@ -328,6 +328,21 @@ export const controlRoutes = new Map(Object.entries({
     act: ({ prepared, tv, recheck }, signal) => tv.key(prepared.key, { signal, recheck })
   },
   '/api/tv/go': tvGo('tv-apps', 'prepareTvGo'),
+  // "Show on the TV now": the photo goes on the TV only when Hafa TV is on the screen. The answer is
+  // { sent } or { refused }, and /api/tv/showing follows it until the TV's own report says it's on and over.
+  '/api/tv/show': {
+    ...write('tv', ({ data, identity, store }) => store.prepareTvShow(data, identity)),
+    tvAction: true,
+    photoState: true,
+    async act({ prepared, identity, tv, store, recheck }, signal) {
+      if (prepared.refused) return { refused: prepared.refused }
+      const refused = tvShowRefusal(await tv.readState({ signal, recheck }))
+      if (refused) return { refused }
+      recheck()
+      return store.showOnTv(prepared.photo, identity.id)
+    }
+  },
+  '/api/tv/showing': read('tv', ({ store }) => store.tvShowing()),
   '/api/tv/pause': {
     ...write('tv', ({ data, identity, store }) => store.prepareTvPause(data, identity)),
     tvAction: true,
@@ -878,7 +893,7 @@ export function controlHTTP({
     recheck()
     try {
       const result = await route.act({
-        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck
+        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck, store
       }, signal)
       return { ...done, result }
     } catch (failure) {

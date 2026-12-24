@@ -270,6 +270,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/tv/key': { method: 'POST', body: { key: 'ok' }, headers: { 'Hafa-Change': 'a'.repeat(32) }, who: 'tv', status: [503] },
     '/api/tv/pause': { method: 'POST', body: { minutes: 15 }, who: 'tv', status: [503] },
     '/api/tv/resume': { method: 'POST', body: {}, who: 'tv', status: [503] },
+    '/api/tv/show': { method: 'POST', body: { photo: syntheticPhotoId(0) }, who: 'tv', status: [404] },
+    '/api/tv/showing': { method: 'GET', who: 'tv', status: [200] },
     '/api/games': { method: 'GET', who: 'games', status: [200] },
     '/api/games/choose': { method: 'POST', body: { game: 'match' }, who: 'games', status: [503] },
     '/api/games/set': { method: 'POST', body: { game: 'match', key: 'time', value: 'normal' }, who: 'games', status: [503] },
