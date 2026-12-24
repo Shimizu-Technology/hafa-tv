@@ -857,6 +857,8 @@ test("the games' pictures are served as they are in the repo, and only plain dra
     'handler.svg': drawing.replace('<path', '<path onload="alert(1)"'),
     'root-handler.svg': drawing.replace('viewBox', 'onload="alert(1)" viewBox'),
     'link.svg': drawing.replace('<path', '<path href="https://example.test/"'),
+    'root-link.svg': drawing.replace('viewBox', 'href="https://example.test/" viewBox'),
+    'root-xlink.svg': drawing.replace('viewBox', 'xlink:href="https://example.test/" viewBox'),
     'outside.svg': drawing.replace('#fff', 'url(https://example.test/)'),
     'style.svg': drawing.replace('fill=', 'style='),
     'text.svg': drawing.replace('<path', 'words<path'),

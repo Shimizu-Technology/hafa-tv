@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
@@ -27,7 +28,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -46,6 +47,10 @@ function readAsset(file, type) {
 }
 
 const publicAsset = (bytes, type) => ({ method: 'GET', public: true, body: noBody, type, handler: () => bytes })
+
+// Browsers may keep the page's own code and pictures, but ask every time whether they changed.
+const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
+const readCode = (file, type) => kept(readAsset(file, type))
 
 function read(roles, handler) {
   return { method: 'GET', roles, body: noBody, type: json, handler }
@@ -96,18 +101,18 @@ export const controlRoutes = new Map(Object.entries({
   '/albums': shell,
   '/join': shell,
   '/devices': shell,
-  '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
-  '/qr.js': readAsset('qr.js', 'text/javascript; charset=utf-8'),
-  '/albums.js': readAsset('albums.js', 'text/javascript; charset=utf-8'),
-  '/games-page.js': readAsset('games-page.js', 'text/javascript; charset=utf-8'),
-  '/tap-guard.js': readAsset('tap-guard.js', 'text/javascript; charset=utf-8'),
-  '/tv-shared.js': readAsset('tv-shared.js', 'text/javascript; charset=utf-8'),
-  '/review.js': readAsset('review.js', 'text/javascript; charset=utf-8'),
-  '/tv-page.js': readAsset('tv-page.js', 'text/javascript; charset=utf-8'),
-  '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
-  '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
+  '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
+  '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
+  '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
+  '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
+  '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),
+  '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
+  '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
+  '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
-    [`/game-icons/${id}.svg`, publicAsset(bytes, 'image/svg+xml; charset=utf-8')])),
+    [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
   '/api/session': read(sessionRoles, ({ identity, gamesConfigured }) => {
     if (identity.state !== 'active') return identity
     const { id, name, role, state } = identity
@@ -798,6 +803,15 @@ export function controlHTTP({
       const contentType = Array.isArray(route.type) ? sniffImageType(payload) : route.type
       if (!contentType || (Array.isArray(route.type) && !route.type.includes(contentType))) {
         throw Error('invalid-byte-response')
+      }
+      if (route.etag) {
+        response.setHeader('Cache-Control', 'no-cache')
+        response.setHeader('ETag', route.etag)
+        if (req.headers['if-none-match'] === route.etag) {
+          response.writeHead(304)
+          response.end()
+          return
+        }
       }
       response.setHeader('Content-Type', contentType)
       response.end(route.type === json ? JSON.stringify(payload) : payload)

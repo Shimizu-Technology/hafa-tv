@@ -69,6 +69,8 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 
 **The control certificate.** Install the current `MacPairing/deploy/dns-cert-keeper.sh` and add `HAFA_CONTROL_HOST` to the keeper's private settings after `folders`. On its next run its log says `control: installed combined certificate`.
 
+**Another interface for the control page.** The page can use a different interface from the TV service, for example Wi-Fi when the cable is slow. Set `CONTROL_INTERFACE` in this installer's settings and `HAFA_CONTROL_IFACE` in the keeper's settings to the same name, run the keeper once, then run `network`. The TV service isn't touched. Without `HAFA_CONTROL_IFACE` both names follow the TV service's interface.
+
 **The first owner.** After `network`:
 
 ```sh

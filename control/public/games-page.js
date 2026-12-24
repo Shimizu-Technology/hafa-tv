@@ -143,12 +143,18 @@ export function gamesScreen({
   const isHafaLive = ({ state, readingAge }) => readingAge !== null && readingAge <= TV_READING_MAX_AGE_MS &&
     state.reading.on === 'hafaTV' && state.live && state.game !== 'on'
 
+  // "The game is on the TV" is over once it starts, or ends.
+  function forgetOpened() {
+    if (view.feedback && plain(view.feedback.parts) === GAMES_OPENED_TEXT) setFeedback('')
+  }
+
   function keepState(state, fetchedAt, stateAge = 0) {
     const before = view.state?.room
     Object.assign(view, { loaded: true, failed: false, outdated: false, serverDown: false, state, stateAge, fetchedAt })
     if (state.room) {
       view.endedAt = -Infinity
     } else if (before) {
+      forgetOpened()
       // The page stopped looking at the TV while the game was on, so look before saying anything about it.
       view.endedAt = performance.now()
       view.openedUntil = 0
@@ -936,7 +942,7 @@ export function gamesScreen({
 
   function renderContent(state) {
     const { room } = state
-    if (room && room.status !== 'lobby' && view.feedback && plain(view.feedback.parts) === GAMES_OPENED_TEXT) setFeedback('')
+    if (room && room.status !== 'lobby') forgetOpened()
     checkDialog(room)
     setTextIfChanged(subtitle, !room ? 'Ready to play'
       : room.status === 'lobby' ? 'Scan the code on the TV to join.'
@@ -970,6 +976,8 @@ export function gamesScreen({
           : "The games service isn't answering. Trying again.")
     notice.hidden = Boolean(state) || waiting
     notice.classList.toggle('inline-error', view.configured && !view.outdated)
+    // With nothing to show there's nothing to ask about either. One already sent waits for its answer.
+    if (!state && !waiting && !view.dialog?.sent) closeAction(view.dialog)
     keepingFocus(content, null, () => {
       if (!state && !waiting) content.hidden = true
       content.classList.toggle('games-stale', waiting)

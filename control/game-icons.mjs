@@ -9,7 +9,7 @@ const MAX_ICON_BYTES = 64 * 1024
 const NAME = /^([a-z][a-z0-9-]{1,19})\.svg$/
 const SHAPES = 'svg|g|path|circle|ellipse|rect|line|polygon|polyline'
 const DRAWING = new RegExp(`^<svg [^>]*>(?:\\s|</?(?:${SHAPES})(?:\\s+[a-zA-Z][a-zA-Z0-9-]*="[^"<>&]*")*\\s*/?>)*</svg>\\s*$`)
-const REACHES_OUT = /\s(?:on[a-z]*|style|href)\s*=|url\s*\(|javascript:/i
+const REACHES_OUT = /[\s:](?:on[a-z]*|style|href)\s*=|url\s*\(|javascript:/i
 
 // Shapes only: nothing that runs, loads something else or holds text.
 export function isPlainDrawing(bytes) {

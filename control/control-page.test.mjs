@@ -410,6 +410,73 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
 
+test('a read that drops is tried again quietly, and a change never is', async () => {
+  let drops = 0
+  let reads = 0
+  let writes = 0
+  const p = page('/devices', path => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') {
+      reads++
+      if (drops-- > 0) throw TypeError('Load failed')
+      return overview()
+    }
+    if (path === '/api/invites') { writes++; throw TypeError('Load failed') }
+    assert.fail(path)
+  })
+  const settle = async () => {
+    await setImmediate()
+    await p.pass(1300)
+    await setImmediate()
+  }
+  const failed = () => /Couldn’t refresh Devices/.test(p.main.textContent) && !p.button('Try again').parentElement.hidden
+  await setImmediate()
+  drops = 2
+  reads = 0
+  p.button('Refresh').fire('click')
+  await settle()
+  assert.equal(reads, 3)
+  assert.equal(failed(), false)
+  drops = 3
+  p.button('Refresh').fire('click')
+  await settle()
+  assert.equal(reads, 6)
+  assert.equal(failed(), true, 'three in a row are a real problem')
+  p.main.querySelector('form').fire('submit')
+  await settle()
+  assert.equal(writes, 1)
+
+  drops = 2
+  reads = 0
+  p.button('Refresh').fire('click')
+  await setImmediate()
+  p.event('pagehide')
+  await settle()
+  assert.equal(reads, 1, 'a page that was left asks no more')
+})
+
+test('opening the page and its photos also survives a drop, but a time limit is final', async () => {
+  const drops = { '/api/session': 2, '/api/photos': 2 }
+  const reads = { '/api/session': 0, '/api/photos': 0 }
+  const p = page('/', path => {
+    assert.ok(path in reads, path)
+    reads[path]++
+    if (drops[path]-- > 0) throw TypeError('Load failed')
+    return path === '/api/session' ? owner : { shown: [], hidden: [] }
+  })
+  for (let i = 0; i < 2; i++) { await setImmediate(); await p.pass(1300); await setImmediate() }
+  assert.deepEqual(reads, { '/api/session': 3, '/api/photos': 3 })
+  assert.doesNotMatch(p.main.textContent, /Couldn’t load Hafa TV/)
+
+  let asked = 0
+  const slow = page('/', () => { asked++; throw new DOMException('Too slow', 'TimeoutError') })
+  await setImmediate()
+  await slow.pass(1300)
+  await setImmediate()
+  assert.equal(asked, 1)
+  assert.match(slow.main.textContent, /Couldn’t load Hafa TV/)
+})
+
 test('a quick second tap in the same place never presses a different button', async () => {
   const p = page('/devices', path => path === '/api/session' ? owner : overview())
   await setImmediate()
@@ -9823,6 +9890,44 @@ test('an open question goes away when its room or its player does', async () => 
   await f.screen.pass(1_000)
   assert.equal(f.screen.dialog.open, false)
   assert.notEqual(room.id, next.id)
+})
+
+test('an open question goes away when the games do: not answering, another version, or not set up any more', async () => {
+  const nothing = { configured: true, available: false, state: null, guestUrl: null, canManage: true }
+  for (const [answer, words] of [
+    [nothing, /The games service isn't answering\./],
+    [{ ...nothing, outdated: true }, /Update Hafa TV to use games\./],
+    [{ ...nothing, configured: false }, /Games aren't set up/]
+  ]) {
+    for (const [ask, sure] of [['games-end', 'games-end-game-confirm'], ['games-remove:p1', 'games-remove-player-confirm']]) {
+      let gone = false
+      const f = await openGames({ on: path => gone && path === '/api/games' ? answer : undefined })
+      await inRoom(f, 2, 'draw')
+      await f.tap(f.get(ask))
+      const confirm = f.inDialog(sure)
+      assert.equal(f.screen.dialog.open, true)
+      gone = true
+      await f.screen.pass(1_000)
+      assert.equal(f.screen.dialog.open, false)
+      assert.match(f.text(), words)
+      await f.tap(confirm)
+      assert.equal(f.writes().length, 0)
+    }
+  }
+})
+
+test('"The game is on the TV" goes away when the room ends somewhere else', async () => {
+  const f = await openGames()
+  await f.tap(f.get('games-start'))
+  f.finish('opened', { on: 'game' })
+  f.games.openRoom()
+  await f.screen.pass(1_000)
+  assert.equal(f.said(), 'The game is on the TV. Scan the code there, or play on this phone.')
+  f.games.closeRoom()
+  await f.screen.pass(1_000)
+  assert.equal(f.said(), '')
+  assert.match(f.text(), /The game is closing on the TV\. Try again in a few seconds\./)
+  assert.doesNotMatch(f.text(), /Scan the code|Play on this phone/)
 })
 
 test('a room that ended and began again between reading and tapping is left alone', async () => {
