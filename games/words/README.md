@@ -21,6 +21,7 @@ import { loadWords } from './words/words.mjs'
 const words = loadWords()
 // words.fake.questions[0]    { id, about, question, answer, accept, decoys, sources }
 // words.imposter.groups[0]   { name, words }
+// words.imposter.pictures    { [word]: artKey } (in games/art/)
 // words.charades             { pictures, easy, middle, hard }
 // words.likely.lines[0]      { text, kids }
 // words.localWords           Chamorro words, with sources and whether they are checked
@@ -49,8 +50,9 @@ a copy of them, by itself skips the checks and can show an unchecked word.
   capitals, accents, plurals and small words such as "the".
 - **`imposter`**: the imposter may see the group's `name`, and never the word. The
   file has at least 10 words in each group. A loaded group can have fewer, down to
-  5, while some of its words are held back, so use `words.length`.
-- **`charades`**: `pictures` names the pictures in `games/packs/kids.json` that a
+  5, while some of its words are held back, so use `words.length`. `pictures` maps
+  words to SVG names in `games/art/` for children who can't read yet.
+- **`charades`**: `pictures` names the SVG pictures in `games/art/` that a
   child who can't read yet can act out.
 - **`likely`**: `kids` is `true` when the line also works with children voting.
 

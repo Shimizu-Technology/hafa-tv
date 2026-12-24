@@ -1,5 +1,14 @@
 {
-  "pictures": ["dog", "cat", "fish", "turtle", "crab", "chicken", "pig", "butterfly", "banana", "coconut", "house", "tree", "boat", "car", "ball", "shoe", "umbrella"],
+  "pictures": [
+    "dog", "cat", "fish", "turtle", "crab", "chicken", "pig", "butterfly",
+    "elephant", "lion", "monkey", "frog", "penguin", "dinosaur", "duck", "bunny",
+    "gecko", "deer", "shark", "octopus", "jellyfish", "bee", "spider", "ladybug", "caterpillar",
+    "robot", "ghost", "dragon", "pirate", "princess", "mermaid",
+    "jump-rope", "surfing", "basketball", "soccer", "bowling",
+    "guitar", "drums", "piano", "trumpet",
+    "airplane", "helicopter", "bicycle", "skateboard", "pinata", "kite",
+    "banana", "coconut", "house", "tree", "boat", "car", "ball", "shoe", "umbrella"
+  ],
   "easy": [
     "A dog wagging its tail",
     "A cat washing its face",
