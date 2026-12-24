@@ -1,3 +1,5 @@
+import { can } from './rights.js'
+
 const MAX_MESSAGE = 120
 const MIN_SECONDS = 5
 const MAX_SECONDS = 60
@@ -575,7 +577,7 @@ function createButtonGuard({ main, onObserve } = {}) {
 
 export function tvScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, openModal, closeModal, untilBack, onRoleChange, onAccessLost
+  viewer, openModal, closeModal, untilBack, onAccessLost
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
   if (location.hash === TV_CONFIRM_HASH) {
@@ -585,11 +587,11 @@ export function tvScreen({
   const draftPrefix = 'tv:' + viewer.id + ':'
   const draftTextKey = draftPrefix + 'message'
   const draftExpiryKey = draftPrefix + 'expiry'
-  const draftSpeedKey = 'owner:' + viewer.id + ':tv-speed'
+  const draftSpeedKey = draftPrefix + 'speed'
 
   const savedExpiry = readDraft(draftExpiryKey)
   const initialExpiry = EXPIRY_OPTIONS.some(([value]) => value === savedExpiry) ? savedExpiry : 'midnight'
-  const savedSpeedDraft = viewer.role === 'owner' ? Number(readDraft(draftSpeedKey)) : NaN
+  const savedSpeedDraft = can(viewer, 'tv') ? Number(readDraft(draftSpeedKey)) : NaN
 
   const view = {
     active: true,
@@ -861,7 +863,7 @@ export function tvScreen({
   const content = node('div', '', 'stack tv-content')
   content.hidden = true
 
-  // --- On the TV section (live state, apps, Back to Hafa TV, owner pause) ---
+  // --- On the TV section (live state, apps, Back to Hafa TV, pause) ---
   const tvStatusCard = node('div', '', 'tv-current stack')
   const tvStatusText = node('p', 'Checking the TV…', 'tv-on-now')
   const tvPauseStatus = node('p', '', 'details tv-pause-status')
@@ -897,7 +899,7 @@ export function tvScreen({
 
   tvAppsWrap.append(tvAppButtonsGrid, returnButton, returnPauseHint, jellyfinNote)
 
-  // Owner-only pause controls inside the TV panel.
+  // Pause controls inside the TV panel, for whoever has the whole TV switch.
   let pauseSection = null
   let pauseButtons = null
   let resumeButton = null
@@ -1033,7 +1035,7 @@ export function tvScreen({
   const messagePanel = panel(node('h2', 'Home screen message'), currentWrap, form)
   messagePanel.hidden = true
 
-  // --- Slideshow speed section (under message, owners only) ---
+  // --- Slideshow speed section (under message, for whoever has the whole TV switch) ---
   let speedPanel = null
   let speedReadout = null
   let speedNote = null
@@ -1559,7 +1561,7 @@ export function tvScreen({
   }
 
   async function requestPause(minutes) {
-    if (!view.active || isPauseButtonsDisabled() || viewer.role !== 'owner') return
+    if (!view.active || isPauseButtonsDisabled() || !can(viewer, 'tv')) return
     const sentAt = performance.now()
     invalidateTvPolls()
     view.tv.busyPause = true
@@ -1619,7 +1621,7 @@ export function tvScreen({
   }
 
   async function requestResume() {
-    if (!view.active || isPauseButtonsDisabled() || viewer.role !== 'owner') return
+    if (!view.active || isPauseButtonsDisabled() || !can(viewer, 'tv')) return
     invalidateTvPolls()
     view.tv.busyPause = true
     setPauseMessage('')
@@ -1672,9 +1674,6 @@ export function tvScreen({
   }
 
   function reconcileTvState(data, sentAt = performance.now(), pollSeq = ++view.tv.eventSeq) {
-    if (viewer.role === 'owner' && data.canPause === false) {
-      onRoleChange('member')
-    }
     view.tv.loaded = true
     view.tv.serverDown = false
     view.tv.serverAnswerSeq = pollSeq
@@ -1776,7 +1775,7 @@ export function tvScreen({
       } else {
         tvAppsWrap.hidden = true
       }
-      if (viewer.role === 'owner' && pauseSection) {
+      if (can(viewer, 'tv') && pauseSection) {
         for (const control of pauseButtons.values()) setAriaDisabled(control, true)
         setAriaDisabled(resumeButton, true)
         setTextIfChanged(pauseErrorLine, view.tv.pauseMessage?.text ?? '')
@@ -1850,7 +1849,7 @@ export function tvScreen({
       jellyfinNote.hidden = false
     }
 
-    if (viewer.role === 'owner') {
+    if (can(viewer, 'tv')) {
       mountPauseSection()
       const pauseDisabled = isPauseButtonsDisabled()
       for (const control of pauseButtons.values()) {
@@ -1982,7 +1981,7 @@ export function tvScreen({
   }
 
   function renderSpeed() {
-    if (viewer.role !== 'owner' || typeof view.data?.seconds !== 'number') {
+    if (!can(viewer, 'tv') || typeof view.data?.seconds !== 'number') {
       unmountSpeedPanel()
       guard.syncAll()
       return
@@ -2082,9 +2081,6 @@ export function tvScreen({
 
   function applySettings(data) {
     view.offline = false
-    if (viewer.role === 'owner' && typeof data.seconds !== 'number') {
-      onRoleChange('member')
-    }
     forgetOldLines(data)
     view.data = data
     if (typeof data.serverTime === 'number') {
@@ -2214,7 +2210,7 @@ export function tvScreen({
   }
 
   async function saveSpeed() {
-    if (view.busySpeed || !view.data || viewer.role !== 'owner') return
+    if (view.busySpeed || !view.data || !can(viewer, 'tv')) return
     const chosen = view.speedDraft ?? view.data.seconds
     if (chosen === view.data.seconds) return
     setInline(speedError, '')
@@ -2320,6 +2316,13 @@ export function tvScreen({
     refresh() {
       void refresh('background')
       void refreshTv('background')
+    },
+    // Pause and speed come and go. A message being typed stays.
+    accessChanged() {
+      renderTvPanel()
+      renderSpeed()
+      void refresh('manual')
+      void refreshTv('manual')
     },
     onHashChange() {
       if (view.tv.question && location.hash !== TV_CONFIRM_HASH) {
