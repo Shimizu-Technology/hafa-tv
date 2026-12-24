@@ -4176,7 +4176,7 @@ test('nothing from the photo library shows before it’s known what people sent,
   await g.screen.pass(1400)
   await settled()
   assert.equal(onStage(g.screen), previewSrc(reviewItem(1)))
-  assert.match(g.screen.main.textContent, /Couldn’t load photos\./)
+  assert.match(g.screen.main.textContent, /Couldn’t load what people sent\./)
 })
 
 test('a swipe does what the button does, by the same rules', async () => {
