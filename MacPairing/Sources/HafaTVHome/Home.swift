@@ -62,7 +62,8 @@ struct Home {
                 try status.printStatus(
                     paired: config.store.paired,
                     paused: config.paused(),
-                    phoneActionsIgnored: config.phoneActionsIgnored
+                    phoneActionsIgnored: config.phoneActionsIgnored,
+                    gamesIgnored: config.gamesIgnored
                 )
             default:
                 let owner = try config.state.lock()

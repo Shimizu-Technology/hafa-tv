@@ -12,6 +12,14 @@ enum PhoneActionsSetting: Equatable, Sendable, PrivateValue {
     case invalid
 }
 
+/// The four game settings. Anything but none or four texts turns games off and
+/// never stops the service.
+enum GamesSetting: Equatable, Sendable, PrivateValue {
+    case absent
+    case all(host: String, directory: String, owner: String, group: String)
+    case invalid
+}
+
 struct Settings: Decodable, PrivateValue {
     let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir: String
 
@@ -23,10 +31,7 @@ struct Settings: Decodable, PrivateValue {
     let sharedGroup: String?
     let statusDir: String?
     let phoneActions: PhoneActionsSetting
-    let gamesHost: String?
-    let gamesDir: String?
-    let gamesOwner: String?
-    let gamesGroup: String?
+    let games: GamesSetting
 
     private enum CodingKeys: String, CodingKey {
         case hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir
@@ -56,10 +61,15 @@ struct Settings: Decodable, PrivateValue {
         } else {
             phoneActions = .invalid
         }
-        gamesHost = try c.decodeIfPresent(String.self, forKey: .gamesHost)
-        gamesDir = try c.decodeIfPresent(String.self, forKey: .gamesDir)
-        gamesOwner = try c.decodeIfPresent(String.self, forKey: .gamesOwner)
-        gamesGroup = try c.decodeIfPresent(String.self, forKey: .gamesGroup)
+        let gameKeys: [CodingKeys] = [.gamesHost, .gamesDir, .gamesOwner, .gamesGroup]
+        let gameTexts = gameKeys.compactMap { try? c.decode(String.self, forKey: $0) }
+        if gameKeys.allSatisfy({ !c.contains($0) || (try? c.decodeNil(forKey: $0)) == true }) {
+            games = .absent
+        } else if gameTexts.count == gameKeys.count {
+            games = .all(host: gameTexts[0], directory: gameTexts[1], owner: gameTexts[2], group: gameTexts[3])
+        } else {
+            games = .invalid
+        }
     }
 
     static func load(file: URL) throws -> Settings {
@@ -89,6 +99,7 @@ struct Configuration: Sendable, PrivateValue {
     let phoneActions: [PhoneAction]
     let phoneActionsIgnored: Bool
     let games: GamesConfiguration?
+    let gamesIgnored: Bool
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -183,27 +194,19 @@ struct Configuration: Sendable, PrivateValue {
                 phoneActionsIgnored = false
             }
         }
-        if values.gamesHost != nil || values.gamesDir != nil || values.gamesOwner != nil || values.gamesGroup != nil {
-            guard let gamesHost = values.gamesHost,
-                  let gamesDir = values.gamesDir,
-                  let gamesOwner = values.gamesOwner,
-                  let gamesGroup = values.gamesGroup,
-                  gamesHost != values.hostname,
-                  (try? FixedLauncher(host: gamesHost)) != nil,
-                  Self.validSharedPath(gamesDir),
-                  Self.validAccountName(gamesOwner),
-                  Self.validAccountName(gamesGroup),
-                  let gamesUID = resolveUser(gamesOwner),
-                  let gamesGID = resolveGroup(gamesGroup) else {
-                throw HomeError.config
-            }
+        if case .all(let host, let directory, let owner, let group) = values.games,
+           host != values.hostname, (try? FixedLauncher(host: host)) != nil,
+           Self.validSharedPath(directory),
+           Self.validAccountName(owner), let uid = resolveUser(owner),
+           Self.validAccountName(group), let gid = resolveGroup(group) {
             games = GamesConfiguration(
-                host: gamesHost,
-                link: GameLinkConfiguration(directory: gamesDir, group: gamesGID, peerUID: gamesUID)
+                host: host,
+                link: GameLinkConfiguration(directory: directory, group: gid, peerUID: uid)
             )
         } else {
             games = nil
         }
+        gamesIgnored = games == nil && values.games != .absent
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),

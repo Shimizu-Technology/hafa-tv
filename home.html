@@ -56,13 +56,12 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .caption{position:absolute;z-index:2;left:5vw;right:5vw;top:93.33vh;height:6.67vh;line-height:1.35;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
 #focused:not(:empty){margin-right:.73vw}
 #status{display:inline;margin:0;color:#d3dde3}
-#games{position:absolute;right:5vw;bottom:25.56vh;width:auto;height:auto;padding:.95vw 1.85vw;border-radius:1.25vw;
-font-size:1.6vw;font-weight:700;line-height:1.2;letter-spacing:.01em;background:rgba(15,40,58,.88);color:#9ff3dc;
-box-shadow:0 .52vw 1.35vw rgba(0,0,0,.4),inset 0 0 0 .1vw rgba(159,243,220,.35)}
+#games{position:absolute;right:5vw;bottom:25.56vh;width:auto;height:auto;padding:.95vw 1.85vw;border-radius:1.25vw;font-size:1.6vw;font-weight:700;line-height:1.2;letter-spacing:.01em;background:rgba(15,40,58,.88);color:#9ff3dc;box-shadow:0 .52vw 1.35vw rgba(0,0,0,.4),inset 0 0 0 .1vw rgba(159,243,220,.35)}
 #games:focus{transform:scale(1.08);z-index:1;background:#143a52;color:#fff;box-shadow:0 0 0 .26vw #fff,0 1.04vw 2.29vw rgba(0,0,0,.55)}
 #games[data-unavailable="true"]{opacity:.42;color:rgba(255,255,255,.72)}
 .ended #games{display:none}
-@media(prefers-reduced-motion:reduce){button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus,#games:focus{transform:none}}
+@media(prefers-reduced-motion:reduce){button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}}
+@media(prefers-reduced-motion:reduce){#games:focus{transform:none}}
 @media(max-aspect-ratio:4/3){
   .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
   #message{top:18vh;max-width:90vw;padding:1.2vw 1.8vw;border-radius:1.8vw;font-size:2.6vw}

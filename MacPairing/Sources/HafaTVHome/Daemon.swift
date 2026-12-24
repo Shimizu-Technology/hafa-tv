@@ -20,17 +20,18 @@ struct Report: Codable, Equatable {
         }
     }
 
-    func statusLine(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) -> String {
+    func statusLine(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false, gamesIgnored: Bool = false) -> String {
         let live = abs(updated.timeIntervalSinceNow) < 35
         let value = live ? screen : .unreachable
         let takeover = takeover(live: live, paused: paused)
-        let suffix = phoneActionsIgnored ? " phoneActions=ignored" : ""
+        let suffix = (phoneActionsIgnored ? " phoneActions=ignored" : "") + (gamesIgnored ? " games=ignored" : "")
         return "paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
                "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")\(suffix)"
     }
 
-    func printStatus(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) {
-        print(statusLine(paired: paired, paused: paused, phoneActionsIgnored: phoneActionsIgnored))
+    func printStatus(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false, gamesIgnored: Bool = false) {
+        print(statusLine(paired: paired, paused: paused, phoneActionsIgnored: phoneActionsIgnored,
+                         gamesIgnored: gamesIgnored))
     }
 }
 
@@ -50,6 +51,9 @@ final class HostFeed {
     private(set) var failed = false
     private var revision = 0
     private var sleeper: Task<Void, Never>?
+    private var woken = false
+    /// Something changed that the next poll should see now instead of at its usual time.
+    private(set) var pollRequested = false
     private let gamesEnabled: Bool
     private let onGameNotice: ((GameChildNotice) -> Void)?
 
@@ -58,8 +62,14 @@ final class HostFeed {
         self.onGameNotice = onGameNotice
     }
 
-    func wake() {
+    func requestPoll() {
+        pollRequested = true
+        woken = true
         sleeper?.cancel()
+    }
+
+    func pollStarted() {
+        pollRequested = false
     }
 
     // A fresh pipe revision interrupts the poll timer, including launchPending.
@@ -69,7 +79,8 @@ final class HostFeed {
         for delay: TimeInterval,
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) async {
-        guard !failed, revision == handled, delay > 0 else { return }
+        defer { woken = false }
+        guard !failed, !woken, revision == handled, delay > 0 else { return }
         let task = Task<Void, Never> { await sleep(.seconds(delay)) }
         sleeper = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
@@ -127,6 +138,7 @@ enum GameTimingLimits {
     static let finishShownFreshness: Duration = .seconds(2)
     static let finishRetryWindow: Duration = .seconds(9)
     static let finishRetryInterval: Duration = .milliseconds(250)
+    static let linkRetryInterval: Duration = .seconds(30)
 }
 
 enum GamePipeLines {
@@ -148,6 +160,8 @@ actor PageOfferGameMove: GameMove {
         let onSent: @Sendable (ContinuousClock.Instant) async -> Void
         let onNotTaken: @Sendable () async -> Void
         var readingReceived = false
+        /// The child gave the offer up while the TV was being read.
+        var notTaken = false
         var cancelled = false
         var waiter: CheckedContinuation<GameMoveOutcome, Never>?
         var timer: (any TurnTimerHandle)?
@@ -327,11 +341,15 @@ actor PageOfferGameMove: GameMove {
             return
         }
 
+        // Tell the game coordinator about `sentAt` before `readingOk` can leave, so an immediate
+        // `shown` can't race it. The checks come last: from there to `readingOk` nothing waits.
+        await offer.onSent(sentAt)
+        let coordConnected = await conn.coordinator.isConnected
         let afterLook = now()
+        let notTaken = pending?.notTaken == true
         let cancelledNow = (pending == nil || offerToken != token || pending?.cancelled == true)
         let deadlinePassed = offer.deadline.map { afterLook >= $0 } ?? false
         let readingWindowPassed = afterLook >= requestedAt + GameTimingLimits.readingWindow
-        let coordConnected = await conn.coordinator.isConnected
         let stillConnected = (connection?.target == conn.target) && coordConnected
         let screen = classify(
             observation.reading,
@@ -342,14 +360,15 @@ actor PageOfferGameMove: GameMove {
             games: gamesURL
         )
 
-        guard !cancelledNow,
+        guard !notTaken,
+              !cancelledNow,
               !deadlinePassed,
               !readingWindowPassed,
               stillConnected,
               childActive,
               screen == .launcher,
               observation.identity.isPresent else {
-            let reason: TurnRefusalReason = (deadlinePassed || readingWindowPassed) ? .timedOut :
+            let reason: TurnRefusalReason = notTaken ? .refused : (deadlinePassed || readingWindowPassed) ? .timedOut :
                 (cancelledNow ? .cancelled : (screen != .launcher || !childActive ? .changed : .failed))
             _ = childSend?(GamePipeLines.readingNo)
             _ = await gate.externalNotReleased(for: offer.handle, reason: reason)
@@ -362,9 +381,6 @@ actor PageOfferGameMove: GameMove {
             handle: offer.handle,
             onNotTaken: offer.onNotTaken
         )
-        // Notify GameCoordinator of `sentAt` strictly before `readingOk` leaves for the child,
-        // so an immediate `shown` from the TV can never race `sentAt`.
-        await offer.onSent(sentAt)
         guard let send = childSend, send(GamePipeLines.readingOk) else {
             if awaitingRelease?.attempt == offer.attempt { awaitingRelease = nil }
             _ = await gate.externalNotReleased(for: offer.handle, reason: .failed)
@@ -375,8 +391,12 @@ actor PageOfferGameMove: GameMove {
     }
 
     func handleNotTakenNotice() async {
-        if let offer = pending, !offer.readingReceived {
-            finishPending(token: offerToken, outcome: .notSent(.refused))
+        if let offer = pending {
+            if offer.readingReceived {
+                pending?.notTaken = true
+            } else {
+                finishPending(token: offerToken, outcome: .notSent(.refused))
+            }
             return
         }
         if let awaiting = awaitingRelease {
@@ -462,7 +482,7 @@ actor GameCoordinator {
 
     private let gate: TurnGate
     private let gameLink: any GameLinkClient
-    private let pageOfferMove: PageOfferGameMove
+    let pageOfferMove: PageOfferGameMove
     private let gameMove: any GameMove
     private let launcherURL: String
     private let jellyfinURL: String
@@ -487,6 +507,8 @@ actor GameCoordinator {
     private var pairingRejected = false
     private var isShutDown = false
     private var eventTask: Task<Void, Never>?
+    private var linkRetryTimer: (any TurnTimerHandle)?
+    private var linkFailureLogged = false
     private var tvButtonStartTask: Task<Void, Never>?
     private let sentOtherTurnFlag = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private let ownTurnNumbers = OSAllocatedUnfairLock<Set<UInt64>>(initialState: [])
@@ -541,14 +563,6 @@ actor GameCoordinator {
 
     func start() async {
         guard !isShutDown else { return }
-        let stream: AsyncStream<GameLinkEvent>
-        do {
-            stream = try gameLink.start()
-        } catch {
-            gameLog("gameLinkFailed")
-            return
-        }
-        linkReady = gameLink.isReady
         let sentFlag = sentOtherTurnFlag
         let ownNumbers = ownTurnNumbers
         await gate.setOnTurnSent { [weak self] handle in
@@ -561,6 +575,26 @@ actor GameCoordinator {
         await gate.setOnTurnClosed { [weak self] record in
             Task { await self?.handleTurnClosed(record) }
         }
+        startLink()
+    }
+
+    /// Opens the game socket, trying again every 30 s until it can.
+    private func startLink() {
+        guard !isShutDown, eventTask == nil else { return }
+        let stream: AsyncStream<GameLinkEvent>
+        do {
+            stream = try gameLink.start()
+        } catch {
+            if !linkFailureLogged {
+                linkFailureLogged = true
+                gameLog("gameLinkFailed")
+            }
+            linkRetryTimer = schedule(GameTimingLimits.linkRetryInterval) { [weak self] in
+                await self?.startLink()
+            }
+            return
+        }
+        linkReady = gameLink.isReady
         // One single task reads the game link's events for the entire lifetime of the daemon.
         eventTask = Task(priority: .utility) { [weak self] in
             for await event in stream {
@@ -580,6 +614,8 @@ actor GameCoordinator {
         cancelAllPhaseWork(sendGone: false)
         tvButtonStartTask?.cancel()
         tvButtonStartTask = nil
+        linkRetryTimer?.cancel()
+        linkRetryTimer = nil
         gameLink.stop()
         let task = eventTask
         eventTask = nil
@@ -596,9 +632,9 @@ actor GameCoordinator {
 
     var wireGameState: WireGameState {
         switch phase {
-        case .matched:
+        case .matched, .finishing:
             return .on
-        case .idle, .starting, .finishing:
+        case .idle, .starting:
             return linkReady ? .ready : .down
         }
     }
@@ -625,15 +661,17 @@ actor GameCoordinator {
         }
     }
 
-    var activeMatchedAttempt: GameAttemptID? {
-        if case .matched(let st) = phase { return st.attempt }
-        return nil
+    /// The newest `shown` that counts for what the game is doing now.
+    var lastShownAt: ContinuousClock.Instant? {
+        switch phase {
+        case .idle: nil
+        case .starting(let st): st.shownAt
+        case .matched(let st): st.lastShownAt
+        case .finishing(let st): st.postFinishShownAt
+        }
     }
 
-    var matchedLastShown: ContinuousClock.Instant? {
-        if case .matched(let st) = phase { return st.lastShownAt }
-        return nil
-    }
+    var isChildActive: Bool { childActive }
 
     var isFinishing: Bool {
         if case .finishing = phase { return true }
@@ -681,6 +719,8 @@ actor GameCoordinator {
 
     private func sendChildStatus() {
         guard childUp, let send = childSend else { return }
+        // `ready` or `down` would clear the offer of the start under way. Its end sends one.
+        if case .starting = phase { return }
         _ = send(linkReady ? GamePipeLines.ready : GamePipeLines.down)
     }
 
@@ -885,12 +925,12 @@ actor GameCoordinator {
     func observePoll(screen: Screen, observation: PanelObservation) async {
         // Confirm an active game-end Vizio Home turn when recorded Home is observed.
         if let endHandle = confirmingEndHandle {
-            if screen == .home && observation.identity.isPresent,
-               await gate.confirmOpened(for: endHandle, proofArrivedAt: observation.arrivedAt) {
-                confirmingEndHandle = nil
-            } else if await gate.snapshot().activeTurn?.handle != endHandle {
-                confirmingEndHandle = nil
+            var done = false
+            if screen == .home && observation.identity.isPresent {
+                done = await gate.confirmOpened(for: endHandle, proofArrivedAt: observation.arrivedAt)
             }
+            if !done { done = await gate.snapshot().activeTurn?.handle != endHandle }
+            if done, confirmingEndHandle == endHandle { confirmingEndHandle = nil }
         }
 
         switch phase {
@@ -910,10 +950,11 @@ actor GameCoordinator {
                 return
             }
             let snap = await gate.snapshot()
-            guard snap.activeTurn?.handle == st.handle else { return }
+            guard snap.activeTurn?.handle == st.handle, isStillStarting(attempt) else { return }
             guard gameLink.matched(attempt) else { return }
-            if await gate.confirmOpened(for: st.handle, proofArrivedAt: observation.arrivedAt) {
-                await gameMove.clearReleaseTracking(for: attempt)
+            let opened = await gate.confirmOpened(for: st.handle, proofArrivedAt: observation.arrivedAt)
+            // The game server or the turn may have ended while the gate answered.
+            if opened, isStillStarting(attempt) {
                 var matched = MatchedState(
                     attempt: attempt,
                     matchedAt: now(),
@@ -922,11 +963,11 @@ actor GameCoordinator {
                 armMatchedSilenceTimer(for: &matched)
                 phase = .matched(matched)
             } else {
-                phase = .idle
+                if case .starting(let current) = phase, current.attempt == attempt { phase = .idle }
                 _ = gameLink.gone(attempt)
-                await gameMove.clearReleaseTracking(for: attempt)
                 sendChildStatus()
             }
+            await gameMove.clearReleaseTracking(for: attempt)
 
         case .matched(var st):
             if Self.isDefinitelySomethingElse(screen) {
@@ -948,6 +989,11 @@ actor GameCoordinator {
                 abandonFinishingGame(attempt: st.attempt, sendGone: true)
             }
         }
+    }
+
+    private func isStillStarting(_ attempt: GameAttemptID) -> Bool {
+        guard case .starting(let st) = phase else { return false }
+        return st.attempt == attempt && !st.endedByLink && linkReady
     }
 
     private func handleTurnSent(_ handle: TurnHandle) {
@@ -1036,9 +1082,8 @@ actor GameCoordinator {
             st.armedWaiter = nil
             phase = .starting(st)
             waiter?.resume(returning: false)
-            if st.sentAt == nil {
-                await gameMove.cancelOffer()
-            }
+            // Does nothing once `readingOk` is out.
+            await gameMove.cancelOffer()
         case .matched(let st):
             endMatchedGame(st, sendGone: false)
         case .finishing(let st):
@@ -1057,9 +1102,8 @@ actor GameCoordinator {
             st.armedWaiter = nil
             phase = .starting(st)
             waiter?.resume(returning: false)
-            if st.sentAt == nil {
-                await gameMove.cancelOffer()
-            }
+            // Does nothing once `readingOk` is out.
+            await gameMove.cancelOffer()
         case .matched(let st) where st.attempt == attempt:
             endMatchedGame(st, sendGone: false)
         case .finishing(let st) where st.attempt == attempt:
@@ -1433,6 +1477,7 @@ struct DaemonRuntime: Sendable {
     let phoneLog: @Sendable (String) -> Void
     let phoneHooks: PhoneActionHooks
     let gamesURL: String?
+    let gamesIgnored: Bool
     let makeGameLink: (@Sendable () -> any GameLinkClient)?
     let makeGameMove: (@Sendable (TurnGate, PageOfferGameMove) -> any GameMove)?
 
@@ -1459,6 +1504,7 @@ struct DaemonRuntime: Sendable {
         phoneLog: @escaping @Sendable (String) -> Void = log,
         phoneHooks: PhoneActionHooks = .none,
         gamesURL: String? = nil,
+        gamesIgnored: Bool = false,
         makeGameLink: (@Sendable () -> any GameLinkClient)? = nil,
         makeGameMove: (@Sendable (TurnGate, PageOfferGameMove) -> any GameMove)? = nil
     ) {
@@ -1484,6 +1530,7 @@ struct DaemonRuntime: Sendable {
         self.phoneLog = phoneLog
         self.phoneHooks = phoneHooks
         self.gamesURL = gamesURL
+        self.gamesIgnored = gamesIgnored
         self.makeGameLink = makeGameLink
         self.makeGameMove = makeGameMove
     }
@@ -1539,6 +1586,7 @@ struct DaemonRuntime: Sendable {
             phoneActionsIgnored: config.phoneActionsIgnored,
             socketConfig: config.controlSocketConfig,
             gamesURL: config.games?.destinationURL,
+            gamesIgnored: config.gamesIgnored,
             makeGameLink: makeGameLink
         )
     }
@@ -1641,7 +1689,7 @@ final class Daemon {
                 log: runtime.phoneLog
             )
             self.gameCoordinator = coordinator
-            wakeBox.withLock { $0 = { [weak self] in Task { @MainActor in self?.currentFeed?.wake() } } }
+            wakeBox.withLock { $0 = { [weak self] in Task { @MainActor in self?.currentFeed?.requestPoll() } } }
         } else {
             self.gameCoordinator = nil
         }
@@ -1692,6 +1740,9 @@ final class Daemon {
     func run() async {
         if runtime.phoneActionsIgnored {
             runtime.phoneLog("phoneActionsIgnored")
+        }
+        if runtime.gamesIgnored {
+            runtime.phoneLog("gamesIgnored")
         }
         if let gameCoordinator, let gamesURL = runtime.gamesURL {
             await phoneActions.setGameBridge(PhoneGameBridge(
@@ -1941,7 +1992,8 @@ final class Daemon {
                     throw HomeError.child
                 }
                 if feed.event == nil && elapsed() - startup > 15 { throw HomeError.child }
-                if opening == nil, elapsed() >= nextPoll, let revision = feed.event?.revision {
+                if opening == nil, feed.pollRequested || elapsed() >= nextPoll, let revision = feed.event?.revision {
+                    feed.pollStarted()
                     let event = feed.event
                     let pollStart = elapsed()
                     let (screen, observation) = try await readObserved(tv)

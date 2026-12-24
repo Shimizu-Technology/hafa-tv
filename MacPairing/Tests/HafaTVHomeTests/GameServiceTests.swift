@@ -38,7 +38,7 @@ private let gRegistry = try! VerifiedNativeAppRegistry(
 private let gContext = FavoriteAppsContext(registry: gRegistry, status: .recorded)
 private let gLocation = Location(address: "192.0.2.70", port: 7345)
 
-private enum GameTestError: Error { case diskFull }
+private enum GameTestError: Error { case diskFull, unexpected }
 
 // MARK: - Injected Clock
 
@@ -62,6 +62,13 @@ private final class GameTestClock: @unchecked Sendable {
     private var wall: Date
     private var nextID: UInt64 = 0
     private var entries: [Entry] = []
+    private var loopSleeps = 0
+    private var retrySleeps = 0
+
+    /// The daemon's own loop is waiting for this clock, so its work at the current time is
+    /// finished. The 250 ms sleeps of the finish and phone retries are counted apart.
+    var daemonAsleep: Bool { lock.withLock { loopSleeps > 0 } }
+    var retryAsleep: Bool { lock.withLock { retrySleeps > 0 } }
 
     init(
         start: ContinuousClock.Instant = ContinuousClock.now,
@@ -80,6 +87,10 @@ private final class GameTestClock: @unchecked Sendable {
     func cancellableSleep(_ duration: Duration) async {
         guard duration > .zero else { await Task.yield(); return }
         if Task.isCancelled { return }
+        let isRetry = duration == .milliseconds(250)
+        let count: @Sendable (Int) -> Void = { [self] change in
+            lock.withLock { if isRetry { retrySleeps += change } else { loopSleeps += change } }
+        }
         let state = OSAllocatedUnfairLock<(
             handle: (any TurnTimerHandle)?,
             cont: CheckedContinuation<Void, Never>?,
@@ -94,6 +105,7 @@ private final class GameTestClock: @unchecked Sendable {
                         return true
                     }
                     s.cont = cont
+                    count(1)
                     s.handle = self.schedule(after: duration) {
                         let c: CheckedContinuation<Void, Never>? = state.withLock { s in
                             guard !s.done else { return nil }
@@ -102,7 +114,9 @@ private final class GameTestClock: @unchecked Sendable {
                             defer { s.cont = nil }
                             return s.cont
                         }
-                        c?.resume()
+                        guard let c else { return }
+                        count(-1)
+                        c.resume()
                     }
                     return false
                 }
@@ -119,7 +133,9 @@ private final class GameTestClock: @unchecked Sendable {
                 return (h, c)
             }
             h?.cancel()
-            c?.resume()
+            guard let c else { return }
+            count(-1)
+            c.resume()
         }
     }
 
@@ -176,36 +192,18 @@ private final class GameTestClock: @unchecked Sendable {
     }
 }
 
+/// Waits for something the daemon does by itself. Returns as soon as it's true, so the long
+/// limit costs nothing and a slow machine doesn't fail a test.
 private func waitFor(
-    timeout: Duration = .seconds(3),
+    timeout: Duration = .seconds(30),
     condition: @Sendable () async -> Bool
 ) async -> Bool {
-    if await condition() { return true }
     let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
-        await Task.yield()
+    while true {
         if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-        if await condition() { return true }
-    }
-    return await condition()
-}
-
-private func stepClock(
-    _ clock: GameTestClock,
-    step: Duration = .milliseconds(50),
-    maxSteps: Int = 200,
-    until condition: @Sendable () async -> Bool
-) async -> Bool {
-    if await condition() { return true }
-    for _ in 0..<maxSteps {
-        await Task.yield()
+        guard ContinuousClock.now < deadline else { return false }
         try? await Task.sleep(for: .milliseconds(1))
-        if await condition() { return true }
-        await clock.advance(by: step)
-        if await condition() { return true }
     }
-    return false
 }
 
 // MARK: - Fake Game Server (Unix Socket Client from #83)
@@ -274,7 +272,7 @@ private final class FakeGamePeer: @unchecked Sendable {
         sendLine("{\"type\":\"\(type)\",\"attempt\":\"\(attempt.rawValue)\"}")
     }
 
-    func readLine(timeoutMs: Int32 = 800) -> [String: String]? {
+    func readLine(timeoutMs: Int32 = 30_000) -> [String: String]? {
         guard fd >= 0 else { return nil }
         let deadline = ContinuousClock.now + .milliseconds(Int(timeoutMs))
         while true {
@@ -297,7 +295,7 @@ private final class FakeGamePeer: @unchecked Sendable {
         }
     }
 
-    func readLineAsync(timeoutMs: Int32 = 800) async -> [String: String]? {
+    func readLineAsync(timeoutMs: Int32 = 30_000) async -> [String: String]? {
         await Task.detached(priority: .utility) { [self] in
             self.readLine(timeoutMs: timeoutMs)
         }.value
@@ -310,7 +308,7 @@ private struct GameSocketDir {
     let socketPath: String
     let gid: gid_t
 
-    init() throws {
+    init(mode: Int = 0o750) throws {
         let fm = FileManager.default
         let shortID = String(UUID().uuidString.prefix(8)).lowercased()
         let rootURL = URL(fileURLWithPath: "/private/tmp/gs-\(shortID)", isDirectory: true)
@@ -318,7 +316,7 @@ private struct GameSocketDir {
         try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
         let gid = getegid()
         _ = chown(dirURL.path, geteuid(), gid)
-        try fm.setAttributes([.posixPermissions: 0o750], ofItemAtPath: dirURL.path)
+        try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: dirURL.path)
         var st = stat()
         guard lstat(dirURL.path, &st) == 0 else { throw GameLinkError.systemFailure }
         self.root = rootURL
@@ -346,21 +344,33 @@ private actor FakeGameTV: LaunchTransport {
     private(set) var sentBodies: [Data] = []
     private var nextSwitchOnHome: FakeScreen? = .home
     private var failNextRead = false
-    private var readHook: (@Sendable () async -> Void)?
+    private(set) var powerReads = 0
+    private(set) var sentAt: [ContinuousClock.Instant] = []
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private var lookHook: (@Sendable () async throws -> Void)?
 
-    init(screen: FakeScreen = .launcher) { self.screen = screen }
+    init(screen: FakeScreen = .launcher, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.screen = screen
+        self.now = now
+    }
 
     func setScreen(_ next: FakeScreen) { screen = next }
     func setNextSwitchOnHome(_ next: FakeScreen?) { nextSwitchOnHome = next }
-    func setFailNextRead(_ fail: Bool) { failNextRead = fail }
-    func setReadHook(_ hook: (@Sendable () async -> Void)?) { readHook = hook }
+    func setFailNextRead() { failNextRead = true }
+    /// Runs once, at the start of the game service's next last look and never in a normal poll.
+    func setLookHook(_ hook: (@Sendable () async throws -> Void)?) { lookHook = hook }
+    func runLookHook() async throws {
+        guard let hook = lookHook else { return }
+        lookHook = nil
+        try await hook()
+    }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
         if request.path == "/state/device/deviceinfo" {
             return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-g1","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-game-tv"}}}}"#.utf8)
         }
         if request.path == PanelReader.powerPath {
-            if let hook = readHook { readHook = nil; await hook() }
+            powerReads += 1
             if failNextRead { failNextRead = false; throw PairingFailure.unavailable }
             if screen == .unavailable { throw PairingFailure.unavailable }
             let val = screen == .off ? 0 : 1
@@ -402,6 +412,7 @@ private actor FakeGameTV: LaunchTransport {
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
         guard window.claim() else { throw PairingFailure.unavailable }
         sendCount += 1
+        sentAt.append(now())
         if let body = request.body {
             sentBodies.append(body)
             let text = String(decoding: body, as: UTF8.self)
@@ -417,6 +428,48 @@ private actor FakeGameTV: LaunchTransport {
     }
 
     func close() {}
+}
+
+/// The connection only the game service's last look uses.
+private struct LastLookTransport: VizioTransport {
+    let tv: FakeGameTV
+    var leafSHA256: Data { tv.leafSHA256 }
+    func exchange(_ request: VizioRequest) async throws -> Data {
+        if request.path == PanelReader.powerPath { try await tv.runLookHook() }
+        return try await tv.exchange(request)
+    }
+    func close() async {}
+}
+
+/// Holds something in the middle until the test lets it go on.
+private actor Latch {
+    private(set) var reached = false
+    private var open = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    func pass() async {
+        reached = true
+        if open { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    func release() {
+        open = true
+        let all = waiting
+        waiting = []
+        for cont in all { cont.resume() }
+    }
+}
+
+private func makeConnection(
+    tv: FakeGameTV, store: GameTestPairingStore, clock: GameTestClock, gate: TurnGate
+) async throws -> Connection {
+    let coordinator = PairingCoordinator(store: store, launcher: gLauncher, nativeApps: gRegistry, gate: gate)
+    try await coordinator.resume(selected: gTarget, peer: VizioChannel(transport: tv, nativeApps: gRegistry))
+    return Connection(
+        location: gLocation, context: gContext, home: gHome, coordinator: coordinator,
+        reader: PanelReader(token: gToken, now: clock.nowClosure()) { tv },
+        phoneReader: PanelReader(token: gToken, now: clock.nowClosure()) { tv },
+        gameReader: PanelReader(token: gToken, now: clock.nowClosure()) { LastLookTransport(tv: tv) }
+    )
 }
 
 private final class GameTestPairingStore: PairingStore, @unchecked Sendable {
@@ -446,7 +499,6 @@ private final class FakeChildHost: DaemonHostChannel, @unchecked Sendable {
     private var received: [String] = []
     private var rev = 0
     private var closed = false
-    var onDaemonLine: (@Sendable (String, FakeChildHost) -> Void)?
 
     var linesFromDaemon: [String] { lock.withLock { received } }
     var exitedCleanly: Bool { lock.withLock { closed } }
@@ -481,12 +533,7 @@ private final class FakeChildHost: DaemonHostChannel, @unchecked Sendable {
 
     func send(_ line: Data) -> Bool {
         let text = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .newlines)
-        let hook: (@Sendable (String, FakeChildHost) -> Void)? = lock.withLock {
-            guard !closed else { return nil }
-            received.append(text)
-            return onDaemonLine
-        }
-        hook?(text, self)
+        lock.withLock { if !closed { received.append(text) } }
         return true
     }
 
@@ -524,46 +571,60 @@ private final class PauseBox: @unchecked Sendable {
 private final class DaemonHarness: @unchecked Sendable {
     let clock: GameTestClock
     let tv: FakeGameTV
-    let store: GameTestPairingStore
     let gate: TurnGate
     let pause: PauseBox
     let socketDir: GameSocketDir?
     let daemon: Daemon
     let runTask: Task<Void, Never>
-    private let _hostsBox: OSAllocatedUnfairLock<[FakeChildHost]>
-    private let _connsBox: OSAllocatedUnfairLock<[Connection]>
-    private let _savedTurnBox: OSAllocatedUnfairLock<Data?>
+    private let hosts = OSAllocatedUnfairLock<[FakeChildHost]>(initialState: [])
+    private let link = OSAllocatedUnfairLock<GameLink?>(initialState: nil)
+    private let savedTurn: OSAllocatedUnfairLock<Data?>
+    private let logs = OSAllocatedUnfairLock<[String]>(initialState: [])
+    private let finishedAt = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+    private let gateHook = OSAllocatedUnfairLock<(skip: Int, run: @Sendable () -> Void)?>(initialState: nil)
 
     @MainActor
     init(
         screen: FakeScreen = .launcher,
         enableGames: Bool = true,
+        gamesIgnored: Bool = false,
+        socketDirMode: Int = 0o750,
         phoneActions: [PhoneAction] = [.return, .youtube, .netflix, .game],
         initialPause: Date? = nil,
         initialTurnBytes: Data? = nil,
-        makeGameMove: (@Sendable (TurnGate, PageOfferGameMove) -> any GameMove)? = nil,
-        onHostCreated: (@Sendable (FakeChildHost) -> Void)? = nil
+        clock: GameTestClock = GameTestClock(),
+        makeGameMove: (@Sendable (TurnGate, PageOfferGameMove) -> any GameMove)? = nil
     ) throws {
-        let clock = GameTestClock()
-        let tv = FakeGameTV(screen: screen)
+        let tv = FakeGameTV(screen: screen, now: clock.nowClosure())
         let store = GameTestPairingStore()
         let pause = PauseBox(initialPause)
-        let savedTurnBox = OSAllocatedUnfairLock<Data?>(initialState: initialTurnBytes)
+        let savedTurn = OSAllocatedUnfairLock<Data?>(initialState: initialTurnBytes)
+        let gateHook = gateHook, hosts = hosts, link = link, logs = logs
         let gate = TurnGate(
-            load: { savedTurnBox.withLock { $0 } },
-            now: clock.nowClosure(),
+            load: { savedTurn.withLock { $0 } },
+            now: {
+                let due: (@Sendable () -> Void)? = gateHook.withLock { hook in
+                    guard let current = hook else { return nil }
+                    if current.skip > 0 { hook = (current.skip - 1, current.run); return nil }
+                    hook = nil
+                    return current.run
+                }
+                due?()
+                return clock.now
+            },
             wallNow: clock.wallClosure(),
             schedule: clock.scheduler(),
-            save: { req in savedTurnBox.withLock { $0 = req.payload } }
+            save: { req in savedTurn.withLock { $0 = req.payload } }
         )
-        let socketDir = enableGames ? try GameSocketDir() : nil
-        let hostsBox = OSAllocatedUnfairLock<[FakeChildHost]>(initialState: [])
-        let connsBox = OSAllocatedUnfairLock<[Connection]>(initialState: [])
-
+        let socketDir = enableGames ? try GameSocketDir(mode: socketDirMode) : nil
         let makeLink: (@Sendable () -> any GameLinkClient)?
         if let dir = socketDir {
-            let linkConfig = GameLinkConfiguration(directory: dir.dir.path, group: dir.gid, peerUID: geteuid())
-            makeLink = { GameLink(linkConfig, now: clock.nowClosure()) }
+            let config = GameLinkConfiguration(directory: dir.dir.path, group: dir.gid, peerUID: geteuid())
+            makeLink = {
+                let made = GameLink(config, now: clock.nowClosure())
+                link.withLock { $0 = made }
+                return made
+            }
         } else {
             makeLink = nil
         }
@@ -573,25 +634,10 @@ private final class DaemonHarness: @unchecked Sendable {
             wallNow: clock.wallClosure(),
             schedule: clock.scheduler(),
             sleep: { await clock.cancellableSleep($0) },
-            connect: { gate in
-                let coordinator = PairingCoordinator(store: store, launcher: gLauncher, nativeApps: gRegistry, gate: gate)
-                let channel = VizioChannel(transport: tv, nativeApps: gRegistry)
-                try await coordinator.resume(selected: gTarget, peer: channel)
-                let reader = PanelReader(token: gToken, now: clock.nowClosure()) { tv }
-                let phoneReader = PanelReader(token: gToken, now: clock.nowClosure()) { tv }
-                let gameReader = PanelReader(token: gToken, now: clock.nowClosure()) { tv }
-                let conn = Connection(
-                    location: gLocation, context: gContext, home: gHome,
-                    coordinator: coordinator, reader: reader,
-                    tileReader: nil, phoneReader: phoneReader, gameReader: gameReader
-                )
-                connsBox.withLock { $0.append(conn) }
-                return conn
-            },
+            connect: { gate in try await makeConnection(tv: tv, store: store, clock: clock, gate: gate) },
             makeHost: { _, _ in
                 let host = FakeChildHost()
-                hostsBox.withLock { $0.append(host) }
-                onHostCreated?(host)
+                hosts.withLock { $0.append(host) }
                 return host
             },
             isPaused: { now in (try pause.read() ?? .distantPast) > now },
@@ -604,102 +650,187 @@ private final class DaemonHarness: @unchecked Sendable {
             setPause: { pause.set($0) },
             clearPause: { try pause.clear() },
             phoneActions: phoneActions,
+            phoneLog: { word in logs.withLock { $0.append(word) } },
             gamesURL: enableGames ? gGamesURL : nil,
+            gamesIgnored: gamesIgnored,
             makeGameLink: makeLink,
             makeGameMove: makeGameMove
         )
 
         self.clock = clock
         self.tv = tv
-        self.store = store
         self.gate = gate
         self.pause = pause
         self.socketDir = socketDir
-        self.daemon = Daemon(gate: gate, runtime: runtime)
-        self._hostsBox = hostsBox
-        self._connsBox = connsBox
-        self._savedTurnBox = savedTurnBox
+        self.savedTurn = savedTurn
+        let daemon = Daemon(gate: gate, runtime: runtime)
+        self.daemon = daemon
+        self.runTask = Task { @MainActor in await daemon.run() }
+    }
 
-        let d = self.daemon
-        self.runTask = Task { @MainActor in
-            await d.run()
+    var host: FakeChildHost? { hosts.withLock { $0.last } }
+    var allHosts: [FakeChildHost] { hosts.withLock { $0 } }
+    var latestTurnBytes: Data? { savedTurn.withLock { $0 } }
+    func logCount(_ word: String) -> Int { logs.withLock { $0.filter { $0 == word }.count } }
+    var games: GameCoordinator { get async throws { try #require(await MainActor.run { daemon.gameCoordinator }) } }
+
+    /// Runs `body` inside the gate the next time it reads the clock, after `skip` readings.
+    func interruptGate(afterClockReadings skip: Int, _ body: @escaping @Sendable () -> Void) {
+        gateHook.withLock { $0 = (skip, body) }
+    }
+
+    /// Waits until the daemon has nothing left to do at the current time.
+    func settle() async throws {
+        try #require(await waitFor { self.clock.daemonAsleep }, "The daemon never went back to waiting")
+    }
+
+    /// Moves time in small steps, letting the daemon finish its work in between, so time
+    /// never runs ahead of a slow machine.
+    func advance(by total: Duration, step: Duration = .milliseconds(50)) async throws {
+        var left = total
+        while left > .zero {
+            try await settle()
+            await clock.advance(by: min(step, left))
+            left -= step
+        }
+        try await settle()
+    }
+
+    func advance(atMost total: Duration, until condition: @Sendable () async -> Bool) async throws -> Bool {
+        var left = total
+        while true {
+            try await settle()
+            if await condition() { return true }
+            guard left > .zero else { return false }
+            await clock.advance(by: .milliseconds(50))
+            left -= .milliseconds(50)
         }
     }
 
-    var host: FakeChildHost? { _hostsBox.withLock { $0.last } }
-    var allHosts: [FakeChildHost] { _hostsBox.withLock { $0 } }
-    var latestTurnBytes: Data? { _savedTurnBox.withLock { $0 } }
+    /// Moves time until the daemon has polled the TV once more.
+    func nextPoll() async throws {
+        let before = await tv.powerReads
+        try #require(try await advance(atMost: .seconds(7)) { await self.tv.powerReads > before })
+    }
+
+    /// While a game is ending: 250 ms pass, the page says it's still there, and the ending
+    /// has its next try. False once the ending is over.
+    func beat(_ peer: FakeGamePeer, _ attempt: GameAttemptID) async throws -> Bool {
+        let games = try await games
+        try await advance(by: .milliseconds(250))
+        guard await games.isFinishing else { return false }
+        try await deliverShown(peer, attempt)
+        let time = clock.now
+        // Earlier than 300 ms after `finish` it doesn't count, and nothing is tried yet.
+        if let finished = finishedAt.withLock({ $0 }), time >= finished + .milliseconds(300) {
+            try #require(await waitFor {
+                guard await games.isFinishing else { return true }
+                return await games.lastShownAt == time && self.clock.retryAsleep
+            })
+        }
+        return await games.isFinishing
+    }
+
+    func state() async throws -> WireState {
+        guard case .state(let state) = await daemon.phoneActions.handle(.state) else {
+            throw GameTestError.unexpected
+        }
+        return state
+    }
+
+    func ticket(_ action: PhoneAction) async throws -> WireTicket {
+        guard case .ticket(let ticket) = await daemon.phoneActions.handle(.ask(what: action)) else {
+            throw GameTestError.unexpected
+        }
+        return ticket
+    }
+
+    func go(_ id: String) async throws -> WireResult {
+        guard case .result(let result) = await daemon.phoneActions.handle(.go(ticket: id)) else {
+            throw GameTestError.unexpected
+        }
+        return result
+    }
 
     func waitForActiveChild(expectLive: Bool = true) async throws -> FakeChildHost {
-        let gotHost = await waitFor { self.host != nil }
-        try #require(gotHost)
-        let h = try #require(self.host)
-        h.emitEvent(state: "active")
-        let polled = await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
-            if case .state(let st) = await self.daemon.phoneActions.handle(.state) {
-                return expectLive ? st.live : (st.reading.age != nil)
-            }
-            return false
+        try #require(await waitFor { self.host != nil })
+        let host = try #require(host)
+        host.emitEvent(state: "active")
+        if let games = await MainActor.run(body: { daemon.gameCoordinator }) {
+            try #require(await waitFor { await games.isChildActive })
         }
-        try #require(polled)
-        return h
+        try #require(try await advance(atMost: .seconds(3)) {
+            guard let state = try? await self.state() else { return false }
+            return expectLive ? state.live : state.reading.age != nil
+        })
+        return host
     }
 
     func connectFakeGameServer() async throws -> FakeGamePeer {
         let dir = try #require(socketDir)
-        let sockReady = await waitFor { FileManager.default.fileExists(atPath: dir.socketPath) }
-        try #require(sockReady)
+        try #require(await waitFor { FileManager.default.fileExists(atPath: dir.socketPath) })
         let peer = try FakeGamePeer(socketPath: dir.socketPath)
-        let coord = await MainActor.run { self.daemon.gameCoordinator }
-        let isReady = await waitFor {
-            if let coord {
-                return await coord.wireGameState == .ready
-            }
-            return false
-        }
-        try #require(isReady)
+        let games = try await games
+        try #require(await waitFor { await games.wireGameState == .ready })
         return peer
     }
 
-    /// Drives the happy-path start from the TV Games button to a matched game.
-    func startMatchedGameViaButton(peer: FakeGamePeer, host: FakeChildHost, tvReportsAfterMove: FakeScreen = .game) async throws -> GameAttemptID {
-        host.onDaemonLine = { line, child in
-            if line == #"{"games":"offer"}"# {
-                child.emitNotice("gameReading")
-            } else if line == #"{"games":"readingOk"}"# {
-                child.emitEvent(state: "pageEnded")
-            }
-        }
-        let prevOk = host.linesFromDaemon.filter { $0 == #"{"games":"readingOk"}"# }.count
+    /// Waits for the next `open` and gives its attempt.
+    func nextOpen(_ peer: FakeGamePeer) async throws -> GameAttemptID {
+        let line = try #require(await peer.readLineAsync())
+        try #require(line["type"] == "open")
+        #expect(line["tv"] == gLocation.address)
+        return try #require(line["attempt"].flatMap(GameAttemptID.init))
+    }
+
+    func expectNext(_ type: String, _ attempt: GameAttemptID, from peer: FakeGamePeer) async throws {
+        let line = try #require(await peer.readLineAsync())
+        #expect(line["type"] == type)
+        #expect(line["attempt"] == attempt.rawValue)
+    }
+
+    func waitForLine(_ line: String, to host: FakeChildHost) async throws {
+        try #require(await waitFor { host.linesFromDaemon.contains(line) }, "The child never got \(line)")
+    }
+
+    /// Sends `shown` and waits until it was read at the current time.
+    func deliverShown(_ peer: FakeGamePeer, _ attempt: GameAttemptID) async throws {
+        try #require(peer.send("shown", attempt: attempt))
+        let link = try #require(link.withLock { $0 })
+        let now = clock.now
+        try #require(await waitFor { link.lastShown(for: attempt) == now || link.activeAttempt != attempt })
+    }
+
+    /// Starts a game from the TV's Games button and follows it until it's on.
+    func startMatchedGameViaButton(
+        peer: FakeGamePeer, host: FakeChildHost, tvReportsAfterMove: FakeScreen = .game
+    ) async throws -> GameAttemptID {
+        let before = host.linesFromDaemon.count
         host.emitNotice("gameAsked")
-        let openMsg = try #require(await peer.readLineAsync())
-        #expect(openMsg["type"] == "open")
-        #expect(openMsg["tv"] == gLocation.address)
-        let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-        #expect(peer.send("armed", attempt: attempt))
+        let attempt = try await nextOpen(peer)
+        try #require(peer.send("armed", attempt: attempt))
+        try #require(await waitFor { host.linesFromDaemon.dropFirst(before).contains(PipeLine.offer) })
+        host.emitNotice("gameReading")
+        try #require(await waitFor { host.linesFromDaemon.dropFirst(before).contains(PipeLine.readingOk) })
+        host.emitEvent(state: "pageEnded")
+        let games = try await games
+        try #require(await waitFor { await !games.isChildActive })
 
-        let gotReadingOk = await waitFor {
-            host.linesFromDaemon.filter { $0 == #"{"games":"readingOk"}"# }.count > prevOk
-        }
-        try #require(gotReadingOk)
-
-        // Page moved to game screen; advance clock slightly and send `shown`.
-        await clock.advance(by: .milliseconds(50))
+        try await advance(by: .milliseconds(50))
         await tv.setScreen(tvReportsAfterMove)
-        #expect(peer.send("shown", attempt: attempt))
-
-        let coord = await MainActor.run { self.daemon.gameCoordinator }
-        let isOn = await stepClock(clock, step: .milliseconds(100), maxSteps: 30) {
-            if let coord { return await coord.wireGameState == .on }
-            return false
-        }
-        try #require(isOn)
-
-        let matchedMsg = try #require(await peer.readLineAsync())
-        #expect(matchedMsg["type"] == "matched")
-        #expect(matchedMsg["attempt"] == attempt.rawValue)
-        host.onDaemonLine = nil
+        try await deliverShown(peer, attempt)
+        // `shown` brings the next poll forward, so no time has to pass.
+        try #require(await waitFor { await games.wireGameState == .on })
+        try await expectNext("matched", attempt, from: peer)
         return attempt
+    }
+
+    /// Sends `finish` and waits until the daemon is ending the game.
+    func finish(_ peer: FakeGamePeer, _ attempt: GameAttemptID) async throws {
+        finishedAt.withLock { [now = clock.now] in $0 = now }
+        try #require(peer.send("finish", attempt: attempt))
+        let games = try await games
+        try #require(await waitFor { await games.isFinishing })
     }
 
     func stop() async {
@@ -709,800 +840,976 @@ private final class DaemonHarness: @unchecked Sendable {
     }
 }
 
+private enum PipeLine {
+    static let offer = #"{"games":"offer"}"#
+    static let ready = #"{"games":"ready"}"#
+    static let down = #"{"games":"down"}"#
+    static let readingOk = #"{"games":"readingOk"}"#
+    static let readingNo = #"{"games":"readingNo"}"#
+}
+
 // MARK: - Tests
+
+/// Where a start has got to. Each case is the moment just after that step.
+private enum StartStep: String, CaseIterable, Sendable {
+    case opened, offered, looking, readingOk, shown
+}
+
+/// Takes a start as far as `step`. At `.looking` the last look is held open until the
+/// latch is released. At `.shown` the TV gives no address yet, so nothing confirms the start.
+private func drive(
+    _ h: DaemonHarness, _ host: FakeChildHost, _ peer: FakeGamePeer, to step: StartStep,
+    begin: (@Sendable () async throws -> Void)? = nil
+) async throws -> (attempt: GameAttemptID, look: Latch) {
+    let look = Latch()
+    if let begin { try await begin() } else { host.emitNotice("gameAsked") }
+    let attempt = try await h.nextOpen(peer)
+    if step == .opened { return (attempt, look) }
+
+    try #require(peer.send("armed", attempt: attempt))
+    try await h.waitForLine(PipeLine.offer, to: host)
+    if step == .offered { return (attempt, look) }
+
+    await h.tv.setLookHook { await look.pass() }
+    host.emitNotice("gameReading")
+    try #require(await waitFor { await look.reached })
+    if step == .looking { return (attempt, look) }
+
+    await look.release()
+    try await h.waitForLine(PipeLine.readingOk, to: host)
+    if step == .readingOk { return (attempt, look) }
+
+    await h.tv.setScreen(.web)
+    try await h.advance(by: .milliseconds(50))
+    try await h.deliverShown(peer, attempt)
+    let games = try await h.games
+    try #require(await waitFor { await games.lastShownAt != nil })
+    try await h.settle()
+    return (attempt, look)
+}
+
+private func reading(at time: ContinuousClock.Instant) -> PanelObservation {
+    PanelObservation(reading: .unknown, identity: ReadingIdentity(sha256: "synthetic"), arrivedAt: time)
+}
 
 @Suite(.serialized)
 struct GameServiceTests {
 
-    // 1. Without the four game settings, nothing changes at all.
+    // MARK: Games off
+
     @Test @MainActor
-    func withoutFourGameSettingsNothingChanges() async throws {
-        let harness = try DaemonHarness(enableGames: false, phoneActions: [.return, .youtube, .game])
-        defer { Task { await harness.stop() } }
+    func withoutGameSettingsTheSocketThePipeAndTheScreenNamesHaveNoGames() async throws {
+        let h = try DaemonHarness(enableGames: false, phoneActions: [.return, .youtube, .game])
+        let host = try await h.waitForActiveChild()
+        #expect(h.daemon.gameCoordinator == nil)
 
-        let host = try await harness.waitForActiveChild()
-        #expect(harness.daemon.gameCoordinator == nil)
+        // `state` has today's fields and nothing else.
+        let answer = await h.daemon.phoneActions.handle(.state)
+        let line = try #require(JSONSerialization.jsonObject(with: answer.encodedLine()) as? [String: Any])
+        let state = try #require(line["state"] as? [String: Any])
+        #expect(Set(state.keys) == ["actions", "busy", "last", "live", "pause", "reading"])
+        #expect(state["actions"] as? [String] == ["return", "YouTube"])
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.notListed))
 
-        // Control socket `state` omits `game` and omits `game` from `actions`.
-        let stateResp = await harness.daemon.phoneActions.handle(.state)
-        guard case .state(let st) = stateResp else { Issue.record("expected state"); return }
-        #expect(st.game == nil)
-        #expect(!st.actions.contains("game"))
-        let encoded = try stateResp.encodedLine()
-        let obj = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        let inner = try #require(obj["state"] as? [String: Any])
-        #expect(inner["game"] == nil)
-        #expect(Set(inner.keys) == ["actions", "busy", "last", "live", "pause", "reading"])
-
-        // `ask(what: .game)` is refused as notListed.
-        let askResp = await harness.daemon.phoneActions.handle(.ask(what: .game))
-        #expect(askResp == .refused(.notListed))
-
-        // Zero `games` lines ever sent to child.
         #expect(host.linesFromDaemon.allSatisfy { !$0.contains("games") })
+        #expect(await h.tv.sendCount == 0)
 
-        // HostFeed without gamesEnabled rejects `{"notice":"gameAsked"}` (fails closed).
+        // A game line from the child ends the session, as any unknown line does.
         let feed = HostFeed(gamesEnabled: false)
         feed.consume(.line(Data(#"{"revision":1,"state":"active"}"#.utf8)))
         #expect(!feed.failed)
         feed.consume(.line(Data(#"{"notice":"gameAsked"}"#.utf8)))
         #expect(feed.failed)
 
-        // Screen classification without gamesURL never produces `.game`.
-        let gameApp = try VizioAppIdentifier(appID: "17", namespace: 4, message: gGamesURL)
-        #expect(classify(.smartCast(.app(gameApp)), registry: gRegistry, home: gHome,
+        let app = try VizioAppIdentifier(appID: "17", namespace: 4, message: gGamesURL)
+        #expect(classify(.smartCast(.app(app)), registry: gRegistry, home: gHome,
                          launcher: gLauncherURL, jellyfin: gJellyfinURL) == .unknown)
-        #expect(classify(.smartCast(.app(gameApp)), registry: gRegistry, home: gHome,
+        #expect(classify(.smartCast(.app(app)), registry: gRegistry, home: gHome,
                          launcher: gLauncherURL, jellyfin: gJellyfinURL, games: gGamesURL) == .game)
-
-        // Zero TV PUTs sent.
-        #expect(await harness.tv.sendCount == 0)
-        await harness.stop()
+        await h.stop()
     }
 
-    // 2. Configuration all-or-none validation and supervised Mac app isolation.
-    @Test func configurationValidatesFourGameSettingsAndSupervisedAppNeverOffersGames() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("gcfg-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: root) }
-
-        let state = root.appendingPathComponent("state", isDirectory: true)
-        let photos = root.appendingPathComponent("photos", isDirectory: true)
-        let assets = root.appendingPathComponent("assets", isDirectory: true)
-        let gamesDir = root.appendingPathComponent("games-tv", isDirectory: true)
-        for d in [state, photos, assets, gamesDir] {
-            try fm.createDirectory(at: d, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        }
-        let reviewFile = state.appendingPathComponent("review.json")
-        let reviewText = """
-        {"launcherHost":"launcher.example.test","frontendAddress":"10.0.0.10","serverAddress":"10.0.0.30",
-        "operatorApproved":true,"trustedLan":true,"storageReviewed":true,"provenanceVerified":true,
-        "licenseCompatible":true,"browserCompatible":true,"tvLayoutVerified":true,"approvedVersion":"10.11.6"}
-        """
-        try Data(reviewText.utf8).write(to: reviewFile)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reviewFile.path)
-        let scriptFile = assets.appendingPathComponent("favorites-operator.mjs")
-        try Data("// stub\n".utf8).write(to: scriptFile)
-
-        func makeSettings(games: [String: String]) throws -> Settings {
-            var dict: [String: Any] = [
-                "hostname": "launcher.example.test",
-                "localAddress": "10.0.0.10",
-                "certificate": "/tmp/cert.pem",
-                "key": "/tmp/key.pem",
-                "jellyfinServer": "10.0.0.30",
-                "reviewFile": reviewFile.path,
-                "stateDir": state.path,
-                "photosDir": photos.path
+    @Test func aWrongGamesSettingTurnsGamesOffAndLeavesTheServiceRunning() throws {
+        try withGameConfiguration { make in
+            let all: [String: Any] = [
+                "gamesHost": gGamesHost, "gamesDir": "/synthetic/games", "gamesOwner": "_games", "gamesGroup": "_share"
             ]
-            for (k, v) in games { dict[k] = v }
-            return try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: dict))
-        }
+            func changed(_ key: String, _ value: Any?) -> [String: Any] {
+                var copy = all
+                copy[key] = value
+                return copy
+            }
 
-        // Absent: valid, games == nil, GAMES_HOST absent from child env.
-        let baseCfg = try Configuration(makeSettings(games: [:]), assets: assets)
-        #expect(baseCfg.games == nil)
+            let off = try make([:])
+            #expect(off.games == nil)
+            #expect(!off.gamesIgnored)
+            let null = try make(["gamesHost": NSNull(), "gamesDir": NSNull()])
+            #expect(null.games == nil)
+            #expect(!null.gamesIgnored)
 
-        // Partial (1, 2, or 3 of the 4): refused.
-        for partial in [
-            ["gamesHost": gGamesHost],
-            ["gamesHost": gGamesHost, "gamesDir": gamesDir.path],
-            ["gamesHost": gGamesHost, "gamesDir": gamesDir.path, "gamesOwner": "_hafagames"],
-            ["gamesDir": gamesDir.path, "gamesOwner": "_hafagames", "gamesGroup": "_hafagameshare"]
-        ] {
-            #expect(throws: HomeError.self) {
-                try Configuration(makeSettings(games: partial), assets: assets,
-                                  resolveUser: { _ in 501 }, resolveGroup: { _ in 20 })
+            let good = try make(all)
+            #expect(good.games?.destinationURL == gGamesURL)
+            #expect(good.games?.link.peerUID == 501)
+            #expect(good.games?.link.group == 20)
+            #expect(!good.gamesIgnored)
+
+            var wrong: [[String: Any]] = all.keys.map { changed($0, nil) }      // one missing
+            wrong += all.keys.map { [$0: all[$0]!] }                             // three missing
+            wrong += all.keys.map { changed($0, 42) }                            // not text
+            wrong += all.keys.map { changed($0, "") }
+            for host in ["launcher.example.test", "192.0.2.4", "bad.localhost", "Games.example.test"] {
+                wrong.append(changed("gamesHost", host))
+            }
+            for dir in ["games", "/games/", "/games/../tv", "/games//tv"] { wrong.append(changed("gamesDir", dir)) }
+            wrong.append(changed("gamesOwner", "nobody-here"))
+            wrong.append(changed("gamesGroup", "nobody-here"))
+            for settings in wrong {
+                let config = try make(settings)
+                #expect(config.games == nil, "\(settings)")
+                #expect(config.gamesIgnored, "\(settings)")
             }
         }
 
-        // Same host as launcher or invalid DNS name: refused.
-        for badHost in ["launcher.example.test", "10.0.0.10", "bad.localhost", "UPPER.example.test"] {
-            #expect(throws: HomeError.self) {
-                try Configuration(makeSettings(games: [
-                    "gamesHost": badHost, "gamesDir": gamesDir.path,
-                    "gamesOwner": "_hafagames", "gamesGroup": "_hafagameshare"
-                ]), assets: assets, resolveUser: { _ in 501 }, resolveGroup: { _ in 20 })
-            }
-        }
-
-        // All four valid: accepted, passes GAMES_HOST in unattended env.
-        let fullCfg = try Configuration(makeSettings(games: [
-            "gamesHost": gGamesHost, "gamesDir": gamesDir.path,
-            "gamesOwner": "_hafagames", "gamesGroup": "_hafagameshare"
-        ]), assets: assets, resolveUser: { _ in 501 }, resolveGroup: { _ in 20 })
-        #expect(fullCfg.games?.host == gGamesHost)
-        #expect(fullCfg.games?.destinationURL == gGamesURL)
-
-        // Supervised Mac app HostConfiguration(entry: .favorites) NEVER inherits GAMES_HOST.
-        var supEnv = fullCfg.environment
-        supEnv["TV"] = gLocation.address
-        supEnv["GAMES_HOST"] = gGamesHost
-        let supHost = try HostConfiguration(node: "/bin/sh", script: scriptFile.path, from: supEnv, entry: .favorites)
-        #expect(supHost.environment["GAMES_HOST"] == nil)
-
-        // Unattended with gamesHost sets GAMES_HOST; without gamesHost omits it.
-        let bound = try #require(supHost.bound(to: gTarget.recoveryBinding))
-        let unattendedNoGames = try bound.unattended(photos: photos.path, icons: state.path)
-        #expect(unattendedNoGames.environment["GAMES_HOST"] == nil)
-        let unattendedWithGames = try bound.unattended(photos: photos.path, icons: state.path, gamesHost: gGamesHost)
-        #expect(unattendedWithGames.environment["GAMES_HOST"] == gGamesHost)
+        let report = Report(screen: .launcher, mode: .watching, listening: true)
+        let usual = report.statusLine(paired: true, paused: false)
+        #expect(!usual.contains("games="))
+        #expect(report.statusLine(paired: true, paused: false, gamesIgnored: true) == usual + " games=ignored")
     }
 
-    // 3. Watcher treats `.game` like `.web` and never resets automatic tries.
-    @Test func watcherTreatsGameLikeWebAndNeverResetsThreeTries() {
-        #expect(Watcher.resetsAutomaticTries(for: .game) == false)
+    @Test @MainActor
+    func ignoredGamesSettingsAreLoggedOnceAndTheHomeScreenStillWorks() async throws {
+        let h = try DaemonHarness(enableGames: false, gamesIgnored: true)
+        _ = try await h.waitForActiveChild()
+        try await h.advance(by: .seconds(3))
+        #expect(h.logCount("gamesIgnored") == 1)
+        #expect(try await h.state().live)
+        await h.stop()
+    }
+
+    @Test func onlyTheUnattendedChildGetsTheGamesHost() throws {
+        try withGameConfiguration { make in
+            let config = try make([:])
+            var environment = config.environment
+            environment["TV"] = gLocation.address
+            environment["GAMES_HOST"] = gGamesHost
+            let script = config.assets.appendingPathComponent("favorites-operator.mjs").path
+            let supervised = try HostConfiguration(node: "/bin/sh", script: script, from: environment, entry: .favorites)
+            #expect(supervised.environment["GAMES_HOST"] == nil)
+
+            let bound = try #require(supervised.bound(to: gTarget.recoveryBinding))
+            let state = config.settings.stateDir
+            let photos = try #require(config.settings.photosDir)
+            #expect(try bound.unattended(photos: photos, icons: state).environment["GAMES_HOST"] == nil)
+            #expect(try bound.unattended(photos: photos, icons: state, gamesHost: gGamesHost)
+                .environment["GAMES_HOST"] == gGamesHost)
+        }
+    }
+
+    @Test func aGameScreenNeitherResetsTheThreeTriesNorSkipsTheWaitOnVizioHome() {
+        #expect(!Watcher.resetsAutomaticTries(for: .game))
         var watcher = Watcher()
-        #expect(watcher.shouldLaunch(.off, at: 0, paused: false) == false)
-        #expect(watcher.shouldLaunch(.game, at: 5, paused: false) == false)
-        // Wake edge cleared by `.game`, so `.home` needs normal dwell again.
-        #expect(watcher.shouldLaunch(.home, at: 6, paused: false) == false)
-        #expect(watcher.shouldLaunch(.home, at: 6.6, paused: false) == true)
+        let launches = [(Screen.off, 0), (.game, 5), (.home, 6), (.home, 6.6)].map {
+            watcher.shouldLaunch($0, at: $1, paused: false)
+        }
+        #expect(launches == [false, false, false, true])
     }
 
-    // 4. Starting from TV button AND from phone, pause clearing, and confirming on `.game` or `.launcher`.
+    // MARK: The game server's socket
+
     @Test @MainActor
-    func startViaButtonAndPhoneClearsPauseAndConfirmsOnEitherAddress() async throws {
-        // A: TV button start while paused, TV reports `.launcher` after move -> still matches!
-        let harness = try DaemonHarness(
-            screen: .launcher,
-            enableGames: true,
-            initialPause: Date(timeIntervalSince1970: 1_760_003_600)
-        )
-        let host = try await harness.waitForActiveChild()
-        let peer = try await harness.connectFakeGameServer()
+    func aSocketThatCannotOpenIsTriedAgainEvery30SecondsAndLoggedOnce() async throws {
+        let h = try DaemonHarness(socketDirMode: 0o777)
+        let host = try await h.waitForActiveChild()
+        #expect(h.logCount("gameLinkFailed") == 1)
+        #expect(try await h.state().game == .down)
+
+        try await h.advance(by: .seconds(70), step: .milliseconds(500))
+        #expect(h.logCount("gameLinkFailed") == 1)
+        let dir = try #require(h.socketDir)
+        #expect(!FileManager.default.fileExists(atPath: dir.socketPath))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: dir.dir.path)
+        try await h.advance(by: .seconds(30), step: .milliseconds(500))
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        try await h.waitForLine(PipeLine.ready, to: host)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    // MARK: Starting
+
+    @Test(arguments: [FakeScreen.game, .launcher]) @MainActor
+    fileprivate func theGamesButtonEndsAPauseAndStartsAGameWithoutASend(tvReports: FakeScreen) async throws {
+        let h = try DaemonHarness(initialPause: Date(timeIntervalSince1970: 1_760_003_600))
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
         defer { peer.close() }
 
-        #expect(harness.pause.current != nil)
-        _ = try await harness.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .launcher)
-        // Pause was cleared when game started.
-        #expect(harness.pause.current == nil)
-        // Zero TV PUTs for starting a game (moved via page offer!).
-        #expect(await harness.tv.sendCount == 0)
+        _ = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: tvReports)
+        #expect(h.pause.current == nil)
+        #expect(await h.gate.snapshot().lastTurn?.outcome == .opened)
 
-        // While game is on: `state.game == .on`, `live == false`, other actions ask a question, `ask(game)` -> alreadyOpen.
-        if case .state(let st) = await harness.daemon.phoneActions.handle(.state) {
-            #expect(st.game == .on)
-            #expect(st.live == false)
-        } else { Issue.record("expected state") }
-        #expect(await harness.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.alreadyOpen))
-        if case .ticket(let ytTicket) = await harness.daemon.phoneActions.handle(.ask(what: .youtube)) {
-            #expect(ytTicket.question == true)
-        } else { Issue.record("expected question ticket while game is on") }
-        await harness.stop()
+        let state = try await h.state()
+        #expect(state.game == .on)
+        #expect(!state.live)
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.alreadyOpen))
+        #expect(try await h.ticket(.youtube).question)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
 
-        // B: Phone `ask(game)` + `go(game)` while paused -> opens game and reports `.opened` with `pauseEnded: true`.
-        let h2 = try DaemonHarness(
-            screen: .launcher,
-            enableGames: true,
-            initialPause: Date(timeIntervalSince1970: 1_760_003_600)
-        )
-        let host2 = try await h2.waitForActiveChild()
-        let peer2 = try await h2.connectFakeGameServer()
-        defer { peer2.close() }
+    @Test @MainActor
+    func aPhoneStartsAGameWithoutAQuestionAndIsToldThePauseEnded() async throws {
+        let h = try DaemonHarness(initialPause: Date(timeIntervalSince1970: 1_760_003_600))
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
 
-        host2.onDaemonLine = { line, child in
-            if line == #"{"games":"offer"}"# { child.emitNotice("gameReading") }
-            else if line == #"{"games":"readingOk"}"# { child.emitEvent(state: "pageEnded") }
-        }
-
-        guard case .ticket(let ticket) = await h2.daemon.phoneActions.handle(.ask(what: .game)) else {
-            Issue.record("expected game ticket on live Hafa TV"); await h2.stop(); return
-        }
+        let ticket = try await h.ticket(.game)
         #expect(ticket.what == "game")
-        #expect(ticket.question == false)
-
-        guard case .result(let goRes) = await h2.daemon.phoneActions.handle(.go(ticket: ticket.id)) else {
-            Issue.record("expected working result"); await h2.stop(); return
+        #expect(!ticket.question)
+        let start = try await drive(h, host, peer, to: .shown) {
+            try #require(await h.go(ticket.id).outcome == .working)
         }
-        #expect(goRes.outcome == .working)
-
-        let openMsg = try #require(await peer2.readLineAsync())
-        let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-        #expect(peer2.send("armed", attempt: attempt))
-
-        let gotOk = await waitFor { host2.linesFromDaemon.contains(#"{"games":"readingOk"}"#) }
-        try #require(gotOk)
-        await h2.clock.advance(by: .milliseconds(50))
-        await h2.tv.setScreen(.game)
-        #expect(peer2.send("shown", attempt: attempt))
-
-        let confirmed = await stepClock(h2.clock, step: .milliseconds(100), maxSteps: 30) {
-            if case .result(let res) = await h2.daemon.phoneActions.handle(.go(ticket: ticket.id)) {
-                return res.outcome == .opened && res.pauseEnded
-            }
-            return false
-        }
-        #expect(confirmed)
-        let matchedMsg = try #require(await peer2.readLineAsync())
-        #expect(matchedMsg["type"] == "matched")
-        #expect(h2.pause.current == nil)
-        #expect(await h2.tv.sendCount == 0)
-        await h2.stop()
-    }
-
-    // 5. `ask(game)` refused when Hafa TV isn't live or game server is down; failed clearPause sends nothing.
-    @Test @MainActor
-    func askGameRefusedWhenNotLiveOrDownAndPauseClearFailureBlocksStart() async throws {
-        let harness = try DaemonHarness(
-            screen: .native(.youtube),
-            enableGames: true,
-            initialPause: Date(timeIntervalSince1970: 1_760_003_600)
-        )
-        let host = try await harness.waitForActiveChild(expectLive: false)
-        _ = host
-        let peer = try await harness.connectFakeGameServer()
-        defer { peer.close() }
-
-        // Hafa TV isn't live (YouTube is on) -> no ticket!
-        #expect(await harness.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.failed))
-
-        // Switch to live Hafa TV, close game server -> down -> no ticket!
-        await harness.tv.setScreen(.launcher)
-        _ = await stepClock(harness.clock, step: .milliseconds(100), maxSteps: 20) {
-            if case .state(let st) = await harness.daemon.phoneActions.handle(.state) { return st.live }
-            return false
-        }
-        peer.close()
-        let isDown = await waitFor { await harness.daemon.gameCoordinator?.wireGameState == .down }
-        #expect(isDown)
-        #expect(await harness.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.failed))
-
-        // Reconnect game server, fail clearPause -> phone `go(game)` sends nothing (`notSent`) and never opens game!
-        let peer2 = try await harness.connectFakeGameServer()
-        defer { peer2.close() }
-        harness.pause.setFailClear(true)
-        await harness.clock.advance(by: .seconds(2))
-        guard case .ticket(let t) = await harness.daemon.phoneActions.handle(.ask(what: .game)) else {
-            Issue.record("expected ticket"); await harness.stop(); return
-        }
-        _ = await harness.daemon.phoneActions.handle(.go(ticket: t.id))
-        let notSent = await waitFor {
-            if case .result(let r) = await harness.daemon.phoneActions.handle(.go(ticket: t.id)) {
-                return r.outcome == .notSent && !r.pauseEnded
-            }
-            return false
-        }
-        #expect(notSent)
-        #expect(await harness.tv.sendCount == 0)
-        await harness.stop()
-    }
-
-    // 6. 5.02 starting negative tests: Home between steps, two phones at once, button + phone at once,
-    //    page gone / gameNotTaken, silent child (8 s pre-send & 13 s post-reading), restart recovery.
-    @Test @MainActor
-    func startingNegativeTestsNeverRepeatAndHandleEveryFailureBoundary() async throws {
-        // (a) Two phones at once: only one wins `go`, second gets busy/changed.
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-            host.onDaemonLine = { line, child in
-                if line == #"{"games":"offer"}"# { child.emitNotice("gameReading") }
-            }
-            guard case .ticket(let t1) = await h.daemon.phoneActions.handle(.ask(what: .game)) else {
-                Issue.record("t1"); await h.stop(); return
-            }
-            await h.clock.advance(by: .seconds(1))
-            guard case .ticket(let t2) = await h.daemon.phoneActions.handle(.ask(what: .game)) else {
-                Issue.record("t2"); await h.stop(); return
-            }
-            guard case .result(let r1) = await h.daemon.phoneActions.handle(.go(ticket: t1.id)),
-                  case .result(let r2) = await h.daemon.phoneActions.handle(.go(ticket: t2.id)) else {
-                Issue.record("go results"); await h.stop(); return
-            }
-            #expect(r1.outcome == .working)
-            #expect(r2.outcome == .busy)
-            #expect(await h.tv.sendCount == 0)
-            await h.stop()
-        }
-
-        // (b) Home pressed right before `gameReading` last look -> daemon replies `readingNo`, closes `notSent`, sends `gone`.
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            host.onDaemonLine = { line, child in
-                if line == #"{"games":"offer"}"# {
-                    Task {
-                        await h.tv.setScreen(.home) // Home pressed before last look!
-                        child.emitNotice("gameReading")
-                    }
-                }
-            }
-            host.emitNotice("gameAsked")
-            let openMsg = try #require(await peer.readLineAsync())
-            let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-            #expect(peer.send("armed", attempt: attempt))
-
-            let gotNo = await waitFor { host.linesFromDaemon.contains(#"{"games":"readingNo"}"#) }
-            #expect(gotNo)
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            #expect(goneMsg["attempt"] == attempt.rawValue)
-            let snap = await h.gate.snapshot()
-            #expect(snap.activeTurn == nil)
-            #expect(snap.lastTurn?.outcome == .notSent)
-            await h.stop()
-        }
-
-        // (c) `gameNotTaken` after `readingOk` -> closes `notSent` immediately, sends `gone` + `ready`, launcher carries on.
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            host.onDaemonLine = { line, child in
-                if line == #"{"games":"offer"}"# { child.emitNotice("gameReading") }
-                else if line == #"{"games":"readingOk"}"# { child.emitNotice("gameNotTaken") }
-            }
-            host.emitNotice("gameAsked")
-            let openMsg = try #require(await peer.readLineAsync())
-            let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-            #expect(peer.send("armed", attempt: attempt))
-
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            let closed = await waitFor { await h.gate.snapshot().activeTurn == nil }
-            #expect(closed)
-            #expect(await h.gate.snapshot().lastTurn?.outcome == .notSent)
-            #expect(host.linesFromDaemon.last == #"{"games":"ready"}"#)
-            await h.stop()
-        }
-
-        // (d) Silent child after `offer` (no `gameReading`) -> closes `notSent` at 8 s, sends `gone` + `ready`.
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            host.emitNotice("gameAsked")
-            let openMsg = try #require(await peer.readLineAsync())
-            let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-            #expect(peer.send("armed", attempt: attempt))
-
-            let offered = await waitFor { host.linesFromDaemon.contains(#"{"games":"offer"}"#) }
-            #expect(offered)
-            await h.clock.advance(by: .seconds(8))
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            let snap = await h.gate.snapshot()
-            #expect(snap.activeTurn == nil)
-            #expect(snap.lastTurn?.outcome == .notSent)
-            await h.stop()
-        }
-
-        // (e) Silent child after `readingOk` -> holds the FULL 13 s, then closes `unconfirmed`, sends `gone` + `ready`.
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            host.onDaemonLine = { line, child in
-                if line == #"{"games":"offer"}"# { child.emitNotice("gameReading") }
-            }
-            host.emitNotice("gameAsked")
-            let openMsg = try #require(await peer.readLineAsync())
-            let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-            #expect(peer.send("armed", attempt: attempt))
-
-            let gotOk = await waitFor { host.linesFromDaemon.contains(#"{"games":"readingOk"}"#) }
-            #expect(gotOk)
-
-            await h.clock.advance(by: .seconds(12))
-            #expect(await h.gate.snapshot().activeTurn != nil)
-
-            await h.clock.advance(by: .seconds(2))
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            let snap = await h.gate.snapshot()
-            #expect(snap.activeTurn == nil)
-            #expect(snap.lastTurn?.outcome == .unconfirmed)
-            await h.stop()
-        }
-
-        // (f) Games button and phone at once -> only one start takes the gate!
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .game)) else {
-                Issue.record("ticket"); await h.stop(); return
-            }
-            // Phone wins `go`, then TV button `gameAsked` arrives while phone start holds the turn.
-            guard case .result(let r) = await h.daemon.phoneActions.handle(.go(ticket: t.id)) else {
-                Issue.record("go"); await h.stop(); return
-            }
-            #expect(r.outcome == .working)
-            let openMsg = try #require(await peer.readLineAsync())
-            #expect(openMsg["type"] == "open")
-            host.emitNotice("gameAsked")
-            await h.clock.advance(by: .milliseconds(50))
-            // Second `open` was NEVER sent!
-            #expect(await peer.readLineAsync(timeoutMs: 80) == nil)
-            await h.stop()
-        }
-
-        // (g) Daemon restart after `sending` saved -> `unconfirmed`, 10 s hold, nothing repeated.
-        do {
-            let h1 = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host1 = try await h1.waitForActiveChild()
-            let peer1 = try await h1.connectFakeGameServer()
-            host1.emitNotice("gameAsked")
-            let openMsg = try #require(await peer1.readLineAsync())
-            let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
-            #expect(peer1.send("armed", attempt: attempt))
-            let offered = await waitFor { host1.linesFromDaemon.contains(#"{"games":"offer"}"#) }
-            #expect(offered)
-            // Capture Turn.json bytes while `sending` is on disk!
-            let saved = try #require(h1.latestTurnBytes)
-            peer1.close()
-            await h1.stop()
-
-            let h2 = try DaemonHarness(screen: .launcher, enableGames: true, initialTurnBytes: saved)
-            let snap = await h2.gate.snapshot()
-            #expect(snap.restartHoldActive == true)
-            #expect(snap.lastTurn?.outcome == .unconfirmed)
-            #expect(await h2.tv.sendCount == 0)
-            await h2.stop()
-        }
-    }
-
-    // 7. 5.02 ending: Row 1 (two readings in a row), TV reconnect carries on, Row 2 (other turn sent vs notSent).
-    @Test @MainActor
-    func endingByTwoOtherReadingsReconnectPersistenceAndOtherTurnSent() async throws {
-        // (a) Row 1: single other reading interrupted by unknown/web does NOT end; two in a row DOES end with `gone`.
-        let h = try DaemonHarness(screen: .launcher, enableGames: true)
-        let host = try await h.waitForActiveChild()
-        let peer = try await h.connectFakeGameServer()
-        defer { peer.close() }
-
-        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-
-        // 1 reading of `.native`, then `.web`, then `.unavailable` -> resets consecutive count, game stays on!
-        await h.tv.setScreen(.native(.youtube))
-        await h.clock.advance(by: .milliseconds(800))
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .on)
-
-        await h.tv.setScreen(.web)
-        await h.clock.advance(by: .milliseconds(800))
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .on)
-
-        // Child killed / TV reconnect simulation: `noteTVDisconnected` does NOT end the matched game!
-        await h.daemon.gameCoordinator?.noteTVDisconnected()
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .on)
-
-        // Now two readings in a row of definitely something else (`.native` then `.off`) -> `gone`!
-        let obs1 = PanelObservation(reading: .smartCast(.app(gYouTube)), identity: ReadingIdentity(sha256: "id1"), arrivedAt: h.clock.now)
-        let obs2 = PanelObservation(reading: .off, identity: .none, arrivedAt: h.clock.now)
-        await h.daemon.gameCoordinator?.observePoll(screen: .native, observation: obs1)
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .on)
-        await h.daemon.gameCoordinator?.observePoll(screen: .off, observation: obs2)
-
-        let goneMsg = try #require(await peer.readLineAsync())
-        #expect(goneMsg["type"] == "gone")
-        #expect(goneMsg["attempt"] == attempt.rawValue)
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .ready)
+        await h.tv.setScreen(.game)
+        let games = try await h.games
+        #expect(try await h.advance(atMost: .seconds(2)) { await games.wireGameState == .on })
+        try await h.expectNext("matched", start.attempt, from: peer)
+        let result = try await h.go(ticket.id)
+        #expect(result.outcome == .opened)
+        #expect(result.pauseEnded)
+        #expect(h.pause.current == nil)
         #expect(await h.tv.sendCount == 0)
         await h.stop()
-
-        // (b) Row 2: a turn that closes `notSent` leaves the game alone; a turn that enters `sent` sends `gone`.
-        let h2 = try DaemonHarness(screen: .launcher, enableGames: true)
-        let host2 = try await h2.waitForActiveChild()
-        let peer2 = try await h2.connectFakeGameServer()
-        defer { peer2.close() }
-
-        let attempt2 = try await h2.startMatchedGameViaButton(peer: peer2, host: host2, tvReportsAfterMove: .game)
-
-        // Turn that closes `notSent` leaves game alone!
-        guard case .taken(let unsent) = await h2.gate.take(.phone(action: "YouTube")) else {
-            Issue.record("take"); await h2.stop(); return
-        }
-        _ = await h2.gate.refuse(for: unsent, reason: .changed)
-        await h2.clock.advance(by: .milliseconds(50))
-        #expect(await h2.daemon.gameCoordinator?.wireGameState == .on)
-
-        // Phone opens YouTube (`sent`) -> immediately sends `gone`!
-        guard case .ticket(let yt) = await h2.daemon.phoneActions.handle(.ask(what: .youtube)) else {
-            Issue.record("yt ticket"); await h2.stop(); return
-        }
-        #expect(yt.question == true)
-        _ = await h2.daemon.phoneActions.handle(.go(ticket: yt.id))
-        let gone2 = try #require(await peer2.readLineAsync())
-        #expect(gone2["type"] == "gone")
-        #expect(gone2["attempt"] == attempt2.rawValue)
-        #expect(await h2.daemon.gameCoordinator?.wireGameState == .ready)
-        #expect(await h2.tv.sendCount == 1)
-        await h2.stop()
     }
 
-    // 8. 5.02 ending: Row 5 (`shown` at 8.9 s vs 9.1 s) and Row 6 (socket closed -> 0 TV sends).
     @Test @MainActor
-    func endingByNineSecondSilenceAt89And91SecondsAndSocketClose() async throws {
-        let h = try DaemonHarness(screen: .launcher, enableGames: true)
-        let host = try await h.waitForActiveChild()
+    func noTicketForAGameWhenHafaTVIsNotLiveOrTheGameServerIsDown() async throws {
+        let h = try DaemonHarness(screen: .native(.youtube))
+        _ = try await h.waitForActiveChild(expectLive: false)
         let peer = try await h.connectFakeGameServer()
-        defer { peer.close() }
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.failed))
 
-        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-
-        // Advance 8.9 s and send `shown` -> game MUST stay alive!
-        let prevShown = await h.daemon.gameCoordinator?.matchedLastShown
-        await h.clock.advance(by: .milliseconds(8900))
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .on)
-        #expect(peer.send("shown", attempt: attempt))
-        let coord = h.daemon.gameCoordinator
-        let shownDelivered = await waitFor {
-            if let coord { return await coord.matchedLastShown != prevShown }
-            return false
-        }
-        #expect(shownDelivered)
-
-        // Advance another 8.9 s (total 17.8 s since match, 8.9 s since last `shown`) -> STILL alive!
-        await h.clock.advance(by: .milliseconds(8900))
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .on)
-
-        // Now advance past 9.0 s without `shown` (to 9.1 s) -> closes (`gone`), 0 TV sends!
-        await h.clock.advance(by: .milliseconds(200))
-        let goneMsg = try #require(await peer.readLineAsync())
-        #expect(goneMsg["type"] == "gone")
-        #expect(goneMsg["attempt"] == attempt.rawValue)
-        // Late `shown` at 9.1 s is ignored.
-        #expect(peer.send("shown", attempt: attempt))
-        await h.clock.advance(by: .milliseconds(50))
-        #expect(await h.daemon.gameCoordinator?.wireGameState == .ready)
-        #expect(await h.tv.sendCount == 0)
-
-        // Row 6: start another game, close game server socket -> ends cleanly, 0 TV sends, child gets `down`.
         await h.tv.setScreen(.launcher)
-        host.emitEvent(state: "active")
-        let liveAgain = await stepClock(h.clock, step: .milliseconds(100), maxSteps: 20) {
-            if case .state(let st) = await h.daemon.phoneActions.handle(.state) { return st.live }
-            return false
-        }
-        try #require(liveAgain)
-        _ = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-
+        #expect(try await h.advance(atMost: .seconds(3)) { (try? await h.state().live) == true })
         peer.close()
-        let wentDown = await waitFor {
-            await h.daemon.gameCoordinator?.wireGameState == .down &&
-            host.linesFromDaemon.last == #"{"games":"down"}"#
-        }
-        #expect(wentDown)
+        let games = try await h.games
+        #expect(await waitFor { await games.wireGameState == .down })
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.failed))
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func nothingStartsWhenThePauseCannotBeEnded() async throws {
+        let h = try DaemonHarness(initialPause: Date(timeIntervalSince1970: 1_760_003_600))
+        _ = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        h.pause.setFailClear(true)
+        let ticket = try await h.ticket(.game)
+        _ = try await h.go(ticket.id)
+        #expect(await waitFor { (try? await h.go(ticket.id))?.outcome == .notSent })
+        #expect(try await !h.go(ticket.id).pauseEnded)
+        #expect(h.pause.current != nil)
+        #expect(await peer.readLineAsync(timeoutMs: 50) == nil)
         #expect(await h.tv.sendCount == 0)
         await h.stop()
     }
 
-    // 9. 5.02 ending: `finish` 300 ms post-finish `shown` rule, busy gate, bad reading,
-    //    pause preservation, two causes at once, late messages, and one send per game ever!
     @Test @MainActor
-    func endingByFinishEnforces300msPostFinishShownBusyGateBadReadingAndOneSend() async throws {
-        // (a) Piled-up `shown` at +0 ms and +299 ms after `finish` MUST NOT send Home; `shown` at +300 ms DOES send ONE Home.
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-            // Set a pause during the game: after Vizio Home, TV must stay on Vizio Home!
-            h.pause.set(h.clock.wallNow.addingTimeInterval(3600))
-
-            // Send `finish`, wait for GameCoordinator to enter finishing, then test piled-up `shown` at +0 ms and +299 ms.
-            #expect(peer.send("finish", attempt: attempt))
-            let coord = h.daemon.gameCoordinator
-            let enteredFinishing = await waitFor { await coord?.isFinishing == true }
-            try #require(enteredFinishing)
-            #expect(peer.send("shown", attempt: attempt))
-            await h.clock.advance(by: .milliseconds(299))
-            #expect(peer.send("shown", attempt: attempt))
-            try? await Task.sleep(for: .milliseconds(15))
-            await h.clock.advance(by: .milliseconds(1))
-            // Still ZERO Home sends because no `shown` arrived >= 300 ms after `finish`!
-            #expect(await h.tv.sendCount == 0)
-
-            // Now at +300 ms after `finish`, send a fresh `shown` -> sends EXACTLY ONE Vizio Home!
-            #expect(peer.send("shown", attempt: attempt))
-            let sentHome = await waitFor { await h.tv.sendCount == 1 }
-            #expect(sentHome)
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            #expect(goneMsg["attempt"] == attempt.rawValue)
-
-            // Confirm Home and verify pause keeps TV on Vizio Home (no second send for automatic return).
-            await h.clock.advance(by: .seconds(2))
-            #expect(await h.tv.sendCount == 1)
-            #expect(await h.tv.screen == .home)
-
-            // Late `finish` / `shown` for already-closed attempt are ignored (still 1 send total).
-            #expect(peer.send("finish", attempt: attempt))
-            #expect(peer.send("shown", attempt: attempt))
-            await h.clock.advance(by: .seconds(1))
-            #expect(await h.tv.sendCount == 1)
-            await h.stop()
-        }
-
-        // (b) `finish` with ONLY piled-up `shown` (< 300 ms) and then silence -> 0 TV sends, ends after 2 s!
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-            #expect(peer.send("finish", attempt: attempt))
-            let coord = h.daemon.gameCoordinator
-            try #require(await waitFor { await coord?.isFinishing == true })
-            await h.clock.advance(by: .milliseconds(200))
-            #expect(peer.send("shown", attempt: attempt))
-            try? await Task.sleep(for: .milliseconds(15))
-            await h.clock.advance(by: .seconds(3))
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            #expect(await h.tv.sendCount == 0)
-            await h.stop()
-        }
-
-        // (c) Busy gate + transient failed reading during `finish` -> retries while `shown` stays fresh, succeeds inside 9 s!
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-            // Hold gate busy with another turn that won't send.
-            guard case .taken(let blocker) = await h.gate.take(.tile) else {
-                Issue.record("blocker"); await h.stop(); return
-            }
-            #expect(peer.send("finish", attempt: attempt))
-            let coord = h.daemon.gameCoordinator
-            try #require(await waitFor { await coord?.isFinishing == true })
-            await h.clock.advance(by: .milliseconds(500))
-            #expect(peer.send("shown", attempt: attempt))
-            try? await Task.sleep(for: .milliseconds(15))
-            await h.clock.advance(by: .milliseconds(500))
-            #expect(peer.send("shown", attempt: attempt))
-            try? await Task.sleep(for: .milliseconds(15))
-            #expect(await h.tv.sendCount == 0)
-
-            // Release gate AND fail the first read transiently -> must retry and succeed on the next read!
-            await h.tv.setFailNextRead(true)
-            _ = await h.gate.refuse(for: blocker, reason: .cancelled)
-            let sent = await stepClock(h.clock, step: .milliseconds(250), maxSteps: 20) {
-                _ = peer.send("shown", attempt: attempt)
-                return await h.tv.sendCount == 1
-            }
-            #expect(sent)
-            await h.stop()
-        }
-
-        // (d) Busy gate for > 9 s -> gives up at 9 s with 0 TV sends even when `shown` keeps beating!
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-            #expect(peer.send("finish", attempt: attempt))
-            let coord = h.daemon.gameCoordinator
-            try #require(await waitFor { await coord?.isFinishing == true })
-            // Keep reading failing for > 9 s while sending fresh `shown` every 500 ms.
-            await h.tv.setScreen(.incomplete)
-            for _ in 0..<20 {
-                await h.clock.advance(by: .milliseconds(500))
-                _ = peer.send("shown", attempt: attempt)
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            #expect(await h.tv.sendCount == 0)
-            await h.stop()
-        }
-
-        // (e) Two causes at once: `finish` + TV already on `.native` (different reading) -> 0 TV sends, ends immediately!
-        do {
-            let h = try DaemonHarness(screen: .launcher, enableGames: true)
-            let host = try await h.waitForActiveChild()
-            let peer = try await h.connectFakeGameServer()
-            defer { peer.close() }
-
-            let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .game)
-            await h.tv.setScreen(.native(.netflix))
-            #expect(peer.send("finish", attempt: attempt))
-            let coord = h.daemon.gameCoordinator
-            try #require(await waitFor { await coord?.isFinishing == true })
-            await h.clock.advance(by: .milliseconds(500))
-            #expect(peer.send("shown", attempt: attempt))
-            let goneMsg = try #require(await peer.readLineAsync())
-            #expect(goneMsg["type"] == "gone")
-            #expect(await h.tv.sendCount == 0)
-            await h.stop()
-        }
+    func theSecondOfTwoPhonesIsToldTheTVIsBusy() async throws {
+        let h = try DaemonHarness()
+        _ = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let first = try await h.ticket(.game)
+        try await h.advance(by: .seconds(1))
+        let second = try await h.ticket(.game)
+        #expect(try await h.go(first.id).outcome == .working)
+        #expect(try await h.go(second.id).outcome == .busy)
+        _ = try await h.nextOpen(peer)
+        #expect(await peer.readLineAsync(timeoutMs: 50) == nil)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
     }
 
-    // 10. `GameMove` seam can be swapped without changing start/confirm/end logic.
+    // S2. `ready` would make the child throw the phone's offer away.
+    @Test(arguments: [StartStep.opened, .offered, .looking, .readingOk]) @MainActor
+    fileprivate func theGamesButtonDuringAPhonesStartTellsTheChildNothing(step: StartStep) async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let ticket = try await h.ticket(.game)
+        let start = try await drive(h, host, peer, to: step) { _ = try await h.go(ticket.id) }
+
+        let before = host.linesFromDaemon
+        let games = try await h.games
+        await games.handleChildNotice(.asked)
+        #expect(host.linesFromDaemon == before)
+
+        #expect(try await h.go(ticket.id).outcome == .working)
+        await start.look.release()
+        #expect(await peer.readLineAsync(timeoutMs: 50) == nil)
+        await h.stop()
+    }
+
+    // S1. The page can go away while the TV is being read.
     @Test @MainActor
-    func gameMoveSeamIsIndependentlySwappable() async throws {
-        final class CustomMove: GameMove, @unchecked Sendable {
-            let calls = OSAllocatedUnfairLock<Int>(initialState: 0)
-            let gate: TurnGate
-            let now: @Sendable () -> ContinuousClock.Instant
-            init(gate: TurnGate, now: @escaping @Sendable () -> ContinuousClock.Instant) {
-                self.gate = gate; self.now = now
+    func theChildGivingUpDuringTheLastLookIsNotSentAtOnce() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: .looking)
+        let time = h.clock.now
+
+        let games = try await h.games
+        await games.pageOfferMove.handleNotTakenNotice()
+        await start.look.release()
+
+        try await h.expectNext("gone", start.attempt, from: peer)
+        #expect(host.linesFromDaemon.contains(PipeLine.readingNo))
+        #expect(!host.linesFromDaemon.contains(PipeLine.readingOk))
+        let turn = await h.gate.snapshot()
+        #expect(turn.activeTurn == nil)
+        #expect(turn.lastTurn?.outcome == .notSent)
+        #expect(h.clock.now == time)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    // S1. The same, in the short wait between the look and `readingOk`.
+    @Test func theChildGivingUpJustBeforeReadingOkIsNotSent() async throws {
+        let clock = GameTestClock()
+        let tv = FakeGameTV(now: clock.nowClosure())
+        let gate = TurnGate(now: clock.nowClosure(), wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: { _ in })
+        let connection = try await makeConnection(tv: tv, store: GameTestPairingStore(), clock: clock, gate: gate)
+        let host = FakeChildHost()
+        let move = PageOfferGameMove(
+            gate: gate, launcherURL: gLauncherURL, jellyfinURL: gJellyfinURL, gamesURL: gGamesURL,
+            now: clock.nowClosure(), schedule: clock.scheduler(), onPairingRejected: {}
+        )
+        await move.noteConnected(connection, childSend: { host.send($0) })
+        await move.noteChildActive(true)
+        guard case .taken(let handle) = await gate.take(.gameStart) else { throw GameTestError.unexpected }
+        #expect(await gate.beginSending(for: handle) == .ready)
+
+        async let outcome = move.startMove(
+            handle: handle, attempt: .random(), deadline: nil,
+            onSent: { _ in await move.handleNotTakenNotice() }, onNotTaken: {}
+        )
+        try #require(await waitFor { host.linesFromDaemon == [PipeLine.offer] })
+        await move.handleReadingNotice()
+        #expect(await outcome == .notSent(.refused))
+        #expect(host.linesFromDaemon == [PipeLine.offer, PipeLine.readingNo])
+        #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+        await connection.close()
+    }
+
+    @Test @MainActor
+    func theChildGivingUpAfterReadingOkIsNotSentAndTheButtonWorksAgain() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: .readingOk)
+        host.emitNotice("gameNotTaken")
+        try await h.expectNext("gone", start.attempt, from: peer)
+        #expect(await waitFor { host.linesFromDaemon.last == PipeLine.ready })
+        #expect(await h.gate.snapshot().lastTurn?.outcome == .notSent)
+
+        host.emitNotice("gameAsked")
+        #expect(try await h.nextOpen(peer) != start.attempt)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func anOfferNobodyTakesEndsAfter8SecondsAsNotSent() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: .offered)
+        try await h.advance(by: .milliseconds(7950))
+        #expect(await h.gate.snapshot().activeTurn != nil)
+        try await h.advance(by: .milliseconds(50))
+        try await h.expectNext("gone", start.attempt, from: peer)
+        #expect(await h.gate.snapshot().lastTurn?.outcome == .notSent)
+        #expect(await waitFor { host.linesFromDaemon.last == PipeLine.ready })
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func aMoveNothingConfirmsHoldsTheTurn13SecondsAndIsNotRepeated() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: .readingOk)
+        try await h.advance(by: .milliseconds(12_950))
+        #expect(await h.gate.snapshot().activeTurn != nil)
+        try await h.advance(by: .milliseconds(50))
+        try await h.expectNext("gone", start.attempt, from: peer)
+        #expect(await h.gate.snapshot().lastTurn?.outcome == .unconfirmed)
+        try await h.advance(by: .seconds(2))
+        #expect(host.linesFromDaemon.filter { $0 == PipeLine.offer }.count == 1)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test(arguments: [(2_999, true), (3_000, false)]) @MainActor
+    func theLastLookCountsOnlyWithin3Seconds(milliseconds: Int, allowed: Bool) async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        _ = try await drive(h, host, peer, to: .offered)
+        let clock = h.clock
+        await h.tv.setLookHook { await clock.advance(by: .milliseconds(milliseconds)) }
+        host.emitNotice("gameReading")
+        try await h.waitForLine(allowed ? PipeLine.readingOk : PipeLine.readingNo, to: host)
+        #expect(!host.linesFromDaemon.contains(allowed ? PipeLine.readingNo : PipeLine.readingOk))
+        if !allowed {
+            #expect(await waitFor { await h.gate.snapshot().lastTurn?.outcome == .notSent })
+            #expect(await h.gate.snapshot().lastTurn?.reason == .timedOut)
+        }
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func aStartIsConfirmedOnlyByAReadingNewerThanTheMoveAndShown() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: .readingOk)
+        await h.tv.setScreen(.web)
+        let games = try await h.games
+        func confirms(_ time: ContinuousClock.Instant) async -> Bool {
+            await games.observePoll(screen: .game, observation: reading(at: time))
+            let on = await games.wireGameState == .on
+            let waiting = await games.isConfirmingStart
+            #expect(on != waiting)
+            return on
+        }
+        let moved = h.clock.now
+
+        // Newer than the move, but the game page hasn't said it's there.
+        try await h.advance(by: .milliseconds(100))
+        #expect(await !confirms(h.clock.now))
+        // `shown` came, but the reading is older than it.
+        try await h.advance(by: .milliseconds(100))
+        try await h.deliverShown(peer, start.attempt)
+        try #require(await waitFor { await games.lastShownAt != nil })
+        #expect(await !confirms(moved + .milliseconds(150)))
+        #expect(await confirms(moved + .milliseconds(200)))
+        try await h.expectNext("matched", start.attempt, from: peer)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func aReadingFromTheMomentOfTheMoveConfirmsNothing() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: .readingOk)
+        await h.tv.setScreen(.web)
+        let games = try await h.games
+        try await h.deliverShown(peer, start.attempt)
+        try #require(await waitFor { await games.lastShownAt != nil })
+        await games.observePoll(screen: .launcher, observation: reading(at: h.clock.now))
+        #expect(await games.isConfirmingStart)
+        try await h.advance(by: .milliseconds(50))
+        await games.observePoll(screen: .launcher, observation: reading(at: h.clock.now))
+        #expect(await games.wireGameState == .on)
+        await h.stop()
+    }
+
+    // S6. The game server goes away inside each wait on the gate while a start is confirmed.
+    @Test(arguments: [0, 1]) @MainActor
+    func aGameServerLostWhileAStartIsConfirmedLeavesNoGameOn(wait: Int) async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        _ = try await drive(h, host, peer, to: .shown)
+        let games = try await h.games
+        h.interruptGate(afterClockReadings: wait) {
+            peer.close()
+            let seen = DispatchSemaphore(value: 0)
+            Task.detached {
+                _ = await waitFor { await games.wireGameState == .down }
+                seen.signal()
             }
+            seen.wait()
+        }
+        await games.observePoll(screen: .game, observation: reading(at: h.clock.now))
+        #expect(await games.wireGameState == .down)
+        #expect(await !games.hasMatchedOrFinishingGame)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test(arguments: StartStep.allCases) @MainActor
+    fileprivate func theChildDyingAtEachStartStepNeverRepeatsTheStart(step: StartStep) async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: step)
+        host.killChild()
+        try #require(await waitFor { host.exitedCleanly })
+        let games = try await h.games
+
+        if step == .shown {
+            // The game page is up already and doesn't need the child: the game goes on.
+            await h.tv.setScreen(.game)
+            try #require(await waitFor { h.clock.daemonAsleep })
+            let next = try #require(try await h.advance(atMost: .seconds(3)) { h.allHosts.count == 2 } ? h.host : nil)
+            next.emitEvent(state: "idle")
+            #expect(try await h.advance(atMost: .seconds(3)) { await games.wireGameState == .on })
+            try await h.expectNext("matched", start.attempt, from: peer)
+        } else {
+            if step == .opened { try #require(peer.send("armed", attempt: start.attempt)) }
+            if step == .looking { await start.look.release() }
+            if step == .readingOk { try await h.advance(by: .seconds(13)) }
+            try await h.expectNext("gone", start.attempt, from: peer)
+            #expect(await waitFor { await h.gate.snapshot().lastTurn != nil })
+            #expect(await h.gate.snapshot().lastTurn?.outcome == (step == .readingOk ? .unconfirmed : .notSent))
+            #expect(await !games.hasMatchedOrFinishingGame)
+        }
+        try await h.advance(by: .seconds(2))
+        let offers = h.allHosts.flatMap(\.linesFromDaemon).filter { $0 == PipeLine.offer }.count
+        #expect(offers == (step == .opened ? 0 : 1))
+        #expect(await peer.readLineAsync(timeoutMs: 50) == nil)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test(arguments: StartStep.allCases) @MainActor
+    fileprivate func homePressedAfterEachStartStepOpensNoGame(step: StartStep) async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let start = try await drive(h, host, peer, to: step)
+        await h.tv.setScreen(.home)
+        if step == .opened {
+            try #require(peer.send("armed", attempt: start.attempt))
+            try await h.waitForLine(PipeLine.offer, to: host)
+        }
+        if step == .looking {
+            await start.look.release()
+            try await h.waitForLine(PipeLine.readingNo, to: host)
+        }
+        let games = try await h.games
+        let closed = try await h.advance(atMost: .seconds(14)) {
+            await h.gate.snapshot().lastTurn?.kind == .gameStart
+        }
+        #expect(closed)
+        #expect(await !games.hasMatchedOrFinishingGame)
+        let sent = step == .readingOk || step == .shown
+        #expect(await h.gate.snapshot().lastTurn?.outcome == (sent ? .unconfirmed : .notSent))
+        #expect(host.linesFromDaemon.contains(PipeLine.readingOk) == sent)
+        // `matched` was never sent: the next thing the game server hears is `gone`.
+        try await h.expectNext("gone", start.attempt, from: peer)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test(arguments: [StartStep.offered, .readingOk]) @MainActor
+    fileprivate func aServiceRestartInTheMiddleOfAStartRepeatsNothing(step: StartStep) async throws {
+        let first = try DaemonHarness()
+        let host = try await first.waitForActiveChild()
+        let peer = try await first.connectFakeGameServer()
+        _ = try await drive(first, host, peer, to: step)
+        let saved = try #require(first.latestTurnBytes)
+        peer.close()
+        await first.stop()
+
+        let second = try DaemonHarness(initialTurnBytes: saved)
+        let turn = await second.gate.snapshot()
+        #expect(turn.restartHoldActive)
+        #expect(turn.lastTurn?.outcome == .unconfirmed)
+        let next = try await second.waitForActiveChild()
+        try await second.advance(by: .seconds(2))
+        #expect(!next.linesFromDaemon.contains(PipeLine.offer))
+        #expect(await second.tv.sendCount == 0)
+        await second.stop()
+    }
+
+    // MARK: Ending
+
+    @Test @MainActor
+    func twoOtherReadingsInARowEndTheGameAndOneDoesNot() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        let games = try await h.games
+        func see(_ screen: FakeScreen) async throws -> WireGameState {
+            await h.tv.setScreen(screen)
+            try await h.nextPoll()
+            return await games.wireGameState
+        }
+        #expect(try await see(.native(.youtube)) == .on)
+        #expect(try await see(.web) == .on)
+        #expect(try await see(.native(.youtube)) == .on)
+        #expect(try await see(.off) == .ready)
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func aGameGoesOnWhileTheServiceReconnectsToTheTV() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        host.killChild()
+        try #require(await waitFor { host.exitedCleanly })
+        #expect(try await h.advance(atMost: .seconds(3)) { h.allHosts.count == 2 })
+        let games = try await h.games
+        #expect(await games.wireGameState == .on)
+
+        // The new child hears nothing until the game ends.
+        let next = try #require(h.host)
+        next.emitEvent(state: "idle")
+        try await h.advance(by: .seconds(1))
+        await h.tv.setScreen(.native(.youtube))
+        #expect(try await h.advance(atMost: .seconds(3)) { await games.wireGameState == .ready })
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(next.linesFromDaemon.last == PipeLine.ready)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func anotherTurnEndsTheGameOnlyIfItMayHaveBeenSent() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        let games = try await h.games
+        guard case .taken(let unsent) = await h.gate.take(.phone(action: "YouTube")) else { throw GameTestError.unexpected }
+        _ = await h.gate.refuse(for: unsent, reason: .changed)
+        try await h.advance(by: .milliseconds(100))
+        #expect(await games.wireGameState == .on)
+
+        let ticket = try await h.ticket(.youtube)
+        _ = try await h.go(ticket.id)
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await games.wireGameState == .ready)
+        #expect(await waitFor { await h.tv.sendCount == 1 })
+        await h.stop()
+    }
+
+    // One Off reading, one that can't tell and one of Vizio Home don't end a game. Without the
+    // block, waking up on Vizio Home would open Hafa TV at once.
+    @Test @MainActor
+    func theAutomaticReturnWaitsWhileAGameIsOn() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        _ = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        let games = try await h.games
+        let turns = await h.gate.snapshot().turnCount
+
+        await h.tv.setScreen(.off)
+        try await h.nextPoll()
+        await h.tv.setFailNextRead()
+        try await h.nextPoll()
+        await h.tv.setScreen(.home)
+        try await h.nextPoll()
+        #expect(await games.wireGameState == .on)
+        #expect(await h.gate.snapshot().turnCount == turns)
+
+        // Once the game is over, the return comes as usual.
+        #expect(try await h.advance(atMost: .seconds(5)) { await h.gate.snapshot().turnCount == turns + 1 })
+        #expect(await games.wireGameState == .ready)
+        #expect(await h.gate.snapshot().activeTurn?.handle.kind == .automaticReturn(attempt: 1))
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func nineSecondsWithoutShownEndTheGameAndEightPointNineDoNot() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        let games = try await h.games
+        try await h.advance(by: .milliseconds(8900))
+        try await h.deliverShown(peer, attempt)
+        let time = h.clock.now
+        try #require(await waitFor { await games.lastShownAt == time })
+        try await h.advance(by: .milliseconds(8900))
+        #expect(await games.wireGameState == .on)
+        try await h.advance(by: .milliseconds(200))
+        #expect(await games.wireGameState == .ready)
+        try await h.expectNext("gone", attempt, from: peer)
+
+        #expect(peer.send("shown", attempt: attempt))
+        try await h.advance(by: .seconds(1))
+        #expect(await games.wireGameState == .ready)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func theGameServerClosingEndsTheGameWithoutASend() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        _ = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        peer.close()
+        let games = try await h.games
+        #expect(await waitFor { await games.wireGameState == .down })
+        #expect(await waitFor { host.linesFromDaemon.last == PipeLine.down })
+        try await h.advance(by: .seconds(2))
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func finishSendsOneHomeOnlyForAShownReadAtLeast300MillisecondsLater() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        h.pause.set(h.clock.wallNow.addingTimeInterval(3600))
+        let finished = h.clock.now
+        try await h.finish(peer, attempt)
+        // The game still has the TV while it ends.
+        #expect(try await h.state().game == .on)
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .game)) == .refused(.alreadyOpen))
+
+        try await h.deliverShown(peer, attempt)
+        try await h.advance(by: .milliseconds(299))
+        try await h.deliverShown(peer, attempt)
+        try await h.advance(by: .milliseconds(1))
+        #expect(await h.tv.sendCount == 0)
+        try await h.deliverShown(peer, attempt)
+        #expect(await waitFor { await h.tv.sendCount == 1 })
+        #expect(await h.tv.sentAt == [finished + .milliseconds(300)])
+        try await h.expectNext("gone", attempt, from: peer)
+
+        // Late messages and the pause: still one send, and the TV stays on Vizio Home.
+        #expect(peer.send("finish", attempt: attempt))
+        #expect(peer.send("shown", attempt: attempt))
+        try await h.advance(by: .seconds(3))
+        #expect(await h.tv.sendCount == 1)
+        #expect(await h.tv.screen == .home)
+        #expect(await h.gate.snapshot().lastTurn?.outcome == .opened)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func finishWithoutAFreshShownSendsNothing() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        try await h.finish(peer, attempt)
+        try await h.advance(by: .milliseconds(200))
+        try await h.deliverShown(peer, attempt)
+        try await h.advance(by: .seconds(2))
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func finishTriesAgainAfterABusyGateAndAFailedReading() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        guard case .taken(let blocker) = await h.gate.take(.tile) else { throw GameTestError.unexpected }
+        try await h.finish(peer, attempt)
+        for _ in 0..<4 { #expect(try await h.beat(peer, attempt)) }
+        #expect(await h.tv.sendCount == 0)
+
+        let failed = OSAllocatedUnfairLock(initialState: false)
+        await h.tv.setLookHook {
+            failed.withLock { $0 = true }
+            throw PairingFailure.unavailable
+        }
+        #expect(await h.gate.refuse(for: blocker, reason: .cancelled))
+        var beats = 0
+        while beats < 10, try await h.beat(peer, attempt) { beats += 1 }
+        #expect(failed.withLock { $0 })
+        #expect(await h.tv.sendCount == 1)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func finishGivesUpAfter9SecondsWhenTheTVCannotBeRead() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        await h.tv.setScreen(.incomplete)
+        let started = h.clock.now
+        try await h.finish(peer, attempt)
+        while try await h.beat(peer, attempt), h.clock.now < started + .seconds(12) {}
+        #expect(h.clock.now == started + .seconds(9))
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func finishSendsNothingWhenAnAppIsOnAlready() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        let tv = h.tv
+        try await h.finish(peer, attempt)
+        await tv.setLookHook { await tv.setScreen(.native(.netflix)) }
+        while try await h.beat(peer, attempt) {}
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func finishSendsNoHomeWhenHafaTVIsLive(duringTheLook: Bool) async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        // The two pages can have the same address, so the address alone would allow the Home.
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: .launcher)
+        let games = try await h.games
+        let turns = await h.gate.snapshot().turnCount
+        try await h.finish(peer, attempt)
+        if duringTheLook {
+            await h.tv.setLookHook { await games.noteChildActive(true) }
+        } else {
+            await games.noteChildActive(true)
+        }
+        while try await h.beat(peer, attempt) {}
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await h.tv.sendCount == 0)
+        // Live beforehand: the turn isn't even taken.
+        #expect(await h.gate.snapshot().turnCount == turns + (duringTheLook ? 1 : 0))
+        await h.stop()
+    }
+
+    @Test @MainActor
+    func anotherTurnSentWhileFinishingCancelsOurHome() async throws {
+        let h = try DaemonHarness()
+        let host = try await h.waitForActiveChild()
+        let peer = try await h.connectFakeGameServer()
+        defer { peer.close() }
+        let attempt = try await h.startMatchedGameViaButton(peer: peer, host: host)
+        try await h.finish(peer, attempt)
+        // Sent and closed again before our Home is due, so the gate itself is free.
+        guard case .taken(let other) = await h.gate.take(.tile) else { throw GameTestError.unexpected }
+        #expect(await h.gate.beginSending(for: other) == .ready)
+        #expect(await h.gate.markExternalSend(for: other))
+        #expect(await h.gate.externalNotReleased(for: other))
+        while try await h.beat(peer, attempt) {}
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    // MARK: The move
+
+    // A different way to the game page: no offer and nothing asked of the child.
+    @Test @MainActor
+    func anotherWayToMoveStartsConfirmsAndEndsAGame() async throws {
+        final class DirectMove: GameMove, Sendable {
+            let gate: TurnGate
+            let clock: GameTestClock
+            init(gate: TurnGate, clock: GameTestClock) { self.gate = gate; self.clock = clock }
             func startMove(
-                handle: TurnHandle,
-                attempt: GameAttemptID,
-                deadline: ContinuousClock.Instant?,
+                handle: TurnHandle, attempt: GameAttemptID, deadline: ContinuousClock.Instant?,
                 onSent: @escaping @Sendable (ContinuousClock.Instant) async -> Void,
                 onNotTaken: @escaping @Sendable () async -> Void
             ) async -> GameMoveOutcome {
-                calls.withLock { $0 += 1 }
-                guard await gate.markExternalSend(for: handle, confirmationWindow: TurnLimits.externalTileHold) else {
-                    return .notSent(.timedOut)
-                }
-                let t = now()
-                await onSent(t)
-                return .sent(at: t)
+                guard await gate.markExternalSend(for: handle) else { return .notSent(.timedOut) }
+                await onSent(clock.now)
+                return .sent(at: clock.now)
             }
             func cancelOffer() async {}
             func clearReleaseTracking(for attempt: GameAttemptID) async {}
         }
 
-        let moveBox = OSAllocatedUnfairLock<CustomMove?>(initialState: nil)
-        let h = try DaemonHarness(
-            screen: .launcher,
-            enableGames: true,
-            makeGameMove: { gate, _ in
-                let custom = CustomMove(gate: gate, now: { ContinuousClock.now })
-                moveBox.withLock { $0 = custom }
-                return custom
-            }
-        )
+        let clock = GameTestClock()
+        let h = try DaemonHarness(clock: clock, makeGameMove: { gate, _ in DirectMove(gate: gate, clock: clock) })
         let host = try await h.waitForActiveChild()
         let peer = try await h.connectFakeGameServer()
         defer { peer.close() }
-
-        // Even without sending `offer` to the child, the custom seam moves to the game and confirms normally!
         host.emitNotice("gameAsked")
-        let openMsg = try #require(await peer.readLineAsync())
-        let attempt = try #require(openMsg["attempt"].flatMap(GameAttemptID.init))
+        let attempt = try await h.nextOpen(peer)
         #expect(peer.send("armed", attempt: attempt))
+        let games = try await h.games
+        try #require(await waitFor { await games.isConfirmingStart })
+        #expect(!host.linesFromDaemon.contains(PipeLine.offer))
 
-        let moveRan = await waitFor { (moveBox.withLock { $0?.calls.withLock { $0 } } ?? 0) == 1 }
-        #expect(moveRan)
-        #expect(!host.linesFromDaemon.contains(#"{"games":"offer"}"#))
+        host.emitEvent(state: "pageEnded")
+        try #require(await waitFor { await !games.isChildActive })
+        await h.tv.setScreen(.game)
+        try await h.advance(by: .milliseconds(50))
+        #expect(await games.wireGameState == .ready)
+        try await h.deliverShown(peer, attempt)
+        #expect(await waitFor { await games.wireGameState == .on })
+        try await h.expectNext("matched", attempt, from: peer)
+        #expect(await h.gate.snapshot().lastTurn?.outcome == .opened)
+
+        try await h.finish(peer, attempt)
+        while try await h.beat(peer, attempt) {}
+        try await h.expectNext("gone", attempt, from: peer)
+        #expect(await h.tv.sendCount == 1)
         await h.stop()
+    }
+}
+
+/// Real settings files with made-up names. `make` takes only the game settings.
+private func withGameConfiguration(_ body: (_ make: ([String: Any]) throws -> Configuration) throws -> Void) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("gcfg-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    defer { try? files.removeItem(at: root) }
+    let state = root.appendingPathComponent("state", isDirectory: true)
+    let photos = root.appendingPathComponent("photos", isDirectory: true)
+    let assets = root.appendingPathComponent("assets", isDirectory: true)
+    for folder in [root, state, photos, assets] {
+        try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    let review = state.appendingPathComponent("review.json")
+    try Data("""
+    {"launcherHost":"launcher.example.test","frontendAddress":"10.0.0.10","serverAddress":"10.0.0.30",
+    "operatorApproved":true,"trustedLan":true,"storageReviewed":true,"provenanceVerified":true,
+    "licenseCompatible":true,"browserCompatible":true,"tvLayoutVerified":true,"approvedVersion":"10.11.6"}
+    """.utf8).write(to: review)
+    try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: review.path)
+    try Data("// stub\n".utf8).write(to: assets.appendingPathComponent("favorites-operator.mjs"))
+
+    try body { games in
+        var settings: [String: Any] = [
+            "hostname": "launcher.example.test", "localAddress": "10.0.0.10",
+            "certificate": "/tmp/cert.pem", "key": "/tmp/key.pem", "jellyfinServer": "10.0.0.30",
+            "reviewFile": review.path, "stateDir": state.path, "photosDir": photos.path
+        ]
+        settings.merge(games) { $1 }
+        let decoded = try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: settings))
+        return try Configuration(decoded, assets: assets,
+                                 resolveUser: { $0 == "_games" ? 501 : nil },
+                                 resolveGroup: { $0 == "_share" ? 20 : nil })
     }
 }

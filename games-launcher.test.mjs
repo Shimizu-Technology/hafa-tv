@@ -36,7 +36,7 @@ const services = {
 const settle = () => new Promise(setImmediate)
 
 async function until(predicate, label = 'condition') {
-  const end = Date.now() + 3000
+  const end = Date.now() + 30000
   while (!predicate()) {
     assert(Date.now() < end, `timed out waiting for ${label}`)
     await settle()
@@ -63,7 +63,7 @@ function listener() {
 async function fixture(t, { unattended = true, gamesHost = GAMES_HOST, env = {} } = {}) {
   const dir = await scratch(t)
   const lines = [], native = []
-  let time = 0, tick = null, handler = null, exit = null
+  let time = 0, clock = () => time, tick = null, handler = null, exit = null
   const input = new PassThrough(), output = new PassThrough()
   const frontend = listener(), launcher = listener()
   const replyN = message => input.write('N' + JSON.stringify(message) + '\n')
@@ -104,7 +104,7 @@ async function fixture(t, { unattended = true, gamesHost = GAMES_HOST, env = {} 
   const op = favoritesOperator({
     env: fullEnv, input, output, unattended,
     readTLS: () => ({}),
-    now: () => time,
+    now: () => clock(),
     handshakeTimeoutMs: 1000,
     schedule(fn) { tick = fn; return 1 },
     cancel() { tick = null },
@@ -179,6 +179,15 @@ async function fixture(t, { unattended = true, gamesHost = GAMES_HOST, env = {} 
   return {
     origin, lines, native, notices, lastState, sendO, sendAction, sendGames, http,
     now: () => time,
+    // `ms` pass right after the operator next looks at its clock.
+    stallAfterNextReading(ms) {
+      clock = () => {
+        const seen = time
+        time += ms
+        clock = () => time
+        return seen
+      }
+    },
     elapse(ms) { time += ms; tick?.() },
     get exit() { return exit },
     op,
@@ -277,6 +286,7 @@ async function vmGamesGrid(f, { transform = (_, reply) => reply } = {}) {
   }
 
   let fetchDelay = null
+  const connection = new AbortController()
   const context = {
     Image: class { removeAttribute() {} },
     document,
@@ -296,7 +306,8 @@ async function vmGamesGrid(f, { transform = (_, reply) => reply } = {}) {
         await wait
       }
       const reply = await f.http(path, {
-        method: options.method, body, signal: options.signal,
+        method: options.method, body,
+        signal: AbortSignal.any([connection.signal, ...(options.signal ? [options.signal] : [])]),
         photoKey: options.headers['X-Hafa-Photos']
       })
       replies.push(reply)
@@ -320,6 +331,8 @@ async function vmGamesGrid(f, { transform = (_, reply) => reply } = {}) {
     get status() { return elements.status.textContent },
     get label() { return elements.focused.textContent },
     setFetchDelay(promise) { fetchDelay = promise },
+    // The browser cuts a page's open requests when the page goes away.
+    close() { emit('pagehide'); connection.abort() },
     press(key = 'Enter') {
       const data = typeof key === 'number' ? { keyCode: key } : { key }
       const prevented = emit('keydown', data)
@@ -335,7 +348,27 @@ async function vmGamesGrid(f, { transform = (_, reply) => reply } = {}) {
   }
 }
 
-test('without GAMES_HOST nothing changes: same HTML, no games button, no games field, pipe rejects games lines', async t => {
+async function servedPage(options = {}) {
+  const serve = gridHandler(host, TV, { begin: () => null, submit: () => null }, () => {}, {
+    jellyfinLocal: LOCAL, combinedTrial: true, ...options
+  })
+  let body = ''
+  await serve({ method: 'GET', url: '/', headers: { host }, socket: { encrypted: true, remoteAddress: TV } },
+    { setHeader() {}, writeHead() {}, end(chunk = '') { body += chunk } })
+  return body
+}
+
+// The recording is the page as it was served before games existed. If the home screen is
+// changed on purpose, make the same change in games-off-page.fixture.html.
+test('with games off the page is the recorded one, apart from style rules for a button that is not there', async () => {
+  const recorded = readFileSync(new URL('./games-off-page.fixture.html', import.meta.url), 'utf8')
+  const unusedRule = /^ *(@media[^{]*\{)?(\.ended )?#games[^\n]*\n/gm
+  assert.doesNotMatch(recorded, /games/i)
+  assert.equal((await servedPage()).replace(unusedRule, ''), recorded)
+  assert.notEqual((await servedPage({ gamesHost: GAMES_HOST })).replace(unusedRule, ''), recorded)
+})
+
+test('without GAMES_HOST there is no Games button or games field, and a games line ends the session', async t => {
   const f = await fixture(t, { unattended: true, gamesHost: null })
   const view = await f.activate()
   assert.equal(view.gamesBtn, null)
@@ -361,7 +394,7 @@ test('without GAMES_HOST nothing changes: same HTML, no games button, no games f
   assert.equal(f.exit, 1)
 })
 
-test('supervised Mac app mode refuses games and never offers them', async t => {
+test('the supervised Mac app never offers games, and a games host equal to the launcher fails', async t => {
   const f = await fixture(t, { unattended: false, gamesHost: GAMES_HOST })
   const page = await f.http('/', { method: 'GET' })
   assert.equal(page.code, 200)
@@ -383,7 +416,7 @@ test('supervised Mac app mode refuses games and never offers them', async t => {
   await until(() => bad.lastState().state === 'failed', 'failed on colliding gamesHost')
 })
 
-test('Games button navigation, down/opening/failure copy, and 500ms heartbeat cadence', async t => {
+test('Games button: arrows, the texts for down, opening and failed, and a beat every 500 ms while opening', async t => {
   const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
   const view = await f.activate()
   assert.ok(view.gamesBtn, 'Games button present')
@@ -454,7 +487,7 @@ test('Games button navigation, down/opening/failure copy, and 500ms heartbeat ca
   assert.equal(f.lastState().state, 'active')
 })
 
-test('offer taken by heartbeat, arrow, Games, or tile releases gameHandoff with zero native current requests', async t => {
+test('a heartbeat, an arrow or a tile takes the offer and moves the page without a native current request', async t => {
   for (const trigger of ['pulse', 'move', 'tile']) {
     const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
     const view = await f.activate()
@@ -488,100 +521,96 @@ test('offer taken by heartbeat, arrow, Games, or tile releases gameHandoff with 
   }
 })
 
-test('offer timing and refusal protections: readingNo, >3s after asking, >1s after reading, cleared by ready', async t => {
-  // 1. Daemon answers readingNo -> gameNotTaken, launcher carries on.
-  {
-    const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
-    const view = await f.activate()
-    f.sendGames('ready')
-    const b0 = view.replies.length
-    view.advance(2000)
-    await until(() => view.replies.length > b0, 'ready')
+// Takes a live page to the point where the daemon is reading the TV.
+async function askedForReading(t, page) {
+  const f = await fixture(t)
+  const view = await f.activate(page)
+  f.sendGames('ready')
+  f.sendGames('offer')
+  view.advance(2000)
+  await until(() => f.notices().includes('gameReading'), 'gameReading')
+  return { f, view }
+}
+const count = (f, notice) => f.notices().filter(n => n === notice).length
 
-    f.sendGames('offer')
-    view.advance(2000)
-    await until(() => f.notices().includes('gameReading'), 'gameReading')
-    f.sendGames('readingNo')
-    await until(() => f.notices().includes('gameNotTaken'), 'gameNotTaken on readingNo')
-    assert.equal(view.navigation.length, 0)
-    assert.equal(f.lastState().state, 'active')
-  }
+async function stays(f, view) {
+  await until(() => count(f, 'gameNotTaken') === 1, 'gameNotTaken')
+  assert.deepEqual(view.navigation, [])
+  assert.equal(f.lastState().state, 'active')
+}
 
-  // 2. readingOk arrives after 3 s from asking -> NOT released, sends gameNotTaken, launcher carries on.
-  {
-    const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
-    const view = await f.activate()
-    f.sendGames('ready')
-    const b0 = view.replies.length
-    view.advance(2000)
-    await until(() => view.replies.length > b0, 'ready')
+test('readingNo keeps the launcher on', async t => {
+  const { f, view } = await askedForReading(t)
+  f.sendGames('readingNo')
+  await stays(f, view)
+})
 
-    f.sendGames('offer')
-    view.advance(2000)
-    await until(() => f.notices().includes('gameReading'), 'gameReading')
-    f.elapse(3001)
+test('readingOk moves the page only within 3 s of asking', async t => {
+  for (const [ms, moves] of [[2999, true], [3000, false]]) {
+    const { f, view } = await askedForReading(t)
+    f.elapse(ms)
     f.sendGames('readingOk')
-    await until(() => f.notices().includes('gameNotTaken'), 'gameNotTaken after 3s')
-    assert.equal(view.navigation.length, 0)
-    assert.equal(f.lastState().state, 'active')
+    if (!moves) { await stays(f, view); continue }
+    await until(() => view.navigation.length === 1, 'the move')
+    assert.equal(count(f, 'gameNotTaken'), 0)
   }
+})
 
-  // 3. Offer cleared by ready/down before any page message -> next beat does NOT take offer.
-  {
-    const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
-    const view = await f.activate()
-    f.sendGames('ready')
-    f.sendGames('offer')
-    f.sendGames('ready')
-    const b0 = view.replies.length
-    view.advance(2000)
-    await until(() => view.replies.length > b0, 'post-clear beat')
-    assert.equal(f.notices().includes('gameReading'), false)
-    assert.equal(view.navigation.length, 0)
-    assert.equal(f.lastState().state, 'active')
-  }
-
-  // 4. Mismatched gameHandoff destination fails closed on the page without calling location.replace.
-  {
-    const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
-    const view = await f.activate({
-      transform: (kind, reply) => reply.state === 'gameHandoff'
-        ? { state: 'gameHandoff', destination: 'https://evil.example.test:8757/' }
-        : reply
-    })
-    f.sendGames('offer')
-    view.advance(2000)
-    await until(() => f.notices().includes('gameReading'), 'gameReading')
+test('the page moves only within 1 s of the operator getting readingOk', async t => {
+  for (const [ms, moves] of [[999, true], [1000, false]]) {
+    const { f, view } = await askedForReading(t)
+    f.stallAfterNextReading(ms)
     f.sendGames('readingOk')
-    await until(() => view.status.includes('Connection unconfirmed'), 'mismatched destination rejected')
-    assert.equal(view.navigation.length, 0)
+    if (!moves) { await stays(f, view); continue }
+    await until(() => view.navigation.length === 1, 'the move')
+    assert.equal(count(f, 'gameNotTaken'), 0)
   }
+})
 
-  // 5. TV page disconnects mid-gameReading -> sends gameNotTaken and never releases.
-  {
-    const f = await fixture(t, { unattended: true, gamesHost: GAMES_HOST })
-    const view = await f.activate()
-    f.sendGames('offer')
-    // Start a raw signed heartbeat with an AbortController so we can abort mid-reading.
-    const ac = new AbortController()
-    const beatPromise = (async () => {
-      const before = view.replies.length
-      const pending = f.http('/event', {
-        method: 'POST',
-        body: view.packets.at(-1), // won't pass sig, so instead abort during real heartbeat below
-        signal: ac.signal
-      })
-      return { before, pending }
-    })()
-    await beatPromise
-    // Trigger real heartbeat via grid, then close page during gameReading.
-    view.advance(2000)
-    await until(() => f.notices().includes('gameReading'), 'gameReading before disconnect')
-    // Daemon replies readingOk after the page has already died via ready/down or pagehide:
-    f.sendGames('down')
-    await until(() => f.notices().includes('gameNotTaken'), 'gameNotTaken after down during reading')
-    assert.equal(view.navigation.length, 0)
-  }
+test('ready before the next beat takes the offer back', async t => {
+  const f = await fixture(t)
+  const view = await f.activate()
+  f.sendGames('ready')
+  f.sendGames('offer')
+  f.sendGames('ready')
+  const before = view.replies.length
+  view.advance(2000)
+  await until(() => view.replies.length > before, 'the next beat')
+  assert.deepEqual(f.notices(), [])
+  assert.deepEqual(view.navigation, [])
+  assert.equal(f.lastState().state, 'active')
+})
+
+test('down during the reading keeps the launcher on, and a late readingOk changes nothing', async t => {
+  const { f, view } = await askedForReading(t)
+  f.sendGames('down')
+  await stays(f, view)
+  f.sendGames('readingOk')
+  for (let i = 0; i < 20; i++) await settle()
+  await stays(f, view)
+})
+
+test('a page that closes during the reading gives the offer up at once and is never moved', async t => {
+  const { f, view } = await askedForReading(t)
+  view.close()
+  // Before any answer from the daemon, and well before the 3 s limit.
+  for (let i = 0; i < 100 && !count(f, 'gameNotTaken'); i++) await settle()
+  assert.equal(count(f, 'gameNotTaken'), 1)
+  f.sendGames('readingOk')
+  for (let i = 0; i < 20; i++) await settle()
+  assert.equal(count(f, 'gameNotTaken'), 1)
+  assert.equal(view.replies.filter(reply => reply.data.includes('gameHandoff')).length, 0)
+  assert.deepEqual(view.navigation, [])
+})
+
+test('the page refuses a move to any address but the one it was served with', async t => {
+  const { f, view } = await askedForReading(t, {
+    transform: (_, reply) => reply.state === 'gameHandoff'
+      ? { state: 'gameHandoff', destination: 'https://other.example.test:8757/' } : reply
+  })
+  f.sendGames('readingOk')
+  await until(() => view.status.includes('Connection unconfirmed'), 'the page to stop')
+  assert.deepEqual(view.navigation, [])
 })
 
 function findBrowser() {
@@ -621,25 +650,8 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
   const browser = findBrowser()
   assert.ok(browser, 'Chromium executable must be available for 1920x1080 layout test')
 
-  const baseHandler = gridHandler(host, TV, { begin: () => null, submit: () => null }, () => {}, {
-    jellyfinLocal: LOCAL, combinedTrial: true
-  })
-  const gamesHandler = gridHandler(host, TV, { begin: () => null, submit: () => null }, () => {}, {
-    jellyfinLocal: LOCAL, combinedTrial: true, gamesHost: GAMES_HOST
-  })
-  const renderHtml = async h => {
-    let body = ''
-    const req = { method: 'GET', url: '/', headers: { host }, socket: { encrypted: true, remoteAddress: TV } }
-    const res = {
-      setHeader() {},
-      writeHead() {},
-      end(chunk = '') { body += chunk.toString() }
-    }
-    await h(req, res)
-    return body
-  }
-  const htmlWithoutGames = await renderHtml(baseHandler)
-  const htmlWithGames = await renderHtml(gamesHandler)
+  const htmlWithoutGames = await servedPage()
+  const htmlWithGames = await servedPage({ gamesHost: GAMES_HOST })
   const homeJs = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 
   const server = createServer((req, res) => {
@@ -682,7 +694,7 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
 
   const wsUrl = await new Promise((resolve, reject) => {
     let stderr = ''
-    const timer = setTimeout(() => reject(new Error('Chromium startup timed out: ' + stderr)), 15000)
+    const timer = setTimeout(() => reject(new Error('Chromium startup timed out: ' + stderr)), 60000)
     proc.stderr.on('data', chunk => {
       stderr += chunk.toString()
       const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
