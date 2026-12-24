@@ -38,7 +38,7 @@ export async function openBrowser(name) {
 
 // Runs in every page before its own code. It only watches, and can pretend the screen is locked.
 function watchPage() {
-  const log = window.__try = { events: [], taps: [], freezes: [], painted: [], locked: false, connection: null, live: { scene: null, frame: null } }
+  const log = window.__try = { events: [], taps: [], freezes: [], painted: [], drawn: [], locked: false, connection: null, live: { scene: null, frame: null } }
   const now = () => performance.timeOrigin + performance.now()
 
   for (const [key, value] of [['hidden', () => log.locked], ['visibilityState', () => (log.locked ? 'hidden' : 'visible')]]) {
@@ -93,6 +93,42 @@ function watchPage() {
     },
   })
 
+  // And which step of a live round the game's own panel was told to draw.
+  let live
+  Object.defineProperty(window, 'HafaLive', {
+    configurable: true,
+    get: () => live,
+    set(value) {
+      live = value
+      const make = value.createPlayer
+      value.createPlayer = (...args) => {
+        const player = make(...args)
+        const from = new WeakMap() // a frame's numbers -> which one it was
+        const known = take => data => {
+          if (data && typeof data.f === 'object' && data.f) from.set(data.f, { stage: data.r, step: data.t })
+          return take(data)
+        }
+        const { attach } = player
+        return {
+          ...player,
+          scene: known(player.scene),
+          frame: known(player.frame),
+          attach: panel => attach(panel && {
+            scene: (...all) => panel.scene(...all),
+            frame: panel.frame && ((...all) => panel.frame(...all)),
+            draw(numbers, ...rest) {
+              const one = from.get(numbers)
+              const last = log.drawn.at(-1)
+              if (one && (one.stage !== last?.stage || one.step !== last.step)) log.drawn.push({ at: now(), ...one })
+              if (log.drawn.length > 20_000) log.drawn.splice(0, 10_000)
+              return panel.draw(numbers, ...rest)
+            },
+          }),
+        }
+      }
+    },
+  })
+
   // From a finger to the first thing that changes. The timer bar always moves, so it doesn't count.
   let touchedAt = null
   addEventListener('pointerdown', () => { touchedAt = now() }, true)
@@ -116,23 +152,37 @@ function watchPage() {
   })
 }
 
+// What went wrong in a page, and in which line of which file.
+export function whatAndWhere(error) {
+  const [, file, line] = /\/([^/\s?]+\.m?js)[^:\s]*:(\d+)/.exec(error?.stack ?? '') ?? []
+  return `${String(error?.message ?? error).split('\n')[0]}${file ? ` (${file}:${line})` : ''}`
+}
+
+// An answer no page of ours should ever get. A 409 is part of playing: too late, already done, another tab.
+export function isBadAnswer(method, status, url) {
+  if (status >= 500) return true
+  if (method === 'POST') return status === 400 || status === 404
+  return status >= 400 && !url.endsWith('/favicon.ico')
+}
+
 // One screen: its own cookies, its own relay, its own size.
-export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false }) {
+export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false, theme = 'dark' }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: phone ? 2 : 1,
     hasTouch: phone,
     isMobile: phone,
+    colorScheme: theme,
     ignoreHTTPSErrors: true,
     proxy: { server: relay.url },
   })
   context.setDefaultTimeout(20_000)
   await context.addInitScript(watchPage)
   const screen = {
-    name, relay, context, width, height, phone, webkit, page: null, errors: [], answers: {}, steeredAt: 0,
+    name, relay, context, width, height, phone, webkit, theme, page: null, errors: [], answers: {}, bad: [], steeredAt: 0,
     async open(address = url) {
       const page = await context.newPage()
-      page.on('pageerror', error => screen.errors.push(String(error.message ?? error)))
+      page.on('pageerror', error => screen.errors.push(whatAndWhere(error)))
       page.on('console', message => {
         // Failed requests are counted by their answers below. A cut line isn't the page's fault, and
         // Playwright adds a style of its own to take a picture in WebKit.
@@ -140,7 +190,9 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
         if (message.type() === 'error' && !/^(Failed to load resource|WebSocket)|^[^\n]*net::ERR/.test(message.text())) screen.errors.push(message.text())
       })
       page.on('response', response => {
-        if (response.request().method() !== 'POST') return
+        const method = response.request().method()
+        if (isBadAnswer(method, response.status(), response.url())) screen.bad.push(`${method} ${new URL(response.url()).pathname}: ${response.status()}`)
+        if (method !== 'POST') return
         if (response.url().endsWith('/api/input') && response.ok()) screen.steeredAt = Date.now() // A thumb that counted.
         if (!response.url().endsWith('/api/do')) return
         const answer = String(response.status())
@@ -150,8 +202,8 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
       return page
     },
     log: () => screen.page.evaluate(() => {
-      const { events, taps, freezes, painted } = window.__try
-      return { events, taps, freezes, painted, memory: performance.memory?.usedJSHeapSize ?? null }
+      const { events, taps, freezes, painted, drawn } = window.__try
+      return { events, taps, freezes, painted, drawn, memory: performance.memory?.usedJSHeapSize ?? null }
     }).catch(() => null),
     showing: () => screen.page.evaluate(() => (document.querySelector('[data-screen]')?.getAttribute('data-screen') ?? '')).catch(() => ''),
     text: () => screen.page.evaluate(() => document.body.innerText).catch(() => ''),

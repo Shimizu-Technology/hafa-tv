@@ -22,7 +22,8 @@ export default {
   ]),
 
   // 10, 6, 3 or 1 for the first to the fourth try, from what each person had already got wrong.
-  points: state => (state.stage === 'reveal' && state.packKind === 'kids'
+  // Undefined with the other packs: there it depends on how fast somebody was, and that isn't worked out here.
+  points: state => (state.packKind !== 'kids' ? undefined : state.stage === 'reveal'
     ? Object.fromEntries(Object.entries(state.question.responses).map(([id, { selectedChoice, fadedChoices }]) =>
       [id, selectedChoice === state.question.answerIndex ? [10, 6, 3, 1][fadedChoices.length] : 0]))
     : null),

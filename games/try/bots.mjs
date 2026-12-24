@@ -83,9 +83,9 @@ export async function loadBot(gameId) {
 }
 
 // What to do when nobody wrote a bot: any action the rules know, with any fields they accept.
-export function anyAction(actions, person) {
-  if (Object.keys(actions).length === 0) return null
-  const names = Object.keys(actions).filter(name => actions[name].from === 'any' || person.chance(0.05))
+export function anyAction(actions, person, isCrown = false) {
+  const names = Object.keys(actions).filter(name => actions[name].from === 'any' || (actions[name].from === 'crown' && isCrown) || person.chance(0.05))
+  if (names.length === 0) return null
   const name = names[person.pick(names.length)]
   const fields = Object.fromEntries(Object.entries(actions[name].fields).map(([key, { min, max, words, letters }]) => [
     key, letters ? `word ${person.pick(99)}`.slice(0, letters) : words ? words[person.pick(words.length)] : min + person.pick(max - min + 1),
