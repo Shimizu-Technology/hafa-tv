@@ -3,8 +3,10 @@ import Testing
 @testable import HafaTVHome
 
 private func look(_ screen: Screen = .launcher, ours: Bool = true, active: Bool = false, busy: Bool = false,
-                  turn: Bool = false, deciding: Bool = false, paused: Bool = false) -> PageRecovery.Look {
-    .init(screen: screen, ours: ours, pageActive: active, childBusy: busy, turnOpen: turn, deciding: deciding, paused: paused)
+                  turn: Bool = false, deciding: Bool = false, paused: Bool = false,
+                  woken: Bool = false) -> PageRecovery.Look {
+    .init(screen: screen, ours: ours, pageActive: active, childBusy: busy, turnOpen: turn, deciding: deciding, paused: paused,
+          justWoken: woken)
 }
 
 /// `#expect` can't call a mutating method, so the tests hold it by reference.
@@ -23,6 +25,16 @@ private final class Subject {
         #expect(recovery.isDue(look(), at: 115))
         #expect(!recovery.isDue(look(deciding: true), at: 116))
         #expect(recovery.isDue(look(), at: 117), "a question on a phone only holds it")
+    }
+
+    @Test func aTVThatWasJustTurnedOnWaitsForNothingButTakesNothingAway() {
+        #expect(Subject().isDue(look(woken: true), at: 100))
+        for other in [look(ours: false, woken: true), look(active: true, woken: true), look(busy: true, woken: true),
+                      look(turn: true, woken: true), look(deciding: true, woken: true), look(paused: true, woken: true),
+                      look(.otherInput, woken: true), look(.native, woken: true), look(.jellyfin, woken: true),
+                      look(.web, woken: true), look(.home, woken: true), look(.unknown, woken: true)] {
+            #expect(!Subject().isDue(other, at: 100), "\(other)")
+        }
     }
 
     @Test func everyOtherSituationStartsTheQuietTimeAgain() {

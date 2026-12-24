@@ -60,7 +60,15 @@ import CryptoKit
         do { try await press(.back); fatalError("Unexpected answer") } catch is DispatchUncertain {}
         try await press(.mute)
         await transport.close()
-        try await refused(PairingEndpoint(address: address, port: closedPort(), pin: pin, nativeApps: registry), token: token)
+        try await refused(PairingEndpoint(address: address, port: Self.port(open: false), pin: pin, nativeApps: registry), token: token)
+        // A TV that takes the connection and then says nothing stays a missing answer.
+        let silent = PinnedTransport(try PairingEndpoint(address: address, port: Self.port(open: true), pin: pin, nativeApps: registry))
+        do {
+            _ = try await silent.dispatch(.init(path: RemoteKey.path, body: RemoteKey.ok.body(), token: token),
+                                          window: LaunchWindow(deadline: .now + .seconds(10)))
+            fatalError("Unexpected answer from a silent TV")
+        } catch is DispatchUncertain {}
+        await silent.close()
     }
 
     /// A TV that takes no connection got no key, and that is no missing answer.
@@ -74,8 +82,8 @@ import CryptoKit
         await transport.close()
     }
 
-    /// A port of this Mac that was just free, so it refuses connections.
-    static func closedPort() -> Int {
+    /// A port of this Mac that takes connections and never says a word, or that was just free and refuses them.
+    static func port(open: Bool) -> Int {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -87,7 +95,7 @@ import CryptoKit
             }
         }
         precondition(bound)
-        close(fd)
+        if open { precondition(listen(fd, 4) == 0) } else { close(fd) }
         return Int(UInt16(bigEndian: address.sin_port))
     }
 
@@ -114,7 +122,7 @@ import CryptoKit
         await rejected.close()
         let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: "fixture-fw",
             runtime: [VizioAppIdentifier(appID: "synthetic-runtime", namespace: 4)], mappings: [:])
-        try await refused(PairingEndpoint(address: address, port: closedPort(), pin: pin, nativeApps: registry, relay: entry),
+        try await refused(PairingEndpoint(address: address, port: Self.port(open: false), pin: pin, nativeApps: registry, relay: entry),
                           token: token)
         // Without its relay the endpoint must fail, never fall back to the system's own route.
         await relay.stop()
