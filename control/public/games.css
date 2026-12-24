@@ -3,15 +3,16 @@
 .games-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
 .games-stale { opacity: .6; }
 .games-unavailable { max-width: 480px; margin-inline: auto; padding-block: 12vh; }
-.games-unavailable p { color: var(--ink); font-size: var(--large); }
+.games-unavailable p { color: var(--ink); font-size: var(--large); text-wrap: balance; }
 
 /* --- The room: what's on, who's in it, and the way in --- */
 
-.games-room { gap: var(--s4); max-width: 680px; }
+.games-room { gap: var(--s4); }
 .games-room-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
 .games-room-picture.games-room-picture { flex: none; width: 56px; aspect-ratio: 1; }
 .games-room-words { flex: 1 1 6.5rem; display: grid; gap: 2px; min-width: 0; }
 .games-end { flex: none; margin-left: auto; }
+@media (max-width: 22.5em) { .games-room-head > .games-room-picture { display: none; } }
 .games-turn { padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--accent-soft); color: var(--ink); font-size: var(--large); font-weight: 600; }
 .games-skip { width: 100%; min-height: var(--action); font-size: var(--large); }
 
@@ -26,9 +27,9 @@
 
 .games-players-box { display: grid; gap: var(--s2); }
 .games-players li { padding-block: var(--s1); }
-.games-player-row { display: flex; align-items: center; gap: var(--s3); min-height: 48px; }
+.games-player-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 var(--s3); min-height: 48px; }
 .games-player-picture { flex: none; }
-.games-player-info { flex: 1 1 auto; display: grid; gap: 1px; min-width: 0; }
+.games-player-info { flex: 1 1 5rem; display: grid; gap: 1px; min-width: 0; }
 .games-player-name { font-weight: 500; overflow-wrap: anywhere; }
 .games-place { color: var(--dim); font-variant-numeric: tabular-nums; }
 .games-score { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
