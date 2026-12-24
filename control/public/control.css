@@ -531,6 +531,10 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
     margin-top: 0;
     max-width: calc(100% - 24px);
     box-shadow: 0 4px 16px #0002;
+    pointer-events: none;
+  }
+  body.review-immich-active #notice button {
+    pointer-events: auto;
   }
   body.review-immich-active .review-panel { margin-top: 6px; max-width: none; }
   body.review-immich-active .review-viewport:not(.review-viewport-idle) {

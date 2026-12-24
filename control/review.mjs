@@ -380,6 +380,9 @@ export function reviewStore(db, {
   const fillMetadata = db.prepare(
     'UPDATE review_items SET sha1 = ?, added = ?, taken = ? WHERE id = ? AND sha1 IS NULL'
   )
+  const replaceWaiting = db.prepare(
+    "UPDATE review_items SET version = version + 1, reason = NULL, sha1 = ?, added = ?, taken = ? WHERE id = ? AND state = 'waiting'"
+  )
   const markGoneIfWaiting = db.prepare(
     "UPDATE review_items SET state = 'gone', version = version + 1, reason = NULL WHERE id = ? AND state = 'waiting'"
   )
@@ -391,6 +394,9 @@ export function reviewStore(db, {
   )
   const workerUpdateState = db.prepare(
     "UPDATE review_items SET state = ?, version = version + 1, reason = ? WHERE id = ? AND state = 'approving' AND version = ?"
+  )
+  const workerResetReplaced = db.prepare(
+    "UPDATE review_items SET state = 'waiting', version = version + 1, reason = NULL, sha1 = ?, added = ?, taken = ?, changed_by = NULL, changed_at = NULL WHERE id = ? AND state = 'approving' AND version = ?"
   )
   const workerApprove = db.prepare(
     "UPDATE review_items SET state = ?, version = version + 1, reason = ?, photo = ? WHERE id = ? AND state = 'approving' AND version = ?"
@@ -719,6 +725,9 @@ export function reviewStore(db, {
               reviveGone.run(item.sha1, item.added, item.taken, item.id)
             } else if (existing.sha1 === null) {
               fillMetadata.run(item.sha1, item.added, item.taken, item.id)
+            } else if (existing.state === 'waiting' && existing.sha1 !== item.sha1) {
+              replaceWaiting.run(item.sha1, item.added, item.taken, item.id)
+              demoted.delete(item.id)
             }
           }
         })
@@ -1117,6 +1126,15 @@ export function reviewStore(db, {
       })
       if (step1.done) return step1.result
       const step1Photo = step1.value
+
+      if (step1Photo.sha1 !== row.sha1) {
+        await runTxWithReconcile(() => {
+          workerResetReplaced.run(step1Photo.sha1, step1Photo.added, step1Photo.taken, id, version)
+        })
+        demoted.delete(id)
+        retries.delete(id)
+        return 'next'
+      }
 
       // Step 2: check free space, download to work/.
       if (checkpoint) await checkpoint('worker-step-2', { id, version })

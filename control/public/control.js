@@ -1107,6 +1107,7 @@ function confirmPhotoDelete(view, photo, opener) {
   discardDialogDraft = undefined
   dialog.replaceChildren(content)
   dialog.showModal()
+  notifyDialogChange()
   cancel.focus()
 }
 
@@ -1533,7 +1534,10 @@ function renderPhotos(view, navigate = false) {
 
 function reloadPhotoAccess() {
   main.replaceChildren(node('p', 'Checking access…'))
-  if (dialog.open) dialog.close()
+  if (dialog.open) {
+    dialog.close()
+    notifyDialogChange()
+  }
   return load()
 }
 
@@ -1559,7 +1563,10 @@ async function refreshPhotos(view, mode = 'background') {
       view.filter = 'shown'
       saveDraft(view.key + 'filter', null)
       view.tabs.replaceChildren()
-      if (dialog.open) dialog.close()
+      if (dialog.open) {
+        dialog.close()
+        notifyDialogChange()
+      }
       view.epoch++
       view.changes.clear()
       photoMessage(view, '')
@@ -1750,6 +1757,7 @@ function showDialog(opener, title, description, label, action, { field, explicit
   discardDialogDraft = discard
   dialog.replaceChildren(form)
   dialog.showModal()
+  notifyDialogChange()
   if (explicit) focusHeading(heading)
   else if (field) field.input.focus()
   else back.focus()
@@ -1793,6 +1801,10 @@ function focusNearestControl(root, key, fallback) {
   return false
 }
 
+function notifyDialogChange() {
+  photosView?.reviewPanel?.onDialogChange?.()
+}
+
 function setDialogBusy(busy, content) {
   if (!content || dialog.firstChild === content) dialogBusy = busy
 }
@@ -1803,7 +1815,10 @@ function openModal(opener, content, { focus, discard } = {}) {
   dialogBusy = false
   discardDialogDraft = discard
   dialog.replaceChildren(content)
-  if (!dialog.open) dialog.showModal()
+  if (!dialog.open) {
+    dialog.showModal()
+    notifyDialogChange()
+  }
   focus?.()
 }
 
@@ -1814,6 +1829,7 @@ function closeModal(content) {
 function closeDialog() {
   dialogBusy = false
   dialog.close()
+  notifyDialogChange()
   if (dialogOpener?.isConnected && !dialogOpener.disabled && isVisible(dialogOpener)) {
     dialogOpener.focus({ preventScroll: true })
     return
@@ -1859,6 +1875,7 @@ dialog.addEventListener('cancel', event => {
   event.preventDefault()
   dismissDialog()
 })
+dialog.addEventListener('close', notifyDialogChange)
 
 function editName(opener, device, approval) {
   const draft = ownerDraft((approval ? 'confirm:' : 'rename:') + device.id)
@@ -2026,7 +2043,10 @@ async function load(message) {
   albumsView?.stop()
   devicesView = photosView = tvView = albumsView = null
   nav.hidden = true
-  if (dialog.open) dialog.close()
+  if (dialog.open) {
+    dialog.close()
+    notifyDialogChange()
+  }
   main.setAttribute('aria-busy', 'true')
   try {
     const session = await api('/api/session')
@@ -2060,7 +2080,10 @@ async function load(message) {
               albumsView = null
               renderNav()
               clearOwnerDrafts(role === 'owner' ? viewer.id : null)
-              if (dialog.open) dialog.close()
+              if (dialog.open) {
+                dialog.close()
+                notifyDialogChange()
+              }
               if (role !== 'owner') showAlbumsMemberOnly()
             },
             onAccessLost: () => load()
@@ -2149,7 +2172,10 @@ window.addEventListener('pagehide', () => {
   devicesView = photosView = tvView = albumsView = null
   main.hidden = true
   nav.hidden = true
-  if (dialog.open) dialog.close()
+  if (dialog.open) {
+    dialog.close()
+    notifyDialogChange()
+  }
 })
 window.addEventListener('pageshow', event => {
   main.hidden = false
