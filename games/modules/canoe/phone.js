@@ -1,8 +1,7 @@
 // The phone's part of Canoe Race: a small piece of the same water with your canoe on it. The canoe goes where the thumb
 // is, here at once and on the TV a moment later, between the same two beaches. The wake runs down behind it.
 //
-// The pad stays from the first screen to the last, so nobody has to let go between races. Tilting is an extra: the
-// button for it comes after "I'm ready", and the same button brings the thumb back.
+// The pad stays from the first screen to the last, so nobody has to let go between races.
 
 const PAINTS = ['red with dots', 'blue with waves', 'lime with checks', 'purple with diamonds', 'orange with stripes',
   'teal with zigzags', 'pink with rings', 'brown with bars']
@@ -15,9 +14,7 @@ const FADE_MS = 1_500
 const DROP_MS = 45
 const HINT_MS = 2_500
 
-const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-
-let root, ctx, parts, slot, view, drops, loop, hint, stops, stopPad, tilting, send, at, shown, turn, lastAt, dropAt
+let root, ctx, parts, slot, view, drops, loop, hint, stops, still, send, at, shown, turn, lastAt, dropAt
 
 function build() {
   slot = view.slot
@@ -27,8 +24,7 @@ function build() {
   const top = el('div', 'canoe-top')
   const words = el('p', 'canoe-words', '')
   words.setAttribute('aria-live', 'polite')
-  const tilt = button('canoe-tilt', 'Tilt instead', onTilt)
-  top.append(words, tilt)
+  top.append(words)
 
   const pad = el('div', 'canoe-pad')
   pad.setAttribute('role', 'application')
@@ -48,27 +44,17 @@ function build() {
   card.append(place, points)
   pad.append(water, me, card)
 
-  const ready = button('canoe-ready', "I'm ready", onReady)
+  const ready = el('button', 'canoe-ready', "I'm ready")
+  ready.type = 'button'
+  ready.addEventListener('click', onReady)
   root.replaceChildren(top, pad, ready)
-  parts = { top, words, tilt, pad, water, me, card, place, points, ready }
-  tilting = false
+  parts = { words, pad, water, me, card, place, points, ready }
   at = { x: 0.5, y: null }
   shown = 0.5
   turn = 0
   drops = []
-  steerWithThumb()
+  stops.push(ctx.input.pad(pad, { slide: true, look: false }))
   follow(pad, water)
-}
-
-function button(className, text, onClick) {
-  const made = ctx.el('button', className, text)
-  made.type = 'button'
-  made.addEventListener('click', onClick)
-  return made
-}
-
-function steerWithThumb() {
-  stopPad ??= ctx.input.pad(parts.pad, { slide: true, look: false })
 }
 
 // --- The canoe and its wake, here on the phone ---
@@ -86,7 +72,6 @@ function follow(pad, water) {
     run()
   }
   const touch = ev => {
-    if (tilting) return
     at = { x: (ev.clientX - box.left) / box.width, y: ev.clientY - box.top }
     run()
   }
@@ -124,7 +109,7 @@ function paint(now) {
   lastAt = now
   const { width, height } = box
   const beach = (1 - BEACH) / 2
-  const goal = tilting ? 0.5 : Math.min(1 - beach, Math.max(beach, at.x))
+  const goal = Math.min(1 - beach, Math.max(beach, at.x))
   const before = shown
   shown += (goal - shown) * Math.min(1, passed / 45)
   if (Math.abs(goal - shown) < 0.001) shown = goal
@@ -174,14 +159,13 @@ function drawWater(c, width, height, beach, now) {
   }
 }
 
-// --- The buttons ---
+// --- The button and the words ---
 
 async function onReady() {
   const { ready } = parts
   if (view.ready || ready.disabled) return
   ready.disabled = true
   ready.textContent = 'Ready!'
-  parts.tilt.classList.toggle('is-there', ctx.tilt.possible)
   ctx.buzz(20)
   const { ok, code } = await send({})
   // The race started first, or it was already counted: both are fine. The next view shows it.
@@ -190,39 +174,11 @@ async function onReady() {
   ready.textContent = "I'm ready"
 }
 
-async function onTilt() {
-  const { tilt } = parts
-  if (tilting) return backToThumb('')
-  tilt.disabled = true
-  const works = await ctx.tilt.start()
+function say() {
   if (!parts) return
-  tilt.disabled = false
-  if (!works) return backToThumb("This phone can't tilt. Slide your thumb!")
-  tilting = true
-  stopPad?.()
-  stopPad = null
-  // Taking the pad away lets go of the thumb. From here on the phone's own tilt steers.
-  tilt.textContent = 'Use my thumb'
-  parts.pad.classList.add('is-tilting')
-  say()
-  run()
-}
-
-function backToThumb(why) {
-  ctx.tilt.stop()
-  tilting = false
-  parts.tilt.textContent = 'Tilt instead'
-  parts.pad.classList.remove('is-tilting')
-  steerWithThumb()
-  say(why)
-  run()
-}
-
-function say(first = '') {
-  if (!parts) return
-  const words = first || {
+  const words = {
     ready: 'This is your canoe!',
-    race: tilting ? 'Tilt to steer!' : held() ? 'Look at the TV!' : 'Slide your thumb!',
+    race: held() ? 'Look at the TV!' : 'Slide your thumb!',
     places: view.place === 1 ? 'You won the race!' : 'You came',
   }[view.step]
   if (parts.words.textContent !== words) parts.words.textContent = words
@@ -235,20 +191,15 @@ export default {
     parts = null
     loop = null
     stops = []
-    stopPad = null
+    still = tools.reducedMotion
     dropAt = 0
   },
   update(next) {
     const before = view
     view = next
     const fresh = before?.stageNumber !== view.stageNumber
-    if (!parts || slot !== view.slot) {
-      stopPad?.()
-      stopPad = null
-      ctx.tilt.stop()
-      build()
-    }
-    const { pad, card, place, points, ready, tilt } = parts
+    if (!parts || slot !== view.slot) build()
+    const { pad, card, place, points, ready } = parts
     if (fresh) {
       send = ctx.act('ready')
       say()
@@ -260,7 +211,6 @@ export default {
       ready.disabled = true
       ready.textContent = 'Ready!'
     }
-    if (view.ready || view.step !== 'ready') tilt.classList.toggle('is-there', ctx.tilt.possible)
     card.hidden = view.step !== 'places'
     if (view.step === 'places') {
       place.textContent = PLACES[view.place - 1]
@@ -273,7 +223,6 @@ export default {
     clearTimeout(hint)
     cancelAnimationFrame(loop)
     for (const stop of stops) stop()
-    stopPad = null
     view = null
     parts = null
   },

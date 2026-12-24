@@ -33,9 +33,8 @@
   var GOAL = 'Steer round the reef. Ride the waves!'
   var BOT_NAMES = ['Salty', 'Sandy']
   var PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
-  var still = root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-  var ctx, view, g, art, tile, line, wake, badges
+  var still, ctx, view, g, art, tile, line, wake, badges
   var avatars, faces, sprites, names, spritesKey
   var stage, cover, coverKind, bar, barAt, barWords, shoutEl, demo
   var course, reefs, clock, startedAt, effects, shaken, first
@@ -72,6 +71,7 @@
 
   function mount(to, tools) {
     ctx = tools
+    still = tools.reducedMotion
     bar = newCanvas(1200, BAR_HIGH)
     bar.className = 'canoe-bar'
     bar.setAttribute('aria-hidden', 'true')
@@ -89,7 +89,6 @@
     faces = {}
     sprites = []
     spritesKey = null
-    course = null
     art = {}
     var files = ['paddle', 'coral-a', 'coral-b', 'coral-c', 'wave', 'palm', 'parasol']
     for (var i = 0; i < files.length; i++) loadArt(files[i])
@@ -120,6 +119,7 @@
   }
 
   function clearRace() {
+    course = null
     clock = null
     startedAt = 0
     effects = []
@@ -571,7 +571,9 @@
 
   // --- The race ---
 
+  // It also comes in the middle of a race, after a crowded moment. Then the reefs are the ones already here.
   function scene(all) {
+    if (JSON.stringify(all) === JSON.stringify(course)) return
     clearRace()
     course = all
     makeReefs()
