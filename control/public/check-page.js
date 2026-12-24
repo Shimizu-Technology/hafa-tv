@@ -45,7 +45,7 @@ export function checkScreen({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, mayRemoveForGood: () => false,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: showingAlbumsText(list.data) }),
     isCurrent, confirmEmptyTv,
-    applied(results, _settle, albums) {
+    applied(results, { albums } = {}) {
       list.update(results)
       if (albums) list.updateAlbums(albums)
       render()
@@ -276,7 +276,10 @@ export function checkScreen({
       void list.refresh()
       review.onVisibilityChange()
     },
-    onShow: render,
+    onShow() {
+      render()
+      review.retryPictures()
+    },
     onHide() {
       review.onVisibilityChange()
       document.body.classList?.toggle('review-immich-active', false)

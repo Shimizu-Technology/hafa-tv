@@ -87,10 +87,11 @@ export function photosScreen({
   const viewing = photoViewer({
     node, button, order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto,
     picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
-    words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo, ' + photoOrigin(photo).toLowerCase() + '. ' + photoState(photo) })
+    words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + photoState(photo) })
   })
   const games = gamePhotosPanel({
-    node, box, button, api, notify, openModal, closeModal, setDialogBusy, isCurrent, onAccessLost,
+    node, box, button, api, notify, openModal, closeModal, setDialogBusy, onAccessLost,
+    isCurrent: () => isCurrent() && isShown(), // An answer that comes late opens nothing on another tab.
     photos: () => list.all(), find: id => list.find(id), refresh: () => list.refresh('change'), onBehind: () => messages.render()
   })
   const uploads = uploadPanel({
@@ -341,15 +342,21 @@ export function photosScreen({
     saveDraft(key + 'filter', filter === 'all' ? null : filter)
     say('')
     if (filter === 'skipped') openSkipped()
-    else closeSkipped()
+    else review?.setMode('hidden')
     startOver()
   }
 
   // Photos from the library that were skipped in To check (review.js) stand under the ones people sent.
+  // They keep their place, and how many were asked for, while another filter is on.
   function openSkipped() {
-    if (review || !mayEdit()) return
+    if (!mayEdit()) return
+    if (review) {
+      review.setMode('skipped')
+      return review.onVisibilityChange()
+    }
     review = reviewScreen({
-      node, box, panel, button, api, notify, viewer, awake, onAccessLost,
+      node, box, panel, button, api, notify, viewer, onAccessLost,
+      awake: () => awake() && filter === 'skipped',
       showingAlbums: () => showingAlbumsText(list.data), addToAlbum() {}, openTab() {},
       onWaitingCount: () => { if (!stopped && list.data) renderNothing() },
       onPhotoMutated: () => void list.refresh('change')
@@ -358,7 +365,7 @@ export function photosScreen({
     review.setMode('skipped')
   }
 
-  function closeSkipped() {
+  function endSkipped() {
     review?.stop()
     review?.skippedWrapper.remove()
     review = null
@@ -416,7 +423,7 @@ export function photosScreen({
     render()
     if (!looked) return
     if (undoing && results.length === 1) viewing.goTo(results[0].id)
-    else if (LEAVES.includes(action) && results.some(({ id }) => id === looked)) viewing.leave(looked)
+    else if (done && LEAVES.includes(action) && results.some(({ id }) => id === looked)) viewing.leave(looked)
   }
 
   async function moveToCheck(photo) {
@@ -426,7 +433,7 @@ export function photosScreen({
       const result = await api('/api/photos/' + photo.id + '/reconsider', { version: photo.version })
       if (stopped || !mayEdit()) return
       pending = null
-      applied([result], { action: 'reconsider' })
+      applied([result], { settle: true, action: 'reconsider' })
       say('Moved to To check.')
     } catch (error) {
       if (stopped || !mayEdit()) return
@@ -517,7 +524,7 @@ export function photosScreen({
         bar.setWorking(null)
         grid.stop()
         viewing.hide()
-        closeSkipped()
+        endSkipped()
         if (isShown()) dropDialog()
         saveDraft(key + 'filter', null)
         filter = 'all'
@@ -550,6 +557,7 @@ export function photosScreen({
       }
       settle = true
       render()
+      review?.retryPictures()
       if (list.data) viewing.follow()
     },
     // Photos that moved out of this list are gone from it when somebody comes back.

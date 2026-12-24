@@ -167,7 +167,8 @@ export function photoViewer({
     after.disabled = !beside(1)
     before.hidden = after.hidden = shown.length < 2
     element.setAttribute('aria-label', about.label)
-    if (moved) said.textContent = about.label + (count.textContent ? ', ' + count.textContent : '')
+    // Said when it comes up. What changes after that, the toast says.
+    said.textContent = moved ? about.label + (count.textContent ? ', ' + count.textContent : '') : ''
     const active = row.contains(document.activeElement) && document.activeElement.dataset.control?.split(':')[0]
     // Made anew for every photo, so the second tap of a double tap never reaches the next one.
     row.replaceChildren(...offered.map(({ key, icon: name, text, label, danger, busy, link }) => {
@@ -178,8 +179,7 @@ export function photoViewer({
       }
       const control = button('', () => {
         const latest = find(photo.id)
-        const action = latest && !busy && actions(latest).find(item => item.key === key)
-        action?.onTap(latest, control)
+        if (latest && !busy) actions(latest).find(item => item.key === key)?.onTap(latest, control)
       }, 'viewer-action' + (danger ? ' danger' : ''))
       control.dataset.control = key + ':' + photo.id
       if (label) control.setAttribute('aria-label', label)

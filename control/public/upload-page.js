@@ -33,8 +33,7 @@ const slowNoticeWindow = 20_000
 const validPhases = new Set(['queued', 'unknown', 'missing', 'failed', 'received'])
 const videoExtension = /\.(?:mov|mp4|m4v|webm|avi|mkv|3gp|3g2|mts|m2ts|wmv|flv|ogv)$/i
 const receivedWords = {
-  shown: 'Added', hidden: 'Already there, and hidden from the TV', waiting: 'Waiting to be checked',
-  skipped: 'Already there, and skipped', deleted: 'Received. This photo has since been deleted.'
+  shown: 'Added', hidden: 'Hidden from the TV', waiting: 'Waiting to be checked', skipped: 'Skipped', deleted: 'Received. This photo has since been deleted.'
 }
 
 function isVideo(file) {
@@ -157,7 +156,7 @@ export function uploadPanel({
   const rowViews = new Map()
   const picker = node('input')
   picker.type = 'file'
-    picker.multiple = true
+  picker.multiple = true
   picker.hidden = true
   const retryPicker = node('input')
   retryPicker.type = 'file'
@@ -308,8 +307,9 @@ export function uploadPanel({
           : photoInfo?.notPlaying
             ? 'Added. Not playing' + (photoInfo.showing ? ', because the TV is showing ' + photoInfo.showing + '.' : ', because no chosen album is playing.')
             : row.albumProblem ? 'Added, but not to the album yet. ' + row.albumProblem
-              : photo.state === 'shown' && row.already ? 'Already there'
-                : photo.state === 'shown' && row.album ? 'Added to ' + albumName(row.album) : receivedWords[photo.state])
+              : photo.state === 'shown' && row.already && !row.filed ? 'Already there'
+                : photo.state === 'shown' && row.album ? 'Added to ' + albumName(row.album)
+                  : (row.already ? 'Already there. ' : '') + receivedWords[photo.state])
         : 'Received')
       const message = {
         queued: row.file ? (reasons[row.error] ?? 'Next in line') : 'Not sent. Choose the file again.',

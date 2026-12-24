@@ -260,7 +260,11 @@ export function photoChanges({
     await reload()
     if (isCurrent() && done && ['restore', 'undelete'].includes(action)) {
       const more = whereRestored(changed)
-      if (more) say(text + more, undo || null)
+      const [one] = changed.length === 1 && now().albums ? changed.map(({ id }) => find(id)) : []
+      if (more) {
+        say(text + more, one?.state === 'shown' && one.plays === false
+          ? { label: 'Add to album', onClick: opener => pickAlbum([find(one.id) ?? one], false, opener) } : undo || null)
+      }
     }
   }
 
