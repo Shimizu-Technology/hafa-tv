@@ -1,0 +1,437 @@
+{
+  "words": [
+    {
+      "word": "latte stone",
+      "meaning": "A stone pillar with a stone cap on top that held up houses long ago",
+      "spelling": "Kumisión i Fino' CHamoru",
+      "checkedByGrandparents": false,
+      "sources": [
+        {
+          "title": "Kumisión i Fino' CHamoru word finder",
+          "entry": "latte",
+          "url": "https://kumisionchamoru.guam.gov/listan-palabra-word-lists/fanoddaan-fino-siha-word-search-app/",
+          "found": "latte",
+          "read": "2026-12-24"
+        },
+        {
+          "title": "Hale'-ta: CHamoru Cultural Glossary, Guampedia",
+          "entry": "latte",
+          "url": "https://www.guampedia.com/haleta-chamorro-cultural-glossary",
+          "found": "latte",
+          "read": "2026-12-24"
+        }
+      ]
+    },
+    {
+      "word": "kelaguen",
+      "meaning": "Chopped chicken, fish or meat mixed with lemon, onion and hot pepper",
+      "spelling": "Kumisión i Fino' CHamoru",
+      "checkedByGrandparents": false,
+      "sources": [
+        {
+          "title": "Kumisión i Fino' CHamoru word finder",
+          "entry": "kelaguen",
+          "url": "https://kumisionchamoru.guam.gov/listan-palabra-word-lists/fanoddaan-fino-siha-word-search-app/",
+          "found": "kelaguen",
+          "read": "2026-12-24"
+        },
+        {
+          "title": "Hale'-ta: CHamoru Cultural Glossary, Guampedia",
+          "entry": "kelaguen",
+          "url": "https://www.guampedia.com/haleta-chamorro-cultural-glossary",
+          "found": "kelaguen",
+          "read": "2026-12-24"
+        }
+      ]
+    },
+    {
+      "word": "fina'denne'",
+      "meaning": "A dipping sauce with hot pepper, lemon or vinegar, and salt or soy sauce",
+      "spelling": "Kumisión i Fino' CHamoru",
+      "checkedByGrandparents": false,
+      "sources": [
+        {
+          "title": "Kumisión i Fino' CHamoru word finder",
+          "entry": "fina'denne'",
+          "url": "https://kumisionchamoru.guam.gov/listan-palabra-word-lists/fanoddaan-fino-siha-word-search-app/",
+          "found": "fina'denne'",
+          "read": "2026-12-24"
+        },
+        {
+          "title": "Hale'-ta: CHamoru Cultural Glossary, Guampedia",
+          "entry": "fina'denne'",
+          "url": "https://www.guampedia.com/haleta-chamorro-cultural-glossary",
+          "found": "fina'denne'",
+          "read": "2026-12-24"
+        }
+      ]
+    },
+    {
+      "word": "titiyas",
+      "meaning": "A flat bread, like a thick tortilla",
+      "spelling": "Kumisión i Fino' CHamoru",
+      "checkedByGrandparents": false,
+      "sources": [
+        {
+          "title": "Kumisión i Fino' CHamoru word finder",
+          "entry": "titiyas",
+          "url": "https://kumisionchamoru.guam.gov/listan-palabra-word-lists/fanoddaan-fino-siha-word-search-app/",
+          "found": "titiyas",
+          "read": "2026-12-24"
+        },
+        {
+          "title": "Titiyas: Flatbread, Guampedia",
+          "entry": "Whole page",
+          "url": "https://www.guampedia.com/titiyas/",
+          "found": "titiyas",
+          "read": "2026-12-24"
+        }
+      ]
+    },
+    {
+      "word": "latiya",
+      "meaning": "Sponge cake with custard and cinnamon",
+      "spelling": "Kumisión i Fino' CHamoru",
+      "checkedByGrandparents": false,
+      "sources": [
+        {
+          "title": "Kumisión i Fino' CHamoru word finder",
+          "entry": "latiya",
+          "url": "https://kumisionchamoru.guam.gov/listan-palabra-word-lists/fanoddaan-fino-siha-word-search-app/",
+          "found": "latiya",
+          "read": "2026-12-24"
+        },
+        {
+          "title": "Latiya: Recipe, Guampedia",
+          "entry": "Whole page",
+          "url": "https://www.guampedia.com/latiya-recipe/",
+          "found": "latiya",
+          "read": "2026-12-24"
+        }
+      ]
+    }
+  ],
+  "facts": {
+    "rota-wave": [
+      {"title": "Protocols and Tips for Visiting and Working in the CNMI (PDF)", "url": "https://wpcouncil.org/wp-content/uploads/2025/01/WPRFMC-CNMI-Cultural-Protocols.pdf", "read": "2026-12-24"},
+      {"title": "Rota’s waving culture up close and personal", "url": "https://www.saipantribune.com/index.php/rotas-waving-culture-close-personal/", "read": "2026-12-24"}
+    ],
+    "snake-lasso": [
+      {"title": "Brown Tree Snakes Twist Themselves into 'Lassos' to Climb", "url": "https://www.scientificamerican.com/article/brown-tree-snakes-twist-themselves-into-lassos-to-climb/", "read": "2026-12-24"},
+      {"title": "These snakes wiggle up smooth poles by turning their bodies into ‘lassoes’", "url": "https://www.popsci.com/story/animals/snakes-lassoes-skills/", "read": "2026-12-24"}
+    ],
+    "mouse-parachute": [
+      {"title": "Two thousand mice dropped on Guam by parachute — to kill snakes", "url": "https://www.nbcnews.com/news/us-news/two-thousand-mice-dropped-guam-parachute-kill-snakes-flna2d11685572", "read": "2026-12-24"},
+      {"title": "Thousands of Dead Mice Parachuted Into Guam", "url": "https://livescience.com/41706-thousands-of-dead-mice-parachuted-into-guam.html", "read": "2026-12-24"}
+    ],
+    "guam-biathlon": [
+      {"title": "Olympedia, Guam (GUM)", "url": "https://www.olympedia.org/countries/GUM", "read": "2026-12-24"},
+      {"title": "Guam at the Winter Olympics, Topend Sports", "url": "https://topendsports.com/events/winter/countries/guam.htm", "read": "2026-12-24"},
+      {"title": "Biathlon | History, Rules, & Facts | Britannica", "url": "https://www.britannica.com/sports/biathlon", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.britannica.com/sports/biathlon"}
+    ],
+    "deep-chocolate": [
+      {"title": "Deep-sea pioneer dives into history", "url": "https://news.mit.edu/2003/dive-0319", "read": "2026-12-24"},
+      {"title": "The First (and Last) Voyage to the Bottom of the Sea", "url": "https://www.livescience.com/29534-the-first-and-last-voyage-to-the-bottom-of-the-sea.html", "read": "2026-12-24"}
+    ],
+    "latte-caps": [
+      {"title": "Latte Structures - Guampedia", "url": "https://www.guampedia.com/latte-structures/", "read": "2026-12-24"},
+      {"title": "Latte villages in Guam and the Marianas: Monumentality or monumenterity? Micronesica 42 (PDF)", "url": "https://micronesica.org/sites/default/files/5_smpeterson_pp183-208.pdf", "read": "2026-12-24"}
+    ],
+    "bark-suit": [
+      {"title": "WWII: Sgt. Shoichi Yokoi, Last Straggler on Guam - Guampedia", "url": "https://www.guampedia.com/wwii-sgt-shoichi-yokoi-last-straggler-on-guam/", "read": "2026-12-24"},
+      {"title": "The Japanese WWII Soldier Who Refused to Surrender for 27 Years", "url": "https://www.smithsonianmag.com/history/the-japanese-wwii-soldier-who-refused-to-surrender-for-27-years-180979431/", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.smithsonianmag.com/history/the-japanese-wwii-soldier-who-refused-to-surrender-for-27-years-180979431/"}
+    ],
+    "megapode": [
+      {"title": "Micronesian Megapode fact sheet, CNMI Division of Fish and Wildlife (PDF)", "url": "https://dlnr.cnmi.gov/assets/docs/dfw/mime.pdf", "read": "2026-12-24"},
+      {"title": "Micronesian Megapode - Guampedia", "url": "https://www.guampedia.com/?p=1050", "read": "2026-12-24"}
+    ],
+    "flag-shape": [
+      {"title": "Guam Seal and Flag - Guampedia", "url": "https://www.guampedia.com/guam-seal-and-flag/", "read": "2026-12-24"},
+      {"title": "I BANDERAN GUÅHAN | Guam Flag and Seal", "url": "https://kumisionchamoru.guam.gov/prudukto-siha-products/i-banderan-guahan-guam-flag-and-seal", "read": "2026-12-24"}
+    ],
+    "trench-sound": [
+      {"title": "Hear the Mysterious Deep-Ocean Sound Called ‘Biotwang’ that Scientists Have Finally Identified", "url": "https://www.scientificamerican.com/article/mystery-of-deep-ocean-biotwang-sound-has-finally-been-solved/", "read": "2026-12-24"},
+      {"title": "Creepy 'biotwang' noises coming from the Mariana Trench finally explained after 10 years", "url": "https://www.livescience.com/animals/whales/mysterious-sound-coming-from-the-mariana-trench-has-finally-been-explained", "read": "2026-12-24"}
+    ],
+    "guam-rail": [
+      {"title": "How did the Guam Rail come back from extinction in the wild? - BirdLife International", "url": "https://birdlife.org/guam-rail", "read": "2026-12-24"},
+      {"title": "Conserving the Last of Guam's Avifauna: The Recovery of the Guam Rail | Smithsonian's National Zoo", "url": "https://nationalzoo.si.edu/node/11446", "read": "2026-12-24"}
+    ],
+    "hair-net": [
+      {"title": "Folktale: The Young Maidens - Guampedia", "url": "https://www.guampedia.com/how-the-young-maidens-saved-guam-folktale/", "read": "2026-12-24"},
+      {"title": "Guam's Island Shape Explained | Geography & Natural History", "url": "https://www.visitguam.com/blog/post/take-a-bite-out-of-this-how-guam-came-to-be-the-shape-it-is-today/", "read": "2026-12-24"}
+    ],
+    "stone-money": [
+      {"title": "The Island Of Stone Money", "url": "https://www.npr.org/sections/money/2011/02/15/131934618/The-island-of-stone-money", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.npr.org/sections/money/2011/02/15/131934618/The-island-of-stone-money"},
+      {"title": "The Giant Stone Coins of Yap | Amusing Planet", "url": "https://www.amusingplanet.com/2014/06/the-giant-stone-coins-of-yap.html", "read": "2026-12-24"}
+    ],
+    "palau-pledge": [
+      {"title": "Palau Becomes First Country to Require \"Eco-Pledge\" Upon Arrival", "url": "https://www.nationalgeographic.com/travel/article/passport-stamp-ecotourism-pledge", "read": "2026-12-24"},
+      {"title": "Palau Visitors Are Now Required to Sign a Pledge to Respect the Environment", "url": "https://globalvoices.org/2018/01/15/palau-visitors-are-now-required-to-sign-a-pledge-to-respect-the-environment/", "read": "2026-12-24"}
+    ],
+    "sun-jellyfish": [
+      {"title": "Jellyfish: Far From Passive Drifters-in-the-currents", "url": "https://www.nsf.gov/news/jellyfish-far-passive-drifters-currents", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.nsf.gov/news/jellyfish-far-passive-drifters-currents"},
+      {"title": "There’s a lake in the Pacific Ocean that’s home to millions of ‘sunbathing’ animals found nowhere else on Earth– and you can snorkel among them | Discover Wildlife", "url": "https://www.discoverwildlife.com/animal-facts/marine-animals/golden-jellyfish-lake", "read": "2026-12-24"}
+    ],
+    "tuvalu-tv": [
+      {"title": "Pacific isle finances UN membership via the Internet", "url": "https://www.csmonitor.com/2000/0905/p7s2.html", "read": "2026-12-24"},
+      {"title": "Tuvalu cashes in on its coveted internet domain name amid rise in online streaming - The World from PRX", "url": "https://theworld.org/stories/2022/01/24/tuvalu-cashes-coveted-internet-domain-twitch-tv", "read": "2026-12-24"}
+    ],
+    "banana-town": [
+      {"title": "The internet is going 'Bananas' over Kiribati, but why?", "url": "https://nzherald.co.nz/travel/why-is-kiribati-going-viral-how-the-pacific-nations-city-names-have-the-internet-in-stitches/BTWOQR2FGJHJ5IXNBTIRIZJG7A", "read": "2026-12-24"},
+      {"title": "228 - Merry Kiritimati!", "url": "https://bigthink.com/strange-maps/228-merry-kiritimati/", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://bigthink.com/strange-maps/228-merry-kiritimati/"}
+    ],
+    "sea-post": [
+      {"title": "Post Cards: Under Water Postcards", "url": "https://vanuatupost.vu/component/virtuemart/post-cards/under-water-postcards-detail", "read": "2026-12-24"},
+      {"title": "Underwater Post Office in Shefa Province", "url": "https://www.atlasobscura.com/places/underwater-post-office", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.atlasobscura.com/places/underwater-post-office"}
+    ],
+    "fiji-seven": [
+      {"title": "Fiji honours rugby 7s team with banknote", "url": "https://www.rnz.co.nz/international/pacific-news/329215/fiji-honours-rugby-7s-team-with-banknote", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.rnz.co.nz/international/pacific-news/329215/fiji-honours-rugby-7s-team-with-banknote"},
+      {"title": "Fiji celebrates rugby gold medal win with new note", "url": "https://www.coinworld.com/news/paper-money/fiji-celebrates-rugby-gold-medal-win-with-new-note.html", "read": "2026-12-24"}
+    ],
+    "bat-bird": [
+      {"title": "This year's top bird in New Zealand is a bat", "url": "https://www.npr.org/transcripts/1051773682", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.npr.org/transcripts/1051773682"},
+      {"title": "New Zealand's bird of the year may actually be — a bat?", "url": "https://www.cbc.ca/lite/story/1.6228585", "read": "2026-12-24"}
+    ],
+    "stick-charts": [
+      {"title": "The Unique Seafaring Charts of the Marshall Islands | Worlds Revealed", "url": "https://blogs.loc.gov/maps/2021/11/the-unique-seafaring-charts-of-the-marshall-islands/", "read": "2026-12-24"},
+      {"title": "Marshall Islands Wave Charts - JSTOR Daily", "url": "https://daily.jstor.org/marshall-islands-wave-charts/", "read": "2026-12-24"}
+    ],
+    "given-birthday": [
+      {"title": "The Works of Robert Louis Stevenson, Swanston Edition, Vol. 25 (Project Gutenberg)", "url": "https://www.gutenberg.org/files/30714/30714.txt", "read": "2026-12-24"},
+      {"title": "R. L. Stevenson: The Man Who Gave Away His Birthday - Jonkers Rare Books", "url": "https://jonkers.co.uk/blog/r-l-stevenson-the-man-who-gave-away-his-birthday", "read": "2026-12-24"}
+    ],
+    "post-a-nut": [
+      {"title": "All About Post-a-Nut, Hawaii’s Mail a Coconut Program", "url": "https://uspsblog.com/mailing-coconut/", "read": "2026-12-24"},
+      {"title": "Forget postcards. After all these years, you can still ‘post-a-nut’ on Molokai", "url": "https://www.hawaiinewsnow.com/2023/03/07/forget-postcards-after-all-these-years-you-can-still-post-a-nut-molokai/", "read": "2026-12-24"}
+    ],
+    "egg-race": [
+      {"title": "The Birdman Motif of Easter Island, Bradshaw Foundation", "url": "https://bradshawfoundation.com/easter/birdman/index.php", "read": "2026-12-24"},
+      {"title": "Easter Island Egg Hunt - Earthdate", "url": "https://www.earthdate.org/episodes/easter-island-egg-hunt", "read": "2026-12-24"}
+    ],
+    "sand-poop": [
+      {"title": "How does sand form?", "url": "https://oceanservice.noaa.gov/facts/sand.html", "read": "2026-12-24"},
+      {"title": "The unusual link between parrotfish and sand | Natural History Museum", "url": "https://nhm.ac.uk/discover/parrotfish-and-sand.html", "read": "2026-12-24"}
+    ],
+    "slime-bed": [
+      {"title": "Parrotfish in Mucus Cocoon", "url": "https://ocean.si.edu/ocean-life/fish/parrotfish-mucus-cocoon", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://ocean.si.edu/ocean-life/fish/parrotfish-mucus-cocoon"},
+      {"title": "Parrotfish sleep in a mosquito net made of mucus", "url": "https://www.nationalgeographic.com/science/article/parrotfish-sleep-in-a-mosquito-net-made-of-mucus", "read": "2026-12-24"}
+    ],
+    "boxer-crab": [
+      {"title": "Boxing Crab", "url": "https://ocean.si.edu/ocean-life/invertebrates/boxing-crab", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://ocean.si.edu/ocean-life/invertebrates/boxing-crab"},
+      {"title": "Pom pom crab: The crustacean that uses anemones as boxing gloves", "url": "https://www.livescience.com/animals/crustaceans/pom-pom-crab-the-crustacean-that-uses-anemones-as-boxing-gloves", "read": "2026-12-24"}
+    ],
+    "samoa-skip": [
+      {"title": "EarthSky | Samoa’s calendar drops Friday, December 30, 2011", "url": "https://earthsky.org/human-world/friday-december-30-2011-struck-from-samoan-calendar/", "read": "2026-12-24"},
+      {"title": "Samoa to skip a day tonight", "url": "https://www.rnz.co.nz/international/pacific-news/201742/samoa-to-skip-a-day-tonight", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.rnz.co.nz/international/pacific-news/201742/samoa-to-skip-a-day-tonight"}
+    ],
+    "pitohui": [
+      {"title": "The pitohui bird contains deadly batrachotoxin", "url": "https://www.mcgill.ca/oss/article/did-you-know/pitohui-bird-contains-deadly-batrachotoxin", "read": "2026-12-24"},
+      {"title": "These birds carry a toxin deadlier than cyanide", "url": "https://www.nationalgeographic.com/animals/article/poisonous-birds-new-guinea", "read": "2026-12-24"}
+    ],
+    "bath-toys": [
+      {"title": "Most bath toys lost at sea", "url": "https://www.guinnessworldrecords.com/world-records/498037-most-bath-toys-lost-at-sea", "read": "2026-12-24"},
+      {"title": "Ahoy, Friendly Floatees", "url": "https://hub.jhu.edu/magazine/2021/summer/rubber-duckies-ocean/", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://hub.jhu.edu/magazine/2021/summer/rubber-duckies-ocean/"}
+    ],
+    "sea-cucumber": [
+      {"title": "Juggling Five Jobs from Behind - Marine Science Institute. The University of Texas at Austin", "url": "https://utmsi.utexas.edu/science-and-the-sea/print-article/juggling-five-jobs-from-behind/", "read": "2026-12-24"},
+      {"title": "Sea Cucumber Butts — NOVA | PBS", "url": "https://www.pbs.org/wgbh/nova/nature/sea-cucumber-butts.html", "read": "2026-12-24"}
+    ],
+    "moai-bodies": [
+      {"title": "Do the Easter Island Heads Really Have Bodies?", "url": "https://www.livescience.com/20580-easter-island-heads-bodies.html", "read": "2026-12-24"},
+      {"title": "Easter Island Heads Have Great Bodies | UC Geography", "url": "https://legacy.geog.ucsb.edu/easter-island-heads-have-great-bodies/", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://legacy.geog.ucsb.edu/easter-island-heads-have-great-bodies/"}
+    ],
+    "robber-crab": [
+      {"title": "Robber crab | Christmas Island National Park | Parks Australia", "url": "https://christmasislandnationalpark.gov.au/discover/nature/animals/crabs/robber-crab/", "read": "2026-12-24"},
+      {"title": "Meet the World’s Largest Land Crab", "url": "https://blog.nature.org/2022/08/08/meet-the-worlds-largest-land-crab/", "read": "2026-12-24"}
+    ],
+    "tin-can-mail": [
+      {"title": "Tin can mail - Postcrossing", "url": "https://www.postcrossing.com/blog/2009/08/16/tin-can-mail", "read": "2026-12-24"},
+      {"title": "Niuafo'ou - Tin Can Island | Stamps and postal history | StampWorldHistory", "url": "https://stampworldhistory.nl/country-profiles-2/oceania-antarctica/niuafoou-tin-can-island/", "read": "2026-12-24"}
+    ],
+    "smiley-spider": [
+      {"title": "New “Happy-Face” Spider Species Discovered", "url": "https://nautil.us/smile-arachnophiles-new-happy-face-spider-species-discovered-1281382/", "read": "2026-12-24"},
+      {"title": "“A deeper genetic mystery.” This spider sports a smiley face – and scientists just discovered a new species of it | Discover Wildlife", "url": "https://www.discoverwildlife.com/wildlife/insects-invertebrates/happy-face-spider-new-species", "read": "2026-12-24"}
+    ],
+    "sorry-rocks": [
+      {"title": "Tourists Who Steal Volcanic Rock Are Said To Unleash A Curse", "url": "https://www.npr.org/transcripts/530447079", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.npr.org/transcripts/530447079"},
+      {"title": "The Mysterious Reason Tourists Keep Mailing Rocks Back To Hawaii - Honolulu Civil Beat", "url": "https://civilbeat.org/2016/10/the-mysterious-reason-tourists-keep-mailing-rocks-back-to-hawaii/", "read": "2026-12-24"}
+    ],
+    "eel-nose": [
+      {"title": "Young Seals Keep Getting Eels Stuck Up Their Noses, and Nobody Knows Why", "url": "https://www.livescience.com/64249-seal-eel-stuck-nose.html", "read": "2026-12-24"},
+      {"title": "Researchers don't know why seals are getting eels stuck in their noses | CBC Radio", "url": "https://www.cbc.ca/radio/asithappens/researchers-don-t-know-why-seals-are-getting-eels-stuck-in-their-noses-1.4936743", "read": "2026-12-24"}
+    ],
+    "crab-bridge": [
+      {"title": "Crabs Get A Safety Bridge For Passage To The Sea", "url": "https://www.iflscience.com/plants-and-animals/crabs-get-safety-bridge-passage-sea/", "read": "2026-12-24"},
+      {"title": "Millions of crabs march on Christmas Island | Christmas Island National Park | Parks Australia", "url": "https://christmasislandnationalpark.gov.au/news/millions-of-crabs-march-on-christmas-island/", "read": "2026-12-24"}
+    ],
+    "octopus-house": [
+      {"title": "\"Bizarre\" Octopuses Carry Coconuts as Instant Shelters", "url": "https://www.nationalgeographic.com/animals/article/octopus-behavior-shelter-animals", "read": "2026-12-24"},
+      {"title": "Octopuses Build Coconut Shell Shelters", "url": "https://www.cbsnews.com/news/octopuses-build-coconut-shell-shelters", "read": "2026-12-24"}
+    ],
+    "sir-penguin": [
+      {"title": "King penguin receives Norwegian knighthood", "url": "https://www.nbcnews.com/news/amp/wbna26219632", "read": "2026-12-24"},
+      {"title": "Nils Olav the most famous king penguin in the world, parades his way to a new honour", "url": "https://www.edinburghzoo.org.uk/news/nils-olav-most-famous-king-penguin-world-parades-his-way-new-honour", "read": "2026-12-24"}
+    ],
+    "dull-boring": [
+      {"title": "Ho-Hum: Dull And Boring Are Now A Pair", "url": "https://www.npr.org/sections/thetwo-way/2012/06/06/154416480/ho-hum-dull-and-boring-are-now-a-pair", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.npr.org/sections/thetwo-way/2012/06/06/154416480/ho-hum-dull-and-boring-are-now-a-pair"},
+      {"title": "Oregon and Scotland's sister towns: Boring and Dull", "url": "https://www.cbsnews.com/news/oregon-and-scotlands-sister-towns-boring-and-dull", "read": "2026-12-24"}
+    ],
+    "cheese-music": [
+      {"title": "Cheese exposed to hip-hop tastes better, finds Swiss experiment", "url": "https://www.swissinfo.ch/eng/society/sonochemistry_cheese-exposed-to-hip-hop-tastes-better-finds-swiss-experiment/44824418", "read": "2026-12-24"},
+      {"title": "Need A Can't-Miss Wheel Of Cheese? Try Playing It Some Hip-Hop", "url": "https://www.npr.org/2019/03/24/706344902/need-a-cant-miss-wheel-of-cheese-try-playing-it-some-hip-hop", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.npr.org/2019/03/24/706344902/need-a-cant-miss-wheel-of-cheese-try-playing-it-some-hip-hop"}
+    ],
+    "ice-hotel": [
+      {"title": "Sweden orders fire alarms in hotel made of ice", "url": "https://www.foxnews.com/world/sweden-orders-fire-alarms-in-hotel-made-of-ice", "read": "2026-12-24"},
+      {"title": "Sweden Insists On Fire Alarms On Hotel Made Of Ice", "url": "https://www.techdirt.com/2013/11/20/sweden-insists-fire-alarms-hotel-made-ice", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.techdirt.com/2013/11/20/sweden-insists-fire-alarms-hotel-made-ice"}
+    ],
+    "dentist-candy": [
+      {"title": "First cotton candy / candy floss", "url": "https://www.guinnessworldrecords.com/world-records/630461-first-cotton-candy-candy-floss", "read": "2026-12-24"},
+      {"title": "William J. Morrison (1860-1926): co-inventor of the cotton candy machine - PubMed", "url": "https://pubmed.ncbi.nlm.nih.gov/16092607/", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://pubmed.ncbi.nlm.nih.gov/16092607/"}
+    ],
+    "space-sandwich": [
+      {"title": "Fallout from the Unauthorized Gemini III Space Sandwich - NASA", "url": "https://www.nasa.gov/missions/gemini/gemini-iii/fallout-from-the-unauthorized-gemini-iii-space-sandwich/", "read": "2026-12-24"},
+      {"title": "How an Astronaut Smuggled a Sandwich Into Space", "url": "https://airandspace.si.edu/stories/editorial/how-astronaut-smuggled-sandwich-space", "read": "2026-12-24"}
+    ],
+    "space-song": [
+      {"title": "The Christmas Classic That Became the First Song Played in Space", "url": "https://www.mentalfloss.com/holidays/christmas/christmas-classic-first-song-played-space", "read": "2026-12-24"},
+      {"title": "Smithsonian Year of Music Object of the Day, December 2: Harmonica Used Aboard Gemini 6", "url": "https://music.si.edu/story/smithsonian-year-music-object-day-december-2-harmonica-used-aboard-gemini-6", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://music.si.edu/story/smithsonian-year-music-object-day-december-2-harmonica-used-aboard-gemini-6"}
+    ],
+    "broken-pointer": [
+      {"title": "Meet the Buyer of the Broken Laser Pointer", "url": "https://www.ebayinc.com/stories/news/meet-the-buyer-of-the-broken-laser-pointer/", "read": "2026-12-24"},
+      {"title": "7 truly weird things eBay sold in its 20 year history | Fortune", "url": "https://fortune.com/2015/09/03/ebay-weird-stuff-anniversary/", "read": "2026-12-24"}
+    ],
+    "white-house-raccoon": [
+      {"title": "The Thanksgiving Raccoon That Became a Presidential Pet | HISTORY", "url": "https://www.history.com/articles/the-thanksgiving-raccoon-that-became-a-presidential-pet", "read": "2026-12-24"},
+      {"title": "Raccoons at the White House", "url": "https://www.whitehousehistory.org/raccoons-at-the-white-house", "read": "2026-12-24"}
+    ],
+    "elevator-pony": [
+      {"title": "The Roosevelt Pets - Theodore Roosevelt Birthplace National Historic Site (U.S. National Park Service)", "url": "https://www.nps.gov/thrb/learn/historyculture/the-roosevelt-pets.htm", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.nps.gov/thrb/learn/historyculture/the-roosevelt-pets.htm"},
+      {"title": "Quentin and Kermit Roosevelt brought pony Algonquin up to the second floor of the White House residence in an elevator", "url": "https://whitehousehistory.org/photos/photo-3-44", "read": "2026-12-24"}
+    ],
+    "rice-wall": [
+      {"title": "The Great Wall Has Stood For Centuries Thanks To Sticky Rice | Ripley's Believe It or Not! | Aquariums, Attractions, Museums", "url": "https://www.ripleys.com/stories/great-wall-sticky-rice", "read": "2026-12-24"},
+      {"title": "Sticky Rice Holds Ancient Chinese Buildings Together", "url": "https://www.nationalgeographic.com/history/article/100608-sticky-rice-mortar-china-science", "read": "2026-12-24"}
+    ],
+    "lab-ferret": [
+      {"title": "Felicia helps out", "url": "https://news.fnal.gov/?p=63369", "read": "2026-12-24"},
+      {"title": "A fuzzy concept", "url": "https://mag.uchicago.edu/science-medicine/fuzzy-concept", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://mag.uchicago.edu/science-medicine/fuzzy-concept"}
+    ],
+    "coffee-cam": [
+      {"title": "The Trojan Room Coffee Pot, University of Cambridge", "url": "https://www.cl.cam.ac.uk/coffee/coffee.html", "read": "2026-12-24"},
+      {"title": "How the world's first webcam made a coffee pot famous", "url": "https://www.bbc.com/news/technology-20439301", "read": "2026-12-24"}
+    ],
+    "google-goats": [
+      {"title": "Official Google Blog: Mowing with goats", "url": "https://googleblog.blogspot.com/2009/05/mowing-with-goats.html", "read": "2026-12-24"},
+      {"title": "Google hires goat army for lawn maintenance", "url": "https://www.theregister.co.uk/2009/05/02/google_hires_goats/", "read": "2026-12-24"}
+    ],
+    "tire-maker": [
+      {"title": "Largest annual volume toy tyre manufacturer ever", "url": "https://www.guinnessworldrecords.com/world-records/100909-largest-tyre-manufacture-per-annum", "read": "2026-12-24"},
+      {"title": "Lego Is Actually The World's Biggest Tire Manufacturer - Jalopnik", "url": "https://jalopnik.com/lego-is-actually-the-world-s-biggest-tire-manufacturer-1849396247", "read": "2026-12-24"}
+    ],
+    "goldfish-driver": [
+      {"title": "Israeli scientists have trained goldfish to drive, in a scene out of a Dr. Seuss book", "url": "https://www.npr.org/2022/01/11/1072095219/goldfish-driving-car-israel-study", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.npr.org/2022/01/11/1072095219/goldfish-driving-car-israel-study"},
+      {"title": "Researchers teach goldfish how to drive a robot - ASME", "url": "https://asme.org/topics-resources/content/fish-learns-to-drive-a-robot", "read": "2026-12-24"}
+    ],
+    "balloon-crew": [
+      {"title": "The first hot air balloon flight", "url": "https://en.chateauversailles.fr/discover/history/key-dates/first-hot-air-balloon-flight", "read": "2026-12-24"},
+      {"title": "First living creatures to take flight in a man-made craft", "url": "https://www.guinnessworldrecords.com/world-records/first-living-creatures-to-take-flight-in-a-man-made-craft", "read": "2026-12-24"}
+    ],
+    "puffin-toss": [
+      {"title": "It's 'throw a baby puffin off a cliff' season in Iceland", "url": "https://www.nationalgeographic.com/animals/article/baby-puffin-throwing-wildlife-rehabilitation", "read": "2026-12-24"},
+      {"title": "In Iceland, humans throwing baby puffins is a good thing", "url": "https://www.popsci.com/environment/baby-puffin-throwing-puffling-season", "read": "2026-12-24"}
+    ],
+    "mirror-town": [
+      {"title": "The Norwegian town that built mirrors to experience the sun", "url": "https://www.popsci.com/technology/rjukan-norway-mirrors", "read": "2026-12-24"},
+      {"title": "Rjukan sun: the Norwegian town that does it with mirrors | The Guardian", "url": "https://www.theguardian.com/world/2013/nov/06/rjukan-sun-norway-town-mirrors", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.theguardian.com/world/2013/nov/06/rjukan-sun-norway-town-mirrors"}
+    ],
+    "elf-roads": [
+      {"title": "Iceland's hidden elves delay road projects", "url": "https://www.nbcnews.com/news/world/icelands-hidden-elves-delay-road-projects-flna2d11792552", "read": "2026-12-24"},
+      {"title": "Elves make compromise with Road Administration", "url": "https://icelandmonitor.mbl.is/news/news/2015/03/18/elves_make_compromise_with_road_administration", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://icelandmonitor.mbl.is/news/news/2015/03/18/elves_make_compromise_with_road_administration"}
+    ],
+    "worm-charm": [
+      {"title": "Longest-running worm-charming compeitition", "url": "https://www.guinnessworldrecords.com/world-records/759131-longest-running-worm-charming-compeitition", "read": "2026-12-24"},
+      {"title": "Willaston World Worm Charming Championship", "url": "https://calendarcustoms.com/articles/worm-charming/", "read": "2026-12-24"}
+    ],
+    "cat-mayor": [
+      {"title": "Stubbs, small Alaska town's honorary cat mayor, dead at 20: family statement", "url": "https://www.cbsnews.com/news/stubbs-dead-alaska-talkeetna-honorary-cat-mayor/", "read": "2026-12-24"},
+      {"title": "Alaska’s Cat Mayor", "url": "https://www.nationalgeographic.com/travel/article/alaskas-cat-mayor", "read": "2026-12-24"}
+    ],
+    "tomato-cure": [
+      {"title": "Ketchup was once a diarrhea cure", "url": "https://www.popsci.com/science/ketchup-history-medicine/", "read": "2026-12-24"},
+      {"title": "From Inedible to Indispensable: When a Quack Doctor Touted Tomatoes as a Medical Cure-All", "url": "https://www.mentalfloss.com/article/620380/when-tomatoes-were-marketed-medicine", "read": "2026-12-24"}
+    ],
+    "popsicle-kid": [
+      {"title": "Frank Epperson | Lemelson", "url": "https://lemelson.mit.edu/resources/frank-epperson", "read": "2026-12-24"},
+      {"title": "Frozen History: The Story of the Popsicle | HISTORY", "url": "https://www.history.com/articles/frozen-history-the-story-of-the-popsicle", "read": "2026-12-24"}
+    ],
+    "roman-laundry": [
+      {"title": "The Fullers of Ancient Rome", "url": "https://www.worldhistory.org/article/46/the-fullers-of-ancient-rome/", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.worldhistory.org/article/46/the-fullers-of-ancient-rome/"},
+      {"title": "Reconstructing Textile Cleaning in the Ancient Roman Fullonicae | The EXARC Journal", "url": "https://exarc.net/ark:/88735/10838", "read": "2026-12-24"}
+    ],
+    "lonely-guinea-pig": [
+      {"title": "It’s Illegal to Own Only One Guinea Pig in Switzerland", "url": "https://www.mentalfloss.com/animals/pets/its-illegal-own-single-guinea-pig-switzerland", "read": "2026-12-24"},
+      {"title": "Rent a Guinea Pig in Switzerland - The World from PRX", "url": "https://www.pri.org/stories/2013/08/14/rent-guinea-pig-switzerland", "read": "2026-12-24"}
+    ],
+    "art-pigeons": [
+      {"title": "Monet or Picasso? Japanese Researcher Watanabe Shigeru Proves Art Is for the Birds | Nippon.com", "url": "https://www.nippon.com/en/japan-topics/c12401/", "read": "2026-12-24"},
+      {"title": "Pigeons' discrimination of paintings by Monet and Picasso - PMC", "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC1334394/", "read": "2026-12-24"}
+    ],
+    "hotel-ducks": [
+      {"title": "Tennessee's Most Historic Hotel Is Also Home to the Greatest Duck Tradition", "url": "https://www.audubon.org/magazine/tennessees-most-historic-hotel-also-home-greatest-duck-tradition", "read": "2026-12-24"},
+      {"title": "The Peabody Ducks - The Peabody Memphis", "url": "https://www.peabodymemphis.com/peabody-ducks", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.peabodymemphis.com/peabody-ducks"}
+    ],
+    "wombat-cubes": [
+      {"title": "Wombats poop in cubes. Scientists are figuring out how | NOVA | PBS", "url": "https://www.pbs.org/wgbh/nova/article/wombats-poop-cubes", "read": "2026-12-24"},
+      {"title": "Why do wombats have cube-shaped poop?", "url": "https://www.livescience.com/why-wombats-have-cubed-poop.html", "read": "2026-12-24"}
+    ],
+    "toilet-museum": [
+      {"title": "Museum in Delhi : Sulabh International Museum Of Toilets", "url": "https://delhitourism.gov.in/entertainment/sulabh_international_museum_of_toilets.html", "read": "2026-12-24"},
+      {"title": "An Indian Toilet Museum's Public Health Mission - The World from PRX", "url": "https://theworld.org/stories/2013/08/14/indian-toilet-museums-public-health-mission", "read": "2026-12-24"}
+    ],
+    "uranus-smell": [
+      {"title": "What Uranus Cloud Tops Have in Common With Rotten Eggs", "url": "https://www.jpl.nasa.gov/news/what-uranus-cloud-tops-have-in-common-with-rotten-eggs/", "read": "2026-12-24"},
+      {"title": "Uranus Smells Like Rotten Eggs", "url": "https://www.space.com/40374-uranus-clouds-smell-rotten-eggs.html", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.space.com/40374-uranus-clouds-smell-rotten-eggs.html"}
+    ],
+    "bee-balls": [
+      {"title": "First-ever study shows bumble bees ‘play’", "url": "https://www.qmul.ac.uk/news/latest-news/2022/se/first-ever-study-shows-bumble-bees-play.html", "read": "2026-12-24"},
+      {"title": "Do bees play? A groundbreaking study says yes", "url": "https://www.nationalgeographic.com/animals/article/bees-can-play-study-shows-bumblebees-insect-intelligence", "read": "2026-12-24"}
+    ],
+    "blue-tooth": [
+      {"title": "Origin of the name | Bluetooth® Technology Website", "url": "https://www.bluetooth.com/about-us/bluetooth-origin/", "read": "2026-12-24"},
+      {"title": "Bluetooth | Definition, Uses, History, & Facts | Britannica", "url": "https://www.britannica.com/technology/Bluetooth", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://www.britannica.com/technology/Bluetooth"}
+    ],
+    "wooden-mouse": [
+      {"title": "What device did Douglas Engelbart invent?", "url": "https://science.howstuffworks.com/innovation/big-thinkers/douglas-engelbart-invention.htm", "read": "2026-12-24", "copy": "https://web.archive.org/web/2025/https://science.howstuffworks.com/innovation/big-thinkers/douglas-engelbart-invention.htm"},
+      {"title": "The Mouse - CHM Revolution", "url": "https://www.computerhistory.org/revolution/input-output/14/350", "read": "2026-12-24"}
+    ],
+    "square-melon": [
+      {"title": "Watermelons Get In Shape", "url": "https://www.cbsnews.com/news/watermelons-get-in-shape", "read": "2026-12-24"},
+      {"title": "Square fruit stuns Japanese shoppers", "url": "http://news.bbc.co.uk/2/hi/asia-pacific/1390088.stm", "read": "2026-12-24"}
+    ],
+    "otter-rock": [
+      {"title": "Sea otters have a favorite rock that they keep in a fur pocker under their arms. They have a clever reason for it", "url": "https://www.zmescience.com/ecology/animals-ecology/sea-otters-favorite-rock", "read": "2026-12-24"},
+      {"title": "The Secret Inventory: A Deep Dive into the Sea Otter’s Favorite Armpit Pouch", "url": "https://a-z-animals.com/articles/the-secret-inventory-a-deep-dive-into-the-sea-otters-favorite-armpit-pouch/", "read": "2026-12-24"}
+    ],
+    "space-chicken": [
+      {"title": "Rubber chicken finally launched into space", "url": "https://www.ksl.com/article/20121300/rubber-chicken-finally-launched-into-space", "read": "2026-12-24"},
+      {"title": "Rubber Chicken In Space: Students Send Bird To Stratosphere To Study Solar Radiation [VIDEO]", "url": "https://ibtimes.com/rubber-chicken-space-students-send-bird-stratosphere-study-solar-radiation-video-439916", "read": "2026-12-24"}
+    ],
+    "baby-mail": [
+      {"title": "When People Used the Postal Service to 'Mail' Their Children | HISTORY", "url": "https://www.history.com/articles/mailing-children-post-office", "read": "2026-12-24"},
+      {"title": "Tots in transit – USPS Employee News", "url": "https://news.usps.com/2016/06/22/tots-in-transit", "read": "2026-12-24"}
+    ],
+    "zebra-crossing": [
+      {"title": "La Paz's beloved zebra crossing guards endure — here's what it's like to be one for a day", "url": "https://mic.com/articles/152718/la-paz-s-beloved-zebra-crossing-guards-endure-here-s-what-it-s-like-to-be-one-for-a-day", "read": "2026-12-24"},
+      {"title": "Traffic calming zebras cross paths with La Paz drivers", "url": "https://www.rte.ie/news/newslens/2020/0114/1107291-zebra-crossings-bolivia", "read": "2026-12-24"}
+    ],
+    "trash-music": [
+      {"title": "Beethoven’s ‘Für Elise’ alerts Taiwanese residents to take out their trash - Classic FM", "url": "https://classicfm.com/composers/beethoven/fur-elise-calls-taiwanese-trash", "read": "2026-12-24"},
+      {"title": "Getting rid of rubbish with 'Fur Elise' in Taiwan | The Express Tribune", "url": "https://tribune.com.pk/story/2558356/getting-rid-of-rubbish-with-fur-elise-in-taiwan", "read": "2026-12-24"}
+    ],
+    "firewood-tv": [
+      {"title": "Could Norway’s boring TV be your next audiovisual addiction?", "url": "https://theconversation.com/could-norways-boring-tv-be-your-next-audiovisual-addiction-19412", "read": "2026-12-24"},
+      {"title": "4 shows from Norway's crazy, successful slow TV experiment", "url": "https://theweek.com/articles/463467/4-shows-from-norways-crazy-successful-slow-tv-experiment", "read": "2026-12-24"}
+    ]
+  }
+}
