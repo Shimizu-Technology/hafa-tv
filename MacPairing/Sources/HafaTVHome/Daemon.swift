@@ -706,8 +706,7 @@ final class Daemon {
                         )
                         let recoveryDue = recovery.isDue(look, at: elapsed())
                         if recovery.shouldRetryFromHome(
-                            screen, triesSpent: gateSnap.spentAutomaticTries >= TurnLimits.maxAutomaticTries,
-                            turnOpen: look.turnOpen, paused: blocked, at: elapsed()
+                            look, triesSpent: gateSnap.spentAutomaticTries >= TurnLimits.maxAutomaticTries, at: elapsed()
                         ) {
                             await gate.resetAutomaticTries()
                         }
@@ -735,7 +734,7 @@ final class Daemon {
                                 }
                             )
                             if !sent { recovery.recordRefused(at: elapsed()) }
-                        } else if launch {
+                        } else if launch, !recovery.holdsLaunch(deciding: look.deciding) {
                             switch await gate.take(.automaticReturn) {
                             case .refused(.storageUnavailable):
                                 reportStorageBlocked(true)

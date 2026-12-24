@@ -91,13 +91,17 @@ struct PageRecovery {
 
     /// The automatic return gives up after three tries on Vizio Home. That is right when a person
     /// pressed Home, but not when we did: then it gets new tries at the growing waits.
-    mutating func shouldRetryFromHome(_ screen: Screen, triesSpent: Bool, turnOpen: Bool, paused: Bool,
-                                      at now: TimeInterval) -> Bool {
-        guard leftOnHome, screen == .home, triesSpent, !turnOpen, !paused, now >= notBefore else { return false }
+    mutating func shouldRetryFromHome(_ look: Look, triesSpent: Bool, at now: TimeInterval) -> Bool {
+        guard leftOnHome, look.screen == .home, triesSpent, !look.childBusy, !look.turnOpen, !look.paused,
+              !look.deciding, now >= notBefore else { return false }
         notBefore = now + Self.waits[min(sent, Self.waits.count - 1)]
         sent += 1
         return true
     }
+
+    /// Opening Hafa TV would end the question on somebody's phone. When we put Vizio Home there,
+    /// the launch that follows is still ours, so it waits for the answer.
+    func holdsLaunch(deciding: Bool) -> Bool { leftOnHome && deciding }
 
     private mutating func forgetWaits() {
         sent = 0
