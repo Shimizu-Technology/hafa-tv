@@ -1,0 +1,163 @@
+.game-sumo .sumo-pad {
+  flex: 1 1 260px;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 16px 16px;
+  border-radius: 28px;
+  color: #fff;
+  text-align: center;
+}
+
+.game-sumo .sumo-pad > * {
+  pointer-events: none;
+}
+
+.game-sumo .sumo-me {
+  position: relative;
+  width: 124px;
+  height: 124px;
+  transition: transform 0.12s ease-out;
+}
+
+.game-sumo .sumo-words {
+  position: relative;
+  min-height: 32px;
+  margin: 2px 0 0;
+  font-size: 25px;
+  line-height: 32px;
+  font-weight: 800;
+}
+
+.game-sumo .sumo-got {
+  position: relative;
+  min-height: 58px;
+  margin: 6px 0 0;
+  font-size: 46px;
+  line-height: 58px;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+/* The ring isn't needed while the points are up. A thumb that's down still counts in the next round. */
+.game-sumo.is-count .live-ring,
+.game-sumo.is-count .live-knob {
+  opacity: 0;
+}
+
+.game-sumo .sumo-bump {
+  position: relative;
+  flex: 0 0 auto;
+  min-height: 104px;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 28px;
+  background: #8a6f1a;
+  color: var(--ink-dark);
+  font-size: 34px;
+  font-weight: 900;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.1s ease-out, opacity 0.2s ease-out;
+}
+
+.game-sumo .sumo-refill {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--gold);
+  transform-origin: left;
+}
+
+.game-sumo .sumo-label {
+  position: relative;
+}
+
+.game-sumo .sumo-bump.is-down {
+  transform: scale(0.96);
+}
+
+.game-sumo.is-count .sumo-bump,
+.game-sumo.is-wait .sumo-bump {
+  opacity: 0.4;
+}
+
+/* A short phone: the crab goes to the corner and leaves the middle to the thumb. */
+@media (max-height: 620px) {
+  .game-sumo .sumo-pad {
+    align-items: flex-start;
+  }
+
+  .game-sumo .sumo-me {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    width: 84px;
+    height: 84px;
+  }
+
+  .game-sumo .sumo-words {
+    margin: 12px 0 0 86px;
+    font-size: 21px;
+    line-height: 26px;
+    text-align: left;
+  }
+
+  .game-sumo .sumo-got {
+    margin: 0 0 0 86px;
+    font-size: 34px;
+    line-height: 44px;
+    min-height: 44px;
+  }
+
+  .game-sumo .sumo-bump {
+    min-height: 84px;
+  }
+}
+
+/* On its side: a thumb on each half. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-sumo.game-panel {
+    flex-direction: row;
+  }
+
+  .game-sumo .sumo-pad {
+    min-height: 170px;
+  }
+
+  .game-sumo .sumo-bump {
+    flex: 0 0 34%;
+    margin: 0 0 0 12px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 621px) {
+  .game-sumo .sumo-me {
+    width: 180px;
+    height: 180px;
+  }
+
+  .game-sumo .sumo-words {
+    font-size: 34px;
+    line-height: 44px;
+  }
+
+  .game-sumo .sumo-bump {
+    min-height: 140px;
+    font-size: 46px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-sumo .sumo-me,
+  .game-sumo .sumo-bump {
+    transition: none;
+  }
+}
