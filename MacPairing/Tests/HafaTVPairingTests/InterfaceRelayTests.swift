@@ -127,9 +127,9 @@ struct InterfaceRelayTests {
         let relay = InterfaceRelay(interface: "lo0") { ($0, $1) }
         let port = try await relay.start()
         for _ in 0..<40 {
-            #expect(await call(port, connect, then: "ping").hasSuffix("\r\n\r\npongbye"))
+            try #require(await call(port, connect, then: "ping").hasSuffix("\r\n\r\npongbye"))
             let long = await call(port, connect, then: "long")
-            #expect(long.hasSuffix("xbye") && long.utf8.count > Echo.long, "\(long.utf8.count)")
+            try #require(long.hasSuffix("xbye") && long.utf8.count > Echo.long, "\(long.utf8.count)")
         }
         await relay.stop()
     }
