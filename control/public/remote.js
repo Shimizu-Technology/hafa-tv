@@ -157,7 +157,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   }
 
   function mayPress(name) {
-    if (!active || !offered.includes(name) || blocked.all) return false
+    if (!offered.includes(name) || blocked.all) return false
     return isVolumeKey(name) || !blocked.screen
   }
 

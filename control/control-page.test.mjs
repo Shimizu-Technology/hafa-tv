@@ -10049,6 +10049,9 @@ test('a TV that is off offers one thing, and nothing can be pressed while nobody
   await f.poll({ reading: readingOf('off'), live: false, keys: ['powerOn'] })
   assert.deepEqual(f.shown(), ['powerOn'])
   assert.equal(f.onNow(), 'The TV is off.')
+  f.key('powerOn').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.pressed(), [], 'a second tap on Turn off lands here')
   await f.screen.pass(700)
   f.key('powerOn').fire('click')
   await setImmediate()
@@ -10151,6 +10154,15 @@ test('quick taps follow each other in order, but none waits long or outlives a f
   await settle()
   assert.equal(f.pressed().length, 7, 'an OK from a second ago would press something else by now')
   assert.equal(f.says(), '')
+
+  f.key('down').fire('click')
+  f.key('powerOff').fire('click')
+  f.key('ok').fire('click')
+  await settle()
+  await f.poll({ reading: readingOf('off'), live: false, keys: ['powerOn'] })
+  answers.at(-1).resolve({ key: 'sent' })
+  await settle()
+  assert.deepEqual(f.pressed().slice(7), ['down'], 'a key that went away is not pressed any more')
 })
 
 test('holding the volume repeats with the answers and stops with the finger, a lost answer or the page', async () => {
