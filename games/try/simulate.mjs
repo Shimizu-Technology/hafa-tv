@@ -326,7 +326,8 @@ export function simulate(game, { players, games, seed = 1, set }) {
   const lengths = whole.map(({ ms }) => ms).sort((a, b) => a - b)
   const band = typeof game.bot.length === 'function' ? game.bot.length(players) : game.bot.length
   const inBand = band && lengths.length > 0 ? lengths.filter(ms => ms >= band[0] * 1_000 && ms <= band[1] * 1_000).length / lengths.length : null
-  if (inBand !== null && inBand < 0.95) {
+  // In a few games one or two too many are only chance: two standard deviations are allowed.
+  if (inBand !== null && inBand < 0.95 - 2 * Math.sqrt(0.95 * 0.05 / lengths.length)) {
     problems.set('length', { text: `only ${Math.round(inBand * 100)} of 100 games took ${band[0]} to ${band[1]} s`, games: lengths.length, seed: whole[0].seed })
   }
 

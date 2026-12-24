@@ -77,6 +77,11 @@ test('a button that is refused and a game that is too long are found', async () 
   assert.match(play(await broken(() => ({ act: () => ({ refuse: 'not-now' }) })), 2), /"write" was refused with "not-now"/)
   const game = await loadGame('sample-secret')
   assert.match(play({ ...game, bot: { ...game.bot, length: [1, 5] } }), /only 0 of 100 games took 1 to 5 s/)
+  // One or two out of a few games are chance, and half of them are a fault.
+  const lengths = simulate(game, { players: 5, games: 400 }).seconds
+  const few = band => play({ ...game, bot: { ...game.bot, length: band } }, 40, [5])
+  assert.equal(few([lengths.short, lengths.long + 1]), '')
+  assert.match(few([lengths.half, lengths.long + 1]), /games took/)
 })
 
 // The room talks around every game: a list of games with titles, somebody who is "playing".
