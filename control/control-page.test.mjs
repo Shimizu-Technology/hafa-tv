@@ -9737,6 +9737,15 @@ test('somebody who stops being an owner loses the drafts of Devices but not of A
   assert.equal(p.main.querySelector('h1').textContent, 'Photos')
   assert.equal(p.notice.textContent, 'You’re a member now. You can see photos and add new ones.')
   assert.deepEqual([...storage.keys()].filter(key => /:(?:owner|albums):/.test(key)), ['hafa-control:albums:owner:name'])
+
+  // Also on a page that stays open.
+  const kept = new Map([['hafa-control:owner:owner:invite-name', 'Sam']])
+  const photosPage = page('/', path => path === '/api/session' ? owner : path === '/api/photos' ? { shown: [] } : { available: false }, kept)
+  await settled()
+  assert.equal(kept.has('hafa-control:owner:owner:invite-name'), true)
+  photosPage.setAccess('member', 'uploads')
+  await photosPage.pass(3000)
+  assert.equal(kept.has('hafa-control:owner:owner:invite-name'), false)
 })
 
 test('an approved phone that opens an invite is told how to become an owner', async () => {
