@@ -1396,7 +1396,7 @@ body.playing-locked .phone-root {
 
 .phone-wall-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.75rem), 1fr));
   gap: 8px;
   width: 100%;
 }
@@ -1855,7 +1855,7 @@ body.playing-locked .phone-root {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .phone-wall-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
     gap: 10px;
   }
 }
@@ -1868,11 +1868,16 @@ body.playing-locked .phone-root {
     gap: 12px;
   }
   .little-join-card {
-    width: 210px;
-    flex: 0 0 210px;
+    width: 196px;
+    flex: 0 0 196px;
+  }
+  .avatar-grid {
+    flex: 1;
+    min-width: 0;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .phone-wall-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
   }
 }
 
