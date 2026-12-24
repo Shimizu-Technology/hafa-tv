@@ -229,12 +229,28 @@ test('body limit (4 KiB), command allowlist, rate limits (5/s cmds, 10/min room 
   const guestConn = JSON.parse(gs.text.split('data: ')[1].split('\n')[0]).connection
 
   // Disallowed command types on /api/do -> 400.
-  for (const badType of ['tick', 'close', 'remote-key', 'join', 'connect', 'disconnect', 'room-info', 'bogus']) {
+  for (const badType of ['tick', 'close', 'remote-key', 'join', 'connect', 'disconnect', 'room-info', 'bogus',
+    'choose', 'set-up', 'operator-start', 'operator-continue', 'operator-skip', 'operator-remove']) {
     const r = await f.call('/api/do', {
       method: 'POST', cookie: hostSess.cookie, body: { connection: hostConn, type: badType },
     })
     assert.equal(r.status, 400, badType)
   }
+
+  // The crown phone chooses, sets and starts; nobody else does.
+  const setup = [
+    { type: 'choose-game', game: 'draw' },
+    { type: 'set-option', game: 'draw', key: 'time', value: 'relaxed' },
+    { type: 'start-game', game: 'draw' },
+    { type: 'continue' },
+  ]
+  const send = (cookie, connection, body) => f.call('/api/do', { method: 'POST', cookie, body: { connection, stage: f.room.getState().stageNumber, ...body } })
+  for (const body of setup) assert.deepEqual((await send(guestSess.cookie, guestConn, body)).status, 403, body.type)
+  assert.equal(f.room.getState().settings.chosen, 'match')
+  // This room has no how-to to go on from.
+  for (const body of setup) assert.equal((await send(hostSess.cookie, hostConn, body)).status, body.type === 'continue' ? 409 : 200, body.type)
+  assert.deepEqual([f.room.getState().game.stage, f.room.getState().settings.options.draw.time], ['ready', 'relaxed'])
+  f.advance(1_000)
 
   // Smuggled tokenHash -> 400.
   assert.equal((await f.call('/api/do', {
