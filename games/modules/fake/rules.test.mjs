@@ -386,13 +386,13 @@ const SEATS = [1, 2, 3, 4, 5].map(n => ({ id: `p${n}`, connected: true, away: fa
 // Made-up words, so a leaked one is found wherever it turns up.
 const NAMES = ['zubel', 'quorp', 'mivax', 'dorfin', 'blenk', 'tryggo']
 const data = {
-  fake: { questions: NAMES.map(name => ({
+  questions: NAMES.map(name => ({
     about: 'world',
     question: `The ${name} is really a ___.`,
     answer: `${name}ito`,
     accept: [`old ${name}`],
     decoys: ['alta', 'bero', 'cymi', 'dask'].map(end => `${name}${end}`),
-  })) },
+  })),
   silly: { answers: NAMES.map(name => `silly ${name}`) },
 }
 function pure(seed) {

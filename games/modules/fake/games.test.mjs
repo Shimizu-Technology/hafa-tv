@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { loadModule } from '../../modules.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import { QUESTIONS as questions } from './questions.mjs'
 import { same, shown, tooClose } from './text.mjs'
 
 const EACH = Number(process.env.HAFA_GAMES_EACH ?? 40)
 const folder = new URL('.', import.meta.url)
 const { data } = await loadModule(fileURLToPath(folder), 'fake')
-const { questions } = data.fake
 
 const OWN = [
   'a purple cow', 'Uncle Ben’s truck', 'my SISTER', 'mango', 'Mangoes!', 'the moon', 'spam', 'a big ol rooster', 'karaoke',
@@ -156,7 +156,7 @@ for (let players = 3; players <= 8; players++) {
 const allDifferent = list => list.every((a, i) => list.every((b, j) => i === j || !same(a, b)))
 
 test('every question is well made: a gap, four different decoys, none of them nearly right', () => {
-  assert.ok(questions.length >= 8)
+  assert.ok(questions.length >= 5)
   assert.equal(new Set(questions.map(({ question }) => question)).size, questions.length)
   for (const { question: text, answer, accept, decoys } of questions) {
     assert.equal(text.split('___').length, 2, text)

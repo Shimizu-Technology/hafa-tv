@@ -7,9 +7,10 @@
 // that puts an answer into a view, and it gives the words alone.
 
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
+import { QUESTIONS } from './questions.mjs'
 import { same, shown, tooClose } from './text.mjs'
 
-const QUESTIONS = { three: 3, five: 5, eight: 8 }
+const HOW_MANY = { three: 3, five: 5, eight: 8 }
 const TIMES = {
   normal: { write: 50_000, choose: 25_000 },
   relaxed: { write: 80_000, choose: 40_000 },
@@ -39,8 +40,8 @@ export const actions = {
 // ---- One question after the other
 
 export function start({ seats, options, data, now, random }) {
-  const total = QUESTIONS[options.questions] ?? QUESTIONS.five
-  const questions = mixed(data.fake.questions, total, random)
+  const total = HOW_MANY[options.questions] ?? HOW_MANY.five
+  const questions = mixed(data.questions ?? QUESTIONS, total, random) // Only tests bring their own.
   return write({
     questions,
     silly: shuffle(data.silly.answers, random),

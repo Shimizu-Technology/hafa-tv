@@ -29,5 +29,5 @@
   "kind": "turns",
   "phone": ["phone.js", "phone.css"],
   "tv": ["screen.js", "screen.css"],
-  "server": ["text.mjs", "data/fake.json", "data/silly.json"]
+  "server": ["text.mjs", "questions.mjs", "data/silly.json"]
 }
