@@ -131,6 +131,11 @@
   text-overflow: ellipsis;
 }
 
+.game-sumo .is-many .sumo-name {
+  padding: 0;
+  font-size: 1.45vw;
+}
+
 .game-sumo .sumo-top {
   display: flex;
   justify-content: center;

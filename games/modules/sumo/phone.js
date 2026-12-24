@@ -92,7 +92,7 @@ function say() {
   const words = {
     ready: 'This is your crab!',
     wait: 'Waiting for the others',
-    play: view.off ? 'Send waves from your float!' : held() ? '' : 'Slide your thumb!',
+    play: view.off ? 'Bump! makes a wave' : held() ? '' : 'Slide your thumb!',
     count: view.points === null ? 'Look at the TV!'
       : view.last ? (view.shared ? 'You share it!' : 'You stayed on!')
         : view.bumps > 0 ? `You bumped ${view.bumps} off!` : 'You got wet!',

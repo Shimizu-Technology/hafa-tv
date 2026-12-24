@@ -100,7 +100,7 @@
 }
 
 /* A short phone: the crab goes to the corner and leaves the middle to the thumb. */
-@media (max-height: 620px) {
+@media (max-height: 700px) {
   .game-sumo .sumo-pad {
     align-items: flex-start;
   }
@@ -161,16 +161,28 @@
     min-height: 170px;
   }
 
+  .game-sumo .sumo-words {
+    margin-top: 8px;
+    font-size: 17px;
+    line-height: 20px;
+    min-height: 20px;
+  }
+
   .game-sumo .sumo-bump {
     flex: 0 0 34%;
     margin: 0 0 0 12px;
   }
 }
 
-@media (min-width: 700px) and (min-height: 621px) {
+@media (min-width: 700px) and (min-height: 900px) {
   .game-sumo .sumo-me {
     width: 180px;
     height: 180px;
+  }
+
+  .game-sumo.is-count .sumo-me {
+    width: 260px;
+    height: 260px;
   }
 
   .game-sumo .sumo-words {

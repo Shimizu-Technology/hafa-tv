@@ -140,9 +140,10 @@
   var FIELDS = 4
 
   var SPRITE = 94
+  var WAVE = 88
   var SHELL = 0.65 // A crab's shell is this far down its picture.
   var GOAL = 'Bump them off the island!'
-  var NAMES_MS = 2500
+  var NAMES_MS = 1000
   var HINT_MS = 3000
   var FALL_MS = 450
   var EFFECT_MS = 450
@@ -151,7 +152,7 @@
 
   var ctx, still, view, g, ground, art, faces, avatars, sprites, spritesKey, names, plusOne, hint, waveSprite
   var stage, cover, coverKey, shoutEl, demo
-  var island, clock, playedAt, effects, falls, hops, offNow, winners, pushes, hinted, groundKey
+  var island, clock, playedAt, effects, falls, hops, offNow, winners, pushes, hinted, tags, groundKey
 
   function mount(to, tools) {
     ctx = tools
@@ -232,10 +233,6 @@
     return player ? ctx.name(player) : ''
   }
 
-  function shorten(name, most) {
-    return name.length > most ? name.slice(0, most - 1) + '…' : name
-  }
-
   function makeSprites() {
     var key = ''
     var i
@@ -256,10 +253,10 @@
       for (var n = 0; n < POSES.length; n++) made[POSES[n]] = crabPicture(i, POSES[n], SPRITE)
       made.float = onFloat(i, SPRITE)
       sprites.push(made)
-      names.push(wordsOf(shorten(nameOf(i), 12), 22, 200, 34, '#ffffff'))
+      names.push(wordsOf(nameOf(i), 22, 200, 34, '#ffffff', view.crabs.length > 5 ? 100 : 180)) // They start this close.
     }
-    waveSprite = newCanvas(64, 64)
-    if (ready(art.wave)) waveSprite.getContext('2d').drawImage(art.wave, 0, 0, 64, 64)
+    waveSprite = newCanvas(WAVE, WAVE)
+    if (ready(art.wave)) waveSprite.getContext('2d').drawImage(art.wave, 0, 0, WAVE, WAVE)
   }
 
   function crabPicture(i, pose, size) {
@@ -285,7 +282,7 @@
   }
 
   // Words on a canvas of their own: a TV is slow at writing.
-  function wordsOf(text, high, width, height, colour) {
+  function wordsOf(text, high, width, height, colour, most) {
     var canvas = newCanvas(width, height)
     var c = canvas.getContext('2d')
     c.font = '900 ' + high + FONT
@@ -294,9 +291,9 @@
     c.lineJoin = 'round'
     c.lineWidth = 7
     c.strokeStyle = INK
-    c.strokeText(text, width / 2, height / 2)
+    c.strokeText(text, width / 2, height / 2, most || width)
     c.fillStyle = colour
-    c.fillText(text, width / 2, height / 2)
+    c.fillText(text, width / 2, height / 2, most || width)
     return canvas
   }
 
@@ -390,7 +387,7 @@
       }
       c.fillStyle = '#ffffff'
       c.font = '800 19' + FONT
-      c.fillText(shorten(nameOf(i), 11), x + 74, y + 86, 130)
+      c.fillText(nameOf(i), x + 74, y + 86, 124)
       c.globalAlpha = 1
     }
   }
@@ -459,8 +456,12 @@
     return card
   }
 
+  function newRow() {
+    return ctx.el('div', 'sumo-row' + (view.crabs.length > 6 ? ' is-many' : ''))
+  }
+
   function everyone(includes) {
-    var row = ctx.el('div', 'sumo-row')
+    var row = newRow()
     for (var i = 0; i < view.crabs.length; i++) if (playerOf(i) && includes(i)) row.appendChild(who(i))
     return row
   }
@@ -498,9 +499,9 @@
     for (i = 0; i < lastOnes.length && i < 4; i++) top.appendChild(portrait(lastOnes[i]))
     cover.appendChild(top)
     cover.appendChild(ctx.el('div', 'sumo-goal', lastOnes.length === 0 ? 'Everybody is wet!'
-      : lastOnes.length > 1 ? 'They share it!' : shorten(nameOf(lastOnes[0]), 16) + ' stayed on!'))
+      : lastOnes.length > 1 ? 'They share it!' : nameOf(lastOnes[0]) + ' stayed on!'))
     here.sort(function (a, b) { return playerOf(b).score - playerOf(a).score || a - b })
-    var row = ctx.el('div', 'sumo-row')
+    var row = newRow()
     for (i = 0; i < here.length; i++) {
       var card = who(here[i])
       var points = view.points[view.crabs[here[i]].id]
@@ -640,7 +641,7 @@
       ctx.sound('tick')
     } else if (next[0] === 2) {
       if (before && before[0] === 2) return
-      shout(winners.length === 1 ? shorten(nameOf(winners[0]) || 'Last one', 14) + '!' : 'Together!', 'is-word is-high')
+      shout(winners.length === 1 ? (nameOf(winners[0]) || 'Last one') + '!' : 'Together!', 'is-word is-high')
       ctx.sound('gold')
     } else if (before && before[0] === 0) {
       playedAt = performance.now()
@@ -670,9 +671,11 @@
     drawWater(from[0][2] + (to[0][2] - from[0][2]) * mix, now)
     drawWaves(from[2], to[2], mix)
     var order = []
+    tags = []
     for (i = 0; i < view.crabs.length; i++) if (!(to[1][i * FIELDS + 3] & GONE)) order.push(i)
     order.sort(function (a, b) { return to[1][a * FIELDS + 1] - to[1][b * FIELDS + 1] })
     for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now)
+    for (i = 0; i < tags.length; i += 3) g.drawImage(names[tags[i]], tags[i + 1] - 100, Math.min(505, tags[i + 2] + 22)) // No crab hides a name.
     drawEffects(to[1], now)
     drawHints(to[1], now)
   }
@@ -724,7 +727,7 @@
       g.save()
       g.translate(x, y)
       g.rotate(way)
-      g.drawImage(waveSprite, -32, -32)
+      g.drawImage(waveSprite, -WAVE / 2, -WAVE / 2)
       g.restore()
     }
   }
@@ -757,7 +760,7 @@
       dot(g, x, y + 10, 22)
     }
     g.drawImage(sprites[i][pose], x - wide / 2, y + SPRITE * (1 - SHELL) - high - up, wide, high)
-    if (clock[0] === 0 || now - playedAt < NAMES_MS) g.drawImage(names[i], x - 100, y + 26)
+    if (clock[0] === 0 || now - playedAt < NAMES_MS) tags.push(i, x, y)
   }
 
   // On top of everything, outside the island, and never two in one place.
