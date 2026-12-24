@@ -3204,13 +3204,13 @@ struct PageRecoveryDaemonTests {
     /// A question between the last look and the turn would be closed while somebody reads it.
     @Test func aQuestionAskedWhileARecoveryStartsIsToldBusyAtOnce() async throws {
         let daemon = OSAllocatedUnfairLock<Daemon?>(initialState: nil)
-        let answers = OSAllocatedUnfairLock<[SocketResponse]>(initialState: [])
+        let answers = OSAllocatedUnfairLock<[(TurnRequest, SocketResponse)]>(initialState: [])
         let state = HarnessState()
         state.autoActivateOnLaunchAccepted = false
-        let run = try await start(saved: ourPage, phoneActions: [.youtube], phoneHooks: PhoneActionHooks(beforeServiceTake: {
+        let run = try await start(saved: ourPage, phoneActions: [.youtube], phoneHooks: PhoneActionHooks(beforeServiceTake: { request in
             guard let phone = await daemon.withLock({ $0 })?.phoneActions else { return }
             let answer = await phone.handle(.ask(what: .youtube))
-            answers.withLock { $0.append(answer) }
+            answers.withLock { $0.append((request, answer)) }
         }), state: state)
         daemon.withLock { $0 = run.daemon }
         await run.tv.scriptDispatches([.accept(switchTo: .home)])
@@ -3218,8 +3218,8 @@ struct PageRecoveryDaemonTests {
         // The page's recovery, then the tries from the Vizio Home that it opened.
         #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { await run.tv.sendCount == 3 })
         let heard = answers.withLock { $0 }
-        #expect(heard.count >= 2)
-        for answer in heard {
+        #expect(heard.contains { $0.0 == .pageRecovery } && heard.contains { $0.0 == .automaticReturn })
+        for (_, answer) in heard {
             guard case .refused(.busy) = answer else { Issue.record("\(answer)"); continue }
         }
         await run.stop()

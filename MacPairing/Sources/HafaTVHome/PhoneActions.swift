@@ -220,7 +220,7 @@ struct PhoneActionHooks: Sendable {
     var onAskBeforeRead: (@Sendable () async -> Void)?
     var afterGoSnapshot: (@Sendable (String) async -> Void)?
     var beforeGoTake: (@Sendable (String) async -> Void)?
-    var beforeServiceTake: (@Sendable () async -> Void)?
+    var beforeServiceTake: (@Sendable (TurnRequest) async -> Void)?
     var beforeBeginSending: (@Sendable (TurnHandle) async -> Void)?
     var afterSendingSaved: (@Sendable (TurnHandle) async -> Void)?
     var beforeIssuePass: (@Sendable (TurnHandle) async -> Void)?
@@ -575,7 +575,7 @@ actor PhoneActions {
         guard !isDeciding else { return nil }
         serviceTaking = true
         defer { serviceTaking = false }
-        if let hook = hooks.beforeServiceTake { await hook() }
+        if let hook = hooks.beforeServiceTake { await hook(request) }
         return await gate.take(request)
     }
 
