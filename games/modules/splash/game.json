@@ -1,0 +1,26 @@
+{
+  "id": "splash",
+  "title": "Color Splash",
+  "group": "little",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "rounds",
+      "label": "Rounds",
+      "value": "three",
+      "values": [{ "value": "one", "label": "1" }, { "value": "three", "label": "3" }, { "value": "five", "label": "5" }]
+    },
+    {
+      "key": "speed",
+      "label": "Speed",
+      "value": "normal",
+      "values": [{ "value": "gentle", "label": "Gentle" }, { "value": "normal", "label": "Normal" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "screen.js"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}
