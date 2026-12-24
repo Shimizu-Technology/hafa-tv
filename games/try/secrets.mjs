@@ -5,7 +5,8 @@
 //   { text: 'coconut crab', knows: ['p2'], tv: false }   these words, which only p2 may have been sent
 //   { field: 'by' }                                      a name in a view that nobody should have yet
 // `tv: true` means the TV may have it (a picture everyone looks at). When the list no longer holds a secret,
-// it has been shown.
+// it has been shown. `wholeOnly: true` is for a phrase of ordinary words ("Brushing your teeth"): only the whole
+// phrase counts, also packed up or spelled out, and its single words are not looked for.
 //
 // Two things look like a secret and aren't. The room talks around every game (the list of games has a "title",
 // a player is "playing"), so a field or one ordinary word only counts in the game's own part. And a question
@@ -68,7 +69,7 @@ export function findSecret(secret, sent, others = []) {
     return sent.some(({ own }) => field.test(own)) ? `the field "${secret.field}"` : null
   }
   const whole = wholeForms(secret.text)
-  const pieces = pieceForms(secret.text)
+  const pieces = secret.wholeOnly ? [] : pieceForms(secret.text)
   const bare = letters(secret.text)
   const longer = [...others].filter(other => other.toLowerCase() !== secret.text.toLowerCase() && word(secret.text).test(other.toLowerCase()))
   for (const { own: all, rest } of sent) {
@@ -91,7 +92,7 @@ export function findSecret(secret, sent, others = []) {
 
 // One word of a longer secret, in the game's own part. It may be the question's own word, so it's for a person.
 export function findPiece(secret, sent) {
-  if (secret.text === undefined) return null
+  if (secret.text === undefined || secret.wholeOnly) return null
   const pieces = pieceForms(secret.text)
   for (const { own } of sent) {
     const found = look(pieces, own, own.toLowerCase())

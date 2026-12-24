@@ -210,6 +210,24 @@ test('a secret is found whole, in pieces and packed up', () => {
   assert.deepEqual(watch.done, [{ secret, from: 0, to: 5 }])
 })
 
+test('a phrase of ordinary words may count only as a whole', () => {
+  const text = 'Brushing your teeth'
+  const loose = { text }
+  const strict = { text, wholeOnly: true }
+  const apart = readBytes('{"hint":"Show your teeth","last":"Brushing the dog"}')
+  assert.equal(findSecret(loose, apart), 'in pieces')
+  assert.equal(findSecret(strict, apart), null)
+  const drawing = readBytes('{"art":"/art/teeth.svg"}')
+  assert.match(findSecret(loose, drawing), /picture's name/)
+  assert.equal(findSecret(strict, drawing), null)
+  assert.match(findPiece(loose, apart), /the piece/)
+  assert.equal(findPiece(strict, apart), null)
+
+  assert.equal(findSecret(strict, readBytes('{"word":"brushing your teeth"}')), 'whole')
+  assert.equal(findSecret(strict, readBytes(JSON.stringify({ word: Buffer.from(text).toString('base64') }))), 'as base64')
+  assert.equal(findSecret(strict, readBytes('{"a":"Brushing","b":"your","c":"teeth"}')), 'spelled out in parts')
+})
+
 // What a relay keeps of one answer, in pieces of `size` bytes.
 function answer(path, body, { size = 1e6, cut = Infinity, chunked = false } = {}) {
   const request = {}
