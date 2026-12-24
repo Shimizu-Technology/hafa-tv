@@ -6737,6 +6737,7 @@ test('TV page shows every section 7 on-now, can’t-act, empty, stale and unavai
 test('TV page renders every refusal word and every outcome word including pauseEnded suffix', async () => {
   const refusals = [
     ['busy', 'The TV is busy. Try again in a few seconds.', { busy: true }],
+    ['busy', 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, actions: ['return', 'YouTube'], busy: false }],
     ['off', 'The TV is off. Turn it on with the TV remote.', { reading: { on: 'off', app: null, age: 10 }, busy: false }],
     ['otherInput', 'The TV is on another input. Switch it back with the TV remote.', { reading: { on: 'otherInput', app: null, age: 10 }, busy: false }],
     ['unreachable', "Can't reach the TV. Trying again.", { reading: { on: 'unreachable', app: null, age: null }, busy: false }],
@@ -6796,6 +6797,7 @@ test('TV page renders every refusal word and every outcome word including pauseE
     ['YouTube', 'expired', false, 'That question ran out. Nothing was sent.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'notSent', false, "Couldn't send it. Nothing was sent.", { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: true, last: null }],
+    ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'mayHaveSent', false, 'This may have been sent. Look at the TV before trying again.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['return', 'changed', true, 'The TV changed first. Nothing was sent. The pause is over.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['return', 'notSent', true, "Couldn't send it. Nothing was sent. The pause is over.", { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }]
@@ -7391,6 +7393,11 @@ test('TV rework 1 (#6): another person’s working, opened, or failed result is 
   f.setTv({ busy: false, last: { id: '2'.repeat(32), what: 'YouTube', outcome: 'notSent', pauseEnded: false, age: 20 } })
   f.screen.tick(1000)
   await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Couldn't send it/)
+  for (let i = 0; i < 3; i++) {
+    f.screen.tick(1000)
+    await setImmediate()
+  }
   assert.equal(feedbackEl().textContent, '')
 
   // Other phone opens YouTube -> shows only "YouTube is on." in on-now, NOT "YouTube is open." in feedback.

@@ -11,6 +11,7 @@ const TV_SWITCH_CUTOFF_MS = 2_000
 const TV_POLL_MS = 1_000
 const BUTTON_STILL_MS = 600
 const TV_MESSAGE_TTL_MS = 8_000
+const TV_BUSY_READ_MS = 4_000
 const TV_PAUSE_COOLDOWN_MS = 1_000
 
 const EXPIRY_OPTIONS = [
@@ -811,6 +812,8 @@ export function tvScreen({
       return false
     }
     if (now - msg.at >= TV_MESSAGE_TTL_MS) return true
+    // The TV is often free again by the next read. Leave time to read why the tap did nothing.
+    if (msg.claim?.kind === 'busy' && now - msg.at < TV_BUSY_READ_MS) return false
     if (msg.claim?.kind === 'server-down' && view.tv.serverAnswerSeq >= msgSeq) return true
     if (view.tv.stateSeq >= msgSeq) {
       return isTvClaimContradicted(msg.claim, {
