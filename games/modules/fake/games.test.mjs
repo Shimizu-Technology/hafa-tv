@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { loadModule } from '../../modules.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import * as rules from './rules.mjs'
 import { QUESTIONS as questions } from './questions.mjs'
 import { same, shown, tooClose } from './text.mjs'
 
@@ -170,15 +171,51 @@ test('every question is well made: a gap, four different decoys, none of them ne
   }
 })
 
-test('the ready-made silly answers never happen to be right', () => {
+test('real, shortened, one more or one less: nearly the real answer never gets on the board', () => {
+  const other = text => (/[^s]s$/.test(text) ? text.slice(0, -1) : `${text}s`)
+  for (const { answer, accept } of questions) {
+    const right = [answer, ...accept]
+    const refused = text => assert.equal(tooClose(text, right), true, `${text}, for ${right.join(', ')}`)
+    for (const text of right) for (const near of [text, `real ${text}`, `the big ${text}`, `${text} thing`]) refused(near)
+    refused(other(answer))
+    refused(`real ${other(answer)}`)
+    for (const word of shown(answer).split(/[ -]/)) if (word !== 'THE') refused(word)
+  }
+})
+
+test('the real answer has its small word back once it is out, and not on its card', () => {
+  const withArticle = questions.filter(({ answer }) => /^(an?|the) /.test(answer))
+  assert.ok(withArticle.length > 0)
+  const seats = [1, 2, 3].map(n => ({ id: `p${n}`, connected: true, away: false, little: false, crown: n === 1 }))
+  for (const one of withArticle) {
+    const random = mulberry32(5)
+    const on = state => rules.advance(state, { seats, now: 0, random }).state
+    let state = on(rules.start({ seats, options: {}, data: { ...data, questions: [one] }, used: [], now: 0, random }).state)
+    const cards = rules.tv(state, { seats }).cards.map(({ text }) => text)
+    assert.ok(cards.includes(one.answer.toUpperCase().replace(/^(AN?|THE) /, '')))
+    assert.ok(cards.every(text => !/^(AN?|THE) /.test(text)))
+    while (rules.tv(state, { seats }).step?.beat !== 'real') state = on(state)
+    assert.equal(rules.tv(state, { seats }).step.text, one.answer.toUpperCase())
+    assert.equal(rules.phone(state, { seats, player: seats[0] }).step.text, one.answer.toUpperCase())
+    assert.doesNotMatch(one.question, /\b(an?|the) ___/i)
+  }
+})
+
+test('a little player is never offered a silly answer that is nearly right', async () => {
   const { answers } = data.silly
   assert.ok(allDifferent(answers))
-  for (const silly of answers) {
-    assert.ok([...silly].length <= 30)
-    for (const { answer, accept, decoys } of questions) {
-      assert.equal(tooClose(silly, [answer, ...accept]), false, silly)
-      assert.equal(decoys.some(decoy => same(decoy, silly)), false, silly)
-    }
+  assert.ok(answers.every(silly => [...silly].length <= 30))
+  const random = mulberry32(5)
+  for (const one of questions) {
+    const right = [one.answer, ...one.accept]
+    assert.ok(answers.filter(silly => !tooClose(silly, right)).length >= 16, one.answer)
+    assert.equal(answers.some(silly => one.decoys.some(decoy => same(decoy, silly))), false)
+    const seats = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ id: `p${n}`, connected: true, away: false, little: true, crown: n === 1 }))
+    const { state } = rules.start({ seats, options: {}, data: { ...data, questions: [one] }, used: [], now: 0, random })
+    const offered = Object.values(state.ready).flat()
+    assert.equal(offered.length, 24)
+    for (const text of offered) assert.equal(tooClose(text, right), false, `${text}, for ${one.answer}`)
+    assert.equal(new Set(offered.filter(text => answers.includes(text))).size, 8)
   }
 })
 

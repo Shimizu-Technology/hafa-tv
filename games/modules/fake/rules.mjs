@@ -8,7 +8,7 @@
 
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 import { QUESTIONS } from './questions.mjs'
-import { same, shown, tooClose } from './text.mjs'
+import { inFull, same, shown, tooClose } from './text.mjs'
 
 const HOW_MANY = { three: 3, five: 5, eight: 8 }
 const TIMES = {
@@ -47,7 +47,6 @@ export function start({ seats, options, data, used, now, random }) {
     questions,
     silly: shuffle(data.silly.answers, random),
     times: TIMES[options.time] ?? TIMES.normal,
-    sillyUsed: 0,
     q: -1,
     tally: {},
   }, seats, now, random)
@@ -74,24 +73,26 @@ function mixed(all, total, random) {
 }
 
 function write(before, seats, now, random) {
-  const { questions, silly, sillyUsed, times, tally } = before
+  const { questions, silly, times, tally } = before
   const q = before.q + 1
   if (q >= questions.length) return { state: { ...before, phase: 'over', dueAt: null } }
   const who = whoPlays(seats)
   const little = littleOnes(seats).filter(id => who.includes(id))
   const decoys = shuffle(questions[q].decoys, random)
-  // A little player's three: two good ones and a silly one. The silly ones come round again only
-  // when all of them have been used.
+  // A little player's three: two good ones and a silly one that isn't nearly the real one. Those that were
+  // shown go to the end of the row, so the others come first.
+  const right = [questions[q].answer, ...questions[q].accept]
+  const fits = silly.filter(text => !tooClose(text, right)).slice(0, little.length)
   const ready = Object.fromEntries(little.map((id, i) => [id, shuffle([
     decoys[(2 * i) % decoys.length],
     decoys[(2 * i + 1) % decoys.length],
-    silly[(sillyUsed + i) % silly.length],
+    fits[i % fits.length],
   ], random)]))
   return {
     window: true,
     used: [questions[q].id], // Only what was shown: a game that ends early keeps the rest for later.
     state: {
-      questions, silly, sillyUsed: sillyUsed + little.length, times, tally,
+      questions, silly: [...silly.filter(text => !fits.includes(text)), ...fits], times, tally,
       q, phase: 'write', who, ready, decoys, ideas: {}, written: {}, dueAt: now + times.write,
     },
   }
@@ -298,7 +299,7 @@ function shownStep(state, seats) {
   if (beat === 'drum') return { beat, fell: [] }
   if (beat === 'fell') return { ...view, text }
   if (beat === 'writer') return { ...view, text, by: here(by, seats), ours: by.length === 0 }
-  return { ...view, text: real ? shown(question(state).answer) : text, gains: hereOnly(state.gains, seats), counts: state.counts }
+  return { ...view, text: real ? inFull(question(state).answer) : text, gains: hereOnly(state.gains, seats), counts: state.counts }
 }
 
 const hereOnly = (gains, seats) => Object.fromEntries(Object.entries(gains).filter(([id, n]) => n > 0 && here([id], seats).length > 0))
@@ -365,6 +366,10 @@ export function finished(state, { seats, early }) {
   const best = Math.max(0, ...all.map(({ points }) => points))
   const first = all.filter(({ points }) => points === best)
   if (best === 0 && early) return null
+  // Every question was skipped, or its answers were taken away: nobody has won, and nobody has a place.
+  if (all.length === 0) {
+    return { moment: { text: 'No points this time. Rematch!', ids: [] }, standings: seats.map(({ id }) => ({ id, place: null })) }
+  }
   if (best === 0) return { moment: { text: 'Nobody fooled anybody. Rematch!', ids: [] } }
   if (first.length > 1) return { moment: { text: 'Too tricky to beat each other!' } }
   const [{ fooled, found }] = first

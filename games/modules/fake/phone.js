@@ -3,7 +3,7 @@
 
 const LAST_CHANCE_MS = 1500 // What's in the box is sent by itself this long before the time is up.
 
-let root, ctx, drawn, refresh, timer, ticker, endsAt
+let root, ctx, drawn, refresh, timer, ticker, endsAt, look
 
 function button(text, className, onPress) {
   const btn = ctx.el('button', className, text)
@@ -47,12 +47,12 @@ function say(line, text, isBad = false) {
   line.classList.toggle('is-bad', isBad)
 }
 
-// The last ten seconds, in the place of the line that says what to do.
-function lastSeconds(line, words) {
+// The last ten seconds, in the place of the line that says what to do, or behind it.
+function lastSeconds(line, words, stays = false) {
   clearTimeout(ticker)
   const tick = () => {
     const left = Math.ceil((endsAt - Date.now()) / 1000)
-    line.textContent = left > 10 ? words : left > 0 ? `Hurry! ${left}` : 'Time’s up!'
+    line.textContent = left > 10 ? words : left <= 0 ? 'Time’s up!' : stays ? `${words}: ${left}` : `Hurry! ${left}`
     line.classList.toggle('is-late', left <= 10)
     if (left > 0) ticker = setTimeout(tick, 100)
   }
@@ -270,12 +270,28 @@ function drawChoose(view) {
       if (!answer.ok && answer.code !== 'stale-stage') say(line, cards[n].hidden ? GONE : 'That didn’t work. Try again.', true)
       again()
     })
-    return { slip: add(slip, text, tag), text, tag }
+    // The TV has the same numbers, so somebody can say "tap number 4".
+    return { slip: add(slip, ctx.el('span', 'fake-number', String(n + 1)), text, tag), text, tag }
   })
   const title = ctx.el('p', 'fake-label')
   const bin = button('', 'chip-btn fake-bin', () => { hiding = !hiding; again() })
+  // At the lower edge as long as there are answers below it. It says how many, and brings them up.
+  const more = button('', 'fake-more', () => {
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+    waiting.row.scrollIntoView({ block: 'end', behavior: calm ? 'auto' : 'smooth' })
+  })
+  const foot = add(ctx.el('div', 'fake-foot'), line, more)
+  look = () => {
+    const edge = foot.getBoundingClientRect().top
+    const below = slips.filter(({ slip }) => {
+      const { top, bottom } = slip.getBoundingClientRect()
+      return (top + bottom) / 2 > edge
+    }).length
+    more.hidden = below === 0
+    if (below > 0) more.textContent = `↓ ${below} more`
+  }
 
-  add(root, question(view), title, add(ctx.el('div', 'fake-cards'), ...slips.map(({ slip }) => slip)), line, waiting.row, bin)
+  add(root, question(view), title, add(ctx.el('div', 'fake-cards'), ...slips.map(({ slip }) => slip)), foot, waiting.row, bin)
 
   const again = screen(view, next => {
     cards = next.cards
@@ -286,7 +302,7 @@ function drawChoose(view) {
       say(line, GONE, true)
     }
     choice = tapped ?? next.choice
-    lastSeconds(title, hiding ? 'Tap the one to take away' : 'Which one is real?')
+    lastSeconds(title, hiding ? 'Tap the one to take away' : 'Which one is real?', hiding)
     root.classList.toggle('is-hiding', hiding)
     slips.forEach(({ slip, text, tag }, n) => {
       const { text: words, hidden } = next.cards[n]
@@ -302,6 +318,7 @@ function drawChoose(view) {
     bin.hidden = !next.you.isHost
     bin.textContent = hiding ? 'Never mind' : 'Take one away'
     waiting.update(next, next.choice !== null)
+    look()
   })
 }
 
@@ -362,11 +379,16 @@ function drawBoard(view) {
   refresh = () => {}
 }
 
+const onMove = () => look?.()
+
 export default {
   mount(to, tools) {
     root = to
     ctx = tools
     drawn = null
+    look = null
+    addEventListener('scroll', onMove, { capture: true, passive: true }) // Whatever it is that scrolls.
+    addEventListener('resize', onMove)
   },
   update(view) {
     endsAt = Date.now() + view.timeLeftMs
@@ -375,6 +397,7 @@ export default {
       drawn = key
       clearTimeout(timer)
       clearTimeout(ticker)
+      look = null
       root.classList.remove('is-hiding')
       root.replaceChildren()
       if (view.phase === 'write') (view.ready ? drawPick : drawWrite)(view)
@@ -386,6 +409,8 @@ export default {
     refresh(view)
   },
   unmount() {
+    removeEventListener('scroll', onMove, { capture: true })
+    removeEventListener('resize', onMove)
     clearTimeout(timer)
     clearTimeout(ticker)
   },

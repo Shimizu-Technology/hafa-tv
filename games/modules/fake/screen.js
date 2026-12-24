@@ -110,8 +110,11 @@
       for (var c = 0; c < n; c++) if (!view.cards[c].hidden && view.cards[c].text.length > longest.length) longest = view.cards[c].text
       for (var i = 0; i < n; i++) {
         var card = view.cards[i]
-        list.appendChild(later(ctx.el('div', card.hidden ? 'fake-card is-hidden' : 'fake-card' + size(longest),
-          card.hidden ? 'Taken away' : card.text), i))
+        var slip = later(ctx.el('div', card.hidden ? 'fake-card is-hidden' : 'fake-card' + size(longest)), i)
+        // The phones have the same numbers, for whoever can't read the words yet.
+        slip.appendChild(ctx.el('span', 'fake-number', String(i + 1)))
+        slip.appendChild(ctx.el('span', 'fake-text', card.hidden ? 'Taken away' : card.text))
+        list.appendChild(slip)
       }
       root.appendChild(list)
       line = ctx.el('p', 'fake-line', 'One of these is real. Which one?')

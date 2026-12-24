@@ -3,7 +3,9 @@
 // - shown(text)              every answer in one style, the real one too, so that no capital letter, full
 //                            stop, quote mark or "a" in front tells a guest's answer from the real one
 // - same(a, b)               the same answer, whatever the capitals, accents, spaces and one or many
-// - tooClose(text, answers)  almost the real answer, a small typing mistake included
+// - inFull(text)             the same style with its "a" or "the", for the real answer once everybody knows it
+// - tooClose(text, answers)  almost the real answer, which comes first in `answers`, or another way to say it:
+//                            a small typing mistake, a word more, or only a part of it
 
 const FILLERS = new Set(['a', 'an', 'the'])
 const NUMBERS = new Map([
@@ -17,15 +19,16 @@ const plainMarks = text => text
   .replace(/[\u2010-\u2015\u2212]/gu, '-')
   .replace(/\u2026/gu, '...')
 
-export function shown(text) {
+const clean = text => {
   let tidy = plainMarks(text.normalize('NFC'))
     .replace(/^[\s.,!?;:()*_~-]+|[\s.,!?;:()*_~-]+$/gu, '')
     .replace(/\s+/gu, ' ')
   // A mark at the end alone stays: it's a letter in CHamoru.
   if (/^'.*'$/u.test(tidy)) tidy = tidy.slice(1, -1).trim()
-  tidy = tidy.replace(/^(?:an?|the) (?=.*[\p{L}\p{Nd}])/iu, '')
-  return (tidy || text).toUpperCase()
+  return tidy
 }
+export const inFull = text => (clean(text) || text).toUpperCase()
+export const shown = text => (clean(text).replace(/^(?:an?|the) (?=.*[\p{L}\p{Nd}])/iu, '') || text).toUpperCase()
 
 const words = text => plainMarks(text.normalize('NFD').replace(/\p{M}/gu, ''))
   .toLowerCase()
@@ -37,7 +40,7 @@ const words = text => plainMarks(text.normalize('NFD').replace(/\p{M}/gu, ''))
 function parts(text) {
   const all = words(text)
   const kept = all.filter(word => !FILLERS.has(word))
-  return (kept.length > 0 ? kept : all).map(word => NUMBERS.get(word) ?? word)
+  return (kept.length > 0 ? kept : all).map(word => NUMBERS.get(ones(word).find(one => NUMBERS.has(one))) ?? word.replace(/^(\d+)s$/u, '$1'))
 }
 
 const joined = text => parts(text).join('')
@@ -77,11 +80,21 @@ const withoutNumbers = all => all.map(word => word.replace(/\d+/gu, '')).filter(
 
 export function tooClose(text, answers) {
   const typed = parts(text)
-  return answers.some(answer => {
+  return answers.some((answer, n) => {
     if (same(text, answer)) return true
     const needed = parts(answer)
     const numbers = numbersIn(needed)
     const isThere = word => typed.some(other => sameWord(word, other))
+    // A part of the real answer: "wave" is "wave at".
+    if (n === 0 && typed.every(word => needed.some(other => sameWord(word, other)))) return true
+    // With one word, whatever has that word in it: "blue whale" is "whale", and so is "blue whael". "Whalewhale"
+    // too, but a short word can be a part of any other, so that one has to stand alone.
+    if (needed.length === 1) {
+      const [word] = needed
+      if (isThere(word)) return true
+      if (n === 0 && numbers.length === 0 && typed.some(other => nearly(other, word))) return true
+      if (n === 0 && word.length >= 5 && typed.join('').includes(word)) return true
+    }
     if (numbers.length === 0) {
       if (nearly(typed.join(''), needed.join(''))) return true
     } else {
@@ -92,7 +105,7 @@ export function tooClose(text, answers) {
       if (nearly(withoutNumbers(typed).join(''), rest.join(''))) return true
       if (rest.length > 0 && rest.filter(isThere).length * 2 >= rest.length) return true
     }
-    // "A big robber crab" gives "robber crab" away. One word alone isn't enough: "chicken" isn't "chicken feet".
+    // "A big robber crab" gives "robber crab" away.
     return needed.length > 1 && (typed.join('').includes(needed.join('')) || needed.every(isThere))
   })
 }

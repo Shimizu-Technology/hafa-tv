@@ -483,11 +483,19 @@ test('the ending says why, whoever wins', async () => {
   const end = tally => rules.finished({ phase: 'over', tally }, { seats, early: false }).moment
   const one = (fooled, found, points) => ({ fooled, found, points })
   assert.equal(rules.finished({ phase: 'show', tally: {} }, { seats, early: false }), null)
-  assert.deepEqual(end({}), { text: 'Nobody fooled anybody. Rematch!', ids: [] })
+  assert.deepEqual(end({ p1: one(0, 0, 0) }), { text: 'Nobody fooled anybody. Rematch!', ids: [] })
   assert.equal(end({ p1: one(1, 0, 1), p2: one(0, 1, 2) }).text, 'Fell for nothing: 1 real answer!')
   assert.equal(end({ p1: one(4, 0, 4), p2: one(0, 1, 2) }).text, 'Fooled people 4 times!')
   assert.equal(end({ p1: one(2, 0, 2), p2: one(0, 1, 2) }).text, 'Too tricky to beat each other!')
   assert.ok(end({ p1: one(56, 8, 99) }).text.length <= 40)
+})
+
+test('when every question is skipped nobody has a place', async () => {
+  const t = await table({ players: 3 })
+  while (t.view().stage === 'playing') assert.ok(t.skip().ok)
+  const { moment, standings } = t.room.getState().lastResult
+  assert.deepEqual(moment, { text: 'No points this time. Rematch!', ids: [] })
+  assert.deepEqual(standings.map(({ place, score }) => [place, score]), [[null, 0], [null, 0], [null, 0]])
 })
 
 test('when too many leave, the ending is for what was played, by those who are still there', async () => {

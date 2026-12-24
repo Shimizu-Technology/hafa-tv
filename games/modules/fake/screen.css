@@ -166,6 +166,28 @@
   animation: fake-drop 0.42s cubic-bezier(0.2, 1.2, 0.4, 1) both;
 }
 
+.game-fake .fake-number {
+  flex: none;
+  width: 2.8vw;
+  height: 2.8vw;
+  border-radius: 50%;
+  background: #1a2332;
+  color: #ffffff;
+  font-size: 1.8vw;
+  font-weight: 800;
+  line-height: 2.8vw;
+}
+
+.game-fake .fake-card .fake-text {
+  flex: 1;
+  min-width: 0;
+  margin-left: 0.6vw;
+}
+
+.game-fake .fake-card.is-hidden .fake-number {
+  background: transparent;
+}
+
 .game-fake .is-two .fake-card {
   width: 42%;
   min-height: 15vh;

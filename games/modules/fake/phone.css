@@ -130,13 +130,46 @@
   color: #ffb3b3;
 }
 
-/* With nine answers on a small phone the line is below the edge: bad news stays in sight. */
-.game-fake .fake-cards ~ .fake-note.is-bad {
+/* With nine answers on a small phone this is below the edge. So it stays in sight, with how many answers
+   are down there, and it lets taps through to the answer behind it. */
+.game-fake .fake-foot {
   position: sticky;
   bottom: 8px;
+  z-index: 1;
+  display: flow-root;
+  pointer-events: none;
+}
+
+.game-fake .fake-foot .fake-note.is-bad {
   padding: 8px 12px;
   border-radius: 8px;
   background: var(--surface-strong);
+}
+
+.game-fake .fake-more {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--accent);
+  color: var(--ink-dark);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+
+.game-fake .fake-more[hidden] {
+  display: none;
+}
+
+.game-fake .is-bad + .fake-more {
+  bottom: calc(100% - 6px);
 }
 
 .game-fake .fake-waiting {
@@ -190,6 +223,28 @@
   background: #fff1c2;
 }
 
+.game-fake .fake-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.game-fake .fake-number {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ink-dark);
+  color: #ffffff;
+  font-size: 16px;
+  line-height: 26px;
+  text-align: center;
+}
+
+.game-fake .is-hidden .fake-number {
+  background: transparent;
+  color: inherit;
+}
+
 .game-fake .fake-tag {
   flex: none;
   min-width: 22px; /* So the words don't move when the tick comes. */
@@ -217,6 +272,16 @@
 .game-fake.is-hiding .fake-card:not(.is-hidden) {
   border-color: var(--danger);
   border-style: dashed;
+}
+
+/* The crown player scrolls down to the button and up again to the answer. */
+.game-fake.is-hiding .fake-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-strong);
 }
 
 .game-fake .fake-bin {

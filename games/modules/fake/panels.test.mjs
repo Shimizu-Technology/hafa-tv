@@ -38,6 +38,16 @@ class Node {
   one(name) { return this.all(name)[0] }
 }
 const el = (tag, className = '', text = '') => Object.assign(new Node(tag, text), { className })
+// How far down each answer and the lower edge of the screen are, for this stand-in.
+let boxes = () => ({ top: 0, bottom: 0 })
+Node.prototype.getBoundingClientRect = function () { return boxes(this) }
+Node.prototype.scrollIntoView = function (how) { this.brought = how }
+const onPage = {}
+Object.assign(globalThis, {
+  addEventListener: (type, run) => { onPage[type] = run },
+  removeEventListener: (type, run) => { if (onPage[type] === run) delete onPage[type] },
+  matchMedia: () => ({ matches: true }),
+})
 const settle = () => new Promise(done => { setImmediate(done) })
 
 const PLAYERS = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ id: `p${n}`, name: `Player ${n}`, avatar: 'cat', score: n }))
@@ -198,6 +208,52 @@ test('whoever chose an answer that is taken away hears of it, and nobody else do
   assert.equal(phone.buzzes.length, 1)
   await phone.press(phone.root.all('fake-card')[2])
   assert.equal(phone.note(), '')
+})
+
+test('answers below the edge of a small phone are counted until they are scrolled into sight', async t => {
+  // Four answers of 50 px each, the edge at 130 px: the middle of the third is above it.
+  let scrolled = 0
+  boxes = node => {
+    const n = node.parentNode?.childNodes.indexOf(node)
+    return node.classList.contains('fake-card') ? { top: n * 50 - scrolled, bottom: n * 50 + 50 - scrolled } : { top: 110, bottom: 130 }
+  }
+  t.after(() => { boxes = () => ({ top: 0, bottom: 0 }) })
+  const phone = openPhone(t, choosing)
+  const more = phone.root.one('fake-more')
+  assert.deepEqual([more.hidden, more.textContent], [false, '↓ 2 more'])
+  await phone.press(more)
+  assert.equal(phone.root.one('fake-waiting').brought.block, 'end')
+  scrolled = 40
+  onPage.scroll()
+  assert.deepEqual([more.hidden, more.textContent], [false, '↓ 1 more'])
+  scrolled = 90
+  onPage.scroll()
+  assert.equal(more.hidden, true)
+  phone.show({ ...step({}) })
+  onPage.resize() // Nothing to count any more.
+  phonePanel.unmount()
+  assert.deepEqual(onPage, {})
+})
+
+test('the answers have the same numbers on the TV and the phone, also when one is taken away', t => {
+  const cards = [{ text: 'HAT' }, { hidden: true }, { text: 'MOON' }]
+  const phone = openPhone(t, { ...choosing, cards })
+  const tv = openTv()
+  tv.show({ phase: 'choose', cards })
+  const read = root => root.all('fake-card').map(card => [card.one('fake-number').textContent, card.one('fake-text').textContent])
+  assert.deepEqual(read(phone.root), [['1', 'HAT'], ['2', 'Taken away'], ['3', 'MOON']])
+  assert.deepEqual(read(tv.root), read(phone.root))
+})
+
+test('the crown player is told what to tap until the end', async t => {
+  const phone = openPhone(t, { ...choosing, you: { ...PLAYERS[0], isHost: true } })
+  await phone.press(phone.root.one('fake-bin'))
+  const says = () => phone.root.one('fake-label').textContent
+  assert.equal(says(), 'Tap the one to take away')
+  t.mock.timers.tick(18_000)
+  assert.equal(says(), 'Tap the one to take away: 7')
+  await phone.press(phone.root.one('fake-bin'))
+  assert.equal(says(), 'Hurry! 7')
 })
 
 test('when the crown moves on, taps choose again', async t => {
