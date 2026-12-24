@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
-import { MAX_FRAME_BYTES } from '../../live/world.mjs'
+import { MAX_FRAME_BYTES, MAX_SCENE_BYTES } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import bot from './bot.test.mjs'
@@ -482,6 +482,10 @@ test('nobody is left: the game ends with a kind line for the races so far', asyn
     const t = await table({ players })
     t.waitForDeadline()
     for (const places of list) {
+      if (places === 'skip') {
+        t.skip()
+        continue
+      }
       const { stageNumber, lastNow } = t.room.getState()
       assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { places, close: false } }, lastNow).ok)
       t.waitForDeadline()
@@ -512,6 +516,12 @@ test('nobody is left: the game ends with a kind line for the races so far', asyn
   assert.deepEqual(await cut([[1, 2], [2, 1]], { players: 2 }), { text: 'Neck and neck!', ids: ['p1', 'p2'] })
   assert.deepEqual(await cut([[1, 2, 3]], { players: 1 }), { text: 'First over the line!', ids: ['p1'] })
   assert.deepEqual(await cut([[1, 2, 3], [2, 1, 3]], { players: 1 }), { text: 'Won 1 of 2 races!', ids: ['p1'] })
+  // A race that was skipped wasn't raced.
+  assert.equal(await cut(['skip']), null)
+  assert.equal(await cut(['skip', 'skip']), null)
+  assert.deepEqual(await cut(['skip', [2, 1, 3]]), { text: 'First over the line!', ids: ['p2'] })
+  assert.deepEqual(await cut([[2, 1, 3], 'skip']), { text: 'First over the line!', ids: ['p2'] })
+  assert.deepEqual(await cut(['skip', [2, 1, 3]], { players: 1 }), { text: 'Over the line!', ids: ['p1'] })
 
   const t = await table({ players: 2 })
   t.leave('p1')
@@ -587,6 +597,16 @@ test('the busiest moment fits in a frame: eight canoes bumping, scraping and rid
     most = Math.max(most, JSON.stringify(frame(round.world, round.world.step - 1)).length)
   }
   assert.ok(most <= MAX_FRAME_BYTES * 0.7, `${most} bytes`)
+})
+
+test('the whole scene with its numbers stays small: eight canoes, wild water, at any moment', async () => {
+  let most = 0
+  for (let seed = 1; seed <= 5; seed++) {
+    const t = await table({ players: 8, seed, options: { water: 'wild' } })
+    t.waitForDeadline()
+    playLiveRound(t, wander(seed), { seed, onStep: (tick, round) => { most = Math.max(most, Buffer.byteLength(round.scene().json)) } })
+  }
+  assert.ok(most <= MAX_SCENE_BYTES / 10, `${most} bytes`)
 })
 
 test('equal people are equal: nobody wins too often, and the leader after two races can still lose', () => {

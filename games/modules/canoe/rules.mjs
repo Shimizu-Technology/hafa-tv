@@ -14,7 +14,7 @@ export const actions = { ready: { from: 'any', fields: {} } }
 
 export const start = ({ seats, options, now }) => ({
   state: withPlayers({
-    step: 'ready', race: 0, races: RACES[options.races], water: options.water, slots: {}, totals: {}, wins: {}, ready: [],
+    step: 'ready', race: 0, raced: 0, races: RACES[options.races], water: options.water, slots: {}, totals: {}, wins: {}, ready: [],
     before: null, alone: true, canoes: [], lanes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
   }, seats),
 })
@@ -72,18 +72,19 @@ function places(state, { places: order, close }, now) {
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
   state.canoes.forEach(({ id }, i) => { if (id !== null && order[i] === 1) wins[id] = (wins[id] ?? 0) + 1 })
   return {
-    state: { ...after, totals, wins, before: isLast(state) ? state.totals : null, alone: state.alone && Object.keys(points).length < 2 },
+    state: { ...after, raced: state.raced + 1, totals, wins, before: isLast(state) ? state.totals : null, alone: state.alone && Object.keys(points).length < 2 },
     points,
     window: true,
   }
 }
 
 const next = (state, seats, random) => (isLast(state)
-  ? { state: { ...state, step: 'over', moment: momentOf(state, seats, state.races), dueAt: null }, window: true }
+  ? { state: { ...state, step: 'over', moment: momentOf(state, seats), dueAt: null }, window: true }
   : race(state, seats, random))
 
-// One line that says why the winner won, for the races there were. `before` is how things stood before the last one.
-function momentOf({ totals, wins, before, alone, races }, seats, raced) {
+// One line that says why the winner won, for the races that were raced: a skipped one, or one cut short, gave no points.
+// `before` is how things stood before the last one.
+function momentOf({ totals, wins, before, alone, raced }, seats, early = false) {
   const here = seats.map(({ id }) => id)
   const top = list => Math.max(...here.map(id => list[id] ?? 0))
   const most = top(totals)
@@ -94,7 +95,7 @@ function momentOf({ totals, wins, before, alone, races }, seats, raced) {
     return { text: won === 0 ? 'Next time you catch them!' : `Won ${won === raced ? 'every race' : `${won} of ${raced} races`}!` }
   }
   const winners = here.filter(id => totals[id] === most)
-  if (winners.length > 1) return { text: raced < races ? 'Neck and neck!' : 'Neck and neck to the end!' }
+  if (winners.length > 1) return { text: early ? 'Neck and neck!' : 'Neck and neck to the end!' }
   const [winner] = winners
   if (raced === 1 && wins[winner]) return { text: 'First over the line!' }
   if (before && (before[winner] ?? 0) < top(before)) return { text: 'Came from behind in the last race!' }
@@ -123,10 +124,10 @@ export function seat(state, { seats, random }) {
 
 export const skip = (state, { seats, random }) => (state.step === 'ready' ? race : next)(state, seats, random)
 
-// `early`: nobody is left to play. Then it says how the races so far went. One that was cut short gave no points.
+// `early`: nobody is left to play. Then it says how the races so far went.
 export function finished(state, { seats, early }) {
   if (state.step === 'over') return { moment: state.moment }
-  const moment = early ? momentOf(state, seats, state.step === 'places' ? state.race : state.race - 1) : null
+  const moment = early ? momentOf(state, seats, true) : null
   return moment && { moment }
 }
 
