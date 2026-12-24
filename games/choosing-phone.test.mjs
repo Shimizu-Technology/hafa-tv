@@ -76,7 +76,7 @@ async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {
 test('what the phone reads from the server: the chosen game, who has the crown, and why it can wait', () => {
   const sandbox = { module: { exports: {} } }
   vm.runInNewContext(readFileSync(new URL('./public/app.js', import.meta.url), 'utf8'), sandbox)
-  const { crownLine, gameGoalLine, safeIconSrc, whyNotText } = sandbox.module.exports
+  const { crownLine, gameGoalLine, resultsWinnerLine, safeIconSrc, whyNotText } = sandbox.module.exports
   assert.equal(crownLine({ id: 'p1', name: 'Tasi', avatar: 'avatar-01' }), 'Tasi is choosing')
   assert.equal(crownLine({ id: 'p1', name: null, avatar: 'avatar-01' }), 'Lion is choosing')
   assert.equal(whyNotText({ ok: false, why: 'players', min: 3 }), 'Needs 3 players')
@@ -86,6 +86,21 @@ test('what the phone reads from the server: the chosen game, who has the crown, 
   for (const src of ['javascript:alert(1)', 'https://example.test/a.svg', '/games/../a.svg', '//example.test/a.svg', null]) {
     assert.equal(safeIconSrc(src), '')
   }
+
+  // On a non-winner's phone, the winner's highlight line says whose it is instead of reading as praise for 4th place.
+  const standings = [
+    { id: 'p1', name: null, avatar: 'avatar-03', place: 1, score: 12 },
+    { id: 'p4', name: null, avatar: 'avatar-06', place: 4, score: 3 },
+  ]
+  const moment = { text: 'Fooled 4, found 3 real answers!', ids: ['p1'] }
+  const fourth = resultsWinnerLine({ you: { id: 'p4', avatar: 'avatar-06' }, standings, moment })
+  assert.equal(fourth.youWon, false)
+  assert.equal(fourth.reason, 'Monkey won: Fooled 4, found 3 real answers!')
+  assert.equal(fourth.winners[0].avatar, 'avatar-03')
+  const first = resultsWinnerLine({ you: { id: 'p1', avatar: 'avatar-03' }, standings, moment })
+  assert.equal(first.youWon, true)
+  assert.equal(first.title, 'You won!')
+  assert.equal(first.reason, 'Fooled 4, found 3 real answers!')
 })
 
 test('the crown phone chooses a game and its settings, and every phone shows what the server says', { timeout: 90_000 }, async t => {

@@ -1865,6 +1865,41 @@ body.playing-locked .phone-root {
   font-weight: 800;
   color: var(--gold);
   line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.results-winner-callout {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(255, 209, 59, 0.12);
+  border: 1px solid rgba(255, 209, 59, 0.42);
+  text-align: left;
+}
+
+.results-winner-callout-avatars {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.results-callout-avatar {
+  width: 2.25rem;
+  height: 2.25rem;
+  object-fit: contain;
+  display: block;
+}
+
+.results-winner-callout-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.95rem;
 }
 
 .results-own-pill {
@@ -2127,6 +2162,11 @@ body.playing-locked .phone-root {
   .mini-standing-row.is-me {
     background: #dff5ee;
     border-color: #0d7a64;
+  }
+
+  .results-winner-callout {
+    background: #fff6db;
+    border-color: #b87a00;
   }
 
   .reconnect-bar {

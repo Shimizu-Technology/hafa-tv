@@ -157,6 +157,7 @@
   function resultsWinnerLine(view) {
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
     const hasPoints = !standings.some(entry => entry.score === null)
+    const youId = view && view.you ? view.you.id : null
     const winners = []
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
       for (const id of view.moment.ids) {
@@ -165,8 +166,14 @@
       }
     }
     if (!hasPoints) {
-      const reason = (view && view.moment && typeof view.moment.text === 'string') ? view.moment.text : ''
-      return { title: 'Results', reason, winners }
+      let reason = (view && view.moment && typeof view.moment.text === 'string') ? view.moment.text : ''
+      const momentIsOther = Boolean(reason && winners.length > 0 && (!youId || !winners.some(w => w.id === youId)))
+      if (momentIsOther) {
+        const who = winners.map(w => w.name || avatarLabel(w.avatar))
+        const prefix = who.length === 1 ? who[0] : (who.length === 2 ? who[0] + ' & ' + who[1] : who.slice(0, 2).join(', ') + ' +' + (who.length - 2))
+        reason = prefix + ': ' + reason
+      }
+      return { title: 'Results', reason, winners, youWon: false }
     }
     if (winners.length === 0) {
       for (const s of standings) {
@@ -174,20 +181,42 @@
       }
     }
     if (winners.length === 0 && standings.length > 0) winners.push(standings[0])
+    const youWon = Boolean(youId && winners.some(w => w.id === youId))
     const names = winners.map(w => w.name || avatarLabel(w.avatar))
     let title = 'Game finished'
-    if (names.length === 1) title = names[0] + ' won!'
-    else if (names.length === 2) title = names[0] + ' & ' + names[1] + ' tied for 1st!'
-    else if (names.length > 2) title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
+    if (youWon && names.length === 1) {
+      title = 'You won!'
+    } else if (youWon && names.length === 2) {
+      const other = winners.find(w => w.id !== youId)
+      title = 'You & ' + (other ? (other.name || avatarLabel(other.avatar)) : names[1]) + ' tied for 1st!'
+    } else if (names.length === 1) {
+      title = names[0] + ' won!'
+    } else if (names.length === 2) {
+      title = names[0] + ' & ' + names[1] + ' tied for 1st!'
+    } else if (names.length > 2) {
+      title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
+    }
 
-    let reason = ''
+    let rawReason = ''
     if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
-      reason = view.moment.text
+      rawReason = view.moment.text
     } else if (winners.length > 0) {
       const top = winners[0]
-      reason = top.note || (String(top.score || 0) + (top.score === 1 ? ' point' : ' points'))
+      rawReason = top.note || (String(top.score || 0) + (top.score === 1 ? ' point' : ' points'))
     }
-    return { title, reason, winners }
+
+    // Attribute the winner's line explicitly when another player won so nobody in 4th place reads it as their own.
+    let reason = rawReason
+    if (rawReason && winners.length > 0 && !youWon) {
+      if (names.length === 1) {
+        reason = names[0] + ' won: ' + rawReason
+      } else if (names.length === 2) {
+        reason = names[0] + ' & ' + names[1] + ' tied: ' + rawReason
+      } else {
+        reason = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied: ' + rawReason
+      }
+    }
+    return { title, reason, winners, youWon }
   }
 
   function crownLine(crown) {
@@ -2960,6 +2989,11 @@
     const winnerTitle = el('h1', 'screen-title', '')
     const winnerReason = el('p', 'results-phone-reason', '')
     const ownLine = el('div', 'results-own-pill', '')
+    const winnerCallout = el('div', 'results-winner-callout')
+    winnerCallout.hidden = true
+    const winnerCalloutAvatars = el('div', 'results-winner-callout-avatars')
+    const winnerCalloutText = el('p', 'results-phone-reason results-winner-callout-text', '')
+    winnerCallout.append(winnerCalloutAvatars, winnerCalloutText)
     const endBanner = el('div', 'alert-pill', '')
     endBanner.hidden = true
 
@@ -2967,6 +3001,7 @@
     card.appendChild(winnerTitle)
     card.appendChild(winnerReason)
     card.appendChild(ownLine)
+    card.appendChild(winnerCallout)
     card.appendChild(endBanner)
 
     const standingsList = el('div', 'mini-standings')
@@ -3019,6 +3054,9 @@
       winnerTitle,
       winnerReason,
       ownLine,
+      winnerCallout,
+      winnerCalloutAvatars,
+      winnerCalloutText,
       endBanner,
       standingsList,
       crownDock,
@@ -3047,15 +3085,40 @@
     }
 
     const win = resultsWinnerLine(view)
+    const showSeparateWinnerCallout = Boolean(view.score !== null && !win.youWon && win.winners.length > 0 && win.reason)
     clearNode(ui.winnerAvatars)
-    for (const w of win.winners.slice(0, 3)) {
-      const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
-      wrap.appendChild(makeArtImg(w.avatar, avatarLabel(w.avatar)))
-      ui.winnerAvatars.appendChild(wrap)
+    clearNode(ui.winnerCalloutAvatars)
+    if (showSeparateWinnerCallout) {
+      // Non-winner: keep your own animal/place at top and attribute the winner's highlight clearly beside their animal.
+      if (you.avatar) {
+        const ownWrap = el('div', 'hero-animal-wrap hero-animal-sm')
+        ownWrap.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
+        ui.winnerAvatars.appendChild(ownWrap)
+      }
+      ui.winnerTitle.textContent = 'Results'
+      ui.winnerTitle.hidden = false
+      ui.winnerReason.textContent = ''
+      ui.winnerReason.hidden = true
+      for (const w of win.winners.slice(0, 3)) {
+        const img = makeArtImg(w.avatar, avatarLabel(w.avatar))
+        img.className = 'results-callout-avatar'
+        ui.winnerCalloutAvatars.appendChild(img)
+      }
+      ui.winnerCalloutText.textContent = win.reason
+      ui.winnerCallout.hidden = false
+    } else {
+      for (const w of win.winners.slice(0, 3)) {
+        const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
+        wrap.appendChild(makeArtImg(w.avatar, avatarLabel(w.avatar)))
+        ui.winnerAvatars.appendChild(wrap)
+      }
+      ui.winnerTitle.textContent = win.title
+      ui.winnerTitle.hidden = false
+      ui.winnerReason.textContent = win.reason
+      ui.winnerReason.hidden = !win.reason
+      ui.winnerCalloutText.textContent = ''
+      ui.winnerCallout.hidden = true
     }
-    ui.winnerTitle.textContent = win.title
-    ui.winnerReason.textContent = win.reason
-    ui.winnerReason.hidden = !win.reason
 
     // A game without points sends null for every score. Then this player's note stands here.
     const own = (view.standings || []).find(entry => entry.id === you.id)
