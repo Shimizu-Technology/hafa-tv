@@ -284,8 +284,10 @@ test('a game without points shows notes instead of points and places, on the pho
   assert.equal(await phone.run(`document.querySelector('.play-me-score').textContent`), '')
   while (room().status === 'playing') {
     if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
+    if (room().game.state.step === 'vote') for (const bot of bots) for (const entry of [0, 1, 2]) act(bot, 'vote', { entry })
     server.advanceTime(3_000)
   }
+  assert.equal(room().lastResult.endReason, 'completed')
   await tv.until(`document.querySelector('.standing-note')`)
   await phone.until(`document.querySelector('.mini-standing-note')`)
   const notes = ['Title of p1', 'Title of p2', 'Title of p3']
