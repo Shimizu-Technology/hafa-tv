@@ -255,6 +255,11 @@ const SPEED = 16 // pixels a step
 const TIPPED_SPEED = 0.4
 const halfOf = baskets => (baskets <= 3 ? 50 : baskets <= 5 ? 46 : 42) // a basket's half
 const LITTLE = 1.4
+export const LITTLE_SOLO = 1.6 // Wider still for yourself, where a little one plays against the others.
+// For yourself, two middles this close to each other under a coconut are as near, and the one with fewer so far gets it.
+// It's a fifth of a basket, so on the TV the two are nearly one, and less for a few players, who meet less often.
+// Measured with mixed players: the best one of 5 to 8 wins about twice an equal share, and it was four to six times.
+export const asNearOf = players => (players <= 4 ? 10 : 18)
 const HELP = 0.8 // how many golden ones come down close to whoever has the least, for yourself
 const HUNT = 0.8 // and how many crabs go to whoever has the most
 const TIP_STEPS = 2 * STEPS
@@ -263,10 +268,9 @@ const FOOT = 40 // One of the steps in a title.
 
 export const KINDS = { coconut: 0, golden: 1, crab: 2, giant: 3 }
 const WORTH = [1, 5, 0]
-// The very last thing. For yourself it's one prize for the nearest: with 10 it changes who wins in at most about a third
-// of the games between equal players, with 40 in more than half. Together it's 5 for every basket that's under it.
-export const GIANT = 10
-const GIANT_EACH = 5
+// The very last thing. Together every basket under it gets this, for yourself one. The scores are close by then: between
+// equal players 5 changes who wins in 8% of the games with eight and 41% with two, and 10 would do it in half or more.
+export const GIANT = 5
 export const EVENTS = { caught: 0, golden: 1, saved: 2, tipped: 3, bounced: 4, lost: 5, landed: 6, giant: 7 }
 
 // Where things are, by how long they've been falling. The TV works out the same: `heightOf` in screen.js.
@@ -329,6 +333,7 @@ export function world(state, { random }) {
     level,
     half,
     together: state.together,
+    asNear: state.together ? 0 : asNearOf(state.baskets.length),
     later: levelsAfter(state),
     load: state.load,
     needed: state.needed, // so far
@@ -336,7 +341,7 @@ export function world(state, { random }) {
     stars: state.stars,
     endedAt: null,
     baskets: state.baskets.map(({ id, little }, i) => ({
-      id, little, half: Math.round(half * (little ? LITTLE : 1)),
+      id, little, half: Math.round(half * (!little ? 1 : state.together ? LITTLE : LITTLE_SOLO)),
       x: Math.round(MIDDLE - REACH + (places[i] + 0.5) * REACH * 2 / state.baskets.length), dx: 0,
       earlier: state.totals[id] ?? 0, held: false, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
       caught: 0, golden: 0, saves: 0, reach: 0, rain: 0, quick: 0, close: 0, crabs: 0,
@@ -354,6 +359,8 @@ export function world(state, { random }) {
 const playLeft = world => WAIT_STEPS + PLAY_STEPS - world.step
 const inRain = world => playLeft(world) <= RAIN_STEPS
 const here = world => world.baskets.filter(basket => !basket.gone)
+// Together it's this wave that counts, for yourself the whole game.
+const sofar = (world, { caught, earlier }) => (world.together ? caught : caught + earlier)
 const note = (world, event, who, x) => world.events.push([world.step, event, who, Math.round(x)])
 
 export function step(world, inputs, random) {
@@ -428,7 +435,7 @@ function dropCoconuts(world, random) {
 
 // For yourself, many golden ones come down close to whoever has the least so far.
 function helpfulPlace(world, places, random) {
-  const least = here(world).sort((a, b) => a.caught + a.earlier - b.caught - b.earlier)[0]
+  const least = here(world).sort((a, b) => sofar(world, a) - sofar(world, b))[0]
   if (!least || random() > HELP) return places[0]
   return Math.round(Math.max(62, Math.min(WIDTH - 62, least.x + (random() - 0.5) * 120)))
 }
@@ -443,7 +450,7 @@ function sendGulls(world, random) {
   let drop = 90 + random() * (WIDTH - 180)
   if (others.length > 0 && random() < 0.8) {
     // For yourself, it likes whoever has the most.
-    const most = others.reduce((best, other) => (other.caught + other.earlier > best.caught + best.earlier ? other : best))
+    const most = others.reduce((best, other) => (sofar(world, other) > sofar(world, best) ? other : best))
     const target = !world.together && random() < HUNT ? most : others[Math.floor(random() * others.length)]
     drop = target.x + (random() - 0.5) * 120
   }
@@ -494,24 +501,24 @@ function steerAway(world, crab) {
   crab.x = Math.max(40, Math.min(WIDTH - 40, crab.x))
 }
 
-// The nearest middle gets it. Just as near: whoever has fewer, and then they take turns.
+// The nearest middle gets it. As near: whoever has fewer, and then they take turns. A crab always takes the nearest.
 function take(world, { kind, x, way }) {
   const crab = kind === KINDS.crab
   const turn = i => (i + world.step) % world.baskets.length
   const far = i => Math.round(Math.abs(world.baskets[i].x - x))
-  const near = world.baskets.map((_, i) => i)
+  const under = world.baskets.map((_, i) => i)
     .filter(i => {
       const { gone, tipped, safe, half } = world.baskets[i]
       return !gone && tipped === 0 && !(crab && safe > 0) && far(i) <= half + (kind === KINDS.giant ? 30 : 0)
     })
-    .sort((a, b) => far(a) - far(b) || world.baskets[a].caught - world.baskets[b].caught || turn(a) - turn(b))
-  const [who] = near
+  const asNear = Math.min(...under.map(far)) + (crab ? 0 : world.asNear)
+  const has = i => sofar(world, world.baskets[i])
+  const [who] = under.filter(i => far(i) <= asNear).sort((a, b) => has(a) - has(b) || far(a) - far(b) || turn(a) - turn(b))
   if (who === undefined) return false
   const basket = world.baskets[who]
   if (kind === KINDS.giant) {
-    const under = world.together ? near : [who]
-    for (const i of under) {
-      world.baskets[i].caught += world.together ? GIANT_EACH : GIANT
+    for (const i of world.together ? under : [who]) {
+      world.baskets[i].caught += GIANT
       note(world, EVENTS.giant, i, x)
     }
     return true

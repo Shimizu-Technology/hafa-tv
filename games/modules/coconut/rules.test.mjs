@@ -8,7 +8,7 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import bot from './bot.test.mjs'
 import {
-  EVENTS, GIANT, KINDS, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, finished, frame, heightOf, over, scene, skip, start, step, tv, world,
+  EVENTS, GIANT, KINDS, LITTLE_SOLO, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, asNearOf, finished, frame, heightOf, over, scene, skip, start, step, tv, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.COCONUT_GAMES ?? 40) // for each number of players
@@ -43,6 +43,7 @@ function open(players, { waves = 'three', play = 'together', wave = 1, seed = 1,
   } }
 }
 const pair = [{ id: 'a' }, { id: 'b' }]
+const eight = Array.from({ length: 8 }, (_, i) => ({ id: `p${i}` }))
 const drop = (world, kind, x) => world.things.push({ kind, x, way: 0, age: 0 })
 const eventsOf = world => world.events.map(([, event, who]) => [event, who])
 const FALLS = 130 // steps in which anything has come down
@@ -196,6 +197,31 @@ test('two baskets under one coconut: the nearer middle, then the one with fewer,
   assert.notEqual(who(470, 490, [3, 3], 0), who(470, 490, [3, 3], 1))
 })
 
+test('for yourself, two middles that are nearly as near: the one with fewer in the whole game gets it', () => {
+  const most = asNearOf(2)
+  const who = (ax, bx, totals, { play = 'solo', kind = KINDS.coconut } = {}) => {
+    const round = open(pair, { play, wave: 2, totals: { a: totals[0], b: totals[1] } })
+    round.run(WAIT_STEPS)
+    round.baskets[0].x = ax
+    round.baskets[1].x = bx
+    drop(round.world, kind, 480)
+    round.run(FALLS)
+    return round.baskets.findIndex(({ caught, crabs }) => caught + crabs > 0)
+  }
+  assert.equal(who(480, 480 + most, [30, 20]), 1)
+  assert.equal(who(480, 480 - most, [30, 20]), 1, 'on both sides')
+  assert.equal(who(470, 491 + most, [30, 20]), 0, 'a plain difference counts, whoever is behind')
+  assert.equal(who(480, 480 + most, [20, 30]), 0)
+  assert.equal(who(476, 487, [20, 20]), 0, 'as many: the nearer one')
+  assert.equal(who(476, 487, [30, 20]), 1)
+  assert.equal(who(476, 487, [30, 20], { kind: KINDS.crab }), 0, 'a crab only looks who is nearer')
+  assert.equal(who(476, 487, [30, 20], { play: 'together' }), 0, 'and together it is the nearer one, always')
+  for (let players = 2; players <= 8; players++) {
+    const { asNear, half } = open(eight.slice(0, players), { play: 'solo' }).world
+    assert.ok(asNear * 2 < half, `${players}: never half of the way to a basket's edge`)
+  }
+})
+
 test('a crab tips the basket for two seconds, and nothing is lost', () => {
   const round = open(pair)
   round.run(WAIT_STEPS, id => to(id === 'a' ? 300 : 800))
@@ -233,6 +259,8 @@ test('a gull drops its crab where it meant to, and never over a little player', 
 test('a little player: a wider basket, and crabs step aside', () => {
   const round = open([{ id: 'a' }, { id: 'b', little: true }])
   assert.ok(round.baskets[1].half > round.baskets[0].half * 1.3)
+  const solo = open([{ id: 'a' }, { id: 'b', little: true }], { play: 'solo' }).baskets
+  assert.equal(solo[1].half, solo[0].half * LITTLE_SOLO, 'wider still for yourself')
   round.run(WAIT_STEPS, id => to(id === 'a' ? 200 : 600))
   drop(round.world, KINDS.crab, 640)
   round.run(FALLS, id => to(id === 'a' ? 200 : 600))
@@ -268,7 +296,7 @@ test('the last nine seconds: it rains, and no more gulls come', () => {
   assert.ok(count(PLAY_STEPS - RAIN_STEPS + 1) > count(300) * 1.4)
 })
 
-test('the giant one ends the last wave: 5 for everybody under it together, 10 for the nearest for yourself', () => {
+test('the giant one ends the last wave: for everybody under it together, for one for yourself', () => {
   const end = play => {
     const round = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }], { play, wave: 3 })
     round.run(WAIT_STEPS)
@@ -279,8 +307,8 @@ test('the giant one ends the last wave: 5 for everybody under it together, 10 fo
     round.run(150, id => to({ a: x, b: x + 40, c: x < 480 ? 900 : 60 }[id]))
     return round.baskets.map(({ caught }) => caught)
   }
-  assert.deepEqual(end('together'), [5, 5, 0])
-  assert.deepEqual(end('solo'), [10, 0, 0])
+  assert.deepEqual(end('together'), [GIANT, GIANT, 0])
+  assert.deepEqual(end('solo'), [GIANT, 0, 0])
   for (const wave of [1, 2]) assert.equal(world(open(pair, { wave }).state, { random: () => 0.5 }).giantAt, null)
 })
 
@@ -620,6 +648,7 @@ test('the TV draws everything where the rules have it', async () => {
   const window = {}
   const code = await readFile(new URL('screen.js', import.meta.url), 'utf8')
   assert.ok(code.includes(`GIANT_WORTH = ${GIANT} `), 'and says what the giant one is worth')
+  assert.ok(code.includes(`(!wide ? 1 : view.together ? 1.4 : ${LITTLE_SOLO})`), 'and a wide basket as wide as it catches')
   vm.runInNewContext(code, { window })
   for (const fall of [48, 66]) {
     for (const kind of Object.values(KINDS)) {
@@ -642,49 +671,70 @@ test('never more in the air than the TV was promised', () => {
   }
 })
 
-// People who play alike, through whole games without a room. Chance alone makes some difference in this few games, so
-// the strict line is for COCONUT_GAMES=2000.
+// Whole games for yourself without a room, with these kinds of people in seats that change. How often each seat's kind
+// wins and what each place on the sand gets, as parts of an equal share.
+const KNOWS = { normal: 0.75, good: 0.97, slow: 0.6, wanders: 0.7, little: 0.5 }
+function soloGames(kinds, games) {
+  const players = kinds.length
+  const wins = new Array(players).fill(0)
+  const places = new Array(players).fill(0)
+  for (let seed = 1; seed <= games; seed++) {
+    const random = mulberry32(seed * 7_919 + players)
+    const cast = kinds.map((_, i) => [random(), i]).sort(([a], [b]) => a - b).map(([, i]) => i)
+    const seats = seatsOf(cast.map((kind, i) => ({ id: `p${i}`, little: kinds[kind] === 'little' })))
+    const people = Object.fromEntries(seats.map(({ id }, i) => [id, {
+      typeName: kinds[cast[i]], pick: n => Math.floor(random() * n), knows: () => random() < KNOWS[kinds[cast[i]]],
+    }]))
+    let { state } = start({ seats, options: { waves: 'three', play: 'solo' }, now: 0 })
+    while (state.step !== 'over') {
+      if (state.step !== 'play') {
+        state = advance(state, { seats, now: 0 }).state
+        continue
+      }
+      const made = world(state, { random })
+      const order = made.baskets.map(({ x }, i) => [x, i]).sort(([a], [b]) => a - b).map(([, i]) => i)
+      const thumbs = {}
+      while (over(made) === null) {
+        if (made.step % 2 === 0) {
+          const now = frame(made, made.step)
+          for (const { id } of seats) thumbs[id] = { ...bot.steer({ frame: now, state, id, me: people[id] }), held: true, away: false }
+        }
+        step(made, thumbs, random)
+      }
+      const outcome = over(made)
+      const all = outcome.players.reduce((sum, { caught }) => sum + caught, 0)
+      order.forEach((i, place) => { places[place] += outcome.players[i].caught / all / 3 / games * players })
+      state = advance(state, { seats, now: 0, outcome }).state
+    }
+    const totals = seats.map(({ id }) => state.totals[id])
+    const winners = totals.flatMap((n, i) => (n === Math.max(...totals) ? [i] : []))
+    for (const i of winners) wins[cast[i]] += players / games / winners.length
+  }
+  return { wins, places }
+}
+const say = list => list.map(n => n.toFixed(2)).join(' ')
+
+// Chance alone makes some difference in this few games, so the strict lines are for COCONUT_GAMES=2000.
 test('equal players are equal: nobody wins too often, and no place on the sand is better', () => {
   const games = Math.min(300, GAMES)
   for (const players of [3, 8]) {
-    const wins = new Array(players).fill(0)
-    const share = new Array(players).fill(0)
-    for (let seed = 1; seed <= games; seed++) {
-      const random = mulberry32(seed * 7_919 + players)
-      const seats = seatsOf(Array.from({ length: players }, (_, i) => ({ id: `p${i}` })))
-      const people = Object.fromEntries(seats.map(({ id }) => [id, {
-        typeName: 'normal', chance: part => random() < part, pick: n => Math.floor(random() * n), knows: () => random() < 0.75,
-      }]))
-      let { state } = start({ seats, options: { waves: 'three', play: 'solo' }, now: 0 })
-      while (state.step !== 'over') {
-        if (state.step !== 'play') {
-          state = advance(state, { seats, now: 0 }).state
-          continue
-        }
-        const made = world(state, { random })
-        const places = made.baskets.map(({ x }, i) => [x, i]).sort(([a], [b]) => a - b).map(([, i]) => i)
-        const thumbs = {}
-        while (over(made) === null) {
-          if (made.step % 2 === 0) {
-            const now = frame(made, made.step)
-            for (const { id } of seats) thumbs[id] = { ...bot.steer({ frame: now, state, id, me: people[id] }), held: true, away: false }
-          }
-          step(made, thumbs, random)
-        }
-        const outcome = over(made)
-        const all = outcome.players.reduce((sum, { caught }) => sum + caught, 0)
-        places.forEach((i, place) => { share[place] += outcome.players[i].caught / all / 3 / games * players })
-        state = advance(state, { seats, now: 0, outcome }).state
-      }
-      const totals = seats.map(({ id }) => state.totals[id])
-      const winners = totals.flatMap((n, i) => (n === Math.max(...totals) ? [i] : []))
-      for (const i of winners) wins[i] += 1 / winners.length
-    }
-    const ratio = wins.map(n => n / games * players)
+    const { wins, places } = soloGames(new Array(players).fill('normal'), games)
     const strict = games >= 300
-    assert.ok(Math.max(...ratio) < (strict ? 2 : 2.8), `${players}: ${ratio.map(n => n.toFixed(2))}`)
-    if (strict) assert.ok(Math.min(...ratio) > 0.5, `${players}: ${ratio.map(n => n.toFixed(2))}`)
-    assert.ok(share.every(n => Math.abs(n - 1) < 0.1), `${players}: ${share.map(n => n.toFixed(2))}`)
+    assert.ok(Math.max(...wins) < (strict ? 2 : 2.8), `${players}: ${say(wins)}`)
+    if (strict) assert.ok(Math.min(...wins) > 0.5, `${players}: ${say(wins)}`)
+    assert.ok(places.every(n => Math.abs(n - 1) < 0.1), `${players}: ${say(places)}`)
+  }
+})
+
+// A family: five of them, and up to eight with more normal ones.
+test('for yourself the best player wins most, and a little or a slow one wins too', () => {
+  const games = Math.min(600, GAMES)
+  for (const players of [5, 8]) {
+    const kinds = ['good', 'slow', 'little', 'wanders', 'normal', 'normal', 'normal', 'normal'].slice(0, players)
+    const { wins: [good, slow, little] } = soloGames(kinds, games)
+    const all = `${players}: good ${good.toFixed(2)}, slow ${slow.toFixed(2)}, little ${little.toFixed(2)}`
+    if (games >= 600) assert.ok(good > 1.4 && good < 2.8 && slow > 0.35 && little > 0.35, all)
+    else assert.ok(good > 0.8 && good < 3.8 && slow + little > 0, all)
   }
 })
 

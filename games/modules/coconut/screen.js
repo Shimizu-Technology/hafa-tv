@@ -204,7 +204,7 @@
   var GOLDEN = 1
   var CRAB = 2
   var GIANT = 3
-  var GIANT_WORTH = 10 // For yourself, as GIANT in rules.mjs.
+  var GIANT_WORTH = 5 // As GIANT in rules.mjs.
   var SIZES = [60, 66, 72, 150]
   var SPRITE_WIDE = 180
   var SPRITE_HIGH = 130
@@ -415,7 +415,7 @@
       var canvas = newCanvas(SPRITE_WIDE, SPRITE_HIGH)
       var c = canvas.getContext('2d')
       c.translate(SPRITE_WIDE / 2, SPRITE_RIM)
-      drawBasket(c, view.baskets[i].slot, faceOf(view.baskets[i].id), Math.round(view.half * (wide ? 1.4 : 1)))
+      drawBasket(c, view.baskets[i].slot, faceOf(view.baskets[i].id), Math.round(view.half * (!wide ? 1 : view.together ? 1.4 : 1.6)))
       sprites[i][wide] = canvas
     }
     return sprites[i][wide]
@@ -572,7 +572,7 @@
         if (EXTRAS >= 2 && !still && view.together && flying.length < 8) flying.push({ kind: kind === 1 || kind === 7 ? GOLDEN : COCONUT, x: x, at: now })
         if (kind === 1) spark(x, '+5', now)
         if (kind === 2) spark(x, 'Saved!', now)
-        if (kind === 7) spark(numbers[1][who * 3], view.together ? '+5' : '+' + GIANT_WORTH, now)
+        if (kind === 7) spark(numbers[1][who * 3], '+' + GIANT_WORTH, now)
         ctx.sound(kind === 0 ? 'pop' : kind === 2 ? 'good' : 'gold')
       } else if (kind === 3) {
         spark(x, 'Ouch!', now)
