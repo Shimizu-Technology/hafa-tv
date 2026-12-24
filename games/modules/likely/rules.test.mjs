@@ -98,8 +98,8 @@ function assertPrivacyOfViews(t, playerCount, expectedTitle = null) {
   const tv = t.tv()
   scan(tv.panel, 'tv.panel')
   assert.ok(Buffer.byteLength(JSON.stringify(tv.panel ?? {}), 'utf8') <= MAX_VIEW_BYTES)
-  // No points are ever awarded in this game, during play or at results!
-  for (const p of tv.players) assert.equal(p.score, 0, `unexpected non-zero score for ${p.id}`)
+  // No points are ever awarded in this game ("points": false -> every score is null)!
+  for (const p of tv.players) assert.equal(p.score, null, `unexpected score for ${p.id}`)
 
   // Award title must NEVER leave the server before `show`.
   const beforeShow = tv.status === 'playing' && tv.panel && tv.panel.phase !== 'show'
@@ -115,7 +115,7 @@ function assertPrivacyOfViews(t, playerCount, expectedTitle = null) {
     if (view.status === 'playing' && view.panel !== null) {
       scan(view.panel, `phone(${n}).panel`)
       assert.ok(Buffer.byteLength(JSON.stringify(view.panel), 'utf8') <= MAX_VIEW_BYTES)
-      assert.equal(view.you.score, 0, `unexpected non-zero phone score for p${n}`)
+      assert.equal(view.you.score, null, `unexpected phone score for p${n}`)
       if (beforeShow) {
         assert.equal(Object.hasOwn(view.panel, 'title'), false, `title leaked on phone(${n}) during ${view.panel.phase}`)
         if (expectedTitle) {
@@ -207,10 +207,10 @@ test('full 8-question game: phases, self-voting, zero points, unranked titles, a
   const endTv = t.tv()
   assert.equal(endTv.stage, 'results')
   assert.equal(endTv.standings.length, 4)
-  // No ranking and no points: place is null and score is 0 for everyone!
+  // No ranking and no points: place is null and score is null for everyone!
   for (const s of endTv.standings) {
     assert.equal(s.place, null)
-    assert.equal(s.score, 0)
+    assert.equal(s.score, null)
     assert.ok(typeof s.note === 'string' && s.note.length > 0 && [...s.note].length <= MAX_NOTE_LETTERS)
   }
   assert.equal(endTv.standings.find(s => s.id === 'p4').note, rules.FALLBACK_TITLE)
@@ -457,7 +457,7 @@ test('leaving or removing the round winner during show recomputes winners from r
   assert.equal(u.tv().panel.hadVotes, true)
 })
 
-test('finished() returns titles for the questions played so far when called early', () => {
+test('finished() and too-few-players early ending return titles for questions played so far', () => {
   const t = playing({ players: 3, questions: 'q8' })
   // Play 3 full questions: p1 wins Q1, p2 wins Q2, p1 wins Q3; p3 wins nothing.
   for (let r = 1; r <= 3; r++) {
@@ -467,8 +467,8 @@ test('finished() returns titles for the questions played so far when called earl
     t.finishReveal()
   }
   const midState = t.room.getState().game.state
-  assert.equal(rules.finished(midState), null)
-  const early = rules.finished(midState, { early: true })
+  assert.equal(rules.finished(midState, { seats: t.room.getState().players, early: false }), null)
+  const early = rules.finished(midState, { seats: t.room.getState().players, early: true })
   assert.ok(early && early.standings.length === 3)
   const byId = Object.fromEntries(early.standings.map(s => [s.id, s]))
   assert.equal(byId.p1.place, null)
@@ -477,6 +477,22 @@ test('finished() returns titles for the questions played so far when called earl
   assert.equal(rules.FALLBACK_TITLES.includes(byId.p1.note), false)
   assert.equal(rules.FALLBACK_TITLES.includes(byId.p2.note), false)
   assert.equal(byId.p3.note, rules.FALLBACK_TITLE)
+
+  // End-to-end through the real room: p3 leaves mid-game -> too-few-players gives p1 and p2
+  // their earned titles from the 3 questions played so far, with no points and no places!
+  assert.ok(t.run({ type: 'leave', tokenHash: 't3' }).ok)
+  const endTv = t.tv()
+  assert.equal(endTv.stage, 'results')
+  assert.equal(endTv.endReason, 'too-few-players')
+  assert.equal(endTv.standings.length, 2)
+  const endById = Object.fromEntries(endTv.standings.map(s => [s.id, s]))
+  assert.equal(endById.p1.place, null)
+  assert.equal(endById.p1.score, null)
+  assert.equal(endById.p2.place, null)
+  assert.equal(endById.p2.score, null)
+  assert.equal(rules.FALLBACK_TITLES.includes(endById.p1.note), false)
+  assert.equal(rules.FALLBACK_TITLES.includes(endById.p2.note), false)
+  assert.notEqual(endById.p1.note, endById.p2.note)
 })
 
 test('locked/away player stays on the ballot for the next question and can vote if they return before voting closes', () => {
@@ -601,7 +617,7 @@ test('Skip ends the round cleanly and skipping the last question finishes immedi
   const byId = Object.fromEntries(t.tv().standings.map(s => [s.id, s]))
   assert.equal(rules.FALLBACK_TITLES.includes(byId.p1.note), false)
   assert.notEqual(byId.p2.note, byId.p3.note)
-  for (const s of t.tv().standings) assert.equal(s.score, 0)
+  for (const s of t.tv().standings) assert.equal(s.score, null)
 })
 
 test('skipping every question ends cleanly with distinct innocent titles for everyone', () => {
@@ -690,11 +706,9 @@ test('40 seeded games per player count (3 to 8) via games/table.mjs always finis
       const tv = t.view()
       assert.equal(tv.stage, 'results')
       for (const s of tv.standings) {
-        assert.equal(s.score, 0)
-        if (tv.endReason === 'completed') {
-          assert.equal(s.place, null)
-          assert.ok(typeof s.note === 'string' && s.note.length > 0 && [...s.note].length <= MAX_NOTE_LETTERS)
-        }
+        assert.equal(s.score, null)
+        assert.equal(s.place, null)
+        assert.ok(typeof s.note === 'string' && s.note.length > 0 && [...s.note].length <= MAX_NOTE_LETTERS)
       }
     }
   }

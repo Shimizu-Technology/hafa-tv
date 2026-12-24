@@ -607,12 +607,12 @@ export function phone(state, { seats, player }) {
   }
 }
 
-export function finished(state, force = false) {
-  const forced = force === true || Boolean(force && typeof force === 'object')
-  if (state.phase !== 'done' && !forced) return null
-  const assigned = assignTitles(state.seatOrder, state.wins)
-  const anyWon = state.seatOrder.some(id => (state.wins[id]?.length ?? 0) > 0)
-  const standings = state.seatOrder.map(id => ({
+export function finished(state, { seats, early = false } = {}) {
+  if (state.phase !== 'done' && !early) return null
+  const order = Array.isArray(seats) ? seats.map(seat => seat.id) : state.seatOrder
+  const assigned = assignTitles(order, state.wins)
+  const anyWon = order.some(id => (state.wins[id]?.length ?? 0) > 0)
+  const standings = order.map(id => ({
     id,
     place: null,
     note: assigned.get(id) ?? FALLBACK_TITLE,
@@ -621,7 +621,7 @@ export function finished(state, force = false) {
     standings,
     moment: {
       text: anyWon ? 'The family has spoken!' : 'Everyone stayed off the hook!',
-      ids: [...state.seatOrder],
+      ids: [...order],
     },
   }
 }

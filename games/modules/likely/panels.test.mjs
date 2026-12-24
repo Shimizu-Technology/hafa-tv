@@ -128,6 +128,7 @@ test('HTTP/SSE wire audit: who voted for whom never leaves the server in any byt
     assert.deepEqual(res.reply, { voted: true })
   }
   await until(() => tv.view?.panel?.phase === 'tally', 'tally')
+  const preShowBytes = [tv, ...phones].map(stream => stream.bytes)
   server.advanceTime(4_000)
   await until(() => tv.view?.panel?.phase === 'show' && phones.every(p => p.view?.panel?.phase === 'show'), 'show')
 
@@ -137,9 +138,15 @@ test('HTTP/SSE wire audit: who voted for whom never leaves the server in any byt
     assert.equal(/"votes"|"votedIds"|"choice"|"pick"|"matched"|"crowdPoints"/.test(bytes), false)
     assert.equal(/"score":[1-9]/.test(bytes), false)
   }
+  // No points during likely ("points": false -> score is null for everyone on TV and phones).
+  for (const player of tv.view.players) assert.equal(player.score, null)
+  for (const phone of phones) assert.equal(phone.view.you.score, null)
   // Confirm award title was NOT sent in any byte before `show`!
   assert.equal(tv.view.panel.phase, 'show')
   assert.ok(typeof tv.view.panel.title === 'string' && tv.view.panel.title.length > 0)
+  for (const bytes of preShowBytes) {
+    assert.equal(bytes.includes(tv.view.panel.title), false, 'award title leaked over SSE before show')
+  }
 })
 
 test('real browser pages: 2 players blocked, 3 players play through reload, latecomer, 0-vote round, and results', { timeout: 90_000 }, async t => {

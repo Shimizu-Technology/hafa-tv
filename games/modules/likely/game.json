@@ -21,6 +21,7 @@
   ],
   "needs": [],
   "kind": "turns",
+  "points": false,
   "phone": ["phone.js", "phone.css", "crown.svg"],
   "tv": ["screen.js", "screen.css", "crown.svg"],
   "server": ["questions.mjs", "data/titles.json"]
