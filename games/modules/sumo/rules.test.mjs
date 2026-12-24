@@ -7,7 +7,7 @@ import { startTable } from '../../table.mjs'
 import bot, { person } from './bot.test.mjs'
 import {
   CREDIT_STEPS, DASH_STEPS, EVENTS, PLAY_STEPS, READY_STEPS, REST_STEPS, STATES, TIDE_STEPS, WAIT_STEPS, X, Y,
-  frame, over, step, world,
+  finished, frame, over, step, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.SUMO_GAMES ?? 40) // for each number of players
@@ -424,6 +424,48 @@ test('two players and one is away: the next round waits for them, and after 30 s
   gone.wait(30_000)
   assert.deepEqual([gone.view().stage, gone.view().endReason], ['results', 'too-few-players'])
   assert.equal(gone.view().standings[0].score, 3)
+  assert.deepEqual(gone.view().moment, { text: 'Stayed on the island longest!', ids: ['p1'] })
+})
+
+test('too few people left: the game says how things stood, and nothing that isn\'t so', async () => {
+  // Plays these rounds, starts another one, and everybody but these leaves a second into it.
+  const cut = async (players, rounds, stay) => {
+    const t = await table({ players, options: { rounds: 'three' } })
+    t.waitForDeadline()
+    for (const [last, bumps] of rounds) {
+      endRound(t, last, bumps)
+      t.waitForDeadline()
+    }
+    assert.equal(t.tv().step, 'play')
+    playLiveRound(t, () => null, {
+      onStep(tick) {
+        if (tick === 30) for (const id of t.players()) if (id !== stay) t.leave(id)
+      },
+    })
+    assert.deepEqual([t.view().stage, t.view().endReason], ['results', 'too-few-players'])
+    return t.view()
+  }
+  const first = await cut(2, [], 'p1')
+  assert.equal(first.moment ?? null, null, 'nothing was won in the first round yet')
+  assert.deepEqual(first.standings.map(({ score }) => score), [0])
+  assert.deepEqual((await cut(2, [[['p1']]], 'p1')).moment, { text: 'Stayed on the island longest!', ids: ['p1'] })
+  assert.deepEqual((await cut(3, [[['p2']], [['p1'], [4]]], 'p1')).moment, { text: 'Bumped 4 crabs off the island!', ids: ['p1'] },
+    'not that it came from behind in the last round')
+  assert.equal((await cut(2, [[['p1']]], 'p2')).moment ?? null, null, 'who is left has no points')
+  const extra = [[['p1']], [['p2']], [['p1', 'p2']]]
+  assert.deepEqual((await cut(2, extra, 'p2')).moment, { text: 'Stayed on the island longest!', ids: ['p2'] },
+    'nobody won the extra round')
+
+  // With the points on the screen, and with a locked phone that still has its seat.
+  const t = await table({ players: 2 })
+  t.waitForDeadline()
+  endRound(t, ['p2'], [0, 1])
+  t.leave('p1')
+  assert.deepEqual(t.view().moment, { text: 'Bumped 1 crab off the island!', ids: ['p2'] })
+  const state = { step: 'wait', totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false }
+  const seats = [{ id: 'p1' }, { id: 'p2' }]
+  assert.deepEqual(finished(state, { seats, early: true }), { moment: { text: 'Level when the game stopped!' } })
+  assert.equal(finished(state, { seats, early: false }), null)
 })
 
 test('a latecomer plays at once while the TV explains, and otherwise from the next round', async () => {
