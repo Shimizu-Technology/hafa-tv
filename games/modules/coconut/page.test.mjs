@@ -50,13 +50,16 @@ test('the thumb on the phone page moves the basket on the TV page, and the end s
 
   await tv.until(says('Catch coconuts. Fill the canoe!'))
   await phone.until(says('This is your basket!'))
-  await tv.until(CORAL, 'the basket on the beach')
+  await phone.until(says('Touch here to play!')) // Until then it catches nothing, and it's pale.
+  assert.ok(await phone.run(`Boolean(document.querySelector('.is-waiting'))`))
 
   const pad = await phone.run(`(() => { const b = document.querySelector('.coconut-pad').getBoundingClientRect(); return { x: b.left, y: b.top + b.height / 2, wide: b.width } })()`)
   assert.ok(pad.wide > 280, `the pad is ${pad.wide} wide`)
   const touch = (type, part) => phone.send('Input.dispatchTouchEvent', { type, touchPoints: part === null ? [] : [{ x: pad.x + pad.wide * part, y: pad.y }] })
   const me = `(() => { const pad = document.querySelector('.coconut-pad').getBoundingClientRect(), me = document.querySelector('.coconut-basket').getBoundingClientRect(); return (me.left + me.width / 2 - pad.left) / pad.width })()`
   await touch('touchStart', 0.5)
+  await tv.until(CORAL, 'the basket in its own colour')
+  assert.equal(await phone.run(`document.querySelector('.is-waiting')`), null)
   await touch('touchMove', 0.85)
   assert.ok(await phone.run(me) > 0.75, 'on the phone it is there at once')
   await tv.until(`${CORAL} > 0.85`, 'the basket to go right')
