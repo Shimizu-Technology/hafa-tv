@@ -1,0 +1,484 @@
+{
+  "questions": [
+    {
+      "id": "rota-wave", "about": "pacific",
+      "question": "On the island of Rota, near Guam, drivers have a custom. They ___ every car they pass.",
+      "answer": "wave at", "accept": ["wave", "say hi to", "greet"],
+      "decoys": ["honk at", "race", "sing to", "bow to"]
+    },
+    {
+      "id": "snake-lasso", "about": "pacific",
+      "question": "Brown tree snakes on Guam can climb a fat pole by twisting themselves into a ___.",
+      "answer": "lasso", "accept": ["loop", "lariat", "noose"],
+      "decoys": ["ladder", "spring", "pretzel", "bow tie"]
+    },
+    {
+      "id": "mouse-parachute", "about": "pacific",
+      "question": "In 2013, dead mice were dropped on Guam's jungle as snake bait. Each mouse had its own tiny ___.",
+      "answer": "parachute", "accept": ["chute", "paper parachute", "little parachute"],
+      "decoys": ["helmet", "hat", "flashlight", "bell"]
+    },
+    {
+      "id": "guam-biathlon", "about": "pacific",
+      "question": "Guam sent a team of one to the Winter Olympics in 1988. The sport was skiing mixed with ___.",
+      "answer": "rifle shooting", "accept": ["shooting", "rifle", "target practice"],
+      "decoys": ["ballet", "juggling", "ice fishing", "spear throwing"]
+    },
+    {
+      "id": "deep-chocolate", "about": "pacific",
+      "question": "The first two people at the deepest spot in the ocean, near Guam, sat down there and ate ___.",
+      "answer": "chocolate bars", "accept": ["chocolate", "candy", "Hershey bars"],
+      "decoys": ["cold rice", "tuna sandwiches", "bananas", "birthday cake"]
+    },
+    {
+      "id": "latte-caps", "about": "pacific",
+      "question": "Old latte stones on Guam have a round cap on top. Early caps were upside-down ___.",
+      "answer": "coral heads", "accept": ["coral", "heads of coral", "brain coral"],
+      "decoys": ["cooking pots", "canoes", "turtle shells", "giant clams"]
+    },
+    {
+      "id": "bark-suit", "about": "pacific",
+      "question": "A tailor who hid in Guam's jungle for more than 27 years wove his own clothes out of ___.",
+      "answer": "tree bark", "accept": ["bark", "hibiscus bark", "bark cloth"],
+      "decoys": ["banana peels", "rice sacks", "old maps", "fishing nets"]
+    },
+    {
+      "id": "megapode", "about": "pacific",
+      "question": "The megapode, a bird of the Marianas, never sits on its eggs. Some use the heat of a ___ instead.",
+      "answer": "volcano", "accept": ["volcanic vent", "volcanic ash", "lava"],
+      "decoys": ["rice cooker", "campfire", "sleeping dog", "toaster"]
+    },
+    {
+      "id": "flag-shape", "about": "pacific",
+      "question": "The pointed oval on Guam's flag is the shape of something people used to throw: a ___.",
+      "answer": "slingstone", "accept": ["stone", "sling", "rock"],
+      "decoys": ["coconut", "breadfruit", "mango seed", "fruit bat"]
+    },
+    {
+      "id": "trench-sound", "about": "pacific",
+      "question": "A strange robot sound from the Mariana Trench puzzled scientists for years. It was a ___.",
+      "answer": "whale", "accept": ["singing whale", "whale call", "baleen whale"],
+      "decoys": ["submarine", "giant squid", "lost radio", "washing machine"]
+    },
+    {
+      "id": "guam-rail", "about": "pacific",
+      "question": "The Guam rail can't fly, but it was the second bird ever to come back from ___.",
+      "answer": "extinction in the wild", "accept": ["extinction", "extinct", "dying out"],
+      "decoys": ["outer space", "early retirement", "the North Pole", "a long vacation"]
+    },
+    {
+      "id": "hair-net", "about": "pacific",
+      "question": "In a Guam legend, young women caught the giant fish eating the island with a net made of ___.",
+      "answer": "their own hair", "accept": ["hair", "long hair", "women's hair"],
+      "decoys": ["spider webs", "coconut rope", "moonlight", "seaweed"]
+    },
+    {
+      "id": "stone-money", "about": "pacific",
+      "question": "On Yap, one giant piece of stone money still counts, even though it is ___.",
+      "answer": "under the sea", "accept": ["underwater", "ocean", "sea"],
+      "decoys": ["stuck in a tree", "part of a bridge", "lost in the mail", "in someone's kitchen"]
+    },
+    {
+      "id": "palau-pledge", "about": "pacific",
+      "question": "Visitors to Palau must sign a promise to look after the islands. It is written to Palau's ___.",
+      "answer": "children", "accept": ["kids", "child", "youth"],
+      "decoys": ["fish", "grandmothers", "ghosts", "trees"]
+    },
+    {
+      "id": "sun-jellyfish", "about": "pacific",
+      "question": "In a lake in Palau, golden jellyfish spend the whole day following ___.",
+      "answer": "the sun", "accept": ["sunlight", "sunshine", "light"],
+      "decoys": ["the tourists", "one turtle", "a duck", "the moon"]
+    },
+    {
+      "id": "tuvalu-tv", "about": "pacific",
+      "question": "Tiny Tuvalu paid to join the United Nations with money it made from its ___.",
+      "answer": "web address", "accept": ["website", "internet", "domain"],
+      "decoys": ["coconut jam", "school choir", "pearl farm", "lottery ticket"]
+    },
+    {
+      "id": "banana-town", "about": "pacific",
+      "question": "Christmas Island in Kiribati has places named London, Paris, Poland and ___.",
+      "answer": "Banana", "accept": ["Banana Village", "Banana Town"],
+      "decoys": ["Pajamas", "Hollywood", "Grandma", "Chicago"]
+    },
+    {
+      "id": "sea-post", "about": "pacific",
+      "question": "Vanuatu built a real post office where, to mail a postcard, you have to ___.",
+      "answer": "go underwater", "accept": ["underwater", "dive", "swim"],
+      "decoys": ["climb a volcano", "ride a pig", "sing a song", "whisper"]
+    },
+    {
+      "id": "fiji-seven", "about": "pacific",
+      "question": "When Fiji won its first Olympic gold medal, it printed a new banknote worth ___ dollars.",
+      "answer": "seven", "accept": ["7", "$7", "seven dollars"],
+      "decoys": ["zero", "a million", "thirteen", "two and a half"]
+    },
+    {
+      "id": "bat-bird", "about": "pacific",
+      "question": "In 2021, New Zealand's Bird of the Year contest was won by a ___.",
+      "answer": "bat", "accept": ["long-tailed bat", "bats", "tiny bat"],
+      "decoys": ["sheep", "rugby player", "rubber duck", "kite"]
+    },
+    {
+      "id": "stick-charts", "about": "pacific",
+      "question": "Marshall Islands sailors made maps from sticks and shells. The sticks showed the ___.",
+      "answer": "ocean waves", "accept": ["waves", "swells", "currents"],
+      "decoys": ["best parties", "sleeping whales", "good restaurants", "sea monsters"]
+    },
+    {
+      "id": "given-birthday", "about": "pacific",
+      "question": "The man who wrote Treasure Island lived in Samoa. With legal papers, he gave a girl his ___.",
+      "answer": "birthday", "accept": ["birth day", "birthdate", "date of birth"],
+      "decoys": ["last name", "parrot", "pirate ship", "shadow"]
+    },
+    {
+      "id": "post-a-nut", "about": "pacific",
+      "question": "At a post office on Molokai, Hawaii, people put stamps on a ___ and mail it with no box.",
+      "answer": "coconut", "accept": ["whole coconut", "coconuts", "nut"],
+      "decoys": ["flip-flop", "pineapple", "surfboard", "fish"]
+    },
+    {
+      "id": "egg-race", "about": "pacific",
+      "question": "On Easter Island, men once raced over cliffs and sea to bring back the year's first ___.",
+      "answer": "bird egg", "accept": ["egg", "bird's egg", "seabird egg"],
+      "decoys": ["lobster", "turtle", "mango", "rainbow"]
+    },
+    {
+      "id": "sand-poop", "about": "pacific",
+      "question": "A lot of the soft white sand on tropical beaches started out as ___.",
+      "answer": "fish poop", "accept": ["poop", "poo", "droppings"],
+      "decoys": ["old pearls", "whale dandruff", "lost salt", "broken plates"]
+    },
+    {
+      "id": "slime-bed", "about": "pacific",
+      "question": "At night, some parrotfish sleep inside a bubble made of their own ___.",
+      "answer": "slime", "accept": ["mucus", "snot", "spit"],
+      "decoys": ["tears", "dreams", "breath", "toenails"]
+    },
+    {
+      "id": "boxer-crab", "about": "pacific",
+      "question": "To scare off enemies, the tiny boxer crab waves ___ in its claws like pom-poms.",
+      "answer": "sea anemones", "accept": ["anemones", "sea anenomes", "stinging anemones"],
+      "decoys": ["jellyfish", "seaweed", "baby crabs", "fish bones"]
+    },
+    {
+      "id": "samoa-skip", "about": "pacific",
+      "question": "In 2011, everyone in Samoa went to bed on Thursday and woke up on ___.",
+      "answer": "Saturday", "accept": ["a Saturday", "Sat", "Saturday morning"],
+      "decoys": ["Wednesday", "Thursday again", "Monday", "Christmas Day"]
+    },
+    {
+      "id": "pitohui", "about": "pacific",
+      "question": "New Guinea has a pretty orange and black bird that is ___.",
+      "answer": "poisonous", "accept": ["poison", "toxic", "venomous"],
+      "decoys": ["always asleep", "magnetic", "afraid of heights", "invisible at noon"]
+    },
+    {
+      "id": "bath-toys", "about": "pacific",
+      "question": "In 1992, thousands of ___ fell off a ship in the Pacific and floated around for years.",
+      "answer": "bath toys", "accept": ["toys", "ducks", "duckies"],
+      "decoys": ["pillows", "basketballs", "umbrellas", "watermelons"]
+    },
+    {
+      "id": "sea-cucumber", "about": "pacific",
+      "question": "The sea cucumbers on our reefs breathe through their ___.",
+      "answer": "bottoms", "accept": ["butts", "rear ends", "backsides"],
+      "decoys": ["belly buttons", "toes", "hair", "ears"]
+    },
+    {
+      "id": "moai-bodies", "about": "pacific",
+      "question": "The famous giant stone heads of Easter Island have something hidden underground: ___.",
+      "answer": "bodies", "accept": ["a body", "whole bodies", "stone bodies"],
+      "decoys": ["treasure", "a library", "toilets", "more heads"]
+    },
+    {
+      "id": "robber-crab", "about": "pacific",
+      "question": "The coconut crab likes to carry off people's pots and bags, so it is also called the ___ crab.",
+      "answer": "robber", "accept": ["thief", "robbers", "robber crab"],
+      "decoys": ["kitchen", "shopping", "police", "cousin"]
+    },
+    {
+      "id": "tin-can-mail", "about": "pacific",
+      "question": "An island in Tonga once got its mail in tin cans thrown into the sea. At first, it was picked up by ___.",
+      "answer": "swimmers", "accept": ["swimming", "people swimming"],
+      "decoys": ["trained seals", "kites", "very brave dogs", "surprised fish"]
+    },
+    {
+      "id": "smiley-spider", "about": "pacific",
+      "question": "Hawaii has a tiny spider with ___ on its back.",
+      "answer": "a smiley face", "accept": ["smile", "smiling", "happy face"],
+      "decoys": ["a question mark", "a tiny star", "a baby pineapple", "a number eight"]
+    },
+    {
+      "id": "sorry-rocks", "about": "pacific",
+      "question": "People who are sorry keep mailing ___ back to Hawaii's volcano park.",
+      "answer": "lava rocks", "accept": ["rocks", "lava", "stones"],
+      "decoys": ["wet towels", "umbrellas", "love letters", "old sandals"]
+    },
+    {
+      "id": "eel-nose", "about": "pacific",
+      "question": "Scientists in Hawaii have found young seals with ___ stuck up their noses.",
+      "answer": "eels", "accept": ["an eel", "eel", "live eels"],
+      "decoys": ["pencils", "crabs", "golf balls", "noodles"]
+    },
+    {
+      "id": "crab-bridge", "about": "world",
+      "question": "Christmas Island, near Indonesia, has a bridge over the road built just for ___.",
+      "answer": "crabs", "accept": ["red crabs", "land crabs"],
+      "decoys": ["chickens", "Santa", "turtles", "brides"]
+    },
+    {
+      "id": "octopus-house", "about": "pacific",
+      "question": "In Indonesia, some octopuses carry two halves of a coconut shell to use as a ___.",
+      "answer": "house", "accept": ["home", "shelter", "hiding place"],
+      "decoys": ["drum", "swimsuit", "boat", "lunch box"]
+    },
+    {
+      "id": "sir-penguin", "about": "world",
+      "question": "Norway made a ___ a knight. He lives in a zoo in Scotland.",
+      "answer": "penguin", "accept": ["king penguin", "penguins", "zoo penguin"],
+      "decoys": ["goat", "parrot", "polar bear", "donkey"]
+    },
+    {
+      "id": "dull-boring", "about": "world",
+      "question": "The village of Dull, in Scotland, made friends with a US town called ___.",
+      "answer": "Boring", "accept": ["Boring, Oregon", "Boring Oregon", "Boringtown"],
+      "decoys": ["Exciting", "Sleepy", "Gloomy", "Duller"]
+    },
+    {
+      "id": "cheese-music", "about": "world",
+      "question": "Swiss researchers played music to cheese for months. The tastiest cheese had listened to ___.",
+      "answer": "hip-hop", "accept": ["hiphop", "rap", "rap music"],
+      "decoys": ["yodeling", "Mozart", "heavy metal", "lullabies"]
+    },
+    {
+      "id": "ice-hotel", "about": "world",
+      "question": "Sweden told a hotel made of ice and snow that it had to put in ___.",
+      "answer": "fire alarms", "accept": ["alarms", "detectors", "smoke alarms"],
+      "decoys": ["heaters", "a freezer", "a swimming pool", "bunk beds"]
+    },
+    {
+      "id": "dentist-candy", "about": "world",
+      "question": "The first cotton candy machine was invented with the help of a ___.",
+      "answer": "dentist", "accept": ["dentists", "tooth doctor", "tooth dentist"],
+      "decoys": ["clown", "sheep farmer", "barber", "spider scientist"]
+    },
+    {
+      "id": "space-sandwich", "about": "world",
+      "question": "In 1965, an astronaut got in trouble for sneaking a ___ into space.",
+      "answer": "corned beef sandwich", "accept": ["sandwich", "beef", "corned beef"],
+      "decoys": ["kitten", "guitar", "yo-yo", "water balloon"]
+    },
+    {
+      "id": "space-song", "about": "world",
+      "question": "The first song people played on instruments in space was ___.",
+      "answer": "Jingle Bells", "accept": ["Jingle", "Jingle Bell"],
+      "decoys": ["Happy Birthday", "Twinkle Twinkle", "Row Your Boat", "Old MacDonald"]
+    },
+    {
+      "id": "broken-pointer", "about": "world",
+      "question": "The first thing sold on eBay was a broken ___.",
+      "answer": "laser pointer", "accept": ["laser", "pointer", "laser pen"],
+      "decoys": ["umbrella", "toaster", "doorbell", "heart"]
+    },
+    {
+      "id": "white-house-raccoon", "about": "world",
+      "question": "A US president was sent a ___ to cook for Thanksgiving. He kept it as a pet.",
+      "answer": "raccoon", "accept": ["racoon", "live raccoon", "pet raccoon"],
+      "decoys": ["lobster", "pig", "turtle", "squirrel"]
+    },
+    {
+      "id": "elevator-pony", "about": "world",
+      "question": "To cheer up their sick brother, a president's sons put a ___ in the White House elevator.",
+      "answer": "pony", "accept": ["horse", "pet pony", "small horse"],
+      "decoys": ["cow", "snowman", "brass band", "bear"]
+    },
+    {
+      "id": "rice-wall", "about": "world",
+      "question": "Long ago in China, builders made city walls extra strong by adding ___ to the mix.",
+      "answer": "sticky rice", "accept": ["rice", "sticky rice soup", "rice glue"],
+      "decoys": ["noodles", "honey", "dragon spit", "chewing gum"]
+    },
+    {
+      "id": "lab-ferret", "about": "world",
+      "question": "A big US science lab once cleaned its long, thin pipes by sending in a ___.",
+      "answer": "ferret", "accept": ["ferrets", "trained ferret", "pet ferret"],
+      "decoys": ["hamster", "snake", "toy train", "brave student"]
+    },
+    {
+      "id": "coffee-cam", "about": "world",
+      "question": "The world's first webcam was set up to watch a ___.",
+      "answer": "coffee pot", "accept": ["coffee", "coffeepot", "coffee maker"],
+      "decoys": ["sleeping cat", "parking space", "fish tank", "cookie jar"]
+    },
+    {
+      "id": "google-goats", "about": "world",
+      "question": "Google once got the grass cut at its offices by hiring 200 ___.",
+      "answer": "goats", "accept": ["goat", "hungry goats", "rented goats"],
+      "decoys": ["teenagers", "rabbits", "robots", "golfers"]
+    },
+    {
+      "id": "tire-maker", "about": "world",
+      "question": "The company that makes the most tires in the world is a ___ company.",
+      "answer": "toy", "accept": ["LEGO", "toys", "toymaker"],
+      "decoys": ["shoe", "doughnut", "bicycle", "tractor"]
+    },
+    {
+      "id": "goldfish-driver", "about": "world",
+      "question": "Scientists in Israel taught goldfish to ___.",
+      "answer": "drive", "accept": ["driving", "steer", "drive a car"],
+      "decoys": ["sing", "play chess", "clap", "count money"]
+    },
+    {
+      "id": "balloon-crew", "about": "world",
+      "question": "The first passengers in a hot-air balloon were a sheep, a duck and a ___.",
+      "answer": "rooster", "accept": ["chicken", "cockerel", "rooster bird"],
+      "decoys": ["king", "nervous chef", "pig", "mailman"]
+    },
+    {
+      "id": "puffin-toss", "about": "world",
+      "question": "In one Icelandic town, children help lost baby puffins get home by ___.",
+      "answer": "throwing them off cliffs", "accept": ["throwing", "throw", "tossing"],
+      "decoys": ["putting them on a bus", "knitting them hats", "drawing them a map", "calling their mothers"]
+    },
+    {
+      "id": "mirror-town", "about": "world",
+      "question": "A town in Norway gets no sun all winter, so it put ___ on the mountain.",
+      "answer": "giant mirrors", "accept": ["mirrors", "big mirrors", "solar mirrors"],
+      "decoys": ["a painted sun", "orange balloons", "a huge heater", "a disco ball"]
+    },
+    {
+      "id": "elf-roads", "about": "world",
+      "question": "In Iceland, some new roads have been held up to protect the homes of ___.",
+      "answer": "elves", "accept": ["elf", "hidden folk", "hidden people"],
+      "decoys": ["trolls", "sleepy sheep", "snowmen", "retired Vikings"]
+    },
+    {
+      "id": "worm-charm", "about": "world",
+      "question": "An English village holds a contest to see who can charm the most ___ out of the ground.",
+      "answer": "worms", "accept": ["worm", "earthworms", "earth worms"],
+      "decoys": ["moles", "snakes", "potatoes", "ghosts"]
+    },
+    {
+      "id": "cat-mayor", "about": "world",
+      "question": "For almost 20 years, the honorary mayor of a town in Alaska was a ___.",
+      "answer": "cat", "accept": ["cat named Stubbs", "orange cat", "kitty"],
+      "decoys": ["moose", "snowman", "retired clown", "husky"]
+    },
+    {
+      "id": "tomato-cure", "about": "world",
+      "question": "In the 1830s, some American doctors said a new wonder medicine could be made from ___.",
+      "answer": "tomatoes", "accept": ["tomato", "ketchup", "tomato ketchup"],
+      "decoys": ["bananas", "old boots", "snow", "pickles"]
+    },
+    {
+      "id": "popsicle-kid", "about": "world",
+      "question": "The Popsicle was invented by accident by ___.",
+      "answer": "an 11-year-old boy", "accept": ["a child", "a boy", "a kid"],
+      "decoys": ["a penguin keeper", "a sleepy plumber", "a sailor", "two snowmen"]
+    },
+    {
+      "id": "roman-laundry", "about": "world",
+      "question": "The ancient Romans washed their dirty clothes with ___.",
+      "answer": "pee", "accept": ["urine", "old pee", "wee"],
+      "decoys": ["fish sauce", "olive oil", "lemonade", "mashed peas"]
+    },
+    {
+      "id": "lonely-guinea-pig", "about": "world",
+      "question": "In Switzerland, it is against the law to own just one ___.",
+      "answer": "guinea pig", "accept": ["pig", "ginny pig", "cavy"],
+      "decoys": ["dog", "hamster", "ski", "cookie"]
+    },
+    {
+      "id": "art-pigeons", "about": "world",
+      "question": "Scientists in Japan taught ___ to tell a Picasso painting from a Monet.",
+      "answer": "pigeons", "accept": ["pigeon", "birds", "trained pigeons"],
+      "decoys": ["goldfish", "babies", "monkeys", "taxi drivers"]
+    },
+    {
+      "id": "hotel-ducks", "about": "world",
+      "question": "Every day at a fancy hotel in Memphis, ___ march through the lobby to the fountain.",
+      "answer": "ducks", "accept": ["five ducks", "mallards", "mallard ducks"],
+      "decoys": ["penguins", "poodles", "the cooks", "tiny horses"]
+    },
+    {
+      "id": "wombat-cubes", "about": "world",
+      "question": "Wombats are famous for poop that is shaped like ___.",
+      "answer": "cubes", "accept": ["a cube", "squares", "blocks"],
+      "decoys": ["hearts", "doughnuts", "stars", "spaghetti"]
+    },
+    {
+      "id": "toilet-museum", "about": "world",
+      "question": "The city of New Delhi, in India, has a whole museum about ___.",
+      "answer": "toilets", "accept": ["toilet", "the toilet", "bathrooms"],
+      "decoys": ["sneezing", "socks", "spoons", "naps"]
+    },
+    {
+      "id": "uranus-smell", "about": "world",
+      "question": "Scientists say the clouds of the planet Uranus would smell like ___.",
+      "answer": "rotten eggs", "accept": ["eggs", "bad eggs", "sulfur"],
+      "decoys": ["burnt toast", "wet dog", "old cheese", "feet"]
+    },
+    {
+      "id": "bee-balls", "about": "world",
+      "question": "Scientists found out that bumblebees like to play with ___.",
+      "answer": "little balls", "accept": ["balls", "wooden balls", "tiny balls"],
+      "decoys": ["bubbles", "string", "shoelaces", "dice"]
+    },
+    {
+      "id": "blue-tooth", "about": "world",
+      "question": "The Bluetooth in your phone is named after a ___.",
+      "answer": "Viking king", "accept": ["king", "Danish king", "Viking"],
+      "decoys": ["dentist", "blue whale", "shark", "cartoon dog"]
+    },
+    {
+      "id": "wooden-mouse", "about": "world",
+      "question": "The first computer mouse was made of ___.",
+      "answer": "wood", "accept": ["wooden", "timber", "wooden block"],
+      "decoys": ["cheese", "soap", "a tuna can", "bone"]
+    },
+    {
+      "id": "square-melon", "about": "world",
+      "question": "So they fit in the refrigerator, a farmer in Japan grew watermelons that were ___.",
+      "answer": "square", "accept": ["cubes", "cubed", "cube shaped"],
+      "decoys": ["flat", "foldable", "as small as grapes", "hollow"]
+    },
+    {
+      "id": "otter-rock", "about": "world",
+      "question": "A sea otter has a pocket of skin under its arm, where it may keep its favorite ___.",
+      "answer": "rock", "accept": ["stone", "rocks", "pebble"],
+      "decoys": ["baby tooth", "starfish", "blanket", "joke"]
+    },
+    {
+      "id": "space-chicken", "about": "world",
+      "question": "In 2012, high school students in California sent a ___ to the edge of space.",
+      "answer": "rubber chicken", "accept": ["toy chicken", "chicken", "plastic chicken"],
+      "decoys": ["cheeseburger", "math teacher", "teddy bear", "garden gnome"]
+    },
+    {
+      "id": "baby-mail", "about": "world",
+      "question": "In 1913, a family in Ohio paid 15 cents in postage to mail their ___ to Grandma.",
+      "answer": "baby", "accept": ["child", "kid", "infant"],
+      "decoys": ["piano", "cow", "Christmas tree", "front door"]
+    },
+    {
+      "id": "zebra-crossing", "about": "world",
+      "question": "In La Paz, Bolivia, people help you cross busy streets while dressed as ___.",
+      "answer": "zebras", "accept": ["zebra", "a zebra", "dancing zebras"],
+      "decoys": ["bananas", "traffic lights", "superheroes", "chickens"]
+    },
+    {
+      "id": "trash-music", "about": "world",
+      "question": "In Taiwan, garbage trucks drive down the street playing ___.",
+      "answer": "Beethoven", "accept": ["Fur Elise", "piano", "classical"],
+      "decoys": ["bagpipes", "pirate songs", "jokes", "the news"]
+    },
+    {
+      "id": "firewood-tv", "about": "world",
+      "question": "In 2013, people all over Norway sat down to watch a very long TV show about ___.",
+      "answer": "firewood", "accept": ["wood", "fireplace", "a fire"],
+      "decoys": ["paint drying", "folding towels", "one cow", "soup"]
+    }
+  ]
+}
