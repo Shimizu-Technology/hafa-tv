@@ -2694,7 +2694,12 @@
       var players = view.players || []
       var progressMap = findProgressMap(view)
       var pointsMap = view.stage === 'reveal' ? findRoundPointsMap(view) : {}
-      var grid = el('div', 'draw-players-grid')
+      var visibleRows = 0
+      for (var c = 0; c < players.length; c++) {
+        if (players[c].id === view.drawerId && view.stage !== 'reveal') continue
+        visibleRows++
+      }
+      var grid = el('div', visibleRows >= 6 ? 'draw-players-grid is-compact' : 'draw-players-grid')
       for (var i = 0; i < players.length; i++) {
         var p = players[i]
         if (p.id === view.drawerId && view.stage !== 'reveal') continue
@@ -2714,16 +2719,18 @@
 
         var txt = el('div', 'draw-player-text')
         txt.appendChild(el('div', 'draw-player-name', playerDisplayName(p)))
-        txt.appendChild(el('div', 'draw-player-score', String(p.score || 0) + ' pts'))
-        row.appendChild(txt)
+        var meta = el('div', 'draw-player-meta')
+        meta.appendChild(el('span', 'draw-player-score', String(p.score || 0) + ' pts'))
 
         if (view.stage === 'reveal' && pointsMap[p.id] > 0) {
-          row.appendChild(el('span', 'draw-player-badge is-pts', '+' + pointsMap[p.id]))
+          meta.appendChild(el('span', 'draw-player-badge is-pts', '+' + pointsMap[p.id]))
         } else if (prog && prog.done) {
           var tBadge = el('span', 'draw-player-badge is-tick', '\u2713')
           tBadge.setAttribute('aria-label', 'Answered')
-          row.appendChild(tBadge)
+          meta.appendChild(tBadge)
         }
+        txt.appendChild(meta)
+        row.appendChild(txt)
         grid.appendChild(row)
       }
       sidebar.appendChild(grid)
