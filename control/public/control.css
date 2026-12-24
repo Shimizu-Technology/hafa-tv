@@ -636,3 +636,9 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+.away-card { display: grid; gap: 16px; margin-top: 20px; background: var(--wash); }
+.away-card p { color: var(--ink); }
+@media (min-width: 770px) { .away-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } }
+footer:empty { display: none; }
+footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); }

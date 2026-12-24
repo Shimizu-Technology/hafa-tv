@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
 import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
-import { ControlError, hash, isToken, token } from './devices.mjs'
+import { ControlError, hashFor, isToken, token } from './devices.mjs'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { createTvClient } from './tv.mjs'
 
@@ -26,7 +26,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'signsIn'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -94,25 +94,40 @@ export const controlRoutes = new Map(Object.entries({
   '/albums': shell,
   '/join': shell,
   '/devices': shell,
+  '/across': shell,
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
-  '/api/session': read(sessionRoles, ({ identity }) => {
-    if (identity.state !== 'active') return identity
+  // Someone who isn't signed in at home never hears that there's a second address.
+  '/api/session': read(sessionRoles, ({ identity, place, otherAddress }) => {
+    const where = otherAddress && (identity.state === 'active' || place === 'away') ? { place } : {}
+    if (identity.state !== 'active') return { ...identity, ...where }
     const { id, name, role, state } = identity
-    return { id, name, role, state }
+    return { id, name, role, state, ...where }
   }),
+  '/api/crossing': write(photoReaders, ({ identity, otherAddress, store }) => {
+    if (!otherAddress) throw new ControlError(404, 'not-found')
+    const origin = otherAddress.origin()
+    if (!origin) throw new ControlError(503, 'away-off')
+    const { secret, expires } = store.startCrossing(identity.id, otherAddress.place)
+    return { link: new URL(`/across#${secret}`, origin).href, expires }
+  }),
+  '/api/cross': {
+    ...write(participant, ({ data, session, store }) => store.cross(data.secret, session.hash)),
+    signsIn: true
+  },
   '/api/join-cookie': write(participant, ({ identity, session }) => {
     if (!session.token || (identity.state !== 'signed-out' && identity.state !== 'waiting')) {
       session.token = token()
     }
     return {}
   }),
-  '/api/join-preview': write(participant, ({ data, store }) => store.invitePreview(data.secret)),
+  '/api/join-preview': write(participant, ({ data, place, store }) => store.invitePreview(data.secret, place)),
   '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
   '/api/photos': { ...read(photoReaders, ({ identity, store }) => store.listPhotos(identity)), photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
@@ -234,7 +249,8 @@ export const controlRoutes = new Map(Object.entries({
     act: ({ tv, recheck }, signal) => tv.resume({ signal, recheck })
   },
   '/api/devices': read(owner, ({ store }) => store.overview()),
-  '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id, data.name)),
+  '/api/invites': write(owner, ({ data, identity, place, store }) =>
+    store.createInvite(data.role, identity.id, data.name, place)),
   '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
   '/api/joins/confirm': write(owner, ({ data, identity, store }) =>
     store.confirm(id(data), data.code, data.name, identity.id)),
@@ -301,6 +317,7 @@ function validateRoutes(routes) {
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
         ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
+        ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
         ('photoState' in route && (route.photoState !== true || route.public === true))) {
       throw Error('invalid-route')
     }
@@ -377,11 +394,11 @@ function authorize(route, identity) {
   throw new ControlError(403, 'access-denied')
 }
 
-function sessionCookie(req) {
+function sessionCookie(req, place) {
   const values = (req.headers.cookie ?? '').split(';').map(part => part.trim())
     .filter(part => part.startsWith(`${cookieName}=`))
   const raw = values.length === 1 ? values[0].slice(cookieName.length + 1) : null
-  return isToken(raw) ? { token: raw, hash: hash(raw) } : { token: null, hash: null }
+  return isToken(raw) ? { token: raw, hash: hashFor(place, raw) } : { token: null, hash: null }
 }
 
 function setCookie(response, raw) {
@@ -514,7 +531,7 @@ function requestBudget(req, rule, timeout) {
   }
 }
 
-function rateLimits(now) {
+export function rateLimits(now) {
   const minute = 60_000
   const counts = new Map()
   let nextSweep = 0
@@ -566,10 +583,10 @@ export function controlHTTP({
   routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
   reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
   tv = createTvClient(),
+  place = 'home', otherAddress = null, limits = rateLimits(now),
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
-  const limits = rateLimits(now)
   const pending = new WeakMap()
 
   function gate(req) {
@@ -578,7 +595,7 @@ export function controlHTTP({
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
     const { route, id, query } = matchRoute(req.url)
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
-    const session = sessionCookie(req)
+    const session = sessionCookie(req, place)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
     authorize(route, identity)
     const site = req.headers['sec-fetch-site']
@@ -598,13 +615,15 @@ export function controlHTTP({
 
   // Looking at an invite and using one share one allowance of wrong links.
   function inviteState(secret, peer) {
-    const state = store.joinInviteState(secret)
-    if (state === 'invalid-invite') {
-      limits.check(`failed:${peer}`, 5)
-      limits.take(`failed:${peer}`)
-      throw new ControlError(404, state)
-    }
+    const state = store.joinInviteState(secret, place)
+    if (state === 'invalid-invite') wrongLink(peer, state)
     return state
+  }
+
+  function wrongLink(peer, problem) {
+    limits.check(`failed:${peer}`, 5)
+    limits.take(`failed:${peer}`)
+    throw new ControlError(404, problem)
   }
 
   function mutate(req, route, session, data, id, uploadSender) {
@@ -619,6 +638,7 @@ export function controlHTTP({
       }
       const peer = req.socket.remoteAddress
       if (req.url === '/api/join-preview') inviteState(data.secret, peer)
+      if (req.url === '/api/cross' && session.hash && !store.crossingWorks(data.secret, place)) wrongLink(peer, 'link-finished')
       const joining = req.url === '/api/join'
       if (joining) {
         if (!session.hash) throw new ControlError(409, 'cookie-required')
@@ -637,7 +657,7 @@ export function controlHTTP({
         limits.take(bucket)
         if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
-      const context = { identity, session, data, store, id }
+      const context = { identity, session, data, store, id, place, otherAddress }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
@@ -732,7 +752,8 @@ export function controlHTTP({
         response.end()
         return
       }
-      authorize(route, identity)
+      // Signing in is only for a browser that isn't signed in yet, and by now it is.
+      if (!(route.signsIn && result)) authorize(route, identity)
       if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
         throw new ControlError(403, 'access-denied')
       }
@@ -751,7 +772,7 @@ export function controlHTTP({
       if (photoRoute) photoReady()
       // Both reads and serialization are synchronous after this check.
       const context = {
-        identity, session, store, data, id, query,
+        identity, session, store, data, id, query, place, otherAddress,
         ...(route.prepare && { prepared }),
         ...(route.act && req.method === 'GET' && { acted })
       }

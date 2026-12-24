@@ -3,11 +3,13 @@ import { qrSvg } from './qr.js'
 import { reviewScreen } from './review.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
+import { awayScreens } from './away.js'
 
 const main = document.querySelector('main')
 const nav = document.querySelector('nav')
 const dialog = document.querySelector('dialog')
 const notice = document.querySelector('#notice')
+const footer = document.querySelector('footer')
 const draftPrefix = 'hafa-control:'
 if (location.pathname === '/' || location.pathname === '/albums') history.scrollRestoration = 'manual'
 let viewer
@@ -47,8 +49,17 @@ const problem = {
   'invite-full': 'This invite has too many requests. Ask for a new link.',
   'slow-down': 'Wait a minute and try again.',
   'access-denied': 'Access changed. Reload the page to continue.',
+  'link-finished': 'This link was already used or is more than 2 minutes old.',
+  'away-off': 'Hafa TV isn’t connected to Tailscale right now, so the away page can’t open. Try again later.',
   'try-again': 'Couldn’t connect to Hafa TV. Try again.'
 }
+
+const away = awayScreens({
+  node, box, panel, button, api, showDialog, showEntry, reload: () => void load(),
+  place: () => viewer?.place,
+  remember: key => { try { localStorage.setItem(draftPrefix + key, '1') } catch { /* The hint just shows again. */ } },
+  recall: key => { try { return localStorage.getItem(draftPrefix + key) !== null } catch { return false } }
+})
 
 function node(tag, text, className) {
   const element = document.createElement(tag)
@@ -209,6 +220,7 @@ function signedOut(generation) {
   const again = button('Check again', () => void check(true))
   showEntry('Ask to join Hafa TV',
     node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
+    ...(viewer.place === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
     node('p', 'Already joined on this device?'), again, line)
   let checking = null
   let tapped = false
@@ -914,9 +926,9 @@ function photos() {
   actions.append(refreshButton, view.uploads.add)
   header.append(heading, actions)
   if (view.reviewPanel) {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
+    main.replaceChildren(header, ...away.cards(), view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
   } else {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
+    main.replaceChildren(header, ...away.cards(), view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
   }
   enterScreen(heading)
   void refreshPhotos(view)
@@ -1710,7 +1722,7 @@ const ownerDraft = item => 'owner:' + viewer.id + ':' + item
 
 function inviteShareLinks(link, name) {
   const subject = name ? 'Join Hafa TV — ' + name : 'Join Hafa TV'
-  const body = 'Open this on the home Wi-Fi, then press Ask to join:\n' + link +
+  const body = (viewer.place === 'away' ? 'Turn on Tailscale and open this' : 'Open this on the home Wi-Fi') + ', then press Ask to join:\n' + link +
     '\nIt works once and lasts 24 hours. Keep using the same browser.'
   return {
     mailto: 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body),
@@ -1848,7 +1860,7 @@ function sharePanel() {
       if (error.name !== 'AbortError') notify('Sharing is unavailable. Copy the link instead.')
     }
   }))
-  const details = box(label, actions)
+  const details = box(label, ...(viewer.place ? [node('p', away.inviteKind(viewer.place) + '.', 'details')] : []), actions)
   details.classList.add('invite-share-details')
   const result = node('div', '', 'invite-link')
   if (qrWrap.childElementCount) result.append(qrWrap)
@@ -2084,7 +2096,7 @@ const deviceSections = [
     const expires = new Date(item.expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
     const recovery = inviteLink?.id === item.id ? '' : '. This link can’t be shown again. If you lost it, cancel this invite and make a new one.'
     const title = item.name ? item.name + ' · ' + roleName(item.role) : roleName(item.role) + ' invite'
-    return row(title, 'Expires ' + expires + recovery,
+    return row(title, (viewer.place ? away.inviteKind(item.place) + ' · ' : '') + 'Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
           await api('/api/invites/cancel', { id: item.id })
@@ -2101,11 +2113,12 @@ const deviceSections = [
 function mountDevices() {
   const share = node('div', '', 'share-slot')
   if (inviteLink) share.append(sharePanel())
-  const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.'), inviteForm(), share)
+  const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.' +
+    (viewer.place === 'away' ? ' Links made on this page need Tailscale. For someone without it, make the link on the home page.' : '')), inviteForm(), share)
   const sections = deviceSections.map(([, title]) => panel(node('h2', title), node('div')))
   const columns = node('div', '', 'controls')
   const [waiting, approved, openInvites] = sections
-  columns.append(box(waiting, invite), box(approved, openInvites))
+  columns.append(box(waiting, invite), box(approved, openInvites, ...away.panels()))
   const heading = node('h1', 'Devices')
   const refreshButton = button('Refresh', () => void refresh())
   const error = node('p', 'Couldn’t refresh Devices.', 'inline-error')
@@ -2189,12 +2202,14 @@ async function load(message) {
   devicesView = photosView = tvView = albumsView = null
   setInviteLink(null)
   nav.hidden = true
+  footer.replaceChildren()
   if (dialog.open) {
     dialog.close()
     notifyDialogChange()
   }
   main.setAttribute('aria-busy', 'true')
   try {
+    if (location.pathname === '/across' && !await away.arrive(() => generation === screenGeneration)) return
     const session = await read('/api/session', () => generation === screenGeneration)
     if (generation !== screenGeneration) return
     viewer = session
@@ -2205,6 +2220,7 @@ async function load(message) {
         message ??= 'This device already has access.'
       } else if (location.pathname === '/devices' && viewer.role !== 'owner') history.replaceState(null, '', '/')
       renderNav()
+      footer.replaceChildren(...away.footer(viewer.role === 'owner'))
       if (location.pathname === '/devices') {
         mountDevices()
         void refresh()

@@ -166,6 +166,8 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/albums': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/join': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/across': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/away.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/qr.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -175,6 +177,9 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/session': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/join-cookie': { method: 'POST', body: {}, status: [200, 200, 200, 200, 409, 409] },
+    // This server has no second address, so nobody can make or use a link to one.
+    '/api/crossing': { method: 'POST', body: {}, status: [403, 403, 403, 403, 404, 404] },
+    '/api/cross': { method: 'POST', body: { secret: openInvite.secret }, status: [409, 404, 404, 404, 409, 409] },
     '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, status: [200, 200, 200, 200, 409, 409] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, status: [409, 200, 409, 409, 409, 409] },
     '/api/photos': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },

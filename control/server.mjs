@@ -8,8 +8,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
+import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
-import { controlHTTP } from './http.mjs'
+import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
@@ -145,6 +146,17 @@ function authority(name, port) {
   return origin
 }
 
+// The home address must work whatever is wrong with the second one, so this never stops the start.
+function usableAwayName(config, home, report) {
+  if (config.awayName === undefined) return null
+  try {
+    authority(config.awayName, config.port)
+    if (config.awayName !== config.name && !inTailscaleRange(home.address)) return config.awayName
+  } catch { /* Reported below. */ }
+  report('controlAwayIgnored')
+  return null
+}
+
 function closeServer(server, sockets) {
   if (!server?.listening) return Promise.resolve()
   return new Promise(resolve => {
@@ -156,7 +168,7 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, awayAddress = tailscaleAddress
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
@@ -166,7 +178,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, review, tv, closing, reconciling, importing, keyChanging, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, review, tv, away, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -175,7 +187,7 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close(), tv?.close()])
+      await Promise.all([closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close()])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
@@ -449,14 +461,45 @@ export async function startControl(config, {
     admin = await listenAdmin(path, command, report)
     if (initial) {
       let pem = readTLS(config)
-      server = controlHTTP({
-        tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets, routes, photoReady,
+      const shared = {
+        store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
         readUpload: uploads.read, reviewPicture: review.picture, tv
+      }
+      const awayName = usableAwayName(config, initial, report)
+      server = controlHTTP({
+        ...shared, tls: validateTLS(pem, config.name), getOrigin, sockets,
+        allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
+        otherAddress: awayName ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
       origin = authority(config.name, server.address().port)
+      if (awayName) {
+        away = followAddress({
+          find: awayAddress, report,
+          async open(host, broken) {
+            let awayOrigin
+            const awaySockets = new Set()
+            const listener = controlHTTP({
+              ...shared, tls: validateTLS(pem, awayName), getOrigin: () => awayOrigin, sockets: awaySockets,
+              allowedPeer: inTailscaleRange, place: 'away', otherAddress: { place: 'home', origin: () => origin }
+            })
+            listener.listen({ host, port: config.port })
+            await once(listener, 'listening')
+            listener.on('error', broken)
+            awayOrigin = authority(awayName, listener.address().port)
+            return {
+              origin: awayOrigin,
+              close: () => closeServer(listener, awaySockets),
+              // A certificate without this name closes the address. It's tried again with the next one.
+              useCertificate() {
+                try { listener.setSecureContext(validateTLS(pem, awayName)) } catch { broken() }
+              }
+            }
+          }
+        })
+        await away.check()
+      }
       let warned = false
       timer = setInterval(() => {
         let current
@@ -472,6 +515,7 @@ export async function startControl(config, {
           if (!next.equals(pem)) {
             server.setSecureContext(validateTLS(next, config.name))
             pem = next
+            away?.listener()?.useCertificate()
             report('controlTLSReloaded')
           }
           warned = false
@@ -479,6 +523,7 @@ export async function startControl(config, {
           if (!warned) report('controlTLSRetained')
           warned = true
         }
+        void away?.check()
       }, 1_000)
     }
     if (immichConfig && initialKey) {
@@ -486,7 +531,10 @@ export async function startControl(config, {
     }
     warming = photos.warmUp(stopped.signal, warmUpStep)
     void warming.catch(() => {})
-    return { close, origin: origin.origin, port: server?.address().port ?? null, socket: path }
+    return {
+      close, origin: origin.origin, port: server?.address().port ?? null, socket: path,
+      awayOrigin: () => away?.listener()?.origin.origin ?? null
+    }
   } catch (error) {
     await close()
     throw error

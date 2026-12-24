@@ -10,7 +10,9 @@ const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8'
 const reviewScript = readFileSync(new URL('./public/review.js', import.meta.url), 'utf8')
 const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
+const awayScript = readFileSync(new URL('./public/away.js', import.meta.url), 'utf8')
 const script = albumsScript.replace('export function', 'function') +
+  awayScript.replace('export function', 'function') +
   qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
   reviewScript.replace('export function', 'function') +
   tvScript.replace('export function', 'function') +
@@ -132,6 +134,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   const nav = new Element('nav')
   const dialog = new Element('dialog')
   const notice = new Element('div')
+  const footer = new Element('footer')
   const reload = new Element('button')
   main.append(new Element('h1', 'Connecting to Hafa TV'), reload)
   for (const pathname of ['/', '/albums', '/tv', '/devices']) {
@@ -139,13 +142,13 @@ function page(path, respond, storage = new Map(), env = {}) {
     anchor.pathname = pathname
     nav.append(anchor)
   }
-  body.append(nav, notice, main, dialog)
+  body.append(nav, notice, main, footer, dialog)
   const document = {
     body, visibilityState: 'visible',
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent,
     get activeElement() { return focused?.isConnected ? focused : body },
-    querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload, header: env.header ?? null })[selector],
+    querySelector: selector => ({ main, nav, dialog, footer, '#notice': notice, '#reload': reload, header: env.header ?? null })[selector],
     createElement: tag => new Element(tag),
     createElementNS: (_ns, tag) => new Element(tag)
   }
@@ -240,6 +243,10 @@ function page(path, respond, storage = new Map(), env = {}) {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key)
+    },
+    localStorage: {
+      getItem: key => storage.get('kept:' + key) ?? null,
+      setItem: (key, value) => storage.set('kept:' + key, value)
     },
     setTimeout: timer,
     setInterval: (callback, ms) => timer(callback, ms, true),
@@ -9437,4 +9444,104 @@ test('Show more still reaches every skipped photo after more than a page of new 
   const section = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
   assert.equal(section.querySelectorAll('article').length, 66)
   assert.ok(f.screen.buttonByKey('skipped-back:' + fresh[60].id))
+})
+
+const settle = async () => { for (let i = 0; i < 6; i++) await setImmediate() }
+
+test('the way to the second address shows only when there is one, and the hint only until it is answered', async () => {
+  const text = app => app.main.textContent + app.document.querySelector('footer').textContent
+  const respond = place => path => path === '/api/session' ? { ...owner, ...(place && { place }) }
+    : path === '/api/devices' ? overview() : path === '/api/photos' ? { shown: [], hidden: [] } : {}
+  for (const path of ['/', '/devices']) {
+    const app = page(path, respond())
+    await settle()
+    assert.doesNotMatch(text(app), /Tailscale|away from home/i, path)
+  }
+  const kept = new Map()
+  const photos = page('/', respond('home'), kept)
+  await settle()
+  assert.match(photos.main.textContent, /Hafa TV works away from home too/)
+  photos.button('Not now', photos.main).click()
+  assert.doesNotMatch(photos.main.textContent, /away from home/)
+  const later = page('/', respond('home'), kept)
+  await settle()
+  assert.doesNotMatch(later.main.textContent, /away from home/)
+  assert.doesNotMatch(text(later), /away from home/, 'an owner finds it under Devices')
+  const devices = page('/devices', respond('home'), kept)
+  await settle()
+  assert.match(devices.main.textContent, /Use this away from home/)
+  const member = page('/', path => path === '/api/session' ? { ...tablet, state: 'active', place: 'home' } : { shown: [] }, kept)
+  await settle()
+  assert.match(member.document.querySelector('footer').textContent, /Use this away from home/, 'a member has no Devices page')
+})
+
+test('going to the second address asks about Tailscale first, then opens the link once', async () => {
+  let answer = { error: 'away-off', status: 503 }
+  const link = 'https://away.example.test/across#synthetic'
+  const app = page('/devices', path => path === '/api/session' ? { ...owner, place: 'home' }
+    : path === '/api/devices' ? overview() : path === '/api/crossing' ? answer : {})
+  app.location.assign = to => { app.went = to }
+  await settle()
+  app.button('Open the away page', app.main).click()
+  assert.match(app.dialog.textContent, /Is Tailscale on\?/)
+  assert.equal(app.calls.filter(call => call.path === '/api/crossing').length, 0)
+  const send = () => app.dialog.firstChild.fire('submit')
+  send()
+  await settle()
+  assert.match(app.dialog.textContent, /isn’t connected to Tailscale right now/)
+  assert.equal(app.went, undefined)
+  answer = { link, expires: 0 }
+  send()
+  await settle()
+  assert.equal(app.went, link)
+})
+
+test('arriving with a link signs in, clears the link and says what to bookmark; a lost answer only needs another try', async () => {
+  let signedIn = false, lose = true
+  const respond = (path, data) => {
+    if (path === '/api/session') return signedIn ? { ...owner, place: 'away' } : { state: 'signed-out', place: 'away' }
+    if (path === '/api/join-cookie') return signedIn ? { error: 'already-approved', status: 409 } : {}
+    if (path === '/api/cross') {
+      assert.deepEqual(data, { secret: 'synthetic' })
+      signedIn = true
+      if (lose) { lose = false; throw new TypeError('Failed to fetch') }
+      return {}
+    }
+    return { shown: [], hidden: [] }
+  }
+  const app = page('/across#synthetic', respond)
+  await settle()
+  assert.match(app.main.textContent, /Couldn’t load Hafa TV/)
+  assert.equal(app.location.hash, '#synthetic', 'the link is still there to try again')
+  app.button('Try again', app.main).click()
+  await settle()
+  assert.equal(app.location.pathname + app.location.hash, '/')
+  assert.match(app.main.textContent, /You’re signed in here too.*Bookmark this page/)
+  assert.equal(app.calls.filter(call => call.path === '/api/cross').length, 1)
+
+  const finished = page('/across#synthetic', path => path === '/api/cross' ? { error: 'link-finished', status: 404 } : { state: 'signed-out', place: 'away' })
+  await settle()
+  assert.match(finished.main.textContent, /This link is finished.*once, for 2 minutes/)
+  assert.equal(finished.location.hash, '')
+})
+
+test('an invite says which address it works at', async () => {
+  for (const [place, kind, message] of [['home', 'Works on home Wi-Fi', /Open this on the home Wi-Fi/], ['away', 'Works with Tailscale', /Turn on Tailscale and open this/]]) {
+    let invites = [{ ...invitation, id: 'older', place: place === 'home' ? 'away' : 'home' }]
+    const app = page('/devices', path => {
+      if (path === '/api/session') return { ...owner, place }
+      if (path === '/api/invites') {
+        invites = [{ ...invitation, place }, ...invites]
+        return { id: 'invite', secret, expires: invitation.expires, name: null }
+      }
+      return overview({ invites })
+    })
+    await settle()
+    assert.match(app.main.textContent, new RegExp((place === 'home' ? 'Works with Tailscale' : 'Works on home Wi-Fi') + ' · Expires'))
+    app.main.querySelectorAll('form')[0].fire('submit')
+    await settle()
+    assert.match(app.main.textContent, new RegExp(kind + '\\.'))
+    const sms = app.main.querySelectorAll('a').find(anchor => anchor.textContent === 'Text message')
+    assert.match(decodeURIComponent(sms.href), message)
+  }
 })
