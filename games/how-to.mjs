@@ -61,6 +61,7 @@ function view(state, now) {
     game: kind,
     title: gameOf(state).title,
     durationMs,
+    waiting: endsAt === null, // For a phone that only locked: it goes on as soon as that's back.
     timeLeftMs: endsAt === null ? 0 : Math.max(0, endsAt - now),
   }
 }
