@@ -22,11 +22,12 @@ struct Settings: Decodable, PrivateValue {
     let publishedOwner: String?
     let sharedGroup: String?
     let statusDir: String?
+    let probePort: Int?
     let phoneActions: PhoneActionsSetting
 
     private enum CodingKeys: String, CodingKey {
         case hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir
-        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions
+        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, probePort, phoneActions
     }
 
     init(from decoder: Decoder) throws {
@@ -44,6 +45,7 @@ struct Settings: Decodable, PrivateValue {
         publishedOwner = try c.decodeIfPresent(String.self, forKey: .publishedOwner)
         sharedGroup = try c.decodeIfPresent(String.self, forKey: .sharedGroup)
         statusDir = try c.decodeIfPresent(String.self, forKey: .statusDir)
+        probePort = try c.decodeIfPresent(Int.self, forKey: .probePort)
         if !c.contains(.phoneActions) || (try? c.decodeNil(forKey: .phoneActions)) == true {
             phoneActions = .absent
         } else if let words = try? c.decode([String].self, forKey: .phoneActions) {
@@ -178,6 +180,7 @@ struct Configuration: Sendable, PrivateValue {
     }
 
     func validate() throws {
+        _ = try ProbePreflight.validateProbePort(settings.probePort)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: node)
         process.currentDirectoryURL = assets
@@ -202,6 +205,70 @@ struct Configuration: Sendable, PrivateValue {
                                     icons: settings.iconFolder,
                                     published: settings.publishedDir, status: settings.statusDir,
                                     publishedUID: publishedUID, sharedGID: sharedGID)
+    }
+
+    func probeHost(for address: String, target: Target, homeOverride: String, probeURL: String) throws -> HostConfiguration {
+        guard address != settings.localAddress, address != settings.jellyfinServer else { throw HomeError.config }
+        var env = environment
+        env["TV"] = address
+        let base = try HostConfiguration(node: node, script: assets.appendingPathComponent("favorites-operator.mjs").path,
+                                         from: env, entry: .favorites)
+        guard let bound = base.bound(to: target.recoveryBinding) else { throw HomeError.config }
+        return try bound.unattended(photos: settings.publishedDir == nil ? settings.photosDir : nil,
+                                    icons: settings.iconFolder,
+                                    published: settings.publishedDir, status: nil,
+                                    publishedUID: publishedUID, sharedGID: sharedGID,
+                                    homeOverride: homeOverride, probeURL: probeURL)
+    }
+
+    /// True if Turn.json, the supervised recovery journal, or Action.json in `stateDir` holds an
+    /// unfinished, unreadable, or corrupt entry that must not be overwritten.
+    static func hasUnfinishedJournal(in stateDir: String) -> Bool {
+        let turnFile = URL(fileURLWithPath: stateDir).appendingPathComponent("Turn.json")
+        var tInfo = stat()
+        if lstat(turnFile.path, &tInfo) == 0 {
+            guard (tInfo.st_mode & S_IFMT) == S_IFREG,
+                  let data = try? Data(contentsOf: turnFile),
+                  let decoded = TurnFile.decoded(from: data) else {
+                return true
+            }
+            if decoded.turn?.step == .sending {
+                return true
+            }
+        } else if errno != ENOENT {
+            return true
+        }
+        let supervised = URL(fileURLWithPath: stateDir)
+            .appendingPathComponent("Library/Application Support/Hafa TV/Supervised")
+        for name in ["recovery.json", "recovery.previous"] {
+            let file = supervised.appendingPathComponent(name)
+            var info = stat()
+            if lstat(file.path, &info) != 0 {
+                if errno == ENOENT { continue }
+                return true
+            }
+            guard (info.st_mode & S_IFMT) == S_IFREG,
+                  let data = try? Data(contentsOf: file),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let version = obj["v"] as? Int, version == 1,
+                  obj["unresolved"] is NSNull else {
+                return true
+            }
+        }
+        let actionFile = URL(fileURLWithPath: stateDir).appendingPathComponent("Action.json")
+        var aInfo = stat()
+        if lstat(actionFile.path, &aInfo) == 0 {
+            guard (aInfo.st_mode & S_IFMT) == S_IFREG,
+                  let data = try? Data(contentsOf: actionFile),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let state = obj["state"] as? String,
+                  state != "sending" && state != "sent" else {
+                return true
+            }
+        } else if errno != ENOENT {
+            return true
+        }
+        return false
     }
 
     /// Best-effort cleanup of status/now.json if the Node child exits without clearing it.
@@ -339,7 +406,7 @@ extension Configuration {
         log("Paired.")
     }
 
-    func connect(daemon: Bool, gate: TurnGate? = nil) async throws -> Connection {
+    func connect(daemon: Bool, gate: TurnGate? = nil, probeTargets: [ProbeWebTarget] = []) async throws -> Connection {
         guard try store.paired else { throw PairingFailure.forgetRequired }
         let (location, candidate) = try await find()
         _ = try state.data("Apps.json")
@@ -355,7 +422,8 @@ extension Configuration {
             runtime: base.runtime, mappings: base.mappings, recordedHome: home)
         let coordinator = store.coordinator(launcher: launcher, registry: registry, gate: gate)
         do {
-            try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
+            let channel = try candidate.openChannel(nativeApps: registry, probeTargets: probeTargets)
+            try await coordinator.resume(selected: candidate.target, peer: channel)
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
             let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             let phoneReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil

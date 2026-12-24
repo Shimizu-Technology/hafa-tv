@@ -182,10 +182,16 @@ public actor PairingCoordinator {
         await dispatch(on: target, window: window, destination: .home)
     }
 
+    package func openProbeWebTarget(_ targetURL: ProbeWebTarget, on target: Target,
+                                    window: LaunchWindow) async -> LauncherDispatch {
+        await dispatch(on: target, window: window, destination: .probeWeb(targetURL))
+    }
+
     private enum Destination {
         case home
         case launcher(FixedLauncher)
         case native(NativeApp, VerifiedNativeAppRegistry)
+        case probeWeb(ProbeWebTarget)
     }
 
     private func dispatch(on selected: Target, window: LaunchWindow, destination: Destination) async -> LauncherDispatch {
@@ -217,6 +223,11 @@ public actor PairingCoordinator {
                 return .notSent(.unavailable)
             }
             send = { await native.launchNativeApp(app, boundTo: bound, firmware: registry.firmware, window: window) }
+        case .probeWeb(let targetURL):
+            guard let channel = peer as? VizioChannel else {
+                return .notSent(.unavailable)
+            }
+            send = { await channel.openProbeWebTarget(targetURL, boundTo: bound, window: window) }
         }
         working = true
         if case .native = destination { drainingNativeOperation = true }

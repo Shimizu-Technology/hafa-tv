@@ -17,7 +17,7 @@ let package = Package(
     targets: [
         .target(name: "HafaTVPairing"),
         .executableTarget(name: "HafaTVHome", dependencies: ["HafaTVOperatorPairing", "HafaTVPairing", "HafaTVOperator"]),
-        .testTarget(name: "HafaTVHomeTests", dependencies: ["HafaTVHome", "HafaTVPairing", "HafaTVOperatorPairing"]),
+        .testTarget(name: "HafaTVHomeTests", dependencies: ["HafaTVHome", "HafaTVPairing", "HafaTVOperatorPairing", "HafaTVOperator"]),
         .executableTarget(name: "HafaPhotoConvert"),
         .testTarget(
             name: "HafaPhotoConvertTests",

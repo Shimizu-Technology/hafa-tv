@@ -63,7 +63,8 @@ public struct HostConfiguration: Equatable, Sendable {
     /// Only an already validated, TV-bound favorites host can opt in.
     package func unattended(photos: String? = nil, icons: String,
                             published: String? = nil, status: String? = nil,
-                            publishedUID: uid_t? = nil, sharedGID: gid_t? = nil) throws -> HostConfiguration {
+                            publishedUID: uid_t? = nil, sharedGID: gid_t? = nil,
+                            homeOverride: String? = nil, probeURL: String? = nil) throws -> HostConfiguration {
         func validSharedPath(_ path: String) -> Bool {
             guard path.hasPrefix("/"), !path.hasSuffix("/"), !path.utf8.contains(0),
                   path.utf8.count <= 4096, !path.contains("//") else { return false }
@@ -75,6 +76,15 @@ public struct HostConfiguration: Equatable, Sendable {
         var env = environment
         env["HAFA_HOME"] = "1"
         env["ICONS"] = icons
+        if let homeOverride {
+            guard validSharedPath(homeOverride) else { throw ConfigurationError.invalidPath }
+            env["HOME"] = homeOverride
+        }
+        if let probeURL {
+            guard probeURL.hasPrefix("https://"), probeURL.hasSuffix("/"), !probeURL.utf8.contains(0),
+                  probeURL.utf8.count <= 300 else { throw ConfigurationError.invalidPath }
+            env["PROBE_URL"] = probeURL
+        }
         if let published {
             guard validSharedPath(published), let publishedUID, let sharedGID else { throw ConfigurationError.invalidPath }
             env["PUBLISHED_PHOTOS"] = published
@@ -94,7 +104,7 @@ public struct HostConfiguration: Equatable, Sendable {
         return HostConfiguration(node: node, script: script, environment: env)
     }
 
-    init(node: URL, script: URL, environment: [String: String]) {
+    package init(node: URL, script: URL, environment: [String: String]) {
         self.node = node
         self.script = script
         self.environment = environment

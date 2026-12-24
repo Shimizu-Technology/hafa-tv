@@ -255,6 +255,17 @@
         if (reply.state !== 'simulated' || Object.keys(reply).length !== 1) return failed()
         return end(selected + ' choice verified. No app opened.')
       }
+      if (unattended && probeUrl && (event === 'pulse' || event === 'move') &&
+          reply && typeof reply === 'object' && !Array.isArray(reply) &&
+          reply.state === 'probeHandoff' && reply.destination === probeUrl &&
+          Object.keys(reply).length === 2) {
+        clearPhotos()
+        end('Opening test page…')
+        try { location.replace(probeUrl) } catch (_) {
+          status.textContent = 'Test page handoff failed. Press Home to return.'
+        }
+        return
+      }
       if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
           typeof reply.challenge !== 'string' || !reply.challenge ||
           (reply.state !== 'active' && (active || reply.state !== 'comparing'))) throw Error()
@@ -364,6 +375,8 @@
   var nativeOnly = root && root.getAttribute && root.getAttribute('data-native-trial')
   var publishedAttr = root && root.getAttribute && root.getAttribute('data-published-photos')
   var publishedPhotos = publishedAttr === 'true'
+  var probeUrlAttr = root && root.getAttribute && root.getAttribute('data-probe-url')
+  var probeUrl = probeUrlAttr && /^https:\/\/[a-z][a-z0-9.-]*:\d+\/$/.test(probeUrlAttr) ? probeUrlAttr : null
   var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
   var launcher = mode !== 'simulation'
   check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
