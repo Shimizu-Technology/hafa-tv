@@ -10,6 +10,7 @@ import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
+import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
@@ -170,17 +171,19 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions, ran, awayAddress = tailscaleAddress
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, ran, awayAddress = tailscaleAddress,
+  convertGamePhoto, gamePhotoCheckpoint = () => {}
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
+  if (!validGamePhotosConfig(config)) throw new StartupError('invalid-game-photos')
   const initial = config.private ? null : address(config.interface)
   let origin = authority(config.name, config.port)
   const getOrigin = () => origin
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, review, tv, away, closing, reconciling, importing, keyChanging, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, away, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -189,7 +192,7 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close()])
+      await Promise.all([closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), gamePhotos?.close()])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
@@ -231,10 +234,12 @@ export async function startControl(config, {
   function transaction(job, { waitForPublish = true, onPublishError } = {}) {
     db.exec('BEGIN IMMEDIATE')
     photos.begin()
+    gamePhotos.begin()
     let result
     try {
       result = job()
       photos.beforeCommit()
+      if (photos.changed || gamePhotos.changed) gamePhotos.withdraw()
       db.exec('COMMIT')
     } catch (error) {
       try { db.exec('ROLLBACK') } catch (rollback) {
@@ -245,6 +250,7 @@ export async function startControl(config, {
         }
       }
       photos.rolledBack()
+      if (photos.changed || gamePhotos.changed) gamePhotos.settle()
       if (photos.renamed) {
         const recovery = reconcile()
         if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
@@ -254,6 +260,10 @@ export async function startControl(config, {
         throw new ControlError(503, 'photo-change-failed')
       }
       throw error
+    }
+    if (photos.changed || gamePhotos.changed) {
+      gamePhotoCheckpoint('committed')
+      gamePhotos.settle()
     }
     try {
       photos.committed()
@@ -365,7 +375,8 @@ export async function startControl(config, {
     store = deviceStore(db, now)
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
-      readSettings: time => settings.forManifest(time), maxPhotos, ran
+      readSettings: time => settings.forManifest(time), maxPhotos, ran,
+      photoGone: id => gamePhotos.forget(id)
     }))
     settings = settingsStore(db, config, now, {
       markChanged: () => photos.markChanged(),
@@ -380,7 +391,7 @@ export async function startControl(config, {
       return prepared
     }
     uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
-      convertPhoto, availableBytes, checkpoint: uploadCheckpoint
+      convertPhoto, convertGamePhoto, availableBytes, checkpoint: uploadCheckpoint
     }))
     review = reviewStore(db, {
       clock: reviewClock ?? now,
@@ -397,6 +408,11 @@ export async function startControl(config, {
       report,
       checkpoint: reviewCheckpoint ?? null
     })
+    gamePhotos = gamePhotoStore(db, config, {
+      now, photoStatus: photos.photoStatus, photoFile: photos.photoFile, photoPath: photos.photoPath,
+      convert: uploads.convertForGames, hasFreeSpace: uploads.hasFreeSpace,
+      report, checkpoint: gamePhotoCheckpoint
+    })
     const requirePublished = () => {
       if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
     }
@@ -406,16 +422,22 @@ export async function startControl(config, {
       const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
       const { choice, albums: albumList } = albums.list(playable)
       const states = albums.photoStates(playable)
+      const marks = gamePhotos.enabled ? gamePhotos.marks() : null
+      const takenYears = gamePhotos.enabled ? gamePhotos.takenYears() : null
       const withAlbums = items => items.map(photo => {
         const state = states.get(photo.id)
-        return { ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false }
+        return {
+          ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false,
+          ...(marks && { game: marks.get(photo.id) ?? null, takenYear: takenYears.get(photo.id) ?? null })
+        }
       })
       return {
         ...result,
         shown: withAlbums(result.shown),
         hidden: withAlbums(result.hidden),
         choice,
-        albums: albumList
+        albums: albumList,
+        ...(gamePhotos.behind() && { gamesBehind: true })
       }
     }
     Object.assign(store, {
@@ -423,6 +445,7 @@ export async function startControl(config, {
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
       removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
+      useInGames: gamePhotos.use, stopUsingInGames: gamePhotos.stopUsing,
       listAlbums: () => { requirePublished(); return albums.list() },
       createAlbum: name => { requirePublished(); return albums.create(name) },
       renameAlbum: (id, version, name) => { requirePublished(); return albums.rename(id, version, name) },
@@ -452,7 +475,9 @@ export async function startControl(config, {
       if (!photos.renamed) throw new StartupError('photo-publish-failed')
       await reconcile()
     }
+    gamePhotos.start()
     photoTimer = setInterval(() => {
+      gamePhotos.maintain()
       if (reconciling) return
       if (photos.keptTimeDue()) {
         try { void Promise.resolve(transaction(() => photos.countKeptTime())).catch(() => {}) } catch { /* The next look retries. */ }

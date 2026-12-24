@@ -155,6 +155,58 @@ photo is for good. A page that was left open from this version sends its deletes
 `/api/photos/many/delete`, which the older one doesn't have, so nothing is lost.
 Going back also removes the turned files, and those photos show as they were added.
 
+## Photos in games
+
+Whoever has **Edit photos and albums** can choose photos for the games on the
+control page: **Use in games** on one photo, or **Photos for games** to go through
+several in a row. Each gets a person, place or event, a short name, and a year or
+"not sure".
+
+Set `HAFA_CONTROL_GAME_PHOTOS` to the absolute path of a folder for them and
+`HAFA_CONTROL_GAME_PHOTOS_GID` to the numeric group ID of the account that runs
+the games. Set both or neither. The folder must exist, belong to the control
+service account and that group, and use mode `0750`. It can't be inside the
+published, status or state directory, or contain one of them. Don't use the
+published library's group: the server refuses to start with it, because everyone
+who may read the library could then read the names and years. The
+control service account must be a member of the games' group so it can hand files
+to it.
+
+The folder has `list.json` and five JPEG files for each photo, mode `0640`, with
+a longest side of 12, 24, 48, 96 and 1280 pixels. A smaller photo isn't enlarged,
+and below 288 pixels the first four shrink with it, so they are always a blur
+beside the last. Pictures in any other size are never given to the games: the
+server makes them again when it starts. The converter draws them from the prepared
+photo, without metadata. Their IDs are random and differ from the IDs in the library.
+Only marked photos that the TV may play are there: hiding or deleting a photo, or
+choosing albums it isn't in, takes it out of the list before the change is saved,
+and its files are removed right after. With nothing marked, nothing is written.
+
+A hidden photo keeps its name and year, and is back in the games when it's shown
+again. Deleting a photo ends its place there: `photoLeaves` in `photos.mjs` forgets
+it. If the photo is restored or sent again, somebody has to choose it for the games
+again. The same goes for one that an older version of the server deleted and restored.
+The row remembers which file its pictures are drawn from (`source`). When the photo is
+turned, here or by an older version, it gets a new ID in the games, so the old pictures
+leave at once and it's back when the converter has drawn the turned ones. Photos that
+somebody chose stay in the games when that person loses the right.
+
+The list is good for ten minutes, and the server renews it about every five. If
+the server stops, or an older version runs that doesn't know the folder, the games
+stop using family photos when the list runs out, also in the middle of a game. After
+going back to an older version, or switching this off, stop the server and empty the
+folder to do that at once. A running server fills it again.
+
+If the folder can't be used, the log says `controlGamePhotosFailed`. The rest of
+the control page keeps working and the server tries again every few seconds. If
+the right list can't be written, for example because the disk is full, the list is
+removed, so the games have no family photos instead of a hidden one. Only when it
+can't be removed or emptied either, or while pictures that should be gone can't be
+removed, do the page and the reply to a change say that a game may still show a photo. If only the folder's mode or
+group is wrong, nothing new is written, but files of hidden photos are still removed.
+
+`games-photos.mjs` in the repository root has the reader for the game server.
+
 ## Immich photo review
 
 Set `HAFA_CONTROL_IMMICH` (`http://127.0.0.1:PORT`) and `HAFA_CONTROL_IMMICH_FROM`

@@ -1790,8 +1790,10 @@ actor PhoneActions {
                     defer { slot.finish(id: slotID) }
                     do {
                         let obs = try await reader.readObserved()
+                        slot.finish(id: slotID) // Before the answer, or the next question may still find it taken.
                         resolve(.success(obs))
                     } catch {
+                        slot.finish(id: slotID)
                         resolve(.failure(error))
                     }
                 }

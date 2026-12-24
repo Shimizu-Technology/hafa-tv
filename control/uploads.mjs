@@ -25,7 +25,7 @@ function conversionError(reason) {
 }
 
 export function photoUploads({ state, publishedDir, converterPath }, {
-  convertPhoto, availableBytes = freeBytes, checkpoint = () => {}
+  convertPhoto, convertGamePhoto, availableBytes = freeBytes, checkpoint = () => {}
 } = {}) {
   const work = join(realpathSync(state), 'work')
   directory(work, 0o700, process.geteuid(), undefined, true)
@@ -35,6 +35,7 @@ export function photoUploads({ state, publishedDir, converterPath }, {
   if (converterPath && !isAbsolute(converterPath)) throw Error('invalid-converter-path')
   const converter = converterPath && createConverter({ toolPath: converterPath, workDir: work, useAnonymousInput: true })
   const convert = convertPhoto ?? converter?.convert
+  const convertForGames = convertGamePhoto ?? converter?.convertForGames
   const active = new Map()
   let closing = false
 
@@ -114,7 +115,7 @@ export function photoUploads({ state, publishedDir, converterPath }, {
   }
 
   return {
-    read, turn, convert, work, hasFreeSpace,
+    read, turn, convert, convertForGames, work, hasFreeSpace,
     async close() {
       closing = true
       await converter?.close()
