@@ -6,6 +6,8 @@
 GAMES_HOST=games.example.test
 GAMES_INTERFACE=en0
 
-# A free user ID and a free group ID between 200 and 499. See "Check by hand first".
+# A free user ID and two free group IDs between 200 and 499. See "Check by hand first".
+# GAMES_GID is for _hafagameshare (games and TV); GAMES_CONTROL_GID is for _hafagamectl (games and control).
 GAMES_UID=000
 GAMES_GID=000
+GAMES_CONTROL_GID=000

@@ -11,9 +11,11 @@ const tvJob = 'com.shimizu.hafa-tv-home'
 const controlJob = 'com.shimizu.hafa-control'
 export const gamesJob = 'com.shimizu.hafa-games'
 export const gamesGid = 371
+export const gamesControlGid = 372
 export const host = 'games.example.test'
 const address = '192.0.2.10'
 ids._hafagames = 370
+ids._www = 70
 
 export class GamesMac extends FakeMac {
   static async create(t) {
@@ -29,6 +31,7 @@ export class GamesMac extends FakeMac {
     this.gamesInstall = this.path('private/var/db/hafa-games-install')
     this.tls = join(this.shared, 'games-tls')
     this.link = join(this.shared, 'games-tv')
+    this.controlLink = join(this.shared, 'games-control')
     this.log = this.path('private/var/log/hafa-games.log')
     this.plist = this.path(`Library/LaunchDaemons/${gamesJob}.plist`)
     this.controlState = this.path('Library/Application Support/HafaControl')
@@ -68,14 +71,18 @@ export class GamesMac extends FakeMac {
 
   configure(changes = {}) {
     if (!this.gamesInstall) return super.configure(changes)
-    const settings = { GAMES_HOST: host, GAMES_INTERFACE: 'en0', GAMES_UID: ids._hafagames, GAMES_GID: gamesGid, ...changes }
+    const settings = {
+      GAMES_HOST: host, GAMES_INTERFACE: 'en0', GAMES_UID: ids._hafagames,
+      GAMES_GID: gamesGid, GAMES_CONTROL_GID: gamesControlGid, ...changes
+    }
     this.write(join(this.gamesInstall, 'config'), '# settings\n' +
       Object.entries(settings).filter(([, value]) => value !== undefined).map(pair => pair.join('=')).join('\n') + '\n', 0o600)
   }
 
   // A root-owned copy of the real game server. The last line says which version it is
   // and what the pretend launchd sees it do: works, crashes, or stays silent.
-  release(version, { games = 'works' } = {}) {
+  // With control=true, configFromEnv reads HAFA_GAMES_CONTROL (the newer game server).
+  release(version, { games = 'works', control = true } = {}) {
     super.release(version)
     const dir = this.source
     for (const name of readdirSync(repo)) {
@@ -84,7 +91,13 @@ export class GamesMac extends FakeMac {
     cpSync(join(repo, 'games'), join(dir, 'games'), { recursive: true, filter: path => !/\.test\.mjs$/.test(path) })
     this.walk(join(dir, 'games'), path => chmodSync(path, lstatSync(path).isDirectory() ? 0o755 : 0o644))
     this.write(join(dir, 'games/room.test.mjs'), 'never installed')
-    this.write(join(dir, 'games/server.mjs'), readFileSync(join(repo, 'games/server.mjs'), 'utf8') + `\n// ${version} ${games}`)
+    let server = readFileSync(join(repo, 'games/server.mjs'), 'utf8')
+    if (control && !server.includes('HAFA_GAMES_CONTROL')) {
+      server = server.replace('socketPath: env.HAFA_GAMES_SOCKET,', 'socketPath: env.HAFA_GAMES_SOCKET,\n    controlDirectory: env.HAFA_GAMES_CONTROL,')
+    } else if (!control && server.includes('HAFA_GAMES_CONTROL')) {
+      server = server.replace(/^.*HAFA_GAMES_CONTROL.*\n?/gm, '')
+    }
+    this.write(join(dir, 'games/server.mjs'), server + `\n// ${version} ${games}`)
     this.sweep()
   }
 
@@ -188,12 +201,16 @@ export class GamesMac extends FakeMac {
 
   async run(step, { dry, stopAt = 0, how } = {}) {
     Object.assign(this, { changes: 0, calls: [], stopAt, how, killed: false })
-    const others = () => [this.jobs[tvJob], this.jobs[controlJob], ...[this.lib, this.photos, this.controlState,
-      ...['status', 'control-tls', 'published'].map(name => join(this.shared, name))].map(path => {
-      if (!existsSync(path)) return 'missing'
-      const { uid, gid } = this.owner(path)
-      return [this.key(path), uid, gid, lstatSync(path).mode].join(' ')
-    })]
+    const others = () => [
+      JSON.stringify(this.jobs[tvJob]), JSON.stringify(this.jobs[controlJob]),
+      JSON.stringify(this.records['/Users/_hafacontrol']), JSON.stringify(this.records['/Groups/_hafashare']),
+      ...[this.lib, this.photos, this.controlState, this.path(`Library/LaunchDaemons/${controlJob}.plist`),
+        ...['status', 'control-tls', 'published'].map(name => join(this.shared, name))].map(path => {
+        if (!existsSync(path)) return 'missing'
+        const { uid, gid } = this.owner(path)
+        return [this.key(path), uid, gid, lstatSync(path).mode].join(' ')
+      })
+    ]
     const before = others()
     const script = join(this.source, 'games/deploy/install-games.sh')
     const child = this.child = spawn('/bin/bash', [script, step, ...(dry ? ['--dry-run'] : [])], {

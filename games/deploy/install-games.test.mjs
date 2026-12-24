@@ -9,7 +9,7 @@ import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { GamesMac, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
+import { GamesMac, gamesControlGid, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
 
 const script = fileURLToPath(new URL('./install-games.sh', import.meta.url))
 const base = { concurrency: 4, timeout: 900_000 }
@@ -86,16 +86,46 @@ describe('the installer, end to end', base, () => {
     assert.deepEqual(env, {
       Label: gamesJob, UserName: '_hafagames', PATH: '/usr/bin:/bin', StandardOutPath: '/dev/null', StandardErrorPath: mac.log,
       HAFA_GAMES_SCREEN: 'tv', HAFA_GAMES_NAME: host, HAFA_GAMES_INTERFACE: 'en0', HAFA_GAMES_TLS: mac.tls,
-      HAFA_GAMES_TLS_UID: '501', HAFA_GAMES_TLS_GID: '371', HAFA_GAMES_SOCKET: mac.link + '/games.sock'
+      HAFA_GAMES_TLS_UID: '501', HAFA_GAMES_TLS_GID: '371', HAFA_GAMES_SOCKET: mac.link + '/games.sock',
+      HAFA_GAMES_CONTROL: mac.controlLink
     })
     const plist = readFileSync(mac.plist, 'utf8')
     for (const line of ['<key>RunAtLoad</key><true/>', '<key>KeepAlive</key><true/>', '<key>Umask</key><integer>63</integer>']) {
       assert.ok(plist.includes(line), line)
     }
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
-    const { configFromEnv } = await import('../server.mjs')
+    const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined)
     assert.deepEqual(missing, [], 'every setting of the server is given')
+  })
+
+  test("leaves HAFA_GAMES_CONTROL out with a clear line when the server doesn't know it", async t => {
+    const mac = await GamesMac.create(t)
+    mac.release('old', { control: false })
+    await does(mac, 'account', 'folders', 'code')
+    const dry = await works(mac, 'start', { dry: true })
+    assert.match(dry.text, /doesn't know HAFA_GAMES_CONTROL yet, so it's left out/)
+    assert.equal(dry.changes, 0)
+    const started = await works(mac, 'start')
+    assert.match(started.text, /doesn't know HAFA_GAMES_CONTROL yet, so it's left out/)
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, undefined)
+    assert.doesNotMatch(readFileSync(mac.plist, 'utf8'), /HAFA_GAMES_CONTROL/)
+
+    // Upgrading to a version that knows HAFA_GAMES_CONTROL adds it back, with no warning line.
+    mac.release('new', { control: true })
+    await works(mac, 'code')
+    const upgraded = await works(mac, 'start')
+    assert.doesNotMatch(upgraded.text, /doesn't know HAFA_GAMES_CONTROL/)
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, mac.controlLink)
+
+    // Rolling back to the old version drops HAFA_GAMES_CONTROL again, with the line.
+    const dryBack = await works(mac, 'rollback', { dry: true })
+    assert.match(dryBack.text, /doesn't know HAFA_GAMES_CONTROL yet, so it's left out/)
+    assert.equal(dryBack.changes, 0)
+    const back = await works(mac, 'rollback')
+    assert.match(back.text, /doesn't know HAFA_GAMES_CONTROL yet, so it's left out/)
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, undefined)
+    assert.doesNotMatch(readFileSync(mac.plist, 'utf8'), /HAFA_GAMES_CONTROL/)
   })
 })
 
@@ -117,6 +147,9 @@ describe('settings and accounts', base, () => {
       [{ GAMES_INTERFACE: 'en0 ' }, /GAMES_INTERFACE is missing or wrong/],
       [{ GAMES_UID: 'auto' }, /GAMES_UID is missing or wrong/],
       [{ GAMES_GID: '501' }, /GAMES_GID is missing or wrong/],
+      [{ GAMES_CONTROL_GID: undefined }, /GAMES_CONTROL_GID is missing or wrong/],
+      [{ GAMES_CONTROL_GID: '501' }, /GAMES_CONTROL_GID is missing or wrong/],
+      [{ GAMES_CONTROL_GID: String(gamesGid) }, /GAMES_GID and GAMES_CONTROL_GID must be different/],
       [{ CONTROL_UID: '360' }, /unknown setting: CONTROL_UID/]
     ]) {
       mac.configure(changes)
@@ -129,32 +162,61 @@ describe('settings and accounts', base, () => {
     unlinkSync(config)
     await fails(mac, 'account', /config is missing/)
     assert.ok(!mac.records['/Users/_hafagames'])
+    assert.ok(!mac.records['/Groups/_hafagameshare'])
+    assert.ok(!mac.records['/Groups/_hafagamectl'])
   })
 
-  test('makes a hidden account and a group of exactly two', async t => {
+  test('makes a hidden account and two groups of exactly two', async t => {
     const mac = await installed(t, 'account')
     assert.deepEqual(mac.records['/Users/_hafagames'], {
       UniqueID: '370', PrimaryGroupID: '371', Password: '*', UserShell: '/usr/bin/false',
       NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV games'
     })
-    const group = mac.records['/Groups/_hafagameshare']
-    assert.equal(group.GroupMembership, 'agent _hafagames')
+    assert.deepEqual(mac.records['/Groups/_hafagameshare'], {
+      PrimaryGroupID: String(gamesGid), Password: '*', RealName: 'Hafa TV game files', GroupMembership: 'agent _hafagames'
+    })
+    assert.deepEqual(mac.records['/Groups/_hafagamectl'], {
+      PrimaryGroupID: String(gamesControlGid), Password: '*', RealName: 'Hafa TV game control', GroupMembership: '_hafacontrol _hafagames'
+    })
     assert.equal(mac.records['/Groups/_hafashare'].GroupMembership, 'agent _hafacontrol', 'the photo group is unchanged')
-    group.GroupMembership += ' guest'
-    await fails(mac, 'account', /should hold exactly/)
-    await fails(mac, 'folders', /should hold exactly/)
-    group.GroupMembership = 'agent _hafagames'
-    group.NestedGroups = 'ABCD-1234'
-    await fails(mac, 'account', /should hold no other group/)
+    for (const [name, expected] of [
+      ['/Groups/_hafagameshare', 'agent _hafagames'],
+      ['/Groups/_hafagamectl', '_hafacontrol _hafagames']
+    ]) {
+      const group = mac.records[name]
+      group.GroupMembership += ' guest'
+      await fails(mac, 'account', /should hold exactly/)
+      assert.equal(mac.changes, 0)
+      await fails(mac, 'folders', /should hold exactly/)
+      group.GroupMembership = expected
+      group.NestedGroups = 'ABCD-1234'
+      await fails(mac, 'account', /should hold no other group/)
+      assert.equal(mac.changes, 0)
+      await fails(mac, 'folders', /should hold no other group/)
+      delete group.NestedGroups
+    }
   })
 
-  test('refuses a taken ID and an account with other settings', async t => {
+  test('refuses a missing _hafacontrol account, a taken ID, or a group with extra members', async t => {
     const mac = await GamesMac.create(t)
+    const control = mac.records['/Users/_hafacontrol']
+    delete mac.records['/Users/_hafacontrol']
+    await fails(mac, 'account', /no _hafacontrol account/)
+    assert.equal(mac.changes, 0)
+    assert.ok(!mac.records['/Users/_hafagames'])
+    assert.ok(!mac.records['/Groups/_hafagameshare'])
+    assert.ok(!mac.records['/Groups/_hafagamectl'])
+    mac.records['/Users/_hafacontrol'] = control
+
     for (const [path, record, reason] of [
       ['/Users/_other', { UniqueID: '370' }, /UniqueID 370 already belongs to _other/],
       ['/Groups/_other', { PrimaryGroupID: '371' }, /PrimaryGroupID 371 already belongs to _other/],
       ['/Users/_other', { PrimaryGroupID: '371' }, /PrimaryGroupID 371 already belongs to _other/],
-      ['/Users/_hafagames', { UniqueID: '370', UserShell: '/bin/zsh' }, /already has UserShell '\/bin\/zsh'/]
+      ['/Groups/_other', { PrimaryGroupID: String(gamesControlGid) }, /PrimaryGroupID 372 already belongs to _other/],
+      ['/Users/_other', { PrimaryGroupID: String(gamesControlGid) }, /PrimaryGroupID 372 already belongs to _other/],
+      ['/Users/_hafagames', { UniqueID: '370', UserShell: '/bin/zsh' }, /already has UserShell '\/bin\/zsh'/],
+      ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), RealName: 'Other' }, /already has RealName 'Other'/],
+      ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), GroupMembership: 'guest' }, /should hold exactly/]
     ]) {
       mac.records[path] = record
       await fails(mac, 'account', reason)
@@ -167,7 +229,7 @@ describe('settings and accounts', base, () => {
 describe('folders and access', base, () => {
   test('refuses a link where a folder should be, and folders others can change', async t => {
     const mac = await installed(t, 'account')
-    for (const path of [mac.tls, mac.link, mac.log]) {
+    for (const path of [mac.tls, mac.link, mac.controlLink, mac.log]) {
       symlinkSync(mac.state, path)
       mac.sweep()
       await fails(mac, 'folders', /is a link/)
@@ -187,14 +249,17 @@ describe('folders and access', base, () => {
       assert.deepEqual(mac.owner(path), { uid: 501, gid: gamesGid })
       assert.equal(lstatSync(path).mode & 0o7777, 0o750)
     }
+    assert.deepEqual(mac.owner(mac.controlLink), { uid: 370, gid: gamesControlGid })
+    assert.equal(lstatSync(mac.controlLink).mode & 0o7777, 0o750)
   })
 
   test('removes access rules from its folders, and refuses to start with any', async t => {
     const mac = await installed(t, ...running)
-    for (const path of [mac.tls, mac.link]) {
-      mac.acls.set(mac.key(path), ['0: user:_hafacontrol allow list,search'])
+    for (const path of [mac.tls, mac.link, mac.controlLink]) {
+      mac.acls.set(mac.key(path), ['0: user:_www allow list,search'])
       await fails(mac, 'verify', /has access rules/)
       await fails(mac, 'start', /has access rules/)
+      await fails(mac, 'rollback', /has access rules/)
       await works(mac, 'folders')
       await works(mac, 'verify')
     }
@@ -204,12 +269,20 @@ describe('folders and access', base, () => {
 
   test('verify notices access that is too wide or too narrow', async t => {
     const mac = await installed(t, ...running)
-    assert.match((await works(mac, 'verify')).text, /Not there yet, so not checked: .*games-tv\/games\.sock/)
+    const first = (await works(mac, 'verify')).text
+    assert.match(first, /Not there yet, so not checked: .*games-tv\/games\.sock/)
+    assert.match(first, /Not there yet, so not checked: .*games-control\/control\.sock/)
     mac.put(join(mac.link, 'games.sock'), 501, gamesGid, 0o660)
+    mac.put(join(mac.controlLink, 'control.sock'), 370, gamesControlGid, 0o660)
     assert.doesNotMatch((await works(mac, 'verify')).text, /Not there yet/)
     mac.put(join(mac.link, 'games.sock'), 501, 20, 0o660)
     await fails(mac, 'verify', /_hafagames should have access to .*games\.sock/)
     mac.put(join(mac.link, 'games.sock'), 501, gamesGid, 0o660)
+    mac.put(join(mac.controlLink, 'control.sock'), 370, 20, 0o660)
+    await fails(mac, 'verify', /_hafacontrol should have access to .*control\.sock/)
+    mac.put(join(mac.controlLink, 'control.sock'), 370, gamesControlGid, 0o600)
+    await fails(mac, 'verify', /_hafacontrol should have access to .*control\.sock/)
+    mac.put(join(mac.controlLink, 'control.sock'), 370, gamesControlGid, 0o660)
     for (const [path, wrong, reason] of [
       [mac.controlState, 0o755, /_hafagames must not have access to .*HafaControl/],
       [join(mac.shared, 'published'), 0o755, /_hafagames must not have access to .*published/],
@@ -221,6 +294,9 @@ describe('folders and access', base, () => {
       [mac.gamesInstall, 0o755, /_hafagames must not have access to .*hafa-games-install/],
       [mac.tls, 0o755, /games-tls is '501 371 755/],
       [mac.link, 0o770, /games-tv is '501 371 770/],
+      [mac.controlLink, 0o755, /games-control is '370 372 755/],
+      [mac.controlLink, 0o770, /games-control is '370 372 770/],
+      [mac.controlLink, 0o700, /games-control is '370 372 700/],
       [mac.log, 0o644, /hafa-games\.log is wrong/],
       [join(mac.gamesCode, 'games/server.mjs'), 0o666, /Only root may own or change the files/],
       [join(mac.gamesCode, 'games/server.mjs'), 0o600, /_hafagames should have access/]
@@ -230,19 +306,37 @@ describe('folders and access', base, () => {
       await fails(mac, 'verify', reason)
       chmodSync(path, right)
     }
-    // In the photo group, or the other way round, one service could reach into the other's folders.
+    // Wrong owner or group on games-control.
+    mac.owners.set(mac.key(mac.controlLink), { uid: 501, gid: gamesControlGid })
+    await fails(mac, 'verify', /games-control is '501 372 750/)
+    mac.owners.set(mac.key(mac.controlLink), { uid: 370, gid: gamesGid })
+    await fails(mac, 'verify', /games-control is '370 371 750/)
+    mac.owners.set(mac.key(mac.controlLink), { uid: 370, gid: gamesControlGid })
+    // In the wrong group, one service or another account could reach into the other's folders.
     mac.records['/Groups/_hafashare'].GroupMembership += ' _hafagames'
     await fails(mac, 'verify', /_hafagames must not have access to .*published/)
     mac.records['/Groups/_hafashare'].GroupMembership = 'agent _hafacontrol'
     mac.records['/Groups/_hafagameshare'].GroupMembership += ' _hafacontrol'
     await fails(mac, 'verify', /should hold exactly/)
     mac.records['/Groups/_hafagameshare'].GroupMembership = 'agent _hafagames'
+    mac.records['/Groups/_hafagamectl'].GroupMembership += ' agent'
+    await fails(mac, 'verify', /should hold exactly/)
+    mac.records['/Groups/_hafagamectl'].GroupMembership = '_hafacontrol _hafagames'
     await works(mac, 'verify')
-    // The two walls the owner and mode checks can't see: another way into the group.
+    // The walls the owner and mode checks can't see: another way into a group, or a missing one.
     const groups = mac.groups
     mac.groups = user => [...groups.call(mac, user), ...(user === '_hafacontrol' ? [gamesGid] : [])]
-    await fails(mac, 'verify', /_hafacontrol must not have access to .*games-tls/)
+    await fails(mac, 'verify', /_hafacontrol must not have access to .*games-tls \(test/)
+    mac.groups = user => [...groups.call(mac, user), ...(user === 'agent' ? [gamesControlGid] : [])]
+    await fails(mac, 'verify', /agent must not have access to .*games-control \(test/)
+    mac.groups = user => [...groups.call(mac, user), ...(user === '_www' ? [gamesControlGid] : [])]
+    await fails(mac, 'verify', /_www must not have access to .*games-control \(test/)
+    mac.groups = user => [...groups.call(mac, user), ...(user === '_www' ? [gamesGid] : [])]
+    await fails(mac, 'verify', /_www must not have access to .*games-tls \(test/)
+    mac.groups = user => user === '_hafacontrol' ? groups.call(mac, user).filter(gid => gid !== gamesControlGid) : groups.call(mac, user)
+    await fails(mac, 'verify', /_hafacontrol should have access to .*games-control \(test/)
     mac.groups = groups
+    await works(mac, 'verify')
   })
 
   test("verify doesn't pass when it couldn't look", async t => {
@@ -251,6 +345,10 @@ describe('folders and access', base, () => {
     delete mac.records['/Users/_hafacontrol']
     await fails(mac, 'verify', /_hafacontrol should have access to .*HafaTVShared/)
     mac.records['/Users/_hafacontrol'] = control
+    const other = mac.records['/Users/_www']
+    delete mac.records['/Users/_www']
+    await fails(mac, 'verify', /_www should have access to .*HafaTVShared/)
+    mac.records['/Users/_www'] = other
     renameSync(join(mac.shared, 'published'), join(mac.shared, 'moved'))
     await fails(mac, 'verify', /published is missing, so there's no telling/)
   })
@@ -357,6 +455,12 @@ describe('versions', base, () => {
     mac.offline = true
     await refused(/en0 has no address/)
     mac.offline = false
+    mac.records['/Groups/_hafagamectl'].GroupMembership += ' guest'
+    await refused(/should hold exactly/)
+    mac.records['/Groups/_hafagamectl'].GroupMembership = '_hafacontrol _hafagames'
+    chmodSync(mac.controlLink, 0o755)
+    await refused(/games-control is '370 372 755/)
+    chmodSync(mac.controlLink, 0o750)
     await works(mac, 'rollback')
     assert.equal(mac.playing(), 'one')
   })
@@ -450,7 +554,10 @@ describe('killed at any point, then run again', base, () => {
       assert.equal(code, 'SIGKILL', note)
       mac.reboot()
       await works(mac, step)
-      if (step === 'folders') assert.ok(existsSync(mac.link))
+      if (step === 'folders') {
+        assert.ok(existsSync(mac.link))
+        assert.ok(existsSync(mac.controlLink))
+      }
       mac.reboot()
       same(mac.picture(), wanted, note)
       // Whatever a killed 'code' or 'start' left, 'rollback' ends with a version that works.

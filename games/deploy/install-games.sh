@@ -19,8 +19,8 @@ usage() {
   cat <<'TEXT'
 Usage: sudo install-games.sh STEP [--dry-run]
 
-  account    create the game account and its group with the TV account
-  folders    create the certificate folder, the socket folder and the log
+  account    create the game account and its groups with the TV and control accounts
+  folders    create the certificate folder, the socket folders and the log
   code       install the game server from this release
   start      start the game server, or restart it on the installed version
   verify     check accounts and folders, and who can and can't open what
@@ -50,14 +50,17 @@ cd / # The service accounts can't read the folder this was started from.
 TV_USER=agent
 CONTROL_USER=_hafacontrol
 GAMES_USER=_hafagames
+OTHER_USER=_www
 GROUP=_hafagameshare
+CONTROL_GROUP=_hafagamectl
 
 INSTALL=$ROOT/private/var/db/hafa-games-install
 CONFIG=$INSTALL/config
 CODE=$ROOT/usr/local/lib/hafa-games
 SHARED="$ROOT/Library/Application Support/HafaTVShared"
-TLS=$SHARED/games-tls   # The keeper writes identity.pem here.
-LINK=$SHARED/games-tv   # The TV service makes games.sock here.
+TLS=$SHARED/games-tls             # The keeper writes identity.pem here.
+LINK=$SHARED/games-tv             # The TV service makes games.sock here.
+CONTROL_LINK=$SHARED/games-control # The game server makes control.sock here.
 LOG=$ROOT/private/var/log/hafa-games.log
 NODE=$ROOT/opt/homebrew/bin/node
 JOB=com.shimizu.hafa-games
@@ -165,7 +168,7 @@ closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
 
 # --- Settings ---------------------------------------------------------------
 
-GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID=''
+GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID=''
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -178,7 +181,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID) printf -v "$key" '%s' "$value" ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -187,6 +190,8 @@ load_config() {
   setting GAMES_INTERFACE '[a-z]+[0-9]+'
   setting GAMES_UID '[2-4][0-9][0-9]'
   setting GAMES_GID '[2-4][0-9][0-9]'
+  setting GAMES_CONTROL_GID '[2-4][0-9][0-9]'
+  [ "$GAMES_CONTROL_GID" != "$GAMES_GID" ] || die "GAMES_GID and GAMES_CONTROL_GID must be different."
   TV_UID=$(attribute "/Users/$TV_USER" UniqueID)
   [ -n "$TV_UID" ] || die "This Mac has no $TV_USER account."
 }
@@ -219,21 +224,36 @@ record() { # could|make|has RECORD NAME VALUE...
 
 records() { # could: nothing is in the way. make: fill in what's unset. has: all of it is there.
   record "$1" "/Groups/$GROUP" PrimaryGroupID "$GAMES_GID" Password '*' RealName 'Hafa TV game files'
+  record "$1" "/Groups/$CONTROL_GROUP" PrimaryGroupID "$GAMES_CONTROL_GID" Password '*' RealName 'Hafa TV game control'
   record "$1" "/Users/$GAMES_USER" UniqueID "$GAMES_UID" PrimaryGroupID "$GAMES_GID" Password '*' \
     UserShell /usr/bin/false NFSHomeDirectory /var/empty IsHidden 1 RealName 'Hafa TV games'
 }
 
-members() { # Exactly the two accounts, and nobody through another group.
-  local now
-  now=$(attribute "/Groups/$GROUP" GroupMembership | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')
-  [ "$now" = "$GAMES_USER $TV_USER " ] || die "$GROUP should hold exactly $GAMES_USER and $TV_USER. It holds: $now"
-  [ -z "$(attribute "/Groups/$GROUP" NestedGroups)" ] || die "$GROUP should hold no other group."
+group_members() { # could|has GROUP FIRST SECOND (in LC_ALL=C order)
+  local how=$1 group=$2 first=$3 second=$4 now member
+  [ -z "$(attribute "/Groups/$group" NestedGroups)" ] || die "$group should hold no other group."
+  now=$(attribute "/Groups/$group" GroupMembership | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')
+  if [ "$how" = has ]; then
+    [ "$now" = "$first $second " ] || die "$group should hold exactly $first and $second. It holds: $now"
+  else
+    for member in $now; do
+      [ "$member" = "$first" ] || [ "$member" = "$second" ] || die "$group should hold exactly $first and $second. It holds: $now"
+    done
+  fi
+}
+
+members() { # [could|has]. Exactly the two accounts in each group, and nobody through another group.
+  local how=${1:-has}
+  group_members "$how" "$GROUP" "$GAMES_USER" "$TV_USER"
+  group_members "$how" "$CONTROL_GROUP" "$CONTROL_USER" "$GAMES_USER"
 }
 
 ids_free() {
   id_free Users UniqueID "$GAMES_UID" "$GAMES_USER"
   id_free Groups PrimaryGroupID "$GAMES_GID" "$GROUP"
   id_free Users PrimaryGroupID "$GAMES_GID" "$GAMES_USER"
+  id_free Groups PrimaryGroupID "$GAMES_CONTROL_GID" "$CONTROL_GROUP"
+  id_free Users PrimaryGroupID "$GAMES_CONTROL_GID" ""
 }
 id_free() { # Users|Groups ATTRIBUTE ID OUR-NAME
   local other
@@ -243,15 +263,19 @@ id_free() { # Users|Groups ATTRIBUTE ID OUR-NAME
 
 step_account() {
   local path
+  [ -n "$(attribute "/Users/$CONTROL_USER" UniqueID)" ] || die "This Mac has no $CONTROL_USER account. Install the control service first."
   ids_free
   records could
-  for path in "/Groups/$GROUP" "/Users/$GAMES_USER"; do
+  members could
+  for path in "/Groups/$GROUP" "/Groups/$CONTROL_GROUP" "/Users/$GAMES_USER"; do
     dscl . -read "$path" >/dev/null 2>&1 || run dscl . -create "$path"
   done
   records make
   # Always add both. A membership check says yes through the primary group alone.
   run dseditgroup -o edit -a "$TV_USER" -t user "$GROUP"
   run dseditgroup -o edit -a "$GAMES_USER" -t user "$GROUP"
+  run dseditgroup -o edit -a "$CONTROL_USER" -t user "$CONTROL_GROUP"
+  run dseditgroup -o edit -a "$GAMES_USER" -t user "$CONTROL_GROUP"
   run records has
   run members
 }
@@ -264,6 +288,7 @@ step_folders() {
   shared_folder
   folder "$TLS" "$TV_UID" "$GAMES_GID" 750
   folder "$LINK" "$TV_UID" "$GAMES_GID" 750
+  folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750
   root_path "${LOG%/*}"
   [ ! -L "$LOG" ] || die "$LOG is a link."
   [ -f "$LOG" ] || run touch "$LOG"
@@ -278,6 +303,7 @@ ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still 
   members
   shared_folder
   for path in "$TLS" "$LINK"; do expect_folder "$path" "$TV_UID" "$GAMES_GID" 750 "Run 'folders'."; done
+  expect_folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750 "Run 'folders'."
   [ "$(stat -f '%u %Lp %HT' "$LOG")" = "$GAMES_UID 600 Regular File" ] || die "$LOG is wrong. Run 'folders'."
   [ -d "$1" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
   root_tree "$1"
@@ -287,7 +313,7 @@ step_verify() {
   local path
   ready "$CODE"
   # These come first. If sudo couldn't act as an account, every "can't open" below would look right.
-  for path in "$GAMES_USER" "$CONTROL_USER" "$TV_USER"; do can "$path" -x "$SHARED"; done
+  for path in "$GAMES_USER" "$CONTROL_USER" "$TV_USER" "$OTHER_USER"; do can "$path" -x "$SHARED"; done
   can "$GAMES_USER" -r "$CODE/games/server.mjs"
   for path in "$TLS" "$LINK"; do
     can "$TV_USER" -w "$path"
@@ -295,6 +321,13 @@ step_verify() {
     can "$GAMES_USER" -x "$path"
     cannot "$GAMES_USER" -w "$path"
   done
+  # The control socket folder: the game account owns it, the control account can enter it.
+  can "$GAMES_USER" -r "$CONTROL_LINK"
+  can "$GAMES_USER" -w "$CONTROL_LINK"
+  can "$GAMES_USER" -x "$CONTROL_LINK"
+  can "$CONTROL_USER" -r "$CONTROL_LINK"
+  can "$CONTROL_USER" -x "$CONTROL_LINK"
+  cannot "$CONTROL_USER" -w "$CONTROL_LINK"
   for path in "$SHARED" "$CODE" "$CODE/games/server.mjs"; do cannot "$GAMES_USER" -w "$path"; done
   # Photos and the control page.
   for path in "$CONTROL_STATE" "$CONTROL_STATE/control.sock" "$SHARED/published"; do
@@ -306,10 +339,21 @@ step_verify() {
     closed "$GAMES_USER" "$TV_USER" "$path"
   done
   for path in "$INSTALL" "$ROOT/private/var/db/hafa-control-install"; do closed "$GAMES_USER" root "$path"; done
-  # And the control account can't reach the games.
+  # The control account can't reach the game certificate, TV socket or log.
   for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock"; do closed "$CONTROL_USER" "$TV_USER" "$path"; done
   cannot "$CONTROL_USER" -r "$LOG"
   ! as "$TV_USER" test -e "$LINK/games.sock" || can "$GAMES_USER" -w "$LINK/games.sock"
+  # The TV account can't reach the control socket folder or game log.
+  for path in "$CONTROL_LINK" "$CONTROL_LINK/control.sock"; do closed "$TV_USER" "$GAMES_USER" "$path"; done
+  cannot "$TV_USER" -r "$LOG"
+  ! as "$GAMES_USER" test -e "$CONTROL_LINK/control.sock" || can "$CONTROL_USER" -w "$CONTROL_LINK/control.sock"
+  # Every other account is refused from all three game folders, their files and the log.
+  for path in "$TLS" "$LINK"; do closed "$OTHER_USER" "$TV_USER" "$path"; done
+  closed "$OTHER_USER" "$GAMES_USER" "$CONTROL_LINK"
+  ! as "$TV_USER" test -e "$TLS/identity.pem" || closed "$OTHER_USER" "$TV_USER" "$TLS/identity.pem"
+  ! as "$TV_USER" test -e "$LINK/games.sock" || closed "$OTHER_USER" "$TV_USER" "$LINK/games.sock"
+  ! as "$GAMES_USER" test -e "$CONTROL_LINK/control.sock" || closed "$OTHER_USER" "$GAMES_USER" "$CONTROL_LINK/control.sock"
+  closed "$OTHER_USER" "$GAMES_USER" "$LOG"
 }
 
 # --- Versions ---------------------------------------------------------------
@@ -357,17 +401,28 @@ same_release() {
 
 copy_files() { COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - "${FILES[@]}" | tar -C "$CODE.new" -xf -; }
 
+HAS_CONTROL=
 check_code() { # FOLDER. The server's modules and pages all load, as the account that runs them.
-  as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$1" || die "The game server in $1 doesn't load."
+  local caps
+  caps=$(as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$1") || die "The game server in $1 doesn't load."
+  HAS_CONTROL=
+  [ "$caps" != control-socket ] || HAS_CONTROL=1
 }
 # shellcheck disable=SC2016
 LOAD_ALL='
   const games = process.argv[1] + "/games/"
-  const { DEFAULT_PUBLIC_DIR: publicDir, DEFAULT_SCREEN_DIR: screenDir } = await import(games + "server.mjs")
+  const { DEFAULT_PUBLIC_DIR: publicDir, DEFAULT_SCREEN_DIR: screenDir, configFromEnv } = await import(games + "server.mjs")
   const { art, rejectedPacks } = (await import(games + "content.mjs")).loadContent()
   if (rejectedPacks.length) throw Error("a word pack is damaged")
   ;(await import(games + "http.mjs")).loadGuestAssets({ publicDir, art })
-  ;(await import(games + "screen.mjs")).loadTvScreenAssets({ screenDir, art })'
+  ;(await import(games + "screen.mjs")).loadTvScreenAssets({ screenDir, art })
+  const mark = "/hafa-control-check"
+  const env = {
+    HAFA_GAMES_SCREEN: "tv", HAFA_GAMES_NAME: "games.example.test", HAFA_GAMES_INTERFACE: "en0",
+    HAFA_GAMES_TLS: "/tls", HAFA_GAMES_TLS_UID: "501", HAFA_GAMES_TLS_GID: "371",
+    HAFA_GAMES_SOCKET: "/link/games.sock", HAFA_GAMES_CONTROL: mark
+  }
+  if (typeof configFromEnv === "function" && JSON.stringify(configFromEnv(env)).includes(mark)) console.log("control-socket")'
 
 step_code() {
   records has
@@ -421,9 +476,12 @@ answers() {
 }
 
 write_plist() {
-  local new=$PLIST.new
-  sed -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
-    -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \
+  local new=$PLIST.new leave_out=()
+  [ -n "$HAS_CONTROL" ] || leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
+  sed ${leave_out[@]+"${leave_out[@]}"} \
+    -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
+    -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
+    -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \
     "$CODE/games/deploy/$JOB.plist.tmpl" > "$new"
   ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
   plutil -lint "$new" >/dev/null || die "The launchd file is not valid."
@@ -441,6 +499,7 @@ can_start() { # VERSION. Everything that could refuse a start, checked while not
   ADDRESS=$(ipconfig getifaddr "$GAMES_INTERFACE") || die "$GAMES_INTERFACE has no address."
   other=$(lsof -nP -t -a -u "^$GAMES_UID" -iTCP:8756 -iTCP:8757 -sTCP:LISTEN || true)
   [ -z "$other" ] || die "Another program uses port 8756 or 8757 (process ${other//$'\n'/, }). If it's the party version, stop that first."
+  [ -n "$HAS_CONTROL" ] || echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
 }
 
 step_start() {
