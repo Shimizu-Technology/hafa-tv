@@ -78,8 +78,10 @@
 //   - Joined player view includes `setup: { game, title, icon, ok, why, packKind, needed, crown }`: the chosen
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
 //     and the chosen game's `options` in the lobby and the results.
+//   - Every player has a `colorSlot`, 0 to 7, in `players`, `you` and `standings`: theirs until they leave.
 //   - `icon` is the address of a game's picture, or null for the two older games, whose picture the pages draw.
-//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `timeLeftMs` and `durationMs`.
+//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `timeLeftMs`, `durationMs`
+//     and `waiting`: its time is over, but a phone that only locked isn't back yet.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
@@ -177,10 +179,19 @@ export function shownScore(state, player) {
   return game?.manifest?.points === false ? null : player.score
 }
 
+// A player's own colour, 0 to 7, from joining until leaving. Their place in the list changes when somebody
+// before them leaves; this doesn't.
+function freeColorSlot(players) {
+  let slot = 0
+  while (players.some(player => player.colorSlot === slot)) slot++
+  return slot
+}
+
 function publicPlayers(state) {
   return state.players.map(p => ({
     id: p.id,
     avatar: p.avatar,
+    colorSlot: p.colorSlot,
     name: p.name,
     score: shownScore(state, p),
     isHost: p.id === state.hostId,
@@ -779,6 +790,7 @@ export function stepRoom(state, command, now, random) {
       id: playerId,
       tokenHash: command.tokenHash,
       avatar: command.avatar,
+      colorSlot: freeColorSlot(cur.players),
       name: null,
       little: command.little === true,
       score: 0,
@@ -1151,6 +1163,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     const you = {
       id: player.id,
       avatar: player.avatar,
+      colorSlot: player.colorSlot,
       name: player.name,
       score: shownScore(state, player),
       isHost,

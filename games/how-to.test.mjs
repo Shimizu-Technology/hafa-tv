@@ -105,7 +105,7 @@ test('chosen on three screens at once, the last one wins, and a Start is only fo
 test('the how-to comes first on every screen, for 15 s or until the crown player goes on', () => {
   const t = table()
   assert.deepEqual(t.start('tap').reply, { game: 'tap', stage: 'how-to', stageNumber: 2 })
-  const view = { status: 'playing', stage: 'how-to', game: 'tap', title: 'The tap', durationMs: HOW_TO_MS, timeLeftMs: HOW_TO_MS }
+  const view = { status: 'playing', stage: 'how-to', game: 'tap', title: 'The tap', durationMs: HOW_TO_MS, timeLeftMs: HOW_TO_MS, waiting: false }
   for (const seen of [t.tv(), t.phone(1), t.phone(2)]) {
     assert.deepEqual(Object.fromEntries(Object.keys(view).map(key => [key, seen[key]])), view)
     assert.equal(seen.panel, undefined)
@@ -201,7 +201,7 @@ test('a phone that is only locked when the how-to ends is waited for', () => {
   t.wait(HOW_TO_MS - 1_000)
   t.lock(2)
   t.wait(1_000)
-  assert.deepEqual([t.at(), t.tv().timeLeftMs], ['how-to', 0])
+  assert.deepEqual([t.at(), t.tv().timeLeftMs, t.tv().waiting, t.phone(1).waiting], ['how-to', 0, true, true])
   assert.ok(t.send(1, 'continue').ok) // Neither does a tap leave them behind.
   assert.equal(t.at(), 'how-to')
   t.unlock(2)

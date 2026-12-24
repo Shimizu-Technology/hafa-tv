@@ -851,3 +851,24 @@ test('an owner removes, starts and skips: the phone stays out, only who is there
   assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, now).ok, true)
   assert.deepEqual(scores(), [0, 0, 0])
 })
+
+test('a player keeps their colour until they leave, and a newcomer gets the lowest free one', () => {
+  const room = createRoom({ now: 0, random: mulberry32(1), packs: [makeKidsPack()] })
+  const run = command => assert.ok(room.dispatch(command, 0).ok)
+  const join = n => run({ type: 'join', code: room.getState().code, tokenHash: `t${n}`, avatar: `avatar-${String(n).padStart(2, '0')}` })
+  const slots = (list = room.view({ role: 'tv' }, 0).players) => Object.fromEntries(list.map(({ id, colorSlot }) => [id, colorSlot]))
+  for (let n = 1; n <= 8; n++) join(n)
+  assert.deepEqual(slots(), { p1: 0, p2: 1, p3: 2, p4: 3, p5: 4, p6: 5, p7: 6, p8: 7 })
+  run({ type: 'leave', tokenHash: 't5' })
+  run({ type: 'leave', tokenHash: 't2' })
+  assert.deepEqual(slots(), { p1: 0, p3: 2, p4: 3, p6: 5, p7: 6, p8: 7 })
+  join(9)
+  join(5) // Someone who left comes back as a newcomer.
+  const now = { p1: 0, p3: 2, p4: 3, p6: 5, p7: 6, p8: 7, p9: 1, p10: 4 }
+  assert.deepEqual(slots(), now)
+  join(3) // The same phone again is still the same player.
+  run({ type: 'start-game', tokenHash: 't1', game: 'match', stage: 1 })
+  assert.equal(room.view({ role: 'player', tokenHash: 't9' }, 0).you.colorSlot, 1)
+  while (room.getState().status === 'playing') room.tick(room.nextDeadline())
+  assert.deepEqual(slots(room.view({ role: 'tv' }).standings), now)
+})
