@@ -1,0 +1,10 @@
+{
+  "groups": [
+    { "name": "At the beach", "words": ["Sand", "Towel", "Snorkel", "Wave", "Seashell", "Cooler", "Sunscreen", "Canoe", "Crab", "Umbrella"] },
+    { "name": "Party food", "words": ["Red rice", "Barbecue", "Cake", "Kelaguen", "Potato salad", "Chips", "Ice cream", "Lumpia", "Coconut", "Mango"] },
+    { "name": "In the kitchen", "words": ["Spoon", "Rice cooker", "Fridge", "Frying pan", "Sink", "Blender", "Oven", "Dish soap", "Egg", "Can opener"] },
+    { "name": "Animals", "words": ["Dog", "Cat", "Pig", "Chicken", "Turtle", "Gecko", "Fish", "Butterfly", "Shark", "Horse"] },
+    { "name": "At school", "words": ["Pencil", "Backpack", "Teacher", "Lunch box", "Whiteboard", "Bus", "Homework", "Scissors", "Library", "Recess"] },
+    { "name": "Chores", "words": ["Dishes", "Laundry", "Sweeping", "Trash", "Mowing", "Ironing", "Dusting", "Car wash", "Making the bed", "Watering plants"] }
+  ]
+}
