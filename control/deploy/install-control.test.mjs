@@ -50,7 +50,7 @@ describe('the installer, end to end', base, () => {
       if (step === 'update') mac.release('two')
       const before = mac.picture()
       const plan = await works(mac, step, { dry: true })
-      assert.match(plan.text, /Dry run of '\w+'. Nothing was changed/)
+      assert.match(plan.text, /Dry run of '\S+'. Nothing was changed/)
       if (step !== 'verify') assert.match(plan.text, /^\+ /m)
       assert.equal(mac.picture(), before, step + ' --dry-run')
       assert.equal(plan.changes, 0)
@@ -641,6 +641,248 @@ describe('going back', base, () => {
     await works(mac, 'stage')
     await works(mac, 'switch')
     check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+  })
+})
+
+describe('only the control page', base, () => {
+  const tvJob = 'com.shimizu.hafa-tv-home', controlJob = 'com.shimizu.hafa-control'
+  const page = (tv, control) => ({ tv, control, shown: ['a', 'b', 'c'] })
+  const marker = mac => join(mac.install, 'unfinished-page')
+  const pagePrevious = mac => mac.code + '.page-previous'
+
+  // Remembers the running TV service and everything it owns, to show later that nobody touched it.
+  function watchTV(mac) {
+    const job = mac.jobs[tvJob]
+    const files = () => mac.picture().split('\n').filter(line => line.startsWith('/Users/agent') || line.startsWith('/Library/LaunchDaemons/' + tvJob))
+    const before = files()
+    assert.ok(before.length > 10)
+    return note => {
+      assert.equal(mac.jobs[tvJob], job, 'the TV service never restarted ' + note)
+      assert.ok(mac.listening(), 'the TV service listens ' + note)
+      assert.deepEqual(files(), before, "the TV service's files " + note)
+    }
+  }
+  const pageRuns = (mac, version, note = '') => {
+    assert.ok(mac.controlRuns(), 'the page runs ' + note)
+    assert.equal(mac.jobs[controlJob].version, version, 'page version ' + note)
+    assert.equal(mac.jobs[controlJob].mode, 'network', 'mode ' + note)
+    assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), version, 'page files ' + note)
+    assert.ok(!existsSync(marker(mac)), 'nothing unfinished ' + note)
+    assert.deepEqual(mac.problems, [], note)
+  }
+
+  test('updates and goes back while somebody watches, twice, and a dry run changes nothing', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
+    assert.equal(mac.changes, 0)
+    mac.pageRelease('two')
+    mac.app = 'native'
+    mac.settle()
+    const same = watchTV(mac)
+    for (const [step, version, said] of [['update-page', 'two', /new control page answers. The TV service kept running/], ['rollback-page', 'one', /OK/]]) {
+      const before = mac.picture()
+      const plan = await works(mac, step, { dry: true })
+      assert.match(plan.text, /^\+ launchctl bootout system\/com\.shimizu\.hafa-control$/m)
+      assert.doesNotMatch(plan.text, /^\+.*hafa-tv-home/m)
+      assert.equal(plan.changes, 0)
+      assert.equal(mac.picture(), before, step + ' --dry-run')
+      assert.match((await works(mac, step)).text, said)
+      assert.ok(!mac.calls.some(call => call.name === 'launchctl' && call.args[0] !== 'print' && call.args.join().includes(tvJob)))
+      pageRuns(mac, version)
+      same('after ' + step)
+      const after = mac.picture()
+      await works(mac, step)
+      assert.equal(mac.changes, 0, step + ' twice')
+      assert.equal(mac.picture(), after, step + ' twice')
+    }
+  })
+
+  test('refuses when the TV side changed, says what, and changes nothing', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const same = watchTV(mac)
+    const set = (name, text, mode) => { mac.write(join(mac.source, name), text, mode); mac.sweep() }
+    for (const [change, reason] of [
+      [() => set('bin/hafa-tv-home', 'another program', 0o755), /^ {2}the TV program \(hafa-tv-home\)$/m],
+      [() => set('home.html', 'another'), /^ {2}home\.html$/m],
+      [() => set('photos.mjs', "import './home.cjs'\nexport const photos = 2"), /^ {2}photos\.mjs$/m],
+      [() => set('new part.mjs', ''), /^ {2}new part\.mjs$/m],
+      [() => unlinkSync(join(mac.source, 'published-manifest.mjs')), /^ {2}published-manifest\.mjs$/m],
+      [() => set('MacPairing/deploy/' + tvJob + '.plist', 'another job'), /another job file for the TV service \(com\.shimizu\.hafa-tv-home\.plist\)/]
+    ]) {
+      mac.pageRelease('two')
+      change()
+      const { text } = await fails(mac, 'update-page', reason)
+      assert.match(text, /Nothing was changed/)
+      assert.equal((text.match(/^ {2}\S.*$/gm) ?? []).length, /another job/.test(text) ? 0 : 1, 'names only what changed:\n' + text)
+      assert.equal(mac.changes, 0)
+      pageRuns(mac, 'one')
+      same()
+    }
+    // Everything at once is all named, and 'update' does take it.
+    mac.release('two')
+    const { text } = await fails(mac, 'update-page', /the TV program[^]*home\.html/)
+    assert.match(text, /Use 'update'/)
+    await works(mac, 'update')
+    check(mac, page('two', 'two'))
+  })
+
+  test('refuses when the settings the TV service gets are not the ones it has, or cannot be read', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.pageRelease('two')
+    const config = join(mac.lib, 'config.json'), text = readFileSync(config, 'utf8')
+    mac.write(config, JSON.stringify({ ...JSON.parse(text), statusDir: '/elsewhere' }), 0o600)
+    await fails(mac, 'update-page', /^ {2}the statusDir setting in config\.json$/m)
+    mac.write(config, 'not JSON', 0o600)
+    await fails(mac, 'update-page', /Stopped/)
+    assert.equal(mac.changes, 0)
+    mac.write(config, text, 0o600)
+    // The TV service's pages can't be listed: that is never "no change".
+    renameSync(join(mac.lib, 'assets'), join(mac.lib, 'gone'))
+    await fails(mac, 'update-page', /Can't compare this release/)
+    assert.equal(mac.changes, 0)
+    renameSync(join(mac.lib, 'gone'), join(mac.lib, 'assets'))
+    await works(mac, 'update-page')
+    pageRuns(mac, 'two')
+  })
+
+  test('a new page that does not start is taken out again by itself', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const same = watchTV(mac)
+    mac.pageRelease('two', { control: 'crashes' })
+    const { text } = await fails(mac, 'update-page', /control server doesn't answer/)
+    assert.match(text, /TV service wasn't touched[^]*page from before is running again/)
+    assert.doesNotMatch(text, /TV SERVICE IS NOT RUNNING|CONTROL PAGE IS NOT RUNNING/)
+    pageRuns(mac, 'one')
+    same()
+    assert.ok(!existsSync(pagePrevious(mac)))
+    mac.pageRelease('three')
+    await works(mac, 'update-page')
+    pageRuns(mac, 'three')
+    await works(mac, 'rollback-page')
+    pageRuns(mac, 'one')
+    same()
+  })
+
+  test('says what to run when even the old page does not come back', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const same = watchTV(mac)
+    mac.pageRelease('two')
+    const curl = mac.curl
+    mac.curl = () => ({ code: 7 })
+    const { text } = await fails(mac, 'update-page', /CONTROL PAGE IS NOT RUNNING[^]*sudo \S+ rollback-page/)
+    assert.doesNotMatch(text, /running again/)
+    await fails(mac, 'update', /didn't finish\. Run 'rollback-page' first/)
+    mac.curl = curl
+    await works(mac, 'rollback-page')
+    pageRuns(mac, 'one')
+    same()
+  })
+
+  test('keeps both ways back apart: rollback undoes the update, rollback-page only the page', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.release('two')
+    await works(mac, 'update')
+    mac.pageRelease('three')
+    await works(mac, 'update-page')
+    check(mac, page('two', 'three'))
+    await works(mac, 'rollback')
+    check(mac, page('one', 'one'))
+    // The page called two never ran with this TV service, so it can't come back alone.
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
+    check(mac, page('one', 'one'))
+    // An installer from before this step doesn't know the folder and leaves it behind.
+    mac.write(join(pagePrevious(mac), 'home.html'), 'two')
+    mac.sweep()
+    await fails(mac, 'rollback-page', /belongs to another version of the TV service/)
+    assert.equal(mac.changes, 0)
+    mac.release('four')
+    await works(mac, 'update')
+    mac.pageRelease('five')
+    await works(mac, 'update-page')
+    await works(mac, 'rollback-page')
+    check(mac, page('four', 'four'))
+    mac.release('five')
+    await fails(mac, 'update-page', /home\.html/)
+    await works(mac, 'update')
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
+    check(mac, page('five', 'five'))
+  })
+
+  test('waits for its turn: not before the first switch, nor after a step that was cut off', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    await fails(mac, 'update-page', /Run 'switch' before the first update/)
+    await mac.setup('switch', 'network')
+    mac.release('two', { control: 'crashes' })
+    await fails(mac, 'update', /control server doesn't answer/)
+    for (const step of ['update-page', 'rollback-page']) {
+      await fails(mac, step, /didn't finish/)
+      assert.equal(mac.changes, 0)
+    }
+    await works(mac, 'rollback')
+    check(mac, page('one', 'one'))
+  })
+
+  for (const how of ['fail', 'SIGTERM']) test(`any ${how} leaves a whole page running and the TV service alone`, async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.pageRelease('two')
+    const saved = mac.save()
+    t.after(saved.remove)
+    let stopAt = 1, back = 0
+    for (; ; stopAt++) {
+      const same = watchTV(mac)
+      const { code, text, changes } = await mac.run('update-page', { stopAt, how })
+      if (changes < stopAt) break
+      const note = `(${how} at change ${stopAt})\n${text}`
+      if (code !== 0) back++
+      pageRuns(mac, code === 0 ? 'two' : 'one', note)
+      same(note)
+      saved.restore()
+    }
+    assert.ok(back > 8 && stopAt < 60, `${back} of ${stopAt}`)
+  })
+
+  // The same as for the steps below: stopped dead at every change, then a restart of the Mac.
+  for (const step of ['update-page', 'rollback-page']) test(`killed at any point of ${step}`, async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.release('two')
+    await mac.setup('update')
+    mac.pageRelease('three')
+    if (step === 'rollback-page') await mac.setup('update-page')
+    const start = mac.save()
+    t.after(start.remove)
+    let stopAt = 1, gaps = 0
+    for (; ; stopAt++) {
+      const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+      if (code === 0) break
+      const note = `(killed at change ${stopAt} of ${step})`
+      mac.reboot()
+      // Between the two renames there's no page. Otherwise it's one whole version or the other.
+      if (existsSync(mac.code)) {
+        const version = readFileSync(join(mac.code, 'control/public/index.html'), 'utf8')
+        assert.ok(['two', 'three'].includes(version), note)
+        assert.equal(mac.jobs[controlJob].version, version, note)
+      } else gaps++
+      const killed = mac.save()
+      for (const [steps, tv, control] of [[[step], 'two', step === 'update-page' ? 'three' : 'two'],
+        [['update-page', 'rollback-page'], 'two', 'two'], [['rollback-page'], 'two', 'two'], [['rollback'], 'one', 'one']]) {
+        for (const next of steps) await works(mac, next)
+        check(mac, page(tv, control), `after ${steps.join(' and ')} ${note}`)
+        assert.ok(!existsSync(marker(mac)), note)
+        killed.restore()
+      }
+      killed.remove()
+      start.restore()
+    }
+    assert.ok(stopAt > 6 && gaps >= 1 && gaps <= 2, `${stopAt} points, ${gaps} without a page`)
   })
 })
 
