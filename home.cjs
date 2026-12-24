@@ -459,9 +459,10 @@
       },
       // The page lost its connection for good. No key follows.
       hold: function () {
-        if (stopped) return
-        if (!alive() || !keepFor || (!held && !hold())) { stop(); return }
+        if (stopped) return false
+        if (!alive() || !keepFor || (!held && !hold())) { stop(); return false }
         armLease()
+        return true
       },
       end: stop
     }
