@@ -177,6 +177,23 @@ test('the TV names who is being waited for, and says when there is an extra roun
   assert.ok(table.tv().level && says('They share it!') && says('Level! One extra round.'))
 })
 
+test('without motion the explaining is one picture, and it is painted again when the drawings come', async () => {
+  const table = await startTable({ folder: new URL('.', import.meta.url), players: 2 })
+  const pictures = []
+  const art = () => { const img = { complete: false, naturalWidth: 0 }; pictures.push(img); return img }
+  const { page, panel } = await openTV({ reducedMotion: true, art })
+  panel.update(view(table))
+  assert.equal(page.frames.length, 0, 'nothing moves')
+  const [demo] = page.root.querySelectorAll('.sumo-demo')
+  demo.onStage = true
+  page.drawn = {}
+  for (const img of pictures) {
+    Object.assign(img, { complete: true, naturalWidth: 256 })
+    img.onload()
+  }
+  assert.ok(page.drawn.drawImage >= 2, 'both crabs again')
+})
+
 test('the phone: its crab, the words for each state, and the button that fills up again', async t => {
   const page = makePage()
   const { window } = page

@@ -151,7 +151,7 @@
   var POSES = ['idle', 'dash', 'dizzy']
 
   var ctx, still, view, g, ground, art, faces, avatars, sprites, spritesKey, names, plusOne, hint, waveSprite
-  var stage, cover, coverKey, shoutEl, demo
+  var stage, cover, coverKey, shoutEl, demo, standing
   var island, clock, playedAt, effects, falls, hops, offNow, winners, pushes, hinted, tags, groundKey
 
   function mount(to, tools) {
@@ -171,6 +171,7 @@
     coverKey = null
     shoutEl = null
     demo = null
+    standing = null
     view = null
     island = 170
     hinted = {} // By player: everyone reads about the waves once.
@@ -205,6 +206,7 @@
     makeSprites()
     var places = cover.querySelectorAll('.sumo-crab')
     for (var i = 0; i < places.length; i++) drawPortrait(places[i], Number(places[i].getAttribute('data-crab')))
+    if (standing) standing() // Without motion the explaining is one picture, and nothing else paints it again.
   }
 
   function ready(img) {
@@ -420,6 +422,7 @@
   function closeCover() {
     if (demo) cancelAnimationFrame(demo)
     demo = null
+    standing = null
     cover.hidden = true
     cover.textContent = ''
     coverKey = null
@@ -457,7 +460,7 @@
   }
 
   function newRow() {
-    return ctx.el('div', 'sumo-row' + (view.crabs.length > 6 ? ' is-many' : ''))
+    return ctx.el('div', 'sumo-row' + (view.crabs.length > 6 ? ' is-many' : view.crabs.length < 5 ? ' is-few' : ''))
   }
 
   function everyone(includes) {
@@ -568,7 +571,7 @@
       paint((at - began) / 1000 % 3.4)
       demo = requestAnimationFrame(run)
     }
-    if (still) paint(1.75)
+    if (still) (standing = function () { paint(1.75) })()
     else run(began)
   }
 
@@ -645,7 +648,7 @@
       ctx.sound('gold')
     } else if (before && before[0] === 0) {
       playedAt = performance.now()
-      shout('Bump!', 'is-word is-short')
+      shout('Bump!', 'is-word is-short is-high is-go')
       ctx.sound('go')
     } else if (before && next[3] && !before[3]) {
       shout('The tide is coming in!', 'is-word is-short is-high')
@@ -763,7 +766,7 @@
     if (clock[0] === 0 || now - playedAt < NAMES_MS) tags.push(i, x, y)
   }
 
-  // On top of everything, outside the island, and never two in one place.
+  // On top of everything and outside the island. Of two in one place, one is enough.
   function drawHints(crabs, now) {
     var lines = []
     for (var i = 0; i < view.crabs.length; i++) {
@@ -772,9 +775,10 @@
       if (!hinted[id]) hinted[id] = falls[i]
       if (hinted[id] !== falls[i] || now - falls[i] > HINT_MS || crabs[i * FIELDS + 3] & GONE) continue
       var x = Math.max(156, Math.min(564, crabs[i * FIELDS] - 120))
-      var down = crabs[i * FIELDS + 1] > Y
-      var y = down ? Math.min(500, crabs[i * FIELDS + 1] + 28) : Math.max(4, crabs[i * FIELDS + 1] - 96)
-      for (var n = 0; n < lines.length; n++) if (Math.abs(lines[n][0] - x) < 240 && Math.abs(lines[n][1] - y) < 34) y = lines[n][1] + (down ? -34 : 34)
+      var y = crabs[i * FIELDS + 1] > Y ? Math.min(500, crabs[i * FIELDS + 1] + 28) : Math.max(4, crabs[i * FIELDS + 1] - 96)
+      var free = true
+      for (var n = 0; n < lines.length; n++) if (Math.abs(lines[n][0] - x) < 220 && Math.abs(lines[n][1] - y) < 60) free = false
+      if (!free) continue
       lines.push([x, y])
       g.drawImage(hint, x, y)
     }

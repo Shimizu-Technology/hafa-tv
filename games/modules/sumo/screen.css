@@ -43,6 +43,10 @@
   font-size: 7.6vh;
 }
 
+.game-sumo .sumo-shout.is-go {
+  font-size: 11vh;
+}
+
 @keyframes sumo-pop {
   0% { opacity: 0; transform: scale(1.4); }
   100% { opacity: 1; transform: scale(1); }
@@ -167,6 +171,22 @@
   line-height: 5vh;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+.game-sumo .is-count .is-few .sumo-who .sumo-crab {
+  width: 9vw;
+  height: 9vw;
+}
+
+.game-sumo .is-few .sumo-name {
+  font-size: 2vw;
+}
+
+.game-sumo .is-few .sumo-points,
+.game-sumo .is-few .sumo-total {
+  height: 6vh;
+  font-size: 3.2vw;
+  line-height: 6vh;
 }
 
 .game-sumo .sumo-next {
