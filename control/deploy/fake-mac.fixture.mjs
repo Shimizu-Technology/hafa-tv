@@ -22,6 +22,7 @@ const tvJob = 'com.shimizu.hafa-tv-home'
 const controlJob = 'com.shimizu.hafa-control'
 const fileCommands = ['cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'chmod', 'tar', 'tee', 'find', 'test', 'ls']
 const fakeCommands = ['sudo', 'stat', 'chown', 'dscl', 'dseditgroup', 'launchctl', 'lsof', 'pgrep', 'sleep', 'curl', 'ipconfig', 'plutil']
+const lookingCommands = ['find', 'test', 'ls', 'stat', 'dscl', 'pgrep', 'lsof', 'ipconfig', 'plutil', 'curl', 'node'] // Without targets, they change nothing.
 const systemCommand = name => ['/usr/bin/', '/bin/', '/usr/sbin/', '/sbin/'].map(dir => dir + name).find(existsSync)
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const photoId = bytes => sha(bytes).slice(0, 32)
@@ -241,22 +242,32 @@ export class FakeMac {
   }
 
   // Whoever made a new file owns it. New files take their folder's group, as on macOS.
+  // This looks at every file, so it happens after a command that changes something, not after each one.
   sweep(uid) {
     const before = this.owners
     this.owners = new Map() // Linux reuses the numbers of deleted files.
-    this.walk(this.root, path => {
+    const agents = this.path('Users/agent')
+    const controls = [this.path('Library/Application Support/HafaControl'), this.path('Library/Application Support/HafaControl-staging'),
+      join(this.shared ?? '/none', 'published')]
+    const visit = (path, isFolder, folderGid) => {
       const key = this.key(path)
-      if (before.has(key)) return this.owners.set(key, before.get(key))
-      const inside = folder => path === folder || path.startsWith(folder + '/')
-      const place = inside(this.path('Users/agent')) ? 501 :
-        inside(this.path('Library/Application Support/HafaControl')) ||
-        inside(this.path('Library/Application Support/HafaControl-staging')) || inside(join(this.shared ?? '/none', 'published')) ? 360 : 0
-      const parent = path === this.root ? null : this.owners.get(this.key(dirname(path)))
-      this.owners.set(key, { uid: uid ?? place, gid: inside(this.path('Users/agent')) ? 20 : parent?.gid ?? 0 })
-    })
+      let owner = before.get(key)
+      if (!owner) {
+        const inside = folder => path === folder || path.startsWith(folder + '/')
+        const place = inside(agents) ? 501 : controls.some(inside) ? 360 : 0
+        owner = { uid: uid ?? place, gid: inside(agents) ? 20 : folderGid }
+      }
+      this.owners.set(key, owner)
+      if (isFolder) for (const entry of readdirSync(path, { withFileTypes: true })) visit(path + '/' + entry.name, entry.isDirectory(), owner.gid)
+    }
+    visit(this.root, true, 0)
   }
 
-  owner(path) { return this.owners.get(this.key(path)) }
+  owner(path) {
+    const key = this.key(path)
+    if (!this.owners.has(key)) this.sweep() // Made since the last look, by something other than a command.
+    return this.owners.get(key)
+  }
 
   groups(user) {
     const { PrimaryGroupID: primary, GeneratedUID: id } = this.records['/Users/' + user] ?? {}
@@ -325,9 +336,10 @@ export class FakeMac {
       this.sweep(ids[user])
       return this.finished()
     }
-    this.sweep()
-    if (user !== 'root' && !this.records['/Users/' + user]) return { code: 1, stream: 'err', text: 'sudo: unknown user\n' }
     const targets = this.targets(name, args)
+    const looks = !targets.length && lookingCommands.includes(name)
+    if (!looks) this.sweep()
+    if (user !== 'root' && !this.records['/Users/' + user]) return { code: 1, stream: 'err', text: 'sudo: unknown user\n' }
     this.calls.push({ user, name, args })
     if (targets.length) {
       this.changes++
@@ -349,7 +361,7 @@ export class FakeMac {
     if (name === 'test') return { code: this.test(user, args) ? 0 : 1 }
     if (fileCommands.includes(name)) return { real: systemCommand(name) }
     const reply = this[name === 'hafa-tv-home' ? 'tvProgram' : name](args, user, self)
-    this.sweep()
+    if (!looks) this.sweep()
     return targets.length ? this.finished(reply) : reply
   }
 

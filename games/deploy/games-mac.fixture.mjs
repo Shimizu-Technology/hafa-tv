@@ -2,7 +2,7 @@
 // and the game service's account, folders, launchd job and ports added.
 import { spawn } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FakeMac, guid, ids, sharedGid } from '../../control/deploy/fake-mac.fixture.mjs'
 
@@ -16,6 +16,19 @@ export const host = 'games.example.test'
 const address = '192.0.2.10'
 ids._hafagames = 370
 ids._www = 70
+
+// The modules that the game server imports, and what those import, and so on. A game adds its own when it's loaded.
+const imported = new Set()
+const follow = file => {
+  if (imported.has(file)) return
+  imported.add(file)
+  for (const [, next] of readFileSync(file, 'utf8').matchAll(/(?:from|import)[ (]*['"](\.\.?\/[^'"]+)['"]/g)) follow(join(dirname(file), next))
+}
+follow(join(repo, 'games/server.mjs'))
+const onlyForGames = path => {
+  const name = relative(repo, path)
+  return /^games\/(look|try|samples|recorded|words|modules\/[^/.]+)$/.test(name) || (/^games\/[^/]+\.mjs$/.test(name) && !imported.has(path))
+}
 
 export class GamesMac extends FakeMac {
   static async create(t) {
@@ -83,13 +96,18 @@ export class GamesMac extends FakeMac {
   // A root-owned copy of the real game server. The last line says which version it is
   // and what the pretend launchd sees it do: works, crashes, or stays silent.
   // With control=true, configFromEnv reads HAFA_GAMES_CONTROL (the newer game server).
-  release(version, { games = 'works', control = true } = {}) {
+  // Without `whole`, the repo's own games stay behind, and what only they or a tool use. They're many files,
+  // and one test installs all of them.
+  release(version, { games = 'works', control = true, whole = false } = {}) {
     super.release(version)
     const dir = this.source
     for (const name of readdirSync(repo)) {
       if (/^[a-z-]+\.mjs$/.test(name)) this.write(join(dir, name), readFileSync(join(repo, name)))
     }
-    cpSync(join(repo, 'games'), join(dir, 'games'), { recursive: true, filter: path => !/\.test\.mjs$/.test(path) })
+    cpSync(join(repo, 'games'), join(dir, 'games'), {
+      recursive: true,
+      filter: path => !/\.test\.mjs$/.test(path) && (whole || !onlyForGames(path))
+    })
     this.walk(join(dir, 'games'), path => chmodSync(path, lstatSync(path).isDirectory() ? 0o755 : 0o644))
     this.write(join(dir, 'games/room.test.mjs'), 'never installed')
     let server = readFileSync(join(repo, 'games/server.mjs'), 'utf8')

@@ -473,8 +473,11 @@ describe('folders and access', base, () => {
 })
 
 describe('versions', base, () => {
+  // This is the one with everything in the repo's games/ folder. If it stops at a file here, the server
+  // should read that file when it starts, or it belongs in left_out in install-games.sh.
   test('installs what the server imports, and nothing else', async t => {
     const mac = await installed(t, 'account', 'folders')
+    mac.release('one', { whole: true })
     // Parts added later, without a change to the installer.
     const edit = (name, text) => mac.edit(name, old => old + text)
     edit('games/room.mjs', "\nexport * from './later-part.mjs'\n")
@@ -483,11 +486,11 @@ describe('versions', base, () => {
     edit('games/content.mjs', "\nexport const DEFAULT_SOUND_DIR = path.join(MODULE_DIR, 'sounds')\nfor (const name of fs.readdirSync(DEFAULT_SOUND_DIR)) fs.readFileSync(path.join(DEFAULT_SOUND_DIR, name))\n")
     mac.write(join(mac.source, 'games/sounds/tick.wav'), 'tick')
     mac.sweep()
-    await works(mac, 'code')
+    await does(mac, 'code', 'start', 'verify')
     const files = []
     mac.walk(mac.gamesCode, path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 1)))
     const inside = folder => files.filter(name => name.startsWith(folder + '/')).map(name => name.slice(folder.length + 1)).sort()
-    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs'])
+    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs', 'worked'])
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
       assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
     }
