@@ -73,8 +73,11 @@ const pick = (items, random) => shuffle(items, random)[0]
 const left = state => state.who.filter(id => !state.gone.includes(id))
 const hereOf = (state, seats) => left(state).filter(id => seats.some(seat => seat.id === id && !seat.away))
 
-export function start({ seats, options, now, random }) {
-  const deck = shuffle(GROUPS, random)
+export function start({ seats, options, used, now, random }) {
+  // First the groups nobody has seen this evening. With too few left, those from longest ago.
+  const fresh = shuffle(GROUPS.filter(({ name }) => !used.includes(name)), random)
+  const before = used.flatMap(id => GROUPS.filter(({ name }) => name === id))
+  const deck = [...fresh, ...before]
     .slice(0, ROUNDS[options?.words] ?? ROUNDS.three)
     .map(({ name, words }) => ({ group: name, words: shuffle(words.map(big), random), word: big(pick(words, random)) }))
   const state = { deck, n: 0, talkMs: TALK[options?.talk] ?? TALK.normal, been: [], score: {}, escapes: {}, who: [], gone: [] }
@@ -111,7 +114,7 @@ function deal(state, seats, now, random) {
     accused: null,
     named: null,
   })
-  return { state: next, window: true }
+  return { state: next, window: true, used: [state.deck[state.n].group] }
 }
 
 const speaker = state => state.order[state.turn % state.order.length]

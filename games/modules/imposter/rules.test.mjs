@@ -420,6 +420,33 @@ test('a word the grandparents have not checked never reaches a game', async () =
   }
 })
 
+test('no group comes twice in an evening until all of them have been shown, and only shown ones count', async () => {
+  const t = await table({ players: 3, words: 'five' })
+  const seen = []
+  const finish = () => {
+    while (t.view().stage === 'playing') {
+      if (t.at().stage === 'look') t.act('p1', 'look') // a room nobody touches closes itself
+      t.waitForDeadline()
+    }
+  }
+  for (let game = 0; game < Math.floor(GROUPS.length / 5); game++) {
+    seen.push(...t.at().deck.map(({ group }) => group))
+    finish()
+    t.again()
+  }
+  assert.equal(new Set(seen).size, seen.length)
+  // Then the ones from longest ago, after any that nobody has seen.
+  const rest = GROUPS.length - seen.length
+  assert.deepEqual(t.at().deck.map(({ group }) => group).slice(rest), seen.slice(0, 5 - rest))
+
+  // A game that ends in its first word has used one group, not five.
+  const u = await table({ players: 3, words: 'five' })
+  const { deck } = u.at()
+  u.leave('p3')
+  assert.equal(u.view().stage, 'results')
+  assert.deepEqual(u.room.getState().used.imposter.ids, [deck[0].group])
+})
+
 test('a group can be short: a place past its end is refused, every place in it counts', async () => {
   const most = Math.max(...GROUPS.map(({ words }) => words.length))
   for (const size of [5, 7, 9, 10]) {
