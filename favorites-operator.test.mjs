@@ -330,6 +330,15 @@ test('unattended launcher stays usable past the supervised deadline only with fr
   }
   f.advance(9000)
   assert.equal(f.last().state, 'pageEnded')
+  page.advance(0)
+  assert.equal(page.label, 'Reconnecting…')
+  assert.doesNotMatch(page.status, /Press Home/)
+  // Only this service opens a lost page again. In a supervised test nobody would.
+  assert.match(String((await f.http('/', { method: 'GET' })).data), /data-comes-back="true"/)
+  const supervised = await fixture(t)
+  await supervised.started()
+  assert.doesNotMatch(String((await supervised.http('/', { method: 'GET' })).data), /comes-back/)
+  await supervised.send('stop')
   assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
   await f.send('stop')
   await until(() => f.exit !== null)

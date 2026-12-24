@@ -316,7 +316,7 @@ import HafaTVOperator
 
     // Without publishedDir: legacy environment unchanged, photosDir verified, user/group lookup not required.
     let legacy = try Configuration(try makeSettings(), assets: assets, resolveUser: { _ in nil }, resolveGroup: { _ in nil })
-    let legacyHost = try legacy.host(for: "10.0.0.20", target: target)
+    let legacyHost = try legacy.host(for: "10.0.0.20", target: target, local: "10.0.0.10")
     #expect(legacyHost.environment["PHOTOS"] == photos.path)
     #expect(legacyHost.environment["PUBLISHED_PHOTOS"] == nil)
     #expect(legacyHost.environment["PUBLISHED_UID"] == nil)
@@ -343,7 +343,7 @@ import HafaTVOperator
         resolveUser: { $0 == ownerName ? uid : nil },
         resolveGroup: { $0 == groupName ? gid : nil }
     )
-    let liveHost = try live.host(for: "10.0.0.20", target: target)
+    let liveHost = try live.host(for: "10.0.0.20", target: target, local: "10.0.0.10")
     #expect(liveHost.environment["PHOTOS"] == nil)
     #expect(liveHost.environment["PUBLISHED_PHOTOS"] == published.path)
     #expect(liveHost.environment["PUBLISHED_UID"] == String(uid))

@@ -19,6 +19,9 @@ func diagnostic(_ error: Error) -> String {
     case HomeError.apps: "Check Apps.json, TV binding and firmware."
     case HomeError.recordHome: "Need a distinct recorded Vizio Home app on SmartCast."
     case HomeError.journalBlocked: "Journal belongs to another TV or is unreadable. Stop the daemon and review the private recovery journal."
+    case HomeError.interfaceReview: "Set frontendInterface in the Jellyfin review to the name in localInterface, instead of frontendAddress."
+    case HomeError.interfaceDown: "The interface in localInterface has no single private IPv4 address."
+    case HomeError.addressChanged: "This Mac's address changed. Starting again on the new one."
     case HomeError.child: "Host unavailable. Check TLS, Jellyfin review, connectivity and journal."
     case HomeError.offline, PairingFailure.unavailable: "TV unavailable."
     case PairingFailure.busy: "Another operation owns this state."
@@ -53,7 +56,9 @@ struct Home {
             if command == .run { try redirectLog(settings.stateDir) }
             let config = try Configuration(settings, assets: root.appendingPathComponent("assets"))
             switch command {
-            case .validate: try config.validate(); print("Configuration valid.")
+            case .validate:
+                if let warning = try config.validate() { FileHandle.standardError.write(Data((warning + "\n").utf8)) }
+                print("Configuration valid.")
             case .pause(let minutes): try config.pause(minutes); print("Takeover paused for \(minutes) minutes.")
             case .resume: try config.state.remove("Pause.json"); print("Pause cleared.")
             case .status:
@@ -62,7 +67,8 @@ struct Home {
                 try status.printStatus(
                     paired: config.store.paired,
                     paused: config.paused(),
-                    phoneActionsIgnored: config.phoneActionsIgnored
+                    phoneActionsIgnored: config.phoneActionsIgnored,
+                    remoteKeysIgnored: config.remoteKeysIgnored
                 )
             default:
                 let owner = try config.state.lock()

@@ -27,6 +27,8 @@ No values are bundled. The playback review must have exactly these fields.
 - `launcherHost`, `frontendAddress` and `serverAddress` are the reviewed
   values of `NAME`, `LOCAL` and `JELLYFIN`. Changing any of them requires
   a new review. The operator checks the network and browser in person.
+  Only the unattended service on the mini also takes `frontendInterface` in
+  place of `frontendAddress` (see the README). The commands here do not.
 - `approvedVersion` is the string `10.11.6`. The child checks the public server
   version and Quick Connect availability before offering any opening.
 - `provenanceVerified` and `licenseCompatible` cover the installed web files,

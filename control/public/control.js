@@ -143,11 +143,11 @@ function placeTrying() {
 }
 
 // An error without a status means no answer came, so a change may or may not have happened.
-async function ask(path, options) {
+async function ask(path, options, patience = 10_000) {
   const request = ++asked
   let reply, value
   try {
-    reply = await fetch(path, { ...options, signal: AbortSignal.timeout(10_000) })
+    reply = await fetch(path, { ...options, signal: AbortSignal.timeout(patience) })
     value = reply.status === 204 ? {} : await reply.json()
     if (reply.status === 408) throw Error('request-timeout')
   } catch (error) {
@@ -208,6 +208,14 @@ async function api(path, data, number = changeNumber()) {
     }
   }
 }
+
+// For a key of the TV's remote: one request, and never again when its answer gets lost. The number still goes
+// along, because a browser may repeat a request by itself when an old connection turns out to be gone.
+const sendOnce = (path, data) => ask(path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'Hafa-Change': changeNumber() },
+  body: JSON.stringify(data)
+}, 8_000)
 
 // Every answer says what this device may do now. When an owner changes that, the open page
 // follows: it keeps what was typed, shows only what's allowed, and says once what changed.
@@ -2738,7 +2746,7 @@ async function load(message) {
         if (!can(viewer, 'tv-apps')) showBlocked('TV', 'tv')
         else {
           tvView = tvScreen({
-            main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
+            main, node, box, panel, button, api, sendOnce, notify, enterScreen, readDraft, saveDraft,
             viewer, openModal, closeModal, setDialogBusy, untilBack,
             onAccessLost: accessLost
           })
@@ -2954,7 +2962,9 @@ document.addEventListener('click', event => {
     return
   }
   const near = Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40
-  const repeatBlocked = !sameControl(current, lastTap) || control.dataset?.singleTap !== undefined
+  // Two keys of the remote are never swapped under a finger, so quick taps on both count.
+  const steady = control.dataset?.steady !== undefined && lastTap.control?.dataset?.steady !== undefined
+  const repeatBlocked = (!sameControl(current, lastTap) && !steady) || control.dataset?.singleTap !== undefined
   if (near && repeatBlocked && (time - lastTap.time < 700 || time - lastTap.recent < 400)) {
     lastTap.recent = time
     event.preventDefault()

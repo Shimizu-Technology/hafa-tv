@@ -268,6 +268,16 @@ depends on [their switches](#who-may-do-what). If the socket is absent or the TV
 that the TV service isn't answering while home screen messages and slideshow
 speed keep working.
 
+When the TV service lists `remoteKeys` (see the main README), a device with
+**Control the TV** also gets the TV's own remote: power, volume, mute, Home, Back,
+arrows, OK and input. Only the listed keys show, and while the TV is off only
+**Turn on the TV**. Holding a volume key repeats it, and each step waits for the
+answer to the one before. A key is never sent again by itself. If an answer gets
+lost, the page says so and leaves the next press to the person. One device may
+send 300 keys a minute. Key presses aren't in the event log.
+It works the same away from home. When the icons on Hafa TV have faded, the first key
+only brings them back, as with the TV's remote.
+
 ## Games
 
 Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`

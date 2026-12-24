@@ -384,6 +384,52 @@ main:has(.photo-select-bar:not([hidden])) .photo-message { bottom: calc(190px + 
 .tv-pause-section { padding-top: 12px; border-top: 1px solid var(--line); gap: 10px; }
 .tv-resume-slot { min-height: 46px; }
 .tv-pause-error { min-height: 1.5em; }
+.remote { gap: 14px; }
+.remote-key {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 60px;
+  padding-inline: 6px; border-radius: 14px; background: var(--wash); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  transition: transform .1s ease-out, background-color .1s ease-out;
+}
+.remote-key.primary { background: var(--accent); }
+.remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.96); background: var(--line); }
+.remote-key.primary:active:not([aria-disabled="true"]) { background: var(--accent); }
+.remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+.remote-icon { width: 26px; height: 26px; flex: none; }
+.remote-label { overflow-wrap: break-word; min-width: 0; }
+.remote-top, .remote-steps, .remote-sound {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px;
+}
+.remote-top .remote-key { min-height: 50px; background: transparent; }
+.remote-power-off { color: var(--danger); }
+.remote-power-on { width: 100%; min-height: 72px; font-size: 1.1rem; }
+.remote-keys, .remote-side { display: grid; gap: 14px; }
+.remote-pad {
+  display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 72px 80px 72px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; max-width: 360px; margin-inline: auto;
+}
+.remote-pad-up { grid-area: up; }
+.remote-pad-left { grid-area: left; }
+.remote-pad-ok { grid-area: ok; border-color: var(--accent); font-size: 1.15rem; }
+.remote-pad-right { grid-area: right; }
+.remote-pad-down { grid-area: down; }
+.remote-sound .remote-key { flex-direction: column; gap: 2px; min-height: 76px; }
+.remote-sound .remote-label { font-size: .9rem; }
+.remote-feedback {
+  display: grid; align-content: center; min-height: 2.8em; font-weight: 600; line-height: 1.4; text-align: center; color: var(--ink);
+}
+@media (max-height: 640px) { /* The arrows and the volume fit on a small phone together. */
+  .remote-pad { grid-template-rows: 60px 64px 60px; }
+  .remote-sound .remote-key { min-height: 64px; }
+}
+@media (min-width: 640px) {
+  .remote-keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 14px 28px; }
+  .remote-feedback { grid-column: 1 / -1; grid-row: 2; min-height: 1.4em; }
+  .remote-keys:has(> [hidden]) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .remote-key { transition: none; }
+  .remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: none; }
+}
 .tv-question-on-now { color: var(--ink); font-weight: 600; }
 .tv-question-expired { min-height: 1.5em; }
 @media (max-width: 520px) {

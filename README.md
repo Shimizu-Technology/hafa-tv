@@ -28,7 +28,7 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of seven favorites. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
-After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
+After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
 
 Household photos can fill the background. Add them on the Mac:
 
@@ -296,6 +296,36 @@ account and group names):
   "statusDir": "/path/to/shared/status"
 ```
 
+Optional keys for the control page's TV screen. List only what this TV does:
+
+```json
+  "phoneActions": ["return", "YouTube", "Netflix"],
+  "remoteKeys": ["powerOn", "powerOff", "volumeUp", "volumeDown", "mute", "home", "back",
+                 "up", "down", "left", "right", "ok", "input"]
+```
+
+- `remoteKeys` puts a remote on that screen for whoever may control the TV. Each
+  key is sent once over the paired connection. Try every key on your own TV and
+  leave out the ones it doesn't take. Without the setting there is no remote.
+  One wrong or repeated name turns the whole list off, and the status then says
+  `remoteKeys=ignored`. Update the control page before you add the setting, since
+  an older control page doesn't know it and shows the TV service as not answering.
+- The TV hands these keys to whatever is on, as from its own remote. When the icons
+  on Hafa TV have faded, the first key only brings them back and the next one works.
+- After `powerOn` from the page a pause ends. If the TV comes on with Vizio Home
+  or with Hafa TV's own page from before, Hafa TV opens. Another input or an app
+  may be somebody's choice, so it stays. Home on the remote brings Hafa TV then.
+- A Mac with both a cable and Wi-Fi can use one of them by name. Replace
+  `localAddress` with `"localInterface": "en1"`, and `frontendAddress` in the
+  review file with `"frontendInterface": "en1"`. Both must have the same name.
+  The host then listens on that interface's private IPv4 address and also calls
+  the TV over that interface, never over another one. When the address changes
+  it starts again on the new one, and while the interface has no address it
+  waits. Set the keeper's `HAFA_TV_IFACE` to the same name, so the DNS name
+  follows too. A fixed `localAddress` with `frontendAddress` keeps working as
+  before and leaves the choice of interface to macOS. Two things are not tied to
+  the interface: name lookups, and the calls that the Node child makes to the
+  Jellyfin server. macOS picks the way for those.
 - The separate keeper handles DNS and certificate issuance. Point the name at
   the mini on the LAN. Provide an agent-owned full chain and matching private
   key, both regular files with mode 0600. Every 30 seconds the listener checks
@@ -321,7 +351,8 @@ account and group names):
 - Run `MacPairing/deploy/install-mini.sh` as `agent`. It builds the release
   product, installs the binary and a fixed asset list, validates the config and
   prints the administrator commands. It never invokes sudo. Check again with
-  `"$home" validate`. Validation reads only local files.
+  `"$home" validate`. Validation reads only local files. If the interface in
+  `localInterface` has no address at that moment, it warns and checks the rest.
 
 ### Optional published photo set
 
@@ -450,7 +481,7 @@ Status treats stale TV observations as offline, keeps showing
 `reconnecting` during a long discovery attempt, and shows `storageBlocked`
 while turn state cannot be saved. Pause defaults to 15 minutes
 and accepts 1–1440.
-The end time survives a restart. Pause affects automatic launches only.
+The end time survives a restart. Pause affects automatic launches and page recovery only.
 
 The watcher polls every 750 ms while awake. A second Home sample 500 ms
 later confirms the visit. On wake it can skip that delay once SmartCast shows
@@ -466,7 +497,25 @@ Reconnect delays stop increasing at six seconds. Bonjour can find a moved TV
 by its stable identity. A stuck Home gets at most
 three sent attempts with increasing delays (15 seconds, then 60 seconds); a
 refused check waits 5 seconds without spending an attempt. Leave Home for
-another input and return to retry. A changed TV certificate or rejected credential stops control and
+another input and return to retry.
+
+The page on the TV can't sign in twice, so a lost page is opened again without
+the remote. The child gives a page up after 9 seconds of silence. After 15 more
+the daemon takes a turn, looks at the TV once more, opens the recorded Home and
+lets the normal return follow. It does this only while the TV shows the
+launcher's address and that page is ours: `Turn.json` records when a tile may
+have opened Jellyfin, which can keep the same address, and nothing is sent then.
+A pause, a turn or choice under way, a question open on a phone, any other
+screen and an unreachable TV hold it back. Repeats wait 30, 60, 120 and then
+300 seconds. Five steady minutes, or switching the TV off, start the waits over.
+After a restart or update the same check brings Hafa TV back if it was on.
+Meanwhile the page says "Reconnecting…" and keeps the photos it already has. A
+photo hidden just before can therefore stay up to three minutes after the
+connection was lost, instead of eight seconds. A page that the Mac answers and
+refuses drops its photos at once. After three minutes the page drops its photos
+and asks for Home.
+
+A changed TV certificate or rejected credential stops control and
 logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file
 aside securely and pair again. Record Home and the apps again if their binding
 changed. Never override the pin. The mini's exclusive process lock releases

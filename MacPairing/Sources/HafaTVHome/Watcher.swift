@@ -62,6 +62,10 @@ struct Watcher {
         waking = true
     }
 
+    /// The service itself reopened Vizio Home because our page was gone.
+    /// Hafa TV follows at once, like after power-on.
+    mutating func noteRecoveryHomeSent() { waking = true }
+
     mutating func noteAutomaticLaunchStarted() {
         waking = false
         since = nil

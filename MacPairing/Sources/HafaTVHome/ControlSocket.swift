@@ -248,6 +248,14 @@ final class ControlSocket: @unchecked Sendable {
             guard Set(fields.keys) == ["command"] else { return nil }
             return .resume
 
+        case "key":
+            guard Set(fields.keys) == ["command", "key"],
+                  let rawKey = fields["key"] as? String,
+                  let key = RemoteKey(rawValue: rawKey) else {
+                return nil
+            }
+            return .key(key)
+
         default:
             return nil
         }

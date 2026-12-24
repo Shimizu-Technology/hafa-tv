@@ -218,7 +218,7 @@ struct ControlSocketTests {
         try Data(review.utf8).write(to: reviewFile)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reviewFile.path)
 
-        func makeSettings(phoneActions: Any? = nil, shared: Bool = false) throws -> Settings {
+        func makeSettings(phoneActions: Any? = nil, remoteKeys: Any? = nil, shared: Bool = false) throws -> Settings {
             var dict: [String: Any] = [
                 "hostname": "launcher.example.test",
                 "localAddress": "10.0.0.10",
@@ -236,6 +236,7 @@ struct ControlSocketTests {
                 dict["statusDir"] = status.path
             }
             if let phoneActions { dict["phoneActions"] = phoneActions }
+            if let remoteKeys { dict["remoteKeys"] = remoteKeys }
             let data = try JSONSerialization.data(withJSONObject: dict)
             return try JSONDecoder().decode(Settings.self, from: data)
         }
@@ -299,10 +300,25 @@ struct ControlSocketTests {
         #expect(nullCfg.phoneActions.isEmpty)
         #expect(nullCfg.phoneActionsIgnored == false)
 
+        // The remote's keys follow the same rules, on their own.
+        func keys(_ value: Any?) throws -> Configuration {
+            try Configuration(try makeSettings(phoneActions: ["return"], remoteKeys: value), assets: assets,
+                              resolveUser: { _ in nil }, resolveGroup: { _ in nil })
+        }
+        let all = RemoteKey.allCases.map(\.rawValue)
+        #expect(try keys(all).remoteKeys.map(\.rawValue) == all && !keys(all).remoteKeysIgnored)
+        #expect(try keys(nil).remoteKeys.isEmpty && !keys(nil).remoteKeysIgnored)
+        for bad: Any in [["volumeup"], ["ok", "ok"], ["ok", 1], "ok", ["powerToggle"]] {
+            let config = try keys(bad)
+            #expect(config.remoteKeys.isEmpty && config.remoteKeysIgnored)
+            #expect(config.phoneActions == [.return] && !config.phoneActionsIgnored)
+        }
+
         // status shows phoneActions=ignored only when invalid phoneActions were ignored.
         let report = Report(screen: .launcher, mode: .watching, listening: true)
         #expect(!report.statusLine(paired: true, paused: false, phoneActionsIgnored: false).contains("phoneActions="))
         #expect(report.statusLine(paired: true, paused: false, phoneActionsIgnored: true).contains("phoneActions=ignored"))
+        #expect(report.statusLine(paired: true, paused: false, remoteKeysIgnored: true).hasSuffix(" remoteKeys=ignored"))
     }
 
     @Test func socketSetupModeLeftoverSocketAndLeftoverNonSocket() throws {
@@ -449,6 +465,10 @@ struct ControlSocketTests {
             Data("{\"command\":\"go\",\"ticket\":\"0123456789ABCDEF0123456789ABCDEF\"}\n".utf8),
             Data("{\"command\":\"go\",\"ticket\":\"0123456789abcdef0123456789abcdeg\"}\n".utf8),
             Data("{\"command\":\"pause\",\"minutes\":0}\n".utf8),
+            Data("{\"command\":\"key\"}\n".utf8),
+            Data("{\"command\":\"key\",\"key\":\"powerToggle\"}\n".utf8),
+            Data("{\"command\":\"key\",\"key\":[\"ok\"]}\n".utf8),
+            Data("{\"command\":\"key\",\"key\":\"ok\",\"times\":2}\n".utf8),
             Data("{\"command\":\"pause\",\"minutes\":30}\n".utf8),
             Data("{\"command\":\"pause\",\"minutes\":15.5}\n".utf8),
             Data("{\"command\":\"pause\",\"minutes\":\"15\"}\n".utf8),
@@ -641,7 +661,7 @@ struct ControlSocketTests {
             gate: gate,
             configuredActions: [.return, .youtube],
             launcherURL: "https://launcher.example.test:8754/",
-            jellyfinURL: "http://10.0.0.10:8753/web/index.html",
+            jellyfinURL: { _ in "http://10.0.0.10:8753/web/index.html" },
             now: clock.nowClosure(),
             wallNow: clock.wallClosure(),
             schedule: clock.scheduler(),
