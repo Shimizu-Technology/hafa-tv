@@ -1129,7 +1129,7 @@ export function tvScreen({
 
   // The speed panel, and its line, can be gone by the time a save fails.
   function checkWhenBack(line, error) {
-    if (line && error.reason) untilBack(line, 'Hafa TV is back. Check what’s shown here, then try again.')
+    if (line && error.reason) untilBack(line)
   }
 
   function setTextIfChanged(element, text) {
@@ -2065,6 +2065,7 @@ export function tvScreen({
       const text = message.kind === 'clear' ? 'Cleared.'
         : activeMessage() ? 'Message is on the TV.'
           : 'That message’s time ran out before it reached the TV.'
+      setInline(messageError, '')
       setInline(messageStatus, text)
       notify(text, true)
     }
@@ -2190,6 +2191,9 @@ export function tvScreen({
         setInline(messageError, error.current.message
           ? 'Someone else updated the message. Review it before clearing.'
           : 'The message was already cleared.')
+      } else if (error.status === undefined && !view.data.message) {
+        view.pendingMessage = { kind: 'clear', version: view.data.messageVersion } // Only the answer got lost.
+        settlePending(view.data)
       } else {
         setInline(messageError, messageErrorText(error))
         checkWhenBack(messageError, error)
@@ -2234,6 +2238,9 @@ export function tvScreen({
           : currentSpeed === chosen
             ? 'The speed is already ' + speedLabel(currentSpeed) + '.'
             : 'Someone else set the speed to ' + speedLabel(currentSpeed) + '. Tap Save speed to use ' + speedLabel(chosen) + ' instead.')
+      } else if (error.status === undefined && view.data.seconds === chosen) {
+        view.pendingSpeed = { version: view.data.secondsVersion } // Only the answer got lost.
+        settlePending(view.data)
       } else {
         setInline(speedError, speedErrorText(error))
         checkWhenBack(speedError, error)

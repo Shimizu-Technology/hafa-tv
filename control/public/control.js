@@ -148,7 +148,7 @@ async function api(path, data, number = changeNumber()) {
     headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
     body: JSON.stringify(data)
   }
-  const waits = [600, 2500]
+  const waits = [600, 2500, 7000] // Together long enough for a restart of Hafa TV.
   let again = false
   try {
     for (;;) {
@@ -186,14 +186,14 @@ async function read(path, wanted) {
 const unanswered = new Map()
 
 // This line says there's no connection. It changes by itself once that's no longer true.
-function untilBack(line, text = 'Hafa TV is back. Try again.') {
-  unanswered.set(line, { before: line.textContent, text })
+function untilBack(line) {
+  unanswered.set(line, line.textContent)
 }
 
 function connectionWorks() {
-  for (const [line, { before, text }] of unanswered) {
-    if (line.textContent !== before) continue // It says something else by now.
-    line.textContent = text
+  for (const [line, text] of unanswered) {
+    if (line.textContent !== text) continue // It says something else by now.
+    line.textContent = 'Hafa TV is back. Check what’s shown here first, then try again.'
     line.classList.toggle('inline-error', false)
   }
   unanswered.clear()
@@ -212,7 +212,8 @@ async function run(control, errorLine, action) {
         errorLine.textContent += ' This may not have gone through.'
         untilBack(errorLine)
       }
-      if (!errorLine.isConnected) notify(errorLine.textContent) // Somebody closed the question meanwhile.
+      // Somebody closed the question meanwhile. A closed dialog keeps its content.
+      if (!errorLine.isConnected || (dialog.contains(errorLine) && !dialog.open)) notify(errorLine.textContent)
     }
   } finally {
     control.disabled = false
@@ -1842,7 +1843,6 @@ function inviteForm() {
   control.dataset.singleTap = ''
   form.append(control, error)
   let cooldownUntil = -Infinity
-  let last = {} // Tapping again after no answer came asks for the same invite, not for a second one.
   form.addEventListener('submit', event => {
     event.preventDefault()
     if (control.disabled || performance.now() < cooldownUntil) return
@@ -1851,9 +1851,11 @@ function inviteForm() {
       const rawName = nameInput.value
       const payload = rawName ? { role: select.value, name: rawName } : { role: select.value }
       const content = JSON.stringify(payload)
-      if (last.content !== content) last = { content, number: changeNumber() }
-      const invitation = await api('/api/invites', payload, last.number)
-      last = {}
+      // Tapping again after no answer came asks for the same invite, not for a second one.
+      const view = devicesView
+      if (view.lastInvite?.content !== content) view.lastInvite = { content, number: changeNumber() }
+      const invitation = await api('/api/invites', payload, view.lastInvite.number)
+      view.lastInvite = null
       cooldownUntil = performance.now() + 600
       if (generation !== screenGeneration) return
       select.value = 'member' // The next invite shouldn't make an owner by accident.
@@ -2177,6 +2179,7 @@ const deviceSections = [
     return row(title, 'Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
+          if (devicesView) devicesView.lastInvite = null // It may be this one, and it won't work anymore.
           try { await api('/api/invites/cancel', { id: item.id }) } catch (error) {
             if (error.message !== 'cancelled') throw error // Somebody else did it, or an earlier try did.
           }
@@ -2217,6 +2220,9 @@ function mountDevices() {
 
 function updateDevices(view, overview) {
   if (inviteLink && !overview.invites.some(item => item.id === inviteLink.id)) removeInviteLink()
+  // An invite that's gone may be the one that got no answer. Asking for it again would bring back a dead link.
+  if (view.invites?.some(old => !overview.invites.some(item => item.id === old.id))) view.lastInvite = null
+  view.invites = overview.invites
   const active = document.activeElement
   const soleOwner = overview.devices.filter(device => device.role === 'owner').length === 1
   for (const [index, [kind, , empty, render]] of deviceSections.entries()) {
