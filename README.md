@@ -387,6 +387,17 @@ host makes a best-effort atomic write of the last two served photo IDs and
 current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
 clears it when the set or session ends without blocking requests or shutdown.
 
+The manifest may also ask for one photo at once ("Show on the TV now" on the
+control page). The next heartbeat answer tells the page, which drops the photo it
+had loaded ahead, fetches the asked one at `/photos/<key>/show/<request>/<0|1>`
+and fades it in. It stays 30 seconds, or as long as
+the others when they stay longer (a minute at most), then the round goes on: the photo shown
+counts as shown and the dropped one comes later. The host takes a request only
+within 5 seconds of when it was made, only once, only when it's younger than the
+host itself, and not from a manifest written before the wall clock stepped back,
+so neither a restart nor a clock change brings an old one back. An answer without
+the request takes the photo off at once. Anything odd, and the slideshow goes on.
+
 ### Optional games
 
 Four more keys connect the TV service to the separate game server. Leave them
