@@ -340,6 +340,25 @@ test('the last line says why: from behind, just as much, by a little, or plainly
   assert.deepEqual(await end([[60, 30], [60, 30], [60, 30]]), { text: 'Painted the most floor', ids: ['p1'] })
 })
 
+test('everybody is gone: the ending so far, once a round has been counted', async () => {
+  const early = async (rounds, players = 1) => {
+    const t = await table({ players })
+    t.waitForDeadline()
+    for (let i = 0; i < rounds; i++) {
+      playLiveRound(t, wander(3))
+      t.waitForDeadline()
+      t.waitForDeadline()
+    }
+    t.players().forEach(t.lock)
+    for (let i = 0; i < 10 && t.room.getState().status === 'playing'; i++) t.wait(10_000)
+    assert.equal(t.room.getState().lastResult.endReason, 'too-few-players')
+    return t.view().moment
+  }
+  assert.equal(await early(0), null)
+  assert.match((await early(1)).text, /^Best round: [1-9]\d*% of the floor$/)
+  assert.ok((await early(2, 3)).ids.length > 0)
+})
+
 test('a little player paints a wider line, and the TV is not told who that is', async () => {
   const line = little => {
     const round = open([{ id: 'a', little }, { id: 'b' }])

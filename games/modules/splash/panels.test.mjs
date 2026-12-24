@@ -60,12 +60,24 @@ test('steering, the TV drawing the round again after its line was cut, and the b
   await tv.until(`${painted} > 30000`, 'a lot of red floor', 20_000)
 
   // The TV's stream ends. The next one brings a scene that starts from a bare floor, and the paint is there again.
+  // Only the floor: the bar at the top stays as it was.
   const before = await tv.run(painted)
+  await tv.run(`(() => {
+    const bar = document.querySelector('.splash-bar')
+    window.barBare = 0
+    const look = () => {
+      const [r, g, b] = bar.getContext('2d').getImageData(30, 28, 1, 1).data
+      if (r === 247 && g === 235 && b === 210) window.barBare += 1
+      requestAnimationFrame(look)
+    }
+    look()
+  })()`)
   server.hub.closeScreenStream()
   for (let i = 0; i < 200 && !server.hub.hasScreenStream(); i++) await new Promise(resolve => setTimeout(resolve, 50))
   await new Promise(resolve => setTimeout(resolve, 600))
   const after = await tv.run(painted)
   assert.ok(after > before * 0.8, `${before} before, ${after} after`)
+  assert.equal(await tv.run('window.barBare'), 0, 'the bar never went back to nothing')
 
   // The room counts the round, and the TV shows the buckets before anybody's phone shows a number.
   const stage = room().stageNumber

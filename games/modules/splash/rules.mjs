@@ -18,7 +18,7 @@ export const actions = {}
 export const start = ({ seats, options, now }) => ({
   state: withPlayers({
     step: 'ready', round: 0, rounds: ROUNDS[options.rounds], speed: options.speed, slots: {}, totals: {}, best: 0,
-    before: null, alone: true, crabs: [], shares: [], moment: null, dueAt: now + READY_MS,
+    before: null, alone: true, crabs: [], shares: [], dueAt: now + READY_MS,
   }, seats),
 })
 
@@ -74,7 +74,7 @@ function count(state, now) {
 }
 
 const next = (state, seats) => (isLast(state)
-  ? { state: { ...state, step: 'over', moment: momentOf(state, seats), dueAt: null }, window: true }
+  ? { state: { ...state, step: 'over', dueAt: null }, window: true }
   : play(state, seats))
 
 // One line that says why the winner won. `before` is how things stood before the last round.
@@ -103,7 +103,8 @@ export function skip(state, { seats }) {
   return next(state, seats)
 }
 
-export const finished = state => (state.step === 'over' ? { moment: state.moment } : null)
+// `early`: everybody is gone or away. Then it's the ending of the rounds that were counted, if there are any.
+export const finished = (state, { seats, early }) => (early || state.step === 'over' ? { moment: momentOf(state, seats) } : null)
 
 function pill(state) {
   if (state.step === 'ready' || state.rounds === 1) return ''

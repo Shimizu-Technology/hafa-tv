@@ -229,14 +229,14 @@
   var FILL_MS = 3000
   var NAMES_MS = 2500
   var BAR_HIGH = 56
-  var still = root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-  var ctx, view, g, floor, paints, sprites, names, spritesKey, avatars, pictures, tokens
+  var still, ctx, view, g, floor, paints, sprites, names, spritesKey, avatars, pictures, tokens
   var stage, cover, bar, clockEl, shoutEl, shares, shown, barKey
   var clock, startedAt, secondAt, second, effects, hops, coverKind, timers, demo
 
   function mount(to, tools) {
     ctx = tools
+    still = ctx.reducedMotion
     var top = ctx.el('div', 'splash-top')
     bar = newCanvas(1200, BAR_HIGH)
     bar.className = 'splash-bar'
@@ -595,8 +595,9 @@
 
   // --- The live round ---
 
+  // Also in the middle of a round, so only the floor starts again.
   function scene(all) {
-    clearRound()
+    clearFloor()
     for (var i = 0; i < all.floor.length; i++) {
       var who = Number(all.floor.charAt(i))
       if (who === 0) continue
