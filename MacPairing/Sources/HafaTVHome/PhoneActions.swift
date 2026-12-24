@@ -59,7 +59,7 @@ enum PhoneActionLimits {
     static let keyReadingFreshness: Duration = .seconds(3)
     static let keyReadTimeout: Duration = .seconds(2)
     /// How long the TV may take to come on after somebody turned it on from the page.
-    static let wakeWindow: Duration = .seconds(60)
+    static let wakeWindow: Duration = .seconds(20)
 }
 
 /// Parsed command received over the control socket.
@@ -743,19 +743,15 @@ actor PhoneActions {
         await gate.resetAutomaticTries()
     }
 
-    /// The TV was turned on from the page and came up on something else, such as another input.
-    /// `true` asks for Vizio Home once, and the usual return does the rest.
-    func wakeNeedsHome(_ screen: Screen) -> Bool {
+    /// `true` once, for the first reading of a TV that is on again after somebody turned it on from the page.
+    /// Whatever that reading shows ends it. Anything seen later may be somebody's choice.
+    func justWoke(_ reading: PanelReading) -> Bool {
         guard let until = wakeUntil else { return false }
-        guard now() < until else { wakeUntil = nil; return false }
-        switch screen {
-        case .off, .unreachable, .unknown: return false
-        case .home, .bootHome, .launcher: wakeUntil = nil; return false
-        case .otherInput, .native, .web, .jellyfin: return true
-        }
+        let inTime = now() < until
+        if inTime, reading == .off || reading == .unknown { return false }
+        wakeUntil = nil
+        return inTime
     }
-
-    func noteWakeHomeSent() { wakeUntil = nil }
 
     private func effectiveKeys() -> [RemoteKey] {
         guard tvStatus == .connected, let screen = lastReading?.screen, screen != .unreachable else { return [] }

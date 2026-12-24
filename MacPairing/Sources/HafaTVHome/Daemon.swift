@@ -488,13 +488,11 @@ final class Daemon {
                 throw error
             }
             let wanted = await stillWanted()
-            // Another input has no app to identify.
-            let known = expected == .otherInput || observation.identity.isPresent
-            guard screen == expected, known, allowed, wanted,
+            guard screen == expected, observation.identity.isPresent, allowed, wanted,
                   !feed.failed, await tv.coordinator.isConnected,
                   let pass = await gate.issuePass(for: handle, readingArrivedAt: observation.arrivedAt) else {
                 let reason: TurnRefusalReason = !allowed ? .refused :
-                    (screen != expected || !known || !wanted ? .changed : .timedOut)
+                    (screen != expected || !observation.identity.isPresent || !wanted ? .changed : .timedOut)
                 _ = await gate.refuse(for: handle, reason: reason)
                 return false
             }
@@ -640,6 +638,7 @@ final class Daemon {
                         observation: observation,
                         pauseUntil: pauseUntil
                     )
+                    let justWoken = await phoneActions.justWoke(observation.reading)
                     let storageBlocked = await gate.snapshot().storageBlocked
                     reportStorageBlocked(storageBlocked)
                     let mode: Report.Mode = storageBlocked ? .storageBlocked : (paused ? .paused : .watching)
@@ -703,7 +702,8 @@ final class Daemon {
                             childBusy: !ready || event?.state == .confirmedJellyfin,
                             turnOpen: gateSnap.activeTurn != nil || gateSnap.restartHoldActive,
                             deciding: await phoneActions.isDeciding,
-                            paused: paused
+                            paused: paused,
+                            justWoken: justWoken
                         )
                         let recoveryDue = recovery.isDue(look, at: elapsed())
                         await gate.noteLeftOnHome(recovery.leftOnHome)
@@ -719,12 +719,6 @@ final class Daemon {
                                 .powerOnReopen, from: .bootHome, seen: screen,
                                 message: "Vizio Home in power-on state. Reopening it before Hafa TV."
                             )
-                        } else if !blocked, await phoneActions.wakeNeedsHome(screen) {
-                            let sent = try await reopenHome(
-                                .powerOnReopen, from: screen, seen: screen,
-                                message: "Turned on from the control page. Opening Vizio Home before Hafa TV."
-                            )
-                            if sent { await phoneActions.noteWakeHomeSent() }
                         } else if recoveryDue {
                             // Only this child's page counts: any newer revision is a page or a choice.
                             let sent = try await reopenHome(

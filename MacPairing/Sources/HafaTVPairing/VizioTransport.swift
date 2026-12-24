@@ -127,6 +127,16 @@ final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
         return DispatchUncertain()
     }
 
+    /// No connection to the TV came up at all, directly or through the relay, so nothing was written.
+    /// A connection that broke or ran out of time proves nothing.
+    func neverConnected(_ error: any Error) -> Bool {
+        guard trustState.withLock({ !$0.accepted && !$0.rejected }) else { return false }
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCannotConnectToHost ||
+            error.domain == kCFErrorDomainCFNetwork as String &&
+            error.code == Int(CFNetworkErrors.cfErrorHTTPSProxyConnectionFailure.rawValue)
+    }
+
     init(_ endpoint: PairingEndpoint) { self.endpoint = endpoint }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -249,6 +259,7 @@ actor PinnedTransport: LaunchTransport {
             // Only rejection before any trust grant proves the PUT could not leave.
             if launchPeer.pinFailure { closed = true; session.invalidateAndCancel() }
             else if isKey, error is TVRefused { throw error }
+            else if isKey, launchPeer.neverConnected(error) { throw PairingFailure.unavailable }
             throw launchPeer.launchFailure
         }
     }

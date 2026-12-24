@@ -279,6 +279,8 @@ package actor TurnGate {
     private var active: ActiveTurn?
     /// One press of the remote on its way. No turn starts meanwhile.
     private var keyPass: LaunchWindow?
+    /// The tile's turn that waits in `beginSending` until the key before it is done.
+    private var keyWaiter: CheckedContinuation<Void, Never>?
     private var lastTurn: TurnRecord?
     private var lastPhoneAction: PhoneActionRecord?
     private var lastPhoneActionMonotonic: ContinuousClock.Instant?
@@ -401,7 +403,9 @@ package actor TurnGate {
         if let holdUntil = restartHoldUntil, current < holdUntil {
             return .refused(.restartHold)
         }
-        if active != nil || keyPass != nil { return .refused(.busy) }
+        // OK on a phone opens a tile, and our page asks for its turn while the TV still owes the answer
+        // to that OK. A page that is refused is lost, so its turn starts and `beginSending` waits.
+        if active != nil || (keyPass != nil && request != .tile) { return .refused(.busy) }
         guard turnNumber < UInt64.max else { return .refused(.storageUnavailable) }
 
         let kind: TurnKind
@@ -484,7 +488,14 @@ package actor TurnGate {
     }
 
     package func finishKey(_ pass: LaunchWindow) {
-        if keyPass === pass { keyPass = nil }
+        guard keyPass === pass else { return }
+        keyPass = nil
+        releaseKeyWaiter()
+    }
+
+    private func releaseKeyWaiter() {
+        keyWaiter?.resume()
+        keyWaiter = nil
     }
 
     /// Registers an observer invoked synchronously whenever any turn is taken.
@@ -520,8 +531,13 @@ package actor TurnGate {
 
     /// Transitions `taken` -> `sending` and waits for `Turn.json` to be saved before the last look.
     /// If saving fails or the 8 s pre-send timer expires first, the turn closes `notSent`.
+    /// A key that is still out goes first, so the look and the send that follow are alone.
     package func beginSending(for handle: TurnHandle) async -> TurnBeginResult {
         reconcileClaimIfNeeded()
+        if keyPass != nil, active?.handle == handle, active?.step == .taken, keyWaiter == nil {
+            await withCheckedContinuation { keyWaiter = $0 }
+            reconcileClaimIfNeeded()
+        }
         guard var current = active, current.handle == handle, current.step == .taken else {
             return .refused(.refused)
         }
@@ -910,6 +926,7 @@ package actor TurnGate {
         guard let current = active else { return }
         cancelTurnTimer()
         active = nil
+        releaseKeyWaiter()
 
         // `notSent` alone doesn't mean that a tile released nothing: once the page has its reading it
         // may open Jellyfin by itself, and a late or failed mark still closes the turn as `notSent`.

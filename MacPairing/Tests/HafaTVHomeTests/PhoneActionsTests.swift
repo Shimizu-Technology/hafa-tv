@@ -451,6 +451,8 @@ private enum FakeDispatchMode: Sendable {
     case failBeforeClaim
     case advanceBeforeClaim(Duration)
     case refuse
+    /// Takes the request, and answers only when the gate opens.
+    case answerAfter(StepGate)
 }
 
 private actor FakePhoneTV: LaunchTransport {
@@ -537,6 +539,11 @@ private actor FakePhoneTV: LaunchTransport {
             guard window.claim() else { throw PairingFailure.unavailable }
             sendCount += 1
             return Data(#"{"STATUS":{"RESULT":"INVALID_PARAMETER"}}"#.utf8)
+        case .answerAfter(let gate):
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            await gate.enterAndWait()
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"}}"#.utf8)
         case .failBeforeClaim:
             throw PairingFailure.unavailable
         case .advanceBeforeClaim(let delay):
@@ -831,6 +838,12 @@ private final class FakePhoneDaemonHost: DaemonHostChannel, @unchecked Sendable 
     func requestTileCurrent(attempt: String, ttlMs: Int = 5000) async -> String? {
         let seq: Int = lock.withLock { nextSeq += 1; return nextSeq }
         nativeChannel.sendChildJSON("{\"op\":\"current\",\"seq\":\(seq),\"generation\":1,\"attempt\":\"\(attempt)\",\"ttlMs\":\(ttlMs)}")
+        return await nativeChannel.waitForReply(seq: seq)["status"] as? String
+    }
+
+    func requestTileLaunch(attempt: String, app: NativeApp, ttlMs: Int = 5000) async -> String? {
+        let seq: Int = lock.withLock { nextSeq += 1; return nextSeq }
+        nativeChannel.sendChildJSON("{\"op\":\"launch\",\"seq\":\(seq),\"generation\":1,\"attempt\":\"\(attempt)\",\"app\":\"\(app.rawValue)\",\"ttlMs\":\(ttlMs)}")
         return await nativeChannel.waitForReply(seq: seq)["status"] as? String
     }
 
@@ -2886,50 +2899,124 @@ struct RemoteKeyActionTests {
         await h.stop()
     }
 
+    /// `Turn.json` as it is with our own page, or Jellyfin, behind the launcher's address.
+    private func saved(ourPage: Bool) throws -> Data {
+        let turn = TurnRecord(id: "before", turnNumber: 7, kind: ourPage ? .automaticReturn(attempt: 1) : .tile, step: .closed,
+                              outcome: ourPage ? .opened : .unconfirmed, reason: nil, pauseEnded: false,
+                              updatedAt: Date(timeIntervalSince1970: 1_759_000_000))
+        return try TurnFile(turn: turn, lastPhoneAction: nil, launcherPage: ourPage).encoded()
+    }
+
+    /// OK on a tile makes our page ask for its turn while the TV may still owe the answer to that OK.
+    /// A page that got "busy" then would be lost.
+    @MainActor
+    @Test func okOnATileOpensItEvenWhenTheTVAnswersTheKeyLate() async throws {
+        for app in [nil, NativeApp.youtube] {
+            let h = await Harness.start(screen: .launcher, remoteKeys: [.ok, .left, .volumeUp],
+                                        initialTurnBytes: try saved(ourPage: true))
+            await h.waitConnectedAndPolled()
+            let actions = h.daemon.phoneActions
+            let host = try #require(h.host())
+            let answer = StepGate()
+            await h.tv.scriptDispatches([.answerAfter(answer)])
+            let press = Task { await actions.handle(.key(.ok)) }
+            await answer.waitEntered()
+
+            let look = Task { await host.requestTileCurrent(attempt: "choice") }
+            #expect(await waitFor { await h.gate.snapshot().activeTurn?.handle.kind == .tile })
+            // Still one thing at a time, whoever asks.
+            #expect(await actions.handle(.key(.left)) == .refused(.busy))
+            #expect(await actions.handle(.key(.volumeUp)) == .refused(.busy))
+            #expect(await h.gate.take(.automaticReturn) == .refused(.busy))
+            await h.clock.advance(by: .milliseconds(2900))
+            #expect(await h.gate.snapshot().activeTurn?.step == .taken, "the look waits for the key")
+            #expect(await h.tv.sendCount == 1)
+
+            await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+            answer.release()
+            #expect(await press.value == .key(.sent))
+            #expect(await look.value == "app")
+            if let app {
+                #expect(await host.requestTileLaunch(attempt: "choice", app: app) == "accepted")
+                #expect(await h.tv.sendCount == 2)
+            } else {
+                await h.clock.advance(by: .milliseconds(1200))
+                #expect(await h.gate.snapshot().activeTurn?.step == .sent(answered: true))
+                #expect(await h.gate.snapshot().launcherPage == false)
+            }
+            #expect(await h.tv.keys == [.ok])
+            await h.stop()
+        }
+    }
+
     @MainActor
     @Test func turningTheTVOnBringsHafaTVUp() async throws {
-        let clock = PhoneTestClock()
-        let pause = FakePauseStore(until: clock.wallNow.addingTimeInterval(60 * 60))
-        let h = await Harness.start(screen: .off, remoteKeys: [.powerOn], clock: clock, pauseStore: pause)
-        await h.waitConnectedAndPolled()
-        // It comes on with whatever was plugged in last, and the pause from yesterday is still running.
-        await h.tv.scriptDispatches([.accept(switchTo: .otherInput), .accept(switchTo: .home), .accept(switchTo: .launcher)])
-        #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
-        #expect(try pause.read() == nil)
-        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 300) { (await h.state()).live })
-        #expect(await h.tv.keys == [.powerOn])
-        #expect(await h.tv.sendCount == 3)
-        await h.stop()
+        // It comes on with Vizio Home, or with our page as it fell asleep. The pause from yesterday is still running.
+        for (first, sends) in [(FakeScreen.home, 2), (.launcher, 3)] {
+            let clock = PhoneTestClock()
+            let pause = FakePauseStore(until: clock.wallNow.addingTimeInterval(60 * 60))
+            let h = await Harness.start(screen: .off, remoteKeys: [.powerOn], clock: clock, pauseStore: pause,
+                                        initialTurnBytes: try saved(ourPage: true))
+            await h.waitConnectedAndPolled()
+            await h.tv.scriptDispatches([.accept(switchTo: first)] +
+                (first == .home ? [] : [.accept(switchTo: .home)]) + [.accept(switchTo: .launcher)])
+            #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+            #expect(try pause.read() == nil)
+            // Well before the 15 s that a page lost for another reason gets.
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 80) { (await h.state()).live }, "\(first)")
+            #expect(await h.tv.keys == [.powerOn])
+            #expect(await h.tv.sendCount == sends)
+            await h.stop()
+        }
     }
 
+    /// Another input or an app may be somebody's choice, also right after the TV came on.
     @MainActor
-    @Test func wakingLeavesWhatSomebodyChoosesAlone() async throws {
-        let h = await Harness.start(screen: .off, remoteKeys: [.powerOn, .input, .volumeUp])
-        await h.waitConnectedAndPolled()
-        let actions = h.daemon.phoneActions
-        await h.tv.scriptDispatches([.accept(switchTo: .home)])
-        #expect(await actions.handle(.key(.powerOn)) == .key(.sent))
-        #expect(await actions.wakeNeedsHome(.otherInput))
-        #expect(await !actions.wakeNeedsHome(.unknown))
-        await h.tv.setScreen(.otherInput)
-        #expect(await actions.handle(.key(.volumeUp)) != .key(.mayHaveSent))
-        h.clock.shiftNow(by: .seconds(4))
-        #expect(await actions.handle(.key(.input)) == .key(.sent))
-        #expect(await !actions.wakeNeedsHome(.otherInput))
-        await h.stop()
+    @Test func turningTheTVOnTakesNothingAway() async throws {
+        for (first, ourPage) in [(FakeScreen.otherInput, true), (.native(.netflix), true), (.jellyfin, true), (.web, true),
+                                 (.unknownApp("synthetic-other"), true), (.launcher, false)] {
+            let h = await Harness.start(screen: .off, remoteKeys: [.powerOn], initialTurnBytes: try saved(ourPage: ourPage))
+            await h.waitConnectedAndPolled()
+            await h.tv.scriptDispatches([.accept(switchTo: first)])
+            #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+            for _ in 0..<90 { await h.clock.advance(by: .seconds(1)) }
+            #expect(await h.tv.sendCount == 1, "\(first)")
+            await h.stop()
+        }
     }
 
+    /// Only the first look after the press may bring Hafa TV up at once, and only soon after it.
     @MainActor
-    @Test func wakingWaitsAMinuteAtMostAndStopsAtHafaTV() async throws {
-        for (screen, wait) in [(Screen.home, Duration.zero), (.launcher, .zero), (.native, .seconds(61))] {
+    @Test func theFirstLookAfterTurningOnDecidesOnce() async throws {
+        for (first, wait, atOnce) in [(PanelReading.off, 19, true), (.unknown, 19, true), (.off, 21, false),
+                                      (.otherInput, 1, false), (.smartCast(.none), 1, false)] {
             let h = await Harness.start(screen: .off, remoteKeys: [.powerOn])
             await h.waitConnectedAndPolled()
             await h.tv.scriptDispatches([.accept(switchTo: nil)])
-            #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
-            h.clock.shiftNow(by: wait)
-            #expect(await !h.daemon.phoneActions.wakeNeedsHome(screen))
-            #expect(await !h.daemon.phoneActions.wakeNeedsHome(.otherInput))
+            let actions = h.daemon.phoneActions
+            #expect(await !actions.justWoke(.otherInput), "nobody pressed yet")
+            #expect(await actions.handle(.key(.powerOn)) == .key(.sent))
+            if first == .off || first == .unknown {
+                #expect(await !actions.justWoke(first))
+            } else {
+                #expect(await actions.justWoke(first))
+            }
+            h.clock.shiftNow(by: .seconds(wait))
+            #expect(await actions.justWoke(.otherInput) == atOnce, "\(first)")
+            #expect(await !actions.justWoke(.otherInput))
             await h.stop()
         }
+    }
+
+    @MainActor
+    @Test func anotherKeyAfterTurningOnIsAChoice() async throws {
+        let h = await Harness.start(screen: .off, remoteKeys: [.powerOn, .input])
+        await h.waitConnectedAndPolled()
+        await h.tv.scriptDispatches([.accept(switchTo: .launcher)])
+        #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+        h.clock.shiftNow(by: .seconds(4)) // The key looks for itself, before the daemon does.
+        #expect(await h.daemon.phoneActions.handle(.key(.input)) == .key(.sent))
+        #expect(await !h.daemon.phoneActions.justWoke(.otherInput))
+        await h.stop()
     }
 }

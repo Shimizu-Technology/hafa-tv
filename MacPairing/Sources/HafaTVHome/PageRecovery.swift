@@ -29,6 +29,8 @@ struct PageRecovery {
         /// Someone is answering the question on a phone.
         let deciding: Bool
         let paused: Bool
+        /// The TV was just turned on from the control page, and this is the first look at it.
+        var justWoken = false
     }
 
     private var quietSince: TimeInterval?
@@ -76,7 +78,8 @@ struct PageRecovery {
         }
         let since = quietSince ?? now
         quietSince = since
-        return now >= since + Self.quiet && now >= notBefore && !look.deciding
+        // Our page slept with the TV and nobody has seen it since, so there is no blink to wait out.
+        return (look.justWoken || now >= since + Self.quiet) && now >= notBefore && !look.deciding
     }
 
     /// Vizio Home was sent. The waits grow until the page has been well for a while.

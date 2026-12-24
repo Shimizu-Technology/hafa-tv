@@ -308,8 +308,9 @@ Optional keys for the control page's TV screen. List only what this TV does:
   One wrong or repeated name turns the whole list off, and the status then says
   `remoteKeys=ignored`. Update the control page before you add the setting, since
   an older control page doesn't know it and shows the TV service as not answering.
-- After `powerOn` from the page a pause ends, and Hafa TV opens. If the TV comes
-  on with another input or app, the service opens Vizio Home once to get there.
+- After `powerOn` from the page a pause ends. If the TV comes on with Vizio Home
+  or with Hafa TV's own page from before, Hafa TV opens. Another input or an app
+  may be somebody's choice, so it stays. Home on the remote brings Hafa TV then.
 - A Mac with both a cable and Wi-Fi can use one of them by name. Replace
   `localAddress` with `"localInterface": "en1"`, and `frontendAddress` in the
   review file with `"frontendInterface": "en1"`. Both must have the same name.

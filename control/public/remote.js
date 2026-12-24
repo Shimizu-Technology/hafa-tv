@@ -128,7 +128,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   side.append(steps, sound)
   const keys = node('div', '', 'remote-keys')
 
-  const onHint = node('p', 'Hafa TV comes up by itself.', 'details')
+  const onHint = node('p', 'Hafa TV comes up by itself, unless the TV starts on another input or app.', 'details')
   const wake = node('div', '', 'stack remote-wake')
   wake.append(powerOn, onHint)
 

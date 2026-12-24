@@ -87,7 +87,7 @@ try {
     ['GET', '/state/device/deviceinfo', false],
     ['PUT', '/app/launch', true]
   ])
-  console.log('Observed leaf, verified identity, launched once, pressed each key once and refused wrong pin even during cancellation')
+  console.log('Observed leaf, verified identity, launched once, pressed each key once, told a refused connection apart and refused wrong pin even during cancellation')
 } finally {
   server?.close()
   server?.closeAllConnections()
