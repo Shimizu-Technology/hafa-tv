@@ -65,7 +65,7 @@ function makeTestTwelveDir(t) {
         { key: 'speed', label: 'Speed', value: 'normal', values: [{ value: 'gentle', label: 'Gentle' }, { value: 'normal', label: 'Normal' }] },
       ],
       needs: g.needs,
-      kind: g.kind,
+      kind: 'turns',
       phone: ['phone.js', 'phone.css'],
       tv: ['screen.js', 'screen.css'],
       server: [],
@@ -76,7 +76,7 @@ function makeTestTwelveDir(t) {
     writeFileSync(join(modDir, 'phone.css'), '.test-panel { padding: 12px; }\n')
     writeFileSync(join(modDir, 'screen.css'), '.test-panel { padding: 12px; }\n')
     writeFileSync(join(modDir, 'phone.js'), 'export default { mount(root) { root.textContent = "Playing" }, update() {}, unmount() {} }\n')
-    writeFileSync(join(modDir, 'screen.js'), `window.HafaGames.add(${JSON.stringify(g.id)}, { mount: function (root) { root.textContent = "Playing" }, update: function () {}, unmount: function () {} })\n`)
+    writeFileSync(join(modDir, 'screen.js'), `window.HafaGames.add(${JSON.stringify(g.id)}, { mount: function (root, ctx) { root.appendChild(ctx.el('p', 'test-panel', 'Playing')); root.appendChild(ctx.strip({})) }, update: function () {}, unmount: function () {} })\n`)
     writeFileSync(join(modDir, 'rules.mjs'), `export const actions = { go: { from: 'any', fields: {} } }
 export function start({ seats, now }) {
   return { state: { players: seats.map(s => s.id), step: 'play', dueAt: now + 10_000 }, window: true }
@@ -187,11 +187,10 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.equal(TvScreen.shouldSendQueuedSignal({ name: 'Start', kind: 'start', game: 'match', stage: 4, screen: 'lobby' }, viewMatch, 'lobby'), false, 'must drop Start on stale stage')
   assert.equal(TvScreen.shouldSendQueuedSignal({ name: 'Choose draw', kind: 'choose', game: 'draw', stage: 5, screen: 'lobby' }, viewMatch, 'results'), false, 'must drop signal on wrong screen')
 
-  // Sound toggle works cleanly with no Web Audio API
-  const snd = Screen.createTvSound()
-  assert.equal(snd.isEnabled(), true)
-  assert.equal(snd.toggle(), false)
-  assert.equal(snd.play('pick'), false)
+  // Player colour slots 0..7 map directly to 8 distinct colours with no TV bookkeeping
+  const slots = Array.from({ length: 8 }, (_, slot) => Screen.playerColorOf({ colorSlot: slot }))
+  assert.deepEqual(slots.map(c => c.slot), [0, 1, 2, 3, 4, 5, 6, 7])
+  assert.equal(new Set(slots.map(c => c.hex)).size, 8)
 })
 
 test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server, bar tracks highlight, held OK, remote pick guard, late/wrong-game Start drop, Start recovery, and Play again', { timeout: 120_000 }, async t => {
@@ -298,6 +297,9 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   // Wait for real signed /begin -> /event focus -> matched -> /stream/<key> -> lobby with all 12 games
   await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`, '12 real game tiles in signed TV lobby')
   await waitUntil(() => games.hub.getRoom() !== null)
+  // HafaSound only: one sound button (#sound-btn), no second sound button (#sound-toggle-btn)
+  assert.equal(await page.run(`document.getElementById('sound-toggle-btn')`), null, 'second sound button must be gone')
+  assert.equal(await page.run(`document.querySelectorAll('#sound-btn').length`), 1, 'single HafaSound button must exist')
   const roomState = () => games.hub.getRoom().getState()
 
   // Join 2 real players via hub
@@ -497,6 +499,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       random: mulberry32(42 + h),
       restartDelayMs: null,
       manualClock: true,
+      howToMs: 15_000,
     })
     t.after(() => server.close())
 
@@ -570,35 +573,77 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     assert.deepEqual(audit.badBounds, [], `${w}x${h} text outside 5% safe zone`)
 
     if (h === 720) {
-      // Stable player colour when host (p1) leaves: p2 keeps its exact colour slot and becomes chooser!
-      const p2SlotBefore = await page.run(`document.querySelectorAll('.tv-roster-chip')[1].getAttribute('data-color-slot')`)
-      assert.equal(p2SlotBefore, '2')
-      server.botDispatch(bots[0], { type: 'leave' })
-      await page.until(`document.querySelectorAll('.tv-roster-chip').length === 1`)
-      const p2SlotAfter = await page.run(`document.querySelectorAll('.tv-roster-chip')[0].getAttribute('data-color-slot')`)
-      assert.equal(p2SlotAfter, '2', 'player colour must stay the same when another player leaves')
-      assert.ok(await page.run(`document.querySelector('.tv-chooser-text').textContent.includes(${JSON.stringify(LONG_NAMES[1])})`))
-
       // Focus stability across rapid joins & remote picks
       await page.run(`window.__watchedTile = document.querySelector('[data-game-id="fake"]')`)
       for (let i = 2; i < 8; i++) bots.push(server.addBotPlayer({ name: LONG_NAMES[i] }))
       server.hub.dispatch({ type: 'choose', game: 'splash' })
-      await page.until(`document.querySelectorAll('.tv-roster-chip').length === 7`)
+      await page.until(`document.querySelectorAll('.tv-roster-chip').length === 8`)
       assert.equal(await page.run(`window.__watchedTile === document.querySelector('[data-game-id="fake"]')`), true, 'wall tile DOM identity must survive joins and remote picks')
 
-      // Results: no host crown, player colour stays stable, scores do not blink on newcomer join or rename, no "Take turns!"
-      server.hub.dispatch({ type: 'operator-start', stage: server.getRoom().getState().stageNumber })
+      // Real-server 8-player colour stability: 8 players join -> 8 unique slots 0..7; 1 leaves & 1 joins ->
+      // no two share a colour and nobody else's colour changes in lobby, in a game, and in results!
+      const readColors = async (rowSel, barSel) => page.run(`(() => Object.fromEntries(
+        [...document.querySelectorAll(${JSON.stringify(rowSel)})].map(el => [
+          el.getAttribute('data-player-id'),
+          {
+            slot: Number(el.getAttribute('data-color-slot')),
+            bg: getComputedStyle(el.querySelector(${JSON.stringify(barSel)})).backgroundColor,
+          }
+        ])
+      ))()`)
+
+      const lobbyBefore = await readColors('.tv-roster-chip', '.tv-roster-color')
+      assert.equal(Object.keys(lobbyBefore).length, 8)
+      assert.deepEqual(Object.values(lobbyBefore).map(v => v.slot).sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7])
+      assert.equal(new Set(Object.values(lobbyBefore).map(v => v.bg)).size, 8)
+
+      const leavingBot = bots[3]
+      const freedSlot = lobbyBefore[leavingBot.playerId].slot
+      server.botDispatch(leavingBot, { type: 'leave' })
+      const newcomerBot = server.addBotPlayer({ name: 'Newcomer-9' })
+      await page.until(`document.body.innerText.includes('Newcomer-9') && document.querySelectorAll('.tv-roster-chip').length === 8`)
+
+      const lobbyAfter = await readColors('.tv-roster-chip', '.tv-roster-color')
+      assert.equal(Object.keys(lobbyAfter).length, 8)
+      assert.deepEqual(Object.values(lobbyAfter).map(v => v.slot).sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7])
+      assert.equal(new Set(Object.values(lobbyAfter).map(v => v.bg)).size, 8)
+      for (const [pid, before] of Object.entries(lobbyBefore)) {
+        if (pid === leavingBot.playerId) continue
+        assert.deepEqual(lobbyAfter[pid], before, `lobby colour for ${pid} must not change when another player leaves/joins`)
+      }
+      assert.equal(lobbyAfter[newcomerBot.playerId].slot, freedSlot, 'newcomer takes the freed colour slot')
+
+      // Start Color Splash -> how-to waiting: true shows "Waiting for everyone to come back" -> then play!
+      const activeBots = bots.filter(b => b !== leavingBot).concat(newcomerBot)
+      server.hub.dispatch({ type: 'operator-start', game: 'splash', stage: server.getRoom().getState().stageNumber })
+      await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'how-to'`)
+      server.advanceTime(14_000)
+      for (const b of activeBots) {
+        server.hub.dispatch({ type: 'disconnect', tokenHash: b.tokenHash, connectionId: b.connectionId })
+      }
+      server.advanceTime(1_000)
+      await page.until(`document.body.innerText.includes('Waiting for everyone to come back')`, 'how-to waiting message on TV')
+      for (const b of activeBots) {
+        server.hub.dispatch({ type: 'connect', tokenHash: b.tokenHash, connectionId: b.connectionId })
+      }
+      await page.until(`document.querySelectorAll('.strip-player').length === 8`, 'in-game player strip with 8 players')
+
+      // In a game: exact same 8 distinct colours, nobody changed!
+      const inGameColors = await readColors('.strip-player', '.strip-color')
+      assert.deepEqual(inGameColors, lobbyAfter, 'in-game player strip colours must match lobby colours exactly')
+
+      // Finish Color Splash -> Results: exact same 8 distinct colours, no host crown, no blinking scores, no "Take turns!"
       server.advanceTime(15_000)
-      await page.until(`document.querySelectorAll('.standing-row').length === 7`)
+      await page.until(`document.querySelectorAll('.standing-row').length === 8`)
       assert.equal(await page.run(`document.querySelectorAll('.standing-crown').length`), 0, 'host crown must not appear in results')
-      assert.equal(await page.run(`document.querySelectorAll('.standing-row')[0].getAttribute('data-color-slot')`), '2', 'p2 keeps colour slot 2 in results')
+      const resultsColors = await readColors('.standing-row', '.standing-color')
+      assert.deepEqual(resultsColors, lobbyAfter, 'results colours must match lobby and in-game colours exactly')
       assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! in results')
 
-      // Mark standing rows, then add an 8th newcomer + rename a player -> same DOM rows stay, zero blink animation!
+      // Mark standing rows, rename a player -> same DOM rows stay, zero blink animation!
       await page.run(`[...document.querySelectorAll('.standing-row')].forEach(r => { r.__kept = true })`)
-      server.addBotPlayer({ name: 'Newcomer-8' })
       server.botDispatch(bots[1], { type: 'set-name', name: 'RenamedOne' })
-      await page.until(`document.body.innerText.includes('RenamedOne') && document.body.innerText.includes('Newcomer-8')`)
+      await page.until(`document.body.innerText.includes('RenamedOne')`)
       assert.equal(await page.run(`[...document.querySelectorAll('.standing-row')].every(r => r.__kept === true)`), true, 'standing rows must update in place without rebuilding/blinking')
       assert.equal(await page.run(`getComputedStyle(document.querySelector('.standing-row')).animationName`), 'none')
       assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! even at 8/8 in results')

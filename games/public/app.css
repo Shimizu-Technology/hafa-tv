@@ -1408,6 +1408,58 @@ body.playing-locked .phone-root {
   background: linear-gradient(to bottom, transparent, var(--bg-deep) 20px);
 }
 
+.start-dock-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+
+.start-dock-row .kids-hero-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.dock-settings-btn {
+  flex: 0 0 auto;
+  min-width: 52px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 20px;
+  border: 2px solid rgba(159, 243, 220, 0.42);
+  background: #173449;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.32);
+  transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dock-settings-btn[hidden] {
+  display: none;
+}
+
+.dock-settings-btn svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.dock-settings-btn:active {
+  transform: scale(0.96);
+}
+
+.dock-settings-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: rgba(93, 214, 187, 0.24);
+  color: var(--accent);
+}
+
 .start-dock .kids-hero-btn {
   min-height: 72px;
   padding: 8px 12px;
@@ -1417,6 +1469,7 @@ body.playing-locked .phone-root {
 
 .start-dock .kids-hero-label {
   font-size: min(1.3125rem, 10vw); /* It must leave room for the wall with large text. */
+  overflow-wrap: break-word;
 }
 
 .start-dock .kids-hero-art {
@@ -1439,6 +1492,34 @@ body.playing-locked .phone-root {
 .start-dock .kids-hero-play svg {
   width: 24px;
   height: 24px;
+}
+
+@media (max-width: 380px) {
+  .start-dock-row {
+    gap: 6px;
+  }
+  .start-dock .kids-hero-btn {
+    padding: 8px 8px;
+    gap: 6px;
+  }
+  .start-dock .kids-hero-art {
+    width: 36px;
+    height: 36px;
+    padding: 3px;
+    border-radius: 10px;
+  }
+  .start-dock .kids-hero-play {
+    width: 30px;
+    height: 30px;
+  }
+  .start-dock .kids-hero-play svg {
+    width: 17px;
+    height: 17px;
+  }
+  .dock-settings-btn {
+    min-width: 44px;
+    padding: 0 8px;
+  }
 }
 
 .phone-wall-groups {
@@ -2071,9 +2152,21 @@ body.playing-locked .phone-root {
   .mini-standing-row,
   .setting-row-card,
   .guest-chosen-box,
-  .little-pill-switch {
+  .little-pill-switch,
+  .dock-settings-btn {
     background: #e6f0ed;
     border-color: rgba(16, 36, 48, 0.2);
+  }
+
+  .dock-settings-btn {
+    color: var(--ink);
+    box-shadow: 0 4px 14px rgba(16, 36, 48, 0.14);
+  }
+
+  .dock-settings-btn[aria-expanded="true"] {
+    background: #dff5ee;
+    border-color: #0d7a64;
+    color: #095c4b;
   }
 
   .disclosure-panel {

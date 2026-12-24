@@ -847,6 +847,34 @@
     return makeSvg('0 0 32 32', 'M9 6 L26 16 L9 26 Z', { fill: 'currentColor' })
   }
 
+  function makeSettingsSvg() {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '2.2')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    const rows = [
+      ['M4 6 H20', '9', '6'],
+      ['M4 12 H20', '16', '12'],
+      ['M4 18 H20', '10', '18'],
+    ]
+    for (const [d, cx, cy] of rows) {
+      const path = document.createElementNS(ns, 'path')
+      path.setAttribute('d', d)
+      svg.appendChild(path)
+      const knob = document.createElementNS(ns, 'circle')
+      knob.setAttribute('cx', cx)
+      knob.setAttribute('cy', cy)
+      knob.setAttribute('r', '2.6')
+      knob.setAttribute('fill', 'currentColor')
+      svg.appendChild(knob)
+    }
+    return svg
+  }
+
   function makeReplayArrowSvg() {
     const ns = 'http://www.w3.org/2000/svg'
     const svg = document.createElementNS(ns, 'svg')
@@ -2031,6 +2059,7 @@
     const dock = el('div', 'start-dock')
     const statusLine = el('div', 'start-status', '')
     statusLine.setAttribute('role', 'status')
+    const dockRow = el('div', 'start-dock-row')
     const heroBtn = el('button', 'kids-hero-btn')
     heroBtn.type = 'button'
     const artWrap = el('span', 'kids-hero-art')
@@ -2039,12 +2068,37 @@
     playIcon.appendChild(makePlayTriangleSvg())
     heroBtn.append(artWrap, heroLabel, playIcon)
     heroBtn.addEventListener('click', () => requestStart(mountedCrownWall.game, mountedCrownWall.stage))
-    dock.append(statusLine, heroBtn)
+
+    const settingsDockBtn = el('button', 'dock-settings-btn')
+    settingsDockBtn.type = 'button'
+    settingsDockBtn.setAttribute('aria-label', 'Change settings')
+    settingsDockBtn.setAttribute('aria-expanded', 'false')
+    settingsDockBtn.title = 'Change settings'
+    settingsDockBtn.hidden = true
+    settingsDockBtn.appendChild(makeSettingsSvg())
+    settingsDockBtn.addEventListener('click', () => {
+      const rect = settingsPanel.getBoundingClientRect()
+      const dockRect = dock.getBoundingClientRect()
+      const panelVisible = !settingsPanel.hidden && rect.height > 0 && rect.top < dockRect.top && rect.bottom > 0
+      if (state.settingsOpen && panelVisible) {
+        state.settingsOpen = false
+        syncActiveWall()
+      } else {
+        state.settingsOpen = true
+        syncActiveWall()
+        settingsWrap.scrollIntoView({ block: 'center' })
+      }
+    })
+
+    dockRow.append(heroBtn, settingsDockBtn)
+    dock.append(statusLine, dockRow)
     wrap.appendChild(dock)
 
     mountedCrownWall = {
       wrap,
+      dock,
       heroBtn,
+      settingsDockBtn,
       artWrap,
       heroLabel,
       lastHeroIconKey: '',
@@ -2173,6 +2227,8 @@
     // Settings disclosure (at most 3 rows; hidden when 0 rows)
     const hasOptions = setup.options.length > 0
     wall.settingsWrap.hidden = !hasOptions
+    wall.settingsDockBtn.hidden = !hasOptions
+    wall.settingsDockBtn.setAttribute('aria-expanded', hasOptions && state.settingsOpen ? 'true' : 'false')
     if (hasOptions) {
       wall.settingsToggle.setAttribute('aria-expanded', state.settingsOpen ? 'true' : 'false')
       wall.settingsToggleIcon.textContent = state.settingsOpen ? '\u2212' : '+'

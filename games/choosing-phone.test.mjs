@@ -21,6 +21,7 @@ const setting = label => `[...document.querySelectorAll('.setting-seg-btn')].fin
 const isOn = label => `${setting(label)}.getAttribute('aria-pressed') === 'true'`
 const disclosure = text => `[...document.querySelectorAll('.disclosure-btn')].find(btn => btn.textContent.includes('${text}'))`
 const START = `document.querySelector('.crown-wall-shell .kids-hero-btn')`
+const DOCK_SETTINGS = `document.querySelector('.crown-wall-shell .dock-settings-btn')`
 const REPLAY = `document.querySelector('.kids-hero-btn-replay')`
 const ALL = ['coconut', 'match', 'splash', 'canoe', 'sumo', 'draw', 'charades', 'photo', 'fake', 'imposter', 'likely', 'year']
 
@@ -304,6 +305,34 @@ test('Start stays in view with twelve games on every size, nothing sticks out, a
     await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
   }
   await everySize(crown, 'lobby', name => inView(START, name))
+  // Hidden when the chosen game (Who's Most Likely To) has no settings.
+  assert.equal(await crown.run(`${DOCK_SETTINGS}.hidden`), true, 'dock settings button hidden when game has no options')
+  // Visible beside Start when the chosen game has settings: >= 44px, never covers Start, works at 320px and 200% text, and opens settings!
+  await choose('splash')
+  assert.equal(await crown.run(`${DOCK_SETTINGS}.hidden`), false, 'dock settings button shown when game has options')
+  await everySize(crown, 'lobby, with settings button', async name => {
+    await inView(START, name)
+    await inView(DOCK_SETTINGS, name)
+    const geom = await crown.run(`(() => {
+      const s = ${START}.getBoundingClientRect()
+      const b = ${DOCK_SETTINGS}.getBoundingClientRect()
+      return { w: b.width, h: b.height, overlaps: !(b.left >= s.right - 0.5 || b.right <= s.left + 0.5) }
+    })()`)
+    assert.ok(geom.w >= 44 && geom.h >= 44, `${name}: settings button ${geom.w}x${geom.h} < 44px`)
+    assert.equal(geom.overlaps, false, `${name}: settings button must never cover Start`)
+  })
+  await crown.run('scrollTo(0, 0)')
+  await tap(crown, DOCK_SETTINGS)
+  await crown.until(`document.querySelectorAll('.setting-row-card').length === 3 && !document.querySelector('.disclosure-panel').hidden`)
+  const settingsShown = await crown.run(`(() => {
+    const r = document.querySelector('.setting-row-card').getBoundingClientRect()
+    const d = document.querySelector('.start-dock').getBoundingClientRect()
+    return r.top >= -1 && r.top < d.top
+  })()`)
+  assert.equal(settingsShown, true, 'tapping dock settings button brings the chosen game settings into view above Start')
+  await tap(crown, DOCK_SETTINGS)
+  await crown.until(`document.querySelector('.disclosure-panel').hidden`)
+  await choose('likely')
   await everySize(guest, "the others' lobby")
   // A refused start tells why, and nothing moves under the finger.
   const place = `JSON.stringify(${START}.getBoundingClientRect())`
