@@ -14,7 +14,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('review')
 const script = [
-  'rights', 'people', 'parts', 'live', 'home-page', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -109,7 +109,8 @@ function page(path, respond, storage = new Map(), env = {}) {
     contains(element) { return element === this || this.children.some(child => child.contains(element)) }
     closest(tag) { return this.tag === tag ? this : this.parentElement?.closest(tag) ?? null }
     querySelectorAll(selector) {
-      const match = element => selector === element.tag || (selector === '[data-control]' && element.dataset.control)
+      const match = element => selector === element.tag || (selector === '[data-control]' && element.dataset.control) ||
+        (selector[0] === '.' && element.className?.split(' ').includes(selector.slice(1)))
       return this.children.flatMap(child => [...(match(child) ? [child] : []), ...child.querySelectorAll(selector)])
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0] }
@@ -190,6 +191,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   // lost, and its repeats take no time. With env.repeats the test sees each repeat itself.
   const lost = new Map()
   const uploads = []
+  const lists = [] // Each answer to /api/photos: 'first' without a mark, then 'same' or a 'whole' new one.
   class XMLHttpRequest {
     headers = {}
     events = new Map()
@@ -293,7 +295,16 @@ function page(path, respond, storage = new Map(), env = {}) {
       if (path === '/api/session' && !result.error) access = result.state === 'active' ? accessLine(result) : null
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
-      return { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
+      const status = result.status ?? (result.error ? 500 : 200)
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
+      // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
+      const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
+      const same = options.headers?.['If-None-Match'] === mark
+      lists.push(same ? 'same' : options.headers?.['If-None-Match'] ? 'whole' : 'first')
+      const more = { ETag: mark, 'Hafa-On-TV': result.shown.filter(photo => photo.onTV).map(photo => photo.id).join(' ') }
+      const unread = async () => { throw new TypeError('there is no body') }
+      return { ...answer, headers: { get: name => more[name] ?? answer.headers.get(name) }, ...(same && { ok: false, status: 304, json: unread, text: unread }) }
     }
   }
   runInNewContext(script, world)
@@ -308,7 +319,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       assert.ok(link, 'no way to ' + path)
       this.event('click', { target: link })
     },
-    calls, uploads, location, storage, history,
+    calls, lists, uploads, location, storage, history,
     setAccess(role, ...rights) { access = accessLine({ role, rights }) },
     // The next answer was made before the rights changed.
     lateAccess(role, ...rights) { late = accessLine({ role, rights }) },
@@ -366,8 +377,8 @@ function page(path, respond, storage = new Map(), env = {}) {
       assert.ok(control, 'missing button ' + label)
       return control
     },
-    // On the screen, or over it: one photo over the whole screen, and the line about photos being sent.
-    buttonByKey: key => [main, ...body.children.filter(item => ![main, nav, dialog, notice].includes(item))]
+    // On the screen, or over it, or in the sheet: one photo over the whole screen, and the line about photos being sent.
+    buttonByKey: key => [main, ...body.children.filter(item => ![main, nav, dialog, notice].includes(item)), dialog]
       .flatMap(part => [...(part.dataset.control ? [part] : []), ...part.querySelectorAll('[data-control]')]).find(item => item.dataset.control === key)
   }
 }
@@ -956,7 +967,7 @@ test('every request of the page goes through one place, so every change can be r
     [...readFileSync(new URL('./public/' + name, import.meta.url), 'utf8').matchAll(pattern)].map(() => name))
   assert.deepEqual(uses(/\bfetch\s*\(/g), ['control.js'], 'send changes with api(path, data)')
   assert.deepEqual(uses(/\bask\(path/g), Array(4).fill('control.js'), 'only api() and sendOnce() may use ask()')
-  assert.deepEqual(uses(/\bsendOnce\(/g), ['tv-page.js'], 'only for the keys of the TV remote')
+  assert.deepEqual(uses(/\bsendOnce\(/g), ['home-page.js', 'tv-page.js'], 'only for the keys of the TV remote')
   assert.deepEqual(uses(/\bXMLHttpRequest\b/g), ['upload-page.js'], 'only for sending photos, which have receipts')
   assert.deepEqual(uses(/\b(?:sendBeacon|WebSocket|EventSource)\b|<form[^>]+action/g), [])
   assert.doesNotMatch(files.map(name => readFileSync(new URL('./public/' + name, import.meta.url), 'utf8')).join(''), /Couldn’t connect/)
@@ -2374,6 +2385,8 @@ test('a video over 40 MB is told that videos are not supported', async () => {
 })
 
 // Hours each choice lasts from the fixture's 2:00 PM Guam clock.
+const nowOnTv = (more = {}) => ({ photos: [], age: null, plays: { mode: 'all', count: 2, albums: [] }, seconds: 8, ...more })
+
 const HOURS_UP = { '1h': 1, '4h': 4, midnight: 10, '3d': 72, '7d': 168 }
 
 function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
@@ -2391,11 +2404,15 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
   const viewFor = current => role.role === 'owner'
     ? structuredClone(current)
     : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(current)
-  const screen = page('/tv', (path, data) => {
+  const screen = page('/', (path, data) => {
     if (path === '/api/session') return role
     if (path === '/api/tv') {
       return { available: false, state: null }
     }
+    if (path === '/api/now') return nowOnTv()
+    if (path === '/api/photos') return { shown: [], hidden: [], waiting: [], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
+    if (path === '/api/review') return { immich: 'not-set-up' }
+    if (path === '/api/devices') return overview()
     if (path === '/api/settings') {
       if (getError) return getError
       if (heldRead) {
@@ -2426,8 +2443,24 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     }
     assert.fail(path)
   }, storage)
+  // Each setting is in a sheet of its own. What was open once keeps its lines and fields, so tests can still read them.
+  const sheets = new Set()
+  const parts = () => [screen.main, screen.strip, ...sheets]
   return {
     screen,
+    async open(name) {
+      const row = screen.buttonByKey({ message: 'open-message', theme: 'open-theme', speed: 'open-speed' }[name])
+      assert.ok(row && !row.hidden, 'no way to ' + name)
+      row.fire('click')
+      sheets.add(screen.dialog.firstChild)
+      await setImmediate()
+      screen.advance(600)
+    },
+    all: {
+      get textContent() { return parts().map(part => part.textContent).join(' ') },
+      querySelectorAll: selector => parts().flatMap(part => part.querySelectorAll(selector)),
+      querySelector(selector) { return this.querySelectorAll(selector)[0] }
+    },
     getState: () => state,
     setState(patch) { state = { ...state, ...patch } },
     setGetError(error) { getError = error },
@@ -2435,24 +2468,31 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
   }
 }
 
-test('TV screen shows message first and speed under it for owners, and hides speed and Devices from members', async () => {
-  const ownerView = tvPage()
+test('Home opens a sheet for the message, the theme and the speed for owners, and only the message for the older TV right', async () => {
+  const ownerView = tvPage({ theme: 'auto', themeVersion: 1 })
   await setImmediate()
   assert.equal(ownerView.screen.nav.hidden, false)
   assert.deepEqual(ownerView.screen.links, ['/', '/photos', '/tv', '/devices'])
-  assert.equal(ownerView.screen.nav.querySelectorAll('a').find(a => a.href === '/tv').attributes.get('aria-current'), 'page')
-  const headings = ownerView.screen.main.querySelectorAll('h2').map(h => h.textContent)
-  assert.deepEqual(headings, ['On the TV', 'Home screen message', 'Slideshow speed'])
-  assert.match(ownerView.screen.main.textContent, /8 seconds per photo/)
-  assert.match(ownerView.screen.main.textContent, /default pace/)
-  assert.match(ownerView.screen.main.textContent, /Leaves at 12:00 AM/)
+  assert.equal(ownerView.screen.nav.querySelectorAll('a').find(a => a.href === '/').attributes.get('aria-current'), 'page')
+  for (const [name, title, text] of [
+    ['message', 'Message on the TV', /Leaves at 12:00 AM/],
+    ['theme', 'Theme', /Christmas is up from December 1 to 26/],
+    ['speed', 'New photo every', /8 seconds per photo.*default pace/]
+  ]) {
+    await ownerView.open(name)
+    assert.equal(ownerView.screen.dialog.querySelector('h2').textContent, title)
+    assert.equal(ownerView.screen.document.activeElement.textContent, title, 'a screen reader hears what opened')
+    assert.match(ownerView.screen.dialog.textContent, text)
+  }
 
   const memberView = tvPage({}, { role: { ...tablet, state: 'active' } })
   await setImmediate()
   assert.equal(memberView.screen.nav.hidden, false)
   assert.deepEqual(memberView.screen.links, ['/', '/photos', '/tv'])
-  assert.deepEqual(memberView.screen.main.querySelectorAll('h2').map(h => h.textContent), ['On the TV', 'Home screen message'])
-  assert.equal(memberView.screen.main.querySelector('input'), undefined)
+  assert.deepEqual(memberView.screen.main.querySelectorAll('[data-control]').map(item => item.dataset.control)
+    .filter(key => key.startsWith('open-')), ['open-apps', 'open-message', 'open-message-row'])
+  await memberView.open('message')
+  assert.equal(memberView.screen.dialog.querySelector('input'), undefined)
   assert.doesNotMatch(memberView.screen.main.textContent, /seconds per photo/)
 })
 
@@ -2460,10 +2500,10 @@ test('TV expiry preview shows Leaves at 12:00 AM and flags midnight under 15 min
   // 2026-12-23T13:50:00Z = 2026-12-23 23:50 Guam (10 minutes before midnight tonight).
   const f = tvPage({ serverTime: Date.parse('2026-12-23T13:50:00Z') })
   await setImmediate()
-  const preview = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-expiry-preview'))
+  await f.open('message')
+  const preview = f.all.querySelectorAll('p').find(p => p.className?.includes('tv-expiry-preview'))
   assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 10 minutes)')
 
-  f.screen.advance(600)
   f.screen.button('1 hour').fire('click')
   assert.equal(preview.textContent, 'Leaves Thu, Dec 24 at 12:50 AM')
 
@@ -2478,15 +2518,16 @@ test('TV message counts emoji as one character, refuses over-limit text without 
   const f = tvPage()
   await setImmediate()
   f.screen.advance(600)
-  const textarea = f.screen.main.querySelector('textarea')
-  const count = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-count'))
+  await f.open('message')
+  const textarea = f.all.querySelector('textarea')
+  const count = f.all.querySelectorAll('p').find(p => p.className?.includes('tv-count'))
 
   // 120 emoji is valid (120 code points, 240 UTF-16 units) and not truncated.
   const exact120 = '😀'.repeat(120)
   textarea.value = exact120
   textarea.fire('input')
   assert.equal(count.textContent, '120 / 120')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(f.screen.calls.at(-1).data.text, exact120)
   assert.equal(textarea.value, '')
@@ -2499,18 +2540,18 @@ test('TV message counts emoji as one character, refuses over-limit text without 
   textarea.value = over121
   textarea.fire('input')
   assert.match(count.textContent, /121 \/ 120/)
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(textarea.value, over121)
   assert.equal(posted(), 1)
-  assert.match(f.screen.main.textContent, /too long/i)
+  assert.match(f.all.textContent, /too long/i)
 
   // Spaces-only is refused.
   f.screen.advance(600)
   textarea.value = '   \n  '
   textarea.fire('input')
   assert.equal(count.textContent, '0 / 120')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(posted(), 1)
 
@@ -2519,9 +2560,9 @@ test('TV message counts emoji as one character, refuses over-limit text without 
   const markup = '<b>Dinner</b><script>alert(1)</script>'
   textarea.value = markup
   textarea.fire('input')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
-  const liveText = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-live-text')
+  const liveText = f.all.querySelectorAll('p').find(p => p.className === 'tv-live-text')
   assert.equal(liveText.textContent, markup)
   assert.equal(liveText.children.length, 0)
 })
@@ -2544,33 +2585,35 @@ test('TV 409 conflict displays current server message and speed while keeping wh
   })
   await setImmediate()
   f.screen.advance(600)
-  const textarea = f.screen.main.querySelector('textarea')
+  await f.open('message')
+  const textarea = f.all.querySelector('textarea')
   textarea.value = 'My unsent draft'
   textarea.fire('input')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(textarea.value, 'My unsent draft')
-  assert.match(f.screen.main.textContent, /Other person message/)
-  assert.match(f.screen.main.textContent, /Someone else updated the message/)
+  assert.match(f.all.textContent, /Other person message/)
+  assert.match(f.all.textContent, /Someone else updated the message/)
 
   // Submitting again uses the refreshed messageVersion 2 and succeeds.
   f.screen.advance(600)
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(f.screen.calls.at(-1).data.version, 2)
   assert.equal(textarea.value, '')
-  assert.match(f.screen.main.textContent, /My unsent draft/)
+  assert.match(f.all.textContent, /My unsent draft/)
 
   // Speed conflict shows server speed 15s and keeps owner's chosen 30s slider value.
   f.screen.advance(600)
-  const range = f.screen.main.querySelector('input')
+  await f.open('speed')
+  const range = f.all.querySelector('input')
   range.value = '30'
   range.fire('input')
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
   await setImmediate()
   assert.equal(range.value, '30')
-  assert.match(f.screen.main.textContent, /Someone else set the speed to 15 seconds per photo/)
+  assert.match(f.all.textContent, /Someone else set the speed to 15 seconds per photo/)
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
   await setImmediate()
@@ -2592,18 +2635,19 @@ test('TV failed publish shows Saved, but not on the TV yet. Still trying. and wa
   })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   f.screen.button('Clear').fire('click')
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Saved, but not on the TV yet\. Still trying\./)
-  assert.doesNotMatch(f.screen.main.textContent, /Cleared\./)
+  assert.match(f.all.textContent, /Saved, but not on the TV yet\. Still trying\./)
+  assert.doesNotMatch(f.all.textContent, /Cleared\./)
   assert.notEqual(f.screen.notice.textContent, 'Cleared.')
 
   // Reconcile finishes on server; next poll confirms published: true and now announces Cleared.
   f.setState({ published: true })
   f.screen.tick(1000)
   await setImmediate()
-  assert.doesNotMatch(f.screen.main.textContent, /Still trying\./)
-  assert.match(f.screen.main.textContent, /Cleared\./)
+  assert.doesNotMatch(f.all.textContent, /Still trying\./)
+  assert.match(f.all.textContent, /Cleared\./)
   assert.equal(f.screen.notice.textContent, 'Cleared.')
 })
 
@@ -2611,24 +2655,29 @@ test('TV drafts survive reload and initial load errors offer Try again', async (
   const f = tvPage()
   f.setGetError({ status: 503, error: 'try-again' })
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Couldn’t load TV settings/)
+  await f.open('message')
+  assert.match(f.all.textContent, /Couldn’t load TV settings/)
   f.setGetError(null)
   f.screen.advance(600)
   f.screen.button('Try again').fire('click')
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
 
-  const textarea = f.screen.main.querySelector('textarea')
+  const textarea = f.all.querySelector('textarea')
   textarea.value = 'Draft across reload'
   textarea.fire('input')
   f.screen.button('4 hours').fire('click')
+  await f.open('speed')
   f.screen.button('30s').fire('click')
 
   const reloaded = tvPage({}, { storage: f.screen.storage })
   await setImmediate()
-  assert.equal(reloaded.screen.main.querySelector('textarea').value, 'Draft across reload')
+  await reloaded.open('message')
+  assert.equal(reloaded.screen.dialog.querySelector('textarea').value, 'Draft across reload')
   assert.equal(reloaded.screen.button('4 hours').attributes.get('aria-pressed'), 'true')
-  assert.equal(reloaded.screen.main.querySelector('input').value, '30')
+  await reloaded.open('speed')
+  assert.equal(reloaded.screen.dialog.querySelector('input').value, '30')
 })
 
 test('TV Clear preserves an unrelated text draft and an owner downgraded to member loses speed controls', async () => {
@@ -2638,13 +2687,14 @@ test('TV Clear preserves an unrelated text draft and an owner downgraded to memb
   })
   await setImmediate()
   f.screen.advance(600)
-  const textarea = f.screen.main.querySelector('textarea')
+  await f.open('message')
+  const textarea = f.all.querySelector('textarea')
   textarea.value = 'Keep this draft'
   textarea.fire('input')
   f.screen.button('Clear').fire('click')
   await setImmediate()
   assert.equal(textarea.value, 'Keep this draft')
-  assert.match(f.screen.main.textContent, /Cleared\./)
+  assert.match(f.all.textContent, /Cleared\./)
 
   // An owner turns them into a member with only the older TV right: the speed goes, and so does the Devices tab.
   f.screen.setAccess('member', 'tv-apps')
@@ -2654,28 +2704,30 @@ test('TV Clear preserves an unrelated text draft and an owner downgraded to memb
   delete f.getState().secondsVersion
   f.screen.tick(3000)
   await setImmediate()
-  assert.equal(f.screen.main.querySelector('input'), undefined)
+  assert.equal(f.screen.buttonByKey('open-speed'), undefined)
+  assert.equal(f.screen.dialog.open, true, 'the message stays open')
   assert.deepEqual(f.screen.links, ['/', '/photos', '/tv'])
 })
 
 function type(f, text) {
-  const textarea = f.screen.main.querySelector('textarea')
+  const textarea = f.all.querySelector('textarea')
   textarea.value = text
   textarea.fire('input')
   return textarea
 }
 
 function line(f, name) {
-  return f.screen.main.querySelectorAll('p').find(p => p.className?.split(' ').includes(name))
+  return f.all.querySelectorAll('p').find(p => p.className?.split(' ').includes(name))
 }
 
 test('TV posts the chosen expiry and shows when the message leaves', async () => {
   const f = tvPage()
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   type(f, 'Dinner at 6')
   f.screen.button('4 hours').fire('click')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.deepEqual(f.screen.calls.at(-1).data, { text: 'Dinner at 6', expiry: '4h', version: 1 })
   assert.equal(line(f, 'tv-live-until').textContent, 'Leaves at 6:00 PM')
@@ -2693,8 +2745,9 @@ test('TV keeps what is typed or chosen while a save is still sending', async () 
   })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   const textarea = type(f, 'First')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   type(f, 'Second')
   waiting.shift()()
@@ -2703,16 +2756,19 @@ test('TV keeps what is typed or chosen while a save is still sending', async () 
   assert.equal(textarea.value, 'Second')
 
   f.screen.advance(600)
+  await f.open('speed')
   f.screen.button('30s').fire('click')
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
+  await f.open('speed')
   f.screen.button('8s').fire('click') // the speed it had before this save
   waiting.shift()()
   await setImmediate()
   assert.equal(f.getState().seconds, 30)
-  assert.equal(f.screen.main.querySelector('input').value, '8')
+  assert.equal(f.all.querySelector('input').value, '8')
   assert.equal(f.screen.button('Save speed').disabled, false)
 })
 
@@ -2727,6 +2783,7 @@ test('TV ignores a read that started before a save', async () => {
   })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   let release
   f.holdReads(new Promise(resolve => { release = resolve }))
   f.screen.tick(3000)
@@ -2736,14 +2793,14 @@ test('TV ignores a read that started before a save', async () => {
   await setImmediate()
   release()
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Clearing from the TV/)
-  assert.doesNotMatch(f.screen.main.textContent, /Dinner at 6/)
+  assert.match(f.all.textContent, /Clearing from the TV/)
+  assert.doesNotMatch(f.all.textContent, /Dinner at 6/)
 
   // Polling carries on after the dropped read.
   f.setState({ published: true })
   f.screen.tick(1000)
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Cleared\./)
+  assert.match(f.all.textContent, /Cleared\./)
 })
 
 test('TV confirms a waiting save only for that save, and says when a message ran out first', async () => {
@@ -2758,57 +2815,65 @@ test('TV confirms a waiting save only for that save, and says when a message ran
   let f = tvPage({}, unpublished)
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   type(f, 'Mine')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
+  await f.open('speed')
   f.screen.button('15s').fire('click')
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
   await setImmediate()
   assert.equal(line(f, 'tv-current-label').textContent, 'Saved for the TV')
-  assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved\./)
+  assert.doesNotMatch(f.all.textContent, /Slideshow speed saved\./)
   const until = f.getState().message.until
   f.setState({ message: { text: 'Theirs', until }, messageVersion: 3, published: true })
   f.screen.tick(1000)
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Theirs/)
-  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
-  assert.match(f.screen.main.textContent, /Slideshow speed saved\./)
+  assert.match(f.all.textContent, /Theirs/)
+  assert.doesNotMatch(f.all.textContent, /Message is on the TV\./)
+  assert.match(f.all.textContent, /Slideshow speed saved\./)
 
   f = tvPage({}, unpublished)
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   type(f, 'Mine')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   f.setState({ message: null, published: true })
   f.screen.tick(1000)
   await setImmediate()
-  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
-  assert.match(f.screen.main.textContent, /ran out before it reached the TV/)
+  assert.doesNotMatch(f.all.textContent, /Message is on the TV\./)
+  assert.match(f.all.textContent, /ran out before it reached the TV/)
 })
 
 test('TV drops the can’t-reach notice as soon as a save gets through', async () => {
   const f = tvPage()
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   f.setGetError({ status: 503, error: 'try-again' })
   f.screen.tick(3000)
   await setImmediate()
-  const offline = line(f, 'tv-offline')
-  assert.equal(offline.hidden, false)
+  const offline = line(f, 'tv-notice')
+  assert.equal(offline.textContent, 'Can’t reach Hafa TV. Trying again…')
+  assert.equal(f.screen.strip.textContent, offline.textContent, 'and on the page under it')
   type(f, 'Dinner at 6')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(offline.hidden, true)
+  assert.equal(f.screen.strip.textContent, '')
 })
 
 test('TV shows a waiting clear truthfully after a reload', async () => {
   const f = tvPage({ message: null, messageVersion: 2, published: false })
   await setImmediate()
+  await f.open('message')
   assert.equal(line(f, 'tv-current-label').textContent, 'Updating the TV')
-  assert.doesNotMatch(f.screen.main.textContent, /No message on the TV right now/)
+  assert.doesNotMatch(f.all.textContent, /No message on the TV right now/)
 })
 
 test('TV drops “Cleared.” once someone else posts, and a message and its line once it ends', async () => {
@@ -2816,27 +2881,28 @@ test('TV drops “Cleared.” once someone else posts, and a message and its lin
   const f = tvPage({ message: { text: 'Dinner at 6', until } })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   f.screen.button('Clear').fire('click')
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Cleared\./)
+  assert.match(f.all.textContent, /Cleared\./)
   f.setState({ message: { text: 'Theirs', until }, messageVersion: 3 })
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Theirs/)
-  assert.doesNotMatch(f.screen.main.textContent, /Cleared\./)
+  assert.match(f.all.textContent, /Theirs/)
+  assert.doesNotMatch(f.all.textContent, /Cleared\./)
 
   f.screen.advance(600)
   type(f, 'Mine')
   f.screen.button('1 hour').fire('click')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Message is on the TV\./)
+  assert.match(f.all.textContent, /Message is on the TV\./)
   f.setGetError({ status: 503, error: 'try-again' }) // Even with no server to say so.
   f.screen.advance(3_600_001)
   f.screen.tick(3000)
   await setImmediate()
   assert.equal(line(f, 'tv-current-label').textContent, 'No message on the TV right now.')
-  assert.doesNotMatch(f.screen.main.textContent, /Mine|Message is on the TV\./)
+  assert.doesNotMatch(f.all.textContent, /Mine|Message is on the TV\./)
 })
 
 test('TV recognizes its own post when only the reply was lost, and keeps the draft when the post was lost', async () => {
@@ -2853,27 +2919,29 @@ test('TV recognizes its own post when only the reply was lost, and keeps the dra
     })
     await setImmediate()
     f.screen.advance(600)
+    await f.open('message')
     const textarea = type(f, '  Dinner   at 6 ')
-    f.screen.main.querySelector('form').fire('submit')
+    f.all.querySelector('form').fire('submit')
     await setImmediate()
-    assert.match(f.screen.main.textContent, /may not have been saved/)
+    assert.match(f.all.textContent, /may not have been saved/)
     assert.equal(textarea.value, '  Dinner   at 6 ')
     f.screen.advance(600)
     if (next === 'poll') f.screen.tick(3000)
-    else f.screen.main.querySelector('form').fire('submit')
+    else f.all.querySelector('form').fire('submit')
     await setImmediate()
     assert.equal(textarea.value, '', next)
-    assert.match(f.screen.main.textContent, /Message is on the TV\./)
-    assert.doesNotMatch(f.screen.main.textContent, /Someone else|may not have been saved/)
+    assert.match(f.all.textContent, /Message is on the TV\./)
+    assert.doesNotMatch(f.all.textContent, /Someone else|may not have been saved/)
   }
 
   const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   const textarea = type(f, 'Dinner at 6')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
-  const line = () => f.screen.main.querySelectorAll('p').find(item => /Hafa TV\b.*(?:Wi-Fi|back)/.test(item.textContent) && !item.hidden)
+  const line = () => f.all.querySelectorAll('p').find(item => /Hafa TV\b.*(?:Wi-Fi|back)/.test(item.textContent) && !item.hidden)
   assert.equal(line().textContent,
     'Can’t reach Hafa TV. Check that you’re on home Wi-Fi. This may not have been saved. Check what’s shown here, then try again.')
   f.screen.tick(3000)
@@ -2882,15 +2950,15 @@ test('TV recognizes its own post when only the reply was lost, and keeps the dra
   assert.equal(line().classes.has('inline-error'), false)
   f.screen.advance(600)
   type(f, '')
-  f.screen.main.querySelector('form').fire('submit')
-  const typeFirst = f.screen.main.querySelectorAll('p').find(item => item.textContent === 'Type a message before posting.')
+  f.all.querySelector('form').fire('submit')
+  const typeFirst = f.all.querySelectorAll('p').find(item => item.textContent === 'Type a message before posting.')
   assert.ok(typeFirst.classes.has('inline-error'))
   type(f, 'Dinner at 6')
   f.setState({ message: { text: 'Theirs', until: f.getState().serverTime + 3_600_000 }, messageVersion: 2 })
   f.screen.tick(3000)
   await setImmediate()
   assert.equal(textarea.value, 'Dinner at 6')
-  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+  assert.doesNotMatch(f.all.textContent, /Message is on the TV\./)
 })
 
 test('TV says a change is done, and nothing else, when only its answer got lost', async () => {
@@ -2900,7 +2968,9 @@ test('TV says a change is done, and nothing else, when only its answer got lost'
       { onPost: () => lost.promise })
     await setImmediate()
     f.screen.advance(600)
+    await f.open('message')
     if (kind === 'speed') {
+      await f.open('speed')
       f.screen.button('15s').fire('click')
       f.screen.advance(600)
       f.screen.button('Save speed').fire('click')
@@ -2910,7 +2980,7 @@ test('TV says a change is done, and nothing else, when only its answer got lost'
       f.setState({ message: null, messageVersion: 2 })
     } else {
       type(f, 'Dinner at 6')
-      f.screen.main.querySelector('form').fire('submit')
+      f.all.querySelector('form').fire('submit')
       f.setState({ message: { text: 'Dinner at 6', until: f.getState().serverTime + 3_600_000 }, messageVersion: 2 })
     }
     await setImmediate()
@@ -2920,8 +2990,8 @@ test('TV says a change is done, and nothing else, when only its answer got lost'
     await settled()
     f.screen.tick(3000)
     await settled()
-    assert.ok(f.screen.main.textContent.includes(done), kind)
-    assert.doesNotMatch(f.screen.main.textContent, /may not have been saved|Hafa TV is back/, kind)
+    assert.ok(f.all.textContent.includes(done), kind)
+    assert.doesNotMatch(f.all.textContent, /may not have been saved|Hafa TV is back/, kind)
   }
 })
 
@@ -2929,19 +2999,20 @@ test('coming back never replaces a newer line on the TV page', async () => {
   const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   type(f, 'Dinner at 6')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Can’t reach Hafa TV/)
+  assert.match(f.all.textContent, /Can’t reach Hafa TV/)
   f.screen.advance(600)
   type(f, '')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   f.screen.tick(3000)
   await setImmediate()
-  const line = f.screen.main.querySelectorAll('p').find(item => item.textContent === 'Type a message before posting.')
+  const line = f.all.querySelectorAll('p').find(item => item.textContent === 'Type a message before posting.')
   assert.ok(line)
   assert.ok(line.classes.has('inline-error'))
-  assert.doesNotMatch(f.screen.main.textContent, /Hafa TV is back/)
+  assert.doesNotMatch(f.all.textContent, /Hafa TV is back/)
 })
 
 test('a late theme reply never takes away a speed chosen since, whichever reply comes first', async () => {
@@ -2951,11 +3022,14 @@ test('a late theme reply never takes away a speed chosen since, whichever reply 
       onPost: path => path === '/api/settings/theme' ? theme.promise : path === '/api/settings/speed' ? speed.promise : undefined
     })
     const tap = name => { f.screen.advance(600); f.screen.button(name).fire('click') }
-    const chosen = () => f.screen.main.querySelector('input').value
+    const tapTheme = name => f.screen.dialog.querySelectorAll('[data-control]').find(item => item.dataset.control === 'tv-theme:' + name).fire('click')
+    const chosen = () => f.screen.dialog.querySelector('input').value
     await setImmediate()
-    tap('Christmas')
+    await f.open('theme')
+    tapTheme('christmas')
     f.setState({ theme: 'christmas', themeVersion: 2 })
     const themeReply = conflict ? { status: 409, error: 'settings-changed', current: f.getState() } : f.getState()
+    await f.open('speed')
     tap('30s')
     tap('Save speed')
     tap('8s')
@@ -2975,7 +3049,7 @@ test('a late theme reply never takes away a speed chosen since, whichever reply 
   // The reply to the speed itself settles the choice, so a later change elsewhere shows.
   const g = tvPage()
   await setImmediate()
-  g.screen.advance(600)
+  await g.open('speed')
   g.screen.button('30s').fire('click')
   g.screen.advance(600)
   g.screen.button('Save speed').fire('click')
@@ -2983,7 +3057,7 @@ test('a late theme reply never takes away a speed chosen since, whichever reply 
   g.setState({ seconds: 15, secondsVersion: 3 })
   g.screen.tick(3000)
   await setImmediate()
-  assert.equal(g.screen.main.querySelector('input').value, '15')
+  assert.equal(g.screen.dialog.querySelector('input').value, '15')
 })
 
 test('a speed set on another device while ours is being saved is shown and never saved over', async () => {
@@ -2991,6 +3065,8 @@ test('a speed set on another device while ours is being saved is shown and never
   const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? ours.promise : undefined })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
+  await f.open('speed')
   f.screen.button('30s').fire('click')
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
@@ -3002,9 +3078,9 @@ test('a speed set on another device while ours is being saved is shown and never
   ours.resolve(reply)
   await setImmediate()
   const settled = () => {
-    assert.equal(f.screen.main.querySelector('input').value, '15')
+    assert.equal(f.all.querySelector('input').value, '15')
     assert.equal(f.screen.button('Save speed').disabled, true)
-    assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved/)
+    assert.doesNotMatch(f.all.textContent, /Slideshow speed saved/)
   }
   settled()
   f.screen.tick(3000)
@@ -3017,6 +3093,8 @@ test('a speed save that fails after the speed panel is gone is no problem', asyn
   const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? lost.promise : undefined })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
+  await f.open('speed')
   f.screen.button('15s').fire('click')
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
@@ -3025,9 +3103,10 @@ test('a speed save that fails after the speed panel is gone is no problem', asyn
   f.setState({ seconds: undefined, secondsVersion: undefined })
   f.screen.tick(3000)
   await setImmediate()
-  assert.equal(f.screen.main.querySelector('input'), undefined, 'the panel is gone')
+  assert.equal(f.screen.dialog.open, false, 'the sheet is gone')
   lost.reject(new TypeError('Load failed'))
   await setImmediate()
+  await f.open('message')
   assert.equal(f.screen.button('Post').disabled, false)
 })
 
@@ -3040,28 +3119,32 @@ test('an older message going up leaves the hint about an empty box alone', async
   })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   type(f, 'Dinner at 6')
-  f.screen.main.querySelector('form').fire('submit')
+  f.all.querySelector('form').fire('submit')
   await setImmediate()
   f.screen.advance(600)
-  f.screen.main.querySelector('form').fire('submit')
-  assert.match(f.screen.main.textContent, /Type a message before posting\./)
+  await f.open('message')
+  f.all.querySelector('form').fire('submit')
+  assert.match(f.all.textContent, /Type a message before posting\./)
   f.setState({ published: true })
   f.screen.tick(1000)
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Message is on the TV\./)
-  assert.match(f.screen.main.textContent, /Type a message before posting\./)
+  assert.match(f.all.textContent, /Message is on the TV\./)
+  assert.match(f.all.textContent, /Type a message before posting\./)
 })
 
 test('the speed line changes once the connection is back', async () => {
   const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
+  await f.open('speed')
   f.screen.button('15s').fire('click')
   f.screen.advance(600)
   f.screen.button('Save speed').fire('click')
   await settled()
-  const line = text => f.screen.main.querySelectorAll('p').find(item => item.textContent === text)
+  const line = text => f.all.querySelectorAll('p').find(item => item.textContent === text)
   assert.ok(line('Can’t reach Hafa TV. Check that you’re on home Wi-Fi. This may not have been saved. Check what’s shown here, then try again.'))
   f.screen.tick(3000)
   await setImmediate()
@@ -3073,8 +3156,9 @@ test('TV sends one post however many times Post is tapped', async () => {
   const f = tvPage({}, { onPost: () => new Promise(() => {}) })
   await setImmediate()
   f.screen.advance(600)
+  await f.open('message')
   type(f, 'Dinner at 6')
-  for (let i = 0; i < 3; i++) f.screen.main.querySelector('form').fire('submit')
+  for (let i = 0; i < 3; i++) f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 1)
 })
@@ -8781,7 +8865,13 @@ function tvActionsPage({
     getState: () => state,
     setTv(patch) { state = { ...state, ...patch } },
     setAvailable(flag) { available = flag },
-    setAge(ms) { age = ms }
+    setAge(ms) { age = ms },
+    // How long to stay on other things is in a sheet.
+    async openPause() {
+      screen.buttonByKey('open-pause').fire('click')
+      await setImmediate()
+      screen.advance(600)
+    }
   }
 }
 
@@ -8802,13 +8892,15 @@ test('TV page shows every section 7 on-now, can’t-act, empty, stale and unavai
   const f = tvActionsPage()
   await setImmediate()
   assert.match(f.screen.main.textContent, /Open Jellyfin with the TV remote\./)
-  assert.ok(f.screen.buttonByKey('tv-return'))
-  assert.equal(f.screen.buttonByKey('tv-return').textContent, 'Back to Hafa TV')
+  const back = f.screen.buttonByKey('tv-return')
+  assert.equal(back.textContent, 'Back to photos')
 
   for (const [patch, expected] of cases) {
     f.setTv(patch)
     f.screen.tick(1000)
     await setImmediate()
+    // The way back is there unless the photos are on, or the TV can’t show them at all.
+    assert.equal(back.hidden, patch.live || ['off', 'otherInput', 'needsPairing'].includes(patch.reading.on), expected)
     const onNow = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-on-now')
     assert.equal(onNow.textContent, expected)
   }
@@ -8831,19 +8923,21 @@ test('TV page shows every section 7 on-now, can’t-act, empty, stale and unavai
   const onNow = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-on-now')
   assert.equal(onNow.textContent, "The TV service isn't answering. Photos and messages still work.")
 
-  const textarea = f.screen.main.querySelector('textarea')
-  textarea.value = 'Dinner at 6'
-  textarea.fire('input')
-  f.screen.advance(600)
-  f.screen.main.querySelector('form').fire('submit')
+  // The message and the speed are on Home now, and need no TV service.
+  const home = tvPage()
   await setImmediate()
-  assert.match(f.screen.main.textContent, /Dinner at 6/)
-  f.screen.advance(600)
-  f.screen.button('30s').fire('click')
-  f.screen.advance(600)
-  f.screen.button('Save speed').fire('click')
+  await home.open('message')
+  type(home, 'Dinner at 6')
+  home.screen.dialog.querySelector('form').fire('submit')
   await setImmediate()
-  assert.match(f.screen.main.textContent, /30 seconds per photo/)
+  assert.match(home.screen.dialog.textContent, /On the TV nowDinner at 6/)
+  await home.open('speed')
+  home.screen.button('30s').fire('click')
+  home.screen.advance(600)
+  home.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.match(home.screen.dialog.textContent, /30 seconds per photo/)
+  assert.equal(home.getState().seconds, 30)
 })
 
 test('TV page renders every refusal word and every outcome word including pauseEnded suffix', async () => {
@@ -8916,7 +9010,7 @@ test('TV page renders every refusal word and every outcome word including pauseE
   ]
   for (let i = 0; i < outcomes.length; i++) {
     const [what, outcome, pauseEnded, expected, afterState] = outcomes[i]
-    f.setTv({ reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube', 'Netflix'], last: null })
+    f.setTv({ reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube', 'Netflix'], last: null, pause: { left: 60_000 } })
     f.screen.tick(1000)
     await setImmediate()
     f.screen.advance(600)
@@ -9189,7 +9283,9 @@ test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly,
     tvState: { pause: { left: 42 * 60_000 } }
   })
   await setImmediate()
-  assert.match(ownerPage.screen.main.textContent, /Hafa TV won't come back by itself for 42 minutes\./)
+  assert.match(ownerPage.screen.main.textContent, /Stay on other things42 min left/)
+  await ownerPage.openPause()
+  assert.match(ownerPage.screen.dialog.textContent, /Hafa TV won't come back by itself for 42 minutes\./)
   assert.ok(ownerPage.screen.buttonByKey('tv-pause:15'))
   assert.ok(ownerPage.screen.buttonByKey('tv-pause:240'))
   assert.equal(ownerPage.screen.buttonByKey('tv-resume').hidden, false)
@@ -9200,7 +9296,7 @@ test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly,
   await setImmediate()
   assert.equal(ownerPage.screen.calls.filter(c => c.path === '/api/tv/resume').length, 1)
   assert.equal(ownerPage.screen.buttonByKey('tv-resume').hidden, true)
-  assert.doesNotMatch(ownerPage.screen.main.textContent, /won't come back/)
+  assert.doesNotMatch(ownerPage.screen.document.body.textContent, /won't come back/)
 
   // Pause for 15 min sets pause after server confirms (after 1 s pause cooldown + 600 ms stability).
   ownerPage.screen.advance(1000)
@@ -9210,14 +9306,14 @@ test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly,
   ownerPage.screen.buttonByKey('tv-pause:15').fire('click')
   await setImmediate()
   assert.deepEqual(ownerPage.screen.calls.findLast(c => c.path === '/api/tv/pause').data, { minutes: 15 })
-  assert.match(ownerPage.screen.main.textContent, /Hafa TV won't come back by itself for 15 minutes\./)
+  assert.match(ownerPage.screen.dialog.textContent, /Hafa TV won't come back by itself for 15 minutes\./)
 
   // An owner makes them a member: the pause controls go at the next answer.
   ownerPage.screen.setAccess('member', 'tv-apps')
   ownerPage.screen.tick(1000)
   await setImmediate()
-  assert.equal(ownerPage.screen.buttonByKey('tv-pause:15'), undefined)
-  assert.equal(ownerPage.screen.buttonByKey('tv-resume'), undefined)
+  assert.equal(ownerPage.screen.dialog.open, false)
+  assert.equal(ownerPage.screen.buttonByKey('open-pause').parentElement.hidden, true)
 
   // Member sees pause status when paused, but never sees pause or resume buttons.
   const memberPage = tvActionsPage({
@@ -9226,6 +9322,7 @@ test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly,
   })
   await setImmediate()
   assert.match(memberPage.screen.main.textContent, /Hafa TV won't come back by itself for 42 minutes\./)
+  assert.equal(memberPage.screen.buttonByKey('open-pause').parentElement.hidden, true)
   assert.equal(memberPage.screen.buttonByKey('tv-pause:15'), undefined)
   assert.equal(memberPage.screen.buttonByKey('tv-resume'), undefined)
 })
@@ -9239,8 +9336,6 @@ test('TV rework 1 (Rule A, #1, #2, #12): 600 ms stability guard on all buttons, 
   const yt = f.screen.buttonByKey('tv-app:YouTube')
   const peacock = f.screen.buttonByKey('tv-app:Peacock')
   const ret = f.screen.buttonByKey('tv-return')
-  const pause15 = f.screen.buttonByKey('tv-pause:15')
-  const postBtn = f.screen.button('Post')
 
   // Rule A never greys buttons out for the 600 ms stability window.
   assert.equal(Boolean(yt.disabled), false)
@@ -9300,11 +9395,11 @@ test('TV rework 1 (Rule A, #1, #2, #12): 600 ms stability guard on all buttons, 
   cancelBtn.fire('click')
   assert.equal(f.screen.dialog.open, false)
 
-  f.screen.advance(500) // < 600 ms since dialog closed -> pause button behind dialog MUST ignore tap!
-  pause15.fire('pointerdown')
-  pause15.fire('click')
+  f.screen.advance(500) // < 600 ms since dialog closed -> a button behind the dialog MUST ignore tap!
+  ret.fire('pointerdown')
+  ret.fire('click')
   await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/pause').length, 0)
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/return').length, 0)
 
   // Button moving on screen (not from scroll) resets its 600 ms timer.
   f.screen.advance(200) // 700 ms since dialog closed (ready)
@@ -9319,7 +9414,7 @@ test('TV rework 1 (Rule A, #1, #2, #12): 600 ms stability guard on all buttons, 
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, 1)
 
   // #12: Holding Enter (repeat: true) NEVER sends extra actions.
-  f.setTv({ reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false })
+  f.setTv({ reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, pause: { left: 60_000 } })
   f.screen.tick(1000)
   await setImmediate()
   f.screen.advance(600)
@@ -9335,21 +9430,27 @@ test('TV rework 1 (Rule A, #1, #2, #12): 600 ms stability guard on all buttons, 
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/return').length, 1)
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, opensBefore)
 
-  // Message Post button also obeys Rule A (ignored < 600 ms after settle, accepted at 600 ms).
-  const textarea = f.screen.main.querySelector('textarea')
-  textarea.value = 'Hello TV'
-  textarea.fire('input')
-  f.screen.advance(200)
+  // Message Post button also obeys Rule A (ignored < 600 ms after its sheet opened, accepted at 600 ms).
+  const home = tvPage()
+  await setImmediate()
+  await home.open('message')
+  type(home, 'Hello TV')
+  home.screen.dialog.fire('cancel')
+  home.screen.buttonByKey('open-message').fire('click')
+  await setImmediate()
+  const postBtn = home.screen.button('Post')
+  const form = home.screen.dialog.querySelector('form')
+  const posted = () => home.screen.calls.filter(c => c.path === '/api/settings/message').length
+  home.screen.advance(200)
+  postBtn.fire('pointerdown')
+  assert.equal(postBtn.fire('click'), true, 'so the form is not sent')
+  assert.equal(posted(), 0)
+  home.screen.advance(600)
   postBtn.fire('pointerdown')
   postBtn.fire('click')
+  form.fire('submit')
   await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 0)
-  f.screen.advance(600)
-  postBtn.fire('pointerdown')
-  postBtn.fire('click')
-  f.screen.main.querySelector('form').fire('submit')
-  await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 1)
+  assert.equal(posted(), 1)
 })
 
 test('TV rework 1 (#3): two lost go replies clear busy state so all buttons come back without reload', async () => {
@@ -9383,6 +9484,7 @@ test('TV rework 1 (#3): two lost go replies clear busy state so all buttons come
 test('TV rework 1 (Rule B, #4): contradicting state clears old messages immediately and non-unconfirmed messages expire at 8 s', async () => {
   let mode = null
   const f = tvActionsPage({
+    tvState: { pause: { left: 60_000 } }, // So there's a way back while the photos are on.
     onTvRequest(path, data) {
       if (path === '/api/tv/return' && mode === 'alreadyLive') {
         return { ticket: { id: '1'.repeat(32), what: 'return', question: false, on: 'hafaTV', app: null, left: 15_000 } }
@@ -9431,9 +9533,9 @@ test('TV rework 1 (Rule B, #4): contradicting state clears old messages immediat
   assert.equal(feedbackEl().textContent, '')
 
   // 3. Pause "The TV service isn't answering..." cleared as soon as /api/tv answers available: true.
-  const pauseErrorEl = () => f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-pause-error'))
+  const pauseErrorEl = () => f.screen.dialog.querySelectorAll('p').find(p => p.className?.includes('tv-pause-error'))
   mode = 'unavail'
-  f.screen.advance(600)
+  await f.openPause()
   f.screen.buttonByKey('tv-pause:15').fire('click')
   await setImmediate()
   assert.equal(pauseErrorEl().textContent, "The TV service isn't answering. Photos and messages still work.")
@@ -9578,6 +9680,8 @@ test('TV rework 1 (#8): old poll started before pause, resume, or go is dropped 
     }
   })
   await setImmediate()
+  await f.openPause()
+  const text = () => f.screen.document.body.textContent
 
   // 1. Start slow poll capturing unpaused state, then Pause 1 hour succeeds, then old poll resolves -> pause stays!
   const prePausePoll = Promise.withResolvers()
@@ -9586,13 +9690,13 @@ test('TV rework 1 (#8): old poll started before pause, resume, or go is dropped 
   f.screen.advance(600)
   f.screen.buttonByKey('tv-pause:60').fire('click')
   await setImmediate()
-  assert.match(f.screen.main.textContent, /60 minutes\./)
+  assert.match(text(), /60 minutes\./)
   prePausePoll.resolve({
     available: true, stateAge: 0, 
     state: { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   })
   await setImmediate()
-  assert.match(f.screen.main.textContent, /60 minutes\./)
+  assert.match(text(), /60 minutes\./)
 
   // 2. Start slow poll capturing paused state, then Resume succeeds, then old poll resolves -> stays unpaused!
   f.screen.advance(1000)
@@ -9604,15 +9708,16 @@ test('TV rework 1 (#8): old poll started before pause, resume, or go is dropped 
   f.screen.advance(600)
   f.screen.buttonByKey('tv-resume').fire('click')
   await setImmediate()
-  assert.doesNotMatch(f.screen.main.textContent, /won't come back/)
+  assert.doesNotMatch(text(), /won't come back/)
   preResumePoll.resolve({
     available: true, stateAge: 0, 
     state: { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: { left: 3_600_000 }, last: null }
   })
   await setImmediate()
-  assert.doesNotMatch(f.screen.main.textContent, /won't come back/)
+  assert.doesNotMatch(text(), /won't come back/)
 
   // 3. Start slow poll capturing pre-go state, then go returns working, then old poll resolves -> stays working!
+  f.screen.dialog.fire('cancel')
   const preGoPoll = Promise.withResolvers()
   holdPoll = preGoPoll.promise
   f.screen.tick(1000)
@@ -9697,12 +9802,12 @@ test('TV rework 1 (#10, #13): 503 slow-down says TV is busy, and server-down lea
   await setImmediate()
   assert.equal(feedbackEl().textContent, 'Wait a minute and try again.')
 
-  // #13: Control server down -> leaves out "Photos and messages still work".
+  // #13: Control server down -> leaves out "Photos and messages still work", and doesn't blame the TV service.
   errMode = 'server-down'
   f.screen.advance(6_000)
   f.screen.tick(1000)
   await setImmediate()
-  assert.equal(onNowEl().textContent, "The TV service isn't answering.")
+  assert.equal(onNowEl().textContent, 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.')
   assert.doesNotMatch(onNowEl().textContent, /Photos and messages still work/)
 })
 
@@ -9720,8 +9825,6 @@ test('TV rework 1 (#11, #15): aria-disabled preserves focus on actions, pause, o
   })
   await setImmediate()
   const yt = f.screen.buttonByKey('tv-app:YouTube')
-  const pause15 = f.screen.buttonByKey('tv-pause:15')
-  const resume = f.screen.buttonByKey('tv-resume')
 
   // 1. Focus stays on YouTube (aria-disabled, not disabled) during in-flight action.
   yt.focus()
@@ -9738,12 +9841,15 @@ test('TV rework 1 (#11, #15): aria-disabled preserves focus on actions, pause, o
   assert.equal(f.screen.document.activeElement, yt)
 
   // 2. Focus stays on pause button during pause, and moves off Resume to 15 min when Resume hides.
+  await f.openPause()
+  const resume = f.screen.buttonByKey('tv-resume')
   resume.focus()
-  f.screen.advance(600)
   resume.fire('click')
   await setImmediate()
   assert.equal(resume.hidden, true)
-  assert.equal(f.screen.document.activeElement, pause15)
+  assert.equal(f.screen.document.activeElement, f.screen.buttonByKey('tv-pause:15'))
+  f.screen.dialog.fire('cancel')
+  assert.equal(f.screen.document.activeElement, f.screen.buttonByKey('open-pause'))
 
   // 3. Stale reading and transient unavailable keep elements mounted with aria-disabled and preserve focus.
   yt.focus()
@@ -9998,6 +10104,7 @@ test('TV rework 2 (#3): running message becomes Checking what happened when cont
 
 test('TV rework 2 (#4): detail=0 click works on first try after earlier touch, and holding Space or Enter 2 s gives exactly one action', async () => {
   const f = tvActionsPage({
+    tvState: { pause: { left: 600_000 } }, // So there's a way back while the photos are on.
     onTvRequest(path, data) {
       if (path === '/api/tv/open') {
         return { refused: 'tooSoon' }
@@ -10086,7 +10193,6 @@ test('TV rework 2 (#5): held press on moved button, held press across TV off+on,
   await setImmediate()
   const yt = f.screen.buttonByKey('tv-app:YouTube')
   const nf = f.screen.buttonByKey('tv-app:Netflix')
-  const pause15 = f.screen.buttonByKey('tv-pause:15')
 
   // 1. Held press on a button that moves while held (tested at +0 ms to exercise !posMoved directly and at +100 ms).
   yt._rect = { left: 10, top: 100, width: 100, height: 48 }
@@ -10124,7 +10230,7 @@ test('TV rework 2 (#5): held press on moved button, held press across TV off+on,
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, 0)
 
-  // 3. Tap 400 ms after a result settles (:1303) is blocked (including pause button which stayed enabled during working).
+  // 3. Tap 400 ms after a result settles (:1303) is blocked.
   f.screen.advance(600)
   yt.fire('click')
   await setImmediate()
@@ -10139,17 +10245,26 @@ test('TV rework 2 (#5): held press on moved button, held press across TV off+on,
   f.screen.tick(1000)
   await setImmediate()
   f.screen.advance(400)
-  pause15.fire('click')
   nf.fire('click')
   await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/pause').length, 0)
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, 1)
 
-  // 4. At 600 ms pause works, then tap 400 ms after pause settles (:1545) is blocked on app button (which stayed enabled during pause).
+  // The same for the pause buttons in their sheet, which stay enabled while an app opens.
+  f.setTv({ busy: true, last: { ...f.getState().last, id: '9'.repeat(32), outcome: 'working' } })
+  f.screen.buttonByKey('open-pause').fire('click')
+  await setImmediate()
+  f.screen.advance(410)
+  f.screen.buttonByKey('tv-pause:15').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/pause').length, 0, 'the sheet has just opened')
+  f.setTv({ busy: false })
+
+  // 4. At 600 ms pause works, then a tap 400 ms after pause settles (:1545) and its sheet closed is blocked on an app button.
   f.screen.advance(200)
-  pause15.fire('click')
+  f.screen.buttonByKey('tv-pause:15').fire('click')
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/pause').length, 1)
+  f.screen.dialog.fire('cancel')
   f.screen.advance(400)
   nf.fire('click')
   await setImmediate()
@@ -10202,10 +10317,11 @@ test('TV rework 2 (#6): question opens with top in view and scrolling the dialog
 test('TV rework 2 (#7): pause and resume keep pause buttons off for 1 second before re-enabling', async () => {
   const f = tvActionsPage()
   await setImmediate()
+  await f.openPause()
   const pause15 = f.screen.buttonByKey('tv-pause:15')
   const pause60 = f.screen.buttonByKey('tv-pause:60')
   const resume = f.screen.buttonByKey('tv-resume')
-  const pauseErrorEl = () => f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-pause-error'))
+  const pauseErrorEl = () => f.screen.dialog.querySelectorAll('p').find(p => p.className?.includes('tv-pause-error'))
 
   // Tap 15 min -> succeeds, and ALL pause/resume buttons stay aria-disabled for 1 second.
   f.screen.advance(600)
@@ -13416,31 +13532,46 @@ test('an open page follows a changed right at the next answer, says it once, and
   const f = tvPage({}, { role: member })
   await answered()
   const p = f.screen
-  const typed = p.main.querySelector('textarea')
+  await f.open('message')
+  const typed = p.dialog.querySelector('textarea')
   typed.value = 'Dinner at six'
   typed.fire('input')
   p.setAccess('member', 'tv')
   await p.pass(3000)
   assert.equal(p.notice.textContent, 'An owner changed what you can do here. You can now pause the TV and change the speed.')
-  assert.equal(p.main.querySelector('textarea'), typed)
+  assert.equal(p.dialog.open, true)
+  assert.equal(p.dialog.querySelector('textarea'), typed)
   assert.equal(typed.value, 'Dinner at six')
+  assert.ok(p.buttonByKey('open-pause'), 'and what came with the right is there')
   const writes = p.notice.textWrites
   await p.pass(3000)
   assert.equal(p.notice.textWrites, writes, 'said once')
 
-  // Off: the page closes by itself. On again: it opens by itself, with the text.
+  // Off: the message closes by itself, and Remote says who can turn it on. On again: it's back, with the text.
   member.rights = []
   p.setAccess('member')
   await p.pass(3000)
   await answered()
   assert.match(p.notice.textContent, /You can’t control the TV any more\./)
-  assert.equal(p.main.querySelector('textarea'), undefined)
-  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for you under People/)
+  assert.equal(p.dialog.open, false)
+  assert.equal(p.buttonByKey('open-message'), undefined)
   assert.deepEqual(p.links, ['/', '/photos'])
-  member.rights = ['tv']
-  await p.pass(3000)
+  const settings = () => p.calls.filter(({ path }) => path === '/api/settings' || path === '/api/tv').length
+  const before = settings()
+  await p.pass(20_000)
+  assert.equal(settings(), before, 'nothing is asked that this person may not know')
+  p.location.pathname = '/tv'
+  p.event('popstate')
   await answered()
-  assert.equal(p.main.querySelector('textarea').value, 'Dinner at six')
+  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for you under People/)
+  member.rights = ['tv']
+  await p.pass(6000)
+  await answered()
+  assert.equal(p.main.querySelectorAll('h1').find(item => item.textContent === 'Remote' && !item.hidden)?.textContent, 'Remote', 'opens by itself')
+  p.tab('/')
+  await answered()
+  await f.open('message')
+  assert.equal(p.dialog.querySelector('textarea').value, 'Dinner at six')
 })
 
 test('somebody who is removed while a page tells them to ask for more is told that instead', async () => {
@@ -13460,7 +13591,7 @@ test('an answer that was overtaken by a newer one doesn’t bring back the old r
   f.setState({ message: { text: 'Hello', until: f.getState().serverTime + 3_600_000 } })
   await answered()
   const p = f.screen
-  p.advance(600)
+  await f.open('message')
   p.button('Clear').fire('click') // Asked with the old rights, answered last.
   p.setAccess('member', 'photos', 'tv')
   await p.pass(3000)
@@ -13646,8 +13777,9 @@ test('a TV that is off offers one thing, and nothing can be pressed while nobody
   assert.equal(f.says(), '')
   assert.deepEqual(f.shown(), allKeys)
 
-  await f.poll({ keys: [] })
-  assert.equal(f.says(), "Can't reach the TV right now.")
+  await f.poll({ reading: readingOf('unreachable'), keys: [] })
+  assert.equal(f.onNow(), "Can't reach the TV. Trying again.")
+  assert.ok(allKeys.every(f.off), 'the keys stay where they are, and wait')
   await f.poll({ reading: readingOf('otherInput'), keys: allKeys })
   assert.equal(f.says(), '')
   assert.ok(allKeys.every(name => (f.key(name).dataset.steady !== undefined) === (name !== 'powerOff')))
@@ -13666,7 +13798,7 @@ test('a TV that is off offers one thing, and nothing can be pressed while nobody
   f.setAvailable(false)
   await f.poll()
   assert.ok(allKeys.every(f.off))
-  assert.equal(f.says(), "The TV service isn't answering.")
+  assert.equal(f.onNow(), "The TV service isn't answering. Photos and messages still work.")
   f.key('mute').fire('click')
   await setImmediate()
   assert.deepEqual(f.pressed(), ['powerOn', 'mute'])
@@ -13858,27 +13990,27 @@ test('TV theme: one tap saves, another device\'s change is said, and it goes awa
     }
   })
   await setImmediate()
-  const pressed = () => ['By date', 'Christmas', 'None'].filter(name => f.screen.button(name).attributes.get('aria-pressed') === 'true')
-  assert.deepEqual(f.screen.main.querySelectorAll('h2').map(h => h.textContent),
-    ['On the TV', 'Home screen message', 'Theme', 'Slideshow speed'])
+  await f.open('theme')
+  const choice = name => f.screen.dialog.querySelectorAll('button').find(item => item.textContent.startsWith(name))
+  const pressed = () => ['By date', 'Christmas', 'None'].filter(name => choice(name).attributes.get('aria-pressed') === 'true')
   assert.deepEqual(pressed(), ['By date'])
-  assert.match(f.screen.main.textContent, /Christmas is up from December 1 to 26/)
+  assert.match(f.screen.dialog.textContent, /Christmas is up from December 1 to 26/)
 
   f.screen.advance(600)
-  f.screen.button('Christmas').fire('click')
+  choice('Christmas').fire('click')
   await setImmediate()
   assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'christmas', version: 1 })
   assert.deepEqual(pressed(), ['Christmas'])
-  assert.match(f.screen.main.textContent, /Theme saved\./)
+  assert.match(f.screen.dialog.textContent, /Theme saved\./)
 
   conflict = true
   f.screen.advance(600)
-  f.screen.button('None').fire('click')
+  choice('None').fire('click')
   await setImmediate()
   assert.deepEqual(pressed(), ['By date'])
-  assert.match(f.screen.main.textContent, /Someone else just changed the theme/)
+  assert.match(f.screen.dialog.textContent, /Someone else just changed the theme/)
   f.screen.advance(600)
-  f.screen.button('None').fire('click')
+  choice('None').fire('click')
   await setImmediate()
   assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'none', version: 3 })
   assert.deepEqual(pressed(), ['None'])
@@ -13886,7 +14018,8 @@ test('TV theme: one tap saves, another device\'s change is said, and it goes awa
   f.setState({ theme: undefined, themeVersion: undefined })
   f.screen.tick(3000)
   await setImmediate()
-  assert.equal(f.screen.main.querySelectorAll('h2').some(h => h.textContent === 'Theme'), false)
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.screen.buttonByKey('open-theme'), undefined)
 })
 
 const gameMark = (name, more) => ({ kind: 'person', name, year: 1987, version: 7, state: 'ready', ...more })
@@ -13992,7 +14125,10 @@ function framePage(path = '/', { role = owner, photos = [photo(1), photo(2)], de
     if (address === '/api/photos') return { shown: photos, hidden: [], waiting: [], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
     if (address === '/api/review') return { immich: 'ok', paused: null, checking: false, waiting: 2, approving: 0, next: [], recent: [] }
     if (address === '/api/devices') return overview(devices)
-    if (address === '/api/settings') return { settings: {}, serverTime: 0 }
+    if (address === '/api/now') {
+      return nowOnTv({ photos: photos.filter(item => item.onTV).map(({ id, version }) => ({ id, version, state: 'shown' })), age: photos.some(item => item.onTV) ? 0 : null })
+    }
+    if (address === '/api/settings') return { seconds: 8, secondsVersion: 1, theme: 'auto', themeVersion: 1, message: null, messageVersion: 1, published: true, serverTime: 0 }
     return { status: 503, error: 'try-again' }
   }, storage, env)
   f.heading = () => f.p.main.querySelectorAll('h1').find(item => {
@@ -14051,14 +14187,18 @@ test('a hidden screen asks for nothing, and asks again as soon as somebody comes
   const f = framePage('/devices')
   const { p } = f
   await settle()
+  await f.tab('/')
   await f.tab('/tv')
-  const asked = () => p.calls.filter(call => call.path === '/api/settings').length
+  const asked = path => p.calls.filter(call => call.path === path).length
+  const both = () => [asked('/api/settings'), asked('/api/tv')]
   await f.tab('/photos')
-  const before = asked()
+  const [settings, tv] = both()
   await p.pass(20_000)
-  assert.equal(asked(), before)
+  assert.deepEqual(both(), [settings, tv])
   await f.tab('/tv')
-  assert.equal(asked(), before + 1)
+  assert.deepEqual(both(), [settings, tv + 1])
+  await f.tab('/')
+  assert.deepEqual(both(), [settings + 1, tv + 2])
 })
 
 test('an old link to a photo still opens it', async () => {
@@ -14197,7 +14337,7 @@ test('a member with no switches has Home and Photos, and is told whom to ask for
   assert.deepEqual(p.links, ['/', '/photos'])
   assert.doesNotMatch(p.main.textContent, /Apps|What plays|to check/)
   p.buttonByKey('this-phone').click()
-  assert.match(p.dialog.textContent, /Test tablet.*Member · Sends photos.*An owner can change this under People/)
+  assert.match(p.dialog.textContent, /Test tablet.*Member · Here you can:.*See the photos and send your own.*An owner can change this under People/)
   assert.doesNotMatch(p.dialog.textContent, /People and invites/)
   assert.equal(p.calls.some(call => ['/api/review', '/api/devices'].includes(call.path)), false)
 })
@@ -14544,4 +14684,354 @@ test('after a cut connection one tap sends everything again, and a list somebody
   assert.equal(screen.dialog.open, false)
   assert.equal(sendingStrip(screen).hidden, true)
   assert.equal(JSON.parse(screen.storage.get('hafa-control:photos:owner:uploads')).some(row => row.phase === 'failed'), false)
+})
+
+// What the grid and the line above it say.
+const onGrid = screen => [photoCountText(screen), ...grid(screen).children.map(tile =>
+  [tile.attributes.get('aria-label'), tile.classes.has('photo-dim'), tile.textContent].join('|'))]
+
+test('a page that hears nothing changed looks and works as after a whole list, also after a change and a cut connection', async () => {
+  const walk = async oldServer => {
+    const [a, b, c] = [photo(1), photo(2), photo(3)].map(item => ({ ...item, onTV: false, inRotation: true }))
+    let cut = false
+    const env = { oldServer }
+    const f = gallery([c, b, a], { env })
+    const { screen } = f
+    const { fetch } = screen.world
+    screen.world.fetch = async (path, options) => {
+      if (cut && path === '/api/photos') throw new TypeError('Failed to fetch')
+      return fetch(path, options)
+    }
+    const seen = []
+    const look = async (ms = 3000) => {
+      await screen.pass(ms)
+      await settled()
+      seen.push([...onGrid(screen), screen.strip.textContent, toastWords(screen)])
+    }
+    await settled()
+    await look()
+    await look()
+    // Another photo is on the TV, and that's all.
+    f.library.set(a.id, { ...a, onTV: true })
+    await look()
+    // A change of this page is there at once, and the next answers don't take it back.
+    openPhoto(screen, b)
+    toggle(screen, b).fire('click')
+    await settled()
+    f.confirm(b, 'hide')
+    await settled()
+    if (viewerOf(screen)) closePhoto(screen)
+    await look()
+    await look()
+    await look()
+    // No connection for a while. The list stays, and nothing changed meanwhile.
+    cut = true
+    await look(8000)
+    cut = false
+    await look(8000)
+    await look()
+    // Somebody else changes something while there's none.
+    cut = true
+    await look(8000)
+    f.library.set(c.id, { ...c, state: 'hidden', version: 2 })
+    cut = false
+    await look(8000)
+    await look()
+    return { seen, lists: screen.lists }
+  }
+  const [marked, whole] = [await walk(false), await walk(true)]
+  assert.deepEqual(marked.seen, whole.seen)
+  assert.equal(whole.lists.length, 0)
+  assert.equal(marked.lists[0], 'first')
+  assert.equal(marked.lists.filter(kind => kind === 'first').length, 1, 'a cut connection doesn’t cost the list')
+  assert.equal(marked.lists.filter(kind => kind === 'whole').length, 2, 'one for each change')
+  assert.ok(marked.lists.filter(kind => kind === 'same').length > 8)
+  assert.match(marked.seen[2].join(), /on the TV now/)
+  assert.match(marked.seen[5].join(), /hidden/)
+})
+
+test('all screens share the kept list, and it goes when somebody’s rights change', async () => {
+  const f = framePage('/photos', { role: { ...tablet, state: 'active', rights: ['tv-apps', 'photos'] } })
+  const { p } = f
+  await settle()
+  await f.tab('/albums')
+  await settle()
+  assert.deepEqual([p.lists[0], new Set(p.lists.slice(1))], ['first', new Set(['same'])])
+  p.setAccess('member', 'tv-apps')
+  await p.pass(6000)
+  await settle()
+  await f.tab('/photos')
+  await p.pass(3000)
+  await settle()
+  const after = p.lists.slice(p.lists.indexOf('whole'))
+  assert.equal(after[1], 'first', 'the kept list went: ' + p.lists.join())
+  assert.equal(after.at(-1), 'same')
+})
+
+// --- Home ---
+
+// Home with a TV behind it. `f.now` is what the TV told the page, `f.tv` what Hafa TV reads from the TV itself.
+function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], age = 0, reading = readingOf('hafaTV'), actions = ['return', 'YouTube', 'Netflix'], keys = ['powerOff'], on } = {}) {
+  const f = { now: { photos: photos.map(({ id, version, state }) => ({ id, version, state })), age }, tv: { reading, live: reading.on === 'hafaTV', busy: false, actions, keys, pause: null, last: null } }
+  const frame = framePage('/', {
+    role,
+    on(address, data) {
+      const special = on?.(address, data, f)
+      if (special !== undefined) return special
+      if (address === '/api/now') return nowOnTv(f.now)
+      if (address === '/api/tv') return { available: true, stateAge: 0, state: structuredClone(f.tv) }
+      if (address === '/api/tv/key') return { key: 'sent' }
+    }
+  })
+  const { p } = frame
+  const first = name => p.main.querySelectorAll('.' + name)[0]
+  return Object.assign(f, {
+    p, settle,
+    title: () => first('live-title').textContent,
+    line: () => first('live-line').textContent,
+    badge: () => first('live-badge').textContent,
+    seen: () => first('live-words').textContent + first('live-badge').textContent,
+    images: () => p.main.querySelectorAll('.live-layer').flatMap(layer => layer.querySelectorAll('img')),
+    over: () => first('live-over').hidden ? '' : first('live-over').children.filter(item => !item.hidden).map(item => item.textContent).join(),
+    key: name => p.buttonByKey(name),
+    asked: path => p.calls.filter(call => call.path === path).length,
+    async loaded() { for (const image of f.images()) image.fire('load'); await settle() },
+    async start() { await settle(); await f.loaded(); p.advance(600) },
+    async tap(control) { p.advance(600); control.fire('click'); await settle() }
+  })
+}
+
+test('Home says nothing about the TV before it knows, and then says it all at once', async () => {
+  let answer
+  const f = homePage({ on: address => address === '/api/now' && !answer ? new Promise(resolve => { answer = resolve }) : undefined })
+  await f.settle()
+  assert.equal(f.seen(), '')
+  assert.ok(f.p.main.querySelectorAll('.live')[0].classes.has('live-quiet'), 'only the quiet lines')
+  assert.equal(f.p.main.querySelectorAll('.live-buttons')[0].hidden, true)
+  answer(nowOnTv(f.now))
+  await f.settle()
+  assert.deepEqual([f.title(), f.line(), f.badge()], ['Family photos', 'All photos, every 8 seconds', 'On the TV now'])
+  assert.equal(f.images()[0].src, '/api/photos/' + photo(1).id + '/full')
+})
+
+test('Home changes with the TV: the old picture stays until the new one is there', async () => {
+  const f = homePage()
+  await f.start()
+  const [before] = f.images()
+  f.now = { photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
+  await f.p.pass(3000)
+  assert.deepEqual(f.images().map(image => image === before), [false, true], 'the new one comes in front of the old one')
+  assert.equal(f.p.main.querySelectorAll('.live-open')[0].href, '/photos#photo=' + photo(1).id, 'a tap opens what’s there to see')
+  await f.loaded()
+  assert.equal(f.p.main.querySelectorAll('.live-open')[0].href, '/photos#photo=' + photo(2).id)
+  await f.p.pass(1000)
+  assert.equal(f.images().includes(before), false)
+})
+
+test('Home never calls an old report “on now”', async () => {
+  const f = homePage({ age: 180_000, on: address => address === '/api/tv' ? { available: false, state: null } : undefined })
+  await f.settle()
+  await f.p.pass(2000)
+  assert.deepEqual([f.title(), f.badge()], ['Family photos', 'Seen 3 minutes ago'])
+  assert.match(f.line(), /Something else may be on now/)
+
+  const g = homePage()
+  await g.start()
+  assert.equal(g.badge(), 'On the TV now')
+  g.now = { ...g.now, age: 16_000 }
+  await g.p.pass(3000)
+  assert.equal(g.badge(), 'Seen a moment ago')
+})
+
+test('Home says in words what else is on, and offers the way back only where it works', async () => {
+  const cases = [
+    [{ reading: readingOf('app', 'Netflix') }, 'Netflix', 'On the TV now', 'Back to photos'],
+    [{ reading: readingOf('game'), game: 'on' }, 'A game', 'On the TV now', 'Back to photos,Open Games'],
+    [{ reading: readingOf('vizioHome') }, 'The TV’s home screen', 'Hafa TV comes back by itself.', 'Back to photos'],
+    [{ reading: readingOf('otherInput') }, 'Another input', 'The TV shows something that’s plugged into it.', ''],
+    [{ reading: readingOf('off'), keys: ['powerOn'] }, 'The TV is off', 'Turn it on below.', ''],
+    [{ reading: readingOf('needsPairing') }, 'The TV needs pairing', 'That’s done on the Mac mini.', '']
+  ]
+  const f = homePage()
+  await f.start()
+  const usual = f.tv
+  for (const [patch, title, line, over] of cases) {
+    f.tv = { ...usual, live: false, ...patch }
+    f.now = { ...f.now, age: 5_000 } // The photo page told this just before it went away.
+    await f.p.pass(3000)
+    assert.deepEqual([f.title(), f.line(), f.over(), f.badge()], [title, line, over, ''])
+    assert.equal(f.p.main.querySelectorAll('.live-buttons')[0].hidden, true, 'no photo is on, so there’s nothing to hide: ' + title)
+  }
+  f.now = { ...f.now, age: 60_000 }
+  f.tv = { ...usual, live: false, reading: { on: 'unreachable', app: null, age: null }, keys: [] }
+  await f.p.pass(3000)
+  assert.deepEqual([f.title(), f.over()], ['Can’t reach the TV', ''])
+})
+
+test('Back to photos on Home asks before it leaves something, and goes back only then', async () => {
+  const f = homePage({
+    reading: readingOf('app', 'Netflix'), age: 60_000,
+    on(address, data) {
+      if (address === '/api/tv/return') return { ticket: { id: 'a'.repeat(32), what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
+      if (address === '/api/tv/go') return { result: { id: data.ticket, what: 'return', outcome: 'working', pauseEnded: false, age: 0 } }
+    }
+  })
+  await f.start()
+  await f.tap(f.key('tv-return'))
+  assert.equal(f.p.dialog.open, true)
+  assert.match(f.p.dialog.textContent, /Someone may be watching.*On now: Netflix/)
+  assert.equal(f.asked('/api/tv/go'), 0)
+  await f.tap(f.p.button('Switch', f.p.dialog))
+  assert.equal(f.asked('/api/tv/go'), 1)
+})
+
+test('hiding from Home hides the photo that is there to see, once, and Undo brings it back', async () => {
+  const f = homePage({ on(address, data) {
+    if (address.startsWith('/api/photos/many/')) {
+      const state = address.endsWith('hide') ? 'hidden' : 'shown'
+      f.now = { photos: [{ id: data.photos[0].id, version: data.photos[0].version + 1, state }], age: 0 }
+      return { changed: [{ ...photo(1), state, version: data.photos[0].version + 1 }], failed: [] }
+    }
+  } })
+  await f.settle()
+  assert.equal(f.key('live-hide').getAttribute('aria-disabled'), 'true', 'the photo hasn’t come yet')
+  await f.start()
+  await f.tap(f.key('live-hide'))
+  await f.tap(f.key('live-hide'))
+  const sent = () => f.p.calls.filter(call => call.path.startsWith('/api/photos/many/'))
+  assert.deepEqual(sent(), [{ path: '/api/photos/many/hide', data: { photos: [{ id: photo(1).id, version: photo(1).version }] } }])
+  assert.equal(toastWords(f.p), 'Photo hidden.')
+  assert.equal(f.line(), 'Hidden. It leaves the TV in a moment.')
+  f.p.button('Undo', f.p.notice).fire('click')
+  await f.settle()
+  assert.deepEqual([sent().at(-1).path, sent().at(-1).data.photos[0].version], ['/api/photos/many/restore', photo(1).version + 1])
+  assert.equal(toastWords(f.p), 'Photo restored.')
+})
+
+test('a photo that changes under a finger is not the one that gets hidden', async () => {
+  const f = homePage()
+  await f.start()
+  f.now = { photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
+  await f.p.pass(3000)
+  await f.loaded()
+  f.key('live-hide').fire('click')
+  await f.settle()
+  assert.equal(f.p.calls.some(call => call.path.startsWith('/api/photos/many/')), false)
+})
+
+test('hiding the last photo from Home asks first', async () => {
+  const f = homePage({ on(address, data) {
+    if (address === '/api/photos/many/hide') return data.allowEmpty ? { changed: [{ ...photo(1), state: 'hidden' }], failed: [] } : { status: 409, error: 'nothing-to-show' }
+  } })
+  await f.start()
+  await f.tap(f.key('live-hide'))
+  assert.match(f.p.dialog.textContent, /No photos would play/)
+  await f.tap(f.p.button('Do it anyway', f.p.dialog))
+  assert.equal(f.p.calls.filter(call => call.path === '/api/photos/many/hide').at(-1).data.allowEmpty, true)
+  assert.equal(f.p.dialog.open, false)
+})
+
+test('Turn off on Home is sent once, never by a quick second tap, and never again by itself', async () => {
+  const f = homePage()
+  await f.start()
+  const sent = () => f.p.calls.filter(call => call.path === '/api/tv/key').map(call => call.data.key)
+  const power = f.key('tv-power')
+  assert.equal(power.textContent, 'Turn off')
+  power.fire('click')
+  power.fire('click')
+  await f.settle()
+  assert.deepEqual(sent(), ['powerOff'])
+  assert.equal(f.line(), 'Turning the TV off…')
+  f.tv = { ...f.tv, reading: readingOf('off'), live: false, keys: ['powerOn'] }
+  for (let i = 0; i < 40 && power.textContent !== 'Turn on'; i++) await f.p.pass(100)
+  assert.equal(power.textContent, 'Turn on')
+  power.fire('click') // The button has just changed its meaning.
+  await f.settle()
+  assert.deepEqual(sent(), ['powerOff'])
+  await f.tap(power)
+  assert.deepEqual(sent(), ['powerOff', 'powerOn'])
+
+  let answer
+  const slow = homePage({ on: address => address === '/api/tv/key' ? new Promise(resolve => { answer = resolve }) : undefined })
+  await slow.start()
+  await slow.tap(slow.key('tv-power'))
+  await slow.tap(slow.key('tv-power'))
+  assert.deepEqual([slow.asked('/api/tv/key'), slow.line()], [1, 'Sending…'])
+  answer({ key: 'notTaken' })
+  await slow.settle()
+  assert.equal(slow.line(), 'The TV didn\'t take it.')
+
+  const lost = homePage({ on: address => { if (address === '/api/tv/key') throw new TypeError('Failed to fetch') } })
+  await lost.start()
+  await lost.tap(lost.key('tv-power'))
+  assert.match(lost.line(), /Look at the TV before you press again/)
+  lost.tv = { ...lost.tv, reading: readingOf('off'), live: false, keys: ['powerOn'] }
+  await lost.p.pass(3000)
+  assert.equal(lost.line(), 'Turn it on below.', 'it did go off')
+  await lost.p.pass(20_000)
+  assert.equal(lost.asked('/api/tv/key'), 1)
+})
+
+test('Apps on Home opens a sheet with what the TV service offers now, and a tap there closes it', async () => {
+  const f = homePage({ on(address, data) {
+    if (address === '/api/tv/open') return { ticket: { id: 'a'.repeat(32), what: data.app, question: false, on: 'hafaTV', app: null, left: 15_000 } }
+    if (address === '/api/tv/go') return { result: { id: data.ticket, what: 'Netflix', outcome: 'working', pauseEnded: false, age: 0 } }
+  } })
+  await f.start()
+  await f.tap(f.key('open-apps'))
+  const apps = () => f.p.dialog.querySelectorAll('.tv-app-button').map(item => item.textContent)
+  assert.deepEqual(apps(), ['YouTube', 'Netflix'])
+  await f.tap(f.p.button('Netflix', f.p.dialog))
+  assert.equal(f.p.dialog.open, false)
+  assert.equal(f.asked('/api/tv/go'), 1)
+  assert.equal(f.p.document.activeElement, f.key('open-apps'))
+})
+
+test('Home shows each person what they may use, and asks for nothing else', async () => {
+  const member = (...rights) => ({ ...tablet, state: 'active', rights })
+  const rows = f => f.p.main.querySelectorAll('.home-side')[0].querySelectorAll('.list-row').map(row => row.dataset.control).filter(Boolean)
+  const roundOnes = f => f.p.main.querySelectorAll('.home-round')[0].children.map(item => item.textContent)
+  const cases = [
+    [member(), ['Add photos'], [], false],
+    [member('photos'), ['Add photos'], ['open-plays'], true],
+    [member('tv-apps'), ['Add photos', 'Apps', 'Message'], ['open-message-row'], false],
+    [member('tv'), ['Add photos', 'Apps', 'Message', 'Turn off'], ['open-theme', 'open-speed', 'open-message-row', 'open-pause'], false],
+    [owner, ['Add photos', 'Apps', 'Message', 'Turn off'], ['open-plays', 'open-theme', 'open-speed', 'open-message-row', 'open-pause'], true]
+  ]
+  for (const [role, round, settings, hides] of cases) {
+    const f = homePage({ role, on: address => address === '/api/settings' && role !== owner && !role.rights.includes('tv')
+      ? { message: null, messageVersion: 1, published: true, serverTime: 0 } : undefined })
+    await f.start()
+    await f.p.pass(6000)
+    const who = JSON.stringify(role.rights ?? 'owner')
+    assert.deepEqual([roundOnes(f), rows(f)], [round, settings], who)
+    assert.equal(f.p.main.querySelectorAll('.live-buttons')[0].hidden, !hides, who)
+    const mayAsk = round.includes('Apps')
+    assert.deepEqual([f.asked('/api/tv') > 0, f.asked('/api/settings') > 0], [mayAsk, mayAsk], who)
+  }
+})
+
+test('What plays on Home says it whole and leads to the albums', async () => {
+  const albums = ['Beach days', 'Grandma’s garden', 'School']
+  const f = homePage()
+  f.now = { ...f.now, plays: { mode: 'albums', count: 1200, albums } }
+  await f.start()
+  assert.equal(f.line(), '3 albums, every 8 seconds')
+  await f.tap(f.key('open-plays'))
+  assert.match(f.p.dialog.textContent, /Beach days, Grandma’s garden, School.*1,200 photos, a new one every 8 seconds/)
+  assert.ok(f.p.dialog.querySelectorAll('a').some(link => link.href === '/albums'))
+})
+
+test('Home says so when no photos play, and when Hafa TV doesn’t answer', async () => {
+  const f = homePage({ photos: [], age: null })
+  f.now = { ...f.now, plays: { mode: 'all', count: 0, albums: [] } }
+  await f.start()
+  await f.p.pass(3000)
+  assert.deepEqual([f.title(), f.line()], ['No photos are playing', 'The TV shows a plain background.'])
+
+  const g = homePage({ on: address => ['/api/now', '/api/tv'].includes(address) ? { status: 503, error: 'try-again' } : undefined })
+  await g.settle()
+  await g.p.pass(5000)
+  assert.equal(g.title(), 'Can’t see the TV right now')
+  assert.doesNotMatch(g.seen(), /On the TV now|No photo/)
 })

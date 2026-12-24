@@ -144,12 +144,12 @@ function placeTrying() {
 // --- Talking to the server ---
 
 // An error without a status means no answer came, so a change may or may not have happened.
-async function ask(path, options, patience = 10_000) {
+async function ask(path, options, patience = 10_000, readReply = reply => reply.json()) {
   const request = ++asked
   let reply, value
   try {
     reply = await fetch(path, { ...options, signal: AbortSignal.timeout(patience) })
-    value = reply.status === 204 ? {} : await reply.json()
+    value = reply.status === 204 ? {} : await readReply(reply)
     if (reply.status === 408) throw Error('request-timeout')
   } catch (error) {
     const code = navigator.onLine === false ? 'offline' : 'unreachable'
@@ -160,8 +160,29 @@ async function ask(path, options, patience = 10_000) {
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
   }
-  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
+  if (!reply.ok && reply.status !== 304) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
   return value
+}
+
+// The list of photos is large, and an open page asks for it every few seconds. The server gives it a mark. Whoever asks
+// again with that mark hears whether anything changed, and only then gets a new list. The text is kept, not the list
+// itself, because screens put changes in theirs: so an unchanged list is exactly what a whole answer would have been.
+// What's on the TV changes with every photo, so that comes along each time.
+const LIST = '/api/photos'
+let keptList = null // { mark, text }
+
+function askList() {
+  const had = keptList
+  return ask(LIST, had && { headers: { 'If-None-Match': had.mark } }, undefined, async reply => {
+    if (!reply.ok && reply.status !== 304) return reply.json()
+    const text = reply.status === 304 ? had.text : await reply.text()
+    const list = JSON.parse(text)
+    const mark = reply.headers.get('ETag')
+    if (reply.status !== 304) keptList = mark ? { mark, text } : null
+    const onTV = reply.headers.get('Hafa-On-TV')?.split(' ')
+    if (onTV) for (const photo of list.shown) photo.onTV = onTV.includes(photo.id)
+    return list
+  })
 }
 
 function connectionBack(ms) {
@@ -179,7 +200,7 @@ const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
 // whether the change arrived. So each change has a number: the page sends it again with the same number,
 // and the server does it once and gives the same answer.
 async function api(path, data, number = changeNumber()) {
-  if (data === undefined) return ask(path)
+  if (data === undefined) return path === LIST ? askList() : ask(path)
   const change = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
@@ -334,6 +355,7 @@ function saveDraft(key, value) {
 
 // An owner's drafts go when they stop being one. The rest goes with the device's access.
 function clearDrafts(person = null) {
+  keptList = null // It was for who this was, and what they could do.
   const kept = person ? ['albums:' + person.id + ':', ...(person.role === 'owner' ? ['owner:' + person.id + ':'] : [])] : []
   try {
     for (const key of Object.keys(sessionStorage)) {
@@ -564,7 +586,6 @@ function renderNav() {
 // `failed` is why there's nothing newer for the live picture. The screens tell what they hear, and the frame asks for
 // what nobody else asks.
 let news = {}
-const LIST = '/api/photos'
 
 // Sent photos and photos from the library together. Half of it would be a wrong number, so until both are known
 // there's none (undefined).
@@ -572,8 +593,8 @@ function photosToCheck() {
   if (!can(viewer, 'photos')) return 0
   return news.list && news.review !== undefined ? (news.list.waiting?.length ?? 0) + news.review : undefined
 }
-const PULSE_MS = 5000
-const SLOW_BEATS = 6 // Numbers matter less than the picture.
+const PULSE_MS = 2500 // The answer is small, and a photo may stay for only 5 seconds.
+const SLOW_BEATS = 12 // Numbers matter less than the picture.
 let pulseTimer
 let beats = 0
 let pulsing = false
@@ -590,7 +611,7 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (viewer.place !== 'away' || beats % 4 === 0)
+  const picture = (location.pathname === '/' || wide?.matches) && (viewer.place !== 'away' || beats % 8 === 0)
   beats++
   const showing = path => current && opened.get(path) === current
   async function hear(path, wanted, learn) {

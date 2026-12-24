@@ -27,6 +27,7 @@
   --shade: #0a1512; /* Behind the picture of the TV. */
   --on-photo: #fff; /* Over a photo, light or dark. */
   --photo-shade: #0a1512b8;
+  --on-photo-good: #5fd39a;
   --game-tile: #fdf6e8; /* The pictures of the games have dark lines, so this stays light. */
   --on-game-tile: #172a27;
   --shadow: 0 1px 2px #0a15120a, 0 8px 28px #0a15121f;
@@ -107,8 +108,8 @@
 /* A phone on its side, or very large letters, leaves little height. The tabs take less of it there. */
 @media (max-width: 52.49em) and (max-height: 28.75em) {
   :root { --tabs: calc(2.75rem + var(--safe)); }
-  .tab-links a { grid-auto-flow: column; gap: var(--s2); justify-content: center; align-items: center; }
-  .tab-links .count { position: static; }
+  .tabs .tab-links a { grid-auto-flow: column; gap: var(--s2); justify-content: center; align-items: center; }
+  .tabs .tab-links .count { position: static; }
 }
 
 /* --- Plain elements --- */
@@ -263,7 +264,7 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 
 /* --- Lines in a card --- */
 
-.list-card { display: grid; overflow: hidden; border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
+.list-card { display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
 .list-row {
   display: flex; align-items: center; justify-content: flex-start; gap: var(--s3); width: 100%; min-height: 56px; padding: var(--s2) var(--s4);
   border-radius: 0; background: none; color: var(--ink); font-size: var(--large); font-weight: 400; text-align: left; text-decoration: none;
