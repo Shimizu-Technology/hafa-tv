@@ -114,6 +114,7 @@ export function checkScreen({
   let working = false
   let ending = false
   let settle = true
+  let drawnKinds = []
   const pictures = new Map() // id -> { image, loaded, seen }
   const inView = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) {
@@ -178,10 +179,14 @@ export function checkScreen({
   function renderMany() {
     const library = review.libraryPhotos()
     const all = review.waitingCount() ?? 0
-    grid.update([
+    const kinds = [
       { key: 'sent', title: 'Sent by family', photos: sentNow() },
       { key: 'library', title: all > library.length ? 'Newest in the photo library' : 'From the photo library', photos: library }
-    ].filter(({ photos }) => photos.length), { settle: settle || !grid.isChoosing(), find: findOne })
+    ].filter(({ photos }) => photos.length)
+    // Nothing moves under a finger while somebody chooses. A whole kind that only now could be read still comes in.
+    const more = kinds.some(({ key }) => !drawnKinds.includes(key)) && !grid.chosen().length
+    if (settle || more || !grid.isChoosing()) drawnKinds = kinds.map(({ key }) => key)
+    grid.update(kinds, { settle: settle || more || !grid.isChoosing(), find: findOne })
     settle = false
     const words = all > library.length ? 'More from the photo library come as you go: ' + (all - library.length).toLocaleString('en') + ' after these.' : ''
     if (moreLine.textContent !== words) moreLine.textContent = words
@@ -383,8 +388,10 @@ export function checkScreen({
     back.hidden = manyPart.hidden = !many
     seeAll.hidden = !(now?.left > 1)
     main.classList?.toggle('check-choosing', many)
+    loading.hidden = !many || now !== null
     if (!many || working) return
-    if (now && !now.left) return closeMany()
+    if (!now) return // Both lists first, so what people sent isn't left out.
+    if (!now.left) return closeMany()
     renderMany()
   }
 

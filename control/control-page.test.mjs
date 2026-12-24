@@ -4418,6 +4418,25 @@ test('choosing many: one request for each photo that was seen, and Undo for all 
   assert.equal(reviewSection(screen).hidden, false)
 })
 
+test('choosing many shows what people sent, also when that list comes last or could not be read at first', async () => {
+  const [s1, l1] = [albumPhoto(21, 'waiting'), reviewItem(1)]
+  const photosNow = { shown: [], hidden: [], waiting: [s1], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
+  for (const first of ['slow', 'failed']) {
+    let answer
+    let asked = 0
+    const f = reviewHarness({ photos: [s1], next: [l1], path: '/check#many', onRequest: path => path !== '/api/photos' || asked++ ? undefined
+      : first === 'slow' ? new Promise(resolve => { answer = () => resolve(photosNow) }) : { status: 500, error: 'try-again' } })
+    await settled()
+    const tile = id => f.screen.buttonByKey('pick:' + id)
+    assert.equal(Boolean(tile(l1.id)), first === 'failed', 'nothing to choose from before it is known what people sent')
+    if (answer) answer()
+    else f.screen.tick(3000)
+    await settled()
+    assert.ok(tile(s1.id), first)
+    assert.ok(tile(l1.id), first)
+  }
+})
+
 test('choosing many stops at a cut connection or the limit, and keeps what wasn’t sent', async () => {
   for (const [answer, words] of [[() => Promise.reject(new TypeError('cut')), /Then the connection was cut\./], [() => ({ status: 429, error: 'slow-down' }), /Wait a minute, then go on with the rest\./]]) {
     const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
