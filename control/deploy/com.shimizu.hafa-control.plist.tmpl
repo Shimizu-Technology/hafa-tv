@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- install-control.sh fills in the names between at signs. It deletes the private-mode
-     argument in network mode, and the two photo library lines when they aren't set. -->
+     argument in network mode, and the second name's line and the two photo library lines
+     when they aren't set. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.shimizu.hafa-control</string>
@@ -18,6 +19,7 @@
     <key>PATH</key><string>/usr/bin:/bin</string>
     <key>HAFA_CONTROL_STATE</key><string>@STATE@</string>
     <key>HAFA_CONTROL_NAME</key><string>@NAME@</string>
+    <key>HAFA_CONTROL_AWAY_NAME</key><string>@AWAY_NAME@</string>
     <key>HAFA_CONTROL_PORT</key><string>8755</string>
     <key>HAFA_CONTROL_INTERFACE</key><string>@INTERFACE@</string>
     <key>HAFA_CONTROL_TLS</key><string>@SHARED@/control-tls</string>

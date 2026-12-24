@@ -2737,6 +2737,35 @@ struct PhoneActionsTests {
         await h.stop()
     }
 
+    /// The service looks for an open question and takes its turn in one step. A turn would close the question.
+    @MainActor
+    @Test func theServiceTakesNoTurnWhileSomebodyDecides() async throws {
+        let beforeTakeHold = StepGate()
+        let h = await Harness.start(
+            screen: .native(.netflix), phoneActions: [.youtube],
+            hooks: PhoneActionHooks(beforeGoTake: { _ in await beforeTakeHold.enterAndWait() })
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+        let phone = h.daemon.phoneActions
+
+        guard case .ticket(let t) = await phone.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); beforeTakeHold.release(); await h.stop(); return
+        }
+        guard await phone.takeUnlessDeciding(.pageRecovery) == nil else {
+            Issue.record("the question is open"); beforeTakeHold.release(); await h.stop(); return
+        }
+        let goTask = Task { await phone.handle(.go(ticket: t.id)) }
+        await beforeTakeHold.waitEntered()
+        #expect(await phone.takeUnlessDeciding(.pageRecovery) == nil, "the answer is on its way")
+        beforeTakeHold.release()
+        guard case .result(let result) = await goTask.value else {
+            Issue.record("expected go result"); await h.stop(); return
+        }
+        #expect(result.outcome == .working)
+        await h.stop()
+    }
+
     // Item 11: damaged saved dates (extreme finite or non-finite TimeIntervals) clamp without crashing.
     @MainActor
     @Test func damagedSavedDatesClampWithoutCrashing() async throws {
@@ -2905,6 +2934,25 @@ struct RemoteKeyActionTests {
                               outcome: ourPage ? .opened : .unconfirmed, reason: nil, pauseEnded: false,
                               updatedAt: Date(timeIntervalSince1970: 1_759_000_000))
         return try TurnFile(turn: turn, lastPhoneAction: nil, launcherPage: ourPage).encoded()
+    }
+
+    /// Faded logos: the first OK only brings them back, so our page asks for nothing. The next OK opens the tile.
+    @MainActor
+    @Test func okThatOnlyWakesTheLogosOpensNothingAndLeavesTheTVFree() async throws {
+        let h = await Harness.start(screen: .launcher, remoteKeys: [.ok, .left], initialTurnBytes: try saved(ourPage: true))
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        let host = try #require(h.host())
+        #expect(await actions.handle(.key(.ok)) == .key(.sent))
+        #expect(await h.gate.snapshot().activeTurn == nil)
+        #expect(await h.gate.snapshot().launcherPage == true, "still our page")
+        await h.clock.advance(by: .milliseconds(150))
+        #expect(await actions.handle(.key(.ok)) == .key(.sent), "the next key may follow at once")
+        #expect(await host.requestTileCurrent(attempt: "choice") == "app")
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+        #expect(await host.requestTileLaunch(attempt: "choice", app: .youtube) == "accepted")
+        #expect(await h.tv.keys == [.ok, .ok])
+        await h.stop()
     }
 
     /// OK on a tile makes our page ask for its turn while the TV may still owe the answer to that OK.

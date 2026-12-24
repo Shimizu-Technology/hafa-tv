@@ -28,6 +28,8 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of seven favorites. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
+After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
+
 Household photos can fill the background. Add them on the Mac:
 
 ```sh
@@ -308,6 +310,8 @@ Optional keys for the control page's TV screen. List only what this TV does:
   One wrong or repeated name turns the whole list off, and the status then says
   `remoteKeys=ignored`. Update the control page before you add the setting, since
   an older control page doesn't know it and shows the TV service as not answering.
+- The TV hands these keys to whatever is on, as from its own remote. When the icons
+  on Hafa TV have faded, the first key only brings them back and the next one works.
 - After `powerOn` from the page a pause ends. If the TV comes on with Vizio Home
   or with Hafa TV's own page from before, Hafa TV opens. Another input or an app
   may be somebody's choice, so it stays. Home on the remote brings Hafa TV then.

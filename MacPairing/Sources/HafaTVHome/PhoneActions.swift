@@ -238,6 +238,7 @@ struct PhoneActionHooks: Sendable {
     var onAskBeforeRead: (@Sendable () async -> Void)?
     var afterGoSnapshot: (@Sendable (String) async -> Void)?
     var beforeGoTake: (@Sendable (String) async -> Void)?
+    var beforeServiceTake: (@Sendable (TurnRequest) async -> Void)?
     var beforeBeginSending: (@Sendable (TurnHandle) async -> Void)?
     var afterSendingSaved: (@Sendable (TurnHandle) async -> Void)?
     var beforeIssuePass: (@Sendable (TurnHandle) async -> Void)?
@@ -429,6 +430,9 @@ actor PhoneActions {
     private var retiredTickets: [String: RetiredTicket] = [:]
     private var lastAskAt: ContinuousClock.Instant?
     private var inFlightAsks = 0
+    /// Answers on their way from the closed question to a turn, and the service's own turn on its way.
+    private var answersTaking = 0
+    private var serviceTaking = false
 
     private var confirmingTurn: ConfirmingTurn?
     private var executionTask: Task<Void, Never>?
@@ -585,7 +589,17 @@ actor PhoneActions {
     /// Someone has the "are you sure" question open on a phone, or just asked. Tickets last 15 s.
     var isDeciding: Bool {
         let current = now()
-        return inFlightAsks > 0 || activeTickets.values.contains { $0.expiresAt > current }
+        return inFlightAsks > 0 || answersTaking > 0 || activeTickets.values.contains { $0.expiresAt > current }
+    }
+
+    /// The service's own turn, unless somebody is deciding. Taking a turn closes every open question,
+    /// so no new one may start between the look and the turn. That phone hears "busy" at once.
+    func takeUnlessDeciding(_ request: TurnRequest) async -> TurnTakeResult? {
+        guard !isDeciding else { return nil }
+        serviceTaking = true
+        defer { serviceTaking = false }
+        if let hook = hooks.beforeServiceTake { await hook(request) }
+        return await gate.take(request)
     }
 
     var needsPairingDetected: Bool {
@@ -853,7 +867,7 @@ actor PhoneActions {
             emitLog("phoneAskRefused")
             return .refused(.failed)
         }
-        if initialSnap.activeTurn != nil || initialSnap.restartHoldActive {
+        if initialSnap.activeTurn != nil || initialSnap.restartHoldActive || serviceTaking {
             emitLog("phoneAskRefused")
             return .refused(.busy)
         }
@@ -1042,6 +1056,8 @@ actor PhoneActions {
 
         // Row 3: a good ticket.
         if let ticket = activeTickets.removeValue(forKey: ticketID) {
+            answersTaking += 1
+            defer { answersTaking -= 1 }
             guard !isShutDown,
                   let conn = connection,
                   conn.id == ticket.connectionID,

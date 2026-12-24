@@ -61,7 +61,7 @@
     if (ended) return
     if (!comesBack || selected === 'Jellyfin') return end(message, comesBack)
     close()
-    if (!backdrop || typeof backdrop.hold !== 'function' || !backdrop.hold()) dropPictures()
+    if (!backdrop || typeof backdrop.reconnect !== 'function' || !backdrop.reconnect()) dropPictures()
     photoKey = null
     if (document.body) document.body.className += ' reconnecting'
     check.textContent = 'Connection lost'
@@ -139,6 +139,14 @@
   }
   function clearMessage() {
     if (backdrop && typeof backdrop.clearMessage === 'function') backdrop.clearMessage()
+  }
+  // Asked for every key. True when the tiles had faded off the photo, so this one only brings them back.
+  // Decoration only: after a fault in the fade a key does what it always did.
+  function wakes(key, repeat) {
+    try { return !!backdrop && typeof backdrop.wake === 'function' && backdrop.wake(key, repeat) } catch (_) { return false }
+  }
+  function released(key) {
+    try { if (backdrop && typeof backdrop.release === 'function') backdrop.release(key) } catch (_) {}
   }
   function applyHome(reply, sentMono, sentWall) {
     var nowMono = performance.now(), nowWall = Date.now()
@@ -337,6 +345,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
+    try { if (backdrop && typeof backdrop.hold === 'function') backdrop.hold() } catch (_) {}
     if (focused) focused.textContent = ''
     if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)
@@ -345,6 +354,7 @@
     send(selected)
   }
   document.addEventListener('keydown', function (e) {
+    var woke = wakes(e.keyCode || e.key, e.repeat)
     // Unattended: Back stays on Hafa TV. Home still reaches Vizio Home, the
     // remote's Input and Menu keys still reach inputs and settings.
     if (unattended && active && !selected &&
@@ -356,30 +366,34 @@
     }
     var enter = e.keyCode === 13 || e.key === 'Enter'
     var arrow = (e.keyCode >= 37 && e.keyCode <= 40) || /^Arrow(Left|Up|Right|Down)$/.test(e.key)
+    // The browser itself would press the hidden button with Space and move on with Tab.
+    if (woke && (e.keyCode === 32 || e.keyCode === 9 || e.key === ' ' || e.key === 'Tab')) e.preventDefault()
     if (!enter && !arrow) return
     if (arrow && live() && active && !selected) {
       moved = true
       input = performance.now()
-      return // home.cjs handles grid movement locally
+      // A waking arrow is input like any other. It only doesn't move.
+      if (!woke) return // home.cjs handles grid movement locally
     }
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (enter && !held && !e.repeat) {
+    if (enter && !held && !e.repeat && !woke) {
       held = true
       choose()
     }
   }, true)
   document.addEventListener('keyup', function (e) {
     if (e.keyCode === 13 || e.key === 'Enter') held = false
+    released(e.keyCode || e.key)
   })
-  window.addEventListener('blur', function () { held = false })
+  window.addEventListener('blur', function () { held = false; released() })
   window.addEventListener('pagehide', failed)
   document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
   document.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   window.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   function bind(button, index) {
     button.onclick = function () {
-      if (!live() || !active || selected || held) return
+      if (!live() || !active || selected || held || wakes()) return
       button.focus()
       choose()
     }

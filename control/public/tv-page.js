@@ -2201,6 +2201,13 @@ export function tvScreen({
     }
   }
 
+  // The same speed is no choice any more.
+  function forgetSpeedDraft(saved) {
+    if (view.speedDraft !== saved) return
+    view.speedDraft = null
+    saveDraft(draftSpeedKey, null)
+  }
+
   function applySettings(data) {
     view.offline = false
     forgetOldLines(data)
@@ -2209,10 +2216,8 @@ export function tvScreen({
       view.serverTime = data.serverTime
       view.fetchedAt = performance.now()
     }
-    if (view.speedDraft === data.seconds) {
-      view.speedDraft = null
-      saveDraft(draftSpeedKey, null)
-    }
+    // While a speed save is on its way the old speed is still a choice worth keeping.
+    if (!view.busySpeed) forgetSpeedDraft(data.seconds)
     settlePending(data)
     content.hidden = false
     messagePanel.hidden = false
@@ -2230,6 +2235,10 @@ export function tvScreen({
   function applySaved(data) {
     view.sequence += 1
     view.refreshing = false
+    // Two replies can cross. The older one doesn't bring back the speed it was made with.
+    if (view.data?.secondsVersion > data.secondsVersion) {
+      data = { ...data, seconds: view.data.seconds, secondsVersion: view.data.secondsVersion }
+    }
     applySettings(data)
   }
 
@@ -2347,6 +2356,8 @@ export function tvScreen({
       })
       if (!view.active) return
       view.pendingSpeed = { version: result.secondsVersion }
+      view.busySpeed = false
+      forgetSpeedDraft(result.seconds) // Also when another device has set a newer one meanwhile.
       applySaved(result)
     } catch (error) {
       if (!view.active) return
@@ -2355,6 +2366,7 @@ export function tvScreen({
         return
       }
       if (error.status === 409 && error.current) {
+        view.busySpeed = false
         applySaved(error.current)
         const currentSpeed = error.current.seconds
         setInline(speedError, typeof currentSpeed !== 'number'
