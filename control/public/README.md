@@ -60,7 +60,7 @@ What's in the context, besides the parts:
   load. On the error `access-denied` call `onAccessLost()`.
 - `toast(…)`, `notify(text)`, `strip(text)`: something happened; the same in short; something stays wrong (`''` ends it).
 - `openModal(opener, content, { focus, discard })`, `closeModal(content)`, `setDialogBusy(on, content)`, and
-  `showDialog` for a plain question with one button.
+  `showDialog` for a plain question with one button (`danger: true` when it takes something away).
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
 - `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos. `addPhotos({ album: { id, name } })`
   sends them straight into that album, and nobody leaves the page.
@@ -132,6 +132,11 @@ const viewer = photoViewer({
 `photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
 `pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
 answer that got lost.
+
+## How they travel
+
+Every file here has its line in `controlRoutes` (`../http.mjs`). The server packs them once at the start (Brotli or
+gzip, about a quarter of the size), and the browser keeps them but asks each time whether they changed.
 
 ## Tests
 

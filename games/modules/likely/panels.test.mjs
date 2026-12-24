@@ -254,6 +254,8 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
     await tv.until(`document.querySelector('.game-likely .lk-award-badge') !== null`)
     if (r === 3) {
       const tieCheck = await tv.run(`(() => {
+        // The pillars may still be growing.
+        for (const moving of document.getAnimations()) { try { moving.finish() } catch {} }
         const cols = [...document.querySelectorAll('.game-likely .lk-col')]
         const a = cols.find(c => c.textContent.includes('GRANDMA MARY'))
         const b = cols.find(c => c.textContent.includes('Mommy'))
