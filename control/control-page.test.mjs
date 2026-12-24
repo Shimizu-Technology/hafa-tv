@@ -401,6 +401,43 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
 
+test('a read that drops is tried again quietly, and a change never is', async () => {
+  let drops = 0
+  let reads = 0
+  let writes = 0
+  const p = page('/devices', path => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') {
+      reads++
+      if (drops-- > 0) throw TypeError('Load failed')
+      return overview()
+    }
+    if (path === '/api/invites') { writes++; throw TypeError('Load failed') }
+    assert.fail(path)
+  })
+  const settle = async () => {
+    await setImmediate()
+    await p.pass(1300)
+    await setImmediate()
+  }
+  const failed = () => /Couldn’t refresh Devices/.test(p.main.textContent) && !p.button('Try again').parentElement.hidden
+  await setImmediate()
+  drops = 2
+  reads = 0
+  p.button('Refresh').fire('click')
+  await settle()
+  assert.equal(reads, 3)
+  assert.equal(failed(), false)
+  drops = 3
+  p.button('Refresh').fire('click')
+  await settle()
+  assert.equal(reads, 6)
+  assert.equal(failed(), true, 'three in a row are a real problem')
+  p.main.querySelector('form').fire('submit')
+  await settle()
+  assert.equal(writes, 1)
+})
+
 test('a quick second tap in the same place never presses a different button', async () => {
   const p = page('/devices', path => path === '/api/session' ? owner : overview())
   await setImmediate()

@@ -1638,6 +1638,26 @@ test('hide publishes immediately, stale changes return current state, and deleti
   assert.deepEqual(readRows(config), [])
 })
 
+test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
+  const f = await fixture(t)
+  const first = await f.http('/control.js')
+  assert.equal(first.headers['cache-control'], 'no-cache')
+  assert.match(first.headers.etag, /^"[\w-]{43}"$/)
+  const again = await f.http('/control.js', { headers: { 'If-None-Match': first.headers.etag } })
+  assert.equal(again.status, 304)
+  assert.equal(again.text, '')
+  assert.ok(again.headers['content-security-policy'])
+  const old = await f.http('/control.js', { headers: { 'If-None-Match': '"an-older-version"' } })
+  assert.equal(old.status, 200)
+  assert.equal(old.text, first.text)
+  assert.notEqual((await f.http('/qr.js')).headers.etag, first.headers.etag)
+  for (const path of ['/', '/devices', '/api/session', '/api/devices', '/missing.js']) {
+    const reply = await f.http(path)
+    assert.equal(reply.headers['cache-control'], 'no-store', path)
+    assert.equal(reply.headers.etag, undefined, path)
+  }
+})
+
 test('member lists and image responses conceal every off-limits photo state', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
