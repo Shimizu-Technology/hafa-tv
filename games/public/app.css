@@ -1082,9 +1082,19 @@ body.playing-locked .phone-root {
   flex: 0 0 auto;
 }
 
-.mini-standing-name {
+.mini-standing-who {
   flex: 1;
   min-width: 0;
+}
+
+.mini-standing-note {
+  font-size: 0.85em;
+  color: var(--accent);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.mini-standing-name {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

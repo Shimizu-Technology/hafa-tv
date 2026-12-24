@@ -959,7 +959,8 @@
             row.appendChild(cr)
           }
           row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-          row.appendChild(el('div', 'standing-score', entry.note || String(entry.score || 0)))
+          if (entry.note) row.appendChild(el('div', 'standing-note', entry.note))
+          row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
           list.appendChild(row)
         }
       }

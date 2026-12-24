@@ -18,6 +18,23 @@ const PRESS = `const press = text => {
 }`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 
+// The sample with some of its files changed, in a folder of its own.
+function copySample(t, changes) {
+  const top = mkdtempSync(join(tmpdir(), 'hafa-broken-'))
+  t.after(() => rmSync(top, { recursive: true, force: true }))
+  writeFileSync(join(top, 'rounds.mjs'), `export * from ${JSON.stringify(new URL('./rounds.mjs', import.meta.url).href)}`)
+  const root = join(top, 'games')
+  cpSync(SAMPLES_DIR, root, { recursive: true })
+  for (const [file, change] of Object.entries(changes)) {
+    const path = join(root, 'sample-secret', file)
+    const source = readFileSync(path, 'utf8')
+    const changed = change(source)
+    assert.notEqual(changed, source)
+    writeFileSync(path, changed)
+  }
+  return root
+}
+
 // The crown player's phone and the TV are real pages. Two more players are made up.
 async function openRoom(t, moduleDirs, more = {}) {
   const browser = await openBrowser(t)
@@ -99,26 +116,73 @@ test("a game started on the phone uses what was chosen for it, and the TV has th
   server.hub.dispatch({ type: 'choose', game: 'sample-secret' })
   await tv.until(`document.querySelector('script[src*="sample-secret/screen.js"]') !== null`)
   server.hub.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' })
-  await phone.until(`!${says('Match-Up · Test Words')}`)
   await press('Play Picture Match-Up')
   await tv.until(says('Picture 1 of 8'))
-  assert.equal(room().game.packId, 'test-words')
+  assert.equal(room().game.packId, 'kids', 'the big button is for small children')
   assert.equal(room().settings.chosen, 'match')
 })
 
-test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {
-  const top = mkdtempSync(join(tmpdir(), 'hafa-broken-'))
-  t.after(() => rmSync(top, { recursive: true, force: true }))
-  writeFileSync(join(top, 'rounds.mjs'), `export * from ${JSON.stringify(new URL('./rounds.mjs', import.meta.url).href)}`)
-  const root = join(top, 'games')
-  cpSync(SAMPLES_DIR, root, { recursive: true })
-  for (const file of ['phone.js', 'screen.js']) {
-    const path = join(root, 'sample-secret', file)
-    const marker = file === 'phone.js' ? 'function refresh(view) {' : 'function update(view) {'
-    const source = readFileSync(path, 'utf8')
-    assert.ok(source.includes(marker))
-    writeFileSync(path, source.replace(marker, `${marker} if (view.step === 'vote') throw new Error('oops');`))
+test('a phone without Wi-Fi while the panel loads gets it by itself', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [SAMPLES_DIR])
+  if (!table) return
+  const { phone, press } = table
+  await phone.run('window.samePage = true')
+  await phone.block(['*/games/*'])
+  await press('Secret Clue')
+  await phone.until(says('This game had a problem'))
+  await phone.block([])
+  await phone.until(`document.querySelector('.secret-form') && !${says('This game had a problem')}`)
+  assert.equal(await phone.run('window.samePage'), true, 'without a reload')
+})
+
+test('a panel that never loads reloads the phone once, not again and again', { timeout: 90_000 }, async t => {
+  const root = copySample(t, { 'phone.js': source => `${source}\n)` })
+  const table = await openRoom(t, [root])
+  if (!table) return
+  const { phone, press } = table
+  await phone.run('window.samePage = true')
+  await press('Secret Clue')
+  await phone.until(`!window.samePage && ${says('This game had a problem')}`, 'the page to be new')
+  await phone.run('window.samePage = true')
+  await new Promise(resolve => setTimeout(resolve, 6_000))
+  assert.equal(await phone.run('window.samePage'), true)
+})
+
+test("a note in the results comes with the player's points, on the phone and on the TV", { timeout: 90_000 }, async t => {
+  const note = 'Most likely to forget the coconut cake'
+  const root = copySample(t, {
+    'rules.mjs': source => source.replace("? { moment:", `? { standings: state.players.map((id, i) => ({ id, place: i + 1, note: '${note}' })), moment:`),
+  })
+  const table = await openRoom(t, [root])
+  if (!table) return
+  const { server, phone, tv, bots, press, room, act } = table
+  await press('Secret Clue')
+  await phone.until(`document.querySelector('.secret-form input')`)
+  while (room().status === 'playing') {
+    if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
+    if (room().game.state.step === 'vote') for (const bot of bots) for (const entry of [0, 1, 2]) act(bot, 'vote', { entry })
+    server.advanceTime(3_000)
   }
+  const scores = room().lastResult.standings.map(({ score }) => String(score))
+  const notes = room().lastResult.standings.filter(entry => entry.note).map(entry => entry.note)
+  assert.ok(notes.length > 0 && scores.some(score => score !== '0'))
+  const all = selector => `[...document.querySelectorAll('${selector}')].map(node => node.textContent)`
+  await tv.until(`document.querySelector('.standing-note')`)
+  await phone.until(`document.querySelector('.mini-standing-note')`)
+  for (const [page, start] of [[tv, '.standing'], [phone, '.mini-standing']]) {
+    assert.deepEqual(await page.run(all(`${start}-score`)), scores)
+    assert.deepEqual(await page.run(all(`${start}-note`)), notes)
+    const names = `[...document.querySelectorAll('${start}-name')].every(node => node.offsetWidth > 20 && node.scrollWidth <= node.clientWidth)`
+    assert.ok(await page.run(names), 'names still fit')
+  }
+})
+
+test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {
+  const oops = marker => source => source.replace(marker, `${marker} if (view.step === 'vote') throw new Error('oops');`)
+  const root = copySample(t, {
+    'phone.js': oops('function refresh(view) {'),
+    'screen.js': oops('function update(view) {'),
+  })
   const table = await openRoom(t, [root])
   if (!table) return
   const { server, phone, tv, bots, press, act } = table

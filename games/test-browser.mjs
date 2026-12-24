@@ -4,6 +4,7 @@
 //   const page = await browser.page({ width, height, url, mobile })   its own cookies
 //   await page.run('document.title')                  the value of an expression
 //   await page.until('condition', 'what for')         tries until it's true
+//   await page.block(['*phone.js'])                   these addresses fail, until block([])
 //   await page.shot(path)                             a picture
 
 import { spawn } from 'node:child_process'
@@ -99,7 +100,11 @@ export async function openBrowser(t) {
       const { data } = await send('Page.captureScreenshot', { format: 'png' }, sessionId)
       writeFileSync(path, Buffer.from(data, 'base64'))
     }
-    return { run, until, shot }
+    async function block(urls) {
+      await send('Network.enable', {}, sessionId)
+      await send('Network.setBlockedURLs', { urls }, sessionId)
+    }
+    return { run, until, block, shot }
   }
   return { page }
 }
