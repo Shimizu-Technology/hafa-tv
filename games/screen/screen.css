@@ -1155,6 +1155,23 @@ body {
   display: block;
 }
 
+.standing-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  margin-left: 1.5vw;
+  font-size: 1.5vw;
+  font-weight: 700;
+  color: #9ff3dc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.standing-row.is-compact .standing-note {
+  font-size: 1.3vw;
+}
+
 .standing-score {
   flex: 0 0 auto;
   margin-left: 1.5vw;

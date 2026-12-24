@@ -26,6 +26,7 @@ import { startControl } from '../control/server.mjs'
 import { adminCommand } from '../control/socket.mjs'
 import { loadContent } from './content.mjs'
 import { COOKIE_NAME, GAME_SECURITY_HEADERS } from './http.mjs'
+import { SAMPLES_DIR } from './modules.mjs'
 import { startGames } from './server.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
@@ -402,6 +403,36 @@ test('party mode auto-restarts with a new room code after close and sends new ro
   assert.equal(lastState.status, 'lobby')
   assert.equal(lastState.code, secondRoom.code)
   assert.equal(lastState.setup.chosen, 'match', 'a new party room starts at the defaults')
+})
+
+test("the log says where a game's rules broke, never what the error said", async t => {
+  const top = join(root, 'broken-game')
+  cpSync(SAMPLES_DIR, join(top, 'games'), { recursive: true })
+  cpSync(fileURLToPath(new URL('./rounds.mjs', import.meta.url)), join(top, 'rounds.mjs'))
+  cpSync(fileURLToPath(new URL('./packs.mjs', import.meta.url)), join(top, 'packs.mjs'))
+  const rules = join(top, 'games/sample-secret/rules.mjs')
+  const source = readFileSync(rules, 'utf8')
+  const broken = source.replace('export function act(state, {', "export function act(state, more) { throw new Error(more.action.text) }\nfunction unused(state, {")
+  assert.notEqual(broken, source)
+  writeFileSync(rules, broken)
+  const line = broken.slice(0, broken.indexOf('throw new Error(more')).split('\n').length
+
+  const log = []
+  const games = await startGames(baseConfig(), {
+    publicDir, screenDir, moduleDirs: [join(top, 'games')], report: event => log.push(event),
+    allowedPeer: peer => peer === '127.0.0.1', watchIntervalMs: 0,
+  })
+  t.after(() => games.close())
+  const { code } = games.hub.getRoom().getState()
+  for (const n of [1, 2, 3]) {
+    assert.ok(games.hub.dispatch({ type: 'join', code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
+  }
+  assert.ok(games.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+  const { stageNumber: stage } = games.hub.getRoom().getState()
+  games.hub.dispatch({ type: 'act', tokenHash: 't1', stage, action: 'write', fields: { text: 'typed by a guest' } })
+  assert.equal(games.hub.getRoom().getState().lastResult.endReason, 'problem')
+  assert.deepEqual(log.filter(event => event.startsWith('gamesModule')), [`gamesModuleProblem:sample-secret:rules.mjs:${line}`])
+  assert.doesNotMatch(log.join(), /typed/)
 })
 
 test('8 simulated phones play both Picture Match-Up and Draw and Guess to results over real HTTPS with zero answer leaks', async t => {

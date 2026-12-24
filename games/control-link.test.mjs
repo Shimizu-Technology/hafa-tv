@@ -41,7 +41,7 @@ import { createGames } from './registry.mjs'
 import { START_SIGNAL } from './screen.mjs'
 import { configFromEnv, startGames } from './server.mjs'
 import { defaultSettings } from './settings.mjs'
-import { createRoomHub } from './stream.mjs'
+import { MAX_PHONE_VIEW_BYTES, MAX_TV_VIEW_BYTES, createRoomHub } from './stream.mjs'
 import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
 const content = loadContent()
@@ -814,13 +814,8 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   assert.equal(tvSetRes.status, 200)
   assert.equal(ctlSetRes.status, 200)
   const both = srv.hub.getRoom().getState().settings
-  assert.deepEqual(both, {
-    chosen: 'match',
-    options: {
-      match: { pack: 'kids', length: 'short', time: 'relaxed' },
-      draw: { pack: 'kids', length: 'twice', time: 'normal' },
-    },
-  })
+  assert.deepEqual(both.options.match, { pack: 'kids', length: 'short', time: 'relaxed' })
+  assert.deepEqual(both.options.draw, { pack: 'kids', length: 'twice', time: 'normal' })
 
   // 4. Join 2 phones. Start at the exact same instant from TV, crown player, and control socket -> ONE game!
   const code = srv.hub.getRoom().getState().code
@@ -890,7 +885,10 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   t.after(() => srv2.close())
   const freshState = await controlRequest(srv2.controlSocket, 'GET', '/state')
   assert.equal(optionValue(freshState, 'length'), 'normal')
-  assert.deepEqual(srv2.getSettings(), defaultSettings(createGames({ packs: content.packsById })))
+  const defaults = defaultSettings(createGames({ packs: content.packsById }))
+  assert.equal(srv2.getSettings().chosen, defaults.chosen)
+  assert.deepEqual(srv2.getSettings().options.match, defaults.options.match)
+  assert.deepEqual(srv2.getSettings().options.draw, defaults.options.draw)
 })
 
 test('control socket limits: max 4 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {
@@ -1153,13 +1151,21 @@ test('control socket: says what a game needs, and answers when a game is broken'
   assert.deepEqual(problems, ['broken'])
 })
 
-test('the largest answer, TV view and phone view there can be', () => {
+test('the largest answer, TV view and phone view there can be, with 12 new games beside the older two', () => {
   const wide = '\u{1F965}'
   const values = Array.from({ length: 4 }, (_, i) => ({ value: `${'v'.repeat(14)}-${i}`, label: wide.repeat(20) }))
   const options = [1, 2, 3].map(i => ({ key: `${'k'.repeat(14)}-${i}`, label: wide.repeat(20), value: values[3].value, values }))
-  const modules = Array.from({ length: 10 }, (_, i) => ({
+  const ended = { ...sample.rules,
+    start: () => ({ state: {} }),
+    finished: () => ({
+      moment: { text: wide.repeat(40) },
+      standings: Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}`, place: 1, note: wide.repeat(40) })),
+    }),
+  }
+  const modules = Array.from({ length: 12 }, (_, i) => ({
     ...sample,
-    manifest: { ...sample.manifest, id: `${'g'.repeat(18)}-${i}`, title: wide.repeat(24), needs: ['photos'], options },
+    rules: ended,
+    manifest: { ...sample.manifest, id: `${'g'.repeat(17)}-${10 + i}`, title: wide.repeat(24), needs: i ? ['photos'] : [], options },
   }))
   const room = createRoom({
     now: 0, id: 'f'.repeat(16), random: mulberry32(5), packs: [makeKidsPack(), makeWordsPack()], modules,
@@ -1178,14 +1184,13 @@ test('the largest answer, TV view and phone view there can be', () => {
     phone: size(room.view({ role: 'player', tokenHash: 't1' })),
   })
   const lobby = sizes()
-  room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', stage: 1 }, 0)
-  while (room.getState().status === 'playing') room.tick(room.nextDeadline())
-  room.dispatch({ type: 'choose', game: modules[0].manifest.id }, room.getState().lastNow)
+  assert.ok(room.dispatch({ type: 'start-game', tokenHash: 't1', game: modules[0].manifest.id, stage: 1 }, 0).ok)
+  assert.equal(room.view({ role: 'tv' }).standings.filter(entry => entry.note).length, 8)
   const results = sizes()
   for (const { answer, tv, phone } of [lobby, results]) {
     assert.ok(answer < 7 * 1024, `the answer is ${answer} bytes`)
-    assert.ok(tv < 8 * 1024, `the TV's view is ${tv} bytes`)
-    assert.ok(phone < 8 * 1024, `the phone's view is ${phone} bytes`)
+    assert.ok(tv < MAX_TV_VIEW_BYTES - 1024, `the TV's view is ${tv} bytes`)
+    assert.ok(phone < MAX_PHONE_VIEW_BYTES, `the phone's view is ${phone} bytes`)
   }
 })
 

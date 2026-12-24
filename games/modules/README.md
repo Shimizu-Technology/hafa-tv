@@ -16,7 +16,7 @@ A game is one folder, `games/modules/<id>/`, and nothing outside it. The room do
 
 ## Rules
 
-Every function gets the state and returns `{ state, points, window, reply }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
+Every function gets the state and returns `{ state, points, window, reply, used }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
 
 - **`window: true` starts a new stage.** Return it whenever the screens ask something new. Taps made for the screen before are then refused. It's also how the same tap can count twice (as in "Got it!", next word, "Got it!"): without it a repeat is taken for a lost answer and gets the old reply.
 - **Give points when the answer is shown, not when someone taps.** Scores are on every screen, so an early point gives the answer away.
@@ -25,7 +25,9 @@ Every function gets the state and returns `{ state, points, window, reply }`, or
 - **In `seat`, check whether you're still waiting for anybody** (`allDone`). In `act`, check the same after each answer.
 - **Votes go by number**, into a list in your state, so nobody can send a name or an id.
 - **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
-- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`.
+- **Don't ask the same thing twice in an evening.** Return `used: ['q12']` with the ids a round shows, and the next game's `start` gets them back as `used`, the oldest first. The room keeps each game's last 300 until it closes, and no screen ever gets them. When everything has been used, start again with the oldest.
+- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. While the game goes on, return `null`: nothing at all is an error.
+- **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
 
 ## Panels
 
@@ -76,5 +78,5 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 ## Trying it
 
 - `node games/fixture-server.mjs --samples` prints the addresses of a TV page and a phone page. Without `--samples` only the real games are there.
-- `games/table.mjs` plays your rules in the real room with made-up players: `rules.test.mjs` in the sample shows how. Have at least a whole game, a test that no secret is in anybody's view too early, someone leaving in the middle, and 40 random games for each number of players.
+- `games/table.mjs` plays your rules in the real room with made-up players: `rules.test.mjs` in the sample shows how. Have at least a whole game, a test that no secret is in anybody's view too early, someone leaving in the middle, a second game (`t.again()`) if you use `used`, and 40 random games for each number of players.
 - `node --test games/modules/<id>/rules.test.mjs games/sample-secret.test.mjs` runs your tests and checks every game's files.

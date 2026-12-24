@@ -66,6 +66,7 @@ export async function startFixtureServer({
     random,
     autoTimer: !manualClock,
     sseHeaders: GAME_SECURITY_HEADERS,
+    report: event => console.error(event),
     onRoomClosed: () => {
       if (closed || restartDelayMs === null || restartDelayMs < 0) return
       if (restartTimer) clearTimeout(restartTimer)
