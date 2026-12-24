@@ -14,7 +14,8 @@ import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
-import { neededPlayersForGame } from './room.mjs'
+import { gameList } from './room.mjs'
+import { shownOptions } from './settings.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
 export const CONTROL_DIR_MODE = 0o750
@@ -29,7 +30,11 @@ const PROBE_TIMEOUT_MS = 500
 const ALLOWED_REFUSALS = new Set([
   'no-room',
   'stage-changed',
+  'game-changed',
+  'game-problem',
   'needs-players',
+  'needs-photos',
+  'needs-words',
   'not-now',
   'unknown-setting',
   'unknown-player',
@@ -172,31 +177,19 @@ export async function removeOwnStaleSocket(socketPath, {
   }
 }
 
-export function buildControlState({ settings, packs, room }) {
-  const packList = (packs instanceof Map ? [...packs.values()] : packs).map(pack => ({
-    id: pack.id,
-    title: pack.title,
-    kind: pack.kind,
-  }))
-  const state = room ? room.getState() : null
-  let roomSummary = null
-  if (state && state.status !== 'closed') {
-    const isDraw = state.status === 'playing' && state.game?.kind === 'draw'
-    const canSkip = isDraw && (state.game.stage === 'draw-watch' || state.game.stage === 'draw-guess')
-    const game = state.status === 'playing'
-      ? state.game.kind
-      : state.status === 'results'
-        ? (state.lastResult?.game ?? null)
-        : null
-    roomSummary = {
+// The whole answer, to a read and to every write. No code, token, prompt, answer or drawing is in it.
+export function buildControlState({ games, settings, packs, room }) {
+  const state = room && room.getState().status !== 'closed' ? room.getState() : null
+  return {
+    v: 2,
+    room: state && {
+      id: state.id,
       status: state.status,
-      game,
+      game: state.status === 'playing' ? state.game.kind : state.lastResult?.game ?? null,
       stage: state.stageNumber,
-      needed: neededPlayersForGame(settings.game),
-      canSkip,
-      turnPlayerId: isDraw && state.players.some(player => player.id === state.game.turn.drawerId)
-        ? state.game.turn.drawerId
-        : null,
+      needed: games.get(settings.chosen).min,
+      canSkip: room.canSkip(),
+      turnPlayerId: state.status === 'playing' ? games.get(state.game.kind).turnPlayerId?.(state.game) ?? null : null,
       players: state.players.map(player => ({
         id: player.id,
         avatar: player.avatar,
@@ -206,21 +199,41 @@ export function buildControlState({ settings, packs, room }) {
         connected: player.connected,
         away: player.away,
       })),
-    }
-  }
-  return {
-    v: 1,
-    settings: {
-      game: settings.game,
-      pack: settings.pack,
-      matchLength: settings.matchLength,
-      drawLength: settings.drawLength,
-      time: settings.time,
     },
-    packs: packList,
-    room: roomSummary,
+    chosen: settings.chosen,
+    options: shownOptions(games, settings),
+    games: gameList({ games, packs, players: state?.players ?? [] }),
   }
 }
+
+const isText = value => typeof value === 'string' && value !== ''
+const isStage = Number.isSafeInteger
+
+// Every write: exactly these fields, and what they become. One with `room` is about that room only.
+const ROUTES = new Map([
+  ['/choose', { fields: { game: isText } }],
+  ['/set', { fields: { game: isText, key: isText, value: isText } }],
+  ['/start', {
+    fields: { game: isText, room: isText, stage: isStage },
+    command: ({ game, stage }) => ({ type: 'operator-start', game, stage }),
+  }],
+  ['/skip', {
+    fields: { room: isText, stage: isStage },
+    command: ({ stage }) => ({ type: 'operator-skip', stage }),
+  }],
+  // No stage: a picture game moves on every few seconds while someone reads the question.
+  ['/remove', {
+    fields: { room: isText, playerId: isText },
+    command: ({ playerId }) => ({ type: 'operator-remove', targetPlayerId: playerId }),
+  }],
+  ['/end', {
+    fields: { room: isText },
+    command: () => ({ type: 'remote-key', key: 'end-game' }),
+  }],
+])
+
+const fits = ({ fields }, body) =>
+  hasExactKeys(body, Object.keys(fields)) && Object.entries(fields).every(([key, isRight]) => isRight(body[key]))
 
 function mapRefusalCode(code) {
   if (code === 'room-closed') return 'no-room'
@@ -231,9 +244,10 @@ function mapRefusalCode(code) {
 export async function startControlLink({
   controlDir,
   hub,
+  games,
   packs,
   getSettings,
-  setSetting,
+  changeSetting,
   expectedUid = process.geteuid(),
   statFn = lstatSync,
   unlinkFn = unlinkSync,
@@ -286,10 +300,19 @@ export async function startControlLink({
 
   function currentState() {
     return buildControlState({
+      games,
       settings: getSettings(),
       packs,
       room: hub.getRoom(),
     })
+  }
+
+  function write(route, body) {
+    if (!route.command) return changeSetting(body)
+    const room = hub.getRoom()
+    if (!room || room.getState().status === 'closed') return { ok: false, code: 'no-room' }
+    if (room.getState().id !== body.room) return { ok: false, code: 'stage-changed' }
+    return hub.dispatch(route.command(body))
   }
 
   async function onRequest(req, res, expect = false) {
@@ -316,10 +339,8 @@ export async function startControlLink({
       return
     }
 
-    if (
-      req.method !== 'POST' ||
-      (path !== '/set' && path !== '/start' && path !== '/skip' && path !== '/remove' && path !== '/end')
-    ) {
+    const route = req.method === 'POST' ? ROUTES.get(path) : undefined
+    if (!route) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
     }
@@ -342,108 +363,14 @@ export async function startControlLink({
     // Bytes after the body already got a 400, so nothing in the request may count.
     if (closed || res.destroyed || socket.destroyed || badSockets.has(socket)) return
 
-    if (path === '/set') {
-      if (!hasExactKeys(body, ['key', 'value']) || typeof body.key !== 'string' || typeof body.value !== 'string') {
-        sendJson(req, res, 400, { error: 'bad-request' }, true)
-        return
-      }
-      hub.tick()
-      const resSet = setSetting(body.key, body.value)
-      if (!resSet.ok) {
-        sendJson(req, res, 409, { error: mapRefusalCode(resSet.code) })
-        return
-      }
-      sendJson(req, res, 200, currentState())
-      return
-    }
-
-    if (path === '/start') {
-      if (!hasExactKeys(body, ['stage']) || !Number.isSafeInteger(body.stage)) {
-        sendJson(req, res, 400, { error: 'bad-request' }, true)
-        return
-      }
-      hub.tick()
-      if (!hub.getRoom()) {
-        sendJson(req, res, 409, { error: 'no-room' })
-        return
-      }
-      const result = hub.dispatch({ type: 'operator-start', stage: body.stage })
-      if (!result.ok) {
-        sendJson(req, res, 409, { error: mapRefusalCode(result.code) })
-        return
-      }
-      sendJson(req, res, 200, currentState())
-      return
-    }
-
-    if (path === '/skip') {
-      if (!hasExactKeys(body, ['stage']) || !Number.isSafeInteger(body.stage)) {
-        sendJson(req, res, 400, { error: 'bad-request' }, true)
-        return
-      }
-      hub.tick()
-      if (!hub.getRoom()) {
-        sendJson(req, res, 409, { error: 'no-room' })
-        return
-      }
-      const result = hub.dispatch({ type: 'operator-skip', stage: body.stage })
-      if (!result.ok) {
-        sendJson(req, res, 409, { error: mapRefusalCode(result.code) })
-        return
-      }
-      sendJson(req, res, 200, currentState())
-      return
-    }
-
-    if (path === '/remove') {
-      if (
-        !hasExactKeys(body, ['playerId', 'stage']) ||
-        typeof body.playerId !== 'string' ||
-        body.playerId === '' ||
-        !Number.isSafeInteger(body.stage)
-      ) {
-        sendJson(req, res, 400, { error: 'bad-request' }, true)
-        return
-      }
-      hub.tick()
-      if (!hub.getRoom()) {
-        sendJson(req, res, 409, { error: 'no-room' })
-        return
-      }
-      const result = hub.dispatch({
-        type: 'operator-remove',
-        targetPlayerId: body.playerId,
-        stage: body.stage,
-      })
-      if (!result.ok) {
-        sendJson(req, res, 409, { error: mapRefusalCode(result.code) })
-        return
-      }
-      sendJson(req, res, 200, currentState())
-      return
-    }
-
-    // POST /end
-    if (!hasExactKeys(body, ['stage']) || !Number.isSafeInteger(body.stage)) {
+    if (!fits(route, body)) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
     }
     hub.tick()
-    const activeRoom = hub.getRoom()
-    if (!activeRoom || activeRoom.getState().status === 'closed') {
-      sendJson(req, res, 409, { error: 'no-room' })
-      return
-    }
-    if (activeRoom.getState().stageNumber !== body.stage) {
-      sendJson(req, res, 409, { error: 'stage-changed' })
-      return
-    }
-    const result = hub.dispatch({ type: 'remote-key', key: 'end-game' })
-    if (!result.ok) {
-      sendJson(req, res, 409, { error: mapRefusalCode(result.code) })
-      return
-    }
-    sendJson(req, res, 200, currentState())
+    const result = write(route, body)
+    if (result.ok) sendJson(req, res, 200, currentState())
+    else sendJson(req, res, 409, { error: mapRefusalCode(result.code) })
   }
 
   const server = createServer({

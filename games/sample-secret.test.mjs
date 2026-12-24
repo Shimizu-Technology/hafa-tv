@@ -140,7 +140,7 @@ test('rules, data and tests are not there for a guest or the TV, whatever the ad
 test('every game in the repo loads, and its panels are safe for the pages they run in', async () => {
   const { modules, rejected } = await loadModules([MODULES_DIR, SAMPLES_DIR])
   assert.deepEqual(rejected, [])
-  assert.equal(createGames(modules).size, modules.length + 2)
+  assert.equal(createGames({ modules }).size, modules.length + 2)
   for (const { manifest: { id }, files } of modules) {
     const text = asset => asset.bytes.toString('utf8')
     const all = [...files.phone, ...files.tv]

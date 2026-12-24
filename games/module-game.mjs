@@ -238,6 +238,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
     group: manifest.group,
     needs: manifest.needs,
     min,
+    options: manifest.options,
     manifest,
 
     start(state, options, now, random, events) {
