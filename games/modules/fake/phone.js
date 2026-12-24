@@ -276,7 +276,7 @@ function drawChoose(view) {
   const title = ctx.el('p', 'fake-label')
   const bin = button('', 'chip-btn fake-bin', () => { hiding = !hiding; again() })
   // At the lower edge as long as there are answers below it. It says how many, and brings them up.
-  const more = button('', 'fake-more', () => {
+  const more = button('', 'fake-down', () => {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
     waiting.row.scrollIntoView({ block: 'end', behavior: calm ? 'auto' : 'smooth' })
   })

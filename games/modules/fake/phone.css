@@ -146,10 +146,10 @@
   background: var(--surface-strong);
 }
 
-.game-fake .fake-more {
+.game-fake .fake-down {
   position: absolute;
   bottom: 0;
-  left: 50%;
+  right: 10px;
   padding: 8px 18px;
   border: 0;
   border-radius: 20px;
@@ -160,15 +160,14 @@
   font-weight: 800;
   line-height: 1.25;
   white-space: nowrap;
-  transform: translateX(-50%);
   pointer-events: auto;
 }
 
-.game-fake .fake-more[hidden] {
+.game-fake .fake-down[hidden] {
   display: none;
 }
 
-.game-fake .is-bad + .fake-more {
+.game-fake .is-bad + .fake-down {
   bottom: calc(100% - 6px);
 }
 

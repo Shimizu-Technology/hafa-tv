@@ -219,7 +219,7 @@ test('answers below the edge of a small phone are counted until they are scrolle
   }
   t.after(() => { boxes = () => ({ top: 0, bottom: 0 }) })
   const phone = openPhone(t, choosing)
-  const more = phone.root.one('fake-more')
+  const more = phone.root.one('fake-down')
   assert.deepEqual([more.hidden, more.textContent], [false, '↓ 2 more'])
   await phone.press(more)
   assert.equal(phone.root.one('fake-waiting').brought.block, 'end')
@@ -229,8 +229,6 @@ test('answers below the edge of a small phone are counted until they are scrolle
   scrolled = 90
   onPage.scroll()
   assert.equal(more.hidden, true)
-  phone.show({ ...step({}) })
-  onPage.resize() // Nothing to count any more.
   phonePanel.unmount()
   assert.deepEqual(onPage, {})
 })

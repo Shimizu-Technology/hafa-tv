@@ -183,6 +183,18 @@ test('real, shortened, one more or one less: nearly the real answer never gets o
   }
 })
 
+test('no silly answer comes twice in a game', () => {
+  const seats = [1, 2, 3].map(n => ({ id: `p${n}`, connected: true, away: false, little: n > 1, crown: n === 1 }))
+  const random = mulberry32(5)
+  let { state } = rules.start({ seats, options: { questions: 'eight' }, data, used: [], now: 0, random })
+  const seen = []
+  while (state.phase === 'write') {
+    seen.push(...Object.values(state.ready).flat().filter(text => data.silly.answers.includes(text)))
+    state = rules.skip(state, { seats, now: 0, random }).state
+  }
+  assert.deepEqual([seen.length, new Set(seen).size], [16, 16])
+})
+
 test('the real answer has its small word back once it is out, and not on its card', () => {
   const withArticle = questions.filter(({ answer }) => /^(an?|the) /.test(answer))
   assert.ok(withArticle.length > 0)
