@@ -195,6 +195,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/albums': { method: 'GET', who: 'public', status: [200] },
     '/join': { method: 'GET', who: 'public', status: [200] },
     '/devices': { method: 'GET', who: 'public', status: [200] },
+    '/across': { method: 'GET', who: 'public', status: [200] },
+    '/away.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
@@ -206,6 +208,10 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/control.css': { method: 'GET', who: 'public', status: [200] },
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
     '/api/join-cookie': { method: 'POST', body: {}, who: 'joining', status: [200] },
+    // This server has no second address, so nobody can make or use a link to one.
+    '/api/crossing': { method: 'POST', body: {}, who: 'member', status: [404] },
+    '/api/cross-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'anyone', status: [404] },
+    '/api/cross': { method: 'POST', body: { secret: openInvite.secret }, who: 'anyone', status: [404] },
     '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'joining', status: [200] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, who: 'joining', status: [200, 409] },
     '/api/photos': { method: 'GET', who: 'member', status: [200] },
@@ -256,6 +262,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
   }
   assert.deepEqual([...controlRoutes.keys()].sort(), Object.keys(checks).sort())
   for (const person of people) {
+    f.advance(61_000) // Each person tries two wrong links, and only five a minute are allowed.
     const before = await f.http('/api/devices', { cookie: owner.browser })
     for (const [path, route] of controlRoutes) {
       const { method, body, headers, status, id, who } = checks[path]
@@ -996,7 +1003,8 @@ test('every change on the page can be repeated, and a new one can too without do
   const done = new Map()
   const count = path => () => {
     done.set(path, (done.get(path) ?? 0) + 1)
-    return { done: done.get(path) }
+    // A route that signs in answers with the device it signed in as.
+    return { done: done.get(path), ...(controlRoutes.get(path).signsIn && { device: identity.id }) }
   }
   const identity = { id: 'example-owner', role: 'owner', state: 'active' }
   const changes = [...controlRoutes].filter(([, route]) => route.method !== 'GET')
@@ -1004,7 +1012,7 @@ test('every change on the page can be repeated, and a new one can too without do
   const f = await standalone(t, {
     store: {
       identity: () => current.needs === 'joining' ? { state: 'waiting' } : identity,
-      joinInviteState: () => 'open', touch() {}
+      joinInviteState: () => 'open', crossingWorks: () => true, touch() {}
     },
     routes: new Map(changes.map(([path, route]) => [path, {
       ...route, ...(route.visible && { visible: () => true }),
@@ -1028,7 +1036,7 @@ test('every change on the page can be repeated, and a new one can too without do
     if (done.get(path) === 2) runsAgain.push(path)
     else assert.deepEqual(replies[1].data, replies[0].data, path)
   }
-  assert.deepEqual(runsAgain, ['/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
+  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
 })
 
 test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {
