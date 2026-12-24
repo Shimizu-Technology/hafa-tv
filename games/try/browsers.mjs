@@ -1,0 +1,181 @@
+// The browsers, their pages, and what each page writes down about itself. Playwright isn't part of this
+// repo: it's looked for on this computer, and there's a clear message when it isn't there.
+
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const HOME_COPY = join(homedir(), '.cache/hafa-tv-try')
+const HELP = `Playwright isn't on this computer. It stays outside the repo:
+
+  npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
+  ~/.cache/hafa-tv-try/node_modules/.bin/playwright-core install chromium webkit
+
+or point HAFA_PLAYWRIGHT at a folder that has playwright-core. The fast runs need no browser:
+  node games/try/simulate.mjs <game>`
+
+export class NoPlaywright extends Error {}
+
+export function loadPlaywright() {
+  const require = createRequire(import.meta.url)
+  const places = [process.env.HAFA_PLAYWRIGHT, join(HOME_COPY, 'node_modules/playwright-core')].filter(Boolean)
+  const place = places.find(existsSync)
+  try { return require(place ?? 'playwright-core') } catch { throw new NoPlaywright(HELP) }
+}
+
+export async function openBrowser(name) {
+  const engine = loadPlaywright()[name]
+  if (!existsSync(engine.executablePath())) throw new NoPlaywright(`Playwright is here, but its ${name} isn't.\n\n${HELP}`)
+  return engine.launch({
+    headless: true,
+    handleSIGINT: false, // play.mjs puts everything away itself.
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+    ...(name === 'chromium' ? { args: ['--mute-audio', '--disable-gpu', '--disable-background-networking'] } : {}),
+  })
+}
+
+// Runs in every page before its own code. It only watches, and can pretend the screen is locked.
+function watchPage() {
+  const log = window.__try = { events: [], taps: [], freezes: [], errors: [], locked: false }
+  const now = () => performance.timeOrigin + performance.now()
+
+  for (const [key, value] of [['hidden', () => log.locked], ['visibilityState', () => (log.locked ? 'hidden' : 'visible')]]) {
+    Object.defineProperty(document, key, { configurable: true, get: value })
+  }
+  log.lock = on => {
+    log.locked = on
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  // What came in over the stream, and which stage it was about.
+  const RealEventSource = window.EventSource
+  let streams = 0
+  window.EventSource = class extends RealEventSource {
+    constructor(...args) {
+      super(...args)
+      const stream = ++streams
+      for (const type of ['state', 'frame', 'scene', 'replaced']) {
+        super.addEventListener(type, event => {
+          let data = null
+          try { data = JSON.parse(event.data) } catch { /* only counted */ }
+          if (this.readyState === 2) return
+          log.events.push({ at: now(), stream, type, stage: data?.stageNumber ?? null, round: data?.round ?? null, tick: data?.tick ?? null })
+          if (log.events.length > 20_000) log.events.splice(0, 10_000)
+        })
+      }
+    }
+  }
+
+  // From a finger to the first thing that changes. The timer bar always moves, so it doesn't count.
+  let touchedAt = null
+  addEventListener('pointerdown', () => { touchedAt = now() }, true)
+  new MutationObserver(list => {
+    if (touchedAt === null) return
+    const real = list.some(({ target }) => !(target.nodeType === 1 ? target : target.parentElement)?.closest('.timer-track, .countdown-big'))
+    if (!real) return
+    log.taps.push(now() - touchedAt)
+    touchedAt = null
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
+
+  let last = now()
+  requestAnimationFrame(function step() {
+    const at = now()
+    if (at - last > 250 && !log.locked) log.freezes.push({ at: last, ms: Math.round(at - last) })
+    last = at
+    requestAnimationFrame(step)
+  })
+}
+
+// One screen: its own cookies, its own relay, its own size.
+export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false }) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: phone ? 2 : 1,
+    hasTouch: phone,
+    isMobile: phone,
+    ignoreHTTPSErrors: true,
+    proxy: { server: relay.url },
+  })
+  context.setDefaultTimeout(20_000)
+  await context.addInitScript(watchPage)
+  const screen = {
+    name, relay, context, width, height, phone, webkit, page: null, errors: [], answers: {},
+    async open(address = url) {
+      const page = await context.newPage()
+      page.on('pageerror', error => screen.errors.push(String(error.message ?? error)))
+      page.on('console', message => {
+        // Failed requests are counted by their answers below. A cut line isn't the page's fault.
+        if (message.type() === 'error' && !/Failed to load resource|EventSource|net::ERR|WebSocket/.test(message.text())) screen.errors.push(message.text())
+      })
+      page.on('response', response => {
+        if (response.request().method() !== 'POST' || !response.url().endsWith('/api/do')) return
+        const answer = String(response.status())
+        screen.answers[answer] = (screen.answers[answer] ?? 0) + 1
+      })
+      await page.goto(address, { waitUntil: 'load' })
+      return page
+    },
+    log: () => screen.page.evaluate(() => {
+      const { events, taps, freezes } = window.__try
+      return { events, taps, freezes, memory: performance.memory?.usedJSHeapSize ?? null }
+    }).catch(() => null),
+    showing: () => screen.page.evaluate(() => (document.querySelector('[data-screen]')?.getAttribute('data-screen') ?? '')).catch(() => ''),
+    text: () => screen.page.evaluate(() => document.body.innerText).catch(() => ''),
+  }
+  screen.page = await screen.open()
+  return screen
+}
+
+// What a person does with a phone. Every touch waits as long as that person takes to reach the button.
+export function makeHand(screen, person, pause) {
+  const place = where => (typeof where === 'string' ? screen.page.locator(where).first() : where)
+  const reach = async where => {
+    const target = place(where)
+    await target.waitFor({ state: 'visible', timeout: 3_000 })
+    await pause(person.reactMs())
+    return target
+  }
+  async function press(where, ms, path = []) {
+    const target = await reach(where)
+    await target.scrollIntoViewIfNeeded({ timeout: 2_000 })
+    const box = await target.boundingBox()
+    const { mouse } = screen.page
+    const at = ([x, y]) => [box.x + x * box.width, box.y + y * box.height]
+    const points = path.length > 0 ? path : [[0.5, 0.5]]
+    await mouse.move(...at(points[0]))
+    await mouse.down()
+    try {
+      for (const point of points) {
+        await mouse.move(...at(point))
+        await pause(ms / points.length)
+      }
+    } finally {
+      await mouse.up()
+    }
+  }
+  return {
+    page: screen.page,
+    async tap(where) { await (await reach(where)).tap({ timeout: 3_000 }) },
+    async write(where, text) {
+      const target = await reach(where)
+      await target.tap({ timeout: 3_000 })
+      await target.pressSequentially(text, { delay: 40 })
+    },
+    // Press and keep a finger there: `path` moves it, in parts of the thing's width and height.
+    hold: (where, ms = 800) => press(where, ms),
+    drag: (where, path, ms = 800) => press(where, ms, path),
+  }
+}
+
+// Nobody wrote a bot for this game: fill in what's empty, or tap anything that can be tapped.
+export async function pressAnything(hand, person) {
+  const field = hand.page.locator('.game-panel input:visible:enabled').first()
+  if (await field.count() > 0 && await field.inputValue() === '') await hand.write(field, `word ${person.pick(99)}`)
+  const buttons = hand.page.locator('.game-panel button:visible:enabled')
+  const count = await buttons.count()
+  if (count === 0) return false
+  await hand.tap(buttons.nth(person.pick(count)))
+  return true
+}
