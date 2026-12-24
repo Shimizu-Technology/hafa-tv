@@ -818,6 +818,12 @@ describe('only the control page', base, () => {
     await works(mac, 'update')
     assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
     check(mac, page('five', 'five'))
+    mac.pageRelease('six')
+    await works(mac, 'update-page')
+    mac.release('seven')
+    await works(mac, 'update')
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/, 'an update ends the way back of the page before it')
+    check(mac, page('seven', 'seven'))
   })
 
   test('waits for its turn: not before the first switch, nor after a step that was cut off', async t => {
