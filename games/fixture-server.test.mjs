@@ -820,14 +820,14 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p1.evalJs(`document.querySelector('.avatar-tile').click()`)
   await p1.waitScreen('lobby')
 
-  // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under "More games"
+  // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under it
   assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play Picture Match-Up/)
   const lobbyButtonGap = await p1.evalJs(`(() => {
-    const more = document.querySelector('.screen-dynamic .secondary-stack').getBoundingClientRect()
+    const start = document.querySelector('.start-dock').getBoundingClientRect()
     const name = document.querySelector('.name-editor-slot').getBoundingClientRect()
-    return name.top - more.bottom
+    return name.top - start.bottom
   })()`)
-  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected "Add a name" right under "More games", got gap ${lobbyButtonGap}px`)
+  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected "Add a name" right under Start, got gap ${lobbyButtonGap}px`)
 
   // Item 4a: Phone 1 opens Name input, focuses, types, puts caret at index 2 while Phone 2 joins!
   await p1.evalJs(`(() => {

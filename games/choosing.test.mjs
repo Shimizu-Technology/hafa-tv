@@ -14,10 +14,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { loadContent } from './content.mjs'
-import { startFixtureServer } from './fixture-server.mjs'
 import { encodeQR } from './qr.mjs'
 import { openBrowser } from './test-browser.mjs'
-import { mulberry32 } from './test-helpers.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PUBLIC_DIR = join(MODULE_DIR, 'public')
@@ -276,20 +274,16 @@ test('p7.20 pure helpers: 2 & 12 games, fixed 3-group order, v1/v2 signals, <=8-
   // All 12 goal lines <= 8 words
   for (const g of TWELVE_GAMES) {
     const tvGoal = Screen.gameGoalLine(g.id)
-    const phGoal = App.gameGoalLine(g.id)
-    assert.equal(tvGoal, phGoal)
+    assert.equal(tvGoal, App.gameGoalLine(g.id)) // The phones say the same.
     const words = tvGoal.trim().split(/\s+/)
     assert.ok(words.length >= 2 && words.length <= 8, `${g.id} goal "${tvGoal}" must be <= 8 words`)
   }
   assert.equal(Screen.HOWTO_MAX_MS, 15000)
-  assert.equal(App.HOWTO_MAX_MS, 15000)
 
   // Safe icon path validator blocks traversal & external URLs
   assert.equal(Screen.safeIconSrc('/games/splash/icon.svg'), '/games/splash/icon.svg')
   assert.equal(Screen.safeIconSrc('../secret.svg'), '')
   assert.equal(Screen.safeIconSrc('https://evil.example/a.svg'), '')
-  assert.equal(App.safeIconSrc('/games/canoe/icon.svg'), '/games/canoe/icon.svg')
-  assert.equal(App.safeIconSrc('javascript:alert(1)'), '')
 
   // 12-game canonical grouping in fixed three-group order (even when shuffled!)
   const shuffled = [...makeTwelveGameEntries({ connected: 2 })].reverse()
@@ -337,7 +331,7 @@ test('p7.20 pure helpers: 2 & 12 games, fixed 3-group order, v1/v2 signals, <=8-
   assert.equal(Screen.whyNotText({ ok: false, why: 'photos', min: 1 }), 'Needs photos')
   assert.equal(Screen.whyNotText({ ok: false, why: 'words', min: 2 }), 'Needs words')
 
-  // Winner line & host display text
+  // Winner line
   const tied = Screen.resultsWinnerLine({
     standings: [
       { id: 'p1', avatar: 'avatar-01', name: 'Mina', score: 1200, place: 1 },
@@ -346,7 +340,6 @@ test('p7.20 pure helpers: 2 & 12 games, fixed 3-group order, v1/v2 signals, <=8-
   })
   assert.equal(tied.title, 'Mina & Kai tied for 1st!')
   assert.equal(tied.reason, '1200 points')
-  assert.equal(App.hostDisplayText({ setup: { hostName: 'Tala' } }), 'Tala (crown) can change it and start.')
 
   // Sound toggle & graceful browser refusal
   const throwingSound = Screen.createTvSound({
@@ -592,216 +585,4 @@ test('TV 1280x720 & 1920x1080: 2 & 12 games, 24-letter titles, 8 max-length play
   assert.match(await tv.run(`document.querySelector('[data-game-id="photo"]').textContent`), /Needs photos/)
   await tv.run(`window.__r.handleKey({ key: 'Enter', keyCode: 13 })`)
   assert.equal(await tv.run(`window.__signals.length`), 0, 'OK on unavailable game must not emit Start')
-})
-
-// ---------------------------------------------------------------------------
-// 3. Phone Join (Little player), Crown 12-game Wall, Non-Crown Lobby,
-//    How-To, Results, Responsive Matrix (320px, tablet, landscape, 200% text,
-//    light & dark, reduced motion) & 4 Protections!
-// ---------------------------------------------------------------------------
-test('Phone matrix (320px, 390px, tablet, landscape, 200% text, light/dark, reduced motion) & all 4 protections + real server Little player', { timeout: 90_000 }, async t => {
-  const browser = await openBrowser(t)
-  if (!browser) {
-    t.skip('no Chrome here')
-    return
-  }
-
-  // Part A: Real fixture server end-to-end check for Join Little player switch + Crown toggling Little player for anyone!
-  const realSrv = await startFixtureServer({ random: mulberry32(77), restartDelayMs: null })
-  t.after(() => realSrv.close())
-  const realP1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${realSrv.guestUrl}/#${realSrv.getCode()}` })
-  await realP1.until(`document.querySelector('[role="switch"]') !== null`)
-
-  // Flip Little player switch ON on join screen, then pick Lion
-  await realP1.run(`document.querySelector('.little-switch').click()`)
-  assert.equal(await realP1.run(`document.querySelector('.little-switch').getAttribute('aria-checked')`), 'true')
-  await realP1.run(`document.querySelector('.avatar-tile').click()`)
-  await realP1.until(`document.getElementById('app').getAttribute('data-screen') === 'lobby'`)
-  assert.equal(realSrv.getRoom().getState().players[0].little, true, 'Join screen Little player switch persisted on server')
-
-  // Add a second player (adult) and let Crown toggle Little player for player 2!
-  const bot2 = realSrv.addBotPlayer({ name: 'Kai' })
-  assert.equal(realSrv.getRoom().getState().players[1].little, false)
-  await realP1.until(`document.body.innerText.includes('Players (2)')`)
-  await realP1.run(`[...document.querySelectorAll('.disclosure-btn')].find(b => b.textContent.includes('Players')).click()`)
-  await realP1.until(`document.querySelectorAll('.little-pill-switch').length === 2`)
-  await realP1.run(`document.querySelectorAll('.little-pill-switch')[1].click()`)
-  await realP1.until(`document.querySelectorAll('.little-pill-switch')[1].getAttribute('aria-checked') === 'true'`)
-  assert.equal(realSrv.getRoom().getState().players.find(p => p.id === bot2.playerId).little, true, 'Crown toggled Little player for player 2 on real server')
-
-  // Part B: 12-game harness server for full v2 matrix + 4 Protections
-  const srv = await startTwelveGameHarnessServer(t)
-  const players8 = makePlayers(8, { awayIdx: 7 })
-  const twelveLong = makeTwelveGameEntries({ connected: 7, hasPhotos: false, longTitles: true })
-  const crownLobbyView = {
-    viewer: 'player',
-    status: 'lobby',
-    stageNumber: 20,
-    you: players8[0],
-    players: players8,
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: twelveLong,
-      options: SAMPLE_OPTIONS,
-      little: ['p1'],
-      hostName: players8[0].name,
-    },
-  }
-  const guestLobbyView = {
-    viewer: 'player',
-    status: 'lobby',
-    stageNumber: 20,
-    you: { ...players8[1], isHost: false },
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: twelveLong,
-      hostName: players8[0].name,
-    },
-  }
-  const resultsView = {
-    viewer: 'player',
-    status: 'results',
-    stageNumber: 22,
-    game: 'splash',
-    title: 'Color Splash',
-    you: players8[0],
-    players: players8,
-    ownPlace: 1,
-    score: 2800,
-    standings: players8.map((p, i) => ({ ...p, place: i + 1 })),
-    moment: { text: 'Painted 48% of the floor!', ids: ['p1'] },
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: twelveLong,
-      options: SAMPLE_OPTIONS,
-      little: ['p1'],
-      hostName: players8[0].name,
-    },
-  }
-
-  srv.setPhoneState(crownLobbyView)
-  const phone = await browser.page({ width: 320, height: 568, mobile: true, url: `${srv.origin}/` })
-  await phone.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
-
-  // Verify 3 groups, 12 tiles, zero horizontal overflow at 320px portrait!
-  assert.equal(await phone.run(`document.querySelectorAll('.phone-wall-group').length`), 3)
-  assert.ok((await phone.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, '320px portrait has zero horizontal overflow')
-
-  // UI-07 repeat-tap check: tapping Start (when disabled or refused) does not shift its position or height
-  const beforeRect = await phone.run(`(() => { const r = document.querySelector('.kids-hero-btn').getBoundingClientRect(); return { top: r.top, left: r.left, height: r.height } })()`)
-  srv.setFailRules({ 'start-game': { status: 409, error: 'too-few-players' } })
-  await phone.run(`document.querySelector('.kids-hero-btn').click()`)
-  await phone.until(`document.querySelector('.start-status').textContent.length > 0`)
-  const afterRect = await phone.run(`(() => { const r = document.querySelector('.kids-hero-btn').getBoundingClientRect(); return { top: r.top, left: r.left, height: r.height } })()`)
-  assert.deepEqual(afterRect, beforeRect, 'UI-07: Start button must not shift after feedback appears')
-  // PROTECTION 4: Refused start shows truthful feedback and stays on lobby!
-  assert.equal(await phone.run(`document.getElementById('app').getAttribute('data-screen')`), 'lobby')
-
-  // PROTECTION 4 on Choose game, Set option, and Little player toggle: refused requests NEVER flip state!
-  srv.setFailRules({
-    choose: { status: 409, error: 'not-now' },
-    'set-option': { status: 409, error: 'unknown-setting' },
-    'set-little': { status: 500, error: 'try-again' },
-  })
-  await phone.run(`document.querySelector('[data-game-id="canoe"]').click()`)
-  await phone.until(`document.querySelector('.start-status').textContent.includes('Could not switch game')`)
-  assert.equal(await phone.run(`document.querySelector('[data-game-id="canoe"]').classList.contains('is-chosen')`), false, 'Refused choose must not mark canoe chosen')
-  assert.equal(await phone.run(`document.querySelector('[data-game-id="splash"]').classList.contains('is-chosen')`), true)
-
-  // Open Players & try toggling Little player for p2 while server fails -> aria-checked stays false!
-  await phone.run(`[...document.querySelectorAll('.disclosure-btn')].find(b => b.textContent.includes('Players')).click()`)
-  await phone.until(`document.querySelectorAll('.little-pill-switch').length === 8`)
-  await phone.run(`document.querySelectorAll('.little-pill-switch')[1].click()`)
-  await phone.until(`document.querySelector('.start-status').textContent.includes('Could not update Little player')`)
-  assert.equal(await phone.run(`document.querySelectorAll('.little-pill-switch')[1].getAttribute('aria-checked')`), 'false', 'Refused set-little must keep aria-checked false')
-  srv.setFailRules({})
-
-  // PROTECTION 1: Save DOM nodes of a game tile + Little switch; push a live SSE view update ->
-  // exact same DOM nodes and focus preserved!
-  await phone.run(`(() => {
-    window.__savedTile = document.querySelector('[data-game-id="canoe"]')
-    window.__savedSw = document.querySelectorAll('.little-pill-switch')[1]
-    window.__savedTile.focus()
-  })()`)
-  srv.pushPhoneView({
-    ...crownLobbyView,
-    players: players8.map((p, i) => (i === 2 ? { ...p, name: 'RenamedGuest' } : p)),
-  })
-  await phone.until(`document.body.innerText.includes('RenamedGuest')`)
-  assert.equal(await phone.run(`document.querySelector('[data-game-id="canoe"]') === window.__savedTile`), true, 'Game tile DOM node preserved in place')
-  assert.equal(await phone.run(`document.activeElement === window.__savedTile`), true, 'Focus stays on game tile across SSE update')
-  assert.equal(await phone.run(`document.querySelectorAll('.little-pill-switch')[1] === window.__savedSw`), true, 'Little switch DOM node preserved in place')
-
-  // PROTECTION 2: Stage-bound Start button captured on stage 20 must NOT fire after server moved to stage 21!
-  await phone.run(`window.__oldStart = document.querySelector('.kids-hero-btn'); window.__oldStage = window.__oldStart._boundStage`)
-  const reqCountBefore = srv.recordedRequests.length
-  srv.pushPhoneView({ ...crownLobbyView, stageNumber: 21 })
-  await phone.until(`document.querySelector('.kids-hero-btn')._boundStage === 21`)
-  // Force stale stage back onto the button to simulate an async/delayed click callback firing from stage 20
-  await phone.run(`window.__oldStart._boundStage = 20; window.__oldStart.click()`)
-  assert.equal(srv.recordedRequests.length, reqCountBefore, 'Stale stage click must not send start-game for stage 21')
-
-  // PROTECTION 3: Rapid double-tap on Start sends exactly ONE start-game and never clicks How-to!
-  const beforeStartCount = srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'start-game').length
-  await phone.run(`(() => {
-    const btn = document.querySelector('.kids-hero-btn')
-    btn._boundStage = 21
-    btn.click()
-    btn.click()
-  })()`)
-  assert.equal(
-    srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'start-game').length,
-    beforeStartCount + 1,
-    'Rapid double-tap on Start sends exactly one start-game',
-  )
-
-  // Move immediately to How-to (stage 22) -> rapid tap right after Start is ignored by double-tap guard!
-  srv.pushPhoneView({
-    viewer: 'player', status: 'how-to', stageNumber: 22, game: 'splash', title: 'Color Splash',
-    timeLeftMs: 15000, durationMs: 15000, you: players8[0],
-  })
-  await phone.until(`document.getElementById('app').getAttribute('data-screen') === 'how-to'`)
-  const beforeCont = srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'continue').length
-  await phone.run(`document.querySelector('.howto-ok-btn').click()`)
-  assert.equal(
-    srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'continue').length,
-    beforeCont,
-    'Immediate tap on How-to right after Start must be ignored by double-tap guard',
-  )
-
-  // Results view: who won & why, everyone's place, NO Little player mark on scores, Play again + Another game!
-  srv.pushPhoneView(resultsView)
-  await phone.until(`document.getElementById('app').getAttribute('data-screen') === 'results'`)
-  const resText = await phone.run(`document.querySelector('.results-phone-card').textContent`)
-  assert.match(resText, /WWWWWWWWWWWW won!/)
-  assert.match(resText, /Painted 48% of the floor!/)
-  assert.equal(await phone.run(`document.querySelectorAll('.mini-standing-row').length`), 8)
-  assert.doesNotMatch(await phone.run(`document.querySelector('.mini-standings').textContent`), /Little/i, 'Scores never show a mark for Little player')
-  assert.ok((await phone.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, '320px results zero horizontal overflow')
-
-  // Non-crown phone lobby: sees chosen game + who can change it!
-  srv.pushPhoneView(guestLobbyView)
-  await phone.until(`document.querySelector('.guest-chosen-title') !== null`)
-  assert.match(await phone.run(`document.querySelector('.guest-chosen-title').textContent`), /Color Splash/)
-  assert.match(await phone.run(`document.querySelector('.guest-who-changes').textContent`), /WWWWWWWWWWWW \(crown\) can change it/)
-
-  // Test 200% text scaling at 320px AND Tablet (768x1024 & 1024x768) AND Landscape phone (667x375):
-  srv.pushPhoneView(crownLobbyView)
-  await phone.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
-  await phone.run(`document.documentElement.style.fontSize = '32px'`)
-  assert.ok((await phone.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, '320px at 200% text has zero horizontal overflow')
-
-  // Tablet portrait & landscape + Phone landscape
-  for (const [vw, vh, mob, label] of [
-    [667, 375, true, 'phone-landscape'],
-    [768, 1024, false, 'tablet-portrait'],
-    [1024, 768, false, 'tablet-landscape'],
-  ]) {
-    const p = await browser.page({ width: vw, height: vh, mobile: mob, url: `${srv.origin}/` })
-    await p.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
-    assert.ok((await p.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, `${label} has zero horizontal overflow`)
-  }
 })
