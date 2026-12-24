@@ -367,9 +367,9 @@
     c.lineJoin = 'round'
     c.lineWidth = 7
     c.strokeStyle = INK
-    c.strokeText(text, width / 2, height / 2)
+    c.strokeText(text, width / 2, height / 2, width - 14)
     c.fillStyle = '#ffffff'
-    c.fillText(text, width / 2, height / 2)
+    c.fillText(text, width / 2, height / 2, width - 14)
     return canvas
   }
 
@@ -535,7 +535,7 @@
       c.restore()
     }
     function run(at) {
-      paintDemo((at - began) / 1000 % DEMO_SECONDS)
+      paintDemo(Math.max(0, at - began) / 1000 % DEMO_SECONDS) // The first picture's time can be before `began`.
       demo = requestAnimationFrame(run)
     }
     if (still) paintDemo(1.9)
@@ -706,12 +706,16 @@
     else if (racing && i === first && view.canoes.length > 1) star(x, y - 66, 15)
   }
 
-  // At the start they're side by side, so with many of them every other name is a line lower.
+  // On one line under the last canoe, and with many of them every other name is a line lower.
   function drawNames(list, order) {
     order.sort(function (a, b) { return list[a * CANOE_FIELDS] - list[b * CANOE_FIELDS] })
-    for (var i = 0; i < order.length; i++) {
+    var i
+    var low = HIGH
+    for (i = 0; i < order.length; i++) if (!(list[order[i] * CANOE_FIELDS + 3] & ON.gone)) low = Math.min(low, list[order[i] * CANOE_FIELDS + 1])
+    for (i = 0; i < order.length; i++) {
       var at = order[i] * CANOE_FIELDS
-      if (!(list[at + 3] & ON.gone)) g.drawImage(names[order[i]], list[at] - 110, HIGH - list[at + 1] + (i % 2 && order.length > 4 ? 76 : 48))
+      if (list[at + 3] & ON.gone) continue
+      g.drawImage(names[order[i]], Math.max(0, Math.min(WIDE - 220, list[at] - 110)), Math.min(HIGH - 68, HIGH - low + 48) + (i % 2 && order.length > 4 ? 28 : 0))
     }
   }
 

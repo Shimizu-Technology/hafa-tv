@@ -62,7 +62,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding-top: 152px;
+  box-sizing: border-box;
   animation: canoe-card 0.25s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
@@ -153,7 +153,7 @@
   }
 
   .game-canoe .canoe-card {
-    padding-top: 0;
+    padding-top: 0 !important;
   }
 }
 

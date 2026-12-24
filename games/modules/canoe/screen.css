@@ -82,7 +82,7 @@
 .game-canoe .canoe-cover.is-places {
   justify-content: space-around;
   border-radius: 1vw;
-  background: rgba(8, 19, 28, 0.97);
+  background: #08131c;
 }
 
 .game-canoe.is-ready .canoe-stage > div:first-child {
@@ -207,7 +207,7 @@
 
 @keyframes canoe-hop {
   0%, 100% { transform: scale(1); }
-  45% { transform: scale(1.12); }
+  45% { transform: scale(1.07); }
 }
 
 @media (prefers-reduced-motion: reduce) {

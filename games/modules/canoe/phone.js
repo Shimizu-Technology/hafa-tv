@@ -72,6 +72,7 @@ function follow(pad, water) {
     parts.box = box
     parts.size = Math.round(Math.min(MOST_SIZE, Math.max(SIZE, Math.min(box.width * 0.44, box.height * 0.4))))
     parts.me.style.width = parts.me.style.height = `${parts.size}px`
+    parts.card.style.paddingTop = `${parts.size + 8}px` // The canoe rests there.
     lastAt = 0
     run()
   }
@@ -123,7 +124,7 @@ function paint(now) {
   if (Math.abs(turn) < 0.2) turn = 0
   // Above the thumb, so the finger doesn't hide it.
   const x = shown * width
-  const y = placed ? height / 2 - 66 : Math.min(height - size / 2 - 6, Math.max(size / 2 + 2, at.y === null ? height * 0.5 : at.y - size / 2 - 32))
+  const y = placed ? height / 2 - 70 : Math.min(height - size / 2 - 6, Math.max(size / 2 + 2, at.y === null ? height * 0.5 : at.y - size / 2 - 32))
   me.style.transform = `translate(${(x - size / 2).toFixed(1)}px, ${(y - size / 2).toFixed(1)}px) rotate(${Math.max(-40, Math.min(40, turn)).toFixed(1)}deg)`
 
   const flows = view.step === 'race' && !still
