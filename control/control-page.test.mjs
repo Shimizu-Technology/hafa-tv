@@ -13776,3 +13776,268 @@ test('a sheet closes with its button, Escape and a tap beside it, gives the focu
   beside()
   assert.equal(dialog.open, true, 'something was typed')
 })
+
+// --- Home ---
+
+// Home with a TV behind it. `f.now` is what the TV told the page, `f.tv` what Hafa TV reads from the TV itself.
+function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], age = 0, reading = readingOf('hafaTV'), actions = ['return', 'YouTube', 'Netflix'], keys = ['powerOff'], on } = {}) {
+  const f = { now: { photos: photos.map(({ id, version, state }) => ({ id, version, state })), age }, tv: { reading, live: reading.on === 'hafaTV', busy: false, actions, keys, pause: null, last: null } }
+  const frame = framePage('/', {
+    role,
+    on(address, data) {
+      const special = on?.(address, data, f)
+      if (special !== undefined) return special
+      if (address === '/api/now') return nowOnTv(f.now)
+      if (address === '/api/tv') return { available: true, stateAge: 0, state: structuredClone(f.tv) }
+      if (address === '/api/tv/key') return { key: 'sent' }
+    }
+  })
+  const { p } = frame
+  const first = name => p.main.querySelectorAll('.' + name)[0]
+  return Object.assign(f, {
+    p, settle,
+    title: () => first('live-title').textContent,
+    line: () => first('live-line').textContent,
+    badge: () => first('live-badge').textContent,
+    seen: () => first('live-words').textContent + first('live-badge').textContent,
+    images: () => p.main.querySelectorAll('.live-layer').flatMap(layer => layer.querySelectorAll('img')),
+    over: () => first('live-over').hidden ? '' : first('live-over').children.filter(item => !item.hidden).map(item => item.textContent).join(),
+    key: name => p.buttonByKey(name),
+    asked: path => p.calls.filter(call => call.path === path).length,
+    async loaded() { for (const image of f.images()) image.fire('load'); await settle() },
+    async start() { await settle(); await f.loaded(); p.advance(600) },
+    async tap(control) { p.advance(600); control.fire('click'); await settle() }
+  })
+}
+
+test('Home says nothing about the TV before it knows, and then says it all at once', async () => {
+  let answer
+  const f = homePage({ on: address => address === '/api/now' && !answer ? new Promise(resolve => { answer = resolve }) : undefined })
+  await f.settle()
+  assert.equal(f.seen(), '')
+  assert.ok(f.p.main.querySelectorAll('.live')[0].classes.has('live-quiet'), 'only the quiet lines')
+  assert.equal(f.p.main.querySelectorAll('.live-buttons')[0].hidden, true)
+  answer(nowOnTv(f.now))
+  await f.settle()
+  assert.deepEqual([f.title(), f.line(), f.badge()], ['Family photos', 'All photos, every 8 seconds', 'On the TV now'])
+  assert.equal(f.images()[0].src, '/api/photos/' + photo(1).id + '/full')
+})
+
+test('Home changes with the TV: the old picture stays until the new one is there', async () => {
+  const f = homePage()
+  await f.start()
+  const [before] = f.images()
+  f.now = { photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
+  await f.p.pass(3000)
+  assert.deepEqual(f.images().map(image => image === before), [false, true], 'the new one comes in front of the old one')
+  assert.equal(f.p.main.querySelectorAll('.live-open')[0].href, '/photos#photo=' + photo(1).id, 'a tap opens what’s there to see')
+  await f.loaded()
+  assert.equal(f.p.main.querySelectorAll('.live-open')[0].href, '/photos#photo=' + photo(2).id)
+  await f.p.pass(1000)
+  assert.equal(f.images().includes(before), false)
+})
+
+test('Home never calls an old report “on now”', async () => {
+  const f = homePage({ age: 180_000, on: address => address === '/api/tv' ? { available: false, state: null } : undefined })
+  await f.settle()
+  await f.p.pass(2000)
+  assert.deepEqual([f.title(), f.badge()], ['Family photos', 'Seen 3 minutes ago'])
+  assert.match(f.line(), /Something else may be on now/)
+
+  const g = homePage()
+  await g.start()
+  assert.equal(g.badge(), 'On the TV now')
+  g.now = { ...g.now, age: 16_000 }
+  await g.p.pass(3000)
+  assert.equal(g.badge(), 'Seen a moment ago')
+})
+
+test('Home says in words what else is on, and offers the way back only where it works', async () => {
+  const cases = [
+    [{ reading: readingOf('app', 'Netflix') }, 'Netflix', 'On the TV now', 'Back to photos'],
+    [{ reading: readingOf('game'), game: 'on' }, 'A game', 'On the TV now', 'Back to photos,Open Games'],
+    [{ reading: readingOf('vizioHome') }, 'The TV’s home screen', 'Hafa TV comes back by itself.', 'Back to photos'],
+    [{ reading: readingOf('otherInput') }, 'Another input', 'The TV shows something that’s plugged into it.', ''],
+    [{ reading: readingOf('off'), keys: ['powerOn'] }, 'The TV is off', 'Turn it on below.', ''],
+    [{ reading: readingOf('needsPairing') }, 'The TV needs pairing', 'That’s done on the Mac mini.', '']
+  ]
+  const f = homePage()
+  await f.start()
+  const usual = f.tv
+  for (const [patch, title, line, over] of cases) {
+    f.tv = { ...usual, live: false, ...patch }
+    f.now = { ...f.now, age: 5_000 } // The photo page told this just before it went away.
+    await f.p.pass(3000)
+    assert.deepEqual([f.title(), f.line(), f.over(), f.badge()], [title, line, over, ''])
+    assert.equal(f.p.main.querySelectorAll('.live-buttons')[0].hidden, true, 'no photo is on, so there’s nothing to hide: ' + title)
+  }
+  f.now = { ...f.now, age: 60_000 }
+  f.tv = { ...usual, live: false, reading: { on: 'unreachable', app: null, age: null }, keys: [] }
+  await f.p.pass(3000)
+  assert.deepEqual([f.title(), f.over()], ['Can’t reach the TV', ''])
+})
+
+test('Back to photos on Home asks before it leaves something, and goes back only then', async () => {
+  const f = homePage({
+    reading: readingOf('app', 'Netflix'), age: 60_000,
+    on(address, data) {
+      if (address === '/api/tv/return') return { ticket: { id: 'a'.repeat(32), what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
+      if (address === '/api/tv/go') return { result: { id: data.ticket, what: 'return', outcome: 'working', pauseEnded: false, age: 0 } }
+    }
+  })
+  await f.start()
+  await f.tap(f.key('tv-return'))
+  assert.equal(f.p.dialog.open, true)
+  assert.match(f.p.dialog.textContent, /Someone may be watching.*On now: Netflix/)
+  assert.equal(f.asked('/api/tv/go'), 0)
+  await f.tap(f.p.button('Switch', f.p.dialog))
+  assert.equal(f.asked('/api/tv/go'), 1)
+})
+
+test('hiding from Home hides the photo that is there to see, once, and Undo brings it back', async () => {
+  const f = homePage({ on(address, data) {
+    if (address.startsWith('/api/photos/many/')) {
+      const state = address.endsWith('hide') ? 'hidden' : 'shown'
+      f.now = { photos: [{ id: data.photos[0].id, version: data.photos[0].version + 1, state }], age: 0 }
+      return { changed: [{ ...photo(1), state, version: data.photos[0].version + 1 }], failed: [] }
+    }
+  } })
+  await f.settle()
+  assert.equal(f.key('live-hide').getAttribute('aria-disabled'), 'true', 'the photo hasn’t come yet')
+  await f.start()
+  await f.tap(f.key('live-hide'))
+  await f.tap(f.key('live-hide'))
+  const sent = () => f.p.calls.filter(call => call.path.startsWith('/api/photos/many/'))
+  assert.deepEqual(sent(), [{ path: '/api/photos/many/hide', data: { photos: [{ id: photo(1).id, version: photo(1).version }] } }])
+  assert.equal(toastWords(f.p), 'Photo hidden.')
+  assert.equal(f.line(), 'Hidden. It leaves the TV in a moment.')
+  f.p.button('Undo', f.p.notice).fire('click')
+  await f.settle()
+  assert.deepEqual([sent().at(-1).path, sent().at(-1).data.photos[0].version], ['/api/photos/many/restore', photo(1).version + 1])
+  assert.equal(toastWords(f.p), 'Photo restored.')
+})
+
+test('a photo that changes under a finger is not the one that gets hidden', async () => {
+  const f = homePage()
+  await f.start()
+  f.now = { photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
+  await f.p.pass(3000)
+  await f.loaded()
+  f.key('live-hide').fire('click')
+  await f.settle()
+  assert.equal(f.p.calls.some(call => call.path.startsWith('/api/photos/many/')), false)
+})
+
+test('hiding the last photo from Home asks first', async () => {
+  const f = homePage({ on(address, data) {
+    if (address === '/api/photos/many/hide') return data.allowEmpty ? { changed: [{ ...photo(1), state: 'hidden' }], failed: [] } : { status: 409, error: 'nothing-to-show' }
+  } })
+  await f.start()
+  await f.tap(f.key('live-hide'))
+  assert.match(f.p.dialog.textContent, /No photos would play/)
+  await f.tap(f.p.button('Do it anyway', f.p.dialog))
+  assert.equal(f.p.calls.filter(call => call.path === '/api/photos/many/hide').at(-1).data.allowEmpty, true)
+  assert.equal(f.p.dialog.open, false)
+})
+
+test('Turn off on Home is sent once, never by a quick second tap, and never again by itself', async () => {
+  const f = homePage()
+  await f.start()
+  const sent = () => f.p.calls.filter(call => call.path === '/api/tv/key').map(call => call.data.key)
+  const power = f.key('tv-power')
+  assert.equal(power.textContent, 'Turn off')
+  power.fire('click')
+  power.fire('click')
+  await f.settle()
+  assert.deepEqual(sent(), ['powerOff'])
+  assert.equal(f.line(), 'Turning the TV off…')
+  f.tv = { ...f.tv, reading: readingOf('off'), live: false, keys: ['powerOn'] }
+  for (let i = 0; i < 40 && power.textContent !== 'Turn on'; i++) await f.p.pass(100)
+  assert.equal(power.textContent, 'Turn on')
+  power.fire('click') // The button has just changed its meaning.
+  await f.settle()
+  assert.deepEqual(sent(), ['powerOff'])
+  await f.tap(power)
+  assert.deepEqual(sent(), ['powerOff', 'powerOn'])
+
+  let answer
+  const slow = homePage({ on: address => address === '/api/tv/key' ? new Promise(resolve => { answer = resolve }) : undefined })
+  await slow.start()
+  await slow.tap(slow.key('tv-power'))
+  await slow.tap(slow.key('tv-power'))
+  assert.deepEqual([slow.asked('/api/tv/key'), slow.line()], [1, 'Sending…'])
+  answer({ key: 'notTaken' })
+  await slow.settle()
+  assert.equal(slow.line(), 'The TV didn\'t take it.')
+
+  const lost = homePage({ on: address => { if (address === '/api/tv/key') throw new TypeError('Failed to fetch') } })
+  await lost.start()
+  await lost.tap(lost.key('tv-power'))
+  assert.match(lost.line(), /Look at the TV before you press again/)
+  await lost.p.pass(20_000)
+  assert.equal(lost.asked('/api/tv/key'), 1)
+})
+
+test('Apps on Home opens a sheet with what the TV service offers now, and a tap there closes it', async () => {
+  const f = homePage({ on(address, data) {
+    if (address === '/api/tv/open') return { ticket: { id: 'a'.repeat(32), what: data.app, question: false, on: 'hafaTV', app: null, left: 15_000 } }
+    if (address === '/api/tv/go') return { result: { id: data.ticket, what: 'Netflix', outcome: 'working', pauseEnded: false, age: 0 } }
+  } })
+  await f.start()
+  await f.tap(f.key('open-apps'))
+  const apps = () => f.p.dialog.querySelectorAll('.tv-app-button').map(item => item.textContent)
+  assert.deepEqual(apps(), ['YouTube', 'Netflix'])
+  await f.tap(f.p.button('Netflix', f.p.dialog))
+  assert.equal(f.p.dialog.open, false)
+  assert.equal(f.asked('/api/tv/go'), 1)
+  assert.equal(f.p.document.activeElement, f.key('open-apps'))
+})
+
+test('Home shows each person what they may use, and asks for nothing else', async () => {
+  const member = (...rights) => ({ ...tablet, state: 'active', rights })
+  const rows = f => f.p.main.querySelectorAll('.home-side')[0].querySelectorAll('.list-row').map(row => row.dataset.control).filter(Boolean)
+  const roundOnes = f => f.p.main.querySelectorAll('.home-round')[0].children.map(item => item.textContent)
+  const cases = [
+    [member(), ['Add photos'], [], false],
+    [member('photos'), ['Add photos'], ['open-plays'], true],
+    [member('tv-apps'), ['Add photos', 'Apps', 'Message'], ['open-message-row'], false],
+    [member('tv'), ['Add photos', 'Apps', 'Message', 'Turn off'], ['open-theme', 'open-speed', 'open-message-row', 'open-pause'], false],
+    [owner, ['Add photos', 'Apps', 'Message', 'Turn off'], ['open-plays', 'open-theme', 'open-speed', 'open-message-row', 'open-pause'], true]
+  ]
+  for (const [role, round, settings, hides] of cases) {
+    const f = homePage({ role, on: address => address === '/api/settings' && role !== owner && !role.rights.includes('tv')
+      ? { message: null, messageVersion: 1, published: true, serverTime: 0 } : undefined })
+    await f.start()
+    await f.p.pass(6000)
+    const who = JSON.stringify(role.rights ?? 'owner')
+    assert.deepEqual([roundOnes(f), rows(f)], [round, settings], who)
+    assert.equal(f.p.main.querySelectorAll('.live-buttons')[0].hidden, !hides, who)
+    const mayAsk = round.includes('Apps')
+    assert.deepEqual([f.asked('/api/tv') > 0, f.asked('/api/settings') > 0], [mayAsk, mayAsk], who)
+  }
+})
+
+test('What plays on Home says it whole and leads to the albums', async () => {
+  const albums = ['Beach days', 'Grandma’s garden', 'School']
+  const f = homePage()
+  f.now = { ...f.now, plays: { mode: 'albums', count: 1200, albums } }
+  await f.start()
+  assert.equal(f.line(), '3 albums, every 8 seconds')
+  await f.tap(f.key('open-plays'))
+  assert.match(f.p.dialog.textContent, /Beach days, Grandma’s garden, School.*1,200 photos, a new one every 8 seconds/)
+  assert.ok(f.p.dialog.querySelectorAll('a').some(link => link.href === '/albums'))
+})
+
+test('Home says so when no photos play, and when Hafa TV doesn’t answer', async () => {
+  const f = homePage({ photos: [], age: null })
+  f.now = { ...f.now, plays: { mode: 'all', count: 0, albums: [] } }
+  await f.start()
+  await f.p.pass(3000)
+  assert.deepEqual([f.title(), f.line()], ['No photos are playing', 'The TV shows a plain background.'])
+
+  const g = homePage({ on: address => ['/api/now', '/api/tv'].includes(address) ? { status: 503, error: 'try-again' } : undefined })
+  await g.settle()
+  await g.p.pass(5000)
+  assert.equal(g.title(), 'Can’t see the TV right now')
+  assert.doesNotMatch(g.seen(), /On the TV now|No photo/)
+})

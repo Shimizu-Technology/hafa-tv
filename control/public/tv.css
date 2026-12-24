@@ -115,6 +115,14 @@ button.tv-return-button { flex: none; min-height: var(--touch); padding-inline: 
   .remote-screen > .heading { margin-bottom: var(--s1); }
   .tv-page, .remote, .remote-keys, .remote-side { gap: var(--s2); }
 }
+@media (min-width: 40em) and (max-height: 30em) { /* A phone on its side: the pad, and the rest beside it. */
+  .remote-screen { max-width: 640px; }
+  .remote-screen > .heading { margin-bottom: var(--s1); }
+  .tv-page { gap: var(--s1); }
+  .tv-strip { min-height: 60px; }
+  .remote-pad { --pad: 172px; }
+  .remote-keys { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--s5); }
+}
 @media (max-width: 24em) {
   .tv-strip-picture { display: none; }
   .tv-strip { padding-left: var(--s4); }
