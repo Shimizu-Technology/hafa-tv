@@ -515,32 +515,42 @@
     var ctx = canvas.getContext && canvas.getContext('2d')
     if (!ctx) return
     var count = qrRows.length
-    // Frame padding already provides the outer white border, so 1-module canvas margin keeps modules large & crisp.
+    // Frame padding provides outer white border; 1-module canvas margin keeps modules large & crisp.
     var quiet = 1
     var total = count + quiet * 2
-    var box = typeof targetPx === 'number' && targetPx > 0 ? Math.floor(targetPx) : 0
-    if (!box && canvas.parentNode && canvas.parentNode.clientWidth > 0) {
+    var zoom = 1
+    var realBox = typeof targetPx === 'number' && targetPx > 0 ? Math.floor(targetPx) : 0
+    if (!realBox && canvas.parentNode && canvas.parentNode.clientWidth > 0) {
+      var parent = canvas.parentNode
       var pad = 0
       if (typeof getComputedStyle === 'function') {
-        var pcs = getComputedStyle(canvas.parentNode)
+        var pcs = getComputedStyle(parent)
         pad = (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0)
       }
-      box = Math.floor(canvas.parentNode.clientWidth - pad)
+      var cssInner = Math.max(1, parent.clientWidth - pad)
+      var rectW = parent.getBoundingClientRect ? parent.getBoundingClientRect().width : 0
+      if (rectW > 0 && parent.clientWidth > 0) {
+        var detected = rectW / parent.clientWidth
+        if (detected > 0.5 && detected < 4) zoom = detected
+      }
+      realBox = Math.floor(cssInner * zoom)
     }
-    if (!box) box = canvas.width || 240
-    var scale = Math.max(1, Math.floor(box / total))
-    var size = total * scale
-    if (canvas.width !== size || canvas.height !== size) {
-      canvas.width = size
-      canvas.height = size
+    if (!realBox) realBox = canvas.width || 240
+    // Whole REAL pixels per square even when an ancestor has CSS zoom (e.g. 1.5x at 1080p).
+    var scale = Math.max(1, Math.floor(realBox / total))
+    var realSize = total * scale
+    if (canvas.width !== realSize || canvas.height !== realSize) {
+      canvas.width = realSize
+      canvas.height = realSize
     }
     if (canvas.style) {
-      canvas.style.width = size + 'px'
-      canvas.style.height = size + 'px'
+      var cssSize = realSize / zoom
+      canvas.style.width = cssSize + 'px'
+      canvas.style.height = cssSize + 'px'
     }
     ctx.imageSmoothingEnabled = false
     ctx.fillStyle = '#FFFFFF'
-    ctx.fillRect(0, 0, size, size)
+    ctx.fillRect(0, 0, realSize, realSize)
     ctx.fillStyle = '#08131C'
     for (var r = 0; r < count; r++) {
       var row = qrRows[r]
@@ -798,30 +808,6 @@
       spScene.appendChild(s3)
       spScene.appendChild(spIcon)
       stage.appendChild(spScene)
-    } else if (gameId === 'canoe') {
-      var caScene = document.createElement('div')
-      caScene.className = 'howto-scene howto-scene-canoe'
-      var wave = document.createElement('div')
-      wave.className = 'howto-wave-band howto-anim-wave'
-      var caIcon = document.createElement('div')
-      caIcon.className = 'howto-anim-steer'
-      caIcon.appendChild(mainIconNode('howto-hero-icon'))
-      caScene.appendChild(wave)
-      caScene.appendChild(caIcon)
-      stage.appendChild(caScene)
-    } else if (gameId === 'sumo') {
-      var suScene = document.createElement('div')
-      suScene.className = 'howto-scene howto-scene-sumo'
-      var ring = document.createElement('div')
-      ring.className = 'howto-sumo-ring'
-      var leftCrab = spriteImg('/art/crab.svg', 'howto-sprite-md howto-anim-bump-l')
-      var centerIcon = mainIconNode('howto-hero-icon-sm')
-      var rightCrab = spriteImg('/art/crab.svg', 'howto-sprite-md howto-anim-bump-r')
-      ring.appendChild(leftCrab)
-      ring.appendChild(centerIcon)
-      ring.appendChild(rightCrab)
-      suScene.appendChild(ring)
-      stage.appendChild(suScene)
     } else if (gameId === 'imposter' || gameId === 'likely') {
       var grScene = document.createElement('div')
       grScene.className = 'howto-scene howto-scene-group'
@@ -1106,7 +1092,7 @@
         }
       } else if (focusKey === 'action:settings') {
         shell.actionTitle.textContent = activeGame ? activeGame.title : 'Settings'
-        shell.actionReason.textContent = isTvMode ? 'Press OK to change settings' : 'Game settings'
+        shell.actionReason.textContent = isTvMode ? 'Press OK for settings' : 'Game settings'
       } else if (focusKey === 'action:back-results') {
         shell.actionTitle.textContent = 'Results'
         shell.actionReason.textContent = 'Press OK to go back to results'
@@ -1397,14 +1383,19 @@
       var codeEl = el('div', 'room-code-lg', codeText)
       codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
       side.appendChild(codeEl)
+      var wifiEl = el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi')
+      if (compactMode) {
+        side.appendChild(wifiEl)
+      }
       top.appendChild(side)
       panel.appendChild(top)
 
       var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
       var addrEl = el('div', 'room-address', addrText)
       panel.appendChild(addrEl)
-      var wifiEl = el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi')
-      panel.appendChild(wifiEl)
+      if (!compactMode) {
+        panel.appendChild(wifiEl)
+      }
 
       if (roomInfo && roomInfo.qr) {
         renderQrToCanvas(canvas, roomInfo.qr)
@@ -1434,8 +1425,10 @@
       if (refs.addrEl.textContent !== addrText) {
         refs.addrEl.textContent = addrText
       }
-      var frameBox = (refs.canvas && refs.canvas.parentNode && refs.canvas.parentNode.clientWidth) ? refs.canvas.parentNode.clientWidth : 0
-      var qrKey = (roomInfo && roomInfo.qr ? String(roomInfo.code || '') + ':' + roomInfo.qr.length + ':' + frameBox : '')
+      var frameRectW = (refs.canvas && refs.canvas.parentNode && refs.canvas.parentNode.getBoundingClientRect)
+        ? Math.round(refs.canvas.parentNode.getBoundingClientRect().width)
+        : 0
+      var qrKey = (roomInfo && roomInfo.qr ? String(roomInfo.code || '') + ':' + roomInfo.qr.length + ':' + frameRectW : '')
       if (roomInfo && roomInfo.qr && refs.lastQrKey !== qrKey) {
         refs.lastQrKey = qrKey
         renderQrToCanvas(refs.canvas, roomInfo.qr)
@@ -2076,11 +2069,11 @@
           crown.setAttribute('aria-label', 'Crown player')
           crown.appendChild(makeCrownSvg())
           var nameEl = el('div', 'tv-roster-name', '')
+          var awayEl = el('span', 'tv-roster-away', 'Away')
           nameRow.appendChild(crown)
           nameRow.appendChild(nameEl)
-          var awayEl = el('div', 'tv-roster-away', 'Away')
+          nameRow.appendChild(awayEl)
           meta.appendChild(nameRow)
-          meta.appendChild(awayEl)
           card.appendChild(colorBar)
           card.appendChild(avatar)
           card.appendChild(meta)

@@ -1037,7 +1037,7 @@ body {
   color: #1a2332;
 }
 
-/* Results screen */
+/* Results screen — 720p px base (scaled cleanly 1.5x at 1080p) */
 .results-layout {
   flex: 1;
   display: flex;
@@ -1047,7 +1047,7 @@ body {
 
 .results-main {
   flex: 1;
-  margin-right: 3vw;
+  margin-right: 28px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1062,22 +1062,22 @@ body {
 }
 
 .results-heading {
-  margin: 0 0 1vh 0;
-  font-size: 3.3vw;
+  margin: 0 0 8px 0;
+  font-size: 42px;
   font-weight: 900;
   color: #ffffff;
 }
 
 .results-party-sub {
   margin: 0 0 4px 0;
-  font-size: 1.55vw;
+  font-size: 24px;
   font-weight: 700;
   color: #9ff3dc;
 }
 
 .results-note {
-  margin: 0 0 2vh 0;
-  font-size: 1.55vw;
+  margin: 0 0 10px 0;
+  font-size: 24px;
   font-weight: 700;
   color: #ffd13b;
 }
@@ -1090,11 +1090,11 @@ body {
 .standing-row {
   display: flex;
   align-items: center;
-  padding: 1.15vh 1.6vw;
-  margin-bottom: 1vh;
-  border-radius: 1.4vw;
+  padding: 10px 18px;
+  margin-bottom: 8px;
+  border-radius: 16px;
   background: rgba(18, 44, 64, 0.88);
-  border: 0.16vw solid rgba(255, 255, 255, 0.14);
+  border: 2px solid rgba(255, 255, 255, 0.14);
 }
 
 .standing-color {
@@ -1112,51 +1112,51 @@ body {
 }
 
 .standing-row.is-first {
-  padding: 1.6vh 1.8vw;
+  padding: 12px 20px;
   background: rgba(28, 66, 86, 0.96);
   border-color: #ffd13b;
-  box-shadow: 0 1.2vh 3vh rgba(0, 0, 0, 0.35);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
 }
 
 .standing-row.is-compact {
-  padding: 0.72vh 1.3vw;
-  margin-bottom: 0.7vh;
+  padding: 7px 14px;
+  margin-bottom: 6px;
 }
 
 .standing-place {
-  width: 4.5vw;
+  width: 58px;
   flex: 0 0 auto;
-  font-size: 2.1vw;
+  font-size: 26px;
   font-weight: 900;
   color: #9ff3dc;
 }
 
 .standing-row.is-first .standing-place {
   color: #ffd13b;
-  font-size: 2.5vw;
+  font-size: 30px;
 }
 
 .standing-row.is-compact .standing-place {
-  font-size: 1.6vw;
-  width: 3.6vw;
+  font-size: 24px;
+  width: 48px;
 }
 
 .standing-avatar {
-  width: 6.8vh;
-  height: 6.8vh;
+  width: 50px;
+  height: 50px;
   flex: 0 0 auto;
-  margin-right: 1.3vw;
+  margin-right: 14px;
   display: block;
 }
 
 .standing-row.is-first .standing-avatar {
-  width: 8.4vh;
-  height: 8.4vh;
+  width: 58px;
+  height: 58px;
 }
 
 .standing-row.is-compact .standing-avatar {
-  width: 5.4vh;
-  height: 5.4vh;
+  width: 40px;
+  height: 40px;
 }
 
 .standing-who {
@@ -1175,7 +1175,7 @@ body {
 .standing-name {
   flex: 1;
   min-width: 0;
-  font-size: 2vw;
+  font-size: 26px;
   font-weight: 800;
   color: #ffffff;
   white-space: nowrap;
@@ -1185,14 +1185,14 @@ body {
 
 .standing-row.is-compact .standing-name {
   flex: 0 0 auto;
-  font-size: 1.55vw;
+  font-size: 24px;
   line-height: 1.15;
 }
 
 .standing-crown {
-  width: 2.2vw;
-  height: 1.9vw;
-  margin-right: 0.8vw;
+  width: 28px;
+  height: 24px;
+  margin-right: 10px;
   flex: 0 0 auto;
 }
 
@@ -1206,8 +1206,8 @@ body {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 55%;
-  margin-left: 1.5vw;
-  font-size: 1.5vw;
+  margin-left: 16px;
+  font-size: 24px;
   font-weight: 700;
   color: #9ff3dc;
   white-space: nowrap;
@@ -1220,7 +1220,7 @@ body {
   max-width: 100%;
   margin-left: 0;
   margin-top: 2px;
-  font-size: 1.3vw;
+  font-size: 24px;
   line-height: 1.15;
 }
 
@@ -1243,7 +1243,7 @@ body {
   margin-left: 0;
   margin-top: 0;
   margin-bottom: 2px;
-  font-size: 2.3vw;
+  font-size: 29px;
   font-weight: 900;
   line-height: 1.08;
   color: #ffd13b;
@@ -1257,7 +1257,7 @@ body {
 
 .standings-list.is-no-points .standing-name {
   flex: 0 0 auto;
-  font-size: 1.65vw;
+  font-size: 24px;
   font-weight: 700;
   line-height: 1.1;
   color: #d6e6f0;
@@ -1284,47 +1284,47 @@ body {
 
 .standing-score {
   flex: 0 0 auto;
-  margin-left: 1.5vw;
-  font-size: 2.2vw;
+  margin-left: 16px;
+  font-size: 28px;
   font-weight: 900;
   color: #9ff3dc;
 }
 
 .standing-row.is-first .standing-score {
   color: #ffd13b;
-  font-size: 2.6vw;
+  font-size: 32px;
 }
 
 .standing-row.is-compact .standing-score {
-  font-size: 1.75vw;
+  font-size: 24px;
 }
 
 /* Newcomers who joined during results for the next round */
 .results-newcomers {
-  margin-top: 1.6vh;
+  margin-top: 10px;
 }
 
 .results-newcomers-title {
-  font-size: 1.25vw;
+  font-size: 24px;
   font-weight: 800;
   color: #9ff3dc;
-  margin-bottom: 0.9vh;
+  margin-bottom: 6px;
 }
 
 .results-newcomers-row {
   display: flex;
   flex-wrap: wrap;
-  margin: -0.4vh -0.4vw;
+  margin: -3px -4px;
 }
 
 .newcomer-chip {
   display: flex;
   align-items: center;
-  margin: 0.4vh 0.4vw;
-  padding: 0.65vh 1vw;
+  margin: 3px 4px;
+  padding: 4px 12px;
   border-radius: 999px;
   background: rgba(20, 52, 72, 0.9);
-  border: 0.14vw solid rgba(159, 243, 220, 0.35);
+  border: 2px solid rgba(159, 243, 220, 0.35);
 }
 
 .newcomer-chip.is-away {
@@ -1332,14 +1332,14 @@ body {
 }
 
 .newcomer-avatar {
-  width: 3.6vh;
-  height: 3.6vh;
-  margin-right: 0.55vw;
+  width: 28px;
+  height: 28px;
+  margin-right: 8px;
   display: block;
 }
 
 .newcomer-name {
-  font-size: 1.2vw;
+  font-size: 24px;
   font-weight: 700;
   color: #ffffff;
 }
@@ -1544,26 +1544,26 @@ body {
 }
 
 .stage.tv-mode .results-heading {
-  margin: 0 0 0.6vh 0;
+  margin: 0 0 6px 0;
 }
 
 .stage.tv-mode .results-party-sub,
 .stage.tv-mode .results-note {
-  margin: 0 0 1vh 0;
+  margin: 0 0 6px 0;
 }
 
 .stage.tv-mode .standing-row.is-compact {
-  padding: 0.58vh 1.2vw;
-  margin-bottom: 0.55vh;
+  padding: 6px 12px;
+  margin-bottom: 5px;
 }
 
 .stage.tv-mode .standing-row.is-compact .standing-avatar {
-  width: 4.8vh;
-  height: 4.8vh;
+  width: 36px;
+  height: 36px;
 }
 
 .stage.tv-mode .results-newcomers-title {
-  font-size: 1.3vw;
+  font-size: 24px;
 }
 
 .stage.tv-mode .results-newcomers-row {
@@ -1571,7 +1571,7 @@ body {
 }
 
 .stage.tv-mode .newcomer-chip {
-  margin: 0.35vh 0.7vw 0.35vh 0;
+  margin: 3px 6px 3px 0;
 }
 
 .stage.tv-mode .newcomer-name {
@@ -1597,9 +1597,9 @@ body {
 }
 
 .tv-lobby-left {
-  width: 326px;
-  flex: 0 0 326px;
-  margin-right: 12px;
+  width: 344px;
+  flex: 0 0 344px;
+  margin-right: 10px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1608,7 +1608,7 @@ body {
 .qr-panel.qr-panel-compact {
   width: 100%;
   align-self: stretch;
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-radius: 16px;
   align-items: stretch;
   margin-bottom: 6px;
@@ -1620,12 +1620,12 @@ body {
 }
 
 .qr-panel-compact .qr-frame-lg {
-  width: 158px;
-  height: 158px;
-  flex: 0 0 158px;
-  padding: 6px;
+  width: 170px;
+  height: 170px;
+  flex: 0 0 170px;
+  padding: 4px;
   border-radius: 10px;
-  margin-right: 10px;
+  margin-right: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1676,8 +1676,9 @@ body {
 .qr-panel-compact .wifi-note {
   margin-top: 4px;
   font-size: 24px;
-  line-height: 1.1;
+  line-height: 1.06;
   text-align: left;
+  color: #c6d7e3;
 }
 
 .tv-lobby-roster {
@@ -1866,6 +1867,8 @@ body {
 }
 
 .tv-roster-away {
+  margin-left: 6px;
+  flex: 0 0 auto;
   font-size: 24px;
   font-weight: 700;
   line-height: 1.05;
@@ -1926,9 +1929,9 @@ body {
   flex: 1 1 0;
   min-width: 0;
   max-width: none;
-  height: 138px;
+  height: 140px;
   margin-right: 6px;
-  padding: 3px 4px 3px 4px;
+  padding: 3px 4px 5px 4px;
   border-radius: 14px;
   background: rgba(18, 43, 62, 0.94);
   border: 3px solid rgba(255, 255, 255, 0.16);
@@ -2004,12 +2007,19 @@ body {
 .tv-wall-icon-box {
   position: relative;
   width: 100%;
-  height: 58px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 2px;
   flex-shrink: 0;
+}
+
+.tv-wall-row.count-1 .tv-wall-icon-box,
+.tv-wall-row.count-2 .tv-wall-icon-box,
+.tv-wall-row.count-3 .tv-wall-icon-box {
+  height: 62px;
+  margin-bottom: 3px;
 }
 
 .tv-wall-groups.is-few .tv-wall-icon-box {
@@ -2023,8 +2033,18 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 56px;
+  width: 42px;
+  height: 42px;
+}
+
+.tv-wall-row.count-1 .wall-icon-host,
+.tv-wall-row.count-2 .wall-icon-host,
+.tv-wall-row.count-3 .wall-icon-host,
+.tv-wall-row.count-1 .tv-wall-icon,
+.tv-wall-row.count-2 .tv-wall-icon,
+.tv-wall-row.count-3 .tv-wall-icon {
+  width: 60px;
+  height: 60px;
 }
 
 .tv-wall-groups.is-few .wall-icon-host {
@@ -2033,8 +2053,8 @@ body {
 }
 
 .tv-wall-icon {
-  width: 56px;
-  height: 56px;
+  width: 42px;
+  height: 42px;
   object-fit: contain;
   display: block;
 }
@@ -2066,12 +2086,12 @@ body {
 
 .tv-wall-reason {
   width: 100%;
-  margin-top: 1px;
-  padding-bottom: 2px;
+  margin-top: 0;
+  padding-bottom: 3px;
   color: #ffd13b;
   font-size: 24px;
   font-weight: 700;
-  line-height: 1.18;
+  line-height: 1.16;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2079,10 +2099,10 @@ body {
 
 .tv-wall-title {
   width: 100%;
-  padding-bottom: 2px;
+  padding-bottom: 1px;
   font-size: 24px;
   font-weight: 800;
-  line-height: 1.18;
+  line-height: 1.12;
   color: #ffffff;
   overflow: hidden;
   display: -webkit-box;
@@ -2092,22 +2112,28 @@ body {
 }
 
 .tv-wall-row.count-5 .tv-wall-tile {
-  padding: 3px 2px 3px 2px;
+  margin-right: 4px;
+  padding: 3px 2px 5px 2px;
+}
+
+.tv-wall-row.count-5 .tv-wall-tile:last-child {
+  margin-right: 0;
 }
 
 .tv-wall-row.count-5 .tv-wall-icon-box {
-  height: 46px;
+  height: 40px;
+  margin-bottom: 1px;
 }
 
 .tv-wall-row.count-5 .wall-icon-host,
 .tv-wall-row.count-5 .tv-wall-icon {
-  width: 44px;
-  height: 44px;
+  width: 38px;
+  height: 38px;
 }
 
 .tv-wall-row.count-5 .tv-wall-reason {
   font-weight: 600;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.055em;
 }
 
 .tv-wall-groups.is-few .tv-wall-title {
@@ -2123,7 +2149,7 @@ body {
 /* Action bar under the wall */
 .tv-action-bar {
   margin-top: 6px;
-  padding: 8px 14px;
+  padding: 7px 12px;
   border-radius: 16px;
   background: rgba(14, 32, 46, 0.94);
   border: 2px solid rgba(159, 243, 220, 0.28);
@@ -2136,7 +2162,7 @@ body {
 .tv-action-info {
   flex: 1;
   min-width: 0;
-  margin-right: 12px;
+  margin-right: 10px;
 }
 
 .tv-action-title {
@@ -2180,8 +2206,8 @@ body {
 }
 
 .tv-cta-btn {
-  padding: 10px 22px;
-  margin-left: 10px;
+  padding: 9px 15px;
+  margin-left: 8px;
   border-radius: 12px;
   border: 3px solid transparent;
   font: inherit;
@@ -2326,35 +2352,41 @@ body {
 
 /* ---------------------------------------------------------------------------
  * Before each game: How-to screen (goal line + one moving drawing, <= 15 s)
+ * 720p base px (scaled cleanly 1.5x at 1080p)
  * ------------------------------------------------------------------------- */
 .howto-layout {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-right: 13.5vw;
+  padding-right: 174px;
 }
 
 .howto-layout.is-full {
   padding-right: 0;
 }
 
+.howto-layout .timer-track {
+  height: 12px;
+  flex: 0 0 12px;
+}
+
 .howto-card {
   flex: 1;
   min-height: 0;
-  margin-top: 18px;
-  padding: 24px 28px;
+  margin-top: 14px;
+  padding: 20px 26px;
   border-radius: 24px;
   background: rgba(15, 36, 52, 0.9);
   border: 2px solid rgba(159, 243, 220, 0.35);
   display: flex;
-  align-items: center;
+  align-items: stretch;
 }
 
 .howto-art {
-  width: 48%;
-  flex: 0 0 48%;
-  margin-right: 30px;
+  width: 50%;
+  flex: 0 0 50%;
+  margin-right: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2363,7 +2395,8 @@ body {
 .howto-stage {
   position: relative;
   width: 100%;
-  height: 310px;
+  height: 100%;
+  min-height: 380px;
   border-radius: 26px;
   background: #102739;
   border: 4px solid #9ff3dc;
@@ -2394,46 +2427,46 @@ body {
 }
 
 .howto-hero-icon {
-  width: 210px;
-  height: 210px;
+  width: 360px;
+  height: 360px;
   object-fit: contain;
   display: block;
 }
 
 .howto-hero-icon-sm {
-  width: 124px;
-  height: 124px;
+  width: 176px;
+  height: 176px;
   object-fit: contain;
   display: block;
 }
 
 .howto-sprite-lg {
-  width: 112px;
-  height: 112px;
+  width: 138px;
+  height: 138px;
   object-fit: contain;
   display: block;
 }
 
 .howto-sprite-md {
-  width: 82px;
-  height: 82px;
+  width: 96px;
+  height: 96px;
   object-fit: contain;
   display: block;
 }
 
 .howto-sprite-sm {
-  width: 58px;
-  height: 58px;
+  width: 70px;
+  height: 70px;
   object-fit: contain;
   display: block;
 }
 
 .howto-match-card {
   position: relative;
-  width: 152px;
-  height: 190px;
+  width: 184px;
+  height: 230px;
   margin: 0 12px;
-  border-radius: 20px;
+  border-radius: 22px;
   background: #fffdf8;
   border: 4px solid #1a2332;
   display: flex;
@@ -2449,15 +2482,15 @@ body {
   position: absolute;
   top: -12px;
   right: -12px;
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: #1fa65e;
   border: 4px solid #1a2332;
   color: #ffffff;
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 900;
-  line-height: 36px;
+  line-height: 40px;
   text-align: center;
 }
 
@@ -2468,10 +2501,10 @@ body {
 }
 
 .howto-prompt-chip {
-  margin-left: 16px;
-  width: 86px;
-  height: 86px;
-  border-radius: 18px;
+  margin-left: 14px;
+  width: 96px;
+  height: 96px;
+  border-radius: 20px;
   background: #fffdf8;
   border: 4px solid #ffd13b;
   display: flex;
@@ -2482,11 +2515,11 @@ body {
 .howto-drop-row {
   display: flex;
   align-items: center;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .howto-drop-row img {
-  margin: 0 14px;
+  margin: 0 16px;
 }
 
 .howto-scene-splash {
@@ -2499,62 +2532,37 @@ body {
 }
 
 .howto-splash-dot.is-a {
-  width: 120px;
-  height: 120px;
-  left: 12%;
-  top: 16%;
+  width: 148px;
+  height: 148px;
+  left: 8%;
+  top: 10%;
   background: rgba(18, 148, 240, 0.72);
 }
 
 .howto-splash-dot.is-b {
-  width: 140px;
-  height: 140px;
-  right: 10%;
-  bottom: 12%;
+  width: 168px;
+  height: 168px;
+  right: 8%;
+  bottom: 8%;
   background: rgba(199, 38, 70, 0.72);
 }
 
 .howto-splash-dot.is-c {
-  width: 96px;
-  height: 96px;
-  left: 26%;
-  bottom: 14%;
+  width: 118px;
+  height: 118px;
+  left: 20%;
+  bottom: 10%;
   background: rgba(255, 209, 59, 0.65);
-}
-
-.howto-scene-canoe {
-  background: #0d4b7a;
-}
-
-.howto-wave-band {
-  position: absolute;
-  left: -10%;
-  right: -10%;
-  bottom: 24px;
-  height: 24px;
-  border-top: 8px solid rgba(159, 243, 220, 0.75);
-  border-radius: 50%;
-}
-
-.howto-sumo-ring {
-  width: 280px;
-  height: 220px;
-  border-radius: 110px;
-  background: rgba(242, 197, 141, 0.22);
-  border: 5px solid #ffd13b;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .howto-avatar-trio {
   display: flex;
   align-items: center;
-  margin-top: 12px;
+  margin-top: 16px;
 }
 
 .howto-avatar-trio img {
-  margin: 0 10px;
+  margin: 0 12px;
 }
 
 .howto-missing {
@@ -2573,7 +2581,7 @@ body {
 }
 
 .howto-eyebrow {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -2582,29 +2590,29 @@ body {
 
 .howto-title {
   margin: 8px 0 0 0;
-  font-size: 40px;
+  font-size: 58px;
   font-weight: 900;
-  line-height: 1.08;
+  line-height: 1.05;
   color: #ffffff;
 }
 
 .howto-goal {
   margin: 14px 0 0 0;
-  font-size: 32px;
+  font-size: 40px;
   font-weight: 800;
-  line-height: 1.2;
+  line-height: 1.15;
   color: #ffd13b;
 }
 
 .howto-actions {
-  margin-top: 24px;
+  margin-top: 22px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
 }
 
 .howto-hint {
-  margin: 12px 0 0 0;
+  margin: 10px 0 0 0;
   font-size: 24px;
   font-weight: 600;
   color: #c6d7e3;
@@ -2818,266 +2826,21 @@ body {
   line-height: 32px;
 }
 
-/* 1920x1080 upscale — spacious sofa legibility */
+/* 1920x1080: exact 1.5x scale of the 720p shared screens (lobby, settings, how-to, results).
+ * Individual game panels handle 1080p themselves. */
 @media (min-width: 1600px) {
-  .stage.tv-mode .brand {
-    font-size: 28px;
-  }
-  .tv-lobby-left {
-    width: 540px;
-    flex: 0 0 540px;
-    margin-right: 26px;
-  }
-  .qr-panel.qr-panel-compact {
-    padding: 16px 18px;
-    margin-bottom: 14px;
-  }
-  .qr-panel-compact .qr-frame-lg {
-    width: 276px;
-    height: 276px;
-    flex: 0 0 276px;
-    padding: 10px;
-    margin-right: 18px;
-  }
-  .qr-panel-compact .room-code-lg {
-    font-size: 52px;
-  }
-  .qr-panel-compact .qr-invite,
-  .qr-panel-compact .room-address,
-  .qr-panel-compact .wifi-note {
-    font-size: 26px;
-  }
-  .tv-chooser-banner {
-    padding: 6px 12px;
-    margin-bottom: 10px;
-  }
-  .tv-chooser-crown {
-    width: 32px;
-    height: 24px;
-    flex: 0 0 32px;
-  }
-  .tv-chooser-text {
-    font-size: 26px;
-  }
-  .tv-roster-chip {
-    padding: 7px 10px;
-  }
-  .tv-roster-grid.is-single-col .tv-roster-chip,
-  .tv-lobby-layout.is-full .tv-roster-chip {
-    width: 100%;
-    margin: 3px 0;
-    padding: 7px 12px;
-  }
-  .tv-roster-avatar {
-    width: 40px;
-    height: 40px;
-    flex: 0 0 40px;
-    margin-right: 10px;
-  }
-  .tv-roster-crown {
-    width: 30px;
-    height: 24px;
-    flex: 0 0 30px;
-  }
-  .tv-roster-name {
-    font-size: 26px;
-  }
-  .tv-wall-group {
-    margin-bottom: 12px;
-  }
-  .tv-wall-group-label {
-    font-size: 28px;
-    margin-bottom: 6px;
-  }
-  .tv-wall-tile {
-    max-width: none;
-    height: 214px;
-    margin-right: 12px;
-    padding: 10px 8px 8px 8px;
-    border-radius: 18px;
-  }
-  .tv-wall-groups.is-few .tv-wall-tile {
-    max-width: none;
-    height: 332px;
-    padding: 24px 36px;
-  }
-  .tv-wall-icon-box {
-    height: 102px;
-    margin-bottom: 6px;
-  }
-  .tv-wall-groups.is-few .tv-wall-icon-box {
-    width: 246px;
-    height: 246px;
-    margin-bottom: 0;
-    margin-right: 36px;
-  }
-  .wall-icon-host,
-  .tv-wall-icon {
-    width: 100px;
-    height: 100px;
-  }
-  .tv-wall-groups.is-few .wall-icon-host,
-  .tv-wall-groups.is-few .tv-wall-icon {
-    width: 236px;
-    height: 236px;
-  }
-  .tv-wall-title {
-    font-size: 26px;
-  }
-  .tv-wall-row.count-5 .tv-wall-tile {
-  padding: 3px 2px 3px 2px;
-}
-
-.tv-wall-row.count-5 .tv-wall-icon-box {
-  height: 46px;
-}
-
-.tv-wall-row.count-5 .wall-icon-host,
-.tv-wall-row.count-5 .tv-wall-icon {
-  width: 44px;
-  height: 44px;
-}
-
-.tv-wall-row.count-5 .tv-wall-reason {
-  font-weight: 600;
-  letter-spacing: -0.045em;
-}
-
-.tv-wall-groups.is-few .tv-wall-title {
-    font-size: 46px;
-  }
-  .tv-wall-reason {
-    font-size: 24px;
-    margin-top: 3px;
-  }
-  .tv-wall-groups.is-few .tv-wall-reason {
-    font-size: 32px;
-    margin-top: 10px;
-  }
-  .tv-action-bar {
-    margin-top: 12px;
-    padding: 14px 20px;
-  }
-  .tv-action-title {
-    font-size: 30px;
-  }
-  .tv-action-reason {
-    font-size: 26px;
-  }
-  .tv-cta-btn {
-    padding: 14px 28px;
-    font-size: 28px;
-  }
-  .results-winner-bar {
-    margin-bottom: 18px;
-  }
-  .results-moment-avatar {
-    width: 112px;
-    height: 112px;
-    margin-right: 18px;
-  }
-  .results-winner-title {
-    font-size: 52px;
-  }
-  .results-winner-reason {
-    font-size: 32px;
-  }
-  .stage.tv-mode .results-party-sub,
-  .stage.tv-mode .results-note {
-    font-size: 28px;
-  }
-  .standing-row {
-    padding: 16px 22px;
-    margin: 7px 0;
-    border-radius: 18px;
-  }
-  .standings-list.is-two-col .standing-row {
-    padding: 14px 18px;
-    margin: 7px 1% 7px 0;
-  }
-  .standing-color {
-    width: 10px;
-    height: 46px;
-    flex: 0 0 10px;
-    margin-right: 16px;
-  }
-  .standing-avatar {
-    width: 60px;
-    height: 60px;
-    margin-right: 16px;
-  }
-  .stage.tv-mode .standing-place {
-    font-size: 34px;
-    min-width: 68px;
-  }
-  .stage.tv-mode .standing-name {
-    font-size: 34px;
-  }
-  .stage.tv-mode .standing-score {
+  .stage.tv-mode .brand,
+  .stage.tv-mode .round-pill,
+  .stage.tv-mode .sound-btn,
+  .stage.tv-mode .sound-sign,
+  .stage.tv-mode .sound-words,
+  .stage.tv-mode .reconnect-banner {
     font-size: 36px;
   }
-  .results-actions {
-    margin-top: 20px;
-  }
-  .results-actions .tv-cta-btn {
-    padding: 14px 30px;
-    font-size: 30px;
-  }
-  .stage.tv-mode .standing-note,
-  .stage.tv-mode .standing-row.is-compact .standing-note {
-    font-size: 28px;
-  }
-  .stage.tv-mode .standings-list.is-no-points .standing-note {
-    font-size: 44px;
-  }
-  .stage.tv-mode .standings-list.is-no-points .standing-row.is-compact .standing-note {
-    font-size: 38px;
-  }
-  .stage.tv-mode .standings-list.is-no-points .standing-name,
-  .stage.tv-mode .standings-list.is-no-points .standing-row.is-compact .standing-name {
-    font-size: 31px;
-  }
-  .results-layout .qr-panel-compact {
-    width: 500px;
-    flex: 0 0 500px;
-  }
-  .howto-stage {
-    height: 440px;
-  }
-  .howto-hero-icon {
-    width: 290px;
-    height: 290px;
-  }
-  .howto-hero-icon-sm {
-    width: 168px;
-    height: 168px;
-  }
-  .howto-sprite-lg {
-    width: 150px;
-    height: 150px;
-  }
-  .howto-sprite-md {
-    width: 112px;
-    height: 112px;
-  }
-  .howto-match-card {
-    width: 204px;
-    height: 260px;
-  }
-  .howto-sumo-ring {
-    width: 390px;
-    height: 300px;
-    border-radius: 150px;
-  }
-  .howto-title {
-    font-size: 56px;
-  }
-  .howto-goal {
-    font-size: 40px;
-  }
-  .howto-hint,
-  .howto-missing {
-    font-size: 28px;
+  .tv-lobby-layout,
+  .howto-layout,
+  .results-layout {
+    zoom: 1.5;
   }
 }
 
@@ -3144,18 +2907,18 @@ body {
 .results-moment {
   display: flex;
   align-items: center;
-  margin-bottom: 1.4vh;
+  margin-bottom: 10px;
 }
 
 .results-moment-avatar {
-  width: 5vw;
-  height: 5vw;
-  margin-right: 1vw;
+  width: 68px;
+  height: 68px;
+  margin-right: 12px;
 }
 
 .results-moment-text {
   margin: 0;
-  font-size: 2vw;
+  font-size: 26px;
   font-weight: 700;
   color: #ffd13b;
 }

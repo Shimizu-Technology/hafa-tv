@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFixtureServer } from './fixture-server.mjs'
+import { encodeQR } from './qr.mjs'
 import { startGames } from './server.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { mulberry32 } from './test-helpers.mjs'
@@ -590,17 +591,24 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     }
     await page.until(`document.querySelectorAll('.tv-roster-chip').length >= 2`)
 
-    // Finding 6: big QR while seats free + whole address shown (never clipped)
+    // Finding 6 + whole-pixel QR check under 1.5x zoom: big QR while seats free + exact whole real pixels per square + whole address shown (never clipped)
     const qrCheck = await page.run(`(() => {
       const frame = document.querySelector('.qr-panel-compact .qr-frame-lg')
+      const canvas = document.querySelector('.qr-panel-compact .qr-canvas-lg')
       const addr = document.querySelector('.qr-panel-compact .room-address')
+      const cr = canvas ? canvas.getBoundingClientRect() : null
       return {
         qrW: frame ? Math.round(frame.getBoundingClientRect().width) : 0,
+        canvasAttrW: canvas ? canvas.width : 0,
+        canvasRectW: cr ? cr.width : 0,
         addrText: addr ? addr.textContent : '',
         addrClipped: addr ? addr.scrollWidth > addr.clientWidth + 1 : true,
       }
     })()`)
     assert.ok(qrCheck.qrW >= (h === 720 ? 135 : 250), `${w}x${h} QR too small: ${qrCheck.qrW}px`)
+    assert.ok(qrCheck.canvasAttrW > 0 && Math.abs(qrCheck.canvasRectW - qrCheck.canvasAttrW) < 0.5, `${w}x${h} QR must render in exact whole real pixels (attr=${qrCheck.canvasAttrW}, rect=${qrCheck.canvasRectW})`)
+    const qrModules = encodeQR(`${server.guestUrl}/#${server.getCode()}`).length + 2 // 1-module canvas quiet zone each side (frame padding supplies outer quiet zone)
+    assert.equal(qrCheck.canvasAttrW % qrModules, 0, `${w}x${h} QR width ${qrCheck.canvasAttrW} must be an exact integer multiple of ${qrModules} modules`)
     assert.equal(qrCheck.addrClipped, false, `${w}x${h} address must not clip`)
     assert.ok(qrCheck.addrText.includes(server.guestUrl), 'whole guest address must be shown')
 

@@ -1963,23 +1963,6 @@
       spIcon.appendChild(mainIconNode('howto-hero-icon'))
       spScene.appendChild(spIcon)
       stage.appendChild(spScene)
-    } else if (gameId === 'canoe') {
-      const caScene = el('div', 'howto-scene howto-scene-canoe')
-      caScene.appendChild(el('div', 'howto-wave-band howto-anim-wave'))
-      const caIcon = el('div', 'howto-anim-steer')
-      caIcon.appendChild(mainIconNode('howto-hero-icon'))
-      caScene.appendChild(caIcon)
-      stage.appendChild(caScene)
-    } else if (gameId === 'sumo') {
-      const suScene = el('div', 'howto-scene howto-scene-sumo')
-      const ring = el('div', 'howto-sumo-ring')
-      ring.append(
-        spriteImg('/art/crab.svg', 'howto-sprite-md howto-anim-bump-l'),
-        mainIconNode('howto-hero-icon-sm'),
-        spriteImg('/art/crab.svg', 'howto-sprite-md howto-anim-bump-r'),
-      )
-      suScene.appendChild(ring)
-      stage.appendChild(suScene)
     } else if (gameId === 'imposter' || gameId === 'likely') {
       const grScene = el('div', 'howto-scene howto-scene-group')
       grScene.appendChild(mainIconNode('howto-hero-icon-sm howto-anim-bob'))
