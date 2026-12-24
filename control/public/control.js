@@ -108,6 +108,19 @@ async function api(path, data) {
   return value
 }
 
+// Opening a page or its list: a request that drops is tried twice more before the page
+// says so. Never use this for a change, because the first one may have arrived.
+async function read(path, wanted) {
+  for (const wait of [300, 1000]) {
+    try { return await api(path) } catch (error) {
+      if (error.name !== 'TypeError') throw error
+      await new Promise(resolve => setTimeout(resolve, wait))
+      if (!wanted()) throw error
+    }
+  }
+  return api(path)
+}
+
 async function run(control, errorLine, action) {
   if (control.disabled) return
   control.disabled = true
@@ -1571,7 +1584,7 @@ async function refreshPhotos(view, mode = 'background') {
   const current = () => view === photosView && view.sequence === sequence
   view.refreshing = true
   try {
-    const data = await api('/api/photos')
+    const data = await read('/api/photos', current)
     if (!current()) return
     if (!data.hidden && viewer.role === 'owner') {
       viewer.role = 'member'
@@ -2108,7 +2121,7 @@ async function refresh({ automatic = false, opener } = {}) {
   const current = () => view === devicesView && sequence === refreshSequence
   const active = document.activeElement
   try {
-    const overview = await api('/api/devices')
+    const overview = await read('/api/devices', current)
     if (!current()) return
     if (!dialog.open && (document.activeElement === view.retry ||
         (opener === view.retry && document.activeElement === active))) view.refreshButton.focus()
@@ -2144,7 +2157,7 @@ async function load(message) {
   }
   main.setAttribute('aria-busy', 'true')
   try {
-    const session = await api('/api/session')
+    const session = await read('/api/session', () => generation === screenGeneration)
     if (generation !== screenGeneration) return
     viewer = session
     if (viewer.state === 'active') {
