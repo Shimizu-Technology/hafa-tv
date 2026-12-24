@@ -864,6 +864,7 @@
       })
       document.head.appendChild(css)
       const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => {
+        if (!file.default) throw new Error('phone.js has no default export')
         panelRefusals = 0
         markReload(id, false)
         return file.default
@@ -1437,7 +1438,7 @@
     if (you.isHost) nameRow.appendChild(makeCrownSvg())
     nameRow.appendChild(el('span', '', you.name || avatarLabel(you.avatar)))
     txt.appendChild(nameRow)
-    if (you.score > 0 || view.status === 'results') {
+    if (you.score > 0 || (view.status === 'results' && you.score !== null)) {
       txt.appendChild(el('div', 'player-bar-sub', String(you.score || 0) + ' pts'))
     }
     me.appendChild(txt)
@@ -2205,7 +2206,8 @@
       const skipBtn = el('button', 'chip-btn', 'Skip')
       skipBtn.type = 'button'
       skipBtn.addEventListener('click', () => {
-        openConfirm('Skip this round?', 'No points will be given for it.', 'Skip', stage => sendDo({ type: 'skip', stage }))
+        const more = state.view && state.view.you.score === null ? 'It won\'t count for anyone.' : 'No points will be given for it.'
+        openConfirm('Skip this round?', more, 'Skip', stage => sendDo({ type: 'skip', stage }))
       })
       head.appendChild(skipBtn)
       shell.appendChild(head)
@@ -2219,7 +2221,7 @@
     const { scoreEl, pillEl, skipBtn, track, timerFill, slot } = mountedPanel
     const panel = view.panel || {}
     activeTimerFill = timerFill
-    scoreEl.textContent = String(view.you.score || 0) + ' pts'
+    scoreEl.textContent = view.you.score === null ? '' : String(view.you.score || 0) + ' pts'
     pillEl.textContent = panel.pill || view.title
     skipBtn.hidden = !view.canSkip
     track.hidden = !panel.durationMs
@@ -2253,7 +2255,10 @@
     if (view.ownPlace) {
       card.appendChild(el('div', 'hero-place', '#' + view.ownPlace))
     }
-    card.appendChild(el('div', 'hero-score', String(view.score || you.score || 0) + ' pts'))
+    // A game without points sends null for every score. Then this player's note stands here.
+    const own = (view.standings || []).find(entry => entry.id === you.id)
+    const said = view.score === null ? own && own.note : String(view.score || you.score || 0) + ' pts'
+    if (said) card.appendChild(el('div', 'hero-score', said))
 
     if (view.moment) card.appendChild(el('p', 'screen-copy', view.moment.text))
     if (view.endMessage) {
@@ -2286,13 +2291,13 @@
       const list = el('div', 'mini-standings')
       for (const entry of view.standings) {
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
-        row.appendChild(el('span', '', entry.place ? '#' + entry.place : ''))
+        if (entry.score !== null) row.appendChild(el('span', '', entry.place ? '#' + entry.place : ''))
         row.appendChild(makeArtImg(entry.avatar, avatarLabel(entry.avatar)))
         const who = el('div', 'mini-standing-who')
         who.appendChild(el('div', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
         if (entry.note) who.appendChild(el('div', 'mini-standing-note', entry.note))
         row.appendChild(who)
-        row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
+        if (entry.score !== null) row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
         list.appendChild(row)
       }
       card.appendChild(list)

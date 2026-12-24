@@ -4,7 +4,10 @@
 import { randomBytes } from 'node:crypto'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
-export const MAX_STATE_VIEW_BYTES = 8 * 1024
+export const MAX_PHONE_VIEW_BYTES = 8 * 1024
+// The TV's results hold the menu, everyone twice and their notes: up to 9 KiB with 14 games. The TV takes
+// drawings of 80 KB on the same stream, and the cut-off for what it hasn't read yet is far above this.
+export const MAX_TV_VIEW_BYTES = 12 * 1024
 export const BEAT_INTERVAL_MS = 3_000
 export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000
@@ -179,14 +182,16 @@ export function createRoomHub({
     })
   }
 
+  function fits(view, limit, who) {
+    const size = Buffer.byteLength(JSON.stringify(view), 'utf8')
+    if (size > limit) report(`stateViewOversized:${who}:${size}`)
+    return size <= limit
+  }
+
   function sendStateToPlayer(tokenHash, stream, view, force = false) {
     const sig = viewSignature(view)
     if (!force && sig === stream.lastSig) return true
-    const payload = JSON.stringify(view)
-    if (Buffer.byteLength(payload, 'utf8') > MAX_STATE_VIEW_BYTES) {
-      report('stateViewOversized')
-      return false
-    }
+    if (!fits(view, MAX_PHONE_VIEW_BYTES, 'phone')) return false
     stream.lastSig = sig
     return writePlayerEvent(tokenHash, stream, 'state', view)
   }
@@ -195,11 +200,7 @@ export function createRoomHub({
     const { view } = stripDrawing(rawView)
     const sig = viewSignature(view)
     if (!force && sig === stream.lastSig) return true
-    const payload = JSON.stringify(view)
-    if (Buffer.byteLength(payload, 'utf8') > MAX_STATE_VIEW_BYTES) {
-      report('stateViewOversized')
-      return false
-    }
+    if (!fits(view, MAX_TV_VIEW_BYTES, 'tv')) return false
     stream.lastSig = sig
     return writeScreenEvent(stream, 'state', view)
   }

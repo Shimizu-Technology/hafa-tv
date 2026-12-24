@@ -14,7 +14,7 @@ import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
-import { gameList } from './room.mjs'
+import { currentResultsStandings, gameList, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
@@ -177,6 +177,24 @@ export async function removeOwnStaleSocket(socketPath, {
   }
 }
 
+// Everyone in the room. In the results they come in the order of their places, the same as on the TV, and
+// whoever joined since comes last. `place` is null outside the results and for whoever the game ranks nowhere.
+function playersOf(state) {
+  const standings = state.status === 'results' ? currentResultsStandings(state) : []
+  const order = standings.map(entry => entry.id)
+  const joinedSince = state.players.filter(player => !order.includes(player.id))
+  return [...order.map(id => state.players.find(player => player.id === id)).filter(Boolean), ...joinedSince].map(player => ({
+    id: player.id,
+    avatar: player.avatar,
+    name: player.name ?? '',
+    score: shownScore(state, player),
+    place: standings.find(entry => entry.id === player.id)?.place ?? null,
+    isHost: player.id === state.hostId,
+    connected: player.connected,
+    away: player.away,
+  }))
+}
+
 // The whole answer, to a read and to every write. No code, token, prompt, answer or drawing is in it.
 export function buildControlState({ games, settings, packs, room }) {
   const state = room && room.getState().status !== 'closed' ? room.getState() : null
@@ -190,15 +208,7 @@ export function buildControlState({ games, settings, packs, room }) {
       needed: games.get(settings.chosen).min,
       canSkip: room.canSkip(),
       turnPlayerId: state.status === 'playing' ? games.get(state.game.kind).turnPlayerId?.(state.game) ?? null : null,
-      players: state.players.map(player => ({
-        id: player.id,
-        avatar: player.avatar,
-        name: player.name ?? '',
-        score: player.score,
-        isHost: player.id === state.hostId,
-        connected: player.connected,
-        away: player.away,
-      })),
+      players: playersOf(state),
     },
     chosen: settings.chosen,
     options: shownOptions(games, settings),
