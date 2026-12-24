@@ -42,8 +42,10 @@
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
 // `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
 //
-// `seats` is [{ id, connected, away, little, crown }], everyone in the room in the order they joined, and
-// `player` is one of them. An id never changes and is never given to anyone else.
+// `seats` is [{ id, colorSlot, connected, away, little, crown }], everyone in the room in the order they joined,
+// and `player` is one of them. An id never changes and is never given to anyone else. `colorSlot`, 0 to 7, is
+// the player's colour: theirs until they leave, and different for everyone in the room. A place in `seats`
+// isn't: it changes when somebody leaves.
 //
 // THE ROOM DOES THE REST, the same for every game (this file and room.mjs):
 //   - Every command goes in this order: due deadlines, who's asking, the stage number, the fields, `act`.
@@ -140,6 +142,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
 
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
+    colorSlot: player.colorSlot,
     connected: player.connected,
     away: player.away,
     little: Boolean(player.little),
