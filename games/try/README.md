@@ -23,6 +23,25 @@ npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
 ~/.cache/hafa-tv-try/node_modules/.bin/playwright-core install chromium webkit
 ```
 
+## A whole evening
+
+```
+node games/try/evening.mjs --film out/
+node games/try/evening.mjs --each --games year,photo --players 8 --pictures out/
+```
+
+The first plays six games in one room, with somebody reloading, leaving, coming late, locking a phone and opening a second tab. The second plays each game twice: choose it, change a setting, play, Play again, and Another game. A folder for each game has its pictures and numbers. The films are put together after the last game, because that work slows the server down so much that it thinks the TV is gone.
+
+Every game is chosen on the TV with the arrows and OK, as somebody with the remote does. `--by control` uses the control page's private socket instead, and `--by both` takes turns. `play.mjs` has the same switch.
+
+## All the branches together
+
+```
+node games/try/join.mjs --out ../all --push
+```
+
+Joins the newest head of every open branch of the party games, in the order at the top of `join.mjs`, checks it out in a new folder and puts it on `integration/p7-all-games`. That branch is always built anew and never merged anywhere. When two branches change the same lines it stops and says which. `--settle` shows the lines, and a decision about them goes in `settled.mjs`. `--at <branch>=<commit>` takes that commit and not the newest one.
+
 ## Without a browser
 
 ```
