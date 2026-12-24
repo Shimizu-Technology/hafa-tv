@@ -163,11 +163,12 @@ export const TIDE_STEPS = 8 * STEPS
 const END_STEPS = 60 // The last crab has the island to itself.
 const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one second.
 
-const ISLAND = { 2: 168, 3: 184, 4: 189, 5: 191, 6: 193, 7: 197, 8: 200 } // by how many are on it
+const ISLAND = { 2: 172, 3: 194, 4: 197, 5: 198, 6: 200, 7: 203, 8: 206 } // by how many are on it
 const BIG = 1.12
+const BIGGEST = 214 // The floats around it must stay in the picture.
 const SMALLEST = 34 // Too small for two that don't lean on each other.
 
-const BODY = 25
+const BODY = 29 // Two that touch still show who they are: a crab's picture is about 80 wide.
 const WALK = 4.8 // Pixels a step.
 const FULL_PUSH = 0.7 // This far out is full speed: a short thumb shouldn't mean a slow crab.
 const GRIP = 0.24
@@ -182,14 +183,15 @@ const WISH_STEPS = 8 // A press that's a little early still counts.
 const DASH = 13.5
 const HIT = 0.55 // How much of the speed goes to the one that's hit,
 const LOST = 0.85 // and how much the one that hits loses.
-const LITTLE = 0.25 // A little one is pushed this much as far,
-const littleHit = crabs => 1 + 1.25 / crabs // and pushes this much harder: most against just one other.
+const LITTLE = 0.2 // A little one is pushed this much as far,
+const littleHit = crabs => 1 + 1.5 / crabs // and pushes this much harder: most against just one other.
 const HARD = 8
 const COUNTS = 1.5 // A touch slower than this isn't a push.
 export const CREDIT_STEPS = 2 * STEPS
 
 const FLOAT = 46 // This far outside the edge,
-const FLOAT_HIGH = 220 // but always in the picture.
+const FLOAT_HIGH = 220 // but always in the picture,
+const FLOAT_LEAST = 160 // and never so close that they hide the last fight.
 const PADDLE = 5
 const WAVE = 8
 const WAVE_STEPS = 52
@@ -204,7 +206,7 @@ const still = () => ({ dx: 0, dy: 0, held: false, charge: 0, dash: 0, rest: 0, w
 export function world(state, { random }) {
   if (state.step !== 'play') return null
   const on = state.crabs.filter(crab => !crab.off).length
-  const island = Math.round(ISLAND[on] * (state.island === 'big' ? BIG : 1))
+  const island = Math.min(BIGGEST, Math.round(ISLAND[on] * (state.island === 'big' ? BIG : 1)))
   // Everyone starts the same way from the middle, in a new order each round.
   const places = state.crabs.map((_, i) => i)
   for (let i = places.length - 1; i > 0; i--) {
@@ -352,13 +354,15 @@ function meet({ step, started, crabs, events }) {
 }
 
 // A crab on its float goes round the island, and the button sends a small wave straight across it.
+const ring = radius => Math.max(FLOAT_LEAST, radius + FLOAT)
+
 function floatAt({ radius }, turn) {
-  return { x: X + Math.cos(turn) * (radius + FLOAT), y: Y + Math.sin(turn) * Math.min(FLOAT_HIGH, radius + FLOAT) }
+  return { x: X + Math.cos(turn) * ring(radius), y: Y + Math.sin(turn) * Math.min(FLOAT_HIGH, ring(radius)) }
 }
 
 function paddle(world, crab, i, push, playing) {
   const along = crab.faceY * Math.cos(crab.turn) - crab.faceX * Math.sin(crab.turn)
-  crab.turn += along * push * PADDLE / (world.radius + FLOAT)
+  crab.turn += along * push * PADDLE / ring(world.radius)
   const to = floatAt(world, crab.turn)
   crab.x += (to.x - crab.x) * 0.25
   crab.y += (to.y - crab.y) * 0.25
@@ -375,7 +379,7 @@ function keepFloatsApart({ crabs, radius }) {
     for (const b of floats) {
       if (a === b || Math.hypot(a.x - b.x, a.y - b.y) >= BODY * 2) continue
       const side = Math.sin(a.turn - b.turn) || (floats.indexOf(a) < floats.indexOf(b) ? -1 : 1)
-      a.turn += Math.sign(side) * 1.5 / (radius + FLOAT)
+      a.turn += Math.sign(side) * 1.5 / ring(radius)
     }
   }
 }
@@ -418,7 +422,7 @@ function falls(world) {
 
 // [[what's on: 0 wait, 1 play, 2 the end, and its seconds left, the island's size, 1 when the tide comes in],
 //  [x, y, way, state, for each crab], [by, x, y, for each wave], [event, crab, who pushed or -1, for each new one],
-//  who was last on the island, once it's over]
+//  who was last on the island, once it's over, the pushes each crab has so far in this round]
 // A crab's way is 0 to 35, or -1 without a thumb. Its state adds up STATES.
 export function frame(world, since) {
   const { step, left, ended, radius, island, crabs, waves, events, last } = world
@@ -434,6 +438,7 @@ export function frame(world, since) {
     waves.flatMap(({ by, x, y }) => [by, Math.round(x), Math.round(y)]),
     events.filter(([at]) => at > since).flatMap(([, event, crab, by = -1]) => [event, crab, by]),
     last,
+    crabs.map(crab => crab.bumps),
   ]
 }
 

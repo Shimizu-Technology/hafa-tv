@@ -215,7 +215,7 @@ test('the phone: its crab, the words for each state, and the button that fills u
   table.waitForDeadline()
   end([1, 2], [0, 0, 1])
   show()
-  assert.ok(says('So close!') && !says('point'))
+  assert.ok(says('You got wet!') && !says('point'))
   pad.classList.remove('is-held')
   pad.fire('pointerup')
   panel.unmount()

@@ -139,7 +139,7 @@
   var GONE = 16
   var FIELDS = 4
 
-  var SPRITE = 100
+  var SPRITE = 94
   var SHELL = 0.65 // A crab's shell is this far down its picture.
   var GOAL = 'Bump them off the island!'
   var NAMES_MS = 2500
@@ -151,7 +151,7 @@
 
   var ctx, still, view, g, ground, art, faces, avatars, sprites, spritesKey, names, plusOne, hint, waveSprite
   var stage, cover, coverKey, shoutEl, demo
-  var island, clock, playedAt, effects, falls, hops, offNow, winners, groundKey
+  var island, clock, playedAt, effects, falls, hops, offNow, winners, pushes, hinted, groundKey
 
   function mount(to, tools) {
     ctx = tools
@@ -172,6 +172,7 @@
     demo = null
     view = null
     island = 170
+    hinted = {} // By player: everyone reads about the waves once.
     plusOne = wordsOf('+1', 40, 90, 54, '#ffd13b')
     hint = wordsOf('Press for a wave!', 24, 240, 36, '#ffffff')
     art = {}
@@ -217,6 +218,7 @@
     hops = []
     offNow = []
     winners = []
+    pushes = []
     groundKey = null
   }
 
@@ -301,7 +303,7 @@
   // --- What stands still ---
 
   function drawGround() {
-    var key = [island, clock[0] === 1 ? clock[1] : '', offNow.join(), spritesKey]
+    var key = [island, clock[0] === 1 ? clock[1] : '', offNow.join(), pushes.join(), spritesKey]
     for (var i = 0; i < view.players.length; i++) key.push(view.players[i].score)
     key = key.join('|')
     if (key === groundKey) return
@@ -355,7 +357,12 @@
     c.fill()
   }
 
-  // Everybody's points, on both sides of the island. Whoever is in the water is pale.
+  // In the extra round, whoever isn't in it gets no points.
+  function counts(i) {
+    return !(view.extra && view.crabs[i].off)
+  }
+
+  // Everybody's points, and the pushes of this round, on both sides of the island. Whoever is in the water is pale.
   function drawCards(c) {
     var here = []
     var i
@@ -375,7 +382,12 @@
       c.textBaseline = 'middle'
       c.fillStyle = '#ffd13b'
       c.font = '900 40' + FONT
-      c.fillText(String(playerOf(i).score), x + 111, y + 44)
+      c.fillText(String(playerOf(i).score), x + 111, y + (pushes[i] && counts(i) ? 32 : 44))
+      if (pushes[i] && counts(i)) {
+        c.fillStyle = '#ffffff'
+        c.font = '900 26' + FONT
+        c.fillText('+' + pushes[i], x + 111, y + 63)
+      }
       c.fillStyle = '#ffffff'
       c.font = '800 19' + FONT
       c.fillText(shorten(nameOf(i), 11), x + 74, y + 86, 130)
@@ -530,7 +542,7 @@
       c.beginPath()
       c.arc(132, 116, 54, 0, Math.PI * 2)
       c.stroke()
-      drawThumb(c, 132 + (t < 1.9 ? 34 : 0), 116, 1)
+      drawThumb(c, 132 + 34 * (t < 1.9 ? Math.min(1, t / 0.3) : Math.max(0, 1 - (t - 1.9) / 0.2)), 116, 1)
       if (press) drawThumb(c, 180, 256, 0.8)
       // The island beside it.
       c.save()
@@ -610,12 +622,13 @@
       if (kind === 0) hops[crab] = now
       if (kind === 4) {
         falls[crab] = now
-        if (by !== -1) effects.push({ kind: 'plus', by: by, at: now })
+        if (by !== -1 && counts(by)) effects.push({ kind: 'plus', by: by, at: now })
       }
       if (kind >= 2 && kind !== 5) effects.push({ kind: kind, x: x, y: y, at: now })
     }
     while (effects.length > 8) effects.shift()
     winners = numbers[4]
+    pushes = numbers[5]
   }
 
   function tellTime(next) {
@@ -661,6 +674,7 @@
     order.sort(function (a, b) { return to[1][a * FIELDS + 1] - to[1][b * FIELDS + 1] })
     for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now)
     drawEffects(to[1], now)
+    drawHints(to[1], now)
   }
 
   // The water covers the sand from outside, so the beach that was there is still seen through it.
@@ -687,9 +701,8 @@
     g.beginPath()
     for (var i = 0; i < SPARKLE; i++) {
       var way = i * 2.4
-      var far = island + 78 + (i * 37) % 50
-      var x = X + Math.cos(way) * far * 1.25 + (still ? 0 : Math.sin(now / 900 + i) * 6)
-      var y = Y + Math.sin(way) * far * 0.9
+      var x = X + Math.cos(way) * (232 + (i * 37) % 60) + (still ? 0 : Math.sin(now / 900 + i) * 6) // Never on a card.
+      var y = Y + Math.sin(way) * (222 + (i * 37) % 24)
       g.moveTo(x - 12, y)
       g.quadraticCurveTo(x, y - 7, x + 12, y)
     }
@@ -745,7 +758,23 @@
     }
     g.drawImage(sprites[i][pose], x - wide / 2, y + SPRITE * (1 - SHELL) - high - up, wide, high)
     if (clock[0] === 0 || now - playedAt < NAMES_MS) g.drawImage(names[i], x - 100, y + 26)
-    else if (off && clock[0] === 1 && falls[i] && fallen >= 1 && now - falls[i] < HINT_MS) g.drawImage(hint, Math.max(0, Math.min(720, x - 120)), y > 470 ? y - 100 : y + 30)
+  }
+
+  // On top of everything, outside the island, and never two in one place.
+  function drawHints(crabs, now) {
+    var lines = []
+    for (var i = 0; i < view.crabs.length; i++) {
+      if (!offNow[i] || clock[0] !== 1 || !falls[i] || now - falls[i] < FALL_MS) continue
+      var id = view.crabs[i].id
+      if (!hinted[id]) hinted[id] = falls[i]
+      if (hinted[id] !== falls[i] || now - falls[i] > HINT_MS || crabs[i * FIELDS + 3] & GONE) continue
+      var x = Math.max(156, Math.min(564, crabs[i * FIELDS] - 120))
+      var down = crabs[i * FIELDS + 1] > Y
+      var y = down ? Math.min(500, crabs[i * FIELDS + 1] + 28) : Math.max(4, crabs[i * FIELDS + 1] - 96)
+      for (var n = 0; n < lines.length; n++) if (Math.abs(lines[n][0] - x) < 240 && Math.abs(lines[n][1] - y) < 34) y = lines[n][1] + (down ? -34 : 34)
+      lines.push([x, y])
+      g.drawImage(hint, x, y)
+    }
   }
 
   // Which way the thumb points. It turns gold and longer when a dash is coming.

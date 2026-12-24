@@ -40,7 +40,17 @@
   color: var(--gold);
 }
 
-/* The ring isn't needed while the points are up. A thumb that's down still counts in the next round. */
+/* The points: the crab is big and in the middle. The ring isn't needed, and a thumb that's down still counts
+   in the next round. */
+.game-sumo.is-count .sumo-pad {
+  justify-content: center;
+}
+
+.game-sumo.is-count .sumo-me {
+  width: 190px;
+  height: 190px;
+}
+
 .game-sumo.is-count .live-ring,
 .game-sumo.is-count .live-knob {
   opacity: 0;
@@ -115,6 +125,25 @@
     font-size: 34px;
     line-height: 44px;
     min-height: 44px;
+  }
+
+  .game-sumo.is-count .sumo-pad {
+    align-items: center;
+    justify-content: center;
+  }
+
+  .game-sumo.is-count .sumo-me {
+    position: relative;
+    top: 0;
+    left: 0;
+    width: 130px;
+    height: 130px;
+  }
+
+  .game-sumo.is-count .sumo-words,
+  .game-sumo.is-count .sumo-got {
+    margin-left: 0;
+    text-align: center;
   }
 
   .game-sumo .sumo-bump {

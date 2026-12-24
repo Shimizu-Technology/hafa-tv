@@ -23,23 +23,24 @@
 }
 
 .game-sumo .sumo-shout.is-count {
-  font-size: 24vh;
+  font-size: 16vh;
   animation: sumo-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 .game-sumo .sumo-shout.is-word {
-  font-size: 17vh;
+  font-size: 12vh;
   animation: sumo-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 .game-sumo .sumo-shout.is-short {
-  animation: sumo-pop-away 1.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: sumo-pop-away 1.1s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 /* Nothing hides the island when it matters most. */
 .game-sumo .sumo-shout.is-high {
   align-items: flex-start;
-  font-size: 9vh;
+  padding-top: 0.6vh;
+  font-size: 7.6vh;
 }
 
 @keyframes sumo-pop {
@@ -64,6 +65,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
+  box-sizing: border-box;
+  padding: 2vh 1.5vw;
   border-radius: 1.6vw;
   background: #0b2a3d;
   animation: sumo-in 0.25s ease-out both;
