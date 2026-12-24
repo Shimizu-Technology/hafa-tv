@@ -513,6 +513,17 @@ export function controlHTTP({
     }
   }
 
+  // Looking at an invite and using one share one allowance of wrong links.
+  function inviteState(secret, peer) {
+    const state = store.joinInviteState(secret)
+    if (state === 'invalid-invite') {
+      limits.check(`failed:${peer}`, 5)
+      limits.take(`failed:${peer}`)
+      throw new ControlError(404, state)
+    }
+    return state
+  }
+
   function mutate(req, route, session, data, id, uploadSender) {
     const options = route.allowPendingPublish
       ? { onPublishError: value => ({ ...value, result: { ...value.result, published: false } }) }
@@ -524,23 +535,11 @@ export function controlHTTP({
         throw new ControlError(403, 'access-denied')
       }
       const peer = req.socket.remoteAddress
-      if (req.url === '/api/join-preview') {
-        const state = store.joinInviteState(data.secret)
-        if (state === 'invalid-invite') {
-          limits.check(`failed:${peer}`, 5)
-          limits.take(`failed:${peer}`)
-          throw new ControlError(404, state)
-        }
-      }
+      if (req.url === '/api/join-preview') inviteState(data.secret, peer)
       const joining = req.url === '/api/join'
       if (joining) {
         if (!session.hash) throw new ControlError(409, 'cookie-required')
-        const state = store.joinInviteState(data.secret)
-        if (state === 'invalid-invite') {
-          limits.check(`failed:${peer}`, 5)
-          limits.take(`failed:${peer}`)
-          throw new ControlError(404, state)
-        }
+        const state = inviteState(data.secret, peer)
         if (state === 'open') {
           limits.check(`join:${peer}`, 10)
           limits.check('join-all', 30)

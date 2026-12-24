@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { QR_MAX_BYTES, encodeQR, qrPath, qrPenalty, qrSvg } from './public/qr.js'
 
@@ -52,6 +53,27 @@ test('QR golden matrix matches independently decoded fixed synthetic invite link
   assert.equal(result.mask, 4)
   const rows = result.modules.map(row => Array.from(row, bit => bit ? '#' : '.').join(''))
   assert.deepEqual(rows, GOLDEN_MATRIX)
+})
+
+// Longer links reach versions 6 to 10, with version information and more, uneven blocks.
+// Each matrix was compared module by module with python-qrcode 8 at the same version and
+// mask, and read back with OpenCV.
+test('QR versions 6 to 10 match an independent encoder', () => {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  const long = 'https://hafa.example.test:8754/join#' + letters.repeat(4)
+  for (const [bytes, version, mask, digest] of [
+    [100, 6, 2, '0239b44130c73cd6f2c2c10f5493f26df22520b6b7104a70c1e2dac9879798f8'],
+    [115, 7, 4, 'f6a13025436cb1631b8b680606bd93dc91fbbdf674ad69ac1e374574e10432fb'],
+    [140, 8, 2, '4c08d84c060772fd833c4695cd8008b36549b49a0f2fbab2a2f69f00fcd889c3'],
+    [170, 9, 6, '3ea51a1ced2c2b5f14da9e6b9ba636a583761dd4734a56cfbde922ba09aa978c'],
+    [205, 10, 2, 'b765ca3fe93760a9a1b5e412e000a9daa49d0d8bbe783eb7e91e7013b731806e']
+  ]) {
+    const result = encodeQR(long.slice(0, bytes))
+    const rows = result.modules.map(row => Array.from(row, bit => bit ? '1' : '0').join(''))
+    assert.equal(result.version, version)
+    assert.equal(result.mask, mask)
+    assert.equal(createHash('sha256').update(rows.join('\n')).digest('hex'), digest, 'version ' + version)
+  }
 })
 
 test('QR capacity edges for versions 1, 5, 6, 10 and one byte too many', () => {

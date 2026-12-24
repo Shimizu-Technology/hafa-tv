@@ -96,6 +96,7 @@ function page(path, respond, storage = new Map()) {
       this.fire('click')
     }
     focus(options) { focused = this; this.lastFocusOptions = options }
+    scrollIntoView(options) { this.scrolledTo = options }
     showModal() { this.open = true }
     close() { this.open = false }
     reportValidity() { return Boolean(this.value) }
@@ -3524,6 +3525,7 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   const select = p.main.querySelector('select')
   select.value = 'owner'
   select.fire('change')
+  p.button('Create invite link').focus()
   p.main.querySelector('form').fire('submit')
   await setImmediate()
   await setImmediate()
@@ -3532,6 +3534,7 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   const svg = p.main.querySelector('svg')
   assert.ok(svg, 'QR SVG rendered')
   assert.equal(svg.getAttribute('role'), 'img')
+  assert.equal(svg.scrolledTo?.block, 'nearest', 'a small window scrolls to the code')
   assert.equal(svg.getAttribute('aria-label'), 'QR code for the invite link')
   assert.equal(p.main.querySelectorAll('img').length, 0)
   const paths = svg.querySelectorAll('path')
@@ -3549,8 +3552,8 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
 
   // Exact mailto: and sms: links with apostrophe, &, and # encoded via encodeURIComponent
   const expectedSubject = 'Join Hafa TV — ' + trickyName
-  const expectedBody = 'Open this on the home Wi-Fi, then press Ask to join: ' + expectedUrl +
-    '. It works once and lasts 24 hours. Keep using the same browser.'
+  const expectedBody = 'Open this on the home Wi-Fi, then press Ask to join:\n' + expectedUrl +
+    '\nIt works once and lasts 24 hours. Keep using the same browser.'
   const links = p.main.querySelectorAll('a')
   const emailLink = links.find(a => a.textContent === 'Email')
   const smsLink = links.find(a => a.textContent === 'Text message')
@@ -3753,6 +3756,77 @@ test('join page does not overwrite what the person already typed when join-previ
   preview.resolve({ state: 'open', name: "Pat's phone" })
   await setImmediate()
   assert.equal(input.value, 'Custom device')
+})
+
+test('join page keeps the name box empty if the person typed and then cleared it', async () => {
+  const preview = Promise.withResolvers()
+  const p = page('/join#late-secret', path => {
+    if (path === '/api/session') return { state: 'signed-out' }
+    if (path === '/api/join-preview') return preview.promise
+    assert.fail(path)
+  })
+  await setImmediate()
+  const input = p.main.querySelector('input')
+  input.value = 'x'
+  input.fire('input')
+  input.value = ''
+  input.fire('input')
+  preview.resolve({ state: 'open', name: "Pat's phone" })
+  await setImmediate()
+  assert.equal(input.value, '')
+})
+
+test('join page says at once that a link is finished, and stays usable if the check itself fails', async () => {
+  for (const [reply, title] of [
+    [{ state: 'cancelled', name: null }, 'Invite cancelled'],
+    [{ state: 'used', name: null }, 'Invite already used'],
+    [{ state: 'expired', name: null }, 'Invite expired'],
+    [{ error: 'invalid-invite' }, 'Invite link unavailable'],
+    [{ error: 'slow-down' }, 'Join Hafa TV']
+  ]) {
+    const p = page('/join#some-secret', path => {
+      if (path === '/api/session') return { state: 'signed-out' }
+      if (path === '/api/join-preview') return reply
+      assert.fail(path)
+    })
+    await setImmediate()
+    await setImmediate()
+    assert.equal(p.main.querySelector('h1').textContent, title)
+    assert.equal(p.main.querySelector('form') === undefined, title !== 'Join Hafa TV')
+    assert.equal(p.location.hash, title === 'Join Hafa TV' ? '#some-secret' : '')
+  }
+})
+
+test('a finished invite disappears on time even when the server cannot be reached', async () => {
+  const life = 24 * 60 * 60 * 1000
+  let reachable = true
+  let invites = []
+  const p = page('/devices', (path, data) => {
+    if (path === '/api/session') return owner
+    if (!reachable) return { error: 'try-again' }
+    if (path === '/api/devices') return overview({ invites })
+    if (path === '/api/invites') {
+      // Further ahead than an invite can last, as when this device's clock is wrong.
+      const item = { id: 'inv', role: data.role, expires: Date.now() + 10 * life, name: null }
+      invites = [item]
+      return { ...item, secret }
+    }
+    assert.fail(path)
+  })
+  await setImmediate()
+  p.button('Create invite link').focus()
+  p.main.querySelector('form').fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(p.main.querySelector('svg'))
+  reachable = false
+  p.tick(3000)
+  await setImmediate()
+  assert.ok(p.main.querySelector('svg'), 'one failed refresh does not remove it')
+  p.tick(life)
+  assert.equal(p.main.querySelector('svg'), undefined)
+  assert.equal(p.main.querySelectorAll('input').find(el => el.readOnly), undefined)
+  assert.equal(p.document.activeElement.textContent, 'Refresh', 'focus moves off the removed link')
 })
 
 test('member cannot open Devices or see the invite form', async () => {

@@ -5233,7 +5233,7 @@ test('named invites follow device-name rules, appear in overview, pre-fill via j
   const owner = await f.firstOwner()
 
   // Invalid invite names are rejected with the same rules as device names
-  for (const bad of ['\u200b', '\u2800', 'a'.repeat(65), 'bad\nname', 'bad\u202ename', 123, {}]) {
+  for (const bad of ['\u200b', '\u2800', 'a'.repeat(65), 'bad\nname', 'bad\u202ename', 'half\ud83d', 123, {}]) {
     const reply = await f.post('/api/invites', { role: 'member', name: bad }, owner.browser)
     assert.equal(reply.status, 400)
     assert.deepEqual(reply.data, { error: 'invalid-name' })
@@ -5298,6 +5298,8 @@ test('named invites follow device-name rules, appear in overview, pre-fill via j
   const limited = await f.post('/api/join-preview', { secret: token() })
   assert.equal(limited.status, 429)
   assert.deepEqual(limited.data, { error: 'slow-down' })
+  // Joining draws on the same allowance, so checking first gives no extra guesses.
+  assert.equal((await f.ask(token())).status, 429)
 })
 
 test('member cannot create invites with or without a name and SQLite invites table stays unchanged', async t => {
@@ -5370,6 +5372,8 @@ test('invites name column migrates pre-change databases and supports rollback to
 
   // 2. Start the new server against the pre-change DB -> migrates cleanly and creates a named invite.
   const upgraded = await startControl(configs, { now: () => now })
+  let upgradedOpen = true
+  t.after(() => upgradedOpen && upgraded.close())
   const c1 = client(upgraded)
   const ownerCookie = '__Host-hafa=' + ownerToken
   const devList1 = await c1.http('/api/devices', { cookie: ownerCookie })
@@ -5382,6 +5386,7 @@ test('invites name column migrates pre-change databases and supports rollback to
   assert.equal(namedInvite.status, 200)
   assert.equal(namedInvite.data.name, "Pat's phone")
   await upgraded.close()
+  upgradedOpen = false
 
   // 3. Roll back: open the exact same database using pre-change DDL and queries (no `name` column referenced).
   const rolledBackDb = new DatabaseSync(dbPath)
