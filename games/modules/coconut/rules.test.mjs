@@ -27,11 +27,11 @@ const wander = seed => {
 const nobody = { x: 0, y: 0, held: false, away: false }
 const to = x => ({ x: (x - 480) / 432 * 0.8, y: 0, held: true, away: false }) // the thumb that sends a basket to x
 const seatsOf = players => players.map(({ id, little = false }) => ({ id, little, connected: true, away: false }))
-function open(players, { waves = 'three', play = 'together', wave = 1, seed = 1, totals = {}, quiet = true } = {}) {
+function open(players, { waves = 'three', play = 'together', wave = 1, seed = 1, totals = {}, stats = {}, quiet = true } = {}) {
   const random = mulberry32(seed)
   const seats = seatsOf(players)
   const { state } = start({ seats, options: { waves, play }, now: 0 })
-  const playing = { ...advance({ ...state, wave: wave - 1, totals }, { seats, now: 0 }).state }
+  const playing = { ...advance({ ...state, wave: wave - 1, totals, stats }, { seats, now: 0 }).state }
   const made = world(playing, { random })
   if (quiet) Object.assign(made, { nextCoconut: Infinity, nextGull: Infinity, giantAt: null })
   return { world: made, state: playing, random, seats, baskets: made.baskets, run(steps, thumb = () => nobody) {
@@ -393,6 +393,46 @@ test('for yourself, golden ones come down near the one with the least who plays,
   }
   assert.ok(near.golden.b > 3 * near.golden.a && near.golden.b > 3 * near.golden.c, JSON.stringify(near.golden))
   assert.ok(near.crab.a > 2 * near.crab.b && near.crab.a > 2 * near.crab.c, JSON.stringify(near.crab))
+})
+
+test('for yourself, somebody who sat out a wave is not paid back all of it in golden ones', () => {
+  const goldenFor = (caught, played = { a: 1, b: 1 }) => {
+    let near = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      const stats = Object.fromEntries(Object.entries(played).map(([id, n]) => [id, { played: n }]))
+      const round = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }], { play: 'solo', wave: 2, seed, totals: { a: 40, b: 20 }, stats })
+      const at = { a: 160, b: 480, c: 800 }
+      round.run(WAIT_STEPS, id => to(at[id] + (round.world.step % 20 < 10 ? 25 : -25)))
+      round.baskets[2].caught = caught
+      Object.assign(round.world, { nextCoconut: 0, gold: 1 })
+      round.run(1, id => to(at[id]))
+      near += Math.abs(round.world.things[0].x - at.c) < 90 ? 1 : 0
+    }
+    return near / 60
+  }
+  assert.ok(goldenFor(0) > 0.6, 'they still get help')
+  assert.ok(goldenFor(8) < 0.4, 'and no more once they are close: 8 and half of 30 is more than 20')
+  assert.ok(goldenFor(8, { a: 1, b: 1, c: 1 }) > 0.6, 'somebody who played and has 8 does')
+  assert.ok(goldenFor(8, {}) > 0.6, 'and when the wave before was skipped nobody missed anything')
+
+  const round = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }], { play: 'solo' })
+  while (over(round.world) === null) round.run(1, id => (id === 'a' || (id === 'b' && round.world.step === WAIT_STEPS + PLAY_STEPS / 2) ? to(480) : nobody))
+  assert.deepEqual(over(round.world).players.map(({ played }) => Math.round(played * 100) / 100), [1, 0.5, 0])
+})
+
+test('about as many golden ones fall in every game, so the stars are not a matter of luck', () => {
+  for (const play of ['together', 'solo']) {
+    const counts = Array.from({ length: 30 }, (_, seed) => {
+      const round = open(eight.slice(0, 3), { play, wave: 2, seed: seed + 1, quiet: false })
+      let golden = 0
+      while (over(round.world) === null) {
+        round.run(1, () => to(480))
+        golden += round.world.things.filter(({ kind, way, age }) => kind === KINDS.golden && way === 0 && age === 1).length
+      }
+      return golden
+    })
+    assert.ok(Math.min(...counts) > 5 && Math.max(...counts) - Math.min(...counts) <= 4, `${play}: ${counts}`)
+  }
 })
 
 // How full the canoe gets in whole games, for each number of players: standing still is no way to fill it.
@@ -773,7 +813,7 @@ test('never more in the air than the TV was promised', () => {
 
 // Whole games for yourself without a room, with these kinds of people in seats that change. How often each seat's kind
 // wins and what each place on the sand gets, as parts of an equal share.
-const KNOWS = { normal: 0.75, good: 0.97, slow: 0.6, wanders: 0.7, little: 0.5 }
+const KNOWS = { normal: 0.75, sits: 0.75, good: 0.97, slow: 0.6, wanders: 0.7, little: 0.5 }
 function soloGames(kinds, games) {
   const players = kinds.length
   const wins = new Array(players).fill(0)
@@ -797,7 +837,7 @@ function soloGames(kinds, games) {
       while (over(made) === null) {
         if (made.step % 2 === 0) {
           const now = frame(made, made.step)
-          for (const { id } of seats) thumbs[id] = { ...bot.steer({ frame: now, state, id, me: people[id] }), held: true, away: false }
+          for (const { id } of seats) thumbs[id] = { ...bot.steer({ frame: now, state, id, me: people[id] }), held: people[id].typeName !== 'sits' || state.wave > 1, away: false }
         }
         step(made, thumbs, random)
       }
@@ -835,6 +875,14 @@ test('for yourself the best player wins most, and a little or a slow one wins to
     const all = `${players}: good ${good.toFixed(2)}, slow ${slow.toFixed(2)}, little ${little.toFixed(2)}`
     if (games >= 600) assert.ok(good > 1.4 && good < 2.8 && slow > 0.35 && little > 0.35, all)
     else assert.ok(good > 0.8 && good < 3.8 && slow + little > 0, all)
+  }
+})
+
+// Somebody who sits out the first of three waves is behind, and still in reach.
+test('for yourself, sitting out a wave costs something', { skip: GAMES < 600 && 'only with COCONUT_GAMES=600 or more' }, () => {
+  for (const players of [2, 5, 8]) {
+    const { wins } = soloGames(['sits', ...new Array(players - 1).fill('normal')], 600)
+    assert.ok(wins[0] > 0.25 && wins[0] < 0.9, `${players}: ${say(wins)}`)
   }
 })
 

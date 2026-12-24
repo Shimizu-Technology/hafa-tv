@@ -57,6 +57,21 @@
   opacity: 0.55;
 }
 
+/* So it shows a phone and where to touch it, as on the TV, for somebody who can't read yet. */
+.game-coconut .coconut-touch {
+  display: none;
+  position: absolute;
+  top: 47%;
+  left: 28%;
+  width: 44%;
+  height: auto;
+}
+
+.game-coconut .is-waiting .coconut-touch {
+  display: block;
+  animation: coconut-way 0.9s ease-in-out infinite alternate;
+}
+
 .game-coconut .coconut-way {
   position: absolute;
   top: 52%;
@@ -178,7 +193,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .game-coconut .coconut-card,
-  .game-coconut .coconut-way {
+  .game-coconut .coconut-way,
+  .game-coconut .coconut-touch {
     animation: none !important;
   }
 }

@@ -262,6 +262,9 @@ export const LITTLE_SOLO = 1.65 // Wider still for yourself, where a little one 
 // Measured with mixed players: the best one of 5 to 8 wins about twice an equal share, and it was four to six times.
 export const asNearOf = players => (players <= 4 ? 10 : 18)
 const HELP = 0.8 // how many golden ones come down close to whoever has the least, for yourself
+// Whoever sat out a wave counts for that help as if they had caught this part of what the others did in it, so they
+// aren't paid back all of it. They win 0.4 to 0.7 of an equal share then. At 0 it was all of one, and at 1 with two 0.16.
+const MISSED = 0.5
 const HELP_STEPS = 3 * STEPS // Help is for people who play: a thumb that hasn't moved its basket for this long gets none.
 const gapsOf = players => (players <= 2 ? 0.5 : 1) // Together, how many coconuts come down where no basket is, so somebody has to go there.
 const LATE = 5 * STEPS // Whoever hasn't touched their phone this long into the wave isn't expected in it any more.
@@ -331,6 +334,10 @@ export function world(state, { random }) {
     [places[i], places[j]] = [places[j], places[i]]
   }
   const level = state.levels[state.wave - 1]
+  // How many waves somebody touched their phone in, a part of one too, and what a player catches in a whole one.
+  const wavesOf = ({ id }) => state.stats[id]?.played ?? 0
+  const most = Math.max(...state.baskets.map(wavesOf))
+  const usual = sum(state.baskets.map(({ id }) => state.totals[id] ?? 0)) / (sum(state.baskets.map(wavesOf)) || 1)
   const half = halfOf(state.baskets.length, state.together)
   return {
     step: 0,
@@ -345,9 +352,9 @@ export function world(state, { random }) {
     stars: state.stars,
     endedAt: null,
     baskets: state.baskets.map(({ id, little }, i) => ({
-      id, little, half: Math.round(half * (!little ? 1 : state.together ? LITTLE : LITTLE_SOLO)),
+      id, little, missed: MISSED * (most - wavesOf({ id })) * usual, half: Math.round(half * (!little ? 1 : state.together ? LITTLE : LITTLE_SOLO)),
       x: Math.round(MIDDLE - REACH + (places[i] + 0.5) * REACH * 2 / state.baskets.length), dx: 0,
-      earlier: state.totals[id] ?? 0, held: false, movedAt: -HELP_STEPS, playing: false, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
+      earlier: state.totals[id] ?? 0, held: false, movedAt: -HELP_STEPS, playing: false, playedFor: 0, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
       caught: 0, golden: 0, saves: 0, reach: 0, rain: 0, quick: 0, close: 0, crabs: 0,
     })),
     things: [], // { kind, x, way, age }. way is 0 when falling, and otherwise the pixels a step of a bounce.
@@ -361,6 +368,7 @@ export function world(state, { random }) {
   }
 }
 
+const sum = list => list.reduce((all, n) => all + n, 0)
 const playLeft = world => WAIT_STEPS + PLAY_STEPS - world.step
 const inRain = world => playLeft(world) <= RAIN_STEPS
 const here = world => world.baskets.filter(basket => !basket.gone)
@@ -376,6 +384,7 @@ export function step(world, inputs, random) {
   for (const basket of world.baskets) slide(basket, inputs[basket.id], world.step)
   const left = playLeft(world)
   if (left < PLAY_STEPS) {
+    if (left >= 0) for (const basket of world.baskets) basket.playedFor += basket.playing ? 1 : 0
     if (left >= 0) world.asked += needOf(playing(world), world.level) / PLAY_STEPS
     if (left > 0) {
       dropCoconuts(world, random)
@@ -456,9 +465,10 @@ function emptyPlace(world, places, random) {
   return places.reduce((best, at) => (free(at) > free(best) ? at : best))
 }
 
-// For yourself, many golden ones come down close to whoever has the least so far.
+// For yourself, many golden ones come down close to whoever has the least so far. See MISSED.
 function helpfulPlace(world, places, random) {
-  const least = playing(world).filter(basket => isBusy(world, basket)).sort((a, b) => sofar(world, a) - sofar(world, b))[0]
+  const has = basket => sofar(world, basket) + basket.missed
+  const least = playing(world).filter(basket => isBusy(world, basket)).sort((a, b) => has(a) - has(b))[0]
   if (!least || random() > HELP) return places[0]
   return Math.round(Math.max(62, Math.min(WIDTH - 62, least.x + (random() - 0.5) * 120)))
 }
@@ -595,8 +605,8 @@ export function over(world) {
   return {
     needed: world.asked,
     stars: world.stars,
-    players: world.baskets.map(({ caught, golden, saves, reach, rain, quick, close, crabs, steps }) => ({
-      caught, golden, saves, reach: Math.round(reach / FOOT), rain, quick, close, crabs, feet: Math.round(steps / FOOT),
+    players: world.baskets.map(({ caught, golden, saves, reach, rain, quick, close, crabs, steps, playedFor }) => ({
+      caught, golden, saves, reach: Math.round(reach / FOOT), rain, quick, close, crabs, feet: Math.round(steps / FOOT), played: playedFor / PLAY_STEPS,
     })),
   }
 }

@@ -172,6 +172,34 @@
     c.stroke()
   }
 
+  function box(c, left, top, width, height, round, colour) {
+    c.beginPath()
+    c.moveTo(left + round, top)
+    c.arcTo(left + width, top, left + width, top + height, round)
+    c.arcTo(left + width, top + height, left, top + height, round)
+    c.arcTo(left, top + height, left, top, round)
+    c.arcTo(left, top, left + width, top, round)
+    c.closePath()
+    c.fillStyle = colour
+    c.fill()
+  }
+
+  // A phone and where to touch it, on a basket that nobody has moved yet in this wave. The phone shows it too.
+  function phoneToTouch(size) {
+    var canvas = newCanvas(68 * size, 40 * size)
+    var c = canvas.getContext('2d')
+    c.scale(size, size)
+    box(c, 21, 0, 26, 40, 6, INK)
+    box(c, 24, 4, 20, 32, 3, '#ffffff')
+    c.fillStyle = c.strokeStyle = '#c72646'
+    dot(c, 34, 22, 4)
+    c.lineWidth = 2
+    c.beginPath()
+    c.arc(34, 22, 8, 0, Math.PI * 2)
+    c.stroke()
+    return canvas
+  }
+
   // Where things are, by how long they've been falling. The same as heightOf in rules.mjs.
   var TOP = 96
   var RIM = 398
@@ -186,7 +214,7 @@
     return TOP + (RIM - TOP) * (0.55 * part + 0.45 * part * part)
   }
 
-  root.HafaCoconutArt = { PAINTS: PAINTS, drawBasket: drawBasket, heightOf: heightOf }
+  root.HafaCoconutArt = { PAINTS: PAINTS, drawBasket: drawBasket, phoneToTouch: phoneToTouch, heightOf: heightOf }
   if (!root.HafaGames) return // This is a phone.
 
   // --- The TV ---
@@ -250,7 +278,7 @@
     s.fillStyle = 'rgba(26,35,50,0.28)'
     oval(s, 40, 10, 38, 9)
     s.fill()
-    touchTag = phoneToTouch()
+    touchTag = phoneToTouch(1)
     files = {}
     for (var i = 0; i < FILES.length; i++) loadFile(FILES[i])
     makePictures()
@@ -455,21 +483,6 @@
       pops[text + i] = canvas
     }
     return pops[text + i]
-  }
-
-  // A phone and where to touch it, on a basket that nobody has moved yet in this wave.
-  function phoneToTouch() {
-    var canvas = newCanvas(68, 40)
-    var c = canvas.getContext('2d')
-    box(c, 21, 0, 26, 40, 6, INK)
-    box(c, 24, 4, 20, 32, 3, '#ffffff')
-    c.fillStyle = c.strokeStyle = '#c72646'
-    dot(c, 34, 22, 4)
-    c.lineWidth = 2
-    c.beginPath()
-    c.arc(34, 22, 8, 0, Math.PI * 2)
-    c.stroke()
-    return canvas
   }
 
   // With their animal and in their colour: another basket may stand in front of theirs.
@@ -939,18 +952,6 @@
     }
     cover.appendChild(row)
     playDemo(picture)
-  }
-
-  function box(c, left, top, width, height, round, colour) {
-    c.beginPath()
-    c.moveTo(left + round, top)
-    c.arcTo(left + width, top, left + width, top + height, round)
-    c.arcTo(left + width, top + height, left, top + height, round)
-    c.arcTo(left, top + height, left, top, round)
-    c.arcTo(left, top, left + width, top, round)
-    c.closePath()
-    c.fillStyle = colour
-    c.fill()
   }
 
   // Three coconuts, left, right, left, and a crab it steps away from. x goes from -1 to 1.

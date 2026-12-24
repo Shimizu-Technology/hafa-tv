@@ -3,9 +3,9 @@
 //
 // The pad stays from the first screen to the last, so a small child never has to let go between waves.
 
-import './screen.js' // For its basket only.
+import './screen.js' // For its pictures only.
 
-const { PAINTS, drawBasket } = window.HafaCoconutArt
+const { PAINTS, drawBasket, phoneToTouch } = window.HafaCoconutArt
 const HINT_MS = 2_500
 const SIZE = { width: 260, height: 190 } // of the picture. phone.css says how big it's shown.
 
@@ -29,9 +29,12 @@ function build() {
   basket.className = 'coconut-basket'
   basket.setAttribute('role', 'img')
   basket.setAttribute('aria-label', `Your basket: ${PAINTS[slot].name}`)
+  const touch = phoneToTouch(4)
+  touch.className = 'coconut-touch'
+  touch.setAttribute('aria-hidden', 'true')
   const me = el('div', 'coconut-me')
   // Which way it goes, for somebody who can't read yet. Gone while a thumb is on it.
-  me.append(el('span', 'coconut-way is-left'), basket, el('span', 'coconut-way is-right'))
+  me.append(el('span', 'coconut-way is-left'), basket, touch, el('span', 'coconut-way is-right'))
   const card = el('div', 'coconut-card')
   const big = el('p', 'coconut-big')
   const note = el('p', 'coconut-note')
@@ -75,7 +78,7 @@ function follow(pad) {
   const down = ev => {
     box = pad.getBoundingClientRect()
     clearTimeout(hint)
-    touched = true
+    touchedNow()
     move(ev)
     say()
   }
@@ -96,6 +99,20 @@ function follow(pad) {
 
 const held = () => parts.pad.classList.contains('is-held')
 const coconuts = n => (n === 1 ? 'coconut' : 'coconuts')
+
+// A page that is loaded again in the middle of a wave still knows, as the TV does. Only the last wave touched is kept.
+const TOUCHED = 'coconut-touched'
+const thisWave = () => `${view.you.id} ${view.stageNumber}`
+
+function touchedNow() {
+  touched = true
+  if (view.step !== 'play') return
+  try { sessionStorage.setItem(TOUCHED, thisWave()) } catch {}
+}
+
+function wasTouched() {
+  try { return sessionStorage.getItem(TOUCHED) === thisWave() } catch { return false }
+}
 
 function say() {
   if (!parts) return
@@ -136,6 +153,7 @@ export default {
   },
   update(next) {
     const before = view?.step
+    const isNew = view?.stageNumber !== next.stageNumber // A skipped wave goes straight to the next one.
     view = next
     if (!parts || slot !== view.slot) build()
     if (!face) {
@@ -143,7 +161,10 @@ export default {
       face.onload = () => { if (parts) drawMe() }
     }
     const { pad } = parts
-    if (before !== view.step && view.step === 'play') touched = held()
+    if (isNew && view.step === 'play') {
+      touched = wasTouched()
+      if (held()) touchedNow()
+    }
     pad.classList.remove('is-ready', 'is-play', 'is-tally', 'is-count', 'is-titles')
     pad.classList.add(`is-${view.step}`)
     fillCard()
