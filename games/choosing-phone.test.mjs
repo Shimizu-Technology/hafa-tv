@@ -365,3 +365,203 @@ test('Start stays in view with twelve games on every size, nothing sticks out, a
   assert.ok(Math.abs(top) < 20, `the wall begins at ${top}`)
   await everySize(crown, 'results, choosing', name => inView(START, name))
 })
+
+test('a light-mode phone stays dark on every page, keeps >= 4.5 contrast on join, lobby, results and removed, and no input falls back to light', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) {
+    t.skip('no Chrome here')
+    return
+  }
+  const server = await startFixtureServer({
+    moduleDirs: [writeTestGames(t)], extraPacks: [makeWordsPack()], random: mulberry32(11), restartDelayMs: null, howToMs: HOW_TO_MS,
+  })
+  t.after(() => server.close())
+
+  const openLightPhone = async url => {
+    const page = await browser.page({ width: 390, height: 844, mobile: true, url: 'about:blank' })
+    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
+    await page.send('Page.navigate', { url })
+    await page.until(`document.getElementById('app') && document.getElementById('app').dataset.screen !== 'loading'`)
+    return page
+  }
+
+  // Computes WCAG 2.1 contrast for every visible text node & input on screen, checking the lowest-contrast gradient stop.
+  const auditDarkAndContrast = async (page, label, { checkText = true } = {}) => {
+    const report = await page.run(`(() => {
+      const parseRgba = str => {
+        const m = String(str || '').match(/rgba?\\(\\s*(\\d+(?:\\.\\d+)?)\\s*,\\s*(\\d+(?:\\.\\d+)?)\\s*,\\s*(\\d+(?:\\.\\d+)?)(?:\\s*,\\s*(\\d+(?:\\.\\d+)?))?\\s*\\)/i)
+        if (!m) return null
+        return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])]
+      }
+      const parseAllRgba = str => {
+        const list = []
+        const re = /rgba?\\(\\s*(\\d+(?:\\.\\d+)?)\\s*,\\s*(\\d+(?:\\.\\d+)?)\\s*,\\s*(\\d+(?:\\.\\d+)?)(?:\\s*,\\s*(\\d+(?:\\.\\d+)?))?\\s*\\)/gi
+        let m
+        while ((m = re.exec(String(str || '')))) {
+          list.push([Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])])
+        }
+        return list
+      }
+      const blend = (top, bottom) => {
+        const a = top[3]
+        return [
+          top[0] * a + bottom[0] * (1 - a),
+          top[1] * a + bottom[1] * (1 - a),
+          top[2] * a + bottom[2] * (1 - a),
+          1,
+        ]
+      }
+      const lum = ([r, g, b]) => {
+        const f = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 }
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+      }
+      const ratio = (c1, c2) => {
+        const l1 = lum(c1), l2 = lum(c2)
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+      }
+      const bgCandidates = el => {
+        const chain = []
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) chain.unshift(cur)
+        let bgs = [[8, 19, 28, 1]]
+        for (const node of chain) {
+          const cs = getComputedStyle(node)
+          const op = Number(cs.opacity)
+          const bg = parseRgba(cs.backgroundColor)
+          const grad = cs.backgroundImage && cs.backgroundImage !== 'none' ? parseAllRgba(cs.backgroundImage) : []
+          if (bg && bg[3] > 0) {
+            const layer = [bg[0], bg[1], bg[2], bg[3] * op]
+            bgs = bgs.map(base => blend(layer, base))
+          }
+          if (grad.length > 0) {
+            const next = []
+            for (const base of bgs) {
+              for (const stop of grad) next.push(blend([stop[0], stop[1], stop[2], stop[3] * op], base))
+            }
+            // Keep lightest and darkest candidates to bound worst-case contrast without blowing up
+            next.sort((a, b) => lum(a) - lum(b))
+            bgs = next.length <= 2 ? next : [next[0], next[next.length - 1]]
+          }
+        }
+        return bgs
+      }
+      const effOpacity = el => {
+        let op = 1
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) op *= Number(getComputedStyle(cur).opacity)
+        return op
+      }
+
+      const appBg = parseRgba(getComputedStyle(document.body).backgroundColor)
+      const appGrad = parseAllRgba(getComputedStyle(document.getElementById('app')).backgroundImage)
+      const darkSurface = lum(appBg) < 0.08 && appGrad.every(c => lum(c) < 0.08)
+      const lightInputs = [...document.querySelectorAll('input, textarea, select')].filter(el => el.offsetParent).map(el => {
+        const bgs = bgCandidates(el)
+        return { tag: el.tagName, cls: el.className, maxLum: Math.max(...bgs.map(lum)) }
+      }).filter(x => x.maxLum >= 0.08)
+
+      const lowContrast = []
+      if (${checkText}) {
+        const seen = new Set()
+        const walk = document.createTreeWalker(document.getElementById('app'), NodeFilter.SHOW_TEXT)
+        let n
+        while ((n = walk.nextNode())) {
+          if (!n.nodeValue || !n.nodeValue.trim()) continue
+          const el = n.parentElement
+          if (!el || seen.has(el) || !el.offsetParent || el.closest('[hidden]') || el.closest('.sr-only')) continue
+          seen.add(el)
+          const cs = getComputedStyle(el)
+          if (cs.visibility === 'hidden') continue
+          const r = el.getBoundingClientRect()
+          if (r.width === 0 || r.height === 0) continue
+          const fgRaw = parseRgba(cs.color)
+          if (!fgRaw) continue
+          const op = effOpacity(el)
+          const bgs = bgCandidates(el)
+          let minRatio = Infinity
+          for (const bg of bgs) {
+            const fg = blend([fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * op], bg)
+            minRatio = Math.min(minRatio, ratio(fg, bg))
+          }
+          if (minRatio < 4.5) {
+            lowContrast.push({ text: n.nodeValue.trim().slice(0, 32), cls: el.className, ratio: Number(minRatio.toFixed(2)), color: cs.color })
+          }
+        }
+        for (const el of document.querySelectorAll('input, textarea, select')) {
+          if (!el.offsetParent) continue
+          const cs = getComputedStyle(el)
+          const fgRaw = parseRgba(cs.color)
+          if (!fgRaw) continue
+          const bgs = bgCandidates(el)
+          const minRatio = Math.min(...bgs.map(bg => ratio(blend(fgRaw, bg), bg)))
+          if (minRatio < 4.5) lowContrast.push({ text: el.value || el.placeholder || el.className, cls: el.className, ratio: Number(minRatio.toFixed(2)), color: cs.color })
+        }
+      }
+      const themeMetas = [...document.querySelectorAll('meta[name="theme-color"]')].map(m => ({ media: m.getAttribute('media'), content: m.getAttribute('content') }))
+      const csMeta = document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')
+      return {
+        darkSurface,
+        colorScheme: getComputedStyle(document.documentElement).colorScheme,
+        csMeta,
+        themeMetas,
+        lightInputs,
+        lowContrast,
+      }
+    })()`)
+    assert.equal(report.csMeta, 'dark', `${label}: color-scheme meta must be dark`)
+    assert.deepEqual(report.themeMetas, [{ media: null, content: '#08131c' }], `${label}: single dark theme-color meta`)
+    assert.equal(report.colorScheme, 'dark', `${label}: computed color-scheme must be dark`)
+    assert.equal(report.darkSurface, true, `${label}: background must stay dark in light mode`)
+    assert.deepEqual(report.lightInputs, [], `${label}: inputs must stay dark in light mode`)
+    assert.deepEqual(report.lowContrast, [], `${label}: all visible text must keep >= 4.5 contrast`)
+  }
+
+  // 1. Code-entry join screen in light mode (with code input focused)
+  const crown = await openLightPhone(`${server.guestUrl}/`)
+  await crown.until(onScreen('code-entry'))
+  await crown.run(`(() => { const i = document.querySelector('.code-input'); i.focus(); i.value = ${JSON.stringify(server.getCode())} })()`)
+  await auditDarkAndContrast(crown, 'join (code-entry)')
+
+  // 2. Avatar-pick join screen in light mode
+  await crown.send('Page.navigate', { url: `${server.guestUrl}/#${server.getCode()}` })
+  await crown.until(onScreen('avatar-pick'))
+  await auditDarkAndContrast(crown, 'join (avatar-pick)')
+  await crown.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+  await crown.until(onScreen('lobby'))
+
+  // Join a second light-mode phone (guest) + 1 bot so all games/results can run
+  const guest = await openLightPhone(`${server.guestUrl}/#${server.getCode()}`)
+  await guest.until(onScreen('avatar-pick'))
+  await guest.run(`document.querySelectorAll('.avatar-tile')[1].click()`)
+  await guest.until(onScreen('lobby'))
+  server.addBotPlayer({ name: 'Bot 1' })
+
+  // 3. Crown lobby (with settings & name editor open) and guest lobby
+  await crown.run(`${tile('splash')}.click()`)
+  await crown.until(isChosen('splash'))
+  await crown.run(`${DOCK_SETTINGS}.click()`)
+  await crown.until(`!document.querySelector('.disclosure-panel').hidden`)
+  await crown.run(`${disclosure('Add a name')}.click()`)
+  await crown.until(`document.querySelector('.name-input')?.offsetParent`)
+  await auditDarkAndContrast(crown, 'lobby (crown)')
+  await auditDarkAndContrast(guest, 'lobby (guest)')
+
+  // 4. How-to and in-game panel stay dark
+  await crown.run(`${START}.click()`)
+  await crown.until(onScreen('how-to'))
+  await auditDarkAndContrast(crown, 'how-to')
+  await crown.until(`document.querySelector('.howto-ok-btn')?.click() || !${onScreen('how-to')}`)
+  await crown.until(onScreen('panel'))
+  await auditDarkAndContrast(crown, 'playing (panel)', { checkText: false })
+
+  // 5. Results (crown and guest)
+  const room = () => server.getRoom().getState()
+  server.botDispatch({ tokenHash: room().players[1].tokenHash }, { type: 'act', stage: room().stageNumber, action: 'tap', fields: {} })
+  await crown.until(onScreen('results'))
+  await guest.until(onScreen('results'))
+  await auditDarkAndContrast(crown, 'results (crown)')
+  await auditDarkAndContrast(guest, 'results (guest)')
+
+  // 6. "You're out of this game." (removed page)
+  server.hub.dispatch({ type: 'operator-remove', targetPlayerId: room().players[1].id })
+  await guest.until(`${onScreen('removed')} && ${says("You're out of this game.")}`)
+  await auditDarkAndContrast(guest, 'removed page')
+})

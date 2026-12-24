@@ -1,6 +1,7 @@
 /* Hafa TV phone game client — mobile-native, kid-friendly, zero-scroll play. */
 
 :root {
+  color-scheme: dark;
   --bg-deep: #08131c;
   --bg-mid: #0e2434;
   --surface: rgba(18, 43, 62, 0.92);
@@ -91,16 +92,38 @@ button {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
-input {
+input,
+textarea,
+select {
+  color-scheme: dark;
   font: inherit;
   font-size: 1rem;
+  color: var(--ink);
+  background-color: rgba(8, 19, 28, 0.88);
+  caret-color: var(--accent);
   -webkit-user-select: text;
   user-select: text;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.78;
+}
+
+input:-webkit-autofill,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: #ffffff;
+  box-shadow: 0 0 0 1000px #0b1d2a inset;
 }
 
 /* Reconnecting top bar */
@@ -1580,12 +1603,16 @@ body.playing-locked .phone-root {
 }
 
 .phone-wall-tile.is-unavailable {
-  opacity: 0.62;
-  background: rgba(14, 28, 40, 0.78);
+  background: rgba(14, 28, 40, 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .phone-wall-tile.is-unavailable .phone-wall-icon-wrap {
-  opacity: 0.55;
+  opacity: 0.45;
+}
+
+.phone-wall-tile.is-unavailable .phone-wall-title {
+  color: var(--ink-muted);
 }
 
 .phone-wall-tile.is-pending {
@@ -2097,179 +2124,6 @@ body.playing-locked .phone-root {
   .start-dock .kids-hero-btn {
     min-height: 60px;
     padding: 4px 12px;
-  }
-}
-
-/* Light mode on phones (WCAG AA contrast across all controls) */
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg-deep: #eef5f3;
-    --bg-mid: #e1eeea;
-    --surface: #ffffff;
-    --surface-strong: #e8f2ef;
-    --card: #ffffff;
-    --ink: #102430;
-    --ink-muted: #395260;
-    --ink-dark: #102430;
-    --accent: #0d7a64;
-    --accent-strong: #095c4b;
-    --gold: #8c5a00;
-    --good: #1a7f3c;
-    --danger: #b82325;
-    --border: rgba(16, 36, 48, 0.18);
-  }
-
-  .app {
-    background: #eef5f3 radial-gradient(130% 80% at 80% -10%, #d4eee5 0%, #eef5f3 55%, #e5efec 100%);
-  }
-
-  .player-bar,
-  .center-card,
-  .disclosure-btn,
-  .little-switch,
-  .phone-wall-tile,
-  .avatar-tile,
-  .dialog-card {
-    box-shadow: 0 4px 16px rgba(16, 36, 48, 0.08);
-  }
-
-  .player-bar-name,
-  .screen-title,
-  .disclosure-btn,
-  .chip-btn,
-  .btn-secondary,
-  .drawer-prompt-label,
-  .clear-btn,
-  .countdown-big,
-  .game-option-btn {
-    color: var(--ink);
-  }
-
-  .chip-btn,
-  .btn-secondary,
-  .clear-btn,
-  .manage-row,
-  .mini-standing-row,
-  .setting-row-card,
-  .guest-chosen-box,
-  .little-pill-switch,
-  .dock-settings-btn {
-    background: #e6f0ed;
-    border-color: rgba(16, 36, 48, 0.2);
-  }
-
-  .dock-settings-btn {
-    color: var(--ink);
-    box-shadow: 0 4px 14px rgba(16, 36, 48, 0.14);
-  }
-
-  .dock-settings-btn[aria-expanded="true"] {
-    background: #dff5ee;
-    border-color: #0d7a64;
-    color: #095c4b;
-  }
-
-  .disclosure-panel {
-    background: #f5faf8;
-    border-color: rgba(16, 36, 48, 0.16);
-  }
-
-  .btn-primary {
-    background: #0d7a64;
-    color: #ffffff;
-  }
-
-  .kids-hero-btn {
-    background: linear-gradient(160deg, #0f8a71 0%, #0a6855 100%);
-    color: #ffffff;
-    border-color: #084d3f;
-  }
-
-  .kids-hero-label {
-    color: #ffffff;
-  }
-
-  .kids-hero-play {
-    background: #ffffff;
-    color: #0a6855;
-  }
-
-  .phone-wall-tile.is-chosen,
-  .little-switch.is-on,
-  .little-pill-switch.is-on {
-    background: #dff5ee;
-    border-color: #0d7a64;
-  }
-
-  .phone-wall-tile.is-unavailable {
-    background: #e9eff0;
-    opacity: 0.72;
-  }
-
-  .phone-wall-badge {
-    background: #0d7a64;
-    color: #ffffff;
-  }
-
-  .switch-track {
-    background: rgba(16, 36, 48, 0.22);
-    border-color: rgba(16, 36, 48, 0.28);
-  }
-
-  .little-switch.is-on .switch-thumb,
-  .little-pill-switch.is-on .switch-track-sm .switch-thumb {
-    background: #ffffff;
-  }
-
-  .setting-seg-btn.is-on {
-    background: #0d7a64;
-    border-color: #0d7a64;
-    color: #ffffff;
-  }
-
-  .code-input,
-  .name-input {
-    background: #ffffff;
-    color: #102430;
-    border-color: #0d7a64;
-  }
-
-  .alert-pill {
-    background: #fff6dc;
-    border-color: #c28500;
-    color: #543700;
-  }
-
-  .alert-pill.is-error,
-  .btn-danger {
-    background: #fdecec;
-    border-color: #b82325;
-    color: #7d1315;
-  }
-
-  .start-status.is-error {
-    color: #9e1a1c;
-  }
-
-  .results-own-pill,
-  .mini-standing-row.is-me {
-    background: #dff5ee;
-    border-color: #0d7a64;
-  }
-
-  .results-winner-callout {
-    background: #fff6db;
-    border-color: #b87a00;
-  }
-
-  .reconnect-bar {
-    background: #ffffff;
-    color: #543700;
-  }
-
-  .dialog-card {
-    background: #ffffff;
-    border-color: #0d7a64;
   }
 }
 
