@@ -808,6 +808,8 @@ test('panel files satisfy phone module, ES5 TV, textContent-only, full-frame con
       assert.match(css, /\.photo-tv-img\s*\{[^}]*width\s*:\s*100%[^}]*height\s*:\s*100%[^}]*object-fit\s*:\s*contain/s,
         'TV photo img must fill frame at 100% with object-fit: contain (never tiny stamp)')
       assert.doesNotMatch(css, /object-fit\s*:\s*cover/, 'TV photo frame must not use cover')
+      assert.doesNotMatch(css, /\.photo-tv-(?:polaroid|frame|side)[^{]*\{[^}]*(?:^|[;{\s])(?:max-)?width\s*:\s*[\d.]+vw/s,
+        'TV columns must size by % of their own box, never vw')
     }
   }
 })

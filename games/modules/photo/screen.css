@@ -1,10 +1,13 @@
 /* TV styles for Photo Reveal (`photo`).
- * Old-browser-safe: vw/vh sizes, text >= 1.25vw, no gap, no inset, no position: fixed, no grid.
+ * Old-browser-safe: % layout widths inside own box (fits with or without join QR panel),
+ * text >= 1.25vw, no gap, no inset, no position: fixed, no grid.
  * Every selector starts with .game-photo.
  */
 
 .game-photo {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -13,6 +16,8 @@
 /* Playing & reveal layout */
 .game-photo .photo-tv-play {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -21,6 +26,8 @@
 
 .game-photo .photo-tv-main {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   display: flex;
   align-items: center;
@@ -30,39 +37,39 @@
 
 .game-photo .photo-tv-polaroid {
   flex: 0 0 auto;
+  width: 63%;
+  height: 100%;
+  max-height: 62vh;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 1.4vh 1.2vw 1.8vh 1.2vw;
+  padding: 1.4vh 1.8% 1.8vh 1.8%;
   border-radius: 1.8vw;
   background: #fffdf8;
   color: #1a2332;
   border: 0.28vw solid rgba(255, 255, 255, 0.85);
   box-shadow: 0 2vh 4.5vh rgba(0, 0, 0, 0.45);
-  margin-right: 2.6vw;
+  margin-right: 3%;
 }
 
 .game-photo .photo-tv-polaroid.is-reveal {
+  width: 58%;
   border-color: #9ff3dc;
 }
 
 .game-photo .photo-tv-polaroid.is-compact {
-  margin-right: 2vw;
+  width: 50%;
+  margin-right: 2.5%;
 }
 
-.game-photo .photo-tv-polaroid.is-compact .photo-tv-frame {
-  width: 42vw;
-  height: 50vh;
-}
-
-.game-photo .photo-tv-polaroid.is-compact .photo-tv-answer {
-  max-width: 42vw;
-}
-
-/* Generous 16:10 frame where blurred small files (12..96 px) stretch to fill uncropped. */
+/* Generous frame filling its polaroid uncropped (12..96 px files stretch to fill). */
 .game-photo .photo-tv-frame {
-  width: 46vw;
-  height: 52vh;
+  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   border-radius: 1vw;
   overflow: hidden;
   background: #0d2233 radial-gradient(circle at 50% 45%, #193a54 0%, #0b1d2a 100%);
@@ -80,18 +87,23 @@
 }
 
 .game-photo .photo-tv-caption {
+  flex: 0 0 auto;
   margin: 1.4vh 0 0 0;
-  max-width: 46vw;
-  font-size: 1.6vw;
+  width: 100%;
+  max-width: 100%;
+  font-size: 1.55vw;
   font-weight: 800;
   text-align: center;
   color: #1a2332;
+  overflow-wrap: anywhere;
 }
 
 .game-photo .photo-tv-answer {
+  flex: 0 0 auto;
   margin: 1.2vh 0 0 0;
-  max-width: 46vw;
-  font-size: 2.4vw;
+  width: 100%;
+  max-width: 100%;
+  font-size: 2.3vw;
   font-weight: 900;
   line-height: 1.15;
   text-align: center;
@@ -101,18 +113,20 @@
 
 /* Side panel: clarity ladder during play, winners during reveal */
 .game-photo .photo-tv-side {
-  width: 24vw;
+  width: 32%;
+  max-height: 100%;
+  min-width: 0;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
 }
 
 .game-photo .photo-tv-side.is-reveal {
-  width: 30vw;
+  width: 38%;
 }
 
 .game-photo .photo-tv-side.is-reveal.is-compact {
-  width: 38vw;
+  width: 47%;
 }
 
 .game-photo .photo-tv-now-box {
@@ -172,7 +186,7 @@
   background: #ffd13b;
   border-color: #fff6e5;
   color: #1a2332;
-  transform: scale(1.04);
+  transform: scale(1.02);
 }
 
 .game-photo .photo-tv-rung.is-now.is-last {
@@ -205,13 +219,14 @@
 .game-photo .photo-tv-winners {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-width: 0;
 }
 
 .game-photo .photo-tv-winners.is-compact {
   flex-direction: row;
   flex-wrap: wrap;
-  margin-left: -0.4vw;
-  margin-right: -0.4vw;
+  justify-content: space-between;
 }
 
 .game-photo .photo-tv-nobody {
@@ -228,6 +243,9 @@
 .game-photo .photo-tv-winner {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 0.9vh 1.2vw;
   margin-bottom: 0.8vh;
   border-radius: 1vw;
@@ -237,9 +255,9 @@
 }
 
 .game-photo .photo-tv-winner.is-compact {
-  width: 46%;
-  margin: 0 0.4vw 0.9vh 0.4vw;
-  padding: 0.85vh 0.75vw;
+  width: 48.8%;
+  margin: 0 0 0.9vh 0;
+  padding: 0.85vh 0.7vw;
 }
 
 .game-photo .photo-tv-winner.is-fastest {
@@ -301,6 +319,8 @@
 
 .game-photo .photo-tv-strip {
   flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
   margin-top: 1vh;
 }
 
