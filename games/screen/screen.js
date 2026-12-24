@@ -29,6 +29,8 @@
     'avatar-12': 'Whale'
   }
 
+  var PANEL_AGAIN_MS = 2000
+
   // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads, and a live
   // game's has scene, frame and draw as well (live/tv.js).
   var gamePanels = {}
@@ -384,20 +386,31 @@
       if (!loadingPanels[id]) {
         loadingPanels[id] = new Promise(function (resolve, reject) {
           var css = document.createElement('link')
+          var script = document.createElement('script')
+          var waiting = 2
+          var failed = false
+          // Once, whichever file it was: both go, and the next try asks for both again.
+          function fail(why) {
+            if (failed) return
+            failed = true
+            loadingPanels[id] = null
+            document.head.removeChild(css)
+            document.head.removeChild(script)
+            reject(new Error(why))
+          }
+          function loaded() {
+            if (--waiting > 0 || failed) return
+            if (gamePanels[id]) resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
+            else fail('screen.js did not add ' + id)
+          }
           css.rel = 'stylesheet'
           css.href = '/games/' + id + '/screen.css'
-          document.head.appendChild(css)
-          var script = document.createElement('script')
+          css.onload = loaded
+          css.onerror = function () { fail('screen.css did not load') }
           script.src = '/games/' + id + '/screen.js'
-          script.onload = function () {
-            if (gamePanels[id]) resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
-            else reject(new Error('screen.js did not add ' + id))
-          }
-          script.onerror = function () {
-            loadingPanels[id] = null
-            css.parentNode.removeChild(css)
-            reject(new Error('screen.js did not load'))
-          }
+          script.onload = loaded
+          script.onerror = function () { fail('screen.js did not load') }
+          document.head.appendChild(css)
           document.head.appendChild(script)
         })
       }
@@ -406,6 +419,10 @@
 
     var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
       load: loadPanel,
+      // Without a reload: a new page couldn't sign in again.
+      again: function () {
+        return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })
+      },
       makeCtx: function (id) {
         return {
           el: el,
@@ -419,6 +436,7 @@
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
+          reducedMotion: Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches),
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
             var done = (marks && marks.done) || []
@@ -600,7 +618,7 @@
 
         card.appendChild(makeArtImg(p.avatar, 'strip-avatar', avatarLabel(p.avatar)))
         card.appendChild(el('div', 'strip-name', playerDisplayName(p)))
-        card.appendChild(el('div', 'strip-score', String(p.score || 0)))
+        if (p.score !== null) card.appendChild(el('div', 'strip-score', String(p.score || 0)))
         if (p.away) {
           card.appendChild(el('div', 'strip-away', 'Away'))
         }
@@ -947,8 +965,10 @@
       var full = isRoomFull(view)
       var layout = el('div', full ? 'results-layout is-full' : 'results-layout')
 
+      // A game without points sends null for every score, and nobody has a place.
+      var hasPoints = !(view.standings || []).some(function (entry) { return entry.score === null })
       var main = el('section', 'results-main')
-      main.setAttribute('aria-label', 'Final scores')
+      main.setAttribute('aria-label', hasPoints ? 'Final scores' : 'Results')
       main.appendChild(el('h1', 'results-heading', 'Results'))
       if (full) {
         main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
@@ -985,7 +1005,7 @@
           if (compact) cls += ' is-compact'
           var row = el('div', cls)
 
-          row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
+          if (hasPoints) row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
           row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
           if (entry.isHost) {
             var cr = el('span', 'standing-crown')
@@ -993,7 +1013,8 @@
             row.appendChild(cr)
           }
           row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-          row.appendChild(el('div', 'standing-score', entry.note || String(entry.score || 0)))
+          if (entry.note) row.appendChild(el('div', 'standing-note', entry.note))
+          if (hasPoints) row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
           list.appendChild(row)
         }
       }

@@ -27,7 +27,7 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 
 ### The control socket, version 2
 
-`GET /state` and every write give the same answer: `{ v: 2, room, chosen, options, games }`. `room` is `null` or `{ id, status, game, stage, needed, canSkip, turnPlayerId, players }`, `options` are the chosen game's rows (`{ key, label, value, values: [{ value, label }] }`), and `games` lists every game with `ok` and `why` (`players`, `photos` or `words`).
+`GET /state` and every write give the same answer: `{ v: 2, room, chosen, options, games }`. `room` is `null` or `{ id, status, game, stage, needed, canSkip, turnPlayerId, players }`, each player is `{ id, avatar, name, score, place, isHost, connected, away }`, `options` are the chosen game's rows (`{ key, label, value, values: [{ value, label }] }`), and `games` lists every game with `ok` and `why` (`players`, `photos` or `words`). In the results `players` come in the order of their places, and `place` is the number the TV and phones show. It's `null` at any other time, for someone who joined after the game, and for someone the game ranks nowhere.
 
 | Write | Exactly these fields |
 |---|---|

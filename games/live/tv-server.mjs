@@ -31,7 +31,7 @@ function makeTls(dir) {
   chmodSync(dir, 0o750)
 }
 
-export async function until(check, what, timeoutMs = 10_000) {
+export async function until(check, what, timeoutMs = 30_000) { // Only against hanging.
   for (const end = Date.now() + timeoutMs; Date.now() < end; await delay(15)) if (check()) return
   throw new Error(`Waited for ${what}`)
 }
@@ -58,7 +58,7 @@ export function call(origin, path, { method = 'POST', body, headers = {}, agent 
   })
 }
 
-export async function startTvServer({ report = () => {} } = {}) {
+export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_DIR] } = {}) {
   const top = mkdtempSync(join(tmpdir(), 'hl-'))
   makeTls(join(top, 'tls'))
   mkdirSync(join(top, 's'), { mode: 0o750 })
@@ -76,7 +76,7 @@ export async function startTvServer({ report = () => {} } = {}) {
   const games = await startGames({
     screen: 'tv', name: HOST, interface: process.platform === 'darwin' ? 'lo0' : 'lo', tlsDirectory: join(top, 'tls'),
     tlsUid: process.geteuid(), tlsGid: process.getegid(), socketPath, guestPort: 0, screenPort: 0,
-  }, { allowedPeer: peer => peer === '127.0.0.1', moduleDirs: [SAMPLES_DIR], socketReconnectMs: 25, watchIntervalMs: 0, report })
+  }, { allowedPeer: peer => peer === '127.0.0.1', moduleDirs, socketReconnectMs: 25, watchIntervalMs: 0, report })
   await until(() => daemon, 'the daemon')
   const tell = message => daemon.write(`${JSON.stringify({ attempt: ATTEMPT, ...message })}\n`)
   tell({ type: 'open', tv: '127.0.0.1' })

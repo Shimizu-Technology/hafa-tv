@@ -53,7 +53,9 @@ const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  check(hasKeys(manifest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}`)
+  const { points = true, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}, and points if it has none`)
+  check(typeof points === 'boolean', 'points must be true or false')
   const { id, title, group, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
   check(typeof id === 'string' && ID_RE.test(id) && id === folder, 'id must be the folder name, in small letters')
@@ -154,7 +156,13 @@ export async function loadModules(folders = [MODULES_DIR]) {
   const modules = []
   const rejected = []
   for (const folder of folders) {
-    for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    let entries = []
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch (error) {
+      rejected.push({ id: 'every-game', code: 'no-folder', reason: `the games folder can't be read (${error.code})` })
+    }
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       if (entry.isFile()) continue // README.md
       const id = ID_RE.test(entry.name) ? entry.name : 'unnamed'
       try {
