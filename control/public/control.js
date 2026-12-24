@@ -1,6 +1,7 @@
 import { albumsScreen } from './albums.js'
+import { gamePhotosPanel } from './game-photos.js'
 import { accessChange, accessChooser, accessSummary, personScreen, roleName, switchLabel } from './people.js'
-import { daysLeftText, photoChanges, photoDownload, photoIcon, photoImagePath, photoOrigin } from './photo-changes.js'
+import { daysLeftText, leavesGamesText, photoChanges, photoDownload, photoIcon, photoImagePath, photoOrigin } from './photo-changes.js'
 import { photoSelection } from './photo-select.js'
 import { qrSvg } from './qr.js'
 import { reviewScreen } from './review.js'
@@ -156,7 +157,7 @@ async function ask(path, options) {
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
   }
-  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
+  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
   return value
 }
 
@@ -1054,13 +1055,20 @@ function photos() {
     }
   })
   if (can(viewer, 'photos')) mountReviewPanel(view)
+  view.games = gamePhotosPanel({
+    node, box, button, api, notify, openModal, closeModal, setDialogBusy,
+    photos: () => allPhotos(view.data),
+    find: id => findPhoto(view, id),
+    refresh: () => refreshPhotos(view, 'change'),
+    onAccessLost: () => reloadPhotoAccess()
+  })
   photosView = view
   collection.hidden = full.hidden = true
   const header = node('div', '', 'heading photo-header')
   const actions = node('div', '', 'actions')
-  actions.append(refreshButton, view.uploads.add)
+  actions.append(refreshButton, view.uploads.add, view.games.start)
   header.append(heading, actions)
-  main.replaceChildren(...[header, ...away.cards(), view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel?.wrapper, collection, full, view.selection.bar, feedback].filter(Boolean))
+  main.replaceChildren(...[header, ...away.cards(), view.games.warning, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel?.wrapper, collection, full, view.selection.bar, feedback].filter(Boolean))
   enterScreen(heading)
   void refreshPhotos(view)
   poll = setInterval(() => {
@@ -1217,7 +1225,7 @@ function followPhotoAccess(view) {
       photoMessage(view, '')
       // Take what only an editor may see off the page now, before the next list arrives.
       if (view.data) view.data = {
-        shown: view.data.shown.map(({ albums, plays, addedBy, fromLibrary, sentAgain, ...photo }) => photo)
+        shown: view.data.shown.map(({ albums, plays, addedBy, fromLibrary, sentAgain, game, takenYear, ...photo }) => photo)
       }
     }
     renderPhotos(view)
@@ -1415,7 +1423,10 @@ function updatePhotos(view, results) {
     if (!view.data[result.state]) continue
     const updated = { ...current, ...result, inRotation: result.state === 'shown' && !current.fileMissing, onTV: false }
     if (!result.sentAgain) delete updated.sentAgain
-    if (result.state === 'deleted') updated.daysLeft ??= 30
+    if (result.state === 'deleted') {
+      updated.daysLeft ??= 30
+      delete updated.game // Deleting ends its place in the games, also if it's restored.
+    }
     else delete updated.daysLeft
     arriving.set(result.state, [...(arriving.get(result.state) ?? []), updated])
   }
@@ -1520,6 +1531,7 @@ function confirmPhotoDelete(view, photo, opener, allowEmpty = view.many.leavesNo
   const actions = node('div', '', 'actions')
   const lines = ['It leaves the TV and albums now, and stays in Recently deleted for 30 days. Until then you can restore it.']
   if (photo.fromLibrary) lines.push('This only removes it from Hafa TV. It stays in your photo library.')
+  if (photo.game) lines.push(leavesGamesText([photo]))
   if (allowEmpty) lines.push('No other photo is playing, so the TV will show the plain background.')
   const content = box(heading, ...lines.map(line => node('p', line)), actions)
   const confirm = button('Delete photo', () => void changePhoto(view, photo, 'delete', { content, confirm, allowEmpty, opener }), 'danger')
@@ -1794,6 +1806,7 @@ function renderPhotos(view, navigate = false) {
     activeTab.scrollIntoView?.({ inline: 'center', block: 'nearest' })
   }
   view.uploads.show(!photo)
+  view.games.renderStart(view.data.gamesBehind)
 
   view.tools.hidden = !!photo || !photos.length || ['immich', 'waiting', 'skipped'].includes(view.filter)
   view.orderField.hidden = view.filter === 'deleted'
@@ -1826,7 +1839,8 @@ function renderPhotos(view, navigate = false) {
       view.fullAlbums = node('section', '', 'panel stack photo-full-albums')
       view.fullAlbumsList = null
       view.fullAlbumsRows = null
-      view.full.replaceChildren(bar, view.fullImage, view.fullTools, view.fullStatus, view.fullOrigin, view.fullAlbums)
+      view.fullGames = node('section', '', 'panel stack photo-full-albums')
+      view.full.replaceChildren(bar, view.fullImage, view.fullTools, view.fullStatus, view.fullOrigin, view.fullAlbums, view.fullGames)
       if (navigate || view.position !== null) {
         window.scrollTo(0, 0)
         view.back.focus()
@@ -1848,6 +1862,7 @@ function renderPhotos(view, navigate = false) {
     renderPhotoActions(view, view.fullActions, photo, description, true)
     renderPhotoFullTools(view, photo)
     renderPhotoFullAlbums(view, photo)
+    view.games.render(view.fullGames, photo)
   } else {
     view.full.replaceChildren()
     view.fullAlbums = null
