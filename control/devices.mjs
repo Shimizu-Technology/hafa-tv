@@ -16,10 +16,19 @@ export class ControlError extends Error {
 
 function requireName(value) {
   const name = typeof value === 'string' ? value.trim() : ''
-  if (!/[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u.test(name) || name.length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
+  if (!name.isWellFormed() || !/[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u.test(name) || name.length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
     throw new ControlError(400, 'invalid-name')
   }
   return name
+}
+
+function optionalName(value) {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new ControlError(400, 'invalid-name')
+  if (/[\p{Cc}\p{Bidi_Control}]/u.test(value)) throw new ControlError(400, 'invalid-name')
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  return requireName(trimmed)
 }
 
 export function deviceStore(db, now, nextCode = randomInt) {
@@ -37,7 +46,8 @@ export function deviceStore(db, now, nextCode = randomInt) {
       purpose TEXT NOT NULL CHECK (purpose IN ('normal', 'first-owner', 'replace-owner')),
       target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
       created INTEGER NOT NULL, expires INTEGER NOT NULL,
-      state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled'))
+      state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled')),
+      name TEXT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS joins (
       id TEXT PRIMARY KEY, invite TEXT NOT NULL REFERENCES invites(id),
@@ -53,6 +63,10 @@ export function deviceStore(db, now, nextCode = randomInt) {
       device TEXT REFERENCES devices(id), photo TEXT, created INTEGER NOT NULL
     ) STRICT;
   `)
+
+  if (!db.prepare('PRAGMA table_info(invites)').all().some(col => col.name === 'name')) {
+    db.exec('ALTER TABLE invites ADD COLUMN name TEXT')
+  }
 
   const byToken = db.prepare('SELECT id, name, role, state, last_seen FROM devices WHERE token_hash = ?')
   const activeById = db.prepare("SELECT id, role FROM devices WHERE id = ? AND state = 'active'")
@@ -118,16 +132,16 @@ export function deviceStore(db, now, nextCode = randomInt) {
     }
   }
 
-  function createInvite(role, purpose, inviter = null, target = null) {
+  function createInvite(role, purpose, inviter = null, target = null, name = null) {
     if (!isRole(role)) throw new ControlError(400, 'invalid-role')
     const secret = token()
     const id = randomUUID()
     const created = now()
     db.prepare(`
-      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')
-    `).run(id, hash(secret), role, purpose, target, inviter, created, created + day)
-    return { id, secret, expires: created + day }
+      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state, name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+    `).run(id, hash(secret), role, purpose, target, inviter, created, created + day, name)
+    return { id, secret, expires: created + day, name }
   }
 
   function remove(id, actor) {
@@ -171,6 +185,12 @@ export function deviceStore(db, now, nextCode = randomInt) {
   return {
     identity,
     joinInviteState: secret => inviteState(lookupInvite(secret)),
+    invitePreview(secret) {
+      const invite = lookupInvite(secret)
+      const state = inviteState(invite)
+      if (state !== 'open') return { state, name: null }
+      return { state: 'open', name: invite.name ?? null }
+    },
     devices,
     touch(id) {
       const time = now()
@@ -179,7 +199,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
     overview() {
       const time = now()
       const invites = db.prepare(`
-        SELECT invites.id, invites.role, invites.expires FROM invites
+        SELECT invites.id, invites.role, invites.expires, invites.name FROM invites
         JOIN devices ON devices.id = invites.inviter
         WHERE invites.purpose = 'normal' AND invites.state = 'open'
           AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
@@ -228,8 +248,8 @@ export function deviceStore(db, now, nextCode = randomInt) {
         .run(randomUUID(), invite.id, tokenHash, name, code, now())
       return { state: 'waiting', code }
     },
-    createInvite(role, actor) {
-      return createInvite(role, 'normal', actor)
+    createInvite(role, actor, rawName) {
+      return createInvite(role, 'normal', actor, null, optionalName(rawName))
     },
     cancelInvite(id) {
       const invite = byInviteId.get(id)

@@ -29,17 +29,25 @@ const photoId = bytes => sha(bytes).slice(0, 32)
 // The installer's shell loads these as functions, which saves starting thousands
 // of processes. The files in fakes/ call the same code for `find -exec` and `env`.
 const functions = port => `
+# A signal can interrupt the connection before anything is sent, so try again.
+fake_connect() {
+  local tries=0
+  until exec 3<>/dev/tcp/127.0.0.1/${port}; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || exit 99
+  done 2>/dev/null
+}
 fake() { # NAME PATH ARGUMENTS...
   local code stream real text status=0 name=$1 path=$2
   shift 2
-  exec 3<>/dev/tcp/127.0.0.1/${port} || exit 99
+  fake_connect
   printf '%s\\0' $(($# + 4)) before "\${FAKE_USER:-root}" "$name" "$path" "$@" >&3
   read -r code stream real <&3 || :
   IFS= read -r -d '' text <&3 || :
   exec 3>&-
   if [ -n "$real" ]; then
     "$real" "$@" || status=$?
-    exec 3<>/dev/tcp/127.0.0.1/${port} || exit 99
+    fake_connect
     printf '%s\\0' $(($# + 4)) after "\${FAKE_USER:-root}" "$name" "$path" "$@" >&3
     read -r code <&3 || :
     exec 3>&-
