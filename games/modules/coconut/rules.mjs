@@ -154,7 +154,7 @@ const STAR_WORDS = [
 ]
 
 // One line that says how it ended. `earlier` is how things stood before the last wave.
-function momentOf({ together, load, stars, totals, earlier, levels }, seats) {
+function momentOf({ together, load, stars, totals, earlier, levels }, seats, early = false) {
   const here = seats.map(({ id }) => id).filter(id => id in totals)
   if (here.length === 0 || load === 0) return null
   if (together) return { text: STAR_WORDS[stars], ids: here }
@@ -164,16 +164,23 @@ function momentOf({ together, load, stars, totals, earlier, levels }, seats) {
   const winners = here.filter(id => totals[id] === most)
   if (here.length === 1) return { text: `${some(most, 'coconut', 'coconuts')} caught!`, ids: here }
   if (winners.length > 1) return { text: 'They caught just as many!', ids: winners }
-  if (levels.length > 1 && (earlier[winners[0]] ?? 0) < top(earlier)) return { text: 'Came from behind in the last wave!', ids: winners }
+  if (!early && levels.length > 1 && (earlier[winners[0]] ?? 0) < top(earlier)) return { text: 'Came from behind in the last wave!', ids: winners }
   const lead = most - Math.max(...here.filter(id => id !== winners[0]).map(id => totals[id]))
   if (lead <= 3) return { text: `Won by just ${some(lead, 'coconut', 'coconuts')}!`, ids: winners }
   return { text: 'Caught the most coconuts', ids: winners }
 }
 
 // Together nobody is ranked: everyone is in the order they sat down, with their title.
-export function finished({ step, together, moment, titles }) {
-  if (step !== 'over') return null
-  return together ? { moment, standings: titles.map(({ id, title }) => ({ id, place: null, note: title })) } : { moment }
+const ending = (together, moment, titles) =>
+  (together ? { moment, standings: titles.map(({ id, title }) => ({ id, place: null, note: title })) } : { moment })
+
+// `early`: everybody has left or put their phone away. Whoever comes back finds how it ended up to there, if the points
+// of a wave have been given.
+export function finished(state, { seats, early }) {
+  if (state.step === 'over') return ending(state.together, state.moment, state.titles)
+  if (!early) return null
+  const moment = momentOf(state, seats, true)
+  return moment && ending(state.together, moment, giveTitles(state.stats, seats))
 }
 
 // --- What the screens get ---

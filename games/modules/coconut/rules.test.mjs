@@ -445,6 +445,61 @@ test('nobody touches anything: the game still ends kindly', async () => {
   }
 })
 
+// One player is enough for this game, so it only ends early when nobody is left or every phone is away for long.
+test('two players, one leaves for good and the other phone stays away: a kind ending with what there is so far', async () => {
+  for (const play of ['together', 'solo']) {
+    for (const wave of [1, 2, 3]) {
+      const t = await table({ players: 2, options: { play } })
+      let points = {}
+      for (let n = 1; n < wave; n++) {
+        t.waitForDeadline()
+        playLiveRound(t, wander(n))
+        t.waitForDeadline()
+        points = t.scores()
+      }
+      t.waitForDeadline()
+      assert.equal(t.tv().pill, wave === 3 ? 'Last wave!' : `Wave ${wave} of 3`)
+      const outcome = playLiveRound(t, wander(9), { onStep(tick) {
+        if (tick === 300) t.leave('p2')
+        if (tick === 600) t.lock('p1')
+        if (tick === 700) while (t.view().stage !== 'results') t.wait(5_000)
+      } })
+      assert.equal(outcome, null, 'the wave is cut short, and gives nothing')
+      const { standings, moment } = t.view()
+      assert.deepEqual(standings.map(({ id, score }) => [id, score]), [['p1', points.p1 ?? 0]])
+      if (wave === 1) {
+        assert.equal(moment, null)
+        continue
+      }
+      assert.deepEqual(moment.ids, ['p1'])
+      if (play === 'solo') assert.equal(moment.text, `${points.p1} coconuts caught!`)
+      else assert.deepEqual([standings[0].place, typeof standings[0].note], [null, 'string'])
+    }
+  }
+})
+
+test('every phone is away while a wave is counted: only points that were given count, and nobody is ranked together', async () => {
+  for (const play of ['together', 'solo']) {
+    for (const wave of [1, 2]) {
+      const t = await table({ players: 3, options: { play } })
+      for (let n = 1; n <= wave; n++) {
+        t.waitForDeadline()
+        playLiveRound(t, wander(n))
+        if (n < wave) t.waitForDeadline()
+      }
+      assert.equal(t.tv().step, 'tally')
+      const { state } = t.room.getState().game
+      const seats = seatsOf([{ id: 'p1' }, { id: 'p3' }])
+      const end = finished(state, { seats, early: true })
+      assert.equal(finished(state, { seats, early: false }), null)
+      if (wave === 1) assert.equal(end, null)
+      else if (play === 'together') assert.deepEqual(end.standings.map(({ id, place }) => [id, place]), [['p1', null], ['p3', null]])
+      else assert.ok(end.moment.ids.every(id => ['p1', 'p3'].includes(id)) && !end.moment.text.includes('last wave'))
+      assert.equal(finished(state, { seats: [], early: true }), null, 'and with nobody there it says nothing')
+    }
+  }
+})
+
 test('the last line says how it ended', () => {
   const players = [{ id: 'a' }, { id: 'b' }]
   const seats = seatsOf(players)
@@ -457,7 +512,7 @@ test('the last line says how it ended', () => {
       state = advance(state, { seats, now: 0 }).state
       state = advance(state, { seats, now: 0 }).state
     }
-    return finished(state).moment
+    return finished(state, { seats, early: false }).moment
   }
   assert.deepEqual(end('solo', [[30, 20], [30, 20], [10, 60]]), { text: 'Came from behind in the last wave!', ids: ['b'] })
   assert.deepEqual(end('solo', [[30, 20], [20, 30], [40, 40]]), { text: 'They caught just as many!', ids: ['a', 'b'] })
