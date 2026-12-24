@@ -1,1 +1,56 @@
-# Games
+# Writing a game
+
+A game is one folder, `games/modules/<id>/`, and nothing outside it. The room does the seats, the crown, scores, Skip, leaving, coming back and the results. You write the rules and two panels.
+
+**Start by copying `games/samples/sample-secret/`**, a whole game in about 400 lines. The exact contract is the comment at the top of `games/module-game.mjs`.
+
+| File | What it is |
+|---|---|
+| `game.json` | Title, group, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading |
+| `rules.mjs` | The rules: pure functions, no clock, no files |
+| `phone.js`, `phone.css` | The panel on each phone |
+| `screen.js`, `screen.css` | The panel on the TV |
+| `icon.svg` | The game's picture, 256 by 256, plain shapes like those in `games/art/` |
+| `data/*.json` | Words and questions, under `server`: only `start` gets them, as `data.<file name>` |
+| `*.test.mjs` | Tests. Not listed, never served |
+
+## Rules
+
+Every function gets the state and returns `{ state, points, window, reply }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
+
+- **`window: true` starts a new stage.** Return it whenever the screens ask something new. Taps made for the screen before are then refused. It's also how the same tap can count twice (as in "Got it!", next word, "Got it!"): without it a repeat is taken for a lost answer and gets the old reply.
+- **Give points when the answer is shown, not when someone taps.** Scores are on every screen, so an early point gives the answer away.
+- **Send secrets only from `phone`, and only to the right player.** `tv` and `phone` choose what leaves the server. Build a view from the fields you want to show; don't copy the state and delete from it.
+- **Fix who plays when a round starts** (`whoPlays` in `games/rounds.mjs`). Whoever isn't in it gets `null` from `phone`, and their phone says "You're in next".
+- **In `seat`, check whether you're still waiting for anybody** (`allDone`). In `act`, check the same after each answer.
+- **Votes go by number**, into a list in your state, so nobody can send a name or an id.
+- **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
+- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`.
+
+## Panels
+
+Both are `{ mount(root, ctx), update(view), unmount() }`. `update` gets what `tv` or `phone` returned, plus `players`, `stageNumber`, `timeLeftMs`, and on a phone `you`. The page draws the title, the timer (from `durationMs`), the small label (from `pill`), the score and Skip. If a panel throws, it's replaced by "This game had a problem".
+
+| Phone `ctx` | |
+|---|---|
+| `act(name)` | Call it **when you make the button**: it notes the stage. It returns `send(fields)`, which resolves to `{ ok, reply }` or `{ ok: false, code }` and tries again by itself when an answer is lost |
+| `ask(question, yes, more)` | A question box. Resolves to true for yes, and to false if the stage changes first |
+| `art(key)` | A picture from `games/art/`, or your own: `art('boat.svg')` |
+| `name(player)`, `el(tag, class, text)`, `buzz()`, `little` | Name or animal, a new element, a short buzz, whether this is a little player |
+
+| TV `ctx` | |
+|---|---|
+| `strip({ done, points })` | Everyone along the bottom, with a tick for each id in `done` and "+2" for each in `points` |
+| `art`, `name`, `el` | As on the phone |
+
+- **On the phone, make things anew only when `view.stageNumber` changes**, and update them in place otherwise. `update` runs whenever anybody does anything, and drawing all of it again loses what's being typed.
+- Show something at once on every tap, before the answer comes back.
+- Text goes in with `el` or `textContent`, never as HTML. No inline styles in HTML and nothing from another address: the pages refuse both.
+- Every CSS rule starts with `.game-<id>`.
+- The TV's browser is old. In `screen.js` use `var` and `function`, no arrow functions or template strings, and end with `HafaGames.add('<id>', { mount: …, update: …, unmount: … })`. In `screen.css` no `gap`, `inset` or `position: fixed`, sizes in `vw` and `vh`, and no text under `1.25vw`.
+
+## Trying it
+
+- `node games/fixture-server.mjs --samples` prints the addresses of a TV page and a phone page. Without `--samples` only the real games are there.
+- `games/table.mjs` plays your rules in the real room with made-up players: `rules.test.mjs` in the sample shows how. Have at least a whole game, a test that no secret is in anybody's view too early, someone leaving in the middle, and 40 random games for each number of players.
+- `node --test games/modules/<id>/rules.test.mjs games/sample-secret.test.mjs` runs your tests and checks every game's files.

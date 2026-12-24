@@ -1254,3 +1254,21 @@ body.playing-locked .phone-root {
     transform: none !important;
   }
 }
+
+/* A new game's own panel goes in here. Its own styles are in games/modules/<id>/phone.css. */
+.panel-slot,
+.game-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-slot {
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.game-panel {
+  flex: 1 0 auto;
+}
