@@ -156,7 +156,7 @@ function parseTimestampInput(value) {
   throw new ImmichError('invalid-date')
 }
 
-function parseAddress(address) {
+export function parseAddress(address) {
   if (typeof address !== 'string') throw new ImmichError('invalid-address')
   const match = ADDRESS_RE.exec(address)
   if (!match) throw new ImmichError('invalid-address')
@@ -179,7 +179,7 @@ function parseAddress(address) {
   return { host: '127.0.0.1', port }
 }
 
-function parseKey(key) {
+export function parseKey(key) {
   if (typeof key !== 'string' || key.length === 0 || key.length > 4096 || !KEY_RE.test(key)) {
     throw new ImmichError('invalid-key')
   }

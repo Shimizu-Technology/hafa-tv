@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { createConnection } from 'node:net'
@@ -23,6 +23,7 @@ import { syntheticJpeg, syntheticPhotoId } from '../published.fixture.mjs'
 import { photoStore } from './photos.mjs'
 import { isJpeg } from '../photos.mjs'
 import { atomicPhotoFile, preparedJpeg } from './photo-files.mjs'
+import { createFakeImmich, makeSyntheticJpeg, makeSyntheticWebp } from './immich.fixture.mjs'
 
 const day = 86_400_000
 const idMissing = '00000000-0000-0000-0000-000000000000'
@@ -162,14 +163,19 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
   const checks = {
     '/': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/albums': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/join': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/qr.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/review.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/session': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/join-cookie': { method: 'POST', body: {}, status: [200, 200, 200, 200, 409, 409] },
+    '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, status: [200, 200, 200, 200, 409, 409] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, status: [409, 200, 409, 409, 409, 409] },
     '/api/photos': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
     '/api/photos/:id/thumb': { method: 'GET', status: [403, 403, 403, 403, 404, 404] },
@@ -182,10 +188,31 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/albums': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
+    '/api/albums/create': { method: 'POST', body: { name: 'Test album' }, status: [403, 403, 403, 403, 403, 200] },
+    '/api/albums/:id/rename': { method: 'POST', body: { version: 1, name: 'Test album' }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/albums/:id/remove': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/albums/:id/photos': { method: 'POST', body: { add: [], remove: [] }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/tv-choice': { method: 'POST', body: { version: 1, mode: 'all', albums: [] }, status: [403, 403, 403, 403, 403, 200] },
+    '/api/review': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
+    '/api/review/skipped': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
+    '/api/review/skipped/:id': { method: 'GET', id: `1-${idMissing}`, status: [403, 403, 403, 403, 403, 200] },
+    '/api/review/:id/preview': { method: 'GET', id: idMissing, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/thumb': { method: 'GET', id: idMissing, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/approve': { method: 'POST', id: idMissing, body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/skip': { method: 'POST', id: idMissing, body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/back': { method: 'POST', id: idMissing, body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/check': { method: 'POST', body: {}, status: [403, 403, 403, 403, 403, 200] },
     '/api/settings': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
     '/api/settings/speed': { method: 'POST', body: { seconds: 8, version: 1 }, status: [403, 403, 403, 403, 403, 200] },
     '/api/settings/message': { method: 'POST', body: { text: 'Test', expiry: 'midnight', version: 1 }, status: [403, 403, 403, 403, 200, 409] },
     '/api/settings/message/clear': { method: 'POST', body: { version: 2 }, status: [403, 403, 403, 403, 200, 409] },
+    '/api/tv': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
+    '/api/tv/open': { method: 'POST', body: { app: 'YouTube' }, status: [403, 403, 403, 403, 503, 503] },
+    '/api/tv/return': { method: 'POST', body: {}, status: [403, 403, 403, 403, 503, 503] },
+    '/api/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, status: [403, 403, 403, 403, 404, 404] },
+    '/api/tv/pause': { method: 'POST', body: { minutes: 15 }, status: [403, 403, 403, 403, 403, 503] },
+    '/api/tv/resume': { method: 'POST', body: {}, status: [403, 403, 403, 403, 403, 503] },
     '/api/devices': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
     '/api/invites': { method: 'POST', body: { role: 'member' }, status: [403, 403, 403, 403, 403, 200] },
     '/api/invites/cancel': { method: 'POST', body: { id: idMissing }, status: [403, 403, 403, 403, 403, 404] },
@@ -197,9 +224,9 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
   for (const [index, cookie] of browsers.entries()) {
     const before = await f.http('/api/devices', { cookie: owner.browser })
     for (const [path, route] of controlRoutes) {
-      const { method, body, headers, status } = checks[path]
+      const { method, body, headers, status, id } = checks[path]
       assert.equal(route.method, method, path)
-      const reply = await f.http(path.replace(':id', syntheticPhotoId(0)), { cookie, method, body, headers })
+      const reply = await f.http(path.replace(':id', id ?? syntheticPhotoId(0)), { cookie, method, body, headers })
       assert.equal(reply.status, status[index], `${method} ${path}: ${index}`)
       if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       if (reply.status === 403) assert.deepEqual(reply.data, { error: 'access-denied' })
@@ -477,6 +504,13 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ body: { kind: 'raw', size: 4, type: 'image/jpeg', read() {}, ...uploadDeadlines, idleMs: 0 } }, 'invalid-route-body'],
     [{ param: /[a-f]+/ }, 'invalid-route'],
     [{ type: 'image/jpeg' }, 'invalid-route'],
+    [{ type: [] }, 'invalid-route'],
+    [{ type: ['image/png'], visible: () => true }, 'invalid-route'],
+    [{ type: ['image/jpeg', 'image/jpeg'], visible: () => true }, 'invalid-route'],
+    [{ type: ['image/jpeg', 'image/webp'] }, 'invalid-route'],
+    [{ method: 'GET', prepare: 'not-a-function', visible: () => true }, 'invalid-route'],
+    [{ method: 'GET', prepare: () => {} }, 'invalid-route'],
+    [{ method: 'POST', prepare: () => {}, visible: () => true }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])
@@ -788,7 +822,7 @@ test('startup cancels incompatible host invites and declines their joins', async
   const db = new DatabaseSync(join(f.configs.state, 'control.sqlite'))
   const raw = token()
   const browser = token()
-  db.prepare("INSERT INTO invites VALUES (?, ?, 'owner', 'first-owner', NULL, NULL, ?, ?, 'open')")
+  db.prepare("INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state) VALUES (?, ?, 'owner', 'first-owner', NULL, NULL, ?, ?, 'open')")
     .run(idMissing, hash(raw), Date.now(), Date.now() + day)
   db.prepare("INSERT INTO joins VALUES ('pending', ?, ?, 'Test', '1111', 'waiting', ?)").run(idMissing, hash(browser), Date.now())
   db.close()
@@ -2109,7 +2143,7 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   for (const count of [149, 150, 151, 240]) {
     const config = photoConfiguration()
     const rows = await seedPhotos(config, { count, owner, now })
-    const control = await startControl(config, { now })
+    const control = await startControl(config, { now, maxPhotos: 150 })
     try {
       const f = client(control)
       const request = () => f.http('/api/photos', { cookie: owner.browser })
@@ -2148,6 +2182,24 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   }
 })
 
+test('every shown photo is on the TV', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const rows = await seedPhotos(config, { count: 1000, hidden: 1, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const shown = rows.slice(0, 1000).reverse()
+  assert.deepEqual(published(config).photos, shown.map(row => row.id))
+  assert.equal((await change(f, owner, shown[500], 'hide')).status, 200)
+  assert.equal((await change(f, owner, rows[1000], 'restore')).status, 200)
+  const wanted = [rows[1000], ...shown].filter(row => row !== shown[500]).map(row => row.id)
+  assert.deepEqual(published(config).photos, wanted)
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(), wanted.map(id => id + '.jpg').sort())
+  const { shown: listed } = (await f.http('/api/photos', { cookie: owner.browser })).data
+  assert.ok(listed.length === 1000 && listed.every(photo => photo.inRotation))
+})
+
 async function crashServer(t, config, step, afterWrites) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { startControl } from './control/server.mjs'
@@ -2155,6 +2207,7 @@ async function crashServer(t, config, step, afterWrites) {
     const writes = Number(process.argv[3])
     let change = 0
     const control = await startControl(JSON.parse(process.argv[1]), {
+      maxPhotos: 150,
       photoCheckpoint(step) {
         if (step === 1) change++
         if (change === writes && step === marker) process.kill(process.pid, 'SIGKILL')
@@ -2185,7 +2238,7 @@ test('SIGKILL at each publish step preserves committed hides and keeps uncommitt
     for (const scenario of ['hide', 'restore', 'backfill']) {
       const baseline = photoConfiguration()
       const rows = await seedPhotos(baseline, { count: scenario === 'backfill' ? 152 : 1, hidden: 1, owner })
-      const control = await startControl(baseline)
+      const control = await startControl(baseline, { maxPhotos: 150 })
       await control.close()
       const original = published(baseline).photos
       const primary = rows.find(row => row.id === original[0])
@@ -2222,7 +2275,7 @@ test('SIGKILL at each publish step preserves committed hides and keeps uncommitt
             ? committed ? 'shown' : 'hidden'
             : committed ? 'hidden' : 'shown')
 
-          const resumed = await startControl(config)
+          const resumed = await startControl(config, { maxPhotos: 150 })
           try {
             const healed = published(config)
             assert.equal(healed.photos.includes(target.id),
@@ -2418,7 +2471,7 @@ test('failure at the post-rename folder sync reconciles before replying and neve
   assert.deepEqual([result.status, result.data], [503, { error: 'photo-checking' }])
   assert.deepEqual(published(config).photos, [photo.id])
   assert.deepEqual((await f.http('/api/photos', { cookie: owner.browser })).data.shown,
-    [{ ...photo, inRotation: true, onTV: false }])
+    [{ ...photo, inRotation: true, onTV: false, albums: [], plays: true }])
   assert.equal((await change(f, owner, photo, 'hide')).status, 200)
   assert.deepEqual(published(config).photos, [])
 })
@@ -3149,4 +3202,2333 @@ test('failing to save after writing prepared copies deletes both prepared files'
   assert.deepEqual(await uploadReceipt(c, member, memberId), { received: false })
   assert.deepEqual((await listPhotos(c, owner)).waiting, [])
   assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+})
+
+test('photoState flag marks every photo, upload, album, choice and review route and route table validates it', () => {
+  const flagged = [...controlRoutes.entries()]
+    .filter(([, route]) => route.photoState === true)
+    .map(([path]) => path)
+    .sort()
+  assert.deepEqual(flagged, [
+    '/api/albums',
+    '/api/albums/:id/photos',
+    '/api/albums/:id/remove',
+    '/api/albums/:id/rename',
+    '/api/albums/create',
+    '/api/photos',
+    '/api/photos/:id/delete',
+    '/api/photos/:id/full',
+    '/api/photos/:id/hide',
+    '/api/photos/:id/reconsider',
+    '/api/photos/:id/restore',
+    '/api/photos/:id/show',
+    '/api/photos/:id/skip',
+    '/api/photos/:id/thumb',
+    '/api/photos/receipt/:id',
+    '/api/photos/upload/:id',
+    '/api/review',
+    '/api/review/:id/approve',
+    '/api/review/:id/back',
+    '/api/review/:id/preview',
+    '/api/review/:id/skip',
+    '/api/review/:id/thumb',
+    '/api/review/check',
+    '/api/review/skipped',
+    '/api/review/skipped/:id',
+    '/api/tv-choice'
+  ])
+  for (const [path, route] of controlRoutes) {
+    if (path.startsWith('/api/photos') || path.startsWith('/api/albums') || path === '/api/tv-choice' || path.startsWith('/api/review')) {
+      assert.equal(route.photoState, true, path)
+    }
+  }
+  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 8192)
+  assert.equal(controlRoutes.get('/api/tv-choice').body.size, 4096)
+  for (const overrides of [
+    { photoState: false },
+    { photoState: 1 },
+    { public: true, roles: undefined, method: 'GET', photoState: true }
+  ]) {
+    const routes = new Map([['/broken', syntheticRoute(overrides)]])
+    assert.throws(() => controlHTTP({ routes }), { message: 'invalid-route' })
+  }
+})
+
+test('photoStore creates album tables on both a fresh database and a pre-albums database holding photos', async t => {
+  const fresh = photoConfiguration()
+  const freshControl = await startControl(fresh)
+  t.after(() => freshControl.close())
+  const freshInvite = await adminCommand(freshControl.socket, ['first-owner'])
+  const freshClient = client(freshControl)
+  const freshCookie = (await freshClient.post('/api/join-cookie', {})).cookie
+  const freshJoin = await freshClient.post('/api/join', {
+    secret: new URL(freshInvite.data.link).hash.slice(1), name: 'Fresh owner'
+  }, freshCookie)
+  await adminCommand(freshControl.socket, ['confirm', freshJoin.data.code])
+  const freshAlbums = await freshClient.http('/api/albums', { cookie: freshCookie })
+  assert.equal(freshAlbums.status, 200)
+  assert.deepEqual(freshAlbums.data, { choice: { mode: 'all', version: 1 }, albums: [] })
+
+  // Existing database from main that already holds shown and hidden photos without album tables.
+  const legacy = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, hidden] = await seedPhotos(legacy, { count: 2, hidden: 1, owner })
+  const db = new DatabaseSync(join(legacy.state, 'control.sqlite'))
+  try {
+    db.exec('DROP VIEW IF EXISTS tv_photos; DROP TABLE IF EXISTS album_photos; DROP TABLE IF EXISTS albums; DROP TABLE IF EXISTS tv_choice;')
+  } finally { db.close() }
+
+  const upgraded = await startControl(legacy)
+  t.after(() => upgraded.close())
+  assert.deepEqual(published(legacy).photos, [p2.id, p1.id])
+  const f = client(upgraded)
+  const before = await f.http('/api/albums', { cookie: owner.browser })
+  assert.deepEqual(before.data, { choice: { mode: 'all', version: 1 }, albums: [] })
+
+  const created = await f.post('/api/albums/create', { name: 'Legacy Album' }, owner.browser)
+  assert.equal(created.status, 200)
+  const albumId = created.data.albums[0].id
+  const added = await f.post(`/api/albums/${albumId}/photos`, { add: [p1.id, hidden.id], remove: [] }, owner.browser)
+  assert.equal(added.status, 200)
+  assert.equal(added.data.ignored, 0)
+  const chosen = await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumId] }, owner.browser)
+  assert.equal(chosen.status, 200)
+  assert.deepEqual(published(legacy).photos, [p1.id])
+})
+
+test('album routes, owner GET /api/photos enrichment, member byte-for-byte isolation and no-published-folder 503', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [p1, p2, hidden, waiting, skipped] = await seedPhotos(config, {
+    count: 2, hidden: 1, waiting: 1, skipped: 1, owner, member
+  })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const secretName = 'PrivateAlbumSentinel'
+
+  // Create, rename, add photos, choose, verify replies and 409 current payloads.
+  const created = await f.post('/api/albums/create', { name: secretName }, owner.browser)
+  assert.equal(created.status, 200)
+  assert.equal(created.data.albums.length, 1)
+  const albumA = created.data.albums[0]
+  assert.equal(albumA.name, secretName)
+  assert.equal(albumA.version, 1)
+  assert.equal(albumA.onTv, false)
+  assert.equal(albumA.photos, 0)
+  assert.equal(albumA.leaves, 0)
+
+  const renamed = await f.post(`/api/albums/${albumA.id}/rename`, { version: 1, name: secretName + ' Two' }, owner.browser)
+  assert.equal(renamed.status, 200)
+  assert.equal(renamed.data.albums[0].version, 2)
+
+  // Stale rename and duplicate create return 409 with current list.
+  const staleRename = await f.post(`/api/albums/${albumA.id}/rename`, { version: 1, name: 'Other' }, owner.browser)
+  assert.equal(staleRename.status, 409)
+  assert.deepEqual(staleRename.data, { error: 'album-changed', current: renamed.data })
+  const dupCreate = await f.post('/api/albums/create', { name: '  ' + secretName.toLowerCase() + ' two  ' }, owner.browser)
+  assert.equal(dupCreate.status, 409)
+  assert.deepEqual(dupCreate.data, { error: 'album-name-taken', current: renamed.data })
+
+  // Add shown + hidden + waiting + skipped + unknown; waiting/skipped/unknown are ignored.
+  const assigned = await f.post(`/api/albums/${albumA.id}/photos`, {
+    add: [p1.id, hidden.id, waiting.id, skipped.id, syntheticPhotoId(999)], remove: []
+  }, owner.browser)
+  assert.equal(assigned.status, 200)
+  assert.equal(assigned.data.ignored, 3)
+  assert.equal(assigned.data.albums[0].photos, 2)
+
+  const chosen = await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  assert.equal(chosen.status, 200)
+  assert.deepEqual(chosen.data.choice, { mode: 'albums', version: 2 })
+  assert.equal(chosen.data.albums[0].onTv, true)
+  assert.equal(chosen.data.albums[0].leaves, 1)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // Stale choice returns 409 with current list.
+  const staleChoice = await f.post('/api/tv-choice', { version: 1, mode: 'all', albums: [] }, owner.browser)
+  assert.equal(staleChoice.status, 409)
+  assert.deepEqual(staleChoice.data, { error: 'choice-changed', current: chosen.data })
+
+  // Owner GET /api/photos carries choice, albums, and per-photo albums + plays on shown and hidden only.
+  const ownerPhotos = await f.http('/api/photos', { cookie: owner.browser })
+  assert.equal(ownerPhotos.status, 200)
+  assert.deepEqual(ownerPhotos.data.choice, chosen.data.choice)
+  assert.deepEqual(ownerPhotos.data.albums, chosen.data.albums)
+  const ownerP1 = ownerPhotos.data.shown.find(p => p.id === p1.id)
+  const ownerP2 = ownerPhotos.data.shown.find(p => p.id === p2.id)
+  const ownerHidden = ownerPhotos.data.hidden.find(p => p.id === hidden.id)
+  assert.deepEqual(ownerP1.albums, [albumA.id])
+  assert.equal(ownerP1.plays, true)
+  assert.equal(ownerP1.inRotation, true)
+  assert.deepEqual(ownerP2.albums, [])
+  assert.equal(ownerP2.plays, false)
+  assert.equal(ownerP2.inRotation, false)
+  assert.deepEqual(ownerHidden.albums, [albumA.id])
+  assert.equal(ownerHidden.plays, false)
+  assert.equal('albums' in ownerPhotos.data.waiting[0], false)
+  assert.equal('plays' in ownerPhotos.data.waiting[0], false)
+  assert.equal('albums' in ownerPhotos.data.skipped[0], false)
+  assert.equal('plays' in ownerPhotos.data.skipped[0], false)
+
+  // Member GET /api/photos is byte-for-byte what it was before albums, and leaks no album names anywhere.
+  const memberPhotos = await f.http('/api/photos', { cookie: member.browser })
+  assert.equal(memberPhotos.status, 200)
+  const expectedMember = {
+    shown: [
+      { id: p2.id, state: 'shown', version: 1, added: p2.added, inRotation: false, onTV: false },
+      { id: p1.id, state: 'shown', version: 1, added: p1.added, inRotation: true, onTV: false }
+    ]
+  }
+  assert.equal(memberPhotos.text, JSON.stringify(expectedMember))
+  assert.equal(memberPhotos.text.includes(secretName), false)
+  for (const path of ['/albums', '/albums.js', '/api/settings', '/api/session']) {
+    const res = await f.http(path, { cookie: member.browser })
+    assert.equal(res.status, 200, path)
+    assert.equal(res.text.includes(secretName), false, path)
+  }
+
+  // Member is refused with 403 on every album and choice route, with no album names in replies.
+  for (const [method, path, body] of [
+    ['GET', '/api/albums', undefined],
+    ['POST', '/api/albums/create', { name: 'Member album' }],
+    ['POST', `/api/albums/${albumA.id}/rename`, { version: 2, name: 'Hijack' }],
+    ['POST', `/api/albums/${albumA.id}/remove`, { version: 2 }],
+    ['POST', `/api/albums/${albumA.id}/photos`, { add: [p2.id], remove: [] }],
+    ['POST', '/api/tv-choice', { version: 2, mode: 'all', albums: [] }]
+  ]) {
+    const reply = await f.http(path, { method, cookie: member.browser, body })
+    assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }], `${method} ${path}`)
+    assert.equal(reply.text.includes(secretName), false)
+  }
+
+  // Cross-site writes and bad/missing Origin are refused on every album and choice write.
+  for (const [path, body] of [
+    ['/api/albums/create', { name: 'Cross site' }],
+    [`/api/albums/${albumA.id}/rename`, { version: 2, name: 'Cross site' }],
+    [`/api/albums/${albumA.id}/remove`, { version: 2 }],
+    [`/api/albums/${albumA.id}/photos`, { add: [p2.id], remove: [] }],
+    ['/api/tv-choice', { version: 2, mode: 'all', albums: [] }]
+  ]) {
+    assert.equal((await f.post(path, body, owner.browser, { Origin: 'https://evil.invalid' })).status, 403)
+    assert.equal((await f.post(path, body, owner.browser, { Origin: undefined })).status, 403)
+    assert.equal((await f.post(path, body, owner.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  }
+
+  // Body size limits: 8 KB on /api/albums/:id/photos, 4 KB on /api/tv-choice.
+  const ids200 = Array.from({ length: 200 }, (_, i) => syntheticPhotoId(500 + i))
+  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, { add: ids200, remove: [] }, owner.browser)).status, 200)
+  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, 'x'.repeat(8193), owner.browser)).status, 413)
+  assert.equal((await f.post('/api/tv-choice', 'x'.repeat(4097), owner.browser)).status, 413)
+
+  // Removing an album never deletes its photos.
+  await f.post('/api/tv-choice', { version: 2, mode: 'all', albums: [] }, owner.browser)
+  const removed = await f.post(`/api/albums/${albumA.id}/remove`, { version: 2 }, owner.browser)
+  assert.equal(removed.status, 200)
+  assert.deepEqual(removed.data.albums, [])
+  assert.deepEqual(published(config).photos, [p2.id, p1.id])
+  const afterRemove = await f.http('/api/photos', { cookie: owner.browser })
+  assert.equal(afterRemove.data.shown.length, 2)
+  assert.equal(afterRemove.data.hidden.length, 1)
+
+  // In-flight member /api/photos and removed owner /api/photos + /api/albums on the real server with beforeReply.
+  const liveConfig = photoConfiguration()
+  const [dp1, dp2] = await seedPhotos(liveConfig, { count: 2, owner, member })
+  let hold
+  const liveControl = await startControl(liveConfig, {
+    async beforeReply(path) {
+      if (hold && hold.paths.has(path)) {
+        hold.arrived.emit(path)
+        await hold.release.promise
+      }
+    }
+  })
+  t.after(() => liveControl.close())
+  function pauseReply(paths) {
+    hold = { paths: new Set(paths), arrived: new EventEmitter(), release: Promise.withResolvers() }
+    const arrived = Promise.all(paths.map(path => once(hold.arrived, path)))
+    return { arrived, release: () => { hold.release.resolve(); hold = null } }
+  }
+  const lf = client(liveControl)
+  // Invite and approve a second owner so one owner can remove the other while requests are in flight.
+  const ownerInvite = await lf.post('/api/invites', { role: 'owner' }, owner.browser)
+  const owner2Cookie = (await lf.post('/api/join-cookie', {})).cookie
+  const owner2Join = await lf.post('/api/join', { secret: ownerInvite.data.secret, name: 'Second owner' }, owner2Cookie)
+  const owner2Waiting = (await lf.http('/api/devices', { cookie: owner.browser })).data.waiting
+    .find(item => item.code === owner2Join.data.code)
+  const owner2Id = (await lf.post('/api/joins/confirm', {
+    id: owner2Waiting.id, code: owner2Waiting.code, name: owner2Waiting.name
+  }, owner.browser)).data.id
+
+  // Member's in-flight GET /api/photos reflects an album choice made before reply without leaking album data.
+  const memberPaused = pauseReply(['/api/photos'])
+  const memberInFlight = lf.http('/api/photos', { cookie: member.browser })
+  await memberPaused.arrived
+  const da = (await lf.post('/api/albums/create', { name: secretName }, owner.browser)).data.albums[0]
+  await lf.post(`/api/albums/${da.id}/photos`, { add: [dp1.id], remove: [] }, owner.browser)
+  await lf.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [da.id] }, owner.browser)
+  memberPaused.release()
+  const memberReply = await memberInFlight
+  assert.equal(memberReply.status, 200)
+  assert.equal(memberReply.text.includes(secretName), false)
+  assert.equal(memberReply.text, JSON.stringify({
+    shown: [
+      { id: dp2.id, state: 'shown', version: 1, added: dp2.added, inRotation: false, onTV: false },
+      { id: dp1.id, state: 'shown', version: 1, added: dp1.added, inRotation: true, onTV: false }
+    ]
+  }))
+
+  // An owner removed before reply is refused on both /api/photos and /api/albums and receives no album data.
+  const ownerPaused = pauseReply(['/api/photos', '/api/albums'])
+  const removedOwnerPhotos = lf.http('/api/photos', { cookie: owner2Cookie })
+  const removedOwnerAlbums = lf.http('/api/albums', { cookie: owner2Cookie })
+  await ownerPaused.arrived
+  assert.equal((await lf.post('/api/devices/remove', { id: owner2Id }, owner.browser)).status, 200)
+  ownerPaused.release()
+  for (const reply of await Promise.all([removedOwnerPhotos, removedOwnerAlbums])) {
+    assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }])
+    assert.equal(reply.text.includes(secretName), false)
+  }
+
+  // Without publishedDir, album reads and writes refuse with 503 photos-unavailable.
+  const noPub = await fixture(t)
+  const noPubOwner = await noPub.firstOwner()
+  for (const [method, path, body] of [
+    ['GET', '/api/albums', undefined],
+    ['POST', '/api/albums/create', { name: 'Unavailable' }],
+    ['POST', `/api/albums/${albumA.id}/rename`, { version: 1, name: 'Unavailable' }],
+    ['POST', `/api/albums/${albumA.id}/remove`, { version: 1 }],
+    ['POST', `/api/albums/${albumA.id}/photos`, { add: [], remove: [] }],
+    ['POST', '/api/tv-choice', { version: 1, mode: 'all', albums: [] }]
+  ]) {
+    const reply = await noPub.http(path, { method, cookie: noPubOwner.browser, body })
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'photos-unavailable' }], `${method} ${path}`)
+  }
+})
+
+test('nothing-to-show is refused then confirmed across choice, photos and remove, with choice changing in between', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, hidden] = await seedPhotos(config, { count: 1, hidden: 1, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const a1 = (await f.post('/api/albums/create', { name: 'Active' }, owner.browser)).data.albums[0]
+  const aEmpty = (await f.post('/api/albums/create', { name: 'Hidden Only' }, owner.browser)).data.albums.find(a => a.name === 'Hidden Only')
+  await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${aEmpty.id}/photos`, { add: [hidden.id], remove: [] }, owner.browser)
+
+  // 1. POST /api/tv-choice refused with nothing-to-show, choice changes in between, stale allowEmpty refused, fresh succeeds.
+  const refusedChoice = await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [aEmpty.id] }, owner.browser)
+  assert.equal(refusedChoice.status, 409)
+  assert.equal(refusedChoice.data.error, 'nothing-to-show')
+  assert.equal(refusedChoice.data.current.choice.version, 1)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // Choice changes in between (version 1 -> 2).
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  const staleConfirm = await f.post('/api/tv-choice', {
+    version: 1, mode: 'albums', albums: [aEmpty.id], allowEmpty: true
+  }, owner.browser)
+  assert.equal(staleConfirm.status, 409)
+  assert.equal(staleConfirm.data.error, 'choice-changed')
+  assert.equal(staleConfirm.data.current.choice.version, 2)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  const confirmedChoice = await f.post('/api/tv-choice', {
+    version: 2, mode: 'albums', albums: [aEmpty.id], allowEmpty: true
+  }, owner.browser)
+  assert.equal(confirmedChoice.status, 200)
+  assert.equal(confirmedChoice.data.choice.version, 3)
+  assert.deepEqual(published(config).photos, [])
+
+  // Restore playing photo in a1 (choice version -> 4).
+  assert.equal((await f.post('/api/tv-choice', { version: 3, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // 2. POST /api/albums/:id/photos removing last playing photo refused, choice changes, stale refused, fresh succeeds.
+  const refusedDrop = await f.post(`/api/albums/${a1.id}/photos`, { add: [], remove: [p1.id] }, owner.browser)
+  assert.equal(refusedDrop.status, 409)
+  assert.equal(refusedDrop.data.error, 'nothing-to-show')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  assert.equal((await f.post('/api/tv-choice', { version: 4, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  const staleDrop = await f.post(`/api/albums/${a1.id}/photos`, {
+    add: [], remove: [p1.id], allowEmpty: true, choiceVersion: 4
+  }, owner.browser)
+  assert.equal(staleDrop.status, 409)
+  assert.equal(staleDrop.data.error, 'choice-changed')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  const confirmedDrop = await f.post(`/api/albums/${a1.id}/photos`, {
+    add: [], remove: [p1.id], allowEmpty: true, choiceVersion: 5
+  }, owner.browser)
+  assert.equal(confirmedDrop.status, 200)
+  assert.deepEqual(published(config).photos, [])
+
+  // Re-add p1 to a1 so it plays again.
+  assert.equal((await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)).status, 200)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // 3. POST /api/albums/:id/remove refused, choice changes, stale refused, fresh succeeds without deleting photos.
+  const refusedRemove = await f.post(`/api/albums/${a1.id}/remove`, { version: 1 }, owner.browser)
+  assert.equal(refusedRemove.status, 409)
+  assert.equal(refusedRemove.data.error, 'nothing-to-show')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  assert.equal((await f.post('/api/tv-choice', { version: 5, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  const staleRemove = await f.post(`/api/albums/${a1.id}/remove`, {
+    version: 1, allowEmpty: true, choiceVersion: 5
+  }, owner.browser)
+  assert.equal(staleRemove.status, 409)
+  assert.equal(staleRemove.data.error, 'choice-changed')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  const confirmedRemove = await f.post(`/api/albums/${a1.id}/remove`, {
+    version: 1, allowEmpty: true, choiceVersion: 6
+  }, owner.browser)
+  assert.equal(confirmedRemove.status, 200)
+  assert.equal(confirmedRemove.data.choice.mode, 'albums')
+  assert.equal(confirmedRemove.data.choice.version, 7)
+  assert.deepEqual(published(config).photos, [])
+  assert.equal((await f.http('/api/photos', { cookie: owner.browser })).data.shown.length, 1)
+})
+
+test('151 photos in one chosen album applies the 150 cap, daily Guam rotation and photoStatus inside the album', async t => {
+  let time = Date.parse('2026-01-03T13:59:59Z')
+  const now = () => time
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const rows = await seedPhotos(config, { count: 155, hidden: 1, waiting: 1, skipped: 1, owner, now })
+  const shownRows = rows.slice(0, 155)
+  const inAlbum = shownRows.slice(0, 151)
+  const outside = shownRows.slice(151)
+  const [hidden, waiting, skipped] = rows.slice(155)
+
+  const control = await startControl(config, { now, maxPhotos: 150 })
+  t.after(() => control.close())
+  const f = client(control)
+  const big = (await f.post('/api/albums/create', { name: 'Big Album' }, owner.browser)).data.albums[0]
+  assert.equal((await f.post(`/api/albums/${big.id}/photos`, { add: inAlbum.map(r => r.id), remove: [] }, owner.browser)).status, 200)
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [big.id] }, owner.browser)).status, 200)
+
+  const newestInAlbum = inAlbum.slice().reverse()
+  const expected = day => [
+    ...newestInAlbum.slice(0, 50).map(r => r.id),
+    ...newestInAlbum.slice(50).map(r => ({
+      id: r.id, hash: createHash('sha256').update(day + r.id).digest('hex')
+    })).sort((a, b) => a.hash.localeCompare(b.hash)).slice(0, 100).map(r => r.id)
+  ]
+  const day1 = published(config)
+  assert.deepEqual(day1.photos, expected('2026-01-03'))
+  assert.equal(day1.photos.length, 150)
+  for (const out of outside) assert.equal(day1.photos.includes(out.id), false)
+
+  const list = (await f.http('/api/photos', { cookie: owner.browser })).data
+  assert.equal(list.shown.filter(p => p.plays).length, 151)
+  assert.equal(list.shown.filter(p => p.inRotation).length, 150)
+  assert.equal(list.shown.filter(p => p.plays && !p.inRotation).length, 1)
+  for (const out of outside) {
+    const entry = list.shown.find(p => p.id === out.id)
+    assert.equal(entry.plays, false)
+    assert.equal(entry.inRotation, false)
+  }
+
+  // Guam midnight rollover rotates within the 151-photo album and never pulls outside photos in.
+  time += 1_000
+  for (let i = 0; i < 30 && published(config).setId === day1.setId; i++) await delay(50)
+  const day2 = published(config)
+  assert.deepEqual(day2.photos, expected('2026-01-04'))
+  for (const out of outside) assert.equal(day2.photos.includes(out.id), false)
+  await control.close()
+
+  // Direct check of photoStatus(id) and playable() against the committed database and manifest.
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try {
+    db.exec('PRAGMA foreign_keys = ON')
+    const store = photoStore(db, config, now, () => {})
+    const playableIds = store.playable()
+    assert.equal(playableIds.length, 151)
+    assert.equal(playableIds.includes(outside[0].id), false)
+
+    const inRotId = day2.photos[0]
+    const outOfRotId = inAlbum.find(r => !day2.photos.includes(r.id)).id
+    assert.deepEqual(store.photoStatus(inRotId), {
+      id: inRotId, state: 'shown', version: 1, plays: true, inRotation: true
+    })
+    assert.deepEqual(store.photoStatus(outOfRotId), {
+      id: outOfRotId, state: 'shown', version: 1, plays: true, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(outside[0].id), {
+      id: outside[0].id, state: 'shown', version: 1, plays: false, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(hidden.id), {
+      id: hidden.id, state: 'hidden', version: 1, plays: false, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(waiting.id), {
+      id: waiting.id, state: 'waiting', version: 1, plays: false, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(skipped.id), {
+      id: skipped.id, state: 'skipped', version: 1, plays: false, inRotation: false
+    })
+    assert.equal(store.photoStatus(syntheticPhotoId(0)), null)
+    assert.equal(store.photoStatus('not-a-photo-id'), null)
+
+    // Missing file makes playable() drop it and photoStatus report plays: false, inRotation: false.
+    rmSync(join(config.state, 'photos', inRotId + '.jpg'))
+    assert.equal(store.playable().includes(inRotId), false)
+    assert.deepEqual(store.photoStatus(inRotId), {
+      id: inRotId, state: 'shown', version: 1, plays: false, inRotation: false
+    })
+  } finally { db.close() }
+})
+
+test('restoring, uploading and approving stay off the TV when the photo is not in a chosen album', async t => {
+  const f = await uploadFixture(t)
+  // Upload initial playing photo, a photo to hide in an unchosen album, and a member upload waiting for approval.
+  const pChosen = (await send(f, f.owner, Buffer.of(1))).data.photo
+  const pToHide = (await send(f, f.owner, Buffer.of(2))).data.photo
+  assert.equal((await send(f, f.member, Buffer.of(3))).status, 200)
+  const pWaiting = (await listPhotos(f, f.owner)).waiting[0]
+
+  const chosenAlbum = (await f.post('/api/albums/create', { name: 'Shown Album' }, f.owner.browser)).data.albums[0]
+  const otherAlbum = (await f.post('/api/albums/create', { name: 'Other Album' }, f.owner.browser)).data.albums.find(a => a.name === 'Other Album')
+  assert.equal((await f.post(`/api/albums/${chosenAlbum.id}/photos`, { add: [pChosen.id], remove: [] }, f.owner.browser)).status, 200)
+  assert.equal((await f.post(`/api/albums/${otherAlbum.id}/photos`, { add: [pToHide.id], remove: [] }, f.owner.browser)).status, 200)
+  const hidden = (await change(f, f.owner, pToHide, 'hide')).data
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [chosenAlbum.id] }, f.owner.browser)).status, 200)
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  // 1. Restoring a hidden photo that belongs only to an unchosen album stays off the TV.
+  const restored = await change(f, f.owner, hidden, 'restore')
+  assert.equal(restored.status, 200)
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  // 2. Owner upload becomes shown but stays off the TV until added to a chosen album.
+  const uploaded = await send(f, f.owner, Buffer.of(4))
+  assert.equal(uploaded.status, 200)
+  assert.equal(uploaded.data.photo.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  // 3. Approving a member's waiting photo (show) becomes shown but stays off the TV.
+  const approved = await change(f, f.owner, pWaiting, 'show')
+  assert.equal(approved.status, 200)
+  assert.equal(approved.data.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  const ownerList = await listPhotos(f, f.owner)
+  for (const id of [pToHide.id, uploaded.data.photo.id, pWaiting.id]) {
+    const entry = ownerList.shown.find(p => p.id === id)
+    assert.equal(entry.plays, false)
+    assert.equal(entry.inRotation, false)
+  }
+
+  // 4. Adding a photo via addPhoto as 'shown' (the Immich approval path) also stays off the TV.
+  await f.control.close()
+  const db = new DatabaseSync(join(f.configs.state, 'control.sqlite'))
+  let immichId
+  try {
+    db.exec('PRAGMA foreign_keys = ON')
+    const store = photoStore(db, f.configs, Date.now, () => {})
+    const photo = cleanJpeg(88)
+    const thumbnail = cleanJpeg(89)
+    db.exec('BEGIN IMMEDIATE')
+    store.begin()
+    const added = store.addPhoto({
+      state: 'shown', source: 'immich', actor: f.owner.id,
+      digests: [createHash('sha256').update(Buffer.from('immich-src')).digest('hex'),
+        createHash('sha256').update(photo).digest('hex')],
+      photo, thumbnail
+    })
+    immichId = added.id
+    store.beforeCommit()
+    db.exec('COMMIT')
+    store.committed()
+    assert.deepEqual(published(f.configs).photos, [pChosen.id])
+    assert.deepEqual(store.photoStatus(immichId), {
+      id: immichId, state: 'shown', version: 1, plays: false, inRotation: false
+    })
+  } finally { db.close() }
+
+  // 5. Adding those shown photos to the chosen album publishes them to the TV.
+  const restarted = await startControl(f.configs)
+  t.after(() => restarted.close())
+  const rf = client(restarted)
+  assert.equal((await rf.post(`/api/albums/${chosenAlbum.id}/photos`, {
+    add: [pToHide.id, uploaded.data.photo.id, pWaiting.id, immichId], remove: []
+  }, f.owner.browser)).status, 200)
+  assert.deepEqual(new Set(published(f.configs).photos), new Set([
+    pChosen.id, pToHide.id, uploaded.data.photo.id, pWaiting.id, immichId
+  ]))
+})
+
+test('choosing albums, restarting, and the same photos still playing', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3] = await seedPhotos(config, { count: 3, owner })
+  const first = await startControl(config)
+  const f1 = client(first)
+  const a1 = (await f1.post('/api/albums/create', { name: 'Keep On TV' }, owner.browser)).data.albums[0]
+  const a2 = (await f1.post('/api/albums/create', { name: 'Off TV' }, owner.browser)).data.albums.find(a => a.name === 'Off TV')
+  await f1.post(`/api/albums/${a1.id}/photos`, { add: [p1.id, p3.id], remove: [] }, owner.browser)
+  await f1.post(`/api/albums/${a2.id}/photos`, { add: [p2.id], remove: [] }, owner.browser)
+  await f1.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id] }, owner.browser)
+  const before = published(config)
+  assert.deepEqual(before.photos, [p3.id, p1.id])
+  await first.close()
+
+  const restarted = await startControl(config)
+  t.after(() => restarted.close())
+  const f2 = client(restarted)
+  assert.deepEqual(published(config).photos, [p3.id, p1.id])
+  assert.equal(published(config).setId, before.setId)
+  const albumsReply = await f2.http('/api/albums', { cookie: owner.browser })
+  assert.deepEqual(albumsReply.data.choice, { mode: 'albums', version: 2 })
+  assert.equal(albumsReply.data.albums.find(a => a.id === a1.id).onTv, true)
+  assert.equal(albumsReply.data.albums.find(a => a.id === a2.id).onTv, false)
+  const photosReply = await f2.http('/api/photos', { cookie: owner.browser })
+  assert.equal(photosReply.data.shown.find(p => p.id === p1.id).plays, true)
+  assert.equal(photosReply.data.shown.find(p => p.id === p2.id).plays, false)
+  assert.equal(photosReply.data.shown.find(p => p.id === p3.id).plays, true)
+})
+
+test('hide, album change and message in the same second preserve every change in the manifest', async t => {
+  const fixed = Date.parse('2026-12-23T04:00:00.000Z')
+  const now = () => fixed
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3, p4] = await seedPhotos(config, { count: 4, owner, now })
+  let step2Manifest = null
+  const control = await startControl(config, {
+    now,
+    photoCheckpoint(step) {
+      if (step === 2) step2Manifest = published(config)
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  assert.equal((await f.post('/api/settings/speed', { seconds: 15, version: 1 }, owner.browser)).status, 200)
+  assert.equal((await f.post('/api/settings/message', { text: 'Initial note', expiry: '4h', version: 1 }, owner.browser)).status, 200)
+  const a1 = (await f.post('/api/albums/create', { name: 'Album One' }, owner.browser)).data.albums[0]
+  const a2 = (await f.post('/api/albums/create', { name: 'Album Two' }, owner.browser)).data.albums.find(a => a.name === 'Album Two')
+  await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${a2.id}/photos`, { add: [p2.id, p3.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id, a2.id] }, owner.browser)
+
+  // Dropping a1 in the same millisecond preserves speed and message even at pre-commit step 2.
+  step2Manifest = null
+  const dropped = await f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [a2.id] }, owner.browser)
+  assert.equal(dropped.status, 200)
+  assert.ok(step2Manifest, 'dropping an album runs pre-commit removal publish')
+  assert.equal(step2Manifest.photos.includes(p1.id), false)
+  assert.equal(step2Manifest.seconds, 15)
+  assert.equal(step2Manifest.message?.text, 'Initial note')
+
+  const beforeConcurrent = published(config)
+  // Hide p2, add p4 to chosen album a2, and replace message concurrently in the exact same millisecond.
+  const [hideReply, albumReply, msgReply] = await Promise.all([
+    change(f, owner, p2, 'hide'),
+    f.post(`/api/albums/${a2.id}/photos`, { add: [p4.id], remove: [] }, owner.browser),
+    f.post('/api/settings/message', { text: 'Updated same second', expiry: '4h', version: 2 }, owner.browser)
+  ])
+  assert.equal(hideReply.status, 200)
+  assert.equal(albumReply.status, 200)
+  assert.equal(msgReply.status, 200)
+  const final = published(config)
+  assert.deepEqual(final.photos, [p4.id, p3.id])
+  assert.equal(final.seconds, 15)
+  assert.equal(final.message?.text, 'Updated same second')
+  assert.ok(final.revision > beforeConcurrent.revision)
+})
+
+test('album and choice routes refuse during reconcile, failed publish recovers cleanly, and hide still clears while stuck', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3] = await seedPhotos(config, { count: 3, owner })
+  let failStep
+  const control = await startControl(config, {
+    photoCheckpoint(step) {
+      if (step === failStep) {
+        failStep = undefined
+        throw Error('test pre-rename failure')
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  const a1 = (await f.post('/api/albums/create', { name: 'Alpha' }, owner.browser)).data.albums[0]
+  const a2 = (await f.post('/api/albums/create', { name: 'Beta' }, owner.browser)).data.albums.find(a => a.name === 'Beta')
+  await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id, p2.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${a2.id}/photos`, { add: [p3.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id] }, owner.browser)
+  assert.deepEqual(published(config).photos, [p2.id, p1.id])
+
+  // 1. Failure before rename rolls back cleanly; next good change succeeds.
+  failStep = 1
+  const rolledBack = await f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [a2.id] }, owner.browser)
+  assert.deepEqual([rolledBack.status, rolledBack.data], [503, { error: 'photo-change-failed' }])
+  assert.deepEqual(published(config).photos, [p2.id, p1.id])
+  assert.equal((await f.http('/api/albums', { cookie: owner.browser })).data.choice.version, 2)
+
+  // 2. Post-commit failure puts server into reconcile: all album/choice routes refuse, hide still leaves the TV immediately.
+  const stuck = Promise.withResolvers()
+  let failCleanup = true
+  overrideFileOperation(t, 'readdirSync', original => (path, ...rest) => {
+    if (failCleanup && path === config.publishedDir) {
+      stuck.resolve()
+      throw Object.assign(Error('test album publish failure'), { code: 'EIO' })
+    }
+    return original(path, ...rest)
+  })
+
+  const pendingAlbumChange = f.post(`/api/albums/${a1.id}/photos`, { add: [p3.id], remove: [] }, owner.browser)
+  await stuck.promise
+
+  // Every album and choice route refuses with 503 photo-checking while reconciling.
+  for (const [method, path, body] of [
+    ['GET', '/api/albums', undefined],
+    ['POST', '/api/albums/create', { name: 'Blocked' }],
+    ['POST', `/api/albums/${a1.id}/rename`, { version: 1, name: 'Blocked' }],
+    ['POST', `/api/albums/${a1.id}/remove`, { version: 1 }],
+    ['POST', `/api/albums/${a2.id}/photos`, { add: [p1.id], remove: [] }],
+    ['POST', '/api/tv-choice', { version: 2, mode: 'all', albums: [] }],
+    ['GET', '/api/photos', undefined]
+  ]) {
+    const reply = await f.http(path, { method, cookie: owner.browser, body })
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'photo-checking' }], `${method} ${path}`)
+  }
+
+  // A hide still removes the photo from the manifest right away while the update is stuck.
+  const hideWhileStuck = change(f, owner, p1, 'hide')
+  for (let i = 0; i < 40 && published(config).photos.includes(p1.id); i++) await delay(25)
+  assert.equal(published(config).photos.includes(p1.id), false)
+  assert.deepEqual(published(config).photos, [p3.id, p2.id])
+
+  // Recover publishing: pending album change and hide both finish, and a subsequent album change succeeds.
+  failCleanup = false
+  assert.equal((await pendingAlbumChange).status, 200)
+  assert.equal((await hideWhileStuck).status, 200)
+  assert.deepEqual(published(config).photos, [p3.id, p2.id])
+
+  const goodAfter = await f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [a2.id] }, owner.browser)
+  assert.equal(goodAfter.status, 200)
+  assert.deepEqual(published(config).photos, [p3.id])
+})
+
+test('switching albums when copying a new photo fails removes the old album while stuck and recovers with only the new album', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [pA1, pA2, pB1, pB2] = await seedPhotos(config, { count: 4, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const albumA = (await f.post('/api/albums/create', { name: 'Album A' }, owner.browser)).data.albums[0]
+  const albumB = (await f.post('/api/albums/create', { name: 'Album B' }, owner.browser)).data.albums.find(a => a.name === 'Album B')
+  await f.post(`/api/albums/${albumA.id}/photos`, { add: [pA1.id, pA2.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${albumB.id}/photos`, { add: [pB1.id, pB2.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  assert.deepEqual(published(config).photos, [pA2.id, pA1.id])
+
+  const stuck = Promise.withResolvers()
+  const targetB2 = join(config.publishedDir, 'photos', pB2.id + '.jpg')
+  let failCopy = true
+  overrideFileOperation(t, 'renameSync', original => (from, to) => {
+    if (failCopy && to === targetB2) {
+      stuck.resolve()
+      throw Object.assign(Error('test copy failure'), { code: 'EIO' })
+    }
+    return original(from, to)
+  })
+
+  const switching = f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [albumB.id] }, owner.browser)
+  await stuck.promise
+
+  // Album A's photos are already off the TV while the post-commit copy is stuck in reconcile.
+  assert.deepEqual(published(config).photos, [])
+  const blocked = await f.http('/api/albums', { cookie: owner.browser })
+  assert.deepEqual([blocked.status, blocked.data], [503, { error: 'photo-checking' }])
+
+  // Let the in-process reconcile retry succeed without restarting.
+  failCopy = false
+  const switched = await switching
+  assert.equal(switched.status, 200)
+  assert.deepEqual(published(config).photos, [pB2.id, pB1.id])
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(),
+    [pB1.id + '.jpg', pB2.id + '.jpg'].sort())
+})
+
+test('owner GET /api/photos checks each photo file once per request', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3, h1] = await seedPhotos(config, { count: 3, hidden: 1, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const albumA = (await f.post('/api/albums/create', { name: 'Album A' }, owner.browser)).data.albums[0]
+  await f.post(`/api/albums/${albumA.id}/photos`, { add: [p1.id, p2.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  const assetsDir = join(realpathSync(config.state), 'photos')
+  rmSync(join(assetsDir, p2.id + '.jpg'))
+
+  // Warm the asset cache before measuring per-request file checks.
+  assert.equal((await f.http('/api/photos', { cookie: owner.browser })).status, 200)
+
+  const counts = new Map()
+  let counting = false
+  overrideFileOperation(t, 'lstatSync', original => (path, ...rest) => {
+    if (counting && typeof path === 'string' && path.startsWith(assetsDir + '/')) {
+      const name = path.slice(assetsDir.length + 1)
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+    }
+    return original(path, ...rest)
+  })
+
+  counting = true
+  const reply = await f.http('/api/photos', { cookie: owner.browser })
+  counting = false
+
+  assert.equal(reply.status, 200)
+  assert.equal(reply.data.albums[0].leaves, 1)
+  assert.equal(reply.data.shown.find(p => p.id === p1.id).plays, true)
+  assert.equal(reply.data.shown.find(p => p.id === p2.id).plays, false)
+  assert.equal(reply.data.shown.find(p => p.id === p2.id).fileMissing, true)
+  assert.equal(reply.data.shown.find(p => p.id === p3.id).plays, false)
+  assert.equal(reply.data.hidden.find(p => p.id === h1.id).plays, false)
+
+  // Each photo's files are checked once (not re-checked in albums.list or albums.photoStates).
+  assert.deepEqual(Object.fromEntries([...counts].sort()), Object.fromEntries([
+    [p1.id + '.jpg', 1],
+    [p1.id + '.thumb.jpg', 1],
+    [p2.id + '.jpg', 1],
+    [p3.id + '.jpg', 1],
+    [p3.id + '.thumb.jpg', 1],
+    [h1.id + '.jpg', 1],
+    [h1.id + '.thumb.jpg', 1]
+  ].sort()))
+})
+
+test('startup warm-up checks remaining shown and hidden photos in batches without delaying publish, lets hide through mid-warmup, and stops cleanly on close', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const rows = await seedPhotos(config, { count: 12, hidden: 3, owner })
+  const p1 = rows[0]
+  const remainingIds = new Set(rows.slice(1).map(r => r.id))
+
+  const setup = await startControl(config)
+  const sf = client(setup)
+  const albumA = (await sf.post('/api/albums/create', { name: 'Chosen' }, owner.browser)).data.albums[0]
+  await sf.post(`/api/albums/${albumA.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)
+  await sf.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  assert.deepEqual(published(config).photos, [p1.id])
+  await setup.close()
+
+  const assetsDir = join(realpathSync(config.state), 'photos')
+  const opened = []
+  overrideFileOperation(t, 'openSync', original => (path, ...rest) => {
+    if (typeof path === 'string' && path.startsWith(assetsDir + '/')) {
+      opened.push(path.slice(assetsDir.length + 1))
+    }
+    return original(path, ...rest)
+  })
+
+  // Restart with a chosen album: first publish finishes before warm-up reads any unchosen photo,
+  // and a hide sent mid-warmup completes before warm-up finishes.
+  let steps = 0
+  const midWarmUp = Promise.withResolvers()
+  const releaseWarmUp = Promise.withResolvers()
+  const finalStepSeen = Promise.withResolvers()
+  let warmUpEnded = false
+  const control = await startControl(config, {
+    async warmUpStep(signal) {
+      steps++
+      await new Promise(resolve => setImmediate(resolve))
+      if (steps === 2) {
+        midWarmUp.resolve()
+        await releaseWarmUp.promise
+        if (!signal?.aborted) warmUpEnded = true
+      } else if (steps === 3) {
+        finalStepSeen.resolve()
+      }
+    }
+  })
+  t.after(() => control.close())
+
+  // First publish did not wait for or read any of the 14 remaining shown/hidden photos.
+  assert.deepEqual(published(config).photos, [p1.id])
+  assert.equal(opened.some(name => remainingIds.has(name.split('.')[0])), false)
+
+  await midWarmUp.promise
+  assert.equal(warmUpEnded, false)
+  // Batch 1 checked 10 files (5 photos), leaving 18 files still unchecked.
+  const openedDuringFirstBatch = opened.filter(name => remainingIds.has(name.split('.')[0]))
+  assert.equal(openedDuringFirstBatch.length, 10)
+
+  // A hide arrives mid-warmup and completes before warm-up resumes.
+  const f = client(control)
+  const hidden = await change(f, owner, p1, 'hide')
+  assert.equal(hidden.status, 200)
+  assert.deepEqual(published(config).photos, [])
+  assert.equal(warmUpEnded, false)
+
+  // Resume warm-up and wait until all remaining shown and hidden photos are cached.
+  releaseWarmUp.resolve()
+  await finalStepSeen.promise
+  // Give the last synchronous batch one turn to complete after step 3 resolves.
+  await new Promise(resolve => setImmediate(resolve))
+  const allWarmed = opened.filter(name => remainingIds.has(name.split('.')[0]))
+  assert.equal(allWarmed.length, 28)
+
+  // Owner GET /api/photos now hits the cache and opens zero files from disk.
+  const beforeList = opened.length
+  const list = await f.http('/api/photos', { cookie: owner.browser })
+  assert.equal(list.status, 200)
+  assert.equal(list.data.shown.length, 11)
+  assert.equal(list.data.hidden.length, 4)
+  assert.equal(opened.length, beforeList)
+  await control.close()
+
+  // Closing mid-warmup stops cleanly without hanging or reading more files afterward.
+  let closeSteps = 0
+  const pausedForClose = Promise.withResolvers()
+  const neverResolves = new Promise(() => {})
+  const control2 = await startControl(config, {
+    async warmUpStep() {
+      closeSteps++
+      await new Promise(resolve => setImmediate(resolve))
+      if (closeSteps === 2) {
+        pausedForClose.resolve()
+        await neverResolves
+      }
+    }
+  })
+  await pausedForClose.promise
+  const openedBeforeClose = opened.length
+  await control2.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(opened.length, openedBeforeClose)
+})
+
+test('SIGKILL at each publish step when a chosen album is dropped, removed or loses a photo never leaves outside photos after commit',
+  { timeout: 60_000 }, async t => {
+    const owner = photoActor()
+    for (const scenario of ['drop-album', 'remove-album', 'remove-photo']) {
+      const baseline = photoConfiguration()
+      const [pA, pB, pC] = await seedPhotos(baseline, { count: 3, owner })
+      const setup = await startControl(baseline)
+      const sf = client(setup)
+      const albumA = (await sf.post('/api/albums/create', { name: 'Album A' }, owner.browser)).data.albums[0]
+      const albumB = (await sf.post('/api/albums/create', { name: 'Album B' }, owner.browser)).data.albums.find(a => a.name === 'Album B')
+      if (scenario === 'remove-photo') {
+        await sf.post(`/api/albums/${albumA.id}/photos`, { add: [pA.id, pB.id], remove: [] }, owner.browser)
+        await sf.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+      } else {
+        await sf.post(`/api/albums/${albumA.id}/photos`, { add: [pA.id], remove: [] }, owner.browser)
+        await sf.post(`/api/albums/${albumB.id}/photos`, { add: [pB.id], remove: [] }, owner.browser)
+        await sf.post('/api/tv-choice', {
+          version: 1, mode: 'albums',
+          albums: scenario === 'drop-album' ? [albumA.id] : [albumA.id, albumB.id]
+        }, owner.browser)
+      }
+      await setup.close()
+
+      for (let step = 1; step <= 5; step++) {
+        await t.test(`${scenario} at step ${step}`, async t => {
+          const config = photoConfiguration()
+          cpSync(baseline.state, config.state, { recursive: true, preserveTimestamps: true })
+          cpSync(baseline.publishedDir, config.publishedDir, { recursive: true, preserveTimestamps: true })
+          chmodSync(config.state, 0o700)
+          chmodSync(join(config.state, 'photos'), 0o700)
+          chmodSync(join(config.state, 'work'), 0o700)
+          chmodSync(join(config.publishedDir, 'photos'), 0o750)
+          const f = await crashServer(t, config, step, 1)
+
+          const action = scenario === 'drop-album'
+            ? f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [albumB.id] }, owner.browser)
+            : scenario === 'remove-album'
+              ? f.post(`/api/albums/${albumA.id}/remove`, { version: 1 }, owner.browser)
+              : f.post(`/api/albums/${albumA.id}/photos`, { add: [pC.id], remove: [pA.id] }, owner.browser)
+
+          await assert.rejects(action)
+          assert.deepEqual(await f.exited, [null, 'SIGKILL'])
+
+          const committed = step >= 3
+          const disk = published(config)
+          // Removed photo leaves at step 2 (before commit), so after commit it is never in the manifest.
+          assert.equal(disk.photos.includes(pA.id), step < 2)
+          // Added photo enters only at step 4 (after commit), so before commit it is never in the manifest.
+          if (scenario === 'drop-album') assert.equal(disk.photos.includes(pB.id), step >= 4)
+          if (scenario === 'remove-photo') assert.equal(disk.photos.includes(pC.id), step >= 4)
+
+          const resumed = await startControl(config)
+          try {
+            const healed = published(config)
+            const expectedPhotos = scenario === 'drop-album'
+              ? (committed ? [pB.id] : [pA.id])
+              : scenario === 'remove-album'
+                ? (committed ? [pB.id] : [pB.id, pA.id])
+                : (committed ? [pC.id, pB.id] : [pB.id, pA.id])
+            assert.deepEqual(healed.photos, expectedPhotos)
+            assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(),
+              healed.photos.map(id => id + '.jpg').sort())
+          } finally { await resumed.close() }
+          assert.equal(readRows(config).length, 3, 'photos rows are never deleted by album operations')
+        })
+      }
+    }
+  })
+
+// --- Slice C2: Immich review wired into the control server ---
+
+const REVIEW_START = '2026-12-23'
+const REVIEW_BASE_TIME = Date.parse('2026-12-24T02:00:00.000Z')
+const REVIEW_CLEAN_BASE = Buffer.from(
+  '/9j/4AAQSkZJRgABAQAASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdAB//2Q==',
+  'base64'
+)
+
+function reviewCleanJpeg(seed) {
+  const digest = createHash('sha256').update(String(seed)).digest()
+  const copy = Buffer.from(REVIEW_CLEAN_BASE)
+  const sof = copy.indexOf(Buffer.from([0xff, 0xc0]))
+  copy.writeUInt16BE(16 + (digest[0] % 64), sof + 5)
+  copy.writeUInt16BE(16 + (digest[1] % 64), sof + 7)
+  const dqt = copy.indexOf(Buffer.from([0xff, 0xdb]))
+  copy[dqt + 10] = 1 + (digest[2] % 200)
+  copy[dqt + 11] = 1 + (digest[3] % 200)
+  assert.ok(isCleanConverterJpeg(copy))
+  return copy
+}
+
+function reviewJpegWithGps(tag = 'gps') {
+  const payload = Buffer.from(`Exif\0\0GPS:13.4443N,144.7937E:${tag}`, 'ascii')
+  const app1 = Buffer.alloc(4 + payload.length)
+  app1[0] = 0xff
+  app1[1] = 0xe1
+  app1.writeUInt16BE(payload.length + 2, 2)
+  payload.copy(app1, 4)
+  return Buffer.concat([REVIEW_CLEAN_BASE.subarray(0, 2), app1, REVIEW_CLEAN_BASE.subarray(2)])
+}
+
+function reviewConverter() {
+  return async input => {
+    const raw = typeof input === 'string' ? readFileSync(input) : await (async () => {
+      const st = await input.stat()
+      const buf = Buffer.alloc(st.size)
+      await input.read(buf, 0, st.size, 0)
+      return buf
+    })()
+    const tag = createHash('sha256').update(raw).digest('hex')
+    return { ok: true, photo: reviewCleanJpeg('photo-' + tag), thumbnail: reviewCleanJpeg('thumb-' + tag) }
+  }
+}
+
+async function waitUntil(predicate, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = await predicate()
+    if (value) return value
+    await delay(15)
+  }
+  assert.fail('timed out waiting for condition')
+}
+
+async function cliWithStdin(env, input, ...args) {
+  const child = spawn(process.execPath, [cli, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk })
+  child.stderr.on('data', chunk => { stderr += chunk })
+  const exited = once(child, 'exit')
+  if (input !== null && input !== undefined) child.stdin.end(input)
+  else child.stdin.end()
+  const [code] = await exited
+  return { code, stdout, stderr }
+}
+
+function snapshotTree(dir) {
+  const entries = []
+  function walk(current, prefix) {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(current, entry.name)
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        entries.push(rel + '/')
+        walk(full, rel)
+      } else {
+        entries.push(rel)
+      }
+    }
+  }
+  walk(dir, '')
+  return entries
+}
+
+function createFakeReviewClock(initialMs = REVIEW_BASE_TIME) {
+  let current = initialMs
+  let nextId = 1
+  const timers = new Map()
+  return {
+    now: () => current,
+    setNow(ms) { current = ms },
+    setTimeout(fn, ms) {
+      const id = nextId++
+      timers.set(id, { at: current + Math.max(0, ms), fn, delay: ms })
+      return id
+    },
+    clearTimeout(id) { timers.delete(id) },
+    pendingDelays: () => [...timers.values()].map(t => t.delay),
+    async advance(deltaMs) {
+      const target = current + deltaMs
+      for (;;) {
+        let earliestId = null
+        let earliestAt = Infinity
+        for (const [id, entry] of timers) {
+          if (entry.at <= target && entry.at < earliestAt) {
+            earliestAt = entry.at
+            earliestId = id
+          }
+        }
+        if (earliestId === null) break
+        const entry = timers.get(earliestId)
+        timers.delete(earliestId)
+        current = Math.max(current, entry.at)
+        entry.fn()
+        await delay(5)
+      }
+      current = target
+      await delay(5)
+    }
+  }
+}
+
+test('controlHTTP prepare never receives store, sniffs byte-list Content-Type, and rechecks visibility and photoReady around prepare', async t => {
+  const jpeg = makeSyntheticJpeg('http-prepare-jpeg')
+  const webp = makeSyntheticWebp('http-prepare-webp')
+  const html = Buffer.from('<html>not image</html>', 'utf8')
+  const seenArgs = []
+  let ready = true
+  let isVisible = true
+  let currentRole = 'owner'
+  let payload = { bytes: jpeg, type: 'image/webp' } // mismatched label must be ignored
+  const insidePrepare = Promise.withResolvers()
+  const releasePrepare = Promise.withResolvers()
+  let pausePrepare = false
+
+  const f = await standalone(t, {
+    store: {
+      identity: () => currentRole ? { id: 'owner-1', state: 'active', role: currentRole } : { state: 'removed' },
+      touch() {}
+    },
+    photoReady() {
+      if (!ready) throw new ControlError(503, 'photo-checking')
+    },
+    reviewPicture: async (id, kind, opts) => {
+      if (pausePrepare) {
+        insidePrepare.resolve()
+        await releasePrepare.promise
+      }
+      return payload
+    },
+    routes: new Map([
+      ['/pic/:id', syntheticRoute({
+        method: 'GET',
+        param: /^[a-z0-9-]+$/,
+        photoState: true,
+        type: ['image/jpeg', 'image/webp'],
+        visible: () => isVisible,
+        prepare(arg, signal) {
+          seenArgs.push({ keys: Object.keys(arg).sort(), hasStore: 'store' in arg, signal })
+          return arg.reviewPicture(arg.id, 'preview', { signal })
+        },
+        handler: ({ prepared }) => prepared.bytes
+      })],
+      ['/webp-only/:id', syntheticRoute({
+        method: 'GET',
+        param: /^[a-z0-9-]+$/,
+        type: ['image/webp'],
+        visible: () => true,
+        prepare: ({ id, reviewPicture }, signal) => reviewPicture(id, 'thumb', { signal }),
+        handler: ({ prepared }) => prepared.bytes
+      })]
+    ])
+  })
+
+  // JPEG bytes get image/jpeg even when prepared.type lies.
+  const jpegRes = await f.http('/pic/item-1')
+  assert.equal(jpegRes.status, 200)
+  assert.equal(jpegRes.headers['content-type'], 'image/jpeg')
+  assert.deepEqual(jpegRes.bytes, jpeg)
+  assert.deepEqual(seenArgs[0].keys, ['id', 'identity', 'reviewPicture'])
+  assert.equal(seenArgs[0].hasStore, false)
+  assert.equal(typeof seenArgs[0].signal?.aborted, 'boolean')
+
+  // WebP bytes get image/webp from the bytes themselves.
+  payload = { bytes: webp, type: 'image/jpeg' }
+  const webpRes = await f.http('/pic/item-1')
+  assert.equal(webpRes.status, 200)
+  assert.equal(webpRes.headers['content-type'], 'image/webp')
+  assert.deepEqual(webpRes.bytes, webp)
+
+  // Non-matching bytes (HTML) fail instead of sending untrusted content.
+  payload = { bytes: html, type: 'image/jpeg' }
+  const badRes = await f.http('/pic/item-1')
+  assert.equal(badRes.status, 500)
+  assert.deepEqual(badRes.data, { error: 'try-again' })
+
+  // JPEG on a WebP-only type list also fails.
+  payload = { bytes: jpeg, type: 'image/webp' }
+  const wrongListRes = await f.http('/webp-only/item-1')
+  assert.equal(wrongListRes.status, 500)
+
+  // Step 1 checks photoReady() and visible BEFORE prepare runs.
+  const countBefore = seenArgs.length
+  ready = false
+  assert.deepEqual([(await f.http('/pic/item-1')).status, (await f.http('/pic/item-1')).data], [503, { error: 'photo-checking' }])
+  assert.equal(seenArgs.length, countBefore)
+  ready = true
+  isVisible = false
+  assert.deepEqual([(await f.http('/pic/item-1')).status, (await f.http('/pic/item-1')).data], [404, { error: 'not-found' }])
+  assert.equal(seenArgs.length, countBefore)
+
+  // Step 3 rechecks visibility after prepare completes.
+  isVisible = true
+  pausePrepare = true
+  const req = f.http('/pic/item-1')
+  await insidePrepare.promise
+  isVisible = false
+  pausePrepare = false
+  releasePrepare.resolve()
+  const hiddenAfter = await req
+  assert.deepEqual([hiddenAfter.status, hiddenAfter.data], [404, { error: 'not-found' }])
+})
+
+test('Immich config validation, hidden-prompt immich-key, --remove, 15s timeout, private mode, and not-set-up behaviour', { timeout: 25_000 }, async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const secretKey = 'synthetic-secret-immich-key-9911'
+  immich.addKey(secretKey, ['asset.read', 'asset.view', 'asset.download'])
+  const extraPermKey = 'synthetic-extra-perm-key-9912'
+  immich.addKey(extraPermKey, ['asset.read', 'asset.view', 'asset.download', 'album.read'])
+  const allPermKey = 'synthetic-all-perm-key-9913'
+  immich.addKey(allPermKey, ['all'])
+
+  // 1. Neither HAFA_CONTROL_IMMICH nor HAFA_CONTROL_IMMICH_FROM: starts normally, /api/review says not-set-up.
+  const noImmich = await fixture(t, { photos: true })
+  const noImmichOwner = await noImmich.firstOwner()
+  const notSetUp = await noImmich.http('/api/review', { cookie: noImmichOwner.browser })
+  assert.equal(notSetUp.status, 200)
+  assert.deepEqual(notSetUp.data, {
+    immich: 'not-set-up', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: []
+  })
+  assert.deepEqual((await noImmich.post('/api/review/check', {}, noImmichOwner.browser)).data, { checking: false })
+  // Setting a key when server has no HAFA_CONTROL_IMMICH refuses cleanly without writing a file.
+  const noAddrKey = await cliWithStdin(cliEnv(noImmich.configs), secretKey + '\n', 'immich-key')
+  assert.equal(noAddrKey.code, 1)
+  assert.equal(noAddrKey.stderr, 'immich-not-configured\n')
+  assert.equal(noAddrKey.stdout.includes(secretKey), false)
+  assert.equal(noAddrKey.stderr.includes(secretKey), false)
+  assert.equal(existsSync(join(noImmich.configs.state, 'immich-key')), false)
+
+  // 2. Bad HAFA_CONTROL_IMMICH, bad HAFA_CONTROL_IMMICH_FROM, or address without start date refuse to start.
+  const baseEnv = cliEnv(configuration())
+  for (const [overrides, expected] of [
+    [{ HAFA_CONTROL_IMMICH: 'https://127.0.0.1:2283', HAFA_CONTROL_IMMICH_FROM: REVIEW_START }, 'invalid-immich-address'],
+    [{ HAFA_CONTROL_IMMICH: 'http://localhost:2283', HAFA_CONTROL_IMMICH_FROM: REVIEW_START }, 'invalid-immich-address'],
+    [{ HAFA_CONTROL_IMMICH: '', HAFA_CONTROL_IMMICH_FROM: REVIEW_START }, 'invalid-immich-address'],
+    [{ HAFA_CONTROL_IMMICH: immich.address }, 'invalid-immich-start'],
+    [{ HAFA_CONTROL_IMMICH: immich.address, HAFA_CONTROL_IMMICH_FROM: 'not-a-date' }, 'invalid-immich-start'],
+    [{ HAFA_CONTROL_IMMICH: immich.address, HAFA_CONTROL_IMMICH_FROM: '2026-02-30' }, 'invalid-immich-start'],
+    [{ HAFA_CONTROL_IMMICH_FROM: 'bad-start' }, 'invalid-immich-start']
+  ]) {
+    const res = await cliRequest({ ...baseEnv, ...overrides }, 'serve', '--private')
+    assert.deepEqual(res, { code: 1, stdout: '', stderr: expected + '\n' })
+  }
+
+  // 3. An unusable immich-key file is ignored and reported; the server still starts, and both commands repair it.
+  const externalKey = join(root, 'external-immich-key')
+  writeFileSync(externalKey, secretKey, { mode: 0o600 })
+  for (const place of [
+    path => { writeFileSync(path, secretKey); chmodSync(path, 0o644) },
+    path => { writeFileSync(path, secretKey, { mode: 0o600 }); linkSync(path, path + '-link') },
+    path => symlinkSync(externalKey, path),
+    path => writeFileSync(path, '', { mode: 0o600 }),
+    path => writeFileSync(path, 'has space ' + secretKey, { mode: 0o600 }),
+    path => writeFileSync(path, 'x'.repeat(4097), { mode: 0o600 })
+  ]) {
+    for (const repair of ['remove', 'set']) {
+      const state = configuration().state
+      mkdirSync(state, { mode: 0o700 })
+      const path = join(state, 'immich-key')
+      place(path)
+      const events = []
+      const badKey = await startControl(
+        configuration({ state, immichAddress: immich.address, immichFrom: REVIEW_START, private: true }),
+        { report: event => events.push(event) }
+      )
+      try {
+        assert.deepEqual(events, ['controlImmichKeyIgnored'])
+        if (repair === 'remove') {
+          assert.deepEqual(await adminCommand(badKey.socket, ['immich-key', 'remove']), { data: { configured: false } })
+          assert.equal(existsSync(path), false)
+        } else {
+          assert.equal((await adminCommand(badKey.socket, ['immich-key', 'set', secretKey])).data.configured, true)
+          assert.equal(readFileSync(path, 'utf8'), secretKey)
+          assert.equal(lstatSync(path).isFile(), true)
+          assert.equal(statSync(path).mode & 0o777, 0o600)
+        }
+      } finally { await badKey.close() }
+    }
+  }
+  assert.equal(readFileSync(externalKey, 'utf8'), secretKey)
+
+  // 4. Private mode with valid config + key does NOT run passes or timers.
+  const privConfig = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START, private: true })
+  const privEnv = { ...cliEnv(privConfig), HAFA_CONTROL_IMMICH: immich.address, HAFA_CONTROL_IMMICH_FROM: REVIEW_START }
+  const privServe = await cliServe(t, privEnv, '--private')
+  immich.addPhoto({ createdAt: '2026-12-23T12:00:00.000Z' })
+  // CLI rejects key passed as an argument and never prints it.
+  const argAttempt = await cliRequest(privEnv, 'immich-key', secretKey)
+  assert.equal(argAttempt.code, 1)
+  assert.match(argAttempt.stderr, /^Usage:/)
+  assert.equal(argAttempt.stderr.includes(secretKey), false)
+  assert.equal(argAttempt.stdout.includes(secretKey), false)
+
+  // Bad key / wrong permissions fail without writing immich-key.
+  assert.deepEqual(await cliWithStdin(privEnv, 'wrong-key\n', 'immich-key'), { code: 1, stdout: '', stderr: 'key-refused\n' })
+  assert.deepEqual(await cliWithStdin(privEnv, extraPermKey + '\n', 'immich-key'), { code: 1, stdout: '', stderr: 'key-permissions\n' })
+  assert.deepEqual(await cliWithStdin(privEnv, allPermKey + '\n', 'immich-key'), { code: 1, stdout: '', stderr: 'key-permissions\n' })
+  assert.equal(existsSync(join(privConfig.state, 'immich-key')), false)
+
+  // TTY hidden-prompt path: verifies setRawMode(true -> false), Backspace, prompt on stderr, NO echo, and Ctrl-C cancel.
+  const ttyLog = join(root, 'tty-log.json')
+  const ttyPreload = join(root, 'mock-tty.mjs')
+  writeFileSync(ttyPreload, `
+    import { writeFileSync } from 'node:fs'
+    const log = []
+    process.stdin.isTTY = true
+    process.stdin.isRaw = false
+    process.stdin.setRawMode = mode => { process.stdin.isRaw = Boolean(mode); log.push(Boolean(mode)) }
+    process.on('exit', () => writeFileSync(${JSON.stringify(ttyLog)}, JSON.stringify(log)))
+  `)
+  const cancelledTty = await cliWithStdin({ ...privEnv, NODE_OPTIONS: '--import=' + ttyPreload }, 'partial\x03', 'immich-key')
+  assert.equal(cancelledTty.code, 1)
+  assert.equal(cancelledTty.stderr, 'Immich API key: \ncancelled\n')
+  assert.equal(cancelledTty.stdout, '')
+  assert.deepEqual(JSON.parse(readFileSync(ttyLog, 'utf8')), [true, false])
+
+  // Valid key via TTY hidden prompt (with a typo + backspace) succeeds, writes 0600 file atomically, never echoes key.
+  const setTty = await cliWithStdin({ ...privEnv, NODE_OPTIONS: '--import=' + ttyPreload }, secretKey + 'Z\x7f\r', 'immich-key')
+  assert.equal(setTty.code, 0)
+  assert.equal(setTty.stderr, 'Immich API key: \n')
+  assert.equal(setTty.stdout.includes(secretKey), false)
+  assert.equal(setTty.stderr.includes(secretKey), false)
+  assert.deepEqual(JSON.parse(setTty.stdout), {
+    configured: true, version: '3.1.0', permissions: ['asset.read', 'asset.view', 'asset.download']
+  })
+  assert.deepEqual(JSON.parse(readFileSync(ttyLog, 'utf8')), [true, false])
+  const keyStat = statSync(join(privConfig.state, 'immich-key'))
+  assert.equal(keyStat.mode & 0o777, 0o600)
+  assert.equal(readFileSync(join(privConfig.state, 'immich-key'), 'utf8'), secretKey)
+  assert.equal(readdirSync(privConfig.state).some(name => name.startsWith('.immich-key.')), false)
+
+  // In --private mode, zero search requests ran even after setting the key.
+  await delay(100)
+  assert.equal(immich.requests.filter(r => r.path === '/api/search/metadata').length, 0)
+  privServe.child.kill('SIGTERM')
+  assert.deepEqual(await privServe.exited, [0, null])
+
+  // 5. Starting on the network loads the persisted key, runs initial full pass, and schedules 5-minute pass timer.
+  const clock = createFakeReviewClock(REVIEW_BASE_TIME)
+  const reports = []
+  const netControl = await startControl(
+    { ...privConfig, private: false },
+    { now: clock.now, reviewClock: clock, report: e => reports.push(e), immichLimits: { checkTimeoutMs: 10_000 } }
+  )
+  t.after(() => netControl.close())
+  const owner = await (async () => {
+    const inv = await adminCommand(netControl.socket, ['first-owner'])
+    const c = client(netControl)
+    const ck = (await c.post('/api/join-cookie', {})).cookie
+    const j = await c.post('/api/join', { secret: new URL(inv.data.link).hash.slice(1), name: 'Owner' }, ck)
+    const conf = await adminCommand(netControl.socket, ['confirm', j.data.code])
+    return { id: conf.data.id, browser: ck, c }
+  })()
+  await waitUntil(async () => (await owner.c.http('/api/review', { cookie: owner.browser })).data.waiting === 1)
+  assert.ok(clock.pendingDelays().includes(5 * 60_000), '5-minute pass timer scheduled while listening on network')
+
+  // Verify 15s socket timeout for immich-key allows a 5.5s checkKey (longer than the 5s default for other commands).
+  immich.addFault({ endpoint: 'api-key', type: 'slow', delayMs: 5_300, once: true })
+  const slowSet = await cliWithStdin(privEnv, secretKey + '\n', 'immich-key')
+  assert.equal(slowSet.code, 0)
+  assert.equal(slowSet.stdout.includes(secretKey), false)
+
+  // Approve item while converter is absent so it stays approving, then remove key: row stays approving and /api/review says not-set-up.
+  const beforeRemove = (await owner.c.http('/api/review', { cookie: owner.browser })).data
+  const item = beforeRemove.next[0]
+  assert.equal((await owner.c.post(`/api/review/${item.id}/approve`, { version: item.version }, owner.browser)).status, 200)
+  const removed = await cliRequest(privEnv, 'immich-key', '--remove')
+  assert.equal(removed.code, 0)
+  assert.deepEqual(JSON.parse(removed.stdout), { configured: false })
+  assert.equal(existsSync(join(privConfig.state, 'immich-key')), false)
+  const afterRemove = (await owner.c.http('/api/review', { cookie: owner.browser })).data
+  assert.equal(afterRemove.immich, 'not-set-up')
+  assert.equal(afterRemove.approving, 1)
+  // Key never appears in reports, HTTP replies, or SQLite.
+  assert.equal(JSON.stringify(reports).includes(secretKey), false)
+  assert.equal(JSON.stringify(afterRemove).includes(secretKey), false)
+  await netControl.close()
+  assert.equal(readFileSync(join(privConfig.state, 'control.sqlite')).includes(Buffer.from(secretKey)), false)
+})
+
+test('immich-decided through CLI works in private mode, handles lists, duplicates, reruns, owner bring-back, and bad IDs', async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START, private: true })
+  const env = cliEnv(config)
+
+  // Synthetic photo bytes shared by two different Immich IDs (copy under another ID).
+  const sharedBytes = makeSyntheticJpeg('decided-shared-copy')
+  const pAddedBefore = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z', originalBytes: sharedBytes })
+  const pCopyOfAdded = immich.addPhoto({ createdAt: '2026-12-23T10:05:00.000Z', originalBytes: sharedBytes })
+  const pSkippedBefore = immich.addPhoto({ createdAt: '2026-12-23T11:00:00.000Z' })
+  const pAfterPass = immich.addPhoto({ createdAt: '2026-12-23T12:00:00.000Z' })
+  const pFresh = immich.addPhoto({ createdAt: '2026-12-23T13:00:00.000Z' })
+
+  const listDir = mkdtempSync(join(root, 'decided-lists-'))
+  const addedFile = join(listDir, 'added.txt')
+  const skippedFile = join(listDir, 'skipped.txt')
+  const badFile = join(listDir, 'bad.txt')
+  const conflictFile = join(listDir, 'conflict.txt')
+  const linkFile = join(listDir, 'link.txt')
+  // Capitals and repeats in addedFile.
+  writeFileSync(addedFile, `${pAddedBefore.id.toUpperCase()}\n${pAddedBefore.id}\n\n`)
+  writeFileSync(skippedFile, `${pSkippedBefore.id.toUpperCase()}\n`)
+  writeFileSync(badFile, `${pAddedBefore.id}\nnot-a-uuid\n`)
+  writeFileSync(conflictFile, `${pAddedBefore.id}\n`)
+  symlinkSync(addedFile, linkFile)
+
+  // 1. Run in --private mode with NO key and NO HAFA_CONTROL_IMMICH.
+  const priv = await cliServe(t, env, '--private')
+  // Invalid arguments / relative path / symlink / bad ID / conflict refuse the lot.
+  assert.equal((await cliRequest(env, 'immich-decided')).code, 1)
+  assert.equal((await cliRequest(env, 'immich-decided', '--added', 'relative.txt')).code, 1)
+  assert.equal((await cliRequest(env, 'immich-decided', '--added', linkFile)).code, 1)
+  const badRes = await cliRequest(env, 'immich-decided', '--added', badFile)
+  assert.deepEqual(badRes, { code: 1, stdout: '', stderr: 'invalid-decided-id\n' })
+  const conflictRes = await cliRequest(env, 'immich-decided', '--added', addedFile, '--skipped', conflictFile)
+  assert.deepEqual(conflictRes, { code: 1, stdout: '', stderr: 'conflicting-decided-ids\n' })
+
+  // One list (--added only), then second list (--skipped only), then both (rerun changes nothing).
+  const oneAdded = await cliRequest(env, 'immich-decided', '--added', addedFile)
+  assert.equal(oneAdded.code, 0)
+  assert.deepEqual(JSON.parse(oneAdded.stdout), { added: 1, skipped: 0, already: 0 })
+
+  const oneSkipped = await cliRequest(env, 'immich-decided', '--skipped', skippedFile)
+  assert.equal(oneSkipped.code, 0)
+  assert.deepEqual(JSON.parse(oneSkipped.stdout), { added: 0, skipped: 1, already: 0 })
+
+  const rerun = await cliRequest(env, 'immich-decided', '--added', addedFile, '--skipped', skippedFile)
+  assert.equal(rerun.code, 0)
+  assert.deepEqual(JSON.parse(rerun.stdout), { added: 0, skipped: 0, already: 2 })
+
+  priv.child.kill('SIGTERM')
+  assert.deepEqual(await priv.exited, [0, null])
+
+  // 2. Start on network with key -> first pass fills SHA-1/dates and hides pCopyOfAdded (same SHA-1 as pAddedBefore).
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+  const owner = photoActor()
+  const control = await startControl({ ...config, private: false }, { now: () => REVIEW_BASE_TIME })
+  t.after(() => control.close())
+  const f = client(control)
+  // Register owner via host invite.
+  const inv = await adminCommand(control.socket, ['first-owner'])
+  const ck = (await f.post('/api/join-cookie', {})).cookie
+  const j = await f.post('/api/join', { secret: new URL(inv.data.link).hash.slice(1), name: 'Owner' }, ck)
+  await adminCommand(control.socket, ['confirm', j.data.code])
+
+  await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: ck })).data
+    return rev.waiting === 2 && !rev.checking
+  })
+  const afterPass = (await f.http('/api/review', { cookie: ck })).data
+  // Only pAfterPass and pFresh are waiting; pAddedBefore, pCopyOfAdded (same SHA-1), and pSkippedBefore are hidden!
+  assert.deepEqual(afterPass.next.map(i => i.id).sort(), [pAfterPass.id, pFresh.id].sort())
+
+  // 3. After first pass: immich-decided settles untouched waiting row (pAfterPass).
+  const afterFile = join(listDir, 'after.txt')
+  writeFileSync(afterFile, `${pAfterPass.id}\n`)
+  const settled = await cliRequest(env, 'immich-decided', '--skipped', afterFile)
+  assert.equal(settled.code, 0)
+  assert.deepEqual(JSON.parse(settled.stdout), { added: 0, skipped: 1, already: 0 })
+
+  // 4. Owner brings pSkippedBefore back; rerunning immich-decided leaves it untouched (already: 1).
+  const skippedList = (await f.http('/api/review/skipped', { cookie: ck })).data
+  const skippedItem = skippedList.items.find(i => i.id === pSkippedBefore.id)
+  assert.ok(skippedItem)
+  assert.equal((await f.post(`/api/review/${skippedItem.id}/back`, { version: skippedItem.version }, ck)).status, 200)
+  const rerunAfterBack = await cliRequest(env, 'immich-decided', '--skipped', skippedFile)
+  assert.equal(rerunAfterBack.code, 0)
+  assert.deepEqual(JSON.parse(rerunAfterBack.stdout), { added: 0, skipped: 0, already: 1 })
+  const waitingNow = (await f.http('/api/review', { cookie: ck })).data
+  assert.ok(waitingNow.next.some(i => i.id === pSkippedBefore.id))
+})
+
+test('review pictures over HTTPS: JPEG preview, WebP thumb, nothing on disk, archived/trashed, device removal, client abort, not-ready demotion, and 12s shared timeout', async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const clock = createFakeReviewClock(REVIEW_BASE_TIME)
+  const p1 = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z' })
+  const p2 = immich.addPhoto({ createdAt: '2026-12-23T11:00:00.000Z' })
+  const p3 = immich.addPhoto({ createdAt: '2026-12-23T12:00:00.000Z', previewReady: false })
+
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner = photoActor()
+  const owner2 = photoActor()
+  await seedPhotos(config, { count: 0, owner })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+  const control = await startControl(config, { now: clock.now, reviewClock: clock })
+  t.after(() => control.close())
+  const f = client(control)
+  // Add second owner so we can remove owner2 mid-picture.
+  const inv = (await f.post('/api/invites', { role: 'owner' }, owner.browser)).data
+  const ck2 = (await f.post('/api/join-cookie', {})).cookie
+  const join2 = await f.post('/api/join', { secret: inv.secret, name: 'Second owner' }, ck2)
+  const devList = (await f.http('/api/devices', { cookie: owner.browser })).data
+  const pending2 = devList.waiting.find(w => w.code === join2.data.code)
+  const confirmed2 = await f.post('/api/joins/confirm', { id: pending2.id, code: pending2.code, name: 'Second owner' }, owner.browser)
+  const secondOwner = { id: confirmed2.data.id, browser: ck2 }
+
+  await waitUntil(async () => (await f.http('/api/review', { cookie: owner.browser })).data.waiting === 3)
+
+  // 1. Preview returns JPEG, thumb returns WebP, Cache-Control: no-store, and writes nothing new to disk.
+  const beforeState = snapshotTree(config.state)
+  const beforePub = snapshotTree(config.publishedDir)
+  const prev = await f.http(`/api/review/${p1.id}/preview`, { cookie: owner.browser })
+  assert.equal(prev.status, 200)
+  assert.equal(prev.headers['content-type'], 'image/jpeg')
+  assert.equal(prev.headers['cache-control'], 'no-store')
+  assert.deepEqual(prev.bytes, p1.previewBytes)
+  assert.equal((await f.http(`/api/review/${p1.id}/preview?v=1`, { cookie: owner.browser })).status, 200)
+  assert.equal((await f.http(`/api/review/${p1.id}/preview?v=x`, { cookie: owner.browser })).status, 404)
+  const thumb = await f.http(`/api/review/${p1.id}/thumb`, { cookie: owner.browser })
+  assert.equal(thumb.status, 200)
+  assert.equal(thumb.headers['content-type'], 'image/webp')
+  assert.equal(thumb.headers['cache-control'], 'no-store')
+  assert.deepEqual(thumb.bytes, p1.thumbnailBytes)
+  assert.deepEqual(snapshotTree(config.state), beforeState)
+  assert.deepEqual(snapshotTree(config.publishedDir), beforePub)
+
+  // 2. not-ready from Immich returns 503 picture-unavailable and demotes p3 to last in queue for 5 minutes.
+  const beforeDemote = (await f.http('/api/review', { cookie: owner.browser })).data.next.map(i => i.id)
+  assert.equal(beforeDemote[0], p3.id)
+  const notReady = await f.http(`/api/review/${p3.id}/preview`, { cookie: owner.browser })
+  assert.deepEqual([notReady.status, notReady.data], [503, { error: 'picture-unavailable' }])
+  const afterDemote = (await f.http('/api/review', { cookie: owner.browser })).data.next.map(i => i.id)
+  assert.equal(afterDemote.at(-1), p3.id)
+  // After 5 minutes, demotion expires.
+  await clock.advance(5 * 60_000 + 1)
+  const afterExpiry = (await f.http('/api/review', { cookie: owner.browser })).data.next.map(i => i.id)
+  assert.equal(afterExpiry[0], p3.id)
+
+  // 3. Archived/trashed after listing -> 404 not-found and marks waiting item gone.
+  immich.updatePhoto(p2.id, { isTrashed: true })
+  const trashedRes = await f.http(`/api/review/${p2.id}/preview`, { cookie: owner.browser })
+  assert.deepEqual([trashedRes.status, trashedRes.data], [404, { error: 'not-found' }])
+  const afterGone = (await f.http('/api/review', { cookie: owner.browser })).data
+  assert.equal(afterGone.waiting, 2)
+  assert.equal(afterGone.next.some(i => i.id === p2.id), false)
+
+  // 4. Device removed while Immich is answering -> 403 access-denied, no bytes, no cookie.
+  const previewEntered = Promise.withResolvers()
+  const releasePreview = Promise.withResolvers()
+  immich.addFault({
+    endpoint: 'preview', type: 'slow', once: true,
+    onStart: () => previewEntered.resolve(),
+    hold: releasePreview.promise
+  })
+  const removedReq = f.http(`/api/review/${p1.id}/preview`, { cookie: secondOwner.browser })
+  await previewEntered.promise
+  assert.equal((await f.post('/api/devices/remove', { id: secondOwner.id }, owner.browser)).status, 200)
+  releasePreview.resolve()
+  const denied = await removedReq
+  assert.deepEqual([denied.status, denied.data], [403, { error: 'access-denied' }])
+  assert.equal(denied.cookie, undefined)
+
+  // 5. Client leaving mid-request aborts the in-flight request to Immich promptly.
+  const abortStarted = Promise.withResolvers()
+  const immichClosed = Promise.withResolvers()
+  immich.addFault({
+    endpoint: 'preview', type: 'endless', beforeHeaders: true, once: true,
+    onStart: (_req, res) => {
+      abortStarted.resolve()
+      res.once('close', () => immichClosed.resolve())
+    }
+  })
+  const leaving = f.open(`/api/review/${p1.id}/preview`, { cookie: owner.browser })
+  const leavingDone = assert.rejects(leaving.result)
+  leaving.send()
+  await abortStarted.promise
+  leaving.req.destroy()
+  await Promise.all([leavingDone, immichClosed.promise])
+
+  // 6. Slow check (4s) + slow picture (9s) together exceed the shared 12s signal -> 503 picture-unavailable + immich unreachable.
+  const checkStarted = Promise.withResolvers()
+  const releaseCheck = Promise.withResolvers()
+  const picStarted = Promise.withResolvers()
+  immich.addFault({
+    endpoint: 'asset', type: 'slow', once: true,
+    onStart: () => checkStarted.resolve(),
+    hold: releaseCheck.promise
+  })
+  immich.addFault({
+    endpoint: 'preview', type: 'endless', beforeHeaders: true, once: true,
+    onStart: () => picStarted.resolve()
+  })
+  const combinedReq = f.http(`/api/review/${p1.id}/preview`, { cookie: owner.browser })
+  await checkStarted.promise
+  await clock.advance(4_000)
+  releaseCheck.resolve()
+  await picStarted.promise
+  await clock.advance(8_001)
+  const combinedRes = await combinedReq
+  assert.deepEqual([combinedRes.status, combinedRes.data], [503, { error: 'picture-unavailable' }])
+  assert.equal((await f.http('/api/review', { cookie: owner.browser })).data.immich, 'unreachable')
+})
+
+test('end-to-end approval worker, GPS strip, free-space pause, no-converter pause, upload dedup, albums, delete, reconcile, and key swap', { timeout: 30_000 }, async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const gpsBytes1 = reviewJpegWithGps('p1')
+  const gpsBytes2 = reviewJpegWithGps('p2')
+  const sharedUploadBytes = reviewJpegWithGps('upload-dup')
+  const p1 = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z', originalBytes: gpsBytes1 })
+  const p2 = immich.addPhoto({ createdAt: '2026-12-23T11:00:00.000Z', originalBytes: gpsBytes2 })
+  const pDup = immich.addPhoto({ createdAt: '2026-12-23T12:00:00.000Z', originalBytes: sharedUploadBytes })
+
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner = photoActor()
+  await seedPhotos(config, { count: 0, owner })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+  // 1. No-converter pause and clearing on Undo.
+  const noConvControl = await startControl(config, { now: () => REVIEW_BASE_TIME })
+  const ncf = client(noConvControl)
+  await waitUntil(async () => (await ncf.http('/api/review', { cookie: owner.browser })).data.waiting === 3)
+  const firstItem = (await ncf.http('/api/review', { cookie: owner.browser })).data.next.find(i => i.id === p1.id)
+  const approved1 = await ncf.post(`/api/review/${p1.id}/approve`, { version: firstItem.version }, owner.browser)
+  assert.equal(approved1.status, 200)
+  await waitUntil(async () => (await ncf.http('/api/review', { cookie: owner.browser })).data.paused === 'no-converter')
+  assert.equal(readdirSync(join(config.state, 'work')).length, 0)
+  // Undo clears paused when nothing is approving.
+  const undone = await ncf.post(`/api/review/${p1.id}/back`, { version: approved1.data.version }, owner.browser)
+  assert.equal(undone.status, 200)
+  assert.equal((await ncf.http('/api/review', { cookie: owner.browser })).data.paused, null)
+  await noConvControl.close()
+
+  // 2. Restart with real converter + controllable free space.
+  let freeSpaceBytes = 1 * 1024 ** 3 // < 5 GiB -> triggers low-space pause
+  const dupAtStep2 = Promise.withResolvers()
+  const releaseDupStep2 = Promise.withResolvers()
+  let holdDupStep2 = false
+  const control = await startControl(config, {
+    now: () => REVIEW_BASE_TIME,
+    convertPhoto: reviewConverter(),
+    availableBytes: () => freeSpaceBytes,
+    async reviewCheckpoint(name, info) {
+      if (name === 'worker-step-2' && holdDupStep2 && info.id === pDup.id) {
+        holdDupStep2 = false
+        dupAtStep2.resolve()
+        await releaseDupStep2.promise
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  await waitUntil(async () => !(await f.http('/api/review', { cookie: owner.browser })).data.checking)
+
+  const item1 = (await f.http('/api/review', { cookie: owner.browser })).data.next.find(i => i.id === p1.id)
+  assert.equal((await f.post(`/api/review/${p1.id}/approve`, { version: item1.version }, owner.browser)).status, 200)
+  await waitUntil(async () => (await f.http('/api/review', { cookie: owner.browser })).data.paused === 'low-space')
+
+  // Space returns + Check now wakes worker and finishes approval!
+  freeSpaceBytes = 20 * 1024 ** 3
+  assert.deepEqual((await f.post('/api/review/check', {}, owner.browser)).data, { checking: true })
+  const finished1 = await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: owner.browser })).data
+    return rev.recent.find(r => r.id === p1.id && r.state === 'approved')
+  })
+  assert.equal(finished1.photo.state, 'shown')
+  assert.equal(finished1.photo.plays, true)
+  assert.equal(finished1.photo.inRotation, true)
+  assert.ok(published(config).photos.includes(finished1.photo.id))
+  // Prepared file on disk is clean (GPS stripped).
+  const storedBytes = readFileSync(join(config.state, 'photos', finished1.photo.id + '.jpg'))
+  assert.ok(isCleanConverterJpeg(storedBytes))
+  assert.equal(storedBytes.includes(Buffer.from('GPS:')), false)
+  assert.equal(readdirSync(join(config.state, 'work')).length, 0)
+
+  // 3. Approve pDup, then upload the exact same photo via /api/photos/upload/:id before step 5 -> worker marks already-had!
+  const dupItem = (await f.http('/api/review', { cookie: owner.browser })).data.next.find(i => i.id === pDup.id)
+  holdDupStep2 = true
+  assert.equal((await f.post(`/api/review/${pDup.id}/approve`, { version: dupItem.version }, owner.browser)).status, 200)
+  await dupAtStep2.promise
+  const uploadedDup = await send(f, owner, sharedUploadBytes)
+  assert.equal(uploadedDup.status, 200)
+  const dupPhotoId = uploadedDup.data.photo.id
+  // Create a chosen album with only finished1.photo.id so newly approved p2 stays off TV.
+  const album = (await f.post('/api/albums/create', { name: 'Chosen Only' }, owner.browser)).data.albums[0]
+  assert.equal((await f.post(`/api/albums/${album.id}/photos`, { add: [finished1.photo.id], remove: [] }, owner.browser)).status, 200)
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [album.id] }, owner.browser)).status, 200)
+  releaseDupStep2.resolve()
+  const dupDone = await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: owner.browser })).data
+    return rev.recent.find(r => r.id === pDup.id && r.state === 'approved')
+  })
+  assert.equal(dupDone.reason, 'already-had')
+  assert.equal(dupDone.photo.id, dupPhotoId)
+
+  // Approve p2 in albums mode -> shown, plays: false, stays off TV manifest.
+  const item2 = (await f.http('/api/review', { cookie: owner.browser })).data.next.find(i => i.id === p2.id)
+  assert.equal((await f.post(`/api/review/${p2.id}/approve`, { version: item2.version }, owner.browser)).status, 200)
+  const done2 = await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: owner.browser })).data
+    return rev.recent.find(r => r.id === p2.id && r.state === 'approved')
+  })
+  assert.equal(done2.photo.state, 'shown')
+  assert.equal(done2.photo.plays, false)
+  assert.equal(done2.photo.inRotation, false)
+  assert.deepEqual(published(config).photos, [finished1.photo.id])
+
+  // 4. Delete approved photo p2 -> recent shows photo: null and subsequent pass never offers it again.
+  assert.equal((await change(f, owner, done2.photo, 'delete')).status, 200)
+  const afterDelete = (await f.http('/api/review', { cookie: owner.browser })).data
+  assert.equal(afterDelete.recent.find(r => r.id === p2.id).photo, null)
+  assert.equal((await f.post('/api/review/check', {}, owner.browser)).status, 200)
+  await waitUntil(async () => !(await f.http('/api/review', { cookie: owner.browser })).data.checking)
+  assert.equal((await f.http('/api/review', { cookie: owner.browser })).data.waiting, 0)
+
+  // 5. Key removed and replaced midway through an approval download -> aborts, leaves work/ empty, finishes on new key.
+  const pSwap = immich.addPhoto({ createdAt: '2026-12-23T14:00:00.000Z' })
+  assert.equal((await f.post('/api/review/check', {}, owner.browser)).status, 200)
+  await waitUntil(async () => (await f.http('/api/review', { cookie: owner.browser })).data.waiting === 1)
+  const swapItem = (await f.http('/api/review', { cookie: owner.browser })).data.next[0]
+  const dlStarted = Promise.withResolvers()
+  immich.addFault({
+    endpoint: 'original', type: 'endless', initialChunk: Buffer.from('partial-bytes'), once: true,
+    onStart: () => dlStarted.resolve()
+  })
+  assert.equal((await f.post(`/api/review/${pSwap.id}/approve`, { version: swapItem.version }, owner.browser)).status, 200)
+  await dlStarted.promise
+  const swapEnv = cliEnv(config)
+  assert.equal((await cliRequest(swapEnv, 'immich-key', '--remove')).code, 0)
+  assert.equal(readdirSync(join(config.state, 'work')).length, 0)
+  const newKey = 'synthetic-replacement-key-7788'
+  immich.addKey(newKey, ['asset.read', 'asset.view', 'asset.download'])
+  assert.equal((await cliWithStdin(swapEnv, newKey + '\n', 'immich-key')).code, 0)
+  const swapDone = await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: owner.browser })).data
+    return rev.recent.find(r => r.id === pSwap.id && r.state === 'approved')
+  })
+  assert.ok(swapDone.photo.id)
+  assert.equal(readdirSync(join(config.state, 'work')).length, 0)
+})
+
+test('reconcile refuses all review routes, delays pass save, and catches a photo trashed before step 5', async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const pExisting = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z' })
+
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner = photoActor()
+  const [seeded] = await seedPhotos(config, { count: 1, owner })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+  const atStep4 = Promise.withResolvers()
+  const releaseStep4 = Promise.withResolvers()
+  const atPassSave = Promise.withResolvers()
+  const releasePassSave = Promise.withResolvers()
+  let holdStep4 = false
+  let holdPassSave = false
+  const control = await startControl(config, {
+    now: () => REVIEW_BASE_TIME,
+    convertPhoto: reviewConverter(),
+    async reviewCheckpoint(name) {
+      if (name === 'worker-step-4' && holdStep4) {
+        holdStep4 = false
+        atStep4.resolve()
+        await releaseStep4.promise
+      }
+      if (name === 'pass-before-page-save' && holdPassSave) {
+        holdPassSave = false
+        atPassSave.resolve()
+        await releasePassSave.promise
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  await waitUntil(async () => (await f.http('/api/review', { cookie: owner.browser })).data.waiting === 1)
+
+  const item = (await f.http('/api/review', { cookie: owner.browser })).data.next[0]
+  holdStep4 = true
+  assert.equal((await f.post(`/api/review/${pExisting.id}/approve`, { version: item.version }, owner.browser)).status, 200)
+  await atStep4.promise
+
+  // Add a second photo and start a pass that pauses right before saving its page.
+  const pDuringReconcile = immich.addPhoto({ createdAt: '2026-12-23T15:00:00.000Z' })
+  holdPassSave = true
+  assert.equal((await f.post('/api/review/check', {}, owner.browser)).status, 200)
+  await atPassSave.promise
+
+  // Force a real reconcile by failing publish cleanup on an unrelated photo restore/hide.
+  const hiddenSeeded = (await change(f, owner, seeded, 'hide')).data
+  const stuck = Promise.withResolvers()
+  let failPublish = true
+  overrideFileOperation(t, 'readdirSync', original => (path, ...rest) => {
+    if (failPublish && path === config.publishedDir) {
+      stuck.resolve()
+      throw Object.assign(Error('test review reconcile failure'), { code: 'EIO' })
+    }
+    return original(path, ...rest)
+  })
+  const pendingRestore = change(f, owner, hiddenSeeded, 'restore')
+  await stuck.promise
+
+  // Every review route refuses with 503 photo-checking while reconciling.
+  for (const [method, path, body] of [
+    ['GET', '/api/review', undefined],
+    ['GET', '/api/review/skipped', undefined],
+    ['GET', `/api/review/skipped/1-${pExisting.id}`, undefined],
+    ['GET', `/api/review/${pExisting.id}/preview`, undefined],
+    ['GET', `/api/review/${pExisting.id}/thumb`, undefined],
+    ['POST', `/api/review/${pExisting.id}/approve`, { version: 2 }],
+    ['POST', `/api/review/${pExisting.id}/skip`, { version: 2 }],
+    ['POST', `/api/review/${pExisting.id}/back`, { version: 2 }],
+    ['POST', '/api/review/check', {}]
+  ]) {
+    const reply = await f.http(path, { method, cookie: owner.browser, body })
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'photo-checking' }], `${method} ${path}`)
+  }
+
+  // While reconciling, release both the pass (saving pDuringReconcile) and the worker (step 4),
+  // and trash pExisting in Immich! Both must wait on reconciled().
+  immich.updatePhoto(pExisting.id, { isTrashed: true })
+  releasePassSave.resolve()
+  releaseStep4.resolve()
+  await delay(50)
+
+  // End reconcile: worker re-checks after reconciled(), sees pExisting is trashed -> marks gone;
+  // pass completes its retry of saving pDuringReconcile!
+  failPublish = false
+  assert.equal((await pendingRestore).status, 200)
+  await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: owner.browser })).data
+    return rev.approving === 0 && rev.waiting === 1 && !rev.checking &&
+      rev.recent.find(r => r.id === pExisting.id)?.state === 'gone'
+  })
+  assert.equal((await f.http('/api/photos', { cookie: owner.browser })).data.shown.length, 1, 'trashed photo was never added to photos')
+  assert.equal((await f.http('/api/review', { cookie: owner.browser })).data.next[0].id, pDuringReconcile.id)
+})
+
+test('duplicate SHA-1 stale pages, two owners, Skipped pagination, cross-site writes, member isolation, hanging Immich, and prompt shutdown', { timeout: 25_000 }, async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const dupBytes = makeSyntheticJpeg('dup-sha1-pair')
+  const copyA = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z', originalBytes: dupBytes })
+  const copyB = immich.addPhoto({ createdAt: '2026-12-23T11:00:00.000Z', originalBytes: dupBytes })
+  const racePhoto = immich.addPhoto({ createdAt: '2026-12-23T12:00:00.000Z' })
+  const extraSkipped = []
+  for (let i = 0; i < 62; i++) {
+    extraSkipped.push(immich.addPhoto({ createdAt: Date.parse('2026-12-23T01:00:00.000Z') + i * 1000 }))
+  }
+
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner1 = photoActor()
+  const member = photoActor()
+  await seedPhotos(config, { count: 1, owner: owner1, member })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+  const reports = []
+  let nowMs = REVIEW_BASE_TIME
+  const control = await startControl(config, {
+    now: () => nowMs,
+    report: e => reports.push(e),
+    convertPhoto: reviewConverter()
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  // Add second owner.
+  const inv = (await f.post('/api/invites', { role: 'owner' }, owner1.browser)).data
+  const ck2 = (await f.post('/api/join-cookie', {})).cookie
+  const join2 = await f.post('/api/join', { secret: inv.secret, name: 'Second owner' }, ck2)
+  const devList = (await f.http('/api/devices', { cookie: owner1.browser })).data
+  const w2 = devList.waiting.find(w => w.code === join2.data.code)
+  await f.post('/api/joins/confirm', { id: w2.id, code: w2.code, name: 'Second owner' }, owner1.browser)
+  const owner2 = { browser: ck2 }
+
+  await waitUntil(async () => {
+    const rev = (await f.http('/api/review', { cookie: owner1.browser })).data
+    return rev.waiting === 64 && !rev.checking // 62 + racePhoto + 1 (deduped copyA/copyB)
+  })
+
+  // 1. Two IDs with one SHA-1: only copyB (newer) is on waiting list; copyA returns 409 review-changed with current.
+  const staleCopy = await f.post(`/api/review/${copyA.id}/approve`, { version: 1 }, owner1.browser)
+  assert.equal(staleCopy.status, 409)
+  assert.equal(staleCopy.data.error, 'review-changed')
+  assert.equal(staleCopy.data.current.id, copyA.id)
+
+  // Skip copyB -> both copies leave waiting list; trying to skip copyA also returns 409 review-changed.
+  assert.equal((await f.post(`/api/review/${copyB.id}/skip`, { version: 1 }, owner1.browser)).status, 200)
+  const staleAfterSkip = await f.post(`/api/review/${copyA.id}/skip`, { version: 1 }, owner2.browser)
+  assert.equal(staleAfterSkip.status, 409)
+  assert.equal(staleAfterSkip.data.error, 'review-changed')
+
+  // 2. Two owners racing on Approve vs Skip -> one wins, other gets 409 review-changed with current; invalid version -> 400.
+  assert.deepEqual(
+    [(await f.post(`/api/review/${racePhoto.id}/approve`, { version: 0 }, owner1.browser)).status,
+     (await f.post(`/api/review/${racePhoto.id}/approve`, { version: 0 }, owner1.browser)).data],
+    [400, { error: 'invalid-version' }]
+  )
+  const [r1, r2] = await Promise.all([
+    f.post(`/api/review/${racePhoto.id}/approve`, { version: 1 }, owner1.browser),
+    f.post(`/api/review/${racePhoto.id}/skip`, { version: 1 }, owner2.browser)
+  ])
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 409])
+  const loser = r1.status === 409 ? r1 : r2
+  assert.equal(loser.data.error, 'review-changed')
+  assert.equal(loser.data.current.id, racePhoto.id)
+
+  // 3. Skipped pagination: skip 61 more items (total >= 62 skipped), fetch page 1 (60) and page 2 via cursor.
+  for (const photo of extraSkipped) {
+    nowMs += 10
+    assert.equal((await f.post(`/api/review/${photo.id}/skip`, { version: 1 }, owner1.browser)).status, 200)
+  }
+  const page1 = (await f.http('/api/review/skipped', { cookie: owner1.browser })).data
+  assert.equal(page1.items.length, 60)
+  assert.ok(page1.next)
+  const page2 = (await f.http(`/api/review/skipped/${page1.next}`, { cookie: owner1.browser })).data
+  assert.equal(page2.items.length, 3 + (r2.status === 200 ? 1 : 0))
+  assert.equal(page2.next, null)
+
+  // 4. Cross-site writes and bad/missing Origin refused on every review POST route.
+  for (const [path, body] of [
+    [`/api/review/${copyB.id}/approve`, { version: 2 }],
+    [`/api/review/${copyB.id}/skip`, { version: 2 }],
+    [`/api/review/${copyB.id}/back`, { version: 2 }],
+    ['/api/review/check', {}]
+  ]) {
+    assert.equal((await f.post(path, body, owner1.browser, { Origin: 'https://evil.invalid' })).status, 403)
+    assert.equal((await f.post(path, body, owner1.browser, { Origin: undefined })).status, 403)
+    assert.equal((await f.post(path, body, owner1.browser, { Origin: control.origin.replace('localhost', 'sibling.localhost') })).status, 403)
+    assert.equal((await f.post(path, body, owner1.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  }
+
+  // 5. Member is refused on every review route and sees no Immich IDs or key anywhere.
+  for (const [method, path, body] of [
+    ['GET', '/api/review', undefined],
+    ['GET', '/api/review/skipped', undefined],
+    ['GET', `/api/review/skipped/${page1.next}`, undefined],
+    ['GET', `/api/review/${copyB.id}/preview`, undefined],
+    ['GET', `/api/review/${copyB.id}/thumb`, undefined],
+    ['POST', `/api/review/${copyB.id}/approve`, { version: 2 }],
+    ['POST', `/api/review/${copyB.id}/skip`, { version: 2 }],
+    ['POST', `/api/review/${copyB.id}/back`, { version: 2 }],
+    ['POST', '/api/review/check', {}]
+  ]) {
+    const res = await f.http(path, { method, cookie: member.browser, body })
+    assert.deepEqual([res.status, res.data], [403, { error: 'access-denied' }])
+    assert.equal(res.text.includes(copyB.id), false)
+    assert.equal(res.text.includes(immich.defaultKey), false)
+  }
+  assert.equal(JSON.stringify(reports).includes(immich.defaultKey), false)
+  assert.equal(JSON.stringify(reports).includes(copyB.id), false)
+
+  // 6. While fake Immich hangs endlessly, all other page routes keep answering promptly.
+  const hangStarted = Promise.withResolvers()
+  immich.addFault({ endpoint: 'search', type: 'endless', beforeHeaders: true, onStart: () => hangStarted.resolve() })
+  immich.addFault({ endpoint: 'asset', type: 'endless', beforeHeaders: true })
+  assert.equal((await f.post('/api/review/check', {}, owner1.browser)).status, 200)
+  await hangStarted.promise
+  const hangingPic = f.open(`/api/review/${copyB.id}/preview`, { cookie: owner1.browser })
+  const hangingDone = assert.rejects(hangingPic.result)
+  hangingPic.send()
+
+  const startOther = performance.now()
+  for (const path of ['/', '/review.js', '/api/session', '/api/photos', '/api/albums', '/api/settings', '/api/devices', '/api/review']) {
+    const res = await f.http(path, { cookie: owner1.browser })
+    assert.equal(res.status, 200, path)
+  }
+  assert.ok(performance.now() - startOther < 2000, 'other routes answered promptly while Immich hung')
+  hangingPic.req.destroy()
+  await hangingDone
+})
+
+test('stopping the server during a pass, a picture, and a download ends promptly and leaves no file in work/', { timeout: 20_000 }, async t => {
+  for (const phase of ['pass', 'picture', 'download']) {
+    await t.test(`stop during ${phase}`, async t => {
+      const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+      t.after(() => immich.close())
+      const photo = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z' })
+      const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+      const owner = photoActor()
+      await seedPhotos(config, { count: 0, owner })
+      writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+      const entered = Promise.withResolvers()
+      if (phase === 'pass') {
+        immich.addFault({ endpoint: 'search', type: 'endless', beforeHeaders: true, onStart: () => entered.resolve() })
+      }
+      const control = await startControl(config, { now: () => REVIEW_BASE_TIME, convertPhoto: reviewConverter() })
+      t.after(() => control.close())
+      const f = client(control)
+
+      let openCall
+      if (phase === 'pass') {
+        await entered.promise
+      } else {
+        await waitUntil(async () => (await f.http('/api/review', { cookie: owner.browser })).data.waiting === 1)
+        const item = (await f.http('/api/review', { cookie: owner.browser })).data.next[0]
+        if (phase === 'picture') {
+          immich.addFault({ endpoint: 'preview', type: 'endless', beforeHeaders: true, onStart: () => entered.resolve() })
+          openCall = f.open(`/api/review/${item.id}/preview`, { cookie: owner.browser })
+          openCall.req.on('error', () => {})
+          openCall.send()
+          await entered.promise
+        } else {
+          immich.addFault({
+            endpoint: 'original', type: 'endless', initialChunk: Buffer.from('partial-original-bytes'),
+            onStart: () => entered.resolve()
+          })
+          assert.equal((await f.post(`/api/review/${item.id}/approve`, { version: item.version }, owner.browser)).status, 200)
+          await entered.promise
+          // Give downloadOriginal a moment to create and write its temp file in work/.
+          await waitUntil(() => readdirSync(join(config.state, 'work')).some(name => name.startsWith('review-')))
+        }
+      }
+
+      const start = performance.now()
+      await control.close()
+      const elapsed = performance.now() - start
+      if (openCall) await assert.rejects(openCall.result).catch(() => {})
+      assert.ok(elapsed < 2000, `close() during ${phase} took ${elapsed}ms`)
+      assert.deepEqual(readdirSync(join(config.state, 'work')), [], `work/ must be empty after stopping during ${phase}`)
+    })
+  }
+})
+
+test('qr.js is served with the same content security policy and headers as control.js', async t => {
+  const f = await fixture(t)
+  const controlRes = await f.http('/control.js')
+  const qrRes = await f.http('/qr.js')
+  assert.equal(qrRes.status, 200)
+  assert.equal(qrRes.headers['content-type'], controlRes.headers['content-type'])
+  assert.equal(qrRes.headers['content-security-policy'], controlRes.headers['content-security-policy'])
+  assert.equal(qrRes.headers['cache-control'], controlRes.headers['cache-control'])
+  assert.equal(qrRes.headers['x-content-type-options'], 'nosniff')
+  assert.match(qrRes.text, /export function encodeQR/)
+})
+
+test('named invites follow device-name rules, appear in overview, pre-fill via join-preview, and stop leaking when closed', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+
+  // Invalid invite names are rejected with the same rules as device names
+  for (const bad of ['\u200b', '\u2800', 'a'.repeat(65), 'bad\nname', 'bad\u202ename', 'half\ud83d', 123, {}]) {
+    const reply = await f.post('/api/invites', { role: 'member', name: bad }, owner.browser)
+    assert.equal(reply.status, 400)
+    assert.deepEqual(reply.data, { error: 'invalid-name' })
+  }
+
+  // Blank or whitespace-only optional name becomes null
+  const blank = await f.post('/api/invites', { role: 'member', name: '   ' }, owner.browser)
+  assert.equal(blank.status, 200)
+  assert.equal(blank.data.name, null)
+
+  // Valid named invite is trimmed and stored
+  const named = await f.post('/api/invites', { role: 'owner', name: "  Pat's phone  " }, owner.browser)
+  assert.equal(named.status, 200)
+  assert.equal(named.data.name, "Pat's phone")
+
+  const devices = await f.http('/api/devices', { cookie: owner.browser })
+  assert.equal(devices.status, 200)
+  const namedRow = devices.data.invites.find(item => item.id === named.data.id)
+  const blankRow = devices.data.invites.find(item => item.id === blank.data.id)
+  assert.equal(namedRow.name, "Pat's phone")
+  assert.equal(namedRow.role, 'owner')
+  assert.equal(blankRow.name, null)
+
+  // /api/join-preview returns the name without setting a cookie or using up the invite
+  const preview = await f.post('/api/join-preview', { secret: named.data.secret })
+  assert.equal(preview.status, 200)
+  assert.equal(preview.cookie, undefined)
+  assert.deepEqual(preview.data, { state: 'open', name: "Pat's phone" })
+
+  // Active devices get 409 already-approved
+  assert.equal((await f.post('/api/join-preview', { secret: named.data.secret }, owner.browser)).status, 409)
+
+  // Cancelling stops leaking the invite name
+  const toCancel = await f.post('/api/invites', { role: 'member', name: 'Guest tablet' }, owner.browser)
+  assert.equal((await f.post('/api/invites/cancel', { id: toCancel.data.id }, owner.browser)).status, 200)
+  const afterCancel = await f.post('/api/join-preview', { secret: toCancel.data.secret })
+  assert.equal(afterCancel.status, 200)
+  assert.deepEqual(afterCancel.data, { state: 'cancelled', name: null })
+
+  // Approving (used) stops leaking the invite name
+  const joined = await f.ask(named.data.secret, "Pat's phone")
+  assert.equal(joined.status, 200)
+  const list = await f.http('/api/devices', { cookie: owner.browser })
+  assert.equal((await f.confirm(owner, list.data.waiting[0])).status, 200)
+  const afterUse = await f.post('/api/join-preview', { secret: named.data.secret })
+  assert.equal(afterUse.status, 200)
+  assert.deepEqual(afterUse.data, { state: 'used', name: null })
+
+  // Expiring stops leaking the invite name
+  const toExpire = await f.post('/api/invites', { role: 'member', name: 'Kitchen tablet' }, owner.browser)
+  f.advance(day)
+  const afterExpire = await f.post('/api/join-preview', { secret: toExpire.data.secret })
+  assert.equal(afterExpire.status, 200)
+  assert.deepEqual(afterExpire.data, { state: 'expired', name: null })
+
+  // Invalid secrets return 404 and are rate-limited in the failed-secret bucket
+  for (let i = 0; i < 5; i++) {
+    const miss = await f.post('/api/join-preview', { secret: token() })
+    assert.equal(miss.status, 404)
+    assert.deepEqual(miss.data, { error: 'invalid-invite' })
+  }
+  const limited = await f.post('/api/join-preview', { secret: token() })
+  assert.equal(limited.status, 429)
+  assert.deepEqual(limited.data, { error: 'slow-down' })
+  // Joining draws on the same allowance, so checking first gives no extra guesses.
+  assert.equal((await f.ask(token())).status, 429)
+})
+
+test('member cannot create invites with or without a name and SQLite invites table stays unchanged', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const member = await f.addDevice(owner, 'member', 'Member phone')
+
+  for (const payload of [
+    { role: 'member' },
+    { role: 'owner' },
+    { role: 'member', name: "Pat's phone" },
+    { role: 'owner', name: 'Second owner' }
+  ]) {
+    const reply = await f.post('/api/invites', payload, member.browser)
+    assert.equal(reply.status, 403)
+    assert.deepEqual(reply.data, { error: 'access-denied' })
+  }
+  const overview = await f.http('/api/devices', { cookie: owner.browser })
+  assert.deepEqual(overview.data.invites, [])
+})
+
+test('invites name column migrates pre-change databases and supports rollback to a pre-change server', async t => {
+  const configs = configuration()
+  mkdirSync(configs.state, { mode: 0o700 })
+  const dbPath = join(configs.state, 'control.sqlite')
+  const now = Date.now()
+  const ownerToken = token()
+  const ownerId = randomUUID()
+  const legacySecret = token()
+  const legacyInviteId = randomUUID()
+
+  // 1. Seed a database using the exact pre-change schema (no `name` column on `invites`).
+  const preDb = new DatabaseSync(dbPath)
+  preDb.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE devices (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      token_hash TEXT UNIQUE NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('active', 'removed')),
+      created INTEGER NOT NULL, last_seen INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE invites (
+      id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      purpose TEXT NOT NULL CHECK (purpose IN ('normal', 'first-owner', 'replace-owner')),
+      target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
+      created INTEGER NOT NULL, expires INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled'))
+    ) STRICT;
+    CREATE TABLE joins (
+      id TEXT PRIMARY KEY, invite TEXT NOT NULL REFERENCES invites(id),
+      token_hash TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('waiting', 'approved', 'declined')),
+      created INTEGER NOT NULL, UNIQUE (invite, token_hash)
+    ) STRICT;
+    CREATE INDEX recent_codes ON joins(created, code);
+    CREATE UNIQUE INDEX waiting_codes ON joins(code) WHERE state = 'waiting';
+    CREATE UNIQUE INDEX waiting_tokens ON joins(token_hash) WHERE state = 'waiting';
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY, actor TEXT REFERENCES devices(id), action TEXT NOT NULL,
+      device TEXT REFERENCES devices(id), photo TEXT, created INTEGER NOT NULL
+    ) STRICT;
+  `)
+  preDb.prepare("INSERT INTO devices VALUES (?, 'Primary owner', 'owner', ?, 'active', ?, ?)").run(ownerId, hash(ownerToken), now, now)
+  preDb.prepare("INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state) VALUES (?, ?, 'member', 'normal', NULL, ?, ?, ?, 'open')")
+    .run(legacyInviteId, hash(legacySecret), ownerId, now, now + day)
+  preDb.close()
+  chmodSync(dbPath, 0o600)
+
+  // 2. Start the new server against the pre-change DB -> migrates cleanly and creates a named invite.
+  const upgraded = await startControl(configs, { now: () => now })
+  let upgradedOpen = true
+  t.after(() => upgradedOpen && upgraded.close())
+  const c1 = client(upgraded)
+  const ownerCookie = '__Host-hafa=' + ownerToken
+  const devList1 = await c1.http('/api/devices', { cookie: ownerCookie })
+  assert.equal(devList1.status, 200)
+  assert.equal(devList1.data.invites.length, 1)
+  assert.equal(devList1.data.invites[0].id, legacyInviteId)
+  assert.equal(devList1.data.invites[0].name, null)
+
+  const namedInvite = await c1.post('/api/invites', { role: 'owner', name: "Pat's phone" }, ownerCookie)
+  assert.equal(namedInvite.status, 200)
+  assert.equal(namedInvite.data.name, "Pat's phone")
+  await upgraded.close()
+  upgradedOpen = false
+
+  // 3. Roll back: open the exact same database using pre-change DDL and queries (no `name` column referenced).
+  const rolledBackDb = new DatabaseSync(dbPath)
+  try {
+    rolledBackDb.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS invites (
+        id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+        purpose TEXT NOT NULL CHECK (purpose IN ('normal', 'first-owner', 'replace-owner')),
+        target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
+        created INTEGER NOT NULL, expires INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled'))
+      ) STRICT;
+    `)
+    // Pre-change overview query
+    const open = rolledBackDb.prepare(`
+      SELECT invites.id, invites.role, invites.expires FROM invites
+      JOIN devices ON devices.id = invites.inviter
+      WHERE invites.purpose = 'normal' AND invites.state = 'open'
+        AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
+      ORDER BY invites.created DESC, invites.id
+    `).all(now)
+    assert.equal(open.length, 2)
+
+    // Pre-change 9-column INSERT (omits `name`)
+    const rollbackInviteId = randomUUID()
+    const rollbackSecret = token()
+    rolledBackDb.prepare(`
+      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')
+    `).run(rollbackInviteId, hash(rollbackSecret), 'member', 'normal', null, ownerId, now, now + day)
+
+    // Pre-change SELECT * lookup works on both the named invite and the rollback-created invite
+    const namedRow = rolledBackDb.prepare('SELECT * FROM invites WHERE secret_hash = ?').get(hash(namedInvite.data.secret))
+    const rollbackRow = rolledBackDb.prepare('SELECT * FROM invites WHERE secret_hash = ?').get(hash(rollbackSecret))
+    assert.equal(namedRow.id, namedInvite.data.id)
+    assert.equal(rollbackRow.id, rollbackInviteId)
+    assert.equal(rollbackRow.name, null)
+
+    // Pre-change join + approve works against the named invite created before rollback
+    const joinerToken = token()
+    const joinId = randomUUID()
+    rolledBackDb.prepare("INSERT INTO joins VALUES (?, ?, ?, ?, ?, 'waiting', ?)")
+      .run(joinId, namedRow.id, hash(joinerToken), "Pat's phone", '4321', now)
+    rolledBackDb.prepare("UPDATE invites SET state = 'used' WHERE id = ?").run(namedRow.id)
+    rolledBackDb.prepare("UPDATE joins SET state = 'approved' WHERE id = ?").run(joinId)
+    rolledBackDb.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, ?, ?, ?, 'active', ?, ?)")
+      .run(randomUUID(), "Pat's phone", namedRow.role, hash(joinerToken), now, now)
+  } finally {
+    rolledBackDb.close()
+  }
+
+  // 4. Re-upgrade: new server opens the DB written by the rolled-back server cleanly.
+  const reupgraded = await startControl(configs, { now: () => now })
+  t.after(() => reupgraded.close())
+  const c2 = client(reupgraded)
+  const devList2 = await c2.http('/api/devices', { cookie: ownerCookie })
+  assert.equal(devList2.status, 200)
+  assert.equal(devList2.data.devices.length, 2)
+  assert.equal(devList2.data.invites.length, 2) // legacyInviteId + rollbackInviteId
+  assert.ok(devList2.data.invites.every(item => item.name === null))
+})
+
+test('GET /api/review?current=<id> is owner-only, strict on query syntax, and 409 current reports mine', { timeout: 20_000 }, async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const p1 = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z' })
+  const p2 = immich.addPhoto({ createdAt: '2026-12-23T10:01:00.000Z' })
+
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner1 = photoActor()
+  const member = photoActor()
+  await seedPhotos(config, { count: 0, owner: owner1, member })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+  const control = await startControl(config, { now: () => REVIEW_BASE_TIME, convertPhoto: reviewConverter() })
+  t.after(() => control.close())
+  const f = client(control)
+
+  const inv = (await f.post('/api/invites', { role: 'owner' }, owner1.browser)).data
+  const ck2 = (await f.post('/api/join-cookie', {})).cookie
+  const join2 = await f.post('/api/join', { secret: inv.secret, name: 'Second owner' }, ck2)
+  const devList = (await f.http('/api/devices', { cookie: owner1.browser })).data
+  const w2 = devList.waiting.find(w => w.code === join2.data.code)
+  await f.post('/api/joins/confirm', { id: w2.id, code: w2.code, name: 'Second owner' }, owner1.browser)
+  const owner2 = { browser: ck2 }
+
+  await waitUntil(async () => (await f.http('/api/review', { cookie: owner1.browser })).data.waiting === 2)
+
+  // Valid current query returns current object for owner; nonexistent UUID returns current: null.
+  const waitingRes = await f.http(`/api/review?current=${p1.id}`, { cookie: owner1.browser })
+  assert.equal(waitingRes.status, 200)
+  assert.deepEqual(waitingRes.data.current, { id: p1.id, state: 'waiting', version: 1, mine: false, waiting: true })
+
+  const missingUuid = '00000000-0000-4000-8000-000000000099'
+  const missingRes = await f.http(`/api/review?current=${missingUuid}`, { cookie: owner1.browser })
+  assert.equal(missingRes.status, 200)
+  assert.equal(missingRes.data.current, null)
+
+  // Owners only: member and signed-out get 403.
+  assert.equal((await f.http(`/api/review?current=${p1.id}`, { cookie: member.browser })).status, 403)
+  assert.equal((await f.http(`/api/review?current=${p1.id}`)).status, 403)
+
+  // Strict query validation: reject empty, unknown keys, extra keys, duplicate keys, uppercase, percent-encoding, and queries on other routes.
+  for (const badPath of [
+    '/api/review?',
+    '/api/review?other=1',
+    '/api/review?current=',
+    '/api/review?current=not-a-uuid',
+    `/api/review?current=${p1.id.toUpperCase()}`,
+    `/api/review?current=${p1.id}&extra=1`,
+    `/api/review?current=${p1.id}&current=${p2.id}`,
+    `/api/review?current=%${p1.id.charCodeAt(0).toString(16)}${p1.id.slice(1)}`,
+    `/api/photos?current=${p1.id}`
+  ]) {
+    const res = await f.http(badPath, { cookie: owner1.browser })
+    assert.equal(res.status, 404, `expected 404 for ${badPath}, got ${res.status}`)
+  }
+
+  // Owner1 skips p1: current.mine is true for owner1, false for owner2; 409 current.mine matches each owner.
+  assert.equal((await f.post(`/api/review/${p1.id}/skip`, { version: 1 }, owner1.browser)).status, 200)
+  assert.deepEqual((await f.http(`/api/review?current=${p1.id}`, { cookie: owner1.browser })).data.current, {
+    id: p1.id, state: 'skipped', version: 2, mine: true, waiting: false
+  })
+  assert.deepEqual((await f.http(`/api/review?current=${p1.id}`, { cookie: owner2.browser })).data.current, {
+    id: p1.id, state: 'skipped', version: 2, mine: false, waiting: false
+  })
+
+  const ownConflict = await f.post(`/api/review/${p1.id}/approve`, { version: 1 }, owner1.browser)
+  assert.equal(ownConflict.status, 409)
+  assert.equal(ownConflict.data.current.mine, true)
+
+  const otherConflict = await f.post(`/api/review/${p1.id}/approve`, { version: 1 }, owner2.browser)
+  assert.equal(otherConflict.status, 409)
+  assert.equal(otherConflict.data.current.mine, false)
 })

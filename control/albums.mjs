@@ -124,13 +124,13 @@ export function albumStore(db, now, photos) {
   const playableSet = () => new Set(photos.playable())
   const conflict = code => new ControlError(409, code, { current: list() })
 
-  function list() {
+  function list(playable) {
     const choice = selectChoice.get()
     const leaves = new Map()
     if (choice.mode === 'albums') {
-      const playable = playableSet()
+      const available = playable ?? playableSet()
       for (const row of uniqueOnTvPhotos.all()) {
-        if (playable.has(row.photo)) leaves.set(row.album, (leaves.get(row.album) ?? 0) + 1)
+        if (available.has(row.photo)) leaves.set(row.album, (leaves.get(row.album) ?? 0) + 1)
       }
     }
     return {
@@ -302,13 +302,13 @@ export function albumStore(db, now, photos) {
     return list()
   }
 
-  function photoStates() {
-    const playable = playableSet()
+  function photoStates(playable) {
+    const available = playable ?? playableSet()
     const states = new Map()
     for (const row of photoMembership.all()) {
       let entry = states.get(row.id)
       if (!entry) {
-        entry = { albums: [], plays: Boolean(row.in_tv) && playable.has(row.id) }
+        entry = { albums: [], plays: Boolean(row.in_tv) && available.has(row.id) }
         states.set(row.id, entry)
       }
       if (row.album_id !== null) entry.albums.push(row.album_id)

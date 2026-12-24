@@ -515,7 +515,8 @@ start_control() { # private|network
   run control "$NODE" --no-warnings -e "require('node:sqlite'); import(process.argv[1])" "$CODE/control/server.mjs"
   run write_plist "$1"
   run launchctl bootstrap system "$CONTROL_PLIST"
-  wait_for 30 "The control server doesn't answer. See why: sudo tail -20 $LOG" control_answers "$1"
+  # The first start publishes every photo before it answers: about 15 s for 1,000.
+  wait_for 180 "The control server doesn't answer. See why: sudo tail -20 $LOG" control_answers "$1"
 }
 
 step_private() {
@@ -611,7 +612,7 @@ check_published() { # Uses PHOTOS
       index($0, owner " 750 Directory ") != 1 && index($0, owner " 640 Regular File ") != 1')
   [ -z "$bad" ] || die "The published set has a wrong owner or mode: $bad"
   want=$(awk '$1 == "hidden" { hidden[$2] } $1 == "shown" { shown[$2] }
-    END { for (photo in shown) if (!(photo in hidden)) n++; print (n > 150 ? 150 : n + 0) }' <<< "$PHOTOS")
+    END { for (photo in shown) if (!(photo in hidden)) n++; print (n > 5000 ? 5000 : n + 0) }' <<< "$PHOTOS")
   # shellcheck disable=SC2016
   have=$(control "$NODE" -p '
     const [folder] = process.argv.slice(1)

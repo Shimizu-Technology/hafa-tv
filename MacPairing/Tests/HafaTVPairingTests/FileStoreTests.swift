@@ -136,10 +136,14 @@ private func scratch() throws -> URL {
 
 private actor PollFixture: VizioTransport {
     nonisolated let leafSHA256 = Data(repeating: 1, count: 32)
+    private var busy = false
     private var replies: [Result<String, PairingFailure>]
     private(set) var closes = 0
     init(_ replies: [Result<String, PairingFailure>]) { self.replies = replies }
     func exchange(_ request: VizioRequest) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard !replies.isEmpty else { throw PairingFailure.unconfirmed }
         return Data(try replies.removeFirst().get().utf8)
     }

@@ -11,6 +11,8 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 | `HAFA_CONTROL_INTERFACE` | Local interface for the HTTPS listener |
 | `HAFA_CONTROL_TLS` | Directory containing `identity.pem`, the certificate chain followed by its matching private key |
 | `HAFA_CONTROL_TLS_UID`, `HAFA_CONTROL_TLS_GID` | Numeric owner and group IDs for the shared TLS material |
+| `HAFA_CONTROL_IMMICH` | Optional local Immich address (`http://127.0.0.1:PORT`) |
+| `HAFA_CONTROL_IMMICH_FROM` | Start date for photo review (`YYYY-MM-DD` in `Pacific/Guam`, or ISO timestamp); required when `HAFA_CONTROL_IMMICH` is set |
 
 Run `node control/cli.mjs serve` as the control service account. Use `serve --private` to open the local administration socket by itself. That mode uses the configured name and port when preparing a link for the next HTTPS session.
 
@@ -20,7 +22,7 @@ Run these commands as the control service account on the same host, with `HAFA_C
 2. Compare the code on that device, then run `node control/cli.mjs confirm CODE` on the host.
 3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
 
-Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
 
 ## Startup permissions
 
@@ -64,3 +66,61 @@ The server uses the configured converter for uploads and import. Set
 `HAFA_CONTROL_CONVERTER` before starting the daemon. With no converter, the
 server still serves the existing photo library and reports that new photos
 cannot be prepared.
+
+## Immich photo review
+
+Set `HAFA_CONTROL_IMMICH` (`http://127.0.0.1:PORT`) and `HAFA_CONTROL_IMMICH_FROM`
+before starting the server. An invalid value, or an address without a start date,
+refuses to start (`invalid-immich-address` or `invalid-immich-start`). Without
+both an address and a stored key, everything else works normally and `/api/review`
+reports `not-set-up`.
+
+Run these commands as the control service account with `HAFA_CONTROL_STATE` set:
+
+- Set or replace the API key (requires `asset.read`, `asset.view`, and `asset.download` only):
+
+  ```sh
+  node control/cli.mjs immich-key
+  ```
+
+  The command prompts for the key without echoing it, verifies it against the
+  configured Immich server, saves it atomically to `immich-key` (mode `0600`) in
+  the state directory, and starts a full review pass. On success it prints JSON
+  with `configured`, `version`, and `permissions`. On failure it prints an error
+  code such as `key-refused`, `key-permissions`, `unreachable`,
+  `immich-not-configured`, or `invalid-immich-key` and exits with status 1.
+  The key is never passed in arguments or environment variables, and never
+  printed or logged. If the stored file is damaged or has the wrong mode, the
+  server ignores it, reports `controlImmichKeyIgnored` and runs without Immich;
+  set the key again to repair it.
+
+- Remove the stored key:
+
+  ```sh
+  node control/cli.mjs immich-key --remove
+  ```
+
+  Deletes `immich-key`, stops review passes and approvals, and prints
+  `{"configured": false}`.
+
+- Record photos already decided by hand (optional, before setting the key; works in `--private` mode):
+
+  ```sh
+  node control/cli.mjs immich-decided --added "$added_list" --skipped "$skipped_list"
+  ```
+
+  Pass at least one of `--added` or `--skipped` with an absolute path to a file
+  containing one Immich photo ID per line. Prints `{"added": n, "skipped": n, "already": n}`.
+  If any ID is invalid or appears in both lists, nothing is written and the
+  command prints an error code and exits with status 1.
+
+## TV actions
+
+When `HAFA_CONTROL_STATUS` and `HAFA_CONTROL_STATUS_UID` are configured and the
+TV service exposes `tv.sock` (mode `0660`, owned by `HAFA_CONTROL_STATUS_UID`,
+group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
+currently on the TV, offers listed app buttons and **Back to Hafa TV** for
+owners and members, and provides automatic-return pause and resume controls for
+owners. If the socket is absent or the TV service does not answer, `/tv` notes
+that the TV service isn't answering while home screen messages and slideshow
+speed keep working.
