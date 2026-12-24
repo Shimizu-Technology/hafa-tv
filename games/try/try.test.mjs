@@ -19,6 +19,7 @@ import { countRefusals, thumbOnPad, wrongPoints } from './party.mjs'
 import { withPhotos } from './photos.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
+import { readyToStop } from './server.mjs'
 import { TROUBLES } from './trouble.mjs'
 
 const { modules } = await loadModules([MODULES_DIR, SAMPLES_DIR])
@@ -393,7 +394,7 @@ test('a latecomer may wait four minutes for the next word, and no longer', async
 
 // A made-up game under one of the troubles: three phones and a TV that do what the test says. `tick(ms, world)`
 // runs every 40 ms of its own time. Returns the checks by name.
-async function troubled(t, name, { players = 3, tick = () => {}, more = {}, tv = null } = {}) {
+async function troubled(t, name, { players = 3, tick = () => {}, more: { games, stop, ...more } = {}, tv = null } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const world = { stage: 2, on: true, scores: {}, commands: [], turn: true, press: async () => {} }
   const relay = { cut() {}, mend() {}, set() {}, stopReading() {}, readAgain() { world.readAgainAt = Date.now() } }
@@ -418,8 +419,8 @@ async function troubled(t, name, { players = 3, tick = () => {}, more = {}, tv =
   let done = false
   const run = TROUBLES[name].run({
     phones, stages, say() {}, isLive: false, hasPoints: true, film: null, commands: world.commands,
-    room: { getState: () => ({ stageNumber: world.stage, players: phones.map(phone => phone.seat()) }) },
-    server: { hub: { dispatch: ({ targetPlayerId }) => { world.removed = targetPlayerId; return { ok: true } } } },
+    room: { getState: () => ({ stageNumber: world.stage, players: phones.map(phone => phone.seat()), games, game: { kind: 'g' } }) },
+    server: { readyToStop: async ms => () => stop(ms, world), hub: { dispatch: ({ targetPlayerId }) => { world.removed = targetPlayerId; return { ok: true } } } },
     tv: { name: 'TV', relay, page: pageOf(), showing: async () => 'panel', log: async () => tv.log(world) },
     isOn: () => world.on, progress: () => world.stage * 1e6, didSince: () => world.on,
     turnOf: phone => (world.on && world.turn ? { stage: world.stage, ...action, press: () => world.press(phone) } : null),
@@ -505,6 +506,44 @@ test('a TV that shows an old stage after it was stuck is found, whatever its clo
   assert.match((await live([[300, 110], [900, 1_300]])).failed, /for 600 ms it drew step 110/)
   assert.match((await live([])).failed, /the last one was step 100/)
   assert.match((await live([[300, 1_300], [350, 110]])).failed, /older frame/)
+})
+
+test('the whole process stands still and is woken again', async () => {
+  const stop = await readyToStop(300)
+  const took = stop()
+  assert.ok(took >= 290, `it stood still for ${took} ms`)
+})
+
+test('a server that stands still must go on where it was, for everybody', async t => {
+  // A round of 30 steps a second with everybody's thumb down. `after(world)` is what the server does wrong after a stop.
+  const still = async after => {
+    const drawn = []
+    const live = { step: world => world }
+    const games = new Map([['g', { live }]])
+    const inputs = { p1: { held: true }, p2: { held: true }, p3: { held: true } }
+    let step = 0
+    let jump = 1
+    const result = await troubled(t, 'standstill', {
+      tick(ms, world) {
+        if (!world.on || world.broken) return
+        games.get('g').live.step({}, world.letGo > Date.now() ? {} : inputs)
+        if (world.ending) world.on = false
+        step += jump
+        jump = 1
+        drawn.push({ at: Date.now(), stage: world.stage, step })
+        world.jump = steps => { jump = steps }
+      },
+      tv: { log: async () => ({ drawn, painted: [] }) },
+      more: { isLive: true, games, stop: (ms, world) => { t.mock.timers.setTime(Date.now() + ms); after?.(world); return ms } },
+    })
+    assert.equal(games.get('g').live, live)
+    return result.failed
+  }
+  assert.equal(await still(), '')
+  assert.match(await still(world => { world.ending = true }), /goes on after 0.6 s within a step/)
+  assert.match(await still(world => { world.broken = true }), /nothing moved for 10 s/)
+  assert.match(await still(world => { world.jump(150) }), /jumped 150 steps/)
+  assert.match(await still(world => { world.letGo = Date.now() + 4_000 }), /p1, p2, p3 had to let go first/)
 })
 
 test('points in the middle of a round, a button that is always refused and a missing file are found', () => {

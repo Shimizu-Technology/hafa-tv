@@ -6,7 +6,7 @@
 //   --players 5         people, from the game's fewest up to 8
 //   --seconds 120       a game that isn't over by then has failed
 //   --film out/         where the film, pictures and numbers go (nothing is filmed without it)
-//   --trouble lock      lock, off-wifi, reload, second-tab, leaver, latecomer, tv-stops-reading, or all
+//   --trouble lock      lock, off-wifi, reload, second-tab, leaver, latecomer, tv-stops-reading, standstill, or all
 //   --webkit            one phone in WebKit, the browser engine of an iPhone
 //   --seed 7            the same people choosing the same way (the clock is still real)
 //   --slow 80           every phone's line this many ms late, with half as much again now and then

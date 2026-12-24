@@ -10,7 +10,7 @@
 //   server.reports                                   what the server had to say (a rule that threw, a dropped stream)
 //   await server.close()
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,6 +31,26 @@ export async function until(check, what, timeoutMs = 10_000) {
     if (value) return value
     if (Date.now() > end) throw new Error(`Waited ${timeoutMs / 1000} s for ${what}`)
     await pause(40)
+  }
+}
+
+// Gets a helper ready that wakes this process `ms` after it was stopped, and resolves with stop(). That one stops
+// the whole process, the server and everything around it, the way a very busy computer does, and returns how
+// long that was. The browsers go on. The helper looks for 30 s at most, so nothing is left behind.
+export async function readyToStop(ms) {
+  const helper = spawn('/bin/sh', ['-c', `
+    pid=$1; tries=0; echo ready
+    until ps -o state= -p "$pid" | grep -q T; do
+      tries=$((tries + 1)); [ $tries -gt 600 ] && exit; sleep 0.05
+    done
+    sleep "$2"; kill -CONT "$pid"`, 'sh', String(process.pid), String(ms / 1_000)], { stdio: ['ignore', 'pipe', 'ignore'] })
+  await once(helper.stdout, 'data')
+  return function stop() {
+    const since = performance.now()
+    process.kill(process.pid, 'SIGSTOP')
+    // The signal may land a moment later, and it has to be here.
+    while (performance.now() - since < ms / 2 && performance.now() - since < 1_000) { /* wait */ }
+    return performance.now() - since
   }
 }
 
@@ -132,6 +152,7 @@ export async function startServer({ moduleDirs, random, onChange = () => {} } = 
     daemon,
     reports,
     close,
+    readyToStop,
     // What the control page's server says over its private socket: { status, text }.
     control: (path, body) => new Promise((resolve, reject) => {
       const json = body && JSON.stringify(body)

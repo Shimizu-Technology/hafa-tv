@@ -63,6 +63,7 @@ Two thousand games for every number of players, on a clock that jumps. It checks
 | `leaver` | somebody closes the page, and somebody is taken out from the Control page |
 | `latecomer` | somebody comes in the middle. They may wait up to 240 s for their first turn |
 | `tv-stops-reading` | the TV stays signed in but takes nothing out of its stream until the next round. It never goes back or stays on something old |
+| `standstill` | the server's process is stopped for 0.6 s and for 5 s in the middle of a round, between two steps and within one. The game goes on where it was, for everybody |
 
 In a live game a round is one stage with nothing to tap, so there `reload` is once in a round and once with points, `second-tab` has a thumb on the old tab's pad, and "plays on" means a thumb that counted.
 
