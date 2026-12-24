@@ -2114,6 +2114,17 @@ async function seedPhotos(config, { count, hidden = 0, waiting = 0, skipped = 0,
 
 const photoActor = () => ({ id: randomUUID(), browser: '__Host-hafa=' + token() })
 
+// A server that runs until the recently deleted photos, the only ones there are, have gone for good.
+async function runFor30Days(config, options) {
+  let ran = 0
+  const control = await startControl(config, { ...options, ran: () => ran })
+  ran = 31 * day
+  for (let i = 0; i < 300 && readdirSync(join(config.state, 'photos')).length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return control
+}
+
 test('hide publishes immediately, stale changes return current state, and a deleted photo leaves for good after 30 days', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
@@ -2145,7 +2156,7 @@ test('hide publishes immediately, stale changes return current state, and a dele
   assert.equal(readdirSync(join(config.state, 'photos')).length, 2)
   await control.close()
   assert.deepEqual(readRows(config).map(row => ({ ...row })), [deleted.data])
-  const later = await startControl(config, { now: () => Date.now() + 30 * day })
+  const later = await runFor30Days(config)
   assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
   await later.close()
   assert.deepEqual(readRows(config), [])
@@ -2970,12 +2981,7 @@ test('photo events record import, hide, restore and delete and prune at 90 days'
     .map(([actor, action], index) => [actor, action, photo.id, time - (3 - index) * day])
   assert.deepEqual(events(), expectedEvents)
   time += 88 * day
-  let ran = 0
-  const restarted = await startControl(config, { now, ran: () => ran })
-  ran = 31 * day
-  const files = () => readdirSync(join(config.state, 'photos')).length
-  for (let i = 0; i < 100 && files(); i++) await new Promise(resolve => setTimeout(resolve, 100))
-  await restarted.close()
+  await (await runFor30Days(config, { now })).close()
   assert.deepEqual(events(), [...expectedEvents.slice(2), [null, 'expired', photo.id, time]])
 })
 
@@ -2993,7 +2999,7 @@ test('deleting a photo erases freed SQLite row bytes', async t => {
   t.after(() => control.close())
   assert.equal((await change(client(control), owner, photo, 'delete')).status, 200)
   await control.close()
-  await (await startControl(config, { now: () => Date.now() + 30 * day })).close()
+  await (await runFor30Days(config)).close()
   assert.equal(readFileSync(path).includes(sentinel), false)
 })
 
