@@ -25,6 +25,7 @@ const fakeCommands = ['sudo', 'stat', 'chown', 'dscl', 'dseditgroup', 'launchctl
 const systemCommand = name => ['/usr/bin/', '/bin/', '/usr/sbin/', '/sbin/'].map(dir => dir + name).find(existsSync)
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const photoId = bytes => sha(bytes).slice(0, 32)
+export const guid = name => sha(name).slice(0, 32).toUpperCase().replace(/(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-')
 
 // The installer's shell loads these as functions, which saves starting thousands
 // of processes. The files in fakes/ call the same code for `find -exec` and `env`.
@@ -107,8 +108,8 @@ export class FakeMac {
     this.calls = []
     this.problems = []
     this.records = {
-      '/Users/agent': { UniqueID: '501', PrimaryGroupID: '20', NFSHomeDirectory: '/Users/agent' },
-      '/Users/_www': { UniqueID: '70', PrimaryGroupID: '70', RealName: 'World Wide Web Server' },
+      '/Users/agent': { UniqueID: '501', PrimaryGroupID: '20', NFSHomeDirectory: '/Users/agent', GeneratedUID: guid('agent') },
+      '/Users/_www': { UniqueID: '70', PrimaryGroupID: '70', RealName: 'World Wide Web Server', GeneratedUID: guid('_www') },
       '/Groups/staff': { PrimaryGroupID: '20', RealName: 'Staff', GroupMembership: 'root' },
       '/Groups/_www': { PrimaryGroupID: '70', RealName: 'World Wide Web Server' }
     }
@@ -187,7 +188,8 @@ export class FakeMac {
   }
 
   // A root-owned copy of a release. The TV program does what `tv` says: works or crashes.
-  release(version, { tv = 'works', control = 'works' } = {}) {
+  // `games` lists the games settings its control server reads.
+  release(version, { tv = 'works', control = 'works', games = [] } = {}) {
     const dir = this.source = this.path('usr/local/src/hafa-tv')
     rmSync(dir, { recursive: true, force: true })
     for (const [name, text] of Object.entries({
@@ -195,7 +197,7 @@ export class FakeMac {
       'published-manifest.mjs': '', 'photos.test.mjs': 'never installed', 'published.fixture.mjs': 'never installed',
       'control/server.mjs': "import '../photos.mjs'\nimport './later-part.mjs'", 'control/later-part.mjs': '',
       'control/control.test.mjs': 'never installed', 'control/public/index.html': version, 'control/public/later.js': '',
-      'control/version': control, 'control/cli.mjs': `// ${version} ${control}\n` + cli(this.port)
+      'control/version': control, 'control/cli.mjs': `// ${version} ${control}\n${games.map(name => `void process.env.${name}\n`).join('')}` + cli(this.port)
     })) this.write(join(dir, name), text)
     this.write(join(dir, 'bin/hafa-tv-home'), shim + `# ${version} ${tv}`, 0o755)
     this.write(join(dir, 'bin/hafa-photo-convert'), 'converter', 0o755)
@@ -247,9 +249,9 @@ export class FakeMac {
   owner(path) { return this.owners.get(this.key(path)) }
 
   groups(user) {
-    const primary = this.records['/Users/' + user]?.PrimaryGroupID
+    const { PrimaryGroupID: primary, GeneratedUID: id } = this.records['/Users/' + user] ?? {}
     return Object.entries(this.records).filter(([path, record]) => path.startsWith('/Groups/') &&
-      (record.PrimaryGroupID === primary || record.GroupMembership?.split(' ').includes(user)))
+      (record.PrimaryGroupID === primary || record.GroupMembership?.split(' ').includes(user) || record.GroupMembers?.split(' ').includes(id)))
       .map(([, record]) => Number(record.PrimaryGroupID))
   }
 
@@ -415,7 +417,7 @@ export class FakeMac {
     }
     const record = this.records[path]
     if (verb === '-create') {
-      if (name === undefined) this.records[path] ??= {}
+      if (name === undefined) this.records[path] ??= path.startsWith('/Users/') ? { GeneratedUID: guid(basename(path)) } : {}
       else if (!record) return { code: 56, stream: 'err', text: 'eDSRecordNotFound\n' }
       else record[name] = value
       return {}
@@ -435,8 +437,9 @@ export class FakeMac {
       return { code: this.groups(member).includes(Number(group?.PrimaryGroupID)) ? 0 : 1 }
     }
     if (!group || !this.records['/Users/' + member]) return { code: 1 }
-    const members = group.GroupMembership?.split(' ') ?? []
-    group.GroupMembership = [...new Set([...members, member])].join(' ')
+    const add = (list, value) => [...new Set([...list?.split(' ') ?? [], value])].join(' ')
+    group.GroupMembership = add(group.GroupMembership, member)
+    group.GroupMembers = add(group.GroupMembers, this.records['/Users/' + member].GeneratedUID)
     return {}
   }
 
@@ -594,6 +597,10 @@ export class FakeMac {
       return
     }
     if (!existsSync(join(this.code, 'control/cli.mjs')) || readFileSync(join(this.code, 'control/cli.mjs'), 'utf8').startsWith('// two crashes')) return
+    // Like the real server, it doesn't start with only some of the games settings.
+    const games = Object.keys(job.env).filter(name => name.startsWith('HAFA_CONTROL_GAMES')).length
+    if (games !== 0 && games !== 4) return
+    job.groups = this.groups('_hafacontrol') // A process keeps the groups it started with.
     job.version = readFileSync(join(this.code, 'control/cli.mjs'), 'utf8').split(' ')[1]
     job.running = true
     this.write(join(job.env.HAFA_CONTROL_STATE, 'control.sqlite'), 'database', 0o600)

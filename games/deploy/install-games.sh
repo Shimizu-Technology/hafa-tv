@@ -229,17 +229,23 @@ records() { # could: nothing is in the way. make: fill in what's unset. has: all
     UserShell /usr/bin/false NFSHomeDirectory /var/empty IsHidden 1 RealName 'Hafa TV games'
 }
 
+others() { # VALUES ALLOWED... Prints the values that aren't allowed.
+  local values=$1; shift
+  tr ' ' '\n' <<< "$values" | awk 'NF' | grep -vxF "$(printf '%s\n' "$@")" | tr '\n' ' ' || true
+}
+
 group_members() { # could|has GROUP FIRST SECOND (in LC_ALL=C order)
-  local how=$1 group=$2 first=$3 second=$4 now member
+  local how=$1 group=$2 first=$3 second=$4 now extra
   [ -z "$(attribute "/Groups/$group" NestedGroups)" ] || die "$group should hold no other group."
   now=$(attribute "/Groups/$group" GroupMembership | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')
-  if [ "$how" = has ]; then
-    [ "$now" = "$first $second " ] || die "$group should hold exactly $first and $second. It holds: $now"
-  else
-    for member in $now; do
-      [ "$member" = "$first" ] || [ "$member" = "$second" ] || die "$group should hold exactly $first and $second. It holds: $now"
-    done
+  extra=$(others "$now" "$first" "$second")
+  if [ -n "$extra" ] || { [ "$how" = has ] && [ "$now" != "$first $second " ]; }; then
+    die "$group should hold exactly $first and $second. It holds: $now"
   fi
+  # The directory lists members by ID too, and being on that list alone is enough to be in the group.
+  extra=$(others "$(attribute "/Groups/$group" GroupMembers)" \
+    "$(attribute "/Users/$first" GeneratedUID)" "$(attribute "/Users/$second" GeneratedUID)")
+  [ -z "$extra" ] || die "$group should hold exactly $first and $second. By ID it also holds: $extra"
 }
 
 members() { # [could|has]. Exactly the two accounts in each group, and nobody through another group.
@@ -348,11 +354,8 @@ step_verify() {
   cannot "$TV_USER" -r "$LOG"
   ! as "$GAMES_USER" test -e "$CONTROL_LINK/control.sock" || can "$CONTROL_USER" -w "$CONTROL_LINK/control.sock"
   # Every other account is refused from all three game folders, their files and the log.
-  for path in "$TLS" "$LINK"; do closed "$OTHER_USER" "$TV_USER" "$path"; done
-  closed "$OTHER_USER" "$GAMES_USER" "$CONTROL_LINK"
-  ! as "$TV_USER" test -e "$TLS/identity.pem" || closed "$OTHER_USER" "$TV_USER" "$TLS/identity.pem"
-  ! as "$TV_USER" test -e "$LINK/games.sock" || closed "$OTHER_USER" "$TV_USER" "$LINK/games.sock"
-  ! as "$GAMES_USER" test -e "$CONTROL_LINK/control.sock" || closed "$OTHER_USER" "$GAMES_USER" "$CONTROL_LINK/control.sock"
+  for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock"; do closed "$OTHER_USER" "$TV_USER" "$path"; done
+  for path in "$CONTROL_LINK" "$CONTROL_LINK/control.sock"; do closed "$OTHER_USER" "$GAMES_USER" "$path"; done
   closed "$OTHER_USER" "$GAMES_USER" "$LOG"
 }
 
@@ -366,10 +369,13 @@ drop() { # Renamed first, so a half-deleted version never keeps its name.
   fi
 }
 
-add() { [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1"); }
+add() { # FILE. Tests, samples and what's only for trying games out are never installed.
+  case "$1" in *.test.mjs|games/samples/*|games/try/*|games/recorded*|games/fixture-server.mjs) return ;; esac
+  [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1")
+}
 
-# Fills FILES with what the server needs: its first file, whatever that imports, and
-# so on. A module that names a folder beside itself (MODULE_DIR) brings that folder's files.
+# Fills FILES with what the server needs: its first file, whatever that imports, and so on. A
+# module that names a folder beside itself (MODULE_DIR) brings everything in it, however deep.
 find_files() {
   local at=0 file next found path
   FILES=(games/server.mjs)
@@ -384,7 +390,9 @@ find_files() {
       path=$(cd "$RELEASE/$(dirname "$file")/$(dirname "$next")" && pwd -P)/${next##*/} || die "$file uses $next, which is missing."
       [[ $path == "$RELEASE"/* ]] || die "$file uses $next, which is outside the release."
       if [ -d "$path" ]; then
-        for path in "$path"/*; do add "${path#"$RELEASE"/}"; done
+        while IFS= read -r path; do
+          [ -z "$path" ] || add "${path#"$RELEASE"/}"
+        done <<< "$(find "$path" -name '.*' -prune -o ! -type d -print)"
       else
         add "${path#"$RELEASE"/}"
       fi
@@ -401,28 +409,36 @@ same_release() {
 
 copy_files() { COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - "${FILES[@]}" | tar -C "$CODE.new" -xf -; }
 
-HAS_CONTROL=
-check_code() { # FOLDER. The server's modules and pages all load, as the account that runs them.
-  local caps
-  caps=$(as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$1") || die "The game server in $1 doesn't load."
-  HAS_CONTROL=
-  [ "$caps" != control-socket ] || HAS_CONTROL=1
+check_code() { # FOLDER. Every module and page in it loads, as the account that runs the server.
+  as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$1" >/dev/null || die "The game server in $1 doesn't load."
 }
+# The server loads some modules only once it runs, so this doesn't stop at what server.mjs imports.
 # shellcheck disable=SC2016
 LOAD_ALL='
-  const games = process.argv[1] + "/games/"
-  const { DEFAULT_PUBLIC_DIR: publicDir, DEFAULT_SCREEN_DIR: screenDir, configFromEnv } = await import(games + "server.mjs")
-  const { art, rejectedPacks } = (await import(games + "content.mjs")).loadContent()
-  if (rejectedPacks.length) throw Error("a word pack is damaged")
-  ;(await import(games + "http.mjs")).loadGuestAssets({ publicDir, art })
-  ;(await import(games + "screen.mjs")).loadTvScreenAssets({ screenDir, art })
-  const mark = "/hafa-control-check"
-  const env = {
-    HAFA_GAMES_SCREEN: "tv", HAFA_GAMES_NAME: "games.example.test", HAFA_GAMES_INTERFACE: "en0",
-    HAFA_GAMES_TLS: "/tls", HAFA_GAMES_TLS_UID: "501", HAFA_GAMES_TLS_GID: "371",
-    HAFA_GAMES_SOCKET: "/link/games.sock", HAFA_GAMES_CONTROL: mark
+  import { readdirSync } from "node:fs"
+  const code = process.argv[1], loaded = {}
+  for (const file of readdirSync(code, { recursive: true }).sort()) {
+    if (file.endsWith(".mjs")) loaded[file] = await import(code + "/" + file)
   }
-  if (typeof configFromEnv === "function" && JSON.stringify(configFromEnv(env)).includes(mark)) console.log("control-socket")'
+  const { DEFAULT_PUBLIC_DIR: publicDir, DEFAULT_SCREEN_DIR: screenDir } = loaded["games/server.mjs"]
+  const { art, rejectedPacks } = loaded["games/content.mjs"].loadContent()
+  if (rejectedPacks.length) throw Error("a word pack is damaged")
+  const games = await loaded["games/modules.mjs"]?.loadModules()
+  if (games?.rejected.length) throw Error("a game is damaged: " + JSON.stringify(games.rejected))
+  loaded["games/http.mjs"].loadGuestAssets({ publicDir, art })
+  loaded["games/screen.mjs"].loadTvScreenAssets({ screenDir, art })'
+
+knows_control() { # FOLDER. That version reads HAFA_GAMES_CONTROL, and its launchd template has it.
+  local said
+  said=$(as "$GAMES_USER" "$NODE" --input-type=module -e "$READS_CONTROL" "$1") || die "The game server in $1 doesn't load."
+  grep -qx 'reads HAFA_GAMES_CONTROL' <<< "$said" && grep -q '<key>HAFA_GAMES_CONTROL</key>' "$1/games/deploy/$JOB.plist.tmpl"
+}
+# The answer is a line of its own, whatever else the modules print.
+# shellcheck disable=SC2016
+READS_CONTROL='
+  const { configFromEnv } = await import(process.argv[1] + "/games/server.mjs")
+  const known = Object.values(configFromEnv({ HAFA_GAMES_CONTROL: "/a/folder" })).includes("/a/folder")
+  if (known) console.log("\nreads HAFA_GAMES_CONTROL")'
 
 step_code() {
   records has
@@ -477,7 +493,7 @@ answers() {
 
 write_plist() {
   local new=$PLIST.new leave_out=()
-  [ -n "$HAS_CONTROL" ] || leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
+  knows_control "$CODE" || leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
   sed ${leave_out[@]+"${leave_out[@]}"} \
     -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
@@ -499,7 +515,7 @@ can_start() { # VERSION. Everything that could refuse a start, checked while not
   ADDRESS=$(ipconfig getifaddr "$GAMES_INTERFACE") || die "$GAMES_INTERFACE has no address."
   other=$(lsof -nP -t -a -u "^$GAMES_UID" -iTCP:8756 -iTCP:8757 -sTCP:LISTEN || true)
   [ -z "$other" ] || die "Another program uses port 8756 or 8757 (process ${other//$'\n'/, }). If it's the party version, stop that first."
-  [ -n "$HAS_CONTROL" ] || echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
+  knows_control "$1" || echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
 }
 
 step_start() {

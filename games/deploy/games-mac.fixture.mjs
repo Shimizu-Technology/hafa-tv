@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FakeMac, ids, sharedGid } from '../../control/deploy/fake-mac.fixture.mjs'
+import { FakeMac, guid, ids, sharedGid } from '../../control/deploy/fake-mac.fixture.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const tvJob = 'com.shimizu.hafa-tv-home'
@@ -38,8 +38,8 @@ export class GamesMac extends FakeMac {
 
     // What the control service's installer left.
     Object.assign(this.records, {
-      '/Groups/_hafashare': { PrimaryGroupID: String(sharedGid), GroupMembership: 'agent _hafacontrol' },
-      '/Users/_hafacontrol': { UniqueID: String(ids._hafacontrol), PrimaryGroupID: String(sharedGid) }
+      '/Groups/_hafashare': { PrimaryGroupID: String(sharedGid), GroupMembership: 'agent _hafacontrol', GroupMembers: `${guid('agent')} ${guid('_hafacontrol')}` },
+      '/Users/_hafacontrol': { UniqueID: String(ids._hafacontrol), PrimaryGroupID: String(sharedGid), GeneratedUID: guid('_hafacontrol') }
     })
     this.own(this.shared, 0, 0, 0o755)
     this.own(this.install, 0, 0, 0o700)
@@ -98,6 +98,11 @@ export class GamesMac extends FakeMac {
       server = server.replace(/^.*HAFA_GAMES_CONTROL.*\n?/gm, '')
     }
     this.write(join(dir, 'games/server.mjs'), server + `\n// ${version} ${games}`)
+    this.sweep()
+  }
+
+  edit(name, change) { // Changes one file of the release.
+    this.write(join(this.source, name), change(readFileSync(join(this.source, name), 'utf8')))
     this.sweep()
   }
 

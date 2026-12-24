@@ -188,6 +188,7 @@ cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test 
 
 CONTROL_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
 HAFA_CONTROL_IMMICH= HAFA_CONTROL_IMMICH_FROM=
+HAFA_CONTROL_GAMES= HAFA_CONTROL_GAMES_DIR= HAFA_CONTROL_GAMES_UID= HAFA_CONTROL_GAMES_GID=
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -201,7 +202,8 @@ load_config() {
     case "$key" in
       ''|'#'*) ;;
       CONTROL_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
-      HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM) printf -v "$key" '%s' "$value" ;;
+      HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM|\
+      HAFA_CONTROL_GAMES|HAFA_CONTROL_GAMES_DIR|HAFA_CONTROL_GAMES_UID|HAFA_CONTROL_GAMES_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -216,6 +218,13 @@ load_config() {
   if [ -n "$HAFA_CONTROL_IMMICH$HAFA_CONTROL_IMMICH_FROM" ]; then
     setting HAFA_CONTROL_IMMICH 'http://127\.0\.0\.1:[0-9]+'
     setting HAFA_CONTROL_IMMICH_FROM '[0-9]{4}-[0-9]{2}-[0-9]{2}'
+  fi
+  # The control server doesn't start at all with some of these, or with a host name it can't use.
+  if [ -n "$HAFA_CONTROL_GAMES$HAFA_CONTROL_GAMES_DIR$HAFA_CONTROL_GAMES_UID$HAFA_CONTROL_GAMES_GID" ]; then
+    setting HAFA_CONTROL_GAMES '[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?'
+    setting HAFA_CONTROL_GAMES_DIR '/Library/Application Support/HafaTVShared/games-control'
+    setting HAFA_CONTROL_GAMES_UID '[2-4][0-9][0-9]'
+    setting HAFA_CONTROL_GAMES_GID '[2-4][0-9][0-9]'
   fi
   SHOWN=$ROOT$SHOWN_DIR
   HIDDEN=$ROOT$HIDDEN_DIR
@@ -494,14 +503,30 @@ control_answers() { # private|network
   curl -fsS -o /dev/null --max-time 5 --resolve "$CONTROL_HOST:8755:$address" "https://$CONTROL_HOST:8755/" 2>/dev/null
 }
 
+knows_games() { # The installed server reads all four games settings, and its launchd template has them.
+  local name
+  for name in HAFA_CONTROL_GAMES HAFA_CONTROL_GAMES_DIR HAFA_CONTROL_GAMES_UID HAFA_CONTROL_GAMES_GID; do
+    grep -Eq "^[^/]*env\.$name([^A-Z_]|\$)" "$CODE/control/cli.mjs" || return 1
+    grep -q "<key>$name</key>" "$CODE/$CONTROL_JOB.plist.tmpl" || return 1
+  done
+}
+
 write_plist() { # private|network
   local new=$CONTROL_PLIST.new leave_out=()
   [ "$1" = private ] || leave_out+=(-e '/--private/d')
   [ -n "$HAFA_CONTROL_IMMICH" ] || leave_out+=(-e '/HAFA_CONTROL_IMMICH/d')
+  if [ -z "$HAFA_CONTROL_GAMES" ]; then
+    leave_out+=(-e '/HAFA_CONTROL_GAMES/d')
+  elif ! knows_games; then
+    leave_out+=(-e '/HAFA_CONTROL_GAMES/d')
+    echo "This version of the control server doesn't know the games settings yet, so they're left out of the job."
+  fi
   sed ${leave_out[@]+"${leave_out[@]}"} -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@STATE@|$STATE|" \
     -e "s|@SHARED@|$SHARED|" -e "s|@NAME@|$CONTROL_HOST|" -e "s|@INTERFACE@|$CONTROL_INTERFACE|" \
     -e "s|@TV_UID@|$TV_UID|" -e "s|@SHARED_GID@|$SHARED_GID|" -e "s|@LOG@|$LOG|" \
     -e "s|@IMMICH@|$HAFA_CONTROL_IMMICH|" -e "s|@IMMICH_FROM@|$HAFA_CONTROL_IMMICH_FROM|" \
+    -e "s|@GAMES@|$HAFA_CONTROL_GAMES|" -e "s|@GAMES_DIR@|$ROOT$HAFA_CONTROL_GAMES_DIR|" \
+    -e "s|@GAMES_UID@|$HAFA_CONTROL_GAMES_UID|" -e "s|@GAMES_GID@|$HAFA_CONTROL_GAMES_GID|" \
     "$CODE/$CONTROL_JOB.plist.tmpl" > "$new"
   ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
   plutil -lint "$new" >/dev/null || die "The launchd file is not valid."

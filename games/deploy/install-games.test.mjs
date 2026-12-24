@@ -9,6 +9,7 @@ import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { guid } from '../../control/deploy/fake-mac.fixture.mjs'
 import { GamesMac, gamesControlGid, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
 
 const script = fileURLToPath(new URL('./install-games.sh', import.meta.url))
@@ -49,6 +50,17 @@ async function does(mac, ...steps) {
   }
 }
 const running = ['account', 'folders', 'code', 'start']
+
+// A Mac as the installer before this one left it: no control group, folder or setting,
+// and a running server and launchd template that know nothing about them.
+async function before(mac) {
+  mac.release('old', { control: false })
+  mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, text => text.replace(/^.*HAFA_GAMES_CONTROL.*\n/m, ''))
+  await does(mac, ...running)
+  delete mac.records['/Groups/_hafagamectl']
+  rmSync(mac.controlLink, { recursive: true })
+  mac.configure({ GAMES_CONTROL_GID: undefined })
+}
 
 describe('the installer, end to end', base, () => {
   test('every step runs twice, and a dry run changes nothing', async t => {
@@ -127,6 +139,59 @@ describe('the installer, end to end', base, () => {
     assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, undefined)
     assert.doesNotMatch(readFileSync(mac.plist, 'utf8'), /HAFA_GAMES_CONTROL/)
   })
+
+  test('finds out whether the server knows HAFA_GAMES_CONTROL, whatever else it prints', async t => {
+    const mac = await installed(t, 'account', 'folders')
+    const server = 'games/server.mjs'
+    mac.edit(server, text => 'process.stdout.write("loading")\n' + text.replace(/\n\/\/ one works$/, '\nconsole.log("loaded")$&'))
+    await does(mac, 'code', 'start')
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, mac.controlLink)
+    // The words alone, in something else a server prints, don't count.
+    mac.release('two', { control: false })
+    mac.edit(server, text => 'console.log("no version reads HAFA_GAMES_CONTROL")\n' + text)
+    await works(mac, 'code')
+    assert.match((await works(mac, 'start')).text, /doesn't know HAFA_GAMES_CONTROL yet/)
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, undefined)
+    // A server that knows it, with a launchd template that can't pass it on.
+    mac.release('three')
+    mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, text => text.replace(/^.*HAFA_GAMES_CONTROL.*\n/m, ''))
+    await works(mac, 'code')
+    assert.match((await works(mac, 'start')).text, /doesn't know HAFA_GAMES_CONTROL yet/)
+  })
+})
+
+describe('a Mac that has the installer from before the control socket', base, () => {
+  test('goes up with account, folders, code and start, and back with rollback', async t => {
+    const mac = await GamesMac.create(t)
+    await before(mac)
+    const plays = version => { mac.settle(); assert.equal(mac.playing(), version) }
+    plays('old')
+    // Until the new setting is there, nothing happens at all.
+    for (const step of ['account', 'folders', 'code', 'start', 'verify', 'rollback']) {
+      await fails(mac, step, /GAMES_CONTROL_GID is missing/)
+      assert.equal(mac.changes, 0)
+    }
+    mac.configure()
+    mac.release('new')
+    // Out of order, each step says which one is missing, and the old game server keeps running.
+    await fails(mac, 'start', /_hafagamectl has no PrimaryGroupID\. Run 'account'/)
+    await fails(mac, 'folders', /_hafagamectl has no PrimaryGroupID\. Run 'account'/)
+    await works(mac, 'account')
+    await fails(mac, 'start', /games-control is missing\. Run 'folders'/)
+    plays('old')
+    await works(mac, 'folders')
+    await works(mac, 'code')
+    plays('old')
+    await works(mac, 'start')
+    await works(mac, 'verify')
+    plays('new')
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, mac.controlLink)
+    assert.match((await works(mac, 'rollback')).text, /doesn't know HAFA_GAMES_CONTROL yet/)
+    plays('old')
+    assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, undefined)
+    await does(mac, 'code', 'start')
+    plays('new')
+  })
 })
 
 describe('settings and accounts', base, () => {
@@ -170,13 +235,15 @@ describe('settings and accounts', base, () => {
     const mac = await installed(t, 'account')
     assert.deepEqual(mac.records['/Users/_hafagames'], {
       UniqueID: '370', PrimaryGroupID: '371', Password: '*', UserShell: '/usr/bin/false',
-      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV games'
+      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV games', GeneratedUID: guid('_hafagames')
     })
     assert.deepEqual(mac.records['/Groups/_hafagameshare'], {
-      PrimaryGroupID: String(gamesGid), Password: '*', RealName: 'Hafa TV game files', GroupMembership: 'agent _hafagames'
+      PrimaryGroupID: String(gamesGid), Password: '*', RealName: 'Hafa TV game files', GroupMembership: 'agent _hafagames',
+      GroupMembers: `${guid('agent')} ${guid('_hafagames')}`
     })
     assert.deepEqual(mac.records['/Groups/_hafagamectl'], {
-      PrimaryGroupID: String(gamesControlGid), Password: '*', RealName: 'Hafa TV game control', GroupMembership: '_hafacontrol _hafagames'
+      PrimaryGroupID: String(gamesControlGid), Password: '*', RealName: 'Hafa TV game control', GroupMembership: '_hafacontrol _hafagames',
+      GroupMembers: `${guid('_hafacontrol')} ${guid('_hafagames')}`
     })
     assert.equal(mac.records['/Groups/_hafashare'].GroupMembership, 'agent _hafacontrol', 'the photo group is unchanged')
     for (const [name, expected] of [
@@ -194,6 +261,19 @@ describe('settings and accounts', base, () => {
       assert.equal(mac.changes, 0)
       await fails(mac, 'folders', /should hold no other group/)
       delete group.NestedGroups
+      // An account can also be in a group by its ID alone, with no name on the list.
+      const ids = group.GroupMembers
+      group.GroupMembers += ' ' + guid('guest')
+      for (const step of ['account', 'folders']) {
+        await fails(mac, step, new RegExp(`By ID it also holds: ${guid('guest')}`))
+        assert.equal(mac.changes, 0)
+      }
+      group.GroupMembers = ids
+      // A name that would match file names is still a name.
+      group.GroupMembership += ' _w*'
+      await fails(mac, 'account', /It holds: .*_w\*/)
+      assert.equal(mac.changes, 0)
+      group.GroupMembership = expected
     }
   })
 
@@ -216,13 +296,35 @@ describe('settings and accounts', base, () => {
       ['/Users/_other', { PrimaryGroupID: String(gamesControlGid) }, /PrimaryGroupID 372 already belongs to _other/],
       ['/Users/_hafagames', { UniqueID: '370', UserShell: '/bin/zsh' }, /already has UserShell '\/bin\/zsh'/],
       ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), RealName: 'Other' }, /already has RealName 'Other'/],
-      ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), GroupMembership: 'guest' }, /should hold exactly/]
+      ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), GroupMembership: 'guest' }, /should hold exactly/],
+      ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), GroupMembership: 'gu?st' }, /should hold exactly/],
+      ['/Groups/_hafagamectl', { PrimaryGroupID: String(gamesControlGid), GroupMembers: guid('guest') }, /By ID it also holds/],
+      ['/Groups/_hafagameshare', { PrimaryGroupID: String(gamesGid), GroupMembers: guid('guest') }, /By ID it also holds/]
     ]) {
       mac.records[path] = record
       await fails(mac, 'account', reason)
       assert.equal(mac.changes, 0)
       delete mac.records[path]
     }
+  })
+
+  test('notices an ID that another account or group took after the install', async t => {
+    const mac = await installed(t, ...running)
+    for (const [path, record] of [
+      ['/Users/_other', { UniqueID: '370' }],
+      ['/Users/_other', { PrimaryGroupID: String(gamesGid) }],
+      ['/Groups/_other', { PrimaryGroupID: String(gamesGid) }],
+      ['/Users/_other', { PrimaryGroupID: String(gamesControlGid) }],
+      ['/Groups/_other', { PrimaryGroupID: String(gamesControlGid) }]
+    ]) {
+      mac.records[path] = record
+      for (const step of ['verify', 'start', 'rollback']) {
+        await fails(mac, step, /already belongs to _other/)
+        assert.equal(mac.changes, 0)
+      }
+      delete mac.records[path]
+    }
+    await works(mac, 'verify')
   })
 })
 
@@ -341,9 +443,12 @@ describe('folders and access', base, () => {
 
   test("verify doesn't pass when it couldn't look", async t => {
     const mac = await installed(t, ...running)
-    const control = mac.records['/Users/_hafacontrol']
+    const control = mac.records['/Users/_hafacontrol'], group = mac.records['/Groups/_hafagamectl'], { GroupMembers } = group
     delete mac.records['/Users/_hafacontrol']
+    await fails(mac, 'verify', /By ID it also holds/) // Whoever that ID belongs to now, it isn't _hafacontrol.
+    delete group.GroupMembers
     await fails(mac, 'verify', /_hafacontrol should have access to .*HafaTVShared/)
+    group.GroupMembers = GroupMembers
     mac.records['/Users/_hafacontrol'] = control
     const other = mac.records['/Users/_www']
     delete mac.records['/Users/_www']
@@ -358,7 +463,7 @@ describe('versions', base, () => {
   test('installs what the server imports, and nothing else', async t => {
     const mac = await installed(t, 'account', 'folders')
     // Parts added later, without a change to the installer.
-    const edit = (name, text) => mac.write(join(mac.source, name), readFileSync(join(mac.source, name), 'utf8') + text)
+    const edit = (name, text) => mac.edit(name, old => old + text)
     edit('games/room.mjs', "\nexport * from './later-part.mjs'\n")
     mac.write(join(mac.source, 'games/later-part.mjs'), 'import "../later-shared.mjs"\nexport const later = 1')
     mac.write(join(mac.source, 'later-shared.mjs'), '')
@@ -376,6 +481,84 @@ describe('versions', base, () => {
     assert.deepEqual(inside('games/deploy'), [gamesJob + '.plist.tmpl'])
     assert.ok(files.includes('games/later-part.mjs'))
     assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), [])
+  })
+
+  // Made-up games, in the shape that games/modules/ has: rules, panels, and words in data/.
+  function addGames(mac) {
+    const put = files => { for (const [name, text] of Object.entries(files)) mac.write(join(mac.source, 'games', name), text) }
+    mac.edit('games/server.mjs', text => "import './modules.mjs'\n" + text)
+    put({
+      'modules.mjs': `import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+export const MODULES_DIR = join(MODULE_DIR, 'modules')
+export const NOT_INSTALLED = [
+  join(MODULE_DIR, 'samples'),
+  join(MODULE_DIR, 'try'),
+  join(MODULE_DIR, 'recorded'),
+  join(MODULE_DIR, 'fixture-server.mjs')
+]
+export async function loadModules() {
+  const ids = readdirSync(MODULES_DIR).filter(name => !name.endsWith('.md'))
+  return { rejected: ids.filter(id => !JSON.parse(readFileSync(join(MODULES_DIR, id, 'game.json'))).files.every(file => existsSync(join(MODULES_DIR, id, file)))) }
+}
+`,
+      'modules/README.md': 'how to write a game',
+      'modules/boat/game.json': '{ "files": ["phone.js", "data/words.json"] }',
+      'modules/boat/rules.mjs': "import { later } from '../../boat-part.mjs'\nexport const start = later",
+      'modules/boat/rules.test.mjs': 'never installed', 'modules/boat/phone.js': 'var boat',
+      'modules/boat/data/words.json': '["reef"]', 'modules/boat/data/more/words.json': '["net"]', 'modules/boat/data/more/words.test.mjs': 'never installed',
+      'modules/kite/game.json': '{ "files": [] }', 'modules/kite/rules.mjs': '',
+      'boat-part.mjs': 'export const later = 1',
+      'samples/sample/rules.mjs': 'never installed', 'samples/sample/game.json': '{}', 'try/tool.mjs': 'never installed',
+      'recorded/digests.json': '{}', 'recorded-late.json': '{}', 'fixture-server.mjs': 'never installed'
+    })
+    mac.sweep()
+  }
+
+  test('installs every game folder, however deep, without tests, samples and tools', async t => {
+    const mac = await installed(t, 'account', 'folders')
+    addGames(mac)
+    await does(mac, 'code', 'start')
+    const files = []
+    mac.walk(join(mac.gamesCode, 'games'), path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 7)))
+    assert.deepEqual(files.filter(name => name.startsWith('modules')).sort(), [
+      'modules.mjs', 'modules/README.md', 'modules/boat/data/more/words.json', 'modules/boat/data/words.json', 'modules/boat/game.json',
+      'modules/boat/phone.js', 'modules/boat/rules.mjs', 'modules/kite/game.json', 'modules/kite/rules.mjs'
+    ])
+    assert.ok(files.includes('boat-part.mjs'), 'what a game imports')
+    assert.deepEqual(files.filter(name => /test|^samples|^try|^recorded|fixture/.test(name)), [])
+    assert.match((await works(mac, 'code')).text, /already installed/)
+  })
+
+  test('refuses links and broken files in a game folder, and modules the server loads late', async t => {
+    const mac = await installed(t, ...running)
+    const refused = async (change, reason) => {
+      mac.release('two')
+      addGames(mac)
+      change(name => join(mac.source, 'games', name))
+      mac.sweep()
+      await fails(mac, 'code', reason)
+      assert.match(readFileSync(join(mac.gamesCode, 'games/server.mjs'), 'utf8'), /one works$/, 'the installed version stays')
+    }
+    await refused(at => symlinkSync('words.json', at('modules/boat/data/link.json')), /Only root may own or change[^]*link\.json/)
+    await refused(at => symlinkSync('../samples/sample', at('modules/linked')), /Only root may own or change[^]*modules\/linked/)
+    await refused(at => mac.write(at('modules/kite/rules.mjs'), 'export const start ='), /SyntaxError[^]*doesn't load/)
+    await refused(at => unlinkSync(at('modules/boat/phone.js')), /a game is damaged[^]*boat[^]*doesn't load/)
+    // The server imports this one only when it opens the control socket.
+    const late = text => at => {
+      mac.edit('games/server.mjs', old => old.replace(/\n\/\/ two/, "\nexport const openControl = () => import('./control-link.mjs')$&"))
+      mac.write(at('control-link.mjs'), text)
+    }
+    await refused(late('export const listen ='), /SyntaxError[^]*doesn't load/)
+    await refused(late("import { nothing } from './room.mjs'"), /nothing[^]*doesn't load/)
+    assert.equal(mac.playing(), 'one')
+    mac.release('two')
+    late('export const listen = 1')(name => join(mac.source, 'games', name))
+    mac.sweep()
+    await works(mac, 'code')
+    assert.ok(existsSync(join(mac.gamesCode, 'games/control-link.mjs')))
   })
 
   test('installs only from a complete release that root alone can change', async t => {
@@ -525,6 +708,9 @@ describe('starting', base, () => {
 describe('killed at any point, then run again', base, () => {
   for (const { step, setup, version } of [
     { step: 'account', setup: async () => {}, version: null },
+    // The way up from the installer before this one. The old server runs on through both.
+    { step: 'account', version: 'old', setup: async mac => { await before(mac); mac.configure() } },
+    { step: 'folders', version: 'old', setup: async mac => { await before(mac); mac.configure(); await does(mac, 'account') } },
     { step: 'folders', setup: mac => does(mac, 'account'), version: null },
     { step: 'code', setup: mac => does(mac, 'account', 'folders'), version: null },
     { step: 'start', setup: mac => does(mac, 'account', 'folders', 'code'), version: 'one' },
@@ -561,7 +747,7 @@ describe('killed at any point, then run again', base, () => {
       mac.reboot()
       same(mac.picture(), wanted, note)
       // Whatever a killed 'code' or 'start' left, 'rollback' ends with a version that works.
-      if (version && step !== 'rollback') {
+      if (['code', 'start'].includes(step) && version) {
         start.restore()
         await mac.run(step, { stopAt, how: 'SIGKILL' })
         mac.reboot()

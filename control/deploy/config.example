@@ -19,3 +19,10 @@ HIDDEN_DIR=/Users/agent/path/to/hidden-photos
 # Leave both out until a control server that reads them is installed.
 #HAFA_CONTROL_IMMICH=http://127.0.0.1:PORT
 #HAFA_CONTROL_IMMICH_FROM=YYYY-MM-DD
+
+# Phone games: all four lines or none. Add them only after the games are installed.
+# See "Tell the control service" in games/deploy/README.md.
+#HAFA_CONTROL_GAMES=games.example.test
+#HAFA_CONTROL_GAMES_DIR=/Library/Application Support/HafaTVShared/games-control
+#HAFA_CONTROL_GAMES_UID=000
+#HAFA_CONTROL_GAMES_GID=000
