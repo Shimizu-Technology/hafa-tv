@@ -1034,6 +1034,67 @@ test('a phone that left connections behind can still open new ones', async t => 
   assert.ok(f.sockets.size <= 32)
 })
 
+// On this machine every connection comes from one address. Here each can say which phone it is.
+async function phones(t, options) {
+  const f = await standalone(t, options)
+  const names = new Map()
+  for (const event of ['connection', 'secureConnection']) {
+    f.server.prependListener(event, socket => {
+      const name = f.next ?? names.get(socket.remotePort)
+      if (event === 'connection') names.set(socket.remotePort, name)
+      Object.defineProperty(socket, 'remoteAddress', { value: names.get(socket.remotePort) })
+    })
+  }
+  // Each connection makes a request, and then waits for its next one unless the answer is held.
+  f.connect = async (name, path = '/') => {
+    f.next = name
+    const socket = connectTLS({ host: '127.0.0.1', port: f.port, rejectUnauthorized: false })
+    socket.on('error', () => {})
+    t.after(() => socket.destroy())
+    socket.write(`GET ${path} HTTP/1.1\r\nHost: ${new URL(f.origin).host}\r\n\r\n`)
+    if (path === '/') await new Promise(resolve => socket.once('data', resolve).once('close', resolve))
+    return socket
+  }
+  return f
+}
+
+const isOpen = async socket => {
+  await delay(50)
+  return !socket.closed
+}
+
+test('a phone only makes room by closing its own connections', async t => {
+  const f = await phones(t)
+  const other = await f.connect('192.0.2.1')
+  const mine = []
+  for (let i = 0; i < 33; i++) mine.push(await f.connect('192.0.2.2'))
+  assert.deepEqual(await Promise.all([other, mine[0], mine[1], mine[32]].map(isOpen)), [true, false, true, true])
+})
+
+test('at 128 connections in all, the one that has waited longest makes room', async t => {
+  const f = await phones(t)
+  const all = []
+  for (let i = 0; i < 128; i++) all.push(await f.connect('192.0.2.' + (1 + i % 8)))
+  assert.equal(f.sockets.size, 128)
+  const extra = await f.connect('192.0.2.100')
+  assert.deepEqual(await Promise.all([all[0], all[1], extra].map(isOpen)), [false, true, true])
+  assert.equal(f.sockets.size, 128)
+})
+
+test('a connection that is busy never makes room', async t => {
+  const release = Promise.withResolvers()
+  const f = await phones(t, { beforeReply: path => path === '/tv' ? release.promise : undefined })
+  const busy = []
+  for (let i = 0; i < 31; i++) busy.push(await f.connect('192.0.2.1', '/tv'))
+  const idle = await f.connect('192.0.2.1')
+  busy.push(await f.connect('192.0.2.1', '/tv'))
+  assert.equal(await isOpen(idle), false)
+  assert.equal(await isOpen(await f.connect('192.0.2.1')), false, 'nothing to close')
+  const answers = busy.map(socket => once(socket, 'data'))
+  release.resolve()
+  for (const [bytes] of await Promise.all(answers)) assert.match(String(bytes), /^HTTP\/1\.1 200/)
+})
+
 test('making room never cuts off a photo on its way or a request that has started', async t => {
   const photo = Buffer.alloc(30_000_000, 1)
   const f = await standalone(t, {

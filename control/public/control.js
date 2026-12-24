@@ -1013,9 +1013,9 @@ function photos() {
 
 function renderPhotoMessage(view) {
   const action = view.message?.action
-  const text = view.message?.text ?? (view.offline
-    ? (view.uploads?.sendingSlow() ? 'Your connection is slow. Still sending…' : 'Can’t reach Hafa TV. Trying again…')
-    : '')
+  const text = view.message?.text ?? (!view.offline ? ''
+    : navigator.onLine === false ? problem.offline
+      : view.uploads?.sendingSlow() ? 'Your connection is slow. Still sending…' : 'Can’t reach Hafa TV. Trying again…')
   if (action) {
     const key = text + '\0' + action.label
     if (view.feedback.dataset.messageKey === key) return
@@ -1036,7 +1036,7 @@ function photoMessage(view, text, valid = () => true, action = null) {
   view.message = message
   renderPhotoMessage(view)
   if (message) setTimeout(() => {
-    if (view === photosView && view.message === message) photoMessage(view, '')
+    if (view === photosView && view.message === message && !message.checking) photoMessage(view, '')
   }, action ? 10_000 : 6000)
 }
 

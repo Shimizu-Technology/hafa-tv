@@ -607,6 +607,7 @@ export function tvScreen({
     pendingSpeed: null,
     // A post whose reply was lost, and the version it made if it did get through.
     lostPost: null,
+    lostPostLine: false, // The line under the message is about that post, and not about something newer.
     foundVersion: null,
     wasLive: false,
     expiry: initialExpiry,
@@ -2065,7 +2066,7 @@ export function tvScreen({
       const text = message.kind === 'clear' ? 'Cleared.'
         : activeMessage() ? 'Message is on the TV.'
           : 'That message’s time ran out before it reached the TV.'
-      setInline(messageError, '')
+      if (view.lostPostLine) setInline(messageError, '')
       setInline(messageStatus, text)
       notify(text, true)
     }
@@ -2116,6 +2117,7 @@ export function tvScreen({
 
   async function postMessage() {
     if (view.busyMessage || !view.data) return
+    view.lostPostLine = false
     setInline(messageError, '')
     setInline(messageStatus, '')
     const raw = textarea.value
@@ -2153,7 +2155,10 @@ export function tvScreen({
           ? 'Someone else updated the message. Review what’s on the TV now, then tap Post again to replace it.'
           : 'Someone else cleared the message. Tap Post again to send yours.')
       } else {
-        if (error.status === undefined) view.lostPost = { raw, version }
+        if (error.status === undefined) {
+          view.lostPost = { raw, version }
+          view.lostPostLine = true
+        }
         setInline(messageError, messageErrorText(error))
         checkWhenBack(messageError, error)
       }
@@ -2168,6 +2173,7 @@ export function tvScreen({
 
   async function clearMessage() {
     if (view.busyMessage || !view.data) return
+    view.lostPostLine = false
     setInline(messageError, '')
     setInline(messageStatus, '')
     view.busyMessage = true
