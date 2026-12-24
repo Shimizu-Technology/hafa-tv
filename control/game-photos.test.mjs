@@ -518,6 +518,8 @@ test('when a full disk stops the list from being renewed, photos are ready until
   assert.deepEqual(await h.reader.list(), [])
   assert.notEqual((await h.game(photo)).state, 'ready')
   await until(async () => (await h.game(photo)).state === 'stuck', 'the owner sees it')
+  const old = await h.use(h.owner, photo, { version: 99, name: 'Other' })
+  assert.deepEqual([old.status, old.data.current.state], [409, 'stuck'])
   broken.writes = false
   h.advance(6_000)
   await h.ready(photo)

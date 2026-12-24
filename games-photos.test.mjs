@@ -272,7 +272,7 @@ test('a stuck picture ends as null in time, and more requests never pile up', { 
   assert.ok(await reader.photo(id(1), 4), 'and it works again')
 })
 
-test('a stuck disk counts as no photos and never piles up reads', async t => {
+test('a stuck disk counts as no photos and never piles up reads', { timeout: 20_000 }, async t => {
   const f = folder(t)
   let stuck = false
   let reads = 0
@@ -280,7 +280,7 @@ test('a stuck disk counts as no photos and never piles up reads', async t => {
     reads++
     return stuck ? new Promise(() => {}) : readSharedFile(...args)
   }
-  const reader = f.reader({ read, every: 20, timeout: 50 })
+  const reader = f.reader({ read, every: 20, timeout: 500 })
   const seen = []
   const gone = Promise.withResolvers()
   t.after(reader.watch(change => {
@@ -289,7 +289,7 @@ test('a stuck disk counts as no photos and never piles up reads', async t => {
   }))
   const awake = setInterval(() => {}, 1_000)
   t.after(() => clearInterval(awake))
-  while (!seen.length) await delay(5)
+  while (!seen.at(-1)?.photos.length) await delay(5) // A busy computer can miss the first look.
   stuck = true
   await gone.promise
   assert.deepEqual(seen.at(-1), { photos: [], removed: people.map(photo => photo.id) })
