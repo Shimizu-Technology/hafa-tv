@@ -210,16 +210,17 @@ function signedOut(generation) {
   showEntry('Ask to join Hafa TV',
     node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
     node('p', 'Already joined on this device?'), again, line)
-  let checking = false
+  let checking = null
   let tapped = false
-  async function check(byHand = false) {
+  function check(byHand = false) {
     if (byHand) { // Also during a check: the tap still gets its answer.
       tapped = true
       line.textContent = ''
       again.textContent = 'Checking…'
     }
-    if (checking) return
-    checking = true
+    return checking ??= ask() // One at a time. Whoever asks meanwhile waits for the same answer.
+  }
+  async function ask() {
     try {
       const current = await api('/api/session')
       if (generation !== screenGeneration) return
@@ -228,7 +229,8 @@ function signedOut(generation) {
     } catch (error) {
       if (tapped && generation === screenGeneration) setStatus(line, error)
     } finally {
-      checking = tapped = false
+      checking = null
+      tapped = false
       again.textContent = 'Check again'
     }
   }

@@ -426,6 +426,23 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   await settle()
   assert.equal(heading(p), 'Devices')
 
+  // Nor does a slow check that began before the first timer use up the last one.
+  const early = Promise.withResolvers()
+  let count = 0
+  p = page('/devices', path => {
+    if (path === '/api/devices') return overview()
+    return ++count === 2 ? early.promise : count < 3 ? { state: 'signed-out' } : owner
+  })
+  await settle()
+  p.button('Check again').fire('click')
+  await p.pass(9000)
+  assert.equal(count, 2)
+  early.resolve({ state: 'signed-out' })
+  await settle()
+  await p.pass(4000)
+  await settle()
+  assert.equal(heading(p), 'Devices')
+
   // Somebody who really is signed out isn't asked about for ever.
   state = 'signed-out'
   p = open()
@@ -478,7 +495,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   assert.equal(asked, 1)
 })
 
-test('the signed-out screen checks only while somebody can see it, and only complains after a tap', async () => {
+test('the signed-out screen checks again on coming back, not on leaving, and only complains after a tap', async () => {
   const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
   let answer = () => ({ state: 'signed-out' })
   let asked = 0
