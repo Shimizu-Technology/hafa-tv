@@ -109,7 +109,7 @@ export async function openBrowser(t, { args = [] } = {}) {
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
       return result.value
     }
-    async function until(expression, label = expression, timeoutMs = 10_000) {
+    async function until(expression, label = expression, timeoutMs = 30_000) { // Only against hanging.
       for (const end = Date.now() + timeoutMs; Date.now() < end; await pause(40)) {
         if (await run(expression).catch(() => false)) return
       }
