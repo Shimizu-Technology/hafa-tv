@@ -12,6 +12,7 @@ export default {
   // On the island: get behind somebody, seen from the middle, and dash when they're close. Near the edge with
   // somebody close: back to the middle. On a float: go where a wave reaches the crab that's nearest the edge.
   steer({ frame, state, id, me }) {
+    if (me.typeName in SIMPLE) return SIMPLE[me.typeName]({ frame, me, i: state.crabs.findIndex(crab => crab.id === id) })
     me.turns = (me.turns ?? 0) + 1
     const every = { good: 3, slow: 7, little: 6 }[me.typeName] ?? THINK
     if (me.thumb && me.turns % every !== 0) return { ...me.thumb, down: false }
@@ -44,6 +45,33 @@ export default {
     const lined = ((goal.x - mine.x) * wayOut.x + (goal.y - mine.y) * wayOut.y) / Math.max(1, far(goal))
     const dash = far(goal) < 125 && (lined > 0.2 || me.chance(0.15)) && me.chance({ good: 0.9, slow: 0.3, little: 0.35 }[me.typeName] ?? 0.55)
     return dash ? go(goal.x - mine.x, goal.y - mine.y, true) : go(to.x, to.y)
+  },
+}
+
+// Three ways small children play. Nobody should win by one of the first two.
+const SIMPLE = {
+  // A phone nobody touches.
+  untouched: () => null,
+  // The thumb stays toward the middle and the button is never pressed.
+  middle({ frame: [, crabs], me, i }) {
+    me.turns = (me.turns ?? 0) + 1
+    if (me.thumb && me.turns % 4 !== 1) return me.thumb
+    const [x, y] = [X - crabs[i * 4], Y - crabs[i * 4 + 1]]
+    const turn = Math.atan2(y, x) + (me.pick(1000) / 1000 - 0.5) * 0.9
+    return me.thumb = Math.hypot(x, y) < 14 ? { x: 0, y: 0, down: false } : { x: Math.cos(turn) * 0.9, y: Math.sin(turn) * 0.9, down: false }
+  },
+  // Runs at the nearest crab and presses now and then.
+  nearest({ frame: [, crabs], me, i }) {
+    me.turns = (me.turns ?? 0) + 1
+    if (me.thumb && me.turns % 5 !== 1) return { ...me.thumb, down: false }
+    const ways = []
+    for (let k = 0; k < crabs.length / 4; k++) {
+      if (k !== i && !(crabs[k * 4 + 3] & OFF)) ways.push([crabs[k * 4] - crabs[i * 4], crabs[k * 4 + 1] - crabs[i * 4 + 1]])
+    }
+    const [[x, y] = [1, 0]] = ways.sort((a, b) => Math.hypot(...a) - Math.hypot(...b))
+    const turn = Math.atan2(y, x) + (me.pick(1000) / 1000 - 0.5) * 0.9
+    me.thumb = { x: Math.cos(turn) * 0.9, y: Math.sin(turn) * 0.9 }
+    return { ...me.thumb, down: me.chance(0.25) }
   },
 }
 

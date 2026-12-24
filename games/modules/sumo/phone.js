@@ -8,10 +8,9 @@ import './screen.js' // For its pictures only.
 
 const { COLOURS, makeCrab } = window.HafaSumoArt
 const HINT_MS = 2_500
-const COUNTDOWN_MS = 3_000 // On the TV the crabs only hop until then, and that costs nothing.
 const LEAN = 60
 
-let root, ctx, parts, slot, view, art, hint, playFrom
+let root, ctx, parts, slot, view, art, hint, goAt, fullAt
 
 function build() {
   slot = view.slot
@@ -36,7 +35,7 @@ function build() {
   refill.setAttribute('aria-hidden', 'true')
   button.append(refill, ctx.el('span', 'sumo-label', 'Bump!'))
   root.replaceChildren(pad, button)
-  parts = { pad, crab, words, points, button, refill, resting: null }
+  parts = { pad, crab, words, points, button, refill, fills: [] }
   ctx.input.pad(pad, { button })
   lean(pad, crab)
   button.addEventListener('pointerdown', bumped)
@@ -78,12 +77,21 @@ function lean(pad, crab) {
   pad.addEventListener('pointercancel', up)
 }
 
-// The button empties and fills up again for as long as the crab needs.
+// The button is full when the crab can go: after 3, 2, 1, and then `againMs` after each press. The crab remembers a
+// press that's up to `earlyMs` too early, so then the button fills up once more as soon as it's full.
 function bumped() {
-  if (view.step !== 'play' || parts.resting?.playState === 'running') return
+  if (view.step !== 'play') return
+  const now = performance.now()
+  const left = Math.max(0, fullAt - now)
+  const early = left > view.earlyMs
+  if (early && now >= goAt) return
   if (!ctx.reducedMotion) parts.crab.animate([{ scale: 1 }, { scale: '1.12 0.8' }, { scale: 1.22 }, { scale: 1 }], { duration: 320, easing: 'ease-out' })
-  if (performance.now() - playFrom < COUNTDOWN_MS) return
-  parts.resting = parts.refill.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: view.againMs, easing: 'linear' })
+  if (!early) fill(left, view.againMs) // In the countdown it only hops.
+}
+
+function fill(delay, duration) {
+  fullAt = performance.now() + delay + duration
+  parts.fills.push(parts.refill.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { delay, duration, easing: 'linear' }))
 }
 
 const held = () => parts.pad.classList.contains('is-held')
@@ -92,7 +100,7 @@ function say() {
   const words = {
     ready: 'This is your crab!',
     wait: 'Waiting for the others',
-    play: view.off ? 'Bump! makes a wave' : held() ? '' : 'Slide your thumb!',
+    play: view.off ? 'Make a wave!' : held() ? 'Fell in? Make a wave!' : 'Slide your thumb!',
     count: view.points === null ? 'Look at the TV!'
       : view.last ? (view.shared ? 'You share it!' : 'You stayed on!')
         : view.bumps > 0 ? `You bumped ${view.bumps} off!` : 'You got wet!',
@@ -106,7 +114,7 @@ export default {
     ctx = tools
     parts = null
     view = null
-    playFrom = 0
+    goAt = fullAt = 0
     art = { shape: ctx.art('art/idle.svg'), lines: ctx.art('art/idle-lines.svg'), face: null }
     art.shape.onload = art.lines.onload = drawMe
   },
@@ -119,8 +127,9 @@ export default {
     }
     if (!parts || slot !== view.slot) build()
     if (view.step === 'play' && before?.stageNumber !== view.stageNumber) {
-      playFrom = performance.now()
-      parts.resting?.cancel()
+      for (const old of parts.fills.splice(0)) old.cancel()
+      fill(0, view.goMs)
+      goAt = fullAt
     }
     root.classList.remove('is-ready', 'is-wait', 'is-play', 'is-count')
     root.classList.add(`is-${view.step}`)

@@ -137,6 +137,9 @@
   var SLIDE = 4
   var OFF = 8
   var GONE = 16
+  var LOOSE = 32
+  var SOFT = 0.5
+  var SOFT_MOST = 80
   var FIELDS = 4
 
   var SPRITE = 94
@@ -145,14 +148,15 @@
   var GOAL = 'Bump them off the island!'
   var NAMES_MS = 1000
   var HINT_MS = 3000
+  var MOVE_MS = 1500
   var FALL_MS = 450
   var EFFECT_MS = 450
   var FONT = 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
   var POSES = ['idle', 'dash', 'dizzy']
 
-  var ctx, still, view, g, ground, art, faces, avatars, sprites, spritesKey, names, plusOne, hint, waveSprite
+  var ctx, still, view, g, ground, art, faces, avatars, sprites, made, late, names, plusOne, hint, move, waveSprite
   var stage, cover, coverKey, shoutEl, demo, standing
-  var island, clock, playedAt, effects, falls, hops, offNow, winners, pushes, hinted, tags, groundKey
+  var island, clock, playedAt, effects, falls, hops, offNow, winners, pushes, waved, moved, tags, groundKey
 
   function mount(to, tools) {
     ctx = tools
@@ -167,16 +171,21 @@
     avatars = {} // By player.
     faces = {}
     sprites = []
-    spritesKey = null
+    names = []
+    made = 0 // How many crabs were made so far.
+    late = false
     coverKey = null
     shoutEl = null
     demo = null
     standing = null
     view = null
     island = 170
-    hinted = {} // By player: everyone reads about the waves once.
+    waved = {} // By player: whoever has sent a wave needs no hint any more,
+    moved = {} // and "Move!" is for the first time somebody wobbles.
     plusOne = wordsOf('+1', 40, 90, 54, '#ffd13b')
     hint = wordsOf('Press for a wave!', 24, 240, 36, '#ffffff')
+    move = wordsOf('Move!', 26, 110, 38, '#ffd13b')
+    waveSprite = newCanvas(WAVE, WAVE)
     art = {}
     var files = ['float', 'wave', 'rock', 'shell']
     for (var i = 0; i < POSES.length; i++) files.push(POSES[i], POSES[i] + '-lines')
@@ -189,24 +198,20 @@
   }
 
   function loadArt(name) {
-    art[name] = ctx.art('art/' + name + '.svg')
-    art[name].onload = drawnAgain
+    art[name] = load('art/' + name + '.svg')
   }
 
-  function loadFace(avatar) {
-    faces[avatar] = ctx.art(avatar)
-    faces[avatar].onload = drawnAgain
+  // Also when it doesn't come: nobody waits for it then.
+  function load(path) {
+    var img = ctx.art(path)
+    img.onload = img.onerror = arrived
+    return img
   }
 
-  // A picture has come: everything made from it is made again.
-  function drawnAgain() {
+  function arrived() {
     if (!view) return
-    spritesKey = null
     groundKey = null
     makeSprites()
-    var places = cover.querySelectorAll('.sumo-crab')
-    for (var i = 0; i < places.length; i++) drawPortrait(places[i], Number(places[i].getAttribute('data-crab')))
-    if (standing) standing() // Without motion the explaining is one picture, and nothing else paints it again.
   }
 
   function ready(img) {
@@ -235,36 +240,40 @@
     return player ? ctx.name(player) : ''
   }
 
+  // A crab is made once, when all its pictures have come: an old TV is slow at it. Until then it's a plain dot.
+  // `late`: the first round starts, and what isn't there by then is made without.
   function makeSprites() {
-    var key = ''
-    var i
-    for (i = 0; i < view.crabs.length; i++) {
+    var before = made
+    var here = 0
+    var settled = true
+    for (var name in art) {
+      if (ready(art[name])) here += 1
+      if (!art[name].complete) settled = false
+    }
+    for (var i = 0; i < view.crabs.length; i++) {
       var player = playerOf(i)
       if (player) avatars[player.id] = player.avatar
       var avatar = avatars[view.crabs[i].id]
-      if (avatar && !faces[avatar]) loadFace(avatar)
-      key += view.crabs[i].slot + ',' + avatar + ',' + (ready(faces[avatar]) ? 1 : 0) + ',' + nameOf(i) + ';'
+      if (avatar && !faces[avatar]) faces[avatar] = load(avatar)
+      var whole = late || (settled && (!avatar || faces[avatar].complete))
+      var key = [view.crabs[i].slot, avatar, nameOf(i), view.crabs.length > 5, whole ? here : 'dot', whole && ready(faces[avatar]) ? 1 : 0].join()
+      if (sprites[i] && sprites[i].key === key) continue
+      made += 1
+      sprites[i] = { key: key, big: crabPicture(i, 'idle', 240, whole) }
+      for (var n = 0; n < POSES.length; n++) sprites[i][POSES[n]] = crabPicture(i, POSES[n], SPRITE, whole)
+      sprites[i].float = onFloat(sprites[i].big, SPRITE)
+      names[i] = wordsOf(nameOf(i), 22, 200, 34, '#ffffff', view.crabs.length > 5 ? 100 : 180) // They start this close.
     }
-    for (var name in art) key += ready(art[name]) ? 1 : 0
-    if (key === spritesKey) return
-    spritesKey = key
-    sprites = []
-    names = []
-    for (i = 0; i < view.crabs.length; i++) {
-      var made = {}
-      for (var n = 0; n < POSES.length; n++) made[POSES[n]] = crabPicture(i, POSES[n], SPRITE)
-      made.float = onFloat(i, SPRITE)
-      sprites.push(made)
-      names.push(wordsOf(nameOf(i), 22, 200, 34, '#ffffff', view.crabs.length > 5 ? 100 : 180)) // They start this close.
-    }
-    waveSprite = newCanvas(WAVE, WAVE)
+    if (made === before) return
     if (ready(art.wave)) waveSprite.getContext('2d').drawImage(art.wave, 0, 0, WAVE, WAVE)
+    var places = cover.querySelectorAll('.sumo-crab')
+    for (i = 0; i < places.length; i++) drawPortrait(places[i], Number(places[i].getAttribute('data-crab')))
+    if (standing) standing() // Without motion the explaining is one picture, and nothing else paints it again.
   }
 
-  function crabPicture(i, pose, size) {
+  function crabPicture(i, pose, size, whole) {
     var parts = { shape: ready(art[pose]), lines: ready(art[pose + '-lines']) }
-    if (parts.shape && parts.lines) return makeCrab(parts, view.crabs[i].slot, ready(faces[avatars[view.crabs[i].id]]), size)
-    // Until its picture is there a crab is a plain dot.
+    if (whole && parts.shape && parts.lines) return makeCrab(parts, view.crabs[i].slot, ready(faces[avatars[view.crabs[i].id]]), size)
     var canvas = newCanvas(size, size)
     var c = canvas.getContext('2d')
     c.fillStyle = COLOURS[view.crabs[i].slot].colour
@@ -273,12 +282,12 @@
   }
 
   // The crab sits in its ring: the back of the ring, the crab, the front of the ring.
-  function onFloat(i, size) {
+  function onFloat(crab, size) {
     var canvas = newCanvas(size, size)
     var c = canvas.getContext('2d')
     var ring = ready(art.float)
     if (ring) c.drawImage(ring, 0, 0, size, size)
-    c.drawImage(crabPicture(i, 'idle', size), size * 0.1, 0, size * 0.8, size * 0.8)
+    c.drawImage(crab, size * 0.1, 0, size * 0.8, size * 0.8)
     if (ring) c.drawImage(ring, 0, 184, ART, 72, 0, size * 184 / ART, size, size * 72 / ART)
     return canvas
   }
@@ -302,7 +311,7 @@
   // --- What stands still ---
 
   function drawGround() {
-    var key = [island, clock[0] === 1 ? clock[1] : '', offNow.join(), pushes.join(), spritesKey]
+    var key = [island, clock[0] === 1 ? clock[1] : '', offNow.join(), pushes.join(), made]
     for (var i = 0; i < view.players.length; i++) key.push(view.players[i].score)
     key = key.join('|')
     if (key === groundKey) return
@@ -399,6 +408,7 @@
   function update(next) {
     var before = view
     view = next
+    late = view.step !== 'ready' && before !== null
     makeSprites()
     if (!before || before.stageNumber !== view.stageNumber) {
       shout('')
@@ -449,7 +459,7 @@
     if (!view.crabs[i]) return
     var c = canvas.getContext('2d')
     c.clearRect(0, 0, 240, 240)
-    c.drawImage(crabPicture(i, 'idle', 240), 0, 0)
+    c.drawImage(sprites[i].big, 0, 0)
   }
 
   function who(i) {
@@ -624,6 +634,7 @@
       var y = numbers[1][crab * FIELDS + 1]
       ctx.sound(['pop', 'dash', 'bump', 'splat', 'fall', 'splash', 'splash'][kind])
       if (kind === 0) hops[crab] = now
+      if (kind === 5) waved[view.crabs[crab].id] = true
       if (kind === 4) {
         falls[crab] = now
         if (by !== -1 && counts(by)) effects.push({ kind: 'plus', by: by, at: now })
@@ -635,7 +646,7 @@
     pushes = numbers[5]
   }
 
-  function tellTime(next) {
+  function tellTime(next, crabs) {
     var before = clock
     clock = next
     if (before && before[0] === next[0] && before[1] === next[1] && before[3] === next[3]) return
@@ -644,16 +655,27 @@
       ctx.sound('tick')
     } else if (next[0] === 2) {
       if (before && before[0] === 2) return
-      shout(winners.length === 1 ? (nameOf(winners[0]) || 'Last one') + '!' : 'Together!', 'is-word is-high')
+      shout(winners.length === 1 ? (nameOf(winners[0]) || 'Last one') + '!' : 'Together!', 'is-word ' + freeSide(crabs))
       ctx.sound('gold')
     } else if (before && before[0] === 0) {
       playedAt = performance.now()
-      shout('Bump!', 'is-word is-short is-high is-go')
+      shout('Bump!', 'is-word is-short is-go ' + freeSide(crabs))
       ctx.sound('go')
     } else if (before && next[3] && !before[3]) {
-      shout('The tide is coming in!', 'is-word is-short is-high')
+      shout('The tide is coming in!', 'is-word is-short ' + freeSide(crabs))
       ctx.sound('splash')
     } else if (next[1] <= 5) ctx.sound('tick')
+  }
+
+  // Words go over or under the island, where they hide fewer floats.
+  function freeSide(crabs) {
+    var high = 0
+    for (var i = 0; i < view.crabs.length; i++) {
+      var x = crabs[i * FIELDS]
+      var y = crabs[i * FIELDS + 1]
+      if (offNow[i] && !(crabs[i * FIELDS + 3] & GONE) && Math.abs(x - X) < 300) high += y < 140 ? 1 : y > 420 ? -1 : 0
+    }
+    return high > 0 ? 'is-low' : 'is-high'
   }
 
   function shout(text, kind) {
@@ -667,15 +689,15 @@
   function draw(from, to, mix) {
     var now = performance.now()
     var i
-    tellTime(from[0])
     for (i = 0; i < view.crabs.length; i++) offNow[i] = (to[1][i * FIELDS + 3] & OFF) !== 0
+    tellTime(from[0], to[1])
     drawGround()
     g.drawImage(ground.canvas, 0, 0)
     drawWater(from[0][2] + (to[0][2] - from[0][2]) * mix, now)
     drawWaves(from[2], to[2], mix)
     var order = []
     tags = []
-    for (i = 0; i < view.crabs.length; i++) if (!(to[1][i * FIELDS + 3] & GONE)) order.push(i)
+    for (i = 0; i < view.crabs.length; i++) if (!(to[1][i * FIELDS + 3] & GONE) || now - falls[i] < FALL_MS) order.push(i)
     order.sort(function (a, b) { return to[1][a * FIELDS + 1] - to[1][b * FIELDS + 1] })
     for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now)
     for (i = 0; i < tags.length; i += 3) g.drawImage(names[tags[i]], tags[i + 1] - 100, Math.min(505, tags[i + 2] + 22)) // No crab hides a name.
@@ -685,6 +707,9 @@
 
   // The water covers the sand from outside, so the beach that was there is still seen through it.
   function drawWater(radius, now) {
+    // The wet sand in the middle, where nobody stands well for long.
+    g.fillStyle = 'rgba(57,170,200,0.4)'
+    dot(g, X, Y - 2, Math.min(SOFT_MOST, radius * SOFT))
     if (radius < island) {
       g.beginPath()
       g.arc(X, Y, island + 2, 0, Math.PI * 2)
@@ -762,22 +787,32 @@
       g.fillStyle = 'rgba(26,35,50,0.25)'
       dot(g, x, y + 10, 22)
     }
-    g.drawImage(sprites[i][pose], x - wide / 2, y + SPRITE * (1 - SHELL) - high - up, wide, high)
+    var feet = y + SPRITE * (1 - SHELL)
+    if (state & LOOSE && clock[0] === 1) { // It stood in the wet sand too long.
+      g.save()
+      g.translate(x, feet)
+      g.rotate(still ? 0.2 : Math.sin(now / 70 + i) * 0.2)
+      g.drawImage(sprites[i][pose], -wide / 2, -high * 0.94, wide, high * 0.94)
+      g.restore()
+    } else g.drawImage(sprites[i][pose], x - wide / 2, feet - high - up, wide, high)
     if (clock[0] === 0 || now - playedAt < NAMES_MS) tags.push(i, x, y)
   }
 
   // On top of everything and outside the island. Of two in one place, one is enough.
   function drawHints(crabs, now) {
     var lines = []
+    for (var n = 0; n < view.crabs.length; n++) {
+      var who = view.crabs[n].id
+      if (crabs[n * FIELDS + 3] & LOOSE && clock[0] === 1 && !moved[who]) moved[who] = now
+      if (now - moved[who] < MOVE_MS && !offNow[n]) g.drawImage(move, crabs[n * FIELDS] - 55, crabs[n * FIELDS + 1] - 104)
+    }
     for (var i = 0; i < view.crabs.length; i++) {
       if (!offNow[i] || clock[0] !== 1 || !falls[i] || now - falls[i] < FALL_MS) continue
-      var id = view.crabs[i].id
-      if (!hinted[id]) hinted[id] = falls[i]
-      if (hinted[id] !== falls[i] || now - falls[i] > HINT_MS || crabs[i * FIELDS + 3] & GONE) continue
+      if (waved[view.crabs[i].id] || now - falls[i] > HINT_MS || crabs[i * FIELDS + 3] & GONE) continue
       var x = Math.max(156, Math.min(564, crabs[i * FIELDS] - 120))
       var y = crabs[i * FIELDS + 1] > Y ? Math.min(500, crabs[i * FIELDS + 1] + 28) : Math.max(4, crabs[i * FIELDS + 1] - 96)
       var free = true
-      for (var n = 0; n < lines.length; n++) if (Math.abs(lines[n][0] - x) < 220 && Math.abs(lines[n][1] - y) < 60) free = false
+      for (n = 0; n < lines.length; n++) if (Math.abs(lines[n][0] - x) < 220 && Math.abs(lines[n][1] - y) < 60) free = false
       if (!free) continue
       lines.push([x, y])
       g.drawImage(hint, x, y)

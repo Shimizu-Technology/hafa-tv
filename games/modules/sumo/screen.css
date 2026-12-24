@@ -43,6 +43,12 @@
   font-size: 7.6vh;
 }
 
+.game-sumo .sumo-shout.is-low {
+  align-items: flex-end;
+  padding-bottom: 0.6vh;
+  font-size: 7.6vh;
+}
+
 .game-sumo .sumo-shout.is-go {
   font-size: 11vh;
 }

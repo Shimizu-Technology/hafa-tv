@@ -29,7 +29,7 @@ test('a round on real pages: the explaining, a thumb and the button, the points,
   const state = () => room().game.state
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
   const skip = () => go({ type: 'operator-skip', stage: room().stageNumber })
-  const end = (last, bumps) => go({ type: 'world', stage: room().stageNumber, outcome: { last, bumps } })
+  const end = (last, bumps) => go({ type: 'world', stage: room().stageNumber, outcome: { last, stayed: true, bumps } })
   go({ type: 'set-up', game: 'sumo', key: 'rounds', value: 'three' })
   go({ type: 'start-game', tokenHash, game: 'sumo', stage: room().stageNumber })
 

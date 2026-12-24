@@ -6,8 +6,8 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import bot, { person } from './bot.test.mjs'
 import {
-  CREDIT_STEPS, DASH_STEPS, EVENTS, PLAY_STEPS, READY_STEPS, REST_STEPS, STATES, TIDE_STEPS, WAIT_STEPS, X, Y,
-  finished, frame, over, step, world,
+  CREDIT_STEPS, DASH_STEPS, EVENTS, READY_STEPS, REST_STEPS, STATES, TIDE_STEPS, WAIT_STEPS, X, Y,
+  finished, frame, over, playSteps, step, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.SUMO_GAMES ?? 40) // for each number of players
@@ -18,6 +18,7 @@ const nobody = { x: 0, y: 0, held: false, button: false, pressed: false, away: f
 const go = (x, y, pressed = false) => ({ ...nobody, x, y, held: true, pressed })
 const press = { ...nobody, pressed: true }
 const names = 'abcdefgh'
+const PLAY_STEPS = playSteps(3)
 function open(crabs, { island = 'normal', seed = 1, wait = false } = {}) {
   const list = typeof crabs === 'number' ? Array.from({ length: crabs }, () => ({})) : crabs
   const made = world({
@@ -57,10 +58,10 @@ const play = (t, seed, type) => {
   playLiveGame(t, steer, { seed, onStep })
 }
 
-// Ends the round of a table with these people last and these bumps.
-function endRound(t, last, bumps = []) {
+// Ends the round of a table with these people last and these bumps. `stayed`: not all in the water together.
+function endRound(t, last, bumps = [], stayed = true) {
   const crabs = t.state().crabs
-  const outcome = { last: last.map(id => crabs.findIndex(crab => crab.id === id)), bumps: crabs.map((_, i) => bumps[i] ?? 0) }
+  const outcome = { stayed, last: last.map(id => crabs.findIndex(crab => crab.id === id)), bumps: crabs.map((_, i) => bumps[i] ?? 0) }
   const result = t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome }, t.room.getState().lastNow)
   assert.ok(result.ok, result.code)
 }
@@ -94,7 +95,7 @@ test('settings: three or seven rounds, and a bigger island', async () => {
     assert.equal(played, n)
   }
   assert.ok(open(4, { island: 'big' }).world.island > open(4).world.island + 15)
-  assert.ok(open(8).world.island > open(2).world.island + 20, 'and more crabs get more sand')
+  assert.ok(open(8).world.island > open(2).world.island + 10, 'and more crabs get more sand')
 })
 
 test('for three seconds crabs only turn and hop, and then they walk where the thumb points', () => {
@@ -187,13 +188,19 @@ test('a hit pushes by speed and by angle', () => {
   assert.ok(Math.abs(dashed.y) < 1)
 })
 
+test('everyone starts in another place each round', () => {
+  const starts = new Set()
+  for (let seed = 1; seed <= 40; seed++) starts.add(open(5, { seed, wait: true }).crabs[0].turn.toFixed(2))
+  assert.equal(starts.size, 5)
+})
+
 test('a dash from the middle is not enough: one hit never takes a crab from the middle to the water', () => {
   for (const island of ['normal', 'big']) {
     const round = open(2, { island })
     place(round.crabs[0], -80, 0)
     place(round.crabs[1], 0, 0)
     round.run(60, (id, i) => (id === 'a' && i < 8 ? go(1, 0, i === 0) : nobody))
-    assert.ok(round.crabs[1].x > X + 50 && !round.crabs[1].off, `${round.crabs[1].x - X}`)
+    assert.ok(round.crabs[1].x > X + 40 && !round.crabs[1].off, `${round.crabs[1].x - X}`)
   }
 })
 
@@ -240,18 +247,43 @@ test('a little player is pushed less far, by crabs and by waves, and the TV is n
   assert.ok(!JSON.stringify(t.tv()).includes('little'))
 })
 
-test('a little player pushes a bit harder, most of all against just one other', () => {
-  const pushes = (little, people) => {
-    const round = open([{ little }, ...Array.from({ length: people - 1 }, () => ({}))])
-    round.crabs.forEach((crab, i) => place(crab, i * 60 - 70, i > 1 ? 90 : 0))
-    place(round.crabs[1], 0, 0)
-    const from = round.crabs[1].x
+test('a little player pushes a bit harder', () => {
+  const pushes = little => {
+    const round = open([{ little }, {}])
+    place(round.crabs[0], -70, 90)
+    place(round.crabs[1], 0, 90)
     round.run(60, (id, i) => (id === 'a' && i < 8 ? go(1, 0, i === 0) : nobody))
-    return round.crabs[1].x - from
+    return round.crabs[1].x - X
   }
-  const more = people => pushes(true, people) / pushes(false, people)
-  assert.ok(more(2) > more(4) && more(4) > 1.1, `${more(2)} ${more(4)}`)
-  assert.ok(more(2) < 1.8, `${more(2)}`)
+  const more = pushes(true) / pushes(false)
+  assert.ok(more > 1.1 && more < 1.4, `${more}`)
+})
+
+test('the wet sand in the middle: whoever stays on it wobbles and is pushed much farther, little or not', () => {
+  const LOOSE = 32
+  const pushed = (steps, little = false) => {
+    const round = open([{}, { little }])
+    place(round.crabs[0], 0, -150)
+    place(round.crabs[1], 0, 0)
+    round.run(steps)
+    const shown = Boolean(frame(round.world, round.world.step)[1][7] & LOOSE)
+    place(round.crabs[0], -70, 0)
+    round.run(40, (id, i) => (id === 'a' && i < 8 ? go(1, 0, i === 0) : nobody))
+    assert.ok(!round.crabs[1].off, 'still not from the middle to the water')
+    return { shown, far: round.crabs[1].x - X }
+  }
+  const [soon, late, little] = [pushed(5), pushed(25), pushed(25, true)]
+  assert.deepEqual([soon.shown, late.shown], [false, true])
+  assert.ok(late.far > soon.far * 1.5, `${soon.far} ${late.far}`)
+  assert.equal(little.far, late.far)
+  // Walking off it helps, and the dry sand never does that.
+  const round = open(2)
+  place(round.crabs[0], 0, 0)
+  place(round.crabs[1], 0, -130)
+  round.run(60)
+  round.run(30, id => (id === 'a' ? go(1, 0) : nobody))
+  round.run(60)
+  assert.deepEqual([0, 1].map(i => frame(round.world, round.world.step)[1][i * 4 + 3] & LOOSE), [0, 0])
 })
 
 test('the tide carries a little one in, and takes anybody else who stands still', () => {
@@ -264,22 +296,23 @@ test('the tide carries a little one in, and takes anybody else who stands still'
   assert.ok(out(round.crabs[0]) < round.world.radius)
 })
 
-test('after 8 s the tide comes in, and nobody is on a big island after 20', () => {
+test('after a while the tide comes in, and 13 s later nobody is on a big island', () => {
   const round = open(3)
   const { island } = round.world
   place(round.crabs[0], 10, 0)
   place(round.crabs[1], -100, 0)
   place(round.crabs[2], 45, 60)
-  round.run(TIDE_STEPS)
+  round.run(PLAY_STEPS - TIDE_STEPS)
   assert.equal(round.world.radius, island)
   assert.equal(frame(round.world, round.world.step)[0][3], 0)
   round.run(30)
   assert.ok(round.world.radius < island)
   assert.equal(frame(round.world, round.world.step)[0][3], 1)
-  round.run(PLAY_STEPS - TIDE_STEPS - 30)
+  round.run(TIDE_STEPS - 30)
   assert.ok(round.crabs[1].off && round.crabs[2].off)
   assert.deepEqual(round.world.last, [0])
   assert.ok(round.world.ended <= WAIT_STEPS + PLAY_STEPS)
+  assert.ok(open(8).world.left < open(4).world.left, 'and with many it is over sooner')
 })
 
 test('time runs out, or the last ones fall together: they share it', () => {
@@ -294,7 +327,7 @@ test('time runs out, or the last ones fall together: they share it', () => {
   together.run(5)
   drown(together, 0, 1)
   together.run(1)
-  assert.deepEqual(together.world.last, [0, 1])
+  assert.deepEqual([together.world.last, together.world.stayed, late.world.stayed], [[0, 1], false, true])
 })
 
 test('points: 3 for the last one, 2 each for two who share, 1 each for more, and 1 for each push', async () => {
@@ -337,19 +370,56 @@ test('off the island: on a float at the edge, round it with the thumb, and a wav
   assert.ok(a.turn > turn + 0.4 && a.y > Y + 60, 'the way the thumb points')
   Object.assign(a, { turn: Math.PI })
   round.run(40)
-  place(b, 40, 0)
+  place(b, 100, 0)
   place(c, 0, -120)
   place(d, 0, 120)
   round.run(1, id => (id === 'a' ? press : nobody))
   assert.equal(frame(round.world, round.world.step)[2].length, 3)
-  round.run(50, id => (id === 'a' ? press : nobody))
-  assert.ok(b.x > X + 65 && !b.off, `pushed ${b.x - X - 40}`)
+  round.run(58, id => (id === 'a' ? press : nobody))
+  assert.ok(b.x > X + 140 && !b.off, `pushed ${b.x - X - 100}`)
   assert.equal(b.hitBy.by, 0)
   assert.deepEqual(kinds(round).filter(kind => kind === EVENTS.wave).length, 1, 'one at a time')
   place(b, round.world.radius - 12, 0)
   round.run(20)
   round.run(65, id => (id === 'a' ? press : nobody))
   assert.deepEqual([b.off, a.bumps], [true, 1], 'and near the other edge it takes a crab off')
+})
+
+// The phone hears nothing during a round. It fills its button up 2 s after each press, and this has to be so.
+test('from press to press it is 2 s and every press that counts does something, whatever happens to the crab', () => {
+  let [presses, hit, fell] = [0, 0, 0]
+  for (let seed = 1; seed <= 80; seed++) {
+    const random = mulberry32(seed)
+    const round = open(4, { seed, wait: true })
+    const free = new Array(4).fill(WAIT_STEPS + 1) // The step from which each one can go.
+    const due = [] // [crab, the step it has to have done something by]
+    const thumbs = {}
+    while (over(round.world) === null) {
+      const now = round.world.step + 1
+      round.run(1, id => {
+        const i = names.indexOf(id)
+        if (!thumbs[id] || random() < 0.1) thumbs[id] = [random() * 2 - 1, random() * 2 - 1]
+        const pressed = random() < 0.12
+        if (pressed && free[i] - now < 8) {
+          const from = Math.max(now, free[i])
+          due.push([i, from + READY_STEPS])
+          free[i] = from + 60
+        }
+        return go(...thumbs[id], pressed)
+      })
+      hit += round.crabs.filter(({ charge, hitBy }) => charge > 0 && hitBy?.at === round.world.step).length
+      for (const [, kind, i] of round.world.events.filter(([at]) => at === round.world.step)) {
+        if (kind === EVENTS.fall && due.some(([crab]) => crab === i)) fell += 1
+        if (kind !== EVENTS.dash && kind !== EVENTS.wave) continue
+        const n = due.findIndex(([crab]) => crab === i)
+        assert.notEqual(n, -1, `seed ${seed}, step ${now}: the phone's button is still filling up`)
+        due.splice(n, 1)
+        presses += 1
+      }
+      for (const [i, by] of due) assert.ok(now <= by, `seed ${seed}, step ${now}: crab ${i} did nothing with a press`)
+    }
+  }
+  assert.ok(presses > 600 && hit > 10 && fell > 0, `${presses} presses, ${hit} hit and ${fell} fallen before they could dash`)
 })
 
 test('two floats in one place drift apart', () => {
@@ -389,6 +459,7 @@ test('away counts as off, and whoever comes back is on a float until the next ro
   round.run(5)
   states.back = frame(round.world, round.world.step)[1][7]
   assert.deepEqual(states, { away: STATES.off + STATES.gone, back: STATES.off })
+  assert.deepEqual(round.events.map(([, ...what]) => what), [[EVENTS.fall, 1]], 'with a splash, once')
   assert.equal(round.crabs[1].bumps + round.crabs[0].bumps + round.crabs[2].bumps, 0, 'and nobody gets a point')
 
   // Away when a round starts: a float is there for them.
@@ -493,7 +564,7 @@ test('a skipped round was not played: no line at the end speaks of it', async ()
   const extra = await three([['p1']], [['p2']], null)
   assert.equal(extra.tv().pill, 'Extra round')
   extra.skip()
-  assert.deepEqual(extra.view().moment, { text: 'Nobody could bump them off!', ids: ['p1', 'p2'] })
+  assert.deepEqual(extra.view().moment, { text: 'They share it!', ids: ['p1', 'p2'] }, 'both were bumped off in a round')
 })
 
 test('a latecomer plays at once while the TV explains, and otherwise from the next round', async () => {
@@ -547,14 +618,32 @@ test('level after the last round: one more round between them, once, and then th
   assert.equal(won.phone('p3').points, null)
   won.waitForDeadline()
   assert.deepEqual(won.view().moment, { text: 'Won the extra round!', ids: ['p2'] })
-  const shared = await level()
-  endRound(shared, ['p1', 'p2'])
-  shared.waitForDeadline()
-  assert.equal(shared.view().stage, 'results')
-  assert.deepEqual(shared.view().moment, { text: 'Nobody could bump them off!', ids: ['p1', 'p2'] })
+  for (const [stayed, text] of [[true, 'Nobody could bump them off!'], [false, 'They share it!']]) {
+    const shared = await level()
+    endRound(shared, ['p1', 'p2'], [], stayed)
+    shared.waitForDeadline()
+    assert.equal(shared.view().stage, 'results')
+    assert.deepEqual(shared.view().moment, { text, ids: ['p1', 'p2'] })
+  }
   const skipped = await level()
   skipped.skip()
   assert.deepEqual(skipped.view().standings.map(({ place }) => place), [1, 1, 3])
+})
+
+test('level, but one of the two is away: no extra round, and they share it', async () => {
+  const t = await table({ players: 3, options: { rounds: 'three' } })
+  t.waitForDeadline()
+  for (const last of [['p1'], ['p2']]) {
+    endRound(t, last)
+    t.waitForDeadline()
+  }
+  t.lock('p2')
+  t.wait(11_000)
+  endRound(t, ['p1', 'p2', 'p3'])
+  assert.equal(t.tv().level, false)
+  t.waitForDeadline()
+  assert.equal(t.view().stage, 'results')
+  assert.equal(t.view().moment.text, 'They share it!')
 })
 
 test('the last line says why', async () => {
@@ -624,41 +713,87 @@ test('a TV that starts in the busiest moment: the whole scene with its numbers i
   assert.ok(most > 100 && most < 2_048, `${most} bytes`)
 })
 
+// A round without a room: quick enough for thousands. The first of `types` can be a little one.
+function quickRound(types, random, little = false) {
+  const crabs = types.map((_, i) => ({ id: names[i], slot: i, little: little && i === 0, off: false }))
+  const made = world({ step: 'play', island: 'normal', crabs }, { random })
+  const start = made.crabs.map(({ turn }) => Math.round((turn / Math.PI / 2 + 0.25) * types.length - 0.5))
+  const people = types.map(type => person(random, type))
+  const seats = crabs.map(({ id }) => ({ id, away: false }))
+  const slots = createSlots()
+  const buttons = crabs.map(() => 0)
+  let seen = frame(made, 0)
+  while (made.ended === null) {
+    const time = made.step * STEP_MS
+    if (made.step % 2 === 0) {
+      crabs.forEach(({ id }, i) => {
+        const thumb = bot.steer({ frame: seen, state: { crabs }, id, me: people[i] })
+        if (!thumb) return
+        if (thumb.down !== (buttons[i] % 2 === 1)) buttons[i] += 1
+        slots.put(id, 'test', { n: made.step + 1, x: Math.round(thumb.x * 100), y: Math.round(thumb.y * 100), button: buttons[i] }, time)
+      })
+    }
+    step(made, slots.read(seats, time))
+    if (made.step % 3 !== 1) seen = frame(made, made.step)
+  }
+  return { last: made.last, bumps: made.crabs.map(({ bumps }) => bumps), start }
+}
+
 test('equal crabs are equal: nobody wins too often, and no start is better', () => {
   const rounds = GAMES < 400 ? 160 : 12_000
   for (const players of GAMES < 400 ? [2, 8] : [2, 3, 5, 8]) {
     const wins = new Array(players).fill(0)
     const starts = new Array(players).fill(0)
     for (let seed = 1; seed <= rounds; seed++) {
-      const random = mulberry32(seed * 7919 + players)
-      const crabs = Array.from({ length: players }, (_, i) => ({ id: names[i], slot: i, little: false, off: false }))
-      const made = world({ step: 'play', island: 'normal', crabs }, { random })
-      const start = made.crabs.map(({ turn }) => Math.round((turn / Math.PI / 2 + 0.25) * players - 0.5))
-      const people = crabs.map(() => person(random))
-      const seats = crabs.map(({ id }) => ({ id, away: false }))
-      const slots = createSlots()
-      const buttons = crabs.map(() => 0)
-      let seen = frame(made, 0)
-      while (made.ended === null) {
-        const time = made.step * STEP_MS
-        if (made.step % 2 === 0) {
-          crabs.forEach(({ id }, i) => {
-            const { x, y, down } = bot.steer({ frame: seen, state: { crabs }, id, me: people[i] })
-            if (down !== (buttons[i] % 2 === 1)) buttons[i] += 1
-            slots.put(id, 'test', { n: made.step + 1, x: Math.round(x * 100), y: Math.round(y * 100), button: buttons[i] }, time)
-          })
-        }
-        step(made, slots.read(seats, time))
-        if (made.step % 3 !== 1) seen = frame(made, made.step)
-      }
-      for (const i of made.last) {
-        wins[i] += players / rounds / made.last.length
-        starts[start[i]] += players / rounds / made.last.length
+      const { last, start } = quickRound(new Array(players).fill('normal'), mulberry32(seed * 7919 + players))
+      for (const i of last) {
+        wins[i] += players / rounds / last.length
+        starts[start[i]] += players / rounds / last.length
       }
     }
     const [least, most] = rounds < 400 ? [0.35, 2] : [0.8, 1.2]
     assert.ok(wins.every(n => n > least && n < most), `${players} players: ${wins}`)
     assert.ok(starts.every(n => (rounds < 400 ? n > least && n < most : Math.abs(n - 1) < 0.1)), `${players} starts: ${starts}`)
+  }
+})
+
+// Shares of an equal share: 1 is as often as everybody else. Games of five rounds, with their points.
+function shareOf(type, players, games, little = true) {
+  let [won, rounds] = [0, 0]
+  for (let seed = 1; seed <= games; seed++) {
+    const random = mulberry32(seed * 7919 + players)
+    const points = new Array(players).fill(0)
+    for (let n = 0; n < 5; n++) {
+      const { last, bumps } = quickRound([type, ...new Array(players - 1).fill('normal')], random, little)
+      bumps.forEach((more, i) => { points[i] += more + (last.includes(i) ? Math.max(1, Math.round(3 / last.length)) : 0) })
+      if (last.includes(0)) rounds += players / last.length / games / 5
+    }
+    const best = points.filter(sum => sum === Math.max(...points)).length
+    if (points[0] === Math.max(...points)) won += players / best / games
+  }
+  return { rounds, games: won }
+}
+
+test('Little player helps a small child up to an equal chance, and nobody wins by holding the middle', t => {
+  const long = GAMES >= 400
+  const games = long ? 600 : 60
+  const tell = (what, players, share) => t.diagnostic(`${players} players, ${what}: ${share.rounds.toFixed(2)} of an equal share of the rounds, ${share.games.toFixed(2)} of the games`)
+  for (const players of [2, 3, 5, 8]) {
+    const nearest = shareOf('nearest', players, games)
+    tell('runs at the nearest crab', players, nearest)
+    const [least, most] = long ? [0.95, 1.55] : [0.8, 1.7]
+    assert.ok(nearest.rounds > least && nearest.rounds < most, `${players} players: ${nearest.rounds}`)
+    if (long) assert.ok(nearest.games > least && nearest.games < most, `${players} players: ${nearest.games}`)
+    const middle = shareOf('middle', players, games)
+    tell('holds the middle', players, middle)
+    assert.ok(middle.rounds < most && middle.games < most, `${players} players: ${middle.rounds} ${middle.games}`)
+    if (players > 2) assert.ok(middle.rounds > 0.3, `${players} players: ${middle.rounds}`) // It isn't hopeless.
+    const untouched = shareOf('untouched', players, long ? 200 : 20)
+    tell('a phone nobody touches', players, untouched)
+    assert.ok(untouched.rounds < 0.2 && untouched.games < 0.2, `${players} players: ${untouched.rounds}`)
+    if (!long) continue
+    tell('holds the middle, not little', players, shareOf('middle', players, 300, false))
+    tell('runs at the nearest crab, not little', players, shareOf('nearest', players, 300, false))
   }
 })
 
@@ -692,8 +827,8 @@ test(`${GAMES} games for each number of players end in time, with points that ad
       for (const score of Object.values(room.scores())) assert.ok(Number.isInteger(score) && score >= 0 && score <= 80)
       if (calm) lengths[seed % 3 === 0 ? 'with a little player' : 'ordinary'].push((room.room.getState().lastNow - began + live * STEP_MS) / 1000)
     }
-    // With a little player there, and most of all with only one other, rounds are over sooner.
-    for (const [who, [shortest, longest]] of [['ordinary', bot.length], ['with a little player', [100, bot.length[1]]]]) {
+    // A small child who wanders about falls sooner, and with only one other that is the end of the round.
+    for (const [who, [shortest, longest]] of [['ordinary', bot.length], ['with a little player', [players === 2 ? 95 : 110, bot.length[1]]]]) {
       const all = lengths[who].sort((a, b) => a - b)
       const inside = all.filter(s => s >= shortest && s <= longest).length / all.length
       const at = share => Math.round(all[Math.floor(share * all.length)])
