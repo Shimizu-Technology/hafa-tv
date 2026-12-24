@@ -918,13 +918,14 @@ export function reviewScreen({
     detachImageSrc(entry.img)
     syncStageGate()
     if (view.mode === 'immich' && view.line[0]?.id === entry.id) {
+      syncPreload()
       renderCard()
       if (!view.line[0].sent) void refresh('background')
     }
     schedulePictureRetry()
   }
 
-  function createImageEntry(id, { version = null, retriedAtFront = false } = {}) {
+  function createImageEntry(id, { version = null, retriedAtFront = false, tries = 0 } = {}) {
     const item = view.line.find(item => item.id === id)
     const photo = item?.sent ? item.photo : null
     const img = node('img')
@@ -935,13 +936,14 @@ export function reviewScreen({
       view.imagePool.set(id, nothing)
       return nothing
     }
-    const entry = { id, version, img, status: 'loading', retriedAtFront, loadTimer: null, disposed: false }
+    const entry = { id, version, img, status: 'loading', retriedAtFront, tries, loadTimer: null, disposed: false }
     img.addEventListener('load', () => {
       clearTimeout(entry.loadTimer)
       entry.loadTimer = null
       if (entry.disposed || !view.active || view.imagePool.get(id) !== entry) return
       entry.status = 'loaded'
       if (view.mode === 'immich' && view.line[0]?.id === id) {
+        syncPreload()
         renderCard()
       } else {
         syncStageGate()
@@ -957,7 +959,7 @@ export function reviewScreen({
     entry.loadTimer = setTimeout(() => {
       entry.loadTimer = null
       if (entry.status === 'loading') markImageError(entry)
-    }, REVIEW_PICTURE_LOAD_TIMEOUT_MS)
+    }, REVIEW_PICTURE_LOAD_TIMEOUT_MS * 2 ** Math.min(tries, 3)) // A slow connection gets longer each time.
     // A browser may reuse a loaded picture for the same address, so a changed photo needs a new one.
     img.src = photo ? sent.src(photo, 'full') : '/api/review/' + id + '/preview' + (version === null ? '' : '?v=' + version)
     view.imagePool.set(id, entry)
@@ -973,7 +975,7 @@ export function reviewScreen({
       clearImageEntry(existing)
       view.imagePool.delete(id)
     }
-    createImageEntry(id, { version: nextVersion, retriedAtFront })
+    createImageEntry(id, { version: nextVersion, retriedAtFront, tries: existing?.version === nextVersion ? existing.tries + 1 : 0 })
   }
 
   function retryFailedPictures({ frontOnly = false } = {}) {
@@ -1029,6 +1031,8 @@ export function reviewScreen({
     }
   }
 
+  const frontIsLoading = () => view.imagePool.get(view.line[0]?.id)?.status === 'loading'
+
   function syncPreload() {
     arrange()
     if (view.mode !== 'immich' || !view.active) {
@@ -1050,6 +1054,8 @@ export function reviewScreen({
     for (const item of targets) {
       const existing = view.imagePool.get(item.id)
       if (!existing) {
+        // On a slow connection the one in front needs all of it, so the next ones come after it.
+        if (item.id !== headId && frontIsLoading()) continue
         createImageEntry(item.id, { version: item.version, retriedAtFront: item.id === headId })
       } else if (existing.version !== item.version) {
         retryPictureById(item.id, { version: item.version, retriedAtFront: item.id === headId })
@@ -2492,7 +2498,7 @@ export function reviewScreen({
     approvingNote.hidden = !view.loaded || approving <= 0
 
     // One button to look for new photos: here while nothing is left, and at the end otherwise.
-    footerCheckWrap.hidden = !view.loaded || notSetUp || Boolean(look)
+    footerCheckWrap.hidden = !(view.loaded && sentKnown()) || notSetUp || Boolean(look)
     footerCheckBtn.disabled = emptyCheckBtn.disabled = checking
     footerCheckBtn.textContent = emptyCheckBtn.textContent = checking ? 'Looking…' : 'Look for new photos'
 
@@ -2619,13 +2625,14 @@ export function reviewScreen({
 
   const nextTiles = new Map() // id -> { tile, src }
   function renderNext() {
+    const later = frontIsLoading()
     const wanted = view.line.slice(0, REVIEW_NEXT_COUNT).map(item => {
       const src = item.sent ? (item.photo.fileMissing ? null : sent.src(item.photo, 'thumb')) : '/api/review/' + item.id + '/thumb'
       const known = nextTiles.get(item.id)
-      if (known?.src === src) return known.tile
+      if (known?.src === src || (known && later)) return known.tile
       const tile = makePlainTile()
       tile.className = 'review-next-tile'
-      if (src) {
+      if (src && !later) {
         const img = node('img')
         img.alt = ''
         img.decoding = 'async'
@@ -2633,7 +2640,7 @@ export function reviewScreen({
         img.src = src
         tile.append(img)
       }
-      nextTiles.set(item.id, { tile, src })
+      nextTiles.set(item.id, { tile, src: later ? null : src })
       return tile
     })
     for (const [id, { tile }] of nextTiles) if (!wanted.includes(tile)) nextTiles.delete(id)
@@ -2776,7 +2783,7 @@ export function reviewScreen({
 
   function renderRecent() {
     const items = view.recent.slice(0, REVIEW_RECENT_LIMIT)
-    if (!view.loaded || !items.length) {
+    if (!view.loaded || !sentKnown() || !items.length) { // Not before the photo it stands under.
       recentSection.hidden = true
       for (const row of view.recentRows.values()) reviewDetach(row.li)
       view.recentRows.clear()

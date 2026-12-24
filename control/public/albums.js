@@ -135,7 +135,7 @@ export function albumsScreen({
   const sendNew = rowButton('album-send-new', '', sendHere, 'album-pill album-send')
   sendNew.append(photoIcon('send'), node('span', 'Send new photos'))
   const headerActions = node('div', '', 'actions')
-  headerActions.append(create, select, add, more, sendNew)
+  headerActions.append(create, select, sendNew, add, more)
   const header = node('div', '', 'heading album-header')
   header.append(back, heading, headerActions)
 

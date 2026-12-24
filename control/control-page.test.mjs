@@ -4191,6 +4191,7 @@ test('To check is one line: what people sent first, then the photo library, with
   assert.equal(leftToCheck(screen), 14)
   assert.equal(onStage(screen), photoPath(s1, 'full'))
   assert.match(about(screen).join('|'), /^Sent by Kiko’s iPad\|Today, \d+:\d\d [AP]M$/)
+  reviewStageImgs(screen)[0].fire('load')
   assert.deepEqual(reviewPreloadImgs(screen).map(img => img.src), [photoPath(s2, 'full'), previewSrc(l1)], 'the next two are loaded ahead, from both')
 
   lookAt(f)
@@ -4459,9 +4460,9 @@ test('To check says how many are left, formats dates per note, disables Approve 
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
 
   // Preload photo 2 as already loaded BEFORE photo 1 is approved, to prove double tap never decides photo 2.
+  reviewStageImgs(f.screen)[0].fire('load')
   const [preload2] = reviewPreloadImgs(f.screen)
   preload2.fire('load')
-  reviewStageImgs(f.screen)[0].fire('load')
   assert.equal(approve.attributes.get('aria-disabled'), undefined)
   f.wait(700)
 
@@ -4512,6 +4513,7 @@ test('preloads 2 pictures ahead keeping elements, queues new arrivals behind cur
   assert.equal(leftToCheck(f.screen), 4)
 
   const img1 = reviewStageImgs(f.screen)[0]
+  img1.fire('load')
   const [img2, img3] = reviewPreloadImgs(f.screen)
   assert.equal(img1.src, previewSrc(p1))
   assert.equal(img2.src, previewSrc(p2))
@@ -6306,8 +6308,8 @@ test('review rework 1 (#5): failed preview retries every 30 s while visible, on 
 
   // Fail both #1 (on stage) and #2 (preloaded).
   const firstImg1 = reviewStageImgs(f.screen)[0]
-  const firstImg2 = reviewPreloadImgs(f.screen)[0]
   firstImg1.fire('error')
+  const firstImg2 = reviewPreloadImgs(f.screen)[0]
   firstImg2.fire('error')
   await setImmediate()
   assert.equal(reviewStageImgs(f.screen).length, 0)
@@ -6683,10 +6685,6 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   const skip = f.screen.buttonByKey('review-skip')
   const approve = f.screen.buttonByKey('review-approve')
 
-  // Preload p2 and p3 before deciding p1.
-  reviewPreloadImgs(f.screen)[0].fire('load')
-  reviewPreloadImgs(f.screen)[1].fire('load')
-
   // Slow picture p1: before 700 ms Skip is refused; Approve stays off until load.
   f.wait(399)
   skip.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
@@ -6696,6 +6694,9 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   // p1 finishes loading at t=500ms: a tap 50 ms after load MUST NOT approve it!
   f.wait(101)
   reviewStageImgs(f.screen)[0].fire('load')
+  // p2 and p3 are there before p1 is decided.
+  reviewPreloadImgs(f.screen)[0].fire('load')
+  reviewPreloadImgs(f.screen)[1].fire('load')
   assert.equal(approve.attributes.get('aria-disabled'), undefined) // steady look!
   f.wait(50)
   approve.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
@@ -7162,6 +7163,28 @@ test('review rework 2 (#9): a hanging picture still lets Skip work after 700 ms,
   f.wait(30_000)
   assert.equal(reviewStageImgs(f.screen).length, 1)
   assert.notEqual(reviewStageImgs(f.screen)[0], hungImg2)
+})
+
+test('on a slow connection the photo in front comes alone, the next ones after it, and each new try gets longer', async () => {
+  const [p1, p2, p3] = [reviewItem(1), reviewItem(2), reviewItem(3)]
+  const f = reviewHarness({ next: [p1, p2, p3] })
+  await setImmediate()
+  const small = () => f.screen.main.querySelectorAll('img').filter(img => img.src.endsWith('/thumb')).length
+  assert.deepEqual(reviewAllPreviewImgs(f.screen).map(img => img.src), [previewSrc(p1)])
+  assert.equal(small(), 0, 'the small ones wait too')
+
+  // It takes too long, so the next ones may load. The next try has 16 seconds, not 8 again.
+  f.wait(8000)
+  await setImmediate()
+  assert.match(checkText(f.screen), /This picture couldn’t load right now/)
+  assert.deepEqual(reviewPreloadImgs(f.screen).map(img => img.src), [previewSrc(p2), previewSrc(p3)])
+  assert.equal(small(), 3)
+  f.screen.buttonByKey('review-retry-picture').fire('click')
+  f.wait(15_000)
+  await setImmediate()
+  assert.equal(reviewStageImgs(f.screen).length, 1, 'still coming')
+  reviewStageImgs(f.screen)[0].fire('load')
+  assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), undefined)
 })
 
 test('review rework 2 (#10): focus never drops to document.body when an Undo reply is cut but the Undo was saved', async () => {
