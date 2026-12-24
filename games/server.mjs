@@ -200,6 +200,7 @@ export async function startGames(config, {
   const games = createGames({ modules, packs: content.packsById })
   let settings = defaultSettings(games)
   let lastCode = null
+  let lastRoom = null // What its games have used goes on into the next room, in party mode too.
   function makeNewRoom(currentOrigin) {
     let room
     for (let tries = 0; tries < 5; tries++) {
@@ -211,6 +212,7 @@ export async function startGames(config, {
         avatars: content.avatars,
         settings,
         modules,
+        used: lastRoom?.getState().used,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
       if (room.getState().code !== lastCode) break
@@ -224,6 +226,7 @@ export async function startGames(config, {
       code,
       qr: encodeQR(link),
     }
+    lastRoom = room
     return { room, meta }
   }
 

@@ -6,9 +6,12 @@
 //   await page.until('condition', 'what for')         tries until it's true
 //   await page.block(['*phone.js'])                   these addresses fail, until block([])
 //   await page.shot(path)                             a picture
+//   await page.send('Input.dispatchTouchEvent', {})   anything else its debugging socket takes
+// `openBrowser(t, { args })` starts Chrome with more flags.
+// `browser.send(method, params, sessionId)` and `browser.on(listener)` are the debugging socket itself.
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,17 +26,29 @@ function findChrome() {
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync) ?? null
 }
 
+const START_MS = 60_000 // Only against hanging: a busy runner may need more than 15 s.
+const STOPS = ['SIGTERM', 'SIGINT']
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-export async function openBrowser(t) {
+export async function openBrowser(t, { args = [] } = {}) {
   const chrome = findChrome()
   if (!chrome) return null
   const profile = mkdtempSync(join(tmpdir(), 'hafa-browser-'))
   const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--mute-audio', '--no-first-run',
-    '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'pipe'] })
+    '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, ...args, 'about:blank'],
+  { stdio: ['ignore', 'ignore', 'pipe'], detached: true }) // In a process group of its own.
   const gone = new Promise(resolve => child.once('exit', resolve))
   let quit = () => child.kill('SIGKILL')
+  // A test file that is stopped doesn't get to its `after`, and Chrome would run on without it.
+  // Its helpers go with it: any still alive would write the folder again.
+  const stopped = () => {
+    try { process.kill(-child.pid, 'SIGKILL') } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200) // Nothing else can wait in here.
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch {}
+  }
+  const stop = () => process.exit(1)
+  process.once('exit', stopped)
+  for (const signal of STOPS) process.once(signal, stop)
   // Killed, Chrome leaves helpers that go on writing in the profile for a moment. So it is asked to quit.
   // This must never throw: node skips every later `after` then, and a server left open keeps the test
   // file running for ever.
@@ -42,12 +57,14 @@ export async function openBrowser(t) {
     const late = setTimeout(() => child.kill('SIGKILL'), 5_000)
     await gone
     clearTimeout(late)
+    process.off('exit', stopped)
+    for (const signal of STOPS) process.off(signal, stop)
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       .catch(error => t.diagnostic(`left behind: ${error.message}`))
   })
   const address = await new Promise((resolve, reject) => {
     let text = ''
-    const timer = setTimeout(() => reject(new Error(`Chrome didn't start: ${text}`)), 20_000)
+    const timer = setTimeout(() => reject(new Error(`Chrome didn't start: ${text}`)), START_MS)
     child.stderr.on('data', chunk => {
       text += chunk
       const found = text.match(/ws:\/\/\S+/)
@@ -59,10 +76,12 @@ export async function openBrowser(t) {
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
   let last = 0
   const waiting = new Map()
+  const listeners = []
   socket.onmessage = ({ data }) => {
-    const { id, result, error } = JSON.parse(data)
+    const message = JSON.parse(data)
+    const { id, result, error } = message
     const job = waiting.get(id)
-    if (!job) return
+    if (!job) return listeners.forEach(listen => listen(message))
     waiting.delete(id)
     if (error) job.reject(new Error(error.message))
     else job.resolve(result)
@@ -90,7 +109,7 @@ export async function openBrowser(t) {
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
       return result.value
     }
-    async function until(expression, label = expression, timeoutMs = 10_000) {
+    async function until(expression, label = expression, timeoutMs = 30_000) { // Only against hanging.
       for (const end = Date.now() + timeoutMs; Date.now() < end; await pause(40)) {
         if (await run(expression).catch(() => false)) return
       }
@@ -104,7 +123,7 @@ export async function openBrowser(t) {
       await send('Network.enable', {}, sessionId)
       await send('Network.setBlockedURLs', { urls }, sessionId)
     }
-    return { run, until, block, shot }
+    return { run, until, block, shot, send: (method, params) => send(method, params, sessionId) }
   }
-  return { page }
+  return { page, send, on: listen => listeners.push(listen), pid: child.pid, profile }
 }
