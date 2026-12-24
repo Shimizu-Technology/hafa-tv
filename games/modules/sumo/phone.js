@@ -125,7 +125,7 @@ export default {
     }
     root.classList.remove('is-ready', 'is-wait', 'is-play', 'is-count')
     root.classList.add(`is-${view.step}`)
-    const counted = view.step === 'count' && view.points !== null
+    const counted = view.step === 'count' && view.points > 0
     parts.points.textContent = counted ? `+${view.points} ${view.points === 1 ? 'point' : 'points'}` : ''
     if (counted && view.last && before?.step === 'play') ctx.buzz(40)
     say()

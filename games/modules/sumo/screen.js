@@ -579,10 +579,13 @@
     c.lineWidth = 7
     c.lineCap = 'round'
     var out = (1 - strength) * 34
+    c.beginPath() // All in one line: a TV is slow at starting new ones.
     for (var n = 0; n < spokes; n++) {
       var way = n / spokes * Math.PI * 2
-      line(c, [x + Math.cos(way) * (22 + out), y + Math.sin(way) * (22 + out), x + Math.cos(way) * (38 + out * 1.3), y + Math.sin(way) * (38 + out * 1.3)])
+      c.moveTo(x + Math.cos(way) * (22 + out), y + Math.sin(way) * (22 + out))
+      c.lineTo(x + Math.cos(way) * (38 + out * 1.3), y + Math.sin(way) * (38 + out * 1.3))
     }
+    c.stroke()
     c.globalAlpha = 1
   }
 

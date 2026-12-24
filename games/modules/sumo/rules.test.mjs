@@ -521,7 +521,7 @@ test('everyone acting at once fits in a frame: dashes, hits, falls and waves in 
 
 // Chance alone makes a big difference in few rounds, so the strict line is for SUMO_GAMES=2000.
 test('equal crabs are equal: nobody wins too often, and no start is better', () => {
-  const rounds = GAMES < 400 ? 160 : 4_000
+  const rounds = GAMES < 400 ? 160 : 12_000
   for (const players of GAMES < 400 ? [2, 8] : [2, 3, 5, 8]) {
     const wins = new Array(players).fill(0)
     const starts = new Array(players).fill(0)
