@@ -11,6 +11,8 @@
 //   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, howToMs?, onProblem? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
+//                                       A refused command can still move the room on, because due timers
+//                                       run first. Always use the returned state and events.
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
 //     - view(viewer, now)              -> viewer-scoped projection (same as viewFor(state, viewer, now))
 //     - nextDeadline()                 -> timestamp (ms) of next scheduled transition, or null

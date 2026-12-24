@@ -139,6 +139,7 @@ export const drawGame = Object.freeze({
         }
       }
       const { pointCount, lines } = result.drawing
+      let next = { ...state, game: result.game }
       if (!result.duplicate) {
         events.push({
           type: 'draw-batch',
@@ -149,6 +150,8 @@ export const drawGame = Object.freeze({
           lineCount: lines.length,
           full: pointCount >= MAX_DRAWING_POINTS || lines.length >= MAX_DRAWING_LINES,
         })
+        // Everyone may have guessed before the first line. The turn waited for it.
+        if (!state.game.turn.hasDrawn && shouldEndDrawGuessEarly(next.game, next.players)) next = reveal(next, now, events)
       }
       return {
         ok: true,
@@ -158,7 +161,7 @@ export const drawGame = Object.freeze({
           expectedSeq: result.expectedSeq,
           pointsAdded: result.pointsAdded,
         },
-        state: { ...state, game: result.game },
+        state: next,
       }
     },
 

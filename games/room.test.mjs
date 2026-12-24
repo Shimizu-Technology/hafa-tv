@@ -620,9 +620,9 @@ test('settings, operator commands, what the views say about them, mid-game chang
     assert.equal(room.getState().settings, before)
   }
   assert.equal(({}).polluted, undefined)
-  // Prototype command type names are refused cleanly without throwing.
-  for (const protoType of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
-    const r = room.dispatch({ type: protoType }, 10)
+  // Unknown command types, including names every object has, are refused cleanly without throwing.
+  for (const type of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'nope', undefined, null, 7, ['tick']]) {
+    const r = room.dispatch({ type }, 10)
     assert.equal(r.ok, false)
     assert.equal(r.status, 400)
     assert.equal(r.code, 'unknown-command')
