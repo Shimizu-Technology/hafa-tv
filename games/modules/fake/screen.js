@@ -42,7 +42,10 @@
     var box = ctx.el('h1', 'fake-question')
     box.appendChild(document.createTextNode(parts[0]))
     var gap = ctx.el('span', answer ? 'fake-slip' + size(answer) : 'fake-gap', answer || '')
-    if (!answer) gap.setAttribute('aria-label', 'blank')
+    if (!answer) {
+      gap.setAttribute('role', 'img')
+      gap.setAttribute('aria-label', 'blank')
+    }
     if (stamp) {
       gap.className += isNew ? ' is-new' : ' is-stamped'
       gap.appendChild(ctx.el('span', stamp === 'REAL' ? 'fake-stamp is-real' : 'fake-stamp', stamp))

@@ -183,6 +183,7 @@
 
 .game-fake .fake-tag {
   flex: none;
+  min-width: 22px; /* So the words don't move when the tick comes. */
   font-size: 15px;
   font-weight: 700;
   color: #54687e;

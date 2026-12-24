@@ -20,7 +20,10 @@ const people = n => (n === 1 ? '1 person' : `${n} people`)
 function question(view, answer) {
   const [before, after] = view.question.split('___')
   const gap = ctx.el('span', answer ? 'fake-slip' : 'fake-gap', answer ?? '')
-  if (!answer) gap.setAttribute('aria-label', 'blank')
+  if (!answer) {
+    gap.setAttribute('role', 'img')
+    gap.setAttribute('aria-label', 'blank')
+  }
   return add(ctx.el('h1', 'fake-question'), before, gap, after)
 }
 
