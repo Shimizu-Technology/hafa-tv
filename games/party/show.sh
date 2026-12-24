@@ -143,6 +143,8 @@ if [ "$STOPPING" -eq 0 ]; then
   "$BROWSER_BIN" \
     "--user-data-dir=$PROFILE_DIR" \
     "--app=http://127.0.0.1:${PARTY_PORT}/" \
+    --no-first-run \
+    --no-default-browser-check \
     --start-fullscreen </dev/null &
   BROWSER_PID=$!
   wait "$TUNNEL_PID" 2>/dev/null || true
