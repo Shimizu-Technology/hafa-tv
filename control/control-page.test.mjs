@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { accessLine } from './public/rights.js'
+import { accessLine, withRight } from './public/rights.js'
 
 // All the page's files as one script, the way the browser puts them together.
 const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import.meta.url), 'utf8')
@@ -26,6 +26,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   let elapsed = 0
   const timers = new Map()
   const calls = []
+  let late = null
   let access = null // What the server says this device may do, with every answer.
   const windowEvents = new Map()
   function addWindowEvent(name, callback) {
@@ -240,11 +241,15 @@ function page(path, respond, storage = new Map(), env = {}) {
     crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
     window: win,
-    sessionStorage: {
+    sessionStorage: new Proxy({
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key)
-    },
+    }, { // Its keys are the saved ones, as in a real page.
+      ownKeys: target => [...Reflect.ownKeys(target), ...storage.keys()],
+      getOwnPropertyDescriptor: (target, key) => storage.has(key)
+        ? { value: storage.get(key), enumerable: true, configurable: true } : { ...Reflect.getOwnPropertyDescriptor(target, key), enumerable: false }
+    }),
     setTimeout: timer,
     setInterval: (callback, ms) => timer(callback, ms, true),
     clearTimeout: key => timers.delete(key),
@@ -253,13 +258,16 @@ function page(path, respond, storage = new Map(), env = {}) {
       calls.push({ path, data })
       const result = await respond(path, data)
       if (path === '/api/session' && !result.error) access = result.state === 'active' ? accessLine(result) : null
-      const line = result.error === 'access-denied' ? result.access ?? null : access
+      const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
+      late = null
       return { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
     }
   })
   return {
     document, main, nav, dialog, notice, calls, uploads, location, storage, history,
     setAccess(role, ...rights) { access = accessLine({ role, rights }) },
+    // The next answer was made before the rights changed.
+    lateAccess(role, ...rights) { late = accessLine({ role, rights }) },
     get scrollY() { return scrollY },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
@@ -9439,4 +9447,307 @@ test('Show more still reaches every skipped photo after more than a page of new 
   const section = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
   assert.equal(section.querySelectorAll('article').length, 66)
   assert.ok(f.screen.buttonByKey('skipped-back:' + fresh[60].id))
+})
+
+// Devices with people who really change, like on the server.
+function peoplePage({ people = [owner, tablet], path = '/devices', onRequest, storage } = {}) {
+  let devices = structuredClone(people)
+  const f = {
+    get devices() { return devices },
+    set(id, patch) { devices = devices.map(device => device.id === id ? { ...device, ...patch } : device) },
+    remove(id) { devices = devices.filter(device => device.id !== id) }
+  }
+  f.p = page(path, async (reqPath, data) => {
+    const override = await onRequest?.(reqPath, data, f)
+    if (override !== undefined) return override
+    if (reqPath === '/api/session') return owner
+    if (reqPath === '/api/devices') return overview({ devices: structuredClone(devices) })
+    if (reqPath === '/api/devices/right') {
+      f.set(data.id, { rights: withRight(devices.find(device => device.id === data.id).rights, data.right, data.on) })
+      return { status: 204 }
+    }
+    if (reqPath === '/api/devices/role') { f.set(data.id, { role: data.role }); return { status: 204 } }
+    if (reqPath === '/api/devices/remove') { f.remove(data.id); return { status: 204 } }
+    assert.fail(reqPath)
+  }, storage)
+  f.right = right => f.p.buttonByKey('person:right:' + right)
+  f.state = right => f.right(right).getAttribute('aria-checked')
+  f.said = () => f.p.main.querySelectorAll('p').find(line => line.className === 'access-status').textContent
+  f.sent = reqPath => f.p.calls.filter(call => call.path === reqPath).map(call => call.data)
+  return f
+}
+const settled = async () => { for (let i = 0; i < 5; i++) await setImmediate() }
+
+test('tapping a person shows their switches, and one tap saves one switch and says so', async () => {
+  const f = peoplePage({ people: [owner, { ...tablet, rights: [] }] })
+  await settled()
+  assert.match(f.p.main.textContent, /Test tabletMember · Sees photos and sends them to be checked/)
+  assert.match(f.p.main.textContent, /Test ownerOwner · Does everything · This device/)
+  f.p.buttonByKey('person:tablet').fire('click')
+  assert.equal(f.p.location.hash, '#device=tablet')
+  assert.equal(f.p.document.activeElement.textContent, 'Test tablet')
+  assert.match(f.p.main.textContent, /Last seen/)
+  for (const right of ['photos', 'uploads', 'tv', 'games']) {
+    const control = f.right(right)
+    assert.equal(control.getAttribute('role'), 'switch')
+    assert.equal(control.getAttribute('aria-checked'), 'false')
+    assert.match(control.textContent, /Off$/) // In words too, not only by colour.
+    const byId = id => control.querySelectorAll('span').find(part => part.id === id)
+    assert.ok(byId(control.getAttribute('aria-labelledby')).textContent)
+    for (const id of control.getAttribute('aria-describedby').split(' ')) assert.ok(byId(id).textContent, id)
+  }
+  f.right('photos').fire('click')
+  assert.match(f.right('photos').textContent, /Saving…$/)
+  assert.equal(f.state('photos'), 'true')
+  f.right('photos').fire('click') // Still on its way.
+  await settled()
+  assert.deepEqual(f.sent('/api/devices/right'), [{ id: 'tablet', right: 'photos', on: true }])
+  assert.equal(f.said(), 'Saved. Test tablet can now edit photos and albums.')
+  assert.match(f.right('photos').textContent, /On$/)
+  f.right('photos').fire('click')
+  await settled()
+  assert.equal(f.said(), 'Saved. Test tablet can’t edit photos and albums any more.')
+  assert.equal(f.state('photos'), 'false')
+  f.right('games').fire('click')
+  await settled()
+  f.p.button('Back to Devices').fire('click')
+  assert.equal(f.p.location.hash, '')
+  assert.equal(f.p.document.activeElement, f.p.buttonByKey('person:tablet'))
+  assert.match(f.p.main.textContent, /Test tabletMember · Starts games/)
+})
+
+test('making somebody an owner or a member asks first, and the only owner stays one', async () => {
+  const f = peoplePage()
+  await settled()
+  f.p.buttonByKey('person:owner').fire('click')
+  assert.equal(f.p.buttonByKey('person:role:member').disabled, true)
+  assert.equal(f.p.buttonByKey('remove:owner').hidden, true)
+  assert.match(f.p.main.textContent, /This is the only owner\. Make somebody else an owner before/)
+  f.p.button('Back to Devices').fire('click')
+
+  f.p.buttonByKey('person:tablet').fire('click')
+  f.p.buttonByKey('person:role:member').fire('click') // They are one already.
+  assert.ok(!f.p.dialog.open)
+  f.p.buttonByKey('person:role:owner').fire('click')
+  assert.match(f.p.dialog.textContent, /Make Test tablet an owner\?.*including you/)
+  f.p.button('Back', f.p.dialog).fire('click')
+  assert.deepEqual(f.sent('/api/devices/role'), [])
+  f.p.buttonByKey('person:role:owner').fire('click')
+  f.p.button('Make owner', f.p.dialog).fire('click')
+  await settled()
+  assert.deepEqual(f.sent('/api/devices/role'), [{ id: 'tablet', role: 'owner' }])
+  assert.equal(f.p.notice.textContent, 'Test tablet is an owner now.')
+  assert.equal(f.p.buttonByKey('person:role:owner').getAttribute('aria-pressed'), 'true')
+  assert.equal(f.right('photos').parentElement.hidden, true, 'an owner needs no switches')
+
+  f.p.buttonByKey('person:role:member').fire('click')
+  assert.match(f.p.dialog.textContent, /Make Test tablet a member\?.*Invites they made are cancelled/)
+  f.p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.deepEqual(f.sent('/api/devices/role').at(-1), { id: 'tablet', role: 'member' })
+  assert.equal(f.right('photos').parentElement.hidden, false)
+})
+
+test('what earlier members could do on the TV shows as partly, and Undo brings it back', async () => {
+  const f = peoplePage()
+  await settled()
+  f.p.buttonByKey('person:tablet').fire('click')
+  const tv = f.right('tv')
+  assert.equal(tv.getAttribute('role'), 'checkbox')
+  assert.equal(tv.getAttribute('aria-checked'), 'mixed')
+  assert.match(tv.textContent, /Turn this on to add pause and speed\.Partly/)
+  tv.fire('click')
+  await settled()
+  assert.equal(tv.getAttribute('role'), 'switch')
+  assert.equal(f.state('tv'), 'true')
+  f.p.buttonByKey('person-undo').fire('click')
+  await settled()
+  assert.deepEqual(f.sent('/api/devices/right').map(call => [call.right, call.on]), [['tv', true], ['tv-apps', true]])
+  assert.equal(f.state('tv'), 'mixed')
+  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+})
+
+test('a switch whose answer got lost says whether it was saved once the server answers again', async () => {
+  for (const arrives of [true, false]) {
+    let cut = true
+    const f = peoplePage({ people: [owner, { ...tablet, rights: [] }], onRequest(path, data, f) {
+      if (!cut || path === '/api/session') return
+      if (path === '/api/devices/right') {
+        if (arrives) f.set('tablet', { rights: ['games'] })
+        throw new TypeError('offline')
+      }
+      if (f.p?.calls.some(call => call.path === '/api/devices/right')) throw new TypeError('offline')
+    } })
+    await settled()
+    f.p.buttonByKey('person:tablet').fire('click')
+    f.right('games').fire('click')
+    await settled()
+    assert.match(f.said(), /Checking whether that was saved/)
+    await f.p.pass(6000)
+    assert.match(f.said(), /Checking whether that was saved/)
+    cut = false
+    for (let i = 0; i < 8 && /Checking/.test(f.said()); i++) await f.p.pass(1000)
+    assert.equal(f.said(), arrives ? 'Saved. Test tablet can now start games.' : 'That wasn’t saved. Try again.')
+    assert.equal(f.state('games'), String(arrives))
+  }
+})
+
+test('an open person page follows other owners, survives a reload, and closes when the person is gone', async () => {
+  const f = peoplePage({ path: '/devices#device=tablet', people: [owner, { ...tablet, rights: [] }] })
+  await settled()
+  assert.equal(f.state('photos'), 'false')
+  f.set('tablet', { rights: ['photos'], name: 'Test phone' })
+  await f.p.pass(3000)
+  assert.equal(f.state('photos'), 'true')
+  assert.equal(f.p.main.querySelectorAll('h1').at(-1).textContent, 'Test phone')
+  f.remove('tablet')
+  await f.p.pass(3000)
+  assert.equal(f.p.notice.textContent, 'That device was removed.')
+  assert.equal(f.p.location.hash, '')
+  assert.ok(f.p.buttonByKey('person:owner'))
+})
+
+test('an invite carries the switches that were chosen, and the next one starts with all of them', async () => {
+  const invites = []
+  const f = peoplePage({ onRequest: (path, data) => {
+    if (path !== '/api/invites') return
+    invites.push(data)
+    return { ...invitation, secret }
+  } })
+  await settled()
+  const right = name => f.p.buttonByKey('invite:right:' + name)
+  assert.equal(right('uploads').getAttribute('aria-checked'), 'true')
+  right('uploads').fire('click')
+  right('tv').fire('click')
+  assert.equal(right('uploads').getAttribute('aria-checked'), 'false')
+  // It's still chosen after a reload.
+  const again = peoplePage({ storage: f.p.storage })
+  await settled()
+  assert.equal(again.p.buttonByKey('invite:right:tv').getAttribute('aria-checked'), 'false')
+  f.p.button('Create invite link').parentElement.fire('submit')
+  await settled()
+  assert.equal(right('uploads').getAttribute('aria-checked'), 'true')
+  f.p.buttonByKey('invite:role:owner').fire('click')
+  assert.equal(right('uploads').parentElement.hidden, true)
+  f.p.advance(600)
+  f.p.button('Create invite link').parentElement.fire('submit')
+  await settled()
+  assert.deepEqual(invites, [{ role: 'member', rights: ['photos', 'games'] }, { role: 'owner' }])
+})
+
+test('an open page follows a changed right at the next answer, says it once, and keeps what was typed', async () => {
+  const member = { ...tablet, state: 'active' }
+  const f = tvPage({}, { role: member })
+  await settled()
+  const p = f.screen
+  const typed = p.main.querySelector('textarea')
+  typed.value = 'Dinner at six'
+  typed.fire('input')
+  p.setAccess('member', 'tv')
+  await p.pass(3000)
+  assert.equal(p.notice.textContent, 'An owner changed what you can do here. You can now pause the TV and change the speed.')
+  assert.equal(p.main.querySelector('textarea'), typed)
+  assert.equal(typed.value, 'Dinner at six')
+  const writes = p.notice.textWrites
+  await p.pass(3000)
+  assert.equal(p.notice.textWrites, writes, 'said once')
+
+  // Off: the page closes by itself. On again: it opens by itself, with the text.
+  member.rights = []
+  p.setAccess('member')
+  await p.pass(3000)
+  await settled()
+  assert.match(p.notice.textContent, /You can’t control the TV any more\./)
+  assert.equal(p.main.querySelector('textarea'), undefined)
+  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for it under Devices/)
+  assert.deepEqual(p.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/'])
+  member.rights = ['tv']
+  await p.pass(3000)
+  await settled()
+  assert.equal(p.main.querySelector('textarea').value, 'Dinner at six')
+})
+
+test('an answer that was overtaken by a newer one doesn’t bring back the old rights', async () => {
+  const slow = Promise.withResolvers()
+  const f = tvPage({}, { role: { ...tablet, state: 'active' }, onPost: path => path.endsWith('/clear') ? slow.promise : undefined })
+  f.setState({ message: { text: 'Hello', until: f.getState().serverTime + 3_600_000 } })
+  await settled()
+  const p = f.screen
+  p.advance(600)
+  p.button('Clear').fire('click') // Asked with the old rights, answered last.
+  p.setAccess('member', 'photos', 'tv')
+  await p.pass(3000)
+  const told = p.notice.textContent
+  assert.match(told, /You can now edit photos and albums/)
+  const writes = p.notice.textWrites
+  p.lateAccess('member', 'tv-apps')
+  slow.resolve({ status: 503, error: 'try-again' })
+  await settled()
+  assert.equal(p.notice.textWrites, writes)
+  assert.ok(p.nav.querySelectorAll('a').some(a => a.pathname === '/albums' && !a.hidden))
+})
+
+test('turning on photo editing on an open Photos page keeps the photos and the place', async () => {
+  const member = { ...tablet, state: 'active', rights: [] }
+  const photo = { id: 'a'.repeat(32), state: 'shown', version: 1, added: 1, onTV: true, inRotation: true }
+  let editing = false
+  const p = page('/', path => {
+    if (path === '/api/session') return member
+    if (path === '/api/photos') {
+      return editing ? { shown: [{ ...photo, albums: [], plays: true }], hidden: [], waiting: [], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
+        : { shown: [photo] }
+    }
+    if (path.startsWith('/api/review')) return { available: false }
+    assert.fail(path)
+  })
+  await settled()
+  const tile = p.main.querySelector('article')
+  const tabs = () => p.main.querySelectorAll('button').map(control => control.dataset.filter).filter(Boolean)
+  const hide = () => p.main.querySelectorAll('button').some(control => control.textContent === 'Hide')
+  assert.deepEqual([tabs(), hide()], [[], false])
+  editing = true
+  p.setAccess('member', 'photos')
+  await p.pass(3000)
+  await settled()
+  assert.equal(p.main.querySelector('article'), tile)
+  assert.equal(hide(), true)
+  assert.ok(tabs().includes('hidden') && tabs().includes('immich'))
+  editing = false
+  p.setAccess('member')
+  await p.pass(3000)
+  await settled()
+  assert.equal(p.main.querySelector('article'), tile)
+  assert.deepEqual([tabs(), hide()], [[], false])
+  assert.equal(p.notice.textContent, 'An owner changed what you can do here. You can’t edit photos and albums any more.')
+})
+
+test('somebody who stops being an owner loses the drafts of Devices but not of Albums', async () => {
+  const storage = new Map([['hafa-control:owner:owner:invite-name', 'Sam'], ['hafa-control:albums:owner:name', 'Summer'],
+    ['hafa-control:owner:somebody:invite-name', 'Not mine']])
+  let me = owner
+  const p = page('/devices', path => path === '/api/session' ? me : path === '/api/photos' ? { shown: [] } : overview(), storage)
+  await settled()
+  assert.equal(storage.has('hafa-control:owner:somebody:invite-name'), false)
+  assert.equal(storage.get('hafa-control:owner:owner:invite-name'), 'Sam')
+  me = { ...owner, role: 'member', rights: ['uploads'] }
+  p.setAccess('member', 'uploads')
+  await p.pass(3000)
+  await settled()
+  assert.equal(p.location.pathname, '/')
+  assert.equal(p.main.querySelector('h1').textContent, 'Photos')
+  assert.equal(p.notice.textContent, 'You’re a member now. You can see photos and add new ones.')
+  assert.deepEqual([...storage.keys()].filter(key => /:(?:owner|albums):/.test(key)), ['hafa-control:albums:owner:name'])
+})
+
+test('an approved phone that opens an invite is told how to become an owner', async () => {
+  for (const [who, wanted] of [
+    [{ ...tablet, state: 'active' }, 'This device is already a member. An owner can change that under Devices.'],
+    [owner, 'This device is already an owner.']
+  ]) {
+    const p = page('/join#' + secret, path => path === '/api/session' ? who : path === '/api/photos' ? { shown: [] } : assert.fail(path))
+    await settled()
+    assert.equal(p.location.href, 'https://example.test/')
+    assert.equal(p.notice.textContent, wanted)
+    assert.equal(p.calls.some(call => call.path.startsWith('/api/join')), false, 'the invite is still good for somebody else')
+  }
 })

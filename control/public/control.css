@@ -40,7 +40,7 @@ header { min-height: 76px; display: flex; flex-wrap: wrap; align-items: center; 
 .tv::after { content: ''; position: absolute; left: 5px; right: 5px; bottom: -6px; height: 2px; background: var(--accent); border-radius: 2px; }
 nav, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 nav { max-width: 100%; }
-nav a { border-radius: 9px; padding: 10px; min-height: 44px; display: inline-flex; align-items: center; font-weight: 650; text-decoration: none; color: var(--muted); white-space: nowrap; }
+nav a { border-radius: 9px; padding: 10px; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; font-weight: 650; text-decoration: none; color: var(--muted); white-space: nowrap; }
 @media (max-width: 560px) {
   nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; gap: 4px; }
   nav::-webkit-scrollbar { display: none; }
@@ -174,10 +174,10 @@ dialog::backdrop { background: #1020189c; }
 }
 .person { max-width: 640px; gap: 16px; }
 .person > button { justify-self: start; }
-.person-heading { align-items: center; }
-.person-heading .stack { gap: 6px; min-width: 0; flex: 1 1 200px; }
-.person-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 46px; }
-.access-status { flex: 1 1 200px; font-weight: 600; color: var(--accent); }
+.person-heading { display: grid; gap: 6px; }
+.person-message { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; pointer-events: auto; }
+.person-message:not(:has(p:not(:empty))) { padding: 0; border: 0; background: none; box-shadow: none; } /* Still there for screen readers. */
+.access-status { color: var(--ink); font-weight: 600; }
 .access-status.inline-error { color: var(--danger); }
 .rows li:has(> .person-row) { padding: 0; }
 .person-row {

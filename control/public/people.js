@@ -25,7 +25,7 @@ const words = {
 }
 const partOfTv = 'They can open apps, go back to Hafa TV and put up a message. Turn this on to add pause and speed.'
 
-const list = items => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1)
+const list = (items, last = ' and ') => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + last + items.at(-1)
 const sentence = text => text[0].toUpperCase() + text.slice(1)
 
 export const switchLabel = right => words[right].label
@@ -47,7 +47,7 @@ export function accessChange(before, after) {
   function between(from, to) {
     const found = switches.filter(right => right !== 'tv' && can(to, right) && !can(from, right)).map(right => words[right].does)
     if (tv(to) > tv(from)) {
-      found.push(tv(from) === 1 ? 'pause the TV and change the speed' : tv(to) === 1 ? 'open apps on the TV and put up a message' : words.tv.does)
+      found.push(...tv(from) === 1 ? ['pause the TV', 'change the speed'] : tv(to) === 1 ? ['open apps on the TV', 'put up a message'] : [words.tv.does])
     }
     return found
   }
@@ -60,7 +60,7 @@ export function accessChange(before, after) {
   const lost = between(after, before)
   return 'An owner changed what you can do here.' +
     (gained.length ? ' You can now ' + list(gained) + '.' : '') +
-    (lost.length ? ' You can’t ' + list(lost) + ' any more.' : '')
+    (lost.length ? ' You can’t ' + list(lost, ' or ') + ' any more.' : '')
 }
 
 export function lastSeenText(lastSeen, now = Date.now()) {
@@ -163,20 +163,22 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
   let onlyOwner = false
   let stopped = false
 
-  const title = node('div', '', 'heading person-heading')
-  const titleText = node('div', '', 'stack')
-  titleText.append(heading, seen)
-  title.append(titleText, rename)
-  const access = panel(node('h2', 'What they can do'), chooser.element)
-  const statusRow = node('div', '', 'person-status')
-  statusRow.append(line, undo)
-  access.append(statusRow)
+  const title = node('div', '', 'person-heading')
+  title.append(heading, seen)
+  const others = node('div', '', 'actions')
+  others.append(rename, remove)
+  // In view wherever the page is scrolled to, and nothing moves when it appears.
+  const message = node('div', '', 'photo-message person-message')
+  message.append(line, undo)
   const element = node('div', '', 'stack person')
-  element.append(back, title, access, remove)
+  element.append(back, title, panel(node('h2', 'What they can do'), chooser.element), others, message)
 
+  let clearing
   function say(text, error = false) {
+    clearTimeout(clearing)
     line.textContent = text
     line.classList.toggle('inline-error', error)
+    if (text.startsWith('Saved')) clearing = setTimeout(() => { if (!undoing) line.textContent = '' }, Math.max(5000, text.length * 90))
   }
 
   const saved = (right, on) => right === earlierTv ? 'Saved. This is how it was before.'
@@ -206,9 +208,9 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
     try {
       await api('/api/devices/right', { id: person.id, right, on })
       person = { ...person, rights: withRight(person.rights, right, on) }
-      say(saved(right, on))
       // On and off can't bring back the state in between, so this can.
       if (right === 'tv' && before.includes(earlierTv)) undoing = { right: earlierTv, on: true }
+      say(saved(right, on))
     } catch (error) {
       if (stopped) return
       if (error.message === 'already-owner') say('Somebody just made this device an owner, so it can do everything.', true)
@@ -245,6 +247,9 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
       }
       render()
     },
-    stop() { stopped = true }
+    stop() {
+      stopped = true
+      clearTimeout(clearing)
+    }
   }
 }

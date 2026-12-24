@@ -972,13 +972,14 @@ function mountReviewPanel(view) {
 function followPhotoAccess(view) {
   const editing = can(viewer, 'photos')
   if (editing !== Boolean(view.reviewPanel)) {
+    // The buttons under each photo come or go, which would move the page a long way.
+    const place = [...view.tiles.values()].find(({ entry }) => entry.getBoundingClientRect?.().bottom > 0)?.entry
+    const top = place?.getBoundingClientRect().top
     view.tabs.replaceChildren()
+    view.lastScrolledFilter = 'shown'
     if (editing) {
       mountReviewPanel(view)
-      view.collection.remove()
-      view.full.remove()
-      view.feedback.remove()
-      main.append(view.reviewPanel.wrapper, view.collection, view.full, view.feedback)
+      view.recovery.after(view.reviewPanel.wrapper) // Taking the photos out for a moment would scroll the page up.
     } else {
       view.reviewPanel.stop()
       view.reviewPanel.wrapper.remove()
@@ -998,6 +999,7 @@ function followPhotoAccess(view) {
       if (view.data) view.data = { shown: view.data.shown.map(({ albums, plays, ...photo }) => photo) }
     }
     renderPhotos(view)
+    if (place?.isConnected) window.scrollBy(0, place.getBoundingClientRect().top - top)
     void refreshPhotos(view, 'change')
   }
   view.uploads.render()
@@ -2120,7 +2122,7 @@ function changeRole(opener, device, role) {
   const self = device.id === viewer.id
   const owner = role === 'owner'
   const text = owner
-    ? device.name + ' will be able to do everything, and to invite, change and remove people, you too.'
+    ? 'Owners can do everything. They can also invite, change and remove people, including you.'
     : self
       ? 'You won’t see Devices any more, and only another owner can change that back. Invites you made are cancelled.'
       : device.name + ' won’t be able to invite, change or remove people any more. Invites they made are cancelled. You can choose what else they can do next.'
