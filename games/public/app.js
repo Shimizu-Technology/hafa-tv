@@ -236,11 +236,10 @@
     }
 
     // Attribute the winner's line explicitly when another player won so nobody in 4th place reads it as their own.
-    let reason = rawReason
-    if (rawReason && winners.length > 0 && !youWon) {
-      if (!allFirst) {
-        reason = whoList + ': ' + rawReason
-      } else if (names.length === 1) {
+    // When !allFirst, title already carries "Who: <moment>", so leave reason empty to avoid repeating it.
+    let reason = !allFirst ? '' : rawReason
+    if (reason && winners.length > 0 && !youWon) {
+      if (names.length === 1) {
         reason = names[0] + ' won: ' + rawReason
       } else if (names.length === 2) {
         reason = names[0] + ' & ' + names[1] + ' tied: ' + rawReason

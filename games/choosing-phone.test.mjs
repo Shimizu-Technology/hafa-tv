@@ -122,7 +122,8 @@ test('what the phone reads from the server: the chosen game, who has the crown, 
     moment: { text: 'Fastest answers!', ids: ['p1', 'p2', 'p4'] },
   })
   assert.doesNotMatch(`${mixed.title} ${mixed.reason}`, /\btied\b/i)
-  assert.equal(mixed.reason, 'Lion, Bear +1: Fastest answers!')
+  assert.equal(mixed.title, 'Lion, Bear +1: Fastest answers!')
+  assert.equal(mixed.reason, '')
 })
 
 test('the crown phone chooses a game and its settings, and every phone shows what the server says', { timeout: 90_000 }, async t => {
