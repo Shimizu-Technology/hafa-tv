@@ -1,0 +1,33 @@
+{
+  "id": "fake",
+  "title": "Fake Answer",
+  "group": "grown",
+  "players": { "min": 3, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "questions",
+      "label": "Questions",
+      "value": "five",
+      "values": [
+        { "value": "three", "label": "3" },
+        { "value": "five", "label": "5" },
+        { "value": "eight", "label": "8" }
+      ]
+    },
+    {
+      "key": "time",
+      "label": "Time",
+      "value": "normal",
+      "values": [
+        { "value": "normal", "label": "Normal" },
+        { "value": "relaxed", "label": "Relaxed" }
+      ]
+    }
+  ],
+  "needs": ["words"],
+  "kind": "turns",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["text.mjs", "data/questions.json", "data/silly.json"]
+}

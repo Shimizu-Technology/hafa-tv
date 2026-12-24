@@ -1,0 +1,14 @@
+{
+  "questions": [
+    { "text": "A group of flamingos is called a ___.", "answer": "Flamboyance", "accept": ["Flamboyant"], "decoys": ["Blush", "Wobble", "Pink parade", "Balancing act"] },
+    { "text": "Scotland's national animal is the ___.", "answer": "Unicorn", "accept": ["Unicorns"], "decoys": ["Sea serpent", "Red squirrel", "Wild haggis", "Grumpy goat"] },
+    { "text": "The first thing ever sold with a barcode was a pack of ___.", "answer": "Chewing gum", "accept": ["Gum", "Bubble gum", "Juicy Fruit"], "decoys": ["Frozen peas", "Batteries", "Birthday candles", "Cat food"] },
+    { "text": "Bubble wrap was invented by two men who were trying to make ___.", "answer": "Wallpaper", "accept": ["Wall paper", "Textured wallpaper"], "decoys": ["Raincoats", "A swimming pool cover", "Pillows", "Dancing shoes"] },
+    { "text": "The world's first webcam was pointed at a ___.", "answer": "Coffee pot", "accept": ["Coffee maker", "Coffee machine", "Pot of coffee"], "decoys": ["Fish tank", "Sleeping cat", "Biscuit tin", "Parking space"] },
+    { "text": "In Switzerland the law says you can't keep just one ___.", "answer": "Guinea pig", "accept": ["Cavy"], "decoys": ["Goat", "Cuckoo clock", "Left shoe", "Goldfish bowl"] },
+    { "text": "The little dot on top of the letter i is called a ___.", "answer": "Tittle", "accept": ["Tittel"], "decoys": ["Speck", "Pip", "Hat", "Sprinkle"] },
+    { "text": "Coconut crabs like to carry shiny things away, so people also call them ___ crabs.", "answer": "Robber", "accept": ["Robbers", "Thief", "Palm thief"], "decoys": ["Pirate", "Magpie", "Shopping", "Pocket"] },
+    { "text": "Guam's own bird, the ko'ko', is famous because it doesn't ___.", "answer": "Fly", "accept": ["Fly away", "Flying", "Fly at all"], "decoys": ["Sing", "Get wet", "Sleep", "Walk backwards"] },
+    { "text": "Sea otters sometimes ___ while they sleep, so they don't drift apart.", "answer": "Hold hands", "accept": ["Hold paws", "Holding hands", "Hold each other's hands"], "decoys": ["Hum together", "Share a pillow", "Bite one rope", "Snore in turns"] }
+  ]
+}
