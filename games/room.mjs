@@ -79,7 +79,8 @@
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
 //     and the chosen game's `options` in the lobby and the results.
 //   - `icon` is the address of a game's picture, or null for the two older games, whose picture the pages draw.
-//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `timeLeftMs` and `durationMs`.
+//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `timeLeftMs`, `durationMs`
+//     and `waiting`: its time is over, but a phone that only locked isn't back yet.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
