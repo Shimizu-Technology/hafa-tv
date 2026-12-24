@@ -146,7 +146,7 @@ async function seed(config, { photos = 0, owner, secondOwner, member, now } = {}
     const time = now ? now() : Date.now()
     for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member']]) {
       if (!device) continue
-      db.prepare("INSERT INTO devices VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
         .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time)
     }
     return rows
