@@ -76,13 +76,13 @@ function reviewFailureText(reason) {
 }
 
 function reviewWriteErrorText(error, fallback) {
-  if (error?.status === undefined) return 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.'
+  if (error?.status === undefined) return (error?.reason ?? 'Can’t reach Hafa TV.') + ' This may not have been saved. Try again.'
   return {
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'slow-down': 'Wait a minute and try again.',
     'invalid-version': 'This photo is out of date. Refreshing…',
     'not-found': 'That photo is no longer available.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error.message] ?? fallback
 }
 
@@ -2731,7 +2731,7 @@ export function reviewScreen({
       } else {
         view.loadError = error.message === 'photo-checking'
           ? 'Still updating the TV from an earlier change. Try again in a moment.'
-          : 'Couldn’t load photos from Immich.'
+          : 'Couldn’t load photos from Immich.' + (error.reason ? ' ' + error.reason : '')
       }
       if (view.mode === 'immich') renderAll()
     } finally {
@@ -2839,7 +2839,7 @@ export function reviewScreen({
       }
       view.skippedError = error.message === 'photo-checking'
         ? 'Still updating the TV from an earlier change. Try again in a moment.'
-        : 'Couldn’t load skipped photos from Immich.'
+        : 'Couldn’t load skipped photos from Immich.' + (error.reason ? ' ' + error.reason : '')
     } finally {
       if (view.skippedSeq === seq) {
         view.skippedLoading = false
@@ -2922,7 +2922,7 @@ export function reviewScreen({
     view.skippedTiles.clear()
   }
 
-  // Kick off initial overview fetch (only when visible; otherwise wait for visibilitychange).
+  // Ask for the first overview (only when visible; otherwise wait for visibilitychange).
   if (can(viewer, 'photos') && document.visibilityState === 'visible') {
     void refresh('initial')
   }

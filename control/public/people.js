@@ -219,7 +219,7 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
       if (error.message === 'already-owner') say('Somebody just made this device an owner, so it can do everything.', true)
       else if (error.status === undefined || error.status >= 500) {
         unsure = { right, on }
-        say('Couldn’t reach Hafa TV. Checking whether that was saved…', true)
+        say((error.reason ?? 'Can’t reach Hafa TV.') + ' Checking whether that was saved…', true)
       } else say(errorText(error), true)
     } finally {
       saving.delete(right)

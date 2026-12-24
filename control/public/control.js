@@ -16,6 +16,7 @@ let viewer
 let poll
 let recheckSignIn = null
 let toast
+let changesTrying = 0
 let inviteLink
 let inviteExpiry
 let screenGeneration = 0
@@ -55,7 +56,11 @@ const problem = {
   'invite-full': 'This invite has too many requests. Ask for a new link.',
   'slow-down': 'Wait a minute and try again.',
   'access-denied': 'Access changed. Reload the page to continue.',
-  'try-again': 'Couldn’t connect to Hafa TV. Try again.'
+  'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
+  // No answer came. Every page shows these two through error.reason.
+  offline: 'This device isn’t connected. Check its Wi-Fi.',
+  unreachable: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.',
+  'try-again': 'Something went wrong on Hafa TV. Try again.'
 }
 
 function node(tag, text, className) {
@@ -103,23 +108,79 @@ function notify(message, announceOnly = false) {
   toast = setTimeout(() => { notice.textContent = '' }, Math.max(4000, message.length * 90)) // Longer lines take longer to read.
 }
 
-async function api(path, data) {
-  const options = { signal: AbortSignal.timeout(10_000) }
-  if (data !== undefined) {
-    options.method = 'POST'
-    options.headers = { 'Content-Type': 'application/json' }
-    options.body = JSON.stringify(data)
-  }
+const trying = node('p', '', 'trying')
+trying.role = 'alert' // It appears together with its text, which a status line wouldn't announce.
+
+function placeTrying() {
+  if (trying.parentElement) trying.remove()
+  if (!changesTrying) return
+  (dialog.open ? dialog : document.body).append(trying) // Behind an open dialog nobody would see it.
+  trying.textContent = 'Trying again…'
+}
+
+// An error without a status means no answer came, so a change may or may not have happened.
+async function ask(path, options) {
   const request = ++asked
-  const reply = await fetch(path, options)
+  let reply, value
+  try {
+    reply = await fetch(path, { ...options, signal: AbortSignal.timeout(10_000) })
+    value = reply.status === 204 ? {} : await reply.json()
+    if (reply.status === 408) throw Error('request-timeout')
+  } catch (error) {
+    const code = navigator.onLine === false ? 'offline' : 'unreachable'
+    throw Object.assign(Error(code), { reason: problem[code], dropped: error.name === 'TypeError' })
+  }
+  connectionWorks()
   if (request > answered) {
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
   }
-  if (reply.status === 204) return {}
-  const value = await reply.json()
   if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
   return value
+}
+
+function connectionBack(ms) {
+  return new Promise(resolve => {
+    if (navigator.onLine !== false) return setTimeout(resolve, ms)
+    window.addEventListener('online', resolve, { once: true })
+    setTimeout(resolve, 8000)
+  })
+}
+
+const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
+
+// Every request goes through here, except sending a photo, which has its own recovery.
+// With data it's a change. A phone can lose the connection without noticing, and then nobody knows
+// whether the change arrived. So each change has a number: the page sends it again with the same number,
+// and the server does it once and gives the same answer.
+async function api(path, data, number = changeNumber()) {
+  if (data === undefined) return ask(path)
+  const change = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
+    body: JSON.stringify(data)
+  }
+  const waits = [600, 2500]
+  let again = false
+  try {
+    for (;;) {
+      try { return await ask(path, change) } catch (error) {
+        const wait = waits.shift()
+        if (error.status !== undefined || !wait) throw error
+        if (!again) {
+          again = true
+          changesTrying++
+          placeTrying()
+        }
+        await connectionBack(wait)
+      }
+    }
+  } finally {
+    if (again) {
+      changesTrying--
+      placeTrying()
+    }
+  }
 }
 
 // Every answer says what this device may do now. When an owner changes that, the open page
@@ -145,12 +206,11 @@ async function accessLost() {
   if (!signedIn) await load()
 }
 
-// Opening a page or its list: a request that drops is tried twice more before the page
-// says so. Never use this for a change, because the first one may have arrived.
+// Opening a page or its list: a request that drops is tried twice more before the page says so.
 async function read(path, wanted) {
   for (const wait of [300, 1000]) {
     try { return await api(path) } catch (error) {
-      if (error.name !== 'TypeError') throw error
+      if (!error.dropped) throw error
       await new Promise(resolve => setTimeout(resolve, wait))
       if (!wanted()) throw error
     }
@@ -158,13 +218,28 @@ async function read(path, wanted) {
   return api(path)
 }
 
+const unanswered = new Set() // Lines that say a change got no answer.
+
+function connectionWorks() {
+  for (const line of unanswered) line.textContent = 'Hafa TV is back. Look at what’s shown here before you try again.'
+  unanswered.clear()
+}
+
 async function run(control, errorLine, action) {
   if (control.disabled) return
   control.disabled = true
+  unanswered.delete(errorLine)
   setStatus(errorLine)
   try { await action() } catch (error) {
     if (error.message === 'access-denied' && errorLine.isConnected) await accessLost()
-    else setStatus(errorLine, error)
+    else {
+      setStatus(errorLine, error)
+      if (error.reason) {
+        errorLine.textContent += ' This may not have gone through.'
+        unanswered.add(errorLine)
+      }
+      if (!errorLine.isConnected) notify(errorLine.textContent) // Somebody closed the question meanwhile.
+    }
   } finally {
     control.disabled = false
   }
@@ -1729,7 +1804,7 @@ async function refreshPhotos(view, mode = 'background') {
       view.offline = true
       renderPhotoMessage(view)
     } else {
-      const line = node('p', 'Couldn’t load photos.', 'inline-error')
+      const line = node('p', 'Couldn’t load photos.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
       line.role = 'status'
       view.recovery.replaceChildren(line, button('Try again', () => void refreshPhotos(view, 'manual')))
     }
@@ -1811,6 +1886,7 @@ function inviteForm() {
   control.dataset.singleTap = ''
   form.append(control, error)
   let cooldownUntil = -Infinity
+  let last = {} // Tapping again after no answer came asks for the same invite, not for a second one.
   form.addEventListener('submit', event => {
     event.preventDefault()
     if (control.disabled || performance.now() < cooldownUntil) return
@@ -1820,7 +1896,10 @@ function inviteForm() {
       const payload = { role: access.role }
       if (access.role === 'member') payload.rights = access.rights
       if (rawName) payload.name = rawName
-      const invitation = await api('/api/invites', payload)
+      const content = JSON.stringify(payload)
+      if (last.content !== content) last = { content, number: changeNumber() }
+      const invitation = await api('/api/invites', payload, last.number)
+      last = {}
       cooldownUntil = performance.now() + 600
       if (generation !== screenGeneration) return
       choose(starting) // The next invite shouldn't make an owner by accident.
@@ -2004,6 +2083,7 @@ function focusNearestControl(root, key, fallback) {
 }
 
 function notifyDialogChange() {
+  placeTrying()
   photosView?.reviewPanel?.onDialogChange?.()
 }
 
@@ -2252,7 +2332,7 @@ function mountDevices() {
   main.replaceChildren(header, recovery, columns, person)
   columns.hidden = person.hidden = true
   devicesView = {
-    lists: sections.map(section => section.lastChild), header, columns, person, loading, recovery, retry, refreshButton, share,
+    lists: sections.map(section => section.lastChild), header, columns, person, loading, recovery, error, retry, refreshButton, share,
     overview: null, screen: null
   }
   enterScreen(heading)
@@ -2303,6 +2383,7 @@ async function refresh({ automatic = false, opener } = {}) {
     if (error.message === 'access-denied') await accessLost()
     else {
       view.loading.hidden = true
+      view.error.textContent = 'Couldn’t refresh Devices.' + (error.reason ? ' ' + error.reason : '')
       view.recovery.hidden = false
     }
   } finally {
@@ -2386,7 +2467,24 @@ async function load(message) {
     if (generation !== screenGeneration) return
     showEntry('Couldn’t load Hafa TV', node('p', problem[error.message] ?? problem['try-again']),
       button('Try again', () => void load(), 'primary'))
+    if (error.reason) loadWhenBack(generation)
   }
+}
+
+// The connection usually comes back by itself, and then so does the page.
+function loadWhenBack(generation) {
+  let checking = false
+  async function check() {
+    if (checking) return
+    checking = true
+    const back = await api('/api/session').then(() => true, () => false)
+    checking = false
+    if (generation === screenGeneration && back) void load()
+  }
+  recheckSignIn = () => void check()
+  poll = setInterval(() => {
+    if (document.visibilityState === 'visible') void check()
+  }, 3000)
 }
 
 window.addEventListener('hashchange', () => {
@@ -2412,9 +2510,13 @@ window.addEventListener('visibilitychange', () => {
   if (albumsView && document.visibilityState === 'visible') {
     void albumsView.refresh()
   }
+  if (devicesView && document.visibilityState === 'visible') void refresh({ automatic: true })
 })
 window.addEventListener('online', () => {
+  recheckSignIn?.()
+  if (devicesView) void refresh({ automatic: true })
   if (photosView) {
+    void refreshPhotos(photosView)
     void photosView.uploads.resume()
     photosView.reviewPanel?.onOnline()
   }
