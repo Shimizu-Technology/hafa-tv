@@ -76,3 +76,22 @@ export function writeTestGames(t, { games = TEST_GAMES, more = [] } = {}) {
   }
   return top
 }
+
+// The TV's page with everything the remote can do, showing the views a test gives it: `show(view)` in the page.
+export async function openDrawnTv(browser, server, size) {
+  const page = await browser.page({ ...size, url: 'about:blank' })
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'delete window.EventSource' }) // Only the views from here.
+  await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }) // Everything is there at once.
+  await page.send('Page.navigate', { url: `${server.screenUrl}/` })
+  await page.until('window.HafaGameScreen && document.getElementById("stage")')
+  await page.run(`(() => {
+    const node = id => document.getElementById(id)
+    node('stage').classList.add('tv-mode')
+    window.remote = HafaGameScreen.createScreenRenderer({
+      stageEl: node('stage'), screenRoot: node('screen-root'), headerContext: node('header-context'), roundPill: node('round-pill'),
+      cornerQrEl: node('corner-qr'), cornerQrCanvas: node('corner-qr-canvas'), cornerQrCode: node('corner-qr-code'),
+    }, {})
+    window.show = view => remote.setView(view)
+  })()`)
+  return page
+}
