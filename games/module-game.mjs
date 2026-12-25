@@ -162,6 +162,8 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   const withPhotos = manifest.needs.includes('photos')
   const { min } = manifest.players
   const hasPoints = manifest.points !== false
+  // What everybody can set for their own thumb, on their own phone: steering, sliding or nothing.
+  const thumb = manifest.kind !== 'live' || manifest.thumb === 'none' ? null : manifest.thumb ?? 'steer'
 
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
@@ -311,6 +313,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     min,
     options: manifest.options,
     manifest,
+    thumb,
 
     // Null when it can start with these photos, or { short }: what's still needed, or null without any photo.
     // Every screen's list of games asks this. A mistake in here must not take the other games away.
@@ -427,6 +430,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         stage: 'playing',
         timeLeftMs: timeLeft(state, now),
         little: Boolean(player.little),
+        ...(thumb ? { thumb } : {}),
         canSkip: player.id === state.hostId && this.canSkip(state, now),
         panel: phonePanel(state, player, now),
       }
