@@ -329,7 +329,12 @@ test('two have a small lagoon and something falls into the middle for them, a cr
   assert.ok(sizes[0] < 0.7 && sizes[0] < sizes[1] && sizes[1] < sizes[2] && sizes[2] === 1 && sizes[3] > 1.2, `${sizes}`)
   const two = open(2, { room: null, seconds: 120 })
   two.run(60 * STEPS, (id, n) => go(n / 20))
-  assert.ok(two.kinds().filter(kind => kind === EVENTS.treat).length >= 4)
+  const treats = () => two.kinds().filter(kind => kind === EVENTS.treat).length
+  assert.ok(treats() >= 1)
+  for (const id of [...two.world.food.keys()]) two.world.food.delete(id)
+  const before = treats()
+  two.run(12 * STEPS, (id, n) => go(n / 20))
+  assert.equal(treats(), before + 1, 'when the last ones are gone')
   assert.ok(two.eels.every(({ on, x, y }) => !on || rimAt(x, y, two.world.room).far > 0))
   // When more come it opens, and it never closes around anybody.
   step(two.world, Object.fromEntries('abcd'.split('').map(id => [id, go(0)])), () => 0.5)
@@ -587,6 +592,36 @@ test('whole games for every number of people: they end, everybody gets points an
     }
   }
   t.diagnostic(`the most points in a minute: ${long}`)
+})
+
+test('two meet often, and with eight an eel has time to grow', { timeout: 600_000 }, async t => {
+  const median = list => list.sort((a, b) => a - b)[list.length >> 1]
+  for (const [players, games] of [[2, 8], [8, 4]]) {
+    const [bursts, lives] = [[], []]
+    for (let n = 0; n < games; n++) {
+      const table_ = await table({ players, seed: 40 + n })
+      table_.waitForDeadline()
+      const { steer: thumb, onStep } = family(table_, 90 + n, () => 'normal')
+      const born = Array(players).fill(WAIT_STEPS)
+      let last = WAIT_STEPS
+      let shown = 0
+      playLiveRound(table_, thumb, { seed: 500 + n, onStep(tick, round) {
+        onStep(tick, round)
+        const events = JSON.parse(round.frame(shown).json).f[4]
+        shown = tick
+        for (let k = 0; k < events.length; k += 3) {
+          if (events[k] === EVENTS.back) born[events[k + 1]] = tick
+          if (events[k] !== EVENTS.burst) continue
+          bursts.push((tick - last) / STEPS)
+          lives.push((tick - born[events[k + 1]]) / STEPS)
+          last = tick
+        }
+      } })
+    }
+    const between = bursts.reduce((sum, one) => sum + one, 0) / bursts.length
+    t.diagnostic(`${players} players: a burst every ${between.toFixed(1)} s, half of the eels live ${median(lives).toFixed(1)} s or more`)
+    assert.ok(players === 2 ? between < 15 : median(lives) >= 8.5)
+  }
 })
 
 test('the busiest moment: eight long eels burst at once, all dash, all eat, and it fits', () => {

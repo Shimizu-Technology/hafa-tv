@@ -301,8 +301,12 @@ function grow(world, random) {
 }
 
 function treat(world, random) {
+  let lying = 0
+  for (const { falls } of world.food.values()) if (falls) lying += 1
+  if (lying > TREAT / 2) return // They haven't been there yet.
+  const first = random() * Math.PI * 2
   for (let n = 0; n < TREAT; n++) {
-    const [turn, far] = [n * 2.4, 10 + 14 * Math.sqrt(n) + random() * 6]
+    const [turn, far] = [first + n * 2.4, 10 + 16 * Math.sqrt(n) + random() * 8]
     put(world, LAGOON.x + Math.cos(turn) * far, LAGOON.y + Math.sin(turn) * far, 2, -1, true)
   }
   world.events.push([world.step, EVENTS.treat, -1])
