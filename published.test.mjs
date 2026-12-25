@@ -1207,13 +1207,13 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
 
 // --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
 
-function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice = null, published = true, comesBack = false, games = false, random = () => 0 } = {}) {
+function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice = null, published = true, comesBack = false, games = false, random = () => 0, start = 1700000000000, calm = false, signing = 0 } = {}) {
   const names = ORDER
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   const origin = 'https://tv.example.test:8754'
   const id = 'syn-session'
   const handlers = {}, timers = new Map(), layers = [], images = [], events = []
-  let mono = 0, wall = 1700000000000, timerClock = 0, seq = 0, challenge = 'c0', pubKey = null, errors = []
+  let mono = 0, wall = start, timerClock = 0, seq = 0, busy = 0, challenge = 'c0', pubKey = null, errors = []
 
   const backdropHost = {
     appendChild(node) { node.parentNode = backdropHost; layers.push(node) },
@@ -1232,7 +1232,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
   const navigation = []
   const elements = {
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
-    'rest-clock': {}, 'rest-date': {}, date: {},
+    'rest-clock': {}, 'rest-date': {}, date: {}, greeting: {}, theme: {},
     taken: { children: [0, 1].map(() => ({ className: '', style: {}, children: [{ textContent: '' }, { textContent: '' }] })) },
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
     backdrop: backdropHost
@@ -1309,10 +1309,18 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
       }
     } catch (e) { errors.push(e); throw e }
   }
+  // Real signatures take real time, which this page's own clock knows nothing of. `busy` says one is on its way.
+  const subtle = Object.fromEntries(['generateKey', 'exportKey', 'digest', 'sign'].map(name => [name, async (...args) => {
+    busy += 1
+    try {
+      if (signing && name === 'sign') await new Promise(resolve => setTimeout(resolve, signing))
+      return await webcrypto.subtle[name](...args)
+    } finally { busy -= 1 }
+  }]))
   const win = {
-    isSecureContext: true, crypto: webcrypto, addEventListener: on,
+    isSecureContext: true, crypto: { subtle, getRandomValues: array => webcrypto.getRandomValues(array) }, addEventListener: on,
     hafaPhotoTiming: { rotate },
-    matchMedia: () => ({ matches: false })
+    matchMedia: () => ({ matches: calm })
   }
   class FakeDate extends Date {
     constructor(...args) { super(...(args.length ? args : [wall])) }
@@ -1373,6 +1381,13 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     // A sleeping device: timers and performance.now() stop, wall time does not.
     sleep(ms) { wall += ms },
     until, emit,
+    // Until the page has nothing under way but its timers.
+    async settle() {
+      for (let quiet = 0; quiet < 6; quiet++) {
+        await new Promise(resolve => setImmediate(resolve))
+        if (busy) quiet = -1
+      }
+    },
     setPlan(fn) { responsePlan = fn },
     // What the page says about when the photo is from, and how fast it changed to that.
     date() {
@@ -3141,6 +3156,165 @@ test('a theme that fails costs nothing else: the session, the message and the ph
   assert(asked >= 2)
   assert.equal(b.elements.message.textContent, 'Hello')
   assert.equal(b.images.length, 1)
+})
+
+// --- New Year at midnight ---
+
+// A page with photos on screen, `at` this time in Guam. `next` lets time pass and notes every change of the clock.
+async function newYearPage(at, { theme, photos = true, calm = false, message = null, signing = 0 } = {}) {
+  const home = { seconds: 8, message, ...(theme && { theme }) }
+  const page = { home, photos }
+  const b = page.b = browserHarness({ start: Date.parse(at + '+10:00') - 500, calm, signing, onEvent: () => ({ ...(page.photos && { key: 'a'.repeat(32), count: 2 }), home }) })
+  const load = () => b.images.forEach(image => image.onload?.())
+  page.clock = () => b.elements.clock.textContent
+  page.seen = []
+  page.next = async seconds => {
+    for (let i = 0; i < seconds * 4; i++) {
+      b.advance(250)
+      await b.settle()
+      load()
+      if (page.clock() !== page.seen.at(-1)?.[0]) page.seen.push([page.clock(), b.wall, b.elements.theme.className, b.time])
+      assert.equal(b.elements['rest-clock'].textContent, page.clock(), 'the small clock says the same')
+    }
+  }
+  await b.activate()
+  load()
+  page.seen.push([page.clock(), b.wall, b.elements.theme.className, b.time])
+  page.said = () => page.seen.map(([text]) => text)
+  return page
+}
+const COUNT = ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1']
+const GREETING = 'Happy New Year 2027'
+
+test('the last ten seconds of the year are counted, the new one is greeted for a minute, and then the clock goes on', async () => {
+  for (const options of [{}, { theme: 'newyear' }, { signing: 5 }]) {
+    const page = await newYearPage('2026-12-31T23:59:45', options)
+    await page.next(5)
+    assert.equal(page.b.elements.greeting.textContent, 'Happy New Year')
+    await page.next(85)
+    assert.deepEqual(page.said(), ['11:59 PM', ...COUNT, GREETING, '12:01 AM'])
+    const midnight = Date.parse('2027-01-01T00:00:00+10:00')
+    for (const [text, at] of page.seen.slice(1)) {
+      const due = midnight + (text === GREETING ? 0 : text === '12:01 AM' ? 60000 : -1000 * text)
+      assert.ok(at >= due && at - due <= 300, `${text} ${at - due} ms late`)
+    }
+    assert.deepEqual(page.seen.slice(-3).map(([, , look]) => look), ['', 'rich', 'rich over'], 'more fireworks for that minute, which then fade')
+    assert.equal(page.b.elements.theme.className, '')
+    assert.deepEqual([page.b.elements.greeting.textContent, page.b.elements.date.textContent], ['Happy New Year', 'Friday, January 1'])
+    assert.equal(page.b.elements.clock.className, '')
+  }
+})
+
+test('a page that loads during the count or the minute joins in at the right place, and after it there is nothing', async () => {
+  let page = await newYearPage('2026-12-31T23:59:56.500')
+  assert.equal(page.clock(), '4')
+  page = await newYearPage('2027-01-01T00:00:40')
+  assert.deepEqual([page.clock(), page.b.elements['rest-date'].textContent], [GREETING, '12:00 AM · Friday, January 1'])
+  await page.next(19)
+  assert.equal(page.clock(), GREETING)
+  await page.next(2)
+  assert.deepEqual(page.said(), [GREETING, '12:01 AM'])
+  page = await newYearPage('2027-01-01T00:01:01')
+  await page.next(20)
+  assert.deepEqual(page.said(), ['12:01 AM'])
+})
+
+test('midnight is only for the theme, with photos on screen, and without movement there is no count', async () => {
+  for (const options of [{ theme: 'none' }, { theme: 'christmas' }, { photos: false }]) {
+    const page = await newYearPage('2026-12-31T23:59:48', options)
+    await page.next(20)
+    assert.ok(page.said().every(text => /^1[12]:\d\d [AP]M$/.test(text)), `${JSON.stringify(options)} ${page.said()}`)
+    assert.equal(page.b.elements.theme.className, '')
+  }
+  const calm = await newYearPage('2026-12-31T23:59:48', { calm: true })
+  await calm.next(20)
+  assert.deepEqual(calm.said(), ['11:59 PM', GREETING])
+
+  // It begins with the photos, and then lasts: a photo that leaves for a moment never brings 12:00 back.
+  const late = await newYearPage('2027-01-01T00:00:05', { photos: false })
+  await late.next(3)
+  assert.equal(late.clock(), '12:00 AM')
+  late.photos = true
+  await late.next(3)
+  assert.equal(late.clock(), GREETING)
+  late.photos = false
+  await late.next(60)
+  assert.deepEqual(late.said(), ['12:00 AM', GREETING, '12:01 AM'])
+})
+
+test('whatever the clock does, nothing is counted upwards, greeted twice or stuck', async () => {
+  // Set back a little during the count.
+  let page = await newYearPage('2026-12-31T23:59:49')
+  await page.next(6)
+  assert.match(page.clock(), /^[56]$/)
+  page.b.stepWall(-3000)
+  await page.next(80)
+  // (Photos leave for a moment when the clock is set back, and the count with them.)
+  const numbers = page.said().filter(text => /^\d+$/.test(text)).map(Number)
+  assert.ok(numbers.every((number, i) => !i || number <= numbers[i - 1]), numbers.join())
+  assert.deepEqual([numbers.at(-1), page.said().at(-2), page.said().at(-1)], [1, GREETING, '12:01 AM'])
+
+  // Set back over midnight during the minute: it goes on until the clock says 12:01, and never says 12:00.
+  page = await newYearPage('2026-12-31T23:59:58')
+  await page.next(10)
+  page.b.stepWall(-20000)
+  await page.next(150)
+  assert.deepEqual(page.said(), ['2', '1', GREETING, '12:01 AM'])
+  // Set back further, a minute is enough, and the second midnight is like any other.
+  page = await newYearPage('2026-12-31T23:59:58')
+  await page.next(52)
+  page.b.stepWall(-75000)
+  await page.next(150)
+  assert.deepEqual(page.said(), ['2', '1', GREETING, '11:59 PM', '12:00 AM', '12:01 AM'])
+  assert.ok(page.seen[3][3] - page.seen[2][3] <= 61000)
+
+  // The two clocks of a device never run quite alike, and one may be corrected during the minute.
+  for (const step of [-1500, -40, 40, 1500]) {
+    page = await newYearPage('2026-12-31T23:59:58')
+    await page.next(30)
+    page.b.stepMono(step)
+    await page.next(40)
+    assert.deepEqual(page.said(), ['2', '1', GREETING, '12:01 AM'], `${step} ms apart`)
+  }
+  for (const step of [-3000, 3000]) {
+    page = await newYearPage('2026-12-31T23:59:58')
+    await page.next(30)
+    page.b.stepWall(step)
+    await page.next(40)
+    assert.deepEqual(page.said(), ['2', '1', GREETING, '12:01 AM'], `corrected by ${step} ms`)
+  }
+
+  // A clock that was wrong by hours, or jumps over midnight.
+  page = await newYearPage('2027-01-01T00:00:10')
+  page.b.stepWall(-15 * 3600000)
+  await page.next(3)
+  assert.equal(page.clock(), '9:00 AM')
+  page = await newYearPage('2026-12-31T23:59:52')
+  await page.next(1)
+  page.b.stepWall(30000)
+  await page.next(2)
+  assert.equal(page.clock(), GREETING)
+  page = await newYearPage('2026-12-31T23:59:52')
+  await page.next(1)
+  page.b.stepWall(86400000)
+  await page.next(2)
+  assert.equal(page.clock(), '11:59 PM')
+  assert.equal(page.b.elements.theme.className, '')
+})
+
+test('the fireworks under a message wait until it is gone, and a theme that cannot be drawn costs nothing', async () => {
+  const page = await newYearPage('2026-12-30T20:00:00', { message: { text: 'Hello', left: 60000 } })
+  assert.equal(page.b.elements.message.textContent, 'Hello')
+  assert.equal(page.b.elements.theme.className, 'beside ')
+  page.home.message = null
+  await page.next(3)
+  assert.equal(page.b.elements.theme.className, '')
+  Object.defineProperty(page.b.elements.theme, 'className', { get() { throw Error('broken') }, set() { throw Error('broken') } })
+  page.home.message = { text: 'Again', left: 60000 }
+  const loaded = page.b.images.length
+  await page.next(20)
+  assert.equal(page.b.elements.message.textContent, 'Again')
+  assert.ok(page.b.images.length > loaded, 'the photos go on')
 })
 
 // --- The tiles fade off the photo when nobody uses the remote ---
