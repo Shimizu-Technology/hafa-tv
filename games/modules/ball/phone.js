@@ -8,10 +8,12 @@ import './screen.js' // For its pictures only.
 const { TEAMS, PLAYERS, makeCrab } = window.HafaBallArt
 
 let root, ctx, parts, look, view, art, filling, stopPad
+const fingers = new Set() // On the button. Each one that comes down kicks and starts again, and the last one to go kicks.
 
 const lookOf = ({ slot, team }) => `${slot}/${team}`
 
 function build() {
+  fingers.clear()
   stopPad?.() // Somebody changed over: the old pad listens no more.
   look = lookOf(view)
   const team = TEAMS[view.team]
@@ -44,7 +46,7 @@ function build() {
   parts = { pad, crab, words, more, button, fill, hint }
   stopPad = ctx.input.pad(pad, { button })
   button.addEventListener('pointerdown', charge)
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, letGo)
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, lift)
   drawMe()
 }
 
@@ -60,11 +62,17 @@ function drawMe() {
 // Not `disabled`: a finger that is still on it must be able to let go.
 const kicks = () => view.step === 'ready' || view.step === 'play'
 
-function charge() {
+function charge(ev) {
+  if (ev.isPrimary) fingers.clear()
+  fingers.add(ev.pointerId)
   filling?.cancel()
   filling = null
   if (!kicks()) return
   filling = parts.fill.animate([{ transform: 'scaleX(0.08)' }, { transform: 'scaleX(1)' }], { duration: view.fullMs, easing: 'linear', fill: 'forwards' })
+}
+
+function lift(ev) {
+  if (fingers.delete(ev.pointerId) && fingers.size === 0) letGo()
 }
 
 function letGo() {
@@ -117,6 +125,7 @@ export default {
     if (before && (view.goals > before.goals || (view.step === 'end' && before.step !== 'end'))) ctx.buzz(40)
   },
   unmount() {
+    fingers.clear()
     stopPad?.()
     filling?.cancel()
     parts = filling = stopPad = null

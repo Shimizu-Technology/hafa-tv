@@ -55,6 +55,7 @@ export function start({ seats, options, used, now, random }) {
     form: Object.fromEntries(used.filter(one => one.startsWith(OWN)).map(one => one.split('-')[1]).map(id => [id, formOf(id, used)])),
     teams: {}, moved: [], crabs: [], small: -1, score: [0, 0], atHalf: [0, 0], scorer: null,
     goals: {}, saves: {}, lines: {}, // What each did, for each team: somebody may change over.
+    total: {}, // Everybody's points, for the order at the end.
     ran: 0, played: {}, // Steps the ball was in play, and how many of them each was there.
     alone: null, kickOffs: 0, playedAt: null, result: null, dueAt: now + READY_MS,
   }
@@ -121,7 +122,15 @@ function fairest(state, here, little, teams, fresh, random) {
 
 export const deadline = state => state.dueAt
 
-export function advance(state, { seats, now, random, outcome }) {
+export function advance(state, given) {
+  const result = goOn(state, given)
+  if (!result.points) return result
+  const total = { ...state.total }
+  for (const [id, n] of Object.entries(result.points)) total[id] = (total[id] ?? 0) + n
+  return { ...result, state: { ...result.state, total } }
+}
+
+function goOn(state, { seats, now, random, outcome }) {
   if (state.step === 'ready') return kickOff(state, seats, now, random)
   if (state.step === 'play') return played(state, outcome, seats, now, random)
   if (state.step === 'half') return nextPart(state, seats, now, random)
@@ -241,7 +250,9 @@ export function finished(state, { seats, early }) {
     if (mine !== theirs) return endAgainst(alone, mine, theirs)
     return { ...endAgainst(alone, 0, 1), moment: { text: `Level with the computer, ${mine} each!`, ids: [alone] } }
   }
-  if (a === b) return { moment: { title: `Level, ${a} to ${b}!`, text: 'Nobody could win it.', ids: here } }
+  // The team decides, so everybody in it has the same place, and each of their phones says that they won.
+  const placed = placeOf => [...here].sort((x, y) => placeOf(x) - placeOf(y) || (state.total[y] ?? 0) - (state.total[x] ?? 0)).map(id => ({ id, place: placeOf(id) }))
+  if (a === b) return { moment: { title: `Level, ${a} to ${b}!`, text: 'Nobody could win it.', ids: here }, standings: placed(() => 1) }
   const won = a > b ? 0 : 1
   const winners = here.filter(id => state.teams[id] === won)
   const goalsFor = id => state.goals[id]?.[won] ?? 0
@@ -250,7 +261,7 @@ export function finished(state, { seats, early }) {
   const why = early ? ''
     : winners.length > 1 && most > 2 && best >= most * 0.7 ? `, and one crab made ${best} of them!`
       : most - least === 1 && winners.some(id => state.lines[id]?.[won] > 0) ? ', and saved on the line!' : ''
-  return { moment: { title, text: `${most} to ${least}${why}`, ids: winners } }
+  return { moment: { title, text: `${most} to ${least}${why}`, ids: winners }, standings: placed(id => (state.teams[id] === won ? 1 : 2)) }
 }
 
 const ORDINAL = ['First', 'Second']
@@ -333,8 +344,9 @@ const LITTLE_NEAR = 120 // A slow ball this near rolls to a little player.
 const LITTLE_PULL = 0.13
 const LITTLE_AIM = 0.6 // So much of a little player's kick goes to the goal by itself.
 
-const STUCK_STEPS = 2.7 * STEPS // In one place for this long with crabs on it, and the ball hops free.
-const STUCK_NEAR = 45
+// Within so many pixels for so many steps with crabs on it, and the ball hops free. The second is for one that is
+// held and creeps along a wall.
+const STUCK = [{ near: 45, steps: 2.7 * STEPS }, { near: 100, steps: 3.3 * STEPS }]
 const TOUCH_LASTS = 6 * STEPS // Whoever touched it before this has nothing to do with a goal.
 const EMPTY_STEPS = 3 * STEPS // A team without anybody for this long, and there's a new kick-off with new teams.
 const ON_LINE = 95 // This near its own goal a save is one on the line.
@@ -357,12 +369,12 @@ export function world(state, { random }) {
     crabs: state.crabs.map(({ id, team, little }, i) => ({
       id, team, little, ...placeOf(team, sides[team].indexOf(i), sides[team].length),
       dx: 0, dy: 0, faceX: team === 0 ? 1 : -1, faceY: 0, held: false, gone: false,
-      charge: 0, kick: 0, wait: 0, rest: 0, over: 0, played: 0, touched: -99, saves: 0, lines: 0, mind: id === null ? newMind() : null,
+      charge: 0, kick: 0, wait: 0, rest: 0, over: 0, loose: 0, played: 0, touched: -99, saves: 0, lines: 0, mind: id === null ? newMind() : null,
     })),
     seen: [],
     last: [null, null], // The newest touch of each team: { by, at }
     lastTeam: -1,
-    still: { x: COURT.x, y: COURT.y, at: 0 },
+    still: STUCK.map(() => ({ x: COURT.x, y: COURT.y, at: 0 })),
     empty: 0,
     knocked: 0, // The newest bounce off a wall that could be heard.
     late: 0,
@@ -404,7 +416,8 @@ export function step(world, inputs, random) {
     for (const crab of here) {
       const [x, y] = [ball.x - crab.x, ball.y - crab.y]
       const gone = Math.hypot(x, y) >= ball.r + CRAB && x * (ball.dx - crab.dx) + y * (ball.dy - crab.dy) > 0
-      crab.over = gone ? 0 : Math.max(0, crab.over - 1)
+      crab.loose = Math.max(0, crab.loose - 1)
+      crab.over = gone && crab.loose === 0 ? 0 : Math.max(0, crab.over - 1)
     }
     move(ball, here, goals, {
       touch(n, hard) {
@@ -484,7 +497,7 @@ function swing(world, crab, i, say) {
   const { ball } = world
   const [x, y] = [ball.x - crab.x, ball.y - crab.y]
   const near = Math.hypot(x, y) - ball.r - CRAB < (crab.little ? LITTLE_REACH : REACH)
-  if (crab.charge > 0 && near) {
+  if (crab.charge > 0 && near && crab.loose === 0) {
     ball.dx += (crab.dx - ball.dx) * HOLD
     ball.dy += (crab.dy - ball.dy) * HOLD
   }
@@ -542,14 +555,14 @@ function helpLittle({ crabs, ball }) {
 // the most room, and those crabs are pushed back a little.
 const WAYS = 16
 const HOP = 13
+const LOOSE_STEPS = 24 // So long nobody near has the ball: it goes over them, and a held button doesn't keep it.
 function getFree(world, say, random) {
   const { ball, still, crabs, step } = world
-  if (Math.hypot(ball.x - still.x, ball.y - still.y) > STUCK_NEAR || !crabs.some(crab => step - crab.touched < STEPS)) {
-    world.still = { x: ball.x, y: ball.y, at: step }
-    return
-  }
-  if (step - still.at < STUCK_STEPS) return
-  world.still = { x: ball.x, y: ball.y, at: step }
+  const held = crabs.some(crab => step - crab.touched < STEPS)
+  const here = { x: ball.x, y: ball.y, at: step }
+  STUCK.forEach(({ near }, i) => { if (!held || Math.hypot(ball.x - still[i].x, ball.y - still[i].y) > near) still[i] = here })
+  if (!STUCK.some(({ steps }, i) => step - still[i].at >= steps)) return
+  still.fill(here)
   const others = crabs.filter(crab => !crab.gone).map(crab => ({ crab, x: crab.x - ball.x, y: crab.y - ball.y, far: Math.hypot(crab.x - ball.x, crab.y - ball.y) }))
   const near = others.filter(({ far }) => far < ball.r + CRAB + 30)
   // How good a way is: far from the crabs on it, no wall soon, and few crabs over there. Chance decides between equals.
@@ -562,7 +575,8 @@ function getFree(world, say, random) {
     while (room < 160 && !wallAt(ball.x + ux * (room + 20), ball.y + uy * (room + 20), ball.r)) room += 20
     const beside = Math.min(1, ...near.map(({ x, y }) => Math.abs(turnTo(way, Math.atan2(y, x))) / (Math.PI / 2)))
     const crowd = others.filter(({ x, y, far }) => far < 260 && x * ux + y * uy > far * 0.5).length
-    const good = beside * 2 + room / 160 - crowd * 0.15 + random() * 0.05
+    const good = beside * 2 + room / 160 - crowd * 0.15 + random() * 0.05 -
+      (goingIn({ ...ball, dx: ux * HOP, dy: uy * HOP }, world.goals) === -1 ? 0 : 5) // It's nobody's goal.
     if (good > most) [best, most] = [way, good]
   }
   ball.dx = Math.cos(best) * HOP
@@ -570,6 +584,7 @@ function getFree(world, say, random) {
   for (const { crab, x, y, far } of near) {
     crab.dx = x / (far || 1) * 9
     crab.dy = y / (far || 1) * 9
+    crab.over = crab.loose = LOOSE_STEPS
   }
   say(EVENTS.free)
 }

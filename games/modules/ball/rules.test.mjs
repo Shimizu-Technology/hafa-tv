@@ -291,6 +291,42 @@ test('two crabs head-on, in the middle, along a wall and in every corner: the ba
   assert.ok(ups > 8 && ups < 32, `${ups} of 40`)
 })
 
+test('three and four crabs at a wall or in a corner, and one that holds Kick there: out in four seconds, and no goal from it', async t => {
+  const places = [['wall', 0, -178], ['wall', 150, 178], ['end', 368, 120], ['end', -368, -120], ['corner', 345, 155], ['corner', -345, 155], ['corner', 345, -155], ['corner', -345, -155]]
+  let [longest, hops] = [0, 0]
+  for (const many of [1, 2, 3, 4]) for (const [where, x, y] of places) for (const hold of [false, true]) for (let seed = 1; seed <= 12; seed++) {
+    const round = open([{ team: 0 }, { team: 1 }, { team: 0 }, { team: 1 }], { seed })
+    const middle = Math.atan2(-y, -x)
+    place(round.ball, x, y)
+    round.crabs.forEach((crab, i) => (i < many ? place(crab, x + Math.cos(middle + (i - (many - 1) / 2) * 0.95) * 52, y + Math.sin(middle + (i - (many - 1) / 2) * 0.95) * 52) : place(crab, -x * 0.3 - 40 + i * 60, -y * 0.9)))
+    const from = { x: round.ball.x, y: round.ball.y }
+    const thumbs = {}
+    let out = null
+    for (let i = 0; i < 300 && out === null; i++) {
+      round.run(1, id => {
+        const n = names.indexOf(id)
+        if (n >= many) return nobody
+        // 15 times a second: straight at the ball, wherever it is.
+        if (i % 2 === 0) {
+          const [dx, dy] = [round.ball.x - round.crabs[n].x, round.ball.y - round.crabs[n].y]
+          const far = Math.hypot(dx, dy) || 1
+          thumbs[id] = go(dx / far, dy / far, hold)
+        }
+        return thumbs[id]
+      })
+      if (Math.hypot(round.ball.x - from.x, round.ball.y - from.y) > 100) out = i
+    }
+    const say = `${where} ${x} ${y}, ${many} crabs, ${hold ? 'Kick held' : 'only running'}, ${seed}`
+    assert.ok(out !== null && out <= 4 * STEPS, `${say}: ${out === null ? 'still there' : out / STEPS}`)
+    longest = Math.max(longest, out)
+    if (!kinds(round).includes(EVENTS.free)) continue
+    hops += 1
+    round.run(45)
+    assert.equal(round.world.goal, -1, `${say}: a goal`)
+  }
+  t.diagnostic(`the longest was ${(longest / STEPS).toFixed(1)} s, ${hops} hops`)
+})
+
 test('a kick goes where the thumb points, also when the ball is just behind', () => {
   for (let n = 0; n < 24; n++) for (const little of [false, true]) {
     const round = open([{ team: 0, little }, { team: 1 }])
@@ -430,6 +466,8 @@ test('points: ten for the team, five for the last touch, three for a save, and t
   assert.equal(t.view().stage, 'results')
   assert.deepEqual([t.view().moment.title, t.view().moment.text], ['Coral team wins!', '1 to 0'])
   assert.deepEqual([...t.view().moment.ids].sort(), [a, mate].sort())
+  // The team has the place, and in it whoever has more points comes first.
+  assert.deepEqual(t.view().standings.map(({ id, place, score }) => [id, place, score]), [[a, 1, 35], [mate, 1, 30], [b, 2, 11], [rival, 2, 5]])
 })
 
 test('level after the last part: the next goal wins, and without one nobody does', async () => {
@@ -444,6 +482,7 @@ test('level after the last part: the next goal wins, and without one nobody does
     assert.equal(t.tv().step, 'end')
     t.waitForDeadline()
     assert.equal(t.view().moment.title, goal === 1 ? 'Lagoon team wins!' : 'Level, 0 to 0!')
+    if (goal === -1) assert.ok(t.view().standings.every(({ place }) => place === 1))
   }
 })
 
@@ -485,7 +524,7 @@ test('alone: the end says how it went against the computer, and it gets as good 
 })
 
 test('moments: most of the goals, and saved on the line', async () => {
-  const state = (more = {}) => ({ step: 'over', alone: false, score: [4, 1], teams: { a: 0, b: 0, c: 1, d: 1 }, goals: { a: [3, 0], b: [1, 0] }, saves: {}, lines: {}, ...more })
+  const state = (more = {}) => ({ step: 'over', alone: false, score: [4, 1], teams: { a: 0, b: 0, c: 1, d: 1 }, goals: { a: [3, 0], b: [1, 0] }, total: {}, saves: {}, lines: {}, ...more })
   const seats = ['a', 'b', 'c', 'd'].map(id => ({ id }))
   assert.deepEqual(finished(state(), { seats }).moment, { title: 'Coral team wins!', text: '4 to 1, and one crab made 3 of them!', ids: ['a', 'b'] })
   assert.deepEqual(finished(state({ score: [1, 2], goals: { c: [0, 1], d: [0, 1] }, lines: { d: [0, 1] } }), { seats }).moment,
