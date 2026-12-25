@@ -210,7 +210,7 @@ export function photosScreen({
     const { state } = photo
     const filed = filter === 'unassigned' && state === 'shown' && inAlbum(photo)
     const away = state === 'hidden' && filter !== 'hidden' ? 'hide' : state === 'deleted' && filter !== 'deleted' ? 'delete'
-      : filed ? 'album' : moved ? 'restore' : null
+      : filed ? 'album' : moved ? (filter === 'hidden' ? 'show' : 'restore') : null
     const left = state === 'deleted' && daysLeftText(photo.daysLeft)
     return {
       src: photo.fileMissing ? null : photoImagePath(photo, 'thumb'),
@@ -290,7 +290,7 @@ export function photosScreen({
     nothing.replaceChildren({
       all: () => emptyState('photos', 'No photos yet', mayEdit() ? 'Photos you add here show on the TV.' : 'Photos you add show here once they’re on the TV.'),
       unassigned: () => emptyState('album', 'Every photo is in an album'),
-      hidden: () => emptyState('eye', 'No hidden photos', 'A photo you hide stays here and leaves the TV.'),
+      hidden: () => emptyState('hidden', 'No hidden photos', 'A photo you hide stays here and leaves the TV.'),
       skipped: () => emptyState('check', 'No skipped photos'),
       deleted: () => emptyState('clock', 'Nothing here', 'Photos you delete stay here for 30 days, in case you want them back.')
     }[filter]())
@@ -406,7 +406,7 @@ export function photosScreen({
     }
     const allHidden = filter === 'hidden' || (photos.length > 0 && photos.every(({ state }) => state === 'hidden'))
     return [
-      allHidden ? { key: 'restore', icon: 'restore', label: 'Bring back' } : { key: 'hide', icon: 'hide', label: 'Hide' },
+      allHidden ? { key: 'restore', icon: 'show', label: 'Bring back' } : { key: 'hide', icon: 'hide', label: 'Hide' },
       ...(list.data?.albums ? [{ key: 'add-to-album', icon: 'album', label: 'Add to album' }] : []),
       ...(list.data?.albums && filter !== 'unassigned' ? [{ key: 'remove-from-album', icon: 'leave', label: 'Take out of album', disabled: !photos.some(inAlbum) }] : []),
       { key: 'delete', icon: 'delete', label: 'Delete', danger: true }
@@ -495,7 +495,7 @@ export function photosScreen({
     return [
       ...(show ? [show] : []),
       ...(photo.fileMissing ? [] : [photo.state === 'hidden'
-        ? change('restore', 'restore', 'Bring back', 'Bringing back…') : change('hide', 'hide', 'Hide', 'Hiding…')]),
+        ? change('restore', 'show', 'Bring back', 'Bringing back…') : change('hide', 'hide', 'Hide', 'Hiding…')]),
       ...(list.data.albums ? [album] : []),
       ...(photo.fileMissing ? [remove, ...(photo.game ? [more] : [])] : [
         { key: 'turn', icon: 'right', text: waits === 'turn' ? 'Turning…' : 'Turn', label: 'Turn right', busy: Boolean(waits), onTap: current => many.turn(current, 'right'), wide: Boolean(show) }, // Then it's in More on a phone.

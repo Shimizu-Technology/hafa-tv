@@ -1,6 +1,10 @@
 // A tap counts only when it began on a button that had been still, and meant the same thing, for long enough
 // to be read. A finger resting while the page changes, a held key and a second tap in the same spot do nothing.
+// It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
+// sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
 const BUTTON_STILL_MS = 600
+const FADE_MS = 120
+const WAITING = '.55' // As pale as a button that's off.
 
 export function createButtonGuard({ main, onObserve } = {}) {
   const records = new Map()
@@ -11,6 +15,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
   let lastUpEvent = null
   let allowedSubmit = null
   let resizeObserver = null
+  let mine = false
 
   function isVisible(el) {
     if (!el || !el.isConnected) return false
@@ -75,15 +80,48 @@ export function createButtonGuard({ main, onObserve } = {}) {
       rec.meaning = meaning
       rec.pos = pos
       rec.stableSince = now
+      showWait(el, rec, now)
       return
     }
-    if (!rec.visible || !rec.enabled || rec.meaning !== meaning || posMoved(rec.pos, pos, rec.pinned)) {
+    const isNew = !rec.visible || !rec.enabled || rec.meaning !== meaning
+    if (mine) {
+      if (isNew) rec.stableSince = -Infinity
+    } else if (isNew || posMoved(rec.pos, pos, rec.pinned)) {
       rec.stableSince = now
     }
     rec.visible = visible
     rec.enabled = enabled
     rec.meaning = meaning
     rec.pos = pos
+    showWait(el, rec, now)
+  }
+
+  // In a sheet a button that still waits looks it. On the page, where the photo changes by itself, that would flicker.
+  // Nor does one that was just tapped: its second tap does nothing anyway.
+  function showWait(el, rec, now) {
+    const waits = rec.visible && rec.enabled && now - rec.stableSince < BUTTON_STILL_MS && rec.stableSince !== rec.tappedAt
+    const since = waits && el.closest?.('dialog') ? rec.stableSince : null
+    if (since === rec.shownSince) return
+    rec.shownSince = since
+    rec.look?.cancel()
+    rec.look = null
+    if (since === null) return
+    const left = BUTTON_STILL_MS - (now - since)
+    rec.look = el.animate?.(
+      [{ opacity: WAITING }, { opacity: WAITING, offset: left / (left + FADE_MS) }, { opacity: '1' }], { duration: left + FADE_MS })
+  }
+
+  // Runs what somebody changes themselves, by a tap that already counted. What gets ready through it is ready at once,
+  // and what only moves keeps the time it has stood there.
+  function own(change) {
+    syncAll()
+    mine = true
+    try {
+      change()
+      syncAll()
+    } finally {
+      mine = false
+    }
   }
 
   function syncAll(now = performance.now()) {
@@ -105,6 +143,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     for (const [el, rec] of records) {
       syncRecord(el, rec, now)
       rec.stableSince = now
+      showWait(el, rec, now)
     }
   }
 
@@ -230,7 +269,10 @@ export function createButtonGuard({ main, onObserve } = {}) {
         enabled: false,
         meaning: meaningFn(),
         pos: null,
-        stableSince: now
+        stableSince: now,
+        tappedAt: null,
+        shownSince: null, // The start of the wait it looks pale for.
+        look: null
       }
       records.set(el, rec)
       syncRecord(el, rec, now)
@@ -266,7 +308,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
           event?.preventDefault?.()
           return
         }
-        currentRec.stableSince = clickNow
+        currentRec.stableSince = currentRec.tappedAt = clickNow
         if (el.type === 'submit') {
           allowedSubmit = { control: el, at: clickNow }
         }
@@ -276,6 +318,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     },
     unregister(el) {
       if (!el) return
+      records.get(el)?.look?.cancel()
       records.delete(el)
       if (activePress?.control === el) activePress = null
       if (allowedSubmit?.control === el) allowedSubmit = null
@@ -289,11 +332,12 @@ export function createButtonGuard({ main, onObserve } = {}) {
       syncAll(now)
       if (!isReady(el, now)) return false
       const rec = records.get(el)
-      if (rec) rec.stableSince = now
+      if (rec) rec.stableSince = rec.tappedAt = now
       return true
     },
     syncAll,
     resetAll,
+    own,
     stop() {
       resizeObserver?.disconnect()
       resizeObserver = null

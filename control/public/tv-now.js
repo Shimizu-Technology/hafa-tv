@@ -979,6 +979,7 @@ export function pauseSheet({ node, box, guard, tv }) {
     return control
   }
   const choices = PAUSE_OPTIONS.map(([minutes, label]) => guarded(label, 'tv-pause:' + minutes, () => void tv.pause(minutes)))
+  for (const choice of choices) choice.dataset.quick = ''
   row.append(...choices)
   const resume = guarded('Let it come back', 'tv-resume', () => void tv.resume())
   resume.hidden = true
@@ -1002,10 +1003,12 @@ export function pauseSheet({ node, box, guard, tv }) {
 
   return {
     content,
+    // It's opened to choose, and a choice is easily undone, so a quick one counts.
     open(opener, openModal) {
-      render()
-      openModal(opener, content, { needs: 'tv', focus: () => title.focus({ preventScroll: true }) })
-      guard.resetAll()
+      guard.own(() => {
+        render()
+        openModal(opener, content, { needs: 'tv', focus: () => title.focus({ preventScroll: true }) })
+      })
     },
     render
   }
