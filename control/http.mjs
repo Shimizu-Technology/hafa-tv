@@ -42,6 +42,7 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 // leaves it for a moment, to paste an invite into a message for example. 75 seconds covers that. Longer
 // would mostly keep connections of phones that have left.
 const restDeadline = 75_000
+const uploadsPerMinute = 240
 const socketLimit = 128
 const peerLimit = 32
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
@@ -208,6 +209,7 @@ export const controlRoutes = new Map(Object.entries({
   '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
@@ -261,7 +263,7 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
-    ...write('member', ({ id, data, identity, store }) => store.uploadPhoto(id, identity, data)),
+    ...write('member', ({ id, data, identity, store, askDeleted }) => store.uploadPhoto(id, identity, data, { askDeleted })),
     param: PHOTO_ID,
     photoState: true,
     body: {
@@ -922,12 +924,18 @@ export function controlHTTP({
         limits.take(`key:${identity.id}`)
       } else if (identity.state === 'active') {
         const bucket = `device:${identity.id}`
-        limits.check(bucket, 120)
+        // Photos count on their own, so sending hundreds never holds up a tap.
+        const sent = `upload:${identity.id}`
+        if (uploadSender) limits.check(sent, uploadsPerMinute)
+        else limits.check(bucket, 120)
         if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
-        limits.take(bucket)
+        limits.take(uploadSender ? sent : bucket)
         if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
-      const context = { identity, session, data, store, id, place, otherAddress, ...(route.first && { prepared }) }
+      const context = {
+        identity, session, data, store, id, place, otherAddress, ...(route.first && { prepared }),
+        askDeleted: req.headers['hafa-deleted'] === 'ask' // The page can say that a photo was deleted before, and ask.
+      }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)

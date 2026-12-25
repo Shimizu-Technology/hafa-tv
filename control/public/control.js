@@ -424,6 +424,8 @@ function context(slot, path) {
       if (isShown()) sheet.open(opener, content, options)
       else options.discard?.()
     },
+    // For what goes on whatever screen somebody is on.
+    openAnywhere: sheet.open,
     photoSections() {
       slot.sections = segments('Photos', [
         { key: '/photos', label: 'Library', href: '/photos' },
