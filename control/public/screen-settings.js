@@ -1,8 +1,9 @@
+import { guamDate, guamTime, guamWeekday } from './dates.js'
 import { icon, listRow } from './parts.js'
 import { can, earlierTv } from './rights.js'
 
-// What the TV shows beside the photos: the message, the theme and how long each photo stays. Home opens each as a sheet
-// of its own. What somebody typed or chose stays in its sheet until it's saved.
+// What the TV shows beside the photos: the message, the theme, their dates and how long each photo stays. Home opens each
+// as a sheet of its own, but the dates are a switch. What somebody typed or chose stays in its sheet until it's saved.
 
 const MAX_MESSAGE = 120
 const MIN_SECONDS = 5
@@ -25,16 +26,6 @@ const THEMES = [
   ['christmas', 'Christmas', 'Snow, lights and “Merry Christmas” until you change it.'],
   ['none', 'None', 'Just the photos, all year.']
 ]
-
-const guamDate = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit'
-})
-const guamTime = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit'
-})
-const guamDay = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Pacific/Guam', weekday: 'short', month: 'short', day: 'numeric'
-})
 
 // The same clean-up the server does before it saves a message.
 function cleanText(raw) {
@@ -76,7 +67,7 @@ function formatLeavesAt(until, now, { isMidnight = false } = {}) {
     return 'Leaves at ' + timeText
   }
   if (guamDate.format(until) === guamDate.format(now)) return 'Leaves at ' + timeText
-  return 'Leaves ' + guamDay.format(until) + ' at ' + timeText
+  return 'Leaves ' + guamWeekday.format(until) + ' at ' + timeText
 }
 
 function describeSpeed(seconds) {
@@ -110,6 +101,7 @@ const messageErrorText = error => saveErrorText(error, {
 const speedErrorText = error => saveErrorText(error, {
   'invalid-seconds': 'Choose a whole number between 5 and 60 seconds.'
 }, 'Couldn’t save the slideshow speed. Try again.')
+const datesErrorText = error => saveErrorText(error, {}, 'Couldn’t change the photo dates. Try again.')
 const themeErrorText = error => saveErrorText(error, {}, 'Couldn’t change the theme. Try again.')
 
 // `onChange` is called when there may be something new for the rows on the page.
@@ -133,6 +125,7 @@ export function screenSettings({
     busyMessage: false,
     busySpeed: false,
     busyTheme: null,
+    busyDates: false,
     pendingMessage: null,
     pendingSpeed: null,
     pendingTheme: null,
@@ -215,7 +208,7 @@ export function screenSettings({
       render() {
         loading.hidden = Boolean(view.data) || view.offline
         recovery.hidden = Boolean(view.data) || !view.offline
-        setInline(failed, 'Couldn’t load TV settings.' + (view.offlineReason ? ' ' + view.offlineReason : ''))
+        setInline(failed, loadProblem())
         body.hidden = !view.data
         setInline(notice, view.offline ? 'Can’t reach Hafa TV. Trying again…'
           : view.data?.published === false ? 'Saved, but not on the TV yet. Still trying.' : '')
@@ -549,9 +542,9 @@ export function screenSettings({
   function applySaved(data) {
     view.sequence += 1
     view.refreshing = false
-    // Two replies can cross. The older one doesn't bring back the speed it was made with.
-    if (view.data?.secondsVersion > data.secondsVersion) {
-      data = { ...data, seconds: view.data.seconds, secondsVersion: view.data.secondsVersion }
+    // Two replies can cross. The older one doesn't bring back the speed it was made with, nor whether the dates show.
+    for (const [setting, version] of [['seconds', 'secondsVersion'], ['dates', 'datesVersion']]) {
+      if (view.data?.[version] > data[version]) data = { ...data, [setting]: view.data[setting], [version]: view.data[version] }
     }
     applySettings(data)
   }
@@ -704,6 +697,36 @@ export function screenSettings({
     }
   }
 
+  // The switch on Home for the dates of the photos. It moves when it's saved.
+  async function setDates(dates) {
+    if (view.busyDates || !view.data || !can(viewer, 'tv') || dates === view.data.dates) return
+    view.busyDates = true
+    onChange()
+    try {
+      const result = await api('/api/settings/dates', { dates, version: view.data.datesVersion })
+      if (view.active) applySaved(result)
+    } catch (error) {
+      if (!view.active) return
+      if (error.message === 'access-denied') return void await onAccessLost()
+      if (error.status === 409 && error.current) {
+        applySaved(error.current)
+        if (error.current.dates !== dates) toast({ text: 'Someone else just changed this. Tap again to use yours.', tone: 'bad' })
+      } else if (error.status !== undefined || view.data.dates !== dates) toast({ text: datesErrorText(error), tone: 'bad' }) // Otherwise only the answer got lost.
+    } finally {
+      view.busyDates = false
+      if (view.active) onChange()
+    }
+  }
+
+  // The settings didn't come, and somebody tapped: once more, and it says so when they don't come again.
+  async function ask() {
+    view.offline = false
+    render()
+    await refresh('manual')
+    if (view.active && view.offline && !view.data) toast({ text: loadProblem() + ' Try again.', tone: 'bad' })
+  }
+  const loadProblem = () => 'Couldn’t load TV settings.' + (view.offlineReason ? ' ' + view.offlineReason : '')
+
   // A button that couldn't be used for a moment has lost the focus.
   function settle(target, control) {
     if (target.error.hidden) guard.own(render)
@@ -765,6 +788,11 @@ export function screenSettings({
     has: hasSetting,
     get theme() { return THEMES.find(([theme]) => theme === view.data?.theme)?.[1] },
     get seconds() { return view.data?.seconds },
+    get dates() { return view.data?.dates },
+    get datesBusy() { return view.busyDates },
+    get failed() { return !view.data && view.offline },
+    setDates,
+    ask,
     // What stays wrong, for the line above the tabs.
     get trouble() {
       if (!can(viewer, 'tv-apps') || !view.data) return ''
