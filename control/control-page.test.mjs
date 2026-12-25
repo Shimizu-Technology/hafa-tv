@@ -18376,7 +18376,7 @@ test('a fresh page on a laptop says nothing about the TV until it knows', async 
   for (const path of ['/', '/tv', '/photos', '/devices']) {
     let answer
     const held = new Promise(resolve => { answer = resolve })
-    const f = homePage({ path, env: { laptop: true }, on: address => address === '/api/tv' && !answer.done ? held : undefined })
+    const f = homePage({ path, env: { laptop: true }, on: (address, _data, _f, { inNow } = {}) => address === '/api/tv' && !inNow && !answer.done ? held : undefined })
     f.tv = { ...f.tv, reading: readingOf('off'), live: false }
     const seen = new Set()
     for (let look = 0; look < 12; look++) {
