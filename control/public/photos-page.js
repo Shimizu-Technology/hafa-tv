@@ -100,6 +100,10 @@ export function photosScreen({
     onChosen(album) {
       if (!album) showNewest()
     },
+    seeThem() {
+      if (!isShown()) visit('/photos')
+      showNewest()
+    },
     say: (text, action, tone) => say(text, { action, tone }),
     chooseAlbum(photos, opener) {
       const current = photos.map(({ id }) => list.find(id)).filter(Boolean)

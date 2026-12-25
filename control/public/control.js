@@ -527,6 +527,11 @@ function arrive() {
 // With an album ({ id, name }) they go straight into it, and nobody leaves the page.
 function addPhotos({ album } = {}) {
   if (!album) visit('/photos')
+  photosBehind().addPhotos(album)
+}
+
+// The Photos screen sends the photos, so it's there behind any other screen while there are some.
+function photosBehind() {
   let slot = opened.get('/photos')
   if (!slot) {
     slot = { root: node('div', '', 'screen'), scroll: 0, strip: '' }
@@ -535,7 +540,13 @@ function addPhotos({ album } = {}) {
     opened.set('/photos', slot)
     slot.screen = photosScreen(context(slot, '/photos'))
   }
-  slot.screen.addPhotos(album)
+  return slot.screen
+}
+
+// The page was gone while photos were being sent. Every screen says how far it got.
+function keptPhotos() {
+  const key = 'photos:' + viewer.id + ':uploads'
+  try { return Boolean(readDraft(key) || localStorage.getItem(draftPrefix + key)) } catch { return false }
 }
 
 // --- The tabs, and what they know ---
@@ -885,6 +896,7 @@ async function load(message) {
           : 'This device is already a member. An owner can change that under People.'
       }
       openPlace()
+      if (keptPhotos()) photosBehind()
       following = true
       startPulse()
       if (message) notify(message)
