@@ -17514,3 +17514,7 @@ test('when Hafa TV went back to an older version, Home offers to open the page a
   assert.equal(g.line(), 'It shows here again by itself.')
   assert.equal(g.over(), '')
 })
+
+test('the month has more room than the year, so September is there in full on a small phone', () => {
+  assert.match(pageStyle('photos'), /\.photo-date-fields label:has\(select\) \{ flex: 3 1 9\.5rem; \}/)
+})
