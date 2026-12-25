@@ -1,7 +1,7 @@
 {
   "id": "quick",
   "title": "Quick Hands",
-  "goal": "Tiny jobs. Five seconds. Go!",
+  "goal": "Five-second jobs! Look at your phone!",
   "group": "everyone",
   "order": 35,
   "players": { "min": 1, "max": 8 },

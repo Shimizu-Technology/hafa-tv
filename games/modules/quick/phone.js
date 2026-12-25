@@ -14,6 +14,7 @@ let activeDoneFn = null
 let activeBoard = null
 let penaltyUntil = 0
 let wrongCount = 0
+let lastPointerTapAt = -10_000
 
 // Persistent in-memory image cache so preloaded SVGs stay decoded across stages.
 const artCache = new Map() // key -> { img, done, ok, promise }
@@ -63,18 +64,19 @@ function trackRaf(fn) {
 
 // Per-finger immediate tap handler: fires on each finger's `pointerdown` so multi-touch overlap,
 // slight finger slides, and a resting second thumb are never dropped by browser `click` synthesis.
-// Deduped `click` fallback keeps keyboard Enter/Space and VoiceOver working cleanly.
+// Shared `lastPointerTapAt` also suppresses the browser's follow-up synthetic `click` if the tapped
+// element disappeared on `pointerdown` and revealed another button underneath (e.g. "Uncover it!").
+// Keyboard Enter/Space and VoiceOver still fire `click` cleanly when no pointer tap preceded it.
 function bindFastTap(btn, onTap) {
-  let lastPointerAt = -10_000
   btn.addEventListener('pointerdown', e => {
     if (btn.disabled || nowMs() < penaltyUntil) return
     if (e && e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return
-    lastPointerAt = nowMs()
+    lastPointerTapAt = nowMs()
     onTap(e)
   })
   btn.addEventListener('click', e => {
     if (btn.disabled || nowMs() < penaltyUntil) return
-    if (nowMs() - lastPointerAt < 650) return
+    if (nowMs() - lastPointerTapAt < 650) return
     onTap(e)
   })
 }
@@ -427,19 +429,30 @@ function drawPlay(view) {
 
 // ---- Shared gesture helper (tracks each pointer independently by pointerId)
 
+// Analytic segment-vs-AABB intersection (Liang-Barsky) so even a very fast 3-point swipe
+// crossing the target never skips over it, while swipes that stay away miss cleanly.
 function segmentHitsRect(x1, y1, x2, y2, rect, pad = 24) {
   const left = rect.left - pad
   const right = rect.right + pad
   const top = rect.top - pad
   const bottom = rect.bottom + pad
-  // Sample along the swipe segment so fast drags across the target always register while far swipes miss.
-  for (let i = 0; i <= 8; i++) {
-    const t = i / 8
-    const px = x1 + (x2 - x1) * t
-    const py = y1 + (y2 - y1) * t
-    if (px >= left && px <= right && py >= top && py <= bottom) return true
+  const dx = x2 - x1
+  const dy = y2 - y1
+  let t0 = 0
+  let t1 = 1
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0
+    const r = q / p
+    if (p < 0) {
+      if (r > t1) return false
+      if (r > t0) t0 = r
+    } else {
+      if (r < t0) return false
+      if (r < t1) t1 = r
+    }
+    return true
   }
-  return false
+  return clip(-dx, x1 - left) && clip(dx, right - x1) && clip(-dy, y1 - top) && clip(dy, bottom - y1)
 }
 
 function bindSwipe(arena, onSwipe) {
@@ -520,16 +533,8 @@ const BUILDERS = {
     }
     placeBug()
 
-    function swat(dx, dy, seg) {
+    function swat(dx, dy) {
       if (left <= 0 || nowMs() < penaltyUntil) return
-      // A swipe in the arena must actually pass through the bug (swipes far away miss!).
-      if (seg) {
-        const rect = bugBtn.getBoundingClientRect()
-        if (rect.width > 0 && !segmentHitsRect(seg.x1, seg.y1, seg.x2, seg.y2, rect, 24)) {
-          wrongShake(arena, { lock: false })
-          return
-        }
-      }
       ctx.buzz(22)
       left -= 1
       if (left <= 0) {
@@ -541,7 +546,45 @@ const BUILDERS = {
         placeBug()
       }
     }
-    bindSwipe(arena, swat)
+
+    // Follow each finger across the entire arena until its path meets the bug or it lifts.
+    const tracks = new Map()
+    const checkMove = (t, x, y) => {
+      if (t.swatted || left <= 0 || nowMs() < penaltyUntil) return
+      const rect = bugBtn.getBoundingClientRect()
+      const moved = Math.hypot(x - t.startX, y - t.startY)
+      if (rect.width > 0 && moved >= 14 && segmentHitsRect(t.prevX, t.prevY, x, y, rect, 24)) {
+        t.swatted = true
+        const dx = (x - t.prevX) || (x - t.startX)
+        const dy = (y - t.prevY) || (y - t.startY)
+        swat(dx, dy)
+      }
+      t.prevX = x
+      t.prevY = y
+    }
+    arena.addEventListener('pointerdown', e => {
+      const id = e.pointerId ?? 1
+      tracks.set(id, { startX: e.clientX, startY: e.clientY, prevX: e.clientX, prevY: e.clientY, swatted: false })
+      if (arena.setPointerCapture && e.pointerId !== undefined) {
+        try { arena.setPointerCapture(e.pointerId) } catch {}
+      }
+    })
+    arena.addEventListener('pointermove', e => {
+      const t = tracks.get(e.pointerId ?? 1)
+      if (t) checkMove(t, e.clientX, e.clientY)
+    })
+    arena.addEventListener('pointerup', e => {
+      const id = e.pointerId ?? 1
+      const t = tracks.get(id)
+      if (!t) return
+      tracks.delete(id)
+      checkMove(t, e.clientX, e.clientY)
+      if (!t.swatted && Math.hypot(e.clientX - t.startX, e.clientY - t.startY) >= 28) {
+        wrongShake(arena, { lock: false })
+      }
+    })
+    arena.addEventListener('pointercancel', e => { tracks.delete(e.pointerId ?? 1) })
+
     add(arena, food, cue, bugBtn, countBadge)
     board.appendChild(arena)
   },

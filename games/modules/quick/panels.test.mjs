@@ -296,7 +296,7 @@ test('wrong tap locks the board against button mashing and stays visible with re
 test('Swat it! requires swiping through the bug, Uncover it! clears one puff per tap, and To the sea! ignores a resting finger', t => {
   const phone = openPhone(t)
 
-  // 1. Swat it!: far-away swipe misses; swipe through bug hits.
+  // 1. Swat it!: far-away swipe misses; steady swipe starting > 60 px away and passing through bug hits!
   const swat = CHALLENGES.find(c => c.id === 'swipe-fly').build(mulberry32(2)).little
   phone.update({
     stageNumber: 60, gameId: 'g-swat', phase: 'play', round: 1, total: 10, double: false,
@@ -307,14 +307,18 @@ test('Swat it! requires swiping through the bug, Uncover it! clears one puff per
   // Default mock getBoundingClientRect is [100..200, 100..200]; swipe at y=10..10 (far away!) must miss!
   arena.fire('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
   arena.fire('pointermove', { pointerId: 1, clientX: 80, clientY: 10 })
+  arena.fire('pointerup', { pointerId: 1, clientX: 160, clientY: 10 })
   assert.equal(phone.sent.length, 0, 'swipe far from bug must not count')
-  // Swipe straight across [100..200, 100..200] must swat it!
-  arena.fire('pointerdown', { pointerId: 2, clientX: 90, clientY: 150 })
-  arena.fire('pointermove', { pointerId: 2, clientX: 190, clientY: 150 })
-  assert.equal(phone.sent.length, 1, 'swipe across bug must count')
+  // Steady swipe starting 90 px left of the bug (0 -> 40 -> 80 -> 150) keeps following finger and hits!
+  arena.fire('pointerdown', { pointerId: 2, clientX: 10, clientY: 150 })
+  arena.fire('pointermove', { pointerId: 2, clientX: 46, clientY: 150 })
+  arena.fire('pointermove', { pointerId: 2, clientX: 70, clientY: 150 })
+  arena.fire('pointermove', { pointerId: 2, clientX: 150, clientY: 150 })
+  arena.fire('pointerup', { pointerId: 2, clientX: 220, clientY: 150 })
+  assert.equal(phone.sent.length, 1, 'steady swipe starting > 60 px away and passing through bug must count')
   assert.equal(phone.sent[0][0], 'done')
 
-  // 2. Uncover it!: one tap in the center clears only 1 puff, not all 5!
+  // 2. Uncover it!: one tap in the center (pointerdown on top puff + follow-up click on puff underneath) clears ONLY 1 puff!
   const sand = CHALLENGES.find(c => c.id === 'clear-sand').build(mulberry32(4)).normal
   phone.update({
     stageNumber: 61, gameId: 'g-sand', phase: 'play', round: 2, total: 10, double: false,
@@ -324,7 +328,9 @@ test('Swat it! requires swiping through the bug, Uncover it! clears one puff per
   const puffs = phone.root.all('quick-puff')
   assert.equal(puffs.length, 5)
   puffs[4].fire('pointerdown', { pointerId: 1, pointerType: 'touch', clientX: 150, clientY: 150, stopPropagation() {} })
-  assert.equal(puffs.filter(p => !p.classList.contains('is-gone')).length, 4, 'single tap clears only 1 puff')
+  // Browser dispatches follow-up synthetic click to the puff revealed underneath!
+  puffs[3].fire('click', { detail: 1 })
+  assert.equal(puffs.filter(p => !p.classList.contains('is-gone')).length, 4, 'single tap + follow-up click must clear only 1 puff')
   assert.equal(phone.sent.length, 1, 'single tap in middle must not finish Uncover it!')
 
   // 3. To the sea!: resting second finger (pointerId 1) does not block or cancel dragging with pointerId 2!
@@ -368,13 +374,14 @@ test('TV panel runs in ES5 sandbox and renders ready, all 22 play visuals (witho
   })
   t.after(() => registered.panel.unmount())
 
-  // Ready with computer players
+  // Ready with computer players — tells the room to look at their phones!
   registered.panel.update({
     stageNumber: 1, phase: 'ready', total: 10, durationMs: 2200, timeLeftMs: 2200,
     rivals: [{ name: 'Salty', colorSlot: 1 }, { name: 'Sandy', colorSlot: 2 }],
     players: PLAYERS.slice(0, 1),
   })
   assert.match(root.textContent, /Get ready!/)
+  assert.match(root.textContent, /Look at your phone!/)
   assert.match(root.textContent, /Salty/)
   assert.match(root.textContent, /Computer/)
 
@@ -415,7 +422,34 @@ test('TV panel runs in ES5 sandbox and renders ready, all 22 play visuals (witho
   }
   assert.ok(sounds.includes('pop'))
 
-  // Reveal with mix of people and computer players
+  // Reveal where computer has MORE points (rows[0]) even though Player 1 had faster ms -> headline names computer!
+  registered.panel.update({
+    stageNumber: stage++, phase: 'reveal', round: 4, total: 10, double: false, nextDouble: false,
+    challenge: { id: 'odd-one', shout: 'Find it!', art: 'crab' },
+    results: [
+      { name: 'Salty', colorSlot: 1, rival: true, ok: true, ms: 1650, pts: 11, streak: 3, total: 24 },
+      { id: 'p1', colorSlot: 0, ok: true, ms: 400, pts: 10, streak: 1 },
+    ],
+    gains: { p1: 10 },
+    players: PLAYERS.slice(0, 1),
+  })
+  assert.match(root.one('quick-tv-headline').textContent, /Salty \(Computer\)/, 'headline must name who is on top of the board, not slower/lower-point player')
+
+  // Reveal with a tie at top points -> headline says it was a tie!
+  registered.panel.update({
+    stageNumber: stage++, phase: 'reveal', round: 5, total: 10, double: false, nextDouble: false,
+    challenge: { id: 'odd-one', shout: 'Find it!', art: 'crab' },
+    results: [
+      { id: 'p1', colorSlot: 0, ok: true, ms: 2000, pts: 8, streak: 1 },
+      { name: 'Salty', colorSlot: 1, rival: true, ok: true, ms: 2300, pts: 8, streak: 1, total: 32 },
+    ],
+    gains: { p1: 8 },
+    players: PLAYERS.slice(0, 1),
+  })
+  assert.match(root.one('quick-tv-headline').textContent, /Tie/, 'headline must say it was a tie when top points tie')
+  assert.equal(root.all('is-first').length, 2, 'both tied leaders highlighted')
+
+  // Reveal with mix of people and computer players (one clear leader)
   registered.panel.update({
     stageNumber: stage++, phase: 'reveal', round: 9, total: 10, double: false, nextDouble: true,
     challenge: { id: 'pop-bubbles', shout: 'Pop!', art: 'star' },

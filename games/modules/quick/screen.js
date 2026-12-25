@@ -377,7 +377,7 @@
       var box = ctx.el('div', 'quick-tv-ready')
       box.appendChild(makeArt('icon.svg', 'Quick Hands', 'quick-tv-icon', '⏱'))
       box.appendChild(ctx.el('h1', 'quick-tv-title', 'Get ready!'))
-      box.appendChild(ctx.el('p', 'quick-tv-sub', view.total + ' quick jobs · Eyes up, thumbs ready!'))
+      box.appendChild(ctx.el('p', 'quick-tv-sub', view.total + ' quick jobs · Look at your phone!'))
       if (view.rivals && view.rivals.length > 0) box.appendChild(rivalBadges(view.rivals))
       root.appendChild(box)
     },
@@ -410,24 +410,30 @@
     reveal: function (view) {
       preloadKeys(view.preload)
       var rows = view.results || []
-      var fastest = null
+      var top = rows.length > 0 && rows[0].ok ? rows[0] : null
+      var topPts = top ? top.pts : 0
+      var topCount = 0
       var anyStreak = false
       for (var i = 0; i < rows.length; i++) {
-        if (rows[i].ok && (!fastest || (rows[i].ms !== null && (fastest.ms === null || rows[i].ms < fastest.ms)))) fastest = rows[i]
+        if (rows[i].ok && top && rows[i].pts === topPts) topCount += 1
         if (rows[i].ok && rows[i].streak > 0 && rows[i].streak % 3 === 0) anyStreak = true
       }
       if (ctx.sound) {
-        if (!fastest) ctx.sound('oops')
+        if (!top) ctx.sound('oops')
         else if (view.double || anyStreak) ctx.sound('gold')
         else ctx.sound('good')
       }
 
       var headline = 'Too fast for everyone!'
-      if (fastest) {
-        var who = fastest.rival ? fastest.name + ' (Computer)' : (findPlayer(view, fastest.id) ? ctx.name(findPlayer(view, fastest.id)) : 'Player')
-        headline = view.challenge && view.challenge.id === 'dont-touch'
-          ? who + ' kept hands off!'
-          : who + ' did it in ' + fmtSec(fastest.ms) + '!'
+      if (top) {
+        if (topCount > 1) {
+          headline = 'Tie at the top!'
+        } else {
+          var who = top.rival ? top.name + ' (Computer)' : (findPlayer(view, top.id) ? ctx.name(findPlayer(view, top.id)) : 'Player')
+          headline = view.challenge && view.challenge.id === 'dont-touch'
+            ? who + ' kept hands off!'
+            : who + ' did it in ' + fmtSec(top.ms) + '!'
+        }
       }
       root.appendChild(ctx.el('h1', 'quick-tv-headline', headline))
 
@@ -435,7 +441,8 @@
       for (var r = 0; r < rows.length; r++) {
         var row = rows[r]
         var p = row.rival ? null : findPlayer(view, row.id)
-        var card = ctx.el('div', row.ok ? (r === 0 ? 'quick-tv-row is-first' : 'quick-tv-row is-ok') : 'quick-tv-row is-miss')
+        var isTop = row.ok && top && row.pts === topPts
+        var card = ctx.el('div', row.ok ? (isTop ? 'quick-tv-row is-first' : 'quick-tv-row is-ok') : 'quick-tv-row is-miss')
         card.appendChild(swatch(row.colorSlot))
         if (p) {
           var av = ctx.art(p.avatar, '')
