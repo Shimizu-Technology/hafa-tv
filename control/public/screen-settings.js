@@ -335,7 +335,10 @@ export function screenSettings({
   presetGroup.setAttribute('role', 'group')
   presetGroup.setAttribute('aria-label', 'Quick speed choices')
   const speedPresets = new Map(SPEED_PRESETS.map(preset => {
-    const control = choiceButton(preset + 's', 'tv-speed:' + preset, () => selectSpeed(preset))
+    const control = choiceButton(preset + 's', 'tv-speed:' + preset, () => {
+      selectSpeed(preset)
+      void saveSpeed()
+    })
     control.setAttribute('aria-label', preset + ' seconds')
     presetGroup.append(control)
     return [preset, control]
@@ -631,7 +634,7 @@ export function screenSettings({
   async function saveSpeed() {
     if (view.busySpeed || !view.data || !can(viewer, 'tv')) return
     const chosen = view.speedDraft ?? view.data.seconds
-    if (chosen === view.data.seconds) return
+    if (chosen === view.data.seconds) return finish(speedSheet, true) // It's that already.
     sayNothing(speedSheet)
     view.busySpeed = true
     renderSpeed()
@@ -670,13 +673,15 @@ export function screenSettings({
   }
 
   async function saveTheme(theme) {
-    if (view.busyTheme !== null || !view.data || !can(viewer, 'tv') || theme === view.data.theme) return
+    if (view.busyTheme !== null || !view.data || !can(viewer, 'tv')) return
+    if (theme === view.data.theme) return finish(themeSheet, true) // It's that already.
     sayNothing(themeSheet)
     view.busyTheme = theme
     renderTheme()
     try {
       const result = await api('/api/settings/theme', { theme, version: view.data.themeVersion })
       if (!view.active) return
+      finish(themeSheet, true)
       view.pendingTheme = { version: result.themeVersion }
       applySaved(result)
     } catch (error) {
@@ -686,6 +691,7 @@ export function screenSettings({
         applySaved(error.current)
         if (error.current.theme !== theme) say(themeSheet, 'Someone else just changed the theme. Tap again to use yours.', 'bad')
       } else if (error.status === undefined && view.data.theme === theme) {
+        finish(themeSheet, true)
         view.pendingTheme = { version: view.data.themeVersion } // Only the answer got lost.
         settlePending(view.data)
       } else {

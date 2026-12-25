@@ -48,6 +48,7 @@
 .live-over .button-link { min-height: var(--action); background: var(--surface); }
 .live-main:has(.live-over:not([hidden])) .live-empty { display: none; }
 .live-buttons { display: flex; flex: none; gap: var(--s2); }
+.live-buttons .round { gap: 2px; padding-inline: var(--s1); min-width: var(--action); }
 .live-buttons .round-picture { width: var(--touch); height: var(--touch); background: var(--sunken); box-shadow: none; }
 
 .live-buttons [aria-disabled="true"] { cursor: default; opacity: .45; }

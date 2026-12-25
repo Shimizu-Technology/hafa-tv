@@ -15,6 +15,7 @@ const SHOW_FORGET_MS = 90_000 // By then it's over, whatever anybody heard.
 
 const SHOW_WORDS = { ready: 'Show on TV', sending: 'Sending to the TV…', on: 'On the TV now' }
 const NOT_SENT = ' The photo wasn’t sent.'
+const SWITCHING_MS = 20_000 // After the TV went back to the photos, they take a moment to play.
 
 // One photo over the whole screen with "Show on TV" on it, for the library and for an album. It's the viewer of
 // photo-viewer.js, with the button first in the row and the TV followed for as long as the photo is open.
@@ -105,6 +106,7 @@ export function showNow({
   const isFresh = mine => now() - mine.heard < SHOW_FRESH_MS
 
   function phase(id) {
+    if (help?.id === id && help.tv.isActing()) return 'sending' // The TV is being switched for it.
     if (show?.photo !== id) return 'ready'
     if (show.state === 'on') return isFresh(show) ? 'on' : 'ready'
     return show.state === 'sent' && show.unsure && now() - show.at > SHOW_MISSED_MS ? 'ready' : 'sending'
@@ -122,9 +124,10 @@ export function showNow({
 
   // --- Sending ---
 
-  function send(item, control) {
+  // `until`: the TV was just switched for this photo, so it's asked again until the photos play.
+  function send(item, control, until = 0) {
     if (stopped || !offered(item) || phase(item.id) !== 'ready') return
-    const mine = { photo: item.id, state: 'sending', request: null, at: now(), heard: -Infinity }
+    const mine = { photo: item.id, state: 'sending', request: null, at: now(), heard: -Infinity, until }
     const before = show
     show = mine
     say('')
@@ -143,11 +146,16 @@ export function showNow({
     }
     try {
       // When its answer gets lost, api() sends it again with the same number, and the server does it once.
-      const { sent, refused } = await api('/api/tv/show', { photo: mine.photo })
+      let { sent, refused } = await api('/api/tv/show', { photo: mine.photo })
+      while (['notLive', 'notShowing', 'busy'].includes(refused) && now() < mine.until) {
+        await new Promise(resolve => setTimeout(resolve, SHOW_SOON_MS))
+        if (!isMine()) return
+        ;({ sent, refused } = await api('/api/tv/show', { photo: mine.photo }))
+      }
       if (refused) {
         mine.state = 'refused'
         if (!isMine()) return
-        await explain(refused, control, isMine)
+        await explain(refused, control, isMine, mine)
         if (isMine()) back()
         return
       }
@@ -229,8 +237,9 @@ export function showNow({
 
   // --- When the TV shows something else ---
 
-  // Says what's on, and what somebody can do about it here. The photo doesn't go by itself afterwards.
-  async function explain(why, control, isMine) {
+  // Says what's on, and what somebody can do about it here. When it's an app or a game, it asks once whether to switch, and
+  // then the photo goes by itself.
+  async function explain(why, control, isMine, mine) {
     let live = null
     if (why === 'notLive' || why === 'off') {
       const askedAt = now()
@@ -247,8 +256,9 @@ export function showNow({
     }
     if (why === 'notLive' && live && !['off', 'otherInput', 'unreachable', 'needsPairing'].includes(on)) {
       const back = awake() && live.state.actions.includes('return')
+      if (back && !mine.until && photo()?.id === mine.photo) return switchFor(mine.photo, control)
       const what = on === 'hafaTV' && live.state.game !== 'on' ? tvRefusedText('notShowing') : tvOnNowText(live)
-      return say(what + NOT_SENT + (back ? '' : ' ' + tvRefusedText('notLive')), back && { action: { label: 'Back to photos', onClick: () => goBack(control) } })
+      return say(what + NOT_SENT + (back ? '' : ' ' + tvRefusedText('notLive')))
     }
     say((tvRefusedText(why) || 'The TV didn’t take it.') + (why.startsWith('photo') ? '' : NOT_SENT), { tone: 'bad' })
   }
@@ -258,8 +268,8 @@ export function showNow({
     say: (text, tone) => { if (!stopped) say(text, { tone: tone === 'error' ? 'bad' : 'info' }) }
   })
 
-  // The same steps and the same question as on Home. It reads the TV only until that's done.
-  function goBack(control) {
+  // The same steps as on Home, with a question that's about this photo too. It reads the TV only until that's done.
+  function switchFor(id, control) {
     if (stopped || help || !may()) return
     const guard = createButtonGuard()
     let started = false
@@ -269,14 +279,15 @@ export function showNow({
       told = text
     }
     const tv = tvNow({
-      path, node, box, api, guard, viewer, awake, closeModal, onAccessLost, mayAsk: may,
+      path, node, box, api, guard, viewer, awake, closeModal, onAccessLost, mayAsk: may, questionTitle: 'Switch the TV and show this photo?',
       openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: 'tv' }),
       onChange: () => queueMicrotask(step) // It opens its question right after it said that something changed.
     })
-    const mine = help = { tv, end() {
+    const mine = help = { id, tv, end() {
       tv.stop()
       guard.stop()
       help = null
+      onChange()
     } }
     tell('Checking the TV…', { stays: true })
     function step() {
@@ -289,9 +300,17 @@ export function showNow({
       }
       if (tv.asks) return tell('')
       const { text, tone } = tv.said ?? {}
-      if (tv.isActing()) return text && tell(text, { stays: true })
+      if (tv.isActing()) {
+        onChange()
+        return text && tell(text, { stays: true })
+      }
       mine.end()
-      tell(text === 'Hafa TV is on.' && photo() ? text + ' Now you can show the photo.' : text ?? '', { tone: tone === 'error' ? 'bad' : 'info' })
+      const item = photo()
+      if (text === 'Hafa TV is on.' && item?.id === id) {
+        say('')
+        return send(item, control, now() + SWITCHING_MS)
+      }
+      tell(text ?? '', { tone: tone === 'error' ? 'bad' : 'info' })
     }
   }
 

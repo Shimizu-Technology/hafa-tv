@@ -368,6 +368,29 @@ test('preview leaves invite untouched; 24-hour expiry, cancellation and reuse ar
   assert.equal((await f.post('/api/join', { secret: last.secret, name: 'Test' }, winner.browser)).data.error, 'already-approved')
 })
 
+test('an old or unknown address opens a page, and everything else keeps its 404', async t => {
+  const f = await fixture(t)
+  const opened = { 'Sec-Fetch-Dest': 'document' }
+  for (const [path, page] of [
+    ['/review', '/check'], ['/settings', '/'], ['/people', '/devices'], ['/nothing/here', '/'], ['//evil.example', '/'],
+    ['/photos/', '/photos'], ['/Albums', '/albums'], ['/photos?from=mail', '/photos'], ['/?x=1', '/'], ['/__proto__', '/']
+  ]) {
+    const reply = await f.http(path, { headers: opened })
+    assert.deepEqual([reply.status, reply.headers.location, reply.text], [302, page, ''], path)
+    assert.match(reply.headers['cache-control'], /no-store/)
+    assert.equal((await f.http(page, { headers: opened })).status, 200, page)
+  }
+  assert.equal((await f.http('/review', { headers: { Accept: 'text/html,application/xhtml+xml' } })).status, 302, 'an older phone doesn’t say what it’s for')
+  for (const [path, options] of [
+    ['/review', {}], ['/gone.js', { headers: { 'Sec-Fetch-Dest': 'script' } }], ['/pic/none', { headers: { 'Sec-Fetch-Dest': 'image' } }],
+    ['/api/nothing', { headers: opened }], ['/api', { headers: opened }], ['/review', { method: 'POST', body: {}, headers: opened }]
+  ]) {
+    const reply = await f.http(path, options)
+    assert.deepEqual([reply.status, reply.data], [404, { error: 'not-found' }], path)
+  }
+  assert.equal((await f.http('/review', { headers: { ...opened, Host: 'elsewhere.example' } })).status, 421)
+})
+
 test('one approval wins when two active owners confirm an invite together', async t => {
   const f = await fixture(t)
   const first = await f.firstOwner()

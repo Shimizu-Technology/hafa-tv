@@ -2,13 +2,13 @@ import { icon, listCard, listRow } from './parts.js'
 import { tvRemote } from './remote.js'
 import { can } from './rights.js'
 import { createButtonGuard } from '/tap-guard.js'
-import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, pauseSheet, pauseValue, tvForPicture, tvNow, tvPauseText } from './tv-now.js'
+import { STAY_IN_MENU, TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, pauseSheet, pauseValue, tvForPicture, tvNow, tvPauseText } from './tv-now.js'
 import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 // Remote: what's on the TV and back to the photos, the keys, and the apps. Everything a thumb needs again and again
 // fits a phone without scrolling.
 export function tvScreen({
-  main, path, viewer, node, box, button, api, sendOnce, awake, enterScreen, openModal, closeModal, tell, onAccessLost
+  main, path, viewer, node, box, button, api, sendOnce, awake, enterScreen, openModal, closeModal, tell, toast, onAccessLost
 }) {
   const guard = createButtonGuard({ main, showWaits: true })
   const heading = node('h1', 'Remote')
@@ -50,15 +50,14 @@ export function tvScreen({
 
   const apps = appButtons({ node, guard, onApp: (app, opener) => void tv.start(app, opener) })
   const noActions = node('p', TV_NO_ACTIONS_TEXT, 'details')
-  const jellyfin = node('p', 'Open Jellyfin with the TV remote.', 'details tv-jellyfin-note')
   const appsPart = node('section', '', 'tv-apps')
   appsPart.setAttribute('aria-label', 'Apps')
-  appsPart.append(noActions, apps.element, jellyfin)
+  appsPart.append(noActions, apps.element)
   noActions.hidden = appsPart.hidden = true
 
   // --- Pause ---
 
-  const stayRow = listRow({ picture: 'tv', title: 'Stay on other things', value: 'Off', onTap: () => stay.open(stayRow, openModal) })
+  const stayRow = listRow({ picture: 'tv', title: STAY_IN_MENU, value: 'Off', onTap: () => stay.open(stayRow, openModal) })
   stayRow.dataset.control = 'open-pause'
   stayRow.classList.toggle('setting-row', true)
   const stayValue = stayRow.querySelector('.list-row-value')
@@ -72,7 +71,7 @@ export function tvScreen({
   const tv = tvNow({
     path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange: render
   })
-  const stay = pauseSheet({ node, box, guard, tv })
+  const stay = pauseSheet({ node, box, guard, tv, closeModal, toast })
 
   // --- The keys, for whoever has the whole TV switch ---
 
@@ -134,7 +133,6 @@ export function tvScreen({
     if (tv.loaded) {
       const none = live && !listed.length && !live.state.actions.includes('return')
       noActions.hidden = !none
-      jellyfin.hidden = Boolean(none)
       hide(appsPart, !none && !tv.everHadActions)
     }
     // When the TV can't show photos at all, such as while it's off, the way back would only be in the way.

@@ -612,6 +612,21 @@ function id(data) {
   return data.id
 }
 
+// Old addresses that people may still have saved, and the page that does their work now.
+const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/tv' }
+const pages = new Set(['/', '/photos', '/check', '/albums', '/tv', '/games', '/devices', '/across', '/join'])
+
+// Somebody who opens an address that isn't there gets a page they can use, and Home when it's none we know.
+// Requests from the page itself and the API keep their 404.
+function pageInstead(req) {
+  if (req.method !== 'GET' || /^\/api(?:[/?]|$)/.test(req.url)) return null
+  const wanted = req.headers['sec-fetch-dest']
+  if (wanted === undefined ? !/\btext\/html\b/.test(req.headers.accept ?? '') : wanted !== 'document') return null
+  const path = req.url.split('?', 1)[0].toLowerCase().replace(/\/+$/, '') || '/'
+  const page = Object.hasOwn(movedPages, path) ? movedPages[path] : pages.has(path) ? path : '/'
+  return page === req.url ? null : page
+}
+
 function mayUse(route, identity) {
   if (route.public === true || route.needs === 'anyone') return true
   const signedIn = identity.state === 'active'
@@ -879,7 +894,14 @@ export function controlHTTP({
     const origin = getOrigin()
     if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
-    const { route, id, query } = matchRoute(req.url)
+    let found
+    try {
+      found = matchRoute(req.url)
+    } catch (error) {
+      if (error instanceof ControlError && error.status === 404) error.goTo = pageInstead(req)
+      throw error
+    }
+    const { route, id, query } = found
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
     const session = sessionCookie(req, place)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
@@ -1162,6 +1184,11 @@ export function controlHTTP({
       await drainCleanup()
       if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError
+      if (known && error.goTo) {
+        response.writeHead(302, { Location: error.goTo })
+        response.end()
+        return
+      }
       if (!known) report('controlRequestFailed')
       const status = known ? error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
