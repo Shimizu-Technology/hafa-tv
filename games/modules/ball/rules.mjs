@@ -323,7 +323,7 @@ export const FULL_STEPS = STEPS // The button down for this long is a full kick.
 const REST_STEPS = 10
 const LATE_STEPS = 12 // A kick that finds no ball waits this long for one,
 export const REACH = 38 // and the ball is near enough with this much room between.
-const LITTLE_REACH = 54
+const LITTLE_REACH = 52
 const SOFTEST = 7.5 // Pixels a step,
 const LITTLE_SOFTEST = 9 // because a small thumb only taps.
 const HARDEST = 18
@@ -334,7 +334,7 @@ const HOLD = 0.22 // With the button down the ball in front stays a little.
 
 const LITTLE_NEAR = 120 // A slow ball this near rolls to a little player.
 const LITTLE_PULL = 0.13
-const LITTLE_AIM = 0.7 // So much of a little player's kick goes to the goal by itself.
+const LITTLE_AIM = 0.6 // So much of a little player's kick goes to the goal by itself.
 
 const STUCK_STEPS = 2.7 * STEPS // In one place for this long with crabs on it, and the ball hops free.
 const STUCK_NEAR = 45
