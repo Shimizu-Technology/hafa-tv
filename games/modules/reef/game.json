@@ -44,6 +44,7 @@
   ],
   "needs": [],
   "kind": "live",
+  "thumb": "none",
   "phone": ["phone.js", "phone.css", "screen.js"],
   "tv": ["screen.js", "screen.css"],
   "server": []
