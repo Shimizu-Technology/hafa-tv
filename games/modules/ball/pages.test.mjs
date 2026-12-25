@@ -30,7 +30,7 @@ test('on real pages: the explaining, a thumb and the button, the score, the end,
   const state = () => room().game.state
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
   const skip = () => go({ type: 'operator-skip', stage: room().stageNumber })
-  const end = goal => go({ type: 'world', stage: room().stageNumber, outcome: { goal, by: -1, left: 0, saves: state().crabs.map(() => 0), lines: state().crabs.map(() => 0) } })
+  const end = goal => go({ type: 'world', stage: room().stageNumber, outcome: { goal, by: -1, left: 0, saves: state().crabs.map(() => 0), lines: state().crabs.map(() => 0), ran: 900, played: state().crabs.map(() => 900), there: state().crabs.map(() => true) } })
   go({ type: 'start-game', tokenHash, game: 'ball', stage: room().stageNumber })
 
   await tv.until(`document.querySelector('.ball-demo')`)
