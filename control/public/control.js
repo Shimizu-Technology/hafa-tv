@@ -623,6 +623,7 @@ const SLOW_BEATS = 12 // Numbers matter less than the picture.
 let pulseTimer
 let beats = 0
 let pulsing = false
+let pulseAgain = false
 
 function tell(more) {
   Object.assign(news, mayKnow(more))
@@ -632,7 +633,11 @@ function tell(more) {
 }
 
 async function pulse(now = false) {
-  if (pulsing || !following || document.visibilityState !== 'visible') return
+  if (!following || document.visibilityState !== 'visible') return
+  if (pulsing) {
+    if (now) pulseAgain = true // Somebody has just come to look. The look on its way may not ask for that.
+    return
+  }
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
@@ -661,7 +666,13 @@ async function pulse(now = false) {
     await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
     await hear('/api/devices', slow && viewer.role === 'owner' && !showing('/devices'), ({ waiting }) => ({ joining: waiting.length }))
-  } finally { pulsing = false }
+  } finally {
+    pulsing = false
+    if (pulseAgain) {
+      pulseAgain = false
+      void pulse(true)
+    }
+  }
 }
 
 function startPulse() {
