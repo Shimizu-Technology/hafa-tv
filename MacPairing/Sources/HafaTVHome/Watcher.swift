@@ -1,4 +1,5 @@
 import Foundation
+import HafaTVOperatorPairing
 import HafaTVPairing
 
 enum Screen: String, Codable {
@@ -144,6 +145,15 @@ struct RecordedHome: Codable, PrivateValue {
         namespace = app.namespace
         message = app.message
         _ = try validated(for: registry)
+    }
+
+    /// The saved apps without a later app that claims this Home's slot. That clash turns off only the
+    /// later app. One with an app in `Apps.json` stays, and `validated` refuses it.
+    func clearing(_ context: FavoriteAppsContext) throws -> (context: FavoriteAppsContext, off: [NativeApp]) {
+        guard binding == context.registry.target.appsBinding, firmware == context.registry.firmware,
+              let id = try? VizioAppIdentifier(appID: appID, namespace: namespace, message: message)
+        else { return (context, []) }
+        return try context.freeing(id.slot)
     }
 
     func validated(for registry: VerifiedNativeAppRegistry) throws -> VizioAppIdentifier {

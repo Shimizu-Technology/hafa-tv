@@ -1,13 +1,16 @@
 // Crab Sumo: everyone is a crab on a round island. Bump the others into the water. The last one on it wins.
 //
 // ready -> play, a live round -> count, the points -> play again or over.
-// wait: too few people for a round, because a phone is locked. The room ends the game after a while.
+// Somebody alone plays against three computer crabs, until a second person comes in. See "Computer crabs" below.
+// wait: nobody's phone is on, so there's nobody to play. The room ends the game after a while.
 // When people are level after the last round there is one extra round between them, once.
 
+import { REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, firstStrength, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
 const COUNT_MS = 3_500
+const NOBODY_MS = 30_000
 const ROUNDS = { three: 3, five: 5, seven: 7 }
 const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
 const WIN = 3
@@ -18,56 +21,68 @@ export const start = ({ seats, options, now }) => ({
   state: withPlayers({
     step: 'ready', round: 0, rounds: ROUNDS[options.rounds], extra: false, island: options.island, slots: {}, crabs: [],
     totals: {}, before: {}, wins: {}, bumps: {}, result: null, moment: null, playedAt: null, dueAt: now + READY_MS,
+    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0),
   }, seats),
 })
 
-// Everyone gets a crab. Whoever is away now, or isn't in the extra round, starts on a float.
-function withPlayers(state, seats, playing = whoPlays(seats)) {
+// Everyone gets a crab. Whoever is away now, or isn't in the extra round, starts on a float. A crab whose id is null is
+// the computer's: there are none in the extra round.
+function withPlayers(state, seats, level = null) {
+  const playing = level ?? whoPlays(seats)
   const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
   for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
   const little = littleOnes(seats)
   const crabs = seats.map(({ id }) => ({ id, slot: slots[id], little: little.includes(id), off: !playing.includes(id) }))
+  const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
+  const rivals = level || playing.length === 0 ? 0 : computerPlayers({ people: playing.length, rivals: state.rivals, free: free.length })
+  for (const slot of free.slice(0, rivals)) crabs.push({ id: null, slot, little: false, off: false })
   return { ...state, slots, crabs }
 }
 
-// While a round is being played, or while waiting for people, there's no deadline.
+const enough = crabs => crabs.filter(({ off }) => !off).length > 1
+
+// While a round is being played there's no deadline.
 export const deadline = state => state.dueAt
 
 export function advance(state, { seats, now, outcome }) {
   if (state.step === 'ready') return play(state, seats, now)
   if (state.step === 'play') return count(state, outcome, now)
+  if (state.step === 'wait') return end(state, seats)
   return next(state, seats, now)
 }
 
 function play(state, seats, now) {
-  const step = whoPlays(seats).length < 2 ? 'wait' : 'play'
-  const round = state.round + (step === 'play' ? 1 : 0)
-  return { state: withPlayers({ ...state, step, round, result: null, playedAt: now, dueAt: null }, seats), window: true }
+  const after = withPlayers({ ...state, result: null, playedAt: now }, seats)
+  return { state: enough(after.crabs)
+    ? { ...after, step: 'play', round: state.round + 1, dueAt: null }
+    : { ...after, step: 'wait', dueAt: now + NOBODY_MS }, window: true }
 }
 
 // Two who share it get 2 each, and more get 1 each.
 const share = people => Math.max(1, Math.round(WIN / people))
 
 function count(state, { last, stayed, bumps }, now) {
-  const result = { last: last.map(i => state.crabs[i].id), stayed, points: {}, bumps: {} }
+  const result = { last, stayed, points: {}, bumps: {} }
   const add = (list, more) => Object.fromEntries([...new Set([...Object.keys(list), ...Object.keys(more)])]
     .map(id => [id, (list[id] ?? 0) + (more[id] ?? 0)]))
   state.crabs.forEach(({ id, off }, i) => {
-    if (state.extra && off) return // The extra round is only between those who are level.
+    if (id === null || (state.extra && off)) return // The extra round is only between those who are level.
     result.bumps[id] = bumps[i]
     result.points[id] = bumps[i] + (last.includes(i) ? share(last.length) : 0)
   })
-  const wins = last.length === 1 ? { [result.last[0]]: 1 } : {}
+  const wins = last.length === 1 && state.crabs[last[0]].id !== null ? { [state.crabs[last[0]].id]: 1 } : {}
   return {
     state: {
       ...state, step: 'count', result, before: state.totals, totals: add(state.totals, result.points),
       wins: add(state.wins, wins), bumps: add(state.bumps, result.bumps), dueAt: now + COUNT_MS,
+      against: nextAgainst(state.against, state.crabs.flatMap(({ id, little, off }, i) => (off ? [] : [{ id, little, score: last.includes(i) ? 1 : 0 }]))),
     },
     points: result.points,
     window: true,
   }
 }
 
+const lastOnes = ({ crabs, result }) => result.last.map(i => crabs[i].id)
 const mostOf = (seats, totals) => Math.max(0, ...seats.map(({ id }) => totals[id] ?? 0))
 
 // Who is in the extra round: those with the most points, when there are two or more of them here.
@@ -82,20 +97,23 @@ function next(state, seats, now) {
   if (state.round < state.rounds) return play(state, seats, now)
   const ids = level(state, seats)
   if (ids.length > 0) return { state: withPlayers({ ...state, step: 'play', extra: true, result: null, playedAt: now, dueAt: null }, seats, ids), window: true }
-  return { state: { ...state, step: 'over', moment: momentOf(state, seats), dueAt: null }, window: true }
+  return end(state, seats)
 }
+
+const end = (state, seats) => ({ state: { ...state, step: 'over', moment: momentOf(state, seats), dueAt: null }, window: true })
 
 // One line that says why the winner won. `before` is how things stood before the last round.
 // `early`: the game was cut short, so nothing about a last or an extra round. Neither when that one was skipped:
 // a round has a `result` only once it was played.
-function momentOf({ totals, before, wins, bumps, extra, result }, seats, early = false) {
+function momentOf(state, seats, early = false) {
+  const { totals, before, wins, bumps, extra, result } = state
   const played = !early && result !== null
   const most = mostOf(seats, totals)
   if (most === 0) return null
   const winners = seats.map(({ id }) => id).filter(id => totals[id] === most)
   if (winners.length > 1) {
     if (early) return { text: 'Level when the game stopped!' }
-    const stayed = extra && played && result.stayed && winners.every(id => result.last.includes(id))
+    const stayed = extra && played && result.stayed && winners.every(id => lastOnes(state).includes(id))
     return { text: stayed ? 'Nobody could bump them off!' : 'They share it!' }
   }
   const [id] = winners
@@ -111,7 +129,7 @@ export const act = () => ({ refuse: 'unknown' })
 // Until the first round starts, whoever comes in can still play in it.
 export function seat(state, { seats, now }) {
   if (state.step === 'ready') return { state: withPlayers(state, seats) }
-  if (state.step === 'wait' && whoPlays(seats).length > 1) return play(state, seats, now)
+  if (state.step === 'wait' && enough(withPlayers(state, seats).crabs)) return play(state, seats, now)
   return { state }
 }
 
@@ -121,8 +139,10 @@ export function skip(state, { seats, now }) {
   return next(state, seats, now)
 }
 
-// `early`: too few people are left. Then it says how things stood, once somebody here has a point.
+// `early`: nobody is left to play. Then it says how things stood, once somebody here has a point.
 export function finished(state, { seats, early }) {
+  const alone = early || state.step === 'over' ? aloneEnding(state.against, seats) : null
+  if (alone) return alone
   if (state.step === 'over') return { moment: state.moment }
   const moment = early ? momentOf(state, seats, true) : null
   return moment && { moment }
@@ -130,12 +150,18 @@ export function finished(state, { seats, early }) {
 
 const pill = state => (state.step === 'ready' ? '' : state.extra ? 'Extra round' : `Round ${Math.max(1, state.round)} of ${state.rounds}`)
 
+function named(crabs) {
+  const rivals = crabs.filter(({ id }) => id === null)
+  return crabs.map(crab => ({ id: crab.id, slot: crab.slot, off: crab.off, ...(crab.id === null ? { name: RIVAL_NAMES[rivals.indexOf(crab)] } : {}) }))
+}
+
 export const tv = (state, { seats }) => ({
   step: state.step,
-  crabs: state.crabs.map(({ id, slot, off }) => ({ id, slot, off })),
+  crabs: named(state.crabs),
   extra: state.extra,
   last: state.result?.last ?? [],
   points: state.result?.points ?? {},
+  against: state.step === 'count' ? roundsAgainst(state.against) : null,
   level: state.step === 'count' && level(state, seats).length > 0,
   pill: pill(state),
 })
@@ -148,7 +174,7 @@ export function phone(state, { player, now }) {
     step: state.step,
     slot: me.slot,
     off: me.off,
-    last: result ? result.last.includes(player.id) : false,
+    last: result ? lastOnes(state).includes(player.id) : false,
     shared: result ? result.last.length > 1 : false,
     bumps: result?.bumps[player.id] ?? 0,
     points: result?.points[player.id] ?? null,
@@ -216,6 +242,7 @@ export const EVENTS = { hop: 0, dash: 1, bump: 2, hit: 3, fall: 4, wave: 5, wet:
 export const STATES = { ready: 1, dash: 2, slide: 4, off: 8, gone: 16, loose: 32 }
 
 const still = () => ({ dx: 0, dy: 0, held: false, charge: 0, dash: 0, rest: 0, wish: 0, slide: 0, touched: 0, sunk: 0 })
+const isRival = ({ id }) => id === null
 
 export function world(state, { random }) {
   if (state.step !== 'play') return null
@@ -242,29 +269,34 @@ export function world(state, { random }) {
       return {
         id, little, off, gone: false, turn,
         x: X + Math.cos(turn) * island * 0.66, y: Y + Math.sin(turn) * island * 0.66,
-        faceX: -Math.cos(turn), faceY: -Math.sin(turn), ...still(), hitBy: null, bumps: 0,
+        faceX: -Math.cos(turn), faceY: -Math.sin(turn), ...still(), hitBy: null, bumps: 0, ...(id === null ? { mind: { next: 0, thumb: HANDS_OFF } } : {}),
       }
     }),
     waves: [], // { by, x, y, dx, dy, left }
     events: [], // [step, event, crab, and for a fall who pushed or -1]
+    strength: state.against.strength,
+    seen: [], // The last frames, for the computer crabs.
   }
   for (const crab of made.crabs) if (crab.off) Object.assign(crab, floatAt(made, crab.turn))
   return made
 }
 
-export function step(world, inputs) {
-  world.step += 1
+export function step(world, inputs, random) {
   const { crabs } = world
+  const picture = crabs.some(isRival) ? seeLate(world.seen, frame(world, world.step)) : null
+  world.step += 1
   const waiting = world.step <= WAIT_STEPS
   const playing = !waiting && world.ended === null
   if (playing) {
     world.left -= 1
+    // Nobody wants to watch the computer play against itself.
+    if (picture && crabs.every(crab => crab.off || isRival(crab))) world.left = Math.min(world.left, TIDE_STEPS)
     const tide = Math.max(0, 1 - world.left / TIDE_STEPS)
     world.radius = world.island - (world.island - SMALLEST) * tide
   }
   crabs.forEach((crab, i) => {
     const before = crab.off
-    const push = steer(crab, inputs[crab.id])
+    const push = steer(crab, isRival(crab) ? think(world, picture, i, random) : inputs[crab.id])
     if (crab.off && !before) world.events.push([world.step, EVENTS.fall, i]) // They left, or locked their phone.
     if (crab.gone) return
     if (waiting) {
@@ -443,6 +475,86 @@ function falls(world) {
   world.ended = world.step
   world.stayed = on.length > 0
   world.last = world.stayed ? on : fallen
+}
+
+// --- Computer crabs ---
+//
+// A computer crab is a thumb and a button like everybody's. It sees the frame the TV had REACT_STEPS ago, and about itself
+// also how full its button is, as a phone shows it. `strength` is how well it plays: how often it looks, how straight it
+// runs, whether it sees the edge and the right moment. Never how fast or how heavy it is, nor who's a person.
+const HANDS_OFF = { x: 0, y: 0, held: false, pressed: false, away: false }
+const DASH_FAR = DASH * DASH_STEPS
+
+const FIRST = firstStrength(false)
+
+function think(world, picture, i, random) {
+  const { step, strength, crabs } = world
+  const { mind, rest } = crabs[i]
+  if (step < mind.next) return { ...mind.thumb, pressed: false }
+  mind.next = step + Math.round(byStrength(strength, 13, 5) + random() * 4)
+  const [[phase, , radius], numbers] = picture
+  const at = n => {
+    const [x, y, , state] = numbers.slice(n * 4)
+    return { n, x: x - X, y: y - Y, out: Math.hypot(x - X, y - Y), state }
+  }
+  const all = crabs.map((_, n) => at(n))
+  const me = all[i]
+  const others = all.filter(({ n, state }) => n !== i && !(state & STATES.off))
+  const before = mind.saw
+  mind.saw = { all, step }
+  // Where it will be when the thumb arrives, for who's good at that.
+  const later = (other, steps) => {
+    const old = before && step - before.step < 20 ? before.all[other.n] : null
+    if (!old || strength === 0) return other
+    const part = Math.min(steps, 14) * strength / (step - before.step)
+    return { ...other, x: other.x + (other.x - old.x) * part, y: other.y + (other.y - old.y) * part }
+  }
+  const go = (x, y, pressed = false) => {
+    const way = Math.atan2(y, x) + (random() - 0.5) * 2 * byStrength(strength, 0.75, 0.1)
+    mind.thumb = { x: Math.cos(way) * 0.9, y: Math.sin(way) * 0.9, held: true, pressed, away: false }
+    return mind.thumb
+  }
+  const chance = (weak, strong) => random() < byStrength(strength, weak, strong)
+  if (phase !== 1 || others.length === 0) return go(-me.x, -me.y, phase === 0 && random() < 0.03)
+  if (me.state & STATES.off) return float(me, others, go, rest === 0 && chance(0.05, 0.3))
+
+  const mine = later(me, REACT_STEPS)
+  const out = Math.hypot(mine.x, mine.y)
+  const far = other => Math.hypot(other.x - mine.x, other.y - mine.y)
+  const near = others.reduce((best, other) => (far(other) < far(best) ? other : best))
+  const inside = far(near) < 120 && near.out < out // Somebody between it and the middle, who can push it out.
+  if (out > radius - byStrength(strength, 22, 48) && chance(0.55, 0.97)) {
+    // Back in, and past whoever is in the way.
+    const side = inside ? Math.sign(mine.x * near.y - mine.y * near.x) || 1 : 0
+    return go(-mine.x + side * mine.y * 0.9, -mine.y - side * mine.x * 0.9)
+  }
+  // A weak one often runs somewhere, for no reason. Below the first strength it soon does little else, so somebody on
+  // a slow line can win too.
+  const lazy = Math.max(0, FIRST - strength)
+  if (random() < 0.45 - strength * 0.7 + lazy * 1.2) return go(random() - 0.5, random() - 0.5, rest === 0 && random() < 0.15)
+  // It stays with one for a while: whoever is close and near the edge.
+  const good = other => far(other) - other.out * byStrength(strength, 0.2, 0.9) + (mind.goal === other.n ? -40 : 0) + random() * 50
+  const goal = later(others.reduce((best, other) => (good(other) < good(best) ? other : best)), REACT_STEPS + READY_STEPS)
+  mind.goal = goal.n
+  const [dx, dy] = [goal.x - mine.x, goal.y - mine.y]
+  const away = Math.hypot(dx, dy) || 1
+  const goalOut = Math.hypot(goal.x, goal.y) || 1
+  const pushesOut = (dx * goal.x + dy * goal.y) / away / goalOut
+  if (rest === 0 && away < 120) {
+    // Past the edge if it misses? Who's good at it only does that when the other one is there to stop it.
+    const lands = Math.hypot(mine.x + dx / away * DASH_FAR, mine.y + dy / away * DASH_FAR)
+    const safe = lands < radius - 6 || (pushesOut > 0.75 && away < 85)
+    if ((pushesOut > 0.35 || !chance(0.6, 1)) && (safe || !chance(0.45, 1)) && chance(0.3, 0.9) && random() > lazy * 2) return go(dx, dy, true)
+  }
+  // Around to the inside of it, so the push goes out.
+  const behind = Math.min(50, away * 0.45)
+  return go(dx - goal.x / goalOut * behind, dy - goal.y / goalOut * behind)
+}
+
+// On a float: to where a wave reaches the crab that's nearest the edge.
+function float(me, others, go, pressed) {
+  const goal = others.reduce((best, other) => (other.out > best.out ? other : best))
+  return go(-goal.x - me.x, -goal.y - me.y, pressed)
 }
 
 // [[what's on: 0 wait, 1 play, 2 the end, and its seconds left, the island's size, 1 when the tide comes in],

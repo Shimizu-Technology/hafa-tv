@@ -42,6 +42,7 @@ enum LaunchReport: String, Sendable, CaseIterable {
 public enum Tile: String, Sendable, CaseIterable {
     case jellyfin = "Jellyfin", youTube = "YouTube", disney = "Disney+", netflix = "Netflix"
     case hulu = "Hulu", spotify = "Spotify", peacock = "Peacock"
+    case paramount = "Paramount+", starz = "Starz"
 }
 
 /// Only fixed text derived from these cases reaches the operator. Child output is never shown.

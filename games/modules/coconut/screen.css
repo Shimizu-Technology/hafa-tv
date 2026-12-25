@@ -232,6 +232,26 @@
   font-weight: 700;
 }
 
+.game-coconut .coconut-tag {
+  font-size: 1.45vw;
+  line-height: 1.4;
+  font-weight: 800;
+  color: #ffd13b;
+}
+
+.game-coconut .coconut-total.coconut-tag {
+  line-height: 3.6vh;
+}
+
+/* Waves won, against the computer. */
+.game-coconut .coconut-rounds {
+  height: 6vh;
+  font-size: 2.8vw;
+  line-height: 6vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
 .game-coconut .coconut-who.is-first .coconut-count {
   color: #ffd13b;
 }

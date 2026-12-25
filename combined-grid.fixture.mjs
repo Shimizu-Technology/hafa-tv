@@ -1,4 +1,4 @@
-// Offline served-grid tests for the combined seven-favorite viewer contract.
+// Offline served-grid tests for the combined nine-favorite viewer contract.
 // Synthetic addresses and app mappings only. All HTTP exchanges stay in memory.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -176,8 +176,8 @@ async function openGrid(f, { action = 'start', transform, cancellation } = {}) {
 
 function navigateTo(screen, index) {
   const presses = Math.min(index, ORDER.length - index)
-  for (let i = 0; i < presses; i++) screen.press(index <= 3 ? 'ArrowRight' : 'ArrowLeft')
-  assert(presses <= 3)
+  for (let i = 0; i < presses; i++) screen.press(index <= ORDER.length / 2 ? 'ArrowRight' : 'ArrowLeft')
+  assert(presses <= 4)
   assert.equal(screen.focused, ORDER[index])
 }
 
