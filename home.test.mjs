@@ -467,6 +467,16 @@ test('New Year is up by date from December 30 to January 2 in Guam, and never on
   ])
 })
 
+test('decoration moves only by transform and opacity, and never by percentages, which an older browser does on the main thread', () => {
+  const frames = [...html.matchAll(/@keyframes (\w+)\{((?:[^{}]*\{[^{}]*\})*)\}/g)]
+  assert.deepEqual(frames.map(([, name]) => name), ['glow', 'fall', 'drift', 'open', 'sink'])
+  for (const [, name, steps] of frames) {
+    const moves = [...steps.matchAll(/\{([^{}]*)\}/g)].flatMap(([, step]) => step.split(';').filter(Boolean))
+    for (const move of moves) assert.match(move, /^(opacity|transform|animation-timing-function):/, name)
+    assert.doesNotMatch(moves.join(), /translate[^)]*%/, name)
+  }
+})
+
 test('there are never more than six fireworks at a time, and usually two or three', () => {
   const drawn = move.newYear()
   assert.doesNotMatch(drawn, /<img|script|url\(|href|undefined|NaN/)
