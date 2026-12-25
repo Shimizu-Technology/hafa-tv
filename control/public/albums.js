@@ -39,7 +39,6 @@ export function albumsScreen({
   let counted = true // Whether the photos say what plays now. After a change that comes with the next list.
   let scroll = Number(readDraft(key + 'scroll')) || 0 // Of all the albums.
   let settle = true // The next time an album is drawn, photos that left it go.
-  let pending = null // { ids, action } on its way
   let wanted = null // What was tapped for the TV and the server hasn't agreed to yet: { mode, albums }
   let sending = false
   let base = 0 // The version of the choice somebody saw when they tapped.
@@ -98,7 +97,7 @@ export function albumsScreen({
     picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
     words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + photoState(photo) }),
     actions(photo) {
-      const waits = pending?.ids.includes(photo.id) ? pending.action : null
+      const waits = many.doing(photo.id)
       const [away, name, text, doing] = photo.state === 'hidden' ? ['restore', 'restore', 'Bring back', 'Bringing back…'] : ['hide', 'hide', 'Hide', 'Hiding…']
       const action = (key, icon, text, onTap, label) => ({ key, icon, text, label, busy: Boolean(waits), onTap })
       return [
@@ -574,19 +573,17 @@ export function albumsScreen({
     if (!grid.isChoosing() && isShown() && !dialog.open && !viewing.isOpen() && !select.hidden && at.album && !at.picking) select.focus({ preventScroll: true })
   }
 
-  function onBusy(text, ids, action) {
-    pending = text === null ? null : { ids, action }
-    if (text) say('') // An earlier Undo can't be tapped until this is done.
+  function onBusy(text) {
     if (library.isChoosing()) pickBar.setWorking(text)
     else if (grid.isChoosing()) bar.setWorking(text)
     else if (text && !dialog.open && !viewing.isOpen()) say(text)
     viewing.update()
   }
 
-  function applied(results, { settle: done = false, albums: filed, undoing } = {}) {
+  function applied(results, { settle: done = false, ids = [], albums: filed, undoing } = {}) {
     list.update(results)
     if (filed) list.updateAlbums(filed)
-    if (done && grid.isChoosing()) grid.stop()
+    if (done && ids.some(id => grid.chosen().includes(id))) grid.stop()
     if (done) settle = true
     if (filed && !filed.removing) {
       if (at.picking && filed.album === at.album) closePicker(true)

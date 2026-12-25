@@ -12354,7 +12354,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     }
     if (!answered.has(number)) {
       const answer = answers.shift()
-      const reply = (typeof answer === 'function' ? answer(path, data) : answer) ?? changes(path, data)
+      const reply = (typeof answer === 'function' ? answer(path, data, changes) : answer) ?? changes(path, data)
       if (reply.error) return reply
       answered.set(number, reply)
     }
@@ -12714,7 +12714,7 @@ test('a question can be closed while its change is on the way, and the page stil
   }
 })
 
-test('an earlier line with Undo is away while photos are selected and while another change runs', async () => {
+test('an earlier line with Undo is away while photos are selected, and still there while another change runs', async () => {
   const f = photoTools(several(4))
   await f.settle()
   const [a, b] = [...f.library.values()]
@@ -12735,7 +12735,182 @@ test('an earlier line with Undo is away while photos are selected and while anot
   let during
   f.answers.push(undefined, () => { during = line() })
   await f.tap(f.ask('Create and add'))
-  assert.deepEqual(during, [])
+  assert.deepEqual(during, ['Photo moved to Recently deleted.', 'Undo'], 'a tap on it waits its turn')
+})
+
+// The next change is answered only when the test calls what this gives, with an error or with nothing.
+function holdNext(f) {
+  const gate = Promise.withResolvers()
+  f.answers.push((path, data, changes) => gate.promise.then(error => error ?? changes(path, data)))
+  return async error => { gate.resolve(error); await f.settle() }
+}
+const sentPhotos = f => f.changes().map(({ path, data }) => [path.split('/').at(-1), ...(data.photos ?? []).map(({ id }) => id)])
+
+test('hiding one photo after the other on a slow connection hides each of them, in turn', async () => {
+  const f = photoTools(several(5))
+  await f.settle()
+  const [e, d, c, b, a] = [...f.library.values()] // As they lie in the library: a first.
+  const release = [holdNext(f), holdNext(f), holdNext(f)]
+  const next = () => f.tap(f.key('viewer-after'))
+  openPhoto(f.screen, a)
+  await f.tap(f.key('change:' + a.id))
+  await next()
+  assert.equal(f.key('change:' + b.id).textContent, 'Hide')
+  await f.tap(f.key('change:' + b.id))
+  assert.equal(f.key('change:' + b.id).textContent, 'Hiding…', 'its button says so at once')
+  await f.tap(f.key('change:' + b.id))
+  await next()
+  await f.tap(f.key('change:' + c.id))
+  assert.deepEqual(sentPhotos(f), [['hide', a.id]], 'one at a time')
+  await release[0]()
+  assert.deepEqual(sentPhotos(f), [['hide', a.id], ['hide', b.id]])
+  assert.equal(f.screen.location.hash, '#photo=' + c.id, 'the photo somebody looks at stays')
+  assert.equal(f.key('change:' + c.id).textContent, 'Hiding…')
+  assert.equal(toastWords(f.screen), 'Photo hidden.')
+  await f.tap(f.screen.button('Undo', f.screen.notice))
+  assert.equal(f.screen.notice.querySelectorAll('button').length, 0, 'it was tapped, so it’s gone')
+  await release[1]()
+  await release[2]()
+  assert.deepEqual(sentPhotos(f), [['hide', a.id], ['hide', b.id], ['hide', c.id], ['restore', a.id]], 'and none of them twice')
+  assert.deepEqual([a, b, c, d, e].map(({ state }) => state), ['shown', 'hidden', 'hidden', 'shown', 'shown'])
+  assert.equal(new Set(f.sentNumbers('/api/photos/many/hide')).size, 3, 'each has its own number')
+  assert.equal(f.screen.location.hash, '#photo=' + a.id, 'the photo that came back is there to see')
+})
+
+test('Undo, turning, deleting and choosing several wait their turn too', async () => {
+  const f = photoTools(several(5))
+  await f.settle()
+  const [e, d, c, b, a] = [...f.library.values()]
+  openPhoto(f.screen, a)
+  await f.tap(f.key('change:' + a.id))
+  const undo = f.screen.button('Undo', f.screen.notice)
+  const release = holdNext(f)
+  await f.tap(f.key('turn:' + b.id))
+  await f.tap(undo)
+  await f.tap(f.key('viewer-after'))
+  openMore(f.screen, c)
+  await f.tap(f.key('menu-delete:' + c.id))
+  await f.tap(f.ask('Delete'))
+  assert.ok(f.screen.button('Deleting…', f.screen.dialog), 'the question says it’s on its way')
+  await f.tap(f.ask('Close'))
+  closePhoto(f.screen)
+  await f.select(d, e)
+  await f.tap(f.key('selected:hide'))
+  assert.equal(f.count(), 'Hiding 2 photos…')
+  assert.deepEqual(sentPhotos(f).map(([what]) => what), ['hide', 'turn'])
+  f.answers.push(undefined, undefined)
+  const releaseLast = holdNext(f)
+  await release()
+  await f.settle()
+  assert.deepEqual(sentPhotos(f).map(([what]) => what), ['hide', 'turn', 'restore', 'delete', 'hide'])
+  assert.equal(f.count(), 'Hiding 2 photos…', 'until its own turn is done')
+  await releaseLast()
+  assert.deepEqual([a, b, c, d, e].map(({ state }) => state), ['shown', 'shown', 'deleted', 'hidden', 'hidden'])
+  assert.equal(b.turned, 1)
+  assert.equal(f.key('select-cancel').parentElement.parentElement.hidden, true, 'choosing is over')
+})
+
+test('a change that fails doesn’t hold up the next, and one photo that was changed twice isn’t somebody else’s', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [c, b, a] = [...f.library.values()]
+  let release = holdNext(f)
+  openPhoto(f.screen, a)
+  await f.tap(f.key('change:' + a.id))
+  await f.tap(f.key('viewer-after'))
+  await f.tap(f.key('turn:' + b.id))
+  assert.equal(f.key('turn:' + b.id).textContent, 'Turning…')
+  await release({ status: 503, error: 'try-again' })
+  assert.deepEqual([a.state, b.turned], ['shown', 1])
+  closePhoto(f.screen)
+  // Hidden, and deleted with another one before that answer is here.
+  release = holdNext(f)
+  openPhoto(f.screen, a)
+  await f.tap(f.key('change:' + a.id))
+  closePhoto(f.screen)
+  await f.select(a, c)
+  await f.tap(f.key('selected:delete'))
+  await f.tap(f.ask('Delete'))
+  await release()
+  await f.settle()
+  assert.deepEqual([a.state, c.state], ['deleted', 'deleted'])
+})
+
+test('choosing goes on when a photo that isn’t chosen was changed', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [c, b, a] = [...f.library.values()]
+  const release = holdNext(f)
+  openPhoto(f.screen, a)
+  await f.tap(f.key('change:' + a.id))
+  closePhoto(f.screen)
+  await f.select(b, c)
+  await release()
+  assert.equal(a.state, 'hidden')
+  assert.equal(f.count(), '2 selected')
+  assert.equal(f.key('select-cancel').parentElement.parentElement.hidden, false)
+})
+
+test('what still waits isn’t sent once the right to change photos is gone', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [, b, a] = [...f.library.values()]
+  const release = holdNext(f)
+  openPhoto(f.screen, a)
+  await f.tap(f.key('change:' + a.id))
+  await f.tap(f.key('viewer-after'))
+  await f.tap(f.key('change:' + b.id))
+  f.screen.setAccess('member', 'uploads')
+  await release()
+  assert.deepEqual(sentPhotos(f), [['hide', a.id]])
+})
+
+test('hiding one photo of an album after the other does each, too', async () => {
+  const [a1, gates] = [albumId(1), []]
+  const photos = [1, 2, 3].map(number => albumPhoto(number, 'shown', { albums: [a1] }))
+  const f = albumsHarness({ albums: [{ id: a1, name: 'Family' }], photos, onRequest(path) {
+    if (path.startsWith('/api/photos/many/') || path.endsWith('/photos') && path.startsWith('/api/albums/')) gates.push(path)
+  } })
+  await setImmediate()
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  const shown = grid(f.screen).children.map(tile => tile.dataset.photo)
+  openPhoto(f.screen, { id: shown[0] })
+  for (const [index, key] of ['change:', 'take-out:'].entries()) {
+    f.screen.buttonByKey(key + shown[index]).fire('click')
+    if (!index) f.screen.buttonByKey('viewer-after').fire('click')
+  }
+  assert.match(f.screen.buttonByKey('take-out:' + shown[1]).textContent, /Taking out…/)
+  for (let i = 0; i < 4; i++) await settled()
+  assert.deepEqual(gates, ['/api/photos/many/hide', '/api/albums/' + a1 + '/photos'])
+})
+
+test('a link to the skipped photos opens the library for somebody who may not see them', async () => {
+  for (const opened of [false, true]) {
+    const f = framePage(opened ? '/photos' : '/photos#skipped', { role: { id: 'kid', name: 'Kid', role: 'member', rights: [], state: 'active' } })
+    await settle()
+    if (opened) {
+      await f.tab('/')
+      f.p.history.pushState(null, '', '/photos#skipped')
+      f.p.event('popstate')
+      await settle()
+    }
+    assert.equal(f.p.location.pathname + f.p.location.hash, '/photos')
+    assert.doesNotMatch(f.p.main.textContent, /No skipped photos/)
+    assert.equal(grid(f.p).children.length, 2)
+  }
+})
+
+test('a photo in the games whose file is missing can still be taken out of them', async () => {
+  const game = { kind: 'place', name: 'Lantern Cove', year: null, version: 1, state: 'resting' }
+  const f = gamesHarness([gamePhoto(1, { fileMissing: true, game }), gamePhoto(2, { fileMissing: true }), gamePhoto(3)])
+  await settled()
+  const p = f.screen
+  openPhoto(p, f.getPhotos()[1])
+  assert.equal(p.buttonByKey('photo-menu:' + f.getPhotos()[1].id), undefined, 'nothing more to do with this one')
+  closePhoto(p)
+  openMore(p, f.getPhotos()[0])
+  assert.match(p.dialog.textContent, /Lantern Cove/)
+  assert.ok(p.button('Take out of games', p.dialog))
 })
 
 test('the button that deletes for good is never where the finger just was, and waits a second', async () => {

@@ -59,7 +59,6 @@ export function photosScreen({
   let settle = true // The next time it's drawn, photos that left the list go.
   let openedAt = Date.now() // "Today" stays what it was while somebody looks at the list.
   let startAt = Number(readDraft(key + 'scroll')) || 0
-  let pending = null // { ids, action } on its way
   let review = null
   let gamesFor = null // { section, id } in the "…" of a photo
   const seen = new Set() // Sent photos that have been in the list.
@@ -416,19 +415,17 @@ export function photosScreen({
     if (!grid.isChoosing() && !dialog.open && !viewing.isOpen() && isVisible(select)) select.focus({ preventScroll: true })
   }
 
-  function onBusy(text, ids, action) {
-    pending = text === null ? null : { ids, action }
-    if (text) say('') // An earlier Undo can't be tapped until this is done.
+  function onBusy(text) {
     if (grid.isChoosing()) bar.setWorking(text)
     else if (text && !dialog.open && !viewing.isOpen()) say(text)
     viewing.update()
   }
 
   const LEAVES = ['hide', 'restore', 'delete', 'undelete', 'remove', 'reconsider']
-  function applied(results, { settle: done = false, albums, action, undoing } = {}) {
+  function applied(results, { settle: done = false, ids = [], albums, action, undoing } = {}) {
     list.update(results)
     if (albums) list.updateAlbums(albums)
-    if (done && grid.isChoosing()) {
+    if (done && ids.some(id => grid.chosen().includes(id))) {
       settle = true
       bar.setWorking(null)
       grid.stop()
@@ -441,22 +438,17 @@ export function photosScreen({
   }
 
   async function moveToCheck(photo) {
-    if (many.isBusy() || pending) return
-    onBusy('', [photo.id], 'reconsider')
     try {
-      const result = await api('/api/photos/' + photo.id + '/reconsider', { version: photo.version })
-      if (stopped || !mayEdit()) return
-      pending = null
-      applied([result], { settle: true, action: 'reconsider' })
+      const done = await many.inTurn({ text: '', photos: [photo], action: 'reconsider' },
+        ([{ id, version }]) => api('/api/photos/' + id + '/reconsider', { version }),
+        result => applied([result], { settle: true, action: 'reconsider' }))
+      if (!done || stopped || !mayEdit()) return
       say('Moved to To check.')
     } catch (error) {
       if (stopped || !mayEdit()) return
       if (error.message === 'access-denied') return void await onAccessLost()
       if (error.current) applied([error.current])
       say(error.status === 409 ? 'This photo has changed.' : problem[error.message] ?? problem['try-again'])
-    } finally {
-      pending = null
-      viewing.update()
     }
     await list.refresh('change')
   }
@@ -473,7 +465,7 @@ export function photosScreen({
     const download = { key: 'download', icon: 'download', text: 'Download', link: () => photoDownload(node, photo) }
     const show = theTV.action(photo)
     if (!mayEdit()) return photo.fileMissing ? [] : [...(show ? [show] : []), download]
-    const waits = pending?.ids.includes(photo.id) ? pending.action : null
+    const waits = many.doing(photo.id)
     const change = (key, icon, text, doing, extra) => ({
       key: 'change', icon, text: waits === key ? doing : text, busy: Boolean(waits), onTap: (current, control) => many.start(key, [current], control), ...extra
     })
@@ -495,7 +487,7 @@ export function photosScreen({
       ...(photo.fileMissing ? [] : [photo.state === 'hidden'
         ? change('restore', 'restore', 'Bring back', 'Bringing back…') : change('hide', 'hide', 'Hide', 'Hiding…')]),
       ...(list.data.albums ? [album] : []),
-      ...(photo.fileMissing ? [remove] : [
+      ...(photo.fileMissing ? [remove, ...(photo.game ? [more] : [])] : [
         { key: 'turn', icon: 'right', text: waits === 'turn' ? 'Turning…' : 'Turn', label: 'Turn right', busy: Boolean(waits), onTap: current => many.turn(current, 'right'), wide: Boolean(show) }, // Then it's in More on a phone.
         more
       ])
@@ -541,7 +533,6 @@ export function photosScreen({
         if (isShown()) dropDialog()
         saveDraft(key + 'filter', null)
         filter = 'all'
-        pending = null
         list.forgetPrivate()
         say('')
         settle = true
@@ -552,9 +543,9 @@ export function photosScreen({
     uploads.render()
   }
 
-  if (location.hash === '#skipped' && mayEdit()) {
+  if (location.hash === '#skipped') {
     history.replaceState(null, '', location.pathname)
-    filter = 'skipped'
+    if (mayEdit()) filter = 'skipped'
   }
   if (filter === 'skipped') openSkipped()
 
@@ -568,7 +559,7 @@ export function photosScreen({
     onShow() {
       if (location.hash === '#skipped') {
         history.replaceState(null, '', location.pathname)
-        filterPhotos('skipped')
+        if (mayEdit()) filterPhotos('skipped')
       }
       settle = true
       render()
