@@ -1,0 +1,47 @@
+{
+  "id": "quick",
+  "title": "Quick Hands",
+  "goal": "Five-second jobs! Look at your phone!",
+  "group": "everyone",
+  "order": 35,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "howTo": [
+    { "picture": "icon.svg", "size": 74, "x": 50, "y": 50, "move": "bob" }
+  ],
+  "options": [
+    {
+      "key": "challenges",
+      "label": "Challenges",
+      "value": "ten",
+      "values": [
+        { "value": "seven", "label": "7" },
+        { "value": "ten", "label": "10" },
+        { "value": "fifteen", "label": "15" }
+      ]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [
+        { "value": "alone", "label": "When alone" },
+        { "value": "friends", "label": "Always" }
+      ]
+    },
+    {
+      "key": "time",
+      "label": "Time",
+      "value": "normal",
+      "values": [
+        { "value": "normal", "label": "Normal" },
+        { "value": "relaxed", "label": "Relaxed" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "turns",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["challenges.mjs"]
+}
