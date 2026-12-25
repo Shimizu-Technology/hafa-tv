@@ -18506,6 +18506,35 @@ test('a tap right after going back to Games counts, and a button that has just c
   assert.equal(f.writes().length, 1)
 })
 
+test('one button may count sooner than the others, and only its second tap waits', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const guard = p.world.createButtonGuard({ main: p.main })
+  const tapped = []
+  let quick = true
+  const make = (name, more) => {
+    const control = p.document.createElement('button')
+    p.main.append(control)
+    return guard.register(control, { key: name, onActivate: () => tapped.push(name), ...more })
+  }
+  const [usual, sooner] = [make('usual'), make('sooner', { stillMs: () => quick ? 250 : 600 })]
+  const both = () => { usual.fire('click'); sooner.fire('click') }
+  p.advance(249)
+  both()
+  assert.deepEqual(tapped, [])
+  p.advance(1)
+  both()
+  assert.deepEqual(tapped, ['sooner'])
+  p.advance(100)
+  sooner.fire('click')
+  assert.deepEqual(tapped, ['sooner'], 'the second tap of a double tap')
+  quick = false
+  p.advance(300)
+  sooner.fire('click')
+  assert.deepEqual(tapped, ['sooner'], 'it does something else now, so it waits as long as the others')
+  guard.stop()
+})
+
 test('somebody who can’t control the TV hears from the server whether the photos are on', async () => {
   const member = { ...tablet, state: 'active', rights: ['uploads'] }
   for (const [showing, badge, title] of [

@@ -4,7 +4,10 @@
 // it's on again. Only the button that was just tapped itself waits then.
 // It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
 // sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
-const BUTTON_STILL_MS = 600
+export const BUTTON_STILL_MS = 600
+// For one button people know and hurry to, that does no harm: only a second tap is ignored. Play on the Games page is one
+// (`stillMs`, asked each time, because the same button may do something else later).
+export const QUICK_STILL_MS = 250
 const FADE_MS = 120
 const WAITING = '.55' // As pale as a button that's off.
 
@@ -117,14 +120,14 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
 
   // Not one that was just tapped: its second tap does nothing anyway. Nor one with an answer of its own to an early tap.
   function showWait(el, rec, now) {
-    const waits = rec.visible && rec.enabled && now - rec.stableSince < BUTTON_STILL_MS && rec.stableSince !== rec.tappedAt
+    const waits = rec.visible && rec.enabled && now - rec.stableSince < rec.stillMs() && rec.stableSince !== rec.tappedAt
     const since = waits && !rec.onEarly && (showWaits || rec.cameUpAt === rec.stableSince || el.closest?.('dialog')) ? rec.stableSince : null
     if (since === rec.shownSince) return
     rec.shownSince = since
     rec.look?.cancel()
     rec.look = null
     if (since === null) return
-    const left = BUTTON_STILL_MS - (now - since)
+    const left = rec.stillMs() - (now - since)
     rec.look = el.animate?.(
       [{ opacity: WAITING }, { opacity: WAITING, offset: left / (left + FADE_MS) }, { opacity: '1' }], { duration: left + FADE_MS })
   }
@@ -178,7 +181,7 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
 
   function isReady(el, now) {
     const rec = records.get(el)
-    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= BUTTON_STILL_MS)
+    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= rec.stillMs())
   }
 
   function startPointerPress(el, event) {
@@ -288,13 +291,14 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
 
   return {
     // `onEarly` answers a tap that came too soon after a change, for a button that changes too often to look pale each time.
-    register(el, { key, getMeaning, onActivate, onEarly, pinned = false, withKeyboard = false }) {
+    register(el, { key, getMeaning, onActivate, onEarly, pinned = false, withKeyboard = false, stillMs = () => BUTTON_STILL_MS }) {
       const now = performance.now()
       const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
       const rec = {
         key: key ?? '',
         pinned,
         withKeyboard,
+        stillMs,
         onEarly,
         getMeaning: meaningFn,
         visible: false,
