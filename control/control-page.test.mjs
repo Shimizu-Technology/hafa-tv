@@ -19205,3 +19205,42 @@ test('photos that are in but not in their album yet go in from the next tab, and
     assert.equal(sendingStrip(next).hidden, true)
   }
 })
+
+test('See them is the main button also when a few couldn’t be sent, and those stay in the list', async () => {
+  const f = photoTools([])
+  const { screen: p } = f
+  await settled()
+  pickFiles(p, ['a', 'b', 'c'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  const send = async (index, status, answer) => {
+    p.uploads[index].respond(status, answer)
+    await settled()
+  }
+  await send(0, 507, { error: 'photo-storage-full' })
+  p.button('Try all again').fire('click')
+  await settled()
+  await send(1, 422, { error: 'damaged-photo' })
+  await send(2, 422, { error: 'damaged-photo' })
+  await send(3, 422, { error: 'damaged-photo' })
+  sendingList(p)
+  assert.equal(p.button('See them').hidden, true, 'none is there')
+  p.button('Done').fire('click')
+
+  pickFiles(p, ['d', 'e', 'f'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  const item = { ...photo(1), added: Date.now(), mine: true, addedBy: 'Test owner' }
+  f.library.set(item.id, item)
+  await send(4, 200, { photo: item })
+  await send(5, 422, { error: 'damaged-photo' })
+  await send(6, 422, { error: 'damaged-photo' })
+  const list = sendingList(p)
+  const shown = list.querySelectorAll('button').filter(control => !control.hidden)
+  assert.equal(shown[0].textContent, 'See them')
+  assert.deepEqual(shown.filter(control => control.className?.includes('primary') || control.classes.has('primary')).map(control => control.textContent), ['See them'])
+  shown[0].fire('click')
+  await settled()
+  assert.equal(p.dialog.open, false)
+  assert.match(photoCountText(p), /, 1 photo from you$/)
+  assert.equal(sendingStrip(p).textContent, '1 of 3 are in · 2 couldn’t be sent')
+  assert.deepEqual(uploadRows(p).map(row => row.dataset.state), ['problem', 'problem', 'done'])
+})

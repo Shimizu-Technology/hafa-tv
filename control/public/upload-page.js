@@ -253,7 +253,9 @@ export function uploadPanel({
   }, 'primary')
   chooseAgain.dataset.singleTap = ''
   const seeButton = button('See them', () => {
-    finishList()
+    const { failed, notFiled } = progress()
+    if (failed || notFiled) closeList(wrapper) // Those are still to deal with.
+    else finishList()
     seeThem()
   }, 'primary')
   const backButton = button('Bring them back', () => {
@@ -279,7 +281,7 @@ export function uploadPanel({
   }
   const doneButton = button('Done', finishList)
   const listActions = node('div', '', 'actions')
-  listActions.append(againButton, continueButton, chooseAgain, seeButton, backButton, albumButton, moreButton, doneButton)
+  listActions.append(seeButton, againButton, continueButton, chooseAgain, backButton, albumButton, moreButton, doneButton)
   const title = node('h2', 'Adding photos')
   title.id = 'dialog-title'
   title.tabIndex = -1
@@ -527,7 +529,8 @@ export function uploadPanel({
     continueButton.hidden = !idle || !entries.some(isQueued) || !againButton.hidden // That one goes on with the rest too.
     chooseAgain.hidden = !idle || !gone || !againButton.hidden || !continueButton.hidden
     const ended = finished && !entries.some(isQueued) && !gone
-    seeButton.hidden = !ended || failed > 0 || !entries.some(row => row.receipt?.photo?.state === 'shown' || row.receipt?.message?.startsWith('Received.'))
+    seeButton.hidden = !ended || !entries.some(row => row.receipt?.photo?.state === 'shown' || row.receipt?.message?.startsWith('Received.'))
+    againButton.classList.toggle('primary', seeButton.hidden) // One main button at a time.
     albumButton.hidden = !ended || !canEdit() || !shownRows().length || entries.some(row => row.album)
     moreButton.hidden = !ended
     backButton.hidden = !ended || !out || !canEdit()
