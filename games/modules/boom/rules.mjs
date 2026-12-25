@@ -293,7 +293,7 @@ export const TILE_TIDE = 3
 
 export const STEPS = 30
 export const WAIT_STEPS = 3 * STEPS
-export const PLAY_STEPS = 90 * STEPS
+export const PLAY_STEPS = 75 * STEPS
 export const TIDE_START_LEFT = 25 * STEPS // Last 25 s: ring by ring, announced 2 s before
 export const TIDE_WARN_STEPS = 2 * STEPS
 export const TIDE_RING_INTERVAL = 6 * STEPS // Rings 0, 1, 2, 3 at 23s, 17s, 11s, 5s left
@@ -308,7 +308,7 @@ export const SPLASH_STEPS = 12
 export const SPLASH_LETHAL_STEPS = 10
 export const GHOST_COOLDOWN = 5 * STEPS // 5 seconds between ghost throws
 export const INVULN_STEPS = 45 // 1.5 seconds shimmer after helmet pop or comeback
-const WISH_STEPS = 6 // Remember a quick button press for 200 ms
+const WISH_STEPS = 8 // Remember a quick button press for 266 ms (helps high-latency phones too)
 
 export const MAX_BOMBS_CAP = 4
 export const MAX_RANGE_CAP = 5
@@ -385,7 +385,7 @@ export function makeBoard(count, random) {
       if (tiles[idx] !== TILE_OPEN || safe.has(idx)) continue
       eligible.push([c, r])
       const inner = c >= 3 && r >= 2
-      if (random() < (inner ? 0.68 : 0.56)) setSym(c, r, TILE_CASTLE)
+      if (random() < (inner ? 0.60 : 0.50)) setSym(c, r, TILE_CASTLE)
     }
   }
   // Guarantee a rich maze even on an extreme seed.
@@ -1134,7 +1134,7 @@ export function think(view, myIndex, strength, mem, random) {
         mem.escFor = null
         mem.escTicks = 0
       }
-      return steerToCell(me.x, me.y, esc.nextCell, jitter * 0.35, random)
+      return steerToCell(me.x, me.y, esc.nextCell, firstTenSec ? 0 : jitter * 0.35, random)
     }
     return { x: 0, y: 0, held: false, pressed: false }
   }
@@ -1143,8 +1143,8 @@ export function think(view, myIndex, strength, mem, random) {
 
   // Lower-strength bots pause briefly when safe, like a casual player taking in the whole TV.
   if (mem.pauseUntil && view.step < mem.pauseUntil) return { x: 0, y: 0, held: false, pressed: false }
-  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.08, 0.004)) {
-    mem.pauseUntil = view.step + Math.round(byStrength(strength, 22, 4))
+  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.11, 0.004)) {
+    mem.pauseUntil = view.step + Math.round(byStrength(strength, 26, 4))
     return { x: 0, y: 0, held: false, pressed: false }
   }
 
@@ -1199,8 +1199,8 @@ export function think(view, myIndex, strength, mem, random) {
     mem.wantDrop = null
   }
 
-  // When safe while our own bomb is still ticking in the first 10 s, wait calmly for it to pop instead of pacing back toward it.
-  if (firstTenSec && danger[myCell] === 0 && myActiveBombs > 0) {
+  // When safe while our own bomb is still ticking (or a fresh milk splash is still clearing) in the first 10 s, wait calmly instead of pacing back into it.
+  if (firstTenSec && danger[myCell] === 0 && (myActiveBombs > 0 || view.splashes.length > 0)) {
     return { x: 0, y: 0, held: false, pressed: false }
   }
 

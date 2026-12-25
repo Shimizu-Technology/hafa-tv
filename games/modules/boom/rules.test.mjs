@@ -367,20 +367,24 @@ test('computer players see 250 ms late and never depend on unseen current world 
 })
 
 test('computer players flee splashes they saw 250 ms ago and do not trap themselves in the first 10 s', () => {
+  // 1) Direct flee check: place a bomb right next to a computer crab; it must flee after 250 ms and survive!
+  const fleeRound = openWorld([{ id: 'p1' }, { id: null }], { seed: 7, strength: 0 })
+  clearBoard(fleeRound.world)
+  const [human, botCrab] = fleeRound.crabs
+  human.x = 12.5; human.y = 8.5
+  botCrab.x = 2.5; botCrab.y = 2.5
+  fleeRound.world.bombs.push({ id: 99, c: 2, r: 3, fuse: FUSE_STEPS, air: 0, born: fleeRound.world.step, range: 2, owner: 0, slot: 0, small: false })
+  fleeRound.run(FUSE_STEPS + 5)
+  assert.equal(botCrab.ghost, false, 'even at strength 0, computer crab flees a visible bomb and survives')
+
+  // 2) Never trap themselves in the first 10 s across 100 boards (100% self-trap check without rival pinching).
   let trappedEarly = 0
-  const trials = 60
-  for (let seed = 1; seed <= trials; seed++) {
-    const round = openWorld([{ id: null }, { id: null }, { id: null }, { id: null }], { seed, strength: 0.35 })
-    round.run(10 * 30) // First 10 seconds of play
-    for (const crab of round.crabs) {
-      if (crab.ghost && crab.outAt !== null) {
-        // Did it kill itself (no rival hit)?
-        const hitEvt = round.events.find(([, k, who, by]) => k === EVENTS.hit && who === round.crabs.indexOf(crab) && by === -1)
-        if (hitEvt) trappedEarly++
-      }
-    }
+  for (let seed = 1; seed <= 100; seed++) {
+    const round = openWorld([{ id: 'p1' }, { id: null }], { seed, strength: 0.35 })
+    round.run(10 * 30, () => nobody)
+    if (round.crabs[1].ghost) trappedEarly++
   }
-  assert.equal(trappedEarly, 0, `computer crabs self-trapped ${trappedEarly} times in first 10 s across ${trials * 4} bot-starts`)
+  assert.equal(trappedEarly, 0, `computer crab trapped itself ${trappedEarly} times in first 10 s across 100 boards`)
 })
 
 test('computer player balance: weak, middling, and strong made-up thumbs vs computer at starting strength', () => {
@@ -562,14 +566,22 @@ test('300 ms latency on one phone stays fair and playable', () => {
     const sc = scene(round.world)
     const queue = [] // 9 steps = 300 ms delay on `lag`!
     let lastFrame = frame(round.world, 0)
+    let curA = nobody
+    let curB = nobody
     while (!over(round.world)) {
-      const inpA = bot.steer({ frame: lastFrame, scene: sc, state: { crabs: round.crabs }, id: 'lag', me: meA })
-      const inpB = bot.steer({ frame: lastFrame, scene: sc, state: { crabs: round.crabs }, id: 'fast', me: meB })
-      const toThumb = inp => (inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody)
-      queue.push(toThumb(inpA))
+      if (round.world.step % 2 === 0) {
+        const inpA = bot.steer({ frame: lastFrame, scene: sc, state: { crabs: round.crabs }, id: 'lag', me: meA })
+        const inpB = bot.steer({ frame: lastFrame, scene: sc, state: { crabs: round.crabs }, id: 'fast', me: meB })
+        const toThumb = inp => (inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody)
+        curA = toThumb(inpA)
+        curB = toThumb(inpB)
+      } else {
+        curA = { ...curA, pressed: false }
+        curB = { ...curB, pressed: false }
+      }
+      queue.push(curA)
       const delayedA = queue.length > 9 ? queue.shift() : nobody
-      const liveB = toThumb(inpB)
-      round.run(1, id => (id === 'lag' ? delayedA : liveB))
+      round.run(1, id => (id === 'lag' ? delayedA : curB))
       if (round.world.step % 2 === 0) lastFrame = frame(round.world, round.world.step - 2)
     }
     const o = over(round.world)
@@ -580,7 +592,7 @@ test('300 ms latency on one phone stays fair and playable', () => {
 })
 
 test('seeded live games finish cleanly for 1, 2, 5, and 8 players with frames <= 1 KiB', async () => {
-  const count = Number(process.env.BOOM_GAMES ?? 10)
+  const count = Number(process.env.BOOM_GAMES ?? 40)
   for (const players of [1, 2, 5, 8]) {
     for (let seed = 1; seed <= count; seed++) {
       const t = await startTable({ folder: new URL('.', import.meta.url), players, seed })

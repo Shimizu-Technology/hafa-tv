@@ -95,26 +95,28 @@
     return canvas
   }
 
-  function drawHelmet(c) {
+  function drawHelmet(c, hasFace) {
     c.save()
+    var cy = hasFace ? 46 : 126
+    var r = hasFace ? 50 : 60
     c.fillStyle = '#8f4e24'
     c.strokeStyle = INK
-    c.lineWidth = 10
+    c.lineWidth = 9
     c.lineJoin = 'round'
     c.beginPath()
-    c.arc(128, 132, 62, Math.PI, 0, false)
-    c.quadraticCurveTo(128, 146, 66, 132)
+    c.arc(128, cy, r, Math.PI, 0, false)
+    c.quadraticCurveTo(128, cy + 12, 128 - r, cy)
     c.closePath()
     c.fill()
     c.stroke()
     c.fillStyle = '#c87d44'
     c.beginPath()
-    c.arc(106, 100, 16, 0, Math.PI * 2)
+    c.arc(110, cy - r * 0.42, r * 0.24, 0, Math.PI * 2)
     c.fill()
-    // Little green sprout on the coconut helmet so it reads from across the room.
+    // Little green sprout on top so the helmet reads from across the room without hiding the animal's face.
     c.fillStyle = '#43c667'
     c.beginPath()
-    c.ellipse(142, 66, 18, 9, -0.45, 0, Math.PI * 2)
+    c.ellipse(142, cy - r - 2, 16, 8, -0.45, 0, Math.PI * 2)
     c.fill()
     c.stroke()
     c.restore()
@@ -134,28 +136,34 @@
     c.drawImage(tinted(parts.shape, inside, slot), 0, 0)
     c.scale(inside / ART, inside / ART)
     c.drawImage(parts.lines, 0, 0, ART, ART)
-    if (face) c.drawImage(face, 66, -2, 124, 124)
-    if (helmet) drawHelmet(c)
+    if (face) c.drawImage(face, 66, 6, 124, 124)
+    if (helmet) drawHelmet(c, Boolean(face))
     return canvas
   }
 
   function makeGhostCrab(parts, slot, size) {
     var canvas = newCanvas(size, size)
     var c = canvas.getContext('2d')
-    var base = makeCrab(parts, slot, null, size, false)
-    c.save()
-    c.globalAlpha = 0.72
-    c.drawImage(base, 0, 0)
-    c.globalCompositeOperation = 'source-atop'
-    c.fillStyle = 'rgba(210,248,255,0.45)'
-    c.fillRect(0, 0, size, size)
-    c.restore()
-    // Soft glowing ghost halo.
-    c.strokeStyle = '#ffffff'
-    c.lineWidth = 3
+    var look = COLOURS[slot % COLOURS.length]
+    // High-contrast floating bubble badge in the crab's own colour so ghosts pop clearly on the lagoon rim.
+    c.fillStyle = 'rgba(255,255,255,0.92)'
+    c.strokeStyle = INK
+    c.lineWidth = Math.max(3, Math.round(size * 0.06))
     c.beginPath()
-    c.arc(size / 2, size * 0.62, size * 0.36, 0, Math.PI * 2)
+    c.arc(size / 2, size * 0.56, size * 0.4, 0, Math.PI * 2)
+    c.fill()
     c.stroke()
+    c.strokeStyle = look.colour
+    c.lineWidth = Math.max(3, Math.round(size * 0.065))
+    c.beginPath()
+    c.arc(size / 2, size * 0.56, size * 0.34, 0, Math.PI * 2)
+    c.stroke()
+    // Cute crab inside the ghost bubble, slightly misty.
+    var base = makeCrab(parts, slot, null, Math.round(size * 0.76), false)
+    c.save()
+    c.globalAlpha = 0.85
+    c.drawImage(base, Math.round(size * 0.12), Math.round(size * 0.14))
+    c.restore()
     return canvas
   }
 
@@ -220,7 +228,7 @@
     standing = null
     view = null
     threwHint = {}
-    throwHintCanvas = wordsOf('Press Drop to throw!', 20, 240, 34, '#ffffff')
+    throwHintCanvas = wordsOf('Tap Drop to throw!', 20, 220, 34, '#ffffff')
     botTagCanvas = wordsOf('Computer', 15, 110, 24, '#9ff3dc')
     art = {}
     var files = ['idle', 'idle-lines', 'dizzy', 'dizzy-lines', 'castle', 'rock', 'coconut', 'splash']
@@ -474,29 +482,27 @@
       round(c, x, y, 108, 104, 14)
       c.fillStyle = COLOURS[view.crabs[i].slot % COLOURS.length].colour
       round(c, x, y + 12, 6, 80, 3)
-      c.drawImage(ghost ? sprites[i].ghost : sprites[i].idle, x + 8, y + 6, 54, 54)
-      c.textAlign = 'center'
-      c.textBaseline = 'middle'
       if (player) {
+        c.drawImage(ghost ? sprites[i].ghost : sprites[i].idle, x + 8, y + 6, 54, 54)
         c.fillStyle = '#ffd13b'
-        c.font = '900 26' + FONT
+        c.font = '900 28' + FONT
         c.fillText(String(player.score), x + 84, y + 34)
       } else {
-        c.fillStyle = '#9ff3dc'
-        c.font = '800 13' + FONT
-        c.fillText('CPU', x + 84, y + 34)
+        c.drawImage(ghost ? sprites[i].ghost : sprites[i].idle, x + 27, y + 5, 54, 54)
       }
+      c.textAlign = 'center'
+      c.textBaseline = 'middle'
       c.fillStyle = '#ffffff'
       c.font = '800 15' + FONT
-      c.fillText(nameOf(i), x + 56, y + 74, 94)
+      c.fillText(nameOf(i), x + 54, y + 73, 94)
       if (ghost) {
         c.fillStyle = '#c2e8ff'
         c.font = '800 12' + FONT
-        c.fillText('Ghost', x + 56, y + 92)
+        c.fillText('Ghost', x + 54, y + 91)
       } else if (isBot(i)) {
         c.fillStyle = '#9ff3dc'
         c.font = '800 12' + FONT
-        c.fillText('Computer', x + 56, y + 92)
+        c.fillText('Computer', x + 54, y + 91)
       }
       c.globalAlpha = 1
     }
@@ -650,6 +656,8 @@
       var pop = t >= 2.2 && t < 2.9
       c.clearRect(0, 0, 860, 290)
       // Phone on left.
+      c.textAlign = 'center'
+      c.textBaseline = 'middle'
       c.fillStyle = '#ffffff'
       round(c, 36, 8, 178, 274, 24)
       c.fillStyle = COLOURS[firstSlot % COLOURS.length].deep
@@ -701,7 +709,9 @@
         c.restore()
       }
       if (pop) {
-        c.fillStyle = '#ffffff'
+        c.textAlign = 'center'
+      c.textBaseline = 'middle'
+      c.fillStyle = '#ffffff'
         round(c, gx + cell * 0.6, gy + 18, cell * 3.8, 48, 22)
         round(c, gx + cell * 2.5 - 24, gy + 8, 48, cell * 2.6, 22)
       }
@@ -858,8 +868,10 @@
       var idx = tags[i]
       var tx = tags[i + 1]
       var ty = tags[i + 2]
-      g.drawImage(names[idx], tx - 85, Math.min(508, ty + 18))
-      if (isBot(idx)) g.drawImage(botTagCanvas, tx - 55, Math.min(516, ty + 40))
+      var above = ty > 400
+      var ny = above ? ty - 58 : ty + 16
+      g.drawImage(names[idx], tx - 85, ny)
+      if (isBot(idx)) g.drawImage(botTagCanvas, tx - 55, above ? ny - 20 : ny + 22)
     }
     drawEffects(now)
     drawGhostHints(to[1], now)
@@ -1123,9 +1135,29 @@
     var img = ghost ? sprites[i].ghost : helmet ? sprites[i].helmet : sprites[i].idle
     g.drawImage(img, x - size / 2, y - size * 0.62 - bob, size, size)
 
-    // Ghost ready to throw: show tiny coconut in its claws!
-    if (ghost && readyThrow && ready(art.coconut)) {
-      g.drawImage(art.coconut, x - 11, y - 34 - bob, 22, 22)
+    // Ghost ready to throw: show inward aim chevron + tiny coconut!
+    if (ghost) {
+      var dirRad = to[at + 2] * Math.PI / 18
+      var ax = x + Math.cos(dirRad) * 26
+      var ay = y + Math.sin(dirRad) * 26 - bob
+      g.save()
+      g.translate(ax, ay)
+      g.rotate(dirRad)
+      g.fillStyle = readyThrow ? '#ffd13b' : 'rgba(255,255,255,0.65)'
+      g.strokeStyle = INK
+      g.lineWidth = 2.5
+      g.beginPath()
+      g.moveTo(9, 0)
+      g.lineTo(-5, -7)
+      g.lineTo(-2, 0)
+      g.lineTo(-5, 7)
+      g.closePath()
+      g.fill()
+      g.stroke()
+      g.restore()
+      if (readyThrow && ready(art.coconut)) {
+        g.drawImage(art.coconut, x - 11, y - 34 - bob, 22, 22)
+      }
     }
 
     if ((clock && clock[0] === 0) || now - playedAt < NAMES_MS) {
@@ -1172,9 +1204,9 @@
     for (var i = 0; i < view.crabs.length; i++) {
       if (isBot(i) || !ghostNow[i] || !ghostedAt[i]) continue
       if (threwHint[view.crabs[i].id || i] || now - ghostedAt[i] > HINT_MS) continue
-      var x = Math.max(130, Math.min(830, crabs[i * FIELDS]))
+      var x = Math.max(240, Math.min(720, crabs[i * FIELDS]))
       var y = crabs[i * FIELDS + 1] < 270 ? crabs[i * FIELDS + 1] + 34 : crabs[i * FIELDS + 1] - 54
-      g.drawImage(throwHintCanvas, x - 120, y)
+      g.drawImage(throwHintCanvas, x - 110, y)
     }
   }
 

@@ -145,7 +145,7 @@ function safeStepToward(tiles, danger, bombSet, startC, startR, goalSet) {
 }
 
 export default {
-  length: [60, 305],
+  length: [50, 260],
   button: '.boom-drop',
   secrets: () => [],
   points: state => (state?.step === 'count' ? state.result?.points ?? {} : null),
@@ -237,8 +237,8 @@ export default {
     const bombSet = new Set()
     for (let b = 0; b < bombs.length; b += 4) bombSet.add(bombs[b])
 
-    // Remember a coconut we just dropped until it shows up in the next frame.
-    if (me.ownDrop && me.turns - me.ownDrop.at <= 6) {
+    // Remember a coconut we just dropped until it shows up in the next frame (even under 300 ms delay).
+    if (me.ownDrop && me.turns - me.ownDrop.at <= 14) {
       for (const [bc, br] of blastCells(me.tiles, me.ownDrop.c, me.ownDrop.r, 5)) danger[cellOf(bc, br)] = 1
       bombSet.add(cellOf(me.ownDrop.c, me.ownDrop.r))
     } else {

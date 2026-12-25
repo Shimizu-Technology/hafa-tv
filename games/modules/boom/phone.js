@@ -120,7 +120,7 @@ function say() {
   const sub = {
     ready: view.little ? 'Coconut helmet saves 1 hit' : 'Drop a coconut, then run!',
     wait: '',
-    play: 'Hit? Glide the rim and throw!',
+    play: 'Hit? Throw from the rim!',
     count: view.hits > 0 ? `${view.hits} ${view.hits === 1 ? 'hit' : 'hits'} this round` : '',
   }[view.step] ?? ''
   if (parts.words.textContent !== words) parts.words.textContent = words

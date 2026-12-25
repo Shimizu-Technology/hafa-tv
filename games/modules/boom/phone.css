@@ -78,8 +78,8 @@
   overflow: hidden;
   border: 0;
   border-radius: 28px;
-  background: #8f4e24;
-  color: #ffffff;
+  background: #d9b478;
+  color: #1a2332;
   font-size: 32px;
   font-weight: 900;
   display: flex;
@@ -131,16 +131,16 @@
   }
 
   .game-boom .boom-words {
-    margin: 10px 0 0 96px;
-    font-size: 20px;
-    line-height: 25px;
+    margin: 6px 0 0 92px;
+    font-size: 18px;
+    line-height: 22px;
     text-align: left;
   }
 
   .game-boom .boom-sub {
-    margin: 2px 0 0 96px;
-    font-size: 14px;
-    line-height: 18px;
+    margin: 2px 0 0 92px;
+    font-size: 13px;
+    line-height: 17px;
     text-align: left;
   }
 
