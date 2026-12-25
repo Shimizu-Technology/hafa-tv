@@ -11,7 +11,7 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import bot, { person } from './bot.test.mjs'
 
 function makePage() {
-  const page = { now: 0, drawn: {}, frames: [], animations: 0, fills: [], canvases: 0 }
+  const page = { now: 0, drawn: {}, frames: [], animations: 0, fills: [], canvases: 0, timeouts: [], clearedTimeouts: new Set() }
   const count = name => { page.drawn[name] = (page.drawn[name] ?? 0) + 1 }
   class Element {
     constructor(tag, className = '', text = '') {
@@ -68,6 +68,8 @@ function makePage() {
     performance: { now: () => page.now },
     requestAnimationFrame: run => page.frames.push(run),
     cancelAnimationFrame: () => { page.frames = [] },
+    setTimeout: (fn, ms) => { const id = page.timeouts.length + 1; page.timeouts.push({ id, fn, ms }); return id },
+    clearTimeout: id => { page.clearedTimeouts.add(id) },
   }
   page.window.window = page.window
   page.root = new Element('div')
@@ -255,5 +257,49 @@ test('TV render budget & accessibility: clock ticks do not redraw ground, fonts 
   panel.frame(f2)
   panel.draw(f2, f2, 0)
   assert.ok((page.drawn.fillRect ?? 0) < 20, `ground was redrawn on clock tick (fillRect=${page.drawn.fillRect})`)
+  // m3: coconut marker draws the crab's pattern (using paintOf/badges), not just a flat colour dot.
+  assert.match(js, /props\.badges/, 'coconuts should stamp patterned per-slot badges')
+  panel.unmount()
+})
+
+test('M3: reduced motion clears short shouts (Drop!, tide warning) after ~1.25 s instead of leaving them on screen', async () => {
+  const table = await startTable({ folder: new URL('.', import.meta.url), players: 2 })
+  table.waitForDeadline()
+  const { page, panel } = await openTV({ reducedMotion: true })
+  panel.update(view(table))
+  panel.scene({ cols: 15, rows: 9, tiles: '0'.repeat(15 * 9), tideRing: -1 })
+  const waitFrame = [[0, 1, -1, -1], [200, 120, 0, 0, 400, 200, 0, 0], [], [], [], [], [], []]
+  const playFrame = [[1, 75, -1, -1], [200, 120, 0, 0, 400, 200, 0, 0], [], [], [], [], [], []]
+  panel.frame(waitFrame); panel.draw(waitFrame, waitFrame, 0)
+  panel.frame(playFrame); panel.draw(playFrame, playFrame, 0)
+  assert.ok(page.root.textContent.includes('Drop!'), 'Drop! shout appears at round start')
+  const shortTimer = page.timeouts.find(t => !page.clearedTimeouts.has(t.id) && t.ms >= 800 && t.ms <= 2000)
+  assert.ok(shortTimer, 'is-short shout must schedule a timer to remove itself under reduced motion')
+  shortTimer.fn()
+  assert.ok(!page.root.textContent.includes('Drop!'), 'Drop! shout disappears after ~1.25 s')
+  panel.unmount()
+})
+
+test('m4: phone does not say Next round! after the last round', async t => {
+  const page = makePage()
+  const { window } = page
+  const { document, performance } = window
+  const before = { window: globalThis.window, document: globalThis.document, performance: globalThis.performance }
+  Object.assign(globalThis, { window, document, performance })
+  t.after(() => Object.assign(globalThis, before))
+  const { default: panel } = await import('./phone.js')
+  const table = await startTable({ folder: new URL('.', import.meta.url), players: 4, options: { rounds: 'three' } })
+  panel.mount(page.root, page.ctx)
+  table.waitForDeadline()
+  for (let r = 0; r < 3; r++) {
+    table.room.dispatch({
+      type: 'world',
+      stage: table.room.getState().stageNumber,
+      outcome: { order: [100, 1_000_000, 500, 300], hits: [0, 2, 1, 0], castles: [0, 2, 1, 0], comebacks: [0, 0, 0, 0] },
+    }, table.room.getState().lastNow)
+    if (r < 2) table.waitForDeadline()
+  }
+  panel.update(view(table, 'p1'))
+  assert.ok(!page.root.textContent.includes('Next round!'), `after last round, phone said: ${page.root.textContent}`)
   panel.unmount()
 })

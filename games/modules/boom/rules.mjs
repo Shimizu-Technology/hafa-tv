@@ -195,12 +195,8 @@ function next(state, seats, now) {
 const mostOf = (seats, totals) => Math.max(0, ...seats.map(({ id }) => totals[id] ?? 0))
 
 function momentOf(state, seats, early = false) {
-  const { totals, before, wins, hits, comebacks, result, botWins = 0, round = 0 } = state
+  const { totals, before, wins, hits, comebacks, result } = state
   const played = !early && result !== null
-  const totalHumanWins = Object.values(wins).reduce((a, b) => a + b, 0)
-  if (!state.against?.alone && botWins > 0 && totalHumanWins === 0 && round > 0) {
-    return { text: botWins >= round && round > 1 ? 'The computer won every round!' : 'The computer won!' }
-  }
   const most = mostOf(seats, totals)
   if (seats.length === 0 || most === 0) return null
   const winners = seats.map(({ id }) => id).filter(id => (totals[id] ?? 0) === most)
@@ -212,6 +208,23 @@ function momentOf(state, seats, early = false) {
   if ((hits[id] ?? 0) > 1) return { text: `Splashed ${hits[id]} crabs with coconut milk!` }
   if ((hits[id] ?? 0) === 1) return { text: 'Splashed a rival and took the win!' }
   return { text: 'Outlasted everyone in the sandcastles!' }
+}
+
+// When 2+ people play with computer players (Always) and computers win all played rounds, crown nobody.
+function computerSweepEnding(state) {
+  const { wins, botWins = 0, round = 0 } = state
+  const totalHumanWins = Object.values(wins).reduce((a, b) => a + b, 0)
+  if (!state.against?.alone && botWins > 0 && totalHumanWins === 0 && round > 0) {
+    return {
+      moment: {
+        title: 'The computer won!',
+        text: botWins >= round && round > 1 ? 'The computer won every round!' : 'The computer took the beach!',
+        ids: [],
+      },
+      standings: [],
+    }
+  }
+  return null
 }
 
 export const act = () => ({ refuse: 'unknown' })
@@ -229,9 +242,11 @@ export function skip(state, { seats, now }) {
 }
 
 export function finished(state, { seats, early }) {
-  if (state.step === 'over') return aloneEnding(state.against, seats) ?? { moment: state.moment }
+  if (state.step === 'over') {
+    return aloneEnding(state.against, seats) ?? computerSweepEnding(state) ?? { moment: state.moment }
+  }
   if (!early) return null
-  return aloneEnding(state.against, seats) ?? (momentOf(state, seats, true) ? { moment: momentOf(state, seats, true) } : null)
+  return aloneEnding(state.against, seats) ?? computerSweepEnding(state) ?? (momentOf(state, seats, true) ? { moment: momentOf(state, seats, true) } : null)
 }
 
 const pill = state => (state.step === 'ready' ? '' : `Round ${Math.max(1, state.round)} of ${state.rounds}`)
@@ -263,6 +278,7 @@ export function phone(state, { player, now }) {
     place: result ? result.places[idx] : null,
     hits: result?.hits[player.id] ?? 0,
     points: result?.points[player.id] ?? null,
+    lastRound: state.round >= state.rounds,
     goMs: state.playedAt === null ? 0 : Math.max(0, state.playedAt + WAIT_STEPS * 1000 / STEPS - now),
     fuseMs: FUSE_STEPS * 1000 / STEPS,
     ghostCooldownMs: GHOST_COOLDOWN * 1000 / STEPS,
@@ -303,6 +319,8 @@ export const SPLASH_STEPS = 12
 export const SPLASH_CONFIRM_STEPS = 8 // ~267 ms (~250 ms) grace window during splash so an in-flight 300 ms thumb arrives and dodges
 export const GHOST_COOLDOWN = 5 * STEPS // 5 seconds between ghost throws
 export const INVULN_STEPS = 45 // 1.5 seconds shimmer after helmet pop or comeback
+export const LITTLE_OWN_FORGIVE = 4 // Little players get 4 own-coconut forgives per round (shown by helmet)
+const LITTLE_OWN_INVULN = 88 // ~2.9 s breathing room after an own-coconut save so rapid tapping lasts >= 30 s median
 export const FORGIVE_STEPS = 8 // ~267 ms (~250 ms) splash & tide lag forgiveness
 const OWN_BOMB_GRACE_STEPS = 24 // 0.8 s grace to reverse past your own freshly dropped coconut (saves 300 ms lag dead-ends)
 const WISH_STEPS = 8 // Remember a quick button press for 266 ms (helps high-latency phones too)
@@ -462,7 +480,7 @@ export function world(state, { random }) {
     const fx = c < COLS / 2 ? 1 : -1
     return {
       idx, id, slot, little, off: false, gone: false, ghost: false, revived: false, small: false,
-      helmet: Boolean(little || duel), invuln: 0, x: c + 0.5, y: r + 0.5, rimPos: nearestRimPos(c + 0.5, r + 0.5),
+      helmet: Boolean(little || duel), ownSafe: little ? LITTLE_OWN_FORGIVE : 0, invuln: 0, x: c + 0.5, y: r + 0.5, rimPos: nearestRimPos(c + 0.5, r + 0.5),
       faceX: fx, faceY: 0, moving: false, wish: 0, ghostRest: 0,
       maxBombs: 1, range: 2, feet: 0, passBombs: [], trail: [[c + 0.5, r + 0.5]], lastThumb: null, thumbs: [],
       outAt: null, hits: 0, castles: 0, comebacks: 0, ai: {},
@@ -614,25 +632,25 @@ export function moveCrab(w, crab, thumb, speed) {
       return true
     }
 
-    // Ahead cell is blocked! Find the nearest open perpendicular junction along the corridor.
-    // The nearest open junction wins unless the thumb leans sideways by >= 35 degrees (~0.574).
+    // Ahead cell is blocked! Find the nearest adjacent open perpendicular junction (never slide 2 squares away).
+    // Pushing straight at a sandcastle while centered stays put so you can drop a coconut next to it.
+    // Otherwise, the nearest open junction wins unless the thumb leans sideways by >= 35 degrees (~0.574).
     const LEAN_35 = 0.574
     const baseLat = axisX ? cy : cx
-    const findJunction = s => {
-      for (let k = 1; k <= 2; k++) {
-        if (solid(0, s * k)) return null
-        if (!solid(dir, s * k)) {
-          return { dir: s, dist: Math.abs((baseLat + s * k + 0.5) - latPos) }
-        }
-      }
-      return null
-    }
+    const aheadC = axisX ? cx + dir : cx
+    const aheadR = axisX ? cy : cy + dir
+    const aheadIsCastle = inBounds(aheadC, aheadR) && w.tiles[cellOf(aheadC, aheadR)] === TILE_CASTLE
+    const findJunction = s => (!solid(0, s) && !solid(dir, s)
+      ? { dir: s, dist: Math.abs((baseLat + s + 0.5) - latPos) }
+      : null)
     const jNeg = findJunction(-1)
     const jPos = findJunction(1)
     let slideDir = 0
     const canSlide = s => !solid(0, s)
 
-    if (Math.abs(latThumb) >= LEAN_35) {
+    if (aheadIsCastle && Math.abs(latThumb) < LEAN_35 && Math.abs(offLat) < 0.30) {
+      slideDir = 0
+    } else if (Math.abs(latThumb) >= LEAN_35) {
       const want = latThumb > 0 ? 1 : -1
       const jWant = want < 0 ? jNeg : jPos
       if (jWant) slideDir = want
@@ -802,17 +820,14 @@ function tryGhostThrow(w, crab, i) {
 function explodeBomb(w, bomb, random) {
   const { arms, cells, castles } = blastArms(w.tiles, bomb.c, bomb.r, bomb.range)
   const splashSet = new Set(cells.map(([sc, sr]) => cellOf(sc, sr)))
-  // Record which crabs were already inside the blast at detonation (both now AND ~233 ms ago).
+  // Record everyone in the blast at burst; anyone still in the blast when the ~267 ms grace ends is hit.
+  // Anyone who steps out during the grace stays forgiven (protecting 150-300 ms phones without letting crabs stand in milk).
   const caught = []
   w.crabs.forEach((crab, i) => {
     if (crab.ghost || crab.gone || crab.invuln > 0) return
-    if (crab.little && bomb.owner === i) return
     const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
     const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
-    const old = crab.trail.length > 0 ? crab.trail[0] : [crab.x, crab.y]
-    const oc = Math.max(0, Math.min(COLS - 1, Math.floor(old[0])))
-    const or = Math.max(0, Math.min(ROWS - 1, Math.floor(old[1])))
-    if (splashSet.has(cellOf(cc, cr)) && splashSet.has(cellOf(oc, or))) caught.push(i)
+    if (splashSet.has(cellOf(cc, cr))) caught.push(i)
   })
   w.splashes.push({
     step: w.step, c: bomb.c, r: bomb.r, arms, owner: bomb.owner, slot: bomb.slot,
@@ -926,9 +941,16 @@ function nudgeInward(w, crab) {
 
 function hitCrab(w, crab, i, by, fromTide = false) {
   if (crab.ghost || crab.gone || crab.invuln > 0) return
-  if (crab.little && !fromTide && by === i) return
+  if (crab.little && !fromTide && by === i && crab.ownSafe > 0) {
+    crab.ownSafe -= 1
+    crab.invuln = LITTLE_OWN_INVULN
+    if (crab.ownSafe === 0) crab.helmet = false
+    w.events.push([w.step, EVENTS.helmet, i, -1])
+    return
+  }
   if (crab.helmet) {
     crab.helmet = false
+    crab.ownSafe = 0
     crab.invuln = INVULN_STEPS
     if (!crab.little) {
       crab.maxBombs = 1 + Math.floor((crab.maxBombs - 1) / 2)
@@ -952,10 +974,11 @@ function updateTide(w) {
   const wantWarn = elapsed < 4 * TIDE_RING_INTERVAL && inRing < TIDE_WARN_STEPS ? ring : -1
   if (wantWarn !== -1 && w.tideWarnRing !== wantWarn) {
     w.tideWarnRing = wantWarn
-    // Wash away sandcastles on the warned ring right away so incoming tide never traps a crab behind castles.
+    // Wash away sandcastles on BOTH the warned ring and the next ring inward so every crab has an open way in!
     for (let row = 0; row < ROWS; row++) {
       for (let col = 0; col < COLS; col++) {
-        if (ringOf(col, row) !== wantWarn) continue
+        const rg = ringOf(col, row)
+        if (rg !== wantWarn && rg !== wantWarn + 1) continue
         const idx = cellOf(col, row)
         if (w.tiles[idx] === TILE_CASTLE) {
           w.tiles[idx] = TILE_OPEN
@@ -1142,18 +1165,21 @@ export function think(view, myIndex, strength, mem, random) {
   if (!me || me.gone || me.off) return { x: 0, y: 0, held: false, pressed: false }
   if (view.step <= WAIT_STEPS) return { x: 0, y: 0, held: false, pressed: false }
 
-  const jitter = byStrength(strength, 0.36, 0.04)
+  // Map strength onto a smooth, wide monotonic curve so ±0.12 round steps feel clear within 3 rounds.
+  // Speed stays constant (full thumb push 0.85, per the computer-player contract); only reaction, awareness, and aim scale.
+  const eff = Math.min(1, Math.max(0, 0.135 + Math.pow(Math.max(0, strength), 2.4) * 0.865))
+  const jitter = byStrength(eff, 0.44, 0.03)
   const firstTenSec = view.step < WAIT_STEPS + 10 * STEPS
-  const moveMag = firstTenSec ? 0.85 : byStrength(strength, 0.44, 0.74)
+  const moveMag = 0.85
 
   // Ghost computer player: glide along the rim to line up with an opponent or castle and throw!
   if (me.ghost) {
-    const cadence = Math.round(byStrength(strength, 38, 8))
+    const cadence = Math.round(byStrength(eff, 42, 7))
     if (mem.ghostTarget === undefined || view.step % cadence === 0) {
       const live = view.crabs.filter((c, i) => i !== myIndex && !c.ghost && !c.gone && !c.off)
       if (live.length > 0) {
         const pick = live[Math.floor(random() * live.length)]
-        const aim = nearestRimPos(pick.x, pick.y) + (random() - 0.5) * byStrength(strength, 5.5, 0.4)
+        const aim = nearestRimPos(pick.x, pick.y) + (random() - 0.5) * byStrength(eff, 6.2, 0.35)
         mem.ghostTarget = ((aim % RIM_PERIM) + RIM_PERIM) % RIM_PERIM
       } else {
         mem.ghostTarget = (me.rimPos + 4) % RIM_PERIM
@@ -1162,7 +1188,7 @@ export function think(view, myIndex, strength, mem, random) {
     let diff = ((mem.ghostTarget - me.rimPos + RIM_PERIM * 1.5) % RIM_PERIM) - RIM_PERIM * 0.5
     const g = rimToGrid(me.rimPos)
     const dir = Math.abs(diff) < 0.45 ? 0 : diff > 0 ? 1 : -1
-    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(strength * strength, 0.008, 0.25)
+    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(eff, 0.004, 0.16)
     return {
       x: dir * g.tx * 0.85,
       y: dir * g.ty * 0.85,
@@ -1200,13 +1226,13 @@ export function think(view, myIndex, strength, mem, random) {
     mem.ownDrop = null
   }
 
-  // Priority 1: Always flee splashes, our own bomb's blast, and imminent bombs we could have seen 250 ms ago!
-  // Lower-strength bots react later to rival bombs after the opening 10 s, giving players a fair chance to box them in.
-  const sharp = strength * strength
-  const ownReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(strength, 48, FUSE_STEPS))
-  const rivalReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(sharp, 12, 70))
+  // Priority 1: Flee splashes, own bombs, and imminent rival bombs seen 250 ms ago.
+  // Smooth continuous scaling across strength 0..1 with no step cliffs.
+  const ownReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 40, FUSE_STEPS))
+  const rivalReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 12, FUSE_STEPS))
   const reactFuse = ownDanger[myCell] ? ownReact : rivalReact
-  if (danger[myCell] > 0 && danger[myCell] <= reactFuse) {
+  const noticeFlee = firstTenSec || random() < (ownDanger[myCell] ? byStrength(eff, 0.60, 1.0) : byStrength(eff, 0.35, 1.0))
+  if (danger[myCell] > 0 && danger[myCell] <= reactFuse && noticeFlee) {
     mem.goal = null
     mem.pauseUntil = 0
     mem.wantDrop = null
@@ -1236,15 +1262,16 @@ export function think(view, myIndex, strength, mem, random) {
   mem.escFor = null
   mem.escTicks = 0
 
-  // Lower-strength bots pause briefly when safe, like a casual player taking in the whole TV.
+  // Short casual pauses at lower strength (kept short so weak bots roam instead of turtling in a safe corner).
   if (mem.pauseUntil && view.step < mem.pauseUntil) return { x: 0, y: 0, held: false, pressed: false }
-  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.24, 0.006)) {
-    mem.pauseUntil = view.step + Math.round(byStrength(strength, 44, 4))
+  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(eff, 0.08, 0.0)) {
+    mem.pauseUntil = view.step + Math.round(byStrength(eff, 16, 0))
     return { x: 0, y: 0, held: false, pressed: false }
   }
 
   // Check if we can safely drop a coconut right here (never drop while already in danger!).
   const myActiveBombs = view.bombs.filter(b => b.owner === myIndex).length + (mem.ownDrop ? 1 : 0)
+  const nearbyBombs = view.bombs.filter(b => Math.abs(b.c - cx) + Math.abs(b.r - cy) <= 4).length
   const canDropHere = danger[myCell] === 0 && myActiveBombs < me.maxBombs && !view.bombs.some(b => b.c === cx && b.r === cy)
 
   if (canDropHere) {
@@ -1265,12 +1292,11 @@ export function think(view, myIndex, strength, mem, random) {
         if (hypo[idx] === 0 || FUSE_STEPS < hypo[idx]) hypo[idx] = FUSE_STEPS
       }
       const esc = bfsEscape(view, cx, cy, danger, myCell, hypo)
-      // First 10 s: never misjudge! After 10 s: weaker bots sometimes misjudge tight drops.
-      const cleanOut = esc.safe && esc.dist <= (firstTenSec ? 3 : 4)
-      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(strength, 0.20, 0.005)
+      const cleanOut = esc.safe && esc.dist <= 3 && (nearbyBombs < 2 || esc.dist <= 1)
+      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(eff, 0.10, 0.0)
       if (cleanOut || misjudge) {
         if (!mem.wantDrop) {
-          const dropChance = hitsRival ? byStrength(sharp, 0.03, 0.65) : byStrength(strength, 0.05, 0.35)
+          const dropChance = hitsRival ? byStrength(eff, 0.06, 0.50) : byStrength(eff, 0.12, 0.26)
           if (random() < dropChance) mem.wantDrop = { cell: myCell, at: view.step }
         }
         if (mem.wantDrop) {
@@ -1300,8 +1326,8 @@ export function think(view, myIndex, strength, mem, random) {
   }
 
   // Priority 2: Move toward powerups, opponents, or sandcastles without stepping into danger (or overshooting into danger!).
-  const avoidFuse = firstTenSec ? FUSE_STEPS : Math.round(byStrength(sharp, 18, FUSE_STEPS))
-  const thinkEvery = Math.round(byStrength(strength, 22, 6))
+  const avoidFuse = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 18, FUSE_STEPS))
+  const thinkEvery = Math.round(byStrength(eff, 26, 5))
   const bombCells = new Set(view.bombs.map(b => cellOf(b.c, b.r)))
   if (!mem.goal || view.step >= mem.rethinkAt || myCell === mem.goal || (danger[mem.goal] > 0 && danger[mem.goal] <= avoidFuse)) {
     mem.rethinkAt = view.step + thinkEvery
@@ -1324,10 +1350,10 @@ export function think(view, myIndex, strength, mem, random) {
       const cr = rowOf(cur)
 
       if (cur !== myCell) {
-        let score = -d * 1.1 + random() * byStrength(strength, 4.5, 0.6)
-        if (pickupMap.has(cur)) score += byStrength(strength, 5, 14)
+        let score = -d * 1.1 + random() * byStrength(eff, 6.0, 0.4)
+        if (pickupMap.has(cur)) score += byStrength(eff, 1, 16)
         // Prefer dry inner cells when tide is active or approaching.
-        if (view.left <= TIDE_START_LEFT + 5 * STEPS) score += ringOf(cc, cr) * 4
+        if (view.left <= TIDE_START_LEFT + 5 * STEPS) score += ringOf(cc, cr) * byStrength(eff, 1.5, 5)
         // Adjacent to a breakable castle?
         for (const [dx, dy] of DIRS) {
           if (inBounds(cc + dx, cr + dy) && view.tiles[cellOf(cc + dx, cr + dy)] === TILE_CASTLE) {
@@ -1338,8 +1364,8 @@ export function think(view, myIndex, strength, mem, random) {
         // Close to a live rival?
         for (const rival of liveRivals) {
           const rd = Math.abs(Math.floor(rival.x) - cc) + Math.abs(Math.floor(rival.y) - cr)
-          if (rd <= me.range + 1) score += byStrength(strength, 2, 8)
-          else score += Math.max(0, 6 - rd) * byStrength(strength, 0.2, 0.8)
+          if (rd <= me.range + 1) score += byStrength(eff, 0, 10)
+          else score += Math.max(0, 6 - rd) * byStrength(eff, 0, 1.0)
         }
         if (score > bestScore) { bestScore = score; bestCell = cur }
       }

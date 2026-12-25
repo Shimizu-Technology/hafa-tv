@@ -202,7 +202,7 @@
   var DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]]
 
   var ctx, still, view, g, ground, clockCanvas, clockKey, art, props, faces, avatars, sprites, made, late, names
-  var stage, cover, coverKey, shoutEl, demo, standing
+  var stage, cover, coverKey, shoutEl, shoutTimer, shoutUntil, demo, standing
   var tiles, tideRing, tideWarnRing, clock, playedAt, activeSplashes, effects, hops, ghostedAt, threwHint, winners, ghostNow, groundKey
   var throwHintCanvas, botTagCanvas
 
@@ -227,6 +227,8 @@
     late = false
     coverKey = null
     shoutEl = null
+    shoutTimer = null
+    shoutUntil = 0
     demo = null
     standing = null
     view = null
@@ -240,6 +242,9 @@
   }
 
   function unmount() {
+    if (shoutTimer && typeof clearTimeout === 'function') clearTimeout(shoutTimer)
+    shoutTimer = null
+    shoutUntil = 0
     closeCover()
   }
 
@@ -301,7 +306,34 @@
     return canvas
   }
 
+  function makeBadgeCanvas(slot) {
+    var canvas = newCanvas(18, 18)
+    var c = canvas.getContext('2d')
+    var look = COLOURS[slot % COLOURS.length]
+    c.save()
+    c.beginPath()
+    c.arc(9, 9, 7, 0, Math.PI * 2)
+    c.clip()
+    c.fillStyle = look.colour
+    c.fillRect(0, 0, 18, 18)
+    c.scale(0.45, 0.45)
+    c.fillStyle = c.strokeStyle = look.mark
+    c.lineWidth = 6
+    SHAPES[look.shape](c)
+    c.restore()
+    c.strokeStyle = INK
+    c.lineWidth = 2
+    c.beginPath()
+    c.arc(9, 9, 7, 0, Math.PI * 2)
+    c.stroke()
+    return canvas
+  }
+
   function makePropCanvases() {
+    if (!props.badges) {
+      props.badges = []
+      for (var s = 0; s < COLOURS.length; s++) props.badges.push(makeBadgeCanvas(s))
+    }
     if (ready(art.rock) && !props.rock) props.rock = stampCanvas(art.rock, CELL_PX - 2)
     if (ready(art.castle) && !props.castle) props.castle = stampCanvas(art.castle, CELL_PX - 2)
     if (ready(art.coconut) && !props.coconut) {
@@ -867,15 +899,25 @@
   }
 
   function shout(text, kind) {
+    if (shoutTimer && typeof clearTimeout === 'function') clearTimeout(shoutTimer)
+    shoutTimer = null
+    shoutUntil = 0
     if (shoutEl) stage.removeChild(shoutEl)
     shoutEl = null
     if (!text) return
     shoutEl = ctx.el('div', 'boom-shout ' + kind, text)
     stage.appendChild(shoutEl)
+    if (kind && kind.indexOf('is-short') !== -1) {
+      shoutUntil = performance.now() + 1250
+      if (typeof setTimeout === 'function') {
+        shoutTimer = setTimeout(function () { shout('') }, 1250)
+      }
+    }
   }
 
   function draw(from, to, mix) {
     var now = performance.now()
+    if (shoutEl && shoutUntil > 0 && now >= shoutUntil) shout('')
     var i
     for (i = 0; i < view.crabs.length; i++) ghostNow[i] = (to[1][i * FIELDS + 3] & FLAG_GHOST) !== 0
     tellTime(from[0])
@@ -1096,14 +1138,18 @@
         g.fillStyle = '#8f4e24'
         dot(g, 0, 0, 14)
       }
-      // Player colour ribbon around coconut so you know whose it is.
-      g.fillStyle = COLOURS[slot % COLOURS.length].colour
-      g.strokeStyle = INK
-      g.lineWidth = 2
-      g.beginPath()
-      g.arc(0, 11, 5.5, 0, Math.PI * 2)
-      g.fill()
-      g.stroke()
+      // Player colour + pattern badge on the coconut so you know whose it is (accessible without colour alone).
+      if (props.badges) {
+        g.drawImage(props.badges[slot % props.badges.length], -9, 2)
+      } else {
+        g.fillStyle = COLOURS[slot % COLOURS.length].colour
+        g.strokeStyle = INK
+        g.lineWidth = 2
+        g.beginPath()
+        g.arc(0, 11, 5.5, 0, Math.PI * 2)
+        g.fill()
+        g.stroke()
+      }
       if (urgent && !still && Math.floor(now / 90) % 2 === 0) {
         g.fillStyle = 'rgba(255,255,255,0.55)'
         dot(g, 0, 0, 14)

@@ -7,7 +7,7 @@ import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import bot, { person } from './bot.test.mjs'
 import {
-  CELLS, CHAIN_STEPS, COLS, EVENTS, FLAGS, FUSE_STEPS, GHOST_COOLDOWN, INVULN_STEPS,
+  CELLS, CHAIN_STEPS, COLS, EVENTS, FLAGS, FUSE_STEPS, GHOST_COOLDOWN, INVULN_STEPS, LITTLE_OWN_FORGIVE,
   MAX_BOMBS_CAP, MAX_FEET_CAP, MAX_RANGE_CAP, PICKUPS, PLAY_STEPS, ROWS, SPAWNS, SPLASH_CONFIRM_STEPS, SPLASH_STEPS,
   THROW_AIR_STEPS, TIDE_RING_INTERVAL, TIDE_START_LEFT, TIDE_WARN_STEPS, TILE_CASTLE, TILE_OPEN,
   TILE_ROCK, TILE_TIDE, WAIT_STEPS, blastArms, cellOf, colOf, frame, inBounds, makeBoard,
@@ -214,6 +214,24 @@ test('sloppy thumb junction capture: nearest open junction wins unless leaning s
   assert.ok(angled.y > 1.2 && Math.floor(angled.x) === 4, `40deg right lean from 3.05 should run on to c=4, got (${angled.x.toFixed(2)}, ${angled.y.toFixed(2)})`)
 })
 
+test('m1: pushing straight at a sandcastle stays put instead of sliding 2 squares sideways', () => {
+  const round = openWorld(3)
+  clearBoard(round.world)
+  const [a, b, c] = round.crabs
+  b.x = 12.5; b.y = 2.5; c.x = 12.5; c.y = 6.5
+  // Crab at (2.5, 2.5) pushing straight right into sandcastle at (3, 2); rocks at (3, 1) and (3, 3), open lane at (3, 4) 2 squares away.
+  round.world.tiles[cellOf(3, 2)] = TILE_CASTLE
+  a.x = 2.5; a.y = 2.5
+  round.run(20, id => (id === 'a' ? go(1, 0) : nobody))
+  assert.ok(Math.abs(a.y - 2.5) < 0.05 && Math.abs(a.x - 2.5) < 0.05, `pushing straight at castle slid to (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
+
+  // Also when an adjacent open lane exists (e.g. castle at (2, 1), rock at (1, 1), open at (4, 1) / (3, 0)): pushing straight down into (2, 1) stays put!
+  round.world.tiles[cellOf(2, 1)] = TILE_CASTLE
+  a.x = 2.5; a.y = 0.5
+  round.run(20, id => (id === 'a' ? go(0, 1) : nobody))
+  assert.ok(Math.abs(a.x - 2.5) < 0.05 && Math.abs(a.y - 0.5) < 0.05, `pushing straight down at castle slid to (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
+})
+
 test('crab walks cleanly off its own newly dropped coconut, then cannot walk back onto it', () => {
   const round = openWorld(2)
   clearBoard(round.world)
@@ -339,7 +357,7 @@ test('ghost glides along rim, throws a small coconut every 5 s, and comes back O
 
 // --- 5. Little player helmet ---
 
-test('Little player own coconuts do not knock them out, and helmet forgives one rival hit', () => {
+test('Little player own coconuts forgive up to helmet limit (helmet pops off on last), next knocks out, and rival hit breaks helmet', () => {
   const round = openWorld([{ little: true }, {}, {}])
   clearBoard(round.world)
   const [a, b, c] = round.crabs
@@ -349,29 +367,40 @@ test('Little player own coconuts do not knock them out, and helmet forgives one 
   a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
   b.x = 8.5; b.y = 4.5
   c.x = 12.5; c.y = 6.5
-  // Own coconut never breaks a Little player's helmet or knocks them out!
+
+  // Own coconuts forgiven up to LITTLE_OWN_FORGIVE (helmet pops off on last); next own coconut knocks out!
+  for (let hit = 1; hit <= LITTLE_OWN_FORGIVE; hit++) {
+    round.run(1, id => (id === 'a' ? press : nobody))
+    round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
+    assert.equal(a.ghost, false, `own coconut #${hit} forgiven for Little player`)
+    assert.equal(a.helmet, hit < LITTLE_OWN_FORGIVE, `helmet should be ${hit < LITTLE_OWN_FORGIVE ? 'on' : 'gone'} after own coconut #${hit}`)
+    round.run(95)
+  }
   round.run(1, id => (id === 'a' ? press : nobody))
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.equal(a.ghost, false, 'own coconut never knocks out a Little player')
-  assert.equal(a.helmet, true, 'own coconut keeps Little helmet intact')
+  assert.equal(a.ghost, true, 'own coconut after helmet is used up knocks Little player out')
 
-  // First RIVAL splash breaks helmet, keeps `a` alive!
-  b.x = 2.5; b.y = 3.5
-  round.run(1, id => (id === 'b' ? press : nobody))
-  b.x = 10.5; b.y = 6.5
-  round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.equal(a.ghost, false, 'first rival hit forgiven by helmet!')
-  assert.equal(a.helmet, false, 'helmet is now gone')
-  assert.ok(a.invuln > 0)
-  assert.ok(round.events.some(([, k, who]) => k === EVENTS.helmet && who === 0))
+  // Fresh round: rival splash breaks helmet in 1 hit, 2nd rival hit knocks out!
+  const r2 = openWorld([{ little: true }, {}, {}])
+  clearBoard(r2.world)
+  const [a2, b2, c2] = r2.crabs
+  a2.x = 2.5; a2.y = 2.5
+  c2.x = 12.5; c2.y = 6.5
+  b2.x = 2.5; b2.y = 3.5
+  r2.run(1, id => (id === 'b' ? press : nobody))
+  b2.x = 10.5; b2.y = 6.5
+  r2.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
+  assert.equal(a2.ghost, false, 'first rival hit forgiven by helmet!')
+  assert.equal(a2.helmet, false, 'helmet is now gone')
+  assert.ok(a2.invuln > 0)
+  assert.ok(r2.events.some(([, k, who]) => k === EVENTS.helmet && who === 0))
 
-  // Second RIVAL splash after invuln turns `a` into a ghost.
-  round.run(INVULN_STEPS + 2)
-  b.x = 2.5; b.y = 3.5
-  round.run(1, id => (id === 'b' ? press : nobody))
-  b.x = 10.5; b.y = 6.5
-  round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.equal(a.ghost, true, 'second rival hit knocks them out')
+  r2.run(INVULN_STEPS + 2)
+  b2.x = 2.5; b2.y = 3.5
+  r2.run(1, id => (id === 'b' ? press : nobody))
+  b2.x = 10.5; b2.y = 6.5
+  r2.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
+  assert.equal(a2.ghost, true, 'second rival hit knocks them out')
 })
 
 test('2-player head-to-head gives both crabs a helmet so the first hit does not end the round early', () => {
@@ -451,6 +480,73 @@ test('last 25 s: tide announces each outer ring 4 s before flooding and washes a
   assert.equal(round.world.tiles[cellOf(0, 0)], TILE_TIDE)
   assert.equal(a.ghost, true, 'crab left on ring 0 was washed off into ghost')
   assert.equal(b.ghost, false)
+})
+
+test('M2: tide warning always leaves an open way inward (including crab at (11,4) with castle at (10,4))', () => {
+  const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]]
+  const hasWayIn = (tiles, sc, sr, floodRing) => {
+    if (ringOf(sc, sr) > floodRing) return true
+    const seen = new Uint8Array(CELLS)
+    const q = [cellOf(sc, sr)]
+    seen[q[0]] = 1
+    for (let h = 0; h < q.length; h++) {
+      const cur = q[h]
+      const cc = colOf(cur), cr = rowOf(cur)
+      if (ringOf(cc, cr) > floodRing && tiles[cur] === TILE_OPEN) return true
+      for (const [dx, dy] of dirs) {
+        const nc = cc + dx, nr = cr + dy
+        if (!inBounds(nc, nr)) continue
+        const idx = cellOf(nc, nr)
+        if (!seen[idx] && tiles[idx] === TILE_OPEN) { seen[idx] = 1; q.push(idx) }
+      }
+    }
+    return false
+  }
+
+  // Exact reported trap: crab at (11,4), sandcastle at (10,4), rocks at (11,3)/(11,5), water behind at (12,4), ring 3 announced!
+  const round = openWorld(3)
+  clearBoard(round.world)
+  const [a, b, c] = round.crabs
+  a.x = 11.5; a.y = 4.5
+  b.x = 7.5; b.y = 4.5
+  c.x = 6.5; c.y = 4.5
+  round.world.tiles[cellOf(10, 4)] = TILE_CASTLE
+  round.world.tideRing = 2
+  for (let r = 0; r < ROWS; r++) for (let col = 0; col < COLS; col++) if (ringOf(col, r) <= 2) round.world.tiles[cellOf(col, r)] = TILE_TIDE
+  round.world.left = TIDE_START_LEFT - 3 * TIDE_RING_INTERVAL + 2
+  round.run(2)
+  assert.equal(round.world.tideWarnRing, 3)
+  assert.equal(round.world.tiles[cellOf(10, 4)], TILE_OPEN, 'inner castle at (10,4) cleared when ring 3 is warned')
+  assert.ok(hasWayIn(round.world.tiles, 11, 4, 3), 'crab at (11,4) must have an open way inward')
+
+  // Search over 60 slow 2-player rounds: 0 shut-in crabs at every tide warning!
+  let shutIn = 0
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = openWorld(2, { seed: seed * 17 })
+    const rand = mulberry32(seed * 31)
+    const meA = person(rand, 'slow'), meB = person(rand, 'slow')
+    const sc = scene(r.world)
+    let lastFrame = frame(r.world, 0), curA = nobody, curB = nobody, prevWarn = -1
+    while (!over(r.world)) {
+      if (r.world.step % 2 === 0) {
+        const toT = inp => inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody
+        curA = toT(bot.steer({ frame: lastFrame, scene: sc, state: { crabs: r.crabs }, id: 'a', me: meA }))
+        curB = toT(bot.steer({ frame: lastFrame, scene: sc, state: { crabs: r.crabs }, id: 'b', me: meB }))
+      } else { curA = { ...curA, pressed: false }; curB = { ...curB, pressed: false } }
+      r.run(1, id => (id === 'a' ? curA : curB))
+      if (r.world.tideWarnRing !== -1 && r.world.tideWarnRing !== prevWarn) {
+        prevWarn = r.world.tideWarnRing
+        for (const crab of r.crabs) {
+          if (crab.ghost || crab.gone) continue
+          const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
+          const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
+          if (ringOf(cc, cr) <= r.world.tideWarnRing && !hasWayIn(r.world.tiles, cc, cr, r.world.tideWarnRing)) shutIn++
+        }
+      }
+      if (r.world.step % 3 !== 1) lastFrame = frame(r.world, r.world.step - 2)
+    }
+  }
+  assert.equal(shutIn, 0, `tide shut in ${shutIn} crabs across 60 slow rounds`)
 })
 
 // --- 7. Computer players: 250 ms late, never read secrets, flee visible splashes, never self-trap in first 10 s ---
@@ -535,6 +631,38 @@ test('computer player balance at 15 Hz phone rate: slow ~30%+, normal ~50%, good
   assert.ok(mid.rate >= 0.40 && mid.rate <= 0.67, `normal player at 15 Hz should win ~50%: ${mid.rate}`)
   assert.ok(strong.rate >= 0.53, `good player at 15 Hz should win ~65%: ${strong.rate}`)
   assert.ok(midAdapt.rate >= 0.36 && midAdapt.rate <= 0.70, `normal adapting should stay around half: ${midAdapt.rate}`)
+})
+
+test('m2: AI strength scale is wide and strictly monotonic from str=0.11 to str=0.85', () => {
+  const atStrength = (strength, rounds = 25) => {
+    let wins = 0
+    for (let seed = 1; seed <= rounds; seed++) {
+      const round = openWorld([{ id: 'p1' }, { id: null }, { id: null }, { id: null }], { seed: seed * 17, strength })
+      const rand = mulberry32(seed * 31)
+      const me = person(rand, 'normal')
+      const sc = scene(round.world)
+      let lastFrame = frame(round.world, 0), cur = nobody
+      while (!over(round.world)) {
+        if (round.world.step % 2 === 0) {
+          const inp = bot.steer({ frame: lastFrame, scene: sc, state: { crabs: round.crabs }, id: 'p1', me })
+          cur = inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody
+        } else cur = { ...cur, pressed: false }
+        round.run(1, () => cur)
+        if (round.world.step % 3 !== 1) lastFrame = frame(round.world, round.world.step - 2)
+      }
+      const o = over(round.world)
+      if (o.order[0] > Math.max(...o.order.slice(1))) wins++
+    }
+    return wins / rounds
+  }
+  const rLow = atStrength(0.11, 25)
+  const rMid = atStrength(0.35, 25)
+  const rHigh = atStrength(0.59, 25)
+  const rMax = atStrength(0.85, 25)
+  console.log(`m2 AI scale (normal 15Hz) -> 0.11: ${(rLow * 100).toFixed(0)}%, 0.35: ${(rMid * 100).toFixed(0)}%, 0.59: ${(rHigh * 100).toFixed(0)}%, 0.85: ${(rMax * 100).toFixed(0)}%`)
+  assert.ok(rLow > rMid, `str=0.11 (${rLow}) should be easier than str=0.35 (${rMid})`)
+  assert.ok(rMid > rHigh, `str=0.35 (${rMid}) should be easier than str=0.59 (${rHigh})`)
+  assert.ok(rLow - rMax >= 0.30, `scale width 0.11..0.85 should be >= 30 pts: ${rLow} vs ${rMax}`)
 })
 
 // --- 8. Frame size budget <= 1 KiB at 8 players and maximum chaos ---
@@ -655,7 +783,7 @@ test('crabs keep room colorSlot after a player leaves, locked phone gets null mi
   t2.unlock('p3')
   assert.equal(t2.phone('p3'), null, 'locked phone returning mid-round gets null so shell shows You are in next')
 
-  // 3) 2+ people with Always computer players: if computers win all 3 rounds, say computer won!
+  // 3) M1: 2+ people with Always computer players: if computers win all 3 rounds, say computer won and crown nobody!
   const t3 = await table({ players: 2, options: { rivals: 'friends', rounds: 'three' } })
   t3.waitForDeadline()
   for (let r = 0; r < 3; r++) {
@@ -663,7 +791,10 @@ test('crabs keep room colorSlot after a player leaves, locked phone gets null mi
     t3.waitForDeadline()
   }
   assert.equal(t3.view().stage, 'results')
+  assert.equal(t3.view().moment.title, 'The computer won!')
   assert.equal(t3.view().moment.text, 'The computer won every round!')
+  assert.deepEqual(t3.view().moment.ids, [])
+  assert.ok(t3.view().standings.every(s => s.place === null), 'nobody crowned 1st when computer swept all rounds')
 })
 
 test('Little player caps computer strength at 0.5 and starts at 0.15', async () => {
@@ -703,26 +834,33 @@ test('ties, skip, away/back, leaver, and early ending all work cleanly', async (
   assert.equal(t.view().stage, 'results')
 })
 
-test('250 ms splash forgiveness: clipping the edge right as a coconut pops is forgiven, staying in it hits', () => {
+test('M4: walking into a marked square just before burst and staying there hits; leaving during grace is forgiven', () => {
   const round = openWorld(3)
   clearBoard(round.world)
   const [a, b, c] = round.crabs
   a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
-  b.x = 12.5; b.y = 2.5
+  b.x = 2.5; b.y = 3.5; b.trail = [[2.5, 3.5]]
   c.x = 12.5; c.y = 6.5
-  // Drop a coconut at (2, 2), run `a` safely out to (3, 3) around the corner, then step barely into (3, 2) on pop tick!
+
+  // 1) Crab `a` walks into (3, 2) just 4 steps (~0.13 s) before the burst and STANDS THERE -> MUST be hit!
   round.run(1, id => (id === 'a' ? press : nobody))
   a.x = 3.5; a.y = 3.5; a.trail = Array.from({ length: 8 }, () => [3.5, 3.5])
-  round.run(FUSE_STEPS - 2)
-  // Step right onto edge of (3, 2) 1 tick before pop (safe ~267 ms ago at (3, 3)) -> forgiven!
-  a.x = 3.5; a.y = 2.9
-  round.run(SPLASH_CONFIRM_STEPS + 3)
-  assert.equal(a.ghost, false, 'brief edge clip when safe ~250 ms ago is forgiven')
-  // Standing in (2, 2) through pop & confirm window hits cleanly.
-  a.x = 2.5; a.y = 2.5; a.trail = Array.from({ length: 9 }, () => [2.5, 2.5])
-  round.run(1, id => (id === 'a' ? press : nobody))
-  round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.equal(a.ghost, true, 'staying in the blast zone hits')
+  b.x = 12.5; b.y = 2.5
+  round.run(FUSE_STEPS - 5)
+  a.x = 3.5; a.y = 2.5 // Steps into marked blast square 4 steps before pop and stays there!
+  round.run(5 + SPLASH_CONFIRM_STEPS + 2)
+  assert.equal(a.ghost, true, 'walking in <=0.26s before burst and standing in the milk must hit')
+
+  // 2) Crab `b` is in the blast at burst, then leaves within the grace window (~267 ms) -> FORGIVEN!
+  b.x = 2.5; b.y = 2.5; b.trail = Array.from({ length: 9 }, () => [2.5, 2.5])
+  round.run(1, id => (id === 'b' ? press : nobody))
+  round.run(FUSE_STEPS - 1)
+  // Still in (3, 2) on burst tick, then steps out to (3, 3) during grace window!
+  b.x = 3.5; b.y = 2.5
+  round.run(1) // Burst!
+  b.x = 3.5; b.y = 3.5 // Left before SPLASH_CONFIRM_STEPS grace ends!
+  round.run(SPLASH_CONFIRM_STEPS + 2)
+  assert.equal(b.ghost, false, 'leaving the blast within the grace window stays forgiven')
 })
 
 test('300 ms latency on one phone stays fair and playable (>= 8 of 20 wins/ties)', () => {

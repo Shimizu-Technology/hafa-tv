@@ -109,7 +109,7 @@ function countHeadline() {
   if (view.place === 2) return 'Second place!'
   if (view.place === 3) return 'Third place!'
   if (view.hits > 0) return `Splashed ${view.hits} ${view.hits === 1 ? 'crab' : 'crabs'}!`
-  return 'Splashed! Next round!'
+  return view.lastRound ? 'Splashed! Final scores next!' : 'Splashed! Next round!'
 }
 
 function say() {
