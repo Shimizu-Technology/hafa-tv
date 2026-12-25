@@ -118,7 +118,7 @@ test('the strength goes on in the next game for the same one alone, and for nobo
   assert.equal(keepAgainst(firstAgainst()), undefined, 'nothing was played, so what is kept stays')
 })
 
-// Reef Run and Quick Hands were tuned with a strength that starts again in every game, and keep nothing yet.
+// Reef Run, Quick Hands and Coconut Boom were tuned with a strength that starts again in every game, and keep nothing yet.
 const KEEPING = ['canoe', 'coconut', 'splash', 'sumo']
 
 test('the strength is kept in the room, and forgotten when somebody else plays', async () => {
