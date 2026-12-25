@@ -142,7 +142,8 @@
   var IN = 4
   var GONE = 5
   var AIR = 8
-  var CUP = 16
+  var CUPS = [16, 22, 29, 37]
+  var CUP = CUPS[0]
   var CRAB = 19
   var TURN = Math.PI * 2
 
@@ -156,8 +157,8 @@
   var CONFETTI_COLOURS = ['#ffd13b', '#ef4b4c', '#3ba3f8', '#ffffff', '#ff9bb3']
 
   var ctx, still, view, g, stage, cover, coverKey, shoutEl, loop
-  var ground, groundOf, cards, cardsKey, crab, robot, faces, avatars, balls, pins, pinKey, made
-  var hole, clock, spins, places, effects, aces, holed, bounced
+  var ground, groundOf, cards, cardsKey, crab, faces, avatars, balls, pins, pinKey, made
+  var hole, clock, spins, places, effects, aces, holed, bounced, animals, digits, digitsKey, rings, ringsKey, putted
 
   function mount(to, tools) {
     ctx = tools
@@ -181,7 +182,9 @@
     loop = null
     view = null
     crab = load('art/crab.svg')
-    robot = load('robot')
+    animals = {}
+    digits = newCanvas(120, 72).getContext('2d')
+    rings = newCanvas(90, 90).getContext('2d')
     clearRound()
   }
 
@@ -216,6 +219,9 @@
     pins = []
     pinKey = null
     bounced = 0
+    digitsKey = null
+    ringsKey = null
+    putted = []
   }
 
   function playerOf(golfer) {
@@ -230,12 +236,27 @@
   }
 
   function faceOf(golfer) {
-    if (golfer.name) return ready(robot)
     var player = playerOf(golfer)
     if (player) avatars[golfer.id] = player.avatar
+    if (golfer.name) avatars[golfer.id] = animalFor(golfer)
     var avatar = avatars[golfer.id]
     if (avatar && !faces[avatar]) faces[avatar] = load(avatar)
     return ready(faces[avatar])
+  }
+
+  // A computer player gets an animal nobody has, and keeps it while that's so.
+  function animalFor(golfer) {
+    var taken = {}
+    var n
+    for (n = 0; n < view.players.length; n++) taken[view.players[n].avatar] = true
+    for (var id in animals) if (id !== golfer.id) taken[animals[id]] = true
+    if (animals[golfer.id] && !taken[animals[golfer.id]]) return animals[golfer.id]
+    for (n = 1; n < 12; n++) if (!taken[animal(n)]) break
+    return (animals[golfer.id] = animal(n))
+  }
+
+  function animal(n) {
+    return 'avatar-' + (n < 10 ? '0' : '') + n
   }
 
   function ballOf(golfer) {
@@ -332,6 +353,8 @@
     if (all.tunnel) {
       mouth(c, all.tunnel.from[0], all.tunnel.from[1])
       mouth(c, all.tunnel.to[0], all.tunnel.to[1])
+      var out = all.tunnel.way * Math.PI / 180 // Which way they come out.
+      each([44, 62], function (far) { chevron(c, all.tunnel.to[0] + Math.cos(out) * far, all.tunnel.to[1] + Math.sin(out) * far, out, 14) })
     }
   }
 
@@ -605,8 +628,8 @@
   // --- The cards along the bottom ---
 
   function drawCards(numbers) {
-    var key = [made, clock[1], clock[1] === 1 ? clock[2] : '']
-    for (var i = 0; i < view.golfers.length; i++) key.push(nameOf(view.golfers[i]), numbers[i * FIELDS + 2] === IN ? 'in' : numbers[i * FIELDS + 2] === GONE ? 'gone' : '', numbers[i * FIELDS + 3])
+    var key = [made]
+    for (var i = 0; i < view.golfers.length; i++) key.push(nameOf(view.golfers[i]), numbers[i * FIELDS + 2] === IN ? 'in' : numbers[i * FIELDS + 2] === GONE ? 'gone' : '', numbers[i * FIELDS + 3], putted[i] ? 'putted' : '')
     key = key.join('|')
     if (key === cardsKey) return
     cardsKey = key
@@ -632,11 +655,15 @@
       var face = faceOf(golfer)
       var middle = x + w / 2 - 4
       c.drawImage(ballOf(golfer), middle - 52, 28, 26, 26)
-      if (face) c.drawImage(face, middle - 36, 17, 42, 42)
+      var size = golfer.name ? 34 : 42
+      if (face) c.drawImage(face, middle - 32 - size / 10, 17, size, size)
       c.fillStyle = state === IN ? '#ffd13b' : '#ffffff'
       c.textAlign = 'center'
-      c.font = '900 36' + FONT
-      c.fillText(String(numbers[i * FIELDS + 3]), middle + 30, 38)
+      var strokes = numbers[i * FIELDS + 3]
+      var free = golfer.free && !putted[i] && strokes === 0 && state !== IN
+      if (free) c.fillStyle = '#ffd13b'
+      c.font = '900 ' + (free ? 17 : strokes > 9 ? 27 : 36) + FONT
+      c.fillText(free ? 'FREE' : String(strokes), middle + (strokes > 9 ? 25 : 30), golfer.name ? 34 : 38)
       if (state === IN) { // A little flag: in the hole.
         c.fillStyle = '#ef4b4c'
         c.beginPath()
@@ -649,23 +676,64 @@
       }
       c.fillStyle = '#ffffff'
       c.font = '800 17' + FONT
-      c.fillText(golfer.name && clock[1] === 0 ? 'Computer' : nameOf(golfer), middle + 4, 70, w - 10)
+      c.fillText(nameOf(golfer), middle + 4, golfer.name ? 60 : 70, w - 10)
+      if (golfer.name) {
+        c.fillStyle = '#ffd13b'
+        c.font = '800 14' + FONT
+        c.fillText('Computer', middle + 4, 76, w - 10)
+      }
       c.globalAlpha = 1
     }
   }
 
   function drawClock() {
     if (clock[1] !== 1) return
-    var hurry = clock[2] <= 10
-    g.font = '900 ' + (hurry ? 50 : 34) + FONT
-    g.textAlign = 'center'
-    g.textBaseline = 'middle'
-    g.lineJoin = 'round'
-    g.lineWidth = 8
-    g.strokeStyle = INK
-    g.strokeText(String(clock[2]), 922, 36)
-    g.fillStyle = hurry ? '#ffd13b' : '#ffffff'
-    g.fillText(String(clock[2]), 922, 36)
+    if (digitsKey !== clock[2]) { // A picture of the number: an old TV is slow at outlined letters.
+      digitsKey = clock[2]
+      var hurry = clock[2] <= 10
+      digits.clearRect(0, 0, 120, 72)
+      digits.font = '900 ' + (hurry ? 50 : 34) + FONT
+      digits.textAlign = 'center'
+      digits.textBaseline = 'middle'
+      digits.lineJoin = 'round'
+      digits.lineWidth = 8
+      digits.strokeStyle = INK
+      digits.strokeText(String(clock[2]), 60, 36)
+      digits.fillStyle = hurry ? '#ffd13b' : '#ffffff'
+      digits.fillText(String(clock[2]), 60, 36)
+    }
+    g.drawImage(digits.canvas, 862, 0)
+  }
+
+  // The bigger holes, each in the colours of those who play to it, until they're in.
+  function drawRings(numbers) {
+    var key = ''
+    each(view.golfers, function (golfer, i) { if (golfer.wide && numbers[i * FIELDS + 2] !== IN && numbers[i * FIELDS + 2] !== GONE) key += i + ',' })
+    if (key !== ringsKey) {
+      ringsKey = key
+      rings.clearRect(0, 0, 90, 90)
+      var who = key.split(',').slice(0, -1)
+      for (var size = CUPS.length - 1; size > 0; size--) {
+        var same = who.filter(function (i) { return view.golfers[i].wide === size })
+        if (!same.length) continue
+        rings.fillStyle = INK
+        dot(rings, 45, 45, CUPS[size] + 4)
+        rings.lineWidth = 6
+        each(same, function (i, n) {
+          rings.strokeStyle = COLOURS[view.golfers[i].slot].colour
+          rings.beginPath()
+          rings.arc(45, 45, CUPS[size], n / same.length * TURN - Math.PI / 2, (n + 1) / same.length * TURN - Math.PI / 2)
+          rings.stroke()
+        })
+      }
+      if (who.length) { // The cup everybody has is still there in the middle.
+        rings.fillStyle = '#ffffff'
+        dot(rings, 45, 45, CUP + 2)
+        rings.fillStyle = INK
+        dot(rings, 45, 45, CUP)
+      }
+    }
+    if (key) g.drawImage(rings.canvas, hole.cup[0] - 45, hole.cup[1] - 45)
   }
 
   // --- Between the holes ---
@@ -856,7 +924,8 @@
     head.appendChild(ctx.el('span', 'golf-par', view.double ? 'Double points' : 'Par ' + view.par))
     cover.appendChild(head)
     var list = view.golfers.slice()
-    list.sort(function (a, b) { return (view.totals[b.id] || 0) - (view.totals[a.id] || 0) })
+    // The computers come after everybody: they have no points.
+    list.sort(function (a, b) { return (a.name ? 1 : 0) - (b.name ? 1 : 0) || (view.totals[b.id] || 0) - (view.totals[a.id] || 0) })
     var table = ctx.el('div', 'golf-table' + (view.many > 5 ? ' is-long' : '') + (list.length > 5 ? ' is-many' : list.length > 2 ? '' : ' is-few'))
     var top = ctx.el('div', 'golf-line is-head')
     top.appendChild(ctx.el('div', 'golf-whom', 'Hole'))
@@ -870,7 +939,9 @@
       who.appendChild(portrait(golfer, 64))
       var words = ctx.el('div', 'golf-words')
       words.appendChild(ctx.el('div', 'golf-name', nameOf(golfer)))
+      var help = view.help[golfer.id]
       if (golfer.name) words.appendChild(ctx.el('div', 'golf-tag', 'Computer'))
+      else if (help) words.appendChild(ctx.el('div', 'golf-tag', 'Next: ' + (help[0] ? 'bigger hole' : '') + (help[0] && help[1] ? ', ' : '') + (help[1] ? 'free putt' : '')))
       who.appendChild(words)
       row.appendChild(who)
       each(view.card[golfer.id], function (strokes, at) {
@@ -881,13 +952,19 @@
       })
       var got = view.last.points[golfer.id]
       row.appendChild(ctx.el('div', 'golf-got', got ? '+' + got : ' '))
-      row.appendChild(ctx.el('div', 'golf-total', String(view.totals[golfer.id] || 0)))
+      row.appendChild(ctx.el('div', 'golf-total', golfer.name ? ' ' : String(view.totals[golfer.id] || 0)))
       table.appendChild(row)
     })
     cover.appendChild(table)
-    var foot = view.nextDouble ? 'Last hole: double points!' : view.versus ? 'Holes won: you ' + view.versus[0] + ', computer ' + view.versus[1] : ' '
+    var foot = view.nextDouble ? 'Last hole: double points!' : view.versus ? tally() : ' '
     cover.appendChild(ctx.el('div', 'golf-foot', foot))
     if (coverKey !== null && cover.className.indexOf('is-same') === -1) ctx.sound('win')
+  }
+
+  // The holes each side has won.
+  function tally() {
+    var me = view.golfers.filter(function (golfer) { return !golfer.name })[0]
+    return (me && nameOf(me) || 'You') + ' ' + view.versus[0] + ' \u00b7 Computer ' + view.versus[1]
   }
 
   // The putt of the game, once more.
@@ -947,7 +1024,7 @@
       g.fillText('Putt of the game', 132, CARDS + 28)
       g.fillStyle = '#ffffff'
       g.font = '800 26' + FONT
-      g.fillText(name + ', hole ' + best.number + (best.ace ? ': in one!' : ''), 132, CARDS + 62, 780)
+      g.fillText((name ? name + ', hole ' : 'Hole ') + best.number + (best.ace ? ': in one!' : ''), 132, CARDS + 62, 780)
       loop = still && ready(face) ? null : requestAnimationFrame(run)
     }
     run(began)
@@ -972,7 +1049,8 @@
       var who = events[i + 1]
       if (kind !== 1 || (events[i + 2] > 3 && now - bounced > 120)) ctx.sound(SOUNDS[kind])
       if (kind === 1) bounced = now
-      if (kind === 5 || kind === 6) holed[who] = now
+      if (kind === 0) putted[who] = true
+      if (kind === 5 || kind === 6) holed[who] = { at: now, from: places[who] || hole.cup }
       if (kind === 6) {
         aces = { who: who, at: now }
         shout('Hole in one!', 'is-ace', nameOf(view.golfers[who]))
@@ -1014,6 +1092,7 @@
     tellTime(from[0])
     drawCards(b)
     g.drawImage(ground.canvas, 0, 0)
+    drawRings(b)
     drawMovers(hole, from[0][0] + (to[0][0] - from[0][0]) * mix)
     placePins(b)
     var near = false
@@ -1037,7 +1116,7 @@
       }
     }
     for (i = 0; i < order.length; i++) if (b[order[i] * FIELDS + 4] >= 0) aimOf(order[i], a, b, mix)
-    each(order, function (who) { drawBall(view.golfers[who], spins[who], places[who][0], places[who][1], b[who * FIELDS + 2] >= AIR ? 1 : 0) })
+    each(order, function (who) { drawBall(view.golfers[who], spins[who], places[who][0], places[who][1], flying(who, a, b, mix)) })
     drawPins(now)
     drawFlag(hole, now, near)
     drawHoled(now)
@@ -1050,6 +1129,13 @@
       aces = null
       if (clock[1] === 1) shout('')
     }
+  }
+
+  // How high a ball is, 0 to 1: up and down again in an arc.
+  function flying(i, a, b, mix) {
+    var before = a[i * FIELDS + 2] >= AIR ? a[i * FIELDS + 5] : 0
+    var after = b[i * FIELDS + 2] >= AIR ? b[i * FIELDS + 5] : 0
+    return (before + (after - before) * mix) / 100
   }
 
   function aimOf(i, a, b, mix) {
@@ -1069,10 +1155,14 @@
   // It gets smaller and is gone.
   function drawHoled(now) {
     for (var i = 0; i < holed.length; i++) {
-      var part = holed[i] ? (now - holed[i]) / 220 : 1
+      var part = holed[i] ? (now - holed[i].at) / 260 : 1
       if (part >= 1) continue
-      var size = BALL * (1 - part)
-      g.drawImage(ballOf(view.golfers[i]), hole.cup[0] - size / 2, hole.cup[1] - size / 2, size, size)
+      // From the edge of its hole to the middle first: some holes are big.
+      var go = Math.min(1, part * 2)
+      var size = BALL * Math.min(1, 2 - part * 2)
+      var x = holed[i].from[0] + (hole.cup[0] - holed[i].from[0]) * go
+      var y = holed[i].from[1] + (hole.cup[1] - holed[i].from[1]) * go
+      g.drawImage(ballOf(view.golfers[i]), x - size / 2, y - size / 2, size, size)
     }
   }
 

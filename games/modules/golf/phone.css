@@ -1,6 +1,7 @@
 .game-golf .golf-pad {
   position: relative;
   flex: 1 1 320px;
+  margin: 0 12px 14px; /* Away from where a phone's own swipes begin. */
   min-height: 250px;
   overflow: hidden;
   border-radius: 28px;
@@ -61,7 +62,8 @@
 }
 
 /* Between the holes the words are under the ball, which phone.js draws at 0.3 of the height. */
-.game-golf:not(.is-play) .golf-words {
+.game-golf:not(.is-play) .golf-words,
+.game-golf.is-in .golf-words {
   position: absolute;
   top: calc(30% + 58px);
   right: 16px;
@@ -71,7 +73,8 @@
   line-height: 40px;
 }
 
-.game-golf:not(.is-play) .golf-points {
+.game-golf:not(.is-play) .golf-points,
+.game-golf.is-in .golf-points {
   position: absolute;
   top: calc(30% + 104px);
   right: 16px;

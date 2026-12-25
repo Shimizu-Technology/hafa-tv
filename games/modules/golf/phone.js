@@ -12,11 +12,14 @@ import './screen.js' // For its pictures only.
 const { COLOURS, makeBall, drawArrow, strengthColour } = window.HafaGolfArt
 const PULL = 130 // Points for a full pull,
 const PULL_SHARE = 0.36 // but never more than this much of the pad: a thumb on a small phone must get there.
+const LEAST_ROOM = 20
+const EDGE = 3 // A finger can't go nearer to the edge of the screen than this.
 const LIFT_MS = 450
 const WATCH_MS = 2_500
 
+let result // [strokes, place], once the ball is in.
 let root, ctx, view, slot, parts, face, ball
-let finger, pull, pulled, putts, liftAt, watching, painting, stops
+let finger, pull, putts, liftAt, watching, painting, stops
 
 const playing = () => view?.step === 'play'
 
@@ -44,6 +47,11 @@ function build() {
 }
 
 const full = () => Math.min(PULL, parts.pad.clientHeight * PULL_SHARE)
+// How far a full pull is from here in the direction (right, down): near an edge only as far as there's room.
+function roomFor(right, down) {
+  const until = (at, size, way) => (way > 0 ? (size - EDGE - at) / way : way < 0 ? (at - EDGE) / -way : Infinity)
+  return Math.max(LEAST_ROOM, Math.min(full(), until(finger.x, innerWidth, right), until(finger.y, innerHeight, down)))
+}
 
 function listen(pad) {
   const on = (target, types, run, options) => {
@@ -59,15 +67,16 @@ function listen(pad) {
     clearTimeout(watching)
     watching = null
     pull = { x: 0, y: 0, power: 0 }
-    pulled = false
     ctx.buzz(10)
+    if (result) wave()
     show()
   })
   on(pad, 'pointermove', ev => {
-    if (finger?.id === ev.pointerId) follow(ev)
+    if (finger?.id === ev.pointerId && !result) follow(ev)
   })
   on(pad, 'pointerup', ev => {
     if (finger?.id !== ev.pointerId) return
+    if (result) return cancel()
     follow(ev)
     letGo()
   })
@@ -82,12 +91,11 @@ function listen(pad) {
 function follow(ev) {
   const [dx, dy] = [ev.clientX - finger.x, ev.clientY - finger.y]
   const far = Math.hypot(dx, dy)
-  const power = Math.min(1, far / full())
+  const power = far === 0 ? 0 : Math.min(1, far / roomFor(dx / far, dy / far))
   const before = pull.power >= view.nothing
   pull = { x: far > 0 ? dx / far * power : 0, y: far > 0 ? dy / far * power : 0, power }
   const real = power >= view.nothing
   if (real) {
-    pulled = true
     clearTimeout(liftAt)
     liftAt = null
   }
@@ -96,19 +104,17 @@ function follow(ev) {
   show()
 }
 
+// Whoever is in waves to the others: their animal jumps at the hole on the TV.
+function wave() {
+  ctx.input.press(true)
+  ctx.input.press(false)
+  if (!ctx.reducedMotion) parts.canvas.animate([{ transform: 'none' }, { transform: 'translateY(-18px)' }, { transform: 'none' }], { duration: 260 })
+}
+
 function letGo() {
   const real = pull.power >= view.nothing
   finger = null
-  if (!real) {
-    const tap = !pulled && !liftAt
-    cancel()
-    // Only a tap: whoever is in already cheers with it. For everybody else it does nothing.
-    if (tap) {
-      ctx.input.press(true)
-      ctx.input.press(false)
-    }
-    return
-  }
+  if (!real) return cancel()
   putts += 1
   ctx.input.press(true)
   ctx.input.press(false)
@@ -167,17 +173,20 @@ function paint() {
   const small = high < 330
   const size = small ? 74 : 96
   const x = wide / 2
-  const y = playing() ? high * 0.5 : high * 0.3
-  if (finger && pull) {
+  const y = playing() && !result ? high * 0.5 : high * 0.3
+  if (finger && pull && !result) {
     // The rubber band, from where the thumb went down.
     const box = pad.getBoundingClientRect()
     const [fx, fy] = [finger.x - box.left, finger.y - box.top]
-    const long = full()
     c.lineCap = 'round'
     c.strokeStyle = 'rgba(255, 255, 255, 0.3)'
     c.lineWidth = 3
     c.beginPath()
-    c.arc(fx, fy, long, 0, Math.PI * 2)
+    for (let i = 0; i <= 48; i++) {
+      const [right, down] = [Math.cos(i / 24 * Math.PI), Math.sin(i / 24 * Math.PI)]
+      const long = roomFor(right, down)
+      c.lineTo(fx + right * long, fy + down * long)
+    }
     c.stroke()
     c.fillStyle = 'rgba(255, 255, 255, 0.75)'
     c.beginPath()
@@ -188,15 +197,17 @@ function paint() {
       c.lineWidth = 7
       c.beginPath()
       c.moveTo(fx, fy)
+      const long = roomFor(pull.x / pull.power, pull.y / pull.power)
       c.lineTo(fx + pull.x * long, fy + pull.y * long)
       c.stroke()
       drawArrow(c, x, y, Math.atan2(-pull.y, -pull.x), pull.power, strengthColour(pull.power), Math.min(2.6, Math.min(wide, high) * 0.46 / 153))
     }
   }
   c.drawImage(ball, x - size / 2, y - size / 2, size, size)
-  if (face?.complete && face.naturalWidth > 0 && !(finger && pull.power >= view.nothing)) c.drawImage(face, x + size * 0.28, y - size * 0.86, size * 0.72, size * 0.72)
+  if (face?.complete && face.naturalWidth > 0 && !(finger && pull?.power >= view.nothing)) c.drawImage(face, x + size * 0.28, y - size * 0.86, size * 0.72, size * 0.72)
 }
 
+const PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
 const strokes = n => (n === 1 ? 'Hole in one!' : `In ${n} strokes!`)
 
 function say() {
@@ -204,20 +215,24 @@ function say() {
   const words = {
     ready: 'This is your ball!',
     wait: 'Waiting for the others',
-    play: finger ? (real ? 'Let go!' : 'Pull back!') : watching ? 'Look at the TV!' : 'Pull back, let go!',
+    play: result ? `In! ${result[0]} ${result[0] === 1 ? 'stroke' : 'strokes'}` : finger ? (real ? 'Let go!' : 'Pull back!') : watching ? 'Look at the TV!' : 'Pull back, let go!',
     count: view.points === null ? 'Look at the TV!' : view.holed ? strokes(view.strokes) : 'Not in this time!',
   }[view.step] ?? 'Look at the TV!'
   if (parts.words.textContent !== words) parts.words.textContent = words
-  // The phone never hears where the ball is: that's on the TV.
-  const cheer = playing() && putts > 0 && !finger ? 'In the hole? Tap to cheer!' : ''
-  if (parts.cheer.textContent !== cheer) parts.cheer.textContent = cheer
+  const help = [view.wide && 'a bigger hole', view.free && 'a free putt'].filter(Boolean).join(' and ')
+  const more = !playing() ? '' : result ? 'Tap to wave!' : help && putts === 0 && !finger ? `You get ${help}!` : ''
+  if (parts.cheer.textContent !== more) parts.cheer.textContent = more
+  const counted = view.step === 'count' && view.points > 0
+  const points = playing() && result ? PLACES[result[1] - 1] ?? '' : counted ? `+${view.points} points${view.first ? ', first in!' : ''}` : ''
+  if (parts.points.textContent !== points) parts.points.textContent = points
+  root.classList.toggle('is-in', playing() && Boolean(result))
 }
 
 export default {
   mount(to, tools) {
     root = to
     ctx = tools
-    view = parts = face = finger = pull = liftAt = watching = painting = null
+    result = view = parts = face = finger = pull = liftAt = watching = painting = null
     stops = []
   },
   update(next) {
@@ -232,16 +247,27 @@ export default {
       build()
     }
     if (before?.stageNumber !== view.stageNumber) {
+      // The thumb lets go with the hole: what it still pulls is nothing on the next one.
       clearTimeout(watching)
-      watching = finger = pull = null
+      clearTimeout(liftAt)
+      watching = liftAt = result = null
       putts = 0
+      cancel()
     }
     root.classList.remove('is-ready', 'is-wait', 'is-play', 'is-count', 'is-best', 'is-over')
     root.classList.add(`is-${view.step}`)
     parts.top.textContent = view.step === 'play' ? `${view.name} · ${view.double ? 'double points' : `par ${view.par}`}` : ''
-    const counted = view.step === 'count' && view.points > 0
-    parts.points.textContent = counted ? `+${view.points} points${view.first ? ', first in!' : ''}` : ''
-    if (counted && before?.step === 'play') ctx.buzz(view.strokes === 1 ? 60 : 30)
+    if (view.step === 'count' && view.points > 0 && before?.step === 'play') ctx.buzz(view.strokes === 1 ? 60 : 30)
+    show()
+  },
+  // From note() in rules.mjs: how many strokes, and the place so far. It changes when somebody better comes in.
+  note(numbers) {
+    const fresh = numbers && !result
+    result = numbers
+    if (fresh) {
+      cancel()
+      ctx.buzz(result[0] === 1 ? 60 : 30)
+    }
     show()
   },
   unmount() {

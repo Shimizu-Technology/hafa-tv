@@ -27,7 +27,7 @@ export const HOLES = [
     tee: [190, 230], cup: [740, 230],
   },
   {
-    id: 'corner', name: 'Round the Corner', level: 1, par: 2,
+    id: 'corner', name: 'Round the Corner', level: 1, par: 3,
     floors: [[[90, 184], [184, 90], [850, 90], [850, 210], [210, 210], [210, 424], [90, 424]]],
     tee: [150, 370], cup: [750, 150],
   },
@@ -40,13 +40,13 @@ export const HOLES = [
   {
     id: 'puddles', name: 'Two Puddles', level: 1, par: 2,
     floors: [box(110, 100, 850, 360)],
-    water: [{ oval: [400, 128, 110, 62] }, { oval: [590, 334, 110, 62] }],
+    water: [{ oval: [400, 128, 110, 62] }, { oval: [590, 340, 110, 56] }],
     tee: [190, 230], cup: [760, 230],
   },
   {
     id: 'rocks', name: 'Between the Rocks', level: 1, par: 2,
     floors: [box(110, 90, 850, 370)],
-    rocks: [[460, 150, 42], [460, 310, 42], [640, 230, 30]],
+    rocks: [[460, 142, 36], [460, 318, 36], [640, 276, 22]],
     tee: [190, 230], cup: [760, 230],
   },
   {
@@ -80,10 +80,10 @@ export const HOLES = [
     floors: [box(80, 130, 410, 400), box(550, 60, 880, 330)],
     rocks: [[290, 170, 26]],
     tunnel: { from: [372, 265], to: [580, 240], way: 40 },
-    tee: [150, 265], cup: [800, 238],
+    tee: [150, 265], cup: [810, 180],
   },
   {
-    id: 'horseshoe', name: 'The Horseshoe', level: 2, par: 2,
+    id: 'horseshoe', name: 'The Horseshoe', level: 2, par: 3,
     floors: [[[110, 45], [640, 45], ...arc(640, 235, 190, -90, 90).slice(1, -1), [640, 425], [110, 425], [110, 300], [640, 300],
       ...arc(640, 235, 65, 90, -90, 12).slice(1, -1), [640, 170], [110, 170]]],
     tee: [190, 107], cup: [210, 362],
@@ -97,7 +97,7 @@ export const HOLES = [
   {
     id: 'fish', name: 'Flying Fish', level: 2, par: 2,
     floors: [box(90, 130, 870, 330)],
-    water: [{ box: [430, 130, 120, 200] }],
+    water: [{ box: [430, 130, 84, 200] }],
     jumps: [{ box: [372, 160, 36, 140], way: 0 }],
     tee: [170, 230], cup: [770, 230],
   },
@@ -127,16 +127,16 @@ export const HOLES = [
   {
     id: 'bridge', name: 'Narrow Bridge', level: 3, par: 3,
     floors: [box(90, 60, 870, 410)],
-    water: [{ box: [330, 60, 130, 116] }, { box: [330, 246, 130, 164] }, { oval: [690, 130, 90, 46] }, { oval: [690, 350, 90, 46] }],
-    rocks: [[570, 212, 24]],
-    tee: [170, 330], cup: [790, 235],
+    water: [{ box: [340, 60, 100, 100] }, { box: [340, 280, 100, 130] }, { oval: [660, 116, 90, 34] }, { oval: [660, 358, 90, 34] }],
+    rocks: [[640, 236, 22]],
+    tee: [170, 300], cup: [790, 235],
   },
   {
     id: 'slide', name: 'Beach Slide', level: 3, par: 3,
     floors: [[[90, 60], [870, 60], [870, 420], [560, 420], [560, 300], [90, 300]]],
     slopes: [{ box: [300, 60, 180, 240], push: [0, 0.3] }],
     blocks: [box(640, 60, 668, 270)],
-    water: [{ oval: [770, 250, 46, 30] }],
+    water: [{ oval: [800, 232, 36, 22] }],
     tee: [170, 140], cup: [790, 130],
   },
 ]

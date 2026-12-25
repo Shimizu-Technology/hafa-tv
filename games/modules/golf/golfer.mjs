@@ -15,7 +15,7 @@ const shake = random => random() + random() - 1
 export function think(strength, step, random) {
   return {
     at: step + Math.round((1 + random()) * STEPS), // when it lets go
-    tries: Math.round(byStrength(strength, 10, 200)),
+    tries: Math.round(byStrength(strength, 8, 200)),
     best: null,
   }
 }
@@ -35,8 +35,8 @@ export function thumbOf(plan, ground, ball, strength, step, random) {
   if (!plan.aim) {
     plan.tries = 0
     plan.aim = [
-      plan.best.turn + shake(random) * byStrength(strength, 0.55, 0.01),
-      Math.max(NOTHING + 0.02, Math.min(1, plan.best.power * (1 + shake(random) * byStrength(strength, 0.7, 0.03)))),
+      plan.best.turn + shake(random) * byStrength(strength, 0.65, 0.01),
+      Math.max(NOTHING + 0.02, Math.min(1, plan.best.power * (1 + shake(random) * byStrength(strength, 0.8, 0.03)))),
     ]
   }
   const pull = plan.aim[1] * Math.min(1, (AIM_STEPS - (plan.at - step)) / (AIM_STEPS * 0.7))
