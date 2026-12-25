@@ -333,7 +333,7 @@ export function createTvClient(config = {}, {
     read: async () => (await callSocket({ command: 'state' }, parseStateResponse, {
       timeoutMs: commandTimeoutMs, lane: 'state'
     })).state,
-    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS,
+    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS, soonDown: true,
     onDown: () => report('controlTvUnavailable')
   })
 

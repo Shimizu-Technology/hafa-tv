@@ -413,6 +413,12 @@ test('what is on now goes with whether the TV itself says so, for everybody and 
   await f.tvNow({ age: 0 })
   assert.equal(await showing(f.lei), true)
   f.tv.down = true
-  f.advance(10_000)
-  assert.equal(await showing(f.lei), null)
+  f.advance(1_000)
+  assert.equal(await showing(f.lei), true, 'one hiccup')
+  f.advance(1_000)
+  assert.equal(await showing(f.lei), null, 'nobody answers')
+  assert.deepEqual((await f.ask(f.ana, '/api/tv')).data, { available: false, state: null })
+  f.tv.down = false
+  f.advance(1_000)
+  assert.equal(await showing(f.lei), true)
 })
