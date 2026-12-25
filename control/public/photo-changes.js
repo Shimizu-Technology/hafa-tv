@@ -63,8 +63,10 @@ export function photoDownload(node, photo) {
 // `doing(id)` says what's on its way for one photo.
 export function photoChanges({
   node, button, status, box, api, run, notify, problem, changeNumber, now, isCurrent, mayEdit = isCurrent, mayRemoveForGood, openModal, closeModal,
-  confirmEmptyTv, applied, say, reload, onAccessLost, onBusy
+  confirmEmptyTv, applied, say: sayLine, reload, onAccessLost, onBusy
 }) {
+  let lines = 0 // How many were said. A late one never takes the place of a newer one, which may have an Undo.
+  const say = (text, action) => { lines++; sayLine(text, action) }
   const jobs = [] // What was tapped and isn't done yet, in that order: { text, ids, action }
   let last = null // Resolves when the last of them is done.
   const ownVersions = new Map() // Of a photo that was changed here: { from, to }. All between them are changes from here.
@@ -104,8 +106,9 @@ export function photoChanges({
   }
 
   // One change at a time goes to the server. What's tapped meanwhile waits for its turn, and its buttons say so at once.
+  // `went(photo)` says whether a newer list shows the change, for when its answer got lost.
   // `ask(photos)` sends it and `take(reply, photos)` puts the answer on the page, before the next one starts.
-  async function inTurn({ text, photos, action }, ask, take) {
+  async function inTurn({ text, photos, action, went }, ask, take) {
     const job = { text, ids: photos.map(({ id }) => id), action }
     const before = last
     let next
@@ -123,6 +126,9 @@ export function photoChanges({
           return own && photo.version >= own.from && photo.version < own.to ? { ...photo, version: own.to } : photo
         })
         reply = await ask(sent)
+      } catch (error) {
+        if (error.status === undefined && went && jobs.length > 1) await keepLost(sent, went)
+        throw error
       } finally {
         jobs.splice(jobs.indexOf(job), 1)
         onBusy(jobs.at(-1)?.text ?? null)
@@ -134,6 +140,15 @@ export function photoChanges({
       next()
     }
     return reply
+  }
+
+  // The answer got lost and others wait: what did go through is no surprise for them.
+  async function keepLost(sent, went) {
+    await reload()
+    keepVersions(sent, sent.map(({ id, version }) => {
+      const photo = find(id)
+      return photo?.version === version + 1 && went(photo) ? photo : { id }
+    }))
   }
 
   function keepVersions(sent, results) {
@@ -279,7 +294,7 @@ export function photoChanges({
   // Sends one request for all of them. Sending it again is safe: what's already done counts as done.
   async function send(action, photos, opener, { allowEmpty = false, undoing = false, close } = {}) {
     const words = PHOTO_CHANGES[action]
-    const reply = await inTurn({ text: words.busy + ' ' + photosText(photos.length) + '…', photos, action }, photos =>
+    const reply = await inTurn({ text: words.busy + ' ' + photosText(photos.length) + '…', photos, action, went: photo => !words.from.includes(photo.state) }, photos =>
       change('/api/photos/many/' + action, {
         photos: photos.map(({ id, version }) => ({ id, version })), ...(allowEmpty && { allowEmpty: true })
       }), ({ changed, already, failed }, sent) => {
@@ -300,13 +315,14 @@ export function photoChanges({
     }
     const text = done ? photosDone(done) + ' ' + words.done + '.' : ''
     if (text) say(text, undo || null)
+    const mine = lines
     if (photos.length === 1 && failed.length) say('Couldn’t ' + words.verb + ' the photo. ' + reasonLeftOut(failed[0], action))
     else if (failed.length) showLeftOut(opener, action, failed, done)
     await reload()
     if (isCurrent() && done && ['restore', 'undelete'].includes(action)) {
       const more = whereRestored(changed)
       const [one] = changed.length === 1 && now().albums ? changed.map(({ id }) => find(id)) : []
-      if (more) {
+      if (more && lines === mine) {
         say(text + more, one?.state === 'shown' && one.plays === false
           ? { label: 'Add to album', onClick: opener => pickAlbum([find(one.id) ?? one], false, opener) } : undo || null)
       }
@@ -519,15 +535,16 @@ export function photoChanges({
 
   async function turn(photo, to) {
     if (!last) say('Turning the photo…')
+    const turned = ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4
     try {
-      const done = await inTurn({ text: '', photos: [photo], action: 'turn' }, ([{ version }]) =>
+      const done = await inTurn({ text: '', photos: [photo], action: 'turn', went: now => (now.turned ?? 0) === turned }, ([{ version }]) =>
         change('/api/photos/' + photo.id + '/turn', { version, to }), (result, sent) => {
         keepVersions(sent, [result])
-        applied([{ ...result, turned: ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4 || undefined }])
+        applied([{ ...result, turned: turned || undefined }])
       })
       if (!done || !isCurrent()) return
+      say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
       await reload()
-      if (isCurrent()) say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
     } catch (error) {
       if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()

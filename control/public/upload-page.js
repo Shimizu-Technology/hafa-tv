@@ -21,6 +21,7 @@ const reasons = {
 const needsReplacement = new Set([
   'body-too-large', 'unsupported-photo', 'damaged-photo', 'photo-dimensions', 'prepared-photo-too-large'
 ])
+const NOT_IN_ALBUM = { waiting: 'It’s waiting to be checked.', skipped: 'It was skipped.' } // The server leaves these out.
 const retryableBusy = new Set(['uploads-busy', 'slow-down'])
 const busyDelays = [2_000, 4_000, 8_000, 15_000]
 const maxBusyWait = 120_000
@@ -336,7 +337,7 @@ export function uploadPanel({
         ? (row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.'
           : photoInfo?.notPlaying
             ? 'Added. Not playing' + (photoInfo.showing ? ', because the TV is showing ' + photoInfo.showing + '.' : ', because no chosen album is playing.')
-            : row.albumProblem ? 'Added, but not to the album yet. ' + row.albumProblem
+            : row.albumProblem ? (row.already ? 'Already there, but not in the album yet. ' : 'Added, but not to the album yet. ') + row.albumProblem
               : photo.state === 'shown' && row.already && !row.filed ? 'Already there'
                 : photo.state === 'shown' && row.album ? 'Added to ' + albumName(row.album)
                   : (row.already ? 'Already there. ' : '') + receivedWords[photo.state])
@@ -525,7 +526,8 @@ export function uploadPanel({
       activeWork = undefined
       if (stopped) return
       render()
-      tellEnd()
+      if (!paused && entries.some(isQueued)) void resume() // Chosen while the others went into their album.
+      else tellEnd()
     })
     activeWork = promise
     return promise
@@ -585,8 +587,9 @@ export function uploadPanel({
         const reply = await api('/api/albums/' + id + '/photos', { add: group.map(row => row.receipt.photo.id), remove: [] })
         if (stopped) return
         for (const row of group) {
-          row.filed = true
-          row.albumProblem = ''
+          const { id: photo, state } = row.receipt.photo
+          row.filed = !reply.ignored || reply.changed.includes(photo) || state === 'shown' || state === 'hidden'
+          row.albumProblem = row.filed ? '' : NOT_IN_ALBUM[state] ?? ''
         }
         onAlbums(reply)
       } catch (error) {

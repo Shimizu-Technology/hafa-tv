@@ -25,12 +25,14 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
   let index = new Map()
   let sequence = 0
   let refreshing = false
+  let oldUntil = 0 // Answers that were asked for up to this one don't say what's on the TV now.
+  let old = false
 
   const all = () => data ? photoStates.flatMap(state => data[state] ?? []) : []
   function reindex() { index = new Map(all().map(photo => [photo.id, photo])) }
 
   async function refresh(mode = 'background') {
-    if (!isCurrent() || (mode === 'background' && refreshing)) return
+    if (!isCurrent() || (mode === 'background' && refreshing && sequence > oldUntil)) return
     const turn = ++sequence
     const latest = () => isCurrent() && sequence === turn
     refreshing = true
@@ -38,6 +40,7 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
       const answer = await read('/api/photos', latest)
       if (!latest()) return
       data = answer
+      if (turn > oldUntil) old = false
       reindex()
       tell({ list: data, failed: null })
       onData(mode)
@@ -102,6 +105,12 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
     refresh, update, updateAlbums, all,
     get data() { return data },
     find: id => index.get(id),
+    // The screen went off. What's on the TV counts again with an answer that was asked for afterwards.
+    growOld() {
+      oldUntil = sequence
+      old = true
+    },
+    isOld: () => old,
     // Takes what only an editor may see off the page, before the next list arrives.
     forgetPrivate() {
       sequence++
