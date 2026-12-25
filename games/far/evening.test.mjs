@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { createGames } from '../registry.mjs'
 import { FAR_NAMES, MODULES, openHouse } from '../test-far.mjs'
 import {
-  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening,
+  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND,
+  MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening,
 } from './evening.mjs'
 import { GAMES } from './list.mjs'
 import { noteFrom } from './pictures.mjs'
@@ -89,17 +90,59 @@ test('a guest who says anything else is out, for this evening, and their seat is
   }
 })
 
-test('too many messages in a second: only that guest is out', async () => {
-  const { guests: [one, two], wait } = await openHouse({ far: 2 })
-  const thumb = { round: 1, n: 1, x: 0, y: 0, button: 0 }
-  for (let second = 0; second < 3; second++) {
-    for (let n = 0; n < MAX_SAID_A_SECOND; n++) one.steer(thumb)
+const steerTimes = (guest, times) => { for (let n = 0; n < times; n++) guest.steer({ round: 1, n: 1, x: 0, y: 0, button: 0 }) }
+
+test('a line that stalls and then brings every thumb at once: the guest stays, again and again', async () => {
+  const { guests: [guest], wait } = await openHouse()
+  for (let time = 0; time < 5; time++) {
+    wait(3_000)
+    steerTimes(guest, 60) // Three seconds of a phone that says 20 a second.
+    assert.ok(!guest.isOut)
+    for (let second = 0; second < 5; second++) {
+      wait(1_000)
+      steerTimes(guest, 20)
+    }
+    assert.ok(!guest.isOut)
+  }
+})
+
+test('somebody who really floods is out, at once or a little too much for long, and nobody else is', async () => {
+  const { guests: [atOnce, forLong, busy, other], wait } = await openHouse({ far: 4 })
+  wait(5_000)
+  steerTimes(atOnce, MAX_SAID_AT_ONCE)
+  assert.ok(!atOnce.isOut)
+  steerTimes(atOnce, 1)
+  assert.ok(atOnce.isOut)
+  for (let second = 0; second < 30; second++) {
+    if (!forLong.isOut) steerTimes(forLong, MAX_SAID_A_SECOND + 5)
+    steerTimes(busy, MAX_SAID_A_SECOND)
     wait(1_000)
   }
-  assert.ok(!one.isOut)
-  for (let n = 0; n <= MAX_SAID_A_SECOND; n++) one.steer(thumb)
-  assert.ok(one.isOut)
-  assert.ok(!two.isOut)
+  assert.ok(forLong.isOut)
+  assert.ok(!busy.isOut, 'as much as is allowed, for as long as they like')
+  assert.ok(!other.isOut)
+})
+
+test('a stranger who floods never holds up a guest who is in, also when their line drops and they come back', async () => {
+  const { evening, guests: [guest], state } = await openHouse()
+  let n = 0
+  const flood = () => {
+    for (let i = 0; i < 100; i++) evening.receive({ from: key(n++), m: { knock: profile } })
+    evening.receive({ from: key(n), m: { knock: profile } })
+  }
+  const seat = () => state().players.find(({ far }) => far)
+  const { id } = seat()
+  flood()
+  guest.line(false)
+  assert.equal(seat().connected, false)
+  flood()
+  guest.got.length = 0
+  guest.line(true)
+  assert.deepEqual(guest.got.map(m => Object.keys(m)[0]), ['screen', 'me'])
+  flood()
+  assert.deepEqual([seat().id, seat().connected], [id, true])
+  assert.ok(guest.say({ type: 'set-name', name: 'Aurelia' }).ok)
+  assert.equal(seat().name, 'Aurelia')
 })
 
 test('a flood of new keys that knock and break off again: nothing stays, most of it is not looked at, and who is in plays on', async () => {

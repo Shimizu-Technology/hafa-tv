@@ -38,6 +38,7 @@ export const MAX_PLACE_LETTERS = 20
 export const MAX_SAID_BYTES = 1024
 export const MAX_DRAWN_BYTES = 4 * 1024
 export const MAX_SAID_A_SECOND = 25
+export const MAX_SAID_AT_ONCE = 75 // A line that stops for a moment brings everything together. Over time it's never more.
 // From everybody together who isn't in: knocks, and whatever else. More than that isn't looked at and gets no answer.
 export const MAX_OUTSIDE_A_SECOND = 2
 export const MAX_OUTSIDE_AT_ONCE = 20
@@ -278,10 +279,11 @@ export function createEvening({
 
   function tooMuch(guest, m) {
     const time = now()
-    if (time - guest.since >= 1_000) Object.assign(guest, { since: time, said: 0, commands: 0 })
-    guest.said += 1
+    if (time - guest.since >= 1_000) Object.assign(guest, { since: time, commands: 0 })
+    guest.said = Math.max(0, guest.said - (time - guest.saidAt) * MAX_SAID_A_SECOND / 1_000) + 1
+    guest.saidAt = time
     const most = m?.do?.type === 'draw-batch' ? MAX_DRAWN_BYTES : MAX_SAID_BYTES
-    return guest.said > MAX_SAID_A_SECOND || bytes(m) > most
+    return guest.said > MAX_SAID_AT_ONCE || bytes(m) > most
   }
 
   function tooMuchOutside() {
@@ -299,7 +301,7 @@ export function createEvening({
     if ([...guests.values()].filter(guest => !guest.isIn).length >= MAX_KNOCKS) return say({ to: key, m: { wait: 'busy' } })
     guests.set(key, {
       key, id: `g${nextGuest++}`, ...profile, isIn: false, line: true, knockedAt: now(), playerId: null, connection: null, waits: null,
-      lastPhone: null, since: -Infinity, said: 0, commands: 0,
+      lastPhone: null, since: -Infinity, saidAt: now(), said: 0, commands: 0,
     })
     return undefined
   }
