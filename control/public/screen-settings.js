@@ -143,11 +143,11 @@ export function screenSettings({
     timer: null
   }
 
-  function guardedButton(text, key, onActivate, className) {
+  function guardedButton(text, key, onActivate, className, options) {
     const control = node('button', text, className)
     control.type = 'button'
     control.dataset.control = key
-    guard.register(control, { key, onActivate })
+    guard.register(control, { key, onActivate, ...options })
     return control
   }
 
@@ -254,7 +254,7 @@ export function screenSettings({
   const currentHeading = node('p', '', 'tv-current-label')
   const currentText = node('p', '', 'tv-live-text')
   const currentUntil = node('p', '', 'details tv-live-until')
-  const clearButton = guardedButton('Clear', 'tv-clear', () => void clearMessage())
+  const clearButton = guardedButton('Clear', 'tv-clear', () => void clearMessage(), '', { withKeyboard: true })
   const currentInfo = node('div', '', 'tv-current-info')
   currentInfo.append(currentHeading, currentText, currentUntil)
   currentWrap.append(currentInfo, clearButton)
@@ -294,7 +294,7 @@ export function screenSettings({
   postButton.type = 'submit'
   postButton.dataset.control = 'tv-post'
   postButton.dataset.steady = ''
-  guard.register(postButton, { key: 'tv-post' })
+  guard.register(postButton, { key: 'tv-post', withKeyboard: true })
   form.append(textLabel, metaRow, expiryWrap, postButton)
   form.addEventListener('submit', event => {
     event.preventDefault()
