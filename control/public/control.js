@@ -465,6 +465,7 @@ function openPlace() {
       window.scrollTo(0, slot.scroll)
       if (slot.heading) enterScreen(slot.heading)
       slot.screen.refresh?.()
+      if (path === '/') void pulse(true) // Nobody asked for the picture meanwhile.
     }
     slot.screen.onShow?.(path)
   } else {
@@ -635,7 +636,7 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (viewer.place !== 'away' || beats % 8 === 0)
+  const picture = (location.pathname === '/' || wide?.matches) && (now || viewer.place !== 'away' || beats % 8 === 0)
   beats++
   const showing = path => current && opened.get(path) === current
   async function hear(path, wanted, learn) {

@@ -15115,6 +15115,36 @@ test('Home never calls an old report “on now”', async () => {
   assert.equal(g.badge(), 'Seen a moment ago')
 })
 
+test('coming back to Home asks about the picture at once, and guesses nothing meanwhile', async () => {
+  let hold = false
+  const waiting = []
+  const f = homePage({ on: address => hold && address === '/api/now' ? new Promise(resolve => waiting.push(resolve)) : undefined })
+  await f.start()
+  f.p.tab('/devices')
+  await f.settle()
+  await f.p.pass(30_000)
+  hold = true
+  f.p.tab('/')
+  await f.settle()
+  assert.equal(waiting.length, 1, 'it doesn’t wait for its next turn')
+  assert.deepEqual([f.title(), f.line(), f.badge()], ['Family photos', 'Looking at the TV…', ''])
+  assert.equal(f.images().length, 1, 'the picture stays')
+  hold = false
+  waiting[0](nowOnTv(f.now))
+  await f.settle()
+  assert.deepEqual([f.line(), f.badge()], ['All photos, every 8 seconds', 'On the TV now'])
+})
+
+test('away from home the page asks less often, and Home doesn’t doubt the picture in between', async () => {
+  const f = homePage({ role: { ...owner, place: 'away' }, age: 4_000 })
+  await f.start()
+  for (let second = 0; second < 45; second++) {
+    await f.p.pass(1000)
+    assert.equal(f.badge(), 'On the TV now', 'after ' + second + ' seconds')
+  }
+  assert.ok(f.asked('/api/now') <= 4, 'it may go over mobile data')
+})
+
 test('Home says in words what else is on, and offers the way back only where it works', async () => {
   const cases = [
     [{ reading: readingOf('app', 'Netflix') }, 'Netflix', 'On the TV now', 'Back to photos'],
