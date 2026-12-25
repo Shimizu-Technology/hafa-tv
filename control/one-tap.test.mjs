@@ -237,6 +237,23 @@ test('with letters twice as large on a small phone Play is whole and the bar doe
     assert.ok(!large.fixed || large.bar.height <= height * .36, JSON.stringify(large))
   }
   assert.equal((await size(320, 568, 200)).fixed, false)
+  // Every line of the hint counts, and a third of the page is the most the bar may lie over.
+  for (const lines of [0, 1, 3, 5]) {
+    await size(390, 1100, 200) // High enough for a short hint, with both buttons.
+    const { fixed, height } = await phone.run(`(async () => {
+      const hint = document.querySelector('.games-start-hint'), bar = document.querySelector('.games-bar')
+      const { hidden, textContent } = hint
+      hint.hidden = ${lines === 0}
+      hint.replaceChildren(...Array.from({ length: ${lines} }, () => Object.assign(document.createElement('span'), { textContent: 'Hint', style: 'display: block' })))
+      for (let n = 0; n < 4; n++) await new Promise(requestAnimationFrame)
+      const found = { fixed: getComputedStyle(bar).position === 'fixed', height: bar.offsetHeight }
+      hint.hidden = hidden
+      hint.textContent = textContent
+      return found
+    })()`)
+    assert.equal(fixed, lines <= 1, `${lines} lines: ${height}`)
+    assert.ok(!fixed || height <= 1100 / 3, `${lines} lines: ${height}`)
+  }
   for (const [width, height] of [[320, 568], [390, 844], [667, 375]]) {
     const usual = await size(width, height, 100)
     assert.deepEqual([usual.fixed, usual.others.y === usual.play.y, usual.whole], [true, true, true], `${width}x${height}`)

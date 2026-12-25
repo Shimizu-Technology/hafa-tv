@@ -16,7 +16,6 @@
   const HERE_INTERVAL_MS = 3000
   const SILENCE_TIMEOUT_MS = 9000
   const REQUEST_TIMEOUT_MS = 5000
-  const FRESH_WAIT_MS = 10_000 // how long a tap waits for the line to come back
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const ACT_TRIES = 3
   const DOUBLE_TAP_GUARD_MS = 450
@@ -63,6 +62,7 @@
     nothingOpen: 'No game is open on the TV right now.',
     replaced: 'Playing in another tab.',
     entering: 'Getting you in…',
+    oneMoment: 'One moment…',
     justIn: 'You’re in!',
     oldPass: 'That code is too old. Scan the new one on the phone or the TV.',
     slowPass: 'That took too long. Go back to Games and tap Play again.',
@@ -1336,14 +1336,12 @@
     }, HERE_INTERVAL_MS)
   }
 
-  // Whether what's on the page is the server's word over the line that's open now.
+  // Whether what's on the page is the server's word over the line that's open now. Until it is, usually for well
+  // under a second, the start buttons say "One moment…" and no choice is sent or kept.
   let fresh = false
-  let onFresh = []
-  function untilFresh() {
-    return new Promise(done => {
-      onFresh.push(done)
-      setTimeout(done, FRESH_WAIT_MS)
-    })
+  function syncStartButtons() {
+    syncActiveWall()
+    if (mountedPhoneResults) syncPhoneResults(state.view)
   }
 
   function closeStream() {
@@ -1424,6 +1422,7 @@
   async function handleStreamInterrupted() {
     if (state.terminal) return
     closeStream()
+    syncStartButtons()
     setReconnecting(true)
 
     // Probe session so closed, removed, or seat-gone stops reconnecting immediately.
@@ -1502,9 +1501,9 @@
       try {
         const nextView = JSON.parse(ev.data)
         fresh = true
+        if (state.startFeedback === MESSAGES.oneMoment) state.startFeedback = ''
         applyView(nextView)
       } catch {}
-      for (const done of onFresh.splice(0)) done()
     })
 
     // What a live round has for this phone alone. Only to show: the server never hears of it again.
@@ -1531,6 +1530,8 @@
       if (stream !== es) return
       handleStreamInterrupted()
     }
+
+    syncStartButtons()
   }
 
   function applyView(nextView) {
@@ -2362,32 +2363,28 @@
   }
 
   // Choosing, settings and Start go to the server one after the other, so they count in the order of the taps.
-  // A phone that has just come back still shows how things were. A tap then waits for the server's word, and is
-  // forgotten if this phone doesn't choose any more or something else is on by now.
+  // A tap belongs to the line it was made on. If its turn comes after that line is gone (the phone was locked, the
+  // room closed, this phone is in another room), it is forgotten.
   let lastSetup = Promise.resolve()
   function sendSetup(payload) {
-    lastSetup = lastSetup.then(async () => {
-      if (!fresh) {
-        await untilFresh()
-        const { view } = state
-        if (fresh && !(view && view.you && view.you.isHost && view.stageNumber === payload.stage)) return { ok: true, forgotten: true }
-      }
-      return sendDo(payload)
-    })
+    const line = state.connectionId
+    lastSetup = lastSetup.then(() => (
+      fresh && !document.hidden && state.connectionId === line ? sendDo(payload) : { ok: true, forgotten: true }
+    ))
     return lastSetup
   }
 
   function setFeedback(text, isError) {
     state.startFeedback = text
     state.startFeedbackError = Boolean(isError)
-    syncActiveWall()
-    if (mountedPhoneResults) syncPhoneResults(state.view)
+    syncStartButtons()
   }
 
   const refusedText = (res, text) => (res.status === 429 ? MESSAGES.rateLimited : text)
 
   // A tap only shows that it was felt. What is chosen is what the server's next view says.
   async function requestChooseGame(gameId, stage) {
+    if (!fresh) return setFeedback(MESSAGES.oneMoment)
     state.pendingChooseGame = gameId
     setFeedback('')
     const res = await sendSetup({ type: 'choose-game', game: gameId, stage })
@@ -2396,6 +2393,7 @@
   }
 
   async function requestSetOption(gameId, key, value, stage) {
+    if (!fresh) return setFeedback(MESSAGES.oneMoment)
     const mine = { game: gameId, key, value }
     state.pendingOption = mine
     setFeedback('')
@@ -2407,6 +2405,7 @@
   // Starts the game that was on the button, with the settings the server has for it. No pack goes with it:
   // that would throw away the one chosen on another screen.
   async function requestStart(game, stage) {
+    if (!fresh) return setFeedback(MESSAGES.oneMoment)
     if (state.pendingChooseGame && state.pendingChooseGame !== game.id) return // The button is about to change.
     if (!game.ok) return setFeedback(whyNotText(game))
     state.pendingStartStage = stage
@@ -2415,7 +2414,7 @@
     const res = await sendSetup({ type: 'start-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
     if (res.ok && !res.forgotten) return // Still "Starting…" until the next screen comes.
     if (state.pendingStartStage === stage) state.pendingStartStage = null
-    if (res.forgotten) return render()
+    if (res.forgotten) return setFeedback('')
     const text = errorCode(res) === 'too-few-players' ? 'Needs more players.' : 'Could not start right now. Try again.'
     setFeedback(refusedText(res, text), true)
   }
@@ -2565,8 +2564,8 @@
     wall.stage = view.stageNumber
     wall.game = chosenGame
     const startingNow = state.pendingStartStage === view.stageNumber
-    wall.heroBtn.disabled = !chosenGame.ok || startingNow
-    const heroText = startingNow ? 'Starting\u2026' : ('Play ' + chosenGame.title)
+    wall.heroBtn.disabled = !chosenGame.ok || startingNow || !fresh
+    const heroText = startingNow ? 'Starting\u2026' : fresh ? 'Play ' + chosenGame.title : MESSAGES.oneMoment
     if (wall.heroLabel.textContent !== heroText) wall.heroLabel.textContent = heroText
     wall.heroBtn.setAttribute('aria-label', heroText)
 
@@ -3733,8 +3732,8 @@
       const settling = (nowMono() - screenEnteredAt) < RESULTS_GUARD_MS
       ui.stage = view.stageNumber
       ui.game = playedGame
-      ui.replayBtn.disabled = !playedGame || !playedGame.ok || startingNow || settling
-      ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : 'Play again'
+      ui.replayBtn.disabled = !playedGame || !playedGame.ok || startingNow || settling || !fresh
+      ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : fresh ? 'Play again' : MESSAGES.oneMoment
       let rStatus = ''
       let rErr = false
       if (state.startFeedback) {
