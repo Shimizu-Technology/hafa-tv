@@ -159,8 +159,8 @@
   .game-ball.is-ready .ball-me {
     position: absolute;
     top: 6px;
-    width: 78px;
-    height: 78px;
+    width: 60px;
+    height: 60px;
   }
 
   .game-ball.is-play .ball-pad.is-right .ball-me,
@@ -173,20 +173,50 @@
     right: 6px;
   }
 
+  .game-ball.is-play .ball-way,
+  .game-ball.is-ready .ball-way {
+    top: 8px;
+    width: 54px;
+  }
+
+  .game-ball.is-play .is-right .ball-way,
+  .game-ball.is-ready .is-right .ball-way {
+    right: 6px;
+  }
+
+  .game-ball.is-play .is-left .ball-way,
+  .game-ball.is-ready .is-left .ball-way {
+    left: 6px;
+  }
+
+  .game-ball.is-play .ball-way-arrow,
+  .game-ball.is-ready .ball-way-arrow {
+    border-width: 17px 0 17px 24px;
+  }
+
+  .game-ball.is-play .ball-way-word,
+  .game-ball.is-ready .ball-way-word {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 14px;
+  }
+
   .game-ball.is-play .ball-pad,
   .game-ball.is-ready .ball-pad {
-    padding: 12px 84px;
+    padding: 8px 66px;
   }
 
   .game-ball .ball-words {
-    font-size: 21px;
-    line-height: 25px;
-    min-height: 25px;
+    font-size: 20px;
+    line-height: 23px;
+    min-height: 23px;
+    margin-top: 0;
   }
 
   .game-ball .ball-more {
-    font-size: 15px;
-    line-height: 18px;
+    font-size: 13px;
+    line-height: 16px;
+    min-height: 16px;
   }
 
   .game-ball.is-half .ball-me,
@@ -196,7 +226,8 @@
   }
 
   .game-ball .ball-kick {
-    min-height: 88px;
+    min-height: 80px;
+    margin-top: 10px;
   }
 }
 

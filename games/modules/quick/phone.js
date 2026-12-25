@@ -195,6 +195,38 @@ function makeArt(key, alt = '', extraClass = '', standIn = '') {
   return box
 }
 
+const waitingImgCache = new Map() // `${id}:${avatar}` -> loaded <img> element (reused offline without re-fetching)
+
+function makeWaitingWho(p) {
+  const name = ctx.name(p)
+  const cacheKey = `${p.id}:${p.avatar}`
+  const item = ctx.el('span', 'quick-waiting-who')
+  const nameEl = ctx.el('span', 'quick-waiting-name', name)
+  const cachedImg = waitingImgCache.get(cacheKey)
+  const img = cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0
+    ? cachedImg
+    : ctx.art(p.avatar, name)
+  img.className = 'quick-waiting-img'
+  const readyNow = Boolean(img.complete && img.naturalWidth > 0)
+  if (readyNow) {
+    waitingImgCache.set(cacheKey, img)
+  } else {
+    // Show the readable player name right away until (and unless) the avatar image actually decodes!
+    item.classList.add('is-fallback')
+    img.addEventListener('load', () => {
+      if (img.naturalWidth > 0) {
+        waitingImgCache.set(cacheKey, img)
+        item.classList.remove('is-fallback')
+      }
+    })
+  }
+  img.addEventListener('error', () => {
+    item.classList.add('is-fallback')
+  })
+  add(item, img, nameEl)
+  return item
+}
+
 function makeWaitingRow() {
   const row = ctx.el('div', 'quick-waiting')
   let lastKey = ''
@@ -209,7 +241,7 @@ function makeWaitingRow() {
       if (others.length === 0) return
       add(row, ctx.el('span', 'quick-waiting-label', 'Waiting for'), ...others.map(id => {
         const p = findPlayer(view, id)
-        return p ? ctx.art(p.avatar, ctx.name(p)) : null
+        return p ? makeWaitingWho(p) : null
       }))
     },
   }
@@ -1547,6 +1579,9 @@ export default {
 
   update(view) {
     if (!view || !root) return
+    if (Array.isArray(view.players)) {
+      for (const p of view.players) if (p?.avatar) void loadArtKey(p.avatar)
+    }
     if (view.stageNumber !== drawnStage || view.phase !== drawnPhase) {
       cleanup()
       drawnStage = view.stageNumber
@@ -1564,6 +1599,7 @@ export default {
 
   unmount() {
     cleanup()
+    waitingImgCache.clear()
     root = null
   },
 }
