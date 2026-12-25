@@ -428,9 +428,10 @@ export const controlRoutes = new Map(Object.entries({
       available: acted.available,
       ...(acted.available ? { stateAge: acted.stateAge } : acted.outdated && { outdated: true }),
       state: acted.state,
-      guestUrl: acted.guestUrl
+      guestUrl: acted.guestUrl,
+      ...(acted.available ? { passes: acted.passes, seat: acted.seat } : {})
     })),
-    act: ({ games, recheck }, signal) => games.readState({ signal, recheck })
+    act: ({ identity, games, recheck }, signal) => games.readState({ signal, recheck }, identity.id)
   },
   '/api/games/choose': gamesCommand('choose'),
   '/api/games/set': gamesCommand('set'),
@@ -438,6 +439,15 @@ export const controlRoutes = new Map(Object.entries({
   '/api/games/skip': gamesCommand('skip'),
   '/api/games/remove': gamesCommand('remove'),
   '/api/games/end': gamesCommand('end'),
+  // The way into the room for this phone, or for the one a guest points at its screen. The games have only a home
+  // address, so away from home there's none.
+  '/api/games/pass': {
+    ...write('games', ({ data, place, store }) => {
+      if (place !== 'home') throw new ControlError(409, 'home-only')
+      return store.prepareGamesPass(data)
+    }),
+    act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
+  },
   // Starting games takes the TV from whatever is on, so whoever may do that sees what's on and confirms the
   // switch here, also without the switch for the TV itself.
   '/api/games/tv': tvState('games'),
@@ -963,7 +973,7 @@ export function controlHTTP({
     recheck()
     try {
       const result = await route.act({
-        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck, store
+        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck, store, home: getOrigin().origin + '/'
       }, signal)
       return { ...done, result }
     } catch (failure) {

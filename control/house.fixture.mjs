@@ -202,7 +202,7 @@ export async function startHouse({ people, showTv = async () => {}, tvTimes = {}
     }, {
       createGames: (...all) => {
         const client = createGamesClient(...all)
-        return { ...client, readState: async options => ({ ...await client.readState(options), guestUrl: gamesUrl }) }
+        return { ...client, readState: async (...asked) => ({ ...await client.readState(...asked), guestUrl: gamesUrl }) }
       },
       ...controlOptions
     })

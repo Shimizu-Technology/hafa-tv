@@ -19,6 +19,7 @@
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const ACT_TRIES = 3
   const DOUBLE_TAP_GUARD_MS = 450
+  const JUST_IN_MS = 3000
   const OLDER_GAMES = ['match', 'draw'] // Drawn by this file. Every other game brings its own panel.
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
   const SAFE_ICON_RE = /^\/games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.svg$/
@@ -58,6 +59,9 @@
     removed: "You're out of this game.",
     closed: 'Game over. Scan the TV to play again.',
     replaced: 'Playing in another tab.',
+    entering: 'Getting you in…',
+    justIn: 'You’re in!',
+    oldPass: 'That way in is used up or too old. Scan the code again, or go back and tap Play.',
     stillOnTv: 'Your drawing is still on the TV. Keep going, or tap Clear.',
     waitingForHost: 'Waiting for the crown player',
     lateJoiner: "You're in next",
@@ -221,6 +225,22 @@
   function normalizeCodeInput(value) {
     if (typeof value !== 'string') return ''
     return value.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 4)
+  }
+
+  // A way in without the letters: it comes after the #, from the control page or from a code on its screen.
+  function passInHash(hash) {
+    const found = /^#pass=([A-Za-z0-9_-]{22,64})$/.exec(hash || '')
+    return found ? found[1] : null
+  }
+
+  // Where Hafa TV's own page is, as the server has it in its settings.
+  function safeHome(address) {
+    try {
+      const url = new URL(address)
+      return url.protocol === 'https:' ? url.origin + '/games' : null
+    } catch {
+      return null
+    }
   }
 
   function reconnectDelay(attempt) {
@@ -696,6 +716,8 @@
     resultsWinnerLine,
     crownLine,
     normalizeCodeInput,
+    passInHash,
+    safeHome,
     reconnectDelay,
     parseConnectionEvent,
     errorCode,
@@ -718,6 +740,7 @@
   // --- Phone DOM controller ---
   const appEl = document.getElementById('app')
   const rootEl = document.getElementById('phone-root')
+  const homeLink = document.getElementById('home-link')
   const reconnectBar = document.getElementById('reconnect-bar')
   const confirmDialog = document.getElementById('confirm-dialog')
   const confirmTitle = document.getElementById('confirm-title')
@@ -727,7 +750,17 @@
 
   if (!appEl || !rootEl) return
 
+  // Taken out of the address before anything else, so nobody finds it there or sends it on.
+  function takePass() {
+    const pass = passInHash(location.hash)
+    if (pass) history.replaceState(null, '', location.pathname)
+    return pass
+  }
+
   const state = {
+    pass: takePass(),
+    home: null, // Hafa TV's own page, when this phone came from there
+    justIn: false,
     checkedSession: false,
     sessionEstablished: false,
     view: null,
@@ -1311,6 +1344,31 @@
     }
   }
 
+  // --- What this phone remembers: who it was, which games it knows, and, for this tab, the way back ---
+  function remembered(storage, key) {
+    try { return JSON.parse(root[storage].getItem(key)) } catch { return null }
+  }
+  function remember(storage, key, value) {
+    try { root[storage].setItem(key, JSON.stringify(value)) } catch {} // Some browsers keep nothing.
+  }
+
+  const knownGames = () => {
+    const list = remembered('localStorage', 'hafa-knows')
+    return Array.isArray(list) ? list : []
+  }
+  const knowsGame = id => knownGames().includes(id)
+
+  function rememberMe({ avatar, name }) {
+    const before = remembered('localStorage', 'hafa-me') || {}
+    if (before.avatar !== avatar || before.name !== name) remember('localStorage', 'hafa-me', { avatar, name })
+  }
+
+  function setHome(address) {
+    state.home = safeHome(address)
+    if (state.home) remember('sessionStorage', 'hafa-home', state.home)
+  }
+  state.home = safeHome(remembered('sessionStorage', 'hafa-home'))
+
   function enterTerminal(kind) {
     closeConfirm()
     state.terminal = kind
@@ -1463,6 +1521,7 @@
     }
 
     state.terminal = null
+    if (nextView.you) rememberMe(nextView.you)
     if (nextView.status === 'playing' && nextView.game === 'draw' && nextView.role === 'drawer' &&
         (nextView.stage === 'draw-watch' || nextView.stage === 'draw-guess')) {
       const turnKey = String(nextView.turnNumber || 1) + ':' + String((nextView.prompt && nextView.prompt.key) || '')
@@ -1627,6 +1686,43 @@
     render()
   }
 
+  // Straight in, as whoever this phone was last time. Everything about it can be changed inside.
+  async function joinWithPass() {
+    const { pass } = state
+    const me = remembered('localStorage', 'hafa-me') || {}
+    const body = { pass }
+    if (typeof me.avatar === 'string') body.avatar = me.avatar
+    if (typeof me.name === 'string' && me.name) body.name = me.name
+    let res = await postJson('/api/join', body)
+    if (res.status === 0) res = await postJson('/api/join', body) // The Wi-Fi blinked. A pass that got through has done its work.
+    state.pass = null
+    if (res.ok && res.data) {
+      if (res.data.home) setHome(res.data.home)
+      if (!res.data.rejoined) {
+        state.justIn = true
+        setTimeout(() => { state.justIn = false; render() }, JUST_IN_MS)
+      }
+      openStream()
+      return
+    }
+    const err = errorCode(res)
+    if (res.status === 410 || err === 'room-closed') return enterTerminal('closed')
+    if (err === 'player-removed') return enterTerminal('removed')
+    if (err === 'room-full') state.terminal = 'full'
+    // Maybe it's in already, from before or by the try whose answer got lost.
+    const { data } = await postJson('/api/session', {})
+    if (data && data.you) {
+      state.terminal = null
+      applyView(data)
+      openStream()
+      return
+    }
+    state.view = data && data.status === 'unjoined' ? data : state.view
+    state.banner = err === 'wrong-pass' ? { text: MESSAGES.oldPass, isError: false }
+      : { text: res.status === 429 ? MESSAGES.rateLimited : 'Could not join right now. Try again.', isError: true }
+    render()
+  }
+
   async function bootstrap() {
     state.terminal = null
     state.banner = null
@@ -1647,6 +1743,7 @@
       enterTerminal('removed')
       return
     }
+    if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
       state.view = data
       if (data.full) {
@@ -1703,7 +1800,7 @@
       leaveBtn.type = 'button'
       leaveBtn.setAttribute('aria-label', 'Leave game')
       leaveBtn.addEventListener('click', () => {
-        openConfirm('Leave game?', 'You can join again with the TV code.', 'Leave', async () => {
+        openConfirm('Leave game?', state.home ? 'You can come back in from Hafa TV.' : 'You can join again with the TV code.', 'Leave', async () => {
           await sendDo({ type: 'leave' })
           closeStream()
           state.view = null
@@ -1978,6 +2075,29 @@
     errorEl.hidden = true
     panel.appendChild(errorEl)
 
+    const animals = el('div', 'avatar-grid')
+    animals.setAttribute('role', 'group')
+    animals.setAttribute('aria-label', 'Your animal')
+    const tiles = {}
+    for (const key of Object.keys(AVATAR_NAMES)) {
+      const tile = el('button', 'avatar-tile')
+      tile.type = 'button'
+      tile.appendChild(makeArtImg(key, ''))
+      tile.addEventListener('click', async () => {
+        if (tile.getAttribute('aria-disabled') === 'true') return
+        state.nameError = null
+        const res = await sendDo({ type: 'set-avatar', avatar: key })
+        if (!res || !res.ok) {
+          state.nameError = res && errorCode(res) === 'avatar-taken' ? MESSAGES.avatarTaken : 'Could not change your animal. Try again.'
+        }
+        syncNameEditor(state.view)
+      })
+      animals.appendChild(tile)
+      tiles[key] = tile
+    }
+    panel.appendChild(el('p', 'animal-label', 'Your animal'))
+    panel.appendChild(animals)
+
     toggle.addEventListener('click', () => {
       state.nameOpen = !state.nameOpen
       state.nameError = null
@@ -2010,7 +2130,7 @@
 
     wrap.appendChild(toggle)
     wrap.appendChild(panel)
-    mountedNameEditor = { wrap, toggle, toggleLabel, toggleIcon, panel, input, errorEl }
+    mountedNameEditor = { wrap, toggle, toggleLabel, toggleIcon, panel, input, errorEl, tiles }
     return mountedNameEditor
   }
 
@@ -2018,11 +2138,20 @@
     const ed = ensureNameEditor()
     const hasName = Boolean(view && view.you && view.you.name)
     ed.toggle.setAttribute('aria-expanded', state.nameOpen ? 'true' : 'false')
-    ed.toggleLabel.textContent = hasName ? 'Name: ' + view.you.name : 'Add a name'
+    ed.toggleLabel.textContent = hasName ? 'Name: ' + view.you.name : 'Your name and animal'
     ed.toggleIcon.textContent = state.nameOpen ? '−' : '+'
     ed.panel.hidden = !state.nameOpen
     if (!state.nameOpen) {
       ed.input.value = (view && view.you && view.you.name) || ''
+    }
+    const mine = view && view.you && view.you.avatar
+    const taken = (view && view.takenAvatars) || []
+    for (const [key, tile] of Object.entries(ed.tiles)) {
+      const gone = key !== mine && taken.includes(key)
+      tile.className = 'avatar-tile' + (gone ? ' is-taken' : '') + (key === mine ? ' is-mine' : '')
+      tile.setAttribute('aria-pressed', String(key === mine))
+      tile.setAttribute('aria-disabled', String(gone))
+      tile.setAttribute('aria-label', avatarLabel(key) + (gone ? ', already taken' : ''))
     }
     ed.errorEl.textContent = state.nameError || ''
     ed.errorEl.hidden = !state.nameError
@@ -2232,7 +2361,7 @@
     state.pendingStartStage = stage
     lastStartAt = nowMono()
     setFeedback('')
-    const res = await sendSetup({ type: 'start-game', game: game.id, stage })
+    const res = await sendSetup({ type: 'start-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
     if (res.ok) return // Still "Starting…" until the next screen comes.
     if (state.pendingStartStage === stage) state.pendingStartStage = null
     const text = errorCode(res) === 'too-few-players' ? 'Needs more players.' : 'Could not start right now. Try again.'
@@ -2403,7 +2532,9 @@
       statusText = state.startFeedback
       isErr = state.startFeedbackError
     } else if (!chosenGame.ok) {
-      statusText = whyNotText(chosenGame)
+      statusText = (state.justIn ? MESSAGES.justIn + ' ' : '') + whyNotText(chosenGame)
+    } else if (state.justIn) {
+      statusText = MESSAGES.justIn
     } else if (state.pendingChooseGame && state.pendingChooseGame !== chosenGame.id) {
       statusText = 'Updating choice\u2026'
     }
@@ -2618,7 +2749,7 @@
     clearNode(rootEl)
     const card = el('section', 'center-card')
     card.appendChild(makeBrandMark())
-    card.appendChild(el('h1', 'screen-title', 'Connecting\u2026'))
+    card.appendChild(el('h1', 'screen-title', state.pass ? MESSAGES.entering : 'Connecting\u2026'))
     card.appendChild(el('p', 'screen-copy', 'Finding the game on the TV'))
     rootEl.appendChild(card)
   }
@@ -2814,7 +2945,7 @@
       }
       guest.chosenTitle.textContent = chosenGame.title
       const why = whyNotText(chosenGame)
-      guest.chosenStatus.textContent = why || 'Watch the TV when the game starts.'
+      guest.chosenStatus.textContent = (state.justIn ? MESSAGES.justIn + ' ' : '') + (why || 'Watch the TV when the game starts.')
       guest.whoEl.textContent = crownLine(crown)
       guest.animalImg.src = safeArtSrc(you.avatar)
       guest.animalImg.alt = avatarLabel(you.avatar)
@@ -2830,9 +2961,15 @@
   async function requestHowToContinue(stage) {
     // The second half of a double tap on Start lands here.
     if (nowMono() - lastStartAt < DOUBLE_TAP_GUARD_MS || nowMono() - screenEnteredAt < 180) return
+    await goPastHowTo(stage)
+  }
+
+  async function goPastHowTo(stage) {
     if (state.pendingContinueStage === stage) return
     state.pendingContinueStage = stage
     syncHowTo()
+    const { game } = state.view
+    if (!knowsGame(game)) remember('localStorage', 'hafa-knows', [...knownGames(), game].slice(-50))
     const res = await sendDo({ type: 'continue', stage })
     // The next screen is on its way, unless the server still waits for a phone that is away.
     if (res.ok && res.data.stageNumber !== stage) return
@@ -2845,6 +2982,11 @@
     if (!mountedHowTo || !view.you) return
     const { okBtn, statusEl } = mountedHowTo
     const isHost = Boolean(view.you.isHost)
+    // Started from the TV or the control page, and this phone went past it before: nobody taps "Got it" twice.
+    if (isHost && knowsGame(view.game) && !mountedHowTo.wentPast) {
+      mountedHowTo.wentPast = true
+      goPastHowTo(view.stageNumber)
+    }
     const busy = state.pendingContinueStage === view.stageNumber
     mountedHowTo.stage = view.stageNumber
     okBtn.hidden = !isHost
@@ -3609,8 +3751,13 @@
       })
       card.appendChild(playHere)
     } else {
-      card.appendChild(el('h1', 'screen-title', MESSAGES.closed))
-      const nextBtn = el('button', 'btn btn-primary', 'Join the next game')
+      card.appendChild(el('h1', 'screen-title', state.home ? 'Game over.' : MESSAGES.closed))
+      if (state.home) {
+        const back = el('a', 'btn btn-primary', 'Back to Hafa TV')
+        back.href = state.home
+        card.appendChild(back)
+      }
+      const nextBtn = el('button', state.home ? 'btn btn-secondary' : 'btn btn-primary', 'Join the next game')
       nextBtn.type = 'button'
       nextBtn.addEventListener('click', () => {
         state.terminal = null
@@ -3674,6 +3821,9 @@
       window.scrollTo(0, 0)
     }
     appEl.setAttribute('data-screen', screen)
+    // Not while a game or its how-to is on: a thumb would find it. The browser's own Back works there.
+    if (state.home) homeLink.href = state.home
+    homeLink.hidden = !state.home || screen === 'loading' || screen === 'how-to' || screen === 'closed' || isLockedPlayScreen(screen)
     document.body.classList.toggle('playing-locked', isLockedPlayScreen(screen))
 
     if (thumbSheet && thumbSheet.kind !== thumbKind(state.view)) thumbSheet.close()
@@ -3780,7 +3930,24 @@
     }
   })
 
+  // Back on this page with the browser's own buttons, just as it was left: its line to the TV was cut.
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && !state.terminal && state.view && state.view.status !== 'unjoined') openStream()
+  })
+
   window.addEventListener('hashchange', () => {
+    const pass = takePass()
+    if (pass) {
+      if (!state.terminal && state.view && state.view.you) return // In already.
+      state.pass = pass
+      state.view = null
+      state.roomInfo = null
+      state.checkedSession = false
+      state.terminal = null
+      render()
+      bootstrap()
+      return
+    }
     const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
     if (!shouldRestartOnHashChange(state, hashCode)) return
     closeStream()

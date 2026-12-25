@@ -205,6 +205,42 @@ body.playing-locked .phone-root {
   height: 22px;
 }
 
+.home-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 16px;
+  color: var(--accent);
+  font-size: 1rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+.animal-label {
+  margin: 14px 0 8px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.disclosure-panel .avatar-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.disclosure-panel .avatar-tile {
+  min-height: 60px;
+}
+
+.disclosure-panel .avatar-tile.is-mine {
+  border-color: var(--accent);
+}
+
 .player-bar {
   display: flex;
   align-items: center;

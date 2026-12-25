@@ -38,7 +38,9 @@
 //   - { type: 'connect', tokenHash, connectionId? }
 //   - { type: 'disconnect', tokenHash, connectionId? }
 //   - { type: 'set-name', tokenHash, name }
-//   - { type: 'start-game', tokenHash, game, packId?, stage }   (packId changes that game's own pack option)
+//   - { type: 'set-avatar', tokenHash, avatar }                   (between games)
+//   - { type: 'start-game', tokenHash, game, packId?, stage, known? }   (packId changes that game's own pack
+//     option; `known: true` leaves the how-to out, because this phone has gone past it before)
 //   - { type: 'choose-game', tokenHash, game, stage }             (crown only, as `choose` below)
 //   - { type: 'set-option', tokenHash, game, key, value, stage }  (crown only, as `set-up` below)
 //   - { type: 'continue', tokenHash, stage }                      (crown only: on from the how-to)
@@ -69,6 +71,7 @@
 //   - { type: 'player-disconnected', playerId }
 //   - { type: 'player-away', playerId }
 //   - { type: 'player-name-changed', playerId, name }
+//   - { type: 'player-avatar-changed', playerId, avatar }
 //   - { type: 'player-left', playerId }
 //   - { type: 'player-removed', playerId }
 //   - { type: 'host-changed', hostId, reason }
@@ -132,13 +135,14 @@ const COMMAND_KEYS = {
   'connect': new Set(['type', 'tokenHash', 'connectionId']),
   'disconnect': new Set(['type', 'tokenHash', 'connectionId']),
   'set-name': new Set(['type', 'tokenHash', 'name']),
+  'set-avatar': new Set(['type', 'tokenHash', 'avatar']),
   'set-little': new Set(['type', 'tokenHash', 'targetPlayerId', 'little']),
   'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
   'skip': new Set(['type', 'tokenHash', 'stage']),
   'choose-game': new Set(['type', 'tokenHash', 'game', 'stage']),
   'set-option': new Set(['type', 'tokenHash', 'game', 'key', 'value', 'stage']),
   'continue': new Set(['type', 'tokenHash', 'stage']),
-  'start-game': new Set(['type', 'tokenHash', 'game', 'packId', 'stage']),
+  'start-game': new Set(['type', 'tokenHash', 'game', 'packId', 'stage', 'known']),
   'answer': new Set(['type', 'tokenHash', 'stage', 'choice']),
   'draw-batch': new Set(['type', 'tokenHash', 'stage', 'seq', 'ops']),
   'draw-clear': new Set(['type', 'tokenHash', 'stage']),
@@ -244,7 +248,7 @@ export function currentResultsStandings(state) {
   if (state.lastResult.standings) {
     return state.lastResult.standings.map(entry => {
       const seat = state.players.find(p => p.id === entry.id)
-      return { ...entry, name: seat ? seat.name : entry.name, isHost: entry.id === state.hostId }
+      return { ...entry, name: seat ? seat.name : entry.name, avatar: seat ? seat.avatar : entry.avatar, isHost: entry.id === state.hostId }
     })
   }
   const participantSet = new Set(state.lastResult.participantIds)
@@ -458,7 +462,7 @@ function removePlayer(state, target, now, random, events) {
 }
 
 // Every start comes through here, so every start uses the same options.
-function startGame(state, by, now, random, events) {
+function startGame(state, by, now, random, events, { known = false } = {}) {
   const game = chosenGame(state)
   const { why: missing } = missingFor(game, state)
   if (missing === 'players') {
@@ -472,7 +476,7 @@ function startGame(state, by, now, random, events) {
   const players = state.players.map(p => ({ ...p, score: 0 }))
   const again = state.status === 'results' && state.lastResult.game === game.id
   const ready = { ...state, players, lastResult: null, lastActivityAt: now }
-  const next = state.howToMs > 0 && !again
+  const next = state.howToMs > 0 && !again && !known
     ? showHowTo(ready, game, options, now, state.howToMs, events)
     : game.start(ready, options, now, random, events)
   return {
@@ -993,6 +997,19 @@ export function stepRoom(state, command, now, random) {
     }
   }
 
+  // Between games only: a game may have handed the animals out already.
+  if (command.type === 'set-avatar') {
+    const { avatar } = command
+    if (cur.status === 'playing') return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    if (typeof avatar !== 'string' || !cur.avatars.includes(avatar)) return { ok: false, status: 400, code: 'invalid-avatar', state: cur, events }
+    if (cur.players.some(p => p.id !== player.id && p.avatar === avatar)) {
+      return { ok: false, status: 409, code: 'avatar-taken', details: { takenAvatars: cur.players.map(p => p.avatar) }, state: cur, events }
+    }
+    events.push({ type: 'player-avatar-changed', playerId: player.id, avatar })
+    const players = cur.players.map(p => (p.id === player.id ? { ...p, avatar } : p))
+    return { ok: true, status: 200, reply: { avatar }, state: { ...cur, players, lastActivityAt: now }, events }
+  }
+
   if (command.type === 'set-little') {
     if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
     const { targetPlayerId, little } = command
@@ -1067,7 +1084,7 @@ export function stepRoom(state, command, now, random) {
       settings = changeSettings(cur.games, settings, { game, key: 'pack', value: packId })
       if (!settings) return { ok: false, status: 400, code: 'invalid-pack', state: cur, events }
     }
-    const started = startGame({ ...cur, settings: { ...settings, chosen: game } }, 'crown', now, random, events)
+    const started = startGame({ ...cur, settings: { ...settings, chosen: game } }, 'crown', now, random, events, { known: command.known === true })
     if (!started.ok) return { ...started, state: cur }
     events.push({ type: 'set-up-changed' })
     return started
@@ -1227,6 +1244,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
           : {}),
       },
       ...(isHost ? { players: publicPlayers(state) } : {}),
+      ...(state.status !== 'playing' ? { takenAvatars: state.players.map(p => p.avatar) } : {}),
     }
 
     if (state.status === 'lobby') {

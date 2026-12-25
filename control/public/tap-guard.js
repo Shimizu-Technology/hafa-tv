@@ -1,5 +1,7 @@
 // A tap counts only when it began on a button that had been still, and meant the same thing, for long enough
 // to be read. A finger resting while the page changes, a held key and a second tap in the same spot do nothing.
+// A button that was only off for a moment, in its place and with the same words, has been read: it counts as soon as
+// it's on again. Only the button that was just tapped itself waits then.
 // It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
 // sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
 const BUTTON_STILL_MS = 600
@@ -76,6 +78,8 @@ export function createButtonGuard({ main, onObserve } = {}) {
     const enabled = visible && isEnabled(el)
     const meaning = rec.getMeaning()
     const pos = visible ? readPos(el) : null
+    // Since when it has stood here and meant this, whether it was on or off.
+    if (!visible || !rec.visible || rec.meaning !== meaning || (!mine && posMoved(rec.pos, pos, rec))) rec.readSince = now
     if (!visible || !enabled) {
       rec.visible = visible
       rec.enabled = enabled
@@ -86,10 +90,11 @@ export function createButtonGuard({ main, onObserve } = {}) {
       return
     }
     const isNew = !rec.visible || !rec.enabled || rec.meaning !== meaning
+    if (!rec.enabled) rec.onSince = now // A finger that came down before that didn't press a button that was on.
     if (mine) {
       if (isNew) rec.stableSince = -Infinity
     } else if (isNew || posMoved(rec.pos, pos, rec)) {
-      rec.stableSince = now
+      rec.stableSince = Math.max(rec.readSince, rec.tappedAt ?? -Infinity)
     }
     rec.visible = visible
     rec.enabled = enabled
@@ -144,7 +149,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     allowedSubmit = null
     for (const [el, rec] of records) {
       syncRecord(el, rec, now)
-      rec.stableSince = now
+      rec.stableSince = rec.readSince = now
       showWait(el, rec, now)
     }
   }
@@ -273,13 +278,15 @@ export function createButtonGuard({ main, onObserve } = {}) {
         meaning: meaningFn(),
         pos: null,
         stableSince: now,
+        readSince: now,
+        onSince: now,
         tappedAt: null,
         shownSince: null, // The start of the wait it looks pale for.
         look: null
       }
       records.set(el, rec)
       syncRecord(el, rec, now)
-      rec.stableSince = now
+      rec.stableSince = rec.readSince = now
 
       el.addEventListener('pointerdown', event => startPointerPress(el, event))
       el.addEventListener('pointerup', event => endPointerPress(event))
@@ -303,7 +310,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
             Boolean(currentRec && currentRec.visible && currentRec.enabled) &&
             currentRec.meaning === press.meaning &&
             !posMoved(currentRec.pos, press.pos, currentRec) &&
-            currentRec.stableSince <= press.startedAt
+            Math.max(currentRec.stableSince, currentRec.onSince) <= press.startedAt
         } else {
           allowed = isReady(el, clickNow)
         }

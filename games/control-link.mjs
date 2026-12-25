@@ -14,6 +14,7 @@ import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
+import { HOLDER_RE, isHomeAddress } from './passes.mjs'
 import { currentResultsStandings, gameList, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
 
@@ -242,6 +243,15 @@ const ROUTES = new Map([
   }],
 ])
 
+// A way in for one phone. Not in ROUTES: its answer isn't the state, and no other answer ever holds a pass.
+const PASS_ROUTE = {
+  fields: {
+    room: isText,
+    holder: value => value === null || (typeof value === 'string' && HOLDER_RE.test(value)),
+    home: isHomeAddress,
+  },
+}
+
 const fits = ({ fields }, body) =>
   hasExactKeys(body, Object.keys(fields)) && Object.entries(fields).every(([key, isRight]) => isRight(body[key]))
 
@@ -351,7 +361,18 @@ export async function startControlLink({
       return
     }
 
-    const route = req.method === 'POST' ? ROUTES.get(path) : undefined
+    // Which seats the phones with a pass have. Apart from the state, so a control page from before the passes
+    // never meets a field it doesn't know.
+    if (path === '/seats') {
+      if (req.method !== 'GET' || hasIncomingBody(req)) {
+        sendJson(req, res, 400, { error: 'bad-request' }, true)
+        return
+      }
+      sendJson(req, res, 200, { room: hub.getRoom()?.getState().id ?? null, seats: hub.seatsOfHolders() })
+      return
+    }
+
+    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path)
     if (!route) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
@@ -380,6 +401,12 @@ export async function startControlLink({
       return
     }
     hub.tick()
+    if (route === PASS_ROUTE) {
+      const given = hub.givePass(body.room, body.holder, body.home)
+      if (given.ok) sendJson(req, res, 200, { pass: given.pass })
+      else sendJson(req, res, 409, { error: mapRefusalCode(given.code) })
+      return
+    }
     const result = write(route, body)
     if (result.ok) sendJson(req, res, 200, currentState())
     else sendJson(req, res, 409, { error: mapRefusalCode(result.code) })
