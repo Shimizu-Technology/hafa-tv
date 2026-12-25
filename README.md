@@ -30,6 +30,8 @@ Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam
 
 After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
 
+The control page can dress the screen up: Christmas, New Year, none, or by date in Guam (Christmas from December 1 to 26, New Year from December 30 to January 2). New Year is a few slow fireworks at the sides and high up, never where there is something to read, and those under a message wait until it's gone. On December 31, while photos are on screen, the last ten seconds are counted where the clock is. "Happy New Year" with the year follows, with more fireworks, until the clock says 12:01, also if the photos leave for a moment. It goes by the TV's clock, as the clock on the screen does, and happens once however that clock is set. With Reduce Motion the fireworks stand still and there is no count.
+
 Household photos can fill the background. Add them on the Mac:
 
 ```sh

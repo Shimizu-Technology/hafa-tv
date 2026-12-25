@@ -29,12 +29,22 @@
   }
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
     'September', 'October', 'November', 'December']
-  // The home screen's theme. 'auto' follows the date in Guam: Christmas from December 1 to 26.
-  var THEMES = ['auto', 'christmas', 'none']
+  // The home screen's theme. 'auto' follows the date in Guam: Christmas from December 1 to 26, New Year from
+  // December 30 to January 2.
+  var THEMES = ['auto', 'christmas', 'newyear', 'none']
   function themeOn(theme, now) {
     if (theme !== 'auto') return theme
     var day = new Date(now + 10 * 3600000)
-    return day.getUTCMonth() === 11 && day.getUTCDate() <= 26 ? 'christmas' : 'none'
+    var month = day.getUTCMonth(), date = day.getUTCDate()
+    if (month === 11 ? date >= 30 : month === 0 && date <= 2) return 'newyear'
+    return month === 11 && date <= 26 ? 'christmas' : 'none'
+  }
+  // The midnight that belongs to this moment in Guam: the new year, and the milliseconds left until it starts.
+  // Below zero, it has started. From February on that's the one behind, long gone.
+  function toNewYear(now) {
+    var guam = now + 10 * 3600000, day = new Date(guam)
+    var year = day.getUTCFullYear() + (day.getUTCMonth() === 11 ? 1 : 0)
+    return { year: year, left: Date.UTC(year, 0, 1) - guam }
   }
   // When a photo is from: '2019-06-14', '2019-06' or '1994', as exact as it is known. Gives year, month and day
   // as numbers (0 for what isn't known), or null for anything that is no date.
@@ -92,6 +102,48 @@
     }
     return html
   }
+  // Slow fireworks, high up and at the sides: never where the clock, the tiles, the message or the photo's date is.
+  // One round has room for each in turn, so there are three at a time at most, and two more in the minute after
+  // midnight ('more'). Those under a message ('under') wait until it's gone. All of it is fixed markup.
+  // Each has: middle in % of the width and height, size in % of the width, the two colours, under a message or not.
+  function newYear() {
+    var gold = '#ffc737', pale = '#ffe48f', coral = '#ff9a86', sage = '#8fd6a9', sky = '#9dd2f2'
+    var usual = [[14, 17, 15, gold, pale, 1], [88, 30, 14, gold, coral], [8.5, 42, 10, sage, pale], [73, 18, 13, coral, gold],
+      [33, 12, 10, gold, sky, 1], [92.5, 50, 9, sky, pale]]
+    var more = [[80, 30, 17, gold, pale], [24, 27, 13, sky, gold, 1], [20, 43, 10, gold, coral], [61, 14, 12, gold, sage, 1], [93, 22, 11, coral, pale]]
+    return bursts(usual, 15) + '<div class="more">' + bursts(more, 10) + '</div>'
+  }
+  function bursts(list, seconds) {
+    var html = ''
+    for (var i = 0; i < list.length; i++) {
+      var one = list[i], size = one[2], time = 'animation-duration:' + seconds + 's;animation-delay:' + (i * seconds / list.length).toFixed(2) + 's'
+      html += '<div class="burst' + (one[5] ? ' under' : '') + '" style="left:' + one[0] + '%;top:' + one[1] + '%;width:' + size + 'vw;height:' + size +
+        'vw;margin:-' + size / 2 + 'vw">' + '<svg class="rays" viewBox="-50 -50 100 100" stroke-linecap="round" style="' + time + '">' + rays(one[3], one[4], i * 5) + '</svg>' +
+        '<svg class="sparks" viewBox="-50 -50 100 100" style="' + time + '">' + sparks(one[3], one[4], i * 5) + '</svg></div>'
+    }
+    return html
+  }
+  // 24 rays of uneven length, every other one short and in the second colour. The faint dark line under each
+  // carries it on a bright sky.
+  function reach(i) { return (i % 2 ? 26 : 44) - i * 7 % 5 * 1.5 }
+  function rays(first, second, turn) {
+    var out = ''
+    for (var i = 0; i < 24; i++) {
+      var line = '<path d="M0-' + reach(i) * 0.45 + 'V-' + (reach(i) - 3) + '" stroke="'
+      out += '<g transform="rotate(' + (i * 15 + turn) + ')">' + line + '#04090d" stroke-width="1.7" opacity=".22"/>' + line + (i % 2 ? second : first) + '" stroke-width=".7"/></g>'
+    }
+    return out
+  }
+  // A spark is a small light with a glow around it that gets fainter outwards.
+  function sparks(first, second, turn) {
+    var out = ''
+    for (var i = 0; i < 24; i++) {
+      var at = '<circle cy="-' + reach(i) + '" r="', color = '" fill="' + (i % 2 ? second : first)
+      out += '<g transform="rotate(' + (i * 15 + turn) + ')">' + at + '3.4' + color + '" opacity=".1"/>' + at + '2.3' + color + '" opacity=".18"/>' +
+        at + '1.4' + color + '" opacity=".55"/>' + at + '.8' + color + '"/>' + at + '.35" fill="#fff"/></g>'
+    }
+    return out
+  }
   function arms() {
     var out = ''
     for (var a = 0; a < 360; a += 60) out += '<path d="M0 0V-10M-3-8.5 0-5.5 3-8.5" transform="rotate(' + a + ')"/>'
@@ -109,6 +161,8 @@
     move.THEMES = THEMES
     move.themeOn = themeOn
     move.christmas = christmas
+    move.newYear = newYear
+    move.toNewYear = toNewYear
     move.dateParts = dateParts
     move.takenLines = takenLines
     return
@@ -208,6 +262,13 @@
         if (faded) root.className = ''
         if (root && front && !choosing) restTimer = setTimeout(rest, REST_AFTER)
       } catch (_) {}
+      // The first photo and the last one both come through here. Midnight is only for photos.
+      try {
+        if (photoOn !== !!front) {
+          photoOn = !!front
+          tick()
+        }
+      } catch (_) {}
     }
     function rest() {
       try {
@@ -291,6 +352,7 @@
       msgLease = null
       msgLastMono = msgLastWall = 0
       if (messageEl) messageEl.textContent = ''
+      makeRoom()
     }
     function clear() { reset() }
     function stop() { stopped = true; reset(); clearMessage() }
@@ -697,6 +759,7 @@
         msgLastMono = nowMono
         msgLastWall = nowWall
         if (messageEl && messageEl.textContent !== text) messageEl.textContent = text
+        makeRoom()
         armMessageLease()
       },
       clearMessage: function () {
@@ -858,19 +921,77 @@
     var next = theme === null ? 'none' : themeOn(theme, Date.now())
     if (!themeEl || next === drawn) return
     drawn = next
-    themeEl.innerHTML = next === 'christmas' ? christmas() : ''
+    themeEl.innerHTML = next === 'christmas' ? christmas() : next === 'newyear' ? newYear() : ''
+  }
+  // Midnight. What is due follows from the TV's clock alone, so a page that loads late joins in at the right place.
+  // `started` is the year this page has greeted and when that began: it's never counted down to or greeted again,
+  // whatever the clock does. It ends when the clock on the screen says 12:01, so that never says 12:00 after it. Only
+  // a clock set back needs the time since it began: a minute if it's the old year again, never more than two.
+  // It begins with a photo on screen, but a photo that leaves for a moment doesn't end it. `lowest` keeps the count from going back up when the clock is set back a little.
+  var photoOn = false, started = null, lowest = 10, fireworks = '', midnightTimer
+  function midnight(now) {
+    if (drawn !== 'newyear') return null
+    var next = toNewYear(now), left = next.left
+    var greets = { text: 'Happy New Year ' + next.year, greets: true }
+    if (started && started.year === next.year) {
+      if (left <= -60000 || monotonic() - started.at >= (left > 0 ? 60000 : 120000)) started.over = true
+      return started.over || left >= 60000 ? null : greets
+    }
+    if (!photoOn) return null
+    if (left <= 0 && left > -60000) {
+      started = { year: next.year, at: monotonic() + left }
+      return greets
+    }
+    if (left <= 0 || left > 10000) {
+      lowest = 10
+      return null
+    }
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null
+    lowest = Math.min(lowest, Math.ceil(left / 1000))
+    return { text: String(lowest) }
+  }
+  // Around midnight every second counts, and the 15 seconds of the clock are too slow.
+  function follow(now) {
+    if (midnightTimer) clearTimeout(midnightTimer)
+    var left = toNewYear(now).left
+    if (drawn === 'newyear' && left < 30000 && left > -65000) midnightTimer = setTimeout(tick, (left % 1000 + 1000) % 1000 + 5)
+  }
+  // The fireworks a message would cover wait until it's gone.
+  function makeRoom() {
+    try {
+      var message = document.getElementById('message')
+      var next = (message && message.textContent ? 'beside ' : '') + fireworks
+      if (themeEl && themeEl.className !== next) themeEl.className = next
+    } catch (_) {}
   }
   function tick() {
     decorate()
+    // The clock goes on whatever happens in here.
+    var moment = null
+    try {
+      moment = midnight(Date.now())
+      follow(Date.now())
+    } catch (_) {}
+    // The last ones of the minute fade out, and are gone with the next look at the clock.
+    fireworks = moment && moment.greets ? 'rich' : fireworks === 'rich' ? 'rich over' : ''
+    makeRoom()
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
     var time = (h % 12 || 12) + ':' + ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
     var date = days[now.getUTCDay()] + ', ' + MONTHS[now.getUTCMonth()] + ' ' + now.getUTCDate()
-    document.getElementById('clock').textContent = time
+    var clock = document.getElementById('clock'), look = !moment ? '' : moment.greets ? 'greets' : 'counts'
+    clock.textContent = moment ? moment.text : time
+    clock.className = look
     if (dateLine) dateLine.textContent = date
-    if (restClock) restClock.textContent = time
-    if (restDate) restDate.textContent = date
-    if (greeting) greeting.textContent = drawn === 'christmas' ? 'Merry Christmas' : greet(h)
+    if (restClock) {
+      restClock.textContent = moment ? moment.text : time
+      restClock.className = look
+    }
+    if (restDate) restDate.textContent = (look === 'greets' ? time + ' · ' : '') + date
+    if (greeting) {
+      greeting.textContent = look === 'greets' ? time :
+        drawn === 'christmas' ? 'Merry Christmas' : drawn === 'newyear' ? 'Happy New Year' : greet(h)
+    }
   }
   tick()
   setInterval(tick, 15000)

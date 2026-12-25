@@ -33,6 +33,17 @@ color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-f
 @keyframes glow{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes fall{0%{transform:translate3d(0,0,0)}25%{transform:translate3d(1.6vw,29vh,0) rotate(45deg)}50%{transform:translate3d(0,58vh,0) rotate(90deg)}75%{transform:translate3d(-1.6vw,87vh,0) rotate(135deg)}100%{transform:translate3d(0,116vh,0) rotate(180deg)}}
 @keyframes drift{0%{transform:translate3d(0,0,0)}33%{transform:translate3d(-2.4vw,38vh,0) rotate(-40deg)}66%{transform:translate3d(-.6vw,77vh,0) rotate(-80deg)}100%{transform:translate3d(-3vw,116vh,0) rotate(-120deg)}}
+/* Fireworks: thin rays that open and go, and soft sparks that stay a little longer and sink. */
+#theme .burst{position:absolute}
+#theme .burst svg{height:100%;opacity:0}
+#theme .rays{animation:open 15s linear infinite}
+#theme .sparks{animation:sink 15s linear infinite}
+#theme.beside .under{visibility:hidden}
+#theme .more{display:none}
+#theme.rich .more{display:block}
+#theme.over .more{opacity:0;transition:opacity .9s ease}
+@keyframes open{0%{opacity:0;transform:scale(.12);animation-timing-function:cubic-bezier(.16,.8,.3,1)}2%{opacity:.9}14%{opacity:.7;transform:scale(1)}24%,100%{opacity:0;transform:scale(1.05)}}
+@keyframes sink{0%{opacity:0;transform:scale(.12);animation-timing-function:cubic-bezier(.16,.8,.3,1)}2%{opacity:1}14%{opacity:1;transform:scale(1)}24%{opacity:.85;transform:translate3d(0,.5vw,0) scale(1.03)}36%,100%{opacity:0;transform:translate3d(0,1.7vw,0) scale(1.04)}}
 /* Nobody has used the remote for a while: only the photo, a message and a small clock. No transition on the way back. */
 .resting:before,.resting header,.resting .clock,.resting nav,.resting .caption{opacity:0;transition:opacity 1.5s ease}
 /* The tight shadow is drawn once and carries the text on a bright photo. The shade stays faint and below the faces. */
@@ -40,6 +51,10 @@ color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-f
 text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
 background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
 #rest-clock{font-size:2.1vw;line-height:1.1}
+/* The last ten seconds of the year and the minute after it stand where the clock is, and grow upwards from there. */
+#rest .counts{font-size:5vw;line-height:1;margin-top:-6.2vh}
+#rest .greets{font-size:3.2vw;margin-top:-2.4vh}
+#clock.greets{font-size:4.4vw;letter-spacing:-.03em;line-height:1.1}
 .resting #rest,.resting #taken{opacity:1;transition:opacity 1.5s ease}
 /* When the photo is from. Each of the two belongs to one photo and fades with it. */
 #taken{position:absolute;right:0;bottom:0;opacity:0}
@@ -101,7 +116,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .ended #games{display:none}
 .resting #games{opacity:0;transition:opacity 1.5s ease}
 .reconnecting #games{opacity:.45;transform:none;transition:none;box-shadow:none}
-@media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
+@media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}#theme .burst svg{animation:none;opacity:.7}#theme .burst:nth-child(n+4){display:none}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
 @media(prefers-reduced-motion:reduce){#games:focus{transform:none}.resting #games{transition:none}}
 @media(max-aspect-ratio:4/3){
   .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
