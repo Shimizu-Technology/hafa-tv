@@ -2015,6 +2015,18 @@ test('photos chosen again are recognised: those that are in aren’t sent, and t
   assert.equal([...storage.keys()].some(key => key.endsWith('uploads')), false)
 })
 
+test('after a reload a photo that had failed is among those to choose again', async () => {
+  const rows = [
+    { id: 'a'.repeat(32), phase: 'received', size: 5, called: '1', receipt: { photo: { id: photo(1).id, state: 'shown' } } },
+    { id: 'b'.repeat(32), phase: 'failed', error: 'server-error', size: 1000 },
+    { id: 'c'.repeat(32), phase: 'failed', error: 'body-too-large', size: 1000 }
+  ]
+  const { screen } = gallery([photo(1)], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, '1 of 3 are in · Choose them again')
+  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'done'])
+})
+
 test('a phone that let go of a photo’s file asks for it again, and the others go on', async () => {
   const { screen } = gallery([])
   await settled()

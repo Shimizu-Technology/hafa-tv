@@ -223,8 +223,8 @@ export function uploadPanel({
     paused = false
     void resume()
   }, 'primary')
-  // For everything that didn't go: everything that can go without choosing a file. The ones that haven't had a turn go first, so
-  // one photo that keeps failing never holds up the rest.
+  // Everything that didn't go and can go without choosing a file. The ones that haven't had a turn go first, so one photo
+  // that keeps failing never holds up the rest.
   const againButton = button('Try all again', () => {
     recentlyChosen = true
     for (const row of entries) row.tries = 0
@@ -322,7 +322,7 @@ export function uploadPanel({
   }
 
   // Its file is no longer there, so somebody has to choose the photo again.
-  const isGone = row => ['queued', 'missing', 'unknown'].includes(row.phase) && !row.file
+  const isGone = row => !row.file && (['queued', 'missing', 'unknown'].includes(row.phase) || (row.phase === 'failed' && !needsReplacement.has(row.error)))
 
   const needsHelp = row => ['unknown', 'missing', 'failed'].includes(row.phase) || (row.phase === 'queued' && (!row.file || (paused && !busy))) || Boolean(row.albumProblem)
 
@@ -880,6 +880,7 @@ export function uploadPanel({
       }
     }
     if (stopped) return false
+    if (!row.file) return true
     if (await send(row)) return true
     stopFor(row)
     return false
@@ -955,7 +956,7 @@ export function uploadPanel({
   }
 
   function place(files, into) {
-    const open = entries.filter(row => isGone(row) || (row.restored && row.phase === 'received'))
+    const open = entries.filter(row => isGone(row) || (row.restored && !row.file && ['received', 'failed'].includes(row.phase)))
     const added = files.map(file => ({ id: crypto.randomUUID().replaceAll('-', ''), file, name: file.name, called: nameMark(file.name), size: file.size, phase: 'queued', ...(into && { album: into }) }))
     for (const exactly of [true, false]) {
       const byName = new Map()
