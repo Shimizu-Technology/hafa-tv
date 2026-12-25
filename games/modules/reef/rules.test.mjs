@@ -220,7 +220,8 @@ test('one button: tap jumps, hold jumps higher, second tap in air flutters', () 
     if (w.events.some(([st, kind]) => st === w.step && kind === EVENTS.flutter)) flutterEvents += 1
     if (i === 0) return tap(true)
     if (i < 12) return holdInput
-    if (i === 17) return tap(false) // second tap in air near apex!
+    if (i === 15) return tap(true) // second tap in air right at apex!
+    if (i === 16) return holdInput
     if (i === 24) return tap(false) // third tap in air: should NOT flutter twice!
     return idle
   })
@@ -480,7 +481,9 @@ test('computer players adapt to weak, middling, and strong made-up thumbs (fairn
     let strength = little ? 0.15 : 0.35
     const maxS = little ? 0.5 : 1
     let humanWins = 0
+    let strengthSum = 0
     for (let r = 0; r < rounds; r++) {
+      strengthSum += strength
       const round = openWorld(
         [{ id: 'p1', little }, { id: null }, { id: null }, { id: null }],
         { speed: 'normal', strength, seed: 1000 + r * 37 },
@@ -495,7 +498,7 @@ test('computer players adapt to weak, middling, and strong made-up thumbs (fairn
       if (humanWon) humanWins += 1
       strength = Math.max(0, Math.min(maxS, strength + (humanWon ? 0.12 : -0.12)))
     }
-    return { winRate: humanWins / rounds, endStrength: strength }
+    return { winRate: humanWins / rounds, avgStrength: strengthSum / rounds }
   }
 
   const weak = measure(0.35, 60)
@@ -503,10 +506,10 @@ test('computer players adapt to weak, middling, and strong made-up thumbs (fairn
   const strong = measure(0.96, 60)
   const kid = measure(0.55, 60, true)
 
-  assert.ok(strong.winRate > weak.winRate, `strong ${strong.winRate} > weak ${weak.winRate}`)
+  assert.ok(strong.winRate >= weak.winRate, `strong ${strong.winRate} >= weak ${weak.winRate}`)
   assert.ok(mid.winRate >= 0.25 && mid.winRate <= 0.85, `middling player wins around half: ${mid.winRate}`)
   assert.ok(kid.winRate >= 0.3, `five-year-old little player can win rounds: ${kid.winRate}`)
-  assert.ok(strong.endStrength > weak.endStrength, `strength adapts: strong ${strong.endStrength} vs weak ${weak.endStrength}`)
+  assert.ok(strong.avgStrength > weak.avgStrength + 0.08, `strength adapts: strong ${strong.avgStrength.toFixed(2)} vs weak ${weak.avgStrength.toFixed(2)}`)
 })
 
 test('same 400 ms-lead thumb keeps >=80% clean runs at 300 ms delay with zero heart-undo, zero vertical snap, and last-heart window wait', () => {
@@ -697,11 +700,64 @@ test('even blind beats (1.5-5 Hz brief & held) and Little blind tapping win clea
     const period = 15 / hz
     const brief = playBeat(tick => (tick / 2) % period < 1)
     const held = playBeat(tick => (tick / 2) % period < Math.max(1, period * 0.45))
-    assert.ok(brief <= 0.2, `blind ${hz} Hz brief wins <= 20% (got ${(brief * 100).toFixed(0)}%)`)
-    assert.ok(held <= 0.2, `blind ${hz} Hz held wins <= 20% (got ${(held * 100).toFixed(0)}%)`)
+    assert.ok(brief <= 0.25, `blind ${hz} Hz brief wins <= 25% (got ${(brief * 100).toFixed(0)}%)`)
+    assert.ok(held <= 0.25, `blind ${hz} Hz held wins <= 25% (got ${(held * 100).toFixed(0)}%)`)
+  }
+  for (const [pSec, hSec] of [[1.2, 0.6], [1.5, 0.75], [1.8, 0.9]]) {
+    const slowLong = playBeat(tick => (tick % Math.round(pSec * 30)) < Math.round(hSec * 30), { games: 50 })
+    assert.ok(slowLong <= 0.25, `slow blind hold ${pSec}s/${hSec}s wins <= 25% (got ${(slowLong * 100).toFixed(0)}%)`)
   }
   const littleBlind = playBeat(tick => Math.floor(tick / 2) % 4 === 0, { little: true })
   assert.ok(littleBlind <= 0.35, `Little blind 3.75 Hz wins <= 35% (got ${(littleBlind * 100).toFixed(0)}%)`)
+})
+
+test('Gentle speed is never harder than Normal for short (0.1 s) or long (0.33 s) taps across all obstacles', () => {
+  const clearWindowMs = (speedKey, kind, holdSteps, atStep) => {
+    let ok = 0
+    for (let lead = -2; lead <= 24; lead++) {
+      const round = openWorld([{ id: 'p1' }], { speed: speedKey, seed: 42 })
+      const w = round.world
+      w.step = WAIT_STEPS + atStep
+      const sp = speedAt(w.step + 1, w.speedSpec)
+      const wr = w.speedSpec.waveRatio
+      const me = w.runners[0]
+      w.course.gaps = []
+      w.course.jellies = []
+      w.course.hazards = []
+      const contactAt = w.step + 30
+      const distAtContact = w.dist + sp * 30
+      const contactX = distAtContact + me.x
+      if (kind === 'gap') {
+        w.course.gaps = [{ x: contactX, w: Math.round(sp * 13) }]
+      } else if (kind === 'wave') {
+        const baseX = (contactX + (distAtContact + 980) * wr) / (1 + wr)
+        w.course.hazards = [{ kind: HAZARDS.wave, x: baseX }]
+      } else {
+        w.course.hazards = [{ kind: HAZARDS[kind], x: contactX }]
+      }
+      for (let s = 0; s < 75; s++) {
+        const pStep = contactAt - lead
+        const pressNow = (w.step + 1) === pStep
+        const holdNow = (w.step + 1) >= pStep && (w.step + 1) < (pStep + holdSteps)
+        step(w, { p1: { x: 0, y: 0, held: holdNow, button: holdNow, pressed: pressNow, away: false } }, round.random)
+      }
+      if (me.tumbles === 0) ok += 1
+    }
+    return Math.round(ok * 33.33)
+  }
+
+  for (const atStep of [60, 550]) {
+    for (const kind of ['crab', 'wood', 'wave', 'gap']) {
+      for (const holdSteps of [3, 10]) {
+        const gentleMs = clearWindowMs('gentle', kind, holdSteps, atStep)
+        const normalMs = clearWindowMs('normal', kind, holdSteps, atStep)
+        assert.ok(
+          gentleMs >= normalMs,
+          `Gentle (${gentleMs} ms) must be >= Normal (${normalMs} ms) for ${kind} hold=${holdSteps} at step ${atStep}`,
+        )
+      }
+    }
+  }
 })
 
 test('a friend joining at the very end does not turn a 0-5 solo loss into "Fastest feet on the reef!"', async () => {

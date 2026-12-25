@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { startFixtureServer } from '../../fixture-server.mjs'
+import { PLAYER_COLORS } from '../../look/palette.mjs'
 import { openBrowser } from '../../test-browser.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 
@@ -31,9 +32,16 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: crown.tokenHash, game: 'reef', stage: room().stageNumber }).ok)
 
   await phone.until(says('Tap anywhere to jump!'))
+  await phone.until(says('Hold = jump higher. Tap again in the air = little extra jump.'))
   await tv.until(says('Tap to jump! Last one running wins.'))
+  await tv.until(says('Still running at the finish? More hearts, then shells, wins.'))
   await tv.until(`document.querySelectorAll('.reef-who').length === 4`)
   assert.equal(await tv.run(`document.querySelectorAll('.reef-bot-tag').length`), 3, 'three Computer tags on ready screen')
+  assert.deepEqual(
+    await tv.run(`window.HafaReefArt.PAINTS.map(p => p.colour.toUpperCase())`),
+    PLAYER_COLORS.map(c => c.hex.toUpperCase()),
+    'Reef Run colours match shared games/look/palette.mjs order',
+  )
   assert.match(await phone.run(`document.querySelector('.reef-jump').getAttribute('aria-label')`), /^Jump button\. Your runner: /)
 
   // Skip ready into Run 1, wait for countdown -> run, tap the whole-phone jump button!
@@ -180,6 +188,19 @@ test('eight 12-letter names fit cleanly on ready and results at 720p and 1080p',
     await tv.until(`document.querySelectorAll('.reef-cover.is-ready .reef-name').length === 8`)
     await check('ready lineup')
     assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber }).ok)
+    // During the 8-player countdown, the big "3" sits in the open right sky so all 8 runner names on the left stay readable.
+    await tv.until(`document.querySelector('.reef-shout.is-count')?.textContent === '3'`, 'countdown 3 to appear', 10_000)
+    await tv.until(`document.querySelector('.reef-shout.is-count')?.getAnimations().every(a => a.playState === 'finished')`, 'countdown pop to settle', 3_000)
+    const countClear = await tv.run(`(() => {
+      const stage = document.querySelector('.reef-stage').getBoundingClientRect()
+      const shout = document.querySelector('.reef-shout.is-count')
+      const range = document.createRange()
+      range.selectNodeContents(shout)
+      const box = range.getBoundingClientRect()
+      return { leftFrac: (box.left - stage.left) / stage.width, rightOk: box.right <= stage.right + 1, topOk: box.top >= stage.top - 1 }
+    })()`)
+    assert.ok(countClear.leftFrac >= 0.56, `countdown 3 glyph sits clear of left-half runner names (leftFrac=${countClear.leftFrac.toFixed(2)})`)
+    assert.equal(countClear.rightOk && countClear.topOk, true, 'countdown 3 stays inside stage')
     const outcome = {
       runners: Array.from({ length: 8 }, (_, i) => ({
         hearts: Math.max(0, 3 - Math.floor(i / 2)),
