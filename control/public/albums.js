@@ -67,7 +67,7 @@ export function albumsScreen({
   const many = photoChanges({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, isCurrent, mayRemoveForGood: () => false,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: null }),
-    confirmEmptyTv, applied, onAccessLost, onBusy, say: (text, action) => say(text, { action }), reload: () => list.refresh('change')
+    confirmEmptyTv, applied, onAccessLost, onBusy, readDraft, saveDraft, draftKey: key + 'date:', say: (text, action) => say(text, { action }), reload: () => list.refresh('change')
   })
   const bar = photoSelectBar({
     node, button, grid, chosen: () => grid.isChoosing() ? grid.chosen().map(list.find).filter(Boolean) : [],

@@ -12,9 +12,9 @@ const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import
   .replace(/^import [^']+'[^']+'\n/gm, '').replace(/^export (?=const|function)/gm, '')
 const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', import.meta.url), 'utf8')
 const albumsScript = pageFile('albums')
-const reviewScript = pageFile('rights') + pageFile('review')
+const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -1344,7 +1344,7 @@ test('hiding goes on to the next photo, keeps every photo in its place, and Undo
   assert.equal(screen.strip.textContent, 'Can’t reach Hafa TV. Trying again…')
   assert.deepEqual(grid(screen).children, original)
   assert.ok(original[1].classes.has('photo-dim'))
-  assert.match(original[1].attributes.get('aria-label'), /added 3 December, hidden/)
+  assert.match(original[1].attributes.get('aria-label'), /added December 3, hidden/)
   screen.button('Undo').fire('click')
   assert.deepEqual(screen.calls.at(-1).data.photos, [{ id: b.id, version: 2 }])
   f.confirm(b, 'restore')
@@ -2415,7 +2415,7 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
   let heldRead = null
   const viewFor = current => role.role === 'owner'
     ? structuredClone(current)
-    : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(current)
+    : (({ seconds: _s, secondsVersion: _sv, dates: _d, datesVersion: _dv, ...rest }) => structuredClone(rest))(current)
   const screen = page('/', (path, data) => {
     if (path === '/api/session') return role
     if (path === '/api/tv') {
@@ -2436,6 +2436,10 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     if (onPost && data !== undefined) {
       const override = onPost(path, data, state)
       if (override !== undefined) return override
+    }
+    if (path === '/api/settings/dates') {
+      state = { ...state, dates: data.dates, datesVersion: state.datesVersion + 1 }
+      return viewFor(state)
     }
     if (path === '/api/settings/speed') {
       state = { ...state, seconds: data.seconds, secondsVersion: state.secondsVersion + 1 }
@@ -2517,10 +2521,10 @@ test('TV expiry preview shows Leaves at 12:00 AM and flags midnight under 15 min
   assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 10 minutes)')
 
   f.screen.button('1 hour').fire('click')
-  assert.equal(preview.textContent, 'Leaves Thu, Dec 24 at 12:50 AM')
+  assert.equal(preview.textContent, 'Leaves Thursday, December 24 at 12:50 AM')
 
   f.screen.button('3 days').fire('click')
-  assert.equal(preview.textContent, 'Leaves Sat, Dec 26 at 11:50 PM')
+  assert.equal(preview.textContent, 'Leaves Saturday, December 26 at 11:50 PM')
 
   f.screen.button('Midnight tonight').fire('click')
   assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 9 minutes)')
@@ -4316,7 +4320,7 @@ test('To check is one line: what people sent first, then the photo library, with
 
   lookAt(f)
   await tapCheck(f, 'review-approve')
-  assert.deepEqual(about(screen), ['Sent by family', '15 June 2020, 12:05 PM'])
+  assert.deepEqual(about(screen), ['Sent by family', 'June 15, 2020, 12:05 PM'])
   await tapCheck(f, 'review-skip')
   assert.equal(about(screen)[0], 'From the photo library')
   assert.match(screen.main.querySelectorAll('p').find(p => p.className === 'check-place').textContent, /^3 of 14$/)
@@ -4661,7 +4665,7 @@ test('To check says how many are left, formats dates per note, disables Approve 
   assert.equal(f.screen.main.querySelectorAll('p').find(p => p.className === 'check-place').textContent, '1 of 200')
 
   const caption = () => reviewSection(f.screen).querySelectorAll('p').find(p => p.className === 'review-caption details')
-  assert.equal(caption().textContent, 'Taken 12 November 2024 · added today')
+  assert.equal(caption().textContent, 'Taken November 12, 2024 · added today')
 
   // Approve is aria-disabled before the preview image loads; clicking sends nothing.
   const approve = f.screen.buttonByKey('review-approve')
@@ -4680,7 +4684,7 @@ test('To check says how many are left, formats dates per note, disables Approve 
   // First tap approves photo 1 and moves on at once to photo 2.
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 1)
-  assert.equal(caption().textContent, 'Taken 13 November 2024 · added yesterday')
+  assert.equal(caption().textContent, 'Taken November 13, 2024 · added yesterday')
 
   // Immediate double tap on Approve or Skip MUST NOT decide photo 2, and the buttons look off, because they are.
   assert.equal(approve.attributes.get('aria-disabled'), 'true')
@@ -4707,7 +4711,7 @@ test('To check says how many are left, formats dates per note, disables Approve 
   skip.fire('click')
   f.wait(700)
   await setImmediate()
-  assert.equal(caption().textContent, 'Taken 14 November 2024 · added 15 June 2020')
+  assert.equal(caption().textContent, 'Taken November 14, 2024 · added June 15, 2020')
   assert.match(checkText(f.screen), /Couldn’t prepare it: too big/)
 })
 
@@ -12423,7 +12427,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
   const library = new Map(items.map(item => [item.id, { albums: [], ...item }]))
   const answers = [] // What the next changes get instead: an error, or a function that runs first.
   const listOf = state => [...library.values()].filter(item => item.state === state)
-    .sort((a, b) => b.added - a.added || (a.id < b.id ? 1 : -1))
+    .sort((a, b) => b.added - a.added || (a.id < b.id ? 1 : -1)).map(({ before: _before, ...item }) => structuredClone(item))
   const albumList = () => albums.map(album => ({ onTv: false, version: 1, ...album,
     photos: [...library.values()].filter(item => item.albums.includes(album.id)).length }))
   const goes = { hide: ['shown', 'hidden'], restore: ['hidden', 'shown'], delete: [null, 'deleted'], undelete: ['deleted', null], remove: ['deleted', 'gone'] }
@@ -12491,6 +12495,16 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
       item.version++
       return { id, state: item.state, version: item.version }
     }
+    if (action === 'taken') {
+      const item = library.get(id)
+      const { taken, takenHow } = item
+      const answer = () => ({ id, state: item.state, version: item.version, ...(item.taken && { taken: item.taken, takenHow: item.takenHow }) })
+      if (item.version !== data.version || (data.undo && item.before?.version !== data.version)) return { status: 409, error: 'photo-changed', current: answer() }
+      if (data.undo) Object.assign(item, item.before, { before: null })
+      else Object.assign(item, { taken: data.taken ?? undefined, takenHow: data.taken ? 'person' : undefined, before: { taken, takenHow, version: item.version + 1 } })
+      item.version = data.version + 1
+      return answer()
+    }
     const [list, value] = move(action, { id, version: data.version })
     return list === 'changed' ? value : { status: 409, error: 'photo-changed', current: value }
   }
@@ -12529,7 +12543,7 @@ test('choosing photos counts them, changes them in one request, and Undo puts ex
   assert.equal(f.count(), '2 selected')
   assert.equal(f.key('pick:' + a.id).attributes.get('aria-pressed'), 'true')
   assert.equal(f.key('pick:' + b.id).attributes.get('aria-pressed'), 'false')
-  assert.match(f.key('pick:' + a.id).attributes.get('aria-label'), /^Photo \d, added 3 December$/)
+  assert.match(f.key('pick:' + a.id).attributes.get('aria-label'), /^Photo \d, added December 3$/)
   await f.tap(f.key('pick:' + a.id))
   assert.equal(f.count(), '1 selected')
   await f.tap(f.key('select-all'))
@@ -12675,12 +12689,12 @@ test('an open photo offers everything for it, and says who added it', async () =
   await f.settle()
   const [a, b, c] = [...f.library.values()]
   const viewer = openPhoto(f.screen, a)
-  assert.match(viewer.textContent, /Added by Ana from your photo library on 3 December 2026/)
+  assert.match(viewer.textContent, /Added by Ana from your photo library on December 3, 2026/)
   assert.match(viewer.attributes.get('aria-label'), /Added by Ana/)
   const offered = () => viewer.querySelectorAll('div').find(item => item.className === 'viewer-actions').children.map(item => item.textContent)
   assert.deepEqual(offered(), ['Show on TV', 'Hide', 'Album', 'Turn', 'More'])
   await f.tap(f.key('photo-menu:' + a.id))
-  assert.match(f.screen.dialog.textContent, /Added by Ana from your photo library on 3 December 2026/)
+  assert.match(f.screen.dialog.textContent, /Added by Ana from your photo library on December 3, 2026/)
   assert.deepEqual(['left', 'delete'].map(key => !!f.key(`menu-${key}:${a.id}`)), [true, true])
   const link = f.key('download:' + a.id)
   assert.equal(link.href, '/api/photos/' + a.id + '/full')
@@ -16472,4 +16486,340 @@ test('the words of the tabs keep room beside each other, however large the lette
   assert.match(css, /\.tab-links \.count \{[^}]*left: min\(calc\(50% \+ 6px\), calc\(100% - 2\.4em\)\)/)
   assert.match(pageStyle('home'), /\n\.live-main \.live-words \{ flex-wrap: wrap; \}\n\.live-main \.live-lines \{ flex-basis: 5\.5rem; \}/, 'and the buttons of the live card go under words they’d squeeze')
   assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
+})
+
+// --- When a photo is from ---
+
+const KINDS_OF_DATES = [
+  [{ taken: '2019-06-14T15:42', takenHow: 'camera' }, 'June 14, 2019, 3:42 PM'],
+  [{ taken: '2019-06-14', takenHow: 'camera' }, 'June 14, 2019'],
+  [{ taken: '2019-06', takenHow: 'saved' }, 'Around June 2019'],
+  [{ taken: '2019-06-14', takenHow: 'person' }, 'June 14, 2019'],
+  [{ taken: '2019-06', takenHow: 'person' }, 'June 2019'],
+  [{ taken: '1994', takenHow: 'person' }, '1994']
+]
+const viewerWords = f => viewerOf(f.screen).textContent
+const dateRow = (f, item) => f.key('menu-date:' + item.id)
+const dateField = (f, tag, at = 0) => f.screen.dialog.querySelectorAll(tag)[at]
+const typeDate = (f, tag, at, value) => {
+  const input = dateField(f, tag, at)
+  input.value = value
+  input.fire('input')
+}
+const kindOf = f => f.screen.dialog.querySelectorAll('button').find(item => item.attributes.get('aria-pressed') === 'true')?.textContent
+const saveDate = async f => { f.screen.dialog.querySelector('form').fire('submit'); await f.settle() }
+async function openDateOf(f, item) {
+  if (!viewerOf(f.screen)) openPhoto(f.screen, item)
+  if (!f.screen.dialog.open) openMore(f.screen, item)
+  await f.tap(dateRow(f, item))
+}
+const sentDates = f => f.changes().filter(call => call.path.endsWith('/taken')).map(call => call.data)
+
+test('an open photo says when it’s from, as exactly as it’s known, and who added it only without a date', async () => {
+  const f = photoTools([...KINDS_OF_DATES.map(([date], index) => ({ ...photo(index + 1), addedBy: 'Ana', ...date })), { ...photo(9), addedBy: 'Ana' }])
+  await f.settle()
+  const all = [...f.library.values()]
+  for (const [index, [, text]] of KINDS_OF_DATES.entries()) {
+    openPhoto(f.screen, all[index])
+    assert.ok(viewerWords(f).includes(text), text + ' in ' + viewerWords(f))
+    assert.doesNotMatch(viewerWords(f), /Added/)
+    if (all[index].takenHow !== 'saved') assert.doesNotMatch(viewerWords(f), /Around/)
+    openMore(f.screen, all[index])
+    assert.equal(dateRow(f, all[index]).textContent, 'Date' + text)
+    assert.match(f.screen.dialog.textContent, /Added by Ana on December \d+, 2026\./)
+    f.screen.dialog.fire('cancel')
+    closePhoto(f.screen)
+  }
+  openPhoto(f.screen, all.at(-1))
+  assert.match(viewerWords(f), /Added by Ana on December 3, 2026/)
+  openMore(f.screen, all.at(-1))
+  assert.equal(dateRow(f, all.at(-1)).textContent, 'DateAdd')
+})
+
+test('somebody who only looks sees when a photo is from, and can’t change it', async () => {
+  const f = photoTools([{ ...photo(1), taken: '1994', takenHow: 'person' }], { role: { ...tablet, state: 'active', rights: ['send'] } })
+  await f.settle()
+  const [a] = [...f.library.values()]
+  openPhoto(f.screen, a)
+  assert.match(viewerWords(f), /1994/)
+  assert.equal(dateRow(f, a), undefined)
+  if (f.key('photo-menu:' + a.id)) {
+    openMore(f.screen, a)
+    assert.equal(dateRow(f, a), undefined)
+  }
+})
+
+test('a day, a month or a year is saved for a photo, and Undo has the server put back what was there', async () => {
+  const f = photoTools([{ ...photo(1), taken: '2019-06-14T15:42', takenHow: 'camera' }])
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await openDateOf(f, a)
+  assert.equal(kindOf(f), 'Day')
+  assert.equal(dateField(f, 'input').type, 'date')
+  assert.equal(dateField(f, 'input').value, '2019-06-14')
+  assert.match(f.screen.dialog.textContent, /June 14, 2019, 3:42 PM.*From the camera\./)
+
+  typeDate(f, 'input', 0, '2018-02-03')
+  assert.match(f.screen.dialog.textContent, /It will say “February 3, 2018”\./)
+  await saveDate(f)
+  assert.deepEqual(sentDates(f), [{ version: 1, taken: '2018-02-03' }])
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(toastWords(f.screen), 'Date saved: February 3, 2018.')
+  assert.match(viewerWords(f), /February 3, 2018/)
+  await f.tap(f.screen.button('Undo'))
+  assert.deepEqual(sentDates(f).at(-1), { version: 2, undo: true })
+  assert.equal(toastWords(f.screen), 'Undone. It says June 14, 2019, 3:42 PM again.')
+  assert.match(viewerWords(f), /June 14, 2019, 3:42 PM/)
+
+  await openDateOf(f, a)
+  await f.tap(f.ask('Month'))
+  assert.equal(dateField(f, 'select').value, '06', 'the day already says which month')
+  typeDate(f, 'select', 0, '08')
+  await saveDate(f)
+  assert.deepEqual(sentDates(f).at(-1), { version: 3, taken: '2019-08' })
+  assert.match(viewerWords(f), /August 2019/)
+
+  await openDateOf(f, a)
+  assert.equal(kindOf(f), 'Month', 'it opens as exactly as it’s known')
+  await f.tap(f.ask('Year'))
+  typeDate(f, 'input', 1, '1994')
+  await saveDate(f)
+  assert.deepEqual(sentDates(f).at(-1), { version: 4, taken: '1994' })
+
+  await openDateOf(f, a)
+  assert.equal(kindOf(f), 'Year')
+  await f.tap(f.ask('No date'))
+  await saveDate(f)
+  assert.deepEqual(sentDates(f).at(-1), { version: 5, taken: null })
+  assert.equal(toastWords(f.screen), 'Date taken away.')
+  assert.match(viewerWords(f), /Added on/)
+  await f.tap(f.screen.button('Undo'))
+  assert.match(viewerWords(f), /1994/)
+})
+
+test('a date to come, one before 1900 or half a date isn’t sent', async () => {
+  const f = photoTools([photo(1)])
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await openDateOf(f, a)
+  assert.match(f.screen.dialog.textContent, /No date yet/)
+  assert.equal(f.screen.dialog.querySelectorAll('button').find(item => item.textContent.startsWith('No date')).hidden, true, 'there’s none to take away')
+  const wrong = async text => {
+    await saveDate(f)
+    assert.ok(f.screen.dialog.textContent.includes(text), text + ' in ' + f.screen.dialog.textContent)
+    assert.equal(f.screen.dialog.open, true)
+  }
+  await wrong('Choose the day.')
+  typeDate(f, 'input', 0, '2999-01-01')
+  await wrong('That’s still to come.')
+  typeDate(f, 'input', 0, '1899-12-31')
+  await wrong('Choose 1900 or later.')
+  await f.tap(f.ask('Month'))
+  typeDate(f, 'select', 0, '')
+  typeDate(f, 'input', 1, '1994')
+  await wrong('Choose the month.')
+  await f.tap(f.ask('Year'))
+  typeDate(f, 'input', 1, '94')
+  await wrong('Type the year with four digits')
+  assert.equal(f.screen.document.activeElement, dateField(f, 'input', 1))
+  typeDate(f, 'input', 1, '2999')
+  await wrong('That’s still to come.')
+  assert.deepEqual(sentDates(f), [])
+})
+
+test('what was typed for a date waits until it’s saved, and Cancel lets it go', async () => {
+  const f = photoTools([{ ...photo(1), taken: '1994', takenHow: 'person' }, photo(2)])
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await openDateOf(f, a)
+  await f.tap(f.ask('Month'))
+  typeDate(f, 'select', 0, '05')
+  f.screen.dialog.fire('cancel') // Closed by a swipe or Escape.
+  await openDateOf(f, a)
+  assert.deepEqual([kindOf(f), dateField(f, 'select').value, dateField(f, 'input', 1).value], ['Month', '05', '1994'])
+  await f.tap(f.ask('Cancel'))
+  await openDateOf(f, a)
+  assert.equal(kindOf(f), 'Year')
+  typeDate(f, 'input', 1, '1995')
+  await saveDate(f)
+  await openDateOf(f, a)
+  assert.equal(dateField(f, 'input', 1).value, '1995')
+  f.screen.dialog.fire('cancel')
+  closePhoto(f.screen)
+  await openDateOf(f, b)
+  assert.equal(dateField(f, 'input', 1).value, '', 'another photo starts empty')
+})
+
+test('saving the camera’s own day again changes nothing, so its time stays; a date that’s about right becomes sure', async () => {
+  const f = photoTools([{ ...photo(1), taken: '2019-06-14T15:42', takenHow: 'camera' }, { ...photo(2), taken: '2019-06', takenHow: 'saved' }])
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await openDateOf(f, a)
+  assert.doesNotMatch(f.screen.dialog.textContent, /It will say/)
+  await saveDate(f)
+  assert.equal(f.screen.dialog.open, false)
+  assert.deepEqual(sentDates(f), [])
+  closePhoto(f.screen)
+  await openDateOf(f, b)
+  assert.match(f.screen.dialog.textContent, /Around June 2019.*only about right/)
+  await saveDate(f)
+  assert.deepEqual(sentDates(f), [{ version: 1, taken: '2019-06' }])
+  assert.doesNotMatch(viewerWords(f), /Around/)
+})
+
+test('a date somebody else gave meanwhile is shown in the sheet, and what was typed stays there', async () => {
+  const f = photoTools([photo(1)])
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await openDateOf(f, a)
+  typeDate(f, 'input', 0, '2018-02-03')
+  Object.assign(a, { taken: '1994', takenHow: 'person', version: 2 })
+  await saveDate(f)
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /Someone else changed this photo just now\. It says 1994\. Tap Save again to use yours\./)
+  assert.equal(dateField(f, 'input').value, '2018-02-03')
+  assert.equal(a.taken, '1994', 'nothing is written over by itself')
+  await saveDate(f)
+  assert.deepEqual(sentDates(f).at(-1), { version: 2, taken: '2018-02-03' })
+  assert.equal(a.taken, '2018-02-03')
+  await f.tap(f.screen.button('Undo'))
+  assert.equal(a.taken, '1994')
+})
+
+test('a photo that changed in another way meanwhile still gets its date', async () => {
+  const f = photoTools([photo(1)])
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await openDateOf(f, a)
+  typeDate(f, 'input', 0, '2018-02-03')
+  a.version = 2 // Somebody turned it.
+  await saveDate(f)
+  assert.deepEqual(sentDates(f), [{ version: 1, taken: '2018-02-03' }, { version: 2, taken: '2018-02-03' }])
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(a.taken, '2018-02-03')
+})
+
+test('a photo somebody deleted meanwhile closes the date sheet and says so', async () => {
+  const f = photoTools([photo(1)])
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await openDateOf(f, a)
+  typeDate(f, 'input', 0, '2018-02-03')
+  Object.assign(a, { state: 'deleted', was: 'shown', version: 2, daysLeft: 30 })
+  await saveDate(f)
+  assert.equal(f.screen.dialog.open, false)
+  assert.match(toastWords(f.screen), /Someone deleted this photo/)
+  assert.equal(sentDates(f).length, 1)
+})
+
+test('a date that couldn’t be sent stays in its sheet, and one whose answer got lost isn’t set twice', async () => {
+  for (const [saved, fresh] of [[false, false], [true, false], [true, true]]) {
+    const f = photoTools([photo(1)], { env: { repeats: true } })
+    await f.settle()
+    const [a] = [...f.library.values()]
+    await openDateOf(f, a)
+    typeDate(f, 'input', 0, '2018-02-03')
+    if (saved) f.line.losesAnswers = true
+    else for (let i = 0; i < 4; i++) f.answers.push(() => { throw new TypeError('offline') })
+    f.line.losesLists = true
+    await saveDate(f)
+    assert.ok(f.ask('Saving…').disabled)
+    await giveUp(f)
+    assert.equal(f.screen.dialog.open, true)
+    assert.match(f.screen.dialog.textContent, /Can’t reach Hafa TV.*may not have gone through/)
+    assert.equal(dateField(f, 'input').value, '2018-02-03')
+    assert.equal(a.version, saved ? 2 : 1)
+
+    f.line.losesAnswers = false
+    if (fresh) {
+      f.line.losesLists = false
+      await f.screen.pass(3000)
+      await f.settle()
+    }
+    await saveDate(f)
+    f.line.losesLists = false
+    assert.equal(a.version, 2)
+    assert.equal(f.screen.dialog.open, false)
+    assert.equal(new Set(f.sentNumbers('/api/photos/' + a.id + '/taken')).size, fresh ? 2 : 1)
+    assert.equal(toastWords(f.screen), 'Date saved: February 3, 2018.')
+    await f.tap(f.screen.button('Undo'))
+    assert.equal(a.taken, undefined)
+  }
+})
+
+test('Undo of a date leaves alone what somebody else gave after it', async () => {
+  const f = photoTools([photo(1)])
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await openDateOf(f, a)
+  typeDate(f, 'input', 0, '2018-02-03')
+  await saveDate(f)
+  Object.assign(a, { taken: '1994', takenHow: 'person', version: 3, before: null })
+  await f.tap(f.screen.button('Undo'))
+  assert.equal(a.taken, '1994')
+  assert.match(toastWords(f.screen), /Someone else changed this photo just now, so its date stays as it is\./)
+  assert.match(viewerWords(f), /1994/)
+})
+
+const datesSwitch = f => f.screen.buttonByKey('photo-dates')
+
+test('Home has a switch for the photo dates, right under how long each photo stays, only with the right to change the TV', async () => {
+  const f = tvPage({ dates: true, datesVersion: 4 })
+  await setImmediate()
+  const control = datesSwitch(f)
+  assert.equal(control.attributes.get('role'), 'switch')
+  assert.equal(control.attributes.get('aria-checked'), 'true')
+  assert.match(control.textContent, /^Photo dates/)
+  const rows = control.parentElement.children
+  assert.equal(rows[rows.indexOf(control) - 1].dataset.control, 'open-speed')
+  control.fire('click')
+  assert.equal(control.attributes.get('aria-checked'), 'true', 'it moves when it’s saved')
+  assert.equal(control.attributes.get('aria-busy'), 'true')
+  control.fire('click')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.filter(call => call.path === '/api/settings/dates').map(call => call.data), [{ dates: false, version: 4 }])
+  assert.equal(control.attributes.get('aria-checked'), 'false')
+  assert.equal(control.attributes.get('aria-busy'), 'false')
+
+  for (const other of [tvPage({ dates: true, datesVersion: 4 }, { role: { ...tablet, state: 'active' } }), tvPage()]) {
+    await setImmediate()
+    assert.ok(!datesSwitch(other), 'without the right, or with an older Hafa TV')
+  }
+})
+
+test('the switch for the photo dates shows what somebody else chose, and stays where it is when nothing was saved', async () => {
+  let reply
+  const f = tvPage({ dates: true, datesVersion: 4 }, { onPost: path => path === '/api/settings/dates' ? reply() : undefined })
+  await setImmediate()
+  const tap = async () => { datesSwitch(f).fire('click'); await setImmediate(); await setImmediate() }
+  const on = () => datesSwitch(f).attributes.get('aria-checked')
+  reply = () => { throw new TypeError('offline') }
+  await tap()
+  assert.equal(on(), 'true')
+  assert.match(toastWords(f.screen), /Can’t reach Hafa TV/)
+  assert.equal(datesSwitch(f).attributes.get('aria-busy'), 'false')
+
+  reply = () => ({ status: 409, error: 'settings-changed', current: { ...f.getState(), dates: true, datesVersion: 6 } })
+  await tap()
+  assert.equal(on(), 'true')
+  assert.match(toastWords(f.screen), /Someone else just changed this/)
+
+  reply = () => ({ status: 409, error: 'settings-changed', current: { ...f.getState(), dates: false, datesVersion: 7 } })
+  f.screen.notice.replaceChildren()
+  await tap()
+  assert.equal(on(), 'false', 'somebody chose the same')
+  assert.equal(toastWords(f.screen), '')
+})
+
+test('every date on the page is written as on the TV, in one place', () => {
+  const files = readdirSync(new URL('./public/', import.meta.url)).filter(name => name.endsWith('.js') && name !== 'dates.js')
+  for (const name of files) {
+    assert.doesNotMatch(readFileSync(new URL('./public/' + name, import.meta.url), 'utf8'), /DateTimeFormat|toLocale(Date|Time)String/, name)
+  }
+  const words = runInNewContext(pageFile('dates') + '\n;({ fullDate, shortDate, guamTime, takenText, monthNames })', { Intl, Date })
+  const at = Date.UTC(2026, 11, 24, 19, 32)
+  assert.deepEqual([words.fullDate, words.shortDate, words.guamTime].map(format => format.format(at)), ['December 25, 2026', 'December 25', '5:32 AM'])
+  assert.equal(words.monthNames[0] + words.monthNames[11], 'JanuaryDecember')
+  assert.equal(words.takenText({}), '')
+  for (const [date, text] of KINDS_OF_DATES) assert.equal(words.takenText(date), text)
 })

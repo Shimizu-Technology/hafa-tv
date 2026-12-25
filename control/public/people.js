@@ -1,3 +1,4 @@
+import { fullDateHere, timeHere } from './dates.js'
 import { icon, initial, listCard, listRow, segments } from './parts.js'
 import { can, earlierTv, switches, withRight } from './rights.js'
 
@@ -82,16 +83,16 @@ export function lastSeenText(lastSeen, now = Date.now()) {
   if (minutes < 60) return 'Last seen ' + minutes + ' minutes ago'
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return hours === 1 ? 'Last seen an hour ago' : 'Last seen ' + hours + ' hours ago'
-  return 'Last seen ' + new Date(lastSeen).toLocaleDateString([], { dateStyle: 'medium' })
+  return 'Last seen ' + fullDateHere.format(lastSeen)
 }
 
 // When an invite ends, the way people say it.
 export function endsText(time, now = Date.now()) {
   const day = moment => new Date(moment).toDateString()
-  const at = ' at ' + new Date(time).toLocaleTimeString([], { timeStyle: 'short' })
+  const at = ' at ' + timeHere.format(time)
   if (day(time) === day(now)) return 'today' + at
   if (day(time) === day(now + 24 * 60 * 60 * 1000)) return 'tomorrow' + at
-  return new Date(time).toLocaleDateString([], { dateStyle: 'medium' }) + at
+  return fullDateHere.format(time) + at
 }
 
 const aboutOwners = 'Owners can do everything, and they invite, change and remove people.'

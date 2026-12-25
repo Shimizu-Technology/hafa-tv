@@ -10,8 +10,9 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | --- | --- |
 | `control.js` | The frame: session, rights, the addresses and tabs, talking to the server, the sheet and the toast in use, the guard against double taps |
 | `parts.js` | The parts all screens share |
-| `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause) |
-| `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `upload-page.js` (sending, and its strip), `game-photos.js` |
+| `dates.js` | How a day and a time are written, on every screen: "December 25, 2026", "October 24, 5:32 AM". No other file has a date format of its own |
+| `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause). **Photo dates** is a switch in the card itself, also from `screen-settings.js` |
+| `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip), `game-photos.js` |
 | `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `show-now.js` | **Show on TV** on the open photo: sending it, following it, and what to do when something else is on |
@@ -150,6 +151,11 @@ const viewer = photoViewer({
 answer that got lost. `file(album, photos, removing, control)` puts photos in one album, or takes them out, without the sheet.
 One change at a time goes to the server. What's tapped meanwhile waits for its turn: `doing(id)` says what's on its way for
 a photo, for its button, and `inTurn({ text, photos, action }, ask, take)` lets a screen's own change wait too.
+
+When a photo is from is `taken` and `takenHow` in the list, and `takenText(photo)` in `dates.js` puts it in words. Only a
+date from when it was saved to a phone gets "Around". The open photo says it (`photoOrigin`), and who added it is in More
+then. A date somebody typed and hasn't saved is kept under the `draftKey` the screen gives to `photoChanges()`. Undo has
+the server put the date back (`{ undo: true }`), because only the server knows what was there.
 
 ## Show on TV (`show-now.js`)
 

@@ -1,3 +1,4 @@
+import { shortDateSince, takenWords } from './dates.js'
 import { can } from './rights.js'
 
 // To check: one photo at a time, from two places. What people sent comes first, then what's new in the photo library.
@@ -16,19 +17,6 @@ const REVIEW_NEXT_COUNT = 8
 const REVIEW_RECENT_LIMIT = 10
 const REVIEW_GUAM_OFFSET_MS = 10 * 60 * 60 * 1000
 const REVIEW_DAY_MS = 24 * 60 * 60 * 1000
-
-const reviewTakenFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'
-})
-const reviewAddedYearFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Pacific/Guam'
-})
-const reviewAddedShortFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', timeZone: 'Pacific/Guam'
-})
-const reviewGuamYearFormat = new Intl.DateTimeFormat('en-CA', {
-  year: 'numeric', timeZone: 'Pacific/Guam'
-})
 
 const REVIEW_IMMICH_TROUBLE = {
   unreachable: 'Can’t reach the photo library. Your choices are saved.',
@@ -60,17 +48,19 @@ function reviewFormatAdded(added, nowMs) {
   const today = reviewGuamDay(nowMs)
   if (addedDay === today) return 'added today'
   if (addedDay === today - 1) return 'added yesterday'
-  const sameYear = reviewGuamYearFormat.format(added) === reviewGuamYearFormat.format(nowMs)
-  return 'added ' + (sameYear ? reviewAddedShortFormat.format(added) : reviewAddedYearFormat.format(added))
+  return 'added ' + shortDateSince(added, nowMs)
 }
+
+// The photo library's date is the wall clock where it was taken.
+const reviewTakenText = taken => takenWords(new Date(taken).toISOString().slice(0, 10))
 
 function reviewFormatCaption(item, nowMs) {
   const hasTaken = typeof item?.taken === 'number'
   const hasAdded = typeof item?.added === 'number'
   if (hasTaken && hasAdded) {
-    return 'Taken ' + reviewTakenFormat.format(item.taken) + ' · ' + reviewFormatAdded(item.added, nowMs)
+    return 'Taken ' + reviewTakenText(item.taken) + ' · ' + reviewFormatAdded(item.added, nowMs)
   }
-  if (hasTaken) return 'Taken ' + reviewTakenFormat.format(item.taken)
+  if (hasTaken) return 'Taken ' + reviewTakenText(item.taken)
   if (hasAdded) {
     const addedText = reviewFormatAdded(item.added, nowMs)
     return addedText[0].toUpperCase() + addedText.slice(1)

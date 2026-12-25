@@ -82,6 +82,7 @@ const problem = {
   // No answer came. Every page shows these two through error.reason.
   get offline() { return away.noAnswer('offline') },
   get unreachable() { return away.noAnswer('unreachable') },
+  'invalid-taken': 'Hafa TV can’t use that date. Choose another one.',
   'try-again': 'Something went wrong on Hafa TV. Try again.'
 }
 

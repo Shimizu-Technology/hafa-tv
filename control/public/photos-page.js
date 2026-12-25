@@ -1,3 +1,4 @@
+import { monthNames, shortDate } from './dates.js'
 import { gamePhotosPanel } from './game-photos.js'
 import { emptyState, icon, listCard, listRow, segments } from './parts.js'
 import { daysLeftText, photoChanges, photoDownload, photoImagePath, photoOrigin, photoState } from './photo-changes.js'
@@ -12,8 +13,6 @@ import { uploadPanel } from './upload-page.js'
 
 const GUAM_MS = 10 * 3_600_000 // Always ten hours ahead, with no summer time.
 const PHOTO_DAY_MS = 86_400_000
-const monthName = new Intl.DateTimeFormat('en-GB', { month: 'long', timeZone: 'UTC' })
-const shortDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'Pacific/Guam' })
 const photoDay = time => Math.floor((time + GUAM_MS) / PHOTO_DAY_MS)
 
 // Photos under Today, Yesterday, This week, Last week, and then by month.
@@ -28,7 +27,7 @@ export function photoGroups(photos, now) {
     key ??= date.getUTCFullYear() + '-' + (date.getUTCMonth() + 1)
     if (groups.at(-1)?.key !== key) {
       const title = { today: 'Today', yesterday: 'Yesterday', week: 'This week', 'last-week': 'Last week' }[key] ??
-        monthName.format(date) + (date.getUTCFullYear() === new Date(today * PHOTO_DAY_MS).getUTCFullYear() ? '' : ' ' + date.getUTCFullYear())
+        monthNames[date.getUTCMonth()] + (date.getUTCFullYear() === new Date(today * PHOTO_DAY_MS).getUTCFullYear() ? '' : ' ' + date.getUTCFullYear())
       groups.push({ key, title, photos: [] })
     }
     groups.at(-1).photos.push(photo)
@@ -80,7 +79,7 @@ export function photosScreen({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, mayEdit, mayRemoveForGood,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: showingAlbumsText(list.data) }),
     isCurrent: () => !stopped && mayEdit(),
-    confirmEmptyTv, applied, onAccessLost, onBusy,
+    confirmEmptyTv, applied, onAccessLost, onBusy, readDraft, saveDraft, draftKey: key + 'date:',
     say: (text, action) => say(text, { action }),
     reload: () => list.refresh('change')
   })
@@ -216,7 +215,7 @@ export function photosScreen({
       src: photo.fileMissing ? null : photoImagePath(photo, 'thumb'),
       icon: away ?? (photo.fileMissing ? 'missing' : null), dim: Boolean(away),
       tag: isOnTV(photo) ? 'On the TV' : filter === 'deleted' && left ? left : null,
-      label: 'Photo ' + number + ', added ' + shortDay.format(photo.added ?? 0) + (photo.fileMissing ? ', file missing' : '') +
+      label: 'Photo ' + number + ', added ' + shortDate.format(photo.added ?? 0) + (photo.fileMissing ? ', file missing' : '') +
         (state !== 'shown' ? ', ' + { hidden: 'hidden', deleted: left ? left.toLowerCase() : 'deleted', skipped: 'skipped', waiting: 'waiting to be checked' }[state]
           : isOnTV(photo) ? ', on the TV now' : photo.plays === false ? ', isn’t playing' : '') + (filed ? ', in an album' : '') + (photo.sentAgain ? ', sent again' : '')
     }

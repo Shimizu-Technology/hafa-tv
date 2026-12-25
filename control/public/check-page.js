@@ -1,3 +1,4 @@
+import { fullDate, guamTime, shortDateSince } from './dates.js'
 import { icon } from './parts.js'
 import { photoChanges, photoImagePath } from './photo-changes.js'
 import { photoGrid } from './photo-grid.js'
@@ -7,18 +8,12 @@ import { reviewScreen } from './review.js'
 import { can } from './rights.js'
 
 const CHECK_DAY_MS = 24 * 60 * 60 * 1000
-const checkFormat = options => new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'Pacific/Guam' })
-const checkTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'Pacific/Guam' })
-const checkDay = checkFormat({ day: 'numeric', month: 'long', year: 'numeric' })
-const checkDayShort = checkFormat({ day: 'numeric', month: 'long' })
-const checkYear = checkFormat({ year: 'numeric' })
 
 // Who sent a photo, and when.
 export function sentWords(photo, now) {
-  const day = checkDay.format(photo.added)
-  const when = day === checkDay.format(now) ? 'Today' : day === checkDay.format(now - CHECK_DAY_MS) ? 'Yesterday'
-    : checkYear.format(photo.added) === checkYear.format(now) ? checkDayShort.format(photo.added) : day
-  return ['Sent by ' + (photo.addedBy || 'family'), when + ', ' + checkTime.format(photo.added) + (photo.sentAgain ? ' · Sent again' : '')]
+  const day = fullDate.format(photo.added)
+  const when = day === fullDate.format(now) ? 'Today' : day === fullDate.format(now - CHECK_DAY_MS) ? 'Yesterday' : shortDateSince(photo.added, now)
+  return ['Sent by ' + (photo.addedBy || 'family'), when + ', ' + guamTime.format(photo.added) + (photo.sentAgain ? ' · Sent again' : '')]
 }
 
 // To check, at /check: photos that people sent and new ones from the photo library, in one line. review.js shows them
