@@ -1,4 +1,4 @@
-import { howFast, liveCard, liveNews, liveState, whatPlays } from './live.js'
+import { TV_WAIT_MS, howFast, liveCard, liveNews, liveState, whatPlays } from './live.js'
 import { initial, listCard, listRow, roundButton, switchRow } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
 import { tvPower } from './remote.js'
@@ -10,7 +10,6 @@ import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000 // Somebody pressing keys is on Remote, which looks more often.
 const NUMBERS_WAIT_MS = 5_000
-const TV_WAIT_MS = 1_500
 const JUST_CHANGED_MS = 1_000
 
 // Home: what's on the TV, the things people come for, what waits for somebody, and how the screen is set.
@@ -312,7 +311,7 @@ export function homeScreen({
     messageRow.set(settings.message === null ? 'None' : settings.message)
     stayRow.set(tvLive ? pauseValue(tvLive.pauseLeft) : tv.loaded ? '' : undefined)
     stay.render()
-    strip(settings.trouble)
+    strip(settings.troubleSince(known.now?.heard))
     guard.syncAll()
   }
 

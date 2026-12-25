@@ -1174,7 +1174,7 @@ test('somebody who asks while their link is on the screen is told there, with th
   asking = [waiting]
   p.tick(3000)
   await setImmediate()
-  assert.equal(p.notice.parentElement, p.dialog)
+  assert.ok(p.dialog.contains(p.notice))
   assert.equal(toastWords(p), 'Test tablet wants to join.')
   assert.ok(qrIn(p), 'nothing moved')
   p.button('Check the code', p.notice).click()
@@ -14957,7 +14957,7 @@ test('the toast has one place, keeps its Undo, and moves into an open sheet and 
   assert.deepEqual([notice.dataset.tone, toastWords(f.screen)], ['info', 'Photo moved to Recently deleted.'])
   assert.ok(f.screen.button('Undo', notice))
   openMore(f.screen, b)
-  assert.equal(notice.parentElement, dialog, 'behind a sheet nobody could tap Undo')
+  assert.ok(dialog.contains(notice), 'behind a sheet nobody could tap Undo')
   await f.tap(dialog.children[1]) // Close
   assert.equal(notice.parentElement, document.body)
   assert.ok(f.screen.button('Undo', notice))
@@ -15381,7 +15381,12 @@ function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], ag
     on(address, data) {
       const special = on?.(address, data, f)
       if (special !== undefined) return special
-      if (address === '/api/now') return nowOnTv(f.now)
+      if (address === '/api/now') {
+        const known = on?.('/api/tv', undefined, f, { inNow: true }) ?? { available: true, stateAge: 0, state: structuredClone(f.tv) }
+        const may = role.role === 'owner' || ['tv', 'tv-apps'].some(right => role.rights?.includes(right)) // As the server does.
+        const answer = tv => ({ ...nowOnTv(f.now), ...(may && 'available' in tv && { tv }) })
+        return known.then ? known.then(answer) : answer(known)
+      }
       if (address === '/api/tv') return { available: true, stateAge: 0, state: structuredClone(f.tv) }
       if (address === '/api/tv/key') return { key: 'sent' }
     }
@@ -17942,7 +17947,7 @@ test('an answer about the TV that was asked for before another screen’s doesn�
     const late = []
     const f = homePage({
       path: from, env: { laptop: true }, ...before,
-      on: (address, _data, f) => address === '/api/tv' && hold
+      on: (address, _data, f, { inNow } = {}) => address === '/api/tv' && hold && !inNow
         ? new Promise(resolve => { const state = structuredClone(f.tv); late.push(() => resolve({ available: true, stateAge: 0, state })) }) : undefined
     })
     await f.start()
@@ -18344,6 +18349,161 @@ test('the side column hears within two seconds that the TV went off, on a screen
   await f.p.pass(2000)
   await f.settle()
   assert.match(besideWords(f.p), /The TV is off/)
+})
+
+test('one answer carries the photo and the TV: a laptop asks no more often than it did, and far less away from home', async () => {
+  for (const [place, most] of [['home', 11], ['away', 3]]) {
+    for (const path of ['/photos', '/devices']) {
+      const f = homePage({ path, role: { ...owner, place }, env: { laptop: true } })
+      await f.settle()
+      assert.match(besideWords(f.p), /On the TV now/)
+      f.p.calls.length = 0
+      await f.p.pass(20_000)
+      assert.equal(f.asked('/api/tv'), 0)
+      assert.ok(f.asked('/api/now') >= 1 && f.asked('/api/now') <= most, place + path + ' ' + f.asked('/api/now'))
+      assert.match(besideWords(f.p), /On the TV now/, 'and it doesn’t come and go in between')
+      f.tv = { ...f.tv, reading: readingOf('off'), live: false }
+      await f.p.pass(20_000)
+      const off = besideWords(f.p)
+      assert.match(off, /The TV is off/)
+      await f.p.pass(12_000)
+      assert.equal(besideWords(f.p), off)
+    }
+  }
+})
+
+test('a fresh page on a laptop says nothing about the TV until it knows', async () => {
+  for (const path of ['/', '/tv', '/photos', '/devices']) {
+    let answer
+    const held = new Promise(resolve => { answer = resolve })
+    const f = homePage({ path, env: { laptop: true }, on: address => address === '/api/tv' && !answer.done ? held : undefined })
+    f.tv = { ...f.tv, reading: readingOf('off'), live: false }
+    const seen = new Set()
+    for (let look = 0; look < 12; look++) {
+      await setImmediate()
+      seen.add(besideWords(f.p))
+      if (look === 6) {
+        answer.done = true
+        answer({ available: true, stateAge: 0, state: structuredClone(f.tv) })
+      }
+    }
+    await f.settle()
+    seen.add(besideWords(f.p))
+    assert.deepEqual([...seen].filter(text => text && !/^The TV is off/.test(text)), [], path)
+    assert.match(besideWords(f.p), /The TV is off/, path)
+  }
+})
+
+test('after a laptop slept, nothing is on now until the first answer', async () => {
+  for (const path of ['/', '/photos', '/devices']) {
+    let asleep = 0
+    let held = null
+    const f = homePage({ path, env: { laptop: true }, on: address => held && ['/api/now', '/api/tv'].includes(address) ? held : undefined })
+    f.p.world.Date = class extends Date { static now() { return super.now() + asleep } }
+    await f.start()
+    await f.p.pass(2000)
+    assert.match(besideWords(f.p), /On the TV now/)
+    // The page's own clock stands still meanwhile, as on a Mac.
+    asleep = 600_000
+    held = new Promise(() => {})
+    f.p.event('visibilitychange', {})
+    assert.doesNotMatch(besideWords(f.p), /On the TV now/, path)
+    if (path === '/') assert.equal(f.badge(), '')
+    await f.p.pass(4000)
+    assert.doesNotMatch(besideWords(f.p), /On the TV now/, path)
+  }
+})
+
+test('back after no connection, Home says at once what’s known, not that nobody answers', async () => {
+  for (const path of ['/tv', '/devices', '/photos']) {
+    const navigator = { onLine: true }
+    const f = homePage({ path, env: { navigator }, on: () => { if (!navigator.onLine) throw new TypeError('Failed to fetch') } })
+    await f.start?.call(null).catch(() => {})
+    await f.settle()
+    navigator.onLine = false
+    f.p.event('offline')
+    await f.settle()
+    navigator.onLine = true
+    f.p.event('online')
+    await f.p.pass(3000)
+    f.p.tab('/')
+    assert.doesNotMatch(f.p.main.textContent, /No connection/, path)
+    await f.settle()
+    assert.doesNotMatch(f.p.main.textContent, /No connection/, path)
+  }
+})
+
+test('after a restart of Hafa TV the line about it goes with the next answer', async () => {
+  let down = false
+  const f = homePage({ on: address => { if (down && address === '/api/settings') throw new TypeError('Failed to fetch') } })
+  await f.start()
+  const strips = () => f.p.document.body.querySelectorAll('.strip').map(item => item.textContent).filter(Boolean)
+  down = true
+  for (let second = 0; second < 12 && !strips().length; second++) await f.p.pass(1000)
+  const asked = f.asked('/api/settings')
+  assert.ok(asked > 1)
+  await f.p.pass(2100)
+  assert.deepEqual(strips(), [], 'something else was answered since')
+  assert.ok(f.asked('/api/settings') > asked, 'and it asks again soon')
+  down = false
+  await f.p.pass(1100)
+  assert.deepEqual(strips(), [])
+})
+
+test('Photos and an album take the badge off the photo the moment the connection is gone', async () => {
+  const beach = { id: 'a'.repeat(32), name: 'Beach' }
+  for (const path of ['/photos', '/albums#album=' + beach.id]) {
+    const navigator = { onLine: true }
+    const f = framePage(path, {
+      photos: [{ ...photo(1), onTV: true, albums: [beach.id], plays: true }, photo(2)], albums: [{ ...beach, onTv: false, version: 1, photos: 1 }],
+      env: { navigator }, on: () => { if (!navigator.onLine) throw new TypeError('Failed to fetch') }
+    })
+    await settle()
+    assert.match(f.p.main.textContent, /On the TV/, path)
+    navigator.onLine = false
+    f.p.event('offline')
+    await setImmediate()
+    assert.doesNotMatch(f.p.main.textContent, /On the TV/, path)
+    navigator.onLine = true
+    f.p.event('online')
+    await f.p.pass(3000)
+    assert.match(f.p.main.textContent, /On the TV/, path)
+  }
+})
+
+test('over a sheet, what’s said is in one column, so nothing lies on top of something else', async () => {
+  const navigator = { onLine: true }
+  const f = homePage({ env: { navigator, repeats: true }, on: () => { if (!navigator.onLine) throw new TypeError('Failed to fetch') } })
+  await f.start()
+  await f.tap(f.key('open-theme'))
+  navigator.onLine = false
+  f.p.dialog.querySelectorAll('button').find(item => item.dataset.control === 'tv-theme:none').fire('click')
+  f.p.event('offline')
+  await f.p.pass(700)
+  const [column] = f.p.dialog.querySelectorAll('.sheet-says')
+  assert.deepEqual(column.querySelectorAll('.strip').map(item => item.textContent).sort(), ['No connection. Check the Wi-Fi.', 'Trying again…'])
+  assert.match(pageStyle('base'), /\.sheet-says \{[^}]*display: grid/)
+  assert.match(pageStyle('base'), /\.sheet-says > [^{]*\{ position: static;/)
+  // Out of the sheet the strip comes first again: the page gives the second line its place by that.
+  f.p.tab('/photos')
+  assert.equal(f.p.dialog.open, false)
+  const lines = f.p.document.body.children.filter(item => /^strip/.test(item.className ?? '')).map(item => item.textContent)
+  assert.deepEqual(lines, ['No connection. Check the Wi-Fi.', 'Trying again…'])
+})
+
+test('a tap right after going back to Games counts, and a button that has just come up there looks it', async () => {
+  const f = await openGames()
+  await f.screen.pass(1000)
+  f.screen.tab('/photos')
+  await settle()
+  await f.screen.pass(3000)
+  f.screen.tab('/games')
+  await settle()
+  f.screen.advance(50)
+  const card = f.screen.main.querySelectorAll('button').find(item => /^games-choose:/.test(item.dataset.control ?? '') && item.getAttribute('aria-pressed') !== 'true')
+  press(card)
+  await settle()
+  assert.equal(f.writes().length, 1)
 })
 
 test('somebody who can’t control the TV hears from the server whether the photos are on', async () => {

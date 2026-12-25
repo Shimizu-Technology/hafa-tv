@@ -1,10 +1,11 @@
+import { screenByTap } from '/tap-guard.js'
 import { albumsScreen } from './albums.js'
 import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen } from './games-page.js'
 import { homeScreen } from './home-page.js'
-import { liveCard, liveNews } from './live.js'
+import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
@@ -110,7 +111,15 @@ function setStatus(line, error) {
 
 // --- What's said ---
 
-const toasts = toaster({ host: document.querySelector('#notice'), dialog })
+// Behind an open dialog nobody would see or hear it, so there it goes into the dialog: all of it in one column, so nothing
+// lies on top of something else.
+const sheetSays = node('div', '', 'sheet-says')
+function sayingPlace() {
+  if (!dialog.open) return document.body
+  if (sheetSays.parentElement !== dialog) dialog.append(sheetSays)
+  return sheetSays
+}
+const toasts = toaster({ host: document.querySelector('#notice'), place: sayingPlace })
 
 // One line above the tabs. `announceOnly` is only read out, for what somebody can see for themselves.
 function notify(message, announceOnly = false) {
@@ -131,7 +140,7 @@ document.body.append(strip)
 function renderStrip() {
   const text = noConnection && following ? problem[noConnection] : current?.strip ?? ''
   if (strip.textContent !== text) strip.textContent = text
-  const parent = noConnection && dialog.open ? dialog : document.body // Behind an open dialog nobody would see it.
+  const parent = noConnection ? sayingPlace() : document.body
   if (strip.parentElement !== parent) parent.append(strip)
 }
 
@@ -155,7 +164,7 @@ trying.role = 'alert' // It appears together with its text, which a status line 
 function placeTrying() {
   if (trying.parentElement) trying.remove()
   if (!changesTrying) return
-  ;(dialog.open ? dialog : document.body).append(trying) // Behind an open dialog nobody would see it.
+  sayingPlace().append(trying)
   trying.textContent = 'Trying again…'
 }
 
@@ -323,6 +332,8 @@ function connectionWorks() {
     noConnection = ''
     renderStrip()
   }
+  // Whoever comes to Home next doesn't read that nobody answers. What's on is asked for again.
+  if (following && news.failed?.reason) tell({ failed: null })
   for (const [line, text] of unanswered) {
     if (line.textContent !== text) continue // It says something else by now.
     line.textContent = 'Hafa TV is back. Check what’s shown here first, then try again.'
@@ -490,7 +501,7 @@ function openPlace() {
       slot.screen.refresh?.()
       if (path === '/') void pulse(true) // Nobody asked for the picture meanwhile.
     }
-    slot.screen.onShow?.(path)
+    screenByTap(() => slot.screen.onShow?.(path))
   } else {
     current = slot = { root: node('div', '', 'screen'), scroll: 0, strip: '' }
     main.append(slot.root)
@@ -604,7 +615,7 @@ function renderNav() {
   const joining = viewer.role === 'owner' ? news.joining ?? 0 : 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
   setCount(tabLinks.get('/devices'), joining, 'waiting to join')
-  if (wide?.matches) sideCard.update(news)
+  if (wide?.matches) sideCard.update(liveState(news, { expectsTv: can(viewer, earlierTv) && performance.now() - lookingSince < TV_WAIT_MS }))
   if (thisPhone.dataset.name !== viewer.name) {
     thisPhone.dataset.name = viewer.name
     thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'side-me-name'))
@@ -644,7 +655,10 @@ function photosToCheck() {
 const PULSE_MS = 2000 // The answer is small, and what it says about the TV should be true.
 const SLOW_BEATS = 15 // Numbers matter less than the picture.
 const PULSE_PATIENCE_MS = 5000 // Away from the home Wi-Fi a request can hang. By then nobody can say what's on.
+const FORGET_MS = 8_000 // After such a gap without a look, such as while a laptop slept, nobody knows what's on.
 let pulseTimer
+let lookingSince = 0
+let lookedAt = 0 // By the clock on the wall, because the other one may stand still while a laptop sleeps.
 let beats = 0
 let pulsing = false
 let pulseAgain = false
@@ -658,8 +672,17 @@ function tell(more) {
   current?.screen?.onNews?.(news)
 }
 
+// What was known before a long gap is no longer said about now. The picture stays until the answer comes.
+function forgetOld() {
+  const gap = Date.now() - lookedAt
+  lookedAt = Date.now()
+  if (gap >= 0 && gap < FORGET_MS) return
+  if (news.now) tell({ now: { ...news.now, heard: -Infinity }, tv: { checking: true } })
+}
+
 async function pulse(now = false) {
   if (!following || document.visibilityState !== 'visible') return
+  forgetOld()
   if (pulsing) {
     if (now) pulseAgain = true // Somebody has just come to look. The look on its way may not ask for that.
     return
@@ -687,11 +710,14 @@ async function pulse(now = false) {
   try {
     const listShows = showing('/photos') || showing('/check') || showing('/albums') // They ask for it themselves.
     const numbers = slow && can(viewer, 'photos')
-    await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST),
-      answer => ({ ...liveNews.hear(answer, viewer.place), failed: null }))
-    // Home and Remote ask about the TV themselves. On the other screens the picture in the side column needs it.
-    const heard = performance.now()
-    await hear('/api/tv', wide?.matches && can(viewer, earlierTv) && !showing('/') && !showing('/tv'), answer => ({ tv: tvAnswerForPicture(answer, heard, viewer) }))
+    const askedAt = performance.now()
+    await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST), answer => {
+      const { now } = liveNews.hear(answer, viewer.place)
+      // Home and Remote ask about the TV themselves, and know it better once they've heard.
+      const theirs = (showing('/') || showing('/tv')) && news.tv && !news.tv.checking
+      const tv = answer.tv && !theirs && { ...tvAnswerForPicture(answer.tv, askedAt, viewer), ...(viewer.place === 'away' && { holds: now.holds }) }
+      return { now, failed: null, ...(tv && { tv }) }
+    })
     await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
     await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
@@ -708,6 +734,7 @@ async function pulse(now = false) {
 function startPulse() {
   clearInterval(pulseTimer)
   beats = 0
+  lookingSince = performance.now()
   pulseTimer = setInterval(() => void pulse(), PULSE_MS)
   if (location.pathname === '/' || wide?.matches || can(viewer, 'photos')) void pulse(true)
 }
@@ -751,8 +778,8 @@ const sheet = sheets({
   dialog,
   onChange() {
     toasts.place()
-    placeTrying()
     renderStrip()
+    placeTrying() // After the strip: the page gives it the line above.
     current?.screen?.onDialogChange?.()
   },
   // The button that opened it is gone. The screen knows what's nearest.

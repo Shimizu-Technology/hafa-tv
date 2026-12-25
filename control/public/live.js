@@ -5,7 +5,7 @@ import { photoImagePath } from './photo-changes.js'
 // in control.js), and keeps what `hear` makes of the answer for all screens.
 export const liveNews = {
   path: '/api/now',
-  hear: (answer, place) => ({ now: { ...answer, heard: performance.now(), holds: place === 'away' ? NEWS_IS_NEW_AWAY_MS : NEWS_IS_NEW_MS } })
+  hear: ({ tv: _tv, ...answer }, place) => ({ now: { ...answer, heard: performance.now(), holds: place === 'away' ? NEWS_IS_NEW_AWAY_MS : NEWS_IS_NEW_MS } })
 }
 
 const REPORT_IS_NEW_MS = 15_000 // The TV tells which photo it shows with every photo, or every few seconds.
@@ -14,6 +14,8 @@ const NEWS_IS_NEW_MS = 8_000
 const NEWS_IS_NEW_AWAY_MS = 25_000 // There the frame asks only every 20 seconds.
 const LIVE_FADE_MS = 240
 const LIVE_RETRY_MS = 5_000
+
+export const TV_WAIT_MS = 1_500 // Until then a card says nothing instead of guessing what the TV itself says.
 
 export const CANT_SEE_TV = 'Can’t see the TV right now'
 const COMES_BACK = 'It shows here again by itself.'
@@ -45,7 +47,7 @@ function agoText(ms) {
 //          game or a TV that's off · 'none' nothing plays · 'gone' nobody answers
 export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   const time = performance.now()
-  const said = tv && !tv.checking && time - tv.at < TOLD_IS_NEW_MS ? tv : null
+  const said = tv && !tv.checking && time - tv.at < (tv.holds ?? TOLD_IS_NEW_MS) ? tv : null
   const told = said?.title ? { kind: said.down ? 'gone' : 'other', title: said.title, line: said.line } : null
   const photos = now?.photos ?? []
   const heard = now ? time - now.heard : Infinity

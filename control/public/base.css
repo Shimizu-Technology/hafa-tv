@@ -406,10 +406,13 @@ dialog .sheet-close .icon { width: 20px; height: 20px; }
   dialog > :first-child { padding: var(--s6); }
   dialog[open] { animation-name: sheet-in; }
 }
-/* Its messages stay at its top, away from the buttons at its end. */
-dialog > #notice:not(:empty, .sr-only), dialog > .strip:not(:empty) {
-  position: fixed; top: calc(var(--s3) + env(safe-area-inset-top, 0px)); bottom: auto; left: var(--s3); right: var(--s3); max-width: min(520px, calc(100vw - 2 * var(--s3)));
+/* Its messages stay at its top, away from the buttons at its end, one under the other. */
+.sheet-says {
+  position: fixed; z-index: 5; top: calc(var(--s3) + env(safe-area-inset-top, 0px)); left: var(--s3); right: var(--s3);
+  display: grid; justify-items: center; gap: var(--s2); pointer-events: none;
 }
+.sheet-says > :is(#notice:not(:empty, .sr-only), .strip:not(:empty)) { position: static; margin: 0; max-width: min(520px, calc(100vw - 2 * var(--s3))); }
+.sheet-says > #notice { pointer-events: auto; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { transition-duration: .01ms !important; animation-duration: .01ms !important; }

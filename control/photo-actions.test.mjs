@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
-import { albumId, ask, configuration, makeFolders, oldLibrary, person, photoId, plainJpeg } from './photo-library.fixture.mjs'
+import { albumId, ask, configuration, makeFolders, oldLibrary, person, photoId, plainJpeg, tvService } from './photo-library.fixture.mjs'
 import { startControl } from './server.mjs'
 
 const day = 86_400_000
@@ -257,6 +257,7 @@ test('restoring a photo that somebody sent again and that waits for a check does
 
 test('the last photo on the TV asks first, and one on the TV right now goes at once', async t => {
   const f = await library(t, { count: 2 })
+  await tvService(t, f.statusDir)
   const { shown } = await f.list()
   const manifest = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
   writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: manifest.setId, photos: [shown[0].id], updatedAt: f.now() }), { mode: 0o640 })
@@ -279,8 +280,9 @@ test('what is on the TV now is a small answer, with only the photos somebody may
   const report = (photos, updatedAt = f.now(), set = setId) =>
     writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: set, photos: photos.map(photo => photo.id), updatedAt }), { mode: 0o640 })
   const now = async (someone = f.ana) => {
-    const { showing, ...answer } = (await f.ask(someone, '/api/now')).data
+    const { showing, tv, ...answer } = (await f.ask(someone, '/api/now')).data
     assert.equal(showing, null, 'nobody can ask the TV here')
+    assert.deepEqual(tv, { available: false, state: null })
     return answer
   }
   const plays = { mode: 'all', count: 4, albums: [] }
@@ -320,6 +322,7 @@ const markOf = async (f, someone) => (await askList(f, someone)).headers.etag
 
 test('who has the list of photos hears that nothing changed, and what is on the TV comes along without a new list', async t => {
   const f = await library(t, { count: 8, stateOf: index => index < 6 ? 'shown' : 'hidden' })
+  const tv = await tvService(t, f.statusDir)
   const whole = await askList(f, f.ana)
   const mark = whole.headers.etag
   assert.match(mark, /^W\/"[\w-]{43}"$/)
@@ -339,6 +342,30 @@ test('who has the list of photos hears that nothing changed, and what is on the 
     assert.deepEqual([reply.status, reply.headers['hafa-on-tv'].split(' ').filter(Boolean).sort()], [304, ids(photos)])
     assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), ids(photos), 'a whole answer says it too')
   }
+  // The report is still new when the TV shows something else, goes off, or can't be asked.
+  const report = () => writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId, photos: [shown[0].id], updatedAt: f.now() }), { mode: 0o640 })
+  const onTV = async () => {
+    f.advance(1500)
+    report()
+    const reply = await askList(f, f.kiko, mark)
+    return [reply.headers['hafa-on-tv'], ids((await f.list(f.kiko)).shown.filter(photo => photo.onTV))]
+  }
+  for (const reading of [{ on: 'app', app: 'Netflix', live: false }, { on: 'off', app: null, live: false }, { on: 'hafaTV', app: null, live: true, game: 'on' }]) {
+    Object.assign(tv.reading, reading)
+    assert.deepEqual(await onTV(), ['', []], reading.on)
+  }
+  Object.assign(tv.reading, { on: 'hafaTV', app: null, live: true, game: undefined })
+  assert.deepEqual(await onTV(), [shown[0].id, [shown[0].id]])
+  tv.down = true
+  await onTV()
+  assert.deepEqual(await onTV(), ['', []], 'nobody can ask the TV')
+  tv.down = false
+  tv.waits = () => new Promise(resolve => setTimeout(resolve, 1800))
+  f.advance(1500)
+  const asked = performance.now()
+  assert.equal((await askList(f, f.kiko)).headers['hafa-on-tv'], '')
+  assert.ok(performance.now() - asked < 1700, 'the photos don’t wait for a TV service that hangs')
+  tv.waits = null
   f.advance(20_000)
   const old = await askList(f, f.ana, mark)
   assert.deepEqual([old.status, old.headers['hafa-on-tv']], [304, ''], 'the TV hasn’t said anything for a while')
