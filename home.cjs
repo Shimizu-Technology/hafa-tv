@@ -27,12 +27,48 @@
     }
     return order
   }
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+    'September', 'October', 'November', 'December']
   // The home screen's theme. 'auto' follows the date in Guam: Christmas from December 1 to 26.
   var THEMES = ['auto', 'christmas', 'none']
   function themeOn(theme, now) {
     if (theme !== 'auto') return theme
     var day = new Date(now + 10 * 3600000)
     return day.getUTCMonth() === 11 && day.getUTCDate() <= 26 ? 'christmas' : 'none'
+  }
+  // When a photo is from: '2019-06-14', '2019-06' or '1994', as exact as it is known. Gives year, month and day
+  // as numbers (0 for what isn't known), or null for anything that is no date.
+  function dateParts(text) {
+    var found = typeof text === 'string' && /^(\d{4})(?:-(\d\d)(?:-(\d\d))?)?$/.exec(text)
+    if (!found) return null
+    var year = Number(found[1]), month = Number(found[2] || 0), day = Number(found[3] || 0)
+    if (year < 1900 || (found[2] && (month < 1 || month > 12))) return null
+    if (found[3] && (day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate())) return null
+    return [year, month, day]
+  }
+  function ago(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' }
+  // The two lines on the TV: the date, and how long ago that is by today's date in Guam. Null for no date
+  // and for one in the future.
+  function takenLines(text, now) {
+    var parts = dateParts(text), today = new Date(now + 10 * 3600000)
+    if (!parts || isNaN(today.getTime())) return null
+    var year = parts[0], month = parts[1], day = parts[2]
+    var years = today.getUTCFullYear() - year
+    if (!month) {
+      return years < 0 ? null : [String(year), years === 0 ? 'This year' : years === 1 ? 'Last year' : ago(years, 'year')]
+    }
+    var months = years * 12 + today.getUTCMonth() + 1 - month
+    if (!day) {
+      return months < 0 ? null : [MONTHS[month - 1] + ' ' + year,
+        months === 0 ? 'This month' : months === 1 ? 'Last month' : months < 12 ? ago(months, 'month') : ago(Math.floor(months / 12), 'year')]
+    }
+    var days = Math.round((Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()) - Date.UTC(year, month - 1, day)) / 86400000)
+    if (days < 0) return null
+    var sameDay = months > 0 && months % 12 === 0 && today.getUTCDate() === day
+    if (today.getUTCDate() < day) months--
+    return [MONTHS[month - 1] + ' ' + day + ', ' + year,
+      days === 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? ago(days, 'day') : months < 1 ? ago(Math.floor(days / 7), 'week') :
+        months < 12 ? ago(months, 'month') : ago(Math.floor(months / 12), 'year') + (sameDay ? ' today' : '')]
   }
   // A string of lights along the top edge and a little slow snow. All of it is fixed markup.
   function christmas() {
@@ -73,6 +109,8 @@
     move.THEMES = THEMES
     move.themeOn = themeOn
     move.christmas = christmas
+    move.dateParts = dateParts
+    move.takenLines = takenLines
     return
   }
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
@@ -751,8 +789,6 @@
   window.onblur = function () { held = false }
   tiles[0].focus()
   var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-  var months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
-    'September', 'October', 'November', 'December']
   var dateLine = document.getElementById('date')
   var greeting = document.getElementById('greeting')
   var restClock = document.getElementById('rest-clock')
@@ -770,7 +806,7 @@
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
     var time = (h % 12 || 12) + ':' + ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
-    var date = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
+    var date = days[now.getUTCDay()] + ', ' + MONTHS[now.getUTCMonth()] + ' ' + now.getUTCDate()
     document.getElementById('clock').textContent = time
     if (dateLine) dateLine.textContent = date
     if (restClock) restClock.textContent = time

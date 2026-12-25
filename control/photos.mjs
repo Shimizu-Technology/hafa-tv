@@ -14,6 +14,7 @@ import {
   atomicPhotoFile, directory, discardFile, preparedJpeg, readPhotoFile, syncDirectory
 } from './photo-files.mjs'
 
+import { photoDates } from './photo-dates.mjs'
 import { createPhotoTables } from './photo-tables.mjs'
 import { uploadRecords } from './upload-records.mjs'
 
@@ -70,6 +71,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 } = {}) {
   createPhotoTables(db)
   createAlbumTables(db)
+  const dates = photoDates(db, now)
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
   const shown = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
   const tvPhotos = db.prepare('SELECT id, added FROM tv_photos ORDER BY added DESC, id DESC')
@@ -149,7 +151,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 
   // The caller owns the transaction. The first two digests identify the
   // original and full JPEG, in that order. Later digests may be matching aliases.
-  function addPhoto({ state, source, actor, digests, photo, thumbnail }) {
+  function addPhoto({ state, source, actor, digests, photo, thumbnail, taken, savedAt }) {
     const importing = source === 'import'
     const uploading = source === 'upload'
     const matchDigests = uploading ? digests.slice(0, 2) : digests
@@ -169,6 +171,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         if (actor) noteSender.run(id, actor)
         event.run(actor, source, id, time)
       }
+      // A photo that has a date keeps it, whoever sends it again.
+      if (id && !dates.found(id, taken, 'camera')) dates.found(id, savedAt, 'saved')
       for (const hash of new Set(digests)) remember.run(hash, id, Number(id === null), Number(!importing))
       if (uploading && existing && deleted(existing)) {
         if (!validFiles(id)) { // The new ones are of the same photo.
@@ -352,31 +356,45 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let changed = false
   let copying = false // More photos are on their way to the TV's folder.
   const written = []
-  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null, theme: DEFAULT_THEME }
+  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null, theme: DEFAULT_THEME, dates: true }
   const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
+  // When each photo is from, for the TV. The one somebody asked for may be outside what plays.
+  function takenFor(photos, settings, asked) {
+    const taken = new Map()
+    if (settings.dates) for (const file of asked ? [...photos, asked.photo] : photos) {
+      const date = dates.forFile(file) ?? dates.forFile(replaced.get(file))
+      if (date) taken.set(file, date)
+    }
+    return taken
+  }
+  const sameTaken = (taken, wanted) => (taken?.size ?? 0) === wanted.size && [...wanted].every(([file, date]) => taken.get(file) === date)
   const sameSet = (photos, settings, time = now()) => !!manifest &&
     manifest.photos.length === photos.length &&
     photos.every((id, index) => manifest.photos[index] === id) &&
     manifest.seconds === settings.seconds &&
     manifest.theme === settings.theme &&
     sameMessage(manifest.message, settings.message) &&
-    sameShow(manifest.show, manifestShow(time))
+    sameShow(manifest.show, manifestShow(time)) &&
+    sameTaken(manifest.taken, takenFor(photos, settings, manifest.show))
 
   function isSettingsPublished(settings, time = now()) {
     if (!publishedDir || !manifest) return false
     const live = manifest.message && manifest.message.until > time ? manifest.message : null
-    return manifest.seconds === settings.seconds && manifest.theme === settings.theme && sameMessage(live, settings.message)
+    return manifest.seconds === settings.seconds && manifest.theme === settings.theme && sameMessage(live, settings.message) &&
+      sameTaken(manifest.taken, takenFor(manifest.photos, settings, manifest.show))
   }
 
   function publish(photos, settings = currentSettings()) {
     revision = Math.max(revision + 1, now())
+    const asked = manifestShow()
     const bytes = serializeManifest({
       revision,
       photos,
       seconds: settings.seconds,
       theme: settings.theme,
       ...(settings.message ? { message: settings.message } : {}),
-      show: manifestShow()
+      show: asked,
+      taken: takenFor(photos, settings, asked)
     })
     atomicPhotoFile(publishedDir, MANIFEST_FILENAME, bytes, shared, () => {
       renamed = true
@@ -518,6 +536,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return {
         ...photo,
         ...(turned && { turned }),
+        ...dates.of(photo.id),
         ...(resent.has(photo.id) && { sentAgain: true }),
         ...(name && { addedBy: name }),
         ...(source === 'immich' && { fromLibrary: true })
@@ -563,11 +582,12 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     return select.get(id)
   }
 
-  function requireTurnable(id, version) {
+  const withDate = photo => ({ ...photo, ...dates.of(photo.id) })
+  function requireUnchanged(id, version) {
     if (!Number.isSafeInteger(version) || version < 1) throw new ControlError(400, 'invalid-version')
     const current = select.get(id)
     if (!current) throw missing()
-    if (current.version !== version || current.state === 'deleted') throw new ControlError(409, 'photo-changed', { current })
+    if (current.version !== version || current.state === 'deleted') throw new ControlError(409, 'photo-changed', { current: withDate(current) })
   }
 
   const anyPlayable = () => tvPhotos.all().some(({ id }) => available(id))
@@ -642,6 +662,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       finish({ mutation: true })
     },
     rolledBack() {
+      dates.forget()
       if (show !== showBefore) {
         if (show) show.ended = true
         show = showBefore
@@ -755,14 +776,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     planTurn(id, version, to) {
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (!['left', 'right'].includes(to)) throw new ControlError(400, 'invalid-turn')
-      requireTurnable(id, version)
+      requireUnchanged(id, version)
       const quarters = (turnedBy(id) + (to === 'right' ? 1 : 3)) % 4
       const original = readPhotoFile(join(assets, fullName(id)), privateFile)
       if (!preparedJpeg(original)) throw missing()
       return { quarters, original }
     },
     turnPhoto(id, version, { quarters, photo, thumbnail }, actor) {
-      requireTurnable(id, version)
+      requireUnchanged(id, version)
       const { state } = select.get(id)
       const old = turnOf.get(id)?.file
       if (old) replaced.set(old, id)
@@ -772,6 +793,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         noteTurn.run(id, quarters, file)
         remember.run(digest(photo), id, 0, 0)
       } else forgetTurn.run(id)
+      dates.forget()
       const time = now()
       update.run(state, actor, time, id)
       event.run(actor, 'turn', id, time)
@@ -779,6 +801,22 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (show?.id === id) show.ended = true
       changed = true
       return select.get(id)
+    },
+    // As exact as somebody knows: a day, a month or a year, or null for no date.
+    setTaken(id, version, taken, actor) {
+      if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+      requireUnchanged(id, version)
+      dates.set(id, taken, actor)
+      const time = now()
+      update.run(select.get(id).state, actor, time, id)
+      event.run(actor, 'taken', id, time)
+      changed = true
+      return withDate(select.get(id))
+    },
+    fillDates(entries) {
+      const result = dates.fill(entries)
+      if (result.set) changed = true
+      return result
     },
     keptTimeDue: () => notCounted() >= countEvery,
     // Whether a photo may go on the TV right now, or why not. Runs inside the change's transaction.
@@ -812,9 +850,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const time = now()
       for (const photo of expired.all(DELETED_DAYS * day)) photoLeaves(photo, null, 'expired', null, time)
     },
-    importPhoto(sourceHash, photo, thumbnail, state) {
+    importPhoto(sourceHash, photo, thumbnail, state, taken) {
       const { alreadyKnown, matchedStates, fileMissing } = addPhoto({
-        state, source: 'import', actor: null, digests: [sourceHash, digest(photo)], photo, thumbnail
+        state, source: 'import', actor: null, digests: [sourceHash, digest(photo)], photo, thumbnail, taken
       })
       if (!alreadyKnown) return { duplicate: false }
       return {
@@ -942,7 +980,7 @@ export async function importPhotos(args, convert, insert) {
         continue
       }
       try {
-        const receipt = await insert(sourceHash, photo, thumbnail, state)
+        const receipt = await insert(sourceHash, photo, thumbnail, state, converted.taken)
         if (receipt.duplicate) {
           result[state].duplicate++
           if (receipt.fileMissing) failed.push({ name, reason: 'stored-file-missing' })

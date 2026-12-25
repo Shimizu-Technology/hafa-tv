@@ -293,6 +293,11 @@ export const controlRoutes = new Map(Object.entries({
     first: ({ id, data, turnedPhoto }, signal) => turnedPhoto(id, data.version, data.to, signal),
     visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
   },
+  '/api/photos/:id/taken': {
+    ...write('photos', ({ id, data, identity, store }) => store.setTaken(id, data.version, data.taken, identity.id)),
+    param: PHOTO_ID, photoState: true,
+    visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
+  },
   '/api/photos/many/hide': { ...manyPhotos('hide'), allowWhileUpdating: true },
   '/api/photos/many/restore': manyPhotos('restore'),
   '/api/photos/many/delete': { ...manyPhotos('delete'), allowWhileUpdating: true },
@@ -358,6 +363,10 @@ export const controlRoutes = new Map(Object.entries({
   },
   '/api/settings/theme': {
     ...write('tv', ({ data, identity, store }) => store.setTheme(data.theme, data.version, identity)),
+    allowPendingPublish: true
+  },
+  '/api/settings/dates': {
+    ...write('tv', ({ data, identity, store }) => store.setDates(data.dates, data.version, identity)),
     allowPendingPublish: true
   },
   '/api/settings/message': {

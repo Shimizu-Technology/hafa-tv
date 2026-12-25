@@ -74,7 +74,7 @@ export function photoUploads({ state, publishedDir, converterPath }, {
     if (!preparedJpeg(prepared.photo) || !preparedJpeg(prepared.thumbnail)) {
       throw conversionError('invalid_output')
     }
-    return { sourceHash, libraryHash, photo: prepared.photo, thumbnail: prepared.thumbnail }
+    return { sourceHash, libraryHash, photo: prepared.photo, thumbnail: prepared.thumbnail, taken: prepared.taken }
   }
 
   // Turns from the picture as it was added, so turning again and again loses nothing.

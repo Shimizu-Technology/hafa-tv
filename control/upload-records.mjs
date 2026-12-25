@@ -35,7 +35,7 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
     clearResend: id => clear.run(id),
     prune: cutoff => prune.run(cutoff),
     receipt(id, identity) { return result(receipt.get(identity.id, id), identity) },
-    upload(id, identity, { sourceHash, preparedHash, libraryHash, photo, thumbnail }) {
+    upload(id, identity, { sourceHash, preparedHash, libraryHash, photo, thumbnail, taken }) {
       const previous = receipt.get(identity.id, id)
       if (previous) {
         if (previous.source_hash !== sourceHash) throw new ControlError(409, 'upload-request-used')
@@ -44,7 +44,7 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
       const unchecked = can(identity, 'uploads')
       const { id: photoId, alreadyKnown } = addPhoto({
         state: unchecked ? 'shown' : 'waiting', source: 'upload', actor: identity.id,
-        digests: [sourceHash, preparedHash, libraryHash], photo, thumbnail
+        digests: [sourceHash, preparedHash, libraryHash], photo, thumbnail, taken
       })
       const time = now()
       if (alreadyKnown) {
