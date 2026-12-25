@@ -16962,3 +16962,121 @@ test('the words of the tabs keep room beside each other, however large the lette
   assert.match(pageStyle('home'), /\n\.live-main \.live-words \{ flex-wrap: wrap; \}\n\.live-main \.live-lines \{ flex-basis: 5\.5rem; \}/, 'and the buttons of the live card go under words they’d squeeze')
   assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
 })
+
+test('an answer about the TV that was asked for before another screen’s doesn’t take that one’s place', async () => {
+  const side = f => f.p.nav.querySelectorAll('strong').find(item => item.className === 'live-title').textContent
+  const netflix = { reading: readingOf('app', 'Netflix') }
+  const off = { reading: readingOf('off'), keys: ['powerOn'], actions: [] }
+  for (const [from, to, before, after, words] of [
+    ['/', '/tv', netflix, off, 'The TV is off'], ['/tv', '/', off, netflix, 'Netflix']
+  ]) {
+    let hold = false
+    const late = []
+    const f = homePage({
+      path: from, env: { laptop: true }, ...before,
+      on: (address, _data, f) => address === '/api/tv' && hold
+        ? new Promise(resolve => { const state = structuredClone(f.tv); late.push(() => resolve({ available: true, stateAge: 0, state })) }) : undefined
+    })
+    await f.start()
+    hold = true
+    await f.p.pass(2000)
+    assert.equal(late.length, 1, 'a look is on its way')
+    hold = false
+    Object.assign(f.tv, { live: false }, after)
+    f.p.tab(to)
+    await f.settle()
+    assert.equal(side(f), words)
+    late[0]()
+    await f.settle()
+    assert.equal(side(f), words, 'from ' + from + ' to ' + to)
+
+    // What the first screen knew is old by now, so coming back to it says the newer thing until it has asked again.
+    hold = true
+    f.p.tab(from)
+    await f.settle()
+    assert.equal(side(f), words)
+  }
+})
+
+test('a picture of the TV that doesn’t load offers nothing about that photo, and is tried again in a while', async () => {
+  const f = homePage()
+  await f.settle()
+  const dead = () => ['live-hide', 'live-more'].map(key => f.key(key).getAttribute('aria-disabled') === 'true')
+  f.images()[0].fire('error')
+  await f.settle()
+  assert.equal(f.images().length, 0, 'not at once, over and over')
+  await f.p.pass(2500)
+  assert.deepEqual(dead(), [true, true], 'nobody can see which photo it is')
+  assert.equal(f.p.main.querySelectorAll('.live-open')[0].hidden, true)
+  assert.equal(f.images().length, 0)
+  await f.p.pass(5000)
+  assert.equal(f.images().length, 1)
+  await f.loaded()
+  assert.deepEqual(dead(), [false, false])
+  assert.equal(f.p.main.querySelectorAll('.live-open')[0].href, '/photos#photo=' + photo(1).id)
+})
+
+test('Remote says how the last thing went, whether that was a key or an app', async () => {
+  const f = remotePage({
+    answer: () => ({ key: 'mayHaveSent' }),
+    tvState: { last: { id: 'f'.repeat(32), what: 'Netflix', outcome: 'unconfirmed', pauseEnded: false, age: 100 } }
+  })
+  const seen = () => f.screen.main.querySelectorAll('p')
+    .filter(item => /tv-action-feedback|remote-feedback/.test(item.className) && !item.hidden && item.textContent).map(item => item.textContent)
+  await setImmediate()
+  const app = seen()
+  assert.match(app.join(), /not confirmed/)
+  f.key('back').fire('click')
+  await setImmediate()
+  assert.deepEqual(seen(), ["The TV didn't answer. Look at it before you press again."])
+  await f.poll()
+  assert.deepEqual(seen(), ["The TV didn't answer. Look at it before you press again."])
+  await f.screen.pass(8000)
+  assert.deepEqual(seen(), app, 'then the other one is back')
+
+  f.key('back').fire('click')
+  await setImmediate()
+  f.screen.advance(600)
+  f.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(seen().length, 1)
+  assert.doesNotMatch(seen()[0], /press again|Netflix/, 'the app was tapped after the key')
+
+  // The keys go with the right to the TV, and what they said goes too.
+  const g = remotePage({
+    answer: () => ({ key: 'mayHaveSent' }), role: { ...tablet, state: 'active', rights: ['tv'] },
+    tvState: { last: { id: 'f'.repeat(32), what: 'Netflix', outcome: 'unconfirmed', pauseEnded: false, age: 100 } }
+  })
+  await setImmediate()
+  g.key('back').fire('click')
+  await setImmediate()
+  g.screen.setAccess('member', 'tv-apps')
+  await g.poll()
+  await g.poll()
+  assert.equal(g.key('back'), undefined)
+  assert.equal(g.screen.main.querySelectorAll('p').find(item => /tv-action-feedback/.test(item.className)).hidden, false)
+})
+
+test('when Hafa TV went back to an older version, Home offers to open the page anew', async () => {
+  let old = true
+  const f = homePage({ on: address => address === '/api/now' && old ? { status: 404, error: 'not-found' } : undefined })
+  let opened = 0
+  f.p.location.reload = () => opened++
+  await f.settle()
+  await f.p.pass(3000)
+  assert.equal(f.title(), 'Can’t see the TV right now')
+  assert.equal(f.line(), 'Hafa TV changed. Reload the page.')
+  assert.equal(f.over(), 'Reload page')
+  await f.tap(f.p.button('Reload page', f.p.main))
+  assert.equal(opened, 1)
+  old = false
+  await f.p.pass(3000)
+  assert.equal(f.over(), '')
+  assert.equal(f.badge(), 'On the TV now')
+
+  const g = homePage({ on: address => address === '/api/now' ? { status: 503, error: 'try-again' } : undefined })
+  await g.settle()
+  await g.p.pass(3000)
+  assert.equal(g.line(), 'It shows here again by itself.')
+  assert.equal(g.over(), '')
+})
