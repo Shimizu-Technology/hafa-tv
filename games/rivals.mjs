@@ -1,0 +1,66 @@
+// Computer players for rules.mjs: how many there are, how good they are, and what they get to see.
+// games/modules/README.md, "Computer players", says what a game does with them.
+
+// The settings row, the same in every game that has computer players. game.json holds a copy, and a test compares them.
+export const RIVALS_ROW = Object.freeze({
+  key: 'rivals',
+  label: 'Computer players',
+  value: 'alone',
+  values: [{ value: 'alone', label: 'When alone' }, { value: 'friends', label: 'Always' }],
+})
+
+// How many play in the round that starts now.
+// people: how many people play in it. rivals: the setting. free: how many colours nobody in the room has.
+// alone:  how many somebody alone gets. room: how many there are in all, people too, when they always play.
+// With 0 people somebody has only just locked their phone, so that counts as one.
+export function computerPlayers({ people, rivals = 'alone', free, alone = 3, room = 4 }) {
+  const wanted = people < 2 ? alone : rivals === 'friends' ? room - people : 0
+  return Math.max(0, Math.min(wanted, free))
+}
+
+// Strength goes from 0 to 1. A game keeps one number in its state, for all its computer players.
+const STEP = 0.12
+const MOST_LITTLE = 0.5
+const hundredths = strength => Math.round(strength * 100) / 100
+
+// `little`: a little player is in it.
+export const firstStrength = (little = false) => (little ? 0.15 : 0.35)
+
+// After each round. won: true when a person came before every computer player, false when none did, null when
+// nobody can say (a tie, a skipped round). Then it stays.
+export function nextStrength(strength, won, little = false) {
+  const next = won === null ? strength : strength + (won ? STEP : -STEP)
+  return hundredths(Math.min(little ? MOST_LITTLE : 1, Math.max(0, next)))
+}
+
+// From weak to strong: how far off it aims, how often it misses, how long until it looks again.
+export const byStrength = (strength, weak, strong) => weak + (strong - weak) * strength
+
+// A quarter of a second: nobody's thumb is faster than that after something happens on the screen.
+export const REACT_STEPS = 8
+
+// What a computer player sees: the picture as it was REACT_STEPS ago. Keep `seen` in the world, starting as [], and
+// call this once in every step with a copy of what's on the screen, never with the world's own objects.
+export function seeLate(seen, now, steps = REACT_STEPS) {
+  seen.push(now)
+  while (seen.length > steps + 1) seen.shift()
+  return seen[0]
+}
+
+// Their names on the TV, in this order. `tv` sends them, so every game has the same ones.
+export const RIVAL_NAMES = Object.freeze(['Salty', 'Sandy', 'Shelly', 'Pebble', 'Breezy', 'Coral', 'Misty'])
+
+// How a game against the computer ended, in rounds won.
+export function endWords(won, lost) {
+  if (won === 0 && lost === 0) return 'Nobody won a round.'
+  if (won > lost) return `You beat the computer ${won} to ${lost}.`
+  if (won < lost) return `The computer won ${lost} to ${won}.`
+  return `You and the computer won ${won} each.`
+}
+
+// What `finished` returns when `id` played alone against the computer. Somebody alone in the room always has the most
+// points, and the results would say they won. So they only get the first place when they did.
+export const endAgainst = (id, won, lost) => ({
+  moment: { text: endWords(won, lost), ids: [id] },
+  standings: [{ id, place: won > lost ? 1 : null }],
+})
