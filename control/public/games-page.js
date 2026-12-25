@@ -1,6 +1,6 @@
 import { icon, initial, segments } from './parts.js'
 import { qrSvg } from '/qr.js'
-import { QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
+import { BUTTON_STILL_MS, QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
 import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion, readTvNow,
   setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
@@ -898,7 +898,7 @@ export function gamesScreen({
     if (!drawn.room) beginStartOnTv(opener)
     else if (canEnter()) goIn()
     else startForOthers()
-  }, 'primary games-start', { getMeaning: startMeaning, pinned: true, stillMs: QUICK_STILL_MS })
+  }, 'primary games-start', { getMeaning: startMeaning, pinned: true, stillMs: () => isPlay(drawn) ? QUICK_STILL_MS : BUTTON_STILL_MS })
   // For whoever looks after the TV and doesn't play along.
   const othersButton = guardedButton('Play without me', 'games-start-others', startForOthers, 'games-start-others',
     { getMeaning: startOthersMeaning, pinned: true })

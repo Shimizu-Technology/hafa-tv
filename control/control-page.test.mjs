@@ -11653,6 +11653,9 @@ test('an error goes away when the room appears or changes, or the service is bac
   // Two owners start at once: the TV is busy with the other one's start.
   const busy = await openGames({ on: path => path === '/api/tv/game' ? { refused: 'busy' } : undefined })
   await busy.tap(busy.get('games-start'))
+  assert.equal(busy.said(), 'Opening on the TV…')
+  for (let i = 0; i < 8; i++) await busy.screen.pass(1_000)
+  assert.equal(busy.calls('/api/tv/game').length, 4, 'it asks a few times, not all at once')
   assert.equal(busy.said(), 'The TV is busy. Try again in a few seconds.')
   await busy.screen.pass(1_000)
   assert.equal(busy.said(), 'The TV is busy. Try again in a few seconds.')

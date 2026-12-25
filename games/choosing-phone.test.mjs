@@ -586,7 +586,7 @@ test('a light-mode phone stays dark on every page, keeps >= 4.5 contrast on join
   await crown.until(isChosen('splash'))
   await crown.run(`${DOCK_SETTINGS}.click()`)
   await crown.until(`!document.querySelector('.disclosure-panel').hidden`)
-  await crown.run(`${disclosure('Add a name')}.click()`)
+  await crown.run(`${disclosure('Your name and animal')}.click()`)
   await crown.until(`document.querySelector('.name-input')?.offsetParent`)
   await auditDarkAndContrast(crown, 'lobby (crown)')
   await auditDarkAndContrast(guest, 'lobby (guest)')
