@@ -57,10 +57,10 @@ export const photos = state => ({ state })
 `
 const PANEL = "{ mount: function (root, ctx) { root.appendChild(ctx.el('p', 'test-panel', 'The game is on')) }, update: function () {}, unmount: function () {} }"
 
-export function writeTestGames(t, { more = [] } = {}) {
+export function writeTestGames(t, { games = TEST_GAMES, more = [] } = {}) {
   const top = mkdtempSync(join(tmpdir(), 'hafa-twelve-'))
   t.after(() => rmSync(top, { recursive: true, force: true }))
-  for (const { id, title, group, order, min, needs = [], options = [], picture = id } of [...TEST_GAMES, ...more]) {
+  for (const { id, title, group, order, min, needs = [], options = [], picture = id } of [...games, ...more]) {
     const dir = join(top, id)
     mkdirSync(dir)
     writeFileSync(join(dir, 'game.json'), JSON.stringify({
