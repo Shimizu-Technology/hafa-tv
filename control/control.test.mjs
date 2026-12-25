@@ -3499,6 +3499,26 @@ test('photos count on their own: many of them never hold up another change, and 
   assert.equal((await send(f, f.owner, Buffer.of(5))).status, 200, 'after that it goes')
 })
 
+test('one photo too many is refused before its body: at once, without 100 Continue, and the connection closes', async t => {
+  const f = await uploadFixture(t)
+  for (let i = 0; i < 600; i++) await send(f, f.owner, Buffer.alloc(0))
+  for (const expects of [false, true]) {
+    const upload = openPhotoUpload(f, f.owner, undefined, expects ? { Expect: '100-continue' } : {})
+    let went = false
+    upload.req.on('continue', () => { went = true })
+    upload.req.flushHeaders()
+    if (!expects) upload.req.write(Buffer.alloc(1000)) // And then nothing more, and no end.
+    const began = performance.now()
+    const refused = await upload.result
+    assert.ok(performance.now() - began < 5_000)
+    assert.deepEqual([refused.status, refused.data, went], [429, { error: 'slow-down' }, false])
+    assert.ok(Number(refused.headers['retry-after']) >= 1)
+    assert.equal(refused.headers.connection, 'close')
+    if (!upload.req.socket.destroyed) await once(upload.req.socket, 'close', { signal: AbortSignal.timeout(5_000) })
+  }
+  assert.deepEqual(f.tool.calls(), [])
+})
+
 test('the shared photo writer reattaches a deleted digest in every list position', async t => {
   const [photo, thumbnail] = [cleanJpeg(42), cleanJpeg(43)]
   for (const [index, label] of ['original SHA-256', 'prepared SHA-256', 'SHA-1', 'additional alias'].entries()) {

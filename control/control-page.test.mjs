@@ -2078,6 +2078,7 @@ test('after a cut connection it goes on by itself, asks first what arrived, and 
   await settled()
   const last = screen.uploads[2].path
   for (let next = 3, turn = 0; turn < 12; turn++) {
+    screen.advance(50_000)
     await goOn(screen)
     const upload = screen.uploads[next]
     if (!upload) break
@@ -18403,8 +18404,8 @@ test('a photo that was deleted before it got into the album isn’t said to be i
     receipt: () => ({ photo: { ...photo(100), state: 'deleted' } }) })
   await f.send(1)
   await f.arrive(0, 1)
-  assert.equal(sendingStrip(f.p).textContent, 'Your photo is in · 1 not in the album')
-  assert.doesNotMatch(sendingList(f.p).textContent, /Added to|added to/)
+  assert.doesNotMatch(toastWords(f.p), /added to/)
+  assert.match(toastWords(f.p), /It has since been deleted\./)
 })
 
 const realFile = (name, text) => new File([text], name, { type: 'image/jpeg' })
@@ -18900,4 +18901,104 @@ test('a tap near the last one counts when the button stood there before, and one
   p.advance(350)
   assert.equal(tap(make('three', 120), 130), false, 'one that has just come up there')
   assert.deepEqual(flashed, ['two', 'three'])
+})
+
+test('a refusal that a browser only sees as a cut connection is waited out too', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg')])
+  await settled()
+  const refusedUntil = screen.now + 60_000
+  let answered = 0
+  for (let round = 0; round < 20 && answered < screen.uploads.length; round++) {
+    const upload = screen.uploads[answered++]
+    if (screen.now < refusedUntil) upload.fail('error')
+    else {
+      upload.respond(200, { photo: photo(1) })
+      await settled()
+      assert.equal(toastWords(screen), 'Photo added.')
+      return
+    }
+    await settled()
+    if (screen.now < refusedUntil) assert.match(sendingStrip(screen).textContent, /^Trying again soon/)
+    await screen.pass(30_000)
+    await settled()
+  }
+  assert.fail('it gave up')
+})
+
+test('a tab that lost its list to one that sends never deletes that one’s list', async () => {
+  const locks = sharedLocks()
+  const shared = new Map([['kept:hafa-control:photos:owner:uploads', JSON.stringify([
+    { id: 'a'.repeat(32), phase: 'received', size: 5, called: '1', receipt: { photo: { id: photo(1).id, state: 'shown' } } },
+    { id: 'b'.repeat(32), phase: 'queued', size: 6, called: '2' }
+  ])]])
+  const kept = () => JSON.parse(shared.get('kept:hafa-control:photos:owner:uploads') ?? '[]').length
+  const tab = () => gallery([photo(1)], { env: { navigator: { locks } }, receipt: id => id[0] === 'a' ? { photo: photo(1) } : { received: false }, storage: {
+    own: new Map(),
+    side(key) { return key.startsWith('kept:') ? shared : this.own },
+    get(key) { return this.side(key).get(key) }, set(key, value) { this.side(key).set(key, value) },
+    has(key) { return this.side(key).has(key) }, delete(key) { this.side(key).delete(key) }, keys() { return this.own.keys() }
+  } }).screen
+  const old = tab() // Takes over what a closed tab left.
+  await settled()
+  assert.equal(sendingStrip(old).textContent, '1 of 2 are in · Choose them again')
+  const sending = tab()
+  await settled()
+  pickFiles(sending, [synthFile('c.jpg'), synthFile('d.jpg'), synthFile('e.jpg')])
+  await settled()
+  assert.equal(kept(), 3)
+  sendingList(old)
+  old.button('Done').fire('click')
+  await settled()
+  assert.equal(kept(), 3)
+})
+
+test('when the album is deleted meanwhile no line claims to be in it, and another can be chosen', async () => {
+  const f = albumBatch({ add: (_ids, parts) => parts.length ? { status: 404, error: 'not-found' } : null })
+  await f.send(35)
+  await f.arrive(0, 35)
+  const text = sendingList(f.p).textContent
+  assert.doesNotMatch(text, /Added to|added to|Try again/)
+  assert.equal(uploadRows(f.p).filter(row => /Added\. That album is no longer there\./.test(row.textContent)).length, 35)
+  assert.match(sendingStrip(f.p).textContent, /^All 35 photos are in · That album is no longer there$/)
+  assert.equal(f.p.button('Add to album').hidden, false)
+})
+
+test('the words count what is in the album now, not what was deleted meanwhile', async () => {
+  const gone = [photo(101).id, photo(103).id]
+  const listed = []
+  let late = false
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const f = framePage('/photos', { on(address, data) {
+    if (address === '/api/photos') {
+      return { shown: listed.filter(item => !late || !gone.includes(item.id)), hidden: [], waiting: [], skipped: [], deleted: late ? listed.filter(item => gone.includes(item.id)).map(item => ({ ...item, state: 'deleted' })) : [], albums: [], choice: { mode: 'all', version: 1 } }
+    }
+    // The second one was deleted before the album got it, and the fourth one after.
+    if (address.startsWith('/api/photos/receipt/')) return { photo: { ...photo(101), state: 'deleted' } }
+    if (address === '/api/albums/' + album.id + '/photos') return { albums: [], choice: { mode: 'all', version: 1 }, ignored: 1, changed: data.add.filter(id => id !== gone[0]) }
+  } })
+  const { p } = f
+  await settle()
+  p.world.addPhotos({ album })
+  await settle()
+  pickFiles(p, Array.from({ length: 5 }, (_, index) => synthFile(index + '.jpg')))
+  await settle()
+  for (let index = 0; index < 5; index++) {
+    listed.push(photo(100 + index))
+    if (index === 4) late = true
+    p.uploads[index].respond(200, { photo: photo(100 + index) })
+    await settle()
+  }
+  p.tick(3000)
+  await settle()
+  const text = sendingList(p).textContent
+  assert.match(text, /3 photos added to Lantern walk\./)
+  assert.match(text, /2 have since been deleted\./)
+  const rows = uploadRows(p)
+  for (const index of [1, 3]) {
+    assert.match(rows[index].textContent, /Received\. This photo has since been deleted\./)
+    assert.doesNotMatch(rows[index].textContent, /album|Try again/)
+    assert.notEqual(rows[index].dataset.state, 'done')
+  }
 })

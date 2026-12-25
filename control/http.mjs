@@ -1008,13 +1008,6 @@ export function controlHTTP({
     try { return await change(...args, controller.signal) } finally { clearTimeout(deadline) }
   }
 
-  // Photos count on their own, so sending hundreds of them never holds up anything else. It's looked at before any work.
-  function takePhoto(chunks, onCleanup, signal, identity) {
-    limits.check(`upload:${identity.id}`, uploadsPerMinute)
-    limits.take(`upload:${identity.id}`)
-    return readUpload(chunks, onCleanup, signal, identity)
-  }
-
   async function handle(req, response, expect = false) {
     const socket = req.socket
     resting.delete(socket)
@@ -1035,12 +1028,18 @@ export function controlHTTP({
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
       const { route, session, id, query, identity: sender } = gate(req, response)
+      // Photos count on their own, so sending hundreds of them never holds up anything else. One too many is refused
+      // before any of it is read, and the connection closes.
+      if (route.body.read === readPhotoUpload) {
+        limits.check(`upload:${sender.id}`, uploadsPerMinute)
+        limits.take(`upload:${sender.id}`)
+      }
       budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
         if (budget.signal.aborted) void dispose(job)
         else cleanup.push(job)
-      }, budget.signal, sender, takePhoto))
+      }, budget.signal, sender, readUpload))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       const photoRoute = route.photoState === true
