@@ -1,0 +1,233 @@
+.game-ball .ball-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-ball .ball-shout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 900;
+  line-height: 1.05;
+  text-align: center;
+  text-shadow: 0.35vh 0.35vh 0 #1a2332, -0.35vh 0.35vh 0 #1a2332, 0.35vh -0.35vh 0 #1a2332, -0.35vh -0.35vh 0 #1a2332,
+    0.5vh 0 0 #1a2332, -0.5vh 0 0 #1a2332, 0 0.5vh 0 #1a2332, 0 -0.5vh 0 #1a2332;
+  animation: ball-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-ball .ball-shout-big {
+  font-size: 15vh;
+}
+
+.game-ball .ball-shout-small {
+  max-width: 70vw;
+  overflow: hidden;
+  font-size: 6.4vh;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.game-ball .is-goal .ball-shout-big {
+  font-size: 19vh;
+  color: #ffd13b;
+}
+
+/* The ball lies in the middle while it counts, so the number is above it. */
+.game-ball .ball-shout.is-count {
+  justify-content: flex-start;
+  padding-top: 14vh;
+}
+
+.game-ball .ball-shout.is-short {
+  animation: ball-pop-away 1.1s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-ball .ball-shout.is-high {
+  justify-content: flex-start;
+  padding-top: 14vh;
+}
+
+.game-ball .is-high .ball-shout-big {
+  font-size: 8vh;
+}
+
+@keyframes ball-pop {
+  0% { opacity: 0; transform: scale(1.4); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes ball-pop-away {
+  0% { opacity: 0; transform: scale(1.4); }
+  25% { opacity: 1; transform: scale(1); }
+  75% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.96); }
+}
+
+.game-ball .ball-cover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 1.6vh 1.5vw;
+  border-radius: 1.6vw;
+  background: #0b2a3d;
+  animation: ball-in 0.25s ease-out both;
+}
+
+.game-ball .ball-cover[hidden] {
+  display: none;
+}
+
+.game-ball .ball-cover.is-wait {
+  justify-content: center;
+}
+
+@keyframes ball-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.game-ball .ball-goal {
+  font-size: 4.6vw;
+  line-height: 1.15;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-ball .ball-demo {
+  width: 101.5vh;
+  height: 30vh;
+  margin: 1vh 0;
+}
+
+.game-ball .ball-teams {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.game-ball .ball-team {
+  flex: 0 0 49.4%;
+  box-sizing: border-box;
+  padding: 0.8vh 0.6vw;
+  border-radius: 1.4vw;
+}
+
+.game-ball .ball-team.is-coral {
+  background: #7c1f14;
+}
+
+.game-ball .ball-team.is-lagoon {
+  background: #064452;
+}
+
+.game-ball .ball-team-name {
+  font-size: 2.6vw;
+  line-height: 1.15;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-ball .ball-row {
+  display: flex;
+  justify-content: center;
+}
+
+.game-ball .ball-who {
+  flex: 0 1 11vw;
+  min-width: 0;
+  text-align: center;
+}
+
+.game-ball .ball-crab {
+  width: 8vw;
+  height: 8vw;
+  max-width: 100%;
+}
+
+.game-ball .ball-name {
+  overflow: hidden;
+  padding: 0 0.3vw;
+  font-size: 1.6vw;
+  line-height: 1.25;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.game-ball .ball-note {
+  min-height: 1.3em;
+  font-size: 1.5vw;
+  line-height: 1.3;
+  font-weight: 800;
+  color: #ffd13b;
+  white-space: nowrap;
+}
+
+.game-ball .ball-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-ball .ball-big {
+  width: 13vw;
+  margin: 0 2vw;
+  padding: 2vh 0;
+  border-radius: 2vw;
+  font-size: 9vw;
+  line-height: 1.1;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-ball .ball-big.is-coral {
+  background: #7c1f14;
+}
+
+.game-ball .ball-big.is-lagoon {
+  background: #064452;
+}
+
+.game-ball .ball-middle {
+  text-align: center;
+}
+
+.game-ball .ball-clip {
+  display: block;
+  width: 71vh;
+  height: 35.05vh;
+  border-radius: 1vw;
+}
+
+.game-ball .ball-clip-name {
+  min-height: 1.3em;
+  font-size: 1.7vw;
+  line-height: 1.4;
+  font-weight: 800;
+  color: #9ff3dc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-ball .ball-shout,
+  .game-ball .ball-cover {
+    animation: none;
+  }
+}
