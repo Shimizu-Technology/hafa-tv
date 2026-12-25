@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -142,4 +143,31 @@ export function oldLibrary({ state }, { count, people = [], albums = 4, now = Da
     db.exec('COMMIT')
   } finally { db.close() }
   return photos
+}
+
+export const hafaTv = { on: 'hafaTV', app: null, live: true, busy: false }
+
+// The TV service's socket, answering what's on. `tv.reading` can change at any time, and
+// `tv.down` makes it refuse to answer.
+export async function tvService(t, statusDir) {
+  const tv = { reading: { ...hafaTv }, down: false, asked: 0 }
+  const server = createServer(socket => {
+    socket.on('error', () => {}).setEncoding('utf8').once('data', async line => {
+      const { command } = JSON.parse(line)
+      tv.asked++
+      await tv.waits?.()
+      if (tv.down || command !== 'state') return socket.destroy()
+      const { on, app, live, busy, age = 0, game } = tv.reading
+      socket.end(JSON.stringify({
+        state: {
+          reading: { on, app, age }, live, busy, actions: ['return'], pause: null, last: null,
+          ...(game ? { game } : {})
+        }
+      }) + '\n')
+    })
+  })
+  await new Promise(resolve => server.listen(join(statusDir, 'tv.sock'), resolve))
+  chmodSync(join(statusDir, 'tv.sock'), 0o660)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  return tv
 }

@@ -1,4 +1,4 @@
-import { howFast, liveCard, liveNews, liveState, whatPlays } from './live.js'
+import { TV_WAIT_MS, howFast, liveCard, liveNews, liveState, whatPlays } from './live.js'
 import { initial, listCard, listRow, roundButton, switchRow } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
 import { tvPower } from './remote.js'
@@ -10,14 +10,14 @@ import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000 // Somebody pressing keys is on Remote, which looks more often.
 const NUMBERS_WAIT_MS = 5_000
-const TV_WAIT_MS = 1_500
+const JUST_CHANGED_MS = 1_000
 
 // Home: what's on the TV, the things people come for, what waits for somebody, and how the screen is set.
 export function homeScreen({
   main, path, viewer, node, box, button, api, sendOnce, awake, readDraft, saveDraft, problem, enterScreen, openModal, closeModal,
   dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, news, tell
 }) {
-  const guard = createButtonGuard({ main })
+  const guard = createButtonGuard({ main, showWaits: true })
   const started = performance.now()
   let active = true
   let note = null // How turning the TV on or off went.
@@ -26,9 +26,9 @@ export function homeScreen({
   let powerSeen = false
   let numbersKnown = false
 
-  function guarded(control, key, onActivate, getMeaning) {
+  function guarded(control, key, onActivate, getMeaning, onEarly) {
     control.dataset.control = key
-    guard.register(control, { key, onActivate, getMeaning })
+    guard.register(control, { key, onActivate, getMeaning, onEarly })
     return control
   }
 
@@ -53,23 +53,38 @@ export function homeScreen({
   const reloadButton = button('Reload page', () => location.reload(), 'primary')
   overPicture.append(returnButton, gamesLink, reloadButton)
   const photoButtons = node('div', '', 'live-buttons')
-  const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto, overPicture], beside: [photoButtons], onShown: render })
+  const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto, overPicture], beside: [photoButtons], onShown })
   live.element.classList.toggle('live-main', true)
-  // What these two are about is the photo that's there to see. When it changes under a finger, the tap doesn't count.
+  // What these two are about is the photo that's there to see. When it changed a moment ago nobody can tell which one a tap
+  // was for, so it asks.
   const photoButton = (picture, label, key, act) => guarded(roundButton(picture, { label, onTap() {} }), key, act,
-    () => key + ':' + live.shown().map(({ id }) => id))
+    () => key + ':' + live.shown().map(({ id }) => id), opener => openMore(opener, performance.now() - shownAt < JUST_CHANGED_MS ? before : []))
+  let shownNow = []
+  let before = []
+  let shownAt = -Infinity
+  function onShown() {
+    const photos = live.shown()
+    if (photos.map(({ id }) => id).join() !== shownNow.map(({ id }) => id).join()) {
+      before = shownNow
+      shownNow = photos
+      shownAt = performance.now()
+    }
+    render()
+  }
   const hideButton = photoButton('hidden', 'Hide this photo', 'live-hide', opener => {
     const photos = live.shown()
     if (photos.length > 1) openMore(opener) // Which of the two?
     else if (photos.length) void changePhoto('hide', photos[0], opener)
   })
-  photoButtons.append(hideButton, photoButton('more', 'More about this photo', 'live-more', openMore))
+  photoButtons.append(hideButton, photoButton('more', 'More about this photo', 'live-more', opener => openMore(opener)))
 
   // --- The round buttons ---
 
   const round = node('div', '', 'home-round')
   const addButton = roundButton('plus', { text: 'Add photos', onTap: addPhotos, main: true })
-  const appsButton = roundButton('apps', { text: 'Apps', onTap: () => openModal(appsButton, appsSheet, focusTitle(appsSheet, earlierTv)) })
+  const appsButton = roundButton('apps', { text: 'Apps', onTap() {
+    if (appsButton.getAttribute('aria-disabled') !== 'true') openModal(appsButton, appsSheet, focusTitle(appsSheet, earlierTv))
+  } })
   appsButton.dataset.control = 'open-apps'
   const messageButton = roundButton('message', { text: 'Message', onTap: () => settings.openMessage(messageButton) })
   messageButton.dataset.control = 'open-message'
@@ -120,7 +135,7 @@ export function homeScreen({
   const tv = tvNow({
     path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, mayAsk,
     onChange() {
-      if (mayAsk()) tell({ tv: tvForPicture(tv) })
+      if (mayAsk()) tell({ tv: tvForPicture(tv, viewer) })
       render()
     },
     pollMs: isActing => isActing || dialog.open || performance.now() < quickUntil ? 1_000 : TV_LOOK_MS
@@ -135,7 +150,6 @@ export function homeScreen({
     onAccessLost,
     onSent() {
       quickUntil = performance.now() + 20_000
-      guard.resetAll()
       tv.pressed()
     },
     say
@@ -197,7 +211,7 @@ export function homeScreen({
   async function look() {
     try {
       const answer = await api(liveNews.path)
-      if (active) tell(liveNews.hear(answer))
+      if (active) tell(liveNews.hear(answer, viewer.place))
     } catch (error) {
       if (active && error.message === 'access-denied') await onAccessLost()
       // Otherwise the frame looks again in a moment, and says so itself when it can't.
@@ -227,10 +241,12 @@ export function homeScreen({
   const appsSheet = box(sheetTitle('Apps'), appsReason, appList.element, appsNote)
 
   // The photo, or both when two upright ones share the TV, and what to do with it. It stays about these when the TV goes on.
-  function openMore(opener) {
-    const photos = live.shown()
+  // `earlier` are the ones that were there until a moment ago.
+  function openMore(opener, earlier = []) {
+    const known = new Set(live.shown().map(({ id }) => id))
+    const photos = [...earlier.filter(({ id }) => !known.has(id)).map(newest), ...live.shown()]
     if (!photos.length) return
-    const content = box(sheetTitle(photos.length > 1 ? 'These two photos' : 'This photo'))
+    const content = box(sheetTitle(photos.length > live.shown().length ? 'Which photo?' : photos.length > 1 ? 'These two photos' : 'This photo'))
     for (const photo of photos) {
       const image = node('img', '', 'sheet-photo')
       image.alt = ''
@@ -295,7 +311,7 @@ export function homeScreen({
     messageRow.set(settings.message === null ? 'None' : settings.message)
     stayRow.set(tvLive ? pauseValue(tvLive.pauseLeft) : tv.loaded ? '' : undefined)
     stay.render()
-    strip(settings.trouble)
+    strip(settings.troubleSince(known.now?.heard))
     guard.syncAll()
   }
 
@@ -329,7 +345,8 @@ export function homeScreen({
 
   function renderPower(whole, tvLive) {
     const keys = tvLive?.state.keys ?? []
-    const offered = ['powerOn', 'powerOff'].find(key => keys.includes(key))
+    const isOff = tvLive?.state.reading.on === 'off'
+    const offered = ['powerOn', ...(isOff ? [] : ['powerOff'])].find(key => keys.includes(key))
     if (offered && offered !== powerKey) {
       powerKey = offered
       if (note) say('') // It turned on, or off.
@@ -342,6 +359,7 @@ export function homeScreen({
   }
 
   function renderApps(tvLive) {
+    setAriaDisabled(appsButton, tv.cantOpen()) // The line under the picture says why.
     const listed = tvLive?.state.actions.filter(what => TV_APPS.includes(what))
     if (listed) appList.list(listed, appsSheet.firstChild)
     const { on, app } = tvLive?.state.reading ?? {}
@@ -409,7 +427,7 @@ export function homeScreen({
       settings.dialogChanged()
       guard.syncAll()
     },
-    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    onShow: () => guard.ownScreen(),
     onHide: tv.onHide,
     fallbackFocus: () => heading,
     stop() {

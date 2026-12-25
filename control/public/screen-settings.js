@@ -753,9 +753,11 @@ export function screenSettings({
       if (!current()) return
       if (error.message === 'access-denied') await onAccessLost()
       else {
+        if (!view.offline) view.offlineAt = performance.now()
         view.offline = true
         view.offlineReason = error.reason ?? ''
         render()
+        schedulePoll() // Sooner than usual.
       }
     } finally {
       if (current()) view.refreshing = false
@@ -772,7 +774,7 @@ export function screenSettings({
         void refresh('background')
       }
       schedulePoll()
-    }, view.data?.published === false ? 1000 : settingsSheets.some(each => each.isOpen()) ? 3000 : 9000)
+    }, view.offline || view.data?.published === false ? 1000 : settingsSheets.some(each => each.isOpen()) ? 3000 : 9000)
   }
 
   void refresh('initial')
@@ -794,10 +796,11 @@ export function screenSettings({
     get failed() { return !view.data && view.offline },
     setDates,
     ask,
-    // What stays wrong, for the line above the tabs.
-    get trouble() {
+    // What stays wrong, for the line above the tabs. `heard`: when Hafa TV last answered something else. An answer after
+    // the one that got lost here means it's back.
+    troubleSince(heard = -Infinity) {
       if (!can(viewer, 'tv-apps') || !view.data) return ''
-      return view.offline ? 'Can’t reach Hafa TV. Trying again…' : view.data.published === false ? 'Saved, but not on the TV yet. Still trying.' : ''
+      return view.offline && !(view.offlineReason && heard > view.offlineAt) ? 'Can’t reach Hafa TV. Trying again…' : view.data.published === false ? 'Saved, but not on the TV yet. Still trying.' : ''
     },
     // A right came or went. A message being typed stays, a chosen speed doesn't.
     accessChanged() {
