@@ -6,7 +6,7 @@ const OFF = 8
 const THINK = 4 // Looks up this often, in thumbs of 1/15 s: about a quarter of a second.
 
 export default {
-  length: [120, 195],
+  length: [105, 195], // Shorter alone: a round is over soon after the one person is off.
   button: '.sumo-bump',
 
   // On the island: get behind somebody, seen from the middle, and dash when they're close. Near the edge with
