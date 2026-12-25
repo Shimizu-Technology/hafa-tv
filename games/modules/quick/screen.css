@@ -347,30 +347,25 @@
   animation: quick-tv-glide 1.3s ease-in-out infinite alternate;
 }
 
-/* 8. count-tap */
+/* 8. count-tap (non-countable hero icon + mystery ×? badge) */
 .game-quick .quick-tv-count-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 5vh;
 }
 
-.game-quick .quick-tv-count-art {
-  width: 9vh;
-  height: 9vh;
-  margin: 0 0.5vh;
-  animation: quick-tv-step-pop 1.5s ease-in-out infinite;
+.game-quick .quick-tv-count-hero {
+  width: 15vh;
+  height: 15vh;
+  margin-right: 1.4vh;
+  animation: quick-tv-bob 1s ease-in-out infinite alternate;
 }
 
-.game-quick .quick-tv-count-art.c-1 { animation-delay: 0.3s; }
-.game-quick .quick-tv-count-art.c-2 { animation-delay: 0.6s; }
-
-.game-quick .quick-tv-count-nums {
-  position: absolute;
-  bottom: 3vh;
-  font-size: 2.4vw;
+.game-quick .quick-tv-count-q {
+  font-size: 7.5vh;
   font-weight: 900;
   color: #ffd13b;
+  animation: quick-tv-pulse 0.9s ease-in-out infinite alternate;
 }
 
 /* 9. follow-shell */
@@ -1202,7 +1197,8 @@
   .game-quick .quick-tv-pair-a,
   .game-quick .quick-tv-pair-b,
   .game-quick .quick-tv-art-glide,
-  .game-quick .quick-tv-count-art,
+  .game-quick .quick-tv-count-hero,
+  .game-quick .quick-tv-count-q,
   .game-quick .quick-tv-shell.s-0,
   .game-quick .quick-tv-shell.s-1,
   .game-quick .quick-tv-shell-art.is-lift,

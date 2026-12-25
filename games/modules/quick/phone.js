@@ -11,6 +11,9 @@ let root, ctx, drawnStage, drawnPhase
 let cleanups = []
 let waitingRowRef = null
 let activeDoneFn = null
+let activeBoard = null
+let penaltyUntil = 0
+let wrongCount = 0
 
 // Persistent in-memory image cache so preloaded SVGs stay decoded across stages.
 const artCache = new Map() // key -> { img, done, ok, promise }
@@ -26,6 +29,9 @@ function cleanup() {
   cleanups = []
   waitingRowRef = null
   activeDoneFn = null
+  activeBoard = null
+  penaltyUntil = 0
+  wrongCount = 0
 }
 
 function trackTimer(id) {
@@ -61,13 +67,13 @@ function trackRaf(fn) {
 function bindFastTap(btn, onTap) {
   let lastPointerAt = -10_000
   btn.addEventListener('pointerdown', e => {
-    if (btn.disabled) return
+    if (btn.disabled || nowMs() < penaltyUntil) return
     if (e && e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return
     lastPointerAt = nowMs()
     onTap(e)
   })
   btn.addEventListener('click', e => {
-    if (btn.disabled) return
+    if (btn.disabled || nowMs() < penaltyUntil) return
     if (nowMs() - lastPointerAt < 650) return
     onTap(e)
   })
@@ -81,12 +87,29 @@ function makeBtn(className, label, onTap) {
   return btn
 }
 
-function wrongShake(node) {
+// Wrong-tap feedback & escalating lock so mashing every button never beats actually solving the job.
+// Always adds `.is-wrong` (red border + tint) even under `prefers-reduced-motion` (which disables only shake).
+function wrongShake(node, { lock = true } = {}) {
   ctx.buzz(55)
-  if (ctx.reducedMotion || !node) return
-  node.classList.remove('is-wrong')
-  void node.offsetWidth
-  node.classList.add('is-wrong')
+  const dur = lock ? Math.min(1400, 500 + wrongCount * 250) : 340
+  if (lock) {
+    wrongCount += 1
+    penaltyUntil = nowMs() + dur
+    if (activeBoard) activeBoard.classList.add('is-penalty')
+  }
+  if (node) {
+    node.classList.remove('is-wrong')
+    if (!ctx.reducedMotion) void node.offsetWidth
+    node.classList.add('is-wrong')
+  }
+  const boardRef = activeBoard
+  const until = penaltyUntil
+  trackTimer(setTimeout(() => {
+    if (node) node.classList.remove('is-wrong')
+    if (lock && boardRef && penaltyUntil <= until) {
+      boardRef.classList.remove('is-penalty')
+    }
+  }, dur))
 }
 
 function fmtSec(ms) {
@@ -190,18 +213,42 @@ function makeWaitingRow() {
   }
 }
 
-// Preserve stage start across mid-round reloads so a reloaded phone never restarts the full clock.
+const STAGE_KEY_PREFIX = 'quick-stage-start:'
+
+function clearOldStageKeys(keepKey = null) {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    const toRemove = []
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i)
+      if (k && k.startsWith(STAGE_KEY_PREFIX) && k !== keepKey) toRemove.push(k)
+    }
+    for (const k of toRemove) sessionStorage.removeItem(k)
+  } catch {}
+}
+
+// Preserve stage start across mid-round reloads within the SAME room & game,
+// while clearing old keys so a new room or new game never inherits an expired clock.
 function readElapsedBeforeMount(view, limitMs) {
-  const key = `quick-stage-start:${view.stageNumber}`
+  const roomTag = typeof location !== 'undefined' && location
+    ? `${location.pathname || ''}${location.search || ''}`
+    : ''
+  const gameTag = view.gameId || 'g'
+  const whoTag = view.you?.id || ''
+  const key = `${STAGE_KEY_PREFIX}${roomTag}:${whoTag}:${gameTag}:${view.stageNumber}`
   const epochNow = Date.now()
   let elapsed = 0
+  clearOldStageKeys(key)
   try {
     if (typeof sessionStorage !== 'undefined') {
       const saved = sessionStorage.getItem(key)
       if (saved) {
         const started = Number(saved)
-        if (Number.isFinite(started) && started <= epochNow) {
-          elapsed = Math.max(0, epochNow - started)
+        const age = epochNow - started
+        if (Number.isFinite(started) && age >= 0 && age <= limitMs + 15_000) {
+          elapsed = age
+        } else {
+          sessionStorage.setItem(key, String(epochNow))
         }
       } else {
         sessionStorage.setItem(key, String(epochNow))
@@ -222,6 +269,7 @@ function readElapsedBeforeMount(view, limitMs) {
 // ---- Ready phase (waits for the first jobs' pictures to load, up to READY_MS)
 
 function drawReady(view) {
+  clearOldStageKeys()
   const sendReady = ctx.act('ready')
   const card = ctx.el('div', 'quick-ready')
   const icon = makeArt('icon.svg', 'Quick Hands', 'quick-ready-icon', '⏱')
@@ -288,6 +336,7 @@ function drawPlay(view) {
 
   const stage = ctx.el('div', 'quick-stage')
   const board = ctx.el('div', 'quick-board')
+  activeBoard = board
   const doneCard = ctx.el('div', 'quick-done')
   doneCard.setAttribute('role', 'status')
   doneCard.hidden = !settled
@@ -378,6 +427,21 @@ function drawPlay(view) {
 
 // ---- Shared gesture helper (tracks each pointer independently by pointerId)
 
+function segmentHitsRect(x1, y1, x2, y2, rect, pad = 24) {
+  const left = rect.left - pad
+  const right = rect.right + pad
+  const top = rect.top - pad
+  const bottom = rect.bottom + pad
+  // Sample along the swipe segment so fast drags across the target always register while far swipes miss.
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8
+    const px = x1 + (x2 - x1) * t
+    const py = y1 + (y2 - y1) * t
+    if (px >= left && px <= right && py >= top && py <= bottom) return true
+  }
+  return false
+}
+
 function bindSwipe(arena, onSwipe) {
   const starts = new Map()
   arena.addEventListener('pointerdown', e => {
@@ -395,7 +459,7 @@ function bindSwipe(arena, onSwipe) {
     const dy = e.clientY - s.y
     if (Math.hypot(dx, dy) >= 34) {
       starts.delete(id)
-      onSwipe(dx, dy)
+      onSwipe(dx, dy, { x1: s.x, y1: s.y, x2: e.clientX, y2: e.clientY })
     }
   })
   const end = e => {
@@ -405,7 +469,7 @@ function bindSwipe(arena, onSwipe) {
     starts.delete(id)
     const dx = e.clientX - s.x
     const dy = e.clientY - s.y
-    if (Math.hypot(dx, dy) >= 28) onSwipe(dx, dy)
+    if (Math.hypot(dx, dy) >= 28) onSwipe(dx, dy, { x1: s.x, y1: s.y, x2: e.clientX, y2: e.clientY })
   }
   arena.addEventListener('pointerup', end)
   arena.addEventListener('pointercancel', e => { starts.delete(e.pointerId ?? 1) })
@@ -456,8 +520,16 @@ const BUILDERS = {
     }
     placeBug()
 
-    function swat(dx, dy) {
-      if (left <= 0) return
+    function swat(dx, dy, seg) {
+      if (left <= 0 || nowMs() < penaltyUntil) return
+      // A swipe in the arena must actually pass through the bug (swipes far away miss!).
+      if (seg) {
+        const rect = bugBtn.getBoundingClientRect()
+        if (rect.width > 0 && !segmentHitsRect(seg.x1, seg.y1, seg.x2, seg.y2, rect, 24)) {
+          wrongShake(arena, { lock: false })
+          return
+        }
+      }
       ctx.buzz(22)
       left -= 1
       if (left <= 0) {
@@ -510,7 +582,7 @@ const BUILDERS = {
           activeId = null
           level = 0
           holdBtn.classList.remove('is-holding')
-          wrongShake(meterBox)
+          wrongShake(meterBox, { lock: false })
           hint.textContent = 'Too full! Try again'
         }
       } else if (level > 0) {
@@ -542,7 +614,7 @@ const BUILDERS = {
       if (level >= ch.lo && level <= ch.hi) {
         finish(true, 'Just right!')
       } else if (level > 4) {
-        wrongShake(meterBox)
+        wrongShake(meterBox, { lock: false })
         hint.textContent = level < ch.lo ? 'Hold longer!' : 'Too full!'
       }
     }
@@ -869,42 +941,46 @@ const BUILDERS = {
     critter.style.left = `${startPct}%`
     critter.style.top = '50%'
 
-    let activeId = null
-    let originX = 0
-    let originY = 0
+    // Track every touching pointer independently so a resting second finger never blocks or cancels dragging!
+    const pointers = new Map()
     let curX = 0
     let curY = 0
 
     arena.addEventListener('pointerdown', e => {
-      if (activeId !== null) return
-      activeId = e.pointerId ?? 1
-      originX = e.clientX - curX
-      originY = e.clientY - curY
+      const id = e.pointerId ?? 1
+      pointers.set(id, { x: e.clientX, y: e.clientY })
       critter.classList.add('is-dragging')
       if (arena.setPointerCapture && e.pointerId !== undefined) {
         try { arena.setPointerCapture(e.pointerId) } catch {}
       }
     })
     arena.addEventListener('pointermove', e => {
-      if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+      const id = e.pointerId ?? 1
+      const prev = pointers.get(id)
+      if (!prev) return
+      const dx = e.clientX - prev.x
+      const dy = e.clientY - prev.y
+      prev.x = e.clientX
+      prev.y = e.clientY
+      if (dx === 0 && dy === 0) return
       const rect = arena.getBoundingClientRect()
       const maxDx = rect.width * 0.62
       const maxDy = rect.height * 0.32
-      curX = Math.max(-maxDx, Math.min(maxDx, e.clientX - originX))
-      curY = Math.max(-maxDy, Math.min(maxDy, e.clientY - originY))
+      curX = Math.max(-maxDx, Math.min(maxDx, curX + dx))
+      curY = Math.max(-maxDy, Math.min(maxDy, curY + dy))
       critter.style.transform = `translate(-50%, -50%) translate(${Math.round(curX)}px, ${Math.round(curY)}px)`
       const seaRect = sea.getBoundingClientRect()
       const cRect = critter.getBoundingClientRect()
       const cx = (cRect.left + cRect.right) / 2
       if (cx >= seaRect.left && cx <= seaRect.right) {
-        activeId = null
+        pointers.clear()
         finish(true, 'Splash!')
       }
     })
-    const onUp = () => {
-      if (activeId === null) return
-      activeId = null
-      critter.classList.remove('is-dragging')
+    const onUp = e => {
+      const id = e.pointerId ?? 1
+      pointers.delete(id)
+      if (pointers.size === 0) critter.classList.remove('is-dragging')
     }
     arena.addEventListener('pointerup', onUp)
     arena.addEventListener('pointercancel', onUp)
@@ -1009,7 +1085,7 @@ const BUILDERS = {
 
     const grid = ctx.el('div', ch.order.length === 4 ? 'quick-grid cols-2 quick-size-grid' : 'quick-size-row')
     let expected = 0
-    const scales = ch.order.length === 4 ? [0.38, 0.58, 0.80, 1.04] : [0.46, 0.74, 1.04]
+    const scales = ch.order.length === 4 ? [0.50, 0.68, 0.86, 1.04] : [0.56, 0.80, 1.04]
 
     ch.order.forEach(rank => {
       const btn = makeBtn('quick-size-btn', `Size ${rank + 1}`, () => {
@@ -1196,7 +1272,7 @@ const BUILDERS = {
           progress.textContent = `${idx + 1} / ${ch.dirs.length}`
         }
       } else {
-        wrongShake(arrow)
+        wrongShake(arrow, { lock: false })
       }
     })
 
@@ -1217,7 +1293,10 @@ const BUILDERS = {
       : [[-22, -16], [22, -16], [0, 20], [0, 0]]
     let left = offsets.length
     const puffs = offsets.map(([dx, dy], i) => {
-      const btn = makeBtn(`quick-puff is-${ch.cover}`, `Clear ${ch.cover} ${i + 1}`, () => clearOne(btn))
+      const btn = makeBtn(`quick-puff is-${ch.cover}`, `Clear ${ch.cover} ${i + 1}`, e => {
+        if (e && e.stopPropagation) e.stopPropagation()
+        clearOne(btn)
+      })
       btn.style.left = dx === 0 ? '50%' : `calc(50% + ${dx}px)`
       btn.style.top = dy === 0 ? '50%' : `calc(50% + ${dy}px)`
       arena.appendChild(btn)
@@ -1236,16 +1315,29 @@ const BUILDERS = {
       }
     }
 
-    const wiping = new Set()
-    const wipeAt = (cx, cy) => {
-      for (const p of puffs) {
+    // Each cover needs its own tap or wipe stroke (never clearing all 5 with one tap in the middle!).
+    // During a drag/wipe, clear at most ONE topmost puff after the finger travels >= 28 px.
+    const wiping = new Map()
+    arena.addEventListener('pointerdown', e => {
+      wiping.set(e.pointerId ?? 1, { lastX: e.clientX, lastY: e.clientY })
+    })
+    arena.addEventListener('pointermove', e => {
+      const w = wiping.get(e.pointerId ?? 1)
+      if (!w) return
+      if (Math.hypot(e.clientX - w.lastX, e.clientY - w.lastY) < 28) return
+      // Inspect from top of stack down so only ONE puff clears per wipe step.
+      for (let i = puffs.length - 1; i >= 0; i--) {
+        const p = puffs[i]
         if (p.classList.contains('is-gone')) continue
         const r = p.getBoundingClientRect()
-        if (cx >= r.left - 8 && cx <= r.right + 8 && cy >= r.top - 8 && cy <= r.bottom + 8) clearOne(p)
+        if (e.clientX >= r.left - 4 && e.clientX <= r.right + 4 && e.clientY >= r.top - 4 && e.clientY <= r.bottom + 4) {
+          w.lastX = e.clientX
+          w.lastY = e.clientY
+          clearOne(p)
+          break
+        }
       }
-    }
-    arena.addEventListener('pointerdown', e => { wiping.add(e.pointerId ?? 1); wipeAt(e.clientX, e.clientY) })
-    arena.addEventListener('pointermove', e => { if (wiping.has(e.pointerId ?? 1)) wipeAt(e.clientX, e.clientY) })
+    })
     const stopWipe = e => { wiping.delete(e.pointerId ?? 1) }
     arena.addEventListener('pointerup', stopWipe)
     arena.addEventListener('pointercancel', stopWipe)
@@ -1368,6 +1460,7 @@ const BUILDERS = {
 // ---- Reveal phase (2.4s between challenges)
 
 function drawReveal(view) {
+  clearOldStageKeys()
   if (Array.isArray(view.preload)) void preloadKeys(view.preload)
   const mine = view.mine || { ok: false, ms: null, pts: 0, speed: 0, streakBonus: 0, streak: 0 }
   const card = ctx.el('div', mine.ok ? 'quick-reveal is-good' : 'quick-reveal is-miss')

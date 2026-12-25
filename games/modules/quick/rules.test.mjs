@@ -8,7 +8,7 @@ import test from 'node:test'
 import { RIVALS_ROW } from '../../rivals.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
-import { BY_ID } from './challenges.mjs'
+import { BY_ID, physicalMinMs, rivalFloorMs } from './challenges.mjs'
 import { MAX_NET_ALLOW_MS, NET_GRACE_MS, limitFor, scoreResult, verifyTime } from './rules.mjs'
 
 async function table({ players = 3, little = [], ...more } = {}) {
@@ -221,18 +221,73 @@ test('alone against computer players: 3 rivals appear, leave when a friend joins
   assert.ok(t2.phone(2) !== null, 'latecomer is now in')
 })
 
-test('computer player balance: little player alone wins 40-55%, slow adult >= 30%, strong adult clearly wins', async () => {
-  async function playSoloGames({ little = [], rate, ms, failDontTouch = 0.25 }, runs) {
+test('computer players never beat physical challenge floors and solo score strictly matches best computer on TV', async () => {
+  const seenFastest = {}
+  for (let seed = 1; seed <= 40; seed++) {
+    const rand = mulberry32(seed * 419)
+    const t = await table({ players: 1, options: { challenges: 'ten', rivals: 'alone' }, seed })
+    t.startRound()
+    let prevWon = 0
+    let prevLost = 0
+    for (let i = 0; i < 10; i++) {
+      const st = t.game()
+      const ch = BY_ID[st.challengeId]
+      const floor = rivalFloorMs(ch, st.spec, false)
+      const pv = t.phone(1)
+      if (!ch.dontTouch && rand() < 0.75) {
+        const ms = Math.min(pv.limitMs - 80, Math.max(ch.minMs + 50, Math.round(1600 + rand() * 2000)))
+        t.wait(ms)
+        t.act(1, 'done', { ms })
+      } else {
+        t.due()
+      }
+      const tv = t.tv()
+      assert.equal(tv.phase, 'reveal')
+      const human = tv.results.find(r => !r.rival)
+      const rivals = tv.results.filter(r => r.rival)
+      // Every computer player respects the challenge's physical floor + human reaction time.
+      for (const r of rivals) {
+        if (r.ok && !ch.dontTouch) {
+          assert.ok(r.ms >= floor, `${ch.id}: rival finished in ${r.ms}ms < floor ${floor}ms`)
+          seenFastest[ch.id] = Math.min(seenFastest[ch.id] ?? Infinity, r.ms)
+        }
+      }
+      // Honest solo score: You increment iff human > best computer; Computer iff human < best computer.
+      const bestRivalPts = Math.max(...rivals.map(r => r.pts))
+      const [won, lost] = tv.against
+      if (human.pts > bestRivalPts) {
+        assert.equal(won, prevWon + 1, 'You score must go up when beating best computer')
+        assert.equal(lost, prevLost)
+      } else if (human.pts < bestRivalPts) {
+        assert.equal(lost, prevLost + 1, 'Computer score must go up when a computer beats you')
+        assert.equal(won, prevWon)
+      } else {
+        assert.equal(won, prevWon, 'Tie with best computer must not increment You score')
+        assert.equal(lost, prevLost)
+      }
+      prevWon = won
+      prevLost = lost
+      t.due()
+    }
+  }
+  // Sanity-check key timed challenges specifically mentioned in review.
+  if (seenFastest['rhythm-copy']) assert.ok(seenFastest['rhythm-copy'] >= 1550)
+  if (seenFastest['follow-shell']) assert.ok(seenFastest['follow-shell'] >= 1800)
+  if (seenFastest['fill-coconut']) assert.ok(seenFastest['fill-coconut'] >= 1550)
+})
+
+test('computer player balance spans strong, normal, slow, very slow, and little solo players fairly', async () => {
+  async function playSoloGames({ little = [], rate, ms, react = 300, jitter = 400, failDontTouch = 0.25 }, runs) {
     let wonGames = 0
-    let wonRounds = 0
-    let lostRounds = 0
     for (let seed = 1; seed <= runs; seed++) {
-      const rand = mulberry32(seed * 313 + ms + little.length * 91)
+      const rand = mulberry32(seed * 733 + ms + little.length * 101)
       const t = await table({ players: 1, little, options: { challenges: 'ten', rivals: 'alone' }, seed })
       t.startRound()
       for (let i = 0; i < 10; i++) {
         const ch = BY_ID[t.game().challengeId]
-        const limit = t.phone(1).limitMs
+        const pv = t.phone(1)
+        const limit = pv.limitMs
+        const pMin = physicalMinMs(ch, pv.challenge) + react
         if (ch.dontTouch) {
           if (rand() < failDontTouch) {
             t.wait(900)
@@ -241,34 +296,37 @@ test('computer player balance: little player alone wins 40-55%, slow adult >= 30
             t.due()
           }
         } else if (rand() < rate) {
-          const solveMs = Math.min(limit - 100, Math.max(ch.minMs + 50, Math.round(ms + (rand() - 0.5) * 600)))
-          t.wait(solveMs)
-          t.act(1, 'done', { ms: solveMs })
+          const want = Math.max(pMin, ms + (rand() * 2 - 1) * jitter)
+          if (want <= limit - 50) {
+            const solveMs = Math.round(want)
+            t.wait(solveMs)
+            t.act(1, 'done', { ms: solveMs })
+          } else {
+            t.due()
+          }
         } else {
           t.due()
         }
         t.due()
       }
-      const g = t.view()
-      const m = g.moment.text.match(/(\d+) to (\d+)/)
-      const eq = g.moment.text.match(/won (\d+) each/)
-      if (g.moment.text.startsWith('You beat')) { wonGames++; wonRounds += Number(m[1]); lostRounds += Number(m[2]) }
-      else if (g.moment.text.startsWith('The computer')) { lostRounds += Number(m[1]); wonRounds += Number(m[2]) }
-      else if (eq) { wonRounds += Number(eq[1]); lostRounds += Number(eq[1]) }
+      if (t.view().moment.text.startsWith('You beat')) wonGames++
     }
-    return { gameWinRate: wonGames / runs, roundWinRate: wonRounds / Math.max(1, wonRounds + lostRounds) }
+    return wonGames / runs
   }
 
-  const little = await playSoloGames({ little: [1], rate: 0.75, ms: 4500, failDontTouch: 0.25 }, 60)
-  const slowAdult = await playSoloGames({ rate: 0.70, ms: 3900, failDontTouch: 0.25 }, 60)
-  const strongAdult = await playSoloGames({ rate: 0.95, ms: 1200, failDontTouch: 0.05 }, 20)
+  const strong = await playSoloGames({ rate: 0.95, ms: 1250, react: 220, jitter: 300, failDontTouch: 0.05 }, 100)
+  const normal = await playSoloGames({ rate: 0.82, ms: 2350, react: 420, jitter: 450, failDontTouch: 0.18 }, 100)
+  const slow = await playSoloGames({ rate: 0.72, ms: 3550, react: 600, jitter: 450, failDontTouch: 0.25 }, 100)
+  const verySlow = await playSoloGames({ rate: 0.62, ms: 4200, react: 750, jitter: 350, failDontTouch: 0.30 }, 100)
+  const littleSlow = await playSoloGames({ little: [1], rate: 0.75, ms: 4500, react: 700, jitter: 500, failDontTouch: 0.25 }, 100)
+  const littleVerySlow = await playSoloGames({ little: [1], rate: 0.60, ms: 5800, react: 900, jitter: 600, failDontTouch: 0.30 }, 100)
 
-  assert.ok(little.gameWinRate >= 0.40 && little.gameWinRate <= 0.55,
-    `little player alone should win 40-55% of games, got ${(little.gameWinRate * 100).toFixed(1)}%`)
-  assert.ok(slowAdult.gameWinRate >= 0.30,
-    `slow adult alone should win >= 30% of games, got ${(slowAdult.gameWinRate * 100).toFixed(1)}%`)
-  assert.ok(strongAdult.gameWinRate >= 0.85 && strongAdult.roundWinRate >= 0.65,
-    `strong adult should clearly beat computer, got ${(strongAdult.gameWinRate * 100).toFixed(1)}%`)
+  assert.ok(strong >= 0.70 && strong <= 0.90, `strong adult: ${(strong * 100).toFixed(1)}%`)
+  assert.ok(normal >= 0.45 && normal <= 0.70, `normal adult: ${(normal * 100).toFixed(1)}%`)
+  assert.ok(slow >= 0.30 && slow <= 0.55, `slow adult: ${(slow * 100).toFixed(1)}%`)
+  assert.ok(verySlow >= 0.28, `very slow adult: ${(verySlow * 100).toFixed(1)}%`)
+  assert.ok(littleSlow >= 0.35, `little & slow: ${(littleSlow * 100).toFixed(1)}%`)
+  assert.ok(littleVerySlow >= 0.28, `little & very slow: ${(littleVerySlow * 100).toFixed(1)}%`)
 })
 
 test('Hands off! failure never puts a green tick on the TV done strip', async () => {

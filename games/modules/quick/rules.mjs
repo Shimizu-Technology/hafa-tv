@@ -16,9 +16,10 @@ import {
   endAgainst,
   firstAgainst,
   nextAgainst,
+  nextStrength,
   roundsAgainst,
 } from '../../rivals.mjs'
-import { BY_ID, artKeysOf, pickDeck } from './challenges.mjs'
+import { BY_ID, artKeysOf, pickDeck, rivalFloorMs } from './challenges.mjs'
 
 export const HOW_MANY = Object.freeze({ seven: 7, ten: 10, fifteen: 15 })
 
@@ -127,30 +128,45 @@ function syncRivals(prevRivals, seats, playingCount, rivalsMode) {
 }
 
 // Simulate each computer player's result for this challenge from current strength.
-// Since rounds compare against the median computer player, each rival's chance/speed curve
-// is calibrated directly so:
-//   - Little player alone (75% @ ~4.5 s): wins ~40-55% of games
-//   - Slow adult alone (~70% @ ~3.8 s):   wins >= 30% of games
-//   - Average adult alone (~80% @ ~2.4 s): wins ~50% of games
-//   - Strong adult alone (~95% @ ~1.2 s):  wins ~75-90% of games
-function runRivals(rivals, ch, limitMs, strength, random, gentleLittle = false) {
+// Every computer player respects `floorMs` (shortest physically possible time + human reaction)
+// and rounds compare honestly against the BEST computer player (what the TV shows).
+// Converts target team success rate `pTeam` across `n` rivals into per-rival `chance = 1 - (1 - pTeam)^(1/n)`
+// so best-of-3 scales smoothly across very slow, slow, normal, strong, and little players.
+function runRivals(rivals, ch, spec, limitMs, strength, random, isLittle = false) {
   const s = clamp(strength, 0, 1)
-  const adultT = s <= 0.25 ? s * 0.65 : 0.1625 + ((s - 0.25) / 0.75) * 0.8375
+  const floorMs = ch.dontTouch ? limitMs : Math.min(limitMs - 120, rivalFloorMs(ch, spec, isLittle))
+  const span = Math.max(120, (limitMs - 60) - floorMs)
+  const n = Math.max(1, rivals.length)
+  // For `allLittle` (strength capped at 0.50 by games/rivals.mjs), map [0, 0.50] across a tailored band.
+  const t = isLittle ? clamp(s / 0.5, 0, 1) : s
+  const pTeam = isLittle
+    ? byStrength(t, 0.12, 0.86)
+    : s <= 0.24
+      ? byStrength(s / 0.24, 0.03, 0.24)
+      : s <= 0.60
+        ? byStrength((s - 0.24) / 0.36, 0.24, 0.93)
+        : byStrength((s - 0.60) / 0.40, 0.93, 0.996)
+  const perRivalChance = 1 - Math.pow(1 - clamp(pTeam, 0.01, 0.998), 1 / n)
+  const baseShare = isLittle
+    ? byStrength(t, 0.97, 0.38)
+    : s <= 0.24
+      ? byStrength(s / 0.24, 0.98, 0.80)
+      : s <= 0.48
+        ? byStrength((s - 0.24) / 0.24, 0.80, 0.32)
+        : s <= 0.72
+          ? byStrength((s - 0.48) / 0.24, 0.32, 0.14)
+          : byStrength((s - 0.72) / 0.28, 0.14, 0.05)
   return rivals.map(rival => {
     const chance = ch.dontTouch
       ? byStrength(s, ch.weakChance, ch.strongChance)
-      : gentleLittle
-        ? byStrength(s, 0.58, 0.88)
-        : byStrength(adultT, 0.31, 0.99)
+      : perRivalChance
     const ok = random() < chance
     if (!ok) return { name: rival.name, colorSlot: rival.colorSlot, ok: false, ms: null }
     if (ch.dontTouch) return { name: rival.name, colorSlot: rival.colorSlot, ok: true, ms: limitMs }
-    const meanShare = gentleLittle
-      ? byStrength(s, 0.93, 0.61)
-      : byStrength(adultT, 0.94, 0.04)
-    const jitter = (random() * 2 - 1) * 0.14
-    const rawMs = Math.round(limitMs * (meanShare + jitter))
-    const ms = clamp(rawMs, ch.minMs + 120, limitMs - 60)
+    const spread = isLittle ? 0.14 : byStrength(s, 0.10, 0.08)
+    const share = baseShare + (random() * 2 - 1) * spread
+    const rawMs = Math.round(floorMs + span * clamp(share, 0, 1))
+    const ms = clamp(rawMs, floorMs, limitMs - 60)
     return { name: rival.name, colorSlot: rival.colorSlot, ok: true, ms }
   })
 }
@@ -177,10 +193,12 @@ export function start({ seats, options, used, now, random }) {
   const who = whoPlays(seats)
   const hasLittle = seats.some(s => s.little)
   const rivals = syncRivals([], seats, who.length, rivalsMode)
+  const gameId = `${now.toString(36)}-${Math.floor(random() * 1e6).toString(36)}`
   return {
     window: true,
     state: {
       phase: 'ready',
+      gameId,
       deck,
       specs,
       total,
@@ -294,18 +312,18 @@ function settleRound(state, seats, now, random) {
     })
   }
 
-  // Resolve computer players for this round.
-  const rivalOutcomes = runRivals(state.rivals, ch, state.normalLimit, state.against.strength, random, Boolean(state.allLittle))
-  const rivalRoundScores = []
+  // Resolve computer players for this round. Every rival respects the physical floor + reaction time.
+  const rivalLimit = state.normalLimit
+  const rivalOutcomes = runRivals(state.rivals, ch, state.spec, rivalLimit, state.against.strength, random, Boolean(state.allLittle))
   const nextRivals = state.rivals.map((rival, i) => {
     const out = rivalOutcomes[i]
     const nextStreak = out.ok ? rival.streak + 1 : 0
     const scored = scoreResult({
-      ok: out.ok, ms: out.ms, minMs: ch.minMs, limitMs: state.normalLimit,
+      ok: out.ok, ms: out.ms, minMs: ch.minMs, limitMs: rivalLimit, speedWindowMs: state.normalLimit,
       dontTouch: Boolean(ch.dontTouch), streakAfter: nextStreak, isLast,
     })
     const nextScore = rival.score + scored.pts
-    rivalRoundScores.push(scored.pts)
+    roundPlayers.push({ id: null, score: scored.pts, little: false })
     rows.push({
       id: null,
       name: rival.name,
@@ -323,14 +341,6 @@ function settleRound(state, seats, now, random) {
     return { ...rival, score: nextScore, streak: nextStreak }
   })
 
-  // Compare against the median computer player when there are 3 rivals so one person
-  // (especially a Little player or slow adult) isn't always beaten by the luckiest of 3.
-  if (rivalRoundScores.length > 0) {
-    const sortedRivalScores = [...rivalRoundScores].sort((a, b) => a - b)
-    const medianScore = sortedRivalScores[Math.floor(sortedRivalScores.length / 2)]
-    roundPlayers.push({ id: null, score: medianScore, little: false })
-  }
-
   // Sort fastest finishers first, then by points descending, then non-finishers.
   rows.sort((a, b) => {
     if (a.ok !== b.ok) return a.ok ? -1 : 1
@@ -341,7 +351,21 @@ function settleRound(state, seats, now, random) {
     return 0
   })
 
-  const against = nextAgainst(state.against, roundPlayers)
+  // Honest comparison against the BEST computer player (matches what the TV shows).
+  // In the first two rounds, let strength move faster via games/rivals.mjs' nextStrength
+  // so it settles quickly for both very slow players and strong players.
+  let against = nextAgainst(state.against, roundPlayers)
+  if (state.playedRounds < 2 && state.rivals.length > 0 && activeWho.length > 0) {
+    const wonDelta = against.won - state.against.won
+    const lostDelta = against.lost - state.against.lost
+    const won = wonDelta > 0 ? true : lostDelta > 0 ? false : null
+    if (won !== null) {
+      const hasLittle = roundPlayers.some(p => p.id !== null && p.little)
+      let stepped = nextStrength(against.strength, won, hasLittle)
+      stepped = nextStrength(stepped, won, hasLittle)
+      against = { ...against, strength: stepped }
+    }
+  }
 
   return {
     window: true,
@@ -463,6 +487,7 @@ export function tv(state, { seats }) {
     const done = here(Object.keys(state.results).filter(id => state.results[id].ok), seats)
     return {
       phase: 'play',
+      gameId: state.gameId,
       pill,
       round: state.q + 1,
       total: state.total,
@@ -528,6 +553,7 @@ export function phone(state, { seats, player }) {
     const mine = state.results[id] ?? null
     return {
       phase: 'play',
+      gameId: state.gameId,
       pill,
       round: state.q + 1,
       total: state.total,

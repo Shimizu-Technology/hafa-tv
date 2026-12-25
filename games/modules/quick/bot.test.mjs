@@ -118,7 +118,18 @@ export default {
       }
       case 'swipe-fly':
         for (let i = 0; i < ch.swats; i++) {
-          await hand.drag('.quick-arena', [[0.25, 0.5], [0.8, 0.5]], 160).catch(() => {})
+          const bug = page.locator('.quick-swat-bug')
+          const box = await bug.boundingBox().catch(() => null)
+          const arenaBox = await page.locator('.quick-arena').boundingBox().catch(() => null)
+          if (box && arenaBox) {
+            const cx = (box.x + box.width / 2 - arenaBox.x) / arenaBox.width
+            const cy = (box.y + box.height / 2 - arenaBox.y) / arenaBox.height
+            const x1 = Math.max(0.08, cx - 0.22)
+            const x2 = Math.min(0.92, cx + 0.22)
+            await hand.drag('.quick-arena', [[x1, cy], [x2, cy]], 140).catch(() => {})
+          } else {
+            await bug.click({ timeout: 1200 }).catch(() => {})
+          }
         }
         break
       case 'swipe-direction': {

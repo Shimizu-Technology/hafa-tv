@@ -73,8 +73,8 @@
 .game-quick .quick-tile-art,
 .game-quick .quick-size-art,
 .game-quick .quick-animal-art {
-  width: 78%;
-  height: 78%;
+  width: 82%;
+  height: 82%;
   max-width: 68px;
   max-height: 68px;
 }
@@ -267,6 +267,14 @@
   pointer-events: none;
 }
 
+.game-quick .quick-board.is-penalty {
+  opacity: 0.78;
+}
+
+.game-quick .quick-board.is-penalty button:not(.is-wrong) {
+  opacity: 0.72;
+}
+
 /* ---- Interactive tiles, buttons & grids */
 
 .game-quick .quick-grid {
@@ -309,16 +317,6 @@
   max-height: 92px;
 }
 
-.game-quick .quick-tile img,
-.game-quick .quick-size-btn img,
-.game-quick .quick-animal img {
-  width: 78%;
-  height: 78%;
-  max-width: 68px;
-  max-height: 68px;
-  object-fit: contain;
-}
-
 .game-quick .quick-tile:active,
 .game-quick .quick-num-btn:active,
 .game-quick .quick-size-btn:active,
@@ -338,6 +336,9 @@
 }
 
 .game-quick .is-wrong {
+  background: #ffd4dc !important;
+  border-color: #c72646 !important;
+  box-shadow: 0 0 0 3px rgba(199, 38, 70, 0.55);
   animation: quick-shake 0.28s ease-out;
 }
 
@@ -1659,12 +1660,25 @@
   .game-quick .quick-tile {
     min-height: 48px;
     max-height: 56px;
+    padding: 3px;
     aspect-ratio: auto;
   }
 
   .game-quick .quick-tile-art {
+    width: 36px;
+    height: 36px;
     max-width: 40px;
     max-height: 40px;
+  }
+
+  .game-quick .quick-animal-art {
+    width: 46px;
+    height: 46px;
+  }
+
+  .game-quick .quick-size-art {
+    width: 52px;
+    height: 52px;
   }
 
   .game-quick .quick-vessel {
@@ -1736,13 +1750,13 @@
   }
 
   .game-quick .quick-bubble {
-    width: 50px;
-    height: 50px;
+    width: 54px;
+    height: 54px;
   }
 
   .game-quick .quick-bubble-art {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
   }
 
   .game-quick .quick-trace-node {
@@ -1795,7 +1809,8 @@
   }
 
   .game-quick .quick-size-btn {
-    min-height: 56px;
+    min-height: 66px;
+    padding: 2px;
   }
 
   .game-quick .quick-ready,

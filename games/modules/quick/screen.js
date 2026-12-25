@@ -170,12 +170,11 @@
     }
 
     if (id === 'count-tap') {
-      var crow = ctx.el('div', 'quick-tv-count-row')
-      for (var c = 0; c < 3; c++) {
-        crow.appendChild(makeArt(ch.art, '', 'quick-tv-count-art c-' + c))
-      }
-      stage.appendChild(crow)
-      stage.appendChild(ctx.el('span', 'quick-tv-count-nums', '1 · 2 · 3'))
+      // Never show a countable row of 3 things (phone asks 2-5): show one icon + mystery "×?" badge.
+      var cwrap = ctx.el('div', 'quick-tv-count-row')
+      cwrap.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-count-hero'))
+      cwrap.appendChild(ctx.el('span', 'quick-tv-count-q', '×?'))
+      stage.appendChild(cwrap)
       return stage
     }
 

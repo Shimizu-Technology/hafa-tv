@@ -54,7 +54,22 @@ const PLAYERS = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ id: `p${n}`, name: `Player 
 
 const phonePanel = (await import(`data:text/javascript,${encodeURIComponent(read('phone.js'))}`)).default
 
-function openPhone(t, { reducedMotion = false, reply = { ok: true, reply: {} } } = {}) {
+function makeStorage() {
+  const map = new Map()
+  return {
+    get length() { return map.size },
+    key: i => [...map.keys()][i] ?? null,
+    getItem: k => (map.has(String(k)) ? map.get(String(k)) : null),
+    setItem: (k, v) => { map.set(String(k), String(v)) },
+    removeItem: k => { map.delete(String(k)) },
+    clear: () => { map.clear() },
+    _map: map,
+  }
+}
+
+function openPhone(t, { reducedMotion = false, reply = { ok: true, reply: {} }, storage = makeStorage() } = {}) {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  Object.defineProperty(globalThis, 'sessionStorage', { value: storage, configurable: true, writable: true })
   const root = el('div', 'game-quick')
   const sent = []
   const buzzes = []
@@ -70,8 +85,12 @@ function openPhone(t, { reducedMotion = false, reply = { ok: true, reply: {} } }
     reducedMotion,
     little: false,
   })
-  t.after(() => phonePanel.unmount())
-  return { root, sent, buzzes, update: view => phonePanel.update(view) }
+  t.after(() => {
+    phonePanel.unmount()
+    if (prevDesc) Object.defineProperty(globalThis, 'sessionStorage', prevDesc)
+    else delete globalThis.sessionStorage
+  })
+  return { root, sent, buzzes, storage, update: view => phonePanel.update(view) }
 }
 
 test('phone panel mounts and renders all 22 challenges (normal & little) without error', t => {
@@ -217,17 +236,113 @@ test('Catch it! starts outside the ring and phone unlocks if server refuses an a
   assert.equal(phone.root.one('quick-done').hidden, false)
 })
 
-test('reloaded phone resumes remaining time instead of restarting the full clock', t => {
-  const phone = openPhone(t)
+test('reloaded phone resumes remaining time in same game, while a new room/game starts fresh and clears old keys', t => {
+  const storage = makeStorage()
   const odd = CHALLENGES.find(c => c.id === 'odd-one').build(mulberry32(11)).normal
-  // Server says only 2.6 s remain on the stage (with 1.0 s grace -> 1.6 s left for this player, 3.4 s elapsed).
-  phone.update({
-    stageNumber: 40, phase: 'play', round: 1, total: 10, double: false,
+
+  // 1. Mid-round reload via server timeLeftMs fallback when storage is empty.
+  const phone1 = openPhone(t, { storage })
+  phone1.update({
+    stageNumber: 1, gameId: 'game-A', phase: 'play', round: 1, total: 10, double: false,
     limitMs: 5000, timeLeftMs: 2600, roundGraceMs: 1000, minMs: 150,
     little: false, streak: 0, challenge: odd, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
   })
-  const shownSec = Number(phone.root.one('quick-clock').textContent)
+  const shownSec = Number(phone1.root.one('quick-clock').textContent)
   assert.ok(shownSec >= 1.0 && shownSec <= 2.2, `reloaded clock should resume near 1.6 s, got ${shownSec}`)
+
+  // 2. Simulate an old expired entry from a previous room at the SAME stageNumber = 1!
+  storage.clear()
+  storage.setItem('quick-stage-start::p1:old-room-game:1', String(Date.now() - 60_000))
+  phone1.update({
+    stageNumber: 1, gameId: 'new-room-game', phase: 'ready', total: 10, rivals: 0,
+    little: false, players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  assert.equal(storage.length, 0, 'entering ready clears old stage keys')
+
+  // Even without visiting ready first (joining mid-stage in a new room at stageNumber 1),
+  // a different gameId must start with full 5.0 s and prune the old room key.
+  storage.setItem('quick-stage-start::p1:old-room-game:1', String(Date.now() - 60_000))
+  phone1.update({
+    stageNumber: 1, gameId: 'new-room-game', phase: 'play', round: 1, total: 10, double: false,
+    limitMs: 5000, timeLeftMs: 6000, roundGraceMs: 1000, minMs: 150,
+    little: false, streak: 0, challenge: odd, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  assert.equal(Number(phone1.root.one('quick-clock').textContent), 5.0, 'new room/game at stage 1 must start with full 5.0 s')
+  assert.equal(storage.getItem('quick-stage-start::p1:old-room-game:1'), null, 'old room key must be pruned')
+})
+
+test('wrong tap locks the board against button mashing and stays visible with reduced motion', t => {
+  const phone = openPhone(t, { reducedMotion: true })
+  const count = CHALLENGES.find(c => c.id === 'count-tap').build(mulberry32(19)).normal
+  phone.update({
+    stageNumber: 50, gameId: 'g-mash', phase: 'play', round: 1, total: 10, double: false,
+    limitMs: 5000, minMs: 1, little: false, streak: 0, challenge: count, mine: null,
+    waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const wrongBtn = phone.root.one(n => n.classList.contains('quick-num-btn') && n.getAttribute('data-quick-right') !== '1')
+  const rightBtn = phone.root.one(n => n.getAttribute('data-quick-right') === '1')
+  assert.ok(wrongBtn && rightBtn)
+
+  // Tapping wrong button marks it is-wrong (even with reducedMotion!) and locks the board.
+  wrongBtn.fire('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0 })
+  assert.equal(wrongBtn.classList.contains('is-wrong'), true, 'wrong tap must stay visible under reduced motion')
+  assert.equal(phone.root.one('quick-board').classList.contains('is-penalty'), true, 'board must enter penalty lock')
+
+  // Immediately mashing the right button while locked must NOT win!
+  rightBtn.fire('pointerdown', { pointerId: 2, pointerType: 'touch', button: 0 })
+  assert.equal(phone.sent.length, 0, 'mashing right button during wrong-tap lock must be ignored')
+})
+
+test('Swat it! requires swiping through the bug, Uncover it! clears one puff per tap, and To the sea! ignores a resting finger', t => {
+  const phone = openPhone(t)
+
+  // 1. Swat it!: far-away swipe misses; swipe through bug hits.
+  const swat = CHALLENGES.find(c => c.id === 'swipe-fly').build(mulberry32(2)).little
+  phone.update({
+    stageNumber: 60, gameId: 'g-swat', phase: 'play', round: 1, total: 10, double: false,
+    limitMs: 5000, minMs: 1, little: true, streak: 0, challenge: swat, mine: null,
+    waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const arena = phone.root.one('quick-arena')
+  // Default mock getBoundingClientRect is [100..200, 100..200]; swipe at y=10..10 (far away!) must miss!
+  arena.fire('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+  arena.fire('pointermove', { pointerId: 1, clientX: 80, clientY: 10 })
+  assert.equal(phone.sent.length, 0, 'swipe far from bug must not count')
+  // Swipe straight across [100..200, 100..200] must swat it!
+  arena.fire('pointerdown', { pointerId: 2, clientX: 90, clientY: 150 })
+  arena.fire('pointermove', { pointerId: 2, clientX: 190, clientY: 150 })
+  assert.equal(phone.sent.length, 1, 'swipe across bug must count')
+  assert.equal(phone.sent[0][0], 'done')
+
+  // 2. Uncover it!: one tap in the center clears only 1 puff, not all 5!
+  const sand = CHALLENGES.find(c => c.id === 'clear-sand').build(mulberry32(4)).normal
+  phone.update({
+    stageNumber: 61, gameId: 'g-sand', phase: 'play', round: 2, total: 10, double: false,
+    limitMs: 5000, minMs: 1, little: false, streak: 0, challenge: sand, mine: null,
+    waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const puffs = phone.root.all('quick-puff')
+  assert.equal(puffs.length, 5)
+  puffs[4].fire('pointerdown', { pointerId: 1, pointerType: 'touch', clientX: 150, clientY: 150, stopPropagation() {} })
+  assert.equal(puffs.filter(p => !p.classList.contains('is-gone')).length, 4, 'single tap clears only 1 puff')
+  assert.equal(phone.sent.length, 1, 'single tap in middle must not finish Uncover it!')
+
+  // 3. To the sea!: resting second finger (pointerId 1) does not block or cancel dragging with pointerId 2!
+  const sea = { ...CHALLENGES.find(c => c.id === 'drag-sea').build(mulberry32(6)).normal, seaSide: 'right' }
+  phone.update({
+    stageNumber: 62, gameId: 'g-sea', phase: 'play', round: 3, total: 10, double: false,
+    limitMs: 5000, minMs: 1, little: false, streak: 0, challenge: sea, mine: null,
+    waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const seaArena = phone.root.one('quick-arena')
+  // Finger 1 rests on the arena first
+  seaArena.fire('pointerdown', { pointerId: 1, clientX: 110, clientY: 110 })
+  // Finger 2 drags the critter to the sea, even if finger 1 lifts mid-drag!
+  seaArena.fire('pointerdown', { pointerId: 2, clientX: 120, clientY: 150 })
+  seaArena.fire('pointerup', { pointerId: 1, clientX: 110, clientY: 110 })
+  seaArena.fire('pointermove', { pointerId: 2, clientX: 185, clientY: 150 })
+  assert.equal(phone.sent.length, 2, 'dragging with second finger while another rests/lifts must finish To the sea!')
+  assert.equal(phone.sent[1][0], 'done')
 })
 
 test('TV panel runs in ES5 sandbox and renders ready, all 22 play visuals (without leaking clear-sand prize), and reveal', t => {
@@ -282,6 +397,10 @@ test('TV panel runs in ES5 sandbox and renders ready, all 22 play visuals (witho
     }
     if (ch.id === 'put-hat') {
       assert.ok(root.one('quick-tv-mystery-head'), 'TV put-hat must show mystery ? head instead of an animal')
+    }
+    if (ch.id === 'count-tap') {
+      assert.ok(root.one('quick-tv-count-hero') && root.one('quick-tv-count-q'), 'TV count-tap must show non-countable hero + ×?')
+      assert.equal(root.one('quick-tv-visual').all(n => n.tag === 'img').length, 1)
     }
     assert.ok(root.one('mock-strip'))
     // When a player finishes during play, the live done row shows them and pops a sound!

@@ -535,6 +535,65 @@ export const CHALLENGES = Object.freeze([
 
 export const BY_ID = Object.freeze(Object.fromEntries(CHALLENGES.map(c => [c.id, c])))
 
+// Shortest physically possible completion time (ms) for a specific built challenge variant.
+// Matches the exact timers/durations in phone.js (e.g. fillMs, shell swaps, peekMs, rhythm playback).
+export function physicalMinMs(ch, variant) {
+  const v = variant || {}
+  switch (ch.id) {
+    case 'fill-coconut':
+      return Math.round((v.fillMs || 2100) * ((v.lo || 66) / 100))
+    case 'follow-shell':
+      // 520ms reveal + 260ms pause + swaps*360ms + 80ms unlock
+      return 520 + 260 + ((v.swaps ? v.swaps.length : 2) * 360) + 80
+    case 'spot-missing':
+      return v.peekMs || 1000
+    case 'rhythm-copy': {
+      // Pattern plays until 150 + len*320 ms, then player taps `len` pads (~110ms/tap)
+      const len = v.seq ? v.seq.length : 3
+      return 150 + len * 320 + len * 110
+    }
+    case 'wave-ring': {
+      const halfZone = ((v.zone || 28) / 2) + 4
+      const angle = Math.acos(Math.min(1, halfZone / 38))
+      return Math.round((angle / (Math.PI * 2)) * (v.periodMs || 1450))
+    }
+    case 'pop-bubbles':
+      return (v.spots ? v.spots.length : 5) * 110
+    case 'clear-sand':
+      return (v.puffs || 5) * 130
+    case 'crack-coconut':
+      return (v.taps || 6) * 90
+    case 'size-order':
+      return (v.order ? v.order.length : 4) * 140
+    case 'trace-path':
+      return (v.points ? v.points.length : 4) * 130
+    case 'switch-all':
+      return (v.start ? v.start.filter(x => x === 0).length : 3) * 120
+    case 'whack-crab':
+      return (v.hits || 2) * 180
+    case 'turn-upright': {
+      const turns = (4 - (((v.startAngle || 180) / 90) % 4)) % 4
+      return Math.max(2, turns) * 130
+    }
+    case 'swipe-fly':
+      return (v.swats || 2) * 180
+    case 'swipe-direction':
+      return (v.dirs ? v.dirs.length : 2) * 180
+    case 'connect-pair':
+      return 280
+    case 'drag-sea':
+      return 300
+    default:
+      return ch.minMs
+  }
+}
+
+// Minimum believable completion time (ms) for a computer player: physical floor + a quarter-second reaction.
+export function rivalFloorMs(ch, spec, isLittle = false) {
+  const variant = isLittle ? spec?.little : spec?.normal
+  return physicalMinMs(ch, variant) + 250
+}
+
 const NON_ART_KEYS = new Set(['id', 'shout', 'dir', 'dirs', 'fill', 'cover', 'seaSide'])
 const NON_ART_VALUES = new Set(['left', 'right', 'up', 'down', 'milk', 'juice', 'air', 'sand', 'cloud'])
 
