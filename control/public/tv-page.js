@@ -142,7 +142,6 @@ export function tvScreen({
     hide(stayCard, !can(viewer, 'tv') || !tv.loaded)
     setTextIfChanged(stayValue, live ? pauseValue(live.pauseLeft) : '')
     stay.render()
-    if (!can(viewer, 'tv')) closeModal(stay.content)
 
     renderRemote(live)
     renderSaid()

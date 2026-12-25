@@ -2,7 +2,7 @@ import { howFast, liveCard, liveNews, liveState, whatPlays } from './live.js'
 import { initial, listCard, listRow, roundButton } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
 import { tvPower } from './remote.js'
-import { can } from './rights.js'
+import { can, earlierTv } from './rights.js'
 import { screenSettings } from './screen-settings.js'
 import { createButtonGuard } from '/tap-guard.js'
 import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, pauseSheet, pauseValue, tvForPicture, tvNow } from './tv-now.js'
@@ -68,7 +68,7 @@ export function homeScreen({
 
   const round = node('div', '', 'home-round')
   const addButton = roundButton('plus', { text: 'Add photos', onTap: addPhotos, main: true })
-  const appsButton = roundButton('apps', { text: 'Apps', onTap: () => openModal(appsButton, appsSheet, focusTitle(appsSheet)) })
+  const appsButton = roundButton('apps', { text: 'Apps', onTap: () => openModal(appsButton, appsSheet, focusTitle(appsSheet, earlierTv)) })
   appsButton.dataset.control = 'open-apps'
   const messageButton = roundButton('message', { text: 'Message', onTap: () => settings.openMessage(messageButton) })
   messageButton.dataset.control = 'open-message'
@@ -156,8 +156,8 @@ export function homeScreen({
           ...(action === 'hide' && changed.length && { action: { label: 'Undo', onClick: () => void changePhoto('restore', changed[0]) } })
         })
       }
-      const answer = await api(liveNews.path)
-      if (active) tell(liveNews.hear(answer))
+      for (const photo of changed) changedHere.set(photo.id, photo)
+      void look()
     } catch (error) {
       if (!active) return
       if (error.message === 'access-denied') return void await onAccessLost()
@@ -178,6 +178,23 @@ export function homeScreen({
     }
   }
 
+  // What the answer to a change said counts at once. A look that began before it, or doesn't come, can't take it back.
+  const changedHere = new Map()
+  function newest(photo) {
+    const { state, version } = changedHere.get(photo.id) ?? photo
+    return version > photo.version ? { ...photo, state, version } : photo
+  }
+
+  async function look() {
+    try {
+      const answer = await api(liveNews.path)
+      if (active) tell(liveNews.hear(answer))
+    } catch (error) {
+      if (active && error.message === 'access-denied') await onAccessLost()
+      // Otherwise the frame looks again in a moment, and says so itself when it can't.
+    }
+  }
+
   // --- Its own sheets ---
 
   function sheetTitle(text) {
@@ -187,8 +204,8 @@ export function homeScreen({
     return title
   }
 
-  function focusTitle(content) {
-    return { focus: () => content.firstChild.focus({ preventScroll: true }) }
+  function focusTitle(content, needs) {
+    return { needs, focus: () => content.firstChild.focus({ preventScroll: true }) }
   }
 
   const appList = appButtons({ node, guard, onApp(app) {
@@ -217,7 +234,7 @@ export function homeScreen({
         } })] : [])
       ))
     }
-    openModal(opener, content, focusTitle(content))
+    openModal(opener, content, focusTitle(content, 'photos'))
   }
 
   function openPlays(opener) {
@@ -232,7 +249,7 @@ export function homeScreen({
       node('p', !now ? '' : !count ? 'No photos play right now. The TV shows a plain background.'
         : (count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos') + ', a new one ' + howFast(now.seconds) + '.'),
       listCard(...rows))
-    openModal(opener, content, focusTitle(content))
+    openModal(opener, content, focusTitle(content, 'photos'))
   }
 
   // --- Drawing ---
@@ -268,13 +285,12 @@ export function homeScreen({
     messageRow.set(settings.message === null ? 'None' : settings.message)
     stayRow.set(tvLive ? pauseValue(tvLive.pauseLeft) : tv.loaded ? '' : undefined)
     stay.render()
-    if (!whole) closeModal(stay.content)
-    if (!mayOpen) closeModal(appsSheet)
     strip(settings.trouble)
     guard.syncAll()
   }
 
   function renderLive(known, tvLive, mayOpen, edits) {
+    if (known.now?.photos) known.now = { ...known.now, photos: known.now.photos.map(newest) }
     const state = liveState({ ...known, tv: mayOpen ? known.tv : undefined }, { expectsTv: mayOpen && performance.now() - started < TV_WAIT_MS })
     const on = known.tv?.on
     const said = note ?? (mayOpen ? tv.said : null)
@@ -372,7 +388,6 @@ export function homeScreen({
       void settings.refresh('background')
     },
     accessChanged() {
-      if (!mayAsk()) tell({ tv: undefined })
       settings.accessChanged()
       tv.changed()
       void tv.refresh('manual')

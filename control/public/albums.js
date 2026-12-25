@@ -118,12 +118,12 @@ export function albumsScreen({
   const heading = node('h1', 'Albums')
   const back = rowButton('album-back', '', () => at.picking ? closePicker(false) : leaveAlbum(), 'album-back')
   back.append(icon('left'))
-  const create = iconButton('album-create', 'plus', 'New album', openCreate, 'primary album-pill')
+  const create = iconButton('album-create', 'plus', 'New album', openCreate, 'primary pill')
   const select = rowButton('album-select', 'Select', () => {
     grid.begin()
     bar.cancel.focus({ preventScroll: true })
   }, 'photo-quiet')
-  const add = iconButton('album-add-photos', 'plus', 'Add photos', openPicker, 'primary album-pill')
+  const add = iconButton('album-add-photos', 'plus', 'Add photos', openPicker, 'primary pill')
   const more = rowButton('album-more', '', openMore, 'album-back')
   more.setAttribute('aria-haspopup', 'dialog')
   more.append(icon('more'))
@@ -132,7 +132,7 @@ export function albumsScreen({
     const { id, name } = findAlbum(at.album)
     addPhotos({ album: { id, name } })
   }
-  const sendNew = rowButton('album-send-new', '', sendHere, 'album-pill album-send')
+  const sendNew = rowButton('album-send-new', '', sendHere, 'pill album-send')
   sendNew.append(photoIcon('send'), node('span', 'Send new photos'))
   const headerActions = node('div', '', 'actions')
   headerActions.append(create, select, sendNew, add, more)
@@ -794,7 +794,7 @@ export function albumsScreen({
         save.textContent = label
       }
     })
-    openModal(opener, form, { focus: () => input.focus(), discard })
+    openModal(opener, form, { needs: 'photos', focus: () => input.focus(), discard })
   }
 
   function openCreate(opener) {
