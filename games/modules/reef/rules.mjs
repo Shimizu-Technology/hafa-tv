@@ -6,7 +6,7 @@
 
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 import {
-  RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate,
+  RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, keepAgainst, nextAgainst, roundsAgainst, seeLate,
 } from '../../rivals.mjs'
 
 const READY_MS = 5_500
@@ -19,7 +19,11 @@ export { computerPlayers }
 
 export const actions = {}
 
-export const start = ({ seats, options, now }) => {
+// Somebody alone goes on with the strength of their last game, between these two. Lower, and pressing all the time without
+// looking wins too many games. Higher, and somebody good loses most of the first runs.
+const KEPT = { least: 0.22, most: 0.43 }
+
+export const start = ({ seats, options, kept, now }) => {
   const hasLittle = littleOnes(seats).length > 0
   return {
     state: withPlayers({
@@ -28,7 +32,7 @@ export const start = ({ seats, options, now }) => {
       runs: RUNS[options.runs] ?? 5,
       rivals: options.rivals ?? 'alone',
       speed: options.speed ?? 'normal',
-      against: firstAgainst(hasLittle),
+      against: firstAgainst(hasLittle, seats, kept, KEPT),
       runners: [],
       results: [],
       totals: {},
@@ -161,6 +165,7 @@ function count(state, outcome, seats, now) {
       dueAt: now + COUNT_MS,
     },
     points,
+    keep: keepAgainst(against),
     window: true,
   }
 }
@@ -218,6 +223,7 @@ export const tv = state => ({
   results: state.step === 'count' ? state.results : [],
   points: state.step === 'count' ? pointsForRun(state, state.results) : {},
   against: state.step === 'count' ? roundsAgainst(state.against) : null,
+  solo: state.against.alone || null, // Whose runs those are.
   pill: pill(state),
 })
 

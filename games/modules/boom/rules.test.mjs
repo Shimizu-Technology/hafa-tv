@@ -977,3 +977,28 @@ test('seeded live games finish cleanly for 1, 2, 5, and 8 players with frames <=
     }
   }
 })
+
+test('the strength goes on in the next game of somebody alone, and never starts below the first one', async () => {
+  const t = await table({ players: 1 })
+  t.waitForDeadline()
+  for (let n = 0; n < 3; n++) {
+    endRound(t, [1_000_000, 500, 400, 300])
+    t.waitForDeadline()
+  }
+  t.again()
+  assert.equal(t.state().against.strength, 0.71)
+  t.waitForDeadline()
+  for (let n = 0; n < 3; n++) {
+    endRound(t, [300, 1_000_000, 500, 400])
+    t.waitForDeadline()
+  }
+  t.again()
+  assert.equal(t.state().against.strength, 0.35)
+  t.waitForDeadline()
+  endRound(t, [300, 1_000_000, 500, 400])
+  assert.equal(t.state().against.strength, 0.23, 'in the middle of a game it does go lower')
+  t.skip()
+  while (t.view().stage !== 'results') t.skip()
+  t.again()
+  assert.equal(t.state().against.strength, 0.35)
+})

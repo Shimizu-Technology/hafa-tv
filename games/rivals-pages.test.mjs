@@ -1,4 +1,4 @@
-// The four games with computer players in real pages, when somebody comes in during the last round of a game that
+// The games with computer players in real pages, when somebody comes in during the last round of a game that
 // began alone: the TV keeps to who played, and the new phone never reads that it beat the computer.
 
 import assert from 'node:assert/strict'
@@ -14,8 +14,10 @@ const GAMES = {
   canoe: { set: { races: 'one' }, row: '.canoe-races', lost: { places: [2, 1, 3, 4], close: false }, won: { places: [1, 2, 3, 4], close: false } },
   coconut: { set: { play: 'solo', waves: 'one' }, row: '.coconut-rounds',
     lost: { needed: 30, stars: 1, players: [3, 9, 2, 1].map(wave) }, won: { needed: 30, stars: 1, players: [9, 3, 2, 1].map(wave) } },
-  // Its shortest game is three rounds, so there's no last round here.
+  // Their shortest game is three rounds, so there's no last round here.
   sumo: { set: { rounds: 'three' }, row: '.sumo-next', lost: { last: [1], stayed: true, bumps: [0, 0, 0, 0] } },
+  boom: { set: { rounds: 'three' }, row: '.boom-against', lost: { order: [1, 9, 3, 2], hits: [0, 0, 0, 0], castles: [0, 0, 0, 0], comebacks: [0, 0, 0, 0] } },
+  reef: { set: { runs: 'three' }, row: '.reef-rounds', lost: { runners: [0, 3, 2, 1].map(hearts => ({ hearts, shells: 1, survivedSteps: 300, gone: false, everActive: true })) } },
 }
 
 test('somebody comes in during the last round: whose rounds they were, and what each screen says at the end', { timeout: 240_000 }, async t => {
@@ -44,7 +46,7 @@ test('somebody comes in during the last round: whose rounds they were, and what 
     goOn()
     assert.ok(['play', 'race'].includes(room().game.state.step), which)
     // Somebody comes in on a real phone in the middle of it.
-    if (game === 'sumo') bear = server.addBotPlayer({ name: 'Bear' })
+    if (!won) bear = server.addBotPlayer({ name: 'Bear' })
     else {
       await phone.send('Page.navigate', { url: 'about:blank' })
       await phone.send('Page.navigate', { url: `${server.guestUrl}/#${server.getCode()}` })
@@ -62,9 +64,10 @@ test('somebody comes in during the last round: whose rounds they were, and what 
     }
     const line = outcome === won ? 'Lion 1 \u00b7 Computer 0' : 'Lion 0 \u00b7 Computer 1'
     await tv.until(`document.querySelector('${row}')?.textContent === '${line}'`, which)
-    if (game === 'sumo') {
+    if (!won) {
       server.hub.dispatch({ type: 'leave', tokenHash: lion.tokenHash })
-      await tv.until(`document.querySelector('${row}').textContent.trim() === ''`, which)
+      await tv.run('location.reload()') // Reef Run doesn't draw its results again for somebody who leaves.
+      await tv.until(`document.body.innerText.includes('Salty') && !document.body.innerText.includes('Computer 1')`, which)
       continue
     }
     goOn()

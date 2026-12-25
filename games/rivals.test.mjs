@@ -114,19 +114,22 @@ test('the strength goes on in the next game for the same one alone, and for nobo
   assert.equal(firstAgainst(false, [{ id: 'p2' }], kept).strength, 0.35)
   assert.equal(firstAgainst(false, [...me, { id: 'p2' }], kept).strength, 0.35)
   assert.equal(firstAgainst(false, me, null).strength, 0.35)
+  const between = (strength, little = false) => firstAgainst(little, me, { id: 'p1', strength }, { least: 0.22, most: 0.43 }).strength
+  assert.deepEqual([0.1, 0.3, 0.9].map(n => between(n)), [0.22, 0.3, 0.43])
+  assert.equal(between(0.03, true), 0.15, 'never higher than where a little player begins')
   assert.equal(keepAgainst({ alone: false, strength: 0.83 }), null, 'others played too')
   assert.equal(keepAgainst(firstAgainst()), undefined, 'nothing was played, so what is kept stays')
 })
 
-// Reef Run, Quick Hands and Coconut Boom were tuned with a strength that starts again in every game, and keep nothing yet.
-const KEEPING = ['canoe', 'coconut', 'splash', 'sumo']
+// With the lowest strength a game of theirs starts at. Quick Hands is fair with one that starts again in every game.
+const KEEPING = { boom: 0.35, canoe: 0, coconut: 0, reef: 0.22, splash: 0, sumo: 0 }
 
 test('the strength is kept in the room, and forgotten when somebody else plays', async () => {
   const { modules } = await loadModules()
   let games = 0
   for (const { manifest } of modules) {
     const row = manifest.options.find(({ key }) => key === RIVALS_ROW.key)
-    if (!row || !KEEPING.includes(manifest.id)) continue
+    if (!row || !(manifest.id in KEEPING)) continue
     games += 1
     const options = row.when ?? {}
     const folder = new URL(`file://${MODULES_DIR}/${manifest.id}/`)
@@ -135,7 +138,7 @@ test('the strength is kept in the room, and forgotten when somebody else plays',
     const { strength } = t.room.getState().game?.state.against ?? t.room.getState().kept[manifest.id]
     assert.ok(strength < 0.35, `${manifest.id}: ${strength}`)
     t.again()
-    assert.equal(t.state().against.strength, strength, manifest.id)
+    assert.equal(t.state().against.strength, Math.max(KEEPING[manifest.id], strength), manifest.id)
     assert.doesNotMatch(JSON.stringify([t.view(), t.view('p1')]), /kept|strength/)
     playLiveGame(t, () => null)
     t.join()
@@ -146,7 +149,7 @@ test('the strength is kept in the room, and forgotten when somebody else plays',
     const other = await startTable({ folder, players: 1, options })
     assert.equal(other.state().against.strength, 0.35, 'a new room')
   }
-  assert.equal(games, KEEPING.length)
+  assert.equal(games, Object.keys(KEEPING).length)
 })
 
 test('there is a name for each of the seven', () => {
