@@ -864,7 +864,7 @@
       ctx.sound('gold')
     } else if (before && before[0] === 0) {
       playedAt = now
-      shout(['Go!'], 'is-word is-short')
+      shout(['Go!'], 'is-word is-short is-high') // Not on the ball.
       ctx.sound('go')
     } else if (next[1] <= 20) {
       if (next[1] === 20 && !view.extra) shout(['20 seconds!'], 'is-word is-short is-high')
