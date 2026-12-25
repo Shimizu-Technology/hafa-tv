@@ -8,7 +8,7 @@ import { MODULES_DIR, loadModules, validateManifest } from './modules.mjs'
 import Screen from './screen/screen.js'
 import { HOW_TO_MOVES, howToPictures } from './shelf.mjs'
 import { openBrowser } from './test-browser.mjs'
-import { SIX_MORE, writeTestGames } from './test-games.mjs'
+import { SIX_MORE, openDrawnTv, writeTestGames } from './test-games.mjs'
 
 const EIGHTEEN = [
   'coconut', 'match', 'splash', 'kites',
@@ -81,19 +81,8 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
   server.addBotPlayer({ name: 'Tasi' })
   const view = server.getRoom().view({ role: 'tv' })
   for (const [width, height] of [[1280, 720], [1920, 1080]]) {
-    const page = await browser.page({ width, height, url: 'about:blank' })
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'delete window.EventSource' }) // Only the views from here.
-    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }) // The wall is there at once.
-    await page.send('Page.navigate', { url: `${server.screenUrl}/` })
-    await page.until('window.HafaGameScreen && document.getElementById("stage")')
+    const page = await openDrawnTv(browser, server, { width, height })
     await page.run(`(() => {
-      const node = id => document.getElementById(id)
-      node('stage').classList.add('tv-mode')
-      window.remote = HafaGameScreen.createScreenRenderer({
-        stageEl: node('stage'), screenRoot: node('screen-root'), headerContext: node('header-context'), roundPill: node('round-pill'),
-        cornerQrEl: node('corner-qr'), cornerQrCanvas: node('corner-qr-canvas'), cornerQrCode: node('corner-qr-code'),
-      }, {})
-      window.show = view => remote.setView(view)
       window.cut = id => {
         const wall = document.querySelector('.tv-wall-window').getBoundingClientRect()
         const tile = document.querySelector('[data-game-id="' + id + '"]')

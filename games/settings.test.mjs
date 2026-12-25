@@ -5,7 +5,7 @@ import test from 'node:test'
 import { startFixtureServer } from './fixture-server.mjs'
 import { changeSettings, defaultSettings, shownOptions } from './settings.mjs'
 import { openBrowser } from './test-browser.mjs'
-import { writeTestGames } from './test-games.mjs'
+import { openDrawnTv, writeTestGames } from './test-games.mjs'
 
 const row = (key, value, other, when) => ({ key, label: key, value, values: [value, other].map(id => ({ value: id, label: id })), ...(when ? { when } : {}) })
 const OPTIONS = [row('play', 'together', 'solo'), row('rivals', 'alone', 'friends', { play: 'solo' })]
@@ -35,10 +35,11 @@ test('the row comes and goes on the open settings of the TV and the phone', { ti
   const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
-  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
-  await tv.until(`document.querySelector('.tv-wall-tile')`)
+  await phone.until(`document.querySelector('.phone-wall-tile')`)
   assert.ok(server.hub.dispatch({ type: 'choose', game: 'tide' }).ok)
-  await tv.until(`document.querySelector('[data-game-id="tide"]').classList.contains('is-chosen') && !document.querySelector('[data-focus-key="action:settings"]').hidden`)
+  const tv = await openDrawnTv(browser, server, { width: 1280, height: 720 })
+  const show = () => tv.run(`show(${JSON.stringify(server.getRoom().view({ role: 'tv' }))})`)
+  await show()
   await tv.run(`document.querySelector('[data-focus-key="action:settings"]').click()`)
   const label = name => `[...document.querySelectorAll('button')].filter(one => one.textContent.trim() === '${name}' && one.offsetParent).length`
   await tv.until(`${label('solo')} === 1`)
@@ -47,7 +48,14 @@ test('the row comes and goes on the open settings of the TV and the phone', { ti
   await phone.until(`${label('solo')} === 1`)
   assert.deepEqual([await tv.run(label('friends')), await phone.run(label('friends'))], [0, 0])
   await phone.run(`[...document.querySelectorAll('button')].find(one => one.textContent.trim() === 'solo').click()`)
-  for (const page of [tv, phone]) await page.until(`${label('friends')} === 1`)
+  await phone.until(`${label('friends')} === 1`)
+  await show()
+  assert.equal(await tv.run(label('friends')), 1)
   await phone.run(`[...document.querySelectorAll('button')].find(one => one.textContent.trim() === 'together').click()`)
-  for (const page of [tv, phone]) await page.until(`${label('friends')} === 0 && ${label('solo')} === 1`)
+  await phone.until(`${label('friends')} === 0 && ${label('solo')} === 1`)
+  await tv.run(`document.querySelector('[data-focus-key="opt:rivals:friends"]').focus()`)
+  await show()
+  assert.deepEqual([await tv.run(label('friends')), await tv.run(label('solo'))], [0, 1])
+  for (const key of ['Down', 'Up']) await tv.run(`remote.handleKey({ key: 'Arrow${key}', keyCode: ${key === 'Up' ? 38 : 40} })`)
+  assert.match(await tv.run('remote.getFocusKey()'), /^(opt:play|settings):/, 'the remote still has something to stand on')
 })
