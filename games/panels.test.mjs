@@ -50,6 +50,7 @@ async function openRoom(t, moduleDirs, more = {}) {
   await phone.run(`document.querySelector('.avatar-tile').click()`)
   await phone.until(says('Play Picture Match-Up'))
   const bots = [server.addBotPlayer({ name: 'Two' }), server.addBotPlayer({ name: 'Three' })]
+  await phone.until(`!document.querySelector('[data-game-id="sample-secret"][aria-disabled="true"]')`, 'enough players')
   const press = async text => { await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `a button "${text}"`) }
   const room = () => server.getRoom().getState()
   const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })

@@ -59,9 +59,16 @@ Three screens can choose a game, change its settings and start it. They follow t
 | Start | `start-game`: `game` | `Start <game>` | `/start` |
 | Go on from the how-to | `continue` | `Continue <game>` | |
 
+| Stop it and choose again | | `Stop <game>` | |
+| Skip | | `Skip` | `/skip` |
+
+Choosing a game that can't be played now is refused with `needs-players`, `needs-photos` or `needs-words`, and the chosen one stays. Only phones that are here count. `/choose` may choose one that needs more people, because the family's page chooses before the phone it's on is in.
+
 Start names the game that was on the screen when somebody pressed it. From the TV and the control page it's refused if another one has been chosen since. From the phone it starts the game it names, which everybody then sees as the chosen one.
 
 In a live game everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it. It stays on that phone (`localStorage`: `hafa-thumb-steer` and `hafa-thumb-slide`) and never reaches the server. Top speed is the same in every step. The steps are `FEELS` in `games/live/phone.js`.
+
+On the TV, Back closes the settings, and otherwise it leads to the photos: at once while no game is on, and after "Stop playing?" during one. OK in a round opens a small bar with the sound, Skip and the way back. When nobody has been here for 5 minutes, on a phone or with the remote, and no game is on, the TV says it goes back to the photos and the room closes 20 s later (`NOBODY_MS` and `LEAVING_MS` in `room.mjs`, TV mode only).
 
 The how-to comes before every game, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it. The game's own rules only start after it, so a game has nothing to do for it.
 

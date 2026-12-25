@@ -70,6 +70,7 @@ async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {
   const sent = (page, type) => page.run(`sent.filter(body => body.type === '${type}')`)
   // The game on the button, as soon as the server says so.
   async function choose(id) {
+    await crown.until(`${tile(id)}.getAttribute('aria-disabled') === 'false'`, 'enough players')
     await tap(crown, tile(id))
     await crown.until(isChosen(id))
   }
@@ -194,11 +195,16 @@ test('the crown phone chooses a game and its settings, and every phone shows wha
   await crown.run(`window.kept = ${tile('canoe')}; kept.focus()`)
   server.hub.dispatch({ type: 'choose', game: 'fake' })
   await crown.until(isChosen('fake'))
-  server.hub.dispatch({ type: 'choose', game: 'photo' })
-  await crown.until(`${isChosen('photo')} && ${START}.disabled`)
+  server.hub.dispatch({ type: 'leave', tokenHash: room().players.at(-1).tokenHash })
+  await crown.until(`${isChosen('fake')} && ${START}.disabled`)
   assert.equal(await crown.run(`kept === ${tile('canoe')} && kept === document.activeElement`), true)
   assert.match(await crown.run(`${tile('photo')}.textContent`), /Needs photos/)
-  await guest.until(`${says('Photo Reveal')} && ${says('Needs photos')}`)
+  await guest.until(`${says('Fake Answer')} && ${says('Needs 3 players')}`)
+  // One that can't be played only says what's missing. Nothing is sent, and the chosen one stays.
+  await crown.run('sent.length = 0')
+  await tap(crown, tile('imposter'))
+  await crown.until(says('1 more person needed. They point their camera at the code on the TV.'))
+  assert.deepEqual([(await sent(crown, 'choose-game')).length, await crown.run(isChosen('fake'))], [0, true])
 
   // Two quick taps: the second one leaves after the first was answered, so it is the one that counts.
   await crown.run('sent.length = 0; held = []')

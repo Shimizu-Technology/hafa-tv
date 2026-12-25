@@ -117,6 +117,14 @@
     return game.min === 1 ? 'Needs 1 player' : 'Needs ' + game.min + ' players'
   }
 
+  // What's missing, and what to do about it. Only phones that are here count, as on the server.
+  function whatToDoText(game) {
+    if (game.why !== 'players') return whyNotText(game)
+    const here = ((state.view && state.view.players) || []).filter(player => player.connected !== false && !player.away).length
+    const missing = Math.max(1, game.min - here)
+    return (missing === 1 ? '1 more person needed.' : missing + ' more people needed.') + ' They point their camera at the code on the TV.'
+  }
+
   // What the server says about choosing. Every phone gets the chosen game and who has the crown. The crown
   // player's phone also gets all the games and the chosen one's options, except while a game is on.
   function readSetup(view) {
@@ -2441,6 +2449,8 @@
           tile.appendChild(reasonEl)
 
           tile.addEventListener('click', () => {
+            const now = wall.games.find(game => game.id === gm.id) || gm
+            if (!now.ok && !tile.classList.contains('is-chosen')) return setFeedback(whatToDoText(now)) // It stays what it was.
             requestChooseGame(gm.id, wall.stage)
           })
 
@@ -2452,6 +2462,7 @@
       }
     }
 
+    wall.games = setup.games
     for (const gm of setup.games) {
       const ref = wall.tileNodes[gm.id]
       if (!ref) continue

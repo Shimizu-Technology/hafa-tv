@@ -387,7 +387,7 @@ test('party mode auto-restarts with a new room code after close and sends new ro
   assert.equal(firstRoom.qr.length, 33)
   assert.equal(firstRoom.address, `${games.origin}/`)
 
-  assert.equal(games.hub.dispatch({ type: 'choose', game: 'draw' }).ok, true)
+  assert.equal(games.hub.dispatch({ type: 'choose', game: 'draw', ahead: true }).ok, true)
 
   // Close the room from the party screen.
   const endReply = await partyPost(games.partyPort, '/key', { key: 'end' })
