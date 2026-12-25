@@ -802,7 +802,7 @@
     var options = opts || {}
     var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting\u2026'
     var connectingSub = options.connectingSub !== undefined ? options.connectingSub : 'Getting the game room ready'
-    var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'The games have stopped'
+    var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'The games are over'
     var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting again in a moment\u2026'
     var onClosedRender = typeof options.onClosedRender === 'function' ? options.onClosedRender : null
     var onSignal = typeof options.onSignal === 'function' ? options.onSignal : null
@@ -847,6 +847,7 @@
     var settingsOpen = false
     var settingsReturnKey = 'action:settings'
     var resultsChoosing = false
+    var backToResultsAt = -Infinity
     var pendingChoose = null // { id, sentAt }
     var pendingOption = null // { game, key, value, sentAt }
     var pendingStart = null // { stage, game, sentAt }
@@ -2314,10 +2315,12 @@
         )
         if (!tvPicked) {
           remotePickGuard = { id: setup.chosen, at: nowMono() }
-          // The ring goes where the phone is.
-          remoteUsed = false
-          if (settingsOpen) settingsReturnKey = 'game:' + setup.chosen
-          else focusKey = 'game:' + setup.chosen
+          // The ring goes where the phone is, but not off what somebody has just pressed here: that comes next.
+          if (!pendingChoose || nowMono() - pendingChoose.sentAt > PENDING_SIGNAL_TIMEOUT_MS) {
+            remoteUsed = false
+            if (settingsOpen) settingsReturnKey = 'game:' + setup.chosen
+            else focusKey = 'game:' + setup.chosen
+          }
         } else {
           remotePickGuard = null
         }
@@ -2565,6 +2568,8 @@
       var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
       // Protection 2: never fire on stale stage
       if (currentView.stageNumber !== stage) return
+      // Nothing starts until the locked phone is back.
+      if (currentView.waiting) return
       // Protection 3: ignore double-OK right after starting from lobby/results!
       if (nowMono() - lastStartAt < DOUBLE_TAP_GUARD_MS || nowMono() - screenEnteredAt < 180) return
       if (pendingContinue && pendingContinue.stage === stage) return
@@ -3236,6 +3241,7 @@
     }
 
     function chooseAnother() {
+      if (isResultsSettling()) return
       clearPendingPlayAgain(false)
       resultsChoosing = true
       mountedResults = null
@@ -3246,6 +3252,7 @@
     }
 
     function exitResultsChoosing() {
+      backToResultsAt = nowMono()
       resultsChoosing = false
       settingsOpen = false
       mountedJoin = null
@@ -3267,9 +3274,15 @@
       applyFocusVisuals(true)
     }
 
-    // Back closes the settings. Where no game is on it's the way to the photos: 'photos'. False: ask first.
+    // Back is one step: it closes the settings, and leads from "Another game" to the results. Where no game is on
+    // it's the way to the photos: 'photos'. False: ask first.
     function handleBack() {
       if (settingsOpen) return closeSettingsOverlay()
+      if (currentScreen === 'results' && resultsChoosing) {
+        exitResultsChoosing()
+        return true
+      }
+      if (nowMono() - backToResultsAt < DOUBLE_TAP_GUARD_MS) return true // The same press, twice.
       if (isGameScreen(currentScreen)) return false
       // The game ended, or the last one went, just when somebody pressed.
       if (isResultsSettling() || isJoinSettling()) return true

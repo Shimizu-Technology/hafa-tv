@@ -32,16 +32,25 @@ export const COMPARISON_WINDOW_MS = 15_000
 export const SILENCE_LIMIT_MS = 9_000
 export const END_GAME_SIGNAL = 'End game'
 
-// Everything the TV may sign besides moving about, and what each one does in the room. Start and Continue
-// name the game that was on the screen: if somebody has just chosen another one, nothing starts.
+// Skip and Stop end with the last digits of the stage somebody pressed them in. The list of what the TV may sign is
+// fixed, so it can't hold every stage, and one from this many stages ago can't arrive any more.
+export const STAGE_MARKS = 20
+
+// The newest stage with that mark: this one, or one that is over.
+const stageOf = (mark, now) => now - (((now - mark) % STAGE_MARKS) + STAGE_MARKS) % STAGE_MARKS
+
+// Everything the TV may sign besides moving about, and what each one does in the room. Each names the game that was
+// on the screen: if somebody has just chosen another one, nothing starts.
 export function buildScreenSignals(games) {
   const commands = new Map([[END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }]])
-  commands.set('Skip', { type: 'operator-skip' })
   for (const { id: game, options } of games.values()) {
     commands.set(`Choose ${game}`, { type: 'choose', game })
     commands.set(`Start ${game}`, { type: 'operator-start', game })
     commands.set(`Continue ${game}`, { type: 'operator-continue', game })
-    commands.set(`Stop ${game}`, { type: 'operator-stop', game })
+    for (let mark = 0; mark < STAGE_MARKS; mark++) {
+      commands.set(`Skip ${game} ${mark}`, { type: 'operator-skip', game, mark })
+      commands.set(`Stop ${game} ${mark}`, { type: 'operator-stop', game, mark })
+    }
     for (const { key, values } of options) {
       for (const { value } of values) commands.set(`Set ${game} ${key} ${value}`, { type: 'set-up', game, key, value })
     }
@@ -441,10 +450,11 @@ export function createTvScreenController({
         hub.dispatch({ type: 'remote-key', key: 'move' })
       } else if (signalCommands.has(eventName) && !attempt.finishing) {
         hub.tick()
-        const command = signalCommands.get(eventName)
+        const { mark, ...command } = signalCommands.get(eventName)
         const stage = hub.getRoom?.()?.getState().stageNumber
-        const withStage = command.type === 'operator-start' || command.type === 'operator-skip'
-        hub.dispatch(withStage ? { ...command, stage } : command)
+        if (mark !== undefined) command.stage = stageOf(mark, stage)
+        else if (command.type === 'operator-start') command.stage = stage
+        hub.dispatch(command)
       } else if (eventName === 'pulse' && !attempt.finishing) {
         hub.tick()
       }

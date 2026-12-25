@@ -18,7 +18,8 @@
   var END_GAME_SIGNAL = 'End game'
   var BAR_AUTO_CLOSE_MS = 8000
   var ROUND_OK_GUARD_MS = 600
-  var GAME_OVER_HOME_TEXT = 'The games have stopped. Press Home on the remote.'
+  var GAME_OVER_HOME_TEXT = 'The games are over. Press Home on the remote.'
+  var STAGE_MARKS = 20 // As in screen.mjs.
   var STREAM_KEY_RE = /^[0-9a-f]{32}$/
 
   function isBackKey(e) {
@@ -58,6 +59,7 @@
     if (next.stage !== null && next.stage !== undefined && (!curView || curView.stageNumber !== next.stage)) {
       return false
     }
+    if (next.kind === 'stop' && (!curView || curView.status !== 'playing' || curView.game !== next.game)) return false
     if (next.kind === 'start' && next.game) {
       var curChosen = curView && curView.setup && (
         curView.setup.chosen || curView.setup.game || (curView.setup.settings && curView.setup.settings.game)
@@ -152,6 +154,7 @@
 
     var box = {
       isOpen: function () { return !boxEl.hidden },
+      isOn: function (button) { return buttons[at] === button },
       close: function () {
         if (timer) clearTimeout(timer)
         timer = null
@@ -210,25 +213,37 @@
     soundTimer = setTimeout(writeSound, 400)
   }
 
+  var barStage = null
   function openRoundBar() {
     var view = renderer.getView()
     if (ended || closing || !active || !view) return
     writeSoundSoon()
     barSkipBtn.hidden = !view.canSkip
+    barStage = view.stageNumber
     barBox.open(barSoundBtn.hidden ? document.getElementById('bar-photos-btn') : barSoundBtn)
+  }
+
+  // The round goes on under the open bar. With the ring on Skip, the bar goes when that round does: OK may
+  // neither skip the next one nor press a button that's gone.
+  function followRound() {
+    if (!barBox.isOpen()) return
+    var view = renderer.getView()
+    if (barBox.isOn(barSkipBtn) && !(view.canSkip && view.stageNumber === barStage)) return closeRoundBar()
+    barSkipBtn.hidden = !view.canSkip
+    barStage = view.stageNumber
   }
 
   function skipRound() {
     var view = renderer.getView()
     closeRoundBar()
-    if (view && view.canSkip) queueTvSignal('Skip', { kind: 'skip', stage: view.stageNumber })
+    if (view && view.canSkip) queueTvSignal('Skip ' + view.game + ' ' + view.stageNumber % STAGE_MARKS, { kind: 'skip', game: view.game, stage: view.stageNumber })
   }
 
   // Stops this game for everybody, and they choose again.
   function chooseAnotherGame() {
     var view = renderer.getView()
     closeEndModal()
-    if (view && view.game) queueTvSignal('Stop ' + view.game, { kind: 'stop', game: view.game })
+    if (view && view.game) queueTvSignal('Stop ' + view.game + ' ' + view.stageNumber % STAGE_MARKS, { kind: 'stop', game: view.game })
   }
 
   function queueTvSignal(signalName, meta) {
@@ -253,7 +268,7 @@
         if (signalQueue[j].kind === 'choose') signalQueue.splice(j, 1)
       }
       signalQueue.push(item)
-    } else if (item.kind === 'start' || item.kind === 'continue') {
+    } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop') {
       for (var k = signalQueue.length - 1; k >= 0; k--) {
         if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
       }
@@ -492,6 +507,7 @@
       var data = safeParseJson(ev.data)
       if (!data) return
       renderer.setView(data)
+      followRound()
       if (data.status === 'closed') {
         enterClosing()
         beatNow()

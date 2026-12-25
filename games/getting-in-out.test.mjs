@@ -284,3 +284,125 @@ test('nobody there: the TV says it goes back to the photos, any button stops tha
   await table.isGone()
   assert.equal(await table.text('#screen-root'), 'Back to the photos…')
 })
+
+// Keys in one turn of the page: nothing from the server comes in between.
+const atOnce = (table, ...keys) => table.tv.run(`(() => { for (const [key, keyCode] of ${JSON.stringify(keys.map(key => [key, KEYS[key]]))}) {
+  for (const type of ['keydown', 'keyup']) document.dispatchEvent(new KeyboardEvent(type, { key, keyCode, bubbles: true, cancelable: true }))
+} })()`)
+const isOpen = table => table.tv.run(`!document.getElementById('round-bar').hidden`)
+const skipIsThere = `document.getElementById('bar-skip-btn').offsetParent !== null`
+
+async function openGame(t, game, people = 3) {
+  const table = await openTv(t)
+  if (!table) return null
+  await table.at('lobby')
+  for (let n = 1; n <= people; n++) table.join(n)
+  await table.tv.until(`document.querySelectorAll('.tv-roster-chip').length === ${people}`)
+  await pause(GUARD)
+  table.run({ type: 'choose', game })
+  await table.tv.until(`document.querySelector('[data-game-id="${game}"]').classList.contains('is-chosen')`)
+  return table
+}
+
+test('Skip pressed twice skips one round', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'charades')
+  if (!table) return t.skip('no Chrome here')
+  table.send(1, 'start-game', { game: 'charades', known: true })
+  await table.at('panel')
+  await pause(GUARD)
+  const round = table.state().stageNumber
+  await atOnce(table, 'Enter', 'ArrowRight', 'Enter', 'Enter', 'ArrowRight', 'Enter')
+  await table.until(() => table.state().stageNumber > round, 'the next round')
+  await pause(1_000)
+  assert.equal(table.state().stageNumber, round + 1)
+})
+
+test('the bar goes with the round its Skip was for, and has a Skip only while there is something to skip', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'draw')
+  if (!table) return t.skip('no Chrome here')
+  const next = () => assert.ok(table.run({ type: 'operator-skip', stage: table.state().stageNumber }).ok)
+  table.send(1, 'start-game', { game: 'draw', known: true })
+  await table.at('draw-watch')
+  await pause(GUARD)
+  await table.press('Enter', 'ArrowRight')
+  assert.equal(await table.ring(), 'Skip')
+  next()
+  await table.at('draw-reveal')
+  assert.equal(await isOpen(table), false)
+
+  await pause(GUARD)
+  await table.press('Enter')
+  assert.equal(await table.tv.run(skipIsThere), false)
+  await table.press('ArrowRight') // There's nothing to go to.
+  assert.match(await table.ring(), /^Turn sound/)
+  while (!await table.tv.run(skipIsThere)) { // The next one draws.
+    assert.equal(await isOpen(table), true)
+    await table.press('ArrowRight') // It would close by itself.
+    await pause(200)
+  }
+  await table.at('draw-watch')
+  if (await table.ring() === 'Skip') await table.press('ArrowLeft')
+  assert.match(await table.ring(), /^Turn sound/)
+  next()
+  await table.at('draw-reveal')
+  assert.deepEqual([await isOpen(table), await table.tv.run(skipIsThere)], [true, false])
+  assert.match(await table.ring(), /^Turn sound/)
+})
+
+test('OK does nothing while the how-to waits for a phone', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'draw', 2)
+  if (!table) return t.skip('no Chrome here')
+  await table.tv.run(`(() => { const real = window.fetch; window.signed = []; window.fetch = (path, init) => {
+    if (path === '/event') signed.push(JSON.parse(init.body)[0]); return real(path, init) } })()`)
+  table.send(1, 'start-game', { game: 'draw' })
+  await table.at('how-to')
+  await pause(12_000)
+  table.run({ type: 'disconnect', tokenHash: 't2', connectionId: 'c2' })
+  const button = `document.querySelector('[data-focus-key="howto:ok"]').innerText`
+  await table.tv.until(`${button} === 'Waiting…'`)
+  await table.press('Enter')
+  assert.equal(await table.tv.run(button), 'Waiting…')
+  await pause(500)
+  assert.equal(await table.tv.run(`signed.some(name => name.startsWith('Continue'))`), false)
+  assert.equal(table.state().game.stage, 'how-to')
+})
+
+test('Back leads from "Another game" to the results, and from there to the photos', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'draw', 2)
+  if (!table) return t.skip('no Chrome here')
+  table.send(1, 'start-game', { game: 'draw', known: true })
+  await table.at('draw-ready')
+  for (let i = 0; i < 400 && table.state().status === 'playing'; i++) {
+    table.run({ type: 'operator-skip', stage: table.state().stageNumber })
+    await pause(100)
+  }
+  await table.at('results')
+  await table.press('ArrowRight', 'Enter') // OK was for the game.
+  assert.equal(await table.ring(), 'results:another')
+  await pause(1_600)
+  await table.press('Enter')
+  assert.equal(await table.ring(), 'game:draw')
+  await atOnce(table, 'Backspace', 'Backspace') // Twice in a row is one step too.
+  assert.equal(await table.ring(), 'results:another')
+  await pause(600)
+  assert.equal(table.state().status, 'results')
+  await table.press('Backspace')
+  await table.isGone()
+})
+
+test('a phone and the remote choose at once: the ring is where the last choice is', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'match', 2)
+  if (!table) return t.skip('no Chrome here')
+  await table.tv.run(`(() => { const real = window.fetch; window.fetch = async (path, init) => {
+    if (path === '/event' && JSON.parse(init.body)[0].startsWith('Choose')) await new Promise(go => { window.letGo = go })
+    return real(path, init) } })()`)
+  const isChosen = game => table.tv.until(`document.querySelector('[data-game-id="${game}"]').classList.contains('is-chosen')`)
+  await walkTo(table, 'sumo')
+  await table.press('Enter')
+  await table.tv.until('Boolean(window.letGo)')
+  table.send(1, 'choose-game', { game: 'draw' })
+  await isChosen('draw')
+  await table.tv.run('letGo()')
+  await isChosen('sumo')
+  assert.equal(await table.ring(), 'game:sumo')
+})

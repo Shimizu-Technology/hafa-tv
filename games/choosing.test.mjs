@@ -569,12 +569,16 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await new Promise(resolve => setTimeout(resolve, 250))
   assert.equal(roomState().status, 'results', 'immediate OK on results must keep results on screen')
 
-  // Open Another game, choose Draw and Guess, press Back, wait for 1.5 s guard if needed, then press Play again!
+  // Nor may it lead away from them.
+  await page.run(`document.querySelector('[data-focus-key="results:another"]').click()`)
+  assert.equal(await page.run(`document.querySelector('[data-game-id="draw"]') === null`), true)
+  await new Promise(resolve => setTimeout(resolve, 1_500))
+
+  // Open Another game, choose Draw and Guess, press Back, then press Play again!
   await page.run(`document.querySelector('[data-focus-key="results:another"]').click()`)
   await page.until(`document.querySelector('[data-game-id="draw"]') !== null`)
   await page.run(`document.querySelector('[data-game-id="draw"]').click()`)
   await waitUntil(() => roomState().settings.chosen === 'draw')
-  await new Promise(resolve => setTimeout(resolve, 1_500)) // Play again takes no press right after the results come.
   await page.run(`document.querySelector('[data-focus-key="action:back-results"]').click()`)
   await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null && document.querySelector('[data-focus-key="results:again"]').getAttribute('aria-disabled') === 'false'`, 'Play again unlocks after 1.5 s results guard', 4_000)
   await page.run(`document.querySelector('[data-focus-key="results:again"]').click()`)

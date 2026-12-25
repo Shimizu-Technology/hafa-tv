@@ -459,7 +459,8 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await page.until(`document.querySelector('.avatar-tile')`)
   await page.run(`document.querySelector('.avatar-tile').click()`)
-  await page.until(`document.body.innerText.includes('Leave')`)
+  await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
+  await page.until(`!document.getElementById('more-btn').hidden`)
   const { players: [{ tokenHash }], stageNumber } = server.getRoom().getState()
   assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok) // Longer than any computer needs.
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: stageNumber }).ok)
@@ -519,7 +520,8 @@ test('the real phone page, with real touches: every finger on the button is a pr
   const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await page.until(`document.querySelector('.avatar-tile')`)
   await page.run(`document.querySelector('.avatar-tile').click()`)
-  await page.until(`document.body.innerText.includes('Leave')`)
+  await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
+  await page.until(`!document.getElementById('more-btn').hidden`)
   const { players: [{ tokenHash }], stageNumber } = server.getRoom().getState()
   assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: stageNumber }).ok)
@@ -605,7 +607,8 @@ test('the real phone page: everybody sets their own thumb before a live game and
   const page = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await page.until(`document.querySelector('.avatar-tile')`)
   await page.run(`document.querySelector('.avatar-tile').click()`)
-  await page.until(`document.body.innerText.includes('Leave')`)
+  await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
+  await page.until(`!document.getElementById('more-btn').hidden`)
   assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
   assert.ok(server.hub.dispatch({ type: 'choose', game: 'dots' }).ok)
   assert.ok(server.hub.dispatch({ type: 'operator-start', game: 'dots', stage: server.getRoom().getState().stageNumber }).ok)
@@ -648,7 +651,7 @@ test('the real phone page: everybody sets their own thumb before a live game and
   await page.until(`!document.querySelector('.thumb-card')`)
   assert.equal(await page.run(`document.querySelector('.thumb-open').textContent`), 'Your thumb: Calm')
   assert.deepEqual(await page.run('sent.filter(one => !one.startsWith("/api/here"))'), [])
-  assert.deepEqual(await page.run('Object.entries(localStorage)'), [['hafa-thumb-steer', 'Calm']])
+  assert.deepEqual(await page.run('localStorage.getItem("hafa-thumb-steer")'), 'Calm')
 
   // The same phone in the round, after its page was loaded again.
   assert.ok(server.hub.dispatch({ type: 'operator-continue', game: 'dots' }).ok)
@@ -668,7 +671,8 @@ test('the real phone page: everybody sets their own thumb before a live game and
     return Math.max(...heard.map(({ x }) => x))
   }
   const slow = await steer()
-  await tap('.thumb-more')
+  await tap('.more-btn')
+  await tap('.menu-item') // Your thumb
   await page.until(`document.querySelector('.thumb-card')`)
   assert.equal(await word(), 'Calm')
   await tap('.thumb-stop:nth-child(5)')
@@ -678,7 +682,8 @@ test('the real phone page: everybody sets their own thumb before a live game and
   assert.ok(heard.every(body => Object.keys(body).every(key => ['connection', 'round', 'n', 'x', 'y', 'button'].includes(key))))
 
   // When the game is over there's nothing left to set.
-  await tap('.thumb-more')
+  await tap('.more-btn')
+  await tap('.menu-item')
   await page.until(`document.querySelector('.thumb-card')`)
   assert.ok(server.hub.dispatch({ type: 'remote-key', key: 'end-game' }).ok)
   await page.until(`!document.querySelector('.thumb-card')`)

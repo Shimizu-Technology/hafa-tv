@@ -1,6 +1,7 @@
 // A made-up game server for the tests, speaking version 2 of the private socket.
 // A game in it moves on by itself, as a real one does while someone reads a question.
 
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
@@ -178,7 +179,9 @@ export const sendJson = (res, status, value) => {
 }
 
 // The made-up game server on a Unix socket. A handler may answer in its place, and returns true when it did.
-export async function createFakeGameServer(gamesDir, options) {
+// With `passes` (a list its passes land in) it lets phones in without the letters, and `games.seats` says who sits
+// where. Without, it's one from before the passes, which doesn't know that question.
+export async function createFakeGameServer(gamesDir, { passes, ...options } = {}) {
   const sockPath = join(gamesDir, 'control.sock')
   const games = fakeGames(options)
   const calls = []
@@ -188,9 +191,17 @@ export async function createFakeGameServer(gamesDir, options) {
     for await (const chunk of req) chunks.push(chunk)
     const text = Buffer.concat(chunks).toString()
     const entry = { method: req.method, path: req.url, body: text ? JSON.parse(text) : null }
+    if (!passes && ['/seats', '/pass'].includes(req.url)) return sendJson(res, 400, { error: 'bad-request' })
     calls.push(entry)
     if (await handler?.(entry, res)) return
     if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
+    if (req.url === '/seats') return sendJson(res, 200, { room: games.room?.id ?? null, seats: games.seats ?? {} })
+    if (req.url === '/pass') {
+      const { room, holder, home, runs } = entry.body
+      if (room !== games.room?.id) return sendJson(res, 409, { error: games.room ? 'stage-changed' : 'no-room' })
+      passes.push({ pass: randomBytes(24).toString('base64url'), holder, home, runs })
+      return sendJson(res, 200, { pass: passes.at(-1).pass })
+    }
     const { status, body } = games.handle(req.url.slice(1), entry.body)
     sendJson(res, status, body)
   })

@@ -35,6 +35,7 @@ test('the row comes and goes on the open settings of the TV and the phone', { ti
   const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await phone.until(`document.querySelector('.phone-wall-tile')`)
   assert.ok(server.hub.dispatch({ type: 'choose', game: 'tide' }).ok)
   const tv = await openDrawnTv(browser, server, { width: 1280, height: 720 })
@@ -43,8 +44,8 @@ test('the row comes and goes on the open settings of the TV and the phone', { ti
   await tv.run(`document.querySelector('[data-focus-key="action:settings"]').click()`)
   const label = name => `[...document.querySelectorAll('button')].filter(one => one.textContent.trim() === '${name}' && one.offsetParent).length`
   await tv.until(`${label('solo')} === 1`)
-  await phone.until(`document.body.innerText.includes('Change settings')`)
-  await phone.run(`[...document.querySelectorAll('button')].find(one => one.textContent.includes('Change settings')).click()`)
+  await phone.until(`document.body.innerText.includes('Settings')`)
+  await phone.run(`[...document.querySelectorAll('button')].find(one => one.textContent.includes('Settings')).click()`)
   await phone.until(`${label('solo')} === 1`)
   assert.deepEqual([await tv.run(label('friends')), await phone.run(label('friends'))], [0, 0])
   await phone.run(`[...document.querySelectorAll('button')].find(one => one.textContent.trim() === 'solo').click()`)

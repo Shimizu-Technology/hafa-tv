@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { createLiveClock } from './live/world.mjs'
+import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
@@ -121,6 +122,7 @@ export function createRoomHub({
 
   // The TV's view as it leaves here: a family photo in it gets a made-up name and address.
   const photoNames = createPhotoNames()
+  const passes = createPasses({ now })
   function screenView(time) {
     const view = room.view({ role: 'tv' }, time)
     const { games, game } = room.getState()
@@ -581,6 +583,43 @@ export function createRoomHub({
     return result
   }
 
+  const openRoom = () => (room && room.getState().status !== 'closed' ? room.getState() : null)
+
+  function givePass(roomId, holder, home, runs) {
+    const state = openRoom()
+    if (!state) return { ok: false, code: 'room-closed' }
+    if (state.id !== roomId) return { ok: false, code: 'stage-changed' }
+    return { ok: true, pass: passes.give(state.id, holder, home, runs) }
+  }
+
+  // Straight into a seat: no letters and nothing to fill in first. The animal is the one this phone had last time if
+  // it's free, or else any that is.
+  function joinWithPass(tokenHash, pass, { avatar, name, little } = {}) {
+    processOverdue(now())
+    const state = openRoom()
+    if (!state) return { ok: false, status: 410, code: 'room-closed' }
+    const found = passes.look(pass, state.id)
+    if (!found) return { ok: false, status: 404, code: 'wrong-pass' }
+    const free = state.avatars.filter(id => !state.players.some(player => player.avatar === id))
+    const animal = free.includes(avatar) ? avatar : free[Math.floor((random ?? Math.random)() * free.length)]
+    const result = join(tokenHash, state.code, animal, little)
+    if (!result.ok) return result
+    passes.use(pass, tokenHash)
+    // A name that isn't allowed any more is no reason to keep anybody out.
+    if (name && !result.reply.rejoined) dispatch({ type: 'set-name', tokenHash, name })
+    const isHost = found.runs ? dispatch({ type: 'run-games', tokenHash }).reply?.isHost : result.reply.isHost
+    return { ...result, reply: { ...result.reply, isHost, home: found.holder ? found.home : null } }
+  }
+
+  // Which player each phone with a pass has become: { holder: playerId }. Someone who left has no seat.
+  function seatsOfHolders() {
+    const state = openRoom()
+    if (!state) return {}
+    return Object.fromEntries([...passes.holders(state.id)]
+      .map(([holder, tokenHash]) => [holder, state.players.find(player => player.tokenHash === tokenHash)?.id])
+      .filter(([, id]) => id))
+  }
+
   function openPlayerStream(tokenHash, req, res, { onOpen = null } = {}) {
     const time = now()
     processOverdue(time)
@@ -833,6 +872,9 @@ export function createRoomHub({
     sessionView,
     dispatch,
     join,
+    givePass,
+    joinWithPass,
+    seatsOfHolders,
     openPlayerStream,
     openScreenStream,
     screenPhoto,

@@ -251,18 +251,41 @@ test('a game that needs more people never takes the place of the chosen one, fro
 
 test('the remote stops the game for everybody and they choose again, without results', () => {
   const t = table()
-  refused(t.run({ type: 'operator-stop', game: 'tap' }), 'not-now') // No game is on.
+  const stop = (game, stage = t.state().stageNumber) => t.run({ type: 'operator-stop', game, stage })
+  refused(stop('tap'), 'not-now') // No game is on.
   t.start('tap')
-  refused(t.run({ type: 'operator-stop', game: 'match' }), 'not-now') // Another one than on the screen.
-  assert.ok(t.run({ type: 'operator-stop', game: 'tap' }).ok)
+  refused(stop('match'), 'not-now') // Another one than on the screen.
+  const first = t.state().stageNumber
+  assert.ok(stop('tap').ok)
   assert.deepEqual([t.at(), t.phone(2).status, t.tv().setup.chosen], ['lobby', 'lobby', 'tap'])
   t.start('tap')
+  refused(stop('tap', first), 'stage-changed') // That one was for the game before.
+  const asked = t.state().stageNumber
   t.send(1, 'continue')
   const stage = t.state().stageNumber
-  assert.ok(t.run({ type: 'operator-stop', game: 'tap' }).ok)
+  assert.ok(stop('tap', asked).ok) // The question was there while the game went on.
   assert.equal(t.at(), 'lobby')
   refused(t.send(2, 'act', { stage, action: 'tap' }), 'stale-stage') // A tap from before.
   assert.ok(t.start('tap').ok)
+})
+
+test('stopping a game leaves the same room behind from the TV as from the phone that chooses: everybody at 0', () => {
+  const left = by => {
+    const t = table({ modules: [tapGame('tap', 2, {
+      act: state => ({ state, points: { [state.first]: 5 } }),
+      start: ({ seats }) => ({ state: { over: false, first: seats[0].id } }),
+    })] })
+    t.start('tap')
+    t.send(1, 'continue')
+    assert.ok(t.send(1, 'act', { action: 'tap' }).ok)
+    assert.ok(t.state().players.some(({ score }) => score > 0))
+    assert.ok(by(t).ok)
+    const { status, game, lastResult, settings, hostId, players } = t.state()
+    return { status, game, lastResult, settings, hostId, scores: players.map(({ score }) => score) }
+  }
+  const fromTv = left(t => t.run({ type: 'operator-stop', game: 'tap', stage: t.state().stageNumber }))
+  assert.deepEqual(fromTv, left(t => t.run({ type: 'stop-game', tokenHash: 't1', game: 'tap' })))
+  assert.deepEqual([fromTv.status, fromTv.scores], ['lobby', [0, 0]])
 })
 
 const MINUTE = 60_000
