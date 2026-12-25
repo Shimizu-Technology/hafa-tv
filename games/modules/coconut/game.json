@@ -16,6 +16,12 @@
       "label": "Play",
       "value": "together",
       "values": [{ "value": "together", "label": "Together" }, { "value": "solo", "label": "For yourself" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
     }
   ],
   "needs": [],

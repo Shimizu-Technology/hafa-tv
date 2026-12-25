@@ -396,7 +396,32 @@
     return null
   }
 
+  // A computer basket has no player, and a name from the rules.
+  function isRival(i) {
+    return view.baskets[i].id === null
+  }
+
+  function keyOf(i) {
+    return isRival(i) ? 'rival' + view.baskets[i].slot : view.baskets[i].id
+  }
+
+  // It gets an animal nobody has, and keeps it while that's so.
+  function rivalAvatar(i) {
+    var taken = {}
+    var n
+    for (n = 0; n < view.players.length; n++) taken[view.players[n].avatar] = true
+    for (n = 0; n < view.baskets.length; n++) if (n !== i && isRival(n)) taken[avatars[keyOf(n)]] = true
+    if (avatars[keyOf(i)] && !taken[avatars[keyOf(i)]]) return avatars[keyOf(i)]
+    for (n = 1; n < 12; n++) if (!taken[animal(n)]) break
+    return animal(n)
+  }
+
+  function animal(n) {
+    return 'avatar-' + (n < 10 ? '0' : '') + n
+  }
+
   function nameOf(i) {
+    if (isRival(i)) return view.baskets[i].name
     var player = playerOf(i)
     return player ? ctx.name(player) : '' // They left. What they caught stays.
   }
@@ -430,7 +455,9 @@
       if (!faces[player.avatar]) loadFace(player.avatar)
     }
     for (i = 0; i < view.baskets.length; i++) {
-      var id = view.baskets[i].id
+      var id = keyOf(i)
+      if (isRival(i)) avatars[id] = rivalAvatar(i)
+      if (avatars[id] && !faces[avatars[id]]) loadFace(avatars[id])
       key.push(view.baskets[i].slot + (avatars[id] || '') + (faceOf(id) ? 1 : 0) + nameOf(i))
     }
     if (key.join() === spritesKey) return
@@ -442,7 +469,18 @@
     for (i = 0; i < view.baskets.length; i++) {
       sprites.push([])
       names.push(wordsOf(shorten(nameOf(i)), 23, 210, 38))
+      if (isRival(i)) names[i] = withTag(names[i])
     }
+  }
+
+  function withTag(name) {
+    var canvas = newCanvas(210, 58)
+    var c = canvas.getContext('2d')
+    var tag = wordsOf('Computer', 18, 210, 28, GOLD)
+    c.drawImage(name, 0, 0)
+    c.drawImage(tag, 0, 30)
+    canvas.half = Math.max(name.half, tag.half)
+    return canvas
   }
 
   // Each basket is painted once, and once more when it's a wide one.
@@ -451,7 +489,7 @@
       var canvas = newCanvas(SPRITE_WIDE, SPRITE_HIGH)
       var c = canvas.getContext('2d')
       c.translate(SPRITE_WIDE / 2, SPRITE_RIM)
-      drawBasket(c, view.baskets[i].slot, faceOf(view.baskets[i].id), Math.round(view.half * (!wide ? 1 : view.together ? 1.4 : 1.65)))
+      drawBasket(c, view.baskets[i].slot, faceOf(keyOf(i)), Math.round(view.half * (!wide ? 1 : view.together ? 1.4 : 1.65)))
       sprites[i][wide] = canvas
     }
     return sprites[i][wide]
@@ -478,7 +516,7 @@
   function popOf(text, i) {
     if (!pops[text + i]) {
       var canvas = wordsOf(text, 32, 240, 48, PAINTS[view.baskets[i].slot].light)
-      var face = faceOf(view.baskets[i].id)
+      var face = faceOf(keyOf(i))
       if (face) canvas.getContext('2d').drawImage(face, 120 - canvas.half - 40, 4, 40, 40)
       pops[text + i] = canvas
     }
@@ -561,7 +599,7 @@
     for (var n = 0; n < seats.length; n++) {
       var i = seats[n]
       var x = seats.length === 1 ? 480 : 238 + n * 484 / (seats.length - 1)
-      var face = faceOf(view.baskets[i].id)
+      var face = faceOf(keyOf(i))
       var first = !hidden && most > 0 && sums[i] === most
       c.fillStyle = first ? GOLD : CREAM
       dot(c, x, 32, 27)
@@ -602,7 +640,7 @@
     var all = []
     for (var i = 0; i < view.baskets.length; i++) {
       sums[i] = view.had[i] + Math.max(0, numbers[1][i * 3 + 2])
-      if (playerOf(i)) all.push(i)
+      if (isRival(i) || playerOf(i)) all.push(i)
     }
     // Whoever has the most sits on the left, with the star. Just as many: they stay where they were.
     return all.sort(function (a, b) { return sums[b] - sums[a] || seats.indexOf(a) - seats.indexOf(b) || a - b })
@@ -763,6 +801,8 @@
   function drawNames(baskets, now) {
     var naming = EXTRAS >= 1 && (clock[0] === 0 || now - startedAt < NAMES_MS)
     var lines = [[], [], [], []]
+    var high = 27
+    for (var n = 0; n < view.baskets.length; n++) if (isRival(n)) high = 54 // Its name has a second line.
     for (var i = 0; i < view.baskets.length; i++) {
       var state = baskets[i * 3 + 1]
       hinted[i] = !naming && (state & 18) === 16
@@ -772,7 +812,7 @@
       for (var row = 0; row < lines.length; row++) {
         if (!isFree(lines[row], x - half, x + half)) continue
         lines[row].push([x - half, x + half])
-        if (naming) g.drawImage(names[i], x - 105, 314 - row * 27)
+        if (naming) g.drawImage(names[i], x - 105, 352 - names[i].height - row * high)
         else g.drawImage(wordsToTouch(i), x - TOUCH_WIDE / 2, 290 - row * 50)
         break
       }
@@ -946,8 +986,9 @@
     var here = people()
     for (var n = 0; n < here.length; n++) {
       var card = ctx.el('div', 'coconut-who')
-      card.appendChild(portrait(view.baskets[here[n]].slot, view.baskets[here[n]].id))
+      card.appendChild(portrait(view.baskets[here[n]].slot, keyOf(here[n])))
       card.appendChild(ctx.el('div', 'coconut-name', nameOf(here[n])))
+      if (view.alone || isRival(here[n])) card.appendChild(ctx.el('div', 'coconut-tag', isRival(here[n]) ? 'Computer' : '\u00a0'))
       row.appendChild(card)
     }
     cover.appendChild(row)
@@ -1038,6 +1079,8 @@
     var row = ctx.el('div', 'coconut-people' + (here.length > 5 ? ' is-many' : '') + (view.together ? '' : ' is-piles'))
     for (n = 0; n < here.length; n++) row.appendChild(countOf(here[n], most, grow, go))
     cover.appendChild(row)
+    // Its place is kept while the coconuts are counted, so nothing moves when it comes.
+    if (view.alone) cover.appendChild(ctx.el('div', 'coconut-rounds', view.against ? nameOf(0) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1] : '\u00a0'))
     if (view.step === 'count') ctx.sound(view.together && view.stars === 0 ? 'good' : 'win')
   }
 
@@ -1045,8 +1088,8 @@
     var first = []
     for (var n = 0; n < here.length; n++) if (view.had[here[n]] + view.caught[here[n]] === most) first.push(here[n])
     if (first.length === 0) return 'Nobody has any yet!'
-    if (first.length > 1) return view.last ? 'It\'s a tie!' : 'Just as many!'
-    return nameOf(first[0]) + (view.last ? ' wins!' : ' has the most!')
+    if (first.length > 1) return view.last && !view.alone ? 'It\'s a tie!' : 'Just as many!'
+    return nameOf(first[0]) + (view.last && !view.alone && !isRival(first[0]) ? ' wins!' : ' has the most!')
   }
 
   function bigCanoe(go) {
@@ -1103,9 +1146,10 @@
         pile.fill(now / most)
       })
     } else follow(go, function (part) { number.textContent = '+' + Math.round(view.caught[i] * part) })
-    card.appendChild(portrait(view.baskets[i].slot, view.baskets[i].id))
+    card.appendChild(portrait(view.baskets[i].slot, keyOf(i)))
     card.appendChild(ctx.el('div', 'coconut-name', nameOf(i)))
-    if (!view.together) card.appendChild(ctx.el('div', 'coconut-total', view.wave > 1 ? '+' + view.caught[i] + ' this wave' : ''))
+    if (isRival(i)) card.appendChild(ctx.el('div', 'coconut-total coconut-tag', 'Computer'))
+    else if (!view.together) card.appendChild(ctx.el('div', 'coconut-total', view.wave > 1 && !view.alone ? '+' + view.caught[i] + ' this wave' : ''))
     return card
   }
 
