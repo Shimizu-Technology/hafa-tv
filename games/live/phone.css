@@ -20,9 +20,10 @@
 }
 
 .live-ring {
-  width: 144px;
-  height: 144px;
-  margin: -72px 0 0 -72px;
+  --live-most: 72px; /* The knob's way, which everybody sets for themselves. */
+  width: calc(2 * var(--live-most) + 24px);
+  height: calc(2 * var(--live-most) + 24px);
+  margin: calc(-1 * var(--live-most) - 12px) 0 0 calc(-1 * var(--live-most) - 12px);
   border: 4px solid rgba(255, 255, 255, 0.38);
   background: radial-gradient(circle, rgba(255, 255, 255, 0.5) 0 5px, transparent 6px), rgba(255, 255, 255, 0.07);
 }
