@@ -930,12 +930,13 @@ export function gamesScreen({
   content.append(roomPanel, setup, side)
 
   // On a phone the bar lies over the page. With large letters or a low screen it would cover too much, so it ends the
-  // page instead. One line of hint always counts, so one that comes later moves nothing.
+  // page instead. At least one line of hint counts, so a short one that comes later moves nothing.
   function fitBar() {
     if (!startBar.offsetHeight) return
     const px = value => parseFloat(value) || 0
-    const hint = startHint.hidden ? -px(getComputedStyle(startBar).rowGap) : startHint.offsetHeight
-    const height = startBar.offsetHeight - hint + px(getComputedStyle(startHint).lineHeight)
+    const line = px(getComputedStyle(startHint).lineHeight)
+    const missing = startHint.hidden ? px(getComputedStyle(startBar).rowGap) + line : Math.max(0, line - startHint.offsetHeight)
+    const height = startBar.offsetHeight + missing
     content.classList.toggle('games-bar-still', height > document.documentElement.clientHeight / 3)
   }
   const barSize = window.ResizeObserver && new window.ResizeObserver(fitBar)
@@ -1641,6 +1642,8 @@ export function joinScreen({ main, node, panel, button, api, enterScreen, viewer
   return {
     refresh: () => void look(),
     fallbackFocus: () => heading,
+    // Whoever goes to another tab isn't taken to the play page any more.
+    onHide: stopEntering,
     stop() {
       active = false
       stopEntering()

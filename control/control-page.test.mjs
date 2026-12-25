@@ -12328,6 +12328,29 @@ test('Join asks once more when the games are busy, says why not, and leaves noth
   assert.equal(f.said(), 'The games service isn’t answering. Try again in a moment.')
 })
 
+test('whoever goes to another tab while Join is on its way stays there and hears nothing of it', async () => {
+  for (const answer of [{ pass: 'y'.repeat(32) }, { status: 409, error: 'stage-changed' }, null]) {
+    const went = []
+    const slow = Promise.withResolvers()
+    const f = await openGames({
+      role: 'member', rights: [],
+      on: path => path === '/api/games/room' ? {
+        passes: true, room: { id: 'r1', status: 'lobby', game: 'canoe', title: 'Canoe Race' }, seat: null, configured: true, available: true, guestUrl: 'https://games.example.test:8756/'
+      } : path === '/api/games/pass' ? slow.promise : undefined
+    })
+    f.screen.location.assign = address => went.push(address)
+    await f.tap(f.get('games-join'))
+    assert.equal(f.get('games-join').textContent, 'Getting you in…')
+    await f.screen.tab('/')
+    if (answer) slow.resolve(answer)
+    await settle()
+    await f.screen.pass(20_000)
+    assert.deepEqual([went, f.said()], [[], ''], JSON.stringify(answer))
+    await f.screen.tab('/games')
+    assert.equal(f.get('games-join').textContent, 'Join the game')
+  }
+})
+
 test('Games closes with its question when “Start games” is turned off, and opens by itself when it is on again', async () => {
   const f = await openGames({ role: 'member', on: path => path === '/api/games' && !f?.rights.length ? { status: 403, error: 'access-denied', access: 'member' }
     : path === '/api/games/room' ? { configured: true, available: true, room: null, guestUrl: null, passes: true, seat: null } : undefined })

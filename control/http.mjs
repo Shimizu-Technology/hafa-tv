@@ -1042,7 +1042,7 @@ export function controlHTTP({
     })
     pending.set(socket, (pending.get(socket) ?? 0) + 1)
     const cleanup = []
-    let budget, replyAt
+    let budget, replyAt, signedIn
     let number = null
     async function dispose(job) {
       try { await job() } catch { report('controlRequestCleanupFailed') }
@@ -1053,6 +1053,7 @@ export function controlHTTP({
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
       const { route, session, id, query, identity: sender } = gate(req, response)
+      if (!route.public) signedIn = session.hash
       budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
@@ -1198,6 +1199,10 @@ export function controlHTTP({
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
       const status = known ? error.status : 500
+      // What this device may do can have changed since the request came in, and that may be why it is refused.
+      if (status === 403 && signedIn) {
+        try { showAccess(response, store.identity(signedIn)) } catch { response.removeHeader('Hafa-Access') }
+      }
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       response.writeHead(status, { 'Content-Type': json })
       response.end(errorBody(error),

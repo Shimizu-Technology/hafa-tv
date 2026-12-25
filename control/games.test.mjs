@@ -772,6 +772,7 @@ test('a pass is never kept for a repeat, and whoever loses “Start games” mea
       before = { [at]: () => right(false) }
       const refused = await ask(guest, digit.repeat(31) + asked)
       assert.deepEqual([refused.status, refused.data], [403, { error: 'access-denied' }], `${guest} ${at}`)
+      assert.equal(refused.headers['hafa-access'], 'member', 'what this device may do now')
       assert.equal(passes.length, had + asked)
       await right(true)
     }
