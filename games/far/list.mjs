@@ -179,7 +179,7 @@ export const GAMES = Object.freeze({
   splash: {
     tv: {
       step: text, crabs: list({ id: player, slot: number, name: RIVAL }), round: number, double: flag, shares: list(number), points: byPlayer(number),
-      against: list(number), pill: text,
+      against: list(number), solo: player, pill: text,
     },
     phone: { step: text, slot: number, double: flag, share: number, points: number, first: flag, best: number, pill: text },
     replies: {},
@@ -189,7 +189,7 @@ export const GAMES = Object.freeze({
 
   coconut: {
     tv: {
-      step: text, half: number, together: flag, baskets: list({ id: player, slot: number, name: RIVAL }), alone: flag, against: list(number),
+      step: text, half: number, together: flag, baskets: list({ id: player, slot: number, name: RIVAL }), alone: flag, against: list(number), solo: player,
       wave: number, last: flag, fall: number, caught: list(number), had: list(number), before: number, load: number, goal: number, stars: number,
       titles: list({ id: player, title: text, note: text, slot: number }), points: byPlayer(number), pill: text,
     },
