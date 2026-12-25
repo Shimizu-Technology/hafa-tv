@@ -15568,6 +15568,6 @@ test('the words of the tabs keep room beside each other, however large the lette
   const css = pageStyle('base')
   assert.match(css, /\.tab-links a \{ font-size: min\(var\(--small\), 5\.6vw\); \}/)
   assert.match(css, /\.tab-links \.count \{[^}]*left: min\(calc\(50% \+ 6px\), calc\(100% - 2\.4em\)\)/)
-  assert.match(pageStyle('home'), /\.live-main \.live-words \{ flex-wrap: wrap; \}/, 'and the buttons of the live card go under words they’d squeeze')
+  assert.match(pageStyle('home'), /\n\.live-main \.live-words \{ flex-wrap: wrap; \}\n\.live-main \.live-lines \{ flex-basis: 5\.5rem; \}/, 'and the buttons of the live card go under words they’d squeeze')
   assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
 })
