@@ -2458,7 +2458,7 @@ export function reviewScreen({
 
   // What stays wrong, in one line.
   function trouble() {
-    if (view.loaded && view.offline) return navigator.onLine === false ? 'This device isn’t connected. Check its Wi-Fi.' : 'Can’t reach Hafa TV. Trying again…'
+    if (view.loaded && view.offline) return navigator.onLine === false ? 'No connection. Check the Wi-Fi.' : 'Can’t reach Hafa TV. Trying again…'
     return [REVIEW_IMMICH_TROUBLE[view.data?.immich], REVIEW_PAUSED_TROUBLE[view.data?.paused]].filter(Boolean).join(' ')
   }
 
