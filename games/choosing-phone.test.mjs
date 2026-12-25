@@ -60,7 +60,7 @@ async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {
     }
     await page.run(WATCH)
     await page.run(`document.querySelectorAll('.avatar-tile')[${place}].click()`)
-    await page.until(onScreen('lobby'))
+    await page.until(`${onScreen('lobby')} && !${says('One moment…')}`)
     return page
   }
   const crown = await join(0)
@@ -322,6 +322,81 @@ test('the how-to waits for a phone that is locked, and goes on by itself', { tim
   assert.equal(room().game.stage, 'how-to')
   server.hub.dispatch({ type: 'connect', tokenHash, connectionId })
   await crown.until(onScreen('panel'))
+})
+
+test('a phone that comes back says “One moment…” until the server has spoken, and keeps no tap', { timeout: 90_000 }, async t => {
+  for (const onResults of [false, true]) {
+    const table = await openTable(t)
+    if (!table) return
+    const { crown, tap, sent, choose, toGame, endGame, room } = table
+    const button = onResults ? REPLAY : START
+    await choose('canoe')
+    if (onResults) {
+      await tap(crown, START)
+      await toGame()
+      await crown.until(onScreen('panel'))
+      endGame()
+      await crown.until(`${onScreen('results')} && !${REPLAY}.disabled`)
+    }
+    const before = (await crown.run('sent')).length
+    const status = room().status
+    const usual = await crown.run(`${button}.textContent`)
+    // Its line to the TV is gone while it still shows the page, as after a while in a pocket.
+    await crown.block(['*/api/stream'])
+    assert.deepEqual(await crown.run(`document.dispatchEvent(new Event('visibilitychange')); [${button}.textContent, ${button}.disabled]`),
+      ['One moment…', true], 'at once')
+    await tap(crown, button)
+    if (!onResults) {
+      await tap(crown, tile('splash'))
+      assert.equal(await crown.run(`document.querySelector('.start-status').textContent`), 'One moment…')
+    }
+    await crown.run('new Promise(done => setTimeout(done, 400))')
+    await crown.block([])
+    await crown.until(`${button}.textContent === ${JSON.stringify(usual)} && !${button}.disabled`)
+    await crown.run('new Promise(done => setTimeout(done, 400))')
+    assert.deepEqual([(await crown.run('sent')).length, room().status], [before, status], 'nothing was kept')
+    assert.deepEqual(await crown.run(`[${says('One moment…')}, ${says('Could not')}]`), [false, false])
+    await tap(crown, button)
+    await crown.until(onScreen(onResults ? 'panel' : 'how-to')) // It knows the game the second time.
+    assert.equal((await sent(crown, 'start-game')).length, onResults ? 2 : 1)
+  }
+})
+
+test('a tap still in the queue is forgotten when the phone is locked or its room closes, also in the next room', { timeout: 90_000 }, async t => {
+  for (const how of ['locked', 'back', 'another room']) {
+    const table = await openTable(t)
+    if (!table) return
+    const { server, room, crown, tap, sent, choose } = table
+    await choose('match')
+    await tap(crown, disclosure('Change settings'))
+    await crown.run('held = []')
+    await tap(crown, setting('5'))
+    await tap(crown, START) // Waits for the setting's answer.
+    assert.equal(await crown.run(`${START}.textContent`), 'Starting…')
+    if (how === 'another room') {
+      server.closeRoom()
+      await crown.until(onScreen('closed'))
+      server.restartRoom()
+      await crown.run(`location.hash = '#${server.getCode()}'`)
+      await crown.until(onScreen('avatar-pick'))
+      await crown.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+      await crown.until(onScreen('lobby'))
+      for (const name of ['Bot 1', 'Bot 2']) server.addBotPlayer({ name })
+      await crown.until(`!${START}.disabled`)
+      assert.equal(room().stageNumber, 1, 'the same number as in the room before')
+    } else {
+      await crown.run(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.locked })
+        window.locked = true; document.dispatchEvent(new Event('visibilitychange'))`)
+      if (how === 'back') {
+        await crown.run(`window.locked = false; document.dispatchEvent(new Event('visibilitychange'))`)
+        await crown.until(`!${says('One moment…')}`)
+      }
+    }
+    await crown.run('letGo()')
+    await crown.until(`!${START}.disabled && ${START}.textContent.startsWith('Play ')`)
+    await crown.run('new Promise(done => setTimeout(done, 300))')
+    assert.deepEqual([await sent(crown, 'start-game'), room().status], [[], 'lobby'], how)
+  }
 })
 
 test('Start stays in view with twelve games on every size, nothing sticks out, and large text is large everywhere', { timeout: 90_000 }, async t => {
@@ -588,7 +663,7 @@ test('a light-mode phone stays dark on every page, keeps >= 4.5 contrast on join
   await crown.until(onScreen('avatar-pick'))
   await auditDarkAndContrast(crown, 'join (avatar-pick)')
   await crown.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-  await crown.until(onScreen('lobby'))
+  await crown.until(`${onScreen('lobby')} && !${says('One moment…')}`)
 
   // Join a second light-mode phone (guest) + 1 bot so all games/results can run
   const guest = await openLightPhone(`${server.guestUrl}/#${server.getCode()}`)
@@ -602,7 +677,7 @@ test('a light-mode phone stays dark on every page, keeps >= 4.5 contrast on join
   await crown.until(isChosen('splash'))
   await crown.run(`${DOCK_SETTINGS}.click()`)
   await crown.until(`!document.querySelector('.disclosure-panel').hidden`)
-  await crown.run(`${disclosure('Add a name')}.click()`)
+  await crown.run(`${disclosure('Your name and animal')}.click()`)
   await crown.until(`document.querySelector('.name-input')?.offsetParent`)
   await auditDarkAndContrast(crown, 'lobby (crown)')
   await auditDarkAndContrast(guest, 'lobby (guest)')

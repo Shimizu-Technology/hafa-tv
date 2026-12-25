@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import { isAbsolute } from 'node:path'
 import { ControlError } from './devices.mjs'
@@ -19,6 +20,7 @@ export const MAX_CONNECTIONS = 4
 export const STATE_MAX_AGE_MS = 5_000
 export const STATE_POLL_MS = 1_000
 export const COMMAND_TIMEOUT_MS = 2_000
+export const PASSES_RETRY_MS = 60_000 // how often an older game server is asked whether it gives passes by now
 
 const WATCH_TTL_MS = 6_000
 const MAX_GAMES = 32
@@ -30,6 +32,8 @@ const WORD = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/ // a game, a setting or one of i
 const ROOM_ID = /^[a-zA-Z0-9_-]{1,64}$/
 const PLAYER_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/
 const AVATAR_ID = /^avatar-(?:0[1-9]|1[0-2])$/
+const HOLDER = /^[0-9a-f]{32}$/
+const PASS = /^[A-Za-z0-9_-]{22,64}$/
 const REFUSAL = /^[a-z][a-z-]{0,31}$/
 // Control letters, line breaks and marks that turn the text around them.
 const HIDDEN_LETTERS = /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
@@ -145,6 +149,23 @@ export function parseGameRefusal(value) {
   return { error: GAME_REFUSALS.includes(value.error) ? value.error : 'not-now' }
 }
 
+// Which seats the phones with a pass have. Asked apart from the state, and an older game server doesn't know it.
+export function parseSeats(value) {
+  must(hasExactKeys(value, ['room', 'seats']) && (value.room === null || matches(value.room, ROOM_ID)), 'seats')
+  must(value.seats && typeof value.seats === 'object' && !Array.isArray(value.seats), 'seats')
+  const seats = Object.entries(value.seats)
+  must(seats.length <= MAX_PLAYERS && seats.every(([holder, id]) => matches(holder, HOLDER) && matches(id, PLAYER_ID)), 'seats')
+  return { room: value.room, of: new Map(seats) }
+}
+
+function parsePass(value) {
+  must(hasExactKeys(value, ['pass']) && matches(value.pass, PASS), 'pass')
+  return { pass: value.pass }
+}
+
+// What the game server hears instead of who it is.
+const holderOf = deviceId => createHash('sha256').update('hafa-games ' + deviceId).digest('hex').slice(0, 32)
+
 export function buildGuestUrl(gamesHost) {
   if (typeof gamesHost !== 'string' || !HOST_NAME.test(gamesHost)) return null
   try {
@@ -162,7 +183,8 @@ const fields = {
   value: value => matches(value, WORD),
   room: value => matches(value, ROOM_ID),
   playerId: value => matches(value, PLAYER_ID),
-  stage: isWholeNonNeg
+  stage: isWholeNonNeg,
+  guest: value => typeof value === 'boolean'
 }
 const commands = {
   choose: ['game'],
@@ -170,7 +192,8 @@ const commands = {
   start: ['game', 'room', 'stage'],
   skip: ['room', 'stage'],
   remove: ['room', 'playerId'],
-  end: ['room']
+  end: ['room'],
+  pass: ['room', 'guest'] // guest: for whoever scans it, not for this phone
 }
 
 export function createGamesClient(config = {}, {
@@ -217,7 +240,7 @@ export function createGamesClient(config = {}, {
   }
 
   // Plain HTTP/1.1, one request on each connection.
-  function callSocket(method, path, payload, { signal, recheck, lane = 'action' } = {}) {
+  function callSocket(method, path, payload, { signal, recheck, lane = 'action', parse = parseGameState } = {}) {
     const body = payload === undefined ? '' : JSON.stringify(payload)
     if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
       return Promise.reject(new ControlError(400, 'invalid-request'))
@@ -238,6 +261,11 @@ export function createGamesClient(config = {}, {
         })
         req.on('response', res => {
           const { statusCode: status, headers } = res
+          if (status === 400) {
+            res.resume()
+            finish(Object.assign(unavailable(), { unknown: true })) // An older game server doesn't know this request.
+            return
+          }
           if ((status !== 200 && status !== 409) || !JSON_CONTENT_TYPE.test(headers['content-type'] ?? '') ||
               Number(headers['content-length'] ?? 0) > MAX_RESPONSE_BYTES) {
             res.resume()
@@ -256,7 +284,7 @@ export function createGamesClient(config = {}, {
               must(res.complete, 'reply')
               const reply = JSON.parse(decoder.decode(Buffer.concat(chunks)))
               if (status === 409) finish(new ControlError(409, parseGameRefusal(reply).error))
-              else finish(null, parseGameState(reply))
+              else finish(null, parse(reply))
             } catch (error) {
               finish(error instanceof ControlError ? error : unavailable())
             }
@@ -269,11 +297,31 @@ export function createGamesClient(config = {}, {
     })
   }
 
+  let passes = false // whether the game server lets a phone in without the letters
+  let askPassesAt = -Infinity
+  const nobody = { room: null, of: new Map() }
+
+  async function readSeats(before) {
+    if (!passes && clock() < askPassesAt) return nobody
+    try {
+      const seats = await callSocket('GET', '/seats', undefined, { lane: 'state', parse: parseSeats })
+      passes = true
+      return seats
+    } catch (error) {
+      if (!error.unknown) return before
+      passes = false
+      askPassesAt = clock() + PASSES_RETRY_MS
+      return nobody
+    }
+  }
+
+  let seats = nobody
   const shared = sharedState({
     async read() {
       try {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
+        if (state.room || !passes) seats = await readSeats(seats)
         return state
       } catch (error) {
         outdated = error.message === 'games-outdated'
@@ -309,9 +357,19 @@ export function createGamesClient(config = {}, {
         throw error
       }
     },
-    async readState(options) {
+    // A secret for one phone to join with. It's for this answer only, and nothing keeps or writes it down.
+    // `runs`: this device may run games, so it's the phone that chooses.
+    pass({ room, guest, runs }, deviceId, home, options) {
+      return callSocket('POST', '/pass', { room, holder: guest ? null : holderOf(deviceId), home, runs: runs && !guest }, { ...options, parse: parsePass })
+    },
+    // `seat` is the player this device's phone is in the room, and `passes` whether it can go in without the letters.
+    async readState(options, deviceId) {
       const latest = configured && !closed ? await shared.latest(options) : null
-      if (latest) return { configured, available: true, stateAge: latest.age, state: latest.state, guestUrl }
+      if (latest) {
+        const { state } = latest
+        const seat = passes && state.room && seats.room === state.room.id ? seats.of.get(holderOf(deviceId)) ?? null : null
+        return { configured, available: true, stateAge: latest.age, state, guestUrl, passes, seat }
+      }
       return { configured, available: false, outdated: configured && outdated, state: null, guestUrl }
     },
     async close() {

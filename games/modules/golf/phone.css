@@ -100,6 +100,7 @@
   .game-golf .golf-pad {
     flex-basis: 180px;
     min-height: 180px;
+    margin-bottom: 18px; /* The page leaves less at the edge here. */
   }
 
   .game-golf .golf-hole {

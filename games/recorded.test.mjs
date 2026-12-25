@@ -8,24 +8,53 @@ import { join } from 'node:path'
 import { GAMES_PER_KIND, RECORDED_DIR, SAMPLE_SEEDS, digest, recordGame } from './record-games.mjs'
 
 // Nothing drawn, no points: in these a turn ended after right guesses at a blank canvas, or (200) paid
-// a drawer who had gone away before drawing anything.
+// a drawer who had gone away before drawing anything. In the match games and the others the crown goes back to
+// whoever had it when their phone comes back.
 const CHANGED_ON_PURPOSE = {
-  match: {},
+  match: {
+    28: '5d5be85517c94ee4',
+    82: '78f21b46e44bd200',
+    98: '69af81151bd68738',
+    110: 'dd3e4d60043ea946',
+    123: '69cfaefead7eedcd',
+    172: '3f829f98d2baf6c9',
+    176: '620aa397717c1aa9',
+    177: '158d73e2a6863a33',
+    199: '982d592c435309de',
+  },
   draw: {
-    15: '2eba59053ba760b9',
+    1: '3883a8b0680d1b58',
+    9: '4e672f9602171365',
+    15: '93dacd61c51be9ea',
+    18: '983d5e72e009531f',
+    33: 'ff3e8d0f25900106',
+    38: 'b57a798d3daec535',
+    45: '484b0dac3d0af2f4',
     54: '8888058951d2b9a5',
+    57: 'eb5eab4071e14cde',
     63: '6fdd4031ae27990e',
     66: '03be340b134d0e62',
     69: 'c0f9af99c2457ba5',
     71: 'c97491343659a5eb',
     79: '9f76991d8da0ce1c',
-    100: '8d0f67d52cf3bd7f',
+    100: '0742f4c0bf020220',
     104: '5bb5b8151adc13a8',
     113: 'b8747d5331a55958',
+    115: '970601d5891f7dea',
+    120: '2185d3c993f91d1f',
     138: '6c5a3aa7ddcffdaa',
-    157: 'ae7b733e981c0051',
+    154: 'ff0abcb22234b013',
+    155: 'bc9c6f3127817bfe',
+    157: '93cf78ca5dfa6701',
+    161: '084e3e7a8022f8fe',
+    162: 'e0f984d9c697e1b7',
     172: '3655df3b78526ef6',
+    173: '383cfb70d339d2a6',
     177: '784632674905acc5',
+    184: 'e6d8b31f4fa8fece',
+    187: '2666ad5d05fa4bb6',
+    195: '923118aa69150441',
+    196: '52473e617774839d',
     200: '5d75130a92ad1d23',
   },
 }

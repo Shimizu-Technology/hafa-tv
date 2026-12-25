@@ -84,7 +84,7 @@ test('room joining: two taps on one avatar, 9th player sees full, lost join repl
   assert.equal(Object.hasOwn(unjoinedView, 'code'), false)
 })
 
-test('host handover: immediate on leave, after 30 s away (never moves back), return before 30 s keeps host, nobody connected -> next return gets it', () => {
+test('host handover: immediate on leave, after 30 s away until they are back, return before 30 s keeps host, nobody connected -> next return gets it', () => {
   const room = makeRoom(2)
   const code = room.getState().code
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
@@ -99,16 +99,13 @@ test('host handover: immediate on leave, after 30 s away (never moves back), ret
   room.dispatch({ type: 'connect', tokenHash: 't1' }, 1000 + HOST_HANDOVER_MS - 1)
   assert.equal(room.getState().hostId, 'p1')
 
-  // Host locks phone for 30 s -> moves to longest-joined connected player (p2) and NEVER moves back!
+  // Host locks phone for 30 s -> moves to longest-joined connected player (p2), and back when they return.
   room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 50_000)
   room.tick(50_000 + HOST_HANDOVER_MS)
   assert.equal(room.getState().hostId, 'p2')
   room.dispatch({ type: 'connect', tokenHash: 't1' }, 90_000)
-  assert.equal(room.getState().hostId, 'p2')
-
-  // Host p2 leaves -> moves immediately to longest-joined connected player (p1, joined before p3!)
-  room.dispatch({ type: 'leave', tokenHash: 't2' }, 91_000)
   assert.equal(room.getState().hostId, 'p1')
+  room.dispatch({ type: 'leave', tokenHash: 't2' }, 91_000)
 
   // Everyone's Wi-Fi blinks: the first phone back doesn't take the crown from a host gone 3 s.
   room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 92_000)
@@ -124,6 +121,78 @@ test('host handover: immediate on leave, after 30 s away (never moves back), ret
   room.tick(130_000 + HOST_HANDOVER_MS)
   room.dispatch({ type: 'connect', tokenHash: 't1' }, 165_000)
   assert.equal(room.getState().hostId, 'p1')
+})
+
+test('the crown goes back in the order it was lent, and not to somebody who left', () => {
+  const room = makeRoom(4)
+  const { code } = room.getState()
+  const host = () => room.getState().hostId
+  for (const n of [1, 2, 3]) room.dispatch({ type: 'join', code, tokenHash: 't' + n, avatar: 'avatar-0' + n }, n)
+  const away = (n, at) => { room.dispatch({ type: 'disconnect', tokenHash: 't' + n }, at); room.tick(at + 40_000) }
+  away(1, 1_000)
+  away(2, 50_000)
+  assert.equal(host(), 'p3')
+  room.dispatch({ type: 'connect', tokenHash: 't2' }, 100_000)
+  assert.equal(host(), 'p2', 'the second one had it from the first')
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 101_000)
+  assert.equal(host(), 'p1')
+  assert.deepEqual(room.getState().lent, [])
+
+  // Whoever leaves for good doesn't get it back by joining again.
+  away(1, 110_000)
+  assert.equal(host(), 'p2')
+  room.dispatch({ type: 'leave', tokenHash: 't1' }, 151_000)
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 152_000)
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 152_100)
+  assert.equal(host(), 'p2')
+})
+
+test('a family phone that may run games chooses, also when a guest was first, and takes no crown out of another one’s game', () => {
+  const room = makeRoom(5)
+  const { code } = room.getState()
+  const host = () => room.getState().hostId
+  const come = (n, at) => room.dispatch({ type: 'join', code, tokenHash: 't' + n, avatar: 'avatar-0' + n }, at)
+  come(1, 1)
+  come(2, 2)
+  assert.equal(host(), 'p1')
+  assert.equal(room.dispatch({ type: 'run-games', tokenHash: 't2' }, 3).reply.isHost, true)
+  assert.equal(host(), 'p2')
+
+  // Locked for 40 seconds with others in: the choosing goes on, and comes back.
+  room.dispatch({ type: 'disconnect', tokenHash: 't2' }, 1_000)
+  room.tick(41_000)
+  assert.equal(host(), 'p1')
+  room.dispatch({ type: 'connect', tokenHash: 't2' }, 41_100)
+  assert.equal(host(), 'p2')
+
+  come(3, 42_000)
+  const { stageNumber } = room.getState()
+  assert.equal(room.dispatch({ type: 'start-game', tokenHash: 't2', game: 'match', stage: stageNumber }, 43_000).ok, true)
+  assert.equal(room.dispatch({ type: 'run-games', tokenHash: 't3' }, 44_000).reply.isHost, false)
+  assert.equal(host(), 'p2', 'in the middle of a game it stays')
+  // While that one is away, another family phone goes before a guest who came earlier.
+  room.dispatch({ type: 'disconnect', tokenHash: 't2' }, 45_000)
+  room.tick(45_000 + HOST_HANDOVER_MS)
+  assert.equal(host(), 'p3')
+})
+
+test('an animal can be changed between games, never to somebody else’s, and a known game skips the how-to', () => {
+  const room = createRoom({ now: 0, random: mulberry32(6), packs: [makeKidsPack(), makeWordsPack()], howToMs: 15_000 })
+  const { code } = room.getState()
+  for (const n of [1, 2]) room.dispatch({ type: 'join', code, tokenHash: 't' + n, avatar: 'avatar-0' + n, little: n === 2 }, n)
+  const change = (tokenHash, avatar, at = 10) => room.dispatch({ type: 'set-avatar', tokenHash, avatar }, at)
+  assert.equal(change('t1', 'avatar-02').code, 'avatar-taken')
+  assert.equal(change('t1', 'avatar-99').code, 'invalid-avatar')
+  assert.equal(change('t9', 'avatar-05').code, 'unknown-player')
+  assert.equal(change('t1', 'avatar-05').ok, true)
+  const view = room.view({ role: 'player', tokenHash: 't2' }, 10)
+  assert.deepEqual(view.takenAvatars, ['avatar-05', 'avatar-02'])
+  assert.equal(view.you.little, true)
+
+  const start = known => room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', stage: room.getState().stageNumber, ...known }, 20)
+  assert.equal(start({ known: true }).ok, true)
+  assert.notEqual(room.getState().game.stage, 'how-to')
+  assert.equal(change('t1', 'avatar-06', 20).code, 'not-now')
 })
 
 test('second tab takeover emits tab-replaced and ignores old tab disconnect', () => {

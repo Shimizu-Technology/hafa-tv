@@ -648,7 +648,7 @@ test('the real phone page: everybody sets their own thumb before a live game and
   await page.until(`!document.querySelector('.thumb-card')`)
   assert.equal(await page.run(`document.querySelector('.thumb-open').textContent`), 'Your thumb: Calm')
   assert.deepEqual(await page.run('sent.filter(one => !one.startsWith("/api/here"))'), [])
-  assert.deepEqual(await page.run('Object.entries(localStorage)'), [['hafa-thumb-steer', 'Calm']])
+  assert.deepEqual(await page.run('localStorage.getItem("hafa-thumb-steer")'), 'Calm')
 
   // The same phone in the round, after its page was loaded again.
   assert.ok(server.hub.dispatch({ type: 'operator-continue', game: 'dots' }).ok)
