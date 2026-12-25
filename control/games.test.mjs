@@ -725,6 +725,8 @@ test('everybody who is signed in gets a way into the room that is open, at home 
   }
   assert.equal((await ask({ room, guest: false }, owner, { Origin: 'https://evil.test' }))[0], 403)
 
+  assert.deepEqual(passes.map(({ runs }) => runs), [true, true, false, false, false], 'who may run games chooses')
+
   // It knows this phone again.
   srv.games.seats = { [holders[2]]: 'p1' }
   assert.equal((await look(other)).seat, 'p1')

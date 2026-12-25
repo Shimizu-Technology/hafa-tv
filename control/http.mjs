@@ -457,9 +457,10 @@ export const controlRoutes = new Map(Object.entries({
   '/api/games/pass': {
     ...write('member', ({ data, identity, place, store }) => {
       const prepared = store.prepareGamesPass(data)
-      if (prepared.guest && !can(identity, 'games')) throw new ControlError(403, 'access-denied')
+      const runs = can(identity, 'games')
+      if (prepared.guest && !runs) throw new ControlError(403, 'access-denied')
       if (place !== 'home') throw new ControlError(409, 'home-only')
-      return prepared
+      return { ...prepared, runs }
     }),
     act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
   },

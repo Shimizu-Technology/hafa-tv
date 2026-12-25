@@ -4,7 +4,8 @@
 //
 // `holder` is what the control server calls that phone: a word that says nothing here, and is only good for asking
 // later which seat the phone has. A pass without one is for a guest, whoever scans it. `home` is the address of the
-// control page, for the way back. It comes from that server's own settings.
+// control page, for the way back. It comes from that server's own settings. `runs` says that this phone may run games,
+// so it's the one that chooses.
 
 import { createHash, randomBytes } from 'node:crypto'
 
@@ -27,7 +28,7 @@ export function isHomeAddress(value) {
 }
 
 export function createPasses({ now, newPass = () => randomBytes(24).toString('base64url') }) {
-  let open = new Map() // what a pass digests to -> { room, holder, home, until }
+  let open = new Map() // what a pass digests to -> { room, holder, home, runs, until }
   let seats = { room: null, of: new Map() } // holder -> the cookie's digest that took a seat with its pass
 
   function tidy() {
@@ -36,13 +37,13 @@ export function createPasses({ now, newPass = () => randomBytes(24).toString('ba
   }
 
   return {
-    give(room, holder, home) {
+    give(room, holder, home, runs = false) {
       tidy()
       // One phone needs one pass. A guest's code may still be in somebody's camera, so those stay.
       if (holder) for (const [key, pass] of open) if (pass.holder === holder) open.delete(key)
       while (open.size >= MAX_PASSES) open.delete(open.keys().next().value)
       const pass = newPass()
-      open.set(digest(pass), { room, holder, home, until: now() + PASS_MS })
+      open.set(digest(pass), { room, holder, home, runs, until: now() + PASS_MS })
       return pass
     },
     // What it's for, without using it up. Null for one that's unknown, used, too old or for an earlier room.

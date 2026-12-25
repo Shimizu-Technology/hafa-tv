@@ -10897,7 +10897,7 @@ function gamesPage({ role = 'owner', rights = ['games'], place, configured = tru
     games, tv, rights, down: false,
     get screen() { return screen },
     calls: path => screen.calls.filter(call => call.path === path),
-    writes: () => screen.calls.filter(call => call.path.startsWith('/api/games/') && !call.path.startsWith('/api/games/tv')).map(({ path, data }) => [path.slice(11), data]),
+    writes: () => screen.calls.filter(call => call.data !== undefined && call.path.startsWith('/api/games/') && !call.path.startsWith('/api/games/tv')).map(({ path, data }) => [path.slice(11), data]),
     get: key => screen.buttonByKey(key),
     inDialog: key => screen.dialog.querySelectorAll('[data-control]').find(item => item.dataset.control === key),
     text: () => shown(screen.main),
@@ -11142,7 +11142,7 @@ test('when two writes overlap, the answer to the older one never replaces the ne
   await f.tap(f.get('games-choose:draw'))
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
-  const ended = () => f.get('games-start').textContent === 'Play' && !/End game|Players/.test(f.text())
+  const ended = () => f.get('games-start').textContent === 'Play' && !/Back to photos|Players/.test(f.text())
   assert.ok(ended())
   slow.resolve({ ...old, chosen: 'draw' })
   await settle()
@@ -11420,7 +11420,7 @@ test('a button must hold still for 600 ms before it can be pressed, and a pinned
   const f = await openGames({ on: path => path === '/api/games/start' ? { status: 409, error: 'not-now' } : undefined })
   await inRoom(f, 2) // Start on the TV became Start game
   const start = f.get('games-start')
-  assert.equal(start.textContent, 'Start game')
+  assert.equal(start.textContent, 'Play')
   f.screen.advance(599)
   press(start)
   await settle()
@@ -11441,7 +11441,7 @@ test('a button must hold still for 600 ms before it can be pressed, and a pinned
   f.screen.scroll(900)
   f.screen.event('scroll')
   f.screen.advance(600)
-  assert.equal(start.textContent, 'Start game')
+  assert.equal(start.textContent, 'Play')
   press(start)
   await settle()
   assert.equal(f.writes().length, 2)
@@ -11496,7 +11496,7 @@ test('End and Remove work however long the question is read while the game moves
   await f.screen.pass(9_000)
   await f.tap(f.inDialog('games-end-game-confirm'))
   assert.equal(f.games.room, null)
-  assert.equal(f.said(), 'Game ended.')
+  assert.equal(f.said(), 'The TV goes back to the photos.')
   assert.equal(f.screen.dialog.open, false)
   assert.deepEqual(f.writes(), [['remove', { room: room.id, playerId: 'p3' }], ['end', { room: room.id }]])
 })
@@ -11550,7 +11550,7 @@ test('"Skipped." does not stay for the next game', async () => {
 
 test('while Remove or End is on its way nothing on the question can be tapped, and it is sent once', async () => {
   for (const [ask, key, sending, command] of [
-    ['games-remove:p2', 'games-remove-player', 'Removing…', 'remove'], ['games-end', 'games-end-game', 'Ending…', 'end']
+    ['games-remove:p2', 'games-remove-player', 'Removing…', 'remove'], ['games-end', 'games-end-game', 'Closing…', 'end']
   ]) {
     for (const refused of [false, true]) {
       const slow = Promise.withResolvers()
@@ -11574,7 +11574,7 @@ test('while Remove or End is on its way nothing on the question can be tapped, a
       slow.resolve(refused ? { status: 409, error: 'unknown-player' } : f.games.state())
       await settle()
       assert.equal(f.screen.dialog.open, false)
-      assert.equal(f.said(), refused ? 'That player already left.' : command === 'end' ? 'Game ended.' : 'Guest 2 removed.')
+      assert.equal(f.said(), refused ? 'That player already left.' : command === 'end' ? 'The TV goes back to the photos.' : 'Guest 2 removed.')
       await f.tap(f.get(ask))
       assert.equal(f.screen.dialog.open, true)
       f.screen.dialog.fire('cancel')
@@ -11988,7 +11988,7 @@ test('with passes, whoever reads the page counts as a player and nobody hears th
   assert.match(shown(f.get('games-choose:sumo')), /Needs 2 players/)
   assert.match(shown(f.get('games-choose:canoe')), /1–8 players/)
   await f.tap(f.get('games-choose:fake'))
-  assert.match(f.text(), /2 more people needed: they scan the code on the TV\./)
+  assert.match(f.text(), /2 more people needed: they point their camera at the TV\./)
   assert.equal(f.get('games-start').getAttribute('aria-disabled'), null)
   Object.assign(room, { status: 'playing', game: 'canoe' })
   await f.screen.pass(1_000)
@@ -12026,7 +12026,7 @@ test('the turn names only someone who is there, and nothing jumps between turns'
   room.canSkip = true
   await f.screen.pass(1_000)
   assert.doesNotMatch(f.text(), /Next turn/)
-  assert.equal(f.get('games-skip').textContent, 'Skip this one')
+  assert.equal(f.get('games-skip').textContent, 'Skip')
 })
 
 test('names are plain text in their own direction everywhere, and an empty one is the animal', async () => {
@@ -12088,7 +12088,7 @@ test('results keep the order they come in, and Play again only for the same game
   const f = await openGames({ role: 'member' })
   const room = await inRoom(f, 0)
   assert.match(f.text(), /Scan the code on the TV to join\./)
-  assert.equal(f.get('games-start').textContent, 'Start game')
+  assert.equal(f.get('games-start').textContent, 'Play')
   assert.match(f.text(), /Somebody needs to join first\./)
   room.players = [player(2, { score: 250, place: 1 }), player(1, { score: 100, place: 2 }), player(3, { score: 1, connected: false })]
   Object.assign(room, { status: 'results', game: 'match', stage: 9 })
@@ -12098,7 +12098,7 @@ test('results keep the order they come in, and Play again only for the same game
   assert.match(f.text(), /1 pt\b/)
   assert.equal(f.get('games-start').textContent, 'Play again')
   await f.tap(f.get('games-choose:draw'))
-  assert.equal(f.get('games-start').textContent, 'Start game')
+  assert.equal(f.get('games-start').textContent, 'Play')
   await f.tap(f.get('games-start'))
   assert.deepEqual(f.writes().at(-1), ['start', { game: 'draw', room: room.id, stage: 9 }])
   assert.equal(room.status, 'playing')
@@ -12207,16 +12207,46 @@ test('the away page says where phones join, beside the same link, and the home p
   }
 })
 
-test('without “Start games” there is no link to Games and its page says who can turn it on', async () => {
-  const f = await openGames({ role: 'member', rights: ['photos', 'uploads', 'tv'] })
-  assert.deepEqual(links(f), ['/', '/photos', '/tv'])
-  assert.match(f.text(), /An owner can turn on “Start games” for you under People/)
-  await f.screen.pass(1_000)
-  assert.equal(f.screen.calls.some(call => call.path.startsWith('/api/games')), false)
+test('without “Start games” Games is only the way into a room that is open', async () => {
+  const went = []
+  const answer = { passes: true, room: null, seat: null, configured: true, available: true, guestUrl: 'https://games.example.test:8756/' }
+  let gate
+  const f = await openGames({
+    role: 'member', rights: ['photos', 'uploads', 'tv'],
+    on: path => path === '/api/games/room' ? { ...answer } : path === '/api/games/pass' ? gate.promise : undefined
+  })
+  f.screen.location.assign = address => went.push(address)
+  const join = () => f.get('games-join')
+  assert.deepEqual(links(f), ['/', '/photos', '/tv', '/games'])
+  assert.match(f.text(), /No game is open on the TV right now\. When somebody opens one, you can join it here\./)
+  assert.equal(f.get('games-start'), undefined)
+
+  answer.room = { id: 'r1', status: 'lobby', game: 'canoe', title: 'Canoe Race' }
+  await f.screen.pass(2_000)
+  assert.match(f.text(), /Games are open on the TV Tap to join with this phone\. Join the game/)
+  gate = Promise.withResolvers()
+  await f.tap(join())
+  assert.equal(join().textContent, 'Getting you in…')
+  await f.tap(join())
+  gate.resolve({ pass: 'y'.repeat(32) })
+  await settle()
+  assert.deepEqual(f.writes(), [['pass', { room: 'r1', guest: false }]])
+  assert.deepEqual(went, ['https://games.example.test:8756/#pass=' + 'y'.repeat(32)])
+  await f.screen.pass(10_000)
+  Object.assign(answer, { seat: 'p1', room: { ...answer.room, status: 'playing' } })
+  await f.screen.pass(2_000)
+  assert.match(f.text(), /Canoe Race You’re in\. Back to the game/)
+
+  // Nothing of running the games was asked for.
+  assert.deepEqual([...new Set(f.screen.calls.map(call => call.path).filter(path => path.startsWith('/api/games')))], ['/api/games/room', '/api/games/pass'])
+  Object.assign(answer, { passes: false, seat: null })
+  await f.screen.pass(2_000)
+  assert.match(f.text(), /You need the four letters from the TV\. +Play on this phone/)
 })
 
 test('Games closes with its question when “Start games” is turned off, and opens by itself when it is on again', async () => {
-  const f = await openGames({ role: 'member', on: path => path === '/api/games' && !f?.rights.length ? { status: 403, error: 'access-denied', access: 'member' } : undefined })
+  const f = await openGames({ role: 'member', on: path => path === '/api/games' && !f?.rights.length ? { status: 403, error: 'access-denied', access: 'member' }
+    : path === '/api/games/room' ? { configured: true, available: true, room: null, guestUrl: null, passes: true, seat: null } : undefined })
   await inRoom(f, 2, 'draw')
   await f.tap(f.get('games-end'))
   assert.equal(f.screen.dialog.open, true)
@@ -12225,11 +12255,12 @@ test('Games closes with its question when “Start games” is turned off, and o
   await f.screen.pass(1_000)
   await settle()
   assert.equal(f.screen.dialog.open, false)
-  assert.match(f.text(), /An owner can turn on “Start games” for you under People/)
+  assert.match(f.text(), /An owner can let this device open games too, under People\./)
   assert.match(f.screen.notice.textContent, /You can’t start games any more\./)
-  assert.deepEqual(links(f), ['/', '/photos'])
+  assert.deepEqual(links(f), ['/', '/photos', '/games'])
   const looks = f.calls('/api/games').length
   f.rights = ['games']
+  f.screen.setAccess('member games')
   await f.screen.pass(3_000)
   await settle()
   assert.ok(f.calls('/api/games').length > looks)

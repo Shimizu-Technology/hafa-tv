@@ -358,8 +358,9 @@ export function createGamesClient(config = {}, {
       }
     },
     // A secret for one phone to join with. It's for this answer only, and nothing keeps or writes it down.
-    pass({ room, guest }, deviceId, home, options) {
-      return callSocket('POST', '/pass', { room, holder: guest ? null : holderOf(deviceId), home }, { ...options, parse: parsePass })
+    // `runs`: this device may run games, so it's the phone that chooses.
+    pass({ room, guest, runs }, deviceId, home, options) {
+      return callSocket('POST', '/pass', { room, holder: guest ? null : holderOf(deviceId), home, runs: runs && !guest }, { ...options, parse: parsePass })
     },
     // `seat` is the player this device's phone is in the room, and `passes` whether it can go in without the letters.
     async readState(options, deviceId) {

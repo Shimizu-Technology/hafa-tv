@@ -197,9 +197,9 @@ export async function createFakeGameServer(gamesDir, { passes, ...options } = {}
     if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
     if (req.url === '/seats') return sendJson(res, 200, { room: games.room?.id ?? null, seats: games.seats ?? {} })
     if (req.url === '/pass') {
-      const { room, holder, home } = entry.body
+      const { room, holder, home, runs } = entry.body
       if (room !== games.room?.id) return sendJson(res, 409, { error: games.room ? 'stage-changed' : 'no-room' })
-      passes.push({ pass: randomBytes(24).toString('base64url'), holder, home })
+      passes.push({ pass: randomBytes(24).toString('base64url'), holder, home, runs })
       return sendJson(res, 200, { pass: passes.at(-1).pass })
     }
     const { status, body } = games.handle(req.url.slice(1), entry.body)

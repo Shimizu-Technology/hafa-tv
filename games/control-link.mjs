@@ -249,6 +249,7 @@ const PASS_ROUTE = {
     room: isText,
     holder: value => value === null || (typeof value === 'string' && HOLDER_RE.test(value)),
     home: isHomeAddress,
+    runs: value => typeof value === 'boolean',
   },
 }
 
@@ -402,7 +403,7 @@ export async function startControlLink({
     }
     hub.tick()
     if (route === PASS_ROUTE) {
-      const given = hub.givePass(body.room, body.holder, body.home)
+      const given = hub.givePass(body.room, body.holder, body.home, body.runs)
       if (given.ok) sendJson(req, res, 200, { pass: given.pass })
       else sendJson(req, res, 409, { error: mapRefusalCode(given.code) })
       return

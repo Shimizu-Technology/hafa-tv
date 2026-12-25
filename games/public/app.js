@@ -49,6 +49,7 @@
   }
 
   const RESULTS_GUARD_MS = 1500
+  const OVER_MS = 1800 // how long a family phone says that the games are over
 
   const MESSAGES = Object.freeze({
     full: 'This game is full. 8 can play.',
@@ -1361,9 +1362,9 @@
   }
   const knowsGame = id => knownGames().includes(id)
 
-  function rememberMe({ avatar, name }) {
+  function rememberMe({ avatar, name, little = false }) {
     const before = remembered('localStorage', 'hafa-me') || {}
-    if (before.avatar !== avatar || before.name !== name) remember('localStorage', 'hafa-me', { avatar, name })
+    if (before.avatar !== avatar || before.name !== name || Boolean(before.little) !== little) remember('localStorage', 'hafa-me', { avatar, name, little })
   }
 
   function setHome(address) {
@@ -1383,6 +1384,14 @@
     stopDrawLoop()
     releaseWakeLock()
     render()
+    goHomeSoon()
+  }
+
+  // The games are over, so a family phone goes back to where the next one is opened. In place of this page, or the
+  // browser's Back would come here and be sent on again.
+  function goHomeSoon() {
+    const isOver = () => state.home && !document.hidden && ['closed', 'nothing-open'].includes(state.terminal)
+    if (isOver()) setTimeout(() => { if (isOver()) location.replace(state.home) }, OVER_MS)
   }
 
   function resetSilenceWatchdog() {
@@ -1701,6 +1710,7 @@
     const body = { pass }
     if (typeof me.avatar === 'string') body.avatar = me.avatar
     if (typeof me.name === 'string' && me.name) body.name = me.name
+    if (me.little === true) body.little = true
     let res = await postJson('/api/join', body)
     if (res.status === 0) res = await postJson('/api/join', body) // The Wi-Fi blinked. A pass that got through has done its work.
     state.pass = null
@@ -1810,7 +1820,7 @@
       leaveBtn.type = 'button'
       leaveBtn.setAttribute('aria-label', 'Leave game')
       leaveBtn.addEventListener('click', () => {
-        openConfirm('Leave game?', state.home ? 'You can come back in from Hafa TV.' : 'You can join again with the TV code.', 'Leave', async () => {
+        openConfirm('Leave game?', state.home ? 'You can come back in from Games.' : 'You can join again with the TV code.', 'Leave', async () => {
           await sendDo({ type: 'leave' })
           closeStream()
           state.view = null
@@ -3775,7 +3785,7 @@
     } else {
       card.appendChild(el('h1', 'screen-title', state.home ? 'Game over.' : MESSAGES.closed))
       if (state.home) {
-        const back = el('a', 'btn btn-primary', 'Back to Hafa TV')
+        const back = el('a', 'btn btn-primary', 'Back to Games')
         back.href = state.home
         card.appendChild(back)
       }
@@ -3928,6 +3938,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
+    goHomeSoon()
     if (document.hidden) {
       stopHereTimer()
       stopReconnectTimer()

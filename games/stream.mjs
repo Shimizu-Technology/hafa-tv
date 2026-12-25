@@ -584,16 +584,16 @@ export function createRoomHub({
 
   const openRoom = () => (room && room.getState().status !== 'closed' ? room.getState() : null)
 
-  function givePass(roomId, holder, home) {
+  function givePass(roomId, holder, home, runs) {
     const state = openRoom()
     if (!state) return { ok: false, code: 'room-closed' }
     if (state.id !== roomId) return { ok: false, code: 'stage-changed' }
-    return { ok: true, pass: passes.give(state.id, holder, home) }
+    return { ok: true, pass: passes.give(state.id, holder, home, runs) }
   }
 
   // Straight into a seat: no letters and nothing to fill in first. The animal is the one this phone had last time if
   // it's free, or else any that is.
-  function joinWithPass(tokenHash, pass, { avatar, name } = {}) {
+  function joinWithPass(tokenHash, pass, { avatar, name, little } = {}) {
     processOverdue(now())
     const state = openRoom()
     if (!state) return { ok: false, status: 410, code: 'room-closed' }
@@ -601,12 +601,13 @@ export function createRoomHub({
     if (!found) return { ok: false, status: 404, code: 'wrong-pass' }
     const free = state.avatars.filter(id => !state.players.some(player => player.avatar === id))
     const animal = free.includes(avatar) ? avatar : free[Math.floor((random ?? Math.random)() * free.length)]
-    const result = join(tokenHash, state.code, animal)
+    const result = join(tokenHash, state.code, animal, little)
     if (!result.ok) return result
     passes.use(pass, tokenHash)
     // A name that isn't allowed any more is no reason to keep anybody out.
     if (name && !result.reply.rejoined) dispatch({ type: 'set-name', tokenHash, name })
-    return { ...result, reply: { ...result.reply, home: found.holder ? found.home : null } }
+    const isHost = found.runs ? dispatch({ type: 'run-games', tokenHash }).reply?.isHost : result.reply.isHost
+    return { ...result, reply: { ...result.reply, isHost, home: found.holder ? found.home : null } }
   }
 
   // Which player each phone with a pass has become: { holder: playerId }. Someone who left has no seat.

@@ -349,7 +349,7 @@ const API_METHODS = new Map([
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
-const PASS_KEYS = new Set(['pass', 'avatar', 'name'])
+const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
 const HERE_KEYS = new Set(['connection'])
 const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button'])
 

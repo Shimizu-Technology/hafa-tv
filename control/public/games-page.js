@@ -733,9 +733,9 @@ export function gamesScreen({
     if (!drawn?.room) return
     askFirst({
       opener, room: drawn.room.id,
-      title: ['Close the games?'], text: [drawn.room.status === 'playing' ? 'The game ends for everyone, and the TV shows photos again.' : 'Everyone in it leaves, and the TV shows photos again.'],
-      label: 'Close games', sending: 'Closing…', key: 'games-end-game',
-      command: 'end', payload: { room: drawn.room.id }, done: 'Games closed.'
+      title: ['Back to photos?'], text: ['This closes the games on the TV for everyone.'],
+      label: 'Back to photos', sending: 'Closing…', key: 'games-end-game',
+      command: 'end', payload: { room: drawn.room.id }, done: 'The TV goes back to the photos.'
     })
   }
 
@@ -766,12 +766,12 @@ export function gamesScreen({
   const roomStatus = node('p', '', 'games-room-status')
   const roomWords = node('div', '', 'games-room-words')
   roomWords.append(roomTitle, roomStatus)
-  const endButton = guardedButton('Close games and show photos', 'games-end', askEnd, 'games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
+  const endButton = guardedButton('Back to photos', 'games-end', askEnd, 'games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
   const roomHead = node('div', '', 'games-room-head')
   roomHead.append(roomPicture, roomWords, endButton)
 
   const turnLine = node('p', '', 'games-turn')
-  const skipButton = guardedButton('Skip turn', 'games-skip', () => {
+  const skipButton = guardedButton('Skip', 'games-skip', () => {
     const room = drawn?.room
     if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
   }, 'games-skip', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
@@ -885,7 +885,7 @@ export function gamesScreen({
     else startForOthers()
   }, 'primary games-start', { getMeaning: startMeaning, pinned: true })
   // For whoever looks after the TV and doesn't play along.
-  const othersButton = guardedButton('Start for them', 'games-start-others', startForOthers, 'games-start-others',
+  const othersButton = guardedButton('Play without me', 'games-start-others', startForOthers, 'games-start-others',
     { getMeaning: startOthersMeaning, pinned: true })
   othersButton.hidden = true
   const startButtons = node('div', '', 'games-start-buttons')
@@ -1122,7 +1122,7 @@ export function gamesScreen({
         player.name && gamesAnimal(player.avatar),
         player.isHost && 'Crown',
         room.turnPlayerId === id && (room.game === 'draw' ? 'Drawing' : 'Their turn'),
-        id === view.seat ? 'This phone' : player.away ? 'Away' : !player.connected && 'Reconnecting'
+        id === view.seat ? 'This phone' : (player.away || !player.connected) && 'Away'
       ].filter(Boolean).join(' · ')
       setTextIfChanged(row.details, details)
       row.details.hidden = !details
@@ -1152,7 +1152,7 @@ export function gamesScreen({
       : room.game === 'draw' ? ['Drawing now: ', nameOf(player)] : [nameOf(player), "'s turn"])
 
     skipButton.hidden = !view.kept.skip
-    setTextIfChanged(skipButton, view.kept.turn ? 'Skip turn' : 'Skip this one')
+    setTextIfChanged(skipButton, 'Skip')
     setAriaDisabled(skipButton, view.actionBusy || !room?.canSkip)
     setAriaDisabled(endButton, view.actionBusy)
   }
@@ -1185,7 +1185,7 @@ export function gamesScreen({
   function startState(state) {
     const { room, chosen, games } = state
     if (isPlay(state) || view.entering) return playState(state)
-    const text = room.status === 'results' && room.game === chosen ? 'Play again' : 'Start game'
+    const text = room.status === 'results' && room.game === chosen ? 'Play again' : 'Play'
     const game = games.find(item => item.id === chosen)
     const here = room.players.filter(player => player.connected).length
     if (!canChoose(game)) return { text, hint: needsText(game) }
@@ -1212,7 +1212,7 @@ export function gamesScreen({
     const more = playing || !room ? 0 : game.min - countWithMe(room)
     return {
       text, off: view.actionBusy,
-      note: more > 0 ? more + (more === 1 ? ' more person' : ' more people') + ' needed: they scan the code on the TV.' : ''
+      note: more > 0 ? more + (more === 1 ? ' more person' : ' more people') + ' needed: they point their camera at the TV.' : ''
     }
   }
 
@@ -1294,7 +1294,7 @@ export function gamesScreen({
     // Without this phone. When it's in, the game takes it along.
     const others = room?.players.filter(player => player.connected).length ?? 0
     othersButton.hidden = !room || playing || !isPlay(state) || others < room.needed || !canChoose(gameById(state, state.chosen))
-    setTextIfChanged(othersButton, view.seat ? 'Start game' : 'Start for them')
+    setTextIfChanged(othersButton, view.seat ? 'Play now' : 'Play without me')
     setAriaDisabled(othersButton, view.actionBusy || Boolean(view.entering) || view.changes.length > 0)
   }
 
