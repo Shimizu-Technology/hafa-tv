@@ -410,8 +410,8 @@ Remove carry no stage because a game moves on by itself while someone reads the
 question. A refused write changes nothing and answers 409 with one word.
 
 The page offers every game the server lists, in three groups. **Start on the
-TV** needs the TV service to list `game` in `actions`. The pictures are in
-`games/look/icons/<game id>.svg`, and a game without one there shows its own
-`games/modules/<game id>/icon.svg`. The server reads them once at startup,
+TV** needs the TV service to list `game` in `actions`. The pictures are the
+games' own `games/modules/<game id>/icon.svg`, the same as on the TV and the
+play page; the two older games' are in `games/look/icons/`. The server reads them once at startup,
 serves them at `/game-icons/`, and leaves out anything that isn't a plain
 drawing. A game without a picture shows its first letter.

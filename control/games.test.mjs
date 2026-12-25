@@ -680,6 +680,81 @@ test('a member with “Start games” does all of it, one without does none of i
   assert.deepEqual(actions.map(row => row.action), ['choose', 'end', 'remove', 'set', 'skip', 'start'].map(word => 'games-' + word))
 })
 
+test('everybody who is signed in gets a way into the room that is open, at home only, and nothing of it is written down', async t => {
+  const config = gamesConfiguration()
+  const [owner, member] = [actor(), actor()]
+  const other = { ...actor(), rights: 'photos' }
+  await seed(config, { owner, member, member2: other })
+  const passes = []
+  const srv = await createFakeGameServer(config.gamesDir, { passes })
+  t.after(() => srv.close())
+  const control = await startControl(config, { gamesOptions: { pollMs: 1 } })
+  t.after(() => control.close())
+  const f = client(control)
+  const look = async who => { await delay(5); return (await f.http('/api/games/room', { cookie: who.browser })).data }
+  const ask = async (body, who, headers) => {
+    const { status, data } = await f.post('/api/games/pass', body, who.browser, headers)
+    return status === 200 ? data : [status, data?.error]
+  }
+  const guestUrl = 'https://games.example.test:8756/'
+  assert.deepEqual(await look(other), { configured: true, available: true, room: null, guestUrl, passes: true, seat: null })
+  assert.deepEqual(await ask({ room: 'r1', guest: false }, other), [409, 'no-room'])
+  const room = srv.games.openRoom([player(1, { name: 'Secret name' })]).id
+
+  // Whoever may not run games hears only that there's a room.
+  assert.deepEqual(await look(other), {
+    configured: true, available: true, room: { id: room, status: 'lobby', game: 'match', title: 'Picture Match-Up' }, guestUrl, passes: true, seat: null
+  })
+  for (const who of [owner, member, other]) {
+    const answer = await ask({ room, guest: false }, who)
+    assert.deepEqual(answer, { pass: passes.at(-1).pass })
+    assert.equal(passes.at(-1).home, new URL(control.origin).origin + '/')
+  }
+  const holders = passes.map(({ holder }) => holder)
+  assert.equal(new Set(holders).size, 3)
+  for (const { id } of [owner, member, other]) assert.ok(!JSON.stringify(passes).includes(id), 'the game server hears no ids')
+  assert.deepEqual(await ask({ room, guest: false }, other), { pass: passes.at(-1).pass })
+  assert.equal(passes.at(-1).holder, holders[2], 'the same phone is the same holder')
+
+  // A code for somebody else is for whoever runs the games.
+  assert.deepEqual(await ask({ room, guest: true }, other), [403, 'access-denied'])
+  assert.deepEqual(await ask({ room, guest: true }, member), { pass: passes.at(-1).pass })
+  assert.equal(passes.at(-1).holder, null)
+  for (const body of [{}, { room }, { guest: false }, { room, guest: 1 }, { room: '../x', guest: false }, { room, guest: false, home: 'https://evil.test/' }]) {
+    assert.deepEqual(await ask(body, owner), [400, 'invalid-request'], JSON.stringify(body))
+  }
+  assert.equal((await ask({ room, guest: false }, owner, { Origin: 'https://evil.test' }))[0], 403)
+
+  // It knows this phone again.
+  srv.games.seats = { [holders[2]]: 'p1' }
+  assert.equal((await look(other)).seat, 'p1')
+  assert.equal((await look(owner)).seat, null)
+
+  await control.close()
+  const kept = readFileSync(join(config.state, 'control.sqlite')).toString('latin1')
+  for (const { pass } of passes) assert.ok(!kept.includes(pass))
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE action LIKE 'games-%'").get().n, 0)
+})
+
+test('with a game server from before the passes everything else works, and it is not asked about them all the time', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  const room = srv.games.openRoom([player(1)]).id
+  const control = await startControl(config, { gamesOptions: { pollMs: 1 } })
+  t.after(() => control.close())
+  const f = client(control)
+  const { data } = await f.http('/api/games', { cookie: owner.browser })
+  assert.deepEqual([data.available, data.passes, data.seat, data.state.room.id], [true, false, null, room])
+  const refused = await f.post('/api/games/pass', { room, guest: false }, owner.browser)
+  assert.deepEqual([refused.status, refused.data], [503, { error: 'games-unavailable' }])
+  assert.equal((await f.post('/api/games/choose', { game: 'draw' }, owner.browser)).data.chosen, 'draw')
+})
+
 test('device removed mid-request (before socket connect and before reply) is refused', async t => {
   const config = gamesConfiguration()
   const owner = actor()
@@ -998,7 +1073,7 @@ test("the games' pictures are served as they are in the repo, and only plain dra
     assert.ok(isPlainDrawing(readFileSync(join(GAMES_DIR, id, 'icon.svg'))), id)
   }
 
-  // A new game's picture is in its own folder. One drawn for the shelf goes before it.
+  // A game's own picture, the one on the TV and the play page, goes before one drawn for the shelf.
   const games = join(dir, 'games')
   for (const [id, text] of [['reef', drawing], ['good', drawing.replace('#fff', '#000')], ['odd', files['script.svg']], ['Shout', drawing]]) {
     mkdirSync(join(games, id), { recursive: true })
@@ -1006,5 +1081,9 @@ test("the games' pictures are served as they are in the repo, and only plain dra
   }
   const both = readGameIcons(dir, games)
   assert.deepEqual([...both.keys()], ['good', 'reef'])
-  assert.equal(both.get('good').toString(), drawing)
+  assert.equal(both.get('good').toString(), drawing.replace('#fff', '#000'))
+  const own = readGameIcons()
+  for (const id of readdirSync(GAMES_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)) {
+    assert.equal(own.get(id).toString(), readFileSync(join(GAMES_DIR, id, 'icon.svg'), 'utf8'), id)
+  }
 })

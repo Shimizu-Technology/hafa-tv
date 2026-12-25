@@ -287,6 +287,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/games/skip': { method: 'POST', body: { room: 'r1', stage: 0 }, who: 'games', status: [503] },
     '/api/games/remove': { method: 'POST', body: { room: 'r1', playerId: 'p1' }, who: 'games', status: [503] },
     '/api/games/end': { method: 'POST', body: { room: 'r1' }, who: 'games', status: [503] },
+    '/api/games/room': { method: 'GET', who: 'member', status: [200] },
+    '/api/games/pass': { method: 'POST', body: { room: 'r1', guest: false }, who: 'member', status: [503] },
     '/api/games/tv': { method: 'GET', who: 'games', status: [200] },
     '/api/games/tv/return': { method: 'POST', body: {}, who: 'games', status: [503] },
     '/api/games/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, who: 'games', status: [404] },

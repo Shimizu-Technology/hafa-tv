@@ -439,12 +439,27 @@ export const controlRoutes = new Map(Object.entries({
   '/api/games/skip': gamesCommand('skip'),
   '/api/games/remove': gamesCommand('remove'),
   '/api/games/end': gamesCommand('end'),
-  // The way into the room for this phone, or for the one a guest points at its screen. The games have only a home
-  // address, so away from home there's none.
+  // For whoever may not run games: only whether there's a room to join.
+  '/api/games/room': {
+    ...read('member', ({ acted }) => {
+      const { configured, available, state, guestUrl, passes, seat } = acted
+      const room = state?.room
+      return {
+        configured, available,
+        room: room ? { id: room.id, status: room.status, game: room.game ?? state.chosen, title: state.games.find(game => game.id === (room.game ?? state.chosen))?.title ?? null } : null,
+        guestUrl, ...(available ? { passes, seat } : {})
+      }
+    }),
+    act: ({ identity, games, recheck }, signal) => games.readState({ signal, recheck }, identity.id)
+  },
+  // The way into the room for this phone, which everybody who's signed in may have, or for the one a guest points at
+  // the page of somebody who runs games. The games have only a home address, so away from home there's none.
   '/api/games/pass': {
-    ...write('games', ({ data, place, store }) => {
+    ...write('member', ({ data, identity, place, store }) => {
+      const prepared = store.prepareGamesPass(data)
+      if (prepared.guest && !can(identity, 'games')) throw new ControlError(403, 'access-denied')
       if (place !== 'home') throw new ControlError(409, 'home-only')
-      return store.prepareGamesPass(data)
+      return prepared
     }),
     act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
   },

@@ -7,6 +7,7 @@ import {
 } from '/tv-shared.js'
 
 const GAMES_POLL_MS = 1_000
+const GAMES_JOIN_POLL_MS = 2_000
 const GAMES_STATE_MAX_AGE_MS = 5_000
 const GAMES_FEEDBACK_TTL_MS = 8_000
 const GAMES_RETURN_WAIT_MS = 45_000
@@ -732,9 +733,9 @@ export function gamesScreen({
     if (!drawn?.room) return
     askFirst({
       opener, room: drawn.room.id,
-      title: ['End game?'], text: ['This closes the game on the TV for everyone.'],
-      label: 'End game', sending: 'Ending…', key: 'games-end-game',
-      command: 'end', payload: { room: drawn.room.id }, done: 'Game ended.'
+      title: ['Close the games?'], text: [drawn.room.status === 'playing' ? 'The game ends for everyone, and the TV shows photos again.' : 'Everyone in it leaves, and the TV shows photos again.'],
+      label: 'Close games', sending: 'Closing…', key: 'games-end-game',
+      command: 'end', payload: { room: drawn.room.id }, done: 'Games closed.'
     })
   }
 
@@ -765,7 +766,7 @@ export function gamesScreen({
   const roomStatus = node('p', '', 'games-room-status')
   const roomWords = node('div', '', 'games-room-words')
   roomWords.append(roomTitle, roomStatus)
-  const endButton = guardedButton('End game', 'games-end', askEnd, 'danger games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
+  const endButton = guardedButton('Close games and show photos', 'games-end', askEnd, 'games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
   const roomHead = node('div', '', 'games-room-head')
   roomHead.append(roomPicture, roomWords, endButton)
 
@@ -1146,6 +1147,7 @@ export function gamesScreen({
     const player = playing && room.players.find(item => item.id === room.turnPlayerId)
     turnLine.hidden = !view.kept.turn
     endButton.hidden = !room
+    endButton.classList.toggle('danger', playing) // Before a game there's nothing to lose.
     fill(turnLine, !player ? ['Next turn soon.']
       : room.game === 'draw' ? ['Drawing now: ', nameOf(player)] : [nameOf(player), "'s turn"])
 
@@ -1462,6 +1464,136 @@ export function gamesScreen({
       cancelStart({ closeDialog: false, fromHistory: true })
       closeAction(view.dialog, { closeDialog: false })
       guard.stop()
+    }
+  }
+}
+
+// Games for somebody who may join but not run them: whether there's a room, and the way in.
+export function joinScreen({ main, node, panel, button, api, enterScreen, viewer, toast, awake, onAccessLost }) {
+  let active = true
+  let timer = null
+  let asking = false
+  let entering = false
+  let known = null
+  let failed = false
+
+  const heading = node('h1', 'Games')
+  const header = node('div', '', 'heading')
+  header.append(heading)
+  const picture = node('span', '', 'games-picture games-room-picture')
+  const title = node('h2')
+  const status = node('p', '', 'games-room-status')
+  status.role = 'status'
+  const words = node('div', '', 'games-room-words')
+  words.append(title, status)
+  const head = node('div', '', 'games-room-head')
+  head.append(picture, words)
+  const joinButton = button('Join the game', () => void join(), 'primary games-start')
+  joinButton.dataset.control = 'games-join'
+  // A game server from before the passes wants the four letters.
+  const link = node('a', 'Play on this phone', 'button-link games-play-link')
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  const room = panel(head, joinButton, link)
+  room.classList.add('games-room')
+  const note = node('div', '', 'empty-state games-unavailable')
+  const noteTitle = node('p')
+  const noteText = node('p', '', 'details')
+  note.append(icon('games'), noteTitle, noteText)
+
+  function draw() {
+    const open = !failed && known?.available ? known.room : null
+    const usable = Boolean(open && known.guestUrl)
+    room.hidden = !usable
+    note.hidden = usable
+    if (!usable) {
+      const none = !failed && known?.available
+      setTextIfChanged(noteTitle, !known && !failed ? 'Checking games…'
+        : none ? 'No game is open on the TV right now.'
+          : known && !known.configured ? 'Games aren’t set up on this Hafa TV yet.' : 'The games aren’t answering. Trying again.')
+      setTextIfChanged(noteText, none ? 'When somebody opens one, you can join it here. An owner can let this device open games too, under People.' : '')
+      return
+    }
+    const away = viewer.place === 'away'
+    if (picture.dataset.game !== open.game) {
+      picture.dataset.game = open.game
+      const image = node('img')
+      image.alt = ''
+      image.width = image.height = 96
+      image.addEventListener('error', () => { picture.textContent = (open.title ?? 'G').slice(0, 1) })
+      image.src = '/game-icons/' + open.game + '.svg'
+      picture.replaceChildren(image)
+    }
+    setTextIfChanged(title, open.status === 'lobby' ? 'Games are open on the TV' : open.title ?? 'A game is on the TV')
+    setTextIfChanged(status, away ? GAMES_AT_HOME_TEXT
+      : !known.passes ? 'You need the four letters from the TV.'
+        : known.seat ? 'You’re in.' : open.status === 'playing' ? 'Playing now. You can still join.' : 'Tap to join with this phone.')
+    joinButton.hidden = away || !known.passes
+    setTextIfChanged(joinButton, entering ? GAMES_ENTERING_TEXT : known.seat ? 'Back to the game' : 'Join the game')
+    joinButton.disabled = entering
+    link.hidden = away || known.passes
+    if (link.href !== known.guestUrl) link.href = known.guestUrl
+  }
+
+  async function join() {
+    if (entering || !known?.room) return
+    entering = true
+    draw()
+    // The play page takes over long before this. If not, the button works again.
+    const again = setTimeout(stopEntering, GAMES_ENTER_MS)
+    try {
+      const { pass } = await api('/api/games/pass', { room: known.room.id, guest: false })
+      if (active && entering) location.assign(known.guestUrl + '#pass=' + pass)
+    } catch (error) {
+      clearTimeout(again)
+      stopEntering()
+      if (!active) return
+      if (error.message === 'access-denied') return void await onAccessLost()
+      toast({ text: error.reason ?? 'That didn’t work. Try again.', tone: 'bad' })
+      void look()
+    }
+  }
+
+  function stopEntering() {
+    entering = false
+    if (active) draw()
+  }
+
+  async function look() {
+    if (asking) return
+    asking = true
+    try {
+      known = await api('/api/games/room')
+      failed = false
+    } catch (error) {
+      if (active && error.message === 'access-denied') return void await onAccessLost()
+      failed = true
+    } finally {
+      asking = false
+      if (active) draw()
+    }
+  }
+
+  function onPageShow(event) {
+    if (!event.persisted) return
+    stopEntering()
+    void look()
+  }
+  window.addEventListener?.('pageshow', onPageShow)
+
+  main.replaceChildren(header, note, room)
+  enterScreen(heading)
+  draw()
+  void look()
+  timer = setInterval(() => { if (awake()) void look() }, GAMES_JOIN_POLL_MS)
+
+  return {
+    refresh: () => void look(),
+    fallbackFocus: () => heading,
+    stop() {
+      active = false
+      clearInterval(timer)
+      window.removeEventListener?.('pageshow', onPageShow)
     }
   }
 }

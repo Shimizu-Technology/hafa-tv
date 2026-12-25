@@ -58,6 +58,7 @@
     pageFull: 'The page is full. Clear it to keep drawing.',
     removed: "You're out of this game.",
     closed: 'Game over. Scan the TV to play again.',
+    nothingOpen: 'No game is open on the TV right now.',
     replaced: 'Playing in another tab.',
     entering: 'Getting you in…',
     justIn: 'You’re in!',
@@ -264,6 +265,7 @@
   function phoneScreenForState(ctx) {
     if (!ctx || typeof ctx !== 'object') return 'loading'
     if (ctx.terminal === 'closed') return 'closed'
+    if (ctx.terminal === 'nothing-open') return 'nothing-open'
     if (ctx.terminal === 'removed') return 'removed'
     if (ctx.terminal === 'replaced') return 'replaced'
     if (ctx.terminal === 'full') return 'full'
@@ -761,13 +763,14 @@
     pass: takePass(),
     home: null, // Hafa TV's own page, when this phone came from there
     justIn: false,
+    wasIn: false, // This page has been in a room, so a closed one is a game that's over
     checkedSession: false,
     sessionEstablished: false,
     view: null,
     roomInfo: null,
     code: normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : ''),
     banner: null, // { text, isError }
-    terminal: null, // 'closed' | 'removed' | 'replaced' | 'full' | null
+    terminal: null, // 'closed' | 'nothing-open' | 'removed' | 'replaced' | 'full' | null
     connectionId: null,
     moreOpen: false,
     settingsOpen: false,
@@ -1370,6 +1373,7 @@
   state.home = safeHome(remembered('sessionStorage', 'hafa-home'))
 
   function enterTerminal(kind) {
+    if (kind === 'closed' && !state.wasIn) kind = 'nothing-open'
     closeConfirm()
     state.terminal = kind
     state.connectionId = null
@@ -1521,7 +1525,11 @@
     }
 
     state.terminal = null
-    if (nextView.you) rememberMe(nextView.you)
+    if (nextView.you) {
+      state.wasIn = true
+      rememberMe(nextView.you)
+    }
+    if (nextView.status === 'playing' && state.newHere) state.nameOpen = state.newHere = false
     if (nextView.status === 'playing' && nextView.game === 'draw' && nextView.role === 'drawer' &&
         (nextView.stage === 'draw-watch' || nextView.stage === 'draw-guess')) {
       const turnKey = String(nextView.turnNumber || 1) + ':' + String((nextView.prompt && nextView.prompt.key) || '')
@@ -1700,6 +1708,8 @@
       if (res.data.home) setHome(res.data.home)
       if (!res.data.rejoined) {
         state.justIn = true
+        // A guest who has never played starts at the animals. The seat is theirs already.
+        if (!res.data.home && !body.avatar) state.nameOpen = state.newHere = true
         setTimeout(() => { state.justIn = false; render() }, JUST_IN_MS)
       }
       openStream()
@@ -2069,11 +2079,8 @@
     saveBtn.type = 'submit'
     form.appendChild(input)
     form.appendChild(saveBtn)
-    panel.appendChild(form)
-
     const errorEl = el('div', 'alert-pill is-error', '')
     errorEl.hidden = true
-    panel.appendChild(errorEl)
 
     const animals = el('div', 'avatar-grid')
     animals.setAttribute('role', 'group')
@@ -2095,8 +2102,10 @@
       animals.appendChild(tile)
       tiles[key] = tile
     }
-    panel.appendChild(el('p', 'animal-label', 'Your animal'))
+    panel.appendChild(el('p', 'animal-label', 'Pick your animal'))
     panel.appendChild(animals)
+    panel.appendChild(errorEl)
+    panel.appendChild(form)
 
     toggle.addEventListener('click', () => {
       state.nameOpen = !state.nameOpen
@@ -3750,6 +3759,19 @@
         render()
       })
       card.appendChild(playHere)
+    } else if (kind === 'nothing-open') {
+      card.appendChild(el('h1', 'screen-title', MESSAGES.nothingOpen))
+      card.appendChild(el('p', 'screen-copy', 'To open one, somebody in the family taps Games in Hafa TV, then Play.'))
+      const again = el('button', 'btn btn-primary', 'Check again')
+      again.type = 'button'
+      again.addEventListener('click', () => {
+        if (again.disabled) return
+        again.disabled = true
+        again.textContent = 'Checking…'
+        state.roomInfo = null
+        bootstrap()
+      })
+      card.appendChild(again)
     } else {
       card.appendChild(el('h1', 'screen-title', state.home ? 'Game over.' : MESSAGES.closed))
       if (state.home) {

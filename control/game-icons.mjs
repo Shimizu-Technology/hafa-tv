@@ -1,5 +1,5 @@
-// The games' pictures: those drawn for the shelf in games/look/icons, and for any other game its own icon.svg,
-// so a new game brings its picture in its own folder.
+// The games' pictures: each game's own icon.svg, the one the TV and the play page show. The two older games have
+// no folder; theirs are in games/look/icons.
 import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,8 +24,8 @@ export function readGameIcons(dir = ICONS_DIR, gamesDir = GAMES_DIR) {
   const icons = new Map()
   const names = folder => { try { return readdirSync(folder).sort() } catch { return [] } }
   const files = [
-    ...names(dir).filter(name => name.endsWith('.svg')).map(name => [name.slice(0, -4), join(dir, name)]),
     ...names(gamesDir).map(name => [name, join(gamesDir, name, 'icon.svg')]),
+    ...names(dir).filter(name => name.endsWith('.svg')).map(name => [name.slice(0, -4), join(dir, name)]),
   ]
   for (const [id, file] of files) {
     if (!ID.test(id) || icons.has(id) || icons.size >= MAX_ICONS) continue
