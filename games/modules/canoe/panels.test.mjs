@@ -75,3 +75,40 @@ test('in real pages: the how-to moves, the canoe follows a thumb, and everyone s
   assert.ok(await phone.run(says('Good paddling!')), 'not "So close!", because it was not')
   assert.equal(await tv.run(says('This game had a problem')), false)
 })
+
+test('eight names of twelve letters are there in full, before the race and on the places card', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const names = ['Guadalupe-12', 'WWWWWWWWWWWW', 'Maximilianos', 'Bartholomews', 'Stra\u00dfenmaier', 'Kamehameha-8', 'Kai', 'Christophers']
+  for (const [width, height] of [[1280, 720], [1920, 1080]]) {
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(5), restartDelayMs: null })
+    t.after(() => server.close())
+    const seats = names.map(name => server.addBotPlayer({ name }))
+    const tv = await browser.page({ width, height, url: `${server.screenUrl}/` })
+    await tv.until(`document.querySelectorAll('.tv-roster-chip').length === 8`)
+    await tv.run(`document.getElementById('stage').classList.add('tv-mode')`) // The real TV leaves an edge free.
+    const room = () => server.getRoom().getState()
+    const look = () => tv.run(`[...document.querySelectorAll('.canoe-name')].map(name => {
+      const words = document.createRange()
+      words.selectNodeContents(name)
+      const [text, box] = [words.getBoundingClientRect(), name.getBoundingClientRect()]
+      const size = parseFloat(getComputedStyle(name).fontSize) / innerWidth * 100
+      const isIn = text.left > box.left - 1 && text.right < box.right + 1 && text.bottom < box.bottom + 1
+      return { name: name.textContent, isIn, isBigEnough: size >= 1.3, below: Math.round(box.bottom) }
+    }).sort((a, b) => a.name.localeCompare(b.name))`)
+    const check = async where => {
+      const seen = await look()
+      const all = [...names].sort((a, b) => a.localeCompare(b)).map(name => ({ name, isIn: true, isBigEnough: true, below: seen[0].below }))
+      assert.deepEqual(seen, all, `${where} at ${height}`)
+    }
+
+    assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: seats[0].tokenHash, game: 'canoe', stage: room().stageNumber }).ok)
+    await tv.until(`document.querySelectorAll('.canoe-cover.is-ready .canoe-name').length === 8`)
+    await check('before the race')
+    assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber }).ok)
+    assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: { places: [2, 1, 3, 4, 5, 6, 7, 8], close: false } }).ok)
+    await tv.until(`document.querySelectorAll('.canoe-cover.is-places .canoe-name').length === 8`)
+    await check('the places')
+    assert.equal(await tv.run(`document.querySelector('.canoe-name').style.fontSize + document.querySelectorAll('.canoe-name')[6].style.fontSize`), '', 'one on two lines and a short one keep their size')
+  }
+})

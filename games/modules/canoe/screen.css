@@ -134,10 +134,19 @@
   overflow: hidden;
   padding: 0 0.3vw;
   font-size: 1.7vw;
-  line-height: 1.3;
+  line-height: 2.2vw;
   font-weight: 800;
   white-space: nowrap;
-  text-overflow: ellipsis;
+}
+
+/* Room for two lines under everyone, so the points stay next to each other. */
+.game-canoe .has-two-lines .canoe-name {
+  height: 4.4vw;
+}
+
+.game-canoe .canoe-name.is-two-lines {
+  white-space: normal;
+  word-wrap: break-word;
 }
 
 /* With four or fewer there's room for bigger ones. */
@@ -156,6 +165,7 @@
 
 .game-canoe .is-places .is-few .canoe-name {
   font-size: 2.3vw;
+  line-height: 3vw;
 }
 
 .game-canoe .is-places .is-few .canoe-points {
