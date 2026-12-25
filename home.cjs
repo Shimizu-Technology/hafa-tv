@@ -925,15 +925,19 @@
   }
   // Midnight. What is due follows from the TV's clock alone, so a page that loads late joins in at the right place.
   // `started` is the year this page has greeted and when that began: it's never counted down to or greeted again,
-  // whatever the clock does. `lowest` keeps the count from going back up when the clock is set back a little.
+  // whatever the clock does. It ends when the clock on the screen says 12:01, so that never says 12:00 after it. Only
+  // a clock set back needs the time since it began: a minute if it's the old year again, never more than two.
+  // It begins with a photo on screen, but a photo that leaves for a moment doesn't end it. `lowest` keeps the count from going back up when the clock is set back a little.
   var photoOn = false, started = null, lowest = 10, fireworks = '', midnightTimer
   function midnight(now) {
-    if (drawn !== 'newyear' || !photoOn) return null
+    if (drawn !== 'newyear') return null
     var next = toNewYear(now), left = next.left
     var greets = { text: 'Happy New Year ' + next.year, greets: true }
     if (started && started.year === next.year) {
-      return monotonic() - started.at < 60000 && left < 60000 && left > -120000 ? greets : null
+      if (left <= -60000 || monotonic() - started.at >= (left > 0 ? 60000 : 120000)) started.over = true
+      return started.over || left >= 60000 ? null : greets
     }
+    if (!photoOn) return null
     if (left <= 0 && left > -60000) {
       started = { year: next.year, at: monotonic() + left }
       return greets
