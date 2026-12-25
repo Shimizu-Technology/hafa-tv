@@ -14,7 +14,6 @@ const GUAM_MS = 10 * 3_600_000 // Always ten hours ahead, with no summer time.
 const PHOTO_DAY_MS = 86_400_000
 const photoDay = time => Math.floor((time + GUAM_MS) / PHOTO_DAY_MS)
 
-// Photos under Today, Yesterday, This week, Last week, and then by month.
 const SAME_GOING_MS = 30 * 60_000 // Sending many takes a while, and somebody may choose a few more.
 const NEW_FOR_MS = 7 * PHOTO_DAY_MS
 
@@ -32,6 +31,7 @@ export function lastAdded(photos, now) {
   return { photos: batch, mine: Boolean(sent[0].mine), by: sent[0].addedBy }
 }
 
+// Photos under Today, Yesterday, This week, Last week, and then by month.
 export function photoGroups(photos, now) {
   const today = photoDay(now)
   const monday = today - (today + 3) % 7 // Day 0 was a Thursday.
@@ -185,7 +185,7 @@ export function photosScreen({
   const latestWords = node('span', '', 'photo-latest-words')
   const latestLine = node('span')
   latestWords.append(node('strong', 'Just added'), latestLine)
-  latest.append(latestPicture, latestWords, icon('right'))
+  latest.append(latestWords, icon('right'))
   latest.hidden = true
   let addedIds = [] // The ones that are being looked at. They stay, whatever comes in or goes meanwhile.
   const goesSoon = node('p', 'Each photo is deleted for good when its days run out.', 'photo-note details')
@@ -291,8 +291,9 @@ export function photosScreen({
     if (latestLine.textContent !== text) latestLine.textContent = text
     const first = batch.photos.find(photo => !photo.fileMissing)
     const src = first ? photoImagePath(first, 'thumb') : ''
-    latestPicture.hidden = !src
-    if (src && latestPicture.dataset.src !== src) latestPicture.src = latestPicture.dataset.src = src
+    if (!src) return latestPicture.remove()
+    if (latestPicture.dataset.src !== src) latestPicture.src = latestPicture.dataset.src = src
+    if (!latestPicture.isConnected) latest.insertBefore(latestPicture, latest.firstChild)
   }
 
   function showAdded() {

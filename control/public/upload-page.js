@@ -385,7 +385,7 @@ export function uploadPanel({
     clearTimeout(slowTimer)
     slowTimer = undefined
     if (wasActive && !stopped) onSendingChange?.()
-    queueMicrotask(() => void keepAwake()) // Unless the next one goes at once.
+    setTimeout(() => void keepAwake(), 1_000) // Unless the next one goes at once.
   }
 
   function persist() {
@@ -436,7 +436,7 @@ export function uploadPanel({
     const active = entries.filter(row => row.phase === 'sending')
     const allWell = total > 0 && arrived === total && !notFiled
     // One photo that went well has the toast, and needs nothing more.
-    strip.hidden = !looking && (!total || (total === 1 && (allWell || out)) || (busy && !recovering && !sending && total === 1))
+    strip.hidden = !looking && (!total || (total === 1 && (allWell || out > 0)) || (busy && !recovering && !sending && total === 1))
     if (strip.hidden) return
     const tone = looking || sending || (busy && !recovering) ? 'sending' : arrived + out === total && !notFiled ? 'done' : 'problem'
     if (strip.dataset.tone !== tone) {

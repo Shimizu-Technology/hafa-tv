@@ -3453,21 +3453,24 @@ test('adding a recently deleted photo again brings that photo back, and a hidden
   assert.equal((await listPhotos(f, f.owner)).shown[0].fileMissing, undefined)
 })
 
-test('the upload pool admits one upload per device and three total; conversion serializes concurrent repeats', async t => {
+test('the upload pool admits two uploads per device and four in all; conversion serializes concurrent repeats', async t => {
   const staging = []
   const f = await uploadFixture(t, { block: true, settings: { uploadCheckpoint: stage => staging.push(stage) } })
   const member2 = await f.addDevice(f.owner)
   const member3 = await f.addDevice(f.owner)
   const first = send(f, f.member, Buffer.of(9))
   await waitFor(() => f.tool.calls().length === 1)
-  assert.equal((await send(f, f.member, Buffer.of(10))).status, 429)
+  const alongside = send(f, f.member, Buffer.of(9))
+  await waitFor(() => staging.filter(stage => stage === 'preparing').length === 2)
+  assert.deepEqual((await send(f, f.member, Buffer.of(10))).data, { error: 'uploads-busy' })
   const second = send(f, member2, Buffer.of(9))
   const third = send(f, f.owner, Buffer.of(11))
-  await waitFor(() => staging.filter(stage => stage === 'preparing').length === 3)
+  await waitFor(() => staging.filter(stage => stage === 'preparing').length === 4)
   assert.equal((await send(f, member3, Buffer.of(15))).status, 429)
-  assert.deepEqual(f.tool.calls(), [9])
+  assert.deepEqual(f.tool.calls(), [9], 'one is prepared at a time')
   f.tool.release()
-  const [a, b, c] = await Promise.all([first, second, third])
+  const [a, b, c, d] = await Promise.all([first, second, third, alongside])
+  assert.deepEqual(d.data, memberUploadReceipt)
   assert.deepEqual(a.data, memberUploadReceipt)
   assert.deepEqual(b.data, memberUploadReceipt)
   assert.equal(c.data.photo.state, 'shown')
@@ -3476,6 +3479,53 @@ test('the upload pool admits one upload per device and three total; conversion s
   assert.equal(library.waiting[0].sentAgain, true)
   assert.deepEqual(published(f.configs).photos, [c.data.photo.id])
   assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('a deleted photo that is sent again stays deleted for a page that asks, and comes back for one that doesn’t', async t => {
+  const f = await uploadFixture(t)
+  const ask = { 'Hafa-Deleted': 'ask' }
+  const source = Buffer.of(12)
+  const { photo } = (await send(f, f.owner, source, uploadId(), ask)).data
+  assert.equal(photo.state, 'shown')
+  await change(f, f.owner, photo, 'delete')
+  const id = uploadId()
+  const again = await send(f, f.owner, source, id, ask)
+  assert.equal(again.status, 200)
+  assert.equal(again.data.photo.id, photo.id)
+  assert.equal(again.data.photo.state, 'deleted')
+  assert.deepEqual(await uploadReceipt(f, f.owner, id), again.data)
+  let library = await listPhotos(f, f.owner)
+  assert.deepEqual([library.shown.length, library.deleted.length], [0, 1])
+  assert.equal(library.deleted[0].sentAgain, undefined)
+  assert.deepEqual(published(f.configs).photos, [])
+
+  // Who can't bring one back hears nothing of it, and it comes back to be checked, as ever.
+  assert.deepEqual((await send(f, f.member, source, uploadId(), ask)).data, memberUploadReceipt)
+  library = await listPhotos(f, f.owner)
+  assert.deepEqual([library.waiting.map(item => item.id), library.deleted.length], [[photo.id], 0])
+
+  const [waiting] = library.waiting
+  await change(f, f.owner, waiting, 'delete')
+  const old = await send(f, f.owner, source) // An older page doesn't ask.
+  assert.equal(old.data.photo.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+})
+
+test('the list says which photos somebody sent themselves', async t => {
+  const f = await uploadFixture(t)
+  await f.post('/api/devices/right', { id: f.member.id, right: 'uploads', on: true }, f.owner.browser)
+  const own = (await send(f, f.owner, Buffer.of(1))).data.photo.id
+  assert.equal((await send(f, f.member, Buffer.of(2))).status, 200)
+  const mine = async actor => (await listPhotos(f, actor)).shown.map(photo => [photo.id === own, photo.mine === true]).sort()
+  assert.deepEqual(await mine(f.owner), [[false, false], [true, true]])
+  assert.deepEqual(await mine(f.member), [[false, true], [true, false]])
+})
+
+test('sending many photos never uses up the changes somebody can make in a minute', async t => {
+  const f = await uploadFixture(t)
+  for (let i = 0; i < 125; i++) assert.equal((await send(f, f.owner, Buffer.of(1 + i % 3))).status, 200)
+  const [photo] = (await listPhotos(f, f.owner)).shown
+  assert.equal((await change(f, f.owner, photo, 'hide')).status, 200)
 })
 
 test('the shared photo writer reattaches a deleted digest in every list position', async t => {
