@@ -1,0 +1,582 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { playLiveGame, playLiveRound } from '../../live/play.mjs'
+import { MAX_FRAME_BYTES, MAX_FRAME_GAP_STEPS, MAX_SCENE_BYTES } from '../../live/world.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
+import { startTable } from '../../table.mjs'
+import {
+  COYOTE_STEPS, EVENTS, GRACE_STEPS, GROUND_Y, HAZARDS, RUN_STEPS, STEPS, TURTLE_Y, WAIT_STEPS,
+  buildCourse, canClearCourse, computerPlayers, frame, over, scene, step, world,
+} from './rules.mjs'
+
+const GAMES = Number(process.env.REEF_GAMES ?? 40)
+const table = (more = {}) => startTable({ folder: new URL('.', import.meta.url), players: 4, ...more })
+
+const idle = { x: 0, y: 0, held: false, button: false, pressed: false, away: false }
+const tap = (hold = true) => ({ x: 0, y: 0, held: true, button: hold, pressed: true, away: false })
+const holdInput = { x: 0, y: 0, held: true, button: true, pressed: false, away: false }
+
+function openWorld(runners, { speed = 'normal', strength = 0.35, seed = 1, course = null } = {}) {
+  const random = mulberry32(seed)
+  const w = world({
+    step: 'play',
+    speed,
+    strength,
+    runners: runners.map((r, i) => ({ slot: i, little: false, bot: r.id === null, ...r })),
+  }, { random })
+  if (course) {
+    Object.assign(w.course, course)
+    for (const r of w.runners) r.collected = new Uint8Array(w.course.shells.length)
+  }
+  return {
+    world: w,
+    random,
+    run(steps, inputOf = () => idle) {
+      for (let i = 0; i < steps; i++) {
+        const inputs = {}
+        for (const r of w.runners) {
+          if (r.id === null) continue
+          const inp = inputOf(r.id, i, w)
+          if (inp) inputs[r.id] = inp
+        }
+        step(w, inputs, random)
+      }
+    },
+  }
+}
+
+// Helper: make a steer function for playLiveRound/playLiveGame with configurable skill & optional delay (steps).
+function makeSteer(skillById, { delaySteps = 0, seed = 1 } = {}) {
+  const random = mulberry32(seed)
+  const queues = new Map()
+  const holdLeft = new Map()
+  return (id, tick, round) => {
+    const skill = typeof skillById === 'function' ? skillById(id) : (skillById[id] ?? 0.5)
+    // Simple reactive jumper when no round access (random rhythm) or exact obstacle sensing when available.
+    let down = false
+    if (holdLeft.get(id) > 0) {
+      holdLeft.set(id, holdLeft.get(id) - 1)
+      down = true
+    } else if (round) {
+      const f = JSON.parse(round.frame(tick).json).f
+      const s = JSON.parse(round.scene().json).s
+      const [phase, , dist] = f[0]
+      if (phase === 1) {
+        const idx = 0
+        const wx = dist + f[1][idx * 5]
+        for (let g = 0; g < s.gaps.length; g += 2) {
+          if (s.gaps[g] - wx > -6 && s.gaps[g] - wx < 85 && random() < skill) {
+            down = true
+            holdLeft.set(id, 3)
+          }
+        }
+      }
+    } else {
+      // Rhythm jumper for general live tests.
+      if (tick > WAIT_STEPS && random() < 0.08 + skill * 0.14) {
+        down = true
+        holdLeft.set(id, random() < 0.5 ? 2 : 0)
+      }
+    }
+    if (delaySteps > 0) {
+      const q = queues.get(id) ?? Array.from({ length: delaySteps }, () => false)
+      q.push(down)
+      const out = q.shift()
+      queues.set(id, q)
+      down = out
+    }
+    return down ? { x: 0, y: 0, down: true } : null
+  }
+}
+
+// Accurate obstacle-reading thumb for fairness/skill tests directly on a world.
+function smartThumb(w, r, { skill = 0.7, delaySteps = 0, random }) {
+  r._q ??= Array.from({ length: delaySteps }, () => ({ pressed: false, button: false }))
+  r._hold ??= 0
+  r._cool ??= 0
+  r._skip ??= -1
+
+  let wantPress = false
+  let wantHold = false
+  const playing = w.step > WAIT_STEPS && w.ending === null
+  if (playing) {
+    if (r._cool > 0) r._cool -= 1
+    if (r._hold > 0) { r._hold -= 1; wantHold = true }
+    const speed = w.speedSpec.start + (w.speedSpec.end - w.speedSpec.start) * Math.min(1, Math.max(0, (w.step - WAIT_STEPS - 150) / (RUN_STEPS - 150)))
+    const wx = w.dist + r.x
+    const leadPx = speed * (delaySteps + 9.5)
+    const missChance = Math.max(0, (1 - skill) * 0.36)
+    let threatDist = Infinity
+    let threatId = -1
+    let needHigh = false
+
+    for (let g = 0; g < w.course.gaps.length; g++) {
+      const gap = w.course.gaps[g]
+      const d = gap.x - wx
+      if (d > -8 && d < threatDist) { threatDist = d; threatId = 1000 + g; needHigh = gap.w > 95 }
+    }
+    for (let h = 0; h < w.course.hazards.length; h++) {
+      const haz = w.course.hazards[h]
+      const hx = haz.kind === HAZARDS.wave ? haz.x - Math.max(0, w.dist - (haz.x - 980)) * w.speedSpec.waveRatio : haz.x
+      const rel = haz.kind === HAZARDS.wave ? speed * (1 + w.speedSpec.waveRatio) : speed
+      const d = (hx - wx) * (speed / rel)
+      if (d > -10 && d < threatDist) { threatDist = d; threatId = h; needHigh = haz.kind !== HAZARDS.crab }
+    }
+    if (r.hearts === 0) {
+      if (r.y >= TURTLE_Y - 2 && r._cool === 0) {
+        const sh = w.course.shells.find((s, i) => !r.collected[i] && s.x - wx > 15 && s.x - wx < 115)
+        if (sh && random() < skill) { wantPress = true; r._hold = 4; r._cool = 12 }
+      }
+    } else if (threatDist <= leadPx && r._cool === 0 && r._skip !== threatId) {
+      if (random() < missChance) {
+        r._skip = threatId
+      } else if (r.onGround || r.coyote > 0) {
+        wantPress = true
+        wantHold = needHigh
+        r._hold = needHigh ? 10 : 4
+        r._cool = 10
+      } else if (r.flutterLeft > 0 && r.vy > 0 && threatDist < 70 && random() < skill) {
+        wantPress = true
+        r._cool = 10
+      }
+    }
+  }
+  const next = { x: 0, y: 0, held: wantPress || wantHold, button: wantPress || wantHold, pressed: wantPress, away: false }
+  if (delaySteps === 0) return next
+  r._q.push(next)
+  return r._q.shift()
+}
+
+test('computerPlayers follows the shared design-11 rule', () => {
+  assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 7 }), 3)
+  assert.equal(computerPlayers({ people: 2, rivals: 'alone', free: 6 }), 0)
+  assert.equal(computerPlayers({ people: 2, rivals: 'friends', free: 6 }), 2)
+  assert.equal(computerPlayers({ people: 4, rivals: 'friends', free: 4 }), 0)
+  assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 2 }), 2)
+})
+
+test('every seeded course can be run through cleanly with the jump physics as they are', () => {
+  for (const speed of ['normal', 'gentle']) {
+    for (let seed = 1; seed <= 120; seed++) {
+      const result = canClearCourse(speed, mulberry32(seed * 97 + (speed === 'gentle' ? 1 : 0)))
+      assert.equal(result.ok, true, `${speed} seed ${seed} failed at step ${result.step} dist ${result.dist}`)
+    }
+  }
+})
+
+test('first 5 seconds are easy: welcoming shells and only one gentle obstacle', () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    const course = buildCourse('normal', mulberry32(seed))
+    const fiveSecDist = 5.6 * 150 + 250
+    const earlyHazards = course.hazards.filter(h => h.x < fiveSecDist)
+    const earlyGaps = course.gaps.filter(g => g.x < fiveSecDist)
+    assert.ok(earlyHazards.length <= 1, `seed ${seed}: ${earlyHazards.length} early hazards`)
+    assert.equal(earlyGaps.length, 0, `seed ${seed}: no gaps in first 5 s`)
+    assert.ok(course.shells.filter(s => s.x < fiveSecDist).length >= 3, 'welcoming shells early')
+  }
+})
+
+test('one button: tap jumps, hold jumps higher, second tap in air flutters', () => {
+  const flat = { gaps: [], hazards: [], jellies: [], shells: [] }
+
+  // Short tap
+  const shortRun = openWorld([{ id: 'a' }], { course: flat })
+  shortRun.run(WAIT_STEPS)
+  let shortMinY = GROUND_Y
+  shortRun.run(45, (_, i) => {
+    shortMinY = Math.min(shortMinY, shortRun.world.runners[0].y)
+    return i === 0 ? tap(false) : idle
+  })
+
+  // Held jump
+  const highRun = openWorld([{ id: 'a' }], { course: flat })
+  highRun.run(WAIT_STEPS)
+  let highMinY = GROUND_Y
+  highRun.run(55, (_, i) => {
+    highMinY = Math.min(highMinY, highRun.world.runners[0].y)
+    return i === 0 ? tap(true) : i < 12 ? holdInput : idle
+  })
+
+  // Tap + air flutter
+  const flutterRun = openWorld([{ id: 'a' }], { course: flat })
+  flutterRun.run(WAIT_STEPS)
+  let flutterMinY = GROUND_Y
+  let flutterEvents = 0
+  flutterRun.run(65, (_, i, w) => {
+    flutterMinY = Math.min(flutterMinY, w.runners[0].y)
+    if (w.events.some(([st, kind]) => st === w.step && kind === EVENTS.flutter)) flutterEvents += 1
+    if (i === 0) return tap(true)
+    if (i < 10) return holdInput
+    if (i === 18) return tap(false) // second tap in air!
+    if (i === 28) return tap(false) // third tap in air: should NOT flutter twice!
+    return idle
+  })
+
+  assert.ok(shortMinY < GROUND_Y - 50, `tap jumped: ${shortMinY}`)
+  assert.ok(highMinY < shortMinY - 40, `hold jumped higher: hold ${highMinY} vs tap ${shortMinY}`)
+  assert.ok(flutterMinY < highMinY - 20, `flutter went even higher: flutter ${flutterMinY} vs hold ${highMinY}`)
+  assert.equal(flutterEvents, 1, 'only one flutter per airtime')
+})
+
+test('bouncing jellyfish throws runner high and resets flutter', () => {
+  const round = openWorld([{ id: 'a' }], {
+    course: { gaps: [], hazards: [], jellies: [{ x: 380, y: GROUND_Y - 58 }], shells: [{ x: 470, y: 215 }] },
+  })
+  round.run(WAIT_STEPS)
+  const r = round.world.runners[0]
+  r.x = 240
+  let minY = GROUND_Y
+  let bounced = false
+  round.run(80, (_, i, w) => {
+    minY = Math.min(minY, r.y)
+    if (w.events.some(([st, kind]) => st === w.step && kind === EVENTS.jelly)) bounced = true
+    return i === 18 ? tap(false) : idle // small hop into the jellyfish
+  })
+  assert.equal(bounced, true, 'hit jellyfish')
+  assert.ok(minY < 245, `bounced high: ${minY}`)
+  assert.equal(r.flutterLeft, 1, 'flutter reset after jellyfish')
+})
+
+test('three tumbles shift runner back and then put them on a turtle that still collects shells', () => {
+  const round = openWorld([{ id: 'a' }, { id: 'b' }, { id: 'c' }], {
+    course: {
+      gaps: [],
+      hazards: [
+        { kind: HAZARDS.crab, x: 420 },
+        { kind: HAZARDS.wood, x: 860 },
+        { kind: HAZARDS.crab, x: 1320 },
+      ],
+      jellies: [],
+      shells: [
+        { x: 1650, y: TURTLE_Y - 24 },
+        { x: 1740, y: TURTLE_Y - 24 },
+        { x: 1830, y: TURTLE_Y - 70 },
+      ],
+    },
+  })
+  round.run(WAIT_STEPS)
+  const [a, b, c] = round.world.runners
+  a.x = a.baseX = 260
+  b.x = b.baseX = 260
+  c.x = c.baseX = 280
+  const startX = a.x
+
+  // Runner 'a' never jumps -> takes 3 hits; 'b' and 'c' jump cleanly so the run continues while 'a' rides the turtle!
+  let turtleEvent = false
+  round.run(360, (id, i, w) => {
+    if (w.events.some(([st, kind, who]) => st === w.step && kind === EVENTS.turtle && who === 0)) turtleEvent = true
+    if (id === 'b') return smartThumb(w, b, { skill: 1, random: round.random })
+    if (id === 'c') return smartThumb(w, c, { skill: 1, random: round.random })
+    // Once on turtle, 'a' taps when near the high shell!
+    const wx = w.dist + a.x
+    if (a.hearts === 0 && Math.abs(wx - 1780) < 12) return tap(true)
+    return idle
+  })
+
+  assert.equal(a.hearts, 0)
+  assert.equal(a.tumbles, 3)
+  assert.equal(turtleEvent, true)
+  assert.ok(a.x < startX - 80, `turtle rides at back: ${a.x} vs ${startX}`)
+  assert.ok(a.shells >= 1, `turtle rider still collects shells: ${a.shells}`)
+})
+
+test('100 ms edge forgiveness rescues a late tap at a crab and off a gap ledge', () => {
+  // 1) Late tap after stepping into crab hitbox (within 3 steps = 100 ms)
+  const crabRun = openWorld([{ id: 'a' }], {
+    course: { gaps: [], hazards: [{ kind: HAZARDS.crab, x: 350 }], jellies: [], shells: [] },
+  })
+  crabRun.run(WAIT_STEPS)
+  const r1 = crabRun.world.runners[0]
+  r1.x = 240
+  let graceSeen = false
+  crabRun.run(50, (_, _i, w) => {
+    if (r1.grace > 0 && !graceSeen) {
+      graceSeen = true
+      return tap(true) // Tap arrives 1 step AFTER touching the crab!
+    }
+    return idle
+  })
+  assert.equal(graceSeen, true, 'entered 100 ms grace window')
+  assert.equal(r1.tumbles, 0, 'late tap rescued cleanly with 0 tumbles')
+
+  // 2) Coyote jump 2 steps after stepping off a gap edge
+  const gapRun = openWorld([{ id: 'a' }], {
+    course: { gaps: [{ x: 320, w: 95 }], hazards: [], jellies: [], shells: [] },
+  })
+  gapRun.run(WAIT_STEPS)
+  const r2 = gapRun.world.runners[0]
+  r2.x = 240
+  let jumpedInCoyote = false
+  gapRun.run(60, () => {
+    if (!r2.onGround && r2.coyote > 0 && r2.coyote < COYOTE_STEPS && !jumpedInCoyote) {
+      jumpedInCoyote = true
+      return tap(true)
+    }
+    return jumpedInCoyote && r2.vy < 0 ? holdInput : idle
+  })
+  assert.equal(jumpedInCoyote, true, 'jumped during coyote window')
+  assert.equal(r2.tumbles, 0, 'cleared gap from coyote time')
+  assert.equal(GRACE_STEPS, 3, '100 ms at 30 Hz')
+})
+
+test('little player gets longer reaction grace and gap assist, and is never marked on TV', async () => {
+  const t = await table({ players: 2, little: ['p2'] })
+  assert.equal(JSON.stringify(t.tv()).includes('little'), false)
+
+  // Compare late tap arriving 4 steps (133 ms) after touching hazard: normal tumbles, little rescues!
+  const testGrace = little => {
+    const round = openWorld([{ id: 'a', little }], {
+      course: { gaps: [], hazards: [{ kind: HAZARDS.crab, x: 350 }], jellies: [], shells: [] },
+    })
+    round.run(WAIT_STEPS)
+    const r = round.world.runners[0]
+    r.x = 240
+    let waited = 0
+    round.run(50, () => {
+      if (r.grace > 0) {
+        waited += 1
+        if (waited === 4) return tap(true)
+      }
+      return idle
+    })
+    return r.tumbles
+  }
+  assert.equal(testGrace(false), 1, 'normal player misses after 100 ms')
+  assert.equal(testGrace(true), 0, 'little player rescued at 133 ms')
+})
+
+test('alone starts with 3 computer players, adaptive strength adjusts, and ends with clear score line', async () => {
+  const t = await table({ players: 1, options: { runs: 'five', rivals: 'alone', speed: 'normal' } })
+  assert.equal(t.tv().step, 'ready')
+  assert.equal(t.tv().runners.length, 4)
+  assert.equal(t.tv().runners.filter(r => r.bot).length, 3)
+  assert.equal(t.room.getState().game.state.strength, 0.35)
+
+  // Play all 5 runs: force outcomes so human wins 3 and computer wins 2!
+  t.waitForDeadline() // ready -> run 1
+  const scripts = [
+    // human wins (3 hearts, 5 shells) vs bots (turtle)
+    [{ hearts: 3, shells: 5, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 2, survivedSteps: 400, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 300, gone: false, everActive: true },
+      { hearts: 0, shells: 0, survivedSteps: 200, gone: false, everActive: true }],
+    // computer wins
+    [{ hearts: 0, shells: 2, survivedSteps: 300, gone: false, everActive: true },
+      { hearts: 3, shells: 4, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 2, shells: 3, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true }],
+    // human wins
+    [{ hearts: 3, shells: 6, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 1, shells: 2, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 2, survivedSteps: 500, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 300, gone: false, everActive: true }],
+    // computer wins
+    [{ hearts: 0, shells: 3, survivedSteps: 450, gone: false, everActive: true },
+      { hearts: 2, shells: 5, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 150, gone: false, everActive: true }],
+    // human wins (last run double!)
+    [{ hearts: 3, shells: 4, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 2, survivedSteps: 500, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 400, gone: false, everActive: true },
+      { hearts: 0, shells: 0, survivedSteps: 200, gone: false, everActive: true }],
+  ]
+  for (let i = 0; i < 5; i++) {
+    const res = t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome: { runners: scripts[i] } }, t.room.getState().lastNow)
+    assert.ok(res.ok)
+    assert.equal(t.tv().step, 'count')
+    // Computer players never get room scores.
+    assert.deepEqual(Object.keys(t.scores()), ['p1'])
+    t.waitForDeadline()
+  }
+  assert.equal(t.view().stage, 'results')
+  assert.equal(t.view().moment.text, 'You beat the computer 3 to 2.')
+  assert.equal(t.view().standings.length, 1)
+})
+
+test('little player starts computer strength at 0.15 and caps at 0.5', async () => {
+  const t = await table({ players: 1, little: ['p1'], options: { runs: 'five', rivals: 'alone', speed: 'normal' } })
+  assert.equal(t.room.getState().game.state.strength, 0.15)
+  t.waitForDeadline()
+  for (let i = 0; i < 5; i++) {
+    const win = [
+      { hearts: 3, shells: 6, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true },
+    ]
+    assert.ok(t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome: { runners: win } }, t.room.getState().lastNow).ok)
+    assert.ok(t.room.getState().game.state.strength <= 0.5, `capped at 0.5, got ${t.room.getState().game.state.strength}`)
+    t.waitForDeadline()
+  }
+})
+
+test('rivals setting: second person removes computers when alone, keeps up to 4 when Always', async () => {
+  const alone = await table({ players: 2, options: { rivals: 'alone' } })
+  assert.equal(alone.tv().runners.length, 2)
+  assert.equal(alone.tv().runners.every(r => !r.bot), true)
+
+  const friends = await table({ players: 2, options: { rivals: 'friends' } })
+  assert.equal(friends.tv().runners.length, 4)
+  assert.equal(friends.tv().runners.filter(r => r.bot).length, 2)
+
+  // Someone joins during ready while 1 player is alone -> computers vanish at once!
+  const one = await table({ players: 1, options: { rivals: 'alone' } })
+  assert.equal(one.tv().runners.length, 4)
+  one.join()
+  assert.equal(one.tv().runners.length, 2)
+  assert.equal(one.tv().runners.every(r => !r.bot), true)
+})
+
+test('computer players adapt to weak, middling, and strong made-up thumbs (fairness & 250ms reaction)', () => {
+  const measure = (skill, rounds = 60, little = false) => {
+    let strength = little ? 0.15 : 0.35
+    const maxS = little ? 0.5 : 1
+    let humanWins = 0
+    for (let r = 0; r < rounds; r++) {
+      const round = openWorld(
+        [{ id: 'p1', little }, { id: null }, { id: null }, { id: null }],
+        { speed: 'normal', strength, seed: 1000 + r * 37 },
+      )
+      while (over(round.world) === null) {
+        const inp = smartThumb(round.world, round.world.runners[0], { skill, delaySteps: 7, random: round.random })
+        step(round.world, { p1: inp }, round.random)
+      }
+      const out = over(round.world).runners
+      const score = e => (e.hearts > 0 ? 10000 + e.hearts * 1000 : e.survivedSteps) + e.shells * 0.01
+      const humanWon = score(out[0]) >= Math.max(score(out[1]), score(out[2]), score(out[3]))
+      if (humanWon) humanWins += 1
+      strength = Math.max(0, Math.min(maxS, strength + (humanWon ? 0.12 : -0.12)))
+    }
+    return { winRate: humanWins / rounds, endStrength: strength }
+  }
+
+  const weak = measure(0.35, 60)
+  const mid = measure(0.72, 60)
+  const strong = measure(0.96, 60)
+  const kid = measure(0.55, 60, true)
+
+  assert.ok(strong.winRate > weak.winRate, `strong ${strong.winRate} > weak ${weak.winRate}`)
+  assert.ok(mid.winRate >= 0.25 && mid.winRate <= 0.85, `middling player wins around half: ${mid.winRate}`)
+  assert.ok(kid.winRate >= 0.3, `five-year-old little player can win rounds: ${kid.winRate}`)
+  assert.ok(strong.endStrength > weak.endStrength, `strength adapts: strong ${strong.endStrength} vs weak ${weak.endStrength}`)
+})
+
+test('300 ms phone delay stays playable and fair for a skilled player', () => {
+  let wins = 0
+  let totalHearts = 0
+  const runs = 30
+  for (let seed = 1; seed <= runs; seed++) {
+    const round = openWorld([{ id: 'delayed' }, { id: 'normal' }], { seed: seed * 53 })
+    while (over(round.world) === null) {
+      const [d, n] = round.world.runners
+      step(round.world, {
+        delayed: smartThumb(round.world, d, { skill: 0.9, delaySteps: 9, random: round.random }), // 300 ms delay!
+        normal: smartThumb(round.world, n, { skill: 0.78, delaySteps: 4, random: round.random }),
+      }, round.random)
+    }
+    const [o0, o1] = over(round.world).runners
+    totalHearts += o0.hearts
+    if (o0.hearts >= o1.hearts && o0.survivedSteps >= o1.survivedSteps) wins += 1
+  }
+  assert.ok(totalHearts / runs >= 1.5, `300 ms player still finishes well: avg hearts ${totalHearts / runs}`)
+  assert.ok(wins >= runs * 0.35, `300 ms player stays competitive: ${wins}/${runs}`)
+})
+
+test('an untouched phone does not win against playing players', () => {
+  let untouchedWins = 0
+  for (let seed = 1; seed <= 40; seed++) {
+    const round = openWorld([{ id: 'idle' }, { id: 'p2' }, { id: 'p3' }], { seed: seed * 19 })
+    while (over(round.world) === null) {
+      step(round.world, {
+        idle,
+        p2: smartThumb(round.world, round.world.runners[1], { skill: 0.7, delaySteps: 6, random: round.random }),
+        p3: smartThumb(round.world, round.world.runners[2], { skill: 0.7, delaySteps: 6, random: round.random }),
+      }, round.random)
+    }
+    const out = over(round.world).runners
+    if (out[0].hearts >= out[1].hearts && out[0].hearts >= out[2].hearts && out[0].survivedSteps >= out[1].survivedSteps) {
+      untouchedWins += 1
+    }
+  }
+  assert.equal(untouchedWins, 0, 'untouched phone never wins')
+})
+
+test('latecomer, leaver, away/back, Skip, and early end all work cleanly', async () => {
+  const t = await table({ players: 2, options: { runs: 'three', rivals: 'alone' } })
+  t.skip() // skip ready -> run 1
+  assert.equal(t.tv().step, 'play')
+
+  let late
+  playLiveRound(t, makeSteer({ p1: 0.7, p2: 0.7 }), {
+    onStep(tick) {
+      if (tick === 120) late = t.join()
+      if (tick === 240) t.lock('p2')
+      if (tick === 360) t.unlock('p2')
+    },
+  })
+  assert.equal(t.phone(late), null, 'latecomer waits during run 1 count')
+  assert.equal(t.tv().step, 'count')
+  t.skip() // skip count -> run 2
+  assert.equal(t.phone(late).step, 'play', 'latecomer plays in run 2')
+  assert.equal(new Set(t.tv().runners.map(r => r.slot)).size, 3, 'distinct colorSlots')
+
+  // Skip run 2 -> run 3, then leave so early end still produces clean results
+  t.skip()
+  assert.equal(t.tv().pill, 'Last run: double!')
+  t.leave('p2')
+  t.leave(late)
+  t.skip()
+  assert.equal(t.view().stage, 'results')
+})
+
+test('frame stays under 1 KiB and scene under 32 KiB with 8 players and everything happening at once', () => {
+  const round = openWorld(Array.from({ length: 8 }, (_, i) => ({ id: `p${i}` })), { seed: 42 })
+  let maxFrame = 0
+  let maxScene = 0
+  while (over(round.world) === null) {
+    const inputs = {}
+    for (const r of round.world.runners) {
+      inputs[r.id] = smartThumb(round.world, r, { skill: 0.65, delaySteps: 5, random: round.random })
+    }
+    step(round.world, inputs, round.random)
+    const fBytes = Buffer.byteLength(JSON.stringify(frame(round.world, round.world.step - 4)))
+    const sBytes = Buffer.byteLength(JSON.stringify([scene(round.world), frame(round.world, round.world.step - MAX_FRAME_GAP_STEPS)]))
+    maxFrame = Math.max(maxFrame, fBytes)
+    maxScene = Math.max(maxScene, sBytes)
+  }
+  assert.ok(maxFrame <= MAX_FRAME_BYTES, `max frame ${maxFrame} > ${MAX_FRAME_BYTES}`)
+  assert.ok(maxScene <= MAX_SCENE_BYTES / 4, `max scene ${maxScene} > ${MAX_SCENE_BYTES / 4}`)
+})
+
+test(`${GAMES} seeded games for each player count end cleanly with valid whole points`, async () => {
+  for (let players = 1; players <= 8; players++) {
+    for (let seed = 1; seed <= GAMES; seed++) {
+      const t = await table({
+        players,
+        seed,
+        little: seed % 4 === 0 ? ['p1'] : [],
+        options: { runs: seed % 3 === 0 ? 'three' : 'five', rivals: seed % 2 === 0 ? 'friends' : 'alone', speed: seed % 2 === 0 ? 'gentle' : 'normal' },
+      })
+      const random = mulberry32(seed * 31 + players)
+      playLiveGame(t, makeSteer({}, { seed }), {
+        seed,
+        onStep() {
+          if (random() > 0.0008) return
+          const ids = t.players()
+          const id = ids[Math.floor(random() * ids.length)]
+          const what = random()
+          if (what < 0.3) t.lock(id)
+          else if (what < 0.6) t.unlock(id)
+          else if (what < 0.75 && ids.length < 8) t.join()
+          else if (what < 0.85 && ids.length > 1) t.leave(id)
+          else if (what < 0.9) t.skip()
+        },
+      })
+      assert.equal(t.view().stage, 'results')
+      for (const score of Object.values(t.scores())) {
+        assert.ok(Number.isInteger(score) && score >= 0 && score <= 1000, `bad score ${score}`)
+      }
+    }
+  }
+})
