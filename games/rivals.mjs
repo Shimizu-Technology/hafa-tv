@@ -68,9 +68,12 @@ export const endAgainst = (id, won, lost) => ({
 // The whole score against the computer, as one thing to keep in the state. With `seats` and the `kept` that `start` got,
 // somebody who's still alone goes on with the strength from their last game.
 // alone: who played every round so far alone against it. null before the first round, false once somebody else played.
-export function firstAgainst(little = false, seats = [], kept = null) {
+// least and most: that game starts neither below nor above them. For a game that hardly needs playing to win below, or
+// where somebody good would lose most of the first rounds above.
+export function firstAgainst(little = false, seats = [], kept = null, { least = 0, most = 1 } = {}) {
   const same = kept !== null && seats.length === 1 && seats[0].id === kept.id
-  const strength = same ? nextStrength(kept.strength, null, little) : firstStrength(little)
+  const first = firstStrength(little)
+  const strength = same ? Math.min(most, Math.max(Math.min(least, first), nextStrength(kept.strength, null, little))) : first
   return { strength, alone: null, won: 0, lost: 0 }
 }
 

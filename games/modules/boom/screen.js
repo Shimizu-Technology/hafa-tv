@@ -288,6 +288,12 @@
     return null
   }
 
+  // The name beside the rounds won, or nothing: whoever played alone against the computer can have left since.
+  function soloName() {
+    for (var n = 0; n < view.players.length; n++) if (view.players[n].id === view.solo) return ctx.name(view.players[n])
+    return ''
+  }
+
   function nameOf(i) {
     var crab = view.crabs[i]
     if (!crab) return ''
@@ -710,10 +716,8 @@
       : winList.length > 1 ? 'They share the beach!'
         : nameOf(winList[0]) + ' is last crab standing!'
     cover.appendChild(ctx.el('div', 'boom-goal', headline))
-    if (view.against) {
-      var me = 0
-      for (i = 0; i < view.crabs.length; i++) if (!isBot(i) && !view.crabs[i].off) { me = i; break }
-      cover.appendChild(ctx.el('div', 'boom-against', nameOf(me) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
+    if (view.against && soloName()) {
+      cover.appendChild(ctx.el('div', 'boom-against', soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
     }
 
     var here = []

@@ -1231,7 +1231,7 @@
       c.fillText(nameOf(i), 16, y - (computer ? 9 : 0), 150)
       if (computer) {
         c.fillStyle = '#8fd4ff'
-        c.font = '700 15' + FONT
+        c.font = '700 18' + FONT
         c.fillText('Computer', 16, y + 13)
       }
       var now = (40 + result.longest / longest * 330 - 40) * grown + 40
