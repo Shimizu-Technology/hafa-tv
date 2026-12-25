@@ -80,6 +80,15 @@ export async function nativeTrial({
   }
 
   let job, closing, forgetting
+  // The last app chosen with the remote, so the next page can put the ring there. The page that chose it hears
+  // nothing more, so this also says when it certainly didn't open, while that still matters.
+  let chosen = null
+  function last() {
+    if (!unattended || !chosen) return null
+    const outcome = op.outcomes().findLast(entry => entry.attempt === chosen.id)?.outcome
+    const recent = now() - chosen.at < 120000
+    return { last: { name: chosen.name, failed: outcome === 'not-sent' && recent } }
+  }
 
   function retire() {
     const old = job
@@ -217,6 +226,7 @@ export async function nativeTrial({
       choice = op.status().attempt
       if (reply?.state !== 'simulated' || choice?.kind !== 'tile') return reply
     }
+    chosen = { id: choice.id, name: choice.target, at: now() }
     const disconnect = () => {
       op.disconnect(source)
       if (job?.id === choice.id && !op.status().attempt) retire()
@@ -379,7 +389,7 @@ export async function nativeTrial({
           const jellyfinDestination = destination()
           if (!jellyfinDestination) return null
           const start = page.begin()
-          return start ? { ...start, combinedTrial: true, jellyfinDestination } : null
+          return start ? { ...start, combinedTrial: true, jellyfinDestination, ...last() } : null
         }
         const start = page.begin()
         return start ? { ...start, nativeTrial: true } : null

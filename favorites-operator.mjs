@@ -16,7 +16,7 @@ import { trial as staticFrontend } from './jellyfin.mjs'
 import { supervisedJournal } from './journal.mjs'
 import { createNativeBridge } from './native-bridge.mjs'
 import { channel, trackConnections } from './operator.mjs'
-import { photoSource, loadPhotos, loadIcons } from './photos.mjs'
+import { photoSource, loadPhotos, loadIcons, loadTileCards } from './photos.mjs'
 import { gridHandler, launcherName } from './proof.mjs'
 import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
@@ -397,8 +397,9 @@ export function favoritesOperator({ env, input, output, unattended = false,
       if (unattended) loadIcons(env.ICONS).then(loaded => {
         for (const [name, data] of loaded) icons.set(name, data)
       }).catch(quiet)
+      const cards = unattended && await loadTileCards(env.HOME)
       serve = gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, comesBack: unattended, photos, published, nowStatus, icons, clock: now,
+        { jellyfinLocal: local, combinedTrial: true, comesBack: unattended, photos, published, nowStatus, icons, cards, clock: now,
           ...(rawGamesHost ? { gamesHost: rawGamesHost } : {}) })
       server = createLauncher(tls, unattended ? async (req, res) => {
         await serve(req, res)
