@@ -15,8 +15,9 @@ const FULL_AGAIN_MS = 2500
 //   find(id)         the photo as it is now, or nothing when it shouldn't show (any more)
 //   picture(photo, size)  its address, for 'thumb' and 'full', or nothing when the file is missing
 //   words(photo)     { state, details, label }: two lines at the top, and what a screen reader hears
-//   actions(photo)   [{ key, icon, text, label, onTap(photo, control), danger, busy }], at most five. With `link()` it's the
-//                    link that gives, such as a download.
+//   actions(photo)   [{ key, icon, text, label, onTap(photo, control), danger, busy }], at most five on a phone. With `link()`
+//                    it's the link that gives, such as a download. `wide` leaves it out on a phone, `lit` says it's on now,
+//                    and `room` is the longest text it will have, so nothing moves when it changes.
 //   address(id)      the part after # for a photo, or '' for none. addressed() reads it back.
 //   onClose(id)      it closed, and this one was last
 export function photoViewer({
@@ -53,6 +54,7 @@ export function photoViewer({
   let swipe = null
   let settling = null
   let covered = []
+  let goingBack = false // Until the browser says so, the address is still this photo's.
   let neighboursTimer
 
   function iconButton(key, name, label, onTap, className = '') {
@@ -172,7 +174,7 @@ export function photoViewer({
     said.textContent = moved ? about.label + (count.textContent ? ', ' + count.textContent : '') : ''
     const active = row.contains(document.activeElement) && document.activeElement.dataset.control?.split(':')[0]
     // Made anew for every photo, so the second tap of a double tap never reaches the next one.
-    row.replaceChildren(...offered.map(({ key, icon: name, text, label, danger, busy, link }) => {
+    row.replaceChildren(...offered.map(({ key, icon: name, text, label, danger, busy, lit, wide, room, link }) => {
       if (link) {
         const control = link()
         control.classList.toggle('viewer-action', true)
@@ -181,11 +183,17 @@ export function photoViewer({
       const control = button('', () => {
         const latest = find(photo.id)
         if (latest && !busy) actions(latest).find(item => item.key === key)?.onTap(latest, control)
-      }, 'viewer-action' + (danger ? ' danger' : ''))
+      }, 'viewer-action' + (danger ? ' danger' : '') + (lit ? ' viewer-lit' : '') + (wide ? ' viewer-wide' : ''))
       control.dataset.control = key + ':' + photo.id
       if (label) control.setAttribute('aria-label', label)
       if (busy) control.setAttribute('aria-disabled', 'true')
-      control.append(photoIcon(name), node('span', text))
+      const words = node('span', room ? '' : text)
+      if (room) {
+        words.classList.toggle('viewer-room', true)
+        words.dataset.room = room
+        words.append(node('span', text))
+      }
+      control.append(photoIcon(name), words)
       return control
     }))
     if (active) {
@@ -310,6 +318,7 @@ export function photoViewer({
   function raise(id) {
     const fresh = order()
     ids = fresh.includes(id) ? fresh : [id]
+    goingBack = false
     if (current === null) {
       document.body.append(element)
       covered = [document.querySelector('main'), document.querySelector('nav')].filter(Boolean)
@@ -346,8 +355,11 @@ export function photoViewer({
   }
 
   function close() {
-    if (current === null) return
-    if (history.state?.photo && addressed()) return history.back() // follow() does the rest.
+    if (current === null || goingBack) return
+    if (history.state?.photo && addressed()) {
+      goingBack = true
+      return history.back() // follow() does the rest.
+    }
     history.replaceState(null, '', location.pathname + address(null))
     lower()
   }
@@ -370,6 +382,8 @@ export function photoViewer({
       setAddress(id)
       show(id)
     },
+    // For a screen reader, about something a button already says.
+    tell(text) { said.textContent = text },
     // After a sheet over it closes: the same button, or the photo.
     focus(key) {
       const controls = Array.from(row.children)
