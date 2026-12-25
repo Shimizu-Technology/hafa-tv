@@ -1,11 +1,11 @@
 // Load after home.cjs on the isolated signed grid page.
 (function () {
   'use strict'
-  var names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
+  var names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock', 'Paramount+', 'Starz']
   var buttons = document.querySelectorAll('nav button')
   var status = document.getElementById('status')
   var focused = document.getElementById('focused')
-  var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock']
+  var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock', 'paramount', 'starz']
   var requestedIcons = []
   var iconFailures = []
   var check = document.getElementById('check')

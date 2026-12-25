@@ -146,6 +146,13 @@
   font-size: 1.45vw;
 }
 
+.game-sumo .sumo-tag {
+  font-size: 1.45vw;
+  line-height: 1.4;
+  font-weight: 800;
+  color: #ffd13b;
+}
+
 .game-sumo .sumo-top {
   display: flex;
   justify-content: center;

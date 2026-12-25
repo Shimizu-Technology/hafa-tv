@@ -30,7 +30,7 @@ function albumAddress() {
 // Opening one shows its photos. Adding is choosing them from the library, in the same grid.
 export function albumsScreen({
   main, node, box, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton, notify, toast, strip, enterScreen, readDraft, saveDraft,
-  isShown, awake, viewer, onAccessLost, openModal, closeModal, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
+  isShown, awake, viewer, onAccessLost, openModal, closeModal, leaveDialog, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
 }) {
   const key = 'albums:' + viewer.id + ':'
   let stopped = false
@@ -70,7 +70,7 @@ export function albumsScreen({
   const many = photoChanges({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, isCurrent, mayRemoveForGood: () => false,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: null }),
-    confirmEmptyTv, applied, onAccessLost, onBusy, say: (text, action) => say(text, { action }), reload: () => list.refresh('change')
+    confirmEmptyTv, applied, onAccessLost, onBusy, readDraft, saveDraft, draftKey: key + 'date:', say: (text, action) => say(text, { action }), reload: () => list.refresh('change')
   })
   const bar = photoSelectBar({
     node, button, grid, chosen: () => grid.isChoosing() ? grid.chosen().map(list.find).filter(Boolean) : [],
@@ -96,7 +96,7 @@ export function albumsScreen({
     }
   })
   const viewing = photoViewerWithTv({
-    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV,
+    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV, leaveSheet: leaveDialog,
     tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast },
     address: id => '#album=' + at.album + (id ? '&photo=' + id : ''), addressed: () => albumAddress().photo,
     actions(photo, showable) {

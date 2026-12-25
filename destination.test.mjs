@@ -11,7 +11,8 @@ const native = (n, extra = {}) => ({ firmware: fw, launch: { appId: 'launch-' + 
   readback: [{ appId: 'read-' + n, namespace: 3 }], ...extra })
 const full = () => mapped({ firmware: fw, runtime: [web], services: {
   Jellyfin: { manual: true }, YouTube: native('a'), 'Disney+': native('b'), Netflix: native('c'),
-  Hulu: native('d'), Spotify: native('e'), Peacock: native('f') } })
+  Hulu: native('d'), Spotify: native('e'), Peacock: native('f'),
+  'Paramount+': native('g'), Starz: native('h') } })
 const reading = (appId, namespace = 3, extra = {}) =>
   JSON.stringify({ STATUS: { RESULT: 'SUCCESS' }, ITEM: { VALUE: { APP_ID: appId, NAME_SPACE: namespace, MESSAGE: null, ...extra } } })
 test('fixed order and every tile disabled until mapped', () => {
@@ -22,6 +23,17 @@ test('fixed order and every tile disabled until mapped', () => {
   }
   assert.deepEqual(full().tiles.map(t => [t.name, t.state]),
     [['Jellyfin', 'manual'], ...ORDER.slice(1).map(n => [n, 'ready'])])
+})
+
+test('a TV with only the first five apps recorded opens them as before and greys out the new ones', () => {
+  const r = mapped({ firmware: fw, runtime: [web], services: { Jellyfin: { manual: true }, YouTube: native('a'),
+    'Disney+': native('b'), Netflix: native('c'), Hulu: native('d'), Peacock: native('f') } })
+  const off = ['Spotify', 'Paramount+', 'Starz']
+  for (const t of r.tiles) assert.equal(t.enabled, !off.includes(t.name), t.name)
+  for (const name of off) {
+    assert.equal(r.tiles.find(t => t.name === name).reason,
+      name + ' is not set up on this TV yet. Choose another app or press Home for Vizio Home.')
+  }
 })
 
 test('invalid, unknown, payload-bearing or stale-firmware mappings stay disabled', () => {

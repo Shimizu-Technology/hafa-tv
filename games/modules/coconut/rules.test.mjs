@@ -6,6 +6,8 @@ import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { MAX_FRAME_BYTES, MAX_SCENE_BYTES } from '../../live/world.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
+import { REACT_STEPS, firstStrength, nextStrength } from '../../rivals.mjs'
+import { makePerson } from '../../try/bots.mjs'
 import bot from './bot.test.mjs'
 import {
   EVENTS, GIANT, KINDS, LITTLE_SOLO, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, asNearOf, finished, frame, heightOf, over, scene, skip, start, step, tv, world,
@@ -569,14 +571,151 @@ test('a latecomer plays at once while the TV explains, and otherwise from the ne
   assert.ok(t.tv().goal > goal, 'and the canoe has room for more')
 })
 
-test('somebody alone fills the canoe, whatever the setting, and the last player left plays on', async () => {
-  const alone = await table({ players: 1, options: { play: 'solo' } })
-  assert.equal(alone.tv().together, true)
-  playLiveGame(alone, wander(2))
-  assert.ok(alone.view().moment.text)
+test('together, somebody alone fills the canoe with the marks for one, and no computer plays, also with Always', async () => {
+  for (const rivals of ['alone', 'friends']) {
+    const alone = await table({ players: 1, options: { rivals } })
+    assert.deepEqual([alone.tv().together, alone.tv().baskets.length], [true, 1])
+    const two = await table({ players: 2, options: { rivals } })
+    assert.equal(two.tv().baskets.length, 2)
+    assert.ok(alone.tv().goal < two.tv().goal * 0.55)
+    playLiveGame(alone, wander(2))
+    assert.ok(alone.view().moment.text)
+    assert.doesNotMatch(alone.view().moment.text, /computer/)
+  }
+  const later = await table({ players: 1 })
+  later.join()
+  assert.equal(later.tv().baskets.length, 2, 'whoever comes in fills it too')
+})
+
+const rivalsOf = t => t.tv().baskets.filter(({ id }) => id === null)
+const endWave = (t, caught) => {
+  const { stageNumber, lastNow } = t.room.getState()
+  const more = { golden: 0, saves: 0, reach: 0, rain: 0, quick: 0, close: 0, crabs: 0, feet: 0, played: 1 }
+  const outcome = { needed: 10, stars: 0, players: caught.map(n => ({ caught: n, ...more })) }
+  assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome }, lastNow).ok)
+  assert.equal(t.tv().against, null, 'the TV counts first')
+  t.waitForDeadline()
+}
+
+test('for yourself, one player gets three baskets to play against, and the end says who won', async () => {
+  const end = async waves => {
+    const t = await table({ players: 1, options: { play: 'solo' } })
+    assert.deepEqual(t.tv().baskets.map(({ id, name }) => name ?? id), ['p1', 'Salty', 'Sandy', 'Shelly'])
+    t.waitForDeadline()
+    for (const caught of waves) {
+      endWave(t, caught)
+      assert.deepEqual(t.tv().had, [0, 0, 0, 0], 'each wave starts from nothing')
+      assert.equal(t.phone('p1').first, caught[0] === Math.max(...caught))
+      t.waitForDeadline()
+    }
+    assert.equal(t.view().standings.length, 1)
+    return [t.view().moment.text, t.view().standings[0].place]
+  }
+  assert.deepEqual(await end([[30, 20, 20, 10], [20, 30, 20, 10], [30, 20, 25, 10]]), ['You beat the computer 2 to 1.', 1])
+  assert.deepEqual(await end([[90, 20, 20, 10], [20, 30, 20, 10], [20, 20, 25, 10]]), ['The computer won 2 to 1.', null])
+})
+
+test('they go when a second person plays, come back when that one leaves, and with Always fill up to four', async () => {
+  const t = await table({ players: 1, options: { play: 'solo' } })
+  t.waitForDeadline()
+  t.join()
+  assert.equal(rivalsOf(t).length, 3, 'not in the middle of a wave')
+  endWave(t, [30, 20, 20, 10])
+  assert.deepEqual([t.tv().against, t.scores()], [[1, 0], { p1: 30, p2: 0 }])
+  assert.equal(t.state().against.strength, 0.47)
+  t.waitForDeadline()
+  assert.equal(rivalsOf(t).length, 0)
+  t.leave('p2')
+  endWave(t, [30, 20])
+  t.waitForDeadline()
+  assert.equal(rivalsOf(t).length, 3)
+  for (const [players, rivals] of [[1, 3], [2, 2], [3, 1], [4, 0], [8, 0]]) {
+    const always = await table({ players, options: { play: 'solo', rivals: 'friends' } })
+    assert.equal(rivalsOf(always).length, rivals)
+    assert.equal(new Set(always.tv().baskets.map(({ slot }) => slot)).size, players + rivals)
+  }
+  // With more people the whole game counts, for the computer's baskets too.
+  const always = await table({ players: 2, options: { play: 'solo', rivals: 'friends' } })
+  always.waitForDeadline()
+  endWave(always, [30, 20, 40, 10])
+  assert.equal(always.tv().against, null)
+  assert.equal(always.phone('p1').first, false)
+  always.waitForDeadline()
+  assert.deepEqual(always.tv().had, [30, 20, 40, 10])
+  assert.deepEqual(always.scores(), { p1: 30, p2: 20 })
+})
+
+// Somebody alone for one wave. `strength` is the computer's.
+function alone(seed, type, wave, strength, little = false) {
+  const round = open([{ id: 'a', little }], { seed, wave, play: 'solo', quiet: false })
+  round.world.strength = strength
+  const me = makePerson(type, round.random)
+  const seen = []
+  let thumb = null
+  while (over(round.world) === null) {
+    seen.push(frame(round.world, round.world.step))
+    if (seen.length > 4) seen.shift()
+    if (round.world.step % 2 === 0) thumb = bot.steer({ frame: seen[0], state: round.state, id: 'a', me })
+    step(round.world, { a: thumb ? { ...nobody, x: thumb.x, held: true } : nobody }, round.random)
+  }
+  const [mine, ...others] = over(round.world).players.map(({ caught }) => caught)
+  return mine === Math.max(...others) ? null : mine > Math.max(...others)
+}
+
+test('weak, middling and strong thumbs against the computer', t => {
+  const games = GAMES < 400 ? 14 : 200
+  const shares = {}
+  for (const [who, type, little, least, most] of [['weak', 'slow', false, 0.2, 0.55], ['middling', 'normal', false, 0.4, 0.68], ['strong', 'good', false, 0.55, 0.85], ['little', 'little', true, 0.35, 0.7]]) {
+    let won = 0
+    for (let game = 1; game <= games; game++) {
+      let strength = firstStrength(little)
+      for (let n = 0; n < 3; n++) {
+        const result = alone(game * 977 + n, type, n + 1, strength, little)
+        strength = nextStrength(strength, result, little)
+        won += result ? 1 / games / 3 : 0
+      }
+    }
+    shares[who] = `${Math.round(won * 100)}%`
+    const slack = GAMES < 400 ? 0.2 : 0
+    assert.ok(won > least - slack && won < most + slack, `${who}: ${won}`)
+  }
+  t.diagnostic(`waves won: ${JSON.stringify(shares)}`)
+})
+
+test('a computer basket knows only what the TV showed a quarter of a second ago, and is as big and as fast as any', () => {
+  const goals = change => {
+    const round = open([{ id: 'a' }], { play: 'solo' })
+    round.world.strength = 1
+    round.run(WAIT_STEPS + 40)
+    const basket = round.baskets[1]
+    basket.goal = basket.x
+    change(round.world, basket)
+    const list = []
+    for (let i = 0; i < REACT_STEPS; i++) {
+      basket.thinkAt = 0
+      round.run(1)
+      list.push(basket.goal)
+    }
+    return list
+  }
+  const same = goals(() => {})
+  assert.deepEqual(goals((made, { x }) => { made.things.push({ kind: KINDS.golden, x: x + 100, way: 0, age: 30 }) }), same, 'it has not seen that yet')
+  assert.notDeepEqual(goals((made, { x }) => { for (const picture of made.seen) picture[2] = [KINDS.golden, x + 100, 0, 30] }), same)
+
+  const round = open([{ id: 'a' }], { play: 'solo', quiet: false })
+  assert.equal(new Set(round.baskets.map(({ half }) => half)).size, 1)
+  while (over(round.world) === null) {
+    round.run(1)
+    for (const { dx } of round.baskets) assert.ok(Math.abs(dx) <= 16)
+  }
+})
+
+test('for yourself, the last player left gets the computer to play against in the next wave', async () => {
   const left = await table({ players: 2, options: { play: 'solo' } })
   left.waitForDeadline()
   playLiveRound(left, wander(2), { onStep(tick) { if (tick === 500) left.leave('p2') } })
+  while (left.tv().step !== 'play') left.waitForDeadline()
+  assert.equal(rivalsOf(left).length, 3)
   playLiveGame(left, wander(2))
   assert.match(left.view().moment.text, /^\d+ coconuts? caught!$/)
 })

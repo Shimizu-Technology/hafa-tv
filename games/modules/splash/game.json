@@ -24,6 +24,12 @@
       "label": "Speed",
       "value": "normal",
       "values": [{ "value": "gentle", "label": "Gentle" }, { "value": "normal", "label": "Normal" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
     }
   ],
   "needs": [],

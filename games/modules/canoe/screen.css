@@ -178,6 +178,22 @@
   font-size: 2.4vw;
 }
 
+.game-canoe .canoe-tag,
+.game-canoe .is-places .is-few .canoe-points.canoe-tag {
+  font-size: 1.45vw;
+  line-height: 1.4;
+  font-weight: 800;
+  color: #ffd13b;
+}
+
+/* Races won, against the computer. */
+.game-canoe .canoe-races {
+  font-size: 2.8vw;
+  line-height: 1.3;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
 /* What comes next. */
 .game-canoe .canoe-next {
   padding: 0.6vh 2vw;
