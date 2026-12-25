@@ -155,13 +155,22 @@ test('computerPlayers follows the shared design-11 rule', () => {
   assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 2 }), 2)
 })
 
-test('every seeded course can be run through cleanly with the jump physics as they are', () => {
+test('every seeded course can be run through cleanly across all starting lanes with the jump physics as they are', () => {
   for (const speed of ['normal', 'gentle']) {
     for (let seed = 1; seed <= 120; seed++) {
-      const result = canClearCourse(speed, mulberry32(seed * 97 + (speed === 'gentle' ? 1 : 0)))
-      assert.equal(result.ok, true, `${speed} seed ${seed} failed at step ${result.step} dist ${result.dist}`)
+      const startX = [96, 240, 476][seed % 3]
+      const result = canClearCourse(speed, mulberry32(seed * 97 + (speed === 'gentle' ? 1 : 0)), startX)
+      assert.equal(result.ok, true, `${speed} seed ${seed} (x=${startX}) failed at step ${result.step} dist ${result.dist}`)
     }
   }
+})
+
+test('eight runners spread across half the screen width and three depth lanes', () => {
+  const round = openWorld(Array.from({ length: 8 }, (_, i) => ({ id: `p${i}` })), { seed: 7 })
+  const xs = round.world.runners.map(r => r.baseX)
+  const lanes = scene(round.world).lanes
+  assert.ok(Math.max(...xs) - Math.min(...xs) >= 350, `spread too narrow: ${xs}`)
+  assert.deepEqual([...new Set(lanes)].sort(), [0, 1, 2], 'uses all three depth lanes')
 })
 
 test('first 5 seconds are easy: welcoming shells and only one gentle obstacle', () => {

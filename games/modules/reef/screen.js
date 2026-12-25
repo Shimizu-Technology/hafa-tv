@@ -299,14 +299,17 @@
   var GOAL = 'Tap to jump! Last one running wins.'
   var BOT_NAMES = ['Salty', 'Sandy', 'Shelly', 'Pebble', 'Breezy', 'Coral', 'Misty']
   var BOT_AVATARS = ['avatar-12', 'avatar-06', 'avatar-07', 'avatar-05', 'avatar-09', 'avatar-10', 'avatar-11', 'avatar-04']
-  var NAMES_MS = 2600
+  var NAMES_MS = 3200
+  var TUMBLE_NAME_MS = 1200
+  var LANE_Y = [-12, 2, 16]
+  var LANE_SCALE = [0.86, 0.95, 1.04]
   var BAR_HIGH = 52
   var SMALLEST_NAME = 1.3
 
   var still, ctx, view, g, sky, paints, sprites, turtles, names, spritesKey, avatars, pictures
   var crabSpr, woodSpr, waveSpr, jellySpr, shellSpr, finishSpr
   var stage, cover, bar, clockEl, shoutEl
-  var course, clock, startedAt, effects, pops, coverKind, timers, demo, lastDist, collectedMap
+  var course, clock, startedAt, effects, pops, tumbledAt, coverKind, timers, demo, lastDist, collectedMap
 
   function mount(to, tools) {
     ctx = tools
@@ -360,6 +363,7 @@
     startedAt = 0
     effects = []
     pops = []
+    tumbledAt = []
     lastDist = 0
     collectedMap = {}
   }
@@ -1043,8 +1047,8 @@
       if (kind === 0) ctx.sound('pop')
       else if (kind === 1) ctx.sound('dash')
       else if (kind === 2) ctx.sound('good')
-      else if (kind === 3) ctx.sound('bump')
-      else if (kind === 4) ctx.sound('splash')
+      else if (kind === 3) { tumbledAt[who] = now; ctx.sound('bump') }
+      else if (kind === 4) { tumbledAt[who] = now; ctx.sound('splash') }
       else if (kind === 5) ctx.sound('pop')
       else if (kind === 6) ctx.sound('gold')
     }
@@ -1132,9 +1136,9 @@
       var w = right - left
       // Lower layered sandstone & coral cliff
       g.fillStyle = '#c97b4b'
-      g.fillRect(left, GROUND_Y + 22, w, HEIGHT - GROUND_Y)
+      g.fillRect(left, GROUND_Y + 26, w, HEIGHT - GROUND_Y)
       g.fillStyle = '#b5673b'
-      g.fillRect(left, GROUND_Y + 64, w, HEIGHT - GROUND_Y)
+      g.fillRect(left, GROUND_Y + 68, w, HEIGHT - GROUND_Y)
       // Organic storybook coral clusters & sandy pebbles scrolling smoothly with dist
       var rockStep = 132
       var firstRock = Math.floor((dist + left) / rockStep) * rockStep
@@ -1145,39 +1149,43 @@
           if (variant === 0) {
             // Coral pink reef cluster
             g.fillStyle = '#f07184'
-            dot(g, sx, GROUND_Y + 56, 13)
-            dot(g, sx - 13, GROUND_Y + 62, 9)
-            dot(g, sx + 12, GROUND_Y + 63, 10)
+            dot(g, sx, GROUND_Y + 62, 13)
+            dot(g, sx - 13, GROUND_Y + 68, 9)
+            dot(g, sx + 12, GROUND_Y + 69, 10)
             g.fillStyle = '#ff9cab'
-            dot(g, sx - 3, GROUND_Y + 52, 5)
+            dot(g, sx - 3, GROUND_Y + 58, 5)
           } else if (variant === 1) {
             // Turquoise sea-fan tuft
             g.fillStyle = '#38b5a0'
-            dot(g, sx, GROUND_Y + 58, 11)
-            dot(g, sx + 11, GROUND_Y + 62, 8)
+            dot(g, sx, GROUND_Y + 64, 11)
+            dot(g, sx + 11, GROUND_Y + 68, 8)
             g.fillStyle = '#7ce6d2'
-            dot(g, sx - 2, GROUND_Y + 54, 4.5)
+            dot(g, sx - 2, GROUND_Y + 60, 4.5)
           } else {
             // Warm sand stones
             g.fillStyle = '#e3b27d'
-            oval(g, sx, GROUND_Y + 54, 15, 8)
+            oval(g, sx, GROUND_Y + 60, 15, 8)
             g.fill()
-            oval(g, sx + 18, GROUND_Y + 64, 9, 5)
+            oval(g, sx + 18, GROUND_Y + 70, 9, 5)
             g.fill()
           }
         }
       }
-      // Warm sandy top ledge with scalloped underside
+      // Wide sandy reef track with subtle back/mid/front depth bands so 3 lanes clearly stand on the beach!
+      g.fillStyle = '#efd39a'
+      g.fillRect(left, GROUND_Y - 14, w, 14)
       g.fillStyle = '#f6e2b3'
-      g.fillRect(left, GROUND_Y, w, 24)
-      // Bright sun edge highlight
-      g.fillStyle = '#fff6df'
-      g.fillRect(left, GROUND_Y + 3, w, 6)
-      // Crisp dark storybook outline along top & gap cliff edges
+      g.fillRect(left, GROUND_Y, w, 14)
+      g.fillStyle = '#faeac5'
+      g.fillRect(left, GROUND_Y + 14, w, 14)
+      // Crisp dark storybook outline along back edge & gap cliff walls
       g.fillStyle = INK
-      g.fillRect(left, GROUND_Y, w, 4.5)
-      if (left > -10) g.fillRect(left, GROUND_Y, 4.5, HEIGHT - GROUND_Y)
-      if (right < WIDTH + 10) g.fillRect(right - 4.5, GROUND_Y, 4.5, HEIGHT - GROUND_Y)
+      g.fillRect(left, GROUND_Y - 14, w, 4)
+      g.fillStyle = 'rgba(26, 35, 50, 0.16)'
+      g.fillRect(left, GROUND_Y + 26, w, 3)
+      g.fillStyle = INK
+      if (left > -10) g.fillRect(left, GROUND_Y - 14, 4.5, HEIGHT - GROUND_Y + 14)
+      if (right < WIDTH + 10) g.fillRect(right - 4.5, GROUND_Y - 14, 4.5, HEIGHT - GROUND_Y + 14)
     }
   }
 
@@ -1234,49 +1242,84 @@
     }
   }
 
+  function laneOf(i) {
+    if (course && course.lanes && course.lanes[i] !== undefined) return course.lanes[i]
+    return i % 3
+  }
+
+  function drawPointer(x, y, slot) {
+    g.beginPath()
+    g.moveTo(x - 7, y)
+    g.lineTo(x + 7, y)
+    g.lineTo(x, y + 9)
+    g.closePath()
+    g.fillStyle = PAINTS[slot % PAINTS.length].colour
+    g.fill()
+    g.lineWidth = 2.5
+    g.strokeStyle = INK
+    g.stroke()
+  }
+
   function drawRunners(from, to, mix, now) {
     var order = []
     var i
     for (i = 0; i < view.runners.length; i++) order.push(i)
-    // Draw turtle riders slightly behind, active runners ordered left-to-right so front runners stay crisp.
+    // Draw strictly back-to-front by depth lane (0=back, 1=middle, 2=front), turtle riders slightly behind active runners in their lane.
     order.sort(function (a, b) {
+      var la = laneOf(a)
+      var lb = laneOf(b)
+      if (la !== lb) return la - lb
       var fa = to[a * RUNNER_FIELDS + 3] & 8
       var fb = to[b * RUNNER_FIELDS + 3] & 8
       if (fa !== fb) return fb - fa
       return to[a * RUNNER_FIELDS] - to[b * RUNNER_FIELDS]
     })
 
-    var named = clock[0] === 0 || (startedAt > 0 && now - startedAt < NAMES_MS)
-    for (var k = 0; k < order.length; k++) {
+    var startNamed = clock[0] === 0 || (startedAt > 0 && now - startedAt < NAMES_MS)
+    var k, at, x, y, flags, hearts, inAir, fluttering, invuln, onTurtle, gone, lane, laneY, scale, drawY, size
+    for (k = 0; k < order.length; k++) {
       i = order[k]
-      var at = i * RUNNER_FIELDS
-      var x = from[at] + (to[at] - from[at]) * mix
-      var y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
-      var flags = to[at + 3]
-      var hearts = to[at + 4]
-      var inAir = (flags & 1) !== 0
-      var fluttering = (flags & 2) !== 0
-      var invuln = (flags & 4) !== 0
-      var onTurtle = (flags & 8) !== 0
-      var gone = (flags & 16) !== 0
+      at = i * RUNNER_FIELDS
+      x = from[at] + (to[at] - from[at]) * mix
+      y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
+      flags = to[at + 3]
+      hearts = to[at + 4]
+      inAir = (flags & 1) !== 0
+      fluttering = (flags & 2) !== 0
+      invuln = (flags & 4) !== 0
+      onTurtle = (flags & 8) !== 0
+      gone = (flags & 16) !== 0
+      lane = laneOf(i)
+      laneY = LANE_Y[lane]
+      scale = LANE_SCALE[lane]
+      drawY = y + laneY
+      size = SPRITE * scale
+
+      // Small coloured shadow on the ground in each runner's own colour so landing & identity stay clear!
+      if (!gone && !onTurtle && y <= GROUND_Y + 6) {
+        var shadowScale = Math.max(0.38, 1 - Math.max(0, GROUND_Y - y) / 210)
+        var shadowY = GROUND_Y + laneY + 3
+        g.save()
+        g.globalAlpha = 0.55
+        g.fillStyle = PAINTS[view.runners[i].slot % PAINTS.length].colour
+        oval(g, x, shadowY, 24 * scale * shadowScale, 6.5 * scale * shadowScale)
+        g.fill()
+        g.globalAlpha = 0.85
+        g.lineWidth = 2
+        g.strokeStyle = INK
+        g.stroke()
+        g.restore()
+      }
 
       if (gone) g.globalAlpha = 0.35
       else if (invuln && !still && Math.floor(now / 70) % 2 === 0) g.globalAlpha = 0.52
-
-      // Soft ground shadow when near reef
-      if (!gone && !onTurtle && y <= GROUND_Y + 4) {
-        var shadowScale = Math.max(0.35, 1 - (GROUND_Y - y) / 220)
-        g.fillStyle = 'rgba(26, 35, 50, 0.22)'
-        oval(g, x, GROUND_Y + 3, 24 * shadowScale, 6 * shadowScale)
-        g.fill()
-      }
 
       // Flutter sparkle ring!
       if (fluttering && !gone) {
         g.strokeStyle = '#ffffff'
         g.lineWidth = 4
         g.beginPath()
-        g.arc(x, y - 24, 34, 0, Math.PI * 2)
+        g.arc(x, drawY - 24 * scale, 34 * scale, 0, Math.PI * 2)
         g.stroke()
       }
 
@@ -1288,40 +1331,45 @@
         var pose = inAir ? 2 : (clock[0] === 1 && !still ? Math.floor(now / 95 + i) % 2 : 0)
         img = sprites[i] ? sprites[i][pose] : null
       }
-      if (img) g.drawImage(img, x - SPRITE / 2, y - SPRITE * 0.88, SPRITE, SPRITE)
+      if (img) g.drawImage(img, x - size / 2, drawY - size * 0.88, size, size)
       g.globalAlpha = 1
 
-      // Crisp heart pips above active runner once they've taken a tumble so everyone sees lives left from the sofa.
+      // Crisp heart pips above active runner once they've taken a tumble.
       if (!gone && !onTurtle && clock[0] === 1 && hearts > 0 && hearts < 3) {
+        var pipY = drawY - 82 * scale
         g.fillStyle = 'rgba(26, 35, 50, 0.72)'
-        oval(g, x, y - 86, 26, 10)
+        oval(g, x, pipY, 24, 9.5)
         g.fill()
         for (var h = 0; h < 3; h++) {
-          var hx = x - 14 + h * 14
-          var hy = y - 86
+          var hx = x - 13 + h * 13
           g.fillStyle = h < hearts ? '#ff3d57' : 'rgba(255, 255, 255, 0.28)'
           g.strokeStyle = '#ffffff'
           g.lineWidth = 2
           g.beginPath()
-          g.arc(hx, hy, 5.2, 0, Math.PI * 2)
+          g.arc(hx, pipY, 4.8, 0, Math.PI * 2)
           g.fill()
           g.stroke()
         }
       }
     }
 
-    // Draw name tags in a second pass on top of all runner sprites so no hopping animal covers a neighbor's name.
-    if (named) {
-      for (k = 0; k < order.length; k++) {
-        i = order[k]
-        at = i * RUNNER_FIELDS
-        if ((to[at + 3] & 16) !== 0 || !names[i]) continue
-        x = from[at] + (to[at] - from[at]) * mix
-        y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
-        var baseLine = clock[0] === 0 ? GROUND_Y : y
-        var nameY = baseLine - 118 - (k % 3) * 26
-        g.drawImage(names[i], x - 110, Math.max(6, nameY))
-      }
+    // Second pass: name + coloured arrow above each runner for first 3 s (and countdown), and for 1 s after a tumble!
+    for (k = 0; k < order.length; k++) {
+      i = order[k]
+      at = i * RUNNER_FIELDS
+      if ((to[at + 3] & 16) !== 0 || !names[i]) continue
+      var recentlyTumbled = tumbledAt[i] && (now - tumbledAt[i] < TUMBLE_NAME_MS)
+      if (!startNamed && !recentlyTumbled) continue
+      x = from[at] + (to[at] - from[at]) * mix
+      y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
+      lane = laneOf(i)
+      laneY = LANE_Y[lane]
+      scale = LANE_SCALE[lane]
+      var baseY = (clock[0] === 0 ? GROUND_Y : y) + laneY
+      var stagger = startNamed ? (lane === 0 ? 52 : lane === 1 ? 26 : 0) : 0
+      var arrowY = Math.max(42, baseY - 92 * scale - stagger)
+      drawPointer(x, arrowY, view.runners[i].slot)
+      g.drawImage(names[i], x - 110, Math.max(4, arrowY - 34))
     }
   }
 
@@ -1403,7 +1451,7 @@
       if (flags & 16) continue
       var onTurtle = (flags & 8) !== 0
       var rx = runnersFlat[i * RUNNER_FIELDS]
-      var rel = onTurtle ? -26 - (i % 3) * 8 : ((rx - 255) / 110) * 20
+      var rel = onTurtle ? -26 - (i % 3) * 8 : ((rx - 280) / 190) * 22
       var px = Math.max(pad + 10, Math.min(wide - pad - 10, xBase + rel))
       var py = BAR_HIGH / 2 + (onTurtle ? 8 : (i % 2 === 0 ? -5 : 5))
       c.fillStyle = PAINTS[view.runners[i].slot].colour

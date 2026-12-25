@@ -9,8 +9,8 @@ import {
   RIVAL_NAMES, byStrength, computerPlayers, endAgainst, firstStrength, nextStrength, seeLate,
 } from '../../rivals.mjs'
 
-const READY_MS = 6_000
-const COUNT_MS = 3_200
+const READY_MS = 5_500
+const COUNT_MS = 2_800
 const RUNS = { three: 3, five: 5, seven: 7 }
 const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7]
 const PLACE_POINTS = [12, 9, 7, 5, 4, 3, 2, 1]
@@ -272,10 +272,10 @@ export const GROUND_Y = 416
 export const TURTLE_Y = 404
 export const STEPS = 30
 export const WAIT_STEPS = 3 * STEPS
-export const RUN_STEPS = 35 * STEPS
-export const STOP_STEPS = 45
+export const RUN_STEPS = 25 * STEPS
+export const STOP_STEPS = 36
 const REMEMBER_STEPS = 31
-const HUMAN_TURTLE_GRACE_STEPS = 4 * STEPS
+const HUMAN_TURTLE_GRACE_STEPS = 3 * STEPS
 
 // Jump & flutter physics (pixels / step at 30 Hz).
 export const JUMP_VY = -14.0
@@ -303,7 +303,7 @@ export const TUMBLE_ANIM_STEPS = 18
 // Speeds (px / step): gentle ramp after the easy first 5 seconds.
 const SPEEDS = {
   gentle: { start: 4.5, end: 7.4, waveRatio: 0.24 },
-  normal: { start: 5.6, end: 10.4, waveRatio: 0.28 },
+  normal: { start: 5.6, end: 10.2, waveRatio: 0.28 },
 }
 const WARMUP_STEPS = 5 * STEPS
 
@@ -320,11 +320,14 @@ const JELLY_R = 30
 const SHELL_R = 34
 const LITTLE_SHELL_R = 42
 
-// Runner screen X slots: everyone spread cleanly on the left so names never collide and obstacles appear >2 s ahead.
-const RUN_X_MIN = 150
-const RUN_X_MAX = 360
-const TUMBLE_BACK = 26
-const TURTLE_X_BASE = 84
+// Runner screen X slots: expand up to half the width with more players so 8 runners never heap together.
+const RUN_X_MIN_SMALL = 140
+const RUN_X_MAX_SMALL = 380
+const RUN_X_MIN_WIDE = 96
+const RUN_X_MAX_WIDE = 476
+const TUMBLE_BACK_SMALL = 24
+const TUMBLE_BACK_WIDE = 18
+const TURTLE_X_BASE = 62
 
 // Wave position is a deterministic function of world.dist so server & TV match without per-wave frame bytes.
 export function waveX(hazard, dist, waveRatio) {
@@ -411,13 +414,13 @@ export function buildCourse(speedKey, random) {
       if (random() < 0.6) addShellArc(cursor + Math.round(w / 2), GROUND_Y - 112, 2, 46)
       cursor += w + restGap + Math.round(curSpeed * 5)
     } else if (pick === 'wave') {
-      // Wave rolls left once it enters screen (from x - 980). Meet point lands cleanly at `cursor + 40`.
-      const rollOffset = Math.round(720 * speedSpec.waveRatio)
-      const waveSpawnX = cursor + rollOffset + 40
-      if (waveSpawnX < finishX - 420) {
+      // Wave rolls left once it enters screen (from x - 980). Leave clean buffer on both sides for x = 96..476!
+      const rollOffset = Math.round(680 * speedSpec.waveRatio)
+      const waveSpawnX = cursor + rollOffset + 70
+      if (waveSpawnX < finishX - 460) {
         hazards.push({ kind: HAZARDS.wave, x: waveSpawnX })
-        if (random() < 0.55) addShellArc(cursor + 40, GROUND_Y - 118, 1, 44)
-        cursor += restGap + Math.round(curSpeed * 8)
+        if (random() < 0.55) addShellArc(cursor + 70, GROUND_Y - 118, 1, 44)
+        cursor += restGap + Math.round(curSpeed * 16)
       } else {
         cursor += restGap
       }
@@ -445,23 +448,27 @@ export function buildCourse(speedKey, random) {
   return { speedKey, finishX, gaps, hazards, jellies, shells: trimmedShells }
 }
 
-// Compute shuffled horizontal lanes for runners so everyone is visible and no seat has lane bias.
-function laneXs(count, random) {
+// Compute shuffled horizontal positions and 3 visual depth lanes (0=back, 1=middle, 2=front)
+// so adjacent runners are always separated in both X and depth with zero seat bias.
+function laneLayout(count, random) {
   const order = Array.from({ length: count }, (_, i) => i)
   for (let i = order.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1))
     ;[order[i], order[j]] = [order[j], order[i]]
   }
+  const minX = count >= 5 ? RUN_X_MIN_WIDE : RUN_X_MIN_SMALL
+  const maxX = count >= 5 ? RUN_X_MAX_WIDE : RUN_X_MAX_SMALL
   return order.map(pos => {
-    if (count === 1) return Math.round((RUN_X_MIN + RUN_X_MAX) / 2)
-    return Math.round(RUN_X_MIN + (pos / (count - 1)) * (RUN_X_MAX - RUN_X_MIN))
+    const x = count === 1 ? 240 : Math.round(minX + (pos / (count - 1)) * (maxX - minX))
+    const lane = count === 1 ? 1 : count === 2 ? (pos === 0 ? 0 : 2) : pos % 3
+    return { x, lane }
   })
 }
 
 export function world(state, { random }) {
   if (state.step !== 'play') return null
   const course = buildCourse(state.speed ?? 'normal', random)
-  const xs = laneXs(state.runners.length, random)
+  const layout = laneLayout(state.runners.length, random)
   const strength = state.strength ?? 0.35
 
   return {
@@ -479,8 +486,9 @@ export function world(state, { random }) {
       slot: r.slot,
       little: Boolean(r.little),
       bot: Boolean(r.bot),
-      baseX: xs[i],
-      x: xs[i],
+      lane: layout[i].lane,
+      baseX: layout[i].x,
+      x: layout[i].x,
       y: GROUND_Y,
       vy: 0,
       onGround: true,
@@ -525,7 +533,7 @@ function stepRunner(w, r, idx, input, playing) {
   // During 3-2-1 countdown & finish celebration: allow fun hops and let turtle riders finish gliding back.
   if (!playing) {
     if (r.hearts === 0) {
-      const targetX = TURTLE_X_BASE + (idx % 4) * 20
+      const targetX = TURTLE_X_BASE + (idx % 4) * 26
       r.x += (targetX - r.x) * 0.14
     }
     if (pressed && r.onGround) {
@@ -557,7 +565,7 @@ function stepRunner(w, r, idx, input, playing) {
 
   // --- Turtle rider mode (after 3 tumbles): glide at back & tap to hop for shells! ---
   if (r.hearts === 0) {
-    const targetX = TURTLE_X_BASE + (idx % 4) * 20
+    const targetX = TURTLE_X_BASE + (idx % 4) * 26
     r.x += (targetX - r.x) * 0.14
     const onWater = r.y >= TURTLE_Y - 1
     if (r.jumpBuf > 0 && onWater) {
@@ -593,7 +601,10 @@ function stepRunner(w, r, idx, input, playing) {
   }
 
   // Smooth horizontal position: shifts back a bit with each tumble.
-  const targetX = Math.max(115, r.baseX - r.tumbles * TUMBLE_BACK)
+  const wide = w.runners.length >= 5
+  const backStep = wide ? TUMBLE_BACK_WIDE : TUMBLE_BACK_SMALL
+  const minRunX = wide ? 74 : 96
+  const targetX = Math.max(minRunX, r.baseX - r.tumbles * backStep)
   r.x += (targetX - r.x) * 0.14
 
   // --- 100 ms deferred-hit jump-cancel rescue ---
@@ -999,6 +1010,7 @@ export function scene(w) {
     speed: c.speedKey,
     waveRatio: w.speedSpec.waveRatio,
     finishX: c.finishX,
+    lanes: w.runners.map(r => r.lane),
     gaps: c.gaps.flatMap(g => [g.x, g.w]),
     hazards: c.hazards.flatMap(h => [h.kind, h.x]),
     jellies: c.jellies.flatMap(j => [j.x, j.y]),
@@ -1019,9 +1031,9 @@ export function over(w) {
   }
 }
 
-// Course solvability prover: proves a single normal runner using the exact live jump/hold/flutter physics
-// can run through any seeded course from start to finish with 0 tumbles.
-export function canClearCourse(speedKey, random) {
+// Course solvability prover: proves a single normal runner (at any starting X lane) using the exact live
+// jump/hold/flutter physics can run through any seeded course from start to finish with 0 tumbles.
+export function canClearCourse(speedKey, random, startX = 240) {
   const testState = {
     step: 'play',
     speed: speedKey,
@@ -1030,6 +1042,7 @@ export function canClearCourse(speedKey, random) {
   }
   const w = world(testState, { random })
   const r = w.runners[0]
+  r.x = r.baseX = startX
   const waveRatio = w.speedSpec.waveRatio
   let holdLeft = 0
 

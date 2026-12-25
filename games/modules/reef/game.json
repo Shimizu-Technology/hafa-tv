@@ -7,10 +7,10 @@
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
   "howTo": [
-    { "picture": "icon.svg", "size": 56, "x": 50, "y": 34, "move": "bob" },
-    { "picture": "crab", "size": 24, "x": 78, "y": 82, "move": "cross" },
-    { "picture": "avatar-01", "size": 22, "x": 22, "y": 80, "move": "hop" },
-    { "picture": "avatar-07", "size": 22, "x": 50, "y": 72, "move": "hop", "later": true }
+    { "picture": "icon.svg", "size": 48, "x": 50, "y": 26, "move": "bob" },
+    { "picture": "avatar-01", "size": 22, "x": 26, "y": 65, "move": "hop" },
+    { "picture": "avatar-07", "size": 22, "x": 74, "y": 65, "move": "hop", "later": true },
+    { "picture": "crab", "size": 19, "x": 50, "y": 89, "move": "cross" }
   ],
   "options": [
     {

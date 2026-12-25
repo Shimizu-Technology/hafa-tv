@@ -4,7 +4,7 @@ const AIR = 1
 const TURTLE = 8
 
 export default {
-  length: [110, 235],
+  length: [90, 175],
 
   // One-button jump: returns { x: 0, y: 0, down: true } to tap/hold jump, or null to release.
   steer({ frame, scene, state, id, me }) {
@@ -47,9 +47,9 @@ export default {
       return me.chance(0.08) ? { x: 0, y: 0, down: true } : null
     }
 
-    // Estimate current reef scroll speed from run progress.
-    const progress = Math.max(0, Math.min(1, (35 - secLeft - 5) / 30))
-    const speed = scene.speed === 'gentle' ? 4.5 + 2.9 * progress : 5.6 + 4.8 * progress
+    // Estimate current reef scroll speed from run progress (25 s runs).
+    const progress = Math.max(0, Math.min(1, (25 - secLeft - 5) / 20))
+    const speed = scene.speed === 'gentle' ? 4.5 + 2.9 * progress : 5.6 + 4.6 * progress
     const waveRatio = scene.waveRatio ?? 0.28
 
     // Sweet-spot takeoff distance scales with current speed (~8.5 steps before obstacle center).
