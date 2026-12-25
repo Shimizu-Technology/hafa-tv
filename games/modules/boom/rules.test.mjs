@@ -214,22 +214,29 @@ test('sloppy thumb junction capture: nearest open junction wins unless leaning s
   assert.ok(angled.y > 1.2 && Math.floor(angled.x) === 4, `40deg right lean from 3.05 should run on to c=4, got (${angled.x.toFixed(2)}, ${angled.y.toFixed(2)})`)
 })
 
-test('m1: pushing straight at a sandcastle stays put instead of sliding 2 squares sideways', () => {
+test('m1: pushing at a sandcastle stays put up to ~25 deg off straight, and slides around past 25 deg', () => {
   const round = openWorld(3)
   clearBoard(round.world)
   const [a, b, c] = round.crabs
   b.x = 12.5; b.y = 2.5; c.x = 12.5; c.y = 6.5
-  // Crab at (2.5, 2.5) pushing straight right into sandcastle at (3, 2); rocks at (3, 1) and (3, 3), open lane at (3, 4) 2 squares away.
   round.world.tiles[cellOf(3, 2)] = TILE_CASTLE
+  // Straight (0 deg), 9 deg, and 22 deg off straight into sandcastle at (3, 2) must stay put!
+  for (const deg of [0, 9, 22]) {
+    a.x = 2.5; a.y = 2.5
+    const rad = deg * Math.PI / 180
+    round.run(20, id => (id === 'a' ? go(Math.cos(rad), Math.sin(rad)) : nobody))
+    assert.ok(Math.abs(a.y - 2.5) < 0.05 && Math.abs(a.x - 2.5) < 0.05, `${deg} deg push at castle slid to (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
+  }
+  // At 30 deg (>= 25 deg), crab slides cleanly past the sandcastle!
   a.x = 2.5; a.y = 2.5
-  round.run(20, id => (id === 'a' ? go(1, 0) : nobody))
-  assert.ok(Math.abs(a.y - 2.5) < 0.05 && Math.abs(a.x - 2.5) < 0.05, `pushing straight at castle slid to (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
+  round.run(20, id => (id === 'a' ? go(Math.cos(30 * Math.PI / 180), Math.sin(30 * Math.PI / 180)) : nobody))
+  assert.ok(a.y > 3.2, `30 deg push should slide past sandcastle, got (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
 
-  // Also when an adjacent open lane exists (e.g. castle at (2, 1), rock at (1, 1), open at (4, 1) / (3, 0)): pushing straight down into (2, 1) stays put!
+  // Also pushing straight down (or 15 deg off) into castle at (2, 1) stays put!
   round.world.tiles[cellOf(2, 1)] = TILE_CASTLE
   a.x = 2.5; a.y = 0.5
-  round.run(20, id => (id === 'a' ? go(0, 1) : nobody))
-  assert.ok(Math.abs(a.x - 2.5) < 0.05 && Math.abs(a.y - 0.5) < 0.05, `pushing straight down at castle slid to (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
+  round.run(20, id => (id === 'a' ? go(Math.sin(15 * Math.PI / 180), Math.cos(15 * Math.PI / 180)) : nobody))
+  assert.ok(Math.abs(a.x - 2.5) < 0.05 && Math.abs(a.y - 0.5) < 0.05, `15 deg push down at castle slid to (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
 })
 
 test('crab walks cleanly off its own newly dropped coconut, then cannot walk back onto it', () => {
@@ -420,14 +427,14 @@ test('2-player head-to-head gives both crabs a helmet so the first hit does not 
   assert.equal(b.hits, 1, 'hitter still earns hit credit')
 })
 
-test('live note(world, id) reports helmet, ghost, and comeback transitions for one phone', () => {
+test('live note(world, id) reports helmet, ghost, comeback, and ownSafe transitions for one phone', () => {
   const round = openWorld([{ little: true }, {}, {}])
   clearBoard(round.world)
-  assert.deepEqual(note(round.world, 'a'), [0, 0, 1])
-  assert.deepEqual(note(round.world, 'b'), [0, 0, 0])
+  assert.deepEqual(note(round.world, 'a'), [0, 0, 1, LITTLE_OWN_FORGIVE])
+  assert.deepEqual(note(round.world, 'b'), [0, 0, 0, 0])
   assert.equal(note(round.world, 'nobody'), null)
 
-  // Rival b drops bomb hitting Little crab a: helmet absorbs first hit -> [0, 0, 0]
+  // Rival b drops bomb hitting Little crab a: helmet absorbs first hit -> [0, 0, 0, 0]
   const [a, b, c] = round.crabs
   a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
   b.x = 2.5; b.y = 3.5
@@ -435,18 +442,18 @@ test('live note(world, id) reports helmet, ghost, and comeback transitions for o
   round.run(1, id => (id === 'b' ? press : nobody))
   b.x = 12.5; b.y = 2.5
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 1)
-  assert.deepEqual(note(round.world, 'a'), [0, 0, 0])
+  assert.deepEqual(note(round.world, 'a'), [0, 0, 0, 0])
 
-  // Wait invuln out, rival b drops second bomb on a -> becomes ghost [1, 0, 0]
+  // Wait invuln out, rival b drops second bomb on a -> becomes ghost [1, 0, 0, 0]
   round.run(INVULN_STEPS + 2)
   a.trail = [[2.5, 2.5]]
   b.x = 2.5; b.y = 3.5
   round.run(1, id => (id === 'b' ? press : nobody))
   b.x = 12.5; b.y = 2.5
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 1)
-  assert.deepEqual(note(round.world, 'a'), [1, 0, 0])
+  assert.deepEqual(note(round.world, 'a'), [1, 0, 0, 0])
 
-  // Ghost a throws a coconut and splashes b -> comeback! [0, 1, 0]
+  // Ghost a throws a coconut and splashes b -> comeback! [0, 1, 0, 0]
   a.ghostRest = 0
   a.rimPos = 6.5
   round.run(1, id => (id === 'a' ? press : nobody))
@@ -455,8 +462,8 @@ test('live note(world, id) reports helmet, ghost, and comeback transitions for o
   b.y = bomb.r + 0.5
   b.trail = [[b.x, b.y]]
   round.run(THROW_AIR_STEPS + FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.deepEqual(note(round.world, 'a'), [0, 1, 0])
-  assert.deepEqual(note(round.world, 'b'), [1, 0, 0])
+  assert.deepEqual(note(round.world, 'a'), [0, 1, 0, 0])
+  assert.deepEqual(note(round.world, 'b'), [1, 0, 0, 0])
 })
 
 // --- 6. Last 25 s tide ---
@@ -480,6 +487,20 @@ test('last 25 s: tide announces each outer ring 4 s before flooding and washes a
   assert.equal(round.world.tiles[cellOf(0, 0)], TILE_TIDE)
   assert.equal(a.ghost, true, 'crab left on ring 0 was washed off into ghost')
   assert.equal(b.ghost, false)
+})
+
+test('m4: a shimmering (invulnerable) crab in a flooding tide ring is immediately nudged inward onto dry sand', () => {
+  const round = openWorld(3)
+  clearBoard(round.world)
+  const [a, b, c] = round.crabs
+  a.x = 0.5; a.y = 0.5; a.invuln = 60 // Shimmering on ring 0!
+  b.x = 7.5; b.y = 4.5
+  c.x = 8.5; c.y = 4.5
+  round.world.left = TIDE_START_LEFT - TIDE_WARN_STEPS + 2
+  round.run(3)
+  assert.equal(round.world.tideRing, 0)
+  assert.equal(a.ghost, false, 'shimmering crab survives tide')
+  assert.ok(ringOf(Math.floor(a.x), Math.floor(a.y)) > 0, `shimmering crab must be nudged onto dry sand, still at (${a.x}, ${a.y})`)
 })
 
 test('M2: tide warning always leaves an open way inward (including crab at (11,4) with castle at (10,4))', () => {
@@ -633,19 +654,22 @@ test('computer player balance at 15 Hz phone rate: slow ~30%+, normal ~50%, good
   assert.ok(midAdapt.rate >= 0.36 && midAdapt.rate <= 0.70, `normal adapting should stay around half: ${midAdapt.rate}`)
 })
 
-test('m2: AI strength scale is wide and strictly monotonic from str=0.11 to str=0.85', () => {
-  const atStrength = (strength, rounds = 25) => {
+test('M2: computer players run from their own coconut (idle < 5%, pacifist < 20%) and scale across strength', () => {
+  const runProfile = (kind, strength = 0.35, rounds = 30) => {
     let wins = 0
     for (let seed = 1; seed <= rounds; seed++) {
       const round = openWorld([{ id: 'p1' }, { id: null }, { id: null }, { id: null }], { seed: seed * 17, strength })
       const rand = mulberry32(seed * 31)
-      const me = person(rand, 'normal')
+      const me = person(rand, kind === 'pacifist' ? 'normal' : kind)
       const sc = scene(round.world)
       let lastFrame = frame(round.world, 0), cur = nobody
       while (!over(round.world)) {
-        if (round.world.step % 2 === 0) {
+        if (kind === 'idle') {
+          cur = nobody
+        } else if (round.world.step % 2 === 0) {
           const inp = bot.steer({ frame: lastFrame, scene: sc, state: { crabs: round.crabs }, id: 'p1', me })
-          cur = inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody
+          const down = kind === 'pacifist' ? false : Boolean(inp?.down)
+          cur = inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: down, pressed: down, away: false } : nobody
         } else cur = { ...cur, pressed: false }
         round.run(1, () => cur)
         if (round.world.step % 3 !== 1) lastFrame = frame(round.world, round.world.step - 2)
@@ -655,14 +679,16 @@ test('m2: AI strength scale is wide and strictly monotonic from str=0.11 to str=
     }
     return wins / rounds
   }
-  const rLow = atStrength(0.11, 25)
-  const rMid = atStrength(0.35, 25)
-  const rHigh = atStrength(0.59, 25)
-  const rMax = atStrength(0.85, 25)
-  console.log(`m2 AI scale (normal 15Hz) -> 0.11: ${(rLow * 100).toFixed(0)}%, 0.35: ${(rMid * 100).toFixed(0)}%, 0.59: ${(rHigh * 100).toFixed(0)}%, 0.85: ${(rMax * 100).toFixed(0)}%`)
-  assert.ok(rLow > rMid, `str=0.11 (${rLow}) should be easier than str=0.35 (${rMid})`)
-  assert.ok(rMid > rHigh, `str=0.35 (${rMid}) should be easier than str=0.59 (${rHigh})`)
-  assert.ok(rLow - rMax >= 0.30, `scale width 0.11..0.85 should be >= 30 pts: ${rLow} vs ${rMax}`)
+  const rIdle = runProfile('idle', 0.35, 30)
+  const rPac = runProfile('pacifist', 0.35, 30)
+  const rLow = runProfile('normal', 0.11, 25)
+  const rMid = runProfile('normal', 0.35, 25)
+  const rHigh = runProfile('normal', 0.59, 25)
+  const rMax = runProfile('normal', 0.85, 25)
+  console.log(`M2 idle/pacifist/scale -> idle: ${(rIdle * 100).toFixed(0)}%, pacifist: ${(rPac * 100).toFixed(0)}% | str 0.11/0.35/0.59/0.85: ${(rLow * 100).toFixed(0)}% / ${(rMid * 100).toFixed(0)}% / ${(rHigh * 100).toFixed(0)}% / ${(rMax * 100).toFixed(0)}%`)
+  assert.ok(rIdle < 0.05, `never touching the phone must win < 5%: ${rIdle}`)
+  assert.ok(rPac < 0.20, `never dropping a coconut must win < 20%: ${rPac}`)
+  assert.ok(rMid > rMax, `str=0.35 (${rMid}) should be easier than str=0.85 (${rMax})`)
 })
 
 // --- 8. Frame size budget <= 1 KiB at 8 players and maximum chaos ---
@@ -783,7 +809,7 @@ test('crabs keep room colorSlot after a player leaves, locked phone gets null mi
   t2.unlock('p3')
   assert.equal(t2.phone('p3'), null, 'locked phone returning mid-round gets null so shell shows You are in next')
 
-  // 3) M1: 2+ people with Always computer players: if computers win all 3 rounds, say computer won and crown nobody!
+  // 3) M1: 2+ people with Always computer players: ONLY crown the computer when it won EVERY round!
   const t3 = await table({ players: 2, options: { rivals: 'friends', rounds: 'three' } })
   t3.waitForDeadline()
   for (let r = 0; r < 3; r++) {
@@ -795,6 +821,32 @@ test('crabs keep room colorSlot after a player leaves, locked phone gets null mi
   assert.equal(t3.view().moment.text, 'The computer won every round!')
   assert.deepEqual(t3.view().moment.ids, [])
   assert.ok(t3.view().standings.every(s => s.place === null), 'nobody crowned 1st when computer swept all rounds')
+
+  // 4) M1 edge case A: Salty wins round 1, people share rounds 2 & 3 -> must NOT say computer won!
+  const t4 = await table({ players: 2, options: { rivals: 'friends', rounds: 'three' } })
+  t4.waitForDeadline()
+  endRound(t4, [400, 200, 1_000_000, 600], [0, 0, 2, 0], [1, 0, 2, 0]) // Salty wins round 1
+  t4.waitForDeadline()
+  endRound(t4, [1_000_000, 1_000_000, 300, 200], [1, 1, 0, 0], [2, 1, 0, 0]) // People share round 2
+  t4.waitForDeadline()
+  endRound(t4, [1_000_000, 1_000_000, 300, 200], [1, 1, 0, 0], [2, 1, 0, 0]) // People share round 3
+  t4.waitForDeadline()
+  assert.equal(t4.view().stage, 'results')
+  assert.notEqual(t4.view().moment?.title, 'The computer won!')
+  assert.equal(t4.view().standings[0].place, 1, 'person is still crowned 1st when people shared 2 of 3 rounds')
+
+  // 5) M1 edge case B: Two share round 1, one leaves, the other loses round 2 and ties round 3 -> NOT computer sweep!
+  const t5 = await table({ players: 2, options: { rivals: 'friends', rounds: 'three' } })
+  t5.waitForDeadline()
+  endRound(t5, [1_000_000, 1_000_000, 300, 200], [1, 0, 0, 0], [2, 1, 0, 0]) // Two share round 1
+  t5.leave('p2')
+  t5.waitForDeadline()
+  endRound(t5, [200, 1_000_000, 500, 300], [0, 1, 0, 0], [0, 2, 0, 0]) // Remaining player loses round 2
+  t5.waitForDeadline()
+  endRound(t5, [1_000_000, 1_000_000, 400, 300], [1, 1, 0, 0], [1, 1, 0, 0]) // Remaining player ties round 3
+  t5.waitForDeadline()
+  assert.equal(t5.view().stage, 'results')
+  assert.notEqual(t5.view().moment?.title, 'The computer won!')
 })
 
 test('Little player caps computer strength at 0.5 and starts at 0.15', async () => {

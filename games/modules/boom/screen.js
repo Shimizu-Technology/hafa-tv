@@ -306,39 +306,75 @@
     return canvas
   }
 
-  function makeBadgeCanvas(slot) {
-    var canvas = newCanvas(18, 18)
+  function makeCoconutCanvas(slot, size) {
+    var canvas = newCanvas(size, size)
     var c = canvas.getContext('2d')
     var look = COLOURS[slot % COLOURS.length]
+    var cx = size / 2
+    var cy = size * 0.56
+    var r = size * 0.39
+    // Whole coconut filled with the crab's colour AND bold geometric pattern (readable from across the room at 720p).
     c.save()
     c.beginPath()
-    c.arc(9, 9, 7, 0, Math.PI * 2)
+    c.arc(cx, cy, r, 0, Math.PI * 2)
     c.clip()
     c.fillStyle = look.colour
-    c.fillRect(0, 0, 18, 18)
-    c.scale(0.45, 0.45)
+    c.fillRect(0, 0, size, size)
+    c.save()
+    c.scale(size / 54, size / 54)
     c.fillStyle = c.strokeStyle = look.mark
-    c.lineWidth = 6
-    SHAPES[look.shape](c)
+    c.lineWidth = 7
+    for (var py = 0; py < 2; py++) {
+      for (var px = 0; px < 2; px++) {
+        c.save()
+        c.translate(px * 40, py * 40)
+        SHAPES[look.shape](c)
+        c.restore()
+      }
+    }
     c.restore()
-    c.strokeStyle = INK
-    c.lineWidth = 2
+    // Subtle shading so it still reads unmistakably as a round coconut.
+    c.fillStyle = 'rgba(26,35,50,0.18)'
     c.beginPath()
-    c.arc(9, 9, 7, 0, Math.PI * 2)
+    c.arc(cx + r * 0.35, cy + r * 0.35, r * 0.95, 0, Math.PI * 2)
+    c.fill()
+    c.restore()
+    // Crisp dark outline.
+    c.strokeStyle = INK
+    c.lineWidth = Math.max(2, size * 0.07)
+    c.beginPath()
+    c.arc(cx, cy, r, 0, Math.PI * 2)
     c.stroke()
+    // Three coconut dimples + glowing fuse spark on top.
+    c.fillStyle = INK
+    var dr = Math.max(1.4, size * 0.055)
+    dot(c, cx - r * 0.28, cy - r * 0.24, dr)
+    dot(c, cx + r * 0.22, cy - r * 0.24, dr)
+    dot(c, cx - r * 0.03, cy + r * 0.06, dr)
+    c.strokeStyle = INK
+    c.lineWidth = Math.max(2, size * 0.065)
+    c.beginPath()
+    c.moveTo(cx, cy - r)
+    c.quadraticCurveTo(cx + r * 0.25, cy - r * 1.32, cx + r * 0.45, cy - r * 1.15)
+    c.stroke()
+    c.fillStyle = '#ffd13b'
+    dot(c, cx + r * 0.45, cy - r * 1.15, Math.max(2.5, size * 0.095))
     return canvas
   }
 
   function makePropCanvases() {
-    if (!props.badges) {
-      props.badges = []
-      for (var s = 0; s < COLOURS.length; s++) props.badges.push(makeBadgeCanvas(s))
+    if (!props.coconuts) {
+      props.coconuts = []
+      props.miniCoconuts = []
+      for (var s = 0; s < COLOURS.length; s++) {
+        props.coconuts.push(makeCoconutCanvas(s, 40))
+        props.miniCoconuts.push(makeCoconutCanvas(s, 22))
+      }
     }
     if (ready(art.rock) && !props.rock) props.rock = stampCanvas(art.rock, CELL_PX - 2)
     if (ready(art.castle) && !props.castle) props.castle = stampCanvas(art.castle, CELL_PX - 2)
     if (ready(art.coconut) && !props.coconut) {
       props.coconut = stampCanvas(art.coconut, 38)
-      props.miniCoconut = stampCanvas(art.coconut, 22)
     }
   }
 
@@ -1110,7 +1146,6 @@
 
   function drawBombs(bombs, now) {
     if (!bombs || bombs.length === 0) return
-    var cocoImg = props.coconut
     for (var i = 0; i < bombs.length; i += 4) {
       var cell = bombs[i]
       var fuse = bombs[i + 1]
@@ -1132,23 +1167,15 @@
       g.translate(x, y - lift)
       g.rotate(tilt)
       g.scale(scale * swell, scale * (2 - swell))
-      if (cocoImg) {
-        g.drawImage(cocoImg, -19, -21)
-      } else {
-        g.fillStyle = '#8f4e24'
-        dot(g, 0, 0, 14)
-      }
-      // Player colour + pattern badge on the coconut so you know whose it is (accessible without colour alone).
-      if (props.badges) {
-        g.drawImage(props.badges[slot % props.badges.length], -9, 2)
+      // Whole coconut carries the crab's colour + geometric pattern so ownership reads clearly at 720p.
+      var patterned = props.coconuts && props.coconuts[slot % props.coconuts.length]
+      if (patterned) {
+        g.drawImage(patterned, -20, -22)
+      } else if (props.coconut) {
+        g.drawImage(props.coconut, -19, -21)
       } else {
         g.fillStyle = COLOURS[slot % COLOURS.length].colour
-        g.strokeStyle = INK
-        g.lineWidth = 2
-        g.beginPath()
-        g.arc(0, 11, 5.5, 0, Math.PI * 2)
-        g.fill()
-        g.stroke()
+        dot(g, 0, 0, 14)
       }
       if (urgent && !still && Math.floor(now / 90) % 2 === 0) {
         g.fillStyle = 'rgba(255,255,255,0.55)'
@@ -1255,8 +1282,8 @@
       g.fill()
       g.stroke()
       g.restore()
-      if (readyThrow && props.miniCoconut) {
-        g.drawImage(props.miniCoconut, x - 11, y - 34 - bob)
+      if (readyThrow && props.miniCoconuts) {
+        g.drawImage(props.miniCoconuts[view.crabs[i].slot % props.miniCoconuts.length], x - 11, y - 34 - bob)
       }
     }
 

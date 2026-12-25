@@ -191,18 +191,21 @@ test('the phone: crab with helmet for Little player, thumb lean, Drop press, pad
 
   panel.mount(page.root, page.ctx)
   show()
-  assert.ok(says('This is your crab!') && says('Coconut helmet saves 1 hit') && says('Drop!'))
+  assert.ok(says('This is your crab!') && says('Helmet saves 4 of your own, or 1 rival hit') && says('Drop!'))
   assert.match(page.root.querySelectorAll('.boom-me')[0].getAttribute('aria-label'), /coconut helmet/)
 
   table.waitForDeadline()
   show()
   assert.ok(says('Slide your thumb!'))
-  // Live note from rules.mjs: hit -> ghost ("Throw!"), comeback -> alive ("Drop!"), helmet pop -> "Helmet saved you!"
-  panel.note([0, 0, 0])
-  assert.ok(says('Helmet saved you!') && says('Drop!'))
-  panel.note([1, 0, 0])
+  // Live note from rules.mjs: own-bomb save shows remaining count, helmet gone warns "Helmet gone, careful!", hit -> "Throw!", comeback -> "Drop!"
+  panel.note([0, 0, 1, 4])
+  panel.note([0, 0, 1, 3])
+  assert.ok(says('Helmet saved you! 3 left') && says('Drop!'))
+  panel.note([0, 0, 0, 0])
+  assert.ok(says('Helmet gone, careful!') && says('Drop!'))
+  panel.note([1, 0, 0, 0])
   assert.ok(says('Throw!') && says('Ghost! Glide the rim!'))
-  panel.note([0, 1, 0])
+  panel.note([0, 1, 0, 0])
   assert.ok(says('Drop!') && says("You're back in!"))
   panel.note(null)
   assert.ok(says('Drop!'))
@@ -257,8 +260,8 @@ test('TV render budget & accessibility: clock ticks do not redraw ground, fonts 
   panel.frame(f2)
   panel.draw(f2, f2, 0)
   assert.ok((page.drawn.fillRect ?? 0) < 20, `ground was redrawn on clock tick (fillRect=${page.drawn.fillRect})`)
-  // m3: coconut marker draws the crab's pattern (using paintOf/badges), not just a flat colour dot.
-  assert.match(js, /props\.badges/, 'coconuts should stamp patterned per-slot badges')
+  // m2: whole coconut draws the crab's colour + pattern on cached per-slot canvases.
+  assert.match(js, /props\.coconuts/, 'coconuts should stamp full patterned per-slot coconut canvases')
   panel.unmount()
 })
 

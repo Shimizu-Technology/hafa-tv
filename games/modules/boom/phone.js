@@ -8,7 +8,7 @@ const { COLOURS, makeCrab } = window.HafaBoomArt
 const HINT_MS = 2_500
 const LEAN = 58
 
-let root, ctx, parts, slot, little, view, art, hint, goAt, liveNote, hadHelmet
+let root, ctx, parts, slot, little, view, art, hint, goAt, liveNote, hadHelmet, savedNotice, savedTimer
 
 function build() {
   slot = view.slot
@@ -120,11 +120,11 @@ function say() {
   const words = {
     ready: 'This is your crab!',
     wait: 'Waiting for the others',
-    play: ghost ? 'Ghost! Glide the rim!' : comeback ? "You're back in!" : helmetLost ? 'Helmet saved you!' : held() ? 'Drop a coconut, then run!' : 'Slide your thumb!',
+    play: ghost ? 'Ghost! Glide the rim!' : comeback ? "You're back in!" : helmetLost ? 'Helmet gone, careful!' : savedNotice || (held() ? 'Drop a coconut, then run!' : 'Slide your thumb!'),
     count: countHeadline(),
   }[view.step] ?? ''
   const sub = {
-    ready: view.little ? 'Coconut helmet saves 1 hit' : 'Drop a coconut, then run!',
+    ready: view.little ? 'Helmet saves 4 of your own, or 1 rival hit' : 'Drop a coconut, then run!',
     wait: '',
     play: ghost ? 'Hit someone to jump back in!' : 'Hit? Throw from the rim!',
     count: view.hits > 0 ? `${view.hits} ${view.hits === 1 ? 'hit' : 'hits'} this round` : '',
@@ -144,6 +144,8 @@ export default {
     view = null
     liveNote = null
     hadHelmet = false
+    savedNotice = ''
+    savedTimer = null
     goAt = 0
     art = { shape: ctx.art('art/idle.svg'), lines: ctx.art('art/idle-lines.svg'), face: null }
     art.shape.onload = art.lines.onload = drawMe
@@ -159,6 +161,8 @@ export default {
     if (view.step === 'play' && before?.stageNumber !== view.stageNumber) {
       liveNote = null
       hadHelmet = Boolean(view.little)
+      clearTimeout(savedTimer)
+      savedNotice = ''
       for (const old of parts.fills.splice(0)) old.cancel()
       fill(view.goMs)
       drawMe()
@@ -179,15 +183,29 @@ export default {
     const nextGhost = numbers ? numbers[0] === 1 : Boolean(view.off)
     const prevHelmet = prev ? prev[2] === 1 : little
     const nextHelmet = numbers ? numbers[2] === 1 : little
+    const prevOwn = prev && prev.length > 3 ? prev[3] : null
+    const nextOwn = numbers && numbers.length > 3 ? numbers[3] : null
     if (numbers && nextGhost && !prevGhost) ctx.buzz(30)
     else if (numbers && !nextGhost && prevGhost) ctx.buzz(40)
+    else if (numbers && nextHelmet && prevOwn !== null && nextOwn !== null && nextOwn < prevOwn) {
+      ctx.buzz(20)
+      savedNotice = `Helmet saved you! ${nextOwn} left`
+      clearTimeout(savedTimer)
+      savedTimer = setTimeout(() => { savedNotice = ''; say() }, 2_000)
+    }
+    if (!numbers || !nextHelmet) {
+      clearTimeout(savedTimer)
+      savedNotice = ''
+    }
     if (prevHelmet !== nextHelmet) drawMe()
     say()
   },
   unmount() {
     clearTimeout(hint)
+    clearTimeout(savedTimer)
     liveNote = null
     hadHelmet = false
+    savedNotice = ''
     parts = null
   },
 }

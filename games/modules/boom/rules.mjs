@@ -210,15 +210,14 @@ function momentOf(state, seats, early = false) {
   return { text: 'Outlasted everyone in the sandcastles!' }
 }
 
-// When 2+ people play with computer players (Always) and computers win all played rounds, crown nobody.
+// When 2+ people play with computer players (Always) and computers won every single round, crown nobody.
 function computerSweepEnding(state) {
-  const { wins, botWins = 0, round = 0 } = state
-  const totalHumanWins = Object.values(wins).reduce((a, b) => a + b, 0)
-  if (!state.against?.alone && botWins > 0 && totalHumanWins === 0 && round > 0) {
+  const { botWins = 0, round = 0 } = state
+  if (!state.against?.alone && round > 0 && botWins === round) {
     return {
       moment: {
         title: 'The computer won!',
-        text: botWins >= round && round > 1 ? 'The computer won every round!' : 'The computer took the beach!',
+        text: round > 1 ? 'The computer won every round!' : 'The computer won!',
         ids: [],
       },
       standings: [],
@@ -633,13 +632,15 @@ export function moveCrab(w, crab, thumb, speed) {
     }
 
     // Ahead cell is blocked! Find the nearest adjacent open perpendicular junction (never slide 2 squares away).
-    // Pushing straight at a sandcastle while centered stays put so you can drop a coconut next to it.
+    // Pushing at a sandcastle within ~25 deg of straight while centered stays put so you can drop a coconut next to it.
     // Otherwise, the nearest open junction wins unless the thumb leans sideways by >= 35 degrees (~0.574).
+    const CASTLE_HOLD = 0.423 // sin(25 deg)
     const LEAN_35 = 0.574
     const baseLat = axisX ? cy : cx
     const aheadC = axisX ? cx + dir : cx
     const aheadR = axisX ? cy : cy + dir
     const aheadIsCastle = inBounds(aheadC, aheadR) && w.tiles[cellOf(aheadC, aheadR)] === TILE_CASTLE
+    const holdOnCastle = aheadIsCastle && Math.abs(latThumb) < CASTLE_HOLD && Math.abs(offLat) < 0.30
     const findJunction = s => (!solid(0, s) && !solid(dir, s)
       ? { dir: s, dist: Math.abs((baseLat + s + 0.5) - latPos) }
       : null)
@@ -648,7 +649,7 @@ export function moveCrab(w, crab, thumb, speed) {
     let slideDir = 0
     const canSlide = s => !solid(0, s)
 
-    if (aheadIsCastle && Math.abs(latThumb) < LEAN_35 && Math.abs(offLat) < 0.30) {
+    if (holdOnCastle) {
       slideDir = 0
     } else if (Math.abs(latThumb) >= LEAN_35) {
       const want = latThumb > 0 ? 1 : -1
@@ -697,12 +698,15 @@ export function moveCrab(w, crab, thumb, speed) {
       if (axisX) { crab.x = newFwd; crab.y = newLat }
       else { crab.y = newFwd; crab.x = newLat }
     }
-    return moved
+    return holdOnCastle ? 'hold' : moved
   }
 
-  const moved = primaryX
-    ? attempt(true, tx > 0 ? 1 : -1, ty) || (Math.abs(ty) > 0.14 && attempt(false, ty > 0 ? 1 : -1, tx))
-    : attempt(false, ty > 0 ? 1 : -1, tx) || (Math.abs(tx) > 0.14 && attempt(true, tx > 0 ? 1 : -1, ty))
+  const first = primaryX
+    ? attempt(true, tx > 0 ? 1 : -1, ty)
+    : attempt(false, ty > 0 ? 1 : -1, tx)
+  const moved = first === true || (first !== 'hold' && (primaryX
+    ? (Math.abs(ty) > 0.14 && attempt(false, ty > 0 ? 1 : -1, tx) === true)
+    : (Math.abs(tx) > 0.14 && attempt(true, tx > 0 ? 1 : -1, ty) === true)))
 
   // Safety clamp inside board bounds.
   crab.x = Math.max(0.5, Math.min(COLS - 0.5, crab.x))
@@ -940,7 +944,11 @@ function nudgeInward(w, crab) {
 }
 
 function hitCrab(w, crab, i, by, fromTide = false) {
-  if (crab.ghost || crab.gone || crab.invuln > 0) return
+  if (crab.ghost || crab.gone) return
+  if (crab.invuln > 0) {
+    if (fromTide) nudgeInward(w, crab)
+    return
+  }
   if (crab.little && !fromTide && by === i && crab.ownSafe > 0) {
     crab.ownSafe -= 1
     crab.invuln = LITTLE_OWN_INVULN
@@ -1056,6 +1064,15 @@ function updateTide(w) {
       }
     })
   }
+  // Also never leave a shimmering live crab standing on a flooded tide cell.
+  if (w.tideRing >= 0) {
+    for (const crab of w.crabs) {
+      if (crab.ghost || crab.gone || crab.off) continue
+      const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
+      const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
+      if (w.tiles[cellOf(cc, cr)] === TILE_TIDE) nudgeInward(w, crab)
+    }
+  }
 }
 
 // --- Computer Player Brain (operates strictly on `lateView` from 250 ms ago) ---
@@ -1165,10 +1182,11 @@ export function think(view, myIndex, strength, mem, random) {
   if (!me || me.gone || me.off) return { x: 0, y: 0, held: false, pressed: false }
   if (view.step <= WAIT_STEPS) return { x: 0, y: 0, held: false, pressed: false }
 
-  // Map strength onto a smooth, wide monotonic curve so ±0.12 round steps feel clear within 3 rounds.
-  // Speed stays constant (full thumb push 0.85, per the computer-player contract); only reaction, awareness, and aim scale.
-  const eff = Math.min(1, Math.max(0, 0.135 + Math.pow(Math.max(0, strength), 2.4) * 0.865))
-  const jitter = byStrength(eff, 0.44, 0.03)
+  // Map strength onto a smooth power curve so weak/medium bots stay catchable by human coconuts
+  // while strong bots (0.5..1.0) ramp up steeply. Speed stays constant (full thumb push 0.85).
+  // Weak computers aim loosely, attack less, and spot fewer rival bombs, but ALWAYS run from their OWN coconut!
+  const eff = Math.min(1, Math.max(0, strength * strength))
+  const jitter = byStrength(eff, 0.42, 0.03)
   const firstTenSec = view.step < WAIT_STEPS + 10 * STEPS
   const moveMag = 0.85
 
@@ -1188,7 +1206,7 @@ export function think(view, myIndex, strength, mem, random) {
     let diff = ((mem.ghostTarget - me.rimPos + RIM_PERIM * 1.5) % RIM_PERIM) - RIM_PERIM * 0.5
     const g = rimToGrid(me.rimPos)
     const dir = Math.abs(diff) < 0.45 ? 0 : diff > 0 ? 1 : -1
-    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(eff, 0.004, 0.16)
+    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(eff * eff, 0.002, 0.16)
     return {
       x: dir * g.tx * 0.85,
       y: dir * g.ty * 0.85,
@@ -1226,25 +1244,77 @@ export function think(view, myIndex, strength, mem, random) {
     mem.ownDrop = null
   }
 
-  // Priority 1: Flee splashes, own bombs, and imminent rival bombs seen 250 ms ago.
-  // Smooth continuous scaling across strength 0..1 with no step cliffs.
-  const ownReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 40, FUSE_STEPS))
-  const rivalReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 12, FUSE_STEPS))
-  const reactFuse = ownDanger[myCell] ? ownReact : rivalReact
-  const noticeFlee = firstTenSec || random() < (ownDanger[myCell] ? byStrength(eff, 0.60, 1.0) : byStrength(eff, 0.35, 1.0))
-  if (danger[myCell] > 0 && danger[myCell] <= reactFuse && noticeFlee) {
+  // Priority 1: ALWAYS flee our OWN bomb and imminent tide cleanly!
+  // For OTHER crabs' bombs, decide ONCE per bomb whether this bot spotted it (based on strength),
+  // rather than re-rolling 30 times/s — weak bots miss more rival bombs and get caught by human drops,
+  // while still running cleanly from their own coconut!
+  mem.noticed ??= {}
+  const activeRivalKeys = new Set()
+  const noticedDanger = new Uint16Array(CELLS)
+  for (const s of view.splashes) {
+    for (const [c, r] of s.cells) noticedDanger[cellOf(c, r)] = 1
+  }
+  if (view.tideWarnRing >= 0) {
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (ringOf(c, r) <= view.tideWarnRing && view.tiles[cellOf(c, r)] !== TILE_TIDE) {
+          const idx = cellOf(c, r)
+          if (noticedDanger[idx] === 0 || noticedDanger[idx] > 20) noticedDanger[idx] = 20
+        }
+      }
+    }
+  }
+  const spotChance = firstTenSec ? 1 : byStrength(eff, 0.02, 0.96)
+  const rivalReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 8, FUSE_STEPS))
+  for (const b of view.bombs) {
+    const isOwn = b.owner === myIndex
+    const bDist = Math.abs(b.c - cx) + Math.abs(b.r - cy)
+    let spotted = isOwn
+    if (!isOwn) {
+      // Bots don't blindly wander into another crab's flashing bomb from far across the room,
+      // while drops within blast distance (dist <= 3) are spotted according to strength!
+      if (bDist >= 4 && b.fuse <= 35) {
+        spotted = true
+      } else {
+        const key = `${b.c},${b.r},${b.owner}`
+        activeRivalKeys.add(key)
+        if (!(key in mem.noticed)) mem.noticed[key] = random() < spotChance
+        spotted = mem.noticed[key]
+      }
+    }
+    if (!spotted) continue
+    const f = Math.max(2, b.fuse)
+    if (!isOwn && bDist <= 3 && f > rivalReact) continue
+    for (const [bc, br] of blastArms(view.tiles, b.c, b.r, b.range).cells) {
+      const idx = cellOf(bc, br)
+      if (noticedDanger[idx] === 0 || f < noticedDanger[idx]) noticedDanger[idx] = f
+    }
+  }
+  for (const key of Object.keys(mem.noticed)) {
+    if (!activeRivalKeys.has(key)) delete mem.noticed[key]
+  }
+  if (mem.ownDrop && view.step - mem.ownDrop.at <= REACT_STEPS + 4) {
+    const own = mem.ownDrop
+    const ownFuse = Math.max(2, FUSE_STEPS - (view.step - own.at))
+    for (const [bc, br] of blastArms(view.tiles, own.c, own.r, own.range).cells) {
+      const idx = cellOf(bc, br)
+      if (noticedDanger[idx] === 0 || ownFuse < noticedDanger[idx]) noticedDanger[idx] = ownFuse
+    }
+  }
+
+  if (noticedDanger[myCell] > 0) {
     mem.goal = null
     mem.pauseUntil = 0
     mem.wantDrop = null
     const extraBlocked = mem.ownDrop && cellOf(mem.ownDrop.c, mem.ownDrop.r) !== myCell ? cellOf(mem.ownDrop.c, mem.ownDrop.r) : -1
-    const esc = bfsEscape(view, cx, cy, danger, extraBlocked)
+    const esc = bfsEscape(view, cx, cy, noticedDanger, extraBlocked)
     if (esc.nextCell !== -1) {
       // Guard against 250 ms overshoot right through a 1-cell safe pocket into a danger cell beyond it.
       const ndx = colOf(esc.nextCell) - cx
       const ndy = rowOf(esc.nextCell) - cy
       const beyondC = colOf(esc.nextCell) + ndx
       const beyondR = rowOf(esc.nextCell) + ndy
-      const beyondDanger = inBounds(beyondC, beyondR) && view.tiles[cellOf(beyondC, beyondR)] === TILE_OPEN && danger[cellOf(beyondC, beyondR)] > 0
+      const beyondDanger = inBounds(beyondC, beyondR) && view.tiles[cellOf(beyondC, beyondR)] === TILE_OPEN && noticedDanger[cellOf(beyondC, beyondR)] > 0
       if (esc.dist === 1 && beyondDanger) {
         if (mem.escFor === esc.nextCell && mem.escTicks >= 6) {
           return { x: 0, y: 0, held: false, pressed: false }
@@ -1262,17 +1332,18 @@ export function think(view, myIndex, strength, mem, random) {
   mem.escFor = null
   mem.escTicks = 0
 
-  // Short casual pauses at lower strength (kept short so weak bots roam instead of turtling in a safe corner).
+  // Brief natural pause upon arriving at a destination (never freezing in corners, never pausing in own bomb or tide!).
   if (mem.pauseUntil && view.step < mem.pauseUntil) return { x: 0, y: 0, held: false, pressed: false }
-  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(eff, 0.08, 0.0)) {
-    mem.pauseUntil = view.step + Math.round(byStrength(eff, 16, 0))
+  if (noticedDanger[myCell] === 0 && !mem.wantDrop && myCell === mem.goal && random() < byStrength(strength, 0.95, 0.0)) {
+    mem.goal = null
+    mem.pauseUntil = view.step + Math.round(byStrength(strength, 62, 0))
     return { x: 0, y: 0, held: false, pressed: false }
   }
 
-  // Check if we can safely drop a coconut right here (never drop while already in danger!).
+  // Check if we can safely drop a coconut right here (never drop while already in danger or right beside another bomb!).
   const myActiveBombs = view.bombs.filter(b => b.owner === myIndex).length + (mem.ownDrop ? 1 : 0)
-  const nearbyBombs = view.bombs.filter(b => Math.abs(b.c - cx) + Math.abs(b.r - cy) <= 4).length
-  const canDropHere = danger[myCell] === 0 && myActiveBombs < me.maxBombs && !view.bombs.some(b => b.c === cx && b.r === cy)
+  const nearbyBombs = view.bombs.filter(b => Math.abs(b.c - cx) + Math.abs(b.r - cy) <= 2).length
+  const canDropHere = danger[myCell] === 0 && myActiveBombs < me.maxBombs && nearbyBombs === 0 && !view.bombs.some(b => b.c === cx && b.r === cy)
 
   if (canDropHere) {
     const blast = blastArms(view.tiles, cx, cy, me.range)
@@ -1285,18 +1356,17 @@ export function think(view, myIndex, strength, mem, random) {
     })
 
     if (hitsRival || hitsCastle) {
-      // Simulate our new bomb's danger and verify a safe escape path!
+      // Simulate our new bomb's danger (against FULL danger map so bots never drop into an unspotted bomb!)
       const hypo = Uint16Array.from(danger)
       for (const [bc, br] of blast.cells) {
         const idx = cellOf(bc, br)
         if (hypo[idx] === 0 || FUSE_STEPS < hypo[idx]) hypo[idx] = FUSE_STEPS
       }
       const esc = bfsEscape(view, cx, cy, danger, myCell, hypo)
-      const cleanOut = esc.safe && esc.dist <= 3 && (nearbyBombs < 2 || esc.dist <= 1)
-      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(eff, 0.10, 0.0)
-      if (cleanOut || misjudge) {
+      const cleanOut = esc.safe && esc.dist <= 3
+      if (cleanOut) {
         if (!mem.wantDrop) {
-          const dropChance = hitsRival ? byStrength(eff, 0.06, 0.50) : byStrength(eff, 0.12, 0.26)
+          const dropChance = hitsRival ? byStrength(eff, 0.02, 0.45) : byStrength(eff, 0.14, 0.28)
           if (random() < dropChance) mem.wantDrop = { cell: myCell, at: view.step }
         }
         if (mem.wantDrop) {
@@ -1321,15 +1391,14 @@ export function think(view, myIndex, strength, mem, random) {
   }
 
   // When safe while our own bomb is still ticking (or a fresh milk splash is still clearing) in the first 10 s, wait calmly instead of pacing back into it.
-  if (firstTenSec && danger[myCell] === 0 && (myActiveBombs > 0 || view.splashes.length > 0)) {
+  if (firstTenSec && noticedDanger[myCell] === 0 && (myActiveBombs > 0 || view.splashes.length > 0)) {
     return { x: 0, y: 0, held: false, pressed: false }
   }
 
-  // Priority 2: Move toward powerups, opponents, or sandcastles without stepping into danger (or overshooting into danger!).
-  const avoidFuse = firstTenSec ? FUSE_STEPS : Math.round(byStrength(eff, 18, FUSE_STEPS))
-  const thinkEvery = Math.round(byStrength(eff, 26, 5))
+  // Priority 2: Roam toward powerups, live crabs, and sandcastles; ALWAYS avoid own bombs and spotted rival bombs!
+  const thinkEvery = Math.round(byStrength(strength, 32, 5))
   const bombCells = new Set(view.bombs.map(b => cellOf(b.c, b.r)))
-  if (!mem.goal || view.step >= mem.rethinkAt || myCell === mem.goal || (danger[mem.goal] > 0 && danger[mem.goal] <= avoidFuse)) {
+  if (!mem.goal || view.step >= mem.rethinkAt || myCell === mem.goal || noticedDanger[mem.goal] > 0) {
     mem.rethinkAt = view.step + thinkEvery
     const visited = new Uint8Array(CELLS)
     const parent = new Int16Array(CELLS).fill(-1)
@@ -1350,10 +1419,10 @@ export function think(view, myIndex, strength, mem, random) {
       const cr = rowOf(cur)
 
       if (cur !== myCell) {
-        let score = -d * 1.1 + random() * byStrength(eff, 6.0, 0.4)
-        if (pickupMap.has(cur)) score += byStrength(eff, 1, 16)
+        let score = -d * 1.1 + random() * byStrength(eff, 4.0, 0.4)
+        if (pickupMap.has(cur)) score += byStrength(eff, 2, 16)
         // Prefer dry inner cells when tide is active or approaching.
-        if (view.left <= TIDE_START_LEFT + 5 * STEPS) score += ringOf(cc, cr) * byStrength(eff, 1.5, 5)
+        if (view.left <= TIDE_START_LEFT + 6 * STEPS) score += ringOf(cc, cr) * 5
         // Adjacent to a breakable castle?
         for (const [dx, dy] of DIRS) {
           if (inBounds(cc + dx, cr + dy) && view.tiles[cellOf(cc + dx, cr + dy)] === TILE_CASTLE) {
@@ -1361,11 +1430,11 @@ export function think(view, myIndex, strength, mem, random) {
             break
           }
         }
-        // Close to a live rival?
+        // Always roam toward live crabs so bots engage instead of hiding in corners!
         for (const rival of liveRivals) {
           const rd = Math.abs(Math.floor(rival.x) - cc) + Math.abs(Math.floor(rival.y) - cr)
-          if (rd <= me.range + 1) score += byStrength(eff, 0, 10)
-          else score += Math.max(0, 6 - rd) * byStrength(eff, 0, 1.0)
+          if (rd <= me.range + 1) score += byStrength(eff, 3.5, 10)
+          else score += Math.max(0, 8 - rd) * byStrength(eff, 0.45, 1.1)
         }
         if (score > bestScore) { bestScore = score; bestCell = cur }
       }
@@ -1377,9 +1446,8 @@ export function think(view, myIndex, strength, mem, random) {
         if (!inBounds(nc, nr)) continue
         const next = cellOf(nc, nr)
         if (visited[next] || view.tiles[next] !== TILE_OPEN || bombCells.has(next)) continue
-        if (danger[next] > 0 && (ownDanger[next] || danger[next] <= avoidFuse)) continue // Stay out of visible imminent danger!
-        // Avoid 250 ms overshoot straight into an adjacent danger cell beyond `next`.
-        if (d === 0 && inBounds(nc + dx, nr + dy) && view.tiles[cellOf(nc + dx, nr + dy)] === TILE_OPEN && danger[cellOf(nc + dx, nr + dy)] > 0 && (ownDanger[cellOf(nc + dx, nr + dy)] || danger[cellOf(nc + dx, nr + dy)] <= avoidFuse)) continue
+        if (noticedDanger[next] > 0) continue // Stay out of own bombs and spotted rival bombs!
+        if (d === 0 && inBounds(nc + dx, nr + dy) && view.tiles[cellOf(nc + dx, nr + dy)] === TILE_OPEN && noticedDanger[cellOf(nc + dx, nr + dy)] > 0) continue
         visited[next] = 1
         parent[next] = cur
         dist[next] = d + 1
@@ -1398,12 +1466,12 @@ export function think(view, myIndex, strength, mem, random) {
     }
   }
 
-  if (mem.next !== undefined && mem.next !== -1 && (danger[mem.next] === 0 || (!ownDanger[mem.next] && danger[mem.next] > avoidFuse)) && !bombCells.has(mem.next)) {
+  if (mem.next !== undefined && mem.next !== -1 && noticedDanger[mem.next] === 0 && !bombCells.has(mem.next)) {
     const ndx = colOf(mem.next) - cx
     const ndy = rowOf(mem.next) - cy
     const beyondC = colOf(mem.next) + ndx
     const beyondR = rowOf(mem.next) + ndy
-    if (inBounds(beyondC, beyondR) && view.tiles[cellOf(beyondC, beyondR)] === TILE_OPEN && danger[cellOf(beyondC, beyondR)] > 0 && (ownDanger[cellOf(beyondC, beyondR)] || danger[cellOf(beyondC, beyondR)] <= avoidFuse)) {
+    if (inBounds(beyondC, beyondR) && view.tiles[cellOf(beyondC, beyondR)] === TILE_OPEN && noticedDanger[cellOf(beyondC, beyondR)] > 0) {
       return { x: 0, y: 0, held: false, pressed: false }
     }
     return steerToCell(me.x, me.y, mem.next, jitter, random, moveMag)
@@ -1614,11 +1682,11 @@ export const scene = w => ({
   tideRing: w.tideRing,
 })
 
-// Live note pushed to one player's phone only when it changes: [ghost (0/1), small/comeback (0/1), helmet (0/1)].
+// Live note pushed to one player's phone only when it changes: [ghost (0/1), small/comeback (0/1), helmet (0/1), ownSafe (0..4)].
 export function note(w, id) {
   const crab = w.crabs.find(c => c.id === id)
   if (!crab || crab.off) return null
-  return [crab.ghost ? 1 : 0, crab.small ? 1 : 0, crab.helmet ? 1 : 0]
+  return [crab.ghost ? 1 : 0, crab.small ? 1 : 0, crab.helmet ? 1 : 0, crab.ownSafe ?? 0]
 }
 
 const SURVIVED_SENTINEL = 1_000_000
