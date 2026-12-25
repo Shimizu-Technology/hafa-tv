@@ -181,7 +181,7 @@
     c.scale(inside / ART, inside / ART)
     c.drawImage(parts.lines, 0, 0, ART, ART)
     if (face) c.drawImage(face, 60, 0, 136, 136)
-    c.translate(128, face ? 0 : 104)
+    c.translate(128, face ? 14 : 104)
     if (!face) c.scale(1.12, 1.12)
     drawBand(c, team)
     return canvas
@@ -268,7 +268,7 @@
   var FIELDS = 4
   var GOAL = 'Push the ball into their goal!'
 
-  var SPRITE = 84
+  var SPRITE = 98
   var TOP = 66 // The score is above this, and the court below.
   var NAMES_MS = 1400
   var EFFECT_MS = 420
@@ -279,7 +279,7 @@
   var ctx, still, view, g, ground, art, faces, avatars, sprites, made, late, names, tags
   var stage, cover, coverKey, shoutEl, moving, standing
   var clock, playedAt, effects, kicks, hops, groundKey, ballR, turned, rolledTo, tickedAt, goalAt, scored
-  var seen, clip
+  var seen, clip, leftNow
 
   function mount(to, tools) {
     ctx = tools
@@ -302,7 +302,8 @@
     moving = null
     standing = null
     view = null
-    ballR = 23
+    ballR = 27
+    leftNow = 0
     clip = null
     art = { shape: load('art/crab.svg'), lines: load('art/crab-lines.svg') }
     clearRound()
@@ -428,7 +429,7 @@
 
   function drawGround(to) {
     var open = [to[0][2], to[0][3]]
-    var key = [open.join(), clock[0] === 0 ? 'w' + to[0][1] : clock[1], score(0), score(1), view.stageNumber].join('|')
+    var key = [open.join(), clock[0] === 0 ? 'w' + leftNow : clock[1], score(0), score(1), view.stageNumber].join('|')
     if (key === groundKey) return
     groundKey = key
     var c = ground
@@ -523,14 +524,15 @@
       c.fillStyle = '#ffd13b'
       c.fillText(String(score(team)), team ? 594 : 366, 34)
     }
-    var last = clock[0] === 1 && clock[1] <= 20
+    var secs = clock[0] === 0 ? leftNow : clock[1]
+    var last = clock[0] === 1 && secs <= 20
     c.fillStyle = last ? '#ffd13b' : '#08131c'
     rounded(c, 418, 4, 124, 56, 20)
     c.fill()
     c.fillStyle = last ? INK : '#ffffff'
     c.font = '900 38' + FONT
     c.textAlign = 'center'
-    c.fillText(Math.floor(clock[1] / 60) + ':' + ('0' + clock[1] % 60).slice(-2), 480, 34)
+    c.fillText(Math.floor(secs / 60) + ':' + ('0' + secs % 60).slice(-2), 480, 34)
   }
 
   // --- Between the rounds ---
@@ -750,8 +752,13 @@
     c.strokeRect(780, 40, 90, 180)
     var x = 300 + run * 120
     var ballX = 482 + fly * 330
-    c.fillStyle = 'rgba(26,35,50,0.25)'
-    dot(c, x, 172, 34)
+    if (sprites[0]) {
+      c.fillStyle = sprites[demoCrab()].colour
+      dot(c, x, 140, 42)
+      c.strokeStyle = '#ffffff'
+      c.lineWidth = 4
+      c.stroke()
+    }
     if (sprites[0]) c.drawImage(sprites[demoCrab()].big, x - 66 + (fly > 0 && fly < 0.3 ? 14 : 0), 44, 132, 132)
     if (press) {
       c.beginPath()
@@ -801,6 +808,7 @@
   // Also in the middle of a round. All the rest is in every frame, and a new round has cleared the old one.
   function scene(all) {
     ballR = all.r
+    leftNow = all.left
   }
 
   // Events are EVENTS in rules.mjs: hop, kick, touch, wall, post, save, goal, miss, free.
@@ -837,7 +845,7 @@
     var team = numbers[4][0]
     var by = numbers[4][1]
     if (team === -1) return
-    goalAt = now
+    goalAt = now || 1
     scored = team
     // Whoever was last on it is named only when it was their own team's goal.
     shout(['Goal!', by === -1 || !nameOf(by) ? TEAMS[team].name + ' scores!' : nameOf(by) + ' scores!'], 'is-goal is-' + (team ? 'lagoon' : 'coral'))
@@ -970,7 +978,8 @@
     }
     if (way >= 0 && clock[0] < 2) drawArrow(x, y, way * Math.PI / 18)
     crabOn(g, sprites[i], x, y, up, squash)
-    if (clock[0] === 0 || now - playedAt < NAMES_MS) tags.push(i, x, y)
+    // With four or fewer, people keep their name: it's how they find themselves.
+    if (clock[0] === 0 || now - playedAt < NAMES_MS || (view.crabs.length < 5 && view.crabs[i].id !== null)) tags.push(i, x, y)
   }
 
   // Which way the thumb points.
@@ -1038,7 +1047,7 @@
         var way = ((i * 37) % 100 / 100 - 0.5) * 2.2
         var x = X + side * (WIDE - Math.cos(way) * speed * t)
         var y = Y + Math.sin(way) * speed * t + 90 * t * t
-        g.rect(x, y, 11, 5 + Math.abs(Math.sin(t * 9 + i)) * 8)
+        g.rect(x, y, 15, 5 + Math.abs(Math.sin(t * 9 + i)) * 12)
       }
       g.fillStyle = colour ? '#ffffff' : '#ffd13b'
       g.fill()

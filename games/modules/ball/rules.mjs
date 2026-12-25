@@ -61,6 +61,8 @@ function withTeams(state, seats, random) {
     const [a, b] = [people(0), people(1)]
     teams[id] = a < b ? 0 : b < a ? 1 : random() < 0.5 ? 0 : 1
   }
+  // Somebody alone plays the way the explaining on the TV shows it: from left to right.
+  if (here.length === 1 && state.step === 'ready') teams[here[0]] = 0
   const moved = []
   while (Math.abs(people(0) - people(1)) > 1) {
     const from = people(0) > people(1) ? 0 : 1
@@ -255,8 +257,8 @@ export const WHISTLE_STEPS = 45 // or to see that it's over.
 const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one second.
 const FLIGHT_STEPS = 45 // A ball that's going in when the time is up may still go in.
 
-export const BALLS = { normal: 23, big: 33 } // Half as wide
-const OPEN = { normal: 72, big: 84 } // How far a goal is open, up and down from its middle.
+export const BALLS = { normal: 27, big: 36 } // Half as wide
+const OPEN = { normal: 76, big: 86 } // How far a goal is open, up and down from its middle.
 const ROOM = 4 // More for each crab over four: with many there's always somebody in the way.
 const SMALL = 0.82 // The goal of a team with one crab fewer is this much of that.
 const WIDEST = 104 // And what it grows to in the extra round.
@@ -268,14 +270,14 @@ const CHARGING = 0.72 // It walks this fast with the button down.
 
 export const FULL_STEPS = STEPS // The button down for this long is a full kick.
 const REST_STEPS = 10
-const LATE_STEPS = 8 // A kick that finds no ball waits this long for one,
-export const REACH = 30 // and the ball is near enough with this much room between.
-const LITTLE_REACH = 44
+const LATE_STEPS = 12 // A kick that finds no ball waits this long for one,
+export const REACH = 38 // and the ball is near enough with this much room between.
+const LITTLE_REACH = 50
 const SOFTEST = 7.5 // Pixels a step
 const HARDEST = 18
 const HELP = 0.45 // How much of the way from "away from me" to "where I steer" a kick turns,
 const HELP_MOST = 0.6 // and never more than this, in radians.
-const HOLD = 0.16 // With the button down the ball in front stays a little.
+const HOLD = 0.22 // With the button down the ball in front stays a little.
 
 const LITTLE_NEAR = 120 // A slow ball this near rolls to a little player.
 const LITTLE_PULL = 0.13
@@ -324,7 +326,7 @@ export function world(state, { random }) {
 
 // Everybody is as far from the ball as the others.
 function placeOf(team, place, many) {
-  const turn = (place - (many - 1) / 2) * 0.72
+  const turn = (place - (many - 1) / 2) * Math.min(1, 2.2 / Math.max(1, many - 1))
   const side = team === 0 ? -1 : 1
   return { x: COURT.x + side * Math.cos(turn) * 190, y: COURT.y + Math.sin(turn) * 170 }
 }
