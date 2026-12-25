@@ -9,7 +9,10 @@ export const SPEED = { gentle: 2.7, normal: 3.5 } // pixels a step
 export const DASH = 1.75 // times as fast
 const TURN = { gentle: 0.115, normal: 0.15 } // the most an eel turns in a step, in radians
 const EASE = 0.4 // It comes out of a turn softly.
-const FULL_TURN = 0.5 // A thumb this far out turns as sharply as it goes. Nearer to the middle is calmer.
+// Where the thumb points is what counts, and hardly how far out it is: everybody sets that way for themselves, and on
+// a calm phone a push of 0.2 is already a thumb 38 pixels out. Only right at the middle a turn is softer.
+const FULL_TURN = 0.2
+const LEAST_TURN = 0.45
 const BANK = 44 // This close to the rim it starts to turn an eel that swims toward it.
 
 export const bodyOf = size => 7.5 + Math.min(5.5, size * 0.01) // Half as wide as the body.
@@ -34,7 +37,7 @@ export const between = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to
 export function swim({ x, y, way, head }, want, push, fast, speed) {
   const most = TURN[speed]
   const ease = (goal, limit) => Math.max(-limit, Math.min(limit, between(way, goal) * EASE))
-  let turn = want === null ? 0 : ease(want, most * Math.min(1, push / FULL_TURN))
+  let turn = want === null ? 0 : ease(want, most * Math.min(1, LEAST_TURN + (1 - LEAST_TURN) * push / FULL_TURN))
   const rim = rimAt(x, y)
   const close = rim.far - head
   const next = way + turn

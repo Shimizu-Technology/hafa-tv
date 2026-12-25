@@ -9,7 +9,7 @@ const { COLOURS, drawEel } = window.HafaEelsArt
 const LONG = 130
 const HINT_MS = 2_500
 const TURN = 0.13 // As fast as on the TV, for each 1/30 s.
-const FAR = 24 // A thumb this far from where it landed points somewhere.
+const FAR = 8 // A thumb this far from where it landed points somewhere.
 
 let root, ctx, parts, slot, view, face, way, want, trail, loop, paintedAt, hint
 
@@ -60,8 +60,9 @@ function follow(pad) {
     const far = Math.hypot(x, y)
     if (far < FAR) return
     want = Math.atan2(y, x)
-    // The centre comes along, as in the pad.
-    if (far > FAR * 2) from = { x: ev.clientX - x * FAR * 2 / far, y: ev.clientY - y * FAR * 2 / far }
+    // The centre comes along as the ring's does, so this eel turns when the one on the TV does.
+    const most = parseFloat(pad.querySelector('.live-ring')?.style.getPropertyValue('--live-most')) || 72
+    if (far > most) from = { x: ev.clientX - x * most / far, y: ev.clientY - y * most / far }
     wake()
   })
   const up = () => {

@@ -1,3 +1,4 @@
+import '../../live/phone.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
@@ -158,12 +159,28 @@ test('it turns in a curve to where the thumb points, and more calmly when the th
     return round.eels[0].way
   }
   assert.ok(turned(1) > 0.6 && turned(1) < 1.2, `${turned(1)}`)
-  assert.ok(turned(0.2) < turned(1) * 0.6)
-  assert.equal(turned(0.6), turned(1), 'but halfway is all it takes')
+  assert.ok(turned(0.03) < turned(1) * 0.65 && turned(0.03) > turned(1) * 0.4)
+  assert.equal(turned(0.2), turned(1), 'but a small push is all it takes')
   const round = open(1)
   place(round.eels[0], 300, 246, 0)
   round.run(40, () => go(Math.PI))
   assert.ok(Math.abs(Math.cos(round.eels[0].way) + 1) < 0.02, 'all the way round')
+})
+
+test('the eel turns well at every step of the thumb, from Calm to Quick', () => {
+  const { FEELS, pushOf } = globalThis.HafaInput
+  for (const feel of FEELS) {
+    // A small slide: 25 points down. The eel swims to the right and is asked to go down.
+    const round = open(1)
+    const [eel] = round.eels
+    place(eel, 480, 200, 0)
+    let steps = 0
+    while (eel.way < Math.PI / 2 - 0.2 && steps < 60) {
+      round.run(1, () => go(Math.PI / 2, false, pushOf(25, feel)))
+      steps += 1
+    }
+    assert.ok(steps <= 18, `${feel.name}: ${steps} steps for a quarter turn`)
+  }
 })
 
 test('the rim turns an eel and never stops or bursts it', () => {

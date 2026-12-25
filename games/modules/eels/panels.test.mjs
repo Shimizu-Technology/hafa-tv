@@ -40,6 +40,7 @@ function makePage() {
     fire(type, event = {}) { for (const run of this.listeners[type] ?? []) run(event) }
     all() { return this.children.flatMap(child => [child, ...child.all()]) }
     querySelectorAll(selector) { return this.all().filter(node => node.classList.contains(selector.slice(1))) }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null }
     getContext() {
       this.context ??= new Proxy({ canvas: this }, {
         get: (target, name) => target[name] ?? ((...args) => {
