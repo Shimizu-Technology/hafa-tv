@@ -1,6 +1,7 @@
 // THE CONTRACT for a new game. A game is one folder, and nothing outside it:
 //
-//   games/modules/<id>/game.json              what it is, its settings and its files (checked in modules.mjs)
+//   games/modules/<id>/game.json              what it is, its goal in one line, its place on the shelf, its
+//                                             settings and its files (checked in modules.mjs)
 //   games/modules/<id>/rules.mjs              the rules, below
 //   games/modules/<id>/phone.js, phone.css    the panel on each phone
 //   games/modules/<id>/screen.js, screen.css  the panel on the TV
@@ -303,7 +304,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   return Object.freeze({
     id,
     title,
+    goal: manifest.goal,
     group: manifest.group,
+    order: manifest.order,
     needs: manifest.needs,
     min,
     options: manifest.options,

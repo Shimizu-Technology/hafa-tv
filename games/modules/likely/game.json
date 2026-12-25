@@ -1,12 +1,20 @@
 {
   "id": "likely",
   "title": "Who's Most Likely To",
+  "goal": "Who's most likely to… Tap a name!",
   "group": "grown",
+  "order": 30,
   "players": {
     "min": 3,
     "max": 8
   },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "icon.svg", "size": 50, "x": 50, "y": 27, "move": "bob" },
+    { "picture": "avatar-01", "size": 28, "x": 18, "y": 77, "move": "still" },
+    { "picture": "avatar-05", "size": 28, "x": 50, "y": 77, "move": "hop", "later": true },
+    { "picture": "avatar-08", "size": 28, "x": 82, "y": 77, "move": "still" }
+  ],
   "options": [
     {
       "key": "questions",

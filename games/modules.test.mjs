@@ -15,7 +15,9 @@ export const tv = () => ({}), phone = () => ({})
 const game = (id, changes = {}) => ({
   id,
   title: 'Try',
+  goal: 'Try it!',
   group: 'everyone',
+  order: 50,
   players: { min: 1, max: 8 },
   icon: 'icon.svg',
   options: [{ key: 'length', label: 'Length', value: 'short', values: [{ value: 'short', label: 'Short' }, { value: 'long', label: 'Long' }] }],

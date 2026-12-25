@@ -1,6 +1,8 @@
-// For tests: the ten games that come later, with their real titles, groups, pictures and smallest numbers of
-// players, written as real game folders. A real server that loads them has all twelve.
+// For tests: ten games with their real titles, groups, pictures and smallest numbers of players, written as
+// real game folders. A real server that loads them has twelve, with the two older ones. Six more made-up ones,
+// for a shelf of eighteen, come with `more`.
 //   startFixtureServer({ moduleDirs: [writeTestGames(t)] })
+//   startFixtureServer({ moduleDirs: [writeTestGames(t, { more: SIX_MORE })] })
 // Each lasts until somebody taps, and whoever sits first wins.
 
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -16,16 +18,26 @@ const OPTIONS = [
 ]
 
 export const TEST_GAMES = [
-  { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1 },
-  { id: 'splash', title: 'Color Splash', group: 'little', min: 1, options: OPTIONS },
-  { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1 },
-  { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2 },
-  { id: 'charades', title: 'Charades', group: 'everyone', min: 2 },
-  { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, needs: ['photos'] },
-  { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3 },
-  { id: 'imposter', title: 'Imposter', group: 'grown', min: 3 },
-  { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3 },
-  { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, needs: ['photos'] },
+  { id: 'coconut', title: 'Coconut Catch', group: 'little', order: 10, min: 1 },
+  { id: 'splash', title: 'Color Splash', group: 'little', order: 30, min: 1, options: OPTIONS },
+  { id: 'canoe', title: 'Canoe Race', group: 'everyone', order: 10, min: 1 },
+  { id: 'sumo', title: 'Crab Sumo', group: 'everyone', order: 20, min: 2 },
+  { id: 'charades', title: 'Charades', group: 'everyone', order: 40, min: 2 },
+  { id: 'photo', title: 'Photo Reveal', group: 'everyone', order: 50, min: 1, needs: ['photos'] },
+  { id: 'fake', title: 'Fake Answer', group: 'grown', order: 10, min: 3 },
+  { id: 'imposter', title: 'Imposter', group: 'grown', order: 20, min: 3 },
+  { id: 'likely', title: "Who's Most Likely To", group: 'grown', order: 30, min: 3 },
+  { id: 'year', title: 'Guess the Year', group: 'grown', order: 40, min: 1, needs: ['photos'] },
+]
+
+// Most of them in the biggest group, and one of them as long as a title can be.
+export const SIX_MORE = [
+  { id: 'kites', title: 'Kite Tangle', group: 'little', order: 40, min: 1, picture: 'coconut' },
+  { id: 'lanterns', title: 'Lantern Maze', group: 'everyone', order: 60, min: 1, picture: 'photo', options: OPTIONS },
+  { id: 'mangoes', title: 'Mango Tower', group: 'everyone', order: 70, min: 1, picture: 'splash' },
+  { id: 'relay', title: 'Rainy Afternoon Relays', group: 'everyone', order: 80, min: 2, picture: 'sumo' },
+  { id: 'turtles', title: 'Turtle Parade', group: 'everyone', order: 90, min: 1, picture: 'canoe' },
+  { id: 'whispers', title: 'Whispers', group: 'grown', order: 50, min: 4, picture: 'fake' },
 ]
 
 const RULES = `
@@ -45,14 +57,14 @@ export const photos = state => ({ state })
 `
 const PANEL = "{ mount: function (root, ctx) { root.appendChild(ctx.el('p', 'test-panel', 'The game is on')) }, update: function () {}, unmount: function () {} }"
 
-export function writeTestGames(t) {
+export function writeTestGames(t, { more = [] } = {}) {
   const top = mkdtempSync(join(tmpdir(), 'hafa-twelve-'))
   t.after(() => rmSync(top, { recursive: true, force: true }))
-  for (const { id, title, group, min, needs = [], options = [] } of TEST_GAMES) {
+  for (const { id, title, group, order, min, needs = [], options = [], picture = id } of [...TEST_GAMES, ...more]) {
     const dir = join(top, id)
     mkdirSync(dir)
     writeFileSync(join(dir, 'game.json'), JSON.stringify({
-      id, title, group, players: { min, max: 8 }, icon: 'icon.svg', options, needs, kind: 'turns',
+      id, title, goal: `${title}: try it!`, group, order, players: { min, max: 8 }, icon: 'icon.svg', options, needs, kind: 'turns',
       phone: ['phone.js', 'phone.css'], tv: ['screen.js', 'screen.css'], server: [],
     }))
     writeFileSync(join(dir, 'rules.mjs'), RULES)
@@ -60,7 +72,7 @@ export function writeTestGames(t) {
     writeFileSync(join(dir, 'screen.js'), `HafaGames.add('${id}', ${PANEL})\n`)
     writeFileSync(join(dir, 'phone.css'), '')
     writeFileSync(join(dir, 'screen.css'), '')
-    cpSync(fileURLToPath(new URL(`./look/icons/${id}.svg`, import.meta.url)), join(dir, 'icon.svg'))
+    cpSync(fileURLToPath(new URL(`./look/icons/${picture}.svg`, import.meta.url)), join(dir, 'icon.svg'))
   }
   return top
 }

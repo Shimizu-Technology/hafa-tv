@@ -6,13 +6,41 @@ A game is one folder, `games/modules/<id>/`, and nothing outside it. The room do
 
 | File | What it is |
 |---|---|
-| `game.json` | Title, group, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading. `"points": false` for a game without points |
+| `game.json` | Title, goal, group and place on the shelf, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading. `"points": false` for a game without points |
 | `rules.mjs` | The rules: pure functions, no clock, no files |
 | `phone.js`, `phone.css` | The panel on each phone |
 | `screen.js`, `screen.css` | The panel on the TV |
-| `icon.svg` | The game's picture, 256 by 256, plain shapes like those in `games/art/` |
+| `icon.svg` | The game's picture, 256 by 256, plain shapes like those in `games/art/`. The TV, the phones and the control page all take it from here |
 | `data/*.json` | Words and questions, under `server`: only `start` gets them, as `data.<file name>` |
 | `*.test.mjs` | Tests. Not listed, never served |
+
+## The shelf, and the moment before the game
+
+Both come from `game.json`. No page has a line for your game.
+
+- **`"goal"`**: what to do, in at most 40 letters and better 8 words: "Bump them off the island!" Every screen shows it before the game.
+- **`"group"`** is `little`, `everyone` or `grown`, and **`"order"`** the place in it, 1 to 999, the smallest first. The games there are count in tens (`grep '"order"' games/modules/*/game.json`; Picture Match-Up is 20 in `little`, Draw and Guess 30 in `everyone`), so there's room between them. With the same number the title decides.
+- **`"howTo"`** is optional: the small moving drawing beside the goal. Without it that's your icon with three players hopping below, which is fine. With it, show the one thing your players do:
+
+```json
+"howTo": [
+  { "picture": "wave.svg", "size": 90, "x": 50, "y": 80, "move": "sway" },
+  { "picture": "icon.svg", "size": 60, "x": 50, "y": 45, "move": "bob" },
+  { "picture": "coconut", "size": 20, "x": 80, "y": 20, "move": "drop", "later": true }
+]
+```
+
+One to eight pictures on a square, the last on top. `x` and `y` are the picture's middle and `size` its width, all in percent of the square. `picture` is your icon, an svg you list under both `phone` and `tv`, or a name from `games/art/`. `later` starts it a little after the others.
+
+| `move` | |
+|---|---|
+| `still`, `bob`, `hop` | Stands, breathes, jumps |
+| `sway`, `glide`, `cross` | Side to side, side to side with a tilt, all the way through |
+| `drop` | Falls about its own height, again and again |
+| `turn`, `grow`, `blink` | Goes round, gets bigger and smaller, fades and comes back |
+| `bump-left`, `bump-right` | Two that knock into each other: the left one and the right one |
+
+With reduced motion every picture stands where you put it, so the drawing must make sense like that too.
 
 ## Rules
 

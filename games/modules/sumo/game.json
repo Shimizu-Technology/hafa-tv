@@ -1,7 +1,9 @@
 {
   "id": "sumo",
   "title": "Crab Sumo",
+  "goal": "Bump them off the island!",
   "group": "everyone",
+  "order": 20,
   "players": { "min": 2, "max": 8 },
   "icon": "icon.svg",
   "options": [

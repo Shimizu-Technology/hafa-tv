@@ -18,6 +18,7 @@
   var PENDING_SIGNAL_TIMEOUT_MS = 3500
   var SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
   var SAFE_ICON_RE = /^\/(?:games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?|art\/|look\/icons\/)[a-z0-9-]+\.svg$/
+  var SAFE_ART_RE = /^\/art\/[a-z0-9-]+\.svg$/
   var SVG_NS = 'http://www.w3.org/2000/svg'
 
   var AVATAR_NAMES = {
@@ -54,48 +55,13 @@
   }
 
   var REMOTE_PICK_GUARD_MS = 2500
+  var WALL_PEEK = 44
 
   var GAME_GROUPS = [
     { id: 'little', label: 'Little kids' },
     { id: 'everyone', label: 'Everyone' },
     { id: 'grown', label: 'Teens and adults' }
   ]
-
-  var CANONICAL_GROUP_ORDER = {
-    little: ['coconut', 'match', 'splash'],
-    everyone: ['canoe', 'sumo', 'draw', 'charades', 'photo'],
-    grown: ['fake', 'imposter', 'likely', 'year']
-  }
-
-  var GAME_GOALS = {
-    match: 'Match the picture on the TV!',
-    draw: 'Draw it fast. Guess what it is!',
-    splash: 'Paint the most floor!',
-    coconut: 'Catch coconuts. Fill the canoe!',
-    canoe: 'Steer round the reef. Ride the waves!',
-    sumo: 'Bump them off the island!',
-    photo: 'Who is it? Tap when you know!',
-    year: 'What year was this? Closest wins!',
-    fake: 'Make up an answer. Fool everyone!',
-    imposter: "One of you doesn't know the word.",
-    charades: 'Act it out. No talking!',
-    likely: "Who's most likely to\u2026 Tap a name!"
-  }
-
-  var GAME_DEFAULT_TITLES = {
-    match: 'Picture Match-Up',
-    draw: 'Draw and Guess',
-    splash: 'Color Splash',
-    coconut: 'Coconut Catch',
-    canoe: 'Canoe Race',
-    sumo: 'Crab Sumo',
-    photo: 'Photo Reveal',
-    year: 'Guess the Year',
-    fake: 'Fake Answer',
-    imposter: 'Imposter',
-    charades: 'Charades',
-    likely: "Who's Most Likely To"
-  }
 
   // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads, and a live
   // game's has scene, frame and draw as well (live/tv.js).
@@ -135,6 +101,11 @@
     return src
   }
 
+  // One of a game's own pictures, or one that all games share.
+  function safePictureSrc(src) {
+    return safeIconSrc(src) || (typeof src === 'string' && SAFE_ART_RE.test(src) ? src : '')
+  }
+
   function playerDisplayName(player) {
     if (player && typeof player.name === 'string' && player.name.length > 0) {
       return player.name
@@ -146,17 +117,6 @@
     var idx = attempt < 0 ? 0 : attempt
     if (idx >= RECONNECT_DELAYS.length) return RECONNECT_DELAYS[RECONNECT_DELAYS.length - 1]
     return RECONNECT_DELAYS[idx]
-  }
-
-  function gameGoalLine(gameId, view) {
-    if (view && typeof view.goal === 'string' && view.goal.length > 0) return view.goal
-    if (view && view.howTo && typeof view.howTo.goal === 'string' && view.howTo.goal.length > 0) {
-      return view.howTo.goal
-    }
-    if (gameId && Object.prototype.hasOwnProperty.call(GAME_GOALS, gameId)) {
-      return GAME_GOALS[gameId]
-    }
-    return 'Play together on the TV!'
   }
 
   function whyNotText(game) {
@@ -258,7 +218,7 @@
         if (!g || typeof g.id !== 'string') continue
         games.push({
           id: g.id,
-          title: g.title || GAME_DEFAULT_TITLES[g.id] || g.id,
+          title: g.title || g.id,
           group: g.group || 'everyone',
           min: typeof g.min === 'number' ? g.min : 1,
           max: typeof g.max === 'number' ? g.max : 8,
@@ -327,35 +287,33 @@
     }
   }
 
+  // The server sends the games in the order of the shelf.
   function groupGames(games) {
     var result = []
-    if (!Array.isArray(games) || games.length === 0) return result
-    for (var gi = 0; gi < GAME_GROUPS.length; gi++) {
-      var grp = GAME_GROUPS[gi]
-      var order = CANONICAL_GROUP_ORDER[grp.id] || []
+    if (!Array.isArray(games)) return result
+    for (var i = 0; i < GAME_GROUPS.length; i++) {
       var inGroup = []
-      for (var i = 0; i < games.length; i++) {
-        var g = games[i]
-        var gGroup = g.group === 'little' || g.group === 'everyone' || g.group === 'grown' ? g.group : 'everyone'
-        if (gGroup === grp.id) inGroup.push(g)
+      for (var j = 0; j < games.length; j++) {
+        if (games[j].group === GAME_GROUPS[i].id) inGroup.push(games[j])
       }
-      if (inGroup.length === 0) continue
-      var ordered = []
-      var used = {}
-      for (var oi = 0; oi < order.length; oi++) {
-        for (var j = 0; j < inGroup.length; j++) {
-          if (inGroup[j].id === order[oi] && !used[inGroup[j].id]) {
-            ordered.push(inGroup[j])
-            used[inGroup[j].id] = true
-          }
-        }
-      }
-      for (var k = 0; k < inGroup.length; k++) {
-        if (!used[inGroup[k].id]) ordered.push(inGroup[k])
-      }
-      result.push({ id: grp.id, label: grp.label, games: ordered })
+      if (inGroup.length > 0) result.push({ id: GAME_GROUPS[i].id, label: GAME_GROUPS[i].label, games: inGroup })
     }
     return result
+  }
+
+  // A group's games in lines of at most five, as even as they go: 7 are 4 and 3.
+  var MAX_IN_LINE = 5
+  function wallLines(games) {
+    var count = Math.ceil(games.length / MAX_IN_LINE)
+    var longest = Math.ceil(games.length / count)
+    var lines = []
+    for (var i = 0; i < games.length;) {
+      var left = count - lines.length
+      var take = Math.min(longest, Math.ceil((games.length - i) / left))
+      lines.push(games.slice(i, i + take))
+      i += take
+    }
+    return lines
   }
 
   function signalForChoose(setup, gameId) {
@@ -743,12 +701,13 @@
     return svg
   }
 
-  function makeHowToDrawing(gameId, iconUrl) {
-    var stage = document.createElement('div')
-    stage.className = 'howto-stage howto-svg'
-    stage.setAttribute('aria-hidden', 'true')
-    stage.setAttribute('data-howto-game', gameId || '')
-
+  // The moving drawing: the pictures the server names, or for the two older games one drawn here.
+  function makeHowToDrawing(gameId, pictures) {
+    function box(cls) {
+      var node = document.createElement('div')
+      node.className = cls
+      return node
+    }
     function spriteImg(src, cls) {
       var img = document.createElement('img')
       img.className = cls
@@ -757,34 +716,15 @@
       img.draggable = false
       return img
     }
-
-    function mainIconNode(cls) {
-      var src = ''
-      if (typeof iconUrl === 'string' && iconUrl) src = safeIconSrc(iconUrl)
-      if (!src && gameId && gameId !== 'match' && gameId !== 'draw' && SAFE_KEY_RE.test(gameId)) {
-        src = '/games/' + gameId + '/icon.svg'
-      }
-      if (!src) return makeFallbackGameSvg(gameId, cls)
-      var wrap = document.createElement('div')
-      wrap.className = 'howto-main-icon-host'
-      var img = spriteImg(src, cls)
-      img.onerror = function () {
-        if (img.parentNode === wrap) {
-          wrap.replaceChild(makeFallbackGameSvg(gameId, cls), img)
-        }
-      }
-      wrap.appendChild(img)
-      return wrap
-    }
+    var stage = box('howto-stage howto-svg')
+    stage.setAttribute('aria-hidden', 'true')
+    stage.setAttribute('data-howto-game', gameId || '')
 
     if (gameId === 'match') {
-      var pair = document.createElement('div')
-      pair.className = 'howto-scene howto-scene-match'
-      var c1 = document.createElement('div')
-      c1.className = 'howto-match-card howto-anim-bob'
+      var pair = box('howto-scene')
+      var c1 = box('howto-match-card howto-move-bob')
       c1.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
-      var c2 = document.createElement('div')
-      c2.className = 'howto-match-card is-accent howto-anim-bob-delay'
+      var c2 = box('howto-match-card is-accent howto-move-bob is-later')
       c2.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
       var chk = document.createElement('span')
       chk.className = 'howto-badge-check'
@@ -793,68 +733,35 @@
       pair.appendChild(c1)
       pair.appendChild(c2)
       stage.appendChild(pair)
-    } else if (gameId === 'draw') {
-      var dScene = document.createElement('div')
-      dScene.className = 'howto-scene howto-scene-draw'
-      var pad = document.createElement('div')
-      pad.className = 'howto-draw-pad'
-      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-anim-bob'))
-      var promptBadge = document.createElement('div')
-      promptBadge.className = 'howto-prompt-chip howto-anim-bob-delay'
+      return stage
+    }
+    if (gameId === 'draw') {
+      var dScene = box('howto-scene')
+      var pad = box('howto-draw-pad')
+      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-move-bob'))
+      var promptBadge = box('howto-prompt-chip howto-move-bob is-later')
       promptBadge.appendChild(spriteImg('/art/crab.svg', 'howto-sprite-sm'))
       dScene.appendChild(pad)
       dScene.appendChild(promptBadge)
       stage.appendChild(dScene)
-    } else if (gameId === 'coconut') {
-      var coScene = document.createElement('div')
-      coScene.className = 'howto-scene howto-scene-coconut'
-      var dropRow = document.createElement('div')
-      dropRow.className = 'howto-drop-row howto-anim-drop'
-      dropRow.appendChild(spriteImg('/art/coconut.svg', 'howto-sprite-md'))
-      dropRow.appendChild(spriteImg('/art/coconut.svg', 'howto-sprite-sm'))
-      var catchWrap = document.createElement('div')
-      catchWrap.className = 'howto-anim-slide'
-      catchWrap.appendChild(mainIconNode('howto-hero-icon'))
-      coScene.appendChild(dropRow)
-      coScene.appendChild(catchWrap)
-      stage.appendChild(coScene)
-    } else if (gameId === 'splash') {
-      var spScene = document.createElement('div')
-      spScene.className = 'howto-scene howto-scene-splash'
-      var s1 = document.createElement('span')
-      s1.className = 'howto-splash-dot is-a howto-anim-pop'
-      var s2 = document.createElement('span')
-      s2.className = 'howto-splash-dot is-b howto-anim-pop-delay'
-      var s3 = document.createElement('span')
-      s3.className = 'howto-splash-dot is-c howto-anim-pop'
-      var spIcon = document.createElement('div')
-      spIcon.className = 'howto-anim-glide'
-      spIcon.appendChild(mainIconNode('howto-hero-icon'))
-      spScene.appendChild(s1)
-      spScene.appendChild(s2)
-      spScene.appendChild(s3)
-      spScene.appendChild(spIcon)
-      stage.appendChild(spScene)
-    } else if (gameId === 'imposter' || gameId === 'likely') {
-      var grScene = document.createElement('div')
-      grScene.className = 'howto-scene howto-scene-group'
-      grScene.appendChild(mainIconNode('howto-hero-icon-sm howto-anim-bob'))
-      var row = document.createElement('div')
-      row.className = 'howto-avatar-trio'
-      row.appendChild(spriteImg('/art/avatar-01.svg', 'howto-sprite-md'))
-      row.appendChild(spriteImg('/art/avatar-05.svg', 'howto-sprite-md howto-anim-bob-delay'))
-      row.appendChild(spriteImg('/art/avatar-08.svg', 'howto-sprite-md'))
-      grScene.appendChild(row)
-      stage.appendChild(grScene)
-    } else {
-      var defScene = document.createElement('div')
-      defScene.className = 'howto-scene'
-      var defIcon = document.createElement('div')
-      defIcon.className = 'howto-anim-bob'
-      defIcon.appendChild(mainIconNode('howto-hero-icon'))
-      defScene.appendChild(defIcon)
-      stage.appendChild(defScene)
+      return stage
     }
+
+    var scene = box('howto-pictures')
+    function add(item) {
+      if (!safePictureSrc(item.src)) return
+      var place = box('howto-picture')
+      place.style.width = item.size + '%'
+      place.style.height = item.size + '%'
+      place.style.left = (item.x - item.size / 2) + '%'
+      place.style.top = (item.y - item.size / 2) + '%'
+      var img = spriteImg(item.src, 'howto-move-' + item.move + (item.later ? ' is-later' : ''))
+      img.onerror = function () { if (place.parentNode) place.parentNode.removeChild(place) }
+      place.appendChild(img)
+      scene.appendChild(place)
+    }
+    for (var i = 0; pictures && i < pictures.length; i++) add(pictures[i])
+    stage.appendChild(scene)
     return stage
   }
 
@@ -969,6 +876,10 @@
       if (resync && had && mountedHowTo && currentView && currentScreen === 'how-to') {
         renderHowTo(currentView)
       }
+    }
+
+    function reducedMotion() {
+      return Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches)
     }
 
     function nowMono() {
@@ -1203,8 +1114,13 @@
         }
       }
       if (moveDomFocus && foundEl && typeof foundEl.focus === 'function' && document.activeElement !== foundEl) {
+        // The browser would jump to it. The wall moves by itself.
+        var wall = mountedLobby && mountedLobby.wallGroupsEl
+        var wallAt = wall ? wall.scrollTop : 0
         try { foundEl.focus() } catch (_) {}
+        if (wall) wall.scrollTop = wallAt
       }
+      if (moveDomFocus && foundEl) showTile(foundEl, false)
       return foundEl
     }
 
@@ -1232,6 +1148,64 @@
       applyFocusVisuals(moveDomFocus)
     }
 
+    // The one straight above or below, or the closest to it.
+    function nearestIn(row, from) {
+      function middle(item) {
+        var box = item.el.getBoundingClientRect()
+        return box.left + box.width / 2
+      }
+      var here = middle(from)
+      var best = 0
+      for (var i = 1; i < row.length; i++) {
+        if (Math.abs(middle(row[i]) - here) < Math.abs(middle(row[best]) - here) - 1) best = i
+      }
+      return best
+    }
+
+    // --- The wall moves when it holds more games than fit ---
+    var WALL_MOVE_MS = 180
+    var wallMoveId = null
+
+    function syncWallMore() {
+      if (!mountedLobby) return
+      var wall = mountedLobby.wallGroupsEl
+      mountedLobby.wallMore.hidden = wall.scrollHeight - wall.clientHeight - wall.scrollTop < 24
+    }
+
+    function moveWall(to, atOnce) {
+      var wall = mountedLobby.wallGroupsEl
+      var from = wall.scrollTop
+      if (wallMoveId !== null) cancelAnimationFrame(wallMoveId)
+      wallMoveId = null
+      if (atOnce || reducedMotion() || typeof requestAnimationFrame !== 'function') {
+        wall.scrollTop = to
+        return
+      }
+      var startedAt = nowMono()
+      function step() {
+        var part = Math.min(1, (nowMono() - startedAt) / WALL_MOVE_MS)
+        wall.scrollTop = from + (to - from) * (1 - Math.pow(1 - part, 3))
+        wallMoveId = part < 1 ? requestAnimationFrame(step) : null
+      }
+      wallMoveId = requestAnimationFrame(step)
+    }
+
+    // Brings a tile into view: whole, with its group's name when it's in the first line, and with a bit of the next line.
+    function showTile(tile, atOnce) {
+      var wall = mountedLobby && mountedLobby.wallGroupsEl
+      if (!wall || wall.className.indexOf('is-many') < 0 || !wall.contains(tile)) return
+      var line = tile.parentNode
+      var top = line.previousSibling && line.previousSibling.className === 'tv-wall-group-label'
+        ? line.previousSibling.offsetTop
+        : line.offsetTop
+      var bottom = line.offsetTop + line.offsetHeight + WALL_PEEK
+      var to = wall.scrollTop
+      if (bottom > to + wall.clientHeight) to = bottom - wall.clientHeight
+      if (top - 6 < to) to = top - 6
+      to = Math.max(0, Math.min(to, wall.scrollHeight - wall.clientHeight))
+      if (Math.abs(to - wall.scrollTop) > 1) moveWall(to, atOnce)
+    }
+
     function moveFocus(dir) {
       if (!focusRows.length) return false
       var pos = findFocusCoords(focusKey)
@@ -1248,26 +1222,12 @@
       } else if (dir === 'up') {
         if (nextR > 0) {
           nextR -= 1
-          var targetRowUp = focusRows[nextR]
-          if (pos.r > 0 && focusRows[pos.r].length > 1 && targetRowUp.length > 1) {
-            var ratioUp = pos.c / (focusRows[pos.r].length - 1)
-            nextC = Math.round(ratioUp * (targetRowUp.length - 1))
-          } else {
-            nextC = Math.min(pos.c, targetRowUp.length - 1)
-          }
+          nextC = nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }
       } else if (dir === 'down') {
         if (nextR < focusRows.length - 1) {
           nextR += 1
-          var targetRowDown = focusRows[nextR]
-          if (targetRowDown.length > 0 && targetRowDown[0].key === 'action:start') {
-            nextC = 0
-          } else if (focusRows[pos.r].length > 1 && targetRowDown.length > 1) {
-            var ratioDown = pos.c / (focusRows[pos.r].length - 1)
-            nextC = Math.round(ratioDown * (targetRowDown.length - 1))
-          } else {
-            nextC = Math.min(pos.c, targetRowDown.length - 1)
-          }
+          nextC = focusRows[nextR][0].key === 'action:start' ? 0 : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }
       }
       var nextItem = focusRows[nextR] && focusRows[nextR][nextC]
@@ -1376,7 +1336,7 @@
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
-          reducedMotion: Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches),
+          reducedMotion: reducedMotion(),
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
             var done = (marks && marks.done) || []
@@ -1519,7 +1479,7 @@
         headerContext.textContent = 'Lobby'
         roundPill.hidden = true
       } else if (screen === 'how-to') {
-        var gTitle = (view && view.title) || (view && GAME_DEFAULT_TITLES[view.game]) || 'Get ready'
+        var gTitle = (view && view.title) || 'Get ready'
         headerContext.textContent = gTitle
         roundPill.textContent = 'How to play'
         roundPill.hidden = false
@@ -2000,8 +1960,15 @@
       var rightCol = el('section', 'tv-wall-col')
       rightCol.setAttribute('aria-label', 'Choose a game')
 
+      var wallWindow = el('div', 'tv-wall-window')
       var wallGroupsEl = el('div', 'tv-wall-groups')
-      rightCol.appendChild(wallGroupsEl)
+      var wallMore = el('div', 'tv-wall-more', 'More games \u25BE')
+      wallMore.setAttribute('aria-hidden', 'true')
+      wallMore.hidden = true
+      wallGroupsEl.addEventListener('scroll', syncWallMore)
+      wallWindow.appendChild(wallGroupsEl)
+      wallWindow.appendChild(wallMore)
+      rightCol.appendChild(wallWindow)
 
       var actionBar = el('div', 'tv-action-bar')
       var actionInfo = el('div', 'tv-action-info')
@@ -2085,6 +2052,8 @@
         rosterGrid: rosterGrid,
         playerNodes: {},
         wallGroupsEl: wallGroupsEl,
+        wallMore: wallMore,
+        shownChosen: null,
         groupSections: {},
         tileNodes: {},
         lastGamesSig: '',
@@ -2227,15 +2196,25 @@
         shell.groupSections = {}
         shell.tileNodes = {}
         var totalGames = setup.games.length
-        shell.wallGroupsEl.className = totalGames <= 4 ? 'tv-wall-groups is-few' : 'tv-wall-groups'
+        var lineCount = 0
+        for (var lc = 0; lc < groups.length; lc++) lineCount += wallLines(groups[lc].games).length
+        shell.wallGroupsEl.className = 'tv-wall-groups' + (totalGames <= 4 ? ' is-few' : (lineCount > 3 ? ' is-many' : ''))
+        shell.shownChosen = null
 
         for (var gi = 0; gi < groups.length; gi++) {
           var grp = groups[gi]
           var sec = el('div', 'tv-wall-group')
           sec.setAttribute('data-group', grp.id)
           sec.appendChild(el('div', 'tv-wall-group-label', grp.label))
-          var rowEl = el('div', 'tv-wall-row count-' + Math.min(grp.games.length, 5))
-          for (var ti = 0; ti < grp.games.length; ti++) {
+          var lines = wallLines(grp.games)
+          var rowEl = null
+          for (var ti = 0, li = 0, inLine = 0; ti < grp.games.length; ti++, inLine++) {
+            if (!rowEl || inLine === lines[li].length) {
+              if (rowEl) li += 1
+              inLine = 0
+              rowEl = el('div', 'tv-wall-row count-' + lines[0].length)
+              sec.appendChild(rowEl)
+            }
             var game = grp.games[ti]
             var tile = el('button', 'tv-wall-tile')
             tile.type = 'button'
@@ -2278,7 +2257,8 @@
               titleEl: titleEl
             }
           }
-          sec.appendChild(rowEl)
+          // The tiles of a shorter line are as wide as those above it.
+          for (var sp = lines[li].length; sp < lines[0].length; sp++) rowEl.appendChild(el('span', 'tv-wall-spacer'))
           shell.wallGroupsEl.appendChild(sec)
           shell.groupSections[grp.id] = sec
         }
@@ -2288,6 +2268,7 @@
       var wallFocusRows = []
       for (var ug = 0; ug < groups.length; ug++) {
         var rItems = []
+        var rowOf = null
         for (var ut = 0; ut < groups[ug].games.length; ut++) {
           var gm = groups[ug].games[ut]
           var ref = shell.tileNodes[gm.id]
@@ -2310,10 +2291,23 @@
           if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
           var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + (reasonShort ? ', ' + reasonShort : '')
           ref.btn.setAttribute('aria-label', ariaLabel)
+          if (rowOf && ref.btn.parentNode !== rowOf) {
+            wallFocusRows.push(rItems)
+            rItems = []
+          }
+          rowOf = ref.btn.parentNode
           rItems.push({ key: 'game:' + gm.id, el: ref.btn })
         }
         if (rItems.length > 0) wallFocusRows.push(rItems)
       }
+
+      // What somebody chose on a phone comes into view here as well.
+      if (shell.shownChosen !== setup.chosen) {
+        var chosenTile = shell.tileNodes[setup.chosen]
+        if (chosenTile) showTile(chosenTile.btn, shell.shownChosen === null)
+        shell.shownChosen = setup.chosen
+      }
+      syncWallMore()
 
       var activeGame = setup.chosenGame
       updateLobbyActionBar()
@@ -2452,8 +2446,8 @@
       settingsOpen = false
       resultsChoosing = false
       var gameId = view.game || (view.howTo && view.howTo.game) || 'match'
-      var title = view.title || GAME_DEFAULT_TITLES[gameId] || 'Get ready'
-      var goal = gameGoalLine(gameId, view)
+      var title = view.title || 'Get ready'
+      var goal = view.goal || ''
       var rawDur = (view.howTo && view.howTo.durationMs) || view.durationMs || HOWTO_MAX_MS
       var dur = Math.min(rawDur, HOWTO_MAX_MS)
       var leftMs = typeof view.timeLeftMs === 'number' ? Math.min(view.timeLeftMs, HOWTO_MAX_MS) : dur
@@ -2467,16 +2461,7 @@
 
         var card = el('div', 'howto-card')
         var artBox = el('div', 'howto-art')
-        var iconUrl = view.icon || (view.howTo && view.howTo.icon) || ''
-        if (!iconUrl && view.setup && Array.isArray(view.setup.games)) {
-          for (var hi = 0; hi < view.setup.games.length; hi++) {
-            if (view.setup.games[hi].id === gameId && view.setup.games[hi].icon) {
-              iconUrl = view.setup.games[hi].icon
-              break
-            }
-          }
-        }
-        artBox.appendChild(makeHowToDrawing(gameId, iconUrl))
+        artBox.appendChild(makeHowToDrawing(gameId, view.pictures))
         card.appendChild(artBox)
 
         var textCol = el('div', 'howto-copy')
@@ -3415,8 +3400,6 @@
     RESULTS_GUARD_MS: RESULTS_GUARD_MS,
     PLAYER_COLORS: PLAYER_COLORS,
     GAME_GROUPS: GAME_GROUPS,
-    CANONICAL_GROUP_ORDER: CANONICAL_GROUP_ORDER,
-    GAME_GOALS: GAME_GOALS,
     roomFullCopy: roomFullCopy,
     avatarLabel: avatarLabel,
     artLabel: artLabel,
@@ -3424,11 +3407,11 @@
     safeIconSrc: safeIconSrc,
     playerDisplayName: playerDisplayName,
     reconnectDelay: reconnectDelay,
-    gameGoalLine: gameGoalLine,
     whyNotText: whyNotText,
     whyNotFullText: whyNotFullText,
     normalizeTvSetup: normalizeTvSetup,
     groupGames: groupGames,
+    wallLines: wallLines,
     signalForChoose: signalForChoose,
     signalForOption: signalForOption,
     signalForStart: signalForStart,

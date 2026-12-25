@@ -198,7 +198,7 @@ export class FakeMac {
       'published-manifest.mjs': '', 'photos.test.mjs': 'never installed', 'published.fixture.mjs': 'never installed',
       'control/server.mjs': "import '../photos.mjs'\nimport './later-part.mjs'", 'control/later-part.mjs': '',
       'control/control.test.mjs': 'never installed', 'control/public/index.html': version, 'control/public/later.js': '',
-      'games/look/icons/match.svg': `<svg ${version}/>`, 'games/look/colors.mjs': 'not part of the control page',
+      'games/look/icons/match.svg': `<svg ${version}/>`, 'games/modules/boat/icon.svg': `<svg ${version}/>`, 'games/modules/boat/rules.mjs': 'not part of the control page', 'games/look/colors.mjs': 'not part of the control page',
       ['MacPairing/deploy/' + tvJob + '.plist']: 'the TV service', 'control/version': control, 'control/cli.mjs': `// ${version} ${control}\n` + cli(this.port)
     })) this.write(join(dir, name), text)
     this.write(join(dir, 'bin/hafa-tv-home'), shim + `# ${version} ${tv}`, 0o755)
@@ -208,7 +208,7 @@ export class FakeMac {
       for (const name of readdirSync(this.realControl)) {
         if (/\.(mjs|cjs|html)$/.test(name)) copyFileSync(join(this.realControl, name), join(dir, name))
       }
-      for (const name of ['control', 'games/look/icons']) cpSync(join(this.realControl, name), join(dir, name), { recursive: true })
+      for (const name of ['control', 'games/look/icons', 'games/modules']) cpSync(join(this.realControl, name), join(dir, name), { recursive: true })
       copyFileSync(process.env.HAFATV_PHOTO_CONVERT, join(dir, 'bin/hafa-photo-convert'))
     }
     for (const name of ['install-control.sh', controlJob + '.plist.tmpl']) {
