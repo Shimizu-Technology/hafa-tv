@@ -100,6 +100,53 @@ test('nobody in yet: joining is the screen, and the one marked button leads to t
   assert.equal(await table.text('#screen-root'), 'Back to the photos…')
 })
 
+// To a game with the arrows, wherever the wall has it. A new game on the shelf moves the others.
+async function walkTo({ tv, press, ring }, game) {
+  const where = `(() => {
+    const at = node => { const { left, top, width } = node.getBoundingClientRect(); return [left + width / 2, top] }
+    const [here, there] = [at(document.querySelector('.is-focused')), at(document.querySelector('[data-game-id="${game}"]'))]
+    return Math.abs(here[1] - there[1]) > 9 ? (there[1] > here[1] ? 'ArrowDown' : 'ArrowUp') : there[0] > here[0] ? 'ArrowRight' : 'ArrowLeft'
+  })()`
+  for (let i = 0; i < 12 && await ring() !== `game:${game}`; i++) await press(await tv.run(where))
+  assert.equal(await ring(), `game:${game}`)
+}
+
+test('quick presses: the ring is there with each key, never one behind', { timeout: 120_000 }, async t => {
+  const table = await openTv(t)
+  if (!table) return t.skip('no Chrome here')
+  await table.at('lobby')
+  table.join(1)
+  await table.tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await pause(GUARD)
+  // All within one turn of the page: no picture is drawn and no message comes in between.
+  const steps = await table.tv.run(`(() => {
+    const ring = () => [...document.querySelectorAll('.is-focused')].filter(node => node.offsetParent)
+    const rows = []
+    for (const tile of document.querySelectorAll('.tv-wall-tile')) {
+      const last = rows[rows.length - 1]
+      if (last && last[0].parentNode === tile.parentNode) last.push(tile)
+      else rows.push([tile])
+    }
+    const middle = node => { const box = node.getBoundingClientRect(); return box.left + box.width / 2 }
+    const start = rows.findIndex(row => row.includes(ring()[0]))
+    let at = [start, rows[start].indexOf(ring()[0])]
+    return ['Right', 'Right', 'Down', 'Left', 'Down', 'Right', 'Up', 'Up', 'Left', 'Left'].map(way => {
+      const [r, c] = at
+      if (way === 'Left') at = [r, Math.max(0, c - 1)]
+      else if (way === 'Right') at = [r, Math.min(rows[r].length - 1, c + 1)]
+      else {
+        const next = Math.max(0, Math.min(rows.length - 1, r + (way === 'Up' ? -1 : 1)))
+        const far = rows[next].map(node => Math.abs(middle(node) - middle(rows[r][c])))
+        if (next !== r) at = [next, far.findIndex(d => d <= Math.min(...far) + 1)]
+      }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Arrow' + way, bubbles: true, cancelable: true }))
+      return [ring().map(node => node.dataset.gameId).join(), rows[at[0]][at[1]].dataset.gameId]
+    })
+  })()`)
+  for (const [ring, wanted] of steps) assert.equal(ring, wanted)
+  assert.ok(new Set(steps.map(([ring]) => ring)).size > 4)
+})
+
 test('choosing: only what can be played, one ring that goes where the phone is, and Back leads to the photos', { timeout: 120_000 }, async t => {
   const table = await openTv(t)
   if (!table) return t.skip('no Chrome here')
@@ -113,14 +160,12 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')
   assert.equal(await table.text('[data-game-id="draw"] .tv-wall-reason'), 'Needs 1 more')
 
-  await table.press('ArrowDown')
-  assert.equal(await table.ring(), 'game:draw')
+  await walkTo(table, 'draw')
   await table.press('Enter')
   await pause(300)
   assert.equal(table.state().settings.chosen, 'match', 'it never takes the place of what somebody chose')
   assert.match(await table.text('.tv-action-info'), /1 more person needed. They point their camera at the code./)
-  await table.press('ArrowLeft')
-  assert.equal(await table.ring(), 'game:sumo')
+  await walkTo(table, 'sumo')
   assert.match(await table.text('.tv-action-info'), /Press OK to choose/)
   // The room says no as well, to the remote and to a phone.
   assert.equal(table.run({ type: 'choose', game: 'draw' }).code, 'needs-players')
@@ -132,7 +177,7 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')
 
   // Left from Play is the way back.
-  await table.press('ArrowDown', 'ArrowDown')
+  for (let i = 0; i < 9 && await table.ring() !== 'action:start'; i++) await table.press('ArrowDown')
   assert.equal(await table.ring(), 'action:start')
   await table.press('ArrowLeft')
   assert.equal(await table.ring(), 'action:photos')

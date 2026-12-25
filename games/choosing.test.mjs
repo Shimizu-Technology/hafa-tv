@@ -182,7 +182,9 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   const team = Screen.resultsWinnerLine({ standings: seats(1), moment: { title: 'Coral team wins!', text: '3 to 2!', ids: ['p1', 'p2'] } })
   assert.deepEqual([team.title, team.reason, team.winners.length], ['Coral team wins!', '3 to 2!', 2])
   const alone = Screen.resultsWinnerLine({ standings: seats(null).slice(0, 1), moment: { text: 'The computer won 2 to 1.', ids: ['p1'] } })
-  assert.deepEqual([alone.title, alone.reason], ['The computer won 2 to 1.', ''])
+  assert.deepEqual([alone.title, alone.reason, alone.winners], ['The computer won 2 to 1.', '', []], 'no face beside it')
+  const beaten = Screen.resultsWinnerLine({ standings: seats(1).slice(0, 1), moment: { text: 'You beat the computer 2 to 1.', ids: ['p1'] } })
+  assert.deepEqual(beaten.winners.map(({ id }) => id), ['p1'])
   const mixedMoment = Screen.resultsWinnerLine({
     standings: [
       { id: 'p1', name: 'Lion', avatar: 'avatar-01', place: 1, score: 300 },

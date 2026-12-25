@@ -440,7 +440,9 @@
       title = view.moment.title
       reason = view.moment.text
     }
-    return { title: title, reason: reason, winners: winners }
+    // Beaten by the computer, or level with it: nobody has a place, so there's no winner's face either.
+    var faces = winners.filter(function (w) { return w.place !== null })
+    return { title: title, reason: reason, winners: faces }
   }
 
   function screenForView(view) {
@@ -3031,6 +3033,7 @@
           )
         }
       }
+      shell.winnerAvatars.hidden = maxAvatars === 0
       if (shell.winnerTitle.textContent !== win.title) shell.winnerTitle.textContent = win.title
       if (shell.winnerReason.textContent !== win.reason) shell.winnerReason.textContent = win.reason
       shell.winnerReason.hidden = !win.reason
