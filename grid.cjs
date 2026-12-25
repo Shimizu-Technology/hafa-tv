@@ -64,13 +64,19 @@
   function place() {
     try {
       var at = document.activeElement, screen = caption.parentNode.clientWidth, edge = screen * 0.05
-      if (at === gamesBtn && gamesBtn) {
+      // Under the button there is room for a line about games, not for one about the whole page.
+      if (gamesBtn && at === gamesBtn && !ended) {
         caption.className = 'caption aside'
         caption.style.left = ''
         return
       }
       caption.className = 'caption'
-      if (!at || !at.offsetParent || !at.offsetWidth) return
+      // From the left edge there is room for the whole line. Where it was before, it might be cut or broken.
+      caption.style.left = '0px'
+      if (!at || !at.offsetParent || !at.offsetWidth) {
+        caption.style.left = ''
+        return
+      }
       var middle = at.offsetParent.offsetLeft + at.offsetLeft + at.offsetWidth / 2
       var width = caption.offsetWidth
       caption.style.left = Math.round(Math.max(edge, Math.min(middle - width / 2, screen - edge - width))) + 'px'
@@ -114,10 +120,10 @@
     '<path d="M14 62V26a6 6 0 0 1 6-6h50"/><path d="M8 78h44"/><rect x="66" y="32" width="38" height="58" rx="6"/><circle cx="85" cy="68" r="10"/><circle cx="85" cy="46" r="3"/>',
     '<rect x="10" y="16" width="100" height="60" rx="7"/><path d="M42 90h36M60 76v14"/><path d="M52 58V34l20-4v24"/><circle cx="47" cy="58" r="5"/><circle cx="67" cy="54" r="5"/>'
   ]
-  function cardFor(index) { return !session.tiles[index].enabled && cards[names[index]] || null }
+  function cardFor(index) { return card && !session.tiles[index].enabled && cards[names[index]] || null }
   function openCard(index) {
     var words = cardFor(index)
-    if (!card || !words) return
+    if (!words) return
     fillCard(words.title)
     var list = document.createElement('ol')
     for (var n = 0; n < 3; n++) {
@@ -140,16 +146,16 @@
     clearTimeout(cardTimer)
     card.textContent = ''
     bodyClass('showing', false)
-    if (!ended) holdTiles(false)
+    if (!ended && !selected && !gamesOpening) holdTiles(false)
   }
-  // Only what is plain text of a sensible length. Anything else, and that tile stays as it is without one.
+  // Only what is plain text of a sensible length, by the same rule as a message. Anything else, and that tile stays as it is without one.
   function readCards(given) {
     var found = {}
-    if (!given || typeof given !== 'object') return found
+    if (!given || typeof given !== 'object' || !backdrop || typeof backdrop.readable !== 'function') return found
     names.forEach(function (name) {
       var one = hasOwn(given, name) && given[name]
-      if (one && typeof one.title === 'string' && one.title && one.title.length <= 60 && Array.isArray(one.steps) &&
-          one.steps.length === 3 && one.steps.every(function (s) { return typeof s === 'string' && s && s.length <= 80 })) found[name] = one
+      if (one && backdrop.readable(one.title, 60) && Array.isArray(one.steps) &&
+          one.steps.length === 3 && one.steps.every(function (s) { return backdrop.readable(s, 80) })) found[name] = one
     })
     return found
   }
@@ -229,7 +235,8 @@
     if (ended) return
     close()
     // Take any household photo off the screen with the session. home.cjs stops rotating too.
-    if (document.body) document.body.className += ' ended'
+    bodyClass('reconnecting', false)
+    bodyClass('ended', true)
     dropPictures()
     check.textContent = atHome() ? '' : launcher ? 'Launcher ended' : 'Test ended'
     say('', message + (atHome() ? ' Press Home on the remote for the photos and apps.' : launcher ?
@@ -477,7 +484,8 @@
       gamesBtn.setAttribute('data-unavailable', String(next !== 'ready'))
     }
     if (next === 'opening') {
-      if (!gamesOpening) startGamesOpening(false)
+      // A tile chosen just before still waits to be sent, and its words stay.
+      if (!gamesOpening && !selected) startGamesOpening(false)
     } else if (wasOpening && !gamesAskPending) {
       endGamesOpening()
     } else if (!gamesOpening && prev !== 'opening' && (next !== prev || next === 'down') && gamesBtn && document.activeElement === gamesBtn) {

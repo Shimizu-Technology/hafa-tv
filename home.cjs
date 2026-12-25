@@ -174,6 +174,10 @@
   var REST_AFTER = 10000
   var KEY_PAUSE = 1000 // A held key repeats sooner than this, also the first time.
   var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+  // Text from the household that may be shown: something to read, not too long, and no hidden characters.
+  function readable(text, most) {
+    return typeof text === 'string' && /\S/.test(text) && !FORBIDDEN_MESSAGE_CHARS.test(text) && codePointLength(text) <= most
+  }
   function codePointLength(text) {
     var count = 0
     for (var i = 0; i < text.length; i++) {
@@ -666,6 +670,7 @@
       window.addEventListener('resume', onResume)
     }
     window.hafaBackdrop = {
+      readable: readable,
       key: function (value, available, leaseSpec) {
         if (stopped) return
         var isPublished = publishedMode || leaseSpec !== undefined
@@ -753,7 +758,7 @@
       },
       message: function (text, leaseSpec) {
         if (stopped || endedBody()) { stop(); return }
-        if (typeof text !== 'string' || !text.length || FORBIDDEN_MESSAGE_CHARS.test(text) || codePointLength(text) > 120) {
+        if (!readable(text, 120)) {
           clearMessage()
           return
         }

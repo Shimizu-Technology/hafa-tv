@@ -125,6 +125,7 @@ export async function remote() {
   }
   return {
     run, until,
+    size: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }),
     async open(url) {
       await send('Page.navigate', { url: 'about:blank' })
       await send('Page.navigate', { url })

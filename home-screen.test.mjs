@@ -116,7 +116,8 @@ test('the photo screen by keys', { timeout: 600000 }, async t => {
   })
 
   await t.test('words that are too long, too few or no words at all leave the tile as it is', async () => {
-    for (const bad of [{ Spotify: { title: 'Music', steps: ['One', 'Two'] } }, { Spotify: { title: 'x'.repeat(61), steps: ['1', '2', '3'] } }, { Spotify: 7 }, 'words']) {
+    for (const bad of [{ Spotify: { title: 'Music', steps: ['One', 'Two'] } }, { Spotify: { title: 'x'.repeat(61), steps: ['1', '2', '3'] } }, { Spotify: 7 }, 'words',
+      { Spotify: { title: ' ', steps: ['1', '2', '3'] } }, { Spotify: { title: 'Music', steps: ['1', '\u202e2', '3'] } }]) {
       const odd = await homeScreen({ cards: bad })
       try {
         await tvRemote.open(odd.url)
@@ -124,6 +125,49 @@ test('the photo screen by keys', { timeout: 600000 }, async t => {
         assert.deepEqual([(await look()).card, (await look()).status], ['', 'Unavailable · Choose another app'])
       } finally { odd.close() }
     }
+  })
+
+  await t.test('a line under the right tiles is whole, also in a browser without max-content', async () => {
+    const plain = await homeScreen({ cards: null })
+    plain.tv.enabled = name => name === 'Jellyfin'
+    try {
+      await tvRemote.size(1280, 720)
+      await tvRemote.open(plain.url)
+      await tvRemote.run("document.head.appendChild(document.createElement('style')).textContent = '.caption{width:auto!important}'")
+      for (let i = 0; i < 9; i++) {
+        await tvRemote.press('ArrowLeft')
+        const now = await look()
+        assert.ok(now.caption.height < now.captionSize * 1.6, `${now.focus}: one line, not ${now.caption.height} px`)
+        assert.ok(now.caption.left >= 63 && now.caption.right <= 1217, now.focus)
+        assert.ok(now.caption.width > now.captionSize * 6, now.focus)
+      }
+      // The longest one comes after the shortest, which stands furthest to the right.
+      plain.tv.enabled = () => true
+      await tvRemote.open(plain.url)
+      await tvRemote.run("document.head.appendChild(document.createElement('style')).textContent = '.caption{width:auto!important}'")
+      await tvRemote.press('ArrowLeft')
+      assert.equal((await look()).label, 'Starz')
+      plain.tv.down = true
+      await tvRemote.until("document.getElementById('focused').textContent === 'Reconnecting…'")
+      const now = await look()
+      assert.ok(now.caption.height < now.captionSize * 1.6 && now.caption.right <= 1217, JSON.stringify(now.caption))
+    } finally {
+      plain.close()
+      await tvRemote.size(1920, 1080)
+    }
+  })
+
+  await t.test('games opened from a phone close an open card, and the page stays awake to say so', async () => {
+    tv.games = 'ready'
+    await tvRemote.open(url)
+    await tvRemote.press(...Array(5).fill('ArrowRight'), 'Enter')
+    assert.equal((await look()).title, 'Music plays from your phone')
+    await tvRemote.run(`(() => { const b = window.hafaBackdrop, hold = b.hold; window.held = []; b.hold = on => { held.push(on); hold(on) } })()`)
+    tv.games = 'opening'
+    await tvRemote.until("document.querySelector('#card .title').textContent === 'Opening Games…'")
+    assert.equal(await tvRemote.run('held.at(-1)'), true)
+    assert.equal(await tvRemote.run('held.includes(false)'), false)
+    tv.games = 'ready'
   })
 
   await t.test('games that are not ready say so under their button', async () => {
@@ -172,6 +216,22 @@ test('the photo screen by keys', { timeout: 600000 }, async t => {
     assert.equal(now.photo, true)
     assert.ok(now.captionSize >= 44)
     assert.doesNotMatch(now.all, /Connection lost/)
+    tv.down = false
+  })
+
+  await t.test('when it does not come back, with the ring on Games, the whole line is on the screen', async () => {
+    await tvRemote.open(url)
+    // The three minutes of waiting, shortened.
+    await tvRemote.run('{ const real = window.setTimeout; window.setTimeout = (fn, ms) => real(fn, ms > 100000 ? 1500 : ms) }')
+    await tvRemote.press('ArrowUp')
+    assert.equal((await look()).focus, 'Games')
+    tv.down = true
+    const inside = now => assert.ok(now.caption.left >= 95 && now.caption.right <= 1825 && now.caption.bottom <= 1060 && now.caption.height < 80, JSON.stringify(now.caption))
+    await tvRemote.until("document.getElementById('focused').textContent === 'Reconnecting…'")
+    inside(await look())
+    await tvRemote.until("/couldn’t reconnect/.test(document.getElementById('status').textContent)")
+    inside(await look())
+    assert.equal(await tvRemote.run('document.body.className.trim()'), 'ended')
     tv.down = false
   })
 })

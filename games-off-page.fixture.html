@@ -25,12 +25,12 @@ color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-f
    Only unseen: what is taken away or made invisible loses the focus, and then the remote has nowhere to go on from. */
 .opening #theme *{animation-play-state:paused!important}
 .opening header,.opening .clock,.opening nav,.opening .caption,.showing .clock,.showing nav,.showing .caption,.showing #message{opacity:0}
-#card{position:absolute;z-index:3;top:50%;left:50%;width:max-content;max-width:84vw;padding:2.8vw 3.6vw;border-radius:1.8vw;background:rgba(4,9,13,.84);
-text-align:center;font-size:2.1vw;line-height:1.35;transform:translate(-50%,-50%)}
+#card{position:absolute;z-index:3;top:50%;left:50%;width:-webkit-max-content;width:max-content;max-width:84vw;padding:2.8vw 3.6vw;border-radius:1.8vw;background:rgba(4,9,13,.84);
+text-align:center;font-size:2.1vw;line-height:1.35;word-wrap:break-word;overflow-wrap:break-word;transform:translate(-50%,-50%)}
 #card:empty{display:none}
 #card .title{font-size:4vw;font-weight:700;line-height:1.15;letter-spacing:-.02em}
 #card .more{margin-top:1.4vw;color:#e3eaef}
-#card ol{display:flex;margin:2.4vw 0 0;padding:0;list-style:none}
+#card ol{display:flex;justify-content:center;margin:2.4vw 0 0;padding:0;list-style:none}
 #card li{width:21vw;padding:0 1vw}
 #card li svg{width:9vw;color:#9ff3dc}
 #card p{margin:.8vw 0 0}
@@ -121,7 +121,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .paramount .art:before{content:"P+";font-size:2.6vw}
 .starz .art{background:#0a0a0a}
 .starz .art:before{content:"STARZ";font-size:1.5vw;letter-spacing:.02em}
-.caption{position:absolute;z-index:2;left:5vw;top:91.2vh;width:max-content;max-width:90vw;font-size:1.9vw;line-height:1.3;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
+.caption{position:absolute;z-index:2;left:5vw;top:91.2vh;width:-webkit-max-content;width:max-content;max-width:90vw;font-size:1.9vw;line-height:1.3;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
 .reconnecting .caption{font-size:2.4vw}
 #focused:not(:empty){margin-right:.73vw}
 #status{display:inline;margin:0;color:#d3dde3}
