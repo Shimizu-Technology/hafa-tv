@@ -16768,6 +16768,48 @@ test('a normal tap in a sheet counts: a speed and Save right after it opened, a 
   assert.equal(f.key('tv-expiry:7d').getAttribute('aria-pressed'), 'true')
 })
 
+test('a phone’s keyboard moves the message sheet, before a tap and during one, and Post and Clear still count', async () => {
+  let messageVersion = 1
+  const f = homePage({ on: (address, data) => {
+    if (address === '/api/settings/message') messageVersion = 2
+    else if (address !== '/api/settings') return
+    return { seconds: 8, secondsVersion: 1, theme: 'auto', themeVersion: 1, message: { text: data?.text ?? 'Hello', until: 4e12 }, messageVersion, published: true, serverTime: 0 }
+  } })
+  const { p } = f
+  await f.start()
+  const posts = path => p.calls.filter(call => call.path === path).length
+  let keyboard = 0
+  const open = async () => {
+    f.key('open-message').fire('click')
+    for (const key of ['tv-post', 'tv-clear']) f.key(key).getBoundingClientRect = () => ({ left: 0, top: 500 - keyboard, width: 300, height: 50 })
+    await f.settle()
+    p.advance(1000)
+  }
+  const tapWhileItMoves = control => {
+    keyboard += 120 // It came up after the last look at the buttons.
+    const at = { bubbles: true, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10, target: control }
+    control.fire('pointerdown', at)
+    keyboard += 40
+    p.advance(60)
+    control.fire('pointerup', at)
+    control.fire('click', { ...at, detail: 1 })
+  }
+
+  await open()
+  const textarea = p.dialog.querySelector('textarea')
+  textarea.value = 'Dinner at 6'
+  textarea.fire('input')
+  tapWhileItMoves(f.key('tv-post'))
+  p.dialog.querySelector('form').fire('submit')
+  assert.equal(posts('/api/settings/message'), 1)
+  await f.settle()
+
+  p.advance(1000)
+  await open()
+  tapWhileItMoves(f.key('tv-clear'))
+  assert.equal(posts('/api/settings/message/clear'), 1)
+})
+
 test('Post and the apps wait a moment when their sheet comes up, and look it; what somebody chooses there starts no new wait', async () => {
   const f = homePage()
   const { p } = f
