@@ -174,6 +174,10 @@
   var REST_AFTER = 10000
   var KEY_PAUSE = 1000 // A held key repeats sooner than this, also the first time.
   var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+  // Text from the household that may be shown: something to read, not too long, and no hidden characters.
+  function readable(text, most) {
+    return typeof text === 'string' && /\S/.test(text) && !FORBIDDEN_MESSAGE_CHARS.test(text) && codePointLength(text) <= most
+  }
   function codePointLength(text) {
     var count = 0
     for (var i = 0; i < text.length; i++) {
@@ -243,6 +247,8 @@
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
     // While the page reconnects it keeps the photos it already has, for this long at most.
     var keepFor = 0, held = false
+    // The photo that stays under "Opening Netflix…", after everything else here has stopped.
+    var still = null, frozen = false
     var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
     var resting = false, restTimer = null, choosing = false
     var wakingKey = null, wakingHeld = false, wakingClick = false, wakingTimer = null
@@ -451,7 +457,7 @@
     function scheduleRotation(expectedKey) {
       clearTimeout(rotation)
       rotation = null
-      if (!front || (count <= 1 && !front._show) || shownAt === null) return
+      if (frozen || !front || (count <= 1 && !front._show) || shownAt === null) return
       var delay = Math.max(0, shownAt + (front._show || rotate) - monotonic())
       rotation = setTimeout(function () {
         rotation = null
@@ -460,7 +466,7 @@
       }, delay)
     }
     function show(expectedKey) {
-      if (!visible() || !ready || rotation !== null) return
+      if (frozen || !visible() || !ready || rotation !== null) return
       if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
       var shownKey = key
       var fade = fadeTime()
@@ -491,7 +497,7 @@
     }
     // With `asked` ({ ticket, ms }) this loads the photo somebody asked for instead of the next one.
     function preload(asked) {
-      if (!visible() || held || next || !count) return
+      if (frozen || !visible() || held || next || !count) return
       if (!asked && (retiring || (front && count === 1 && !front._show))) return
       var imageKey = key
       var image = next = new Image()
@@ -635,7 +641,12 @@
         preload()
       }, 2000)
     }
+    function dropStill() {
+      discard(still)
+      still = null
+    }
     function onSuspend() {
+      dropStill()
       if (publishedMode || lease) clear()
       if (publishedMode || msgLease) clearMessage()
     }
@@ -659,6 +670,7 @@
       window.addEventListener('resume', onResume)
     }
     window.hafaBackdrop = {
+      readable: readable,
       key: function (value, available, leaseSpec) {
         if (stopped) return
         var isPublished = publishedMode || leaseSpec !== undefined
@@ -746,7 +758,7 @@
       },
       message: function (text, leaseSpec) {
         if (stopped || endedBody()) { stop(); return }
-        if (typeof text !== 'string' || !text.length || FORBIDDEN_MESSAGE_CHARS.test(text) || codePointLength(text) > 120) {
+        if (!readable(text, 120)) {
           clearMessage()
           return
         }
@@ -777,7 +789,7 @@
         }
         if (ticket === lastTicket) return
         lastTicket = ticket
-        if (!visible() || held) return
+        if (frozen || !visible() || held) return
         startShow(ticket, ms)
       },
       // Each answered heartbeat says when the photos here are from, by the name each was asked for with.
@@ -799,6 +811,32 @@
         if (!alive() || !keepFor || (!held && !hold())) { stop(); return false }
         armLease()
         return true
+      },
+      // An app was chosen and the answer isn't here yet. The photo in front stays, and no other loads or comes.
+      // Its lease goes on as before. There is no way back: such a page is done, whatever the answer is.
+      freeze: function () {
+        if (stopped || frozen) return
+        frozen = true
+        clearTimeout(rotation)
+        clearTimeout(deadline)
+        clearTimeout(retry)
+        rotation = null
+        ready = false
+        discard(next)
+        next = null
+      },
+      // The answer is here: the photo in front stays, and nothing loads, counts or fades any more.
+      // It goes with the page, when the screen is taken away, or with `end`.
+      still: function () {
+        if (stopped) return false
+        choosing = true
+        var photo = alive() && !document.hidden ? front : null
+        if (photo) {
+          front = null
+          still = photo
+        }
+        stop()
+        return !!photo
       },
       // Any key starts the countdown again. True means this one only brings the tiles back. So do its
       // repeats, marked or not, until it is let go, another key comes or, without a keyup, it pauses.
@@ -833,7 +871,7 @@
         choosing = on !== false
         awake()
       },
-      end: stop
+      end: function () { dropStill(); stop() }
     }
   }
 
@@ -1015,7 +1053,7 @@
     }
   }
   if (shortcut) {
-    document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
+    document.getElementById('check').textContent = ''
     return
   }
   var api = window.crypto && window.crypto.subtle

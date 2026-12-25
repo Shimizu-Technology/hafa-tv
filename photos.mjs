@@ -155,6 +155,20 @@ export async function loadIcons(folder) {
   return icons
 }
 
+// What a tile without an app on this TV answers with instead: a title and three short steps, by app name.
+// Off unless this file is in the service's own folder, private to it. The page checks the words once more.
+export const TILE_CARDS = 'tile-cards.json'
+export async function loadTileCards(folder) {
+  let file
+  try {
+    file = await open(join(folder, TILE_CARDS), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.uid !== process.geteuid() || (stat.mode & 0o7777) !== 0o600 || stat.nlink !== 1 || stat.size > 4096) return null
+    const cards = JSON.parse(await file.readFile('utf8'))
+    return cards && typeof cards === 'object' && !Array.isArray(cards) ? cards : null
+  } catch { return null } finally { await file?.close() }
+}
+
 // Launchers start at once with no photos. The shared map fills in a single step once loading
 // finishes, so a page sees either no photos or the completed set.
 export function photoSource(home, load = loadPhotos) {
