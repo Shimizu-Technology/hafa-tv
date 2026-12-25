@@ -1,9 +1,9 @@
-// Seven-favorite host for the signed Mac operator. One private stdin/stdout pipe carries
+// Favorites host for the signed Mac operator. One private stdin/stdout pipe carries
 // two framed channels (duplex-pipe.mjs): N for the native bridge to the Mac's paired
 // Vizio driver and O for the operator vocabulary in operator.mjs. After a deliberate
 // local Start or Relaunch the Mac opens the fixed HTTPS launcher. A signed Jellyfin choice
 // hands the TV to the approved Jellyfin page, which only the operator can confirm on the
-// Mac. A signed choice of one of the six other favorites asks the Mac to open that app by
+// Mac. A signed choice of one of the other favorites asks the Mac to open that app by
 // service name only. Launch identifiers, any fixed Vizio launch address and the pairing
 // stay in the Mac. This child reads the current app only through the bridge and never
 // accepts a destination from the page.

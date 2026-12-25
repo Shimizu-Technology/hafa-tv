@@ -21,6 +21,9 @@ export const MAX_SCENE_BYTES = 32 * 1024
 export const MAX_FRAME_GAP_STEPS = STEPS_PER_SECOND // Longer than this since the TV's last frame: a scene instead.
 export const TV_BEHIND_MS = 2_000
 export const TV_WAIT_MS = 10_000
+export const MAX_NOTE_NUMBERS = 6
+export const MAX_NOTE_NUMBER = 1_000_000 // and as far below 0
+export const NOTE_GAP_MS = 200 // At most 5 notes a second for a phone.
 
 const NUMBERS_ONLY = /^\[[-+\d.,e[\]]*\]$/
 
@@ -35,6 +38,16 @@ function seededRandom(seed) {
 }
 
 const liveGame = state => (state?.status === 'playing' ? state.games.get(state.game.kind)?.live ?? null : null)
+
+// What a game's note(world, id) said, as JSON. Anything but null or a few whole numbers is an error.
+function noteText(numbers) {
+  if (numbers === null) return 'null'
+  if (!Array.isArray(numbers) || numbers.length < 1 || numbers.length > MAX_NOTE_NUMBERS ||
+      ![...numbers].every(n => Number.isInteger(n) && Math.abs(n) <= MAX_NOTE_NUMBER)) {
+    throw new TypeError(`a live note is null, or 1 to ${MAX_NOTE_NUMBERS} whole numbers up to ${MAX_NOTE_NUMBER}`)
+  }
+  return JSON.stringify(numbers)
+}
 
 const sizeOf = text => Buffer.byteLength(text ?? '')
 
@@ -86,6 +99,8 @@ export function openRound(roomState, seed) {
     },
     frame,
     scene,
+    // What this player's phone may know of the round right now, as JSON: 'null' or a few numbers. Throws on anything else.
+    note: id => (live.note ? noteText(live.note(world, id)) : 'null'),
   }
 }
 
@@ -149,8 +164,12 @@ const processorMs = () => {
 }
 
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
+// phones: { send(id, json) }   a note for one player's phone. False when it can't be written now
 // finish: takes the room's `world` command
-export function createLiveClock({ now, processorTime = processorMs, random, tv, finish, autoTimer = true }) {
+// noteProblem(game, error)     a game's note() threw or was no note: said once for each game, and the round goes on
+export function createLiveClock({
+  now, processorTime = processorMs, random, tv, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
+}) {
   const slots = createSlots()
   let room = null
   let stage = null
@@ -166,6 +185,10 @@ export function createLiveClock({ now, processorTime = processorMs, random, tv, 
   let framesDue = 0
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
+  // seat id -> { text, at }: the last note its phone got, and when. No entry: it got none. A text of null: it was
+  // away, and what it knows is old.
+  const noted = new Map()
+  const noteProblems = new Set() // The games whose note() went wrong.
 
   // The time without the server's own standstills (a backup, a disk that wakes up, a computer far too busy): of any
   // gap only as much as the world catches up on. What was held before one is held after it, and nobody is late
@@ -213,10 +236,35 @@ export function createLiveClock({ now, processorTime = processorMs, random, tv, 
     tv.send(event, json)
   }
 
+  // Each phone gets its own note when that changed, and nobody else's. The newest one only, and never too often.
+  function tellPhones(time) {
+    const telling = round
+    if (!telling || !liveGame(room.getState())?.note) return
+    for (const { id } of room.getState().players) {
+      const last = noted.get(id) ?? { text: 'null', at: -Infinity }
+      if (time - last.at < NOTE_GAP_MS) continue
+      let text
+      try {
+        text = telling.note(id)
+      } catch (error) {
+        const { kind } = room.getState().game
+        if (!noteProblems.has(kind)) noteProblem(kind, error)
+        noteProblems.add(kind)
+        continue
+      }
+      if (text === last.text) continue
+      const sent = phones.send(id, `{"r":${telling.stage},"n":${text}}`)
+      if (round !== telling) return // That phone was gone, and without it the round is over.
+      if (sent) noted.set(id, { text, at: time })
+    }
+  }
+
   function sync(nextRoom) {
     const state = nextRoom?.getState() ?? null
     const nextStage = state?.status === 'playing' ? state.stageNumber : null
     if (nextRoom === room && nextStage === stage) return
+    if (nextRoom !== room) noted.clear()
+    for (const last of noted.values()) last.text = 'null' // With a new stage the phone forgets it by itself.
     room = nextRoom
     stage = nextStage
     round = null
@@ -241,6 +289,7 @@ export function createLiveClock({ now, processorTime = processorMs, random, tv, 
       shown = null
       stuckSince = null
       guard(() => show(time))
+      tellPhones(time)
     }
     schedule()
   }
@@ -296,7 +345,7 @@ export function createLiveClock({ now, processorTime = processorMs, random, tv, 
     if (ending) {
       round = null
       finish(ending)
-    }
+    } else tellPhones(time)
     schedule()
   }
 
@@ -309,7 +358,12 @@ export function createLiveClock({ now, processorTime = processorMs, random, tv, 
       if (input.round !== round.stage) return 'old-round'
       return slots.put(id, connection, input, lived(time))
     },
-    letGo: id => slots.clear(id),
+    // This player's phone is gone, or another page of theirs took over: it holds nothing, and it needs its note again.
+    letGo(id) {
+      slots.clear(id)
+      const last = noted.get(id)
+      if (last) last.text = null
+    },
     newScreen() {
       shown = null
       stuckSince = null

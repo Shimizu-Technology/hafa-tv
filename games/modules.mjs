@@ -178,6 +178,7 @@ export async function loadModule(dir, folder) {
     ...(manifest.needs.includes('photos') ? PHOTO_FUNCTIONS : []),
   ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
+  must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
   try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
 
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>

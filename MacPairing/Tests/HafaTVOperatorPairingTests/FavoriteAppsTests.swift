@@ -52,6 +52,129 @@ struct FavoriteAppsTests {
         #expect(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: replaced)?.status == .otherTV)
     }
 
+    /// The recordings on a TV that's already set up, as the program before Paramount+ and Starz wrote them.
+    private static let before = """
+    {
+      "apps" : {
+        "Disney+" : {
+          "appId" : "synthetic-2",
+          "message" : "https://example.invalid/app/",
+          "namespace" : 4
+        },
+        "Hulu" : {
+          "appId" : "synthetic-4",
+          "namespace" : 3
+        },
+        "Netflix" : {
+          "appId" : "synthetic-3",
+          "namespace" : 3
+        },
+        "Peacock" : {
+          "appId" : "synthetic-5",
+          "namespace" : 2
+        },
+        "YouTube" : {
+          "appId" : "synthetic-1",
+          "namespace" : 5
+        }
+      },
+      "firmware" : "synthetic-fw",
+      "tv" : "\(tvA.appsBinding)",
+      "v" : 1
+    }
+    """
+
+    /// Update: the old file works as it is. Rollback: whatever is recorded afterwards, `Apps.json`
+    /// names only apps the old program knows, because it refuses the whole file for any other name.
+    @Test func recordingsSurviveTheUpdateAndARollback() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        try FileManager.default.createDirectory(at: source.file.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let old = Data(Self.before.utf8)
+        #expect(FileManager.default.createFile(atPath: source.file.path, contents: old,
+                                               attributes: [.posixPermissions: 0o600]))
+        let five: Set<NativeApp> = [.youtube, .disneyPlus, .netflix, .hulu, .peacock]
+        let updated = try #require(source.context(target: tvA, firmware: "synthetic-fw"))
+        #expect(updated.status == .recorded)
+        #expect(updated.moreStatus == .empty)
+        #expect(updated.recorded == five)
+
+        func record(_ app: NativeApp, _ id: String) throws -> FavoriteRecordOutcome {
+            source.record(.reading(.app(try VizioAppIdentifier(appID: id, namespace: 6))), as: app,
+                          target: tvA, firmware: "synthetic-fw")
+        }
+        #expect(try record(.paramountPlus, "synthetic-7") == .recorded("Paramount+", address: false))
+        #expect(try record(.starz, "synthetic-8") == .recorded("Starz", address: false))
+        // Not one byte of the old recordings changed.
+        #expect(try Data(contentsOf: source.file) == old)
+        // An app is recorded once, whichever file it is in.
+        #expect(try record(.starz, "synthetic-7") == .sameAs("Paramount+"))
+        #expect(try record(.spotify, "synthetic-7") == .sameAs("Paramount+"))
+        #expect(try record(.spotify, "synthetic-6") == .recorded("Spotify", address: false))
+
+        let all = try #require(source.context(target: tvA, firmware: "synthetic-fw"))
+        #expect(all.recorded == Set(NativeApp.allCases))
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw").count == NativeApp.allCases.count)
+        #expect((try FileManager.default.attributesOfItem(atPath: source.moreFile.path)[.posixPermissions]
+                 as? NSNumber)?.intValue == 0o600)
+
+        let known: Set<String> = ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"]
+        func names(_ file: URL) throws -> Set<String> {
+            let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            #expect(Set(root.keys) == ["v", "tv", "firmware", "apps"])
+            return Set(try #require(root["apps"] as? [String: Any]).keys)
+        }
+        #expect(try names(source.file) == known)
+        #expect(try names(source.moreFile) == ["Paramount+", "Starz"])
+    }
+
+    /// Whatever is wrong with the later file, the first apps work as before.
+    @Test func troubleInTheLaterFileTurnsOffOnlyItsApps() throws {
+        let old = Data(Self.before.utf8)
+        func later(tv: Target = tvA, firmware: String = "synthetic-fw", name: String = "Starz",
+                   id: String = "synthetic-8") -> Data {
+            Data(#"{"v":1,"tv":"\#(tv.appsBinding)","firmware":"\#(firmware)","apps":{"\#(name)":{"appId":"\#(id)","namespace":2}}}"#.utf8)
+        }
+        let cases: [(Data, FavoriteAppsStatus)] = [
+            (later(), .recorded), (later(tv: tvB), .otherTV), (later(firmware: "synthetic-fw-2"), .otherFirmware),
+            (later(name: "Netflix"), .invalid), (Data("not json".utf8), .invalid)
+        ]
+        for (more, status) in cases {
+            let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: old, more: more))
+            #expect(context.status == .recorded)
+            #expect(context.moreStatus == status)
+            #expect(context.recorded.subtracting([.starz]) == [.youtube, .disneyPlus, .netflix, .hulu, .peacock])
+            #expect(context.recorded.contains(.starz) == (status == .recorded))
+        }
+        // Between the files `Apps.json` wins: a later app in Peacock's slot is off and Peacock stays on.
+        let shared = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: old,
+                                                             more: later(id: "synthetic-5")))
+        #expect(shared.recorded == [.youtube, .disneyPlus, .netflix, .hulu, .peacock])
+        // Two apps in the same file that share a slot can't be told apart, so both are off.
+        let slot = try VizioAppIdentifier(appID: "synthetic-8", namespace: 2)
+        let twins = try FavoriteAppsSource.encode(tv: tvA.appsBinding, firmware: "synthetic-fw",
+                                                  apps: [.paramountPlus: slot, .starz: slot])
+        let both = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: old, more: twins))
+        #expect(both.recorded == [.youtube, .disneyPlus, .netflix, .hulu, .peacock])
+    }
+
+    /// The window names the later file's trouble also when the first file is fine.
+    @Test func theWindowNamesTheRightFile() throws {
+        let bad = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw",
+                                                          data: Data(Self.before.utf8), more: Data("not json".utf8)))
+        #expect(bad.summary(saved: []).status == "recorded")
+        #expect(bad.summary(saved: []).moreStatus == "invalid")
+        for status in ["empty", "recorded"] { #expect(FavoriteAppsRecorder.moreStatusText(status) == nil) }
+        for status in ["otherTV", "otherFirmware", "invalid"] {
+            #expect(try #require(FavoriteAppsRecorder.moreStatusText(status)).hasPrefix("Paramount+ and Starz: "))
+        }
+        #expect(try #require(FavoriteAppsRecorder.moreStatusText("invalid")).contains("MoreApps.json"))
+        #expect(!FavoriteAppsRecorder.statusText("invalid").contains("MoreApps.json"))
+    }
+
     @Test func emptyOrMissingFileStillAllowsRecordingReads() throws {
         let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: nil))
         #expect(context.status == .empty)
@@ -143,7 +266,7 @@ struct FavoriteAppsTests {
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: source.file.path)
         try FileManager.default.setAttributes([.posixPermissions: folder], ofItemAtPath: folderPath)
         #expect(source.recorded(target: tvA, firmware: "synthetic-fw").isEmpty)
-        guard case .failed = source.load() else { Issue.record("an unsafe file was trusted"); return }
+        guard case .failed = source.load(source.file) else { Issue.record("an unsafe file was trusted"); return }
         #expect(throws: PairingFailure.self) {
             try source.save(.netflix, as: try VizioAppIdentifier(appID: "synthetic-2", namespace: 3),
                             target: tvA, firmware: "synthetic-fw")

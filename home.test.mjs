@@ -7,22 +7,23 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import move from './home.cjs'
+import { openBrowser } from './games/test-browser.mjs'
 import { screen } from './screen.mjs'
 
 const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
 const names = [...html.matchAll(/<button [^>]*>([^<]+)<span class="art"/g)].map(m => m[1])
 const js = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 
-test('all seven favorites wrap in one row with each app within three presses', () => {
-  assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock'])
-  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key))), [
-    [6,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,0,6]
+test('all nine favorites wrap in one row with each app within four presses', () => {
+  assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock','Paramount+','Starz'])
+  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key,names.length))), [
+    [8,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,7,6],[6,7,8,7],[7,8,0,8]
   ])
   const seen = new Set([0])
-  for (let step = 0; step < 3; step++) {
-    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k))
+  for (let step = 0; step < 4; step++) {
+    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k,names.length))
   }
-  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6])
+  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6,7,8])
   assert.doesNotMatch(html, /position:\s*fixed|\binset:|\bgap:|What are we watching/)
   assert.match(html, /prefers-reduced-motion:reduce/)
 })
@@ -70,7 +71,7 @@ test('OK explains unavailability once, leaves focus usable, Home and Back pass t
   assert.equal(ui.active(),1)
   ui.key(37)
   ui.key(37)
-  assert.equal(ui.active(),6)
+  assert.equal(ui.active(),8)
 })
 
 test('static screen accepts only two file requests and has no command or account endpoint', () => {
@@ -446,6 +447,128 @@ test('a chosen theme wins over the date, and an unknown one goes by the date', (
   page.theme('<img src=x>')
   assert.equal(page.look().dressed, true)
   assert.doesNotMatch(move.christmas(), /<img|script|url\(|href|undefined|NaN/)
+})
+
+test('New Year is up by date from December 30 to January 2 in Guam, and never on Christmas days', () => {
+  const plain = { dressed: false, greeting: 'Buenas noches' }, newYear = { dressed: true, greeting: 'Happy New Year' }
+  const page = themedPage('2026-12-29T23:59:50')
+  page.theme(undefined)
+  assert.deepEqual(page.look(), plain)
+  for (const [at, look] of [['2026-12-30T00:00:05', newYear], ['2026-12-31T23:00:00', newYear], ['2027-01-02T23:59:59', newYear], ['2027-01-03T00:00:05', plain]]) {
+    page.goTo(at)
+    assert.deepEqual(page.look(), look, at)
+  }
+  assert.equal(page.drawn(), 2, 'drawn once and taken down once')
+  page.theme('newyear')
+  page.goTo('2027-06-01T22:00:00')
+  assert.deepEqual(page.look(), newYear, 'chosen, it stays')
+  assert.deepEqual(['2026-12-31T23:59:59', '2027-01-01T00:00:01', '2026-12-01T00:00:00', '2026-11-30T23:59:59'].map(at => move.toNewYear(Date.parse(at + '+10:00'))), [
+    { year: 2027, left: 1000 }, { year: 2027, left: -1000 }, { year: 2027, left: 31 * 86400000 }, { year: 2026, left: -334 * 86400000 + 1000 }
+  ])
+})
+
+test('decoration moves only by transform and opacity, and never by percentages, which an older browser does on the main thread', () => {
+  const frames = [...html.matchAll(/@keyframes (\w+)\{((?:[^{}]*\{[^{}]*\})*)\}/g)]
+  assert.deepEqual(frames.map(([, name]) => name), ['glow', 'fall', 'drift', 'open', 'sink'])
+  for (const [, name, steps] of frames) {
+    const moves = [...steps.matchAll(/\{([^{}]*)\}/g)].flatMap(([, step]) => step.split(';').filter(Boolean))
+    for (const move of moves) assert.match(move, /^(opacity|transform|animation-timing-function):/, name)
+    assert.doesNotMatch(moves.join(), /translate[^)]*%/, name)
+  }
+})
+
+test('there are never more than six fireworks at a time, and usually two or three', () => {
+  const drawn = move.newYear()
+  assert.doesNotMatch(drawn, /<img|script|url\(|href|undefined|NaN/)
+  const until = Number(html.match(/@keyframes sink\{.*?([\d.]+)%,100%\{opacity:0/)[1]) / 100
+  const starts = text => [...text.matchAll(/class="sparks"[^>]*animation-duration:([\d.]+)s;animation-delay:([\d.]+)s/g)].map(found => found.slice(1).map(Number))
+  const [usual, more] = drawn.split('<div class="more">').map(starts)
+  assert.deepEqual([usual.length, more.length], [6, 5])
+  const most = list => {
+    const at = []
+    for (let time = 30; time < 90; time += 0.1) at.push(list.filter(([every, delay]) => (time - delay) % every < every * until).length)
+    return [Math.min(...at), Math.max(...at)]
+  }
+  assert.deepEqual(most(usual), [2, 3])
+  // The richer minute can begin anywhere in a round of the others.
+  assert.ok(most(usual)[1] + most(more)[1] <= 6)
+})
+
+test('no firework comes near what is there to read, with the longest message too', async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const page = html.replace('<script src="home.cjs" defer></script>', '').replace('</nav>', '</nav><button id="games">Games</button>')
+    .replace('<div id="theme" aria-hidden="true">', '<div id="theme" class="beside rich" aria-hidden="true">' + move.newYear())
+  for (const [width, height] of [[1920, 1080], [1280, 720], [1440, 900], [1440, 1080], [1024, 768]]) {
+    const tab = await browser.page({ width, height, url: 'data:text/html;base64,' + Buffer.from(page).toString('base64') })
+    await tab.until("document.readyState === 'complete' && document.querySelectorAll('.burst').length")
+    const { bursts, read } = await tab.run(`(() => {
+      document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
+      document.getElementById('message').textContent = 'W'.repeat(120)
+      document.getElementById('clock').textContent = '12:58 AM'
+      document.getElementById('rest-clock').textContent = '10'
+      document.getElementById('rest-clock').className = 'counts'
+      document.getElementById('rest-date').textContent = 'Thursday, December 31'
+      document.querySelectorAll('#taken div div').forEach(line => { line.textContent = 'September 30, 2019' })
+      const box = node => { const { left, top, right, bottom } = node.getBoundingClientRect(); return { left, top, right, bottom } }
+      return {
+        bursts: [...document.querySelectorAll('.burst')].map(node => ({ ...box(node), under: node.className.includes('under'), seen: getComputedStyle(node).visibility === 'visible' })),
+        read: Object.fromEntries(['header', '#message', '.clock', 'nav', '.caption', '#games', '#rest-clock', '#rest-date', '#taken>div'].map(name => [name, box(document.querySelector(name))]))
+      }
+    })()`)
+    assert.equal(bursts.length, 11)
+    for (const burst of bursts) {
+      // The message of a 4:3 screen takes its whole width, so there they all wait for it.
+      const waits = burst.under || width / height <= 4 / 3
+      assert.equal(burst.seen, !waits)
+      // The rays reach 88 % of the size, and at the end the sparks sink by 14 %. The rest is empty.
+      const size = burst.right - burst.left
+      const light = { left: burst.left + size * 0.04, right: burst.right - size * 0.04, top: burst.top + size * 0.04, bottom: burst.bottom + size * 0.1 }
+      for (const [name, box] of Object.entries(read)) {
+        if (name === '#message' && waits) continue
+        assert.equal(rectsOverlap(light, box), false, `${width}: ${JSON.stringify(light)} ${name} ${JSON.stringify(box)}`)
+      }
+      assert.ok(light.left >= 0 && light.right <= width && light.top >= 0, `${width}: on the screen`)
+    }
+  }
+})
+
+test('a firework that waited for a message begins anew, in its turn, and is never seen from the middle', async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const page = html.replace('<script src="home.cjs" defer></script>', '') +
+    `<script>${readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')}</script>`
+  const tab = await browser.page({ width: 1280, height: 720, url: 'data:text/html;base64,' + Buffer.from(page).toString('base64') })
+  await tab.until("document.readyState === 'complete'")
+  await tab.run(`{
+    hafaBackdrop.theme('newyear')
+    window.say = text => {
+      const mono = performance.now(), wall = Date.now()
+      if (text) hafaBackdrop.message(text, { monoFrom: mono, monoUntil: mono + 60000, wallFrom: wall, wallUntil: wall + 60000 })
+      else hafaBackdrop.clearMessage()
+    }
+    // Puts every firework at this second since the theme began, and says which of the six may be seen.
+    window.at = async second => {
+      for (const a of document.getAnimations()) if (a.effect.target.closest('#theme')) a.currentTime = second * 1000
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+      return [...document.querySelectorAll('#theme>.burst')].map(node => getComputedStyle(node).visibility === 'visible' ? 1 : 0).join('')
+    }
+  }`)
+  // The first and the fifth are under a message. They start at 0 and 10 seconds, and every 15 from there.
+  assert.equal(await tab.run('at(16)'), '111111')
+  await tab.run("say('Dinner is ready')")
+  assert.equal(await tab.run('at(16.5)'), '011101')
+  assert.equal(await tab.run('at(26)'), '011101', 'a start during the message changes nothing')
+  await tab.run('say(null)')
+  assert.equal(await tab.run('at(27)'), '011101', 'the fifth is in the middle of it, and the first has not begun')
+  assert.equal(await tab.run('at(30.05)'), '111101', 'the first begins')
+  assert.equal(await tab.run('at(40.05)'), '111111', 'and the fifth')
+  // Where nothing moves, there is no start to wait for.
+  await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  await tab.run("say('Dinner is ready')")
+  assert.equal((await tab.run('at(0)'))[0], '0')
+  await tab.run('say(null)')
+  assert.equal((await tab.run('at(0)'))[0], '1')
 })
 
 test('how long ago a photo is from, by today in Guam, never more exactly than it is known', () => {

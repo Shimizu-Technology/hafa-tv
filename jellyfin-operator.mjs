@@ -27,7 +27,7 @@ const privateAddress = x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0
 // and app 17, as FixedLauncher sends it. No app identifier can tell them apart,
 // so Jellyfin is a manual mapping confirmed only by the operator. The firmware
 // label is not a TV reading and no native mapping depends on it. The trial
-// marks the six other favorites unavailable.
+// marks the other favorites unavailable.
 const firmware = 'jellyfin-manual-web'
 const mappings = { firmware, runtime: [{ namespace: 4, appId: '17' }], services: { Jellyfin: { manual: true } } }
 

@@ -12,6 +12,14 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
+.game-dots .dots-share {
+  margin: 14px 0 0;
+  text-align: center;
+  font-size: 26px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
 .game-dots .dots-splash {
   flex: 0 0 auto;
   min-height: 76px;

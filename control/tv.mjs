@@ -4,7 +4,7 @@ import { isPhotoId } from '../published-manifest.mjs'
 import { ControlError } from './devices.mjs'
 import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-socket.mjs'
 
-export const TV_APPS = Object.freeze(['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock'])
+export const TV_APPS = Object.freeze(['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock', 'Paramount+', 'Starz'])
 export const TV_WHATS = Object.freeze(['return', 'game', ...TV_APPS])
 export const TV_KEYS = Object.freeze([
   'powerOn', 'powerOff', 'volumeUp', 'volumeDown', 'mute',
