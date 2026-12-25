@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { favoritesOperator, favoritesSettings } from './favorites-operator.mjs'
 import { APPROVED_VERSION } from './jellyfin-operator.mjs'
 import { supervisedJournal } from './journal.mjs'
+import { loadTileCards, TILE_CARDS } from './photos.mjs'
 import { vmGrid } from './served-grid.fixture.mjs'
 
 // Synthetic values only: RFC 1918 examples, .test names and clearly synthetic app IDs.
@@ -291,7 +292,7 @@ test('Back stays on the unattended launcher and sends nothing', async t => {
   const f = await fixture(t, { unattended: true })
   await f.started()
   const page = await activate(f)
-  assert.equal(page.footer, 'Shared TV · Sign out after watching')
+  assert.equal(page.footer, '')
   assert.equal(page.label, 'Jellyfin')
   assert.equal(page.status, 'OK to open')
   page.press('ArrowLeft')
@@ -314,6 +315,21 @@ test('Back stays on the unattended launcher and sends nothing', async t => {
   assert.equal((await f.http('/event', { body: ['Vizio Home', null, 'unsigned'] })).code, 404)
   await f.send('stop')
   await until(() => f.exit !== null)
+})
+
+test('the words for a tile without an app come only from a private file in the service folder, and only at home', async t => {
+  const words = { Spotify: { title: 'Music plays from your phone', steps: ['One', 'Two', 'Three'] } }
+  const dir = await mkdtemp(join(tmpdir(), 'htv-cards-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, TILE_CARDS)
+  assert.equal(await loadTileCards(dir), null, 'off by default')
+  await writeFile(path, JSON.stringify(words), { mode: 0o600 })
+  assert.deepEqual(await loadTileCards(dir), words)
+  for (const [text, mode] of [['{', 0o600], ['[]', 0o600], [' '.repeat(5000) + '{}', 0o600], [JSON.stringify(words), 0o644]]) {
+    await writeFile(path, text)
+    await chmod(path, mode)
+    assert.equal(await loadTileCards(dir), null)
+  }
 })
 
 test('unattended launcher stays usable past the supervised deadline only with fresh signed pulses', async t => {
@@ -429,6 +445,7 @@ test('unattended child uses an in-memory journal and creates no disk journal fil
   assert.equal(existsSync(join(f.dir, 'Library')), false)
 })
 
+const UNSURE = 'Jellyfin may not have opened. Press Home on the remote for the photos and apps.'
 test('refused unattended Jellyfin reading shows exact unconfirmed message and reports waiting while reading', async t => {
   let pendingRead = null
   const f = await fixture(t, {
@@ -451,7 +468,7 @@ test('refused unattended Jellyfin reading shows exact unconfirmed message and re
   const first = pendingRead
   pendingRead = null
   first.reply({ op: 'currentResult', seq: first.body.seq, generation: first.body.generation, status: 'failed', ended: false })
-  await until(() => page.status === 'Jellyfin choice unconfirmed. Press Home to return.')
+  await until(() => page.status === UNSURE)
   assert.equal(page.navigation.length, 0)
   assert(!f.native.some(m => m.op === 'launch'))
   f.advance(0)
@@ -468,6 +485,7 @@ test('refused unattended Jellyfin reading shows exact unconfirmed message and re
   page2.advance(100)
   await until(() => page2.replies.length >= count + 2)
   assert.equal(f.last().state, 'active')
+  assert.equal(page2.status, 'Jellyfin didn’t open. Press OK to try again.', 'the next page knows what was chosen last')
 
   page2.press()
   await until(() => pendingRead !== null)
@@ -476,7 +494,7 @@ test('refused unattended Jellyfin reading shows exact unconfirmed message and re
   pendingRead = null
   second.reply({ op: 'currentResult', seq: second.body.seq, generation: second.body.generation, status: 'app',
     appId: runtime[0].appId, namespace: runtime[0].namespace, ended: false })
-  await until(() => page2.status === 'Jellyfin choice unconfirmed. Press Home to return.')
+  await until(() => page2.status === UNSURE)
   assert.equal(page2.navigation.length, 0)
 
   await f.send('stop')

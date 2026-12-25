@@ -584,6 +584,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     leavingAt: null,
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
+    kept: {}, // What each game keeps for its next start in this room only (module-game.mjs). In no view and no answer.
   }
 }
 

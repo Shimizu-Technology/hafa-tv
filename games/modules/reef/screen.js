@@ -900,6 +900,12 @@
     return null
   }
 
+  // The name beside the rounds won, or nothing: whoever played alone against the computer can have left since.
+  function soloName() {
+    for (var n = 0; n < view.players.length; n++) if (view.players[n].id === view.solo) return ctx.name(view.players[n])
+    return ''
+  }
+
   function nameOf(i) {
     var player = playerOf(i)
     if (player) return ctx.name(player)
@@ -1263,12 +1269,8 @@
       row.appendChild(card)
     }
     cover.appendChild(row)
-    if (view.against) {
-      var soloName = nameOf(0)
-      for (i = 0; i < view.runners.length; i++) {
-        if (!view.runners[i].bot) { soloName = nameOf(i); break }
-      }
-      cover.appendChild(ctx.el('div', 'reef-rounds', soloName + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
+    if (view.against && soloName()) {
+      cover.appendChild(ctx.el('div', 'reef-rounds', soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
     }
     fitNames(row)
   }

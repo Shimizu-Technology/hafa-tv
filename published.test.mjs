@@ -1409,7 +1409,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
       const first = games ? 100 : 500 // The TV service's page asks sooner.
       await until(() => events.includes('focus') && [...timers.values()].some(tm => tm.at === first))
       advance(first)
-      await until(() => elements.check.textContent?.includes(games ? 'Shared TV' : 'Test only') &&
+      await until(() => (games ? elements.focused.textContent : elements.check.textContent?.includes('Test only')) &&
         [...timers.values()].some(tm => tm.at === timerClock + 2000))
     }
   }
@@ -2964,7 +2964,7 @@ async function reconnecting(options = {}) {
     hangs() { net.answer = () => new Promise(() => {}) }
   }
 }
-const WAITING = 'Connection lost | Reconnecting… | Hafa TV comes back by itself'
+const WAITING = ' | Reconnecting… | Hafa TV comes back by itself'
 
 test('a lost page says Reconnecting and keeps the photos it has, and asks for Home only after three minutes', async () => {
   const { b, says, hangs } = await reconnecting()
@@ -2984,8 +2984,8 @@ test('a lost page says Reconnecting and keeps the photos it has, and asks for Ho
   assert.equal(b.images.length, loaded, 'nothing is asked of a server that is gone')
   assert.equal(says(), WAITING)
   b.advance(20000)
-  assert.match(b.elements.status.textContent, /couldn’t reconnect\. Press Home to return\./)
-  assert.equal(b.elements.check.textContent, 'Connection lost')
+  assert.match(b.elements.status.textContent, /couldn’t reconnect\. Press Home on the remote for the photos and apps\./)
+  assert.equal(b.elements.check.textContent, '')
   assert.equal(b.layers.length, 0)
   assert.match(b.document.body.className, /ended/)
 })
@@ -3099,8 +3099,7 @@ test('a choice that worked never says that the connection was lost', async () =>
   b.press('ArrowRight')
   b.press('Enter')
   await b.until(() => b.elements.status.textContent.includes('choice verified'))
-  assert.match(says(), /^Test ended/)
-  assert.doesNotMatch(says(), /Connection lost/)
+  assert.doesNotMatch(says(), /Connection lost|Reconnecting|ended/)
 })
 
 test('only the TV service page waits, and an unconfirmed Jellyfin still asks for Home', async () => {
@@ -3111,8 +3110,8 @@ test('only the TV service page waits, and an unconfirmed Jellyfin still asks for
   plain.b.advance(1500)
   assert.match(plain.says(), /ended.*Press Home/)
 
-  for (const [presses, expected] of [[0, /Jellyfin choice unconfirmed\. Press Home to return/],
-    [1, /Reconnecting… \| YouTube choice unconfirmed\.$/]]) {
+  for (const [presses, expected] of [[0, /Jellyfin may not have opened\. Press Home on the remote/],
+    [1, /YouTube may not have opened\. We can’t tell\. The photos and apps come back by themselves/]]) {
     const { b, hangs, says } = await reconnecting()
     hangs()
     b.advance(2000) // this heartbeat never comes back, so the choice behind it isn't sent
@@ -3120,6 +3119,10 @@ test('only the TV service page waits, and an unconfirmed Jellyfin still asks for
     b.press('Enter')
     b.advance(9000)
     assert.match(says(), expected)
+    assert.equal(b.shown().length, 1, 'over the photo')
+    b.advance(180000)
+    assert.match(says(), /Press Home on the remote\./)
+    assert.equal(b.layers.length, 0, 'which doesn’t stay for good')
   }
 })
 
@@ -3337,6 +3340,7 @@ test('the fireworks under a message wait until it is gone, and a theme that cann
 
 // --- The tiles fade off the photo when nobody uses the remote ---
 
+const HOME_WAY = 'To come back to the photos, press Home on the remote.'
 const resting = b => b.elements['proof-trial'].className === 'resting'
 async function pass(b, ms) { for (let t = 0; t < ms; t += 2000) await b.heartbeat(2000) }
 // A matched session with its first photo on screen, `idle` milliseconds after that photo appeared.
@@ -3721,7 +3725,24 @@ test('with the tiles faded, one arrow brings them back and the next one reaches 
   assert.equal(b.events.includes('Games'), false, 'so does a click')
   b.press('Enter')
   await b.until(() => b.events.at(-1) === 'Games')
-  assert.equal(b.elements.status.textContent, 'Opening games…')
+  assert.equal(b.elements.status.textContent, 'Opening Games… ' + HOME_WAY)
+})
+
+test('games that stay away for two minutes are no longer said to be starting', async () => {
+  let games = 'down'
+  const b = await withPhoto({ games: true, onEvent: () => ({ key: 'a'.repeat(32), count: 1, games }) }, 2000)
+  b.press('ArrowUp')
+  const says = () => b.elements.status.textContent
+  for (let i = 0; i < 56; i++) await b.heartbeat(2000)
+  assert.equal(says(), 'Games are starting. This turns green when you can play.')
+  for (let i = 0; i < 6; i++) await b.heartbeat(2000)
+  assert.equal(says(), 'Games aren’t working right now. The photos and apps still work.')
+  games = 'ready'
+  await b.heartbeat(2000)
+  assert.equal(says(), 'OK to open')
+  games = 'down'
+  await b.heartbeat(2000)
+  assert.equal(says(), 'Games are starting. This turns green when you can play.')
 })
 
 test('a game started from a phone wakes the page to say so, and one that fails lets it fade again', async () => {
@@ -3731,13 +3752,13 @@ test('a game started from a phone wakes the page to say so, and one that fails l
   games = 'opening'
   await b.heartbeat(2000, 500)
   assert.equal(resting(b), false)
-  assert.equal(b.elements.status.textContent, 'Opening games…')
+  assert.equal(b.elements.status.textContent, 'Opening Games… ' + HOME_WAY)
   // The line has to stay in sight however long opening takes.
   for (let i = 0; i < 19; i++) await b.heartbeat(500, 500)
-  assert.equal(b.elements.status.textContent, 'Opening games…')
+  assert.equal(b.elements.status.textContent, 'Opening Games… ' + HOME_WAY)
   games = 'ready'
   await b.heartbeat(500, 2000)
-  assert.equal(b.elements.status.textContent, "Games didn't open. Try again in a few seconds.")
+  assert.equal(b.elements.status.textContent, 'Games didn’t open.')
   assert.equal(resting(b), false)
   await pass(b, 8000)
   assert.equal(resting(b), false)
@@ -3754,13 +3775,13 @@ test('nothing of the page goes on working once it moves to a game', async () => 
   b.advance(2000)
   await b.until(() => b.navigation.length)
   assert.deepEqual(b.navigation, ['https://games.example.test:8757/'])
-  assert.equal(b.timers.size, 0)
-  assert.equal(b.layers.length, 0)
-  assert.ok(b.images.every(image => !image.src && !image.onload), 'no photo is still loading')
-  assert.equal(b.document.body.className, ' ended', 'which also takes the snow and the lights away')
+  assert.equal(b.timers.size, 1, 'only the one that says so if nothing comes')
+  assert.equal(b.layers.length, 1, 'the photo stays under the words')
+  assert.ok(b.images.every(image => !image.onload), 'no photo is still loading')
+  assert.equal(b.document.body.className.trim(), 'opening', 'which also stops the snow and the lights')
   // The browser closing the page is no lost connection.
   b.emit('pagehide')
-  assert.match(b.elements.status.textContent, /^Opening games…/)
+  assert.match(b.elements.status.textContent, /^Opening Games…/)
   assert.equal(b.timers.size, 0)
 })
 

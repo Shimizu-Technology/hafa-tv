@@ -229,7 +229,8 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   await late.until(`document.querySelectorAll('.game-likely .lk-card').length === 4`)
   server.advanceTime(15_100)
   await tv.until(says('No votes this round!'))
-  await phone.until(says('Everyone stayed quiet!'))
+  // Both phones: one that still shows question 2, with its cards still on, would vote there, and that vote is lost.
+  for (const each of [phone, late]) await each.until(says('Everyone stayed quiet!'))
 
   // Finish Q3..Q8 via quick votes to reach results.
   // On Q3, force a 2-2 tie between two-line "GRANDMA MARY" and one-line "Mommy" and verify pillars align!
@@ -250,6 +251,7 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
       act(bots[1], 'vote', { pick: 0 })
     }
     await tv.until(`document.querySelector('.game-likely .lk-arena-wrap.is-tally') !== null`)
+    assert.equal(Object.keys(room().game.state.round.votes).length, 4, `question ${r}: every vote has arrived`)
     server.advanceTime(4_000)
     await tv.until(`document.querySelector('.game-likely .lk-award-badge') !== null`)
     if (r === 3) {

@@ -770,7 +770,8 @@ test('a friend joining at the very end does not turn a 0-5 solo loss into "Faste
     t.skip()
   }
   assert.equal(t.view().stage, 'results')
-  assert.match(t.view().moment?.text ?? '', /computer won/i, `expected solo computer loss wording, got "${t.view().moment?.text}"`)
+  // The words fit both of them: the friend never lost to anybody.
+  assert.deepEqual([t.view().moment?.title, t.view().moment?.text], ['The computer won!', '5 to 0.'])
 })
 
 test('a runner who locks or leaves mid-jump falls cleanly to the ground instead of hanging in the air', () => {
@@ -968,4 +969,20 @@ test(`${GAMES} seeded games for each player count end cleanly with valid whole p
       }
     }
   }
+})
+
+test('the strength goes on in the next game of somebody alone, between 0.22 and 0.43', async () => {
+  const t = await table({ players: 1, options: { runs: 'three' } })
+  const game = won => {
+    t.waitForDeadline()
+    for (let n = 0; n < 3; n++) {
+      const runners = (won ? [3, 0, 0, 0] : [0, 3, 0, 0]).map(hearts => ({ hearts, shells: 1, survivedSteps: 300, gone: false, everActive: true }))
+      const { stageNumber, lastNow } = t.room.getState()
+      assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { runners } }, lastNow).ok)
+      t.waitForDeadline()
+    }
+    t.again()
+    return t.state().against.strength
+  }
+  assert.deepEqual([game(true), game(false)], [0.43, 0.22])
 })

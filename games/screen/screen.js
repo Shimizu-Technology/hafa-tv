@@ -385,7 +385,7 @@
       if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
         noPointsReason = view.moment.text
       }
-      return { title: 'Results', reason: noPointsReason, winners: winners }
+      return { title: (view && view.moment && view.moment.title) || 'Results', reason: noPointsReason, winners: winners }
     }
     if (winners.length === 0) {
       for (i = 0; i < standings.length; i++) {
@@ -1239,7 +1239,7 @@
       if (bottom > to + wall.clientHeight) to = bottom - wall.clientHeight
       if (top - 6 < to) to = top - 6
       to = Math.max(0, Math.min(to, wall.scrollHeight - wall.clientHeight))
-      if (Math.abs(to - wall.scrollTop) > 1) moveWall(to, atOnce)
+      if (Math.abs(to - wall.scrollTop) > 1 || wallMoveId !== null) moveWall(to, atOnce)
     }
 
     function moveFocus(dir) {
