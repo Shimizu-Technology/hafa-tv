@@ -1,0 +1,242 @@
+// The page of somebody who plays from far away, in a real browser, against the practice stand-in (games/try/far.mjs).
+
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { loadContent } from '../content.mjs'
+import { openBrowser } from '../test-browser.mjs'
+import { MODULES } from '../test-far.mjs'
+import { startPractice } from '../try/far.mjs'
+import { entryOf } from './list.mjs'
+import { siteFiles, siteHeaders } from './site.mjs'
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
+const isAt = what => `document.getElementById('far').dataset.is === '${what}'`
+const tap = text => `(() => { const node = [...document.querySelectorAll('button')].find(node => node.offsetParent && node.textContent.startsWith(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
+
+async function open(t, { width = 390, height = 844, mobile = true, text = null, url, ...rest } = {}) {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const practice = await startPractice({ games: ['match'], home: 2, delay: 40, jitter: 20, knock: 0.2, pauseMs: 600, howToMs: 2_500, ...rest })
+  t.after(() => practice.close())
+  const wrong = []
+  browser.on(({ method, params }) => {
+    if (method === 'Runtime.exceptionThrown') wrong.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text)
+    if (method === 'Log.entryAdded' && !/vibrate/.test(params.entry.text)) wrong.push(`${params.entry.text} ${params.entry.url ?? ''}`) // Also what the page's own rules refuse.
+  })
+  const page = await browser.page({ width, height, mobile, url: 'about:blank' })
+  if (mobile) await page.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  await page.send('Runtime.enable')
+  await page.send('Log.enable')
+  if (text) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '${text}' })` })
+  await page.send('Page.navigate', { url: url ?? practice.url })
+  return {
+    practice, page, wrong,
+    async knock(name = 'Isa') {
+      await page.until(`document.querySelector('.far-knock')`)
+      await page.run(`document.getElementById('far-name').value = ${JSON.stringify(name)}; document.querySelector('.far-door').requestSubmit()`)
+    },
+  }
+}
+
+// Whatever can be tapped is at least 44 points each way, nothing is wider than the screen, and no word is about a TV.
+const LOOK = `(() => {
+  const wrong = []
+  for (const node of document.querySelectorAll('button, input, a')) {
+    const { width, height } = (node.closest('label') ?? node).getBoundingClientRect()
+    if (width && getComputedStyle(node).visibility !== 'hidden' && (width < 43.9 || height < 43.9)) wrong.push((node.ariaLabel || node.textContent || node.id) + ' ' + width + ' x ' + height)
+  }
+  for (const node of [document.documentElement, document.getElementById('far-root')]) if (node.scrollWidth > node.clientWidth) wrong.push('too wide: ' + node.scrollWidth + ' > ' + node.clientWidth)
+  if (/\\bTV\\b/.test(document.body.innerText)) wrong.push(document.body.innerText)
+  return wrong
+})()`
+
+test('the site has what the page asks for, only the games guests may play, and lets nobody else in', () => {
+  const site = siteFiles({ art: loadContent().art, modules: MODULES })
+  const games = new Set([...site.keys()].map(path => /^\/games\/([^/]+)\//.exec(path)?.[1]).filter(Boolean))
+  const may = MODULES.filter(({ manifest }) => entryOf({ id: manifest.id, needs: manifest.needs }) !== null).map(({ manifest }) => manifest.id)
+  assert.deepEqual([...games].sort(), may.sort())
+  assert.ok(!games.has('photo') && !games.has('year'))
+  for (const page of ['/', '/far/picture.html']) {
+    const html = site.get(page).bytes.toString()
+    for (const [, path] of html.matchAll(/(?:src|href)="(\/[^"]*)"/g)) assert.ok(site.has(path), path)
+    assert.doesNotMatch(html, /https?:|<script>|<style>| style=| on\w+=/)
+    assert.match(siteHeaders(page)['Content-Security-Policy'], /default-src 'none'.*frame-ancestors '(none|self)'$/)
+  }
+})
+
+test('where a panel tells people at home to look at the TV, a guest reads something else', () => {
+  for (const { manifest } of MODULES) {
+    if (entryOf({ id: manifest.id, needs: manifest.needs }) === null) continue
+    const code = readFileSync(new URL(`../modules/${manifest.id}/phone.js`, import.meta.url), 'utf8')
+    for (const line of code.split('\n')) if (/\bTV\b/.test(line.replace(/\/\/.*/, ''))) assert.match(line, /ctx\.far/, `${manifest.id}: ${line.trim()}`)
+  }
+})
+
+for (const [width, height, text] of [[390, 844, null], [320, 568, '200%'], [844, 390, null]]) {
+  test(`the whole way at ${width} x ${height}${text ? `, text at ${text}` : ''}: the door, waiting, in, a game, the results, goodbye, and back`, { timeout: 240_000 }, async t => {
+    const guest = await open(t, { width, height, text })
+    if (!guest) return
+    const { page, practice, knock, wrong } = guest
+    const seen = []
+    const look = async where => { seen.push(where); assert.deepEqual(await page.run(LOOK), [], where) }
+
+    // Nothing is sent without a name, and it says why, there.
+    await knock('')
+    assert.equal(await page.run(`document.getElementById('far-name-say').textContent`), 'Write your name first')
+    assert.equal(await page.run(`document.activeElement.id`), 'far-name')
+    await knock('Bartholomew-James')
+    assert.match(await page.run(`document.getElementById('far-name-say').textContent`), /12 letters/)
+    await look('the door')
+    assert.equal(practice.house.evening.state().knocks.length, 0)
+    await knock()
+    await page.until(says('You knocked!'))
+    await look('waiting')
+    await page.until(isAt('lobby'))
+    await look('the lobby')
+    const small = await page.run(`(() => { const node = document.createElement('button'); node.style.padding = '0'; document.getElementById('far-root').append(node); const { width, height } = node.getBoundingClientRect(); node.remove(); return [width, height] })()`)
+    assert.ok(small.every(size => size >= 44), `a small button of a game grows: ${small}`)
+    await page.until(says('How to play'))
+    await look('how to play')
+    await page.until(`document.querySelector('.choice-card')`)
+    await look('a question')
+    // The answer is the picture that was asked.
+    await page.run(`setInterval(() => { const asked = document.querySelector('.far-prompt img'); if (asked) [...document.querySelectorAll('.choice-card')].find(card => !card.disabled && card.querySelector('img')?.src === asked.src)?.click() }, 200)`)
+    await page.until(says('for you!'), 'points')
+    await look('points')
+    await page.until(isAt('results'), 'the results', 150_000)
+    await look('the results')
+    assert.ok(await page.run(says('The family picks the next game.')))
+    assert.ok(practice.house.evening.state().guests[0].playerId)
+
+    await page.run(`document.querySelector('.far-leave').click()`)
+    await page.until(says('Stop playing?'))
+    await look('stop?')
+    await page.run(tap('Stay'))
+    await page.until(`!document.querySelector('.far-ask')`)
+    await page.run(`document.querySelector('.far-leave').click()`)
+    await page.run(tap('Yes, stop'))
+    await page.until(says('See you soon!'))
+    await look('goodbye')
+    await page.run(tap('Knock again'))
+    await page.until(`${isAt('lobby')} || ${isAt('play')}`, 'in again')
+    assert.deepEqual(wrong, [])
+    assert.equal(seen.length, 9)
+  })
+}
+
+test('the family ends the evening, or takes somebody out: kind words, and no door that would not open', { timeout: 120_000 }, async t => {
+  for (const [why, words] of [['over', 'That was it for now'], ['removed', 'Time for a break']]) {
+    await t.test(why, async t => {
+      const guest = await open(t, { play: false })
+      if (!guest) return
+      const { page, practice, knock, wrong } = guest
+      await knock()
+      await page.until(isAt('lobby'))
+      const { evening } = practice.house
+      if (why === 'over') evening.close()
+      else evening.remove(evening.state().guests[0].id)
+      await page.until(says(words))
+      assert.equal(await page.run(says('Knock again')), false)
+      assert.deepEqual(wrong, [])
+    })
+  }
+})
+
+test('a link that is none, or an old one, says so before anybody writes a name', { timeout: 60_000 }, async t => {
+  const guest = await open(t, { play: false, url: 'about:blank' })
+  if (!guest) return
+  const { page, practice } = guest
+  for (const hash of ['', '#x', `#${'0'.repeat(32)}`]) {
+    await page.send('Page.navigate', { url: 'about:blank' })
+    await page.send('Page.navigate', { url: practice.url.replace(/#.*/, hash) })
+    await page.until(says('This link doesn’t work any more'), hash)
+  }
+})
+
+test('a page that is loaded again, or opened a second time, is the same guest in the same seat', { timeout: 90_000 }, async t => {
+  const guest = await open(t, { play: false })
+  if (!guest) return
+  const { page, practice, knock } = guest
+  await knock()
+  await page.until(isAt('lobby'))
+  const [before] = practice.house.evening.state().guests
+  for (let i = 0; i < 3; i++) {
+    await page.run('location.reload()')
+    await page.until(isAt('lobby'))
+  }
+  await pause(500)
+  assert.deepEqual(practice.house.evening.state().guests.map(({ id, playerId }) => [id, playerId]), [[before.id, before.playerId]])
+  assert.equal(practice.house.evening.state().knocks.length, 0)
+})
+
+test('a bad line: words in a place of their own, nothing moves, and the seat is still there after', { timeout: 120_000 }, async t => {
+  const guest = await open(t, { play: false })
+  if (!guest) return
+  const { page, practice, knock, wrong } = guest
+  await knock()
+  await page.until(isAt('lobby'))
+  await pause(500)
+  const places = `JSON.stringify([...document.querySelectorAll('#far-head, #far-root, .far-card, .far-leave')].map(node => { const { top, left, width, height } = node.getBoundingClientRect(); return [top, left, width, height] }))`
+  const before = await page.run(places)
+  practice.cut(14_000)
+  await page.until(says('Hold on.'))
+  assert.equal(await page.run(places), before)
+  await page.until(says('Check your Wi-Fi. Your seat stays yours.'), 'the words about the Wi-Fi')
+  assert.equal(await page.run(places), before)
+  assert.equal(await page.run(`(() => { const [a, b] = ['.far-leave', '#far-line'].map(one => document.querySelector(one).getBoundingClientRect()); return a.bottom <= b.top || a.right <= b.left })()`), true, 'never over the way out')
+  await page.until(`document.getElementById('far').dataset.line === 'good' && !${says('Wi-Fi')}`, 'good again')
+  assert.equal(await page.run(isAt('lobby')), true)
+  assert.equal(practice.house.evening.state().guests.length, 1)
+  assert.deepEqual(wrong.filter(text => !/WebSocket/.test(text)), [])
+})
+
+test('a live game on a computer: the arrow keys and W A S D steer, and the picture says which crab is theirs', { timeout: 120_000 }, async t => {
+  const guest = await open(t, { width: 1280, height: 800, mobile: false, games: ['splash'] })
+  if (!guest) return
+  const { page, knock, wrong, practice } = guest
+  await knock()
+  await page.until(isAt('lobby'))
+  await page.until(`(() => {
+    const picture = document.getElementById('far-frame').contentWindow.HafaFarPicture
+    if (!picture) return false
+    const { take } = picture
+    window.drawnFor = []
+    picture.take = (what, data) => { if (what === 'screen' && data && !drawnFor.includes(data.you?.id)) drawnFor.push(data.you?.id); take(what, data) }
+    return true
+  })()`)
+  await page.until(isAt('play'))
+  assert.equal(await page.run(says('Turn your phone')), false)
+  await page.until(says('Steer with the arrow keys, or with W A S D.'))
+  await page.until(`document.querySelector('.is-play')`, 'the round')
+  await page.until(says('Press an arrow key!'))
+  assert.ok(await page.run(`document.getElementById('far-frame').getBoundingClientRect().width > 900`))
+  const [{ playerId }] = practice.house.evening.state().guests
+  assert.deepEqual(await page.run('window.drawnFor'), [playerId])
+  const thumbs = `(window.sent ??= (() => { const all = []; const { send } = WebSocket.prototype; WebSocket.prototype.send = function (text) { const { thumb } = JSON.parse(text); if (thumb) all.push(thumb); return send.call(this, text) }; return all })())`
+  await page.run(`${thumbs}.length`)
+  for (const [code, at, sign] of [['ArrowRight', 'x', 1], ['KeyA', 'x', -1], ['ArrowUp', 'y', -1], ['KeyS', 'y', 1]]) {
+    await page.run(`${thumbs}.length = 0`)
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', code, key: code })
+    await page.until(`(() => { const last = ${thumbs}.at(-1); return last && last.${at} * ${sign} > 50 && Math.abs(last.${at === 'x' ? 'y' : 'x'}) < 10 })()`, code)
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', code, key: code })
+  }
+  assert.doesNotMatch(practice.house.tv.bytes, /"you":/, 'a TV at home never hears whose picture it is')
+  assert.deepEqual(wrong, [])
+})
+
+test('a live game on a phone: "Turn your phone" once, before the first one and never while playing; no button under a thumb', { timeout: 180_000 }, async t => {
+  const guest = await open(t, { games: ['coconut'] })
+  if (!guest) return
+  const { page, knock, wrong } = guest
+  await knock()
+  await page.until(says('Turn your phone on its side for a bigger picture.'))
+  assert.deepEqual(await page.run(LOOK), [])
+  await page.until(`document.querySelector('.is-play')`, 'the round')
+  assert.equal(await page.run(says('Turn your phone')), false)
+  assert.equal(await page.run(`getComputedStyle(document.querySelector('.far-keys')).display`), 'none')
+  assert.equal(await page.run(`document.querySelector('[aria-label="Send a wave"]').disabled`), true)
+  assert.deepEqual(await page.run(LOOK), [])
+  assert.deepEqual(wrong, [])
+})

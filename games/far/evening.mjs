@@ -15,7 +15,8 @@
 //   { all: MESSAGE }                                                  for every guest who's in
 //   { to: KEY, m: MESSAGE }                                           for one of them, and nobody else
 // A MESSAGE is one of:
-//   in: true          let in                          out: true         not let in, removed, or it's over for them
+//   in: true          let in                          out: why          'over' (the evening), 'removed', or true: not let in,
+//                                                                       they left, or no reason is given
 //   wait: why         no seat now: 'full', 'home' (a game for the living room), 'over' (no game on the TV), 'busy'
 //   screen: {...}     what the TV shows               me: {...}         what their own phone shows
 //   scene, frame      a live round's picture          note: {...}       for one phone, as in games/live/world.mjs
@@ -191,7 +192,7 @@ export function createEvening({
     }
     for (const { type, playerId } of events) {
       const guest = type === 'player-removed' && listIn().find(one => one.playerId === playerId)
-      if (guest) showOut(guest)
+      if (guest) showOut(guest, { why: 'removed' })
     }
     const watching = listIn().filter(isWatching)
     if (watching.length === 0) {
@@ -262,7 +263,7 @@ export function createEvening({
       if (state.players.length >= MAX_SEATS) return keepWaiting(guest)
       const avatar = free.includes(guest.avatar) ? guest.avatar : free[Math.floor(random() * free.length)]
       const { ok, code, reply } = hub.dispatch({ type: 'join', code: state.code, tokenHash: tokenOf(guest), avatar, connectionId, far: true })
-      if (code === 'player-removed') return showOut(guest) // In this room's earlier evening. It never takes them back.
+      if (code === 'player-removed') return showOut(guest, { why: 'removed' }) // In this room's earlier evening. It never takes them back.
       if (!ok) return keepWaiting(guest)
       hub.dispatch({ type: 'set-name', tokenHash: tokenOf(guest), name: guest.name })
       guest.playerId = reply.playerId
@@ -283,11 +284,11 @@ export function createEvening({
     hub.dispatch({ type: 'disconnect', tokenHash: tokenOf(guest) })
   }
 
-  // They're out, and don't hear why.
-  function showOut(guest, { forGood = guest.isIn } = {}) {
+  // They're out. Only somebody who was in hears why, and only when it was the family's doing.
+  function showOut(guest, { forGood = guest.isIn, why = true } = {}) {
     guests.delete(guest.key)
     if (forGood) done.add(guest.key)
-    tell(guest, { out: true })
+    tell(guest, { out: guest.isIn ? why : true })
   }
 
   function sendAway(guest, options) {
@@ -443,7 +444,7 @@ export function createEvening({
     waves = []
     clearTimeout(timer)
     timer = null
-    for (const guest of [...guests.values()]) sendAway(guest)
+    for (const guest of [...guests.values()]) sendAway(guest, { why: 'over' })
     done.clear()
     if (room()) hub.dispatch({ type: 'far', open: false })
     say({ closed: true })
@@ -468,9 +469,9 @@ export function createEvening({
     if (!guest) return no('unknown')
     if (guest.playerId !== null && room()) {
       const { playerId } = guest
-      showOut(guest)
+      showOut(guest, { why: 'removed' })
       hub.dispatch({ type: 'operator-remove', targetPlayerId: playerId })
-    } else showOut(guest, { forGood: true })
+    } else showOut(guest, { forGood: true, why: 'removed' })
     return OK
   }
 

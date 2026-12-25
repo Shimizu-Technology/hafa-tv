@@ -228,6 +228,7 @@
   var GOAL = 'Paint the most floor!'
   var FILL_MS = 3000
   var NAMES_MS = 2500
+  var YOU_MS = 6000
   var BAR_HIGH = 56
   var SMALLEST_NAME = 1.3 // In vw, under a crab.
 
@@ -359,8 +360,14 @@
       sprites.push([spriteOf(i, 1, SPRITE), spriteOf(i, -1, SPRITE)])
       names.push(wordsOf(shorten(nameOf(i)), 24, 220, 40))
       if (isRival(i)) names[i] = withTag(names[i])
+      if (isMine(i)) names[i] = wordsOf('You', 48, 220, 64)
     }
     barKey = null
+  }
+
+  // Only on the page of somebody who plays from far away: the picture is theirs alone, and `you` is in it. A TV has none.
+  function isMine(i) {
+    return Boolean(view.you) && view.crabs[i].id === view.you.id
   }
 
   function withTag(name) {
@@ -786,9 +793,9 @@
     var order = []
     var i
     for (i = 0; i < view.crabs.length; i++) order.push(i)
-    order.sort(function (a, b) { return to[1][a * CRAB_FIELDS + 1] - to[1][b * CRAB_FIELDS + 1] })
+    order.sort(function (a, b) { return isMine(a) - isMine(b) || to[1][a * CRAB_FIELDS + 1] - to[1][b * CRAB_FIELDS + 1] })
     var named = clock[0] === 0 || now - startedAt < NAMES_MS
-    for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now, named)
+    for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now, isMine(order[i]) ? clock[0] === 0 || now - startedAt < YOU_MS : named)
     if (clock[0] === 1 && clock[1] <= RUSH_SECONDS) {
       g.strokeStyle = 'rgba(255,209,59,' + (still ? 0.9 : 0.6 + 0.4 * Math.sin(now / 1000 * Math.PI * 4)).toFixed(2) + ')'
       g.lineWidth = 16
@@ -807,6 +814,7 @@
     var state = to[at + 3]
     var moving = Math.abs(to[at] - from[at]) + Math.abs(to[at + 1] - from[at + 1]) > 1
     var waiting = clock[0] === 0
+    if (isMine(i)) drawMyRing(x, y)
     if (state & 1) {
       g.strokeStyle = 'rgba(255,255,255,0.75)'
       g.lineWidth = 5
@@ -828,6 +836,18 @@
     if (state & 2) g.drawImage(tokens[1], x - 50, Math.max(0, y - 58), 34, 34)
     if (to[at + 2] >= 0 && clock[0] < 2) drawArrow(x, y, to[at + 2] * Math.PI / 18)
     if (named && !(state & 4)) g.drawImage(names[i], x - 110, y > (isRival(i) ? 440 : 470) ? y - 46 - names[i].height : y + 42)
+  }
+
+  // White with a dark edge, so it's there on every paint, and wider than a shield's.
+  function drawMyRing(x, y) {
+    g.beginPath()
+    g.arc(x, y, 62, 0, Math.PI * 2)
+    g.lineWidth = 15
+    g.strokeStyle = INK
+    g.stroke()
+    g.lineWidth = 8
+    g.strokeStyle = '#ffffff'
+    g.stroke()
   }
 
   // Which way this crab's thumb points, so everybody finds their own before it starts.

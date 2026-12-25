@@ -155,7 +155,7 @@ function makeCard(to) {
   return { el, hide, keep, held: () => !front.hidden, all: () => [el, room] }
 }
 
-const after = () => (view.stage === 'look' ? 'Look at the TV now.' : '')
+const after = () => (view.stage === 'look' && !ctx.far ? 'Look at the TV now.' : '')
 
 // Every picture there is, together, for the imposter too: asking for one would tell the network which word it is.
 function loadPictures() {
@@ -240,7 +240,7 @@ const draws = {
   },
 
   count() {
-    say('Look at the TV!')
+    say(ctx.far ? 'Counting the votes…' : 'Look at the TV!')
   },
 
   // A moment after the TV, so nobody hears it from a phone first.

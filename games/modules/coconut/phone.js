@@ -118,8 +118,8 @@ function say() {
   if (!parts) return
   const words = {
     ready: 'This is your basket!',
-    play: held() ? '' : touched ? 'Slide your thumb!' : 'Touch here to play!',
-    tally: 'Look at the TV!',
+    play: held() ? '' : ctx.keys ? 'Press an arrow key!' : touched ? 'Slide your thumb!' : 'Touch here to play!',
+    tally: ctx.far ? 'Look at the picture!' : 'Look at the TV!',
     count: view.first ? 'You have the most!' : 'You caught',
     titles: 'Your title',
   }[view.step]

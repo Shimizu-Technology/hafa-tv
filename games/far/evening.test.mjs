@@ -269,7 +269,7 @@ test('somebody removed in this room is out in its next evening too, and does not
   guest.got.length = 0
   guest.tell({ knock: profile })
   evening.letIn(evening.state().knocks[0].id)
-  assert.deepEqual(guest.got, [{ in: true }, { out: true }])
+  assert.deepEqual(guest.got, [{ in: true }, { out: 'removed' }])
   assert.deepEqual(evening.state().guests, [])
   wait(3_000)
   assert.equal(guest.got.length, 2)

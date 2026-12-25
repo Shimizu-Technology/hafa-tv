@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#08131c">
+  <meta name="robots" content="noindex">
+  <title>Come play with us</title>
+  <link rel="icon" type="image/svg+xml" href="/art/avatar-07.svg">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/live/phone.css">
+  <link rel="stylesheet" href="/far/page.css">
+</head>
+<body>
+  <div id="far" class="app far" data-is="loading">
+    <header id="far-head" class="far-head"></header>
+    <p id="far-line" class="far-line" role="status"><span></span></p>
+    <div id="far-time" class="timer-track far-time" aria-hidden="true"><div class="timer-fill"></div></div>
+    <section id="far-picture" class="far-picture" aria-label="The game" hidden>
+      <iframe id="far-frame" src="/far/picture.html" title="The game" tabindex="-1"></iframe>
+      <div id="far-over" class="far-over"></div>
+    </section>
+    <main id="far-root" class="far-root"></main>
+    <div id="far-sky" class="far-sky" aria-hidden="true"></div>
+  </div>
+  <script src="/panel-host.js" defer></script>
+  <script src="/live/phone.js" defer></script>
+  <script src="/screen/screen.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/far/page.js" type="module"></script>
+</body>
+</html>

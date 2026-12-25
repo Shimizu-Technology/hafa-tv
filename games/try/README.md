@@ -23,6 +23,14 @@ npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
 ~/.cache/hafa-tv-try/node_modules/.bin/playwright-core install chromium webkit
 ```
 
+## A guest from far away
+
+```
+node games/try/far.mjs --game splash,fake
+```
+
+It prints the address of the page of somebody who plays from another house, with made-up people at home and a slow line. It's a practice stand-in: everything stays on this computer, and nothing is opened. `--delay`, `--jitter` and the others are at the top of `far.mjs`.
+
 ## A whole evening
 
 ```

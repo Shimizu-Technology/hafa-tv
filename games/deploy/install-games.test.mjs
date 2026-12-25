@@ -705,7 +705,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
     'table.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
-    'look/sprites/crab.svg', 'look/gallery/tv.html'
+    'look/sprites/crab.svg', 'look/gallery/tv.html', 'far/site.mjs', 'far/page/index.html', 'far/page/page.js',
   ].map(name => [name, 'never installed']))
   const installedFiles = mac => {
     const files = []

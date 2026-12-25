@@ -1,0 +1,24 @@
+/* The TV's picture inside a guest's page. The page around it says the title, the round and the points. */
+.stage.tv-mode .topbar,
+.stage.tv-mode .corner-qr {
+  display: none;
+}
+
+.stage.tv-mode .screen-root {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1.5vh 1.5vw;
+}
+
+.stage.tv-mode .panel-layout {
+  padding-right: 0; /* No code to join in the corner. */
+}
+
+/* On a phone the picture is small, so its words are bigger than on a TV. */
+@media (max-width: 620px) {
+  .stage .game-coconut .coconut-words {
+    font-size: 6vh;
+  }
+}
