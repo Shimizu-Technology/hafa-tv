@@ -1,0 +1,32 @@
+{
+  "id": "eels",
+  "title": "Eel Feast",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "length",
+      "label": "Minutes",
+      "value": "two",
+      "values": [{ "value": "one", "label": "1" }, { "value": "two", "label": "2" }, { "value": "three", "label": "3" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
+    },
+    {
+      "key": "speed",
+      "label": "Speed",
+      "value": "normal",
+      "values": [{ "value": "gentle", "label": "Gentle" }, { "value": "normal", "label": "Normal" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "screen.js"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["lagoon.mjs", "computer.mjs", "rivals.mjs"]
+}
