@@ -1379,6 +1379,9 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
       assert.ok(on.length <= 1, 'one date at a time')
       return on.length ? on[0].children.map(line => line.textContent).join(' / ') : null
     },
+    // Every date that may still be seen, also one that's on its way out.
+    datesLeft: () => elements.taken.children.filter(slot => slot.style.visibility !== 'hidden' && slot.children[0].textContent &&
+      (slot.className === 'on' || slot.style.transitionDuration !== '0ms')).map(slot => slot.children[0].textContent),
     dateFade: () => elements.taken.children.map(slot => slot.style.transitionDuration),
     shown: () => layers.filter(n => n.className === 'on'),
     press(key) { emit('keydown', { key }); emit('keyup', { key }) },
@@ -4149,6 +4152,78 @@ test('no date outlives its photo, and a photo asked for comes in with its own', 
   assert.equal(b.date(), null)
 })
 
+test('a photo that goes in the middle of its fade takes its date along', async () => {
+  // The photo on its way out has a date. The one after it and the one asked for have one, the same one, or none.
+  for (const [then, asked, left] of [
+    ['2019-06', undefined, ['June 2019']], [undefined, undefined, []], ['2019-06', '2019-06', ['June 2019']],
+    [undefined, '1994', ['1994']], ['2019-06', '1994', ['1994', 'June 2019']]
+  ]) {
+    const page = await datedPage({ 0: '2019-06-14', 1: then, [ASK]: asked })
+    const { b, beat } = page
+    for (const at of [2500, 4500, 6500, 8500]) await beat(at)
+    assert.deepEqual(b.shown(), [b.images[1]]) // Just now, so the one before is still fading.
+    b.window.hafaBackdrop.show(ASK, SHOW_MS)
+    const image = b.images.at(-1)
+    assert.match(image.src, /\/show\//)
+    assert.ok(b.datesLeft().includes('June 14, 2019'), 'still fading with its photo')
+    b.advance(300)
+    image.onload()
+    assert.deepEqual(b.shown(), [image])
+    assert.deepEqual(b.datesLeft().sort(), left, `${then}, ${asked}`)
+    assert.equal(b.date()?.split(' / ')[0], asked && left[0])
+    // Every photo leaves at once, whatever was still fading.
+    page.key = '2'.repeat(32)
+    page.home = { taken: {} }
+    await beat(10500)
+    assert.deepEqual([b.shown(), b.date()], [[], null])
+  }
+  const { b, beat } = await datedPage({ 0: '2019-06-14' })
+  for (const at of [2500, 4500, 6500, 8500]) await beat(at)
+  assert.deepEqual(b.datesLeft(), ['June 14, 2019'])
+  b.document.hidden = true
+  b.emit('visibilitychange')
+  assert.deepEqual(b.datesLeft(), [], 'nor when all photos go')
+
+  // Nor does the one before come back when the date of the photo that took its place is taken away.
+  const third = await datedPage()
+  for (const at of [2500, 4500, 6500, 8500]) await third.beat(at)
+  assert.deepEqual(third.b.datesLeft().sort(), ['June 14, 2019', 'June 2019'])
+  third.b.window.hafaBackdrop.dates({}, third.b.time)
+  assert.deepEqual(third.b.datesLeft(), ['June 2019'])
+
+  // Somebody takes the date away, and before it has faded the photo goes too.
+  const other = await datedPage()
+  for (const at of [2500, 4500]) await other.beat(at)
+  other.b.window.hafaBackdrop.dates({}, other.b.time)
+  assert.deepEqual(other.b.datesLeft(), ['June 14, 2019'])
+  other.b.document.hidden = true
+  other.b.emit('visibilitychange')
+  assert.deepEqual(other.b.datesLeft(), [])
+})
+
+test('the photos go on whatever the backdrop is told about dates', async () => {
+  for (const odd of [null, undefined, 'x', 3, ['2019-06-14', '2019-06-14']]) {
+    const { b, beat } = await datedPage()
+    await beat(2500)
+    b.window.hafaBackdrop.dates(odd, b.time)
+    assert.equal(b.date(), null, String(odd))
+    // Also a photo asked for right after it, before another answer says anything better.
+    b.window.hafaBackdrop.show(ASK, SHOW_MS)
+    b.images.at(-1).onload()
+    assert.deepEqual(b.shown(), [b.images.at(-1)])
+  }
+})
+
+test('only names with dates reach the backdrop, whatever the answer has', async () => {
+  for (const odd of [['2019-06-14'], null, 'x', 3]) {
+    const { b, beat } = await datedPage(odd)
+    const told = []
+    b.window.hafaBackdrop.dates = taken => told.push(taken)
+    await beat(2500)
+    assert.deepEqual(told.map(taken => [Array.isArray(taken), JSON.stringify(taken)]), [[false, '{}']], String(odd))
+  }
+})
+
 test('while photos fail to load, the number of the one on screen is never asked for again', async () => {
   const b = browserHarness({ onEvent: async () => ({ key: '1'.repeat(32), count: 3, home: { seconds: 8, message: null, taken: { 0: '2019-06-14' } } }) })
   await b.activate()
@@ -4171,7 +4246,7 @@ test('while photos fail to load, the number of the one on screen is never asked 
 })
 
 test('anything odd about the dates, or a fault in showing them, costs nothing else', async () => {
-  for (const odd of [null, 'x', [], 3, { 0: 5 }, { 0: '2019-13' }, { 0: '<b>' }, { 0: '2031-01-01' }, { 0: null }]) {
+  for (const odd of [null, 'x', [], ['2019-06-14', '2019-06-14'], 3, { 0: 5 }, { 0: '2019-13' }, { 0: '<b>' }, { 0: '2031-01-01' }, { 0: null }]) {
     const { b, beat } = await datedPage(odd)
     await beat(2500)
     assert.equal(b.date(), null, JSON.stringify(odd))

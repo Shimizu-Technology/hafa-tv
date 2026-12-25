@@ -531,6 +531,18 @@ private func datedWebP(_ text: String) throws -> Data {
     for text in ["", "0000:00:00 00:00:00", "    :  :     :  :  ", "2019:06:14", "June 14, 2019, 3 PM"] {
         #expect(PhotoConverter.dateAndTime(text) == nil, "\(text)")
     }
+    // No such day or time, so the other date in the file counts.
+    for text in ["2019:00:14 15:42:10", "2019:99:14 15:42:10", "2019:06:00 15:42:10", "2019:06:31 15:42:10", "2019:02:30 15:42:10",
+                 "2019:02:29 15:42:10", "1900:02:29 15:42:10", "2019:06:14 25:42:10", "2019:06:14 24:00:00", "2019:06:14 15:60:10",
+                 "1899:12:31 15:42:10"] {
+        #expect(PhotoConverter.dateAndTime(text) == nil, "\(text)")
+        let exif = [kCGImagePropertyExifDateTimeOriginal: text, kCGImagePropertyExifDateTimeDigitized: "2020:01:02 03:04:05"]
+        #expect(PhotoConverter.cameraDate([kCGImagePropertyExifDictionary: exif]) == "2020-01-02T03:04", "\(text)")
+    }
+    for (text, kept) in [("2020:02:29 23:59:59", "2020-02-29T23:59"), ("2000:02:29 00:00:00", "2000-02-29T00:00"),
+                         ("1900:01:01 00:00:00", "1900-01-01T00:00"), ("2019:12:31 15:42:10", "2019-12-31T15:42")] {
+        #expect(PhotoConverter.dateAndTime(text) == kept)
+    }
 
     // The command writes it beside the photo, for its own account only, and nothing when there is none.
     let dir = try makeTempDir()

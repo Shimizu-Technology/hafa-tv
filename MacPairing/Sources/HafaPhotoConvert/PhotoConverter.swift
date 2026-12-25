@@ -277,8 +277,8 @@ struct PhotoConverter: Sendable {
         return (photoImage, Self.cameraDate(props))
     }
 
-    /// EXIF's DateTimeOriginal, or DateTimeDigitized when that says nothing. The control server checks that
-    /// it's a real day.
+    /// EXIF's DateTimeOriginal, or DateTimeDigitized when that is missing or no real day and time.
+    /// The control server decides whether to believe it (a clock never set, or one that runs ahead).
     static func cameraDate(_ properties: [CFString: Any]) -> String? {
         guard let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] else { return nil }
         for key in [kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized] {
@@ -301,7 +301,12 @@ struct PhotoConverter: Sendable {
             guard fits else { return nil }
         }
         let part = { (range: Range<Int>) in String(decoding: characters[range], as: UTF8.self) }
-        guard part(0..<4) != "0000" else { return nil }
+        let number = { (range: Range<Int>) in Int(part(range)) ?? 0 }
+        let year = number(0..<4), month = number(5..<7), day = number(8..<10)
+        guard year >= 1900, (1...12).contains(month), number(11..<13) < 24, number(14..<16) < 60 else { return nil }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+        guard (1...days).contains(day) else { return nil }
         return part(0..<4) + "-" + part(5..<7) + "-" + part(8..<10) + "T" + part(11..<13) + ":" + part(14..<16)
     }
 

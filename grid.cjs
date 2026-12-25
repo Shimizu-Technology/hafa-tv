@@ -265,7 +265,7 @@
     var nowMono = performance.now(), taken = reply && reply.home && reply.home.taken
     if (!backdrop || typeof backdrop.dates !== 'function' ||
         !isFinite(sentMono) || !(nowMono >= sentMono && nowMono < sentMono + PHOTO_LEASE)) return
-    try { backdrop.dates(taken && typeof taken === 'object' ? taken : {}, sentMono) } catch (_) {}
+    try { backdrop.dates(taken && typeof taken === 'object' && !Array.isArray(taken) ? taken : {}, sentMono) } catch (_) {}
   }
   function request(path, body) {
     var options = {

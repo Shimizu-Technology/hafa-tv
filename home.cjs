@@ -221,17 +221,28 @@
       try {
         var lines = front && front._taken ? takenLines(front._taken, Date.now()) : null
         var text = lines ? lines.join('\n') : ''
+        if (!front) hideOldDate()
         if (!datesEl || text === dateText) return
+        hideOldDate() // Its place is needed now.
         var before = datesEl.children[dateSlot], after = datesEl.children[1 - dateSlot]
         dateText = text
         dateSlot = 1 - dateSlot
         before.style.transitionDuration = after.style.transitionDuration = ms + 'ms'
         before.className = ''
         if (lines) {
+          after.style.visibility = ''
           after.children[0].textContent = lines[0]
           after.children[1].textContent = lines[1]
         }
         after.className = lines ? 'on' : ''
+      } catch (_) {}
+    }
+    // The other place may still be fading, and a fade under way can't be cut short by its duration.
+    function hideOldDate() {
+      try {
+        var old = datesEl.children[1 - dateSlot]
+        old.style.visibility = 'hidden'
+        old.children[0].textContent = old.children[1].textContent = ''
       } catch (_) {}
     }
     function fadeTime() {
@@ -249,6 +260,13 @@
       if (node.parentNode === host) host.removeChild(node)
       image.portrait = null
     }
+    // The photo that fades out goes for good, and whatever is left of its date with it.
+    function dropRetiring() {
+      if (!retiring) return
+      discard(retiring)
+      retiring = null
+      hideOldDate()
+    }
     function reset() {
       clearTimeout(rotation)
       clearTimeout(deadline)
@@ -258,8 +276,8 @@
       clearTimeout(leaseTimer)
       discard(front)
       discard(next)
-      discard(retiring)
-      front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
+      dropRetiring()
+      front = next = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = held = false
       showTicket = null
@@ -387,7 +405,7 @@
       // Only a photo asked for comes in while another still fades out. That one goes at once.
       if (retiring) {
         clearTimeout(cleanup)
-        discard(retiring)
+        dropRetiring()
       }
       retiring = front
       front = next
@@ -404,8 +422,7 @@
       layer(retiring).style.transitionDuration = fade + 'ms'
       layer(retiring).className = retiring.portrait ? 'portrait' : ''
       cleanup = setTimeout(function () {
-        discard(retiring)
-        retiring = null
+        dropRetiring()
         if (key !== shownKey || !alive()) return
         preload()
       }, fade)
@@ -703,9 +720,9 @@
       // Each answered heartbeat says when the photos here are from, by the name each was asked for with.
       dates: function (taken, sentAt) {
         if (stopped || !publishedMode) return
-        dates = taken
+        dates = taken && typeof taken === 'object' && !Array.isArray(taken) ? taken : {}
         var here = [front, next]
-        for (var i = 0; i < 2; i++) if (here[i] && sentAt >= here[i]._since) here[i]._taken = taken[here[i]._name]
+        for (var i = 0; i < 2; i++) if (here[i] && sentAt >= here[i]._since) here[i]._taken = dates[here[i]._name]
         sayDate(fadeTime())
       },
       keep: function (ms) {
