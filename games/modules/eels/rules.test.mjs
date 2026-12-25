@@ -236,14 +236,42 @@ test('into somebody\'s body: it bursts into food for all, and is back small afte
   assert.deepEqual(round.kinds().filter(kind => kind === EVENTS.burst).length, 1)
 })
 
-test('the glow never goes out on top of an eel', () => {
-  const round = open(2)
-  const [a, b] = round.eels
-  place(a, 600, 246, 0, 60 * BITES)
-  place(b, 400, 246, 0)
+test('a glow that goes out while two are in each other bursts neither, whichever one glowed', () => {
+  for (const glows of ['a', 'b']) {
+    const round = open(2)
+    const [a, b] = round.eels
+    const bursts = () => round.kinds().filter(kind => kind === EVENTS.burst).length
+    const across = () => { // b swims up through the middle of a's body.
+      place(a, 600, 246, 0, 60 * BITES)
+      place(b, 480, 262, -Math.PI / 2)
+    }
+    const steer = id => go(id === 'a' ? 0 : -Math.PI / 2)
+    across()
+    round.eels['ab'.indexOf(glows)].glow = 2
+    round.run(3, steer)
+    assert.deepEqual([a.glow, b.glow], [0, 0], 'it goes out on time')
+    round.run(20, steer)
+    assert.deepEqual([bursts(), a.on, b.on], [0, true, true], `${glows} glowed`)
+    // Once they were apart it counts again.
+    across()
+    round.run(3, steer)
+    assert.deepEqual([bursts(), b.on], [1, false])
+  }
+})
+
+test('nobody stays safe by following a tail: for everybody else the glow is over', () => {
+  const round = open(3)
+  const [a, b, c] = round.eels
+  place(a, 500, 246, 0, 60 * BITES)
+  place(b, 300, 246, 0) // On a's tail, and stays there.
+  place(c, 280, 330, -Math.PI / 2, 20 * BITES)
   b.glow = 2
-  round.run(5, () => go(0))
-  assert.ok(b.on && b.glow === 1)
+  round.run(30, id => go(id === 'c' ? -Math.PI / 2 : 0))
+  assert.equal(b.glow, 0)
+  assert.ok(b.on, 'still on a')
+  place(c, b.x - 35, b.y + 20, -Math.PI / 2, 20 * BITES)
+  round.run(4, id => go(id === 'c' ? -Math.PI / 2 : 0))
+  assert.deepEqual([a.on, b.on, c.on], [true, true, false], 'c bursts on b')
 })
 
 test('its own body does nothing', () => {
@@ -342,6 +370,13 @@ test('two have a small lagoon and something falls into the middle for them, a cr
   assert.equal(frame(two.world, 0)[0][3], 100)
   step(two.world, { a: go(0) }, () => 0.5)
   assert.equal(two.world.room, 1)
+  // Two who are left of three have the lagoon of three, and the food of two.
+  const three = open(3, { room: null, seconds: 120 })
+  three.run(20 * STEPS, (id, n) => go(n / 20))
+  assert.ok(!three.kinds().includes(EVENTS.treat))
+  three.run(13 * STEPS, (id, n) => (id === 'c' ? { ...nobody, away: true } : go(n / 20)))
+  assert.equal(three.world.room, sizes[1])
+  assert.ok(three.kinds().includes(EVENTS.treat))
   const glow = count => {
     const round = open(count, { room: null })
     Object.assign(round.eels[0], { on: false, out: 1 })
@@ -567,7 +602,7 @@ test('weak, middling and strong thumbs against the computer: about half of the g
   for (const type of ['slow', 'normal', 'good']) {
     const table_ = await table({ players: 1, seed: 7, options: { length: 'one' } })
     let won = 0
-    const games = 24
+    const games = 60 // With 24 a slow thumb, which wins about one in three, fell out of the range by chance.
     for (let n = 0; n < games; n++) {
       if (n > 0) table_.again()
       const { steer: thumb, onStep } = family(table_, 50 + n, () => type)
