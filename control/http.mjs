@@ -43,6 +43,8 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 // leaves it for a moment, to paste an invite into a message for example. 75 seconds covers that. Longer
 // would mostly keep connections of phones that have left.
 const restDeadline = 75_000
+// Photos are prepared one at a time, so a batch of any size stays far below this.
+const uploadsPerMinute = 600
 const socketLimit = 128
 const peerLimit = 32
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
@@ -55,7 +57,8 @@ const keysPerMinute = 300
 const rememberKeyFor = 30_000
 const headers = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  // blob: is a photo that somebody just chose, before it's sent.
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin'
@@ -206,6 +209,7 @@ export const controlRoutes = new Map(Object.entries({
   '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
@@ -781,7 +785,11 @@ export function rateLimits(now) {
   }
   return {
     check(key, limit) {
-      if (recent(key).length >= limit) throw new ControlError(429, 'slow-down')
+      const hits = recent(key)
+      if (hits.length < limit) return
+      const error = new ControlError(429, 'slow-down')
+      error.retryAfter = Math.max(1, Math.ceil((hits.at(-limit) + minute - now()) / 1000)) // Seconds.
+      throw error
     },
     take(key) {
       counts.set(key, [...recent(key), now()])
@@ -940,7 +948,7 @@ export function controlHTTP({
       if (route.tvKey) {
         limits.check(`key:${identity.id}`, keysPerMinute)
         limits.take(`key:${identity.id}`)
-      } else if (identity.state === 'active') {
+      } else if (identity.state === 'active' && !uploadSender) { // A photo was counted before it was read.
         const bucket = `device:${identity.id}`
         limits.check(bucket, 120)
         if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
@@ -1020,6 +1028,12 @@ export function controlHTTP({
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
       const { route, session, id, query, identity: sender } = gate(req, response)
+      // Photos count on their own, so sending hundreds of them never holds up anything else. One too many is refused
+      // before any of it is read, and the connection closes.
+      if (route.body.read === readPhotoUpload) {
+        limits.check(`upload:${sender.id}`, uploadsPerMinute)
+        limits.take(`upload:${sender.id}`)
+      }
       budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
@@ -1165,6 +1179,7 @@ export function controlHTTP({
       if (!known) report('controlRequestFailed')
       const status = known ? error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
+      if (error.retryAfter) response.setHeader('Retry-After', error.retryAfter)
       response.writeHead(status, { 'Content-Type': json })
       response.end(errorBody(error),
         status === 400 ? () => req.socket.destroy() : undefined)

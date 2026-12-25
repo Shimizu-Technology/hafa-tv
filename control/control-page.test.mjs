@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, webcrypto } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
 import { fakeGames, largestState, player } from './games.fixture.mjs'
 import { photoChanges as photoChangesAlone } from './public/photo-changes.js'
@@ -15,7 +16,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -211,6 +212,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     }
     open(method, path) { this.method = method; this.path = path }
     setRequestHeader(name, value) { this.headers[name] = value }
+    getResponseHeader(name) { return this.answers?.[name] ?? null }
     addEventListener(name, callback) {
       const list = this.events.get(name) ?? []
       list.push(callback)
@@ -226,9 +228,10 @@ function page(path, respond, storage = new Map(), env = {}) {
         progress: (loaded, total) => {
           for (const callback of this.upload.events.get('progress') ?? []) callback({ loaded, total })
         },
-        respond: (status, response) => {
+        respond: (status, response, answers = {}) => {
           this.status = status
           this.response = response
+          this.answers = answers
           this.emit('load')
         },
         fail: (kind = 'error') => {
@@ -267,7 +270,8 @@ function page(path, respond, storage = new Map(), env = {}) {
   }
   const world = {
     document, location, history, navigator: env.navigator ?? {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
-    crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
+    crypto: { randomUUID, subtle: webcrypto.subtle }, XMLHttpRequest, queueMicrotask,
+    ...(env.createImageBitmap ? { createImageBitmap: env.createImageBitmap } : {}),
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
     window: win,
     sessionStorage: new Proxy({
@@ -281,11 +285,12 @@ function page(path, respond, storage = new Map(), env = {}) {
     }),
     localStorage: {
       getItem: key => storage.get('kept:' + key) ?? null,
-      setItem: (key, value) => storage.set('kept:' + key, value)
+      setItem: (key, value) => storage.set('kept:' + key, value),
+      removeItem: key => storage.delete('kept:' + key)
     },
     setTimeout: (callback, ms) => !env.repeats && repeatWaits.includes(ms) ? queueMicrotask(callback) : timer(callback, ms),
     setInterval: (callback, ms) => timer(callback, ms, true),
-    URL, clearTimeout: key => timers.delete(key), clearInterval: key => timers.delete(key),
+    URL: env.URL ?? URL, clearTimeout: key => timers.delete(key), clearInterval: key => timers.delete(key),
     requestAnimationFrame: callback => timer(callback, 16), cancelAnimationFrame: key => timers.delete(key),
     fetch: async (path, options) => {
       const data = options.body && JSON.parse(options.body)
@@ -302,7 +307,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
       const status = result.status ?? (result.error ? 500 : 200)
-      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : name === 'Retry-After' ? result.retryAfter ?? null : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
       if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
       // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
       const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
@@ -1643,6 +1648,15 @@ function sendingList(screen) {
   return open()
 }
 const uploadRows = screen => sendingList(screen).querySelectorAll('li').filter(item => item.className === 'upload-result')
+async function until(ready) {
+  for (let turn = 0; turn < 200 && !ready(); turn++) await delay(5)
+  assert.ok(ready())
+}
+// Until it has nothing more to try by itself.
+async function goOn(screen) {
+  for (const ms of [3000, 6000, 12000, 30000]) screen.tick(ms)
+  await settled()
+}
 const synthFile = (name, size = 1000, type = 'image/jpeg') => ({ name, size, type })
 
 function pickFiles(screen, files, retry = false) {
@@ -1713,140 +1727,41 @@ test('a photo somebody sent can go on the TV once it has been on the screen for 
   assert.equal(isOff(), true)
 })
 
-test('Choose file again opens the picker synchronously in the click, checks the receipt after a file is chosen, and never labels an old receipt with a new file name', async () => {
-  const id1 = 'a'.repeat(32)
-  const id2 = 'b'.repeat(32)
-  const id3 = 'c'.repeat(32)
-  const storage = new Map([
-    ['hafa-control:photos:owner:uploads', JSON.stringify([
-      { id: id1, phase: 'unknown' },
-      { id: id2, phase: 'unknown' },
-      { id: id3, phase: 'missing' }
-    ])]
-  ])
-  const receipts = new Map()
-  let failChecks = true
-  const f = gallery([photo(1), photo(2)], {
-    storage,
-    receipt(id) {
-      if (failChecks) throw Error('offline')
-      return receipts.get(id) ?? { received: false }
-    }
-  })
-  const { screen } = f
-  await setImmediate()
-
-  failChecks = false
-  receipts.set(id1, { photo: photo(1) })
-  const [, retryPicker] = uploadPickers(screen)
-  const callsBeforeClick = screen.calls.filter(call => call.path.startsWith('/api/photos/receipt/')).length
-  const firstChoose = screen.button('Choose file again', uploadRows(screen)[0])
-  firstChoose.fire('click')
-  // Picker must open synchronously inside the tap without waiting on a receipt request.
-  assert.equal(retryPicker.clicks, 1)
-  assert.equal(screen.calls.filter(call => call.path.startsWith('/api/photos/receipt/')).length, callsBeforeClick)
-
-  pickFiles(screen, [synthFile('picked-after-arrival.jpg')], true)
-  await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Photo 1/)
-  assert.match(uploadRows(screen)[0].textContent, /Added/)
-  assert.doesNotMatch(uploadRows(screen)[0].textContent, /picked-after-arrival\.jpg/)
-  assert.equal(screen.uploads.length, 0)
-
-  // Even if the receipt arrives while the picker is open, the new file's name must never be attached.
-  const secondChoose = screen.button('Choose file again', uploadRows(screen)[1])
-  secondChoose.fire('click')
-  assert.equal(retryPicker.clicks, 2)
-  receipts.set(id2, { photo: photo(2) })
-  pickFiles(screen, [synthFile('different-photo.jpg')], true)
-  await setImmediate()
-  assert.match(uploadRows(screen)[1].textContent, /Photo 2/)
-  assert.match(uploadRows(screen)[1].textContent, /Added/)
-  assert.doesNotMatch(uploadRows(screen)[1].textContent, /different-photo\.jpg/)
-  assert.equal(screen.uploads.length, 0)
-
-  // When the receipt says the photo did not arrive, choosing a file sends with the same upload id.
-  const thirdChoose = screen.button('Choose file again', uploadRows(screen)[2])
-  thirdChoose.fire('click')
-  assert.equal(retryPicker.clicks, 3)
-  pickFiles(screen, [synthFile('resent.jpg')], true)
-  await setImmediate()
-  assert.equal(screen.uploads.length, 1)
-  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id3)
-  screen.uploads[0].respond(200, { photo: photo(3) })
-  await setImmediate()
-  assert.match(uploadRows(screen)[2].textContent, /Added/)
+test('after the page was gone nobody has to guess: one button chooses the same photos again, and it opens within the tap', async () => {
+  const rows = ['a', 'b', 'c'].map(letter => ({ id: letter.repeat(32), phase: 'unknown', size: 1000 }))
+  const storage = new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]])
+  const { screen } = gallery([photo(1)], { storage, receipt: id => id === rows[0].id ? { photo: photo(1) } : { received: false } })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, '1 of 3 are in · Choose them again')
+  assert.equal(uploadRows(screen).length, 1, 'a photo nobody can name has no line')
+  assert.match(sendingList(screen).textContent, /1 of 3 are in\.Choose the same photos again, and we’ll skip the ones that are there\./)
+  screen.button('Choose the photos again').fire('click')
+  assert.equal(uploadPickers(screen)[0].clicks, 1)
 })
 
-test('receipt checks distinguish confirmed missing from unreachable before and after reload', async () => {
+test('receipt checks distinguish confirmed missing from unreachable, and the kept list has no names in it', async () => {
   const storage = new Map()
   let failChecks = true
-  const f = gallery([], {
-    storage,
-    receipt() {
-      if (failChecks) throw Error('offline')
-      return { received: false }
-    }
-  })
-  const { screen } = f
+  const { screen } = gallery([], { storage, receipt() {
+    if (failChecks) throw Error('offline')
+    return { received: false }
+  } })
   await setImmediate()
-
   pickFiles(screen, [synthFile('first.jpg'), synthFile('second.jpg')])
   await setImmediate()
   screen.uploads[0].fail('error')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-
-  // Receipt check that cannot reach the server keeps the lost-connection message.
   screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(screen.button('Check if it arrived', uploadRows(screen)[0]))
   assert.ok(screen.button('Try again', uploadRows(screen)[0]))
-
-  // Receipt check that confirms it was not received says so while the file is held.
   failChecks = false
   screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
-  assert.ok(screen.button('Try again', uploadRows(screen)[0]))
   assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check if it arrived'), false)
-
-  // Send the second photo, lose connection, and fail its receipt check so one row is missing and one is unknown.
-  sendingList(screen)
-  screen.button('Continue sending').fire('click')
-  await setImmediate()
-  screen.uploads[1].fail('error')
-  await setImmediate()
-  failChecks = true
-  screen.button('Check if it arrived', uploadRows(screen)[1]).fire('click')
-  await setImmediate()
-  assert.match(uploadRows(screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-
-  // Stored draft keeps the difference and never stores file names.
-  const rawDraft = storage.get('hafa-control:photos:owner:uploads')
-  assert.doesNotMatch(rawDraft, /first\.jpg|second\.jpg/)
-
-  // Reload while offline: row 0 keeps confirmed-missing wording for reload, row 1 keeps lost-connection wording.
-  const reloaded = gallery([], {
-    storage,
-    receipt() {
-      if (failChecks) throw Error('offline')
-      return { received: false }
-    }
-  })
-  await setImmediate()
-  assert.match(uploadRows(reloaded.screen)[0].textContent, /This photo didn’t arrive\. Choose it again\./)
-  assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[0]))
-  assert.match(uploadRows(reloaded.screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(reloaded.screen.button('Check if it arrived', uploadRows(reloaded.screen)[1]))
-  assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[1]))
-
-  // Once the server is reachable after reload, Check if it arrived updates row 1 to confirmed-missing wording.
-  failChecks = false
-  reloaded.screen.button('Check if it arrived', uploadRows(reloaded.screen)[1]).fire('click')
-  await setImmediate()
-  assert.match(uploadRows(reloaded.screen)[1].textContent, /This photo didn’t arrive\. Choose it again\./)
+  assert.doesNotMatch([...storage].join(), /first\.jpg|second\.jpg/)
 })
 
 test('failed list check shows slow notice while upload progress moved in the last 20 seconds and returns to normal', async () => {
@@ -2061,123 +1976,124 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   assert.match(uploadRows(screen)[0].textContent, /Added/)
 })
 
-test('Choose file again handles visibilitychange recovery while the picker is open without dropping the choice or sending duplicates', async () => {
-  const id1 = 'd'.repeat(32)
-  const id2 = 'e'.repeat(32)
-  const storage = new Map([
-    ['hafa-control:photos:owner:uploads', JSON.stringify([
-      { id: id1, phase: 'unknown' },
-      { id: id2, phase: 'unknown' }
-    ])]
-  ])
-  let failChecks = true
-  let heldReceipt
-  const receipts = new Map()
-  const f = gallery([photo(1)], {
-    storage,
-    receipt(id) {
-      if (failChecks) throw Error('offline')
-      if (heldReceipt) return heldReceipt.promise.then(() => receipts.get(id) ?? { received: false })
-      return receipts.get(id) ?? { received: false }
-    }
-  })
-  const { screen } = f
-  await setImmediate()
+test('photos chosen again are recognised: those that are in aren’t sent, and the others take the place of the lost ones', async () => {
+  const storage = new Map()
+  const file = (name, text) => new File([text], name, { type: 'image/jpeg' })
+  const files = () => [file('a.jpg', 'aaaa'), file('b.jpg', 'bbbb'), file('c.jpg', 'cccc'), file('d.jpg', 'dddd')]
+  const received = new Map()
+  const receipt = id => received.get(id) ?? { received: false }
+  const before = gallery([], { storage, receipt })
+  await settled()
+  pickFiles(before.screen, files())
+  await settled()
+  for (const index of [0, 1]) {
+    received.set(before.screen.uploads[index].path.split('/').at(-1), { photo: photo(index + 1) })
+    before.screen.uploads[index].respond(200, { photo: photo(index + 1) })
+    await settled()
+  }
+  await until(() => JSON.parse(storage.get('hafa-control:photos:owner:uploads')).filter(row => row.mark && row.phase === 'received').length === 2)
 
-  // Tap Choose file again for row 1 while picker opens, then visibilitychange triggers recovery before change fires.
-  failChecks = false
-  heldReceipt = Promise.withResolvers()
-  screen.button('Choose file again', uploadRows(screen)[1]).fire('click')
-  screen.event('visibilitychange')
-  pickFiles(screen, [synthFile('picked-during-recovery.jpg')], true)
-  heldReceipt.resolve()
-  heldReceipt = null
-  await setImmediate()
-  await setImmediate()
-  assert.equal(screen.uploads.length, 1)
-  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id2)
-  screen.uploads[0].respond(200, { photo: photo(2) })
-  await setImmediate()
-  assert.match(uploadRows(screen)[1].textContent, /Added/)
-
-  // If recovery confirms arrival while the picker is open, the chosen file is neither sent nor named on the row.
-  const id3 = 'f'.repeat(32)
-  const storage2 = new Map([
-    ['hafa-control:photos:owner:uploads', JSON.stringify([{ id: id3, phase: 'unknown' }])]
-  ])
-  let failChecks2 = true
-  let heldReceipt2
-  const f2 = gallery([photo(3)], {
-    storage: storage2,
-    receipt() {
-      if (failChecks2) throw Error('offline')
-      if (heldReceipt2) return heldReceipt2.promise.then(() => ({ photo: photo(3) }))
-      return { photo: photo(3) }
-    }
-  })
-  await setImmediate()
-  failChecks2 = false
-  heldReceipt2 = Promise.withResolvers()
-  f2.screen.button('Choose file again', uploadRows(f2.screen)[0]).fire('click')
-  f2.screen.event('visibilitychange')
-  pickFiles(f2.screen, [synthFile('wrong-name.jpg')], true)
-  heldReceipt2.resolve()
-  heldReceipt2 = null
-  await setImmediate()
-  await setImmediate()
-  assert.equal(f2.screen.uploads.length, 0)
-  assert.match(uploadRows(f2.screen)[0].textContent, /Photo 1/)
-  assert.match(uploadRows(f2.screen)[0].textContent, /Added/)
-  assert.doesNotMatch(uploadRows(f2.screen)[0].textContent, /wrong-name\.jpg/)
+  // The tab is gone, and another one knows what was on its way.
+  for (const key of [...storage.keys()]) if (!key.startsWith('kept:')) storage.delete(key)
+  // Somebody deletes the second one meanwhile.
+  received.set([...received.keys()][1], { photo: { ...photo(2), state: 'deleted' } })
+  const { screen } = gallery([photo(1)], { storage, receipt, path: '/photos' })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, '2 of 4 are in · Choose them again')
+  // Another photo with the same name and size as one that's in is another photo.
+  pickFiles(screen, [...files(), file('a.jpg', 'AAAA')])
+  await until(() => screen.uploads.length)
+  const names = []
+  for (let index = 0; index < 4; index++) {
+    names.push(screen.uploads[index].file.name + (await screen.uploads[index].file.text()))
+    screen.uploads[index].respond(200, { photo: photo(index + 11) })
+    await settled()
+  }
+  assert.deepEqual(names, ['b.jpgbbbb', 'c.jpgcccc', 'd.jpgdddd', 'a.jpgAAAA'])
+  assert.equal(screen.uploads.length, 4)
+  assert.equal(sendingStrip(screen).textContent, 'All 5 photos are in')
+  sendingList(screen)
+  screen.button('Done').fire('click')
+  assert.equal(sendingStrip(screen).hidden, true)
+  assert.equal([...storage.keys()].some(key => key.endsWith('uploads')), false)
 })
 
-test('a photo chosen again is kept when its receipt check fails, and a photo that arrives late is noticed', async () => {
-  const id1 = 'a'.repeat(32)
-  const storage = new Map([['hafa-control:photos:owner:uploads', JSON.stringify([{ id: id1, phase: 'unknown' }])]])
-  let online = false
-  let saved = false
-  const { screen } = gallery([], {
-    storage,
-    receipt() {
-      if (!online) throw Error('offline')
-      return saved ? { photo: photo(1) } : { received: false }
-    }
-  })
-  await setImmediate()
-  screen.button('Choose file again', uploadRows(screen)[0]).fire('click')
-  pickFiles(screen, [synthFile('second-try.jpg')], true)
-  await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Connection lost/)
-  assert.doesNotMatch(uploadRows(screen)[0].textContent, /second-try\.jpg/)
-  assert.equal(screen.uploads.length, 0)
+test('after a reload a photo that had failed is among those to choose again', async () => {
+  const rows = [
+    { id: 'a'.repeat(32), phase: 'received', size: 5, called: '1', receipt: { photo: { id: photo(1).id, state: 'shown' } } },
+    { id: 'b'.repeat(32), phase: 'failed', error: 'server-error', size: 1000 },
+    { id: 'c'.repeat(32), phase: 'failed', error: 'body-too-large', size: 1000 }
+  ]
+  const { screen } = gallery([photo(1)], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]),
+    receipt: id => id[0] === 'a' ? { photo: photo(1) } : { received: false } })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, '1 of 3 are in · Choose them again')
+  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'done'])
+})
 
-  // Back online: the choice is still there, so one tap sends it.
-  online = true
-  screen.event('online')
-  await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
-  screen.button('Try again', uploadRows(screen)[0]).fire('click')
-  await setImmediate()
-  assert.equal(screen.uploads.length, 1)
-  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id1)
-  assert.equal(screen.uploads[0].file.name, 'second-try.jpg')
-
-  // The connection drops while the server prepares it. The first check comes too early.
+test('a phone that let go of a photo’s file asks for it again, and the others go on', async () => {
+  const { screen } = gallery([])
+  await settled()
+  const lostFile = { ...synthFile('gone.jpg'), slice: () => ({ arrayBuffer: async () => { throw Error('NotReadableError') } }) }
+  pickFiles(screen, [lostFile, synthFile('fine.jpg')])
+  await settled()
   screen.uploads[0].fail('error')
-  await setImmediate()
-  screen.event('online')
-  await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive/)
-  // Losing the server for a moment doesn't change what's known.
+  await settled()
+  screen.tick(3000)
+  await settled()
+  assert.equal(screen.uploads.length, 2)
+  screen.uploads[1].respond(200, { photo: photo(1) })
+  await settled()
+  screen.tick(3000)
+  await settled()
+  assert.equal(screen.uploads.length, 2)
+  assert.equal(sendingStrip(screen).textContent, '1 of 2 are in · Choose them again')
+})
+
+test('after a cut connection it goes on by itself, asks first what arrived, and gives up on one photo after four times', async () => {
+  let online = true
+  const received = new Map()
+  const { screen } = gallery([], { receipt(id) {
+    if (!online) throw Error('offline')
+    return received.get(id) ?? { received: false }
+  } })
+  await settled()
+  pickFiles(screen, [synthFile('one.jpg'), synthFile('two.jpg'), synthFile('bad.jpg')])
+  await settled()
+  received.set(screen.uploads[0].path.split('/').at(-1), { photo: photo(1) }) // It arrived. Only the answer got lost.
   online = false
-  screen.event('online')
-  await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive/)
+  screen.uploads[0].fail('error')
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Trying again soon · 0 of 3 are in')
+  screen.tick(3000)
+  await settled()
+  assert.equal(screen.uploads.length, 2)
+  screen.uploads[1].fail('error')
+  await settled()
   online = true
-  saved = true
   screen.event('online')
-  await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Added/)
+  await settled()
+  assert.equal(screen.uploads.length, 3)
+  screen.uploads[2].fail('error') // The last one never gets through.
+  await settled()
+  const last = screen.uploads[2].path
+  for (let next = 3, turn = 0; turn < 12; turn++) {
+    screen.advance(50_000)
+    await goOn(screen)
+    const upload = screen.uploads[next]
+    if (!upload) break
+    next++
+    if (upload.path === last) upload.fail('error')
+    else upload.respond(200, { photo: photo(2) })
+    await settled()
+  }
+  assert.equal(screen.uploads.filter(({ path }) => path === last).length, 4)
+  assert.equal(sendingStrip(screen).textContent, '2 of 3 are in · 1 couldn’t be sent')
+  screen.button('Try again', uploadRows(screen)[0]).fire('click')
+  await settled()
+  screen.uploads.at(-1).respond(200, { photo: photo(3) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'All 3 photos are in')
 })
 
 test('photos chosen while receipts are being checked are sent afterwards', async () => {
@@ -2203,6 +2119,7 @@ test('photos chosen while receipts are being checked are sent afterwards', async
   assert.equal(screen.uploads.length, 1)
   assert.equal(screen.uploads[0].file.name, 'new-1.jpg')
   assert.match(uploadRows(screen)[1].textContent, /new-2\.jpg/)
+  assert.equal(sendingStrip(screen).textContent, '0 of 3 are in', 'the lost one still counts')
 })
 
 test('one unreachable receipt check stops the rest', async () => {
@@ -2212,7 +2129,7 @@ test('one unreachable receipt check stops the rest', async () => {
   const { screen } = gallery([], { storage, receipt() { checks++; throw Error('offline') } })
   await setImmediate()
   assert.equal(checks, 1)
-  assert.equal(uploadRows(screen).filter(row => /Connection lost/.test(row.textContent)).length, 3)
+  assert.equal(sendingStrip(screen).textContent, 'Trying again soon · 0 of 3 are in')
 })
 
 test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue sending', async () => {
@@ -2309,6 +2226,9 @@ test('500, 408 and unlisted 503 say Hafa TV had a problem while lost connections
   await setImmediate()
   screen.uploads[2].respond(503, { error: 'photo-checking' })
   await setImmediate()
+  assert.equal(screen.uploads.length, 3, 'after three in a row the others wait for a moment')
+  screen.tick(3000)
+  await setImmediate()
   screen.uploads[3].fail('error')
   await setImmediate()
 
@@ -2346,7 +2266,7 @@ test('adding photos during a paused batch keeps unsent photos and adds the new o
   screen.uploads.at(-1).respond(200, { photo: photo(5) })
   await setImmediate()
   assert.deepEqual(uploadRows(screen).map(row => row.querySelector('strong').textContent),
-    ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg'])
+    ['b.jpg', 'a.jpg', 'c.jpg', 'd.jpg', 'e.jpg'], 'the one with a problem comes first')
 })
 
 test('progress updates modify the active row in place so View photo keeps its button and handles clicks', async () => {
@@ -2392,8 +2312,8 @@ test('a video over 40 MB is told that videos are not supported', async () => {
   await setImmediate()
   assert.equal(screen.uploads.length, 0)
   const rows = uploadRows(screen)
-  assert.match(rows[0].textContent, /Videos aren’t supported/)
-  assert.match(rows[1].textContent, /Videos aren’t supported/)
+  assert.match(rows[0].textContent, /That’s a video/)
+  assert.match(rows[1].textContent, /That’s a video/)
   assert.match(rows[2].textContent, /over 40 MB/)
 })
 
@@ -15145,25 +15065,25 @@ test('sending goes on while another tab is open, in one line that opens the list
   await settle()
   await f.tab('/tv')
   const line = () => sendingStrip(p).textContent
-  assert.equal(line(), 'Sending 1 of 4')
+  assert.equal(line(), '0 of 4 are in')
   p.uploads[0].respond(200, { photo: photo(11) })
   await settle()
-  assert.equal(line(), 'Sending 2 of 4')
+  assert.equal(line(), '1 of 4 are in')
   p.uploads[1].respond(200, { photo: photo(12) })
   await settle()
   p.uploads[2].respond(200, { photo: photo(1) }) // It was there before.
   await settle()
   assert.equal(p.uploads.length, 3, 'a video isn’t sent')
-  assert.equal(line(), '1 photo needs a look')
+  assert.equal(line(), '3 of 4 are in · 1 video couldn’t be sent')
   assert.equal(sendingStrip(p).dataset.tone, 'problem')
   assert.equal(p.location.pathname, '/tv')
-  assert.equal(toastWords(p), '2 photos added. 1 was already there.')
   sendingStrip(p).fire('click')
   assert.equal(p.location.pathname, '/photos')
-  assert.deepEqual(uploadRows(p).map(row => row.dataset.state), ['done', 'done', 'done', 'problem'])
-  assert.match(uploadRows(p)[2].textContent, /Already there/)
-  assert.match(uploadRows(p)[3].textContent, /Videos aren’t supported/)
-  assert.deepEqual(uploadRows(p)[3].querySelectorAll('button').map(control => control.textContent), ['Choose another photo'])
+  assert.deepEqual(uploadRows(p).map(row => row.dataset.state), ['problem', 'done', 'done', 'done'])
+  assert.match(sendingList(p).textContent, /3 of 4 are in\.1 video couldn’t be sent\. 1 was there already\./)
+  assert.match(uploadRows(p)[3].textContent, /Already there/)
+  assert.match(uploadRows(p)[0].textContent, /That’s a video\. Hafa TV shows photos only\./)
+  assert.equal(uploadRows(p)[0].querySelectorAll('button').length, 0)
 })
 
 test('a member hears that somebody checks the photos first', async () => {
@@ -15176,8 +15096,10 @@ test('a member hears that somebody checks the photos first', async () => {
     p.uploads[index].respond(202, { message: 'Sent to be checked' })
     await settle()
   }
-  assert.equal(toastWords(p), '2 photos sent. Somebody checks them first.')
-  assert.equal(p.notice.querySelectorAll('button').length, 0)
+  assert.equal(sendingStrip(p).textContent, '2 photos sent. Somebody checks them first')
+  assert.match(sendingList(p).textContent, /^2 photos sent\. Somebody checks them first\./)
+  assert.equal(p.button('See them').hidden, true, 'there is nothing to see yet')
+  p.button('Done').fire('click')
   assert.equal(sendingStrip(p).hidden, true)
 
   // Also when an answer has the photo in it: choosing albums takes the photos right.
@@ -15213,23 +15135,54 @@ test('photos sent straight into an album are filed together, from any page, and 
     await settle()
   }
   assert.deepEqual(filed, [])
-  assert.equal(sendingStrip(p).textContent, '2 photos need a look')
+  assert.equal(sendingStrip(p).textContent, 'Both photos are in · 2 not in the album')
   assert.match(uploadRows(p)[0].textContent, /Added, but not to the album yet/)
   p.button('Try again', uploadRows(p)[0]).fire('click')
   await settle()
   assert.deepEqual(filed, [{ add: [photo(21).id, photo(22).id], remove: [] }])
   assert.match(uploadRows(p)[0].textContent, /Added to Lantern walk/)
-  assert.equal(toastWords(p), '2 photos added to Lantern walk.')
-  assert.equal(sendingStrip(p).hidden, true)
+  assert.equal(sendingStrip(p).textContent, 'Both photos are in')
+  assert.match(sendingList(p).textContent, /2 photos added to Lantern walk\./)
 })
 
-test('more than a hundred photos at once are refused in plain words, and nothing is sent', async () => {
+test('three hundred photos at once and more while they go: none is thrown away, and the line counts them', async () => {
   const f = framePage('/photos')
+  const { p } = f
   await settle()
-  pickFiles(f.p, Array.from({ length: 101 }, (_, index) => synthFile(index + '.jpg')))
+  pickFiles(p, Array.from({ length: 300 }, (_, index) => synthFile(index + '.jpg')))
   await settle()
-  assert.equal(toastWords(f.p), 'Choose up to 100 photos at a time.')
-  assert.equal(f.p.uploads.length, 0)
+  assert.equal(sendingStrip(p).textContent, '0 of 300 are in')
+  pickFiles(p, Array.from({ length: 20 }, (_, index) => synthFile('more' + index + '.jpg')))
+  await settle()
+  for (let index = 0; index < 320; index++) {
+    assert.equal(sendingStrip(p).textContent, index + ' of 320 are in')
+    p.uploads[index].respond(200, { photo: photo(1000 + index) })
+    await settled()
+  }
+  assert.equal(p.uploads.length, 320)
+  assert.equal(sendingStrip(p).textContent, 'All 320 photos are in')
+  assert.equal(sendingStrip(p).dataset.tone, 'done')
+  // Choosing again after that is a new list.
+  pickFiles(p, [synthFile('x.jpg'), synthFile('y.jpg')])
+  await settle()
+  assert.equal(sendingStrip(p).textContent, '0 of 2 are in')
+})
+
+test('with no space left it stops at once, says why, and one tap goes on', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  screen.uploads[0].respond(507, { error: 'photo-storage-full' })
+  await settled()
+  screen.tick(3000)
+  await settled()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(sendingStrip(screen).textContent, 'Stopped · 0 of 2 are in')
+  assert.match(uploadRows(screen)[0].textContent, /low on space/)
+  screen.button('Try all again').fire('click')
+  await settled()
+  assert.equal(screen.uploads.length, 2)
 })
 
 test('a skipped photo goes back to To check from the library', async () => {
@@ -15260,7 +15213,7 @@ test('after a cut connection one tap sends everything again, and a list somebody
   screen.uploads[0].fail('error')
   await setImmediate()
   assert.equal(screen.uploads.length, 1, 'the rest waits')
-  assert.equal(sendingStrip(screen).textContent, 'Sending stopped · 4 to go')
+  assert.equal(sendingStrip(screen).textContent, 'Trying again soon · 0 of 4 are in')
   assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'ready', 'ready', 'ready'])
   assert.match(uploadRows(screen)[1].textContent, /Not sent yet/)
   sendingList(screen)
@@ -15281,12 +15234,12 @@ test('after a cut connection one tap sends everything again, and a list somebody
   screen.uploads[4].respond(200, { photo: photo(32) })
   await settled()
   assert.equal(screen.uploads.length, 5)
-  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['done', 'done', 'done', 'problem'])
-  assert.equal(sendingStrip(screen).textContent, '1 photo needs a look')
-  screen.button('Clear the list').fire('click')
+  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'done', 'done', 'done'])
+  assert.equal(sendingStrip(screen).textContent, '3 of 4 are in · 1 couldn’t be sent')
+  screen.button('Done').fire('click')
   assert.equal(screen.dialog.open, false)
   assert.equal(sendingStrip(screen).hidden, true)
-  assert.equal(JSON.parse(screen.storage.get('hafa-control:photos:owner:uploads')).some(row => row.phase === 'failed'), false)
+  assert.equal(screen.storage.has('hafa-control:photos:owner:uploads'), false)
 })
 
 // What the grid and the line above it say.
@@ -16796,8 +16749,8 @@ test('photos chosen while the ones before go into their album are sent after tha
   assert.equal(p.uploads.length, 2)
   p.uploads[1].respond(200, { photo: photo(22) })
   await settle()
-  assert.equal(sendingStrip(p).hidden, true)
-  assert.match(toastWords(p), /2 photos added/)
+  assert.equal(sendingStrip(p).textContent, 'Both photos are in')
+  assert.match(sendingList(p).textContent, /2 photos added to Lantern walk/)
 })
 
 test('a photo that can’t go into the album yet isn’t said to be in it', async () => {
@@ -16807,6 +16760,7 @@ test('a photo that can’t go into the album yet isn’t said to be in it', asyn
   const inIt = new Set([sent[0].id]) // This one was in the album all along.
   const f = framePage('/tv', { on(address, data) {
     if (address === '/api/photos') return { shown: [sent[0]], hidden: [], waiting: [sent[1]], skipped: [sent[2]], albums: [], choice: { mode: 'all', version: 1 } }
+    if (address.startsWith('/api/photos/receipt/')) return { photo: sent[p.uploads.findIndex(({ path }) => path.endsWith(address.split('/').at(-1)))] }
     if (address !== '/api/albums/' + album.id + '/photos') return
     const may = data.add.filter(id => states.get(id) === 'shown')
     const changed = may.filter(id => !inIt.has(id))
@@ -16823,13 +16777,12 @@ test('a photo that can’t go into the album yet isn’t said to be in it', asyn
     p.uploads[index].respond(200, { photo: item })
     await settle()
   }
-  assert.equal(toastWords(p), 'Photo added to Lantern walk.')
-  assert.equal(sendingStrip(p).textContent, '2 photos need a look')
+  assert.equal(sendingStrip(p).textContent, 'All 3 photos are in · 2 not in the album')
   const rows = () => uploadRows(p).map(row => row.textContent)
-  assert.match(rows()[0], /Added to Lantern walk/)
-  assert.match(rows()[1], /Already there, but not in the album yet\. It’s waiting to be checked/)
-  assert.match(rows()[2], /not in the album yet\. It was skipped/)
-  for (const row of [1, 2]) assert.doesNotMatch(rows()[row], /Added to/)
+  assert.match(rows()[2], /Added to Lantern walk/)
+  assert.match(rows()[0], /Already there, but not in the album yet\. It’s waiting to be checked/)
+  assert.match(rows()[1], /not in the album yet\. It was skipped/)
+  for (const row of [0, 1]) assert.doesNotMatch(rows()[row], /Added to/)
 })
 
 test('a change that got lost but went through isn’t called somebody else’s by the one that waited', async () => {
@@ -18316,6 +18269,323 @@ test('the date in More wraps where the words are big, and nothing sticks out', (
   assert.match(pageStyle('photos'), /\.photo-menu-value \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/)
 })
 
+test('a photo that couldn’t be sent shows a small drawn copy, never the file itself, and that goes with the list', async () => {
+  const made = []
+  const gone = []
+  let opens = true
+  class FakeURL extends URL {
+    static createObjectURL(blob) { made.push(blob); return 'blob:' + made.length }
+    static revokeObjectURL(url) { gone.push(url) }
+  }
+  const env = {
+    URL: FakeURL,
+    IntersectionObserver: class {
+      constructor(callback) { this.callback = callback }
+      observe(target) { queueMicrotask(() => this.callback([{ target, isIntersecting: true }])) }
+      unobserve() {}
+    },
+    createImageBitmap: async () => { if (!opens) throw Error('damaged'); return { width: 40, height: 30, close() {} } }
+  }
+  const { screen } = gallery([], { env })
+  const create = screen.document.createElement
+  screen.document.createElement = tag => Object.assign(create(tag), tag === 'canvas' && {
+    getContext: () => ({ drawImage() {} }), toBlob(done, type) { done({ drawn: true, type }) }
+  })
+  await settled()
+  const files = [synthFile('a.jpg'), synthFile('b.svg', 1000, 'image/svg+xml'), synthFile('c', 1000, ''), synthFile('d.html', 1000, 'text/html')]
+  pickFiles(screen, files.map(file => ({ ...file, slice() {} })))
+  await settled()
+  for (let index = 0; index < 4; index++) {
+    screen.uploads[index].respond(415, { error: 'unsupported-photo' })
+    await settled()
+  }
+  const images = () => uploadRows(screen).map(row => row.querySelector('img')?.src)
+  images()
+  await settled()
+  assert.deepEqual(images(), ['blob:1', undefined, undefined, undefined])
+  assert.deepEqual(made, [{ drawn: true, type: 'image/jpeg' }])
+  assert.equal(uploadRows(screen).every(row => row.querySelector('img') || row.querySelector('svg')), true, 'the others have the plain sign')
+
+  screen.dialog.open = false
+  screen.dialog.fire('close')
+  assert.deepEqual(gone, ['blob:1'])
+  assert.equal(screen.dialog.querySelectorAll('li').length, 0, 'a closed list keeps no lines')
+
+  opens = false
+  images()
+  await settled()
+  assert.deepEqual(images(), [undefined, undefined, undefined, undefined])
+  assert.ok(uploadRows(screen)[0].querySelector('svg'))
+})
+
+test('a batch that is told to slow down waits as long as Hafa TV says, and the photo goes in after', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  screen.uploads[0].respond(429, { error: 'slow-down' }, { 'Retry-After': '37' })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Waiting for a turn · 0 of 2 are in')
+  screen.tick(2000)
+  await settled()
+  assert.equal(screen.uploads.length, 1)
+  screen.tick(37_000)
+  await settled()
+  assert.equal(screen.uploads.length, 2)
+  assert.equal(screen.uploads[1].path, screen.uploads[0].path)
+  screen.uploads[1].respond(200, { photo: photo(1) })
+  await settled()
+  screen.uploads[2].respond(200, { photo: photo(2) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Both photos are in')
+})
+
+function albumBatch({ add, role = owner, receipt } = {}) {
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const parts = []
+  const f = framePage('/photos', { role, on(address, data) {
+    if (address.startsWith('/api/photos/receipt/') && receipt) return receipt(address.split('/').at(-1))
+    if (address !== '/api/albums/' + album.id + '/photos') return
+    const answer = add?.(data.add, parts)
+    if (answer) return answer
+    parts.push(data.add)
+    return { albums: [], choice: { mode: 'all', version: 1 }, ignored: 0, changed: data.add }
+  } })
+  return { ...f, album, parts, async send(count) {
+    await settle()
+    f.p.world.addPhotos({ album })
+    await settle()
+    pickFiles(f.p, Array.from({ length: count }, (_, index) => synthFile(index + '.jpg')))
+    await settle()
+  }, async arrive(from, to) {
+    for (let index = from; index < to; index++) {
+      f.p.uploads[index].respond(200, { photo: photo(100 + index) })
+      await settle()
+    }
+  } }
+}
+
+test('an album gets its photos in parts along the way, and a part that has to wait goes in after', async () => {
+  let refusals = 1
+  const f = albumBatch({ add: (_ids, parts) => parts.length === 1 && refusals-- > 0 ? { status: 429, error: 'slow-down', retryAfter: 20 } : null })
+  await f.send(60)
+  await f.arrive(0, 24)
+  assert.deepEqual(f.parts.map(part => part.length), [])
+  await f.arrive(24, 25)
+  assert.deepEqual(f.parts.map(part => part.length), [25])
+  await f.arrive(25, 50)
+  assert.deepEqual(f.parts.map(part => part.length), [25])
+  assert.equal(f.p.uploads.length, 50)
+  f.p.tick(20_000)
+  await settle()
+  assert.deepEqual(f.parts.map(part => part.length), [25, 25])
+  await f.arrive(50, 60)
+  assert.deepEqual(f.parts.map(part => part.length), [25, 25, 10])
+  assert.equal(new Set(f.parts.flat()).size, 60)
+  assert.equal(sendingStrip(f.p).textContent, 'All 60 photos are in')
+  assert.match(sendingList(f.p).textContent, /60 photos added to Lantern walk\./)
+})
+
+test('photos are only said to be in the album once they are, also when somebody may not change albums any more', async () => {
+  const f = albumBatch({ add() { f.p.setAccess('member', 'uploads'); return { status: 403, error: 'access-denied', access: accessLine({ role: 'member', rights: ['uploads'] }) } } })
+  await f.send(2)
+  await f.arrive(0, 1)
+  assert.doesNotMatch(sendingList(f.p).textContent, /Added to|added to/)
+  await f.arrive(1, 2)
+  assert.equal(sendingStrip(f.p).textContent, 'Both photos are in · 2 not in the album')
+  assert.equal(sendingStrip(f.p).dataset.tone, 'problem')
+  const text = sendingList(f.p).textContent
+  assert.match(text, /Both photos are in\.2 photos aren’t in the album\. You can’t change albums any more\. Ask somebody who can to put them in\./)
+  assert.doesNotMatch(text, /Added to|added to/)
+})
+
+test('a photo that was deleted before it got into the album isn’t said to be in it', async () => {
+  const f = albumBatch({ add: () => ({ albums: [], choice: { mode: 'all', version: 1 }, ignored: 1, changed: [] }),
+    receipt: () => ({ photo: { ...photo(100), state: 'deleted' } }) })
+  await f.send(1)
+  await f.arrive(0, 1)
+  assert.doesNotMatch(toastWords(f.p), /added to/)
+  assert.match(toastWords(f.p), /It has since been deleted\./)
+})
+
+const realFile = (name, text) => new File([text], name, { type: 'image/jpeg' })
+async function sentBefore(files, arrived) {
+  const storage = new Map()
+  const received = new Map()
+  const receipt = id => received.get(id) ?? { received: false }
+  const before = gallery([], { storage, receipt })
+  await settled()
+  pickFiles(before.screen, files)
+  await settled()
+  for (let index = 0; index < arrived; index++) {
+    received.set(before.screen.uploads[index].path.split('/').at(-1), { photo: photo(index + 1) })
+    before.screen.uploads[index].respond(200, { photo: photo(index + 1) })
+    await settled()
+  }
+  await until(() => JSON.parse(storage.get('hafa-control:photos:owner:uploads')).filter(row => row.mark).length >= arrived)
+  const after = gallery(Array.from({ length: arrived }, (_, index) => photo(index + 1)), { storage, receipt })
+  await settled()
+  return { ...after, storage, received }
+}
+
+test('the same photos under other names after a reload leave no lines behind', async () => {
+  const texts = ['aaaa', 'bbbbb', 'cccccc', 'ddddddd', 'eeeeeeee']
+  const { screen } = await sentBefore(texts.map((text, index) => realFile('IMG_' + index + '.jpg', text)), 2)
+  assert.equal(sendingStrip(screen).textContent, '2 of 5 are in · Choose them again')
+  pickFiles(screen, texts.map((text, index) => realFile('image-' + index + 'x.jpg', text)))
+  await until(() => screen.uploads.length)
+  for (let index = 0; index < 3; index++) {
+    screen.uploads[index].respond(200, { photo: photo(index + 11) })
+    await settled()
+  }
+  assert.equal(screen.uploads.length, 3)
+  assert.equal(sendingStrip(screen).textContent, 'All 5 photos are in')
+})
+
+test('another photo with the name of one that is in gets a line of its own', async () => {
+  const { screen } = await sentBefore([realFile('image.jpg', 'aaaa'), realFile('other.jpg', 'bbbbb')], 1)
+  assert.equal(sendingStrip(screen).textContent, '1 of 2 are in · Choose them again')
+  pickFiles(screen, [realFile('image.jpg', 'a different one'), realFile('other.jpg', 'bbbbb')])
+  await until(() => screen.uploads.length)
+  assert.equal(sendingStrip(screen).textContent, '1 of 3 are in')
+  screen.uploads[0].respond(200, { photo: photo(11) })
+  await settled()
+  screen.uploads[1].respond(200, { photo: photo(12) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'All 3 photos are in')
+})
+
+test('a photo from before a reload that only Hafa TV can recognise is counted once', async () => {
+  const { screen } = await sentBefore([realFile('a.jpg', 'aaaa'), realFile('b.jpg', 'bbbbb')], 1)
+  pickFiles(screen, [realFile('x.jpg', 'made anew'), realFile('b.jpg', 'bbbbb')])
+  await until(() => screen.uploads.length)
+  screen.uploads[0].respond(200, { photo: photo(1) }) // The same picture.
+  await settled()
+  screen.uploads[1].respond(200, { photo: photo(12) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Both photos are in')
+})
+
+test('when nothing goes by itself any more it says so, with a way to try again', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg'), synthFile('c.jpg')])
+  await settled()
+  for (let round = 0; round < 40; round++) {
+    const open = screen.uploads.find(upload => !upload.done)
+    if (!open) {
+      const sent = screen.uploads.length
+      await goOn(screen)
+      await settled()
+      if (screen.uploads.length === sent) break
+      continue
+    }
+    open.done = true
+    open.respond(503, { error: 'converter-unavailable' })
+    await settled()
+  }
+  assert.equal(screen.uploads.length, 12)
+  assert.equal(sendingStrip(screen).textContent, '0 of 3 are in · 3 couldn’t be sent')
+  assert.doesNotMatch(sendingList(screen).textContent, /goes on by itself/)
+  screen.button('Try all again').fire('click')
+  await settled()
+  assert.equal(screen.uploads.length, 13)
+})
+
+// The locks of one browser, for several tabs.
+function sharedLocks() {
+  let holder = null
+  return {
+    async query() { return { held: holder ? [{ name: holder.name }] : [] } },
+    request(name, { ifAvailable, steal }, callback) {
+      const turn = { name }
+      if (holder && ifAvailable) return Promise.resolve(callback(null))
+      if (steal) holder?.lose(Object.assign(Error('stolen'), { name: 'AbortError' }))
+      holder = turn
+      const lost = new Promise((_resolve, reject) => { turn.lose = reject })
+      const held = Promise.resolve(callback({ name })).finally(() => { if (holder === turn) holder = null })
+      return Promise.race([held, lost])
+    }
+  }
+}
+
+test('the tab that sends keeps the list for later, also with an idle one open', async () => {
+  const locks = sharedLocks()
+  const storage = new Map()
+  const tab = () => gallery([], { env: { navigator: { locks } }, storage: { // A tab's own things, and what all of them share.
+    own: new Map(),
+    side(key) { return key.startsWith('kept:') ? storage : this.own },
+    get(key) { return this.side(key).get(key) }, set(key, value) { this.side(key).set(key, value) },
+    has(key) { return this.side(key).has(key) }, delete(key) { this.side(key).delete(key) }, keys() { return this.own.keys() }
+  } })
+  const kept = () => JSON.parse(storage.get('kept:hafa-control:photos:owner:uploads') ?? '[]').length
+  tab()
+  await settled()
+  const { screen } = tab()
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  assert.equal(kept(), 2)
+  const third = tab().screen
+  await settled()
+  assert.equal(sendingStrip(third).hidden, true, 'nobody else takes it over meanwhile')
+  pickFiles(third, [synthFile('c.jpg'), synthFile('d.jpg'), synthFile('e.jpg')])
+  await settled()
+  assert.equal(kept(), 3)
+  screen.uploads[0].respond(200, { photo: photo(1) })
+  await settled()
+  assert.equal(kept(), 3, 'the one that sent before lets go')
+})
+
+test('after a reload nothing is said to be added before Hafa TV says so', async () => {
+  const rows = ['a', 'b'].map((letter, index) => ({ id: letter.repeat(32), phase: 'received', size: 5, called: '1', mark: letter.repeat(32), receipt: { photo: { id: photo(index + 1).id, state: 'shown' } } }))
+  const answers = Promise.withResolvers()
+  const { screen } = gallery([], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]),
+    receipt: id => answers.promise.then(() => id[0] === 'a' ? { photo: photo(1) } : { received: false }) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Checking what arrived…')
+  assert.doesNotMatch(sendingList(screen).textContent, /Added|are in/)
+  answers.resolve()
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, '1 of 2 are in · Choose them again')
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
+})
+
+test('a photo whose answer got lost is known by what’s in it all the same', async () => {
+  const received = new Map()
+  const { screen } = gallery([], { receipt: id => received.get(id) ?? { received: false } })
+  await settled()
+  pickFiles(screen, [realFile('a.jpg', 'aaaa'), realFile('b.jpg', 'bbbbb')])
+  await settled()
+  received.set(screen.uploads[0].path.split('/').at(-1), { photo: photo(1) })
+  screen.uploads[0].fail()
+  await settled()
+  screen.tick(3000)
+  await settled()
+  screen.uploads.at(-1).respond(200, { photo: photo(2) })
+  await settled()
+  screen.tick(3000)
+  await settled()
+  await until(() => JSON.parse(screen.storage.get('hafa-control:photos:owner:uploads')).every(row => row.mark))
+  assert.equal(sendingStrip(screen).textContent, 'Both photos are in')
+})
+
+test('somebody who was removed while photos went sees the same as anywhere else', async () => {
+  const f = framePage('/photos')
+  await settle()
+  pickFiles(f.p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  f.gone = true
+  const sessions = () => f.p.calls.filter(call => call.path === '/api/session').length
+  const before = sessions()
+  f.p.uploads[0].respond(403, { error: 'access-denied' })
+  await settle()
+  assert.ok(sessions() > before)
+  assert.equal(f.p.uploads.length, 1)
+  assert.equal(sendingStrip(f.p), undefined)
+  assert.notEqual(f.heading(), 'Photos')
+})
+
 const besideWords = p => p.nav.querySelectorAll('.live-words')[0].textContent + p.nav.querySelectorAll('.live-badge')[0].textContent
 
 test('Home, the side column and Remote say the same about the TV, also right after opening, and never a green that isn’t known', async () => {
@@ -18631,4 +18901,107 @@ test('a tap near the last one counts when the button stood there before, and one
   p.advance(350)
   assert.equal(tap(make('three', 120), 130), false, 'one that has just come up there')
   assert.deepEqual(flashed, ['two', 'three'])
+})
+
+test('a refusal that a browser only sees as a cut connection is waited out too', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg')])
+  await settled()
+  const refusedUntil = screen.now + 60_000
+  let answered = 0
+  for (let second = 0; second < 150; second++) {
+    const upload = screen.uploads[answered]
+    if (upload) {
+      answered++
+      if (screen.now < refusedUntil) upload.fail('error')
+      else {
+        upload.respond(200, { photo: photo(1) })
+        await settled()
+        assert.equal(toastWords(screen), 'Photo added.')
+        return
+      }
+      await settled()
+      assert.match(sendingStrip(screen).textContent, /^Trying again soon/)
+    }
+    await screen.pass(1_000)
+    await settled()
+  }
+  assert.fail('it gave up')
+})
+
+test('a tab that lost its list to one that sends never deletes that one’s list', async () => {
+  const locks = sharedLocks()
+  const shared = new Map([['kept:hafa-control:photos:owner:uploads', JSON.stringify([
+    { id: 'a'.repeat(32), phase: 'received', size: 5, called: '1', receipt: { photo: { id: photo(1).id, state: 'shown' } } },
+    { id: 'b'.repeat(32), phase: 'queued', size: 6, called: '2' }
+  ])]])
+  const kept = () => JSON.parse(shared.get('kept:hafa-control:photos:owner:uploads') ?? '[]').length
+  const tab = () => gallery([photo(1)], { env: { navigator: { locks } }, receipt: id => id[0] === 'a' ? { photo: photo(1) } : { received: false }, storage: {
+    own: new Map(),
+    side(key) { return key.startsWith('kept:') ? shared : this.own },
+    get(key) { return this.side(key).get(key) }, set(key, value) { this.side(key).set(key, value) },
+    has(key) { return this.side(key).has(key) }, delete(key) { this.side(key).delete(key) }, keys() { return this.own.keys() }
+  } }).screen
+  const old = tab() // Takes over what a closed tab left.
+  await settled()
+  assert.equal(sendingStrip(old).textContent, '1 of 2 are in · Choose them again')
+  const sending = tab()
+  await settled()
+  pickFiles(sending, [synthFile('c.jpg'), synthFile('d.jpg'), synthFile('e.jpg')])
+  await settled()
+  assert.equal(kept(), 3)
+  sendingList(old)
+  old.button('Done').fire('click')
+  await settled()
+  assert.equal(kept(), 3)
+})
+
+test('when the album is deleted meanwhile no line claims to be in it, and another can be chosen', async () => {
+  const f = albumBatch({ add: (_ids, parts) => parts.length ? { status: 404, error: 'not-found' } : null })
+  await f.send(35)
+  await f.arrive(0, 35)
+  const text = sendingList(f.p).textContent
+  assert.doesNotMatch(text, /Added to|added to|Try again/)
+  assert.equal(uploadRows(f.p).filter(row => /Added\. That album is no longer there\./.test(row.textContent)).length, 35)
+  assert.match(sendingStrip(f.p).textContent, /^All 35 photos are in · That album is no longer there$/)
+  assert.equal(f.p.button('Add to album').hidden, false)
+})
+
+test('the words count what is in the album now, not what was deleted meanwhile', async () => {
+  const gone = [photo(101).id, photo(103).id]
+  const listed = []
+  let late = false
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const f = framePage('/photos', { on(address, data) {
+    if (address === '/api/photos') {
+      return { shown: listed.filter(item => !late || !gone.includes(item.id)), hidden: [], waiting: [], skipped: [], deleted: late ? listed.filter(item => gone.includes(item.id)).map(item => ({ ...item, state: 'deleted' })) : [], albums: [], choice: { mode: 'all', version: 1 } }
+    }
+    // The second one was deleted before the album got it, and the fourth one after.
+    if (address.startsWith('/api/photos/receipt/')) return { photo: { ...photo(101), state: 'deleted' } }
+    if (address === '/api/albums/' + album.id + '/photos') return { albums: [], choice: { mode: 'all', version: 1 }, ignored: 1, changed: data.add.filter(id => id !== gone[0]) }
+  } })
+  const { p } = f
+  await settle()
+  p.world.addPhotos({ album })
+  await settle()
+  pickFiles(p, Array.from({ length: 5 }, (_, index) => synthFile(index + '.jpg')))
+  await settle()
+  for (let index = 0; index < 5; index++) {
+    listed.push(photo(100 + index))
+    if (index === 4) late = true
+    p.uploads[index].respond(200, { photo: photo(100 + index) })
+    await settle()
+  }
+  p.tick(3000)
+  await settle()
+  const text = sendingList(p).textContent
+  assert.match(text, /3 photos added to Lantern walk\./)
+  assert.match(text, /2 have since been deleted\./)
+  const rows = uploadRows(p)
+  for (const index of [1, 3]) {
+    assert.match(rows[index].textContent, /Received\. This photo has since been deleted\./)
+    assert.doesNotMatch(rows[index].textContent, /album|Try again/)
+    assert.notEqual(rows[index].dataset.state, 'done')
+  }
 })
