@@ -654,8 +654,8 @@
       var points = view.points[view.crabs[i].id]
       var goals = view.goals[i]
       var saves = view.saves[i]
-      if (points) return '+' + points
-      return goals ? goals + (goals === 1 ? ' goal' : ' goals') : saves ? saves + (saves === 1 ? ' save' : ' saves') : ''
+      var did = goals ? goals + (goals === 1 ? ' goal' : ' goals') : saves ? saves + (saves === 1 ? ' save' : ' saves') : ''
+      return (points ? '+' + points : '') + (points && did ? ' · ' : '') + did
     }))
     var c = picture.getContext('2d')
     if (clip) play(function (at) { drawClip(c, at) }, (clip.frames.length - AFTER) * 50)

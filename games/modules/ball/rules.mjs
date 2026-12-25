@@ -337,7 +337,7 @@ export function step(world, inputs, random) {
   const waiting = world.step <= WAIT_STEPS
   const playing = !waiting && world.ended === null
   const say = (event, crab = -1, hard = 0) => world.events.push([world.step, event, crab, Math.round(hard)])
-  const picture = seeLate(world.seen, pictureOf(world))
+  const picture = crabs.some(({ id }) => id === null) ? seeLate(world.seen, pictureOf(world)) : null
 
   crabs.forEach((crab, i) => {
     const thumb = crab.id !== null ? inputs[crab.id]
