@@ -47,9 +47,20 @@ export function seeLate(seen, now, steps = REACT_STEPS) {
   return seen[0]
 }
 
+// Their names on the TV, in this order. `tv` sends them, so every game has the same ones.
+export const RIVAL_NAMES = Object.freeze(['Salty', 'Sandy', 'Shelly', 'Pebble', 'Breezy', 'Coral', 'Misty'])
+
 // How a game against the computer ended, in rounds won.
 export function endWords(won, lost) {
+  if (won === 0 && lost === 0) return 'Nobody won a round.'
   if (won > lost) return `You beat the computer ${won} to ${lost}.`
   if (won < lost) return `The computer won ${lost} to ${won}.`
   return `You and the computer won ${won} each.`
 }
+
+// What `finished` returns when `id` played alone against the computer. Somebody alone in the room always has the most
+// points, and the results would say they won. So they only get the first place when they did.
+export const endAgainst = (id, won, lost) => ({
+  moment: { text: endWords(won, lost), ids: [id] },
+  standings: [{ id, place: won > lost ? 1 : null }],
+})

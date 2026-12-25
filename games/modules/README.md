@@ -100,8 +100,8 @@ In a live game, somebody alone plays against the computer, and the computer play
 - **Keep one `strength` in your state.** It starts at `firstStrength(little)`. After each round it becomes `nextStrength(strength, won, little)`, where `won` is `null` for a tie. `byStrength(strength, weak, strong)` turns it into how far off they aim, how often they miss and how long until they look again.
 - **They play with a thumb like anybody's:** write a function that returns `{ x, y, held, pressed }` and give that to the same code that moves people. Strength never changes speed, size or luck.
 - **They see only what's on the screen, a quarter of a second late.** `seeLate(world.seen, picture)` once in every step gives the picture from then. Decide from that and nothing else, and test that the decision stays the same when you change a secret in the world.
-- **They aren't people:** no points in the room, and never in `points`, `moment.ids` or `standings`. On the TV they look like everybody else in their colour, with a small "Computer" at the start of a round and in the results panel.
-- End with `endWords(won, lost)`, the rounds each side won, when nobody but the computer was there to play against.
+- **They aren't people:** no points in the room, and never in `points`, `moment.ids` or `standings`. On the TV they look like everybody else in their colour, with a name from `RIVAL_NAMES` and a small "Computer" at the start of a round and in the results panel.
+- Return `endAgainst(id, won, lost)` from `finished`, with the rounds each side won, when somebody played the whole game alone. Without it the results say "Ana won!" over "The computer won 4 to 1."
 - Test them with weak, middling and strong thumbs. Somebody average wins about half of the rounds.
 
 ## Trying it

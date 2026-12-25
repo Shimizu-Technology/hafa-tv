@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MAX_NOTE_LETTERS } from './module-game.mjs'
 import { loadModules } from './modules.mjs'
-import { REACT_STEPS, RIVALS_ROW, byStrength, computerPlayers, endWords, firstStrength, nextStrength, seeLate } from './rivals.mjs'
+import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, byStrength, computerPlayers, endAgainst, endWords, firstStrength, nextStrength, seeLate } from './rivals.mjs'
 
 test('somebody alone gets three, and they go when a second person plays', () => {
   assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 7 }), 3)
@@ -59,7 +59,17 @@ test('the words at the end fit a screen', () => {
   assert.equal(endWords(3, 2), 'You beat the computer 3 to 2.')
   assert.equal(endWords(1, 4), 'The computer won 4 to 1.')
   assert.equal(endWords(2, 2), 'You and the computer won 2 each.')
+  assert.equal(endWords(0, 0), 'Nobody won a round.')
   for (const words of [endWords(10, 9), endWords(9, 10), endWords(10, 10)]) assert.ok(words.length <= MAX_NOTE_LETTERS)
+})
+
+test('whoever plays alone only gets the first place when they beat the computer', () => {
+  assert.deepEqual(endAgainst('p1', 3, 2), { moment: { text: 'You beat the computer 3 to 2.', ids: ['p1'] }, standings: [{ id: 'p1', place: 1 }] })
+  for (const [won, lost] of [[2, 3], [2, 2], [0, 0]]) assert.equal(endAgainst('p1', won, lost).standings[0].place, null)
+})
+
+test('there is a name for each of the seven', () => {
+  assert.equal(new Set(RIVAL_NAMES).size, 7)
 })
 
 test('every game with computer players has the same settings row', async () => {
