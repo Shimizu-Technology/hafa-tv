@@ -1,6 +1,7 @@
 // The bar under the wall of games on the real, signed TV page: what OK does is always there to read in full.
 
 import assert from 'node:assert/strict'
+import { readdirSync } from 'node:fs'
 import test from 'node:test'
 import { MODULES_DIR } from './modules.mjs'
 import { openBrowser } from './test-browser.mjs'
@@ -31,6 +32,8 @@ const LOOK = `(() => {
   return { text: says.textContent, wrong: wrong.join(', ') }
 })()`
 
+const GAMES = 2 + readdirSync(MODULES_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory()).length // Two games have no folder.
+
 test('the TV says in full what OK does, for a short and a long name, at 720 and 1080, also with "Back to results"', { timeout: 120_000 }, async t => {
   const server = await startServer({ moduleDirs: [MODULES_DIR], random: mulberry32(4) })
   t.after(() => server.close())
@@ -41,8 +44,8 @@ test('the TV says in full what OK does, for a short and a long name, at 720 and 
   await server.openTv()
   const tv = await browser.page({ width: 1280, height: 720, url: server.tvUrl })
   await server.matchTv()
-  await tv.until(`document.querySelectorAll('.tv-wall-tile').length === 12`)
   const room = () => server.room().getState()
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length === ${GAMES}`)
   for (const n of [1, 2, 3]) {
     assert.ok(server.hub.dispatch({ type: 'join', code: room().code, avatar: `avatar-0${n}`, tokenHash: `t${n}`, connectionId: `c${n}` }).ok)
   }
