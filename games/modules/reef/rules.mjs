@@ -21,8 +21,6 @@ export const actions = {}
 
 export const start = ({ seats, options, now }) => {
   const hasLittle = littleOnes(seats).length > 0
-  const against = firstAgainst(hasLittle)
-  if (seats.length >= 2) against.alone = false
   return {
     state: withPlayers({
       step: 'ready',
@@ -30,7 +28,7 @@ export const start = ({ seats, options, now }) => {
       runs: RUNS[options.runs] ?? 5,
       rivals: options.rivals ?? 'alone',
       speed: options.speed ?? 'normal',
-      against,
+      against: firstAgainst(hasLittle),
       runners: [],
       results: [],
       totals: {},
@@ -55,10 +53,7 @@ function withPlayers(state, seats) {
   for (let i = 0; i < bots; i++) {
     runners.push({ id: null, slot: free[i], little: false, bot: true, name: RIVAL_NAMES[i % RIVAL_NAMES.length] })
   }
-  const against = seats.length >= 2 && state.against.alone !== false
-    ? { ...state.against, alone: false }
-    : state.against
-  return { ...state, runners, against }
+  return { ...state, runners }
 }
 
 const isLast = state => state.round === state.runs
@@ -152,8 +147,7 @@ function count(state, outcome, seats, now) {
     .filter(({ res }) => !res.gone && res.place !== null)
     .map(({ r, res }) => ({ id: r.id, little: r.little, score: (10 - res.place) * 1000 + res.shells }))
 
-  let against = nextAgainst(state.against, played)
-  if (seats.length >= 2 && against.alone !== false) against = { ...against, alone: false }
+  const against = nextAgainst(state.against, played)
 
   return {
     state: {
@@ -197,11 +191,7 @@ function momentOf({ totals, before, playedRuns, runs }, seats) {
 export const act = () => ({ refuse: 'unknown' })
 
 export function seat(state, { seats }) {
-  const against = seats.length >= 2 && state.against.alone !== false
-    ? { ...state.against, alone: false }
-    : state.against
-  const nextState = { ...state, against }
-  return { state: state.step === 'ready' ? withPlayers(nextState, seats) : nextState }
+  return { state: state.step === 'ready' ? withPlayers(state, seats) : state }
 }
 
 export function skip(state, { seats }) {
@@ -262,27 +252,27 @@ const REMEMBER_STEPS = 31
 const HUMAN_TURTLE_GRACE_STEPS = 3 * STEPS
 
 // Jump & flutter physics (pixels / step at 30 Hz).
-// Short tap gives a crisp hop (~44 px, 0.45 s) for crabs; holding gives a tall reef arc (~115 px, 0.9 s) for logs, waves & wide gaps!
+// Short tap gives a crisp hop (~40 px, 0.45 s) for crabs; holding gives a tall reef arc (~115 px, 0.9 s) for logs, waves & wide gaps!
 export const JUMP_VY = -12.8
 export const GRAVITY = 1.08
-export const LITTLE_GRAVITY = 0.94
+export const LITTLE_GRAVITY = 1.07
 export const HOLD_GRAVITY = 0.44
 export const HOLD_MAX_STEPS = 12
 export const CUT_VY = -1.6
-export const FLUTTER_VY = -5.8
+export const FLUTTER_VY = -5.6
 export const JELLY_VY = -17.2
 
 export const TURTLE_JUMP_VY = -11.6
 export const TURTLE_GRAVITY = 0.66
 
-// Forgiveness windows (100 ms = 3 steps; retroactive thumb-down rewind up to ~250 ms = 8 steps).
+// Forgiveness windows (100 ms = 3 steps; adaptive deferred stumble window up to 8 steps = ~267 ms for slow phones).
 export const COYOTE_STEPS = 3
-export const LITTLE_COYOTE_STEPS = 5
+export const LITTLE_COYOTE_STEPS = 4
 export const BUFFER_STEPS = 3
-export const LITTLE_BUFFER_STEPS = 5
+export const LITTLE_BUFFER_STEPS = 4
 export const GRACE_STEPS = 3
-export const LITTLE_GRACE_STEPS = 5
-export const REWIND_STEPS = 8 // ~267 ms back: accepts a late-arriving jump as of when the thumb went down
+export const LITTLE_GRACE_STEPS = 4
+export const REWIND_STEPS = 8 // Max deferred-hit window (~267 ms) for delayed phones — never undoes a shown fall!
 export const RISING_CLEAR_STEPS = 6 // A jump that started right before hazard contact cleanly clears it
 export const INVULN_STEPS = 30
 export const TUMBLE_ANIM_STEPS = 18
@@ -290,22 +280,22 @@ export const TUMBLE_ANIM_STEPS = 18
 // Speeds (px / step): easy first 5 s, then ramps briskly into an exciting finish so runs narrow to one winner.
 const SPEEDS = {
   gentle: { start: 4.5, end: 7.8, waveRatio: 0.24 },
-  normal: { start: 5.6, end: 13.0, waveRatio: 0.30 },
+  normal: { start: 5.6, end: 12.6, waveRatio: 0.30 },
 }
 const WARMUP_STEPS = 5 * STEPS
 
 export const HAZARDS = { crab: 0, wood: 1, wave: 2 }
 export const EVENTS = { jump: 0, flutter: 1, jelly: 2, tumble: 3, turtle: 4, shell: 5, finish: 6 }
 
-// Hitbox dimensions (smaller than visual art for clean edges, tall enough on logs/waves that blind tapping clips them).
+// Hitbox dimensions (smaller than visual art for clean edges, tall enough on logs/waves that blind short taps clip them).
 const HAZARD_BOX = [
   { hw: 17, h: 28 }, // sleeping crab (visual ~56x34)
-  { hw: 15, h: 44 }, // driftwood log (visual ~44x52)
-  { hw: 18, h: 40 }, // rolling wave (visual ~64x46)
+  { hw: 16, h: 46 }, // driftwood log (visual ~44x52)
+  { hw: 18, h: 42 }, // rolling wave (visual ~64x46)
 ]
 const JELLY_R = 30
 const SHELL_R = 34
-const LITTLE_SHELL_R = 42
+const LITTLE_SHELL_R = 40
 
 // Runner screen X slots: expand up to half the width with more players so 8 runners never heap together.
 const RUN_X_MIN_SMALL = 140
@@ -314,7 +304,15 @@ const RUN_X_MIN_WIDE = 96
 const RUN_X_MAX_WIDE = 476
 const TUMBLE_BACK_SMALL = 24
 const TUMBLE_BACK_WIDE = 18
-const TURTLE_X_BASE = 62
+const TURTLE_X_MIN = 58
+const TURTLE_X_MAX_WIDE = 402
+
+function turtleTargetX(w, idx) {
+  const count = w.runners.length
+  if (count <= 1) return 96
+  const maxX = count <= 4 ? TURTLE_X_MIN + (count - 1) * 64 : TURTLE_X_MAX_WIDE
+  return Math.round(TURTLE_X_MIN + (idx / (count - 1)) * (maxX - TURTLE_X_MIN))
+}
 
 // Wave position is a deterministic function of world.dist so server & TV match without per-wave frame bytes.
 export function waveX(hazard, dist, waveRatio) {
@@ -328,26 +326,6 @@ export function speedAt(stepNum, speedSpec) {
   const frac = Math.min(1, (stepNum - WAIT_STEPS - WARMUP_STEPS) / (RUN_STEPS - WARMUP_STEPS))
   // Ease-in ramp so early-mid stays friendly while the last 10 seconds get noticeably faster!
   return speedSpec.start + (speedSpec.end - speedSpec.start) * Math.pow(frac, 1.15)
-}
-
-// Fast-forward a jump arc by `elapsed` steps (1..REWIND_STEPS) as if the thumb went down `elapsed` steps earlier.
-function jumpArcAfter(elapsed, holding, little) {
-  const baseG = little ? LITTLE_GRAVITY : GRAVITY
-  let y = GROUND_Y
-  let vy = JUMP_VY
-  let holdSteps = 0
-  for (let s = 0; s < elapsed; s++) {
-    let g = baseG
-    if (holding && vy < 0 && holdSteps < HOLD_MAX_STEPS) {
-      g = HOLD_GRAVITY
-      holdSteps += 1
-    } else if (!holding && vy < CUT_VY) {
-      g = baseG * 1.65
-    }
-    vy = Math.min(18, vy + g)
-    y += vy
-  }
-  return { y: Math.min(GROUND_Y - 12, y), vy, holdSteps }
 }
 
 // Build a deterministic, varied, provably clearable coral reef course from `random`.
@@ -387,21 +365,22 @@ export function buildCourse(speedKey, random) {
   while (cursor < finishX - 500) {
     const progress = Math.min(1, cursor / totalDist)
     const curSpeed = speedSpec.start + (speedSpec.end - speedSpec.start) * Math.pow(progress, 1.15)
-    // Early-mid gives generous breathing room; final third tightens into brisk rhythm on normal so runs end with one winner!
+    // Strongly varied spacing (alternating brisk pairs and longer stretches) so NO steady blind beat fits the course!
+    const swing = random() < 0.45 ? random() * 5 : 10 + random() * 22
     const restSteps = speedKey === 'gentle'
-      ? 45 - progress * 4 + random() * 8
+      ? 43 - progress * 3 + swing * 0.7
       : progress < 0.45
-        ? 41 - progress * 7 + random() * 6
-        : 34 - (progress - 0.45) * 10 + random() * 4
+        ? 38 - progress * 4 + swing
+        : 35 - (progress - 0.45) * 4 + swing * 0.85
     const restGap = Math.round(curSpeed * restSteps)
 
     const pool = pieces === 0
       ? ['gap', 'wood']
-      : progress < 0.30
-        ? ['crab', 'gap', 'wood', 'jelly', 'gap', 'shells']
-        : progress < 0.65
-          ? ['gap', 'wood', 'wave', 'crab', 'jelly', 'gap', 'wave']
-          : ['wave', 'gap', 'wood', 'wave', 'gap', 'crab', 'wood']
+      : progress < 0.28
+        ? ['crab', 'gap', 'wood', 'gap', 'jelly', 'wood', 'shells']
+        : progress < 0.62
+          ? ['gap', 'wood', 'wave', 'gap', 'crab', 'wood', 'jelly', 'wave']
+          : ['gap', 'wave', 'wood', 'gap', 'wave', 'wood', 'crab']
     const choices = pool.filter(k => k !== lastKind)
     const pick = choices[Math.floor(random() * choices.length)]
     lastKind = pick
@@ -416,13 +395,13 @@ export function buildCourse(speedKey, random) {
       if (random() < 0.6) addShellArc(cursor + Math.round(curSpeed * 2), random() < 0.5 ? GROUND_Y - 152 : GROUND_Y - 122, 1, 44)
       cursor += restGap + Math.round(curSpeed * 5)
     } else if (pick === 'gap') {
-      // Gap width grows cleanly with speed — requires real jumps/holds (punishes random tapping!)
-      const maxW = Math.round(Math.min(182, curSpeed * (progress > 0.50 ? 17.5 : 15.5)))
-      const minW = Math.round(Math.min(122, curSpeed * (progress > 0.50 ? 13.5 : 12.0)))
+      // Gap width grows cleanly with speed — requires a real timed jump/hold (punishes blind beating!)
+      const maxW = Math.round(Math.min(180, curSpeed * (progress > 0.45 ? 17.5 : 16.0)))
+      const minW = Math.round(Math.min(126, curSpeed * (progress > 0.45 ? 13.5 : 12.2)))
       const w = Math.round(minW + random() * (maxW - minW))
       gaps.push({ x: cursor, w })
       if (random() < 0.7) addShellArc(cursor + Math.round(w / 2), random() < 0.5 ? GROUND_Y - 142 : GROUND_Y - 110, 2, 46)
-      cursor += w + restGap + Math.round(curSpeed * 5)
+      cursor += w + restGap + Math.round(curSpeed * 7)
     } else if (pick === 'wave') {
       // Wave rolls left once on screen (from x - 980); leave clean buffer on both sides for x = 96..476!
       const rollOffset = Math.round(680 * speedSpec.waveRatio)
@@ -499,7 +478,10 @@ export function world(state, { random }) {
       vy: 0,
       onGround: true,
       groundSteps: 20,
+      pogoCount: 0,
       lastPressStep: -99,
+      lastTumbleStep: -99,
+      graceWindow: r.bot ? 0 : (r.little ? LITTLE_GRACE_STEPS : GRACE_STEPS),
       holdSteps: 0,
       jumpAge: 99,
       fromJelly: false,
@@ -510,10 +492,7 @@ export function world(state, { random }) {
       gapFallSteps: 0,
       grace: 0,
       graceHit: -1,
-      graceAtStep: 0,
-      graceFromGround: false,
       graceFromGap: false,
-      pendingRewind: null,
       savedHazard: -1,
       hearts: 3,
       tumbles: 0,
@@ -550,7 +529,7 @@ function stepRunner(w, r, idx, input, playing) {
   // During 3-2-1 countdown & finish celebration: allow fun hops and let turtle riders finish gliding back.
   if (!playing) {
     if (r.hearts === 0) {
-      const targetX = TURTLE_X_BASE + (idx % 4) * 26
+      const targetX = turtleTargetX(w, idx)
       r.x += (targetX - r.x) * 0.14
     }
     if (pressed && r.onGround) {
@@ -571,58 +550,35 @@ function stepRunner(w, r, idx, input, playing) {
     return
   }
 
-  // Time spent away (locked phone) NEVER counts as surviving or preserves hearts!
+  // Time spent away (locked phone) NEVER counts as surviving or preserves hearts — and gravity still lands them cleanly!
   if (gone) {
+    r.grace = 0
+    r.graceHit = -1
     r.awaySteps += 1
     if (r.awaySteps >= 30) r.wasAway = true
     if (r.awaySteps >= 90 && r.hearts > 0) {
       r.hearts = 0
       r.survivedSteps = r.activeSteps
     }
+    const floorY = r.hearts === 0 ? TURTLE_Y : GROUND_Y
+    if (!r.onGround || r.y < floorY) {
+      r.vy = Math.min(18, r.vy + GRAVITY)
+      r.y += r.vy
+      if (r.y >= floorY) {
+        r.y = floorY
+        r.vy = 0
+        r.onGround = true
+      }
+    }
     return
   }
 
   if (r.hearts > 0) r.activeSteps += 1
 
-  // --- Retroactive jump-as-of-thumb-down up to ~250 ms back (handles 200-300 ms network delay!) ---
-  if (r.pendingRewind) {
-    const rw = r.pendingRewind
-    const maxRewind = r.little ? REWIND_STEPS + 2 : REWIND_STEPS
-    const elapsed = w.step - rw.contactStep
-    if (elapsed > maxRewind) {
-      r.pendingRewind = null
-    } else if (pressed) {
-      // Accept the delayed jump as of when the thumb went down!
-      r.hearts = rw.heartsBefore
-      r.tumbles = rw.tumblesBefore
-      r.invuln = 0
-      r.tumbleAnim = 0
-      r.savedHazard = rw.hazardId
-      r.pendingRewind = null
-      r.lastPressStep = w.step
-      const arc = jumpArcAfter(Math.max(1, elapsed), button, r.little)
-      r.y = arc.y
-      r.vy = arc.vy
-      r.holdSteps = arc.holdSteps
-      r.jumpAge = Math.max(1, elapsed)
-      r.onGround = false
-      r.groundSteps = 0
-      r.fromJelly = false
-      r.flutterLeft = 1
-      r.coyote = 0
-      r.jumpBuf = 0
-      r.gapFallSteps = 0
-      // Remove the just-recorded tumble/turtle event if still in buffer.
-      for (let e = w.events.length - 1; e >= 0; e--) {
-        if (w.events[e][2] === idx && (w.events[e][1] === EVENTS.tumble || w.events[e][1] === EVENTS.turtle)) {
-          w.events.splice(e, 1)
-          break
-        }
-      }
-      w.events.push([w.step, EVENTS.jump, idx])
-      collectShells(w, r, idx)
-      return
-    }
+  // If a press arrives shortly after a finalized tumble (from a delayed phone on obstacle 1),
+  // NEVER undo the tumble — only widen future stumble grace for that delayed phone!
+  if (pressed && !r.bot && w.step - r.lastTumbleStep > 0 && w.step - r.lastTumbleStep <= 6) {
+    r.graceWindow = REWIND_STEPS
   }
 
   // Decrement timers.
@@ -637,9 +593,9 @@ function stepRunner(w, r, idx, input, playing) {
     r.lastPressStep = w.step
   }
 
-  // --- Turtle rider mode (after 3 tumbles): glide at back & tap to hop for shells! ---
+  // --- Turtle rider mode (after 3 tumbles): glide back to own spread slot & tap to hop for shells! ---
   if (r.hearts === 0) {
-    const targetX = TURTLE_X_BASE + (idx % 4) * 26
+    const targetX = turtleTargetX(w, idx)
     r.x += (targetX - r.x) * 0.14
     const onWater = r.y >= TURTLE_Y - 1
     if (r.jumpBuf > 0 && onWater) {
@@ -681,22 +637,25 @@ function stepRunner(w, r, idx, input, playing) {
   const targetX = Math.max(minRunX, r.baseX - r.tumbles * backStep)
   r.x += (targetX - r.x) * 0.14
 
-  // --- 100 ms deferred-hit jump-cancel rescue (only for fresh presses after grounded/ledge contact!) ---
+  // --- Deferred-hit stumble window: nothing is shown, heard or taken until the window expires! ---
+  // If a late press arrives inside the window, launch a smooth jump RIGHT FROM WHERE THE RUNNER IS NOW (no snap!).
   if (r.grace > 0) {
     if (pressed) {
-      const elapsed = Math.max(1, w.step - r.graceAtStep)
-      const arc = jumpArcAfter(elapsed, button, r.little)
+      if (!r.bot) r.graceWindow = REWIND_STEPS
       r.grace = 0
       r.savedHazard = r.graceHit
       r.graceHit = -1
       r.jumpBuf = 0
       r.gapFallSteps = 0
-      r.y = Math.min(r.y, arc.y)
-      r.vy = arc.vy
-      r.holdSteps = arc.holdSteps
-      r.jumpAge = elapsed
+      r.pogoCount = 0
+      r.y = Math.min(r.y, GROUND_Y)
+      r.vy = JUMP_VY
+      r.holdSteps = 0
+      r.jumpAge = 0
       r.onGround = false
+      r.groundSteps = 0
       r.fromJelly = false
+      r.flutterLeft = 1
       r.coyote = 0
       w.events.push([w.step, EVENTS.jump, idx])
     } else {
@@ -705,12 +664,19 @@ function stepRunner(w, r, idx, input, playing) {
         applyTumble(w, r, idx)
         return
       }
+      // Stumble smoothly at the reef edge without plunging or snapping while waiting for a late press!
+      if (r.graceFromGap) {
+        r.y = Math.min(r.y, GROUND_Y + 6)
+        r.vy = 0
+      }
+      collectShells(w, r, idx)
+      return
     }
   }
 
   // --- Ground / Gap check ---
   const wx = w.dist + r.x
-  const lip = r.little ? 24 : 8
+  const lip = r.little ? 10 : 8
   const overGap = w.course.gaps.find(g => wx > g.x + lip && wx < g.x + g.w - lip) ?? null
 
   if (r.onGround) {
@@ -722,43 +688,37 @@ function stepRunner(w, r, idx, input, playing) {
       r.gapFallSteps = 0
       r.jumpAge = 99
       r.groundSteps += 1
+      if (r.groundSteps === 12 && r.pogoCount > 0) r.pogoCount -= 1
+      if (r.groundSteps >= 22) r.pogoCount = 0
     }
   } else {
     if (r.coyote > 0) r.coyote -= 1
     if (r.gapFallSteps > 0) r.gapFallSteps += 1
   }
 
-  // --- Jump, late-ledge rewind jump (up to ~250 ms), & mid-air flutter ---
+  // --- Jump & mid-air flutter ---
   let jumpedNow = false
   if (r.jumpBuf > 0 && (r.onGround || r.coyote > 0)) {
-    r.vy = JUMP_VY
+    // Non-stop pogo-sticking with < 11 steps on sand tires the runner's legs on the 3rd+ consecutive bounce (stops blind 1.5-6 Hz beats!).
+    const tired = !r.bot && r.groundSteps < 11 && r.pogoCount >= 2
+    r.pogoCount = r.groundSteps < 11 ? Math.min(5, r.pogoCount + 1) : Math.max(0, r.pogoCount - 1)
+    r.vy = tired ? JUMP_VY * 0.64 : JUMP_VY
     r.onGround = false
     r.groundSteps = 0
     r.coyote = 0
     r.jumpBuf = 0
     r.gapFallSteps = 0
-    r.holdSteps = 0
+    r.holdSteps = tired ? HOLD_MAX_STEPS : 0
     r.jumpAge = 0
     r.fromJelly = false
+    r.flutterLeft = tired ? 0 : 1
     jumpedNow = true
+    // A clean normal ground jump on a quick phone settles its grace window to the snappy base (100 ms).
+    if (!r.bot && r.graceWindow > (r.little ? LITTLE_GRACE_STEPS : GRACE_STEPS) && pressGap >= 16) {
+      r.graceWindow = Math.max(r.little ? LITTLE_GRACE_STEPS : GRACE_STEPS, r.graceWindow - 1)
+    }
     w.events.push([w.step, EVENTS.jump, idx])
-  } else if (pressed && r.gapFallSteps > 0 && r.gapFallSteps <= (r.little ? REWIND_STEPS + 2 : REWIND_STEPS) && r.groundSteps >= 2 && pressGap >= 14) {
-    // Late-arriving jump just after calmly walking off a gap ledge: accept as of the ledge!
-    const arc = jumpArcAfter(r.gapFallSteps, button, r.little)
-    r.y = arc.y
-    r.vy = arc.vy
-    r.holdSteps = arc.holdSteps
-    r.jumpAge = r.gapFallSteps
-    r.gapFallSteps = 0
-    r.groundSteps = 0
-    r.grace = 0
-    r.coyote = 0
-    r.jumpBuf = 0
-    r.onGround = false
-    r.fromJelly = false
-    jumpedNow = true
-    w.events.push([w.step, EVENTS.jump, idx])
-  } else if (pressed && !r.onGround && !jumpedNow && r.flutterLeft > 0 && r.vy > -3.5) {
+  } else if (pressed && !r.onGround && !jumpedNow && r.flutterLeft > 0 && r.vy > -1.5) {
     r.vy = Math.min(r.vy * 0.25, 0) + FLUTTER_VY
     r.flutterLeft = 0
     r.flutterAnim = 12
@@ -795,31 +755,37 @@ function stepRunner(w, r, idx, input, playing) {
   }
 
   // --- Gap fall & Little player gap-edge assist ---
-  if (overGap && r.y > GROUND_Y + 18) {
-    if (r.little && wx > overGap.x + overGap.w - 42 && r.vy > 0) {
-      r.y = GROUND_Y - 8
-      r.vy = -9.6
-      r.flutterLeft = 1
-      r.gapFallSteps = 0
-      w.events.push([w.step, EVENTS.flutter, idx])
-    } else if (r.invuln === 0 && r.grace === 0) {
-      // Only grant late-press grace if runner walked off the ledge without jumping yet; falling from a mistimed jump tumbles!
-      if (r.gapFallSteps > 0) {
-        r.grace = r.little ? LITTLE_GRACE_STEPS : GRACE_STEPS
-        r.graceHit = -2
-        r.graceAtStep = Math.max(WAIT_STEPS, w.step - r.gapFallSteps + 1)
-        r.graceFromGround = r.groundSteps >= 2 && (w.step - r.lastPressStep) >= 14
-        r.graceFromGap = true
-      } else {
-        r.graceFromGround = false
+  if (overGap && r.invuln === 0 && r.grace === 0) {
+    // Walked off a gap ledge without jumping yet: enter deferred stumble window right as coyote expires (no plunge/snap!).
+    if (r.gapFallSteps > 0 && r.coyote === 0) {
+      if (r.bot || r.graceWindow === 0) {
         applyTumble(w, r, idx)
         return
       }
-    } else if (r.y > GROUND_Y + 64) {
-      r.y = GROUND_Y
-      r.vy = -8.5
-      r.onGround = false
+      r.grace = r.graceWindow
+      r.graceHit = -2
+      r.graceFromGap = true
+      r.y = Math.min(r.y, GROUND_Y + 6)
+      r.vy = 0
+      collectShells(w, r, idx)
+      return
     }
+    if (r.y > GROUND_Y + 18) {
+      if (r.little && wx > overGap.x + overGap.w - 22 && r.vy > 0) {
+        r.y = GROUND_Y - 8
+        r.vy = -9.6
+        r.flutterLeft = 1
+        r.gapFallSteps = 0
+        w.events.push([w.step, EVENTS.flutter, idx])
+      } else {
+        applyTumble(w, r, idx)
+        return
+      }
+    }
+  } else if (overGap && r.y > GROUND_Y + 64) {
+    r.y = GROUND_Y
+    r.vy = -8.5
+    r.onGround = false
   }
 
   // --- Bouncing jellyfish ---
@@ -832,6 +798,7 @@ function stepRunner(w, r, idx, input, playing) {
       r.y = Math.min(r.y, jelly.y - 10)
       r.onGround = false
       r.flutterLeft = 1
+      r.pogoCount = 0
       r.jumpAge = 0
       r.gapFallSteps = 0
       r.fromJelly = true
@@ -849,21 +816,17 @@ function stepRunner(w, r, idx, input, playing) {
       const hx = waveX(haz, w.dist, waveRatio)
       const box = HAZARD_BOX[haz.kind]
       if (Math.abs(wx - hx) <= box.hw + 11 && r.y > GROUND_Y - box.h) {
-        // A fresh ground jump that began right before contact (and is still rising) cleanly vaults over the hazard!
+        // A fresh ground jump that began right before contact (and is still rising) cleanly vaults over the hazard — no vertical snap!
         if (!r.onGround && r.vy < 0 && r.jumpAge <= RISING_CLEAR_STEPS && r.flutterLeft === 1) {
-          r.y = Math.min(r.y, GROUND_Y - box.h - 2)
           r.savedHazard = h
           continue
         }
-        // Grant late-press grace only if runner was on the ground (hasn't jumped yet); landing onto a hazard from a mistimed jump tumbles!
-        if (r.onGround) {
-          r.grace = r.little ? LITTLE_GRACE_STEPS : GRACE_STEPS
+        // Grant deferred-stumble grace only if runner was on the ground (hasn't jumped yet) and isn't a bot.
+        if (r.onGround && !r.bot && r.graceWindow > 0) {
+          r.grace = r.graceWindow
           r.graceHit = h
-          r.graceAtStep = w.step
-          r.graceFromGround = r.groundSteps >= 2 && (w.step - r.lastPressStep) >= 14
           r.graceFromGap = false
         } else {
-          r.graceFromGround = false
           applyTumble(w, r, idx)
           return
         }
@@ -878,7 +841,7 @@ function stepRunner(w, r, idx, input, playing) {
 function collectShells(w, r, idx) {
   const wx = w.dist + r.x
   const ry = r.y - 22
-  const reach = r.little || r.hearts === 0 ? LITTLE_SHELL_R : SHELL_R
+  const reach = r.hearts === 0 ? LITTLE_SHELL_R : SHELL_R
   const reachSq = reach * reach
   const shells = w.course.shells
   for (let s = 0; s < shells.length; s++) {
@@ -897,21 +860,13 @@ function collectShells(w, r, idx) {
 }
 
 function applyTumble(w, r, idx) {
-  // Record undo snapshot so a late-arriving jump within REWIND_STEPS (~250 ms) of grounded contact still counts!
-  if (r.graceFromGround) {
-    r.pendingRewind = {
-      contactStep: r.graceAtStep,
-      heartsBefore: r.hearts,
-      tumblesBefore: r.tumbles,
-      hazardId: r.graceHit,
-      fromGap: r.graceFromGap,
-    }
-  } else {
-    r.pendingRewind = null
-  }
+  // Tumbles are 100% final once applied — never undone!
   r.grace = 0
   r.graceHit = -1
+  r.graceFromGap = false
   r.gapFallSteps = 0
+  r.pogoCount = 0
+  r.lastTumbleStep = w.step
   r.hearts = Math.max(0, r.hearts - 1)
   r.tumbles += 1
   r.invuln = INVULN_STEPS
@@ -998,14 +953,14 @@ export function thinkBot(picture, idx, mem, strength, random) {
       }
     } else {
       const leadPx = speed * (8 + 8.5)
-      const aim = Math.min(1, strength * 1.5)
-      const jitter = byStrength(aim, 62, 4)
+      // Gentle slope 0..0.35 (slow 35-45%, normal ~55%) and sharp at 0.39..0.50+ (all blind beats <=15%, Little blind ~14%).
+      const aim = Math.min(1, 0.30 + Math.pow(strength / 0.50, 1.6) * 0.70)
+      const jitter = byStrength(aim, 54, 2)
       const triggerPx = leadPx + (random() - 0.5) * jitter
-      // Weak at 0..0.23 so slow players win ~40% of games; competitive at 0.35..0.55 so normal wins ~50%!
-      const missChance = strength < 0.25
-        ? 0.86 - strength * 1.6
-        : 0.40 * Math.pow((1 - strength) / 0.75, 5.2) + 0.005
-      const coolSteps = Math.round(byStrength(aim, 22, 9))
+      const missChance = strength < 0.36
+        ? 0.76 - strength * 1.12
+        : 0.35 * Math.pow(Math.max(0, 1 - (strength - 0.36) / 0.16), 2.0) + 0.008
+      const coolSteps = Math.round(byStrength(aim, 20, 9))
 
       let threatDist = Infinity
       let threatId = -1
@@ -1073,16 +1028,18 @@ export function step(w, inputs, random) {
     const standing = active.filter(r => r.hearts > 0)
     const activeHumans = active.filter(r => !r.bot)
     const standingHumans = activeHumans.filter(r => r.hearts > 0)
+    const pendingGrace = active.some(r => r.grace > 0)
     const reachedFinish = w.dist >= w.course.finishX || w.step >= WAIT_STEPS + RUN_STEPS
 
     let done = reachedFinish
-    if (!done && active.length >= 2 && standing.length <= 1 && w.step > WAIT_STEPS + 30) {
+    // Wait for any open deferred-hit window before ending the run (prevents cutting off a last-heart delayed jump!).
+    if (!done && !pendingGrace && active.length >= 2 && standing.length <= 1 && w.step > WAIT_STEPS + 30) {
       done = true
     }
-    if (!done && active.length === 1 && standing.length === 0) {
+    if (!done && !pendingGrace && active.length === 1 && standing.length === 0) {
       done = true
     }
-    if (!done && activeHumans.length > 0 && standingHumans.length === 0 && standing.length >= 2) {
+    if (!done && !pendingGrace && activeHumans.length > 0 && standingHumans.length === 0 && standing.length >= 2) {
       w.humanTurtleSteps += 1
       if (w.humanTurtleSteps >= HUMAN_TURTLE_GRACE_STEPS) done = true
     }

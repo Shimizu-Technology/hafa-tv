@@ -220,7 +220,7 @@ test('one button: tap jumps, hold jumps higher, second tap in air flutters', () 
     if (w.events.some(([st, kind]) => st === w.step && kind === EVENTS.flutter)) flutterEvents += 1
     if (i === 0) return tap(true)
     if (i < 12) return holdInput
-    if (i === 15) return tap(false) // second tap in air near apex!
+    if (i === 17) return tap(false) // second tap in air near apex!
     if (i === 24) return tap(false) // third tap in air: should NOT flutter twice!
     return idle
   })
@@ -509,27 +509,47 @@ test('computer players adapt to weak, middling, and strong made-up thumbs (fairn
   assert.ok(strong.endStrength > weak.endStrength, `strength adapts: strong ${strong.endStrength} vs weak ${weak.endStrength}`)
 })
 
-test('same 400 ms-lead thumb keeps at least 80% of clean runs at 300 ms delay without jumping early', () => {
-  const cleanAt = delaySteps => {
+test('same 400 ms-lead thumb keeps >=80% clean runs at 300 ms delay with zero heart-undo, zero vertical snap, and last-heart window wait', () => {
+  const measureDelay = (delaySteps, { lastHeart = false } = {}) => {
     let clean = 0
+    let heartRestores = 0
+    let maxSnapUp = 0
     for (let seed = 1; seed <= 30; seed++) {
-      const round = openWorld([{ id: 'p1' }], { seed: seed * 131 + 7 })
+      const runners = lastHeart ? [{ id: 'p1' }, { id: 'p2' }] : [{ id: 'p1' }]
+      const round = openWorld(runners, { seed: seed * 131 + 7 })
+      if (lastHeart) round.world.runners[0].hearts = 1
       while (over(round.world) === null) {
-        const inp = smartThumb(round.world, round.world.runners[0], { skill: 1, delaySteps, leadSteps: 12, random: round.random })
-        step(round.world, { p1: inp }, round.random)
+        const me = round.world.runners[0]
+        const prevH = me.hearts
+        const prevY = me.y
+        const inp = smartThumb(round.world, me, { skill: 1, delaySteps, leadSteps: 12, random: round.random })
+        const inputs = { p1: inp }
+        if (lastHeart) {
+          const p2 = round.world.runners[1]
+          p2.hearts = 3
+          p2.invuln = 5
+          inputs.p2 = holdInput
+        }
+        step(round.world, inputs, round.random)
+        if (me.hearts > prevH) heartRestores += 1
+        if (prevY - me.y > maxSnapUp && !me.fromJelly) maxSnapUp = prevY - me.y
       }
       if (round.world.runners[0].tumbles === 0) clean += 1
     }
-    return clean
+    return { clean, heartRestores, maxSnapUp }
   }
-  const quick = cleanAt(0)
-  const slow100 = cleanAt(3)
-  const slow200 = cleanAt(6)
-  const slow300 = cleanAt(9)
-  assert.ok(quick >= 28, `quick phone clean runs ${quick}/30`)
-  assert.ok(slow100 >= quick * 0.9, `100 ms clean runs ${slow100}/${quick}`)
-  assert.ok(slow200 >= quick * 0.85, `200 ms clean runs ${slow200}/${quick}`)
-  assert.ok(slow300 >= quick * 0.8, `300 ms clean runs ${slow300}/${quick} (>= 80% of quick)`)
+  const quick = measureDelay(0)
+  const slow100 = measureDelay(3)
+  const slow200 = measureDelay(6, { lastHeart: true })
+  const slow300 = measureDelay(9, { lastHeart: true })
+  assert.ok(quick.clean >= 28, `quick phone clean runs ${quick.clean}/30`)
+  assert.ok(slow100.clean >= quick.clean * 0.9, `100 ms clean runs ${slow100.clean}/${quick.clean}`)
+  assert.ok(slow200.clean >= quick.clean * 0.85, `200 ms last-heart clean runs ${slow200.clean}/${quick.clean}`)
+  assert.ok(slow300.clean >= quick.clean * 0.8, `300 ms last-heart clean runs ${slow300.clean}/${quick.clean}`)
+  for (const [label, m] of [['0ms', quick], ['100ms', slow100], ['200ms', slow200], ['300ms', slow300]]) {
+    assert.equal(m.heartRestores, 0, `${label}: never restore a lost heart`)
+    assert.ok(m.maxSnapUp <= 15, `${label}: no upward snap (max single-step rise ${m.maxSnapUp.toFixed(1)} px)`)
+  }
 })
 
 test('no forgiveness hole before late-run driftwood (every press 0..200 ms before contact clears)', () => {
@@ -637,6 +657,94 @@ test('solo balance: normal wins about half, slow at least 30%, random tapping ne
   for (const [label, res] of [['rand0.08', randLow], ['rand0.15', randMid], ['rand0.25', randFast]]) {
     assert.ok(res.gameWins < slow.gameWins, `${label} (${res.gameWins}/30) < slow (${slow.gameWins}/30)`)
     assert.ok(res.runRate < slow.runRate, `${label} runRate (${res.runRate.toFixed(2)}) < slow (${slow.runRate.toFixed(2)})`)
+  }
+})
+
+test('even blind beats (1.5-5 Hz brief & held) and Little blind tapping win clearly less than trying', () => {
+  const playBeat = (thumbFn, { little = false, games = 40 } = {}) => {
+    let gameWins = 0
+    for (let g = 1; g <= games; g++) {
+      const r = mulberry32(g * 104729 + 19)
+      const seats = [{ id: 'p1', name: 'Kid', colorSlot: 0, little, connected: true }]
+      let now = 1000
+      let st = start({ seats, options: { runs: 'five', rivals: 'alone', speed: 'normal' }, now }).state
+      st = advance(st, { seats, now: (now += 6000) }).state
+      while (st.step !== 'over') {
+        const w = world(st, { random: r })
+        const slots = createSlots()
+        let btn = 0
+        let tick = 0
+        let outcome = null
+        while (outcome === null) {
+          if (tick % 2 === 0) {
+            const down = Boolean(thumbFn(tick, r))
+            if (down !== (btn % 2 === 1)) btn += 1
+            slots.put('p1', 'one', { n: tick + 1, x: 0, y: 0, button: btn }, now)
+          }
+          now += STEP_MS
+          step(w, slots.read(seats, now), r)
+          tick += 1
+          outcome = over(w)
+        }
+        st = advance(st, { seats, now, outcome }).state
+        st = advance(st, { seats, now: (now += 3000) }).state
+      }
+      if (st.against.won > st.against.lost) gameWins += 1
+    }
+    return gameWins / games
+  }
+  for (const hz of [1.5, 1.875, 2.5, 3.75, 5]) {
+    const period = 15 / hz
+    const brief = playBeat(tick => (tick / 2) % period < 1)
+    const held = playBeat(tick => (tick / 2) % period < Math.max(1, period * 0.45))
+    assert.ok(brief <= 0.2, `blind ${hz} Hz brief wins <= 20% (got ${(brief * 100).toFixed(0)}%)`)
+    assert.ok(held <= 0.2, `blind ${hz} Hz held wins <= 20% (got ${(held * 100).toFixed(0)}%)`)
+  }
+  const littleBlind = playBeat(tick => Math.floor(tick / 2) % 4 === 0, { little: true })
+  assert.ok(littleBlind <= 0.35, `Little blind 3.75 Hz wins <= 35% (got ${(littleBlind * 100).toFixed(0)}%)`)
+})
+
+test('a friend joining at the very end does not turn a 0-5 solo loss into "Fastest feet on the reef!"', async () => {
+  const t = await table({ players: 1, options: { runs: 'five', rivals: 'alone' } })
+  t.skip() // ready -> run 1
+  for (let run = 1; run <= 5; run++) {
+    // Player stands idle (loses every run to computer)
+    playLiveRound(t, () => null)
+    if (run === 5) t.join() // Friend joins during final run count without ever playing!
+    t.skip()
+  }
+  assert.equal(t.view().stage, 'results')
+  assert.match(t.view().moment?.text ?? '', /computer won/i, `expected solo computer loss wording, got "${t.view().moment?.text}"`)
+})
+
+test('a runner who locks or leaves mid-jump falls cleanly to the ground instead of hanging in the air', () => {
+  const round = openWorld([{ id: 'p1' }, { id: 'p2' }], {
+    course: { gaps: [], hazards: [], jellies: [], shells: [] },
+  })
+  round.run(WAIT_STEPS)
+  // Jump high into the air
+  round.run(8, (id, i) => (id === 'p1' ? (i === 0 ? tap(true) : holdInput) : idle))
+  assert.ok(round.world.runners[0].y < GROUND_Y - 50, 'jumped high before locking')
+  // Lock phone mid-jump: gravity must settle them back to GROUND_Y
+  round.run(35, id => (id === 'p1' ? { x: 0, y: 0, held: false, button: false, pressed: false, away: true } : idle))
+  assert.equal(round.world.runners[0].y, GROUND_Y, 'locked runner lands smoothly on the ground')
+  assert.equal(round.world.runners[0].onGround, true)
+})
+
+test('turtle riders spread out horizontally across distinct spots so children can find their own', () => {
+  const round = openWorld(Array.from({ length: 8 }, (_, i) => ({ id: `p${i}` })), {
+    course: { gaps: [], hazards: [], jellies: [], shells: [] },
+  })
+  round.run(WAIT_STEPS)
+  for (const r of round.world.runners) {
+    r.hearts = 0
+    r.y = TURTLE_Y
+  }
+  round.run(45, () => idle)
+  const xs = round.world.runners.map(r => Math.round(r.x)).sort((a, b) => a - b)
+  assert.ok(xs[xs.length - 1] - xs[0] >= 280, `8 turtles spread widely: ${xs.join(', ')}`)
+  for (let i = 1; i < xs.length; i++) {
+    assert.ok(xs[i] - xs[i - 1] >= 36, `turtles don't pile on top of each other: ${xs.join(', ')}`)
   }
 })
 

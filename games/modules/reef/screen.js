@@ -1249,7 +1249,7 @@
         var pts = view.points[player.id] || 0
         card.appendChild(ctx.el('div', 'reef-points', '+' + pts))
         if (view.round > 1) {
-          var wins = view.double && topScore > 0 && player.score === topScore
+          var wins = view.double && !view.against && topScore > 0 && player.score === topScore
           var total = ctx.el('div', wins ? 'reef-total is-top' : 'reef-total', wins ? 'Wins: ' + topScore : player.score + ' in all')
           card.appendChild(total)
         }
@@ -1259,6 +1259,13 @@
       row.appendChild(card)
     }
     cover.appendChild(row)
+    if (view.against) {
+      var soloName = nameOf(0)
+      for (i = 0; i < view.runners.length; i++) {
+        if (!view.runners[i].bot) { soloName = nameOf(i); break }
+      }
+      cover.appendChild(ctx.el('div', 'reef-rounds', soloName + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
+    }
     fitNames(row)
   }
 

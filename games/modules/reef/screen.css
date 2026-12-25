@@ -269,6 +269,14 @@
   white-space: nowrap;
 }
 
+.game-reef .reef-rounds {
+  margin-top: 1.4vh;
+  font-size: 2.3vw;
+  font-weight: 900;
+  color: #ffd13b;
+  letter-spacing: 0.02em;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .game-reef .reef-shout,
   .game-reef .reef-cover {
