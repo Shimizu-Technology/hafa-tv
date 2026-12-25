@@ -22,7 +22,7 @@ test('a hole on real pages: a pull, the putt where the thumb let go, a cancelled
   }
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(`document.body.innerText.includes('Leave')`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const [{ tokenHash }] = server.getRoom().getState().players
   const room = () => server.getRoom().getState()
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
@@ -113,7 +113,7 @@ test('a full pull from every edge, on a small phone and one lying on its side, a
   await phone.send('Page.reload')
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(`document.body.innerText.includes('Leave')`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const room = () => server.getRoom().getState()
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
   go({ type: 'set-up', game: 'golf', key: 'time', value: 'relaxed' })
