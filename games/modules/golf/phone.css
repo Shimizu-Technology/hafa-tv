@@ -84,6 +84,7 @@
 
 @media (orientation: landscape) and (max-height: 500px) {
   .game-golf .golf-pad {
+    flex-basis: 180px;
     min-height: 180px;
   }
 
