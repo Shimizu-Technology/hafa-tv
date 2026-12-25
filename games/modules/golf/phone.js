@@ -223,7 +223,7 @@ function say() {
   const more = !playing() ? '' : result ? 'Tap to wave!' : help && putts === 0 && !finger ? `You get ${help}!` : ''
   if (parts.cheer.textContent !== more) parts.cheer.textContent = more
   const counted = view.step === 'count' && view.points > 0
-  const points = playing() && result ? PLACES[result[1] - 1] ?? '' : counted ? `+${view.points} points${view.first ? ', first in!' : ''}` : ''
+  const points = playing() && result ? PLACES[result[1] - 1] ?? '' : counted ? `+${view.points} points${view.first ? `, first with ${view.strokes}!` : ''}` : ''
   if (parts.points.textContent !== points) parts.points.textContent = points
   root.classList.toggle('is-in', playing() && Boolean(result))
 }
