@@ -2,7 +2,7 @@
   "id": "sumo",
   "title": "Crab Sumo",
   "group": "everyone",
-  "players": { "min": 2, "max": 8 },
+  "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
   "options": [
     {
@@ -16,6 +16,12 @@
       "label": "Island",
       "value": "normal",
       "values": [{ "value": "normal", "label": "Normal" }, { "value": "big", "label": "Big" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
     }
   ],
   "needs": [],
