@@ -1,9 +1,16 @@
 {
   "id": "coconut",
   "title": "Coconut Catch",
+  "goal": "Catch coconuts. Fill the canoe!",
   "group": "little",
+  "order": 10,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "icon.svg", "size": 62, "x": 50, "y": 68, "move": "sway" },
+    { "picture": "coconut", "size": 26, "x": 34, "y": 20, "move": "drop" },
+    { "picture": "coconut", "size": 19, "x": 68, "y": 18, "move": "drop", "later": true }
+  ],
   "options": [
     {
       "key": "waves",
@@ -16,10 +23,18 @@
       "label": "Play",
       "value": "together",
       "values": [{ "value": "together", "label": "Together" }, { "value": "solo", "label": "For yourself" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "when": { "play": "solo" },
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
     }
   ],
   "needs": [],
   "kind": "live",
+  "thumb": "slide",
   "phone": ["phone.js", "phone.css", "screen.js"],
   "tv": ["screen.js", "screen.css", "coconut.svg", "golden.svg", "crab.svg", "gull.svg", "palm.svg", "bow.svg"],
   "server": []

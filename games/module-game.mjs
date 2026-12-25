@@ -1,6 +1,7 @@
 // THE CONTRACT for a new game. A game is one folder, and nothing outside it:
 //
-//   games/modules/<id>/game.json              what it is, its settings and its files (checked in modules.mjs)
+//   games/modules/<id>/game.json              what it is, its goal in one line, its place on the shelf, its
+//                                             settings and its files (checked in modules.mjs)
 //   games/modules/<id>/rules.mjs              the rules, below
 //   games/modules/<id>/phone.js, phone.css    the panel on each phone
 //   games/modules/<id>/screen.js, screen.css  the panel on the TV
@@ -36,7 +37,8 @@
 //              used?: ['q12'] }       ids not to use again this evening, each up to 40 letters. The next
 //                                     game's `start` gets them back as `used`, the oldest first
 //   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
-//   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
+//   moment = { text, ids?, title? }   the one clear ending: why, and who (first place when left out). `title` is for
+//                                     a team: 'Coral team wins!', where it would say who won or tied
 //   standings = [{ id, place, note? }]  only when points don't decide. place: null ranks nobody
 //
 // A game with `"needs": ["photos"]` plays with the family photos an owner chose for the games. Its `start` and
@@ -51,7 +53,7 @@
 // panel gets it with ctx.photo(photoId, photoStep). A phone's view must never have the photoId, nor a name or
 // year that's still to be guessed. How far the round is, `photoStep`, is no secret.
 //
-// A live game (kind "live") also exports world, step, frame, scene and over: games/modules/README.md. When a
+// A live game (kind "live") also exports world, step, frame, scene and over, and may export note: games/modules/README.md. When a
 // round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
 // `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
@@ -85,6 +87,7 @@ import { endGameToResults, newStage } from './stages.mjs'
 export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
 export const MAX_NOTE_LETTERS = 40
+const MAX_TITLE_LETTERS = 24
 export const MAX_USED = 300
 export const USED_MS = 12 * 60 * 60_000
 const MAX_USED_LETTERS = 40
@@ -95,7 +98,7 @@ export const RULE_FUNCTIONS = Object.freeze([
 ])
 
 export const PHOTO_FUNCTIONS = Object.freeze(['checkPhotos', 'photosNeeded', 'photos'])
-export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over'])
+export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over']) // and `note`, if it has one
 
 const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used'])
 const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber', 'photo']
@@ -161,6 +164,8 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   const withPhotos = manifest.needs.includes('photos')
   const { min } = manifest.players
   const hasPoints = manifest.points !== false
+  // What everybody can set for their own thumb, on their own phone: steering, sliding or nothing.
+  const thumb = manifest.kind !== 'live' || manifest.thumb === 'none' ? null : manifest.thumb ?? 'steer'
 
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
@@ -219,14 +224,15 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       standings,
       moment: moment && {
         text: shortText(moment.text),
+        ...(moment.title === undefined ? {} : { title: shortText(moment.title, MAX_TITLE_LETTERS) }),
         ids: moment.ids ?? standings.filter(entry => entry.place === 1).map(entry => entry.id),
       },
     })
   }
 
-  function shortText(text) {
-    if (typeof text !== 'string' || text === '' || [...text].length > MAX_NOTE_LETTERS) {
-      throw new TypeError(`${id}: a moment or note needs 1 to ${MAX_NOTE_LETTERS} letters`)
+  function shortText(text, most = MAX_NOTE_LETTERS) {
+    if (typeof text !== 'string' || text === '' || [...text].length > most) {
+      throw new TypeError(`${id}: a moment, its title or a note needs 1 to ${most} letters`)
     }
     return text
   }
@@ -303,11 +309,14 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   return Object.freeze({
     id,
     title,
+    goal: manifest.goal,
     group: manifest.group,
+    order: manifest.order,
     needs: manifest.needs,
     min,
     options: manifest.options,
     manifest,
+    thumb,
 
     // Null when it can start with these photos, or { short }: what's still needed, or null without any photo.
     // Every screen's list of games asks this. A mistake in here must not take the other games away.
@@ -361,6 +370,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     // A live round runs outside the room (games/live/world.mjs) and comes back here once, with its outcome.
     live: manifest.kind !== 'live' ? null : Object.freeze({
       ...Object.fromEntries(LIVE_FUNCTIONS.map(name => [name, rules[name]])),
+      note: rules.note ?? null,
       world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random }),
     }),
     worldOver: (state, outcome, now, random, events) => apply(state,
@@ -424,6 +434,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         stage: 'playing',
         timeLeftMs: timeLeft(state, now),
         little: Boolean(player.little),
+        ...(thumb ? { thumb } : {}),
         canSkip: player.id === state.hostId && this.canSkip(state, now),
         panel: phonePanel(state, player, now),
       }

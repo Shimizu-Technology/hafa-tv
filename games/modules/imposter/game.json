@@ -1,9 +1,17 @@
 {
   "id": "imposter",
   "title": "Imposter",
+  "goal": "One of you doesn't know the word.",
   "group": "grown",
+  "order": 20,
   "players": { "min": 3, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "icon.svg", "size": 50, "x": 50, "y": 27, "move": "bob" },
+    { "picture": "avatar-01", "size": 28, "x": 18, "y": 77, "move": "still" },
+    { "picture": "avatar-05", "size": 28, "x": 50, "y": 77, "move": "hop", "later": true },
+    { "picture": "avatar-08", "size": 28, "x": 82, "y": 77, "move": "still" }
+  ],
   "options": [
     { "key": "words", "label": "Words", "value": "three", "values": [
       { "value": "two", "label": "2" }, { "value": "three", "label": "3" }, { "value": "five", "label": "5" }

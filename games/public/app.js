@@ -22,6 +22,7 @@
   const OLDER_GAMES = ['match', 'draw'] // Drawn by this file. Every other game brings its own panel.
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
   const SAFE_ICON_RE = /^\/games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.svg$/
+  const SAFE_ART_RE = /^\/art\/[a-z0-9-]+\.svg$/
   const SVG_NS = 'http://www.w3.org/2000/svg'
 
   const GAME_GROUPS = Object.freeze([
@@ -29,27 +30,6 @@
     Object.freeze({ id: 'everyone', label: 'Everyone' }),
     Object.freeze({ id: 'grown', label: 'Teens and adults' }),
   ])
-
-  const CANONICAL_GROUP_ORDER = Object.freeze({
-    little: Object.freeze(['coconut', 'match', 'splash']),
-    everyone: Object.freeze(['canoe', 'sumo', 'draw', 'charades', 'photo']),
-    grown: Object.freeze(['fake', 'imposter', 'likely', 'year']),
-  })
-
-  const GAME_GOALS = Object.freeze({
-    match: 'Match the picture on the TV!',
-    draw: 'Draw it fast. Guess what it is!',
-    splash: 'Paint the most floor!',
-    coconut: 'Catch coconuts. Fill the canoe!',
-    canoe: 'Steer round the reef. Ride the waves!',
-    sumo: 'Bump them off the island!',
-    photo: 'Who is it? Tap when you know!',
-    year: 'What year was this? Closest wins!',
-    fake: 'Make up an answer. Fool everyone!',
-    imposter: "One of you doesn't know the word.",
-    charades: 'Act it out. No talking!',
-    likely: "Who's most likely to\u2026 Tap a name!",
-  })
 
   const PLAYER_COLORS = Object.freeze([
     Object.freeze({ slot: 0, id: 'coral', hex: '#C72646', light: '#FF8096' }),
@@ -127,9 +107,8 @@
     return src
   }
 
-  function gameGoalLine(gameId) {
-    return Object.prototype.hasOwnProperty.call(GAME_GOALS, gameId) ? GAME_GOALS[gameId] : 'Play together on the TV!'
-  }
+  // One of a game's own pictures, or one that all games share.
+  const safePictureSrc = src => safeIconSrc(src) || (typeof src === 'string' && SAFE_ART_RE.test(src) ? src : '')
 
   function whyNotText(game) {
     if (!game || game.ok) return ''
@@ -145,31 +124,12 @@
     return { chosen: { id: game, title, icon, ok, why, short, min: needed }, crown, games, options, little }
   }
 
+  // The server sends the games in the order of the shelf.
   function groupGames(games) {
-    const result = []
-    if (!Array.isArray(games) || games.length === 0) return result
-    for (const grp of GAME_GROUPS) {
-      const order = CANONICAL_GROUP_ORDER[grp.id] || []
-      const inGroup = games.filter(g => {
-        const gGroup = g.group === 'little' || g.group === 'everyone' || g.group === 'grown' ? g.group : 'everyone'
-        return gGroup === grp.id
-      })
-      if (inGroup.length === 0) continue
-      const ordered = []
-      const used = new Set()
-      for (const id of order) {
-        const match = inGroup.find(g => g.id === id && !used.has(g.id))
-        if (match) {
-          ordered.push(match)
-          used.add(match.id)
-        }
-      }
-      for (const g of inGroup) {
-        if (!used.has(g.id)) ordered.push(g)
-      }
-      result.push({ id: grp.id, label: grp.label, games: ordered })
-    }
-    return result
+    if (!Array.isArray(games)) return []
+    return GAME_GROUPS
+      .map(({ id, label }) => ({ id, label, games: games.filter(game => game.group === id) }))
+      .filter(group => group.games.length > 0)
   }
 
   function resultsWinnerLine(view) {
@@ -232,8 +192,12 @@
         title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
       }
     } else if (whoList) {
-      title = rawReason ? (whoList + ': ' + rawReason) : whoList
+      // Someone who played alone knows who that was.
+      title = !rawReason ? whoList : (standings.length === 1 ? rawReason : whoList + ': ' + rawReason)
     }
+    // The game says it better: a team won, and not everybody in it by themselves.
+    const own = view && view.moment && view.moment.title
+    if (typeof own === 'string' && own) return { title: own, reason: youWon ? rawReason : own + ' ' + rawReason, winners, youWon }
 
     // Attribute the winner's line explicitly when another player won so nobody in 4th place reads it as their own.
     // When !allFirst, title already carries "Who: <moment>", so leave reason empty to avoid repeating it.
@@ -718,8 +682,6 @@
     REQUEST_TIMEOUT_MS,
     RECONNECT_DELAYS,
     GAME_GROUPS,
-    CANONICAL_GROUP_ORDER,
-    GAME_GOALS,
     PLAYER_COLORS,
     RESULTS_GUARD_MS,
     playerColorOf,
@@ -728,7 +690,6 @@
     artLabel,
     safeArtSrc,
     safeIconSrc,
-    gameGoalLine,
     whyNotText,
     readSetup,
     groupGames,
@@ -1067,7 +1028,11 @@
 
   // A thumb on its way to a live round (live/phone.js). Whatever the panel left on is off when it goes.
   const buzz = (ms = 15) => { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms) }
+  let phoneStorage = null
+  try { phoneStorage = root.localStorage } catch {} // Some browsers refuse even the question.
+  const feel = root.HafaInput.createFeel(phoneStorage)
   const input = root.HafaInput.createInput({
+    feel,
     now: nowMono,
     buzz,
     aim: () => (state.connectionId && state.view && state.view.panel && !state.terminal
@@ -1450,6 +1415,16 @@
       } catch {}
     })
 
+    // What a live round has for this phone alone. Only to show: the server never hears of it again.
+    es.addEventListener('note', ev => {
+      if (stream !== es) return
+      heard()
+      try {
+        const { r, n } = JSON.parse(ev.data)
+        panelHost.note(r, n)
+      } catch {}
+    })
+
     es.addEventListener('beat', () => {
       if (stream !== es) return
       heard()
@@ -1746,6 +1721,222 @@
     return bar
   }
 
+  // --- Your thumb: how far it goes, for this phone only ---
+
+  let thumbSheet = null // { kind, close }
+  const thumbKind = view => (view && view.status === 'playing' && !state.terminal && view.thumb) || null
+
+  function makeThumbButton(className, label) {
+    const button = el('button', className, label)
+    button.type = 'button'
+    button.setAttribute('aria-haspopup', 'dialog')
+    button.addEventListener('click', () => openThumbSheet(button))
+    return button
+  }
+
+  function openThumbSheet(opener) {
+    const kind = thumbKind(state.view)
+    if (!kind || thumbSheet) return
+    const { FEELS } = root.HafaInput
+    const back = el('div', 'dialog-backdrop thumb-backdrop')
+    const card = el('div', 'dialog-card thumb-card')
+    card.setAttribute('role', 'dialog')
+    card.setAttribute('aria-modal', 'true')
+    card.setAttribute('aria-labelledby', 'thumb-title')
+    const title = el('h2', 'dialog-title', 'Your thumb')
+    title.id = 'thumb-title'
+    const stops = el('div', 'thumb-stops')
+    stops.setAttribute('role', 'radiogroup')
+    stops.setAttribute('aria-label', 'How far your thumb goes')
+    const buttons = FEELS.map(({ name }) => {
+      const button = el('button', 'thumb-stop')
+      button.type = 'button'
+      button.setAttribute('role', 'radio')
+      const dot = el('span', 'thumb-dot')
+      dot.setAttribute('aria-hidden', 'true')
+      button.append(dot, el('span', 'thumb-word', name))
+      return button
+    })
+    stops.append(...buttons)
+    const field = makeTryField(kind)
+    const done = el('button', 'btn btn-primary', 'Done')
+    done.type = 'button'
+    const side = el('div', 'thumb-side')
+    side.append(
+      title,
+      el('p', 'dialog-body thumb-words', kind === 'slide' ? 'Calm: slide farther. Quick: just a little.' : 'Calm: push farther. Quick: just a little.'),
+      stops,
+      done,
+      el('p', 'thumb-note', 'Only on this phone. Same top speed.'),
+    )
+    card.append(field.node, side)
+    back.append(card)
+
+    function show() {
+      buttons.forEach((button, i) => {
+        const on = i === feel.step(kind)
+        button.setAttribute('aria-checked', String(on))
+        button.tabIndex = on ? 0 : -1
+      })
+    }
+    function choose(step) {
+      const next = Math.max(0, Math.min(FEELS.length - 1, step))
+      if (next === feel.step(kind)) return
+      feel.choose(kind, next)
+      buzz(10)
+      show()
+    }
+    // A tap on a stop, or a finger that moves along them.
+    const under = ev => {
+      const box = stops.getBoundingClientRect()
+      choose(Math.floor((ev.clientX - box.left) / box.width * FEELS.length))
+    }
+    // The pointer events do it all. Without this, Chrome takes the finger for a swipe and may lose the next tap on Done.
+    stops.addEventListener('touchstart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
+    let holder = null
+    stops.addEventListener('pointerdown', ev => {
+      holder = ev.pointerId
+      try { stops.setPointerCapture(ev.pointerId) } catch {}
+      under(ev)
+    })
+    stops.addEventListener('pointermove', ev => { if (ev.pointerId === holder) under(ev) })
+    for (const type of ['pointerup', 'pointercancel']) stops.addEventListener(type, () => { holder = null })
+    buttons.forEach((button, i) => button.addEventListener('click', ev => { if (ev.detail === 0) choose(i) })) // VoiceOver
+    stops.addEventListener('keydown', ev => {
+      const way = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[ev.key]
+      if (!way) return
+      ev.preventDefault()
+      choose(feel.step(kind) + way)
+      buttons[feel.step(kind)].focus()
+    })
+
+    function close() {
+      if (!thumbSheet) return
+      thumbSheet = null
+      field.stop()
+      back.remove()
+      document.removeEventListener('keydown', onKey)
+      syncThumbWord()
+      if (opener.isConnected) opener.focus({ preventScroll: true })
+    }
+    const onKey = ev => {
+      if (ev.key === 'Escape') close()
+      if (ev.key !== 'Tab') return
+      const stopsAndDone = [buttons[feel.step(kind)], done]
+      ev.preventDefault()
+      stopsAndDone[document.activeElement === done ? 0 : 1].focus()
+    }
+    document.addEventListener('keydown', onKey)
+    done.addEventListener('click', close)
+    back.addEventListener('click', ev => { if (ev.target === back) close() })
+    thumbSheet = { kind, close }
+    show()
+    appEl.appendChild(back)
+    field.start()
+    done.focus({ preventScroll: true })
+  }
+
+  // A small field with your own animal on it, and a star to fetch. It moves as the games do: the numbers are from
+  // Crab Sumo (steering) and Coconut Catch (sliding), with the crab as large as it's here.
+  function makeTryField(kind) {
+    const SMALLER = 0.6
+    const WALK = 4.8 * SMALLER
+    const REACHED = 30
+    const node = el('div', 'thumb-field')
+    node.setAttribute('role', 'application')
+    node.setAttribute('aria-label', 'A field to try your thumb on')
+    const hint = el('p', 'thumb-hint', kind === 'slide' ? 'Slide here. Get the star!' : 'Push here. Get the star!')
+    const star = makeArtImg('star', '')
+    star.className = 'thumb-star'
+    const me = makeArtImg(state.view.you.avatar, '')
+    me.className = 'thumb-me'
+    node.append(hint, star, me)
+    let thumb = null
+    let size = null
+    let at = null
+    let goal = null
+    let loop = null
+    let last = 0
+    let stopPad = null
+
+    const place = (img, { x, y }) => { img.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)` }
+    const line = () => (kind === 'slide' ? size.height * 0.36 : size.height / 2)
+    function nextStar() {
+      const [from, far] = [34, Math.min(120, size.width * 0.3)]
+      do {
+        goal = {
+          x: from + Math.random() * (size.width - 2 * from),
+          y: kind === 'slide' ? line() : from + Math.random() * (size.height - 2 * from),
+        }
+      } while (Math.hypot(goal.x - at.x, goal.y - at.y) < far)
+      place(star, goal)
+    }
+    function measure() {
+      const box = node.getBoundingClientRect()
+      size = { width: box.width, height: box.height }
+      at = { x: box.width / 2, y: line(), dx: 0, dy: 0 }
+      place(me, at)
+      nextStar()
+    }
+    function step(now) {
+      loop = requestAnimationFrame(step)
+      const steps = Math.min(3, (now - last) / (1000 / 30))
+      last = now
+      let [wishX, wishY, grip] = [0, 0, 0.24]
+      if (thumb && kind === 'slide') {
+        const reach = size.width / 2 - 26
+        const to = size.width / 2 + reach * Math.max(-1, Math.min(1, thumb.x / 0.8))
+        wishX = Math.max(-16, Math.min(16, (to - at.x) * 0.4))
+        grip = 0.6
+      } else if (thumb) {
+        const push = Math.hypot(thumb.x, thumb.y)
+        const speed = push === 0 ? 0 : WALK * Math.min(1, push / 0.7) / push
+        wishX = thumb.x * speed
+        wishY = thumb.y * speed
+      } else if (kind === 'slide') grip = 0.6
+      const hold = 1 - Math.pow(1 - grip, steps)
+      at.dx += (wishX - at.dx) * hold
+      at.dy += (wishY - at.dy) * hold
+      at.x = Math.max(24, Math.min(size.width - 24, at.x + at.dx * steps))
+      at.y = Math.max(24, Math.min(size.height - 24, at.y + at.dy * steps))
+      place(me, at)
+      if (Math.hypot(goal.x - at.x, goal.y - at.y) < REACHED) {
+        buzz(12)
+        nextStar()
+      }
+    }
+    const onSize = () => measure()
+    return {
+      node,
+      start() {
+        measure()
+        stopPad = root.HafaInput.createPad(node, {
+          steer(x, y) {
+            thumb = { x, y }
+            hint.classList.add('is-gone')
+          },
+          lift() { thumb = null },
+          press() {},
+          release() { thumb = null },
+        }, { slide: kind === 'slide', look: kind !== 'slide', feel })
+        window.addEventListener('resize', onSize)
+        last = performance.now()
+        loop = requestAnimationFrame(step)
+      },
+      stop() {
+        cancelAnimationFrame(loop)
+        window.removeEventListener('resize', onSize)
+        stopPad()
+      },
+    }
+  }
+
+  function syncThumbWord() {
+    if (!mountedHowTo || !mountedHowTo.thumbBtn) return
+    const kind = thumbKind(state.view)
+    if (kind) mountedHowTo.thumbBtn.textContent = 'Your thumb: ' + feel.of(kind).name
+  }
+
   function buildTimerBar() {
     const track = el('div', 'timer-track')
     track.setAttribute('aria-hidden', 'true')
@@ -1915,11 +2106,11 @@
     return wrap
   }
 
-  function makeHowToDrawing(gameId, iconUrl) {
+  // The moving drawing: the pictures the server names, or for the two older games one drawn here.
+  function makeHowToDrawing(gameId, pictures) {
     const stage = el('div', 'howto-stage howto-svg')
     stage.setAttribute('aria-hidden', 'true')
     stage.setAttribute('data-howto-game', gameId || '')
-
     const spriteImg = (src, cls) => {
       const img = document.createElement('img')
       img.className = cls
@@ -1929,74 +2120,37 @@
       return img
     }
 
-    const mainIconNode = cls => {
-      let src = typeof iconUrl === 'string' && iconUrl ? safeIconSrc(iconUrl) : ''
-      if (!src && gameId && gameId !== 'match' && gameId !== 'draw' && SAFE_KEY_RE.test(gameId)) {
-        src = '/games/' + gameId + '/icon.svg'
-      }
-      if (!src) return makeFallbackGameSvg(gameId, cls)
-      const wrap = el('div', 'howto-main-icon-host')
-      const img = spriteImg(src, cls)
-      img.onerror = () => {
-        if (img.parentNode === wrap) wrap.replaceChild(makeFallbackGameSvg(gameId, cls), img)
-      }
-      wrap.appendChild(img)
-      return wrap
-    }
-
     if (gameId === 'match') {
-      const pair = el('div', 'howto-scene howto-scene-match')
-      const c1 = el('div', 'howto-match-card howto-anim-bob')
+      const pair = el('div', 'howto-scene')
+      const c1 = el('div', 'howto-match-card howto-move-bob')
       c1.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
-      const c2 = el('div', 'howto-match-card is-accent howto-anim-bob-delay')
+      const c2 = el('div', 'howto-match-card is-accent howto-move-bob is-later')
       c2.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
       c2.appendChild(el('span', 'howto-badge-check', '\u2713'))
       pair.append(c1, c2)
       stage.appendChild(pair)
     } else if (gameId === 'draw') {
-      const dScene = el('div', 'howto-scene howto-scene-draw')
+      const dScene = el('div', 'howto-scene')
       const pad = el('div', 'howto-draw-pad')
-      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-anim-bob'))
-      const chip = el('div', 'howto-prompt-chip howto-anim-bob-delay')
+      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-move-bob'))
+      const chip = el('div', 'howto-prompt-chip howto-move-bob is-later')
       chip.appendChild(spriteImg('/art/crab.svg', 'howto-sprite-sm'))
       dScene.append(pad, chip)
       stage.appendChild(dScene)
-    } else if (gameId === 'coconut') {
-      const coScene = el('div', 'howto-scene howto-scene-coconut')
-      const dropRow = el('div', 'howto-drop-row howto-anim-drop')
-      dropRow.append(spriteImg('/art/coconut.svg', 'howto-sprite-md'), spriteImg('/art/coconut.svg', 'howto-sprite-sm'))
-      const catchWrap = el('div', 'howto-anim-slide')
-      catchWrap.appendChild(mainIconNode('howto-hero-icon'))
-      coScene.append(dropRow, catchWrap)
-      stage.appendChild(coScene)
-    } else if (gameId === 'splash') {
-      const spScene = el('div', 'howto-scene howto-scene-splash')
-      spScene.append(
-        el('span', 'howto-splash-dot is-a howto-anim-pop'),
-        el('span', 'howto-splash-dot is-b howto-anim-pop-delay'),
-        el('span', 'howto-splash-dot is-c howto-anim-pop'),
-      )
-      const spIcon = el('div', 'howto-anim-glide')
-      spIcon.appendChild(mainIconNode('howto-hero-icon'))
-      spScene.appendChild(spIcon)
-      stage.appendChild(spScene)
-    } else if (gameId === 'imposter' || gameId === 'likely') {
-      const grScene = el('div', 'howto-scene howto-scene-group')
-      grScene.appendChild(mainIconNode('howto-hero-icon-sm howto-anim-bob'))
-      const row = el('div', 'howto-avatar-trio')
-      row.append(
-        spriteImg('/art/avatar-01.svg', 'howto-sprite-md'),
-        spriteImg('/art/avatar-05.svg', 'howto-sprite-md howto-anim-bob-delay'),
-        spriteImg('/art/avatar-08.svg', 'howto-sprite-md'),
-      )
-      grScene.appendChild(row)
-      stage.appendChild(grScene)
     } else {
-      const defScene = el('div', 'howto-scene')
-      const defIcon = el('div', 'howto-anim-bob')
-      defIcon.appendChild(mainIconNode('howto-hero-icon'))
-      defScene.appendChild(defIcon)
-      stage.appendChild(defScene)
+      const scene = el('div', 'howto-pictures')
+      for (const { src, size, x, y, move, later } of pictures || []) {
+        if (!safePictureSrc(src)) continue
+        const place = el('div', 'howto-picture')
+        place.style.width = place.style.height = size + '%'
+        place.style.left = (x - size / 2) + '%'
+        place.style.top = (y - size / 2) + '%'
+        const img = spriteImg(src, 'howto-move-' + move + (later ? ' is-later' : ''))
+        img.addEventListener('error', () => place.remove())
+        place.appendChild(img)
+        scene.appendChild(place)
+      }
+      stage.appendChild(scene)
     }
     return stage
   }
@@ -2262,6 +2416,7 @@
     if (wall.lastGamesSig !== gamesSig) {
       wall.lastGamesSig = gamesSig
       clearNode(wall.wallGroups)
+      wall.wallGroups.className = 'phone-wall-groups' + (setup.games.length > 12 ? ' is-many' : '')
       wall.tileNodes = {}
       for (const grp of groups) {
         const sec = el('section', 'phone-wall-group')
@@ -2712,9 +2867,7 @@
       shell.appendChild(buildTimerBar())
       const card = el('section', 'center-card howto-phone-card')
       const artWrap = el('div', 'howto-phone-art')
-      const iconUrl = view.icon || (view.setup && view.setup.icon) ||
-        (view.setup && Array.isArray(view.setup.games) && (view.setup.games.find(g => g.id === view.game) || {}).icon) || ''
-      artWrap.appendChild(makeHowToDrawing(view.game, iconUrl))
+      artWrap.appendChild(makeHowToDrawing(view.game, view.pictures))
       const okBtn = el('button', 'btn btn-primary howto-ok-btn')
       okBtn.type = 'button'
       okBtn.addEventListener('click', () => requestHowToContinue(mountedHowTo.stage))
@@ -2723,13 +2876,16 @@
         el('span', 'howto-phone-eyebrow', 'How to play'),
         artWrap,
         el('h1', 'screen-title', view.title),
-        el('p', 'howto-phone-goal', gameGoalLine(view.game)),
+        el('p', 'howto-phone-goal', view.goal),
         okBtn,
         statusEl,
       )
+      const thumbBtn = view.thumb ? makeThumbButton('chip-btn thumb-open', '') : null
+      if (thumbBtn) card.appendChild(thumbBtn)
       shell.appendChild(card)
       rootEl.appendChild(shell)
-      mountedHowTo = { gameId: view.game, timerFill: activeTimerFill, okBtn, statusEl }
+      mountedHowTo = { gameId: view.game, timerFill: activeTimerFill, okBtn, statusEl, thumbBtn }
+      syncThumbWord()
     }
     activeTimerFill = mountedHowTo.timerFill
     syncHowTo()
@@ -3134,7 +3290,14 @@
         const more = state.view && state.view.you.score === null ? 'It won\'t count for anyone.' : 'No points will be given for it.'
         openConfirm('Skip this round?', more, 'Skip', stage => sendDo({ type: 'skip', stage }))
       })
-      head.appendChild(skipBtn)
+      const buttons = el('div', 'play-head-buttons')
+      buttons.appendChild(skipBtn)
+      if (view.thumb) {
+        const more = makeThumbButton('chip-btn thumb-more', '\u2026')
+        more.setAttribute('aria-label', 'Your thumb')
+        buttons.appendChild(more)
+      }
+      head.appendChild(buttons)
       shell.appendChild(head)
       const track = buildTimerBar()
       shell.appendChild(track)
@@ -3295,7 +3458,7 @@
       ui.winnerTitle.hidden = false
       ui.winnerReason.textContent = ''
       ui.winnerReason.hidden = true
-      for (const w of win.winners.slice(0, 3)) {
+      for (const w of win.winners.slice(0, 4)) {
         const img = makeArtImg(w.avatar, avatarLabel(w.avatar))
         img.className = 'results-callout-avatar'
         ui.winnerCalloutAvatars.appendChild(img)
@@ -3303,7 +3466,7 @@
       ui.winnerCalloutText.textContent = win.reason
       ui.winnerCallout.hidden = false
     } else {
-      for (const w of win.winners.slice(0, 3)) {
+      for (const w of win.winners.slice(0, 4)) {
         const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
         const wColor = playerColorOf(w)
         wrap.setAttribute('data-color-slot', String(wColor.slot))
@@ -3513,6 +3676,7 @@
     appEl.setAttribute('data-screen', screen)
     document.body.classList.toggle('playing-locked', isLockedPlayScreen(screen))
 
+    if (thumbSheet && thumbSheet.kind !== thumbKind(state.view)) thumbSheet.close()
     if (screen !== 'avatar-pick') {
       mountedAvatarPick = null
     }

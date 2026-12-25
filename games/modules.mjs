@@ -8,20 +8,22 @@
 // The folder belongs to root once installed and the games in it are reviewed. These checks are there to
 // keep a game simple and to catch a broken one before anybody plays it, not to cage it.
 
-import { lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
-import { validateSvg } from './content.mjs'
+import { DEFAULT_ART_DIR, validateSvg } from './content.mjs'
 import { LIVE_FUNCTIONS, PHOTO_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
+import { GROUPS, HOW_TO_MOVES } from './shelf.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 export const MODULES_DIR = join(MODULE_DIR, 'modules')
 // Samples are for tests and for reading. The real server never looks there.
 export const SAMPLES_DIR = fileURLToPath(new URL('./samples', import.meta.url))
 export const RESERVED_IDS = Object.freeze(['match', 'draw', 'lobby', 'results'])
-export const GROUPS = Object.freeze(['little', 'everyone', 'grown'])
 export const NEEDS = Object.freeze(['photos', 'words'])
+export const MAX_HOW_TO_PICTURES = 8
+export const MAX_GOAL_LETTERS = 40
 export const MAX_FILE_BYTES = 128 * 1024
 export const MAX_MODULE_BYTES = 512 * 1024
 
@@ -29,7 +31,9 @@ const ID_RE = /^[a-z][a-z0-9-]{1,19}$/
 const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
 const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z]+$/
 const TEXT_RE = /^[^\p{C}<>&]+$/u
-const MANIFEST_KEYS = ['id', 'title', 'group', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
+const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const MANIFEST_KEYS = ['id', 'title', 'goal', 'group', 'order', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
+const THUMBS = ['steer', 'slide', 'none'] // What the pad of a live game is for.
 const TYPES = {
   js: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
@@ -53,21 +57,30 @@ const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}, and points if it has none`)
+  const { points = true, howTo, thumb, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, points if it has none, and thumb`)
   check(typeof points === 'boolean', 'points must be true or false')
-  const { id, title, group, players, icon, options, needs, kind } = manifest
+  const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
   check(typeof id === 'string' && ID_RE.test(id) && id === folder, 'id must be the folder name, in small letters')
   check(isText(title, 24), 'title must be 1 to 24 letters')
+  check(isText(goal, MAX_GOAL_LETTERS), `goal must be 1 to ${MAX_GOAL_LETTERS} letters`)
+  check(Number.isInteger(order) && order >= 1 && order <= 999, 'order must be a whole number, 1 to 999')
   check(GROUPS.includes(group), `group must be one of ${GROUPS.join(', ')}`)
   check(hasKeys(players, ['min', 'max']) && Number.isInteger(players.min) && players.min >= 1 && players.min <= 8 && players.max === 8,
     'players must be { min: 1 to 8, max: 8 }, because every seat plays')
   check(Array.isArray(needs) && needs.every(need => NEEDS.includes(need)), `needs may only name ${NEEDS.join(', ')}`)
   check(kind === 'turns' || kind === 'live', 'kind must be turns or live')
+  check(thumb === undefined || (kind === 'live' && THUMBS.includes(thumb)), `thumb is for a live game, and one of ${THUMBS.join(', ')}`)
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
-  for (const row of options) {
+  for (const [i, all] of options.entries()) {
+    const { when, ...row } = isObject(all) ? all : {}
+    if (when !== undefined) {
+      const [[key, value] = []] = isObject(when) && Object.keys(when).length === 1 ? Object.entries(when) : []
+      check(options.slice(0, i).some(other => other.key === key && other.values.some(item => item.value === value)),
+        'when must name one row above it and one of its values, such as { "play": "solo" }')
+    }
     check(hasKeys(row, ['key', 'label', 'value', 'values']) && KEY_RE.test(row.key) && isText(row.label, 20) &&
       Array.isArray(row.values) && row.values.length >= 2 && row.values.length <= 4 &&
       row.values.every(item => hasKeys(item, ['value', 'label']) && KEY_RE.test(item.value) && isText(item.label, 20)) &&
@@ -86,6 +99,24 @@ export function validateManifest(manifest, folder) {
   check(manifest.phone.includes('phone.js') && manifest.phone.includes('phone.css'), 'phone must list phone.js and phone.css')
   check(manifest.tv.includes('screen.js') && manifest.tv.includes('screen.css'), 'tv must list screen.js and screen.css')
   check(!manifest.server.includes('rules.mjs') && !manifest.server.includes('game.json'), 'game.json and rules.mjs are never listed')
+  if (howTo !== undefined) checkHowTo(howTo, manifest, check)
+}
+
+function checkHowTo(howTo, { icon, phone, tv }, check) {
+  const isShare = (value, least) => Number.isInteger(value) && value >= least && value <= 100
+  check(Array.isArray(howTo) && howTo.length >= 1 && howTo.length <= MAX_HOW_TO_PICTURES,
+    `howTo must be 1 to ${MAX_HOW_TO_PICTURES} pictures`)
+  for (const item of howTo) {
+    const { later = false, ...rest } = isObject(item) ? item : {}
+    check(hasKeys(rest, ['picture', 'size', 'x', 'y', 'move']) && typeof later === 'boolean',
+      'a howTo picture must have exactly: picture, size, x, y and move, and later if it starts later')
+    const { picture, size, x, y, move } = item
+    check(isShare(size, 5) && isShare(x, 0) && isShare(y, 0), 'size, x and y of a howTo picture are whole percents')
+    check(HOW_TO_MOVES.includes(move), `move must be one of ${HOW_TO_MOVES.join(', ')}`)
+    const own = picture === icon || (phone.includes(picture) && tv.includes(picture) && ending(picture) === 'svg')
+    const shared = typeof picture === 'string' && SHARED_ART_RE.test(picture) && existsSync(join(DEFAULT_ART_DIR, `${picture}.svg`))
+    check(own || shared, `howTo picture "${picture}" must be the icon, an svg listed in phone and tv, or a name from games/art`)
+  }
 }
 
 // Every file in the folder, at most one folder deep. Never through a link.
@@ -147,6 +178,7 @@ export async function loadModule(dir, folder) {
     ...(manifest.needs.includes('photos') ? PHOTO_FUNCTIONS : []),
   ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
+  must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
   try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
 
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>

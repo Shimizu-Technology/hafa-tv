@@ -7,9 +7,11 @@ import { startFixtureServer } from '../fixture-server.mjs'
 import { SAMPLES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
 import { until } from './tv-server.mjs'
+import { createSlots } from './world.mjs'
 import './phone.js'
 
-const { createThumb } = globalThis.HafaInput
+const { FEELS, NORMAL, createFeel, createPad, createThumb, farFor, pushOf } = globalThis.HafaInput
+const QUICK = 4
 
 function hand({ answer = 10 } = {}) {
   let time = 0
@@ -227,7 +229,7 @@ test('a button held over a new round or a reconnect, and then a lock: the next p
 // Just enough of a page for the pad, without a browser.
 function fakePage(t) {
   const node = () => Object.assign(new EventTarget(), {
-    classes: new Set(), style: {}, append() {}, remove() {}, setAttribute() {}, setPointerCapture() {}, contains: () => false,
+    classes: new Set(), style: { setProperty() {} }, append() {}, remove() {}, setAttribute() {}, setPointerCapture() {}, contains: () => false,
     classList: { add() {}, remove(name) { this.toggle(name, false) }, toggle(name, on) { this.on = { ...this.on, [name]: on } }, on: {} },
     getBoundingClientRect() { return { left: 0, top: 0, width: this.width ?? 300, height: 300 } },
   })
@@ -280,6 +282,85 @@ test('a slide pad that has no size yet sends nothing wrong', async t => {
   assert.ok(steered.every(({ x }) => x === null || Number.isInteger(x)), JSON.stringify(steered))
 })
 
+test('every step is as fast as the others at the end of its way, a calmer one goes farther, and Quick is what it was', () => {
+  for (const [i, feel] of FEELS.entries()) {
+    assert.equal(pushOf(feel.still - 0.1, feel), 0)
+    assert.ok(Math.abs(pushOf(feel.full, feel) - 0.7) < 1e-9 && pushOf(feel.most, feel) === 1 && pushOf(500, feel) === 1)
+    for (let far = 1; far <= 120; far++) {
+      assert.ok(pushOf(far, feel) >= pushOf(far - 1, feel))
+      if (i > 0 && far >= 8) assert.ok(pushOf(far, feel) >= pushOf(far, FEELS[i - 1]), `${feel.name} at ${far}`)
+    }
+    for (const push of [0.2, 0.7, 0.85, 1]) assert.ok(Math.abs(pushOf(farFor(push, feel), feel) - push) < 1e-9)
+    assert.ok(0.8 / feel.wide <= 0.92, `${feel.name}: the whole beach of Coconut Catch, without the edge of the phone`)
+  }
+  for (let far = 8; far <= 60; far++) assert.ok(Math.abs(pushOf(far, FEELS[QUICK]) - far / 60) < 1e-9)
+  assert.equal(FEELS[NORMAL].name, 'Normal')
+})
+
+test('a phone keeps one step for steering and one for sliding, and storage that is missing or broken is Normal', () => {
+  const kept = new Map()
+  const storage = { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) }
+  createFeel(storage).choose('steer', 0)
+  assert.deepEqual([createFeel(storage).of('steer').name, createFeel(storage).of('slide').name], ['Calm', 'Normal'])
+  createFeel(storage).choose('steer', 9)
+  assert.equal(createFeel(storage).of('steer').name, 'Calm')
+  for (const wrong of ['', '3', 'calm', 'null', '{"a":1}']) {
+    assert.equal(createFeel({ getItem: () => wrong }).of('steer').name, 'Normal')
+  }
+  const refuses = () => { throw new Error('no') }
+  for (const broken of [null, undefined, {}, { getItem: refuses, setItem: refuses }]) {
+    const feel = createFeel(broken)
+    assert.deepEqual([feel.step('steer'), feel.step('slide')], [NORMAL, NORMAL])
+    feel.choose('steer', 1)
+    assert.equal(feel.of('steer').name, 'Gentle')
+  }
+})
+
+test('full speed is there in every step: anywhere on a small phone, on its side, near an edge, and the same on both sides', t => {
+  const { node, fire } = fakePage(t)
+  for (const [width, height] of [[320, 568], [568, 320]]) {
+    Object.assign(window, { innerWidth: width, innerHeight: height })
+    for (let step = 0; step < FEELS.length; step++) {
+      const feel = createFeel()
+      feel.choose('steer', step)
+      let at = null
+      const surface = node()
+      const stop = createPad(surface, { steer: (x, y) => { at = [x, y] }, lift() {}, press() {}, release() {} }, { feel })
+      const push = (from, to) => {
+        fire(surface, 'pointerdown', { clientX: from[0], clientY: from[1] })
+        for (let part = 1; part <= 4; part++) {
+          fire(surface, 'pointermove', { clientX: from[0] + (to[0] - from[0]) * part / 4, clientY: from[1] + (to[1] - from[1]) * part / 4 })
+        }
+        fire(surface, 'pointerup')
+        return at
+      }
+      for (const near of [30, 60, 100]) { // This far from an edge, and then 12 points short of it.
+        const right = push([width - near, height / 2], [width - 12, height / 2])
+        const left = push([near, height / 2], [12, height / 2])
+        const below = push([width / 2, height - near], [width / 2, height - 12])
+        assert.ok(right[0] >= 0.7 && below[1] >= 0.7, `${FEELS[step].name}, ${near} from the edge: ${right} ${below}`)
+        assert.ok(Math.abs(right[0] + left[0]) < 1e-9)
+      }
+      stop()
+    }
+  }
+})
+
+test('a step chosen with the thumb down counts from its next move', t => {
+  const { node, fire } = fakePage(t)
+  const feel = createFeel()
+  let at = null
+  const surface = node()
+  const stop = createPad(surface, { steer: x => { at = x }, lift() {}, press() {}, release() {} }, { feel })
+  t.after(stop)
+  fire(surface, 'pointerdown')
+  fire(surface, 'pointermove', { clientX: 140 })
+  const normal = at
+  feel.choose('steer', QUICK)
+  fire(surface, 'pointermove', { clientX: 140 })
+  assert.ok(normal < 0.4 && Math.abs(at - 40 / 60) < 1e-9, `${normal} ${at}`)
+})
+
 test('the pad in a real page: a clear centre, a second finger, a turned phone, a lost touch end, a call', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
@@ -296,7 +377,10 @@ test('the pad in a real page: a clear centre, a second finger, a turned phone, a
     const aim = () => ({ connection: 'a', round: 1 })
     const post = async body => { sent.push(body); return { ok: true, status: 200 } }
     let buzzes = 0
-    const input = HafaInput.createInput({ now: () => performance.now(), aim, post, buzz: () => { buzzes += 1 } })
+    const feel = HafaInput.createFeel()
+    feel.choose('steer', 4) // Quick: the numbers below are its.
+    feel.choose('slide', 4)
+    const input = HafaInput.createInput({ now: () => performance.now(), aim, post, feel, buzz: () => { buzzes += 1 } })
     input.pad(pad, { button: b })
     const fire = (to, type, id, x, y, more) => to.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: y, bubbles: true, cancelable: true, ...more }))
     const last = async () => { await frame(); await frame(); const { x, y, button } = sent.at(-1); return [x, y, button] }
@@ -387,7 +471,7 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   server.hub.input = (...args) => { const reply = input(...args); heard.push({ ...args[2], ok: reply.ok }); return reply }
   const touch = (type, ...at) => page.send('Input.dispatchTouchEvent', { type, touchPoints: at })
   await touch('touchStart', { x: 195, y: 500 })
-  await touch('touchMove', { x: 255, y: 500 })
+  await touch('touchMove', { x: 270, y: 500 })
   await until(() => heard.some(({ ok, x }) => ok && x === 100), 'the thumb')
   assert.equal(await page.run('scrollY'), 0)
 
@@ -404,7 +488,7 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   assert.ok((await page.run('hung')).every(ms => ms > 380))
 
   await page.run('back()')
-  await touch('touchMove', { x: 135, y: 500 })
+  await touch('touchMove', { x: 120, y: 500 })
   await until(() => heard.at(-1).ok && heard.at(-1).x === -100, 'the thumb again')
 
   assert.deepEqual(await page.run(`(() => {
@@ -425,4 +509,177 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   const { length } = heard
   await delay(700)
   assert.equal(heard.length, length, 'nothing more after the panel went')
+})
+
+test('the real phone page, with real touches: every finger on the button is a press, and the steering thumb has nothing to do with it', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await page.until(`document.querySelector('.avatar-tile')`)
+  await page.run(`document.querySelector('.avatar-tile').click()`)
+  await page.until(`document.body.innerText.includes('Leave')`)
+  const { players: [{ tokenHash }], stageNumber } = server.getRoom().getState()
+  assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: stageNumber }).ok)
+  await page.until(`document.querySelector('.dots-pad')`)
+  await until(() => server.getRoom().getState().game.state.step === 'play', 'the round')
+
+  // What a game would see, from what really arrives: a world's steps go on beside it.
+  const slots = createSlots()
+  let [n, steps] = [0, []]
+  const { input } = server.hub
+  server.hub.input = (...args) => { slots.put('me', 'a', { ...args[2], n: ++n }, performance.now()); return input(...args) }
+  const world = setInterval(() => steps.push(slots.read([{ id: 'me', away: false }], performance.now()).me), 1000 / 30)
+  t.after(() => clearInterval(world))
+  const count = () => steps.filter(({ pressed }) => pressed).length
+  const start = async () => { await delay(250); steps = [] }
+
+  const on = await page.run(`(() => { const { left, top, width, height } = document.querySelector('.dots-splash').getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2, wide: width / 4 } })()`)
+  const [left, right] = [{ id: 1, x: on.x - on.wide, y: on.y }, { id: 2, x: on.x + on.wide, y: on.y }]
+  const steering = { id: 3, x: 195, y: 400 }
+  const touch = (type, ...touchPoints) => page.send('Input.dispatchTouchEvent', { type, touchPoints })
+  const isDown = () => page.run(`document.querySelector('.dots-splash').classList.contains('is-down')`)
+
+  // Two thumbs in turn. The next one is down 40 ms before the last one leaves.
+  await start()
+  for (let i = 0; i < 12; i++) {
+    const [now, last] = i % 2 ? [right, left] : [left, right]
+    await touch('touchStart', ...(i === 0 ? [now] : [last, now]))
+    await delay(40)
+    if (i > 0) await touch('touchEnd', last) // The one that leaves.
+    await delay(80)
+  }
+  await touch('touchEnd')
+  await delay(300)
+  assert.equal(count(), 12, 'two thumbs in turn')
+  assert.deepEqual([steps.at(-1).button, await isDown()], [false, false])
+
+  // One finger rests on it, and another one taps.
+  await start()
+  await touch('touchStart', left)
+  for (let i = 0; i < 6; i++) {
+    await delay(70)
+    await touch('touchStart', left, right)
+    await delay(50)
+    await touch('touchEnd', right)
+  }
+  await delay(150)
+  assert.equal(count(), 7, 'a resting finger and six taps')
+  assert.deepEqual([steps.at(-1).button, await isDown()], [true, true], 'the resting one still holds it')
+  await touch('touchEnd')
+  await delay(150)
+  assert.deepEqual([steps.at(-1).button, await isDown()], [false, false])
+
+  // The steering thumb and the button: either may come and go while the other one stays.
+  await start()
+  await touch('touchStart', steering)
+  await touch('touchMove', { ...steering, x: 285 })
+  await touch('touchStart', { ...steering, x: 285 }, left)
+  await delay(150)
+  assert.deepEqual([steps.at(-1).x, steps.at(-1).button], [1, true])
+  await touch('touchEnd', left)
+  await delay(150)
+  assert.deepEqual([steps.at(-1).x, steps.at(-1).button], [1, false])
+  await touch('touchStart', { ...steering, x: 285 }, right)
+  await touch('touchEnd', { ...steering, x: 285 })
+  await delay(150)
+  assert.deepEqual([steps.at(-1).held, steps.at(-1).button], [false, true])
+  assert.equal(count(), 2)
+
+  // The phone is turned with a finger on the button: it holds on until that finger leaves, and that's no new press.
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true })
+  await delay(300)
+  const heldWhenTurned = steps.at(-1).button
+  await touch('touchEnd')
+  await delay(200)
+  assert.deepEqual([heldWhenTurned, steps.at(-1).button, count()], [true, false, 2])
+})
+
+test('the real phone page: everybody sets their own thumb before a live game and during it, and the server never hears of it', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null, howToMs: 600_000 })
+  t.after(() => server.close())
+  const page = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await page.until(`document.querySelector('.avatar-tile')`)
+  await page.run(`document.querySelector('.avatar-tile').click()`)
+  await page.until(`document.body.innerText.includes('Leave')`)
+  assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'choose', game: 'dots' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'operator-start', game: 'dots', stage: server.getRoom().getState().stageNumber }).ok)
+  await page.until(`document.querySelector('.thumb-open')`)
+  await page.run(`(() => {
+    const real = fetch
+    window.sent = []
+    window.fetch = (url, options) => { sent.push(url + ' ' + (options?.body ?? '')); return real(url, options) }
+  })()`)
+
+  const touch = (type, ...at) => page.send('Input.dispatchTouchEvent', { type, touchPoints: at })
+  const middle = selector => page.run(`(() => {
+    const box = document.querySelector('${selector}').getBoundingClientRect()
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2, inside: box.top >= 0 && box.bottom <= innerHeight, high: box.height }
+  })()`)
+  const tap = async selector => {
+    const { x, y, inside, high } = await middle(selector)
+    assert.ok(inside && high >= 48, `${selector} is on the screen and big enough`)
+    await touch('touchStart', { x, y })
+    await touch('touchEnd')
+  }
+  const word = () => page.run(`document.querySelector('.thumb-stop[aria-checked="true"]').textContent`)
+
+  await tap('.thumb-open')
+  await page.until(`document.querySelector('.thumb-field')`)
+  assert.equal(await word(), 'Normal')
+  const field = await middle('.thumb-field')
+  const before = await page.run(`document.querySelector('.thumb-me').style.transform`)
+  await touch('touchStart', field)
+  await touch('touchMove', { ...field, x: field.x + 70 })
+  await page.until(`document.querySelector('.thumb-me').style.transform !== ${JSON.stringify(before)}`)
+  await touch('touchEnd')
+  const calm = await middle('.thumb-stop:nth-child(1)')
+  await touch('touchStart', await middle('.thumb-stop:nth-child(4)'))
+  assert.equal(await word(), 'Lively')
+  await touch('touchMove', calm) // One finger along all of them.
+  await touch('touchEnd')
+  assert.equal(await word(), 'Calm')
+  await tap('.thumb-card .btn')
+  await page.until(`!document.querySelector('.thumb-card')`)
+  assert.equal(await page.run(`document.querySelector('.thumb-open').textContent`), 'Your thumb: Calm')
+  assert.deepEqual(await page.run('sent.filter(one => !one.startsWith("/api/here"))'), [])
+  assert.deepEqual(await page.run('Object.entries(localStorage)'), [['hafa-thumb-steer', 'Calm']])
+
+  // The same phone in the round, after its page was loaded again.
+  assert.ok(server.hub.dispatch({ type: 'operator-continue', game: 'dots' }).ok)
+  await page.send('Page.reload')
+  await page.until(`document.querySelector('.dots-pad')`)
+  await until(() => server.getRoom().getState().game.state.step === 'play', 'the round')
+  const heard = []
+  const { input } = server.hub
+  server.hub.input = (...args) => { heard.push(args[2]); return input(...args) }
+  const steer = async () => {
+    heard.length = 0
+    await touch('touchStart', { x: 160, y: 400 })
+    await touch('touchMove', { x: 202, y: 400 })
+    await until(() => heard.some(({ x }) => x > 0), 'the thumb')
+    await touch('touchEnd')
+    await until(() => heard.at(-1).x === null, 'letting go')
+    return Math.max(...heard.map(({ x }) => x))
+  }
+  const slow = await steer()
+  await tap('.thumb-more')
+  await page.until(`document.querySelector('.thumb-card')`)
+  assert.equal(await word(), 'Calm')
+  await tap('.thumb-stop:nth-child(5)')
+  await tap('.thumb-card .btn')
+  await page.until(`!document.querySelector('.thumb-card')`)
+  assert.deepEqual([slow, await steer()], [23, 70])
+  assert.ok(heard.every(body => Object.keys(body).every(key => ['connection', 'round', 'n', 'x', 'y', 'button'].includes(key))))
+
+  // When the game is over there's nothing left to set.
+  await tap('.thumb-more')
+  await page.until(`document.querySelector('.thumb-card')`)
+  assert.ok(server.hub.dispatch({ type: 'remote-key', key: 'end-game' }).ok)
+  await page.until(`!document.querySelector('.thumb-card')`)
 })

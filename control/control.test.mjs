@@ -17,6 +17,7 @@ import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
+import { readGameIcons } from './game-icons.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 import { createGamePhotosReader } from '../games-photos.mjs'
@@ -208,7 +209,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/games-page.js': { method: 'GET', who: 'public', status: [200] },
     '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-shared.js': { method: 'GET', who: 'public', status: [200] },
-    ...Object.fromEntries(['canoe', 'charades', 'coconut', 'draw', 'fake', 'imposter', 'likely', 'match', 'photo', 'splash', 'sumo', 'year']
+    ...Object.fromEntries([...readGameIcons().keys()]
       .map(id => ['/game-icons/' + id + '.svg', { method: 'GET', who: 'public', status: [200] }])),
     '/game-photos.js': { method: 'GET', who: 'public', status: [200] },
     '/photo-changes.js': { method: 'GET', who: 'public', status: [200] },

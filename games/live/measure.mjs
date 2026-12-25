@@ -164,7 +164,7 @@ try {
           side = -side
           turnAt = started + TURN_MS * (0.75 + Math.random() / 2)
         }
-        const touchPoints = [{ x: held ? 195 + side * 60 : 195, y: 520 + (k % 5) * 6 }]
+        const touchPoints = [{ x: held ? 195 + side * 80 : 195, y: 520 + (k % 5) * 6 }]
         await phone.send('Input.dispatchTouchEvent', { type: held ? 'touchMove' : 'touchStart', touchPoints })
         held = true
       }
@@ -205,6 +205,10 @@ try {
   await press('More games')
   await phones[0].until(`[...document.querySelectorAll('button')].some(b => b.innerText.includes('Dots'))`)
   await press('Dots')
+  // A tap on a game only chooses it. Then comes Play, and OK on the how-to.
+  await phones[0].until(`[...document.querySelectorAll('button')].some(b => b.innerText.includes('Play Dots') && !b.disabled)`, 'the Play button')
+  await press('Play Dots')
+  await phones[0].until(`document.querySelector('.howto-ok-btn')?.click() || document.querySelector('.dots-pad')`, 'the pad')
   const thumbs = phones.map(steer)
   while (Date.now() - began < MINUTES * 60_000) {
     if (!(await pads()) && await sees('Play again')) await press('Play again')

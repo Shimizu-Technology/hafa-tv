@@ -15,7 +15,9 @@ export const tv = () => ({}), phone = () => ({})
 const game = (id, changes = {}) => ({
   id,
   title: 'Try',
+  goal: 'Try it!',
   group: 'everyone',
+  order: 50,
   players: { min: 1, max: 8 },
   icon: 'icon.svg',
   options: [{ key: 'length', label: 'Length', value: 'short', values: [{ value: 'short', label: 'Short' }, { value: 'long', label: 'Long' }] }],
@@ -88,6 +90,7 @@ test('a bad game is left out with its reason, and the others start', async t => 
     'nine': [{}, { players: { min: 1, max: 9 } }, 'bad-manifest'],
     'html-title': [{}, { title: '<b>Try</b>' }, 'bad-manifest'],
     'five-values': [{}, { options: options('a', 'b', 'c', 'd', 'e') }, 'bad-manifest'],
+    'when-unknown': [{}, { options: [{ ...options('a', 'b')[0], when: { other: 'a' } }] }, 'bad-manifest'],
     'no-default': [{}, { options: options('b', 'c') }, 'bad-manifest'],
     'serves-rules': [{}, { phone: ['phone.js', 'phone.css', 'rules.mjs'] }, 'bad-manifest'],
     'serves-data': [{}, { phone: ['phone.js', 'phone.css', 'data/words.json'] }, 'bad-manifest'],

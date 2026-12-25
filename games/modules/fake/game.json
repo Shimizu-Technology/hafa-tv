@@ -1,7 +1,9 @@
 {
   "id": "fake",
   "title": "Fake Answer",
+  "goal": "Make up an answer. Fool everyone!",
   "group": "grown",
+  "order": 10,
   "players": { "min": 3, "max": 8 },
   "icon": "icon.svg",
   "options": [

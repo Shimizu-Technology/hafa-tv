@@ -925,16 +925,16 @@
   }
   // Midnight. What is due follows from the TV's clock alone, so a page that loads late joins in at the right place.
   // `started` is the year this page has greeted and when that began: it's never counted down to or greeted again,
-  // whatever the clock does. It ends when the clock on the screen says 12:01, so that never says 12:00 after it. Only
-  // a clock set back needs the time since it began: a minute if it's the old year again, never more than two.
-  // It begins with a photo on screen, but a photo that leaves for a moment doesn't end it. `lowest` keeps the count from going back up when the clock is set back a little.
-  var photoOn = false, started = null, lowest = 10, fireworks = '', midnightTimer
+  // whatever the clock does. It ends when the clock on the screen says 12:01, so that never says 12:00 after it, or
+  // after a minute if that clock is set back into the old year. It begins with a photo on screen, but a photo that
+  // leaves for a moment doesn't end it. `lowest` keeps the count to the year `counted` from going back up.
+  var photoOn = false, started = null, lowest = 10, counted, fireworks = '', midnightTimer
   function midnight(now) {
     if (drawn !== 'newyear') return null
     var next = toNewYear(now), left = next.left
     var greets = { text: 'Happy New Year ' + next.year, greets: true }
     if (started && started.year === next.year) {
-      if (left <= -60000 || monotonic() - started.at >= (left > 0 ? 60000 : 120000)) started.over = true
+      if (left <= -60000 || (left > 0 && monotonic() - started.at >= 60000)) started.over = true
       return started.over || left >= 60000 ? null : greets
     }
     if (!photoOn) return null
@@ -942,12 +942,10 @@
       started = { year: next.year, at: monotonic() + left }
       return greets
     }
-    if (left <= 0 || left > 10000) {
-      lowest = 10
-      return null
-    }
+    if (left <= 0 || left > 10000) return null
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null
-    lowest = Math.min(lowest, Math.ceil(left / 1000))
+    lowest = Math.min(counted === next.year ? lowest : 10, Math.ceil(left / 1000))
+    counted = next.year
     return { text: String(lowest) }
   }
   // Around midnight every second counts, and the 15 seconds of the clock are too slow.
@@ -956,13 +954,25 @@
     var left = toNewYear(now).left
     if (drawn === 'newyear' && left < 30000 && left > -65000) midnightTimer = setTimeout(tick, (left % 1000 + 1000) % 1000 + 5)
   }
-  // The fireworks a message would cover wait until it's gone.
+  // The fireworks a message would cover wait until it's gone, and then each for its own next start ('wait'):
+  // they'd be out of turn if they all began again at once, and in the middle of it if they just came back.
   function makeRoom() {
     try {
-      var message = document.getElementById('message')
-      var next = (message && message.textContent ? 'beside ' : '') + fireworks
+      var message = document.getElementById('message'), covered = message && message.textContent
+      var next = (covered ? 'beside ' : '') + fireworks
+      if (themeEl && !covered && /beside/.test(themeEl.className)) {
+        var all = themeEl.querySelectorAll('.burst')
+        for (var i = 0; i < all.length; i++) if (getComputedStyle(all[i]).visibility === 'hidden') all[i].classList.add('wait')
+      }
       if (themeEl && themeEl.className !== next) themeEl.className = next
     } catch (_) {}
+  }
+  function begins(event) {
+    if (event.animationName === 'open') event.target.parentNode.classList.remove('wait')
+  }
+  if (themeEl && themeEl.addEventListener) {
+    themeEl.addEventListener('animationstart', begins)
+    themeEl.addEventListener('animationiteration', begins)
   }
   function tick() {
     decorate()

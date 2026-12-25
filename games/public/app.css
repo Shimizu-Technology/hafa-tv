@@ -823,9 +823,12 @@ body.playing-locked .phone-root {
   font-size: 16px;
   font-weight: 800;
   color: var(--accent);
+  white-space: nowrap;
 }
 
 .play-round-tag {
+  min-width: 0;
+  text-align: center;
   font-size: 14px;
   font-weight: 800;
   color: var(--ink-muted);
@@ -1248,6 +1251,174 @@ body.playing-locked .phone-root {
   flex: 1;
 }
 
+/* Your thumb: five stops and a field to try them on */
+.play-head-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.thumb-more {
+  font-size: 1.5rem;
+  line-height: 1;
+  padding-bottom: 10px;
+}
+
+.thumb-backdrop {
+  padding: 10px;
+  background: rgba(4, 11, 17, 0.92);
+  touch-action: none;
+}
+
+.thumb-card {
+  max-width: 440px;
+  padding: 12px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.thumb-field {
+  height: min(300px, 44vh);
+  border-radius: 16px;
+  background: #e9cf98 radial-gradient(circle at 50% 45%, #f5e2b6 0%, #e4c588 100%);
+  --live-knob: #178a72;
+}
+
+.thumb-field .live-ring {
+  border-color: rgba(26, 35, 50, 0.4);
+  background: rgba(26, 35, 50, 0.07);
+}
+
+.thumb-field.is-held .live-ring {
+  border-color: #1a2332;
+}
+
+.thumb-field:not(.is-held) .live-knob,
+.thumb-field:not(.is-held) .live-ring {
+  opacity: 0;
+}
+
+.thumb-star,
+.thumb-me {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+}
+
+.thumb-star {
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+}
+
+.thumb-me {
+  z-index: 1;
+}
+
+.thumb-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  margin: 0;
+  color: var(--ink-dark);
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.thumb-hint.is-gone {
+  visibility: hidden;
+}
+
+.thumb-side .btn {
+  width: 100%;
+}
+
+.thumb-words {
+  margin: 6px 0 10px;
+}
+
+.thumb-note {
+  margin: 10px 0 0;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+}
+
+.thumb-stops {
+  position: relative;
+  display: flex;
+  margin-bottom: 14px;
+  touch-action: none;
+}
+
+.thumb-stops::before {
+  content: '';
+  position: absolute;
+  top: 25px;
+  left: 10%;
+  right: 10%;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.thumb-stop {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 76px;
+  padding: 0;
+  position: relative;
+  touch-action: none;
+}
+
+.thumb-dot {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 18px auto 18px;
+  border-radius: 50%;
+  background: #7d95a5;
+}
+
+.thumb-stop[aria-checked="true"] .thumb-dot {
+  width: 44px;
+  height: 44px;
+  margin: 6px auto;
+  border: 5px solid #fff;
+  background: var(--accent-strong);
+}
+
+.thumb-word {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.thumb-stop[aria-checked="true"] .thumb-word {
+  color: #fff;
+  font-weight: 900;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .thumb-card {
+    max-width: 760px;
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .thumb-field {
+    flex: 1.1 1 0;
+    height: auto;
+    min-height: 250px;
+  }
+  .thumb-side {
+    flex: 1 1 0;
+    align-self: center;
+  }
+}
+
 /* Narrow phone polish (320x568) — crisp 3x2 palette next to Clear, no orphan dot */
 @media (max-width: 380px) {
   .phone-root {
@@ -1635,6 +1806,20 @@ body.playing-locked .phone-root {
   width: 100%;
 }
 
+/* More than twelve games: three beside each other, where the letters leave room for it. */
+.phone-wall-groups.is-many .phone-wall-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.6rem), 1fr));
+}
+
+.phone-wall-groups.is-many .phone-wall-tile {
+  padding: 10px 5px;
+}
+
+.phone-wall-groups.is-many .phone-wall-title {
+  font-size: 0.9rem;
+  overflow-wrap: break-word;
+}
+
 .phone-wall-tile {
   position: relative;
   min-width: 0;
@@ -1974,15 +2159,23 @@ body.playing-locked .phone-root {
   justify-content: center;
 }
 
-.howto-scene-coconut,
-.howto-scene-group {
-  flex-direction: column;
+/* A square that a game fills with pictures (howTo in its game.json). */
+.howto-pictures {
+  position: relative;
+  height: 100%;
+  aspect-ratio: 1;
+  margin: 0 auto;
 }
 
-.howto-main-icon-host {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.howto-picture {
+  position: absolute;
+}
+
+.howto-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .howto-hero-icon {
@@ -1992,23 +2185,9 @@ body.playing-locked .phone-root {
   display: block;
 }
 
-.howto-hero-icon-sm {
-  width: min(30vw, 120px);
-  height: min(30vw, 120px);
-  object-fit: contain;
-  display: block;
-}
-
 .howto-sprite-lg {
   width: 82px;
   height: 82px;
-  object-fit: contain;
-  display: block;
-}
-
-.howto-sprite-md {
-  width: 64px;
-  height: 64px;
   object-fit: contain;
   display: block;
 }
@@ -2071,52 +2250,6 @@ body.playing-locked .phone-root {
   justify-content: center;
 }
 
-.howto-drop-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.howto-scene-splash {
-  background: #122c40;
-}
-
-.howto-splash-dot {
-  position: absolute;
-  border-radius: 50%;
-}
-
-.howto-splash-dot.is-a {
-  width: 90px;
-  height: 90px;
-  left: 10%;
-  top: 12%;
-  background: rgba(18, 148, 240, 0.72);
-}
-
-.howto-splash-dot.is-b {
-  width: 104px;
-  height: 104px;
-  right: 8%;
-  bottom: 10%;
-  background: rgba(199, 38, 70, 0.72);
-}
-
-.howto-splash-dot.is-c {
-  width: 74px;
-  height: 74px;
-  left: 24%;
-  bottom: 12%;
-  background: rgba(255, 209, 59, 0.65);
-}
-
-.howto-avatar-trio {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 10px;
-}
-
 .howto-svg {
   width: 100%;
   display: block;
@@ -2136,61 +2269,88 @@ body.playing-locked .phone-root {
   bottom: 10px;
 }
 
-.howto-anim-glide { animation: howto-glide 2.2s ease-in-out infinite; }
-.howto-anim-slide { animation: howto-slide 2s ease-in-out infinite; }
-.howto-anim-drop { animation: howto-drop 1.8s ease-in-out infinite; }
-.howto-anim-steer { animation: howto-steer 2.4s ease-in-out infinite; }
-.howto-anim-wave { animation: howto-wave 2.2s ease-in-out infinite; }
-.howto-anim-bump-l { animation: howto-bump-l 1.6s ease-in-out infinite; }
-.howto-anim-bump-r { animation: howto-bump-r 1.6s ease-in-out infinite; }
-.howto-anim-clear { animation: howto-clear 2.8s ease-in-out infinite; }
-.howto-anim-bob { animation: howto-bob 1.8s ease-in-out infinite; }
-.howto-anim-bob-delay { animation: howto-bob 1.8s ease-in-out 0.45s infinite; }
-.howto-anim-pop { animation: howto-pop 2.2s ease-in-out infinite; }
-.howto-anim-pop-delay { animation: howto-pop 2.2s ease-in-out 0.6s infinite; }
+/* Short phones: everything on one screen, the button for the thumb too */
+@media (orientation: portrait) and (max-height: 700px) {
+  .howto-phone-card {
+    gap: 8px;
+    margin-top: 8px;
+    padding: 12px 14px;
+  }
+  .howto-stage {
+    height: 26vh;
+    min-height: 120px;
+  }
+  .howto-phone-card .screen-title {
+    font-size: 1.6rem;
+  }
+  .howto-phone-goal {
+    font-size: 1.2rem;
+  }
+}
 
-@keyframes howto-glide {
-  0%, 100% { transform: translate(-22px, -5px); }
-  50% { transform: translate(22px, 6px); }
-}
-@keyframes howto-slide {
-  0%, 100% { transform: translateX(-30px); }
-  50% { transform: translateX(30px); }
-}
-@keyframes howto-drop {
-  0% { transform: translateY(-8px); opacity: 0.4; }
-  70% { transform: translateY(50px); opacity: 1; }
-  100% { transform: translateY(56px); opacity: 0.15; }
-}
-@keyframes howto-steer {
-  0%, 100% { transform: translate(0, -12px); }
-  50% { transform: translate(22px, 12px); }
-}
-@keyframes howto-wave {
-  0%, 100% { transform: translateX(-8px); }
-  50% { transform: translateX(8px); }
-}
-@keyframes howto-bump-l {
-  0%, 100% { transform: translateX(0); }
-  45% { transform: translateX(12px); }
-  75% { transform: translateX(-8px); }
-}
-@keyframes howto-bump-r {
-  0%, 100% { transform: translateX(0); }
-  45% { transform: translateX(-12px); }
-  75% { transform: translateX(14px); }
-}
-@keyframes howto-clear {
-  0%, 20% { opacity: 0.85; }
-  75%, 100% { opacity: 0; }
-}
+/* How the pictures move: the names are HOW_TO_MOVES in games/shelf.mjs. In percent of the picture. */
+.howto-move-bob { animation: howto-bob 1.8s ease-in-out infinite; }
+.howto-move-sway { animation: howto-sway 2s ease-in-out infinite; }
+.howto-move-glide { animation: howto-glide 2.4s ease-in-out infinite; }
+.howto-move-cross { animation: howto-cross 4s ease-in-out infinite; }
+.howto-move-drop { animation: howto-drop 1.8s ease-in-out infinite; }
+.howto-move-hop { animation: howto-hop 1.3s ease-in-out infinite; }
+.howto-move-turn { animation: howto-turn 3s linear infinite; }
+.howto-move-grow { animation: howto-grow 2.2s ease-in-out infinite; }
+.howto-move-blink { animation: howto-blink 1.6s ease-in-out infinite; }
+.howto-move-bump-left { animation: howto-bump-left 1.6s ease-in-out infinite; }
+.howto-move-bump-right { animation: howto-bump-right 1.6s ease-in-out infinite; }
+.howto-move-bob.is-later { animation-delay: 0.45s; }
+.howto-pictures .is-later { animation-delay: 0.65s; }
+
 @keyframes howto-bob {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
+  50% { transform: translateY(-5%); }
 }
-@keyframes howto-pop {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 0.95; }
+@keyframes howto-sway {
+  0%, 100% { transform: translateX(-14%); }
+  50% { transform: translateX(14%); }
+}
+@keyframes howto-glide {
+  0%, 100% { transform: translate(-14%, -5%) rotate(-3deg); }
+  50% { transform: translate(14%, 5%) rotate(3deg); }
+}
+@keyframes howto-cross {
+  0% { transform: translateX(-160%); opacity: 0; }
+  12%, 88% { opacity: 1; }
+  100% { transform: translateX(160%); opacity: 0; }
+}
+@keyframes howto-drop {
+  0% { transform: translateY(-20%); opacity: 0; }
+  20% { opacity: 1; }
+  75% { transform: translateY(95%); opacity: 1; }
+  100% { transform: translateY(110%); opacity: 0; }
+}
+@keyframes howto-hop {
+  0%, 60%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-26%); }
+}
+@keyframes howto-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes howto-grow {
+  0%, 100% { transform: scale(0.72); }
+  50% { transform: scale(1); }
+}
+@keyframes howto-blink {
+  0%, 55%, 100% { opacity: 1; }
+  75% { opacity: 0.25; }
+}
+@keyframes howto-bump-left {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(16%); }
+  70% { transform: translateX(-12%); }
+}
+@keyframes howto-bump-right {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(-16%); }
+  70% { transform: translateX(12%); }
 }
 
 /* Results upgrades */
@@ -2238,11 +2398,25 @@ body.playing-locked .phone-root {
   flex-shrink: 0;
 }
 
+/* A whole team of four beside each other */
+.results-winner-avatars-phone > :first-child:nth-last-child(4),
+.results-winner-avatars-phone > :first-child:nth-last-child(4) ~ * {
+  width: 60px;
+  height: 60px;
+  padding: 7px;
+}
+
 .results-callout-avatar {
   width: 2.25rem;
   height: 2.25rem;
   object-fit: contain;
   display: block;
+}
+
+.results-callout-avatar:first-child:nth-last-child(4),
+.results-callout-avatar:first-child:nth-last-child(4) ~ .results-callout-avatar {
+  width: 1.6rem;
+  height: 1.6rem;
 }
 
 .results-winner-callout-text {
@@ -2361,6 +2535,8 @@ body.playing-locked .phone-root {
   }
   .howto-phone-art {
     max-width: 220px;
+    grid-row: 1 / span 6;
+    align-self: center;
   }
   .howto-stage {
     height: 132px;
@@ -2371,8 +2547,15 @@ body.playing-locked .phone-root {
     height: 98px;
   }
   .howto-phone-card {
-    gap: 8px;
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    align-content: center;
+    justify-items: center;
+    gap: 6px 20px;
     padding: 12px 14px;
+  }
+  .howto-ok-btn {
+    grid-column: 2;
   }
   .howto-phone-card .screen-title {
     font-size: 1.35rem;
@@ -2409,9 +2592,6 @@ body.playing-locked .phone-root {
   .choice-card.is-correct,
   .choice-card.is-faded {
     transform: none !important;
-  }
-  .howto-anim-clear {
-    opacity: 0 !important;
   }
 }
 

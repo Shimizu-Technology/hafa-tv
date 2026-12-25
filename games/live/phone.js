@@ -1,8 +1,10 @@
 /* A thumb on a phone, on its way to the TV. The shell gives a live game's panel this as `ctx.input`:
  *
  *   pad(surface, { slide?, button?, look? })   steer anywhere on `surface`. The centre is where the thumb lands
- *   steer(x, y), lift(), press(down)           the same from anything else. -1 to 1, y down
+ *   steer(x, y), lift(), press(down, again?)   the same from anything else. -1 to 1, y down. `again` is one more
+ *                                              press while it's down: another finger
  *   reply()                                    how long the server took to answer lately, in ms, or null
+ *   wide()                                     on a sliding pad: x is this times the way from the middle to the edge
  *
  * One request at a time, the newest thumb only, at most 20 a second, again every 200 ms while held, and at
  * once on letting go. When the phone locks, letting go of everything doesn't even wait for the request that is
@@ -14,8 +16,65 @@
   const SEND_GAP_MS = 50
   const REPEAT_MS = 200
   const GIVE_UP_MS = 400
-  const PAD_RADIUS = 60
-  const STILL = 0.12
+
+  // How far a thumb goes: everybody chooses a step for themselves, and it stays on their phone. The server never
+  // hears of it. It changes the hand and not the crab: every step goes from 0 to 1.
+  //
+  // Steering, in points from where the thumb landed: nothing happens up to `still`, `full` is ENOUGH, which is full
+  // speed in the games, and at `most` it's 1 and the centre comes along. `soft` over 1 is a soft start.
+  // Sliding: `wide` is how much of the way across the thumb is spared. Coconut Catch needs 0.8 / wide of the pad's
+  // width for the whole beach, Canoe Race 0.7 / wide.
+  // Quick is what everybody had before there were steps.
+  const ENOUGH = 0.7
+  const FEELS = [
+    { name: 'Calm', still: 6, full: 84, most: 94, soft: 1.6, wide: 0.88 },
+    { name: 'Gentle', still: 6, full: 72, most: 82, soft: 1.5, wide: 0.94 },
+    { name: 'Normal', still: 6, full: 62, most: 72, soft: 1.4, wide: 1 },
+    { name: 'Lively', still: 6, full: 52, most: 62, soft: 1.25, wide: 1.07 },
+    { name: 'Quick', still: 7.2, full: 42, most: 60, soft: 1, wide: 1.15 },
+  ]
+  const NORMAL = 2
+  const EDGE = 10 // A finger can't go nearer to the edge of the screen than this.
+  const LEAST_ROOM = 16
+
+  // How hard a thumb this far out pushes, 0 to 1.
+  function pushOf(far, { still, full, most, soft }) {
+    if (far < still) return 0
+    if (far <= full) return ENOUGH * Math.pow(far / full, soft)
+    return Math.min(1, ENOUGH + (1 - ENOUGH) * (far - full) / (most - full))
+  }
+
+  // The same the other way round: how far out a thumb is that pushes this hard.
+  const farFor = (push, { full, most, soft }) => (push <= ENOUGH
+    ? full * Math.pow(push / ENOUGH, 1 / soft)
+    : full + (most - full) * (push - ENOUGH) / (1 - ENOUGH))
+
+  // The two steps of this phone. Storage that's missing, full or has something else in it is Normal.
+  function createFeel(storage) {
+    const keyOf = kind => `hafa-thumb-${kind}`
+    const read = kind => {
+      try {
+        const step = FEELS.findIndex(({ name }) => name === storage.getItem(keyOf(kind)))
+        return step === -1 ? NORMAL : step
+      } catch { return NORMAL }
+    }
+    const steps = { steer: read('steer'), slide: read('slide') }
+    const watching = new Set()
+    return {
+      step: kind => steps[kind],
+      of: kind => FEELS[steps[kind]],
+      choose(kind, step) {
+        if (!FEELS[step]) return
+        steps[kind] = step
+        for (const tell of watching) tell()
+        try { storage.setItem(keyOf(kind), FEELS[step].name) } catch {} // Then it's for this visit.
+      },
+      watch(tell) {
+        watching.add(tell)
+        return () => watching.delete(tell)
+      },
+    }
+  }
 
   // post(body, { keepalive }) -> Promise of { ok, status }.  aim() -> { connection, round }, or null when there's nobody to tell.
   function createThumb({ post, aim, now, setTimer = setTimeout, clearTimer = clearTimeout }) {
@@ -99,12 +158,13 @@
     return {
       steer: (toX, toY) => change(whole(toX), whole(toY), false),
       lift: () => change(null, null, true),
-      press(on) {
-        if (down === on) return
+      press(on, again = false) {
+        if (down === on && !(on && again)) return
         down = on
         look()
-        if ((button % 2 === 1) === on) return
-        button += 1
+        const isDown = button % 2 === 1
+        if (isDown === on && !again) return
+        button += isDown && on ? 2 : 1 // Let go and pressed: the server lets a game see both.
         changed = true
         plan()
       },
@@ -135,7 +195,7 @@
   }
 
   // Every way a finger can go missing ends in letting go: lifted, cancelled, a call, another app, a lost touch end.
-  function createPad(surface, thumb, { slide = false, button = null, look = true, buzz = () => {} } = {}) {
+  function createPad(surface, thumb, { slide = false, button = null, look = true, buzz = () => {}, feel = createFeel() } = {}) {
     const stops = []
     const on = (target, types, handler, options) => {
       for (const type of types.split(' ')) {
@@ -144,15 +204,23 @@
       }
     }
     const fingers = new Map() // pointer id -> { x, y, touch }, where its centre is. The newest one steers.
+    const presses = new Map() // pointer id -> { touch }, for the fingers on the button.
     const ring = div('live-ring')
     const knob = div('live-knob')
     surface.classList.add('live-pad')
+    button?.classList.add('live-button')
     if (look) surface.append(ring, knob)
     let box = null
+
+    let ringFor = null
 
     function draw(centre, dx, dy) {
       surface.classList.toggle('is-held', centre !== null)
       if (!look) return
+      if (!slide && ringFor !== feel.of('steer')) {
+        ringFor = feel.of('steer')
+        ring.style.setProperty('--live-most', `${ringFor.most}px`)
+      }
       const at = centre ?? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
       const move = (x, y) => `translate(${(x - box.left).toFixed(1)}px, ${(y - box.top).toFixed(1)}px)`
       ring.style.transform = move(at.x, at.y)
@@ -168,25 +236,34 @@
       if (!finger || id !== [...fingers.keys()].pop()) return
       if (slide) {
         if (box.width <= 0) return
-        const across = ((x - box.left) / box.width * 2 - 1) * 1.15 // Both ends are easy to reach.
+        const across = ((x - box.left) / box.width * 2 - 1) * feel.of('slide').wide // Both ends are easy to reach.
         draw({ x, y }, 0, 0)
         thumb.steer(across, 0)
         return
       }
       if (finger.x === null) Object.assign(finger, { x, y }) // The phone was turned: start again from here.
+      const step = feel.of('steer')
       let dx = x - finger.x
       let dy = y - finger.y
-      const far = Math.hypot(dx, dy)
-      if (far > PAD_RADIUS) {
+      let far = Math.hypot(dx, dy)
+      if (far > step.most) {
         // The centre comes along, so turning back works at once.
-        finger.x += dx * (1 - PAD_RADIUS / far)
-        finger.y += dy * (1 - PAD_RADIUS / far)
-        dx *= PAD_RADIUS / far
-        dy *= PAD_RADIUS / far
+        finger.x += dx * (1 - step.most / far)
+        finger.y += dy * (1 - step.most / far)
+        dx *= step.most / far
+        dy *= step.most / far
+        far = step.most
       }
       draw(finger, dx, dy)
-      const still = far < PAD_RADIUS * STILL
-      thumb.steer(still ? 0 : dx / PAD_RADIUS, still ? 0 : dy / PAD_RADIUS)
+      // Towards an edge that's too near for the whole way, the way is as long as there's room.
+      const push = far === 0 ? 0 : pushOf(far / Math.min(1, roomFor(finger, dx / far, dy / far) / step.most), step)
+      thumb.steer(push === 0 ? 0 : dx / far * push, push === 0 ? 0 : dy / far * push)
+    }
+
+    function roomFor(centre, right, down) {
+      const until = (at, size, way) => (way > 0 ? (size - EDGE - at) / way : way < 0 ? (at - EDGE) / -way : Infinity)
+      const { innerWidth = Infinity, innerHeight = Infinity } = window
+      return Math.max(LEAST_ROOM, Math.min(until(centre.x, innerWidth, right), until(centre.y, innerHeight, down)))
     }
 
     function letGo(which) {
@@ -195,6 +272,15 @@
       if (some && fingers.size === 0) {
         thumb.lift()
         rest()
+      }
+    }
+
+    function letGoOfButton(which) {
+      let some = false
+      for (const [id, finger] of [...presses]) if (which(id, finger)) some = presses.delete(id) || some
+      if (some && presses.size === 0) {
+        button.classList.remove('is-down')
+        thumb.press(false)
       }
     }
 
@@ -214,36 +300,41 @@
     on(surface, 'pointermove', ev => follow(ev.pointerId, ev.clientX, ev.clientY))
     on(surface, 'pointerup pointercancel lostpointercapture', ev => letGo(id => id === ev.pointerId))
     on(window, 'touchend touchcancel', ev => {
-      if (ev.touches.length === 0) letGo((id, finger) => finger.touch)
+      if (ev.touches.length > 0) return
+      letGo((id, finger) => finger.touch)
+      letGoOfButton((id, finger) => finger.touch)
     }, { passive: true })
     // No scroll, zoom, magnifier or selection while steering.
     on(surface, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
 
     if (button) {
-      let holder = null
-      const press = (id, down) => {
-        holder = down ? id : null
-        button.classList.toggle('is-down', down)
-        thumb.press(down)
+      // Every finger that comes down is a press of its own, also with another one still there. The button is let go
+      // when the last one leaves. These fingers and the steering ones never touch each other's lists.
+      const press = (id, touch) => {
+        presses.set(id, { touch })
+        button.classList.add('is-down')
+        thumb.press(true, true)
       }
       on(button, 'pointerdown', ev => {
         if (ev.pointerType === 'mouse' && ev.button !== 0) return
+        if (ev.isPrimary) presses.clear()
         try { button.setPointerCapture(ev.pointerId) } catch {}
         buzz(18)
-        press(ev.pointerId, true)
+        press(ev.pointerId, ev.pointerType === 'touch')
       })
-      on(button, 'pointerup pointercancel lostpointercapture', ev => {
-        if (ev.pointerId === holder) press(null, false)
-      })
+      on(button, 'pointerup pointercancel lostpointercapture', ev => letGoOfButton(id => id === ev.pointerId))
+      // Two thumbs on it are two presses, and not a pinch or a double tap that takes them away.
+      on(button, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
       on(button, 'click', ev => {
         if (ev.detail !== 0) return // A real finger was handled above. This is a keyboard or VoiceOver.
-        press(null, true)
-        press(null, false)
+        press('click', false)
+        letGoOfButton(id => id === 'click')
       })
     }
 
     const everything = () => {
       fingers.clear()
+      presses.clear()
       button?.classList.remove('is-down')
       rest()
       thumb.release()
@@ -256,6 +347,7 @@
       for (const finger of fingers.values()) finger.x = null
       thumb.lift()
     })
+    stops.push(feel.watch(() => { if (fingers.size === 0) rest() }))
     rest()
 
     return function stop() {
@@ -264,11 +356,13 @@
       ring.remove()
       knob.remove()
       surface.classList.remove('live-pad', 'is-held')
+      button?.classList.remove('live-button')
     }
   }
 
   function createInput(options) {
     const thumb = createThumb(options)
+    const { feel = createFeel() } = options
     let pads = []
     return {
       steer: thumb.steer,
@@ -276,8 +370,9 @@
       press: thumb.press,
       reply: thumb.reply,
       refresh: thumb.refresh,
+      wide: () => feel.of('slide').wide,
       pad(surface, padOptions) {
-        const stop = createPad(surface, thumb, { buzz: options.buzz, ...padOptions })
+        const stop = createPad(surface, thumb, { buzz: options.buzz, feel, ...padOptions })
         pads.push(stop)
         return stop
       },
@@ -290,6 +385,6 @@
     }
   }
 
-  root.HafaInput = { GIVE_UP_MS, createThumb, createInput }
+  root.HafaInput = { GIVE_UP_MS, FEELS, NORMAL, createFeel, pushOf, farFor, createThumb, createPad, createInput }
   if (typeof module === 'object' && module.exports) module.exports = root.HafaInput
 }(typeof window !== 'undefined' ? window : globalThis))
