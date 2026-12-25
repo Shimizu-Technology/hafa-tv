@@ -1059,6 +1059,20 @@
       refreshNoticeNodes()
     }
 
+    // What OK does is never cut: when it's too long for one line it takes both. The game's name is on the card or on
+    // Start already.
+    function fitActionInfo(shell) {
+      if (!shell.actionInfo || !shell.actionReason) return
+      shell.actionInfo.className = 'tv-action-info'
+      shell.actionBar.className = 'tv-action-bar'
+      // "Start Who's Most Likely To" leaves too little room, and so does "Back to results" as a third button. Then
+      // the buttons take two lines too: first only Start, then all of them.
+      if (shell.actionInfo.clientWidth < 215) shell.actionBar.className += ' has-long-start'
+      if (shell.actionInfo.clientWidth < 215) shell.actionBar.className += ' has-narrow-buttons'
+      var tooLong = shell.actionReason.scrollWidth > shell.actionReason.clientWidth
+      if (tooLong || shell.needsPhotos) shell.actionInfo.className = 'tv-action-info is-long'
+    }
+
     function refreshNoticeNodes() {
       if (mountedLobby && mountedLobby.noticeEl) {
         var reasonText = mountedLobby.actionReason ? mountedLobby.actionReason.textContent : ''
@@ -1085,6 +1099,7 @@
             mountedLobby.actionReason.className = 'tv-action-reason'
           }
         }
+        fitActionInfo(mountedLobby)
       }
       if (mountedResults && mountedResults.noticeEl) {
         mountedResults.noticeEl.textContent = statusNotice
@@ -1145,9 +1160,8 @@
           shell.actionReason.textContent = line
         }
       }
-      // What a game with photos needs takes both lines. The game's name is on the card or on Start already.
-      var needsPhotos = Boolean(blockedGame && blockedGame.why === 'photos')
-      shell.actionInfo.className = 'tv-action-info' + (needsPhotos ? ' is-long' : '')
+      // What a game with photos needs always takes both lines.
+      shell.needsPhotos = Boolean(blockedGame && blockedGame.why === 'photos')
 
       var showActions = isTvMode || Boolean(onSignal)
       shell.startBtn.hidden = !showActions
