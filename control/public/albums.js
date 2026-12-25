@@ -42,6 +42,7 @@ export function albumsScreen({
   let pending = null // { ids, action } on its way
   let wanted = null // What was tapped for the TV and the server hasn't agreed to yet: { mode, albums }
   let sending = false
+  let undoing = false // The latest tap was an Undo.
   let base = 0 // The version of the choice somebody saw when they tapped.
   let picked = new Set()
   let filter = 'all'
@@ -321,9 +322,10 @@ export function albumsScreen({
     openModal(everything.element, content, { focus: () => title.focus({ preventScroll: true }) })
   }
 
-  function choose(next, opener) {
+  function choose(next, opener, { undo = false } = {}) {
     if (!wanted) base = list.data.choice.version
     wanted = next
+    undoing = undo
     renderOverview()
     void sendWanted(opener)
   }
@@ -362,7 +364,8 @@ export function albumsScreen({
         const words = playsText()
         say(words, {
           valid: () => list.data.choice.version === version && playsText() === words,
-          action: { label: 'Undo', onClick: () => choose(before, everything.element) }
+          // Not after an Undo: its message comes up in the same place, and a second quick tap would take the Undo back.
+          action: undoing ? null : { label: 'Undo', onClick: () => choose(before, everything.element, { undo: true }) }
         })
       }
     } catch (error) {

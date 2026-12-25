@@ -327,6 +327,15 @@ function page(path, respond, storage = new Map(), env = {}) {
     get now() { return elapsed },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
+    // The same, and the buttons of To check come in when they should. Longer timers wait for tick().
+    dwell(ms) {
+      elapsed += ms
+      for (const [key, job] of [...timers]) {
+        if (job.interval || job.ms > 450 || job.due > elapsed) continue
+        timers.delete(key)
+        job.callback()
+      }
+    },
     // Let time go by and run each timer when it's due, in order.
     async pass(ms) {
       const end = elapsed + ms
@@ -1636,7 +1645,7 @@ function pickFiles(screen, files, retry = false) {
   picker.fire('change')
 }
 
-test('a photo somebody sent can go on the TV once it has been on the screen for 700 ms, not after an error, and changes by others are said', async () => {
+test('a photo somebody sent can go on the TV once it has been on the screen for 450 ms, not after an error, and changes by others are said', async () => {
   const [w1, w2, w3] = [photo(1, 'waiting'), photo(2, 'waiting'), photo(3, 'waiting')]
   const f = gallery([w1, w2], { path: '/check' })
   const { screen } = f
@@ -1652,11 +1661,10 @@ test('a photo somebody sent can go on the TV once it has been on the screen for 
   assert.equal(f.writes.size, 0)
 
   picture().fire('load')
-  screen.advance(699)
+  screen.dwell(449)
   show.fire('click')
   assert.equal(f.writes.size, 0)
-  screen.advance(1)
-  screen.tick(700)
+  screen.dwell(1)
   assert.equal(isOff(), false)
   show.fire('click')
   assert.equal(f.writes.has(photoPath(w1, 'show')), true)
@@ -1669,22 +1677,20 @@ test('a photo somebody sent can go on the TV once it has been on the screen for 
   await setImmediate()
   assert.equal(leftToCheck(screen), 1)
 
-  // A picture that doesn't load keeps it off, also after 700 ms.
+  // A picture that doesn't load keeps it off, also after 450 ms.
   picture().fire('error')
-  screen.advance(700)
-  screen.tick(700)
+  screen.dwell(450)
   assert.equal(isOff(), true)
   show.fire('click')
   assert.equal(f.writes.has(photoPath(w2, 'show')), false)
 
-  // Loaded after another try, and seen for 700 ms, it works again.
+  // Loaded after another try, and seen for 450 ms, it works again.
   screen.buttonByKey('review-retry-picture').fire('click')
   assert.equal(isOff(), true)
   picture().fire('load')
   show.fire('click')
   assert.equal(f.writes.has(photoPath(w2, 'show')), false)
-  screen.advance(700)
-  screen.tick(700)
+  screen.dwell(450)
 
   // Another owner acts on w2 while w3 waits behind it. w2 stays, says so, and can't be decided any more.
   f.library.set(w2.id, { ...w2, state: 'skipped', version: 2 })
@@ -3449,6 +3455,28 @@ test('one tap changes what the TV plays, one more undoes it, and a look from bef
   assert.equal(choiceCalls(screen).some(({ allowEmpty }) => allowEmpty), false)
 })
 
+test('two quick taps on Undo undo the tick once: what an Undo says has no Undo of its own', async () => {
+  const [a1, a2] = [albumId(1), albumId(2)]
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }, { id: a2, name: 'Travel' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] }), albumPhoto(2, 'shown', { albums: [a2] })]
+  })
+  const { screen } = f
+  await setImmediate()
+  screen.buttonByKey('tick:' + a1).fire('click')
+  await setImmediate()
+  screen.button('Undo', screen.notice).fire('click')
+  await setImmediate()
+  assert.equal(toastWords(screen), 'The TV plays every photo.')
+  assert.equal(screen.notice.querySelectorAll('button').length, 0, 'the second tap finds nothing there')
+  assert.equal(f.getChoice().mode, 'all')
+  // The next tick is a change of its own, with Undo.
+  screen.buttonByKey('tick:' + a2).fire('click')
+  await setImmediate()
+  assert.equal(toastWords(screen), 'The TV plays only Travel.')
+  assert.ok(screen.button('Undo', screen.notice))
+})
+
 test('turning off “Play everything” with nothing ticked asks which album, and never empties the TV', async () => {
   const [a1, a2, a3] = [albumId(1), albumId(2), albumId(3)]
   const f = albumsHarness({
@@ -4242,7 +4270,7 @@ function reviewHarness({
       else rowStates.set(id, structuredClone(val))
     },
     wait(ms) {
-      screen.advance(ms)
+      screen.dwell(ms)
       screen.tick(ms)
     }
   }
@@ -4321,13 +4349,13 @@ test('a swipe does what the button does, by the same rules', async () => {
     stage.fire('pointermove', at(200 + dx, 300 + dy))
     stage.fire('pointerup', at(200 + dx, 300 + dy))
   }
-  // Not before the picture has loaded, and not before it was there for 700 ms.
+  // Not before the picture has loaded, and not before it was there for 450 ms.
   f.wait(1000)
   swipe(200)
   reviewStageImgs(screen)[0].fire('load')
   swipe(200)
   assert.deepEqual(decisions(screen), [])
-  f.wait(700)
+  f.wait(450)
   // Not when it goes back, up or down, with two fingers, or with a mouse.
   swipe(30)
   swipe(140, { dy: 300 })
@@ -4344,7 +4372,7 @@ test('a swipe does what the button does, by the same rules', async () => {
   assert.equal(decisions(screen).length, 1)
   await settled()
   // Left is skip.
-  f.wait(700)
+  f.wait(450)
   swipe(-200)
   assert.deepEqual(decisions(screen), [photoPath(s1, 'show'), photoPath(s2, 'skip')])
   assert.equal(onStage(screen), photoPath(s3, 'full'))
@@ -4394,6 +4422,36 @@ test('Undo in To check brings the latest photo back to the stage, from both plac
   // It came back under somebody's finger, so it has to be looked at again.
   screen.buttonByKey('review-skip').fire('click')
   assert.equal(decisions(screen).length, 4)
+})
+
+test('Undo takes back the photo decided last, also when an earlier one is answered later, and shows which it is', async () => {
+  const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
+  const first = Promise.withResolvers()
+  const f = reviewHarness({ photos: [albumPhoto(1, 'shown'), s1, s2, s3], onRequest: path => path === photoPath(s1, 'skip') ? first.promise : undefined })
+  await settled()
+  const { screen } = f
+  const undo = () => screen.buttonByKey('check-undo')
+  const tapNow = async () => {
+    screen.buttonByKey('review-skip').fire('click')
+    await settled()
+  }
+  const undoShows = () => undo().querySelectorAll('img').map(img => img.src).join()
+  await tapCheck(f, 'review-skip')
+  assert.equal(undoShows(), photoPath(s1, 'thumb'))
+  f.wait(449)
+  await tapNow()
+  assert.equal(undoShows(), photoPath(s1, 'thumb'), 'a tap that came too early left no trace')
+  f.wait(1)
+  await tapNow()
+  assert.equal(undoShows(), photoPath(s2, 'thumb'))
+  assert.equal(undo().attributes.get('aria-label'), 'Undo the last choice: skipped')
+  first.resolve({ ...s1, state: 'skipped', version: s1.version + 1 })
+  await settled()
+  assert.equal(undoShows(), photoPath(s2, 'thumb'))
+  undo().fire('click')
+  await settled()
+  assert.equal(onStage(screen), photoPath(s2, 'full'))
+  assert.equal(undoShows(), photoPath(s1, 'thumb'))
 })
 
 test('Undo of Put on the TV takes a sent photo off the TV again and says where it is', async () => {
@@ -4541,6 +4599,29 @@ test('choosing many shows what people sent, also when that list comes last or co
   }
 })
 
+test('choosing many never counts to zero: when nothing was saved it says only what happened', async () => {
+  const taken = path => ({ status: 409, error: 'photo-changed', current: { id: path.split('/')[3], state: 'skipped', version: 5 } })
+  for (const [key, answer, words] of [
+    ['selected:show', taken, '2 were already chosen by someone else.'],
+    ['selected:skip', taken, '2 were already chosen by someone else.'],
+    ['selected:show', () => Promise.reject(new TypeError('cut')), 'The connection was cut. What’s still here wasn’t chosen.'],
+    ['selected:skip', () => ({ status: 429, error: 'slow-down' }), 'Wait a minute, then try again.'],
+    ['selected:skip', () => ({ status: 500, error: 'try-again' }), 'Nothing was saved. Try again.']
+  ]) {
+    const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
+    const f = reviewHarness({ photos: [s1, s2, s3], path: '/check#many', onRequest: path => /\/(show|skip)$/.test(path) ? answer(path) : undefined })
+    await settled()
+    for (const { id } of [s1, s2]) {
+      f.screen.buttonByKey('pick:' + id).querySelectorAll('img')[0].fire('load')
+      f.screen.buttonByKey('pick:' + id).fire('click')
+    }
+    f.screen.buttonByKey(key).fire('click')
+    for (let tries = 0; tries < 24 && !/\.$/.test(toastWords(f.screen)); tries++) await f.screen.pass(500)
+    assert.equal(toastWords(f.screen), words)
+    assert.equal(f.screen.notice.querySelectorAll('button').length, 0)
+  }
+})
+
 test('choosing many stops at a cut connection or the limit, and keeps what wasn’t sent', async () => {
   for (const [answer, words] of [[() => Promise.reject(new TypeError('cut')), /Then the connection was cut\./], [() => ({ status: 429, error: 'slow-down' }), /Wait a minute, then go on with the rest\./]]) {
     const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
@@ -4578,7 +4659,6 @@ test('To check says how many are left, formats dates per note, disables Approve 
   const approve = f.screen.buttonByKey('review-approve')
   const skip = f.screen.buttonByKey('review-skip')
   assert.equal(approve.attributes.get('aria-disabled'), 'true')
-  assert.equal(skip.attributes.get('aria-disabled'), undefined)
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
 
@@ -4586,32 +4666,36 @@ test('To check says how many are left, formats dates per note, disables Approve 
   reviewStageImgs(f.screen)[0].fire('load')
   const [preload2] = reviewPreloadImgs(f.screen)
   preload2.fire('load')
+  f.wait(450)
   assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  f.wait(700)
 
   // First tap approves photo 1 and moves on at once to photo 2.
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 1)
   assert.equal(caption().textContent, 'Taken 13 November 2024 · added yesterday')
 
-  // Immediate double tap on Approve or Skip MUST NOT decide photo 2, while buttons stay steady (no flicker)!
-  assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+  // Immediate double tap on Approve or Skip MUST NOT decide photo 2, and the buttons look off, because they are.
+  assert.equal(approve.attributes.get('aria-disabled'), 'true')
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
   approve.fire('click')
   skip.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 1)
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 0)
 
-  // After 400 ms on screen, neither Skip nor Approve works yet; both need 700 ms on screen.
-  f.wait(400)
+  // After 449 ms on screen, neither Skip nor Approve works yet, and they still look it; both need 450 ms on screen.
+  f.wait(449)
+  assert.equal(approve.attributes.get('aria-disabled'), 'true')
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
   approve.fire('click')
   skip.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 1)
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 0)
   await setImmediate()
 
-  // After 700 ms total, move to photo 3 (which has a previous failure reason and an older-year added date).
-  f.wait(300)
+  // After 450 ms they look ready and are; move to photo 3 (which has a previous failure reason and an older-year added date).
+  f.wait(1)
+  assert.equal(approve.attributes.get('aria-disabled'), undefined)
+  assert.equal(skip.attributes.get('aria-disabled'), undefined)
   skip.fire('click')
   f.wait(700)
   await setImmediate()
@@ -4891,11 +4975,12 @@ test('picture load error keeps Skip working with retry-later message, and 3s pol
   // Error triggers a background /api/review check, disables Approve, shows try-again-later text, and keeps Skip working.
   assert.equal(f.screen.calls.filter(isReviewGet).length, reviewCallsBefore + 1)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
-  assert.equal(f.screen.buttonByKey('review-skip').attributes.get('aria-disabled'), undefined)
   assert.match(checkText(f.screen), /It’ll be tried again later/)
 
-  // Skip still works on a picture that won't load (after 700 ms on screen)!
-  f.wait(700)
+  // Skip still works on a picture that won't load (after 450 ms on screen)!
+  f.wait(450)
+  assert.equal(f.screen.buttonByKey('review-skip').attributes.get('aria-disabled'), undefined)
+  assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/review/' + p1.id + '/skip'))
@@ -5464,7 +5549,7 @@ test('after a lost reply, review reads state again first and never says not save
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p2))
   assert.match(banner().textContent, /wasn’t saved/)
 
-  // Skip p2 normally after the 700 ms dwell clears.
+  // Skip p2 normally after the 450 ms dwell clears.
   reviewStageImgs(f.screen)[0].fire('load')
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
@@ -6137,7 +6222,7 @@ test('new photos can be sent straight into the open album, from its top, its "�
 
 // --- Photo review rework 1 regression tests (items 1–10) ---
 
-test('review rework 1 (#1): tap never lands on a different photo, poll never swaps viewed photo, 700 ms post-load unsolicited guard, and 5 failed Skips return in one step', async () => {
+test('review rework 1 (#1): tap never lands on a different photo, poll never swaps viewed photo, 450 ms post-load unsolicited guard, and 5 failed Skips return in one step', async () => {
   const [p1, p2, p3, p4, p5, p6] = Array.from({ length: 6 }, (_, i) => reviewItem(i + 1))
   const f = reviewHarness({ next: [p1, p2, p3] })
   await setImmediate()
@@ -6188,7 +6273,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p2))
   f.wait(400)
 
-  // Real order: pointerdown/keydown on #2, then an unsolicited refusal returns #1 before click -> click ignored AND 700 ms post-load guard holds.
+  // Real order: pointerdown/keydown on #2, then an unsolicited refusal returns #1 before click -> click ignored AND 450 ms post-load guard holds.
   const held = new Map()
   const g = reviewHarness({
     next: [p1, p2, p3, p4, p5, p6],
@@ -6222,7 +6307,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   gApprove.fire('click')
   assert.equal(g.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
 
-  // Approve stays off BEFORE image load, refuses press at 400 ms after load, unlocks at 700 ms AFTER image load.
+  // Approve stays off BEFORE image load, refuses press at 400 ms after load, unlocks at 450 ms AFTER image load.
   assert.equal(gApprove.attributes.get('aria-disabled'), 'true')
   g.wait(700)
   assert.equal(gApprove.attributes.get('aria-disabled'), 'true')
@@ -6230,7 +6315,8 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   g.wait(400)
   gApprove.fire('click')
   assert.equal(g.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
-  g.wait(300) // total 700 ms after load -> now unlocked!
+  assert.equal(gApprove.attributes.get('aria-disabled'), 'true')
+  g.wait(50) // total 450 ms after load -> now unlocked!
   assert.equal(gApprove.attributes.get('aria-disabled'), undefined)
   assert.equal(gSkip.attributes.get('aria-disabled'), undefined)
 
@@ -6623,15 +6709,17 @@ test('review rework 1 (#8): keyboard focus never drops to body after Skip, Appro
   reviewStageImgs(f.screen)[0].fire('load')
   reviewPreloadImgs(f.screen)[0].fire('load')
 
-  // Focus Skip -> click -> focus MUST stay on Skip (no disabled attribute, steady look during dwell).
+  // Focus Skip -> click -> focus MUST stay on Skip (no disabled attribute, only the look of it).
   f.wait(700)
   skip.focus()
   skip.fire('click')
   assert.equal(f.screen.document.activeElement, skip)
   assert.equal(skip.disabled, undefined)
-  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
   await setImmediate()
   f.wait(700)
+  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+  assert.equal(f.screen.document.activeElement, skip)
 
   // Focus Approve on the LAST photo -> click -> card hides, focus moves sensibly (NOT document.body).
   approve.focus()
@@ -6798,8 +6886,8 @@ test('review rework 2 (#1): page sends ?current=<id>, believes only server curre
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(restTen[0]))
 })
 
-test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip), press must begin while ready, no key repeat, no flicker, proved with real clocks', async () => {
-  // Part A: real event orders for long press, held Enter, held Space, slow picture, and steady buttons.
+test('review rework 2 (#2): one dwell rule (450 ms loaded Approve, 450 ms Skip), press must begin while ready, no key repeat, buttons look the way they work, proved with real clocks', async () => {
+  // Part A: real event orders for long press, held Enter, held Space, slow picture, and honest buttons.
   const [p1, p2, p3, p4] = [reviewItem(1), reviewItem(2), reviewItem(3), reviewItem(4)]
   const f = reviewHarness({ next: [p1, p2, p3, p4] })
   await setImmediate()
@@ -6808,11 +6896,12 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   const skip = f.screen.buttonByKey('review-skip')
   const approve = f.screen.buttonByKey('review-approve')
 
-  // Slow picture p1: before 700 ms Skip is refused; Approve stays off until load.
+  // Slow picture p1: before 450 ms Skip is refused, and looks it; Approve stays off until load.
   f.wait(399)
   skip.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
   skip.fire('click', { detail: 1, pointerType: 'touch' })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 0)
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
 
   // p1 finishes loading at t=500ms: a tap 50 ms after load MUST NOT approve it!
   f.wait(101)
@@ -6820,26 +6909,28 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   // p2 and p3 are there before p1 is decided.
   reviewPreloadImgs(f.screen)[0].fire('load')
   reviewPreloadImgs(f.screen)[1].fire('load')
-  assert.equal(approve.attributes.get('aria-disabled'), undefined) // steady look!
+  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+  assert.equal(approve.attributes.get('aria-disabled'), 'true') // Its picture is only just there.
   f.wait(50)
   approve.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
   approve.fire('click', { detail: 1, pointerType: 'touch' })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
 
-  // Long press started at 600 ms after load (NOT ready), lifted at 800 ms after load (ready): MUST be refused!
-  f.wait(550)
+  // Long press started at 440 ms after load (NOT ready), lifted at 640 ms after load (ready): MUST be refused!
+  f.wait(390)
   approve.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
   f.wait(200)
   approve.fire('click', { detail: 1, pointerType: 'touch' })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
 
-  // Fresh tap started AFTER 700 ms loaded approves p1 -> p2 enters screen already preloaded, buttons stay steady (no flicker)!
+  // Fresh tap started AFTER 450 ms loaded approves p1 -> p2 enters screen already preloaded, and the buttons are off until it can be decided.
+  assert.equal(approve.attributes.get('aria-disabled'), undefined)
   approve.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
   approve.fire('click', { detail: 1, pointerType: 'touch' })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 1)
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p2))
-  assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+  assert.equal(approve.attributes.get('aria-disabled'), 'true')
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
 
   // Tap 7 ms after swap MUST NOT approve p2!
   f.wait(7)
@@ -6942,8 +7033,8 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   realApprove.fire('pointerdown', { pointerType: 'mouse', button: 0, isPrimary: true })
   realApprove.fire('click', { detail: 1, pointerType: 'mouse' })
   assert.equal(realCalls, 0)
-  // Real wait to >= 720 ms -> Approve MUST succeed!
-  await new Promise(r => setTimeout(r, Math.max(0, 720 - (performance.now() - loadTs))))
+  // Real wait to >= 470 ms -> Approve MUST succeed!
+  await new Promise(r => setTimeout(r, Math.max(0, 470 - (performance.now() - loadTs))))
   realApprove.fire('pointerdown', { pointerType: 'mouse', button: 0, isPrimary: true })
   realApprove.fire('click', { detail: 1, pointerType: 'mouse' })
   assert.equal(realCalls, 1)
@@ -7255,7 +7346,7 @@ test('review rework 2 (#8): failed Bring back far down in Skipped reports on tha
   assert.doesNotMatch(tiles[0].textContent, /Still updating the TV/)
 })
 
-test('review rework 2 (#9): a hanging picture still lets Skip work after 700 ms, and counts as failed after 8 s with auto-retry', async () => {
+test('review rework 2 (#9): a hanging picture still lets Skip work after 450 ms, and counts as failed after 8 s with auto-retry', async () => {
   const [p1, p2] = [reviewItem(1), reviewItem(2)]
   const f = reviewHarness({ next: [p1, p2] })
   await setImmediate()
@@ -7265,10 +7356,11 @@ test('review rework 2 (#9): a hanging picture still lets Skip work after 700 ms,
   const approve = f.screen.buttonByKey('review-approve')
   // Neither load nor error fires on p1 (picture hangs).
   assert.equal(approve.attributes.get('aria-disabled'), 'true')
-  assert.equal(skip.attributes.get('aria-disabled'), undefined)
 
-  // Skip works after 700 ms even while p1 is still loading!
-  f.wait(700)
+  // Skip works after 450 ms even while p1 is still loading!
+  f.wait(450)
+  assert.equal(approve.attributes.get('aria-disabled'), 'true')
+  assert.equal(skip.attributes.get('aria-disabled'), undefined)
   skip.fire('pointerdown', { pointerType: 'touch', isPrimary: true })
   skip.fire('click', { detail: 1, pointerType: 'touch' })
   await setImmediate()
@@ -7307,6 +7399,7 @@ test('on a slow connection the photo in front comes alone, the next ones after i
   await setImmediate()
   assert.equal(reviewStageImgs(f.screen).length, 1, 'still coming')
   reviewStageImgs(f.screen)[0].fire('load')
+  f.wait(450)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), undefined)
 })
 
@@ -7738,9 +7831,7 @@ test('final rework (#6): Approve/Skip dwell counts only while >=50% of photo (or
 
   // Advance 1000 ms while photo is off screen (all but its last 50px):
   // Approve and Skip must look off (aria-disabled="true") and refuse clicks!
-  f.screen.advance(1000)
-  f.screen.tick(700)
-  f.screen.tick(400)
+  f.screen.dwell(1000)
   const approve = f.screen.buttonByKey('review-approve')
   const skip = f.screen.buttonByKey('review-skip')
   assert.equal(approve.attributes.get('aria-disabled'), 'true', 'Approve must look off while photo is off screen')
@@ -7754,46 +7845,46 @@ test('final rework (#6): Approve/Skip dwell counts only while >=50% of photo (or
   // Photo partially under sticky buttons: only 199px of 400px visible above actionsRect.top (604) -> < 50% -> still OFF!
   stageRect = { left: 16, top: 405, right: 374, bottom: 805, width: 358, height: 400 }
   obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 0.49 }])
-  f.screen.advance(1000)
+  f.screen.dwell(1000)
   assert.equal(approve.attributes.get('aria-disabled'), 'true', 'Approve stays off when sticky buttons cover >50% of photo')
   assert.equal(skip.attributes.get('aria-disabled'), 'true')
 
-  // Bring photo fully into unobstructed view: buttons become visually enabled, timers start from 0!
+  // Bring photo fully into unobstructed view: the time starts from 0, and the buttons look ready after it.
   stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
   obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 1 }])
-  assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+  f.screen.dwell(440)
+  assert.equal(approve.attributes.get('aria-disabled'), 'true')
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
 
-  // Wait 600 ms (< 700 ms): Approve still blocked; leave view and come back -> timer MUST restart from 0!
-  f.screen.advance(600)
+  // After 440 ms (< 450 ms) Approve is still blocked; leave view and come back -> timer MUST restart from 0!
   stageRect = { left: 16, top: -400, right: 374, bottom: 0, width: 358, height: 400 }
   obsCallback?.([{ target: stageEl, isIntersecting: false, intersectionRatio: 0 }])
   assert.equal(approve.attributes.get('aria-disabled'), 'true')
-  f.screen.advance(200)
+  f.screen.dwell(200)
   stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
   obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 1 }])
   // Only 400 ms since re-entering view -> Approve MUST still be blocked (would be 1200ms if not restarted)
-  f.screen.advance(400)
+  f.screen.dwell(400)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'Approve dwell must restart when photo leaves and returns')
 
-  // Wait remaining 300 ms (total 700 ms since re-entering), BUT scroll off screen at the moment of the tap BEFORE observer fires!
-  f.screen.advance(300)
+  // Wait remaining 50 ms (total 450 ms since re-entering), BUT scroll off screen at the moment of the tap BEFORE observer fires!
+  f.screen.dwell(50)
   stageRect = { left: 16, top: -400, right: 374, bottom: 0, width: 358, height: 400 }
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'tap-time geometry check must block Approve even before IntersectionObserver fires')
 
-  // Photo taller than the screen (height 1200 in 554px unobstructed band): filling what fits MUST be approvable after 700 ms!
+  // Photo taller than the screen (height 1200 in 554px unobstructed band): filling what fits MUST be approvable after 450 ms!
   stageRect = { left: 16, top: 50, right: 374, bottom: 1250, width: 358, height: 1200 }
   obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 0.46 }])
+  f.screen.dwell(450)
   assert.equal(approve.attributes.get('aria-disabled'), undefined, 'tall photo filling unobstructed screen must be enabled')
-  f.screen.advance(700)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + p1.id + '/approve').length, 1, 'tall photo filling screen must be approvable after 700 ms')
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + p1.id + '/approve').length, 1, 'tall photo filling screen must be approvable after 450 ms')
 })
 
 test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<id> and reports true outcome in Just now and Skipped', async () => {
@@ -7858,7 +7949,7 @@ test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<
   assert.match(f.screen.main.textContent, /wasn’t saved\. Try again\./)
 })
 
-test('final rework (#9): when a photo version changes under the same ID, picture reloads and 700 ms Approve dwell starts again', async () => {
+test('final rework (#9): when a photo version changes under the same ID, picture reloads and 450 ms Approve dwell starts again', async () => {
   const p1 = reviewItem(1, { version: 1 })
   const f = reviewHarness({ next: [p1] })
   await setImmediate()
@@ -7869,8 +7960,7 @@ test('final rework (#9): when a photo version changes under the same ID, picture
   const imgV1 = stageEl.querySelector('img')
   assert.ok(imgV1)
   imgV1.fire('load')
-  f.screen.advance(700)
-  f.screen.tick(700)
+  f.screen.dwell(450)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), undefined)
 
   // Server replaces the photo's file under the SAME ID (version 1 -> 2) on the next poll!
@@ -7878,7 +7968,7 @@ test('final rework (#9): when a photo version changes under the same ID, picture
   f.screen.tick(3000)
   await setImmediate()
 
-  // Must create a new <img> to load the replaced picture, and Approve must be disabled until the new picture loads + 700 ms!
+  // Must create a new <img> to load the replaced picture, and Approve must be disabled until the new picture loads + 450 ms!
   const imgV2 = stageEl.querySelector('img')
   assert.ok(imgV2)
   assert.notEqual(imgV2, imgV1, 'version change must reload the picture with a fresh image element')
@@ -7890,15 +7980,15 @@ test('final rework (#9): when a photo version changes under the same ID, picture
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0)
 
-  // New image loads, wait 699 ms -> still blocked!
+  // New image loads, wait 449 ms -> still blocked!
   imgV2.fire('load')
-  f.screen.advance(699)
+  f.screen.dwell(449)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
-  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'Approve must wait a full 700 ms after the replaced picture loads')
+  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'Approve must wait a full 450 ms after the replaced picture loads')
 
-  // At 700 ms -> Approve succeeds with version 2!
-  f.screen.advance(1)
+  // At 450 ms -> Approve succeeds with version 2!
+  f.screen.dwell(1)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   await setImmediate()
@@ -8410,7 +8500,7 @@ test('last fixes (#1): zoomed visualViewport uses offsetLeft/offsetTop — panne
   // 1) Zoomed 2x on 768x1024 and panned to bottom (offsetTop = 420, visTop..visBottom = 420..932):
   //    only 100px of 400px height (17.3% of photo area) is in view -> MUST refuse Approve!
   //    (Without offsetTop, visTop=0..512 would see 392px = 68% and wrongly allow.)
-  f.screen.advance(1000)
+  f.screen.dwell(1000)
   assert.equal(approve.attributes.get('aria-disabled'), 'true', 'Approve must look off when zoomed and panned past photo')
   assert.equal(skip.attributes.get('aria-disabled'), 'true')
   approve.fire('pointerdown', { isPrimary: true })
@@ -8421,18 +8511,18 @@ test('last fixes (#1): zoomed visualViewport uses offsetLeft/offsetTop — panne
   actionsRect = { left: 106, top: 520, right: 662, bottom: 572, width: 556, height: 52 }
   vv.offsetTop = 485
   f.screen.event('scroll')
-  f.screen.advance(1000)
+  f.screen.dwell(1000)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0)
 
-  // 2) Zoomed with over half in view (offsetLeft = 20, offsetTop = 100 -> 298x400 = 53.6% of 556x400): allowed after 700 ms!
+  // 2) Zoomed with over half in view (offsetLeft = 20, offsetTop = 100 -> 298x400 = 53.6% of 556x400): allowed after 450 ms!
   actionsRect = { left: 106, top: 550, right: 662, bottom: 602, width: 556, height: 52 }
   vv.offsetLeft = 20
   vv.offsetTop = 100
   f.screen.event('scroll')
+  f.screen.dwell(450)
   assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  f.screen.advance(700)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   await setImmediate()
@@ -8446,8 +8536,8 @@ test('last fixes (#1): zoomed visualViewport uses offsetLeft/offsetTop — panne
   vv.offsetLeft = 192
   vv.offsetTop = 100
   f.screen.event('scroll')
+  f.screen.dwell(450)
   assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  f.screen.advance(700)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   await setImmediate()
@@ -8485,23 +8575,23 @@ test('last fixes (#2): after a 1,200 ms page freeze, a second tap whose pointerd
   skip.fire('click', { detail: 1, pointerType: 'touch', timeStamp: 1310 })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 0, 'frozen-page Skip tap from 300 ms after swap must not skip p2')
 
-  // Calm tap after freeze (timeStamp = 2200, >= 700 ms after t = 1000) approves p2.
+  // Calm tap after freeze (timeStamp = 2200, >= 450 ms after t = 1000) approves p2.
   approve.fire('pointerdown', { isPrimary: true, pointerType: 'touch', timeStamp: 2200 })
   approve.fire('click', { detail: 1, pointerType: 'touch', timeStamp: 2210 })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 2)
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p3))
 
   // Missing or impossible timeStamp (future epoch, negative, 0, NaN, undefined) is treated as "now":
-  // At 100 ms after p3 entered (t = 2300), NONE of them may bypass the 700 ms dwell.
+  // At 100 ms after p3 entered (t = 2300), NONE of them may bypass the 450 ms dwell.
   f.screen.advance(100)
   for (const badTs of [undefined, NaN, 0, -50, 1_700_000_000_000, 999_999]) {
     approve.fire('pointerdown', { isPrimary: true, pointerType: 'touch', timeStamp: badTs })
     approve.fire('click', { detail: 1, pointerType: 'touch', timeStamp: badTs })
   }
-  assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 2, 'impossible/missing timeStamps must fall back to now and never bypass 700 ms dwell')
+  assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 2, 'impossible/missing timeStamps must fall back to now and never bypass 450 ms dwell')
 
-  // After 700 ms total on p3 (t = 2900), an impossible future epoch timeStamp falls back to now and allows the calm tap.
-  f.screen.advance(600)
+  // After 450 ms total on p3 (t = 2650), an impossible future epoch timeStamp falls back to now and allows the calm tap.
+  f.screen.advance(350)
   approve.fire('pointerdown', { isPrimary: true, pointerType: 'touch', timeStamp: 1_700_000_000_000 })
   approve.fire('click', { detail: 1, pointerType: 'touch', timeStamp: 1_700_000_000_000 })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 3)
@@ -8530,7 +8620,7 @@ test('last fixes (#4): time behind an open dialog does not count as viewing time
   reviewStageImgs(f.screen)[0].fire('load')
 
   // View photo for 1,000 ms (already ready), then open the Add to album dialog from Just now.
-  f.screen.advance(1000)
+  f.screen.dwell(1000)
   assert.equal(approve.attributes.get('aria-disabled'), undefined)
   f.screen.buttonByKey('recent:' + recentAdded.id).fire('click')
   assert.equal(f.screen.dialog.open, true)
@@ -8538,57 +8628,65 @@ test('last fixes (#4): time behind an open dialog does not count as viewing time
   assert.equal(skip.attributes.get('aria-disabled'), 'true', 'Skip must look off while a dialog covers the photo')
 
   // Spend 2,000 ms behind the open dialog, then close it.
-  f.screen.advance(2000)
+  f.screen.dwell(2000)
   f.screen.button('Cancel', f.screen.dialog).fire('click')
   assert.equal(f.screen.dialog.open, false)
 
-  // Immediately and at 699 ms after closing, both Approve and Skip MUST be refused (time behind dialog did not count).
+  // Immediately and at 449 ms after closing, both Approve and Skip MUST be refused (time behind dialog did not count).
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   skip.fire('pointerdown', { isPrimary: true })
   skip.fire('click')
-  f.screen.advance(699)
+  f.screen.dwell(449)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   skip.fire('pointerdown', { isPrimary: true })
   skip.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.includes('/approve') || c.path.includes('/skip')).length, 0, 'dwell must restart when dialog closes')
 
-  // At 700 ms after dialog closes, calm Approve succeeds.
-  f.screen.advance(1)
+  // At 450 ms after dialog closes, calm Approve succeeds.
+  f.screen.dwell(1)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + p1.id + '/approve').length, 1)
 })
 
-test('last fixes (#5): quick taps on Skip cannot skip two photos within 700 ms', async () => {
+test('last fixes (#5): quick taps on Skip cannot skip two photos within 450 ms', async () => {
   const [p1, p2] = [reviewItem(1), reviewItem(2)]
   const f = reviewHarness({ next: [p1, p2] })
   await setImmediate()
   assert.equal(leftToCheck(f.screen), 2)
 
   const skip = f.screen.buttonByKey('review-skip')
-  f.wait(700)
+  f.wait(450)
   skip.fire('pointerdown', { isPrimary: true, pointerType: 'touch' })
   skip.fire('click', { detail: 1, pointerType: 'touch' })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 1)
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p2))
 
-  // 500 ms and 699 ms after tap 1 -> second Skip MUST be refused (previously 400 ms would have skipped p2!).
-  f.wait(500)
+  // 300 ms and 449 ms after tap 1 -> second Skip MUST be refused, and the button looks off.
+  f.wait(300)
   skip.fire('pointerdown', { isPrimary: true, pointerType: 'touch' })
   skip.fire('click', { detail: 1, pointerType: 'touch' })
-  f.wait(199)
+  f.wait(149)
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
   skip.fire('pointerdown', { isPrimary: true, pointerType: 'touch' })
   skip.fire('click', { detail: 1, pointerType: 'touch' })
-  assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 1, 'Skip must require 700 ms dwell on the next photo')
+  assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 1, 'Skip must require 450 ms dwell on the next photo')
 
-  // At 700 ms -> Skip works normally.
+  // At 450 ms -> Skip looks ready and works.
   f.wait(1)
+  assert.equal(skip.attributes.get('aria-disabled'), undefined)
   skip.fire('pointerdown', { isPrimary: true, pointerType: 'touch' })
   skip.fire('click', { detail: 1, pointerType: 'touch' })
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 2)
+})
+
+test('the buttons of To check come in with a fade, and with reduced motion they fade both ways instead of jumping', () => {
+  const css = pageStyle('check')
+  assert.match(css, /\.review-actions button:not\(\[aria-disabled="true"\]\) \{[^}]*opacity var\(--quick\)/)
+  assert.match(css, /prefers-reduced-motion: reduce\) \{ \.review-actions button:is\([^{]*\{ transition: opacity var\(--quick\) linear !important; \} \}/)
 })
 
 test('last fixes (#6): phone top #notice passes taps through via pointer-events: none unless a button inside it is tapped', () => {
@@ -8632,18 +8730,18 @@ test('last fixes (#7a): in-view check at the moment of the press blocks both App
   const approve = f.screen.buttonByKey('review-approve')
   const skip = f.screen.buttonByKey('review-skip')
 
-  // Ready after 700 ms in view, then scrolled off-screen WITHOUT any observer or scroll event firing.
-  f.screen.advance(700)
+  // Ready after 450 ms in view, then scrolled off-screen WITHOUT any observer or scroll event firing.
+  f.screen.dwell(450)
   stageRect = { left: 16, top: -400, right: 374, bottom: 0, width: 358, height: 400 }
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0, 'press-time in-view check must block Approve')
   assert.equal(approve.attributes.get('aria-disabled'), 'true')
 
-  // Bring back into view and wait 700 ms -> ready again, then scroll off-screen WITHOUT observer/scroll and press Skip!
+  // Bring back into view and wait 450 ms -> ready again, then scroll off-screen WITHOUT observer/scroll and press Skip!
   stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
   f.screen.event('scroll')
-  f.screen.advance(700)
+  f.screen.dwell(450)
   assert.equal(skip.attributes.get('aria-disabled'), undefined)
   stageRect = { left: 16, top: -400, right: 374, bottom: 0, width: 358, height: 400 }
   skip.fire('pointerdown', { isPrimary: true })
@@ -8651,14 +8749,14 @@ test('last fixes (#7a): in-view check at the moment of the press blocks both App
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 0, 'press-time in-view check must block Skip')
   assert.equal(skip.attributes.get('aria-disabled'), 'true')
 
-  // Returning to view requires a fresh 700 ms before Skip succeeds.
+  // Returning to view requires a fresh 450 ms before Skip succeeds.
   stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
   f.screen.event('scroll')
-  f.screen.advance(699)
+  f.screen.dwell(449)
   skip.fire('pointerdown', { isPrimary: true })
   skip.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 0)
-  f.screen.advance(1)
+  f.screen.dwell(1)
   skip.fire('pointerdown', { isPrimary: true })
   skip.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/skip')).length, 1)
@@ -8690,18 +8788,18 @@ test('last fixes (#7b): the tabs over the bottom of the page count as cover when
 
   const approve = f.screen.buttonByKey('review-approve')
   const skip = f.screen.buttonByKey('review-skip')
-  f.screen.advance(1000)
+  f.screen.dwell(1000)
   assert.equal(approve.attributes.get('aria-disabled'), 'true', 'tabs covering photo below 50% must disable Approve')
   assert.equal(skip.attributes.get('aria-disabled'), 'true', 'tabs covering photo below 50% must disable Skip')
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 0)
 
-  // Scrolling 30px on brings 204px (51%) above the tabs -> allowed after 700 ms.
+  // Scrolling 30px on brings 204px (51%) above the tabs -> allowed after 450 ms.
   stageRect = { left: 16, top: 410, right: 374, bottom: 810, width: 358, height: 400 }
   f.screen.event('scroll')
+  f.screen.dwell(450)
   assert.equal(approve.attributes.get('aria-disabled'), undefined)
-  f.screen.advance(700)
   approve.fire('pointerdown', { isPrimary: true })
   approve.fire('click')
   assert.equal(f.screen.calls.filter(c => c.path.endsWith('/approve')).length, 1)
@@ -8716,15 +8814,15 @@ test('last fixes (#7c): version check inside canApproveCurrent refuses stale ima
     entry: { status: 'loaded', version: 2 },
     stageGate: { id: item.id, version: 2, loadedAt: 0 },
     lastApprovedAt: null,
-    nowMs: 700
-  }), true, 'matching versions after 700 ms must be allowed')
+    nowMs: 450
+  }), true, 'matching versions after 450 ms must be allowed')
 
   assert.equal(canApprove({
     item,
     entry: { status: 'loaded', version: 1 },
     stageGate: { id: item.id, version: 2, loadedAt: 0 },
     lastApprovedAt: null,
-    nowMs: 700
+    nowMs: 450
   }), false, 'stale loaded image entry.version must be refused')
 
   assert.equal(canApprove({
@@ -8732,7 +8830,7 @@ test('last fixes (#7c): version check inside canApproveCurrent refuses stale ima
     entry: { status: 'loaded', version: 2 },
     stageGate: { id: item.id, version: 1, loadedAt: 0 },
     lastApprovedAt: null,
-    nowMs: 700
+    nowMs: 450
   }), false, 'stale stageGate.version must be refused')
 })
 
