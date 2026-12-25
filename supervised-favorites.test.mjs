@@ -45,7 +45,7 @@ const wireShape = new RegExp(
   '^\\{"revision":\\d+,"state":"(idle|launchPending|waiting|matchSaved|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\\}$|' +
   '^\\{"revision":\\d+,"state":"warning","set":"(this|other|unknown)"\\}$|' +
   '^\\{"revision":\\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\\}$|' +
-  '^\\{"revision":\\d+,"state":"(nativePending|nativeVerified|nativeAlreadyOpen|nativeNotSent)","tile":"(YouTube|Disney\\+|Netflix|Hulu|Spotify|Peacock)"\\}$'
+  '^\\{"revision":\\d+,"state":"(nativePending|nativeVerified|nativeAlreadyOpen|nativeNotSent)","tile":"(YouTube|Disney\\+|Netflix|Hulu|Spotify|Peacock|Paramount\\+|Starz)"\\}$'
 )
 
 async function scratch(t) {
@@ -321,7 +321,7 @@ test('unsupervised nativeTrial default remains unchanged and missing synthetic f
   assert.equal(owned2.closed, true)
 })
 
-test('supervised seven-favorites lifecycle: Jellyfin confirmation and all six native apps with readback', async t => {
+test('supervised favorites lifecycle: Jellyfin confirmation and all eight native apps with readback', async t => {
   const dir = await scratch(t)
   let currentReading = reading(0)
   const f = await fixture(dir, { current: () => currentReading })
@@ -343,7 +343,7 @@ test('supervised seven-favorites lifecycle: Jellyfin confirmation and all six na
   assert.equal((await c.send('confirmJellyfin')).state, 'confirmedJellyfin')
   assert.equal(f.server.listening, true)
 
-  // 2..7. All six native favorites from a different baseline -> nativePending -> nativeVerified.
+  // 2..9. All eight native favorites from a different baseline -> nativePending -> nativeVerified.
   for (let i = 0; i < NATIVE_TILES.length; i++) {
     const tile = NATIVE_TILES[i]
     currentReading = reading(i === 0 ? 0 : i)

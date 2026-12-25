@@ -152,6 +152,18 @@ body:has(> .viewer) > :is(#notice:not(:empty, .sr-only), .strip) { z-index: 5; l
 .photo-menu-list > * { justify-content: flex-start; gap: var(--s3); min-height: var(--action); padding-inline: var(--s3); background: none; font-size: var(--large); font-weight: 500; text-align: left; }
 .photo-menu-list > :not(.danger) .photo-icon { color: var(--dim); }
 
+.photo-menu-value { min-width: 0; margin-left: auto; overflow-wrap: anywhere; color: var(--dim); font-size: var(--body); font-weight: 400; text-align: right; }
+
+/* When a photo is from. The room is the same for each kind, so Save stays where it is. */
+h2 + .photo-menu-top { padding-right: 0; } /* The cross is beside the title there. */
+.photo-date-fields { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; min-height: calc(var(--action) + 2.2rem); }
+.photo-date-fields label { flex: 2 1 5rem; min-width: 0; }
+.photo-date-fields label:has(select) { flex: 3 1 9.5rem; } /* September is there in full on a small phone too. */
+.photo-date-fields input[type="date"] { appearance: none; } /* On an iPhone it would be wider than the sheet, with the date in the middle. */
+.photo-date-fields ::-webkit-date-and-time-value { margin: 0; text-align: left; }
+.photo-date-none { align-self: center; }
+.photo-date-preview { min-height: 1.45em; }
+
 .photo-left-out li { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) 0; }
 .photo-left-out { max-height: min(46vh, 340px); overflow-y: auto; }
 dialog .album-tick-list { max-height: min(38vh, 420px); }

@@ -27,7 +27,7 @@ function fakeCanvas(width = 0, height = 0) {
   return canvas
 }
 
-function openTV({ together = false, had = [], names = ['Ana', 'Ben', 'Cleo'] } = {}) {
+function openTV({ together = false, had = [], names = ['Ana', 'Ben', 'Cleo'], rivals = [] } = {}) {
   let panel
   let time = 1000
   const element = () => ({ appendChild() {}, removeChild() {}, setAttribute() {}, style: {}, className: '', parentNode: { className: '' } })
@@ -44,7 +44,8 @@ function openTV({ together = false, had = [], names = ['Ana', 'Ben', 'Cleo'] } =
   const players = names.map((name, i) => ({ id: `p${i}`, name, avatar: `animal-${i}` }))
   panel.update({
     step: 'play', stageNumber: 1, together, half: 46, wave: 2, last: false, fall: 56, players,
-    baskets: players.map(({ id }, i) => ({ id, slot: i })), had: had.length > 0 ? had : names.map(() => 0),
+    baskets: [...players.map(({ id }, i) => ({ id, slot: i })), ...rivals.map((name, i) => ({ id: null, slot: names.length + i, name }))],
+    had: had.length > 0 ? had : [...names, ...rivals].map(() => 0),
   })
   // baskets: [x, state, caught] each. Returns what is on the TV, from back to front.
   const show = (all, { events = [], secret = false, waiting = false } = {}) => {
@@ -93,6 +94,18 @@ test('whoever just caught something is in front, a wide basket behind, and what 
   assert.equal(caught.words.at(-1).middle, 470, 'above their basket, not where it fell')
   assert.equal(tv.show(all, { events: [2, 1, 480] }).order, '021')
   assert.equal(tv.show([[470, 4, 1], [480, 12, 2], [490, 5, 3]], { events: [0, 0, 480] }).order, '102', 'a tipped one stays on top')
+})
+
+test('a computer basket has a name, a tag and an animal nobody has, and stays behind everybody else', () => {
+  const tv = openTV({ names: ['Ana'], rivals: ['Salty', 'Sandy'] })
+  const all = [[470, 4, 1], [480, 4, 2], [490, 5, 3]]
+  const { baskets, seats } = tv.show(all, { events: [1, 1, 480] })
+  assert.equal(baskets.at(-1)[0], 'animal-0', 'also over one that is tipped, or just caught something')
+  assert.deepEqual(baskets.slice(0, 2).map(([face]) => face), ['avatar-01', 'avatar-02'])
+  assert.deepEqual(seats, ['animal-0'])
+  const { says } = tv.show([[200, 4, 0], [480, 4, 0], [760, 4, 0]], { waiting: true })
+  assert.equal(says.filter(words => words.includes('Computer')).length, 2)
+  assert.ok(says.includes('Ana') && says.some(words => words.includes('Salty')))
 })
 
 test('a basket whose phone nobody touched is pale, without a number, and the TV says what to do', () => {
