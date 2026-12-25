@@ -213,6 +213,7 @@ body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: cal
 .sending-icon { display: grid; color: var(--accent); }
 .sending[data-tone="problem"] { background: var(--warn-soft); color: var(--warn); }
 .sending[data-tone="problem"] .sending-icon { color: inherit; }
+.sending[data-tone="done"] .sending-icon { color: var(--good); }
 .sending-words { flex: 1 1 auto; min-width: 0; text-align: left; }
 .sending > .icon { width: 18px; height: 18px; }
 .sending-bar { position: absolute; inset: auto 0 0; height: 3px; background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform var(--slide) linear; }
@@ -223,6 +224,9 @@ main:has(~ .sending:not([hidden])) .screen { padding-bottom: calc(var(--touch) +
 .upload-results { display: grid; margin: 0; padding: 0; list-style: none; }
 .upload-results:empty { display: none; }
 .upload-result { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 2px var(--s3); align-content: center; min-height: 64px; padding: var(--s2) 0; overflow-wrap: anywhere; }
+/* There may be hundreds. The phone lays out only what's looked at. */
+.upload-result { content-visibility: auto; contain-intrinsic-size: auto 64px; }
+.upload-about:empty { display: none; }
 .upload-result + .upload-result { border-top: 1px solid var(--hairline); }
 .upload-result > * { grid-column: 2; }
 .upload-result p { font-size: var(--small); }
