@@ -15555,9 +15555,19 @@ test('Home on a phone leads an owner to People, also when nobody waits, and nobo
   assert.equal(row().parentElement.hidden, true)
 })
 
+test('a quick choice in the settings of a game counts too', async () => {
+  const f = await openGames({ env: phoneWide })
+  await f.tap(f.get('games-settings'))
+  f.screen.advance(200)
+  f.inDialog('games-set:time:relaxed').fire('click')
+  await f.screen.pass(0)
+  assert.deepEqual(f.writes(), [['set', { game: 'match', key: 'time', value: 'relaxed' }]])
+})
+
 test('the words of the tabs keep room beside each other, however large the letters are', () => {
   const css = pageStyle('base')
   assert.match(css, /\.tab-links a \{ font-size: min\(var\(--small\), 5\.6vw\); \}/)
   assert.match(css, /\.tab-links \.count \{[^}]*left: min\(calc\(50% \+ 6px\), calc\(100% - 2\.4em\)\)/)
+  assert.match(pageStyle('home'), /\.live-main \.live-words \{ flex-wrap: wrap; \}/, 'and the buttons of the live card go under words they’d squeeze')
   assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
 })
