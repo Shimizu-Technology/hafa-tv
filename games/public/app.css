@@ -1500,6 +1500,19 @@ a.btn {
     max-width: 100%;
     padding: 6px 14px 8px;
   }
+  /* The lower the screen, the less goes to the edges: whoever chooses has Skip up here, and eight names to vote on. */
+  body.playing-locked .phone-root {
+    padding: 4px 12px;
+  }
+  .play-head {
+    margin-bottom: 2px;
+  }
+  .play-head .chip-btn {
+    min-height: 44px;
+  }
+  .play-shell .panel-slot {
+    margin-top: 2px;
+  }
   .avatar-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 8px;
