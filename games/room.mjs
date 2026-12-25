@@ -40,7 +40,10 @@
 //   - { type: 'connect', tokenHash, connectionId? }
 //   - { type: 'disconnect', tokenHash, connectionId? }
 //   - { type: 'set-name', tokenHash, name }
-//   - { type: 'start-game', tokenHash, game, packId?, stage }   (packId changes that game's own pack option)
+//   - { type: 'set-avatar', tokenHash, avatar }                   (between games)
+//   - { type: 'run-games', tokenHash }                            (never from a phone: its pass says it may)
+//   - { type: 'start-game', tokenHash, game, packId?, stage, known? }   (packId changes that game's own pack
+//     option; `known: true` leaves the how-to out, because this phone has gone past it before)
 //   - { type: 'choose-game', tokenHash, game, stage }             (crown only, as `choose` below)
 //   - { type: 'another-game', tokenHash, stage }                 (crown only, after a game: the TV shows the games)
 //   - { type: 'set-option', tokenHash, game, key, value, stage }  (crown only, as `set-up` below)
@@ -50,6 +53,9 @@
 //   - { type: 'draw-clear', tokenHash, stage }
 //   - { type: 'skip-drawing', tokenHash, stage }
 //   - { type: 'remove-player', tokenHash, targetPlayerId, stage? }
+//   - { type: 'let-choose', tokenHash, targetPlayerId }          (crown only: hands the crown on, for good)
+//   - { type: 'stop-game', tokenHash, game }                      (crown only: that game stops, back to choosing)
+//   - { type: 'end-games', tokenHash }                            (crown only: closes the room, back to the photos)
 //   - { type: 'leave', tokenHash }
 //   - { type: 'remote-key', key }      ('end-game' closes room; others reset 15-min idle timer)
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
@@ -63,8 +69,9 @@
 //   - { type: 'set-up', game, key, value }     (counts from that game's next start)
 //   - { type: 'operator-start', game?, stage } (refused when `game` isn't the chosen one any more)
 //   - { type: 'operator-continue', game }      (on from the how-to of that game, and of no other)
-//   - { type: 'operator-skip', stage }
-//   - { type: 'operator-stop', game }          (stops that game for everybody, back to choosing, without results)
+//   - { type: 'operator-skip', game?, stage }
+//   - { type: 'operator-stop', game, stage }   (that game stops for everybody, as with `stop-game`. `stage` is one it was
+//     on when somebody pressed: a game that was started again since goes on)
 //   - { type: 'operator-remove', targetPlayerId, stage? }
 //
 // Events emitted in result.events (never contain unrevealed answers or player choices):
@@ -74,6 +81,7 @@
 //   - { type: 'player-disconnected', playerId }
 //   - { type: 'player-away', playerId }
 //   - { type: 'player-name-changed', playerId, name }
+//   - { type: 'player-avatar-changed', playerId, avatar }
 //   - { type: 'player-left', playerId }
 //   - { type: 'player-removed', playerId }
 //   - { type: 'host-changed', hostId, reason }
@@ -142,14 +150,19 @@ const COMMAND_KEYS = {
   'connect': new Set(['type', 'tokenHash', 'connectionId']),
   'disconnect': new Set(['type', 'tokenHash', 'connectionId']),
   'set-name': new Set(['type', 'tokenHash', 'name']),
+  'set-avatar': new Set(['type', 'tokenHash', 'avatar']),
+  'run-games': new Set(['type', 'tokenHash']),
   'set-little': new Set(['type', 'tokenHash', 'targetPlayerId', 'little']),
+  'let-choose': new Set(['type', 'tokenHash', 'targetPlayerId']),
+  'stop-game': new Set(['type', 'tokenHash', 'game']),
+  'end-games': new Set(['type', 'tokenHash']),
   'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
   'skip': new Set(['type', 'tokenHash', 'stage']),
   'another-game': new Set(['type', 'tokenHash', 'stage']),
   'choose-game': new Set(['type', 'tokenHash', 'game', 'stage']),
   'set-option': new Set(['type', 'tokenHash', 'game', 'key', 'value', 'stage']),
   'continue': new Set(['type', 'tokenHash', 'stage']),
-  'start-game': new Set(['type', 'tokenHash', 'game', 'packId', 'stage']),
+  'start-game': new Set(['type', 'tokenHash', 'game', 'packId', 'stage', 'known']),
   'answer': new Set(['type', 'tokenHash', 'stage', 'choice']),
   'draw-batch': new Set(['type', 'tokenHash', 'stage', 'seq', 'ops']),
   'draw-clear': new Set(['type', 'tokenHash', 'stage']),
@@ -164,8 +177,8 @@ const COMMAND_KEYS = {
   'photos': new Set(['type', 'photos']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
-  'operator-skip': new Set(['type', 'stage']),
-  'operator-stop': new Set(['type', 'game']),
+  'operator-skip': new Set(['type', 'game', 'stage']),
+  'operator-stop': new Set(['type', 'game', 'stage']),
   'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
 
@@ -225,6 +238,20 @@ function publicPlayers(state) {
   }))
 }
 
+// Who chooses next: a family phone that may run games if one is here, else whoever came first.
+function nextToChoose(players) {
+  return longestJoinedConnected(players.filter(p => p.runs)) ?? longestJoinedConnected(players)
+}
+
+// Someone is here again. The crown goes back to them if it was theirs before they went away, and to anybody if it's
+// nobody's.
+function crownBack(state, id, events) {
+  const at = state.lent.indexOf(id)
+  if (at < 0 && state.hostId !== null) return state
+  events.push({ type: 'host-changed', hostId: id, reason: 'returned' })
+  return { ...state, hostId: id, lent: at < 0 ? state.lent : state.lent.slice(0, at) }
+}
+
 function longestJoinedConnected(players) {
   let best = null
   for (const p of players) {
@@ -256,7 +283,7 @@ export function currentResultsStandings(state) {
   if (state.lastResult.standings) {
     return state.lastResult.standings.map(entry => {
       const seat = state.players.find(p => p.id === entry.id)
-      return { ...entry, name: seat ? seat.name : entry.name, isHost: entry.id === state.hostId }
+      return { ...entry, name: seat ? seat.name : entry.name, avatar: seat ? seat.avatar : entry.avatar, isHost: entry.id === state.hostId }
     })
   }
   const participantSet = new Set(state.lastResult.participantIds)
@@ -409,10 +436,10 @@ function advanceSingleDeadline(state, now, random, events) {
   if (cur.hostId !== null) {
     const host = cur.players.find(p => p.id === cur.hostId)
     if (host && !host.connected && host.disconnectedAt !== null && now >= host.disconnectedAt + HOST_HANDOVER_MS) {
-      const candidate = longestJoinedConnected(cur.players)
+      const candidate = nextToChoose(cur.players)
       const nextHostId = candidate ? candidate.id : null
       if (nextHostId !== cur.hostId) {
-        cur = { ...cur, hostId: nextHostId }
+        cur = { ...cur, hostId: nextHostId, lent: [...cur.lent, cur.hostId] }
         events.push({ type: 'host-changed', hostId: nextHostId, reason: 'away' })
       }
     }
@@ -449,7 +476,7 @@ function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, random, 
 
   let hostId = cur.hostId
   if (hostId === departingPlayer.id) {
-    const nextHost = longestJoinedConnected(remainingPlayers)
+    const nextHost = nextToChoose(remainingPlayers)
     hostId = nextHost ? nextHost.id : null
     events.push({
       type: 'host-changed',
@@ -463,6 +490,7 @@ function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, random, 
     players: remainingPlayers,
     removedTokenHashes,
     hostId,
+    lent: cur.lent.filter(id => id !== departingPlayer.id),
     lastActivityAt: now,
   }
 
@@ -496,7 +524,7 @@ function removePlayer(state, target, now, random, events) {
 }
 
 // Every start comes through here, so every start uses the same options.
-function startGame(state, by, now, random, events) {
+function startGame(state, by, now, random, events, { known = false } = {}) {
   const game = chosenGame(state)
   const { why: missing } = missingFor(game, state)
   if (missing === 'players') {
@@ -509,8 +537,8 @@ function startGame(state, by, now, random, events) {
   const options = state.settings.options[game.id]
   const players = state.players.map(p => ({ ...p, score: 0 }))
   const again = state.status === 'results' && state.lastResult.game === game.id
-  const ready = { ...state, players, lastResult: null, lastActivityAt: now }
-  const first = state.howToMs > 0 && !again
+  const ready = { ...state, players, lastResult: null, lastActivityAt: now, gameSince: state.stageNumber + 1 }
+  const first = state.howToMs > 0 && !again && !known
   const next = first && !game.live
     ? showHowTo(ready, game, options, now, state.howToMs, events)
     : game.start(ready, options, now, random, events, first ? Math.min(READ_MS, state.howToMs) : 0)
@@ -547,6 +575,13 @@ function leaveHowTo(state, now, random, events) {
   return { ok: true, status: 200, reply: { stageNumber: next.stageNumber }, state: next, events }
 }
 
+// It names the game: a round that goes on while somebody reads the question changes nothing.
+function stopGame(state, game, now, events) {
+  if (state.status !== 'playing' || state.game.kind !== game) return { ok: false, status: 409, code: 'not-now', state, events }
+  const players = state.players.map(p => ({ ...p, score: 0 }))
+  return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby({ ...state, players }, events), lastActivityAt: now }, events }
+}
+
 function skipRound(state, by, notNowCode, now, random, events) {
   const game = playing(state)
   if (!game?.canSkip?.(state, now, by)) return { ok: false, status: 409, code: notNowCode, state, events }
@@ -572,6 +607,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     status: 'lobby',
     closeReason: null,
     stageNumber: 1,
+    gameSince: 1, // the first stage of the game that is or was on
     createdAt: now,
     lastNow: now,
     lastActivityAt: now,
@@ -584,6 +620,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     nextPlayerSeq: 1,
     nextConnectionSeq: 1,
     hostId: null,
+    lent: [], // whose crown it was before they went away, first to last
     game: null,
     lastResult: null,
     howToMs,
@@ -737,12 +774,14 @@ export function stepRoom(state, command, now, random) {
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
+    if (command.game !== undefined && command.game !== cur.game?.kind) return { ok: false, status: 409, code: 'game-changed', state: cur, events }
     return skipRound(cur, 'owner', 'not-now', now, random, events)
   }
 
   if (command.type === 'operator-stop') {
-    if (cur.status !== 'playing' || cur.game.kind !== command.game) return { ok: false, status: 409, code: 'not-now', state: cur, events }
-    return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby(cur, events), lastActivityAt: now }, events }
+    if (!Number.isInteger(command.stage)) return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
+    if (command.stage < cur.gameSince) return { ok: false, status: 409, code: 'stage-changed', state: cur, events }
+    return stopGame(cur, command.game, now, events)
   }
 
   if (command.type === 'operator-remove') {
@@ -804,7 +843,6 @@ export function stepRoom(state, command, now, random) {
       const connectionId = typeof command.connectionId === 'string' && command.connectionId !== ''
         ? command.connectionId
         : existing.connectionId
-      let nextHostId = cur.hostId
       const nextPlayers = cur.players.map(p => {
         if (p.id !== existing.id) return p
         return {
@@ -816,23 +854,14 @@ export function stepRoom(state, command, now, random) {
           connectionId,
         }
       })
-      if (nextHostId === null) {
-        nextHostId = existing.id
-        events.push({ type: 'host-changed', hostId: existing.id, reason: 'returned' })
-      }
-      const nextState = {
-        ...cur,
-        players: nextPlayers,
-        hostId: nextHostId,
-        lastActivityAt: now,
-      }
+      const nextState = { ...crownBack(cur, existing.id, events), players: nextPlayers, lastActivityAt: now }
       return {
         ok: true,
         status: 200,
         reply: {
           playerId: existing.id,
           avatar: existing.avatar,
-          isHost: existing.id === nextHostId,
+          isHost: existing.id === nextState.hostId,
           rejoined: true,
           connectionId,
         },
@@ -882,6 +911,7 @@ export function stepRoom(state, command, now, random) {
       colorSlot: freeColorSlot(cur.players),
       name: null,
       little: command.little === true,
+      runs: false, // a family phone that may run games
       score: 0,
       joinedOrder: playerSeq,
       connected: true,
@@ -970,20 +1000,15 @@ export function stepRoom(state, command, now, random) {
       }
     })
 
-    let nextHostId = cur.hostId
-    if (nextHostId === null) {
-      nextHostId = player.id
-      events.push({ type: 'host-changed', hostId: player.id, reason: 'returned' })
-    }
+    const crowned = crownBack(cur, player.id, events)
 
     if (!player.connected) {
       events.push({ type: 'player-connected', playerId: player.id })
     }
 
     const nextState = {
-      ...cur,
+      ...crowned,
       players: nextPlayers,
-      hostId: nextHostId,
       nextConnectionSeq: cur.nextConnectionSeq + 1,
     }
 
@@ -994,7 +1019,7 @@ export function stepRoom(state, command, now, random) {
         playerId: player.id,
         connectionId: nextConnId,
         replacedTab: replacingActiveTab,
-        isHost: player.id === nextHostId,
+        isHost: player.id === nextState.hostId,
       },
       state: (!player.connected && playing(nextState)?.seat(nextState, player, 'back', now, random, events)) || nextState,
       events,
@@ -1048,15 +1073,58 @@ export function stepRoom(state, command, now, random) {
     }
   }
 
+  // A family phone that may run games came in, or came back, by a tap on Play. It chooses. Only another one of those
+  // keeps the crown, while its game is on.
+  if (command.type === 'run-games') {
+    const host = cur.players.find(p => p.id === cur.hostId)
+    const players = cur.players.map(p => (p.id === player.id ? { ...p, runs: true } : p))
+    if (host?.id === player.id || (cur.status === 'playing' && host?.runs && host.connected)) {
+      return { ok: true, status: 200, reply: { isHost: host.id === player.id }, state: { ...cur, players }, events }
+    }
+    events.push({ type: 'host-changed', hostId: player.id, reason: 'family' })
+    const lent = [...cur.lent, ...(host && !host.connected ? [host.id] : [])].filter(id => id !== player.id)
+    return { ok: true, status: 200, reply: { isHost: true }, state: { ...cur, players, hostId: player.id, lent }, events }
+  }
+
+  // Between games only: a game may have handed the animals out already.
+  if (command.type === 'set-avatar') {
+    const { avatar } = command
+    if (cur.status === 'playing') return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    if (typeof avatar !== 'string' || !cur.avatars.includes(avatar)) return { ok: false, status: 400, code: 'invalid-avatar', state: cur, events }
+    if (cur.players.some(p => p.id !== player.id && p.avatar === avatar)) {
+      return { ok: false, status: 409, code: 'avatar-taken', details: { takenAvatars: cur.players.map(p => p.avatar) }, state: cur, events }
+    }
+    events.push({ type: 'player-avatar-changed', playerId: player.id, avatar })
+    const players = cur.players.map(p => (p.id === player.id ? { ...p, avatar } : p))
+    return { ok: true, status: 200, reply: { avatar }, state: { ...cur, players, lastActivityAt: now }, events }
+  }
+
   if (command.type === 'set-little') {
-    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
     const { targetPlayerId, little } = command
+    // Everybody says it about themselves, as when they joined.
+    if (player.id !== cur.hostId && player.id !== targetPlayerId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
     if (typeof little !== 'boolean') return { ok: false, status: 400, code: 'invalid-little', state: cur, events }
     if (!cur.players.some(p => p.id === targetPlayerId)) {
       return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
     }
     const players = cur.players.map(p => (p.id === targetPlayerId ? { ...p, little } : p))
     return { ok: true, status: 200, reply: { little }, state: { ...cur, players, lastActivityAt: now }, events }
+  }
+
+  if (command.type === 'let-choose' || command.type === 'stop-game' || command.type === 'end-games') {
+    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
+    if (command.type === 'end-games') {
+      return { ok: true, status: 200, reply: { closed: true }, state: closeState(cur, 'tv-end-game', events), events }
+    }
+    if (command.type === 'stop-game') {
+      return stopGame(cur, command.game, now, events)
+    }
+    const target = cur.players.find(p => p.id === command.targetPlayerId)
+    if (!target) return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
+    if (!target.connected) return { ok: false, status: 409, code: 'player-away', state: cur, events }
+    if (target.id === player.id) return { ok: true, status: 200, reply: { hostId: player.id }, state: cur, events } // They choose already.
+    events.push({ type: 'host-changed', hostId: target.id, reason: 'given' })
+    return { ok: true, status: 200, reply: { hostId: target.id }, state: { ...cur, hostId: target.id, lent: [], lastActivityAt: now }, events }
   }
 
   if (command.type === 'leave') {
@@ -1131,7 +1199,7 @@ export function stepRoom(state, command, now, random) {
       settings = changeSettings(cur.games, settings, { game, key: 'pack', value: packId })
       if (!settings) return { ok: false, status: 400, code: 'invalid-pack', state: cur, events }
     }
-    const started = startGame({ ...cur, settings: { ...settings, chosen: game } }, 'crown', now, random, events)
+    const started = startGame({ ...cur, settings: { ...settings, chosen: game } }, 'crown', now, random, events, { known: command.known === true })
     if (!started.ok) return { ...started, state: cur }
     events.push({ type: 'set-up-changed' })
     return started
@@ -1267,6 +1335,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
       avatar: player.avatar,
       colorSlot: player.colorSlot,
       name: player.name,
+      little: player.little,
       score: shownScore(state, player),
       isHost,
       connected: player.connected,
@@ -1295,6 +1364,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
           : {}),
       },
       ...(isHost ? { players: publicPlayers(state) } : {}),
+      ...(state.status !== 'playing' ? { takenAvatars: state.players.map(p => p.avatar) } : {}),
     }
 
     if (state.status === 'lobby') {

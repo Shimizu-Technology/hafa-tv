@@ -22,7 +22,7 @@ test('a round on real pages: the explaining, a thumb and the button, the points,
   }
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(`document.body.innerText.includes('Leave')`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const [{ id, tokenHash }] = server.getRoom().getState().players
   const room = () => server.getRoom().getState()
   const state = () => room().game.state

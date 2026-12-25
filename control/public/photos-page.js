@@ -170,6 +170,7 @@ export function photosScreen({
     render()
     uploads.sync()
     review?.render()
+    followGames()
   }
 
   function onFailed(error) {
@@ -546,6 +547,18 @@ export function photosScreen({
   }
   if (filter === 'skipped') openSkipped()
 
+  // The play page sends people here when a game needs photos: straight to where they are chosen.
+  let toGames = false
+  function followGames() {
+    if (location.hash === '#games') {
+      history.replaceState(null, '', location.pathname)
+      toGames = true
+    }
+    if (!toGames || !list.data || !isShown()) return
+    toGames = false
+    if (mayEdit() && games.isAvailable()) games.open(heading)
+  }
+
   return {
     refresh() {
       viewing.update() // What was heard about the TV may be old by now.
@@ -560,6 +573,7 @@ export function photosScreen({
       }
       settle = true
       render()
+      followGames()
       review?.retryPictures()
       if (list.data) viewing.follow()
     },
@@ -570,7 +584,10 @@ export function photosScreen({
       viewing.onHide()
       review?.onVisibilityChange()
     },
-    onHashChange() { if (!viewing.onHashChange() && list.data) viewing.follow() },
+    onHashChange() {
+      followGames()
+      if (!viewing.onHashChange() && list.data) viewing.follow()
+    },
     // Nobody answers. It says so at once, before the next list fails.
     onNews({ failed }) { if (failed?.reason && list.data && !offline) onFailed(failed) },
     onVisibilityChange() {

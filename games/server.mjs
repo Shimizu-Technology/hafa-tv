@@ -136,6 +136,7 @@ export async function startGames(config, {
   howToMs = HOW_TO_MS,
   nobodyMs = NOBODY_MS,
   headerTimeout,
+  peerLimit,
   bodyTimeout,
   socketIdle,
   controlOptions,
@@ -330,6 +331,7 @@ export async function startGames(config, {
       random,
       report,
       ...(headerTimeout !== undefined ? { headerTimeout } : {}),
+      ...(peerLimit !== undefined ? { peerLimit } : {}),
       ...(bodyTimeout !== undefined ? { bodyTimeout } : {}),
       ...(socketIdle !== undefined ? { socketIdle } : {}),
     })

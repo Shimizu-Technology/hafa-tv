@@ -350,7 +350,7 @@
     stops.push(feel.watch(() => { if (fingers.size === 0) rest() }))
     rest()
 
-    return function stop() {
+    function stop() {
       everything()
       for (const undo of stops) undo()
       ring.remove()
@@ -358,6 +358,8 @@
       surface.classList.remove('live-pad', 'is-held')
       button?.classList.remove('live-button')
     }
+    stop.letGo = everything
+    return stop
   }
 
   function createInput(options) {
@@ -375,6 +377,11 @@
         const stop = createPad(surface, thumb, { buzz: options.buzz, feel, ...padOptions })
         pads.push(stop)
         return stop
+      },
+      // The shell calls this when something opens over the panel. A finger that's still down has to come down again.
+      letGo() {
+        for (const stop of pads) stop.letGo()
+        thumb.release()
       },
       // The shell calls this when the panel goes.
       stop() {

@@ -130,6 +130,7 @@ test('eighteen games on a phone: three beside each other, nothing cut, and big e
   const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await page.until(`document.querySelector('.avatar-tile')`)
   await page.run(`document.querySelector('.avatar-tile').click()`)
+  await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await page.until(`document.querySelectorAll('.phone-wall-tile').length === 18`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.phone-wall-tile')].map(tile => tile.dataset.gameId)`), EIGHTEEN)
   for (const [width, inLine] of [[390, 3], [360, 3], [320, 2]]) {

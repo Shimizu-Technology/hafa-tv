@@ -48,9 +48,10 @@ async function openRoom(t, moduleDirs, more = {}) {
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
   await phone.until(says('Pick your animal'))
   await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await phone.until(says('Play Picture Match-Up'))
   const bots = [server.addBotPlayer({ name: 'Two' }), server.addBotPlayer({ name: 'Three' })]
-  await phone.until(`!document.querySelector('[data-game-id="sample-secret"][aria-disabled="true"]')`, 'enough players')
+  await phone.until(says('Players (3)'))
   const press = async text => { await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `a button "${text}"`) }
   const room = () => server.getRoom().getState()
   const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })
@@ -93,8 +94,8 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   // Hide is still allowed here, so only the stage number from when the button was made can refuse it.
   await phone.run(`window.answers = []; window.realFetch = fetch
     window.fetch = async (url, more) => { const res = await realFetch(url, more); if (url === '/api/do') answers.push(res.status); return res }
-    oldHide.click(); document.getElementById('confirm-ok').click()`)
-  await phone.until(`answers.length > 0`)
+    oldHide.click()`)
+  await phone.until(`document.getElementById('confirm-ok').click() || answers.length > 0`)
   assert.deepEqual(await phone.run('answers'), [409])
   assert.equal(room().game.state.entries.some(entry => entry.hidden), false)
   await phone.run('window.fetch = realFetch')
@@ -105,7 +106,7 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   for (const bot of bots) act(bot, 'write', { text: 'word' })
   await press('Hide')
   await phone.until(says('Hide this clue?'))
-  await phone.run(`document.getElementById('confirm-ok').click()`)
+  await phone.until(`document.getElementById('confirm-ok').click() || document.getElementById('confirm-dialog').hidden`)
   await tv.until(says('Hidden'))
   await phone.run(`document.querySelector('.secret-entry:not(:disabled)').click()`)
   await phone.until(says('Vote sent!'))
@@ -123,7 +124,7 @@ test("a game started on the phone uses what was chosen for it, and the TV has th
   const table = await openRoom(t, [SAMPLES_DIR], { extraPacks: [makeWordsPack()] })
   if (!table) return
   const { server, phone, tv, press, room } = table
-  await press('Change settings')
+  await press('Settings')
   await phone.until(says('Test Words'))
   server.hub.dispatch({ type: 'choose', game: 'sample-secret' })
   await tv.until(`document.querySelector('script[src*="sample-secret/screen.js"]') !== null`)
@@ -330,8 +331,8 @@ test('a panel that breaks says so, on the phone and on the TV, and the way out s
   await press('Skip')
   await phone.until(says('Skip this round?'))
   await tv.run(`document.getElementById('end-game-btn').click(); document.getElementById('modal-end-btn').click()`)
-  await tv.until(says('The games have stopped'))
-  await phone.until(says('Game over'))
+  await tv.until(says('The games are over'))
+  await phone.until(says('The games are over'))
   assert.equal(server.getRoom(), null)
 })
 
