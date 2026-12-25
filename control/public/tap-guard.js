@@ -63,8 +63,10 @@ export function createButtonGuard({ main, onObserve } = {}) {
 
   // A pinned button sits in a bar that sticks to the bottom of the screen. Scrolling slides the page past it
   // while it stays under the finger, so it has moved only when it left its place on the screen as well.
-  function posMoved(a, b, pinned = false) {
-    if (!a || !b) return false
+  // `withKeyboard`: the button is in a sheet with a text field. A phone's keyboard moves that whole sheet while somebody
+  // types, and as they tap. That's no reason to ignore the tap.
+  function posMoved(a, b, { pinned, withKeyboard }) {
+    if (!a || !b || withKeyboard) return false
     if (Math.abs(a.left - b.left) > 1) return true
     return Math.abs(a.top - b.top) > 1 && !(pinned && Math.abs(a.fromBottom - b.fromBottom) <= 1)
   }
@@ -86,7 +88,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     const isNew = !rec.visible || !rec.enabled || rec.meaning !== meaning
     if (mine) {
       if (isNew) rec.stableSince = -Infinity
-    } else if (isNew || posMoved(rec.pos, pos, rec.pinned)) {
+    } else if (isNew || posMoved(rec.pos, pos, rec)) {
       rec.stableSince = now
     }
     rec.visible = visible
@@ -258,12 +260,13 @@ export function createButtonGuard({ main, onObserve } = {}) {
   }
 
   return {
-    register(el, { key, getMeaning, onActivate, pinned = false }) {
+    register(el, { key, getMeaning, onActivate, pinned = false, withKeyboard = false }) {
       const now = performance.now()
       const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
       const rec = {
         key: key ?? '',
         pinned,
+        withKeyboard,
         getMeaning: meaningFn,
         visible: false,
         enabled: false,
@@ -299,7 +302,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
             press.generation === pressGen &&
             Boolean(currentRec && currentRec.visible && currentRec.enabled) &&
             currentRec.meaning === press.meaning &&
-            !posMoved(currentRec.pos, press.pos, currentRec.pinned) &&
+            !posMoved(currentRec.pos, press.pos, currentRec) &&
             currentRec.stableSince <= press.startedAt
         } else {
           allowed = isReady(el, clickNow)
