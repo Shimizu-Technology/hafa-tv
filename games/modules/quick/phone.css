@@ -377,14 +377,14 @@
   position: absolute;
   left: 0;
   right: 0;
-  border-top: 3px dashed #1a2332;
-  border-bottom: 3px dashed #1a2332;
+  border-top: 3px dashed #ffd13b;
+  border-bottom: 3px dashed #ffd13b;
   background: repeating-linear-gradient(
     -45deg,
-    rgba(67, 198, 103, 0.34),
-    rgba(67, 198, 103, 0.34) 8px,
-    rgba(255, 255, 255, 0.25) 8px,
-    rgba(255, 255, 255, 0.25) 16px
+    rgba(67, 198, 103, 0.42),
+    rgba(67, 198, 103, 0.42) 8px,
+    rgba(255, 209, 59, 0.24) 8px,
+    rgba(255, 209, 59, 0.24) 16px
   );
   display: flex;
   align-items: center;
@@ -393,13 +393,21 @@
 }
 
 .game-quick .quick-vessel-zone.is-lit {
-  background: rgba(67, 198, 103, 0.7);
+  border-color: #ffffff;
+  background: rgba(67, 198, 103, 0.78);
 }
 
 .game-quick .quick-vessel-mark {
-  font-size: 16px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #1a2332;
+  color: #ffd13b;
+  font-size: 15px;
   font-weight: 900;
-  color: #1a2332;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .game-quick .quick-vessel-art {
@@ -446,7 +454,7 @@
   font-weight: 800;
 }
 
-/* Bubbles */
+/* Bubbles: hitbox stays stationary while inner icon gently bobs so taps never slip */
 .game-quick .quick-bubble {
   position: absolute;
   width: 62px;
@@ -458,13 +466,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: quick-float 1.8s ease-in-out infinite alternate;
   transition: transform 140ms ease-out, opacity 140ms ease-out;
 }
 
 .game-quick .quick-bubble img {
   width: 34px;
   height: 34px;
+  animation: quick-float 1.6s ease-in-out infinite alternate;
 }
 
 .game-quick .quick-bubble.is-popped {
@@ -844,12 +852,14 @@
   position: absolute;
   top: -8px;
   right: -8px;
-  width: 48px;
-  height: 48px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   background: var(--gold, #ffd13b);
+  color: #1a2332;
   border: 3px solid #1a2332;
-  font-size: 24px;
+  font-size: 16px;
+  font-weight: 900;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1336,8 +1346,8 @@
 }
 
 @keyframes quick-float {
-  from { transform: translate(-50%, -50%) translateY(-4px); }
-  to { transform: translate(-50%, -50%) translateY(4px); }
+  from { transform: translateY(-3px); }
+  to { transform: translateY(3px); }
 }
 
 /* ---- Landscape / short phones (568x320 etc.): keep every target >= 44px and zero scroll! */
@@ -1510,7 +1520,7 @@
   .game-quick .quick-ready,
   .game-quick .quick-reveal,
   .game-quick .quick-done,
-  .game-quick .quick-bubble,
+  .game-quick .quick-bubble img,
   .game-quick .is-wrong {
     animation: none;
   }

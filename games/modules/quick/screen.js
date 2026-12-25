@@ -56,7 +56,7 @@
 
     if (ch.id === 'dont-touch') {
       stage.appendChild(main)
-      stage.appendChild(ctx.el('span', 'quick-tv-stop', '✋'))
+      stage.appendChild(ctx.el('span', 'quick-tv-stop', 'NO!'))
       stage.appendChild(ctx.el('span', 'quick-tv-zzz', 'Zzz'))
       return stage
     }
@@ -124,8 +124,8 @@
       var icon = ctx.art('icon.svg', 'Quick Hands')
       icon.className = 'quick-tv-icon'
       box.appendChild(icon)
-      box.appendChild(ctx.el('h1', 'quick-tv-title', 'Quick Hands'))
-      box.appendChild(ctx.el('p', 'quick-tv-sub', 'Tiny jobs. Five seconds. Go!'))
+      box.appendChild(ctx.el('h1', 'quick-tv-title', 'Get ready!'))
+      box.appendChild(ctx.el('p', 'quick-tv-sub', view.total + ' quick jobs · Eyes up, thumbs ready!'))
       if (view.rivals && view.rivals.length > 0) box.appendChild(rivalBadges(view.rivals))
       root.appendChild(box)
     },

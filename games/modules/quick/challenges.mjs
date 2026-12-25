@@ -107,8 +107,8 @@ export const CHALLENGES = Object.freeze([
       const spots = (n) => {
         const grid = shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8], random).slice(0, n)
         return grid.map(cell => [
-          18 + (cell % 3) * 32 + randInt(-6, 6, random),
-          18 + Math.floor(cell / 3) * 30 + randInt(-5, 5, random),
+          22 + (cell % 3) * 28 + randInt(-4, 4, random),
+          22 + Math.floor(cell / 3) * 28 + randInt(-4, 4, random),
         ])
       }
       return {

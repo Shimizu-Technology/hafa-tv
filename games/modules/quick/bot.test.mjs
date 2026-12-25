@@ -155,6 +155,7 @@ export default {
         ms: row.ms,
         minMs: ch.minMs,
         limitMs,
+        speedWindowMs: state.normalLimit,
         dontTouch: Boolean(ch.dontTouch),
         streakAfter: row.streak,
         isLast,

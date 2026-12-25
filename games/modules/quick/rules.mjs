@@ -20,7 +20,7 @@ export const TIME_MODES = Object.freeze({
   relaxed: Object.freeze({ start: 7400, end: 6400, little: 10000, dontTouch: 5600, littleDontTouch: 5000 }),
 })
 
-export const READY_MS = 2200
+export const READY_MS = 1600
 export const REVEAL_MS = 2400
 export const FINAL_REVEAL_MS = 2800
 
@@ -75,12 +75,14 @@ export function verifyTime({ ms, startedAt, now, minMs, limitMs, dontTouch = fal
 }
 
 // Points for a single challenge outcome.
-export function scoreResult({ ok, ms, minMs, limitMs, dontTouch, streakAfter, isLast }) {
+// `speedWindowMs` is the round's normal time window so a Little player gets 8 s to finish
+// and earn full completion + streak points without earning MORE speed points for the same ms.
+export function scoreResult({ ok, ms, minMs, limitMs, speedWindowMs = limitMs, dontTouch, streakAfter, isLast }) {
   if (!ok) return { pts: 0, base: 0, speed: 0, streakBonus: 0 }
   const base = BASE_POINTS
   const speed = dontTouch
     ? 0
-    : Math.round(clamp(1 - (ms - minMs) / Math.max(1, limitMs - minMs), 0, 1) * MAX_SPEED_POINTS)
+    : Math.round(clamp(1 - (ms - minMs) / Math.max(1, speedWindowMs - minMs), 0, 1) * MAX_SPEED_POINTS)
   const streakBonus = streakAfter > 0 && streakAfter % STREAK_STEP === 0 ? STREAK_BONUS : 0
   const mult = isLast ? 2 : 1
   return {
@@ -225,7 +227,10 @@ function settleRound(state, seats, now, random) {
     const ms = ok ? res.ms : null
     const nextStreak = ok ? (streaks[id] ?? 0) + 1 : 0
     streaks[id] = nextStreak
-    const scored = scoreResult({ ok, ms, minMs: ch.minMs, limitMs, dontTouch: Boolean(ch.dontTouch), streakAfter: nextStreak, isLast })
+    const scored = scoreResult({
+      ok, ms, minMs: ch.minMs, limitMs, speedWindowMs: state.normalLimit,
+      dontTouch: Boolean(ch.dontTouch), streakAfter: nextStreak, isLast,
+    })
     const prev = tally[id] ?? { done: 0, totalMs: 0, bestStreak: 0, points: 0 }
     tally[id] = {
       done: prev.done + (ok ? 1 : 0),
@@ -481,7 +486,6 @@ export function phone(state, { seats, player }) {
       round: state.q + 1,
       total: state.total,
       double: isLast(state),
-      durationMs: limitMs,
       limitMs,
       little: isLittle,
       streak: state.streaks[id] ?? 0,

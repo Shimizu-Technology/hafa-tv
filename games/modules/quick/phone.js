@@ -8,6 +8,32 @@ let root, ctx, drawnStage, drawnPhase
 let cleanups = []
 let waitingRowRef = null
 let activeDoneFn = null
+let preloaded = false
+
+// Preload shared island art SVGs once on mount so challenges render at 0 ms even on a 300 ms link.
+const PRELOAD_ART = [
+  'crab', 'turtle', 'fish', 'starfish', 'octopus', 'jellyfish', 'shark', 'boat',
+  'coconut', 'mango', 'pineapple', 'banana', 'watermelon', 'grapes', 'lemon',
+  'cat', 'dog', 'frog', 'duck', 'bunny', 'monkey', 'penguin', 'pig',
+  'bee', 'spider', 'ladybug', 'cake', 'ice-cream', 'balloons', 'surfing',
+  'sun-hat', 'sunglasses', 'umbrella', 'star', 'flower', 'drums', 'guitar',
+  'trumpet', 'piano', 'egg', 'pinata', 'presents', 'house', 'tree', 'kite',
+  'airplane', 'sun', 'rainbow', 'bicycle', 'shoe',
+]
+
+function preloadArt() {
+  if (preloaded || typeof Image === 'undefined' || !ctx) return
+  preloaded = true
+  for (const key of PRELOAD_ART) {
+    try {
+      const sample = ctx.art(key, '')
+      if (sample && sample.src) {
+        const img = new Image()
+        img.src = sample.src
+      }
+    } catch {}
+  }
+}
 
 const add = (parent, ...kids) => { parent.append(...kids.filter(Boolean)); return parent }
 const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now())
@@ -100,8 +126,8 @@ function drawReady(view) {
   icon.className = 'quick-ready-icon'
   add(card,
     icon,
-    ctx.el('h1', 'quick-ready-title', 'Quick Hands'),
-    ctx.el('p', 'quick-ready-sub', `${view.total} tiny jobs · 5 seconds each`),
+    ctx.el('h1', 'quick-ready-title', 'Get ready!'),
+    ctx.el('p', 'quick-ready-sub', `${view.total} quick jobs · hands on your phone`),
     view.little ? ctx.el('p', 'quick-ready-badge', 'Extra time & simpler jobs on') : null,
     view.rivals > 0 ? ctx.el('p', 'quick-ready-badge', `Playing with ${view.rivals} computer players`) : null,
   )
@@ -129,8 +155,8 @@ function drawPlay(view) {
   const clockEl = ctx.el('span', 'quick-clock', `${(limitMs / 1000).toFixed(1)}`)
   clockEl.setAttribute('aria-hidden', 'true')
   add(metaRight,
-    view.double ? ctx.el('span', 'quick-double-pill', '2×') : null,
-    view.streak >= 2 ? ctx.el('span', 'quick-streak-pill', `${view.streak}×`) : null,
+    view.double ? ctx.el('span', 'quick-double-pill', '2× PTS') : null,
+    view.streak >= 2 ? ctx.el('span', 'quick-streak-pill', `★${view.streak}`) : null,
     clockEl,
   )
   add(titleRow, shoutEl, metaRight)
@@ -393,8 +419,9 @@ const BUILDERS = {
       })
       b.style.left = `${x}%`
       b.style.top = `${y}%`
-      b.style.animationDelay = `${(i % 3) * 140}ms`
-      b.appendChild(ctx.art(ch.art, ''))
+      const pic = ctx.art(ch.art, '')
+      pic.style.animationDelay = `${(i % 3) * 140}ms`
+      b.appendChild(pic)
       arena.appendChild(b)
     })
     board.appendChild(arena)
@@ -685,7 +712,7 @@ const BUILDERS = {
     })
     const art = ctx.art(ch.art, ch.art)
     art.className = 'quick-dont-art'
-    const stopRing = ctx.el('span', 'quick-dont-stop', '✋')
+    const stopRing = ctx.el('span', 'quick-dont-stop', 'NO!')
     stopRing.setAttribute('aria-hidden', 'true')
     const zzz = ctx.el('span', 'quick-dont-zzz', 'Zzz')
     zzz.setAttribute('aria-hidden', 'true')
@@ -766,7 +793,7 @@ const BUILDERS = {
 
     const grid = ctx.el('div', ch.order.length === 4 ? 'quick-grid cols-2 quick-size-grid' : 'quick-size-row')
     let expected = 0
-    const scales = ch.order.length === 4 ? [0.46, 0.64, 0.82, 1.0] : [0.5, 0.75, 1.0]
+    const scales = ch.order.length === 4 ? [0.38, 0.58, 0.80, 1.04] : [0.46, 0.74, 1.04]
 
     ch.order.forEach(rank => {
       const btn = makeBtn('quick-size-btn', `Size ${rank + 1}`, () => {
@@ -1185,6 +1212,7 @@ export default {
     ctx = tools
     drawnStage = null
     drawnPhase = null
+    preloadArt()
   },
 
   update(view) {

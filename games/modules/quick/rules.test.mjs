@@ -136,6 +136,13 @@ test('scoreResult gives 5 done + up to 5 speed + 2 for run of three, doubled on 
     { pts: 24, base: 10, speed: 10, streakBonus: 4 })
   assert.deepEqual(scoreResult({ ok: true, ms: 4600, minMs: 180, limitMs: 4600, dontTouch: true, streakAfter: 3, isLast: false }),
     { pts: 7, base: 5, speed: 0, streakBonus: 2 })
+  // Little player gets the same speed bonus as a regular player for the exact same time,
+  // while still earning base + streak points if they finish between 5 s and 8 s.
+  const regular = scoreResult({ ok: true, ms: 2200, minMs: 200, limitMs: 5000, speedWindowMs: 5000, dontTouch: false, streakAfter: 1, isLast: false })
+  const littleSame = scoreResult({ ok: true, ms: 2200, minMs: 200, limitMs: 8000, speedWindowMs: 5000, dontTouch: false, streakAfter: 1, isLast: false })
+  const littleLate = scoreResult({ ok: true, ms: 6800, minMs: 200, limitMs: 8000, speedWindowMs: 5000, dontTouch: false, streakAfter: 3, isLast: false })
+  assert.deepEqual(littleSame, regular)
+  assert.deepEqual(littleLate, { pts: 7, base: 5, speed: 0, streakBonus: 2 })
 })
 
 test('little player gets 8 seconds and simpler variant from the same challenge', async () => {

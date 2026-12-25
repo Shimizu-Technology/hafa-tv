@@ -76,7 +76,7 @@ test('phone panel mounts and renders all 24 challenges (normal & little) without
   let stage = 1
 
   phone.update({ stageNumber: stage++, phase: 'ready', total: 10, rivals: 3, little: false, players: PLAYERS.slice(0, 1), you: PLAYERS[0] })
-  assert.match(phone.root.textContent, /Quick Hands/)
+  assert.match(phone.root.textContent, /Get ready!/)
   assert.match(phone.root.textContent, /3 computer players/)
 
   for (const ch of CHALLENGES) {
@@ -180,7 +180,7 @@ test('TV panel runs in ES5 sandbox and renders ready, all 24 play visuals, and 8
     rivals: [{ name: 'Salty', colorSlot: 1 }, { name: 'Sandy', colorSlot: 2 }],
     players: PLAYERS.slice(0, 1),
   })
-  assert.match(root.textContent, /Quick Hands/)
+  assert.match(root.textContent, /Get ready!/)
   assert.match(root.textContent, /Salty/)
   assert.match(root.textContent, /Computer/)
 
