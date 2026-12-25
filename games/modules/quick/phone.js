@@ -1,0 +1,1212 @@
+// Quick Hands on the phone: 24 tactile five-second challenges.
+//
+// Drawn once per stageNumber so timers, animations, and in-progress gestures never reset
+// when another player finishes. Measures completion time locally from the moment the
+// challenge appears so slow connections never lose speed points.
+
+let root, ctx, drawnStage, drawnPhase
+let cleanups = []
+let waitingRowRef = null
+let activeDoneFn = null
+
+const add = (parent, ...kids) => { parent.append(...kids.filter(Boolean)); return parent }
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now())
+
+function cleanup() {
+  for (const fn of cleanups) {
+    try { fn() } catch {}
+  }
+  cleanups = []
+  waitingRowRef = null
+  activeDoneFn = null
+}
+
+function trackTimer(id) {
+  cleanups.push(() => clearTimeout(id))
+  return id
+}
+
+function trackInterval(id) {
+  cleanups.push(() => clearInterval(id))
+  return id
+}
+
+function trackRaf(fn) {
+  let stopped = false
+  let rafId = 0
+  const hasRaf = typeof requestAnimationFrame === 'function'
+  const loop = () => {
+    if (stopped) return
+    fn()
+    if (!stopped) rafId = hasRaf ? requestAnimationFrame(loop) : setTimeout(loop, 33)
+  }
+  rafId = hasRaf ? requestAnimationFrame(loop) : setTimeout(loop, 33)
+  cleanups.push(() => {
+    stopped = true
+    if (hasRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+    else clearTimeout(rafId)
+  })
+}
+
+function makeBtn(className, label, onTap) {
+  const btn = ctx.el('button', className)
+  btn.type = 'button'
+  if (label) btn.setAttribute('aria-label', label)
+  if (onTap) btn.addEventListener('click', onTap)
+  return btn
+}
+
+function wrongShake(node) {
+  ctx.buzz(55)
+  if (ctx.reducedMotion || !node) return
+  node.classList.remove('is-wrong')
+  void node.offsetWidth
+  node.classList.add('is-wrong')
+}
+
+function fmtSec(ms) {
+  return ms === null || ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} s`
+}
+
+function findPlayer(view, id) {
+  return (view.players || []).find(p => p.id === id) || null
+}
+
+function makeWaitingRow() {
+  const row = ctx.el('div', 'quick-waiting')
+  let lastKey = ''
+  return {
+    el: row,
+    update(view) {
+      const others = (view.waiting || []).filter(id => id !== view.you?.id)
+      const key = others.join(',')
+      if (key === lastKey) return
+      lastKey = key
+      row.replaceChildren()
+      if (others.length === 0) return
+      add(row, ctx.el('span', 'quick-waiting-label', 'Waiting for'), ...others.map(id => {
+        const p = findPlayer(view, id)
+        return p ? ctx.art(p.avatar, ctx.name(p)) : null
+      }))
+    },
+  }
+}
+
+// ---- Ready phase (2.2s intro)
+
+function drawReady(view) {
+  const card = ctx.el('div', 'quick-ready')
+  const icon = ctx.art('icon.svg', 'Quick Hands')
+  icon.className = 'quick-ready-icon'
+  add(card,
+    icon,
+    ctx.el('h1', 'quick-ready-title', 'Quick Hands'),
+    ctx.el('p', 'quick-ready-sub', `${view.total} tiny jobs · 5 seconds each`),
+    view.little ? ctx.el('p', 'quick-ready-badge', 'Extra time & simpler jobs on') : null,
+    view.rivals > 0 ? ctx.el('p', 'quick-ready-badge', `Playing with ${view.rivals} computer players`) : null,
+  )
+  root.replaceChildren(card)
+}
+
+// ---- Play phase (one of 24 challenges)
+
+function drawPlay(view) {
+  const sendDone = ctx.act('done')
+  const sendFail = ctx.act('fail')
+  const ch = view.challenge
+  const limitMs = view.limitMs || 5000
+  const shownAt = nowMs()
+  let settled = view.mine !== null
+
+  const shell = ctx.el('div', `quick-shell is-${ch.id}`)
+  if (view.double) shell.classList.add('is-double')
+
+  // Compact top bar: 1–2 word shout + local countdown bar + reserved status badge
+  const head = ctx.el('div', 'quick-head')
+  const titleRow = ctx.el('div', 'quick-title-row')
+  const shoutEl = ctx.el('h1', 'quick-shout', ch.shout)
+  const metaRight = ctx.el('div', 'quick-meta-right')
+  const clockEl = ctx.el('span', 'quick-clock', `${(limitMs / 1000).toFixed(1)}`)
+  clockEl.setAttribute('aria-hidden', 'true')
+  add(metaRight,
+    view.double ? ctx.el('span', 'quick-double-pill', '2×') : null,
+    view.streak >= 2 ? ctx.el('span', 'quick-streak-pill', `${view.streak}×`) : null,
+    clockEl,
+  )
+  add(titleRow, shoutEl, metaRight)
+
+  const track = ctx.el('div', 'quick-meter')
+  const fill = ctx.el('div', 'quick-meter-fill')
+  track.appendChild(fill)
+  add(head, titleRow, track)
+
+  // Main interactive stage + completion overlay (fixed footprint, zero layout shift)
+  const stage = ctx.el('div', 'quick-stage')
+  const board = ctx.el('div', 'quick-board')
+  const doneCard = ctx.el('div', 'quick-done')
+  doneCard.setAttribute('role', 'status')
+  doneCard.hidden = !settled
+  const waiting = makeWaitingRow()
+  waitingRowRef = waiting
+  add(stage, board, doneCard)
+  add(shell, head, stage)
+  root.replaceChildren(shell)
+
+  function showDoneCard(ok, ms, msg) {
+    doneCard.replaceChildren()
+    doneCard.className = ok ? 'quick-done is-good' : 'quick-done is-miss'
+    const mark = ctx.el('div', 'quick-done-mark', ok ? '✓' : '✕')
+    mark.setAttribute('aria-hidden', 'true')
+    const headline = ctx.el('p', 'quick-done-title', msg || (ok ? 'Done!' : 'Time’s up!'))
+    const timeLine = ctx.el('p', 'quick-done-time', ok && ch.id !== 'dont-touch' ? fmtSec(ms) : '')
+    add(doneCard, mark, headline, timeLine, waiting.el)
+    doneCard.hidden = false
+    board.classList.add('is-locked')
+    waiting.update(view)
+  }
+
+  function finish(ok, customMsg) {
+    if (settled) return
+    settled = true
+    const elapsed = Math.max(1, Math.round(nowMs() - shownAt))
+    const ms = Math.min(limitMs, elapsed)
+    ctx.buzz(ok ? 28 : 70)
+    showDoneCard(ok, ms, customMsg)
+    if (ok) void sendDone({ ms })
+    else void sendFail({ ms })
+  }
+  activeDoneFn = finish
+
+  if (settled) {
+    showDoneCard(view.mine.ok, view.mine.ms, view.mine.ok ? 'Done!' : 'Missed')
+    return
+  }
+
+  // Local stopwatch synced to when THIS phone displayed the challenge
+  trackRaf(() => {
+    if (settled) return
+    const elapsed = nowMs() - shownAt
+    const left = Math.max(0, limitMs - elapsed)
+    const share = left / limitMs
+    fill.style.transform = `scaleX(${share.toFixed(4)})`
+    fill.classList.toggle('is-urgent', left <= 1500)
+    clockEl.textContent = (left / 1000).toFixed(1)
+    clockEl.classList.toggle('is-urgent', left <= 1500)
+    if (left <= 0) {
+      if (ch.id === 'dont-touch') finish(true, 'Hands stayed off!')
+      else finish(false, 'Time’s up!')
+    }
+  })
+
+  // Build the specific challenge UI!
+  const builder = BUILDERS[ch.id]
+  if (builder) builder(board, ch, finish)
+}
+
+// ---- The 24 interactive challenge builders
+
+function bindSwipe(arena, onSwipe) {
+  let activeId = null
+  let startX = 0
+  let startY = 0
+  const down = e => {
+    if (activeId !== null) return
+    activeId = e.pointerId ?? 1
+    startX = e.clientX
+    startY = e.clientY
+    if (arena.setPointerCapture && e.pointerId !== undefined) {
+      try { arena.setPointerCapture(e.pointerId) } catch {}
+    }
+  }
+  const move = e => {
+    if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+    const dx = e.clientX - startX
+    const dy = e.clientY - startY
+    if (Math.hypot(dx, dy) >= 34) {
+      activeId = null
+      onSwipe(dx, dy)
+    }
+  }
+  const up = e => {
+    if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+    const dx = e.clientX - startX
+    const dy = e.clientY - startY
+    activeId = null
+    if (Math.hypot(dx, dy) >= 28) onSwipe(dx, dy)
+  }
+  arena.addEventListener('pointerdown', down)
+  arena.addEventListener('pointermove', move)
+  arena.addEventListener('pointerup', up)
+  arena.addEventListener('pointercancel', () => { activeId = null })
+}
+
+const ARROWS = { up: '↑', down: '↓', left: '←', right: '→' }
+
+const BUILDERS = {
+  // 1. Tap the only odd one among identical distractors
+  'odd-one'(board, ch, finish) {
+    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
+    for (let i = 0; i < ch.count; i++) {
+      const isRight = i === ch.odd
+      const artKey = isRight ? ch.target : ch.other
+      const btn = makeBtn('quick-tile', isRight ? ch.target : ch.other, () => {
+        if (isRight) { btn.classList.add('is-hit'); finish(true) }
+        else wrongShake(btn)
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(ctx.art(artKey, artKey))
+      grid.appendChild(btn)
+    }
+    board.appendChild(grid)
+  },
+
+  // 2. Swipe the bug away
+  'swipe-fly'(board, ch, finish) {
+    let left = ch.swats
+    const arena = ctx.el('div', 'quick-arena quick-swat-arena')
+    const food = ctx.art(ch.food, ch.food)
+    food.className = 'quick-swat-food'
+    const bugBtn = makeBtn('quick-swat-bug', `Swat ${ch.bug}`, () => swat(60, -20))
+    bugBtn.setAttribute('data-quick-right', '1')
+    bugBtn.appendChild(ctx.art(ch.bug, ch.bug))
+    const cue = ctx.el('div', 'quick-swat-cue', '⇄')
+    cue.setAttribute('aria-hidden', 'true')
+    const countBadge = ctx.el('div', 'quick-count-pill', left > 1 ? `${left} left` : 'Swipe!')
+
+    function placeBug() {
+      const x = left % 2 === ch.side ? 28 : 66
+      const y = left % 2 === 0 ? 34 : 58
+      bugBtn.style.left = `${x}%`
+      bugBtn.style.top = `${y}%`
+    }
+    placeBug()
+
+    function swat(dx, dy) {
+      if (left <= 0) return
+      ctx.buzz(22)
+      left -= 1
+      if (left <= 0) {
+        bugBtn.style.transform = `translate(${dx >= 0 ? 180 : -180}px, ${dy >= 0 ? 80 : -80}px) scale(0.5)`
+        bugBtn.style.opacity = '0'
+        finish(true, 'Swatted!')
+      } else {
+        countBadge.textContent = `${left} left`
+        placeBug()
+      }
+    }
+    bindSwipe(arena, swat)
+    add(arena, food, cue, bugBtn, countBadge)
+    board.appendChild(arena)
+  },
+
+  // 3. Hold until the vessel is full, let go in the target band
+  'fill-coconut'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const meterBox = ctx.el('div', 'quick-vessel')
+    const zone = ctx.el('div', 'quick-vessel-zone')
+    zone.style.bottom = `${ch.lo}%`
+    zone.style.height = `${ch.hi - ch.lo}%`
+    const liquid = ctx.el('div', `quick-vessel-liquid is-${ch.fill}`)
+    const icon = ctx.art(ch.art, ch.art)
+    icon.className = 'quick-vessel-art'
+    const badge = ctx.el('span', 'quick-vessel-mark', '✓')
+    zone.appendChild(badge)
+    add(meterBox, liquid, zone, icon)
+
+    const holdBtn = makeBtn('quick-hold-btn', 'Hold to fill, let go in the band')
+    holdBtn.appendChild(ctx.el('span', 'quick-hold-label', 'HOLD'))
+    const hint = ctx.el('span', 'quick-hold-sub', 'Let go in ✓')
+    holdBtn.appendChild(hint)
+
+    let level = 0
+    let holding = false
+    let lastT = nowMs()
+    let activeId = null
+
+    trackRaf(() => {
+      const t = nowMs()
+      const dt = Math.min(80, Math.max(0, t - lastT))
+      lastT = t
+      if (holding) {
+        level += (dt / ch.fillMs) * 100
+        if (level >= 106) {
+          // Overflowed — splash reset so player can still recover
+          holding = false
+          activeId = null
+          level = 0
+          holdBtn.classList.remove('is-holding')
+          wrongShake(meterBox)
+          hint.textContent = 'Too full! Try again'
+        }
+      } else if (level > 0) {
+        level = Math.max(0, level - (dt / 700) * 100)
+      }
+      liquid.style.transform = `scaleY(${Math.min(1, level / 100).toFixed(4)})`
+      const inBand = level >= ch.lo && level <= ch.hi
+      zone.classList.toggle('is-lit', inBand)
+      holdBtn.classList.toggle('is-lit', inBand)
+    })
+
+    const startHold = e => {
+      if (activeId !== null) return
+      activeId = e.pointerId ?? 1
+      holding = true
+      lastT = nowMs()
+      holdBtn.classList.add('is-holding')
+      hint.textContent = 'Release in ✓!'
+      ctx.buzz(15)
+      if (holdBtn.setPointerCapture && e.pointerId !== undefined) {
+        try { holdBtn.setPointerCapture(e.pointerId) } catch {}
+      }
+    }
+    const endHold = e => {
+      if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+      activeId = null
+      holding = false
+      holdBtn.classList.remove('is-holding')
+      if (level >= ch.lo && level <= ch.hi) {
+        finish(true, 'Just right!')
+      } else if (level > 4) {
+        wrongShake(meterBox)
+        hint.textContent = level < ch.lo ? 'Hold longer!' : 'Too full!'
+      }
+    }
+    holdBtn.addEventListener('pointerdown', startHold)
+    holdBtn.addEventListener('pointerup', endHold)
+    holdBtn.addEventListener('pointercancel', endHold)
+    add(wrap, meterBox, holdBtn)
+    board.appendChild(wrap)
+  },
+
+  // 4. Pop five bubbles
+  'pop-bubbles'(board, ch, finish) {
+    const arena = ctx.el('div', 'quick-arena quick-bubble-arena')
+    let left = ch.spots.length
+    ch.spots.forEach(([x, y], i) => {
+      const b = makeBtn('quick-bubble', `Bubble ${i + 1}`, () => {
+        if (b.classList.contains('is-popped')) return
+        b.classList.add('is-popped')
+        b.disabled = true
+        ctx.buzz(18)
+        left -= 1
+        if (left <= 0) finish(true, 'All popped!')
+      })
+      b.style.left = `${x}%`
+      b.style.top = `${y}%`
+      b.style.animationDelay = `${(i % 3) * 140}ms`
+      b.appendChild(ctx.art(ch.art, ''))
+      arena.appendChild(b)
+    })
+    board.appendChild(arena)
+  },
+
+  // 5. Connect / tap the two matching items
+  'connect-pair'(board, ch, finish) {
+    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
+    let first = null
+    const picked = new Set()
+    const btns = ch.items.map((artKey, i) => {
+      const isRight = ch.pair.includes(i)
+      const btn = makeBtn('quick-tile', artKey, () => {
+        if (picked.has(i)) return
+        if (!isRight) { wrongShake(btn); return }
+        ctx.buzz(20)
+        picked.add(i)
+        btn.classList.add('is-hit')
+        btn.setAttribute('aria-pressed', 'true')
+        if (first === null) {
+          first = i
+        } else if (picked.size >= 2) {
+          finish(true, 'Matched!')
+        }
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(ctx.art(artKey, artKey))
+      grid.appendChild(btn)
+      return btn
+    })
+    void btns
+    board.appendChild(grid)
+  },
+
+  // 6. Tap when the wave/icon is inside the target ring
+  'wave-ring'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-timing-wrap')
+    const track = ctx.el('div', 'quick-wave-track')
+    const ring = ctx.el('div', 'quick-wave-ring')
+    ring.style.width = `${ch.zone}%`
+    const mover = ctx.el('div', 'quick-wave-mover')
+    mover.appendChild(ctx.art(ch.art, ch.art))
+    add(track, ring, mover)
+
+    const tapBtn = makeBtn('quick-timing-btn', 'Tap when inside the ring', () => {
+      if (inZone) {
+        tapBtn.classList.add('is-hit')
+        finish(true, 'Caught it!')
+      } else {
+        wrongShake(track)
+      }
+    })
+    tapBtn.appendChild(ctx.el('span', 'quick-timing-label', 'TAP!'))
+
+    const t0 = nowMs()
+    let inZone = false
+    const halfZone = ch.zone / 2 + 5 // slight visual forgiveness so edge taps feel fair
+    trackRaf(() => {
+      const elapsed = nowMs() - t0
+      const angle = ((elapsed / ch.periodMs) * Math.PI * 2) + (ch.phase ? Math.PI : 0)
+      const pos = 50 + Math.sin(angle) * 38 // 12% to 88%
+      mover.style.left = `${pos.toFixed(1)}%`
+      inZone = Math.abs(pos - 50) <= halfZone
+      ring.classList.toggle('is-lit', inZone)
+      tapBtn.classList.toggle('is-lit', inZone)
+      tapBtn.setAttribute('data-in-zone', inZone ? '1' : '0')
+    })
+
+    add(wrap, track, tapBtn)
+    board.appendChild(wrap)
+  },
+
+  // 7. Put the hat on the right animal (drag hat onto animal OR tap the marked animal)
+  'put-hat'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-hat-wrap')
+    const dock = ctx.el('div', 'quick-hat-dock')
+    const hatEl = ctx.el('div', 'quick-hat-item')
+    hatEl.appendChild(ctx.art(ch.hat, ch.hat))
+    dock.appendChild(hatEl)
+
+    const row = ctx.el('div', 'quick-animal-row')
+    const targets = ch.animals.map((animal, i) => {
+      const isRight = i === ch.target
+      const btn = makeBtn(isRight ? 'quick-animal is-wanted' : 'quick-animal', `${animal}${isRight ? ' needs the hat' : ''}`, () => {
+        if (isRight) {
+          btn.classList.add('is-hit')
+          finish(true, 'Nice hat!')
+        } else {
+          wrongShake(btn)
+        }
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      const crown = ctx.el('span', 'quick-hat-slot', isRight ? '↓' : '')
+      crown.setAttribute('aria-hidden', 'true')
+      add(btn, crown, ctx.art(animal, animal))
+      row.appendChild(btn)
+      return { btn, isRight }
+    })
+
+    // Drag the hat smoothly onto any animal
+    let activeId = null
+    let startX = 0
+    let startY = 0
+    hatEl.addEventListener('pointerdown', e => {
+      if (activeId !== null) return
+      activeId = e.pointerId ?? 1
+      startX = e.clientX
+      startY = e.clientY
+      hatEl.classList.add('is-dragging')
+      if (hatEl.setPointerCapture && e.pointerId !== undefined) {
+        try { hatEl.setPointerCapture(e.pointerId) } catch {}
+      }
+    })
+    hatEl.addEventListener('pointermove', e => {
+      if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+      hatEl.style.transform = `translate(${Math.round(e.clientX - startX)}px, ${Math.round(e.clientY - startY)}px) scale(1.08)`
+    })
+    const dropHat = e => {
+      if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+      activeId = null
+      hatEl.classList.remove('is-dragging')
+      hatEl.style.transform = ''
+      for (const { btn, isRight } of targets) {
+        const rect = btn.getBoundingClientRect()
+        if (e.clientX >= rect.left - 12 && e.clientX <= rect.right + 12 && e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12) {
+          if (isRight) { btn.classList.add('is-hit'); finish(true, 'Nice hat!') }
+          else wrongShake(btn)
+          return
+        }
+      }
+    }
+    hatEl.addEventListener('pointerup', dropHat)
+    hatEl.addEventListener('pointercancel', dropHat)
+
+    add(wrap, dock, row)
+    board.appendChild(wrap)
+  },
+
+  // 8. Count the pictures and tap the matching number
+  'count-tap'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const display = ctx.el('div', 'quick-count-box')
+    for (let i = 0; i < ch.answer; i++) {
+      const pic = ctx.art(ch.art, ch.art)
+      pic.className = 'quick-count-img'
+      display.appendChild(pic)
+    }
+    const choices = ctx.el('div', 'quick-num-row')
+    for (const n of ch.choices) {
+      const isRight = n === ch.answer
+      const btn = makeBtn('quick-num-btn', String(n), () => {
+        if (isRight) { btn.classList.add('is-hit'); finish(true) }
+        else wrongShake(btn)
+      })
+      btn.textContent = String(n)
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      choices.appendChild(btn)
+    }
+    add(wrap, display, choices)
+    board.appendChild(wrap)
+  },
+
+  // 9. Follow the moving shell
+  'follow-shell'(board, ch, finish) {
+    const arena = ctx.el('div', 'quick-arena quick-shell-arena')
+    const status = ctx.el('p', 'quick-sub-cue', 'Watch!')
+    arena.appendChild(status)
+
+    const slotX = [18, 50, 82]
+    let order = [0, 1, 2] // slot index -> cup id
+    const cups = [0, 1, 2].map(cupId => {
+      const isRight = cupId === ch.start
+      const btn = makeBtn('quick-cup', `Shell ${cupId + 1}`, () => {
+        if (!readyToPick) return
+        if (isRight) {
+          btn.classList.add('is-open', 'is-hit')
+          finish(true, 'Found it!')
+        } else {
+          btn.classList.add('is-open')
+          wrongShake(btn)
+        }
+      })
+      btn.disabled = true
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      const prize = ctx.el('div', 'quick-cup-prize')
+      if (isRight) prize.appendChild(ctx.art(ch.prize, ch.prize))
+      const cover = ctx.el('div', 'quick-cup-cover')
+      cover.appendChild(ctx.art(ch.cover, ch.cover))
+      add(btn, prize, cover)
+      btn.style.left = `${slotX[cupId]}%`
+      arena.appendChild(btn)
+      return btn
+    })
+
+    let readyToPick = false
+    // Reveal prize briefly, then drop and swap cleanly.
+    cups[ch.start].classList.add('is-open')
+    trackTimer(setTimeout(() => {
+      cups[ch.start].classList.remove('is-open')
+      let delay = 260
+      ch.swaps.forEach(([a, b]) => {
+        trackTimer(setTimeout(() => {
+          const tmp = order[a]
+          order[a] = order[b]
+          order[b] = tmp
+          order.forEach((cupId, slot) => { cups[cupId].style.left = `${slotX[slot]}%` })
+        }, delay))
+        delay += 360
+      })
+      trackTimer(setTimeout(() => {
+        readyToPick = true
+        status.textContent = 'Tap it!'
+        cups.forEach(c => { c.disabled = false })
+      }, delay + 80))
+    }, 520))
+
+    board.appendChild(arena)
+  },
+
+  // 10. Drag the turtle to the sea
+  'drag-sea'(board, ch, finish) {
+    const arena = ctx.el('div', `quick-arena quick-sea-arena is-sea-${ch.seaSide}`)
+    const sea = ctx.el('div', ch.wide ? 'quick-sea-zone is-wide' : 'quick-sea-zone')
+    sea.appendChild(ctx.el('span', 'quick-sea-waves', '≈ ≈'))
+    const arrow = ctx.el('span', 'quick-sea-arrow', ch.seaSide === 'right' ? '→' : '←')
+    arrow.setAttribute('aria-hidden', 'true')
+    const critter = ctx.el('div', 'quick-sea-critter')
+    critter.setAttribute('role', 'img')
+    critter.setAttribute('aria-label', `Drag ${ch.art} to the sea`)
+    critter.appendChild(ctx.art(ch.art, ch.art))
+
+    const startPct = ch.seaSide === 'right' ? 22 : 78
+    critter.style.left = `${startPct}%`
+    critter.style.top = '50%'
+
+    let activeId = null
+    let originX = 0
+    let originY = 0
+    let curX = 0
+    let curY = 0
+
+    const onDown = e => {
+      if (activeId !== null) return
+      activeId = e.pointerId ?? 1
+      originX = e.clientX - curX
+      originY = e.clientY - curY
+      critter.classList.add('is-dragging')
+      if (arena.setPointerCapture && e.pointerId !== undefined) {
+        try { arena.setPointerCapture(e.pointerId) } catch {}
+      }
+    }
+    const onMove = e => {
+      if (activeId === null || (e.pointerId ?? 1) !== activeId) return
+      const rect = arena.getBoundingClientRect()
+      const maxDx = rect.width * 0.62
+      const maxDy = rect.height * 0.32
+      curX = Math.max(-maxDx, Math.min(maxDx, e.clientX - originX))
+      curY = Math.max(-maxDy, Math.min(maxDy, e.clientY - originY))
+      critter.style.transform = `translate(-50%, -50%) translate(${Math.round(curX)}px, ${Math.round(curY)}px)`
+      const seaRect = sea.getBoundingClientRect()
+      const cRect = critter.getBoundingClientRect()
+      const cx = (cRect.left + cRect.right) / 2
+      if (cx >= seaRect.left && cx <= seaRect.right) {
+        activeId = null
+        finish(true, 'Splash!')
+      }
+    }
+    const onUp = () => {
+      if (activeId === null) return
+      activeId = null
+      critter.classList.remove('is-dragging')
+    }
+    arena.addEventListener('pointerdown', onDown)
+    arena.addEventListener('pointermove', onMove)
+    arena.addEventListener('pointerup', onUp)
+    arena.addEventListener('pointercancel', onUp)
+
+    add(arena, sea, arrow, critter)
+    board.appendChild(arena)
+  },
+
+  // 11. Don't touch!
+  'dont-touch'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-dont-wrap')
+    const btn = makeBtn('quick-dont-btn', 'Do not touch!', () => {
+      btn.classList.add('is-tripped')
+      finish(false, 'Oops! You touched it!')
+    })
+    const art = ctx.art(ch.art, ch.art)
+    art.className = 'quick-dont-art'
+    const stopRing = ctx.el('span', 'quick-dont-stop', '✋')
+    stopRing.setAttribute('aria-hidden', 'true')
+    const zzz = ctx.el('span', 'quick-dont-zzz', 'Zzz')
+    zzz.setAttribute('aria-hidden', 'true')
+    add(btn, art, stopRing, zzz)
+    wrap.appendChild(btn)
+    board.appendChild(wrap)
+  },
+
+  // 12. Trace the path (drag across checkpoints 1..N OR tap them in order)
+  'trace-path'(board, ch, finish) {
+    const arena = ctx.el('div', 'quick-arena quick-trace-arena')
+    let nextIdx = 0
+
+    // Dotted connector segments between consecutive points
+    for (let i = 0; i < ch.points.length - 1; i++) {
+      const [x1, y1] = ch.points[i]
+      const [x2, y2] = ch.points[i + 1]
+      for (let d = 1; d <= 3; d++) {
+        const dot = ctx.el('span', 'quick-trace-dot')
+        dot.style.left = `${x1 + ((x2 - x1) * d) / 4}%`
+        dot.style.top = `${y1 + ((y2 - y1) * d) / 4}%`
+        arena.appendChild(dot)
+      }
+    }
+
+    const nodes = ch.points.map(([x, y], i) => {
+      const btn = makeBtn(i === 0 ? 'quick-trace-node is-next' : 'quick-trace-node', `Point ${i + 1}`, () => hit(i))
+      btn.textContent = String(i + 1)
+      btn.style.left = `${x}%`
+      btn.style.top = `${y}%`
+      btn.setAttribute('data-quick-node', String(i))
+      arena.appendChild(btn)
+      return btn
+    })
+
+    function hit(i) {
+      if (i !== nextIdx) return
+      ctx.buzz(18)
+      nodes[i].classList.remove('is-next')
+      nodes[i].classList.add('is-hit')
+      nextIdx += 1
+      if (nextIdx >= nodes.length) finish(true, 'Traced!')
+      else nodes[nextIdx].classList.add('is-next')
+    }
+
+    let tracing = null
+    const checkPoint = (cx, cy) => {
+      if (nextIdx >= nodes.length) return
+      const rect = nodes[nextIdx].getBoundingClientRect()
+      if (cx >= rect.left - 14 && cx <= rect.right + 14 && cy >= rect.top - 14 && cy <= rect.bottom + 14) {
+        hit(nextIdx)
+      }
+    }
+    arena.addEventListener('pointerdown', e => {
+      if (tracing !== null) return
+      tracing = e.pointerId ?? 1
+      if (arena.setPointerCapture && e.pointerId !== undefined) {
+        try { arena.setPointerCapture(e.pointerId) } catch {}
+      }
+      checkPoint(e.clientX, e.clientY)
+    })
+    arena.addEventListener('pointermove', e => {
+      if (tracing === null || (e.pointerId ?? 1) !== tracing) return
+      checkPoint(e.clientX, e.clientY)
+    })
+    arena.addEventListener('pointerup', () => { tracing = null })
+    arena.addEventListener('pointercancel', () => { tracing = null })
+
+    board.appendChild(arena)
+  },
+
+  // 13. Tap in order of size (smallest -> largest)
+  'size-order'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const cue = ctx.el('div', 'quick-size-cue')
+    cue.setAttribute('aria-hidden', 'true')
+    add(cue, ctx.el('span', 'quick-bar s1'), ctx.el('span', 'quick-bar s2'), ctx.el('span', 'quick-bar s3'), ctx.el('span', 'quick-arrow-inline', '→'))
+
+    const grid = ctx.el('div', ch.order.length === 4 ? 'quick-grid cols-2 quick-size-grid' : 'quick-size-row')
+    let expected = 0
+    const scales = ch.order.length === 4 ? [0.46, 0.64, 0.82, 1.0] : [0.5, 0.75, 1.0]
+
+    ch.order.forEach(rank => {
+      const btn = makeBtn('quick-size-btn', `Size ${rank + 1}`, () => {
+        if (btn.classList.contains('is-hit')) return
+        if (rank === expected) {
+          ctx.buzz(18)
+          btn.classList.add('is-hit')
+          btn.disabled = true
+          expected += 1
+          if (expected >= ch.order.length) finish(true, 'In order!')
+        } else {
+          wrongShake(btn)
+        }
+      })
+      btn.setAttribute('data-quick-rank', String(rank))
+      const pic = ctx.art(ch.art, ch.art)
+      pic.style.transform = `scale(${scales[rank]})`
+      btn.appendChild(pic)
+      grid.appendChild(btn)
+    })
+
+    add(wrap, cue, grid)
+    board.appendChild(wrap)
+  },
+
+  // 14. Which one is missing?
+  'spot-missing'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const showcase = ctx.el('div', 'quick-missing-row')
+    const slots = ch.items.map((artKey, i) => {
+      const box = ctx.el('div', 'quick-missing-slot')
+      box.appendChild(ctx.art(artKey, artKey))
+      showcase.appendChild(box)
+      return { box, i }
+    })
+
+    const choices = ctx.el('div', 'quick-choice-row')
+    const goneArt = ch.items[ch.gone]
+    const btns = ch.choices.map(artKey => {
+      const isRight = artKey === goneArt
+      const btn = makeBtn('quick-tile', artKey, () => {
+        if (btn.disabled) return
+        if (isRight) { btn.classList.add('is-hit'); finish(true, 'Spotted!') }
+        else wrongShake(btn)
+      })
+      btn.disabled = true
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(ctx.art(artKey, artKey))
+      choices.appendChild(btn)
+      return btn
+    })
+
+    trackTimer(setTimeout(() => {
+      const target = slots[ch.gone].box
+      target.replaceChildren(ctx.el('span', 'quick-missing-q', '?'))
+      target.classList.add('is-gone')
+      btns.forEach(b => { b.disabled = false })
+    }, ch.peekMs))
+
+    add(wrap, showcase, choices)
+    board.appendChild(wrap)
+  },
+
+  // 15. Copy three taps of a visual rhythm (distinct shapes ● ▲ ■ — no sound or color-only needed)
+  'rhythm-copy'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const status = ctx.el('div', 'quick-rhythm-dots')
+    const dots = ch.seq.map(() => {
+      const d = ctx.el('span', 'quick-rhythm-dot')
+      status.appendChild(d)
+      return d
+    })
+
+    const row = ctx.el('div', 'quick-pad-row')
+    const shapes = ['●', '▲', '■']
+    let step = 0
+    let ready = false
+
+    const pads = Array.from({ length: ch.pads }, (_, i) => {
+      const btn = makeBtn(`quick-pad is-pad-${i}`, `Drum ${i + 1}`, () => {
+        if (!ready) return
+        btn.classList.add('is-flash')
+        trackTimer(setTimeout(() => btn.classList.remove('is-flash'), 150))
+        if (i === ch.seq[step]) {
+          ctx.buzz(20)
+          dots[step].classList.add('is-done')
+          step += 1
+          if (step >= ch.seq.length) finish(true, 'On beat!')
+        } else {
+          wrongShake(btn)
+          step = 0
+          dots.forEach(d => d.classList.remove('is-done'))
+        }
+      })
+      btn.disabled = true
+      btn.setAttribute('data-quick-pad', String(i))
+      add(btn, ctx.el('span', 'quick-pad-shape', shapes[i]), ctx.el('span', 'quick-pad-num', String(i + 1)))
+      row.appendChild(btn)
+      return btn
+    })
+
+    // Flash the sequence visually at 320ms steps
+    ch.seq.forEach((padIdx, idx) => {
+      trackTimer(setTimeout(() => {
+        pads[padIdx].classList.add('is-flash')
+        dots[idx].classList.add('is-lit')
+      }, 120 + idx * 320))
+      trackTimer(setTimeout(() => {
+        pads[padIdx].classList.remove('is-flash')
+      }, 330 + idx * 320))
+    })
+    trackTimer(setTimeout(() => {
+      ready = true
+      dots.forEach(d => d.classList.remove('is-lit'))
+      pads.forEach(p => { p.disabled = false })
+    }, 150 + ch.seq.length * 320))
+
+    add(wrap, status, row)
+    board.appendChild(wrap)
+  },
+
+  // 16. Tap fast to crack the coconut open
+  'crack-coconut'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-crack-wrap')
+    let hits = 0
+    const count = ctx.el('span', 'quick-count-pill', `${ch.taps} taps`)
+    const btn = makeBtn('quick-crack-btn', `Tap ${ch.taps} times`, () => {
+      hits += 1
+      ctx.buzz(18)
+      const left = Math.max(0, ch.taps - hits)
+      count.textContent = left > 0 ? `${left} left` : 'Cracked!'
+      const pct = Math.min(1, hits / ch.taps)
+      barFill.style.transform = `scaleX(${pct.toFixed(3)})`
+      if (!ctx.reducedMotion) {
+        btn.style.transform = `scale(${1 + pct * 0.08}) rotate(${hits % 2 ? -5 : 5}deg)`
+      }
+      if (hits >= ch.taps) finish(true, 'Cracked!')
+    })
+    btn.appendChild(ctx.art(ch.art, ch.art))
+    const bar = ctx.el('div', 'quick-mini-bar')
+    const barFill = ctx.el('div', 'quick-mini-fill')
+    barFill.style.transform = 'scaleX(0)'
+    bar.appendChild(barFill)
+    add(wrap, count, btn, bar)
+    board.appendChild(wrap)
+  },
+
+  // 17. Rotate the tilted picture upright
+  'turn-upright'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-crack-wrap')
+    let angle = ch.startAngle
+    const marker = ctx.el('span', 'quick-up-cue', '▲ UP')
+    const btn = makeBtn('quick-turn-btn', 'Tap to turn upright', () => {
+      angle = (angle + 90) % 360
+      ctx.buzz(18)
+      pic.style.transform = `rotate(${angle}deg)`
+      if (angle === 0) finish(true, 'Upright!')
+    })
+    const pic = ctx.art(ch.art, ch.art)
+    pic.className = 'quick-turn-art'
+    pic.style.transform = `rotate(${angle}deg)`
+    const badge = ctx.el('span', 'quick-turn-badge', '↻')
+    add(btn, pic, badge)
+    add(wrap, marker, btn)
+    board.appendChild(wrap)
+  },
+
+  // 18. Tap the biggest one
+  'pick-biggest'(board, ch, finish) {
+    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
+    ch.sizes.forEach((pct, i) => {
+      const isRight = i === ch.answer
+      const btn = makeBtn('quick-tile', isRight ? `Biggest ${ch.art}` : ch.art, () => {
+        if (isRight) { btn.classList.add('is-hit'); finish(true) }
+        else wrongShake(btn)
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      const pic = ctx.art(ch.art, ch.art)
+      pic.style.transform = `scale(${(pct / 100).toFixed(2)})`
+      btn.appendChild(pic)
+      grid.appendChild(btn)
+    })
+    board.appendChild(grid)
+  },
+
+  // 19. Tap both matching targets
+  'two-taps'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const cue = ctx.el('div', 'quick-target-cue')
+    add(cue, ctx.art(ch.target, ch.target), ctx.el('span', 'quick-target-x', '×2'))
+    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
+    let found = 0
+    ch.items.forEach((artKey, i) => {
+      const isRight = ch.hits.includes(i)
+      const btn = makeBtn('quick-tile', artKey, () => {
+        if (btn.classList.contains('is-hit')) return
+        if (isRight) {
+          ctx.buzz(18)
+          btn.classList.add('is-hit')
+          found += 1
+          if (found >= ch.hits.length) finish(true, 'Got both!')
+        } else {
+          wrongShake(btn)
+        }
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(ctx.art(artKey, artKey))
+      grid.appendChild(btn)
+    })
+    add(wrap, cue, grid)
+    board.appendChild(wrap)
+  },
+
+  // 20. Swipe the direction the giant arrow points
+  'swipe-direction'(board, ch, finish) {
+    const arena = ctx.el('div', 'quick-arena quick-dir-arena')
+    let idx = 0
+    const arrow = ctx.el('div', 'quick-dir-arrow', ARROWS[ch.dirs[0]])
+    const art = ctx.art(ch.art, ch.art)
+    art.className = 'quick-dir-art'
+    const progress = ctx.el('div', 'quick-count-pill', ch.dirs.length > 1 ? `1 / ${ch.dirs.length}` : 'Swipe!')
+
+    bindSwipe(arena, (dx, dy) => {
+      if (idx >= ch.dirs.length) return
+      const dir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up')
+      if (dir === ch.dirs[idx]) {
+        ctx.buzz(22)
+        idx += 1
+        if (idx >= ch.dirs.length) {
+          finish(true, 'Swiped!')
+        } else {
+          arrow.textContent = ARROWS[ch.dirs[idx]]
+          progress.textContent = `${idx + 1} / ${ch.dirs.length}`
+        }
+      } else {
+        wrongShake(arrow)
+      }
+    })
+
+    add(arena, art, arrow, progress)
+    board.appendChild(arena)
+  },
+
+  // 21. Uncover the hidden treasure (swipe across OR tap puffs)
+  'clear-sand'(board, ch, finish) {
+    const arena = ctx.el('div', 'quick-arena quick-sand-arena')
+    const prize = ctx.art(ch.prize, ch.prize)
+    prize.className = 'quick-sand-prize'
+    arena.appendChild(prize)
+
+    const positions = ch.puffs === 4
+      ? [[32, 34], [66, 34], [34, 66], [66, 66]]
+      : [[32, 42], [68, 42], [50, 66]]
+    let left = positions.length
+    const puffs = positions.map(([x, y], i) => {
+      const btn = makeBtn(`quick-puff is-${ch.cover}`, `Clear ${ch.cover} ${i + 1}`, () => clearOne(btn))
+      btn.style.left = `${x}%`
+      btn.style.top = `${y}%`
+      arena.appendChild(btn)
+      return btn
+    })
+
+    function clearOne(btn) {
+      if (btn.classList.contains('is-gone')) return
+      btn.classList.add('is-gone')
+      btn.disabled = true
+      ctx.buzz(15)
+      left -= 1
+      if (left <= 0) finish(true, 'Found it!')
+    }
+
+    let wiping = null
+    const wipeAt = (cx, cy) => {
+      for (const p of puffs) {
+        if (p.classList.contains('is-gone')) continue
+        const r = p.getBoundingClientRect()
+        if (cx >= r.left - 8 && cx <= r.right + 8 && cy >= r.top - 8 && cy <= r.bottom + 8) clearOne(p)
+      }
+    }
+    arena.addEventListener('pointerdown', e => { wiping = e.pointerId ?? 1; wipeAt(e.clientX, e.clientY) })
+    arena.addEventListener('pointermove', e => { if (wiping !== null) wipeAt(e.clientX, e.clientY) })
+    arena.addEventListener('pointerup', () => { wiping = null })
+    arena.addEventListener('pointercancel', () => { wiping = null })
+
+    board.appendChild(arena)
+  },
+
+  // 22. Match the dark silhouette
+  'match-shadow'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const shadowBox = ctx.el('div', 'quick-shadow-box')
+    const shadowImg = ctx.art(ch.choices[ch.answer], 'Mystery shadow')
+    shadowImg.className = 'quick-shadow-img'
+    shadowBox.appendChild(shadowImg)
+
+    const grid = ctx.el('div', ch.choices.length === 4 ? 'quick-grid cols-2' : 'quick-choice-row')
+    ch.choices.forEach((artKey, i) => {
+      const isRight = i === ch.answer
+      const btn = makeBtn('quick-tile', artKey, () => {
+        if (isRight) { btn.classList.add('is-hit'); finish(true) }
+        else wrongShake(btn)
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(ctx.art(artKey, artKey))
+      grid.appendChild(btn)
+    })
+
+    add(wrap, shadowBox, grid)
+    board.appendChild(wrap)
+  },
+
+  // 23. Stop the sweeping needle in the center notch
+  'stop-meter'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-timing-wrap')
+    const gauge = ctx.el('div', 'quick-gauge')
+    const notch = ctx.el('div', 'quick-gauge-notch')
+    notch.style.width = `${ch.notch}%`
+    const needle = ctx.el('div', 'quick-gauge-needle')
+    const icon = ctx.art(ch.art, ch.art)
+    icon.className = 'quick-gauge-art'
+    add(gauge, notch, needle, icon)
+
+    const tapBtn = makeBtn('quick-timing-btn', 'Stop in the center notch', () => {
+      if (inZone) {
+        tapBtn.classList.add('is-hit')
+        finish(true, 'Bullseye!')
+      } else {
+        wrongShake(gauge)
+      }
+    })
+    tapBtn.appendChild(ctx.el('span', 'quick-timing-label', 'STOP!'))
+
+    const t0 = nowMs()
+    let inZone = false
+    const halfAngle = (ch.notch / 100) * 58 + 5
+    trackRaf(() => {
+      const elapsed = nowMs() - t0
+      const phase = ((elapsed / ch.periodMs) * Math.PI * 2) + (ch.phase ? Math.PI : 0)
+      const deg = Math.sin(phase) * 56
+      needle.style.transform = `rotate(${deg.toFixed(1)}deg)`
+      inZone = Math.abs(deg) <= halfAngle
+      notch.classList.toggle('is-lit', inZone)
+      tapBtn.classList.toggle('is-lit', inZone)
+      tapBtn.setAttribute('data-in-zone', inZone ? '1' : '0')
+    })
+
+    add(wrap, gauge, tapBtn)
+    board.appendChild(wrap)
+  },
+
+  // 24. Feed the hungry animal (tap or drag the wanted food)
+  'feed-animal'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    const petBox = ctx.el('div', 'quick-pet-box')
+    const animal = ctx.art(ch.animal, ch.animal)
+    animal.className = 'quick-pet-art'
+    const bubble = ctx.el('div', 'quick-pet-bubble')
+    bubble.appendChild(ctx.art(ch.want, `Wants ${ch.want}`))
+    add(petBox, animal, bubble)
+
+    const row = ctx.el('div', 'quick-choice-row')
+    ch.items.forEach((artKey, i) => {
+      const isRight = i === ch.answer
+      const btn = makeBtn('quick-tile', artKey, () => {
+        if (isRight) { btn.classList.add('is-hit'); finish(true, 'Yum!') }
+        else wrongShake(btn)
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(ctx.art(artKey, artKey))
+      row.appendChild(btn)
+    })
+
+    add(wrap, petBox, row)
+    board.appendChild(wrap)
+  },
+}
+
+// ---- Reveal phase (2.4s between challenges)
+
+function drawReveal(view) {
+  const mine = view.mine || { ok: false, ms: null, pts: 0, speed: 0, streakBonus: 0, streak: 0 }
+  const card = ctx.el('div', mine.ok ? 'quick-reveal is-good' : 'quick-reveal is-miss')
+  const badge = ctx.el('div', 'quick-reveal-badge', mine.ok ? `+${mine.pts}` : '0')
+  const title = ctx.el('h1', 'quick-reveal-title', mine.ok ? 'Nice hands!' : 'Next one!')
+
+  const details = []
+  if (mine.ok && view.challenge?.id !== 'dont-touch') details.push(fmtSec(mine.ms))
+  if (mine.speed > 0) details.push(`Speed +${mine.speed}`)
+  if (mine.streakBonus > 0) details.push(`${mine.streak} in a row! +${mine.streakBonus}`)
+  else if (mine.streak >= 2) details.push(`${mine.streak} in a row`)
+
+  const fastest = view.fastest
+  let fastLine = null
+  if (fastest && view.challenge?.id !== 'dont-touch') {
+    const who = fastest.rival
+      ? `${fastest.name} (Computer)`
+      : fastest.id === view.you?.id ? 'You were fastest!' : `${ctx.name(findPlayer(view, fastest.id) || { name: 'Player' })} was fastest`
+    fastLine = ctx.el('p', 'quick-reveal-fast', fastest.id === view.you?.id ? `Fastest: ${fmtSec(fastest.ms)}!` : `${who}: ${fmtSec(fastest.ms)}`)
+  }
+
+  add(card,
+    badge,
+    title,
+    details.length > 0 ? ctx.el('p', 'quick-reveal-detail', details.join(' · ')) : null,
+    fastLine,
+    view.nextDouble ? ctx.el('p', 'quick-reveal-double', 'Next: last job — DOUBLE points!') : null,
+  )
+  root.replaceChildren(card)
+}
+
+// ---- Panel contract
+
+export default {
+  mount(el, tools) {
+    root = el
+    ctx = tools
+    drawnStage = null
+    drawnPhase = null
+  },
+
+  update(view) {
+    if (!view || !root) return
+    if (view.stageNumber !== drawnStage || view.phase !== drawnPhase) {
+      cleanup()
+      drawnStage = view.stageNumber
+      drawnPhase = view.phase
+      if (view.phase === 'ready') drawReady(view)
+      else if (view.phase === 'play') drawPlay(view)
+      else if (view.phase === 'reveal') drawReveal(view)
+    } else if (view.phase === 'play') {
+      if (waitingRowRef) waitingRowRef.update(view)
+      if (view.mine && activeDoneFn) {
+        // Server confirmed from a reload/reconnect
+        activeDoneFn(view.mine.ok, view.mine.ok ? 'Done!' : 'Missed')
+      }
+    }
+  },
+
+  unmount() {
+    cleanup()
+    root = null
+  },
+}

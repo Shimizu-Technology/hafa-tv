@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="104" y="24" width="48" height="22" rx="9" fill="#FF8533"/>
+    <rect x="116" y="42" width="24" height="16" fill="#CBD7E3"/>
+    <path d="M180 56 L198 40 L212 54 L194 70 Z" fill="#FF8533"/>
+    <circle cx="128" cy="142" r="88" fill="#1294F0"/>
+    <circle cx="128" cy="142" r="70" fill="#FFFDF8"/>
+    <path d="M128 72 A70 70 0 0 1 198 142 L128 142 Z" fill="#FFD13B" stroke="none"/>
+    <circle cx="128" cy="142" r="70" fill="none"/>
+    <line x1="128" y1="84" x2="128" y2="96"/>
+    <line x1="186" y1="142" x2="174" y2="142"/>
+    <line x1="128" y1="200" x2="128" y2="188"/>
+    <line x1="70" y1="142" x2="82" y2="142"/>
+    <line x1="128" y1="142" x2="162" y2="108" stroke-width="11"/>
+    <circle cx="128" cy="142" r="12" fill="#C72646"/>
+    <polygon points="44,44 64,44 52,72 72,72 34,112 46,80 28,80" fill="#FFD13B"/>
+    <polygon points="212,174 220,192 238,194 224,206 228,224 212,214 196,224 200,206 186,194 204,192" fill="#FFD13B"/>
+  </g>
+</svg>
