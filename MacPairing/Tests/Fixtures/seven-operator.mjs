@@ -59,6 +59,6 @@ const session = channel({ trial, input: process.stdin, output,
 assert.equal(await session.done, 0)
 assert.equal(index, ORDER.length)
 assert.deepEqual(f.launches.map(item => item.name), ORDER.slice(1))
-assert.equal(f.reads.length, 12)
+assert.equal(f.reads.length, (ORDER.length - 1) * 2) // Two readings for each app.
 assert(released && !f.server.listening)
 clearTimeout(timeout)

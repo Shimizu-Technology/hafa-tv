@@ -21,9 +21,10 @@ const FULL_AGAIN_MS = 2500
 //   address(id)      the part after # for a photo, or '' for none. addressed() reads it back.
 //   borrowed()       something over the photo has the address for a moment, such as a question. It's left alone meanwhile,
 //                    and follow() puts it right afterwards.
+//   leaveSheet()     closes the sheet over the photo. It's asked for when the address takes the photo away under it.
 //   onClose(id)      it closed, and this one was last
 export function photoViewer({
-  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false,
+  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false, leaveSheet = () => {},
   address = id => id ? '#photo=' + id : '',
   addressed = () => /^#photo=([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null
 }) {
@@ -370,6 +371,7 @@ export function photoViewer({
   function lower() {
     if (current === null) return
     const last = current
+    goingBack = false
     clearTimeout(settling?.timer)
     clearTimeout(neighboursTimer)
     for (const slide of slides) clearTimeout(slide?.timer)
@@ -407,6 +409,7 @@ export function photoViewer({
     behind = false
     if (id === current) return
     if (late && current !== null) return setAddress(current)
+    if (!goingBack && (current !== null || (id && find(id)))) leaveSheet()
     if (late && id && !find(id) && history.state?.photo) { // It closed, and this was its address.
       onClose(id) // The page has its own address again.
       return history.back()
@@ -417,8 +420,14 @@ export function photoViewer({
     lower()
   }
 
+  // The screen shows something else.
+  function hide() {
+    if (current !== null && !borrowed()) leaveSheet()
+    lower()
+  }
+
   return {
-    element, open, close, follow, update, leave, hide: lower, isOpen: () => current !== null, current: () => current,
+    element, open, close, follow, update, leave, hide, isOpen: () => current !== null, current: () => current,
     goTo(id) {
       if (current === null || id === current || !find(id)) return
       finishSlide()

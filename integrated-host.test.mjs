@@ -243,7 +243,7 @@ for (const end of ['stop', 'forget', 'lost', 'firmware']) {
 test('missing services and blocked Jellyfin leave every tile disabled', async () => {
   const h = await ready({ enabled: () => false, config: { firmware, runtime: [app(0)] } })
   const v = await viewer(h)
-  assert.equal(v.tiles.length, 7)
+  assert.equal(v.tiles.length, 9)
   assert(v.tiles.every(tile => !tile.enabled))
   await h.operator.stop()
 })

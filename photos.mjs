@@ -119,7 +119,8 @@ export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, d
 
 // Paths are fixed at startup. Neither an HTTP request nor a directory
 // listing can add a name. A bad or missing file leaves its vector in place.
-export const ICON_NAMES = Object.freeze(['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock'])
+export const ICON_NAMES = Object.freeze(['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock',
+  'paramount', 'starz'])
 
 export async function loadIcons(folder) {
   const icons = new Map()

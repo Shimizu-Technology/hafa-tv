@@ -11,30 +11,20 @@ enum PhoneAction: String, CaseIterable, Hashable, Codable, Sendable {
     case disneyPlus = "Disney+"
     case netflix = "Netflix"
     case hulu = "Hulu"
+    case spotify = "Spotify"
     case peacock = "Peacock"
+    case paramountPlus = "Paramount+"
+    case starz = "Starz"
     case game = "game"
 
-    var nativeApp: NativeApp? {
-        switch self {
-        case .return, .game: nil
-        case .youtube: .youtube
-        case .disneyPlus: .disneyPlus
-        case .netflix: .netflix
-        case .hulu: .hulu
-        case .peacock: .peacock
-        }
-    }
+    /// The same word names the app on the TV and on a phone.
+    var nativeApp: NativeApp? { NativeApp(rawValue: rawValue) }
 
-    init?(nativeApp: NativeApp) {
-        switch nativeApp {
-        case .youtube: self = .youtube
-        case .disneyPlus: self = .disneyPlus
-        case .netflix: self = .netflix
-        case .hulu: self = .hulu
-        case .peacock: self = .peacock
-        case .spotify: return nil
-        }
-    }
+    init?(nativeApp: NativeApp) { self.init(rawValue: nativeApp.rawValue) }
+
+    /// A control page from before these apps refuses every answer that names one, so they are
+    /// named only once `phoneActions` lists them. That comes after the control page's update.
+    var namedOnlyWhenListed: Bool { [.spotify, .paramountPlus, .starz].contains(self) }
 }
 
 /// Allowed pause durations in minutes on the control socket.
@@ -1711,7 +1701,8 @@ actor PhoneActions {
     ) -> String? {
         guard case .smartCast(.app(let observed)) = reading else { return nil }
         for action in PhoneAction.allCases {
-            guard let native = action.nativeApp,
+            guard !action.namedOnlyWhenListed || configuredActions.contains(action),
+                  let native = action.nativeApp,
                   let mapping = registry.mapping(for: native),
                   mapping.readback.contains(observed) else { continue }
             return action.rawValue
