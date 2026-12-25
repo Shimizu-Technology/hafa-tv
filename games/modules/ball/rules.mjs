@@ -14,10 +14,11 @@ import { littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 
 export const STEPS = 30 // in a second
 const READY_MS = 7_500
-const HALF_MS = 7_000
+const HALF_MS = 6_000
 const END_MS = 6_000
-const TIMES = { two: [60, 60], three: [90, 90], five: [75, 75, 75, 75] } // Seconds. A live round may last 150.
-export const EXTRA = 45 // The next goal wins, for so long.
+// Seconds the ball is in play. With the counting in, the goals and the breaks the whole game takes about what the setting says.
+const TIMES = { two: [38, 38], three: [65, 65], five: [54, 54, 54, 54] }
+export const EXTRA = 30 // The next goal wins, for so long.
 const SHORT = 3 * STEPS // With less than this left after a goal there's no kick-off any more.
 const TEAMS = ['Coral', 'Lagoon']
 const GOAL = 10
@@ -36,10 +37,19 @@ function strengthOf(who, used) {
   return last ? Number(last.slice(who.length)) / 100 : firstStrength(who === LITTLE)
 }
 
+// So does how well everybody plays, compared with the others: 1 is like everybody. Ids of players begin again in a
+// new room, so there somebody may start with another one's number. That mixes the teams no worse than chance does.
+const OWN = 'own-'
+const formOf = (id, used) => {
+  const last = used.findLast(one => one.startsWith(`${OWN}${id}-`))
+  return last ? Number(last.slice(OWN.length + id.length + 1)) / 100 : 1
+}
+
 export function start({ seats, options, used, now, random }) {
   const state = {
     step: 'ready', parts: TIMES[options.time].map(seconds => seconds * STEPS), part: 0, left: TIMES[options.time][0] * STEPS, extra: false,
     ball: options.ball, rivals: options.rivals, strength: { [BIG]: strengthOf(BIG, used), [LITTLE]: strengthOf(LITTLE, used) },
+    form: Object.fromEntries(used.filter(one => one.startsWith(OWN)).map(one => one.split('-')[1]).map(id => [id, formOf(id, used)])),
     teams: {}, moved: [], crabs: [], small: -1, score: [0, 0], atHalf: [0, 0], goals: {}, saves: {}, lines: {}, scorer: null,
     alone: null, kickOffs: 0, playedAt: null, result: null, dueAt: now + READY_MS,
   }
@@ -55,12 +65,8 @@ function withTeams(state, seats, random) {
   const little = littleOnes(seats)
   const teams = Object.fromEntries(seats.filter(({ id }) => id in state.teams).map(({ id }) => [id, state.teams[id]]))
   const people = team => count(here.map(id => teams[id]), team)
-  // Little players first, so that they don't all end up in one team.
-  const fresh = shuffle(here.filter(id => !(id in teams)), random)
-  for (const id of [...fresh.filter(id => little.includes(id)), ...fresh.filter(id => !little.includes(id))]) {
-    const [a, b] = [people(0), people(1)]
-    teams[id] = a < b ? 0 : b < a ? 1 : random() < 0.5 ? 0 : 1
-  }
+  const fresh = here.filter(id => !(id in teams))
+  if (fresh.length > 0) Object.assign(teams, fairest(state, here, little, teams, fresh, random))
   // Somebody alone plays the way the explaining on the TV shows it: from left to right.
   if (here.length === 1 && state.step === 'ready') teams[here[0]] = 0
   const moved = []
@@ -85,6 +91,27 @@ function withTeams(state, seats, random) {
     small: a === b || a === 0 || b === 0 ? -1 : a < b ? 0 : 1,
     against: here.some(id => little.includes(id)) ? LITTLE : BIG,
   }
+}
+
+// Of all the ways to give these a team: as many people on both sides, then the little ones shared out, then two teams
+// that have been about as good this evening. Without an evening so far, that's chance.
+const ABOUT = 0.1
+function fairest({ form }, here, little, teams, fresh, random) {
+  const ways = []
+  for (let n = 0; n < 2 ** fresh.length; n++) {
+    const given = Object.fromEntries(fresh.map((id, i) => [id, n >> i & 1]))
+    const [many, small, good] = [0, 0, 0].map(() => [0, 0])
+    for (const id of here) {
+      const team = given[id] ?? teams[id]
+      many[team] += 1
+      if (little.includes(id)) small[team] += 1
+      good[team] += form[id] ?? 1
+    }
+    const apart = ([a, b]) => Math.abs(a - b)
+    ways.push({ given, cost: apart(many) * 1000 + apart(small) * 100 + apart(good) })
+  }
+  const least = Math.min(...ways.map(({ cost }) => cost))
+  return shuffle(ways.filter(({ cost }) => cost <= least + ABOUT), random)[0].given
 }
 
 export const deadline = state => state.dueAt
@@ -146,9 +173,18 @@ function endPart(state, seats, now, random, points, skipped = false) {
   const won = a === b ? -1 : a > b ? 0 : 1
   const result = {}
   if (!skipped) for (const { id, team } of state.crabs) if (id !== null) result[id] = won === -1 ? DRAW : team === won ? WIN : LOSE
+  if (!skipped) used.push(...formsAfter(state))
   const all = { ...points }
   for (const [id, n] of Object.entries(result)) all[id] = (all[id] ?? 0) + n
   return { state: { ...next, result }, points: all, window: true, used }
+}
+
+// What each did for their team in this game, next to the others. Half of it is what they did before.
+function formsAfter({ crabs, goals, saves, form }) {
+  const people = crabs.flatMap(({ id }) => (id === null ? [] : [{ id, did: 1 + (goals[id] ?? 0) * 2 + (saves[id] ?? 0) }]))
+  if (people.length < 2) return []
+  const usual = people.reduce((sum, { did }) => sum + did, 0) / people.length
+  return people.map(({ id, did }) => `${OWN}${id}-${Math.round(((form[id] ?? 1) + did / usual) * 50)}`)
 }
 
 // After each part the computer gets better or worse, but only when it was people against computers.
@@ -272,8 +308,9 @@ export const FULL_STEPS = STEPS // The button down for this long is a full kick.
 const REST_STEPS = 10
 const LATE_STEPS = 12 // A kick that finds no ball waits this long for one,
 export const REACH = 38 // and the ball is near enough with this much room between.
-const LITTLE_REACH = 50
-const SOFTEST = 7.5 // Pixels a step
+const LITTLE_REACH = 56
+const SOFTEST = 7.5 // Pixels a step,
+const LITTLE_SOFTEST = 10 // because a small thumb only taps.
 const HARDEST = 18
 const HELP = 0.45 // How much of the way from "away from me" to "where I steer" a kick turns,
 const HELP_MOST = 0.6 // and never more than this, in radians.
@@ -281,7 +318,7 @@ const HOLD = 0.22 // With the button down the ball in front stays a little.
 
 const LITTLE_NEAR = 120 // A slow ball this near rolls to a little player.
 const LITTLE_PULL = 0.13
-const LITTLE_AIM = 0.65 // So much of a little player's kick goes to the goal by itself, when that's about the way.
+const LITTLE_AIM = 0.8 // So much of a little player's kick goes to the goal by itself, when that's about the way.
 
 const STUCK_STEPS = 5 * STEPS // In one place for this long with crabs on it, and the ball hops free.
 const STUCK_NEAR = 45
@@ -444,7 +481,8 @@ function swing(world, crab, i, say) {
     const goal = turnTo(way, Math.atan2(COURT.y - ball.y, goalLine(other(crab.team)) - ball.x))
     if (Math.abs(goal) < 1.9) way += goal * LITTLE_AIM
   }
-  const hard = SOFTEST + (HARDEST - SOFTEST) * Math.min(1, crab.kick / FULL_STEPS)
+  const softest = crab.little ? LITTLE_SOFTEST : SOFTEST
+  const hard = softest + (HARDEST - softest) * Math.min(1, crab.kick / FULL_STEPS)
   ball.dx = Math.cos(way) * hard + ball.dx * 0.1
   ball.dy = Math.sin(way) * hard + ball.dy * 0.1
   say(EVENTS.kick, i, hard)

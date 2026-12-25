@@ -317,14 +317,14 @@ test('points: ten for the team, five for the last touch, three for a save, and t
   const [b, rival] = ['p1', 'p2', 'p3', 'p4'].filter(id => teamOf(t, id) === 1)
   assert.equal(t.tv().pill, 'First half')
   const saves = t.state().crabs.map(({ id }) => (id === b ? 2 : 0))
-  endRound(t, 0, { by: crabOf(t, a), left: 2000, saves })
+  endRound(t, 0, { by: crabOf(t, a), left: 1500, saves })
   assert.deepEqual(t.scores(), { [a]: 15, [mate]: 10, [b]: 6, [rival]: 0 })
   assert.deepEqual([t.tv().step, t.tv().score], ['play', [1, 0]])
   endRound(t, -1)
   assert.equal(t.tv().step, 'half')
   t.waitForDeadline()
   assert.equal(t.tv().pill, 'Second half')
-  assert.equal(t.state().left, 90 * STEPS)
+  assert.equal(t.state().left, 65 * STEPS)
   endRound(t, -1)
   assert.equal(t.tv().step, 'end')
   assert.deepEqual(t.scores(), { [a]: 35, [mate]: 30, [b]: 11, [rival]: 5 })
@@ -349,8 +349,8 @@ test('level after the last part: the next goal wins, and without one nobody does
   }
 })
 
-test('settings: two halves of a minute or a minute and a half, or four parts for five minutes, and a big ball', async () => {
-  for (const [time, seconds, parts] of [['two', 60, 2], ['three', 90, 2], ['five', 75, 4]]) {
+test('settings: two halves, or four parts for five minutes, and a big ball', async () => {
+  for (const [time, seconds, parts] of [['two', 38, 2], ['three', 65, 2], ['five', 54, 4]]) {
     const t = await table({ options: { time } })
     assert.deepEqual(t.state().parts, Array(parts).fill(seconds * STEPS))
   }
@@ -362,8 +362,8 @@ test('alone: the end says how it went against the computer, and it gets as good 
     const t = await table({ players: 1 })
     t.waitForDeadline()
     const me = teamOf(t, 'p1')
-    for (let i = 0; i < mine; i++) endRound(t, me, { by: 0, left: 2000 })
-    for (let i = 0; i < theirs; i++) endRound(t, 1 - me, { left: 2000 })
+    for (let i = 0; i < mine; i++) endRound(t, me, { by: 0, left: 1500 })
+    for (let i = 0; i < theirs; i++) endRound(t, 1 - me, { left: 1500 })
     const before = t.state().strength['big-']
     endRound(t, -1)
     assert.equal(Math.sign(t.state().strength['big-'] - before), Math.sign(mine - theirs))
