@@ -7,12 +7,15 @@ const TAKEN_FROM = {
   saved: 'That’s when it was saved to a phone, so it’s only about right.',
   person: 'Somebody here set it.'
 }
+const KINDS = [{ key: 'day', label: 'Day' }, { key: 'month', label: 'Month' }, { key: 'year', label: 'Year' }, { key: 'none', label: 'No date' }]
+const isDay = text => text?.length === 10 && takenWords(text) !== ''
+const readable = photo => ({ ...photo, ...(!takenText(photo) && { taken: undefined, takenHow: undefined }) }) // An odd date is no date.
 
 // The sheet that says when a photo is from, as exactly as somebody knows: a day, a month, a year, or no date. What's
 // typed stays until it's saved, also when the sheet closes or the page loads again (`readDraft`, `saveDraft`).
 //   open(photo, opener, { picture, save })  `save(taken, seen, close)` sends it. `seen` is the photo as the sheet shows
 //                                           it. It gives back the photo as it is now when somebody else changed it.
-export function photoDateSheet({ node, button, status, box, openModal, closeModal, runFrom, readDraft, saveDraft, draftKey }) {
+export function photoDateSheet({ node, button, status, box, openModal, closeModal, runFrom, say, readDraft, saveDraft, draftKey }) {
   function field(label, input) {
     const element = node('label', label)
     element.append(input)
@@ -21,7 +24,7 @@ export function photoDateSheet({ node, button, status, box, openModal, closeModa
 
   return function open(photo, opener, { picture, save }) {
     const key = draftKey + photo.id
-    let seen = { ...photo } // The page's own one changes with every answer.
+    let seen = readable(photo) // A copy: the page's own one changes with every answer.
     const today = guamDate.format(Date.now())
 
     const heading = node('h2', 'When is this photo from?')
@@ -53,23 +56,22 @@ export function photoDateSheet({ node, button, status, box, openModal, closeModa
     const none = node('p', 'The TV and this page won’t say when it’s from.', 'photo-date-none')
     const fields = node('div', '', 'photo-date-fields')
     fields.append(dayField, monthField, yearField, none)
-    const kinds = segments('How exactly you know it', [
-      { key: 'day', label: 'Day' }, { key: 'month', label: 'Month' }, { key: 'year', label: 'Year' }, { key: 'none', label: 'No date' }
-    ], { onPick: pick })
+    const kinds = segments('How exactly you know it', KINDS, { onPick: pick })
     const preview = node('p', '', 'details photo-date-preview')
     const error = status()
 
-    const start = photo.taken ?? ''
+    const start = seen.taken ?? ''
     const first = {
       kind: start.length === 7 ? 'month' : start.length === 4 ? 'year' : 'day', day: start.length >= 10 ? start.slice(0, 10) : '',
       month: start.slice(5, 7), year: start.slice(0, 4)
     }
     let kind = first.kind
+    // Only what the fields can hold, so a draft that isn't right doesn't stay in the way.
     function fill(values) {
-      kind = values.kind
-      day.value = values.day
-      month.value = values.month
-      year.value = values.year
+      kind = KINDS.some(({ key }) => key === values.kind) ? values.kind : first.kind
+      day.value = isDay(values.day) ? values.day : ''
+      month.value = /^(0[1-9]|1[0-2])$/.test(values.month) ? values.month : ''
+      year.value = /^\d{0,4}$/.test(values.year) ? values.year : ''
     }
     fill(first)
     try {
@@ -86,7 +88,6 @@ export function photoDateSheet({ node, button, status, box, openModal, closeModa
       kind = next
       changed()
     }
-    const isDay = text => /^\d{4}-\d\d-\d\d$/.test(text) && new Date(text + 'T00:00Z').toJSON()?.slice(0, 10) === text
 
     // { taken } when it can be saved, or { wrong, input }.
     function wanted() {
@@ -94,9 +95,10 @@ export function photoDateSheet({ node, button, status, box, openModal, closeModa
       if (kind === 'day' && !day.value) return { wrong: 'Choose the day.', input: day }
       if (kind === 'month' && !month.value) return { wrong: 'Choose the month.', input: month }
       const typed = year.value.trim()
-      if (kind !== 'day' && !/^\d{4}$/.test(typed)) return { wrong: 'Type the year with four digits, such as 1994.', input: year }
       const taken = kind === 'day' ? day.value : kind === 'month' ? typed + '-' + month.value : typed
       const input = kind === 'day' ? day : year
+      // A browser's own field for a day takes six digits.
+      if (kind === 'day' ? !isDay(taken) : !/^\d{4}$/.test(typed)) return { wrong: 'Type the year with four digits, such as 1994.', input }
       if (Number(taken.slice(0, 4)) < FIRST_YEAR) return { wrong: 'Choose ' + FIRST_YEAR + ' or later.', input }
       if (taken > today.slice(0, taken.length)) return { wrong: 'That’s still to come. Choose an earlier date.', input }
       return { taken }
@@ -123,7 +125,7 @@ export function photoDateSheet({ node, button, status, box, openModal, closeModa
       render()
     }
     day.addEventListener('input', () => {
-      if (day.value) [year.value, month.value] = day.value.split('-')
+      if (isDay(day.value)) [year.value, month.value] = day.value.split('-')
       changed()
     })
     for (const input of [month, year]) input.addEventListener('input', changed)
@@ -158,12 +160,15 @@ export function photoDateSheet({ node, button, status, box, openModal, closeModa
         closeModal(content)
       }
       if (same(taken)) return done()
-      runFrom(content, { control: confirm, busyLabel: 'Saving…', cancel, error }, async () => {
+      const others = [day, month, year, ...kinds.element.children]
+      runFrom(content, { control: confirm, busyLabel: 'Saving…', cancel, others, error }, async () => {
         const other = await save(taken, seen, done)
         if (!other) return
-        seen = other
+        seen = readable(other)
         render()
-        tell('Someone else changed this photo just now. ' + (other.taken ? 'It says ' + takenText(other) + '.' : 'It has no date.') + ' Tap Save again to use yours.')
+        const says = takenText(seen) ? 'It says ' + takenText(seen) + '.' : 'It has no date.'
+        if (content.closest('dialog')?.open) tell('Someone else changed this photo just now. ' + says + ' Tap Save again to use yours.')
+        else say('Someone else changed this photo just now, so your date wasn’t saved. ' + says) // The draft stays.
       })
     })
     const content = box(heading, top, form)

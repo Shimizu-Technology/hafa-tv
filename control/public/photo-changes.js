@@ -165,6 +165,7 @@ export function photoChanges({
   function runFrom(content, { control, label = control, busyLabel, cancel, others = [], error }, step) {
     const before = label.textContent
     const way = cancel.textContent
+    const used = others.find(other => other === document.activeElement) // Some browsers take the focus from what's disabled.
     void run(control, error, async () => {
       label.textContent = busyLabel
       cancel.textContent = 'Close'
@@ -177,6 +178,7 @@ export function photoChanges({
         label.textContent = before
         cancel.textContent = way
         for (const other of others) other.disabled = other.dataset.full !== undefined
+        if (document.activeElement === document.body) used?.focus({ preventScroll: true })
         repaintAlbums?.()
       }
     })
@@ -560,7 +562,7 @@ export function photoChanges({
 
   // --- When a photo is from ---
 
-  const openDate = photoDateSheet({ node, button, status, box, openModal, closeModal, runFrom, readDraft, saveDraft, draftKey })
+  const openDate = photoDateSheet({ node, button, status, box, openModal, closeModal, runFrom, say, readDraft, saveDraft, draftKey })
 
   // The answer says how it is now. Without a date these two aren't in it.
   const dated = result => ({ taken: undefined, takenHow: undefined, ...result })
@@ -604,7 +606,7 @@ export function photoChanges({
     try {
       const done = await sendDate({ ...photo, version }, { undo: true })
       if (!done) return
-      say(done.taken ? 'Undone. It says ' + takenText(done) + ' again.' : 'Undone. It has no date again.')
+      say(takenText(done) ? 'Undone. It says ' + takenText(done) + ' again.' : 'Undone. It has no date again.')
     } catch (error) {
       if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()

@@ -157,15 +157,20 @@ export function listCard(...rows) {
 }
 
 // A line with a switch. onSwitch(on) is called with what was asked for. The switch moves when update(on) says so,
-// so it never shows something the server hasn't agreed to.
+// so it never shows something the server hasn't agreed to. update(null, busy) is for when nobody knows yet: it says
+// neither on nor off. While it's busy a tap does nothing, and otherwise onSwitch(null) can ask again.
 export function switchRow({ picture, title, details, onSwitch }) {
   let on = false
-  const element = listRow({ picture, title, details, onTap: () => onSwitch(!on), arrow: false })
+  let waits = false
+  const element = listRow({ picture, title, details, onTap: () => { if (!waits) onSwitch(on === null ? null : !on) }, arrow: false })
   element.append(node('span', '', 'switch'))
-  element.setAttribute('role', 'switch')
   function update(next, busy = false) {
     on = next
-    element.setAttribute('aria-checked', String(on))
+    waits = on === null && busy
+    for (const [name, value] of [['role', on !== null && 'switch'], ['aria-checked', on !== null && String(on)], ['aria-disabled', waits && 'true']]) {
+      if (value) element.setAttribute(name, value)
+      else element.removeAttribute(name)
+    }
     element.setAttribute('aria-busy', String(busy))
   }
   update(false)

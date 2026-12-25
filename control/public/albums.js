@@ -30,7 +30,7 @@ function albumAddress() {
 // Opening one shows its photos. Adding is choosing them from the library, in the same grid.
 export function albumsScreen({
   main, node, box, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton, notify, toast, strip, enterScreen, readDraft, saveDraft,
-  isShown, awake, viewer, onAccessLost, openModal, closeModal, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
+  isShown, awake, viewer, onAccessLost, openModal, closeModal, leaveDialog, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
 }) {
   const key = 'albums:' + viewer.id + ':'
   let stopped = false
@@ -96,7 +96,7 @@ export function albumsScreen({
     }
   })
   const viewing = photoViewerWithTv({
-    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV,
+    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV, leaveSheet: leaveDialog,
     tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast },
     address: id => '#album=' + at.album + (id ? '&photo=' + id : ''), addressed: () => albumAddress().photo,
     actions(photo, showable) {

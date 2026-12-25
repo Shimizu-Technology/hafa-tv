@@ -95,6 +95,9 @@ Home and Remote hear from the TV service (`tell({ tv })`), into what the page ma
 `emptyState` · `initial` · the toast · the sheet. Each has its options in a comment above it. Status strip: `strip(text)`
 from the context. A button in a screen's title row has the class `pill`.
 
+A switch says neither on nor off until that's known: `update(null, true)` while it's on its way, `update(null)` when it
+didn't come, and then a tap calls `onSwitch(null)`, to ask again. Its place is there from the start.
+
 Three things in `base.css` for anything fixed to the bottom: `--dock` is what the tabs take there (nearly nothing on a
 laptop), a screen with its own bar sets `--raise`, so messages show above it, and `--sending` is the strip while photos are
 being sent. Every hidden screen is still in the
@@ -142,6 +145,9 @@ const viewer = photoViewer({
   and `hide()` from `onHide` and `stop()`.
 - `leave(id)` goes on to the next photo, after hiding one or taking it out of an album. A photo that `find` no longer gives
   is left by itself. `goTo(id)` is for Undo.
+- `leaveSheet` closes the sheet over the photo (`leaveDialog` from the context). Every sheet opened from the photo goes with
+  it when Back, Forward or a link closes or changes the photo, so no sheet has to do anything for that. Something half
+  typed stays only if the sheet keeps a draft. The question about the TV has an address of its own, and its own rules.
 - While `borrowed()` says that something over the photo has the address, such as a question, the viewer leaves it alone.
   `follow()` puts it right afterwards.
 - An action with `room` keeps the place of that text, so nothing moves when its own text changes. `lit` is for something

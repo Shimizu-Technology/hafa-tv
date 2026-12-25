@@ -42,7 +42,7 @@ const FILTERS = {
 // many (photo-select.js), and sending photos (upload-page.js), which goes on while another tab is open.
 export function photosScreen({
   main, viewer, isShown, awake, node, box, panel, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton,
-  readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, closeModal, dropDialog, setDialogBusy, dismissDialog, dialog,
+  readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, closeModal, dropDialog, leaveDialog, setDialogBusy, dismissDialog, dialog,
   confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit
 }) {
   const mayEdit = () => can(viewer, 'photos')
@@ -84,7 +84,7 @@ export function photosScreen({
   })
   const bar = photoSelectBar({ node, button, grid, chosen: chosenPhotos, actions: chosenActions, start: startMany })
   const viewing = photoViewerWithTv({
-    node, button, path: '/photos', order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, isOnTV,
+    node, button, path: '/photos', order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, isOnTV, leaveSheet: leaveDialog,
     tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast }
   })
   const games = gamePhotosPanel({

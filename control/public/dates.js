@@ -26,13 +26,15 @@ const TAKEN_FORMATS = {
 }
 export const monthNames = Array.from({ length: 12 }, (_, month) => wallClock({ month: 'long' }).format(Date.UTC(2000, month)))
 
-// '2019-06-14T15:42', '2019-06-14', '2019-06' or '1994' in words.
+// '2019-06-14T15:42', '2019-06-14', '2019-06' or '1994' in words, and '' for anything else.
 export function takenWords(taken) {
-  const time = new Date(taken.length === 16 ? taken + 'Z' : taken)
-  return TAKEN_FORMATS[taken.length].map(format => format.format(time)).join(', ')
+  const time = new Date(taken?.length === 16 ? taken + 'Z' : taken)
+  const formats = time.toJSON()?.startsWith(taken) && TAKEN_FORMATS[taken.length]
+  return formats ? formats.map(format => format.format(time)).join(', ') : ''
 }
 
 // When a photo is from, or '' when nobody knows. The day it was saved to a phone only says about when.
 export function takenText({ taken, takenHow }) {
-  return taken ? (takenHow === 'saved' ? 'Around ' : '') + takenWords(taken) : ''
+  const words = takenWords(taken)
+  return words && (takenHow === 'saved' ? 'Around ' : '') + words
 }

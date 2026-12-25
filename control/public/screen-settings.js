@@ -208,7 +208,7 @@ export function screenSettings({
       render() {
         loading.hidden = Boolean(view.data) || view.offline
         recovery.hidden = Boolean(view.data) || !view.offline
-        setInline(failed, 'Couldn’t load TV settings.' + (view.offlineReason ? ' ' + view.offlineReason : ''))
+        setInline(failed, loadProblem())
         body.hidden = !view.data
         setInline(notice, view.offline ? 'Can’t reach Hafa TV. Trying again…'
           : view.data?.published === false ? 'Saved, but not on the TV yet. Still trying.' : '')
@@ -718,6 +718,15 @@ export function screenSettings({
     }
   }
 
+  // The settings didn't come, and somebody tapped: once more, and it says so when they don't come again.
+  async function ask() {
+    view.offline = false
+    render()
+    await refresh('manual')
+    if (view.active && view.offline && !view.data) toast({ text: loadProblem() + ' Try again.', tone: 'bad' })
+  }
+  const loadProblem = () => 'Couldn’t load TV settings.' + (view.offlineReason ? ' ' + view.offlineReason : '')
+
   // A button that couldn't be used for a moment has lost the focus.
   function settle(target, control) {
     if (target.error.hidden) guard.own(render)
@@ -781,7 +790,9 @@ export function screenSettings({
     get seconds() { return view.data?.seconds },
     get dates() { return view.data?.dates },
     get datesBusy() { return view.busyDates },
+    get failed() { return !view.data && view.offline },
     setDates,
+    ask,
     // What stays wrong, for the line above the tabs.
     get trouble() {
       if (!can(viewer, 'tv-apps') || !view.data) return ''

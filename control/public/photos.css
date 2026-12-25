@@ -152,7 +152,7 @@ body:has(> .viewer) > :is(#notice:not(:empty, .sr-only), .strip) { z-index: 5; l
 .photo-menu-list > * { justify-content: flex-start; gap: var(--s3); min-height: var(--action); padding-inline: var(--s3); background: none; font-size: var(--large); font-weight: 500; text-align: left; }
 .photo-menu-list > :not(.danger) .photo-icon { color: var(--dim); }
 
-.photo-menu-value { margin-left: auto; color: var(--dim); font-size: var(--body); font-weight: 400; text-align: right; }
+.photo-menu-value { min-width: 0; margin-left: auto; overflow-wrap: anywhere; color: var(--dim); font-size: var(--body); font-weight: 400; text-align: right; }
 
 /* When a photo is from. The room is the same for each kind, so Save stays where it is. */
 h2 + .photo-menu-top { padding-right: 0; } /* The cross is beside the title there. */

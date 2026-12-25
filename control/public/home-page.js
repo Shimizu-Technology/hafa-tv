@@ -106,7 +106,7 @@ export function homeScreen({
   const playsRow = settingRow('album', 'What plays', 'open-plays', openPlays)
   const themeRow = settingRow('theme', 'Theme', 'open-theme', opener => settings.openTheme(opener))
   const speedRow = settingRow('clock', 'New photo every', 'open-speed', opener => settings.openSpeed(opener))
-  const datesSwitch = switchRow({ picture: 'calendar', title: 'Photo dates', onSwitch: on => void settings.setDates(on) })
+  const datesSwitch = switchRow({ picture: 'calendar', title: 'Photo dates', onSwitch: on => void (on === null ? settings.ask() : settings.setDates(on)) })
   datesSwitch.element.dataset.control = 'photo-dates'
   datesSwitch.element.dataset.singleTap = ''
   const datesRow = { row: datesSwitch.element }
@@ -291,7 +291,7 @@ export function homeScreen({
     themeRow.set(settings.theme)
     const seconds = settings.seconds ?? known.now?.seconds
     speedRow.set(seconds && seconds + ' seconds')
-    datesSwitch.update(Boolean(settings.dates), settings.datesBusy)
+    datesSwitch.update(settings.dates ?? null, settings.dates === undefined ? !settings.failed : settings.datesBusy)
     messageRow.set(settings.message === null ? 'None' : settings.message)
     stayRow.set(tvLive ? pauseValue(tvLive.pauseLeft) : tv.loaded ? '' : undefined)
     stay.render()
