@@ -19,9 +19,11 @@ const FULL_AGAIN_MS = 2500
 //                    it's the link that gives, such as a download. `wide` leaves it out on a phone, `lit` says it's on now,
 //                    and `room` is the longest text it will have, so nothing moves when it changes.
 //   address(id)      the part after # for a photo, or '' for none. addressed() reads it back.
+//   borrowed()       something over the photo has the address for a moment, such as a question. It's left alone meanwhile,
+//                    and follow() puts it right afterwards.
 //   onClose(id)      it closed, and this one was last
 export function photoViewer({
-  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {},
+  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false,
   address = id => id ? '#photo=' + id : '',
   addressed = () => /^#photo=([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null
 }) {
@@ -54,6 +56,7 @@ export function photoViewer({
   let swipe = null
   let settling = null
   let covered = []
+  let behind = false // The photo changed while the address was borrowed.
   let goingBack = false // Until the browser says so, the address is still this photo's.
   let neighboursTimer
 
@@ -143,6 +146,7 @@ export function photoViewer({
   }
 
   function setAddress(id) {
+    if (borrowed()) return void (behind = true)
     history.replaceState(history.state?.photo ? { photo: id } : null, '', location.pathname + address(id))
   }
 
@@ -356,6 +360,10 @@ export function photoViewer({
 
   function close() {
     if (current === null || goingBack) return
+    if (borrowed()) {
+      lower()
+      return void (behind = true)
+    }
     if (history.state?.photo && addressed()) {
       goingBack = true
       return history.back() // follow() does the rest.
@@ -366,8 +374,13 @@ export function photoViewer({
 
   // Makes it fit the address: after Back, a link to a photo, or a reload. Call it once there are photos to find.
   function follow() {
+    if (borrowed()) return
     const id = addressed()
+    const late = behind
+    behind = false
     if (id === current) return
+    if (late && current !== null) return setAddress(current)
+    if (late && id && !find(id) && history.state?.photo) return history.back() // It closed, and this was its address.
     if (!id) return lower()
     if (find(id)) return raise(id)
     history.replaceState(null, '', location.pathname + address(null))

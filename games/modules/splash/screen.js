@@ -230,6 +230,7 @@
   var FILL_MS = 3000
   var NAMES_MS = 2500
   var BAR_HIGH = 56
+  var SMALLEST_NAME = 1.3 // In vw, under a crab.
 
   var still, ctx, view, g, floor, paints, sprites, names, spritesKey, avatars, pictures, tokens
   var stage, cover, bar, clockEl, shoutEl, shares, shown, barKey
@@ -422,6 +423,28 @@
     c.drawImage(spriteOf(i, 0, 200), 0, 0)
   }
 
+  function isWide(name) {
+    return name.scrollWidth > name.clientWidth
+  }
+
+  // A whole name is always there, as in Canoe Race. One that's too wide is written a bit smaller, and if that isn't
+  // enough, in its full size on two lines.
+  function fitNames(row) {
+    var all = row.querySelectorAll('.splash-name')
+    for (var i = 0; i < all.length; i++) {
+      if (!isWide(all[i])) continue
+      var size = parseFloat(getComputedStyle(all[i]).fontSize) / window.innerWidth * 100
+      while (isWide(all[i]) && size > SMALLEST_NAME) {
+        size = Math.max(SMALLEST_NAME, size - 0.05)
+        all[i].style.fontSize = size + 'vw'
+      }
+      if (!isWide(all[i])) continue
+      all[i].style.fontSize = ''
+      all[i].className += ' is-two-lines'
+      row.className = row.className.replace(' has-two-lines', '') + ' has-two-lines'
+    }
+  }
+
   // How to play, in one moving picture, and everyone's crab.
   function showReady() {
     var who = []
@@ -441,6 +464,7 @@
       row.appendChild(card)
     }
     cover.appendChild(row)
+    fitNames(row)
     playDemo(picture)
   }
 
@@ -538,6 +562,7 @@
       var row = ctx.el('div', 'splash-buckets')
       for (i = 0; i < here.length; i++) row.appendChild(bucket(here[i], Math.max(1, most)))
       cover.appendChild(row)
+      fitNames(row)
     }
     if (view.step !== 'count') return
     var all = cover.querySelectorAll('.splash-bucket')

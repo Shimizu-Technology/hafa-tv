@@ -67,7 +67,7 @@ export function photoChanges({
 }) {
   const jobs = [] // What was tapped and isn't done yet, in that order: { text, ids, action }
   let last = null // Resolves when the last of them is done.
-  const ownVersions = new Map() // Of a photo that was changed here: { from, to }
+  const ownVersions = new Map() // Of a photo that was changed here: { from, to }. All between them are changes from here.
   const find = id => now().photos.find(photo => photo.id === id)
   const playing = photo => photo.state === 'shown' && photo.plays !== false && !photo.fileMissing
 
@@ -104,7 +104,7 @@ export function photoChanges({
   }
 
   // One change at a time goes to the server. What's tapped meanwhile waits for its turn, and its buttons say so at once.
-  // `ask(photos)` sends it and `take(reply)` puts the answer on the page, before the next one starts.
+  // `ask(photos)` sends it and `take(reply, photos)` puts the answer on the page, before the next one starts.
   async function inTurn({ text, photos, action }, ask, take) {
     const job = { text, ids: photos.map(({ id }) => id), action }
     const before = last
@@ -112,21 +112,22 @@ export function photoChanges({
     const mine = last = new Promise(resolve => { next = resolve })
     jobs.push(job)
     onBusy(text)
-    let reply
+    let reply, sent
     try {
       if (before) await before
       if (before && !isCurrent()) return // The page went, or the right to change photos.
       try {
         // A photo that was changed here while this waited isn't somebody else's change.
-        reply = await ask(photos.map(photo => {
+        sent = photos.map(photo => {
           const own = ownVersions.get(photo.id)
-          return own && own.from === photo.version ? { ...photo, version: own.to } : photo
-        }))
+          return own && photo.version >= own.from && photo.version < own.to ? { ...photo, version: own.to } : photo
+        })
+        reply = await ask(sent)
       } finally {
         jobs.splice(jobs.indexOf(job), 1)
         onBusy(jobs.at(-1)?.text ?? null)
       }
-      if (isCurrent()) take(reply)
+      if (isCurrent()) take(reply, sent)
     } finally {
       if (jobs.includes(job)) jobs.splice(jobs.indexOf(job), 1)
       if (last === mine) last = null
@@ -135,10 +136,11 @@ export function photoChanges({
     return reply
   }
 
-  function keepVersions(photos, results) {
-    for (const { id, version } of photos) {
+  function keepVersions(sent, results) {
+    for (const { id, version } of sent) {
       const now = results.find(result => result.id === id)?.version
-      if (now > version) ownVersions.set(id, { from: version, to: now })
+      const own = ownVersions.get(id)
+      if (now > version) ownVersions.set(id, { from: own?.to === version ? own.from : version, to: now })
     }
   }
 
@@ -280,8 +282,8 @@ export function photoChanges({
     const reply = await inTurn({ text: words.busy + ' ' + photosText(photos.length) + '…', photos, action }, photos =>
       change('/api/photos/many/' + action, {
         photos: photos.map(({ id, version }) => ({ id, version })), ...(allowEmpty && { allowEmpty: true })
-      }), ({ changed, already, failed }) => {
-      keepVersions(photos, changed)
+      }), ({ changed, already, failed }, sent) => {
+      keepVersions(sent, changed)
       applied([...changed, ...already, ...failed].map(photo => photo.state ? photo : { ...photo, state: 'gone' }),
         { settle: changed.length + already.length > 0, ids: photos.map(({ id }) => id), action, undoing })
       close?.()
@@ -519,8 +521,8 @@ export function photoChanges({
     if (!last) say('Turning the photo…')
     try {
       const done = await inTurn({ text: '', photos: [photo], action: 'turn' }, ([{ version }]) =>
-        change('/api/photos/' + photo.id + '/turn', { version, to }), result => {
-        keepVersions([photo], [result])
+        change('/api/photos/' + photo.id + '/turn', { version, to }), (result, sent) => {
+        keepVersions(sent, [result])
         applied([{ ...result, turned: ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4 || undefined }])
       })
       if (!done || !isCurrent()) return

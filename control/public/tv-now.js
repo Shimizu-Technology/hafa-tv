@@ -166,6 +166,7 @@ export function tvNow({
     state: null,
     stateAge: 0,
     fetchedAt: performance.now(),
+    heard: -Infinity, // When the last look that got an answer, or none, began.
     refreshing: false,
     sequence: 0,
     timer: null,
@@ -409,7 +410,10 @@ export function tvNow({
         guard.resetAll()
         void sendGo(ticket, epoch)
       },
-      onCancel: discardQuestion
+      onCancel(options) {
+        discardQuestion(options)
+        changed()
+      }
     })
     guard.resetAll()
   }
@@ -751,6 +755,7 @@ export function tvNow({
   function reconcileTvState(data, sentAt = performance.now(), pollSeq = ++tv.eventSeq) {
     tv.loaded = true
     tv.serverDown = false
+    tv.heard = sentAt
     tv.serverAnswerSeq = pollSeq
     tv.stateSeq = pollSeq
     if (data.available && data.state) {
@@ -846,6 +851,7 @@ export function tvNow({
       } else {
         tv.loaded = true
         tv.serverDown = true
+        tv.heard = sentAt
         tv.noAnswer = error.reason ?? '' // Then it's the way to Hafa TV, and not the TV service.
         changed()
       }
@@ -874,6 +880,7 @@ export function tvNow({
     // The last answer with its age, or null while it's too old to act on.
     live: currentTvView,
     get loaded() { return tv.loaded },
+    get heard() { return tv.heard },
     get everHadActions() { return tv.everHadActions },
     get said() { return tv.message },
     get pauseSaid() { return tv.pauseMessage?.text ?? '' },
@@ -903,7 +910,9 @@ export function tvNow({
     },
     changed,
     onHashChange() {
-      if (tv.question && location.hash !== TV_CONFIRM_HASH) discardQuestion({ closeDialog: true, fromHistory: true })
+      if (!tv.question || location.hash === TV_CONFIRM_HASH) return
+      discardQuestion({ closeDialog: true, fromHistory: true })
+      changed()
     },
     // Nothing that was only asked goes on. What was sent stays sent.
     onHide() {
@@ -1022,26 +1031,26 @@ export function pauseValue(left) {
 }
 
 // Something else that's on, for the live picture: a name and a line. Without a title the photos speak for themselves.
-// `sure` goes before a photo the TV has just reported. `on` is what the TV itself said.
-export function tvForPicture(tv) {
-  const at = performance.now()
-  const live = tv.live()
-  if (!live) return { at }
+// `sure` goes before a photo the TV has just reported. `on` is what the TV itself said. `heard` says which of two is newer.
+export const tvForPicture = tv => ({ at: performance.now(), heard: tv.heard, ...otherOnTv(tv.live()) })
+
+function otherOnTv(live) {
+  if (!live) return {}
   const { reading, game } = live.state
   const fresh = live.readingAge !== null && live.readingAge <= TV_READING_MAX_AGE_MS
-  if (reading.on === 'needsPairing') return { at, sure: true, on: reading.on, title: 'The TV needs pairing', line: 'That’s done on the Mac mini.' }
-  if (reading.on === 'unreachable') return { at, on: reading.on, title: 'Can’t reach the TV', line: 'Trying again. It shows here by itself.' }
-  if (!fresh) return { at }
+  if (reading.on === 'needsPairing') return { sure: true, on: reading.on, title: 'The TV needs pairing', line: 'That’s done on the Mac mini.' }
+  if (reading.on === 'unreachable') return { on: reading.on, title: 'Can’t reach the TV', line: 'Trying again. It shows here by itself.' }
+  if (!fresh) return {}
   if (reading.on === 'off') {
-    return { at, sure: true, on: 'off', title: 'The TV is off', line: live.state.keys?.includes('powerOn') ? 'Turn it on below.' : 'Turn it on with the TV remote.' }
+    return { sure: true, on: 'off', title: 'The TV is off', line: live.state.keys?.includes('powerOn') ? 'Turn it on below.' : 'Turn it on with the TV remote.' }
   }
-  if (reading.on === 'otherInput') return { at, sure: true, on: reading.on, title: 'Another input', line: 'The TV shows something that’s plugged into it.' }
-  if (reading.on === 'game' || game === 'on') return { at, sure: true, on: 'game', title: 'A game', line: 'On the TV now' }
-  if (reading.on === 'app' && reading.app) return { at, sure: true, on: 'app', title: reading.app, line: 'On the TV now' }
+  if (reading.on === 'otherInput') return { sure: true, on: reading.on, title: 'Another input', line: 'The TV shows something that’s plugged into it.' }
+  if (reading.on === 'game' || game === 'on') return { sure: true, on: 'game', title: 'A game', line: 'On the TV now' }
+  if (reading.on === 'app' && reading.app) return { sure: true, on: 'app', title: reading.app, line: 'On the TV now' }
   if (reading.on === 'vizioHome') {
-    return { at, sure: true, on: reading.on, title: 'The TV’s home screen', line: live.pauseLeft > 0 ? tvPauseText(live.pauseLeft) : 'Hafa TV comes back by itself.' }
+    return { sure: true, on: reading.on, title: 'The TV’s home screen', line: live.pauseLeft > 0 ? tvPauseText(live.pauseLeft) : 'Hafa TV comes back by itself.' }
   }
-  if (reading.on === 'web') return { at, on: reading.on, title: 'Hafa TV or Jellyfin', line: 'The TV can’t say which.' }
-  if (reading.on === 'hafaTV') return { at, on: reading.on }
-  return { at, on: reading.on, title: 'The TV is on', line: 'We can’t tell what’s showing.' }
+  if (reading.on === 'web') return { on: reading.on, title: 'Hafa TV or Jellyfin', line: 'The TV can’t say which.' }
+  if (reading.on === 'hafaTV') return { on: reading.on }
+  return { on: reading.on, title: 'The TV is on', line: 'We can’t tell what’s showing.' }
 }

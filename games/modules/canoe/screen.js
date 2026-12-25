@@ -28,6 +28,7 @@
   var EVENTS = { bump: 0, scrape: 1, wave: 2, finish: 3 }
   var PACK_TOP = 340 // Where the first canoe is, up from the bottom. The finish stops there too.
   var NAMES_MS = 900 // After the start. Then the canoes are too close together for names.
+  var SMALLEST_NAME = 1.35 // In vw, under a canoe.
   var STROKE_MS = 360
   var BAR_HIGH = 56
   var GOAL = 'Steer round the reef. Ride the waves!'
@@ -442,6 +443,28 @@
     c.drawImage(spriteOf(i, 0, 300), -30, -30)
   }
 
+  function isWide(name) {
+    return name.scrollWidth > name.clientWidth
+  }
+
+  // A whole name is always there. One that's too wide is written a bit smaller, and if that isn't enough, in its
+  // full size on two lines.
+  function fitNames(row) {
+    var all = row.querySelectorAll('.canoe-name')
+    for (var i = 0; i < all.length; i++) {
+      if (!isWide(all[i])) continue
+      var size = parseFloat(getComputedStyle(all[i]).fontSize) / window.innerWidth * 100
+      while (isWide(all[i]) && size > SMALLEST_NAME) {
+        size = Math.max(SMALLEST_NAME, size - 0.05)
+        all[i].style.fontSize = size + 'vw'
+      }
+      if (!isWide(all[i])) continue
+      all[i].style.fontSize = ''
+      all[i].className += ' is-two-lines'
+      row.className = row.className.replace(' has-two-lines', '') + ' has-two-lines'
+    }
+  }
+
   // How to play, in one moving picture, and everyone's canoe with a tick once they're ready.
   function showReady() {
     var who = []
@@ -462,6 +485,7 @@
         row.appendChild(card)
       }
       cover.appendChild(row)
+      fitNames(row)
       playDemo(picture)
     }
     var cards = cover.querySelectorAll('.canoe-who')
@@ -586,6 +610,7 @@
       row.appendChild(card)
     }
     cover.appendChild(row)
+    fitNames(row)
     if (view.doubleNext) cover.appendChild(ctx.el('div', 'canoe-next', 'Next: the last race. Double points!'))
     if (fresh) ctx.sound('win')
   }
