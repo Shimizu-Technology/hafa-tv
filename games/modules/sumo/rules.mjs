@@ -5,7 +5,7 @@
 // wait: nobody's phone is on, so there's nobody to play. The room ends the game after a while.
 // When people are level after the last round there is one extra round between them, once.
 
-import { REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
+import { REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, firstStrength, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
@@ -485,6 +485,8 @@ function falls(world) {
 const HANDS_OFF = { x: 0, y: 0, held: false, pressed: false, away: false }
 const DASH_FAR = DASH * DASH_STEPS
 
+const FIRST = firstStrength(false)
+
 function think(world, picture, i, random) {
   const { step, strength, crabs } = world
   const { mind, rest } = crabs[i]
@@ -526,8 +528,10 @@ function think(world, picture, i, random) {
     const side = inside ? Math.sign(mine.x * near.y - mine.y * near.x) || 1 : 0
     return go(-mine.x + side * mine.y * 0.9, -mine.y - side * mine.x * 0.9)
   }
-  // A weak one often runs somewhere, for no reason.
-  if (random() < 0.45 - strength * 0.7) return go(random() - 0.5, random() - 0.5, rest === 0 && random() < 0.15)
+  // A weak one often runs somewhere, for no reason. Below the first strength it soon does little else, so somebody on
+  // a slow line can win too.
+  const lazy = Math.max(0, FIRST - strength)
+  if (random() < 0.45 - strength * 0.7 + lazy * 1.2) return go(random() - 0.5, random() - 0.5, rest === 0 && random() < 0.15)
   // It stays with one for a while: whoever is close and near the edge.
   const good = other => far(other) - other.out * byStrength(strength, 0.2, 0.9) + (mind.goal === other.n ? -40 : 0) + random() * 50
   const goal = later(others.reduce((best, other) => (good(other) < good(best) ? other : best)), REACT_STEPS + READY_STEPS)
@@ -540,7 +544,7 @@ function think(world, picture, i, random) {
     // Past the edge if it misses? Who's good at it only does that when the other one is there to stop it.
     const lands = Math.hypot(mine.x + dx / away * DASH_FAR, mine.y + dy / away * DASH_FAR)
     const safe = lands < radius - 6 || (pushesOut > 0.75 && away < 85)
-    if ((pushesOut > 0.35 || !chance(0.6, 1)) && (safe || !chance(0.45, 1)) && chance(0.3, 0.9)) return go(dx, dy, true)
+    if ((pushesOut > 0.35 || !chance(0.6, 1)) && (safe || !chance(0.45, 1)) && chance(0.3, 0.9) && random() > lazy * 2) return go(dx, dy, true)
   }
   // Around to the inside of it, so the push goes out.
   const behind = Math.min(50, away * 0.45)

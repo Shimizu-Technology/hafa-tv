@@ -276,6 +276,21 @@ test('one player gets three crabs to play against, and the end says who won', as
   assert.deepEqual(await end([[40, 20, 20, 10], [20, 30, 20, 10], [20, 20, 25, 10]]), ['The computer won 2 to 1.', null])
 })
 
+test('no round is worth double for somebody alone, also when the crab of somebody who is gone still stands there', async () => {
+  const t = await table({ players: 1 })
+  const away = await table({ players: 2 })
+  away.lock('p2')
+  for (const game of [t, away]) {
+    game.waitForDeadline()
+    for (let round = 1; round <= 3; round++) {
+      endRound(game, [40, 20, 20, 10, 5].slice(0, game.tv().crabs.length))
+      if (round < 3) while (game.tv().step !== 'play') game.waitForDeadline()
+    }
+    assert.deepEqual([game.tv().double, game.tv().pill], [false, 'Last round!'])
+  }
+  assert.equal(t.scores().p1, 120)
+})
+
 test('they go when a second person plays, come back when that one leaves, and with Always fill up to four', async () => {
   const t = await table({ players: 1 })
   t.waitForDeadline()

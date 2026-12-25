@@ -32,13 +32,12 @@ function withPlayers(state, seats) {
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
   const rivals = computerPlayers({ people: whoPlays(seats).length, rivals: state.rivals, free: free.length })
   for (const slot of free.slice(0, rivals)) crabs.push({ id: null, slot, little: false })
-  return { ...state, slots, crabs }
+  return { ...state, slots, crabs, alone: rivals > 0 && whoPlays(seats).length === 1 }
 }
 
 const isLast = state => state.round === state.rounds
 // Alone against the computer the rounds won decide, so no round is worth more points than another.
-const isAlone = ({ crabs }) => crabs.some(({ id }) => id === null) && crabs.filter(({ id }) => id !== null).length === 1
-const isDouble = state => isLast(state) && state.rounds > 1 && !isAlone(state)
+const isDouble = state => isLast(state) && state.rounds > 1 && !state.alone
 
 // While a round is being played there's no deadline: the world says when it's over.
 export const deadline = state => state.dueAt
