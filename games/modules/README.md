@@ -91,6 +91,19 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 
 **Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.
 
+## Computer players
+
+In a live game, somebody alone plays against the computer, and the computer players go from the round after a second person comes in. `games/rivals.mjs` has the parts that are the same in every game.
+
+- Put `RIVALS_ROW` in `game.json` as one of your three settings, word for word. `players.min` is 1. A test compares the row.
+- **When a round starts**, next to where you fix who plays, ask `computerPlayers({ people: playing.length, rivals: options.rivals, free: free.length })` how many there are. Give each one a colour nobody has, and `id: null`. In a game with other numbers, pass `alone` and `room`.
+- **Keep one `strength` in your state.** It starts at `firstStrength(little)`. After each round it becomes `nextStrength(strength, won, little)`, where `won` is `null` for a tie. `byStrength(strength, weak, strong)` turns it into how far off they aim, how often they miss and how long until they look again.
+- **They play with a thumb like anybody's:** write a function that returns `{ x, y, held, pressed }` and give that to the same code that moves people. Strength never changes speed, size or luck.
+- **They see only what's on the screen, a quarter of a second late.** `seeLate(world.seen, picture)` once in every step gives the picture from then. Decide from that and nothing else, and test that the decision stays the same when you change a secret in the world.
+- **They aren't people:** no points in the room, and never in `points`, `moment.ids` or `standings`. On the TV they look like everybody else in their colour, with a name from `RIVAL_NAMES` and a small "Computer" at the start of a round and in the results panel.
+- Return `endAgainst(id, won, lost)` from `finished`, with the rounds each side won, when somebody played the whole game alone. Without it the results say "Ana won!" over "The computer won 4 to 1."
+- Test them with weak, middling and strong thumbs. Somebody average wins about half of the rounds.
+
 ## Trying it
 
 - `node games/fixture-server.mjs --samples` prints the addresses of a TV page and a phone page. Without `--samples` only the real games are there.

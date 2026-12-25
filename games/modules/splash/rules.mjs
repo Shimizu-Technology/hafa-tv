@@ -4,6 +4,7 @@
 //
 // The points come after the buckets, so no phone gives away who won before the TV does.
 
+import { computerPlayers } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
@@ -29,7 +30,8 @@ function withPlayers(state, seats) {
   const little = littleOnes(seats)
   const crabs = seats.map(({ id }) => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
-  if (whoPlays(seats).length < 2) for (let i = 0; i < BOTS && i < free.length; i++) crabs.push({ id: null, slot: free[i], little: false })
+  const bots = computerPlayers({ people: whoPlays(seats).length, free: free.length, alone: BOTS })
+  for (const slot of free.slice(0, bots)) crabs.push({ id: null, slot, little: false })
   return { ...state, slots, crabs }
 }
 
