@@ -42,6 +42,7 @@
 //   - { type: 'set-name', tokenHash, name }
 //   - { type: 'start-game', tokenHash, game, packId?, stage }   (packId changes that game's own pack option)
 //   - { type: 'choose-game', tokenHash, game, stage }             (crown only, as `choose` below)
+//   - { type: 'another-game', tokenHash, stage }                 (crown only, after a game: the TV shows the games)
 //   - { type: 'set-option', tokenHash, game, key, value, stage }  (crown only, as `set-up` below)
 //   - { type: 'continue', tokenHash, stage }                      (crown only: on from the how-to)
 //   - { type: 'answer', tokenHash, stage, choice: 0..3 }
@@ -122,6 +123,7 @@ import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
 import { changeSettings, readSettings, shownOptions } from './settings.mjs'
 import { byPlace } from './shelf.mjs'
+import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 
 export const MAX_SEATS = 8
@@ -131,6 +133,7 @@ export const HOST_HANDOVER_MS = 30_000
 export const ROOM_IDLE_MS = 15 * 60 * 1000
 export const NOBODY_MS = 5 * 60 * 1000
 export const LEAVING_MS = 20_000
+export const READ_MS = 10_000 // How long a live game's own first screen stays at the least, the first time.
 
 const COMMAND_KEYS = {
   'tick': new Set(['type']),
@@ -142,6 +145,7 @@ const COMMAND_KEYS = {
   'set-little': new Set(['type', 'tokenHash', 'targetPlayerId', 'little']),
   'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
   'skip': new Set(['type', 'tokenHash', 'stage']),
+  'another-game': new Set(['type', 'tokenHash', 'stage']),
   'choose-game': new Set(['type', 'tokenHash', 'game', 'stage']),
   'set-option': new Set(['type', 'tokenHash', 'game', 'key', 'value', 'stage']),
   'continue': new Set(['type', 'tokenHash', 'stage']),
@@ -506,9 +510,10 @@ function startGame(state, by, now, random, events) {
   const players = state.players.map(p => ({ ...p, score: 0 }))
   const again = state.status === 'results' && state.lastResult.game === game.id
   const ready = { ...state, players, lastResult: null, lastActivityAt: now }
-  const next = state.howToMs > 0 && !again
+  const first = state.howToMs > 0 && !again
+  const next = first && !game.live
     ? showHowTo(ready, game, options, now, state.howToMs, events)
-    : game.start(ready, options, now, random, events)
+    : game.start(ready, options, now, random, events, first ? Math.min(READ_MS, state.howToMs) : 0)
   return {
     ok: true,
     status: 200,
@@ -534,6 +539,8 @@ function changeSetup(state, { ahead = false, ...change }, now, events) {
   events.push({ type: 'set-up-changed' })
   return { ok: true, status: 200, reply: { settings }, state: { ...state, settings, lastActivityAt: now }, events }
 }
+
+const isReadyScreen = state => playing(state).isReadyScreen?.(state.game) ?? false
 
 function leaveHowTo(state, now, random, events) {
   const next = goOn({ ...state, lastActivityAt: now }, now, random, events)
@@ -689,7 +696,9 @@ export function stepRoom(state, command, now, random) {
   }
 
   if (command.type === 'operator-continue') {
-    if (!isHowTo(cur) || cur.game.kind !== command.game) return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    const isThis = cur.status === 'playing' && cur.game.kind === command.game
+    if (isThis && isReadyScreen(cur)) return skipRound(cur, 'operator', 'not-now', now, random, events)
+    if (!isThis || !isHowTo(cur)) return { ok: false, status: 409, code: 'not-now', state: cur, events }
     return leaveHowTo(cur, now, random, events)
   }
 
@@ -1079,6 +1088,15 @@ export function stepRoom(state, command, now, random) {
     return removePlayer(cur, target, now, random, events)
   }
 
+  // The phone that chooses went back to the games, so the TV shows them too. Nothing is chosen yet.
+  if (command.type === 'another-game') {
+    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
+    const stageCheck = checkStage(cur, command.stage)
+    if (!stageCheck.ok) return { ...stageCheck, state: cur, events }
+    if (cur.status !== 'results') return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
+    return { ok: true, status: 200, reply: { choosing: true }, state: { ...cur, lastActivityAt: now, lastResult: { ...cur.lastResult, choosing: true } }, events }
+  }
+
   if (command.type === 'choose-game' || command.type === 'set-option' || command.type === 'continue') {
     if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
     const stageCheck = checkStage(cur, command.stage)
@@ -1210,6 +1228,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
         packKind: state.lastResult.packKind,
         endReason: state.lastResult.endReason,
         endMessage: state.lastResult.endMessage,
+        ...(state.lastResult.choosing ? { choosing: true } : {}),
+        ...(isAgainstWords(state.lastResult.moment?.text) ? { againstComputer: true } : {}),
         standings: currentResultsStandings(state),
         ...resultsMoment(state),
       }

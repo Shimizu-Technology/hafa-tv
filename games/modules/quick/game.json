@@ -7,8 +7,13 @@
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
   "howTo": [
-    { "picture": "icon.svg", "size": 74, "x": 50, "y": 50, "move": "bob" }
+    { "picture": "how-phone-tap", "size": 92, "x": 50, "y": 50, "move": "still" },
+    { "picture": "icon.svg", "size": 32, "x": 50, "y": 34, "move": "grow" },
+    { "picture": "how-thumb", "size": 36, "x": 64, "y": 82, "move": "bob" }
   ],
+  "doing": {
+    "play": "Everybody: do the job on your phone, fast"
+  },
   "options": [
     {
       "key": "challenges",

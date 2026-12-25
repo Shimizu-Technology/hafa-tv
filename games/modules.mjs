@@ -24,6 +24,7 @@ export const RESERVED_IDS = Object.freeze(['match', 'draw', 'lobby', 'results'])
 export const NEEDS = Object.freeze(['photos', 'words'])
 export const MAX_HOW_TO_PICTURES = 8
 export const MAX_GOAL_LETTERS = 40
+export const MAX_DOING_LETTERS = 60
 export const MAX_FILE_BYTES = 128 * 1024
 export const MAX_MODULE_BYTES = 512 * 1024
 
@@ -57,8 +58,8 @@ const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, howTo, thumb, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, points if it has none, and thumb`)
+  const { points = true, howTo, thumb, doing, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, and thumb`)
   check(typeof points === 'boolean', 'points must be true or false')
   const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
@@ -99,6 +100,8 @@ export function validateManifest(manifest, folder) {
   check(manifest.phone.includes('phone.js') && manifest.phone.includes('phone.css'), 'phone must list phone.js and phone.css')
   check(manifest.tv.includes('screen.js') && manifest.tv.includes('screen.css'), 'tv must list screen.js and screen.css')
   check(!manifest.server.includes('rules.mjs') && !manifest.server.includes('game.json'), 'game.json and rules.mjs are never listed')
+  check(doing === undefined || (isObject(doing) && Object.entries(doing).every(([step, line]) => /^[a-z][a-z-]*$/.test(step) && isText(line, MAX_DOING_LETTERS))),
+    `doing must be a line of 1 to ${MAX_DOING_LETTERS} letters for each step it names`)
   if (howTo !== undefined) checkHowTo(howTo, manifest, check)
 }
 

@@ -98,7 +98,6 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
 
   // After a game there's a third button.
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'splash', stage: room().stageNumber }).ok)
-  assert.ok(server.hub.dispatch({ type: 'continue', tokenHash: 't1', stage: room().stageNumber }).ok)
   for (let i = 0; i < 40 && room().status === 'playing'; i++) server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
   assert.equal(room().status, 'results')
   const another = `document.querySelector('[data-focus-key="results:another"]')`

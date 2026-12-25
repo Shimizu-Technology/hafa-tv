@@ -27,6 +27,7 @@ const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
   'set-name',
   'choose-game',
+  'another-game',
   'set-option',
   'continue',
   'start-game',

@@ -308,7 +308,7 @@ test('a double tap keeps the how-to, the results have one big button at a time, 
   server.hub.dispatch({ type: 'operator-start', game: 'draw', stage: room().stageNumber })
   await crown.until(onScreen('how-to'))
   await crown.run('letGo()')
-  await crown.until(says('Draw it fast. Guess what it is!'))
+  await crown.until(says('One draws. The rest tap the answer!'))
   assert.deepEqual([room().settings.chosen, room().game.kind], ['draw', 'draw'])
 })
 

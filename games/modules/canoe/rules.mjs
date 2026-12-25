@@ -8,7 +8,7 @@ import { allDone, littleOnes, whoPlays } from '../../rounds.mjs'
 const READY_MS = 11_000 // At most: the race starts as soon as everyone has tapped "I'm ready".
 const PLACES_MS = 5_500
 const RACES = { one: 1, three: 3, five: 5 }
-const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
+const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // The colours. A person has the same one in every game.
 
 export const actions = { ready: { from: 'any', fields: {} } }
 
@@ -21,8 +21,7 @@ export const start = ({ seats, options, kept, now }) => ({
 
 // Who's in the next race, and in which colour. A canoe whose id is null is the computer's.
 function withPlayers(state, seats) {
-  const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
-  for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
+  const slots = Object.fromEntries(seats.map(({ id, colorSlot }) => [id, colorSlot]))
   const playing = whoPlays(seats)
   const little = littleOnes(seats)
   const canoes = playing.map(id => ({ id, slot: slots[id], little: little.includes(id) }))

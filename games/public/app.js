@@ -3403,6 +3403,7 @@
     const anotherBtn = el('button', 'btn btn-secondary results-another-btn', 'Another game')
     anotherBtn.type = 'button'
     anotherBtn.addEventListener('click', () => {
+      sendSetup({ type: 'another-game', stage: state.view.stageNumber }) // The TV shows the games as well.
       state.resultsChoosingOpen = true
       syncPhoneResults(state.view)
       mountedCrownWall.wallGroups.scrollIntoView({ block: 'start' }) // It opens below the screen.

@@ -164,6 +164,18 @@ function readFields(spec, given) {
 // By this computer's own calendar, asked anew each time, so it changes at New Year in the middle of a game too.
 export const yearNow = () => new Date().getFullYear()
 
+// Who does what, and with what, in the line every playing screen has in the same place. By the view's phase or step.
+const DOING = Object.freeze({
+  slide: 'Everybody: slide your thumb on your phone',
+  steer: 'Everybody: steer with your thumb on your phone',
+  none: 'Everybody: play on your phone',
+})
+function doingNow({ doing, kind, thumb = kind === 'live' ? 'steer' : 'none' }, view) {
+  const at = [view.phase, view.stage, view.step].find(name => typeof name === 'string')
+  if (doing) return doing[at] ?? 'Everybody: watch the TV'
+  return kind === 'live' && at !== 'play' ? 'Everybody: watch the TV' : DOING[thumb]
+}
+
 export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   const { id, title } = manifest
   const withPhotos = manifest.needs.includes('photos')
@@ -201,8 +213,14 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     if (due !== null && !Number.isFinite(due)) throw new TypeError(`${id}: deadline must be a time or null`)
     return due
   }
+  // A live game's own first screen shows the thumb and whose colour is whose, so there's no how-to before it. The first
+  // time it stays long enough to read, whatever the rules say.
+  const withHold = ({ state, hold }) => {
+    const due = dueAt(state)
+    return due === null ? null : due + (hold ?? 0)
+  }
   function timeLeft(state, now) {
-    const due = dueAt(state.game.state)
+    const due = withHold(state.game)
     return due === null ? null : Math.max(0, due - now)
   }
 
@@ -295,7 +313,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     }
     const over = ending(next, false)
     if (over !== null) return end(next, 'completed', null, events, over)
-    if (fresh || result.window) next = newStage(next, 'playing', events)
+    if (fresh || result.window) next = { ...newStage(next, 'playing', events), game: { ...next.game, hold: null } }
     // The clock and every screen must work with the new state before it counts.
     dueAt(next.game.state)
     tvPanel(next, now)
@@ -346,16 +364,23 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       }
     },
 
-    start(state, options, now, random, events) {
-      const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null }
+    // `readMs` is how long a first screen (`step: 'ready'`) stays at the least.
+    start(state, options, now, random, events, readMs = 0) {
+      const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null, hold: null }
       const result = rules.start({
         seats: seatsOf(state), options, data, used: usedBefore(state, now), kept: state.kept[id] ?? null, now, random, ...photosFor(state),
       })
-      return apply({ ...state, game }, result, now, events, { fresh: true })
+      const next = apply({ ...state, game }, result, now, events, { fresh: true })
+      if (manifest.kind !== 'live' || next.status !== 'playing' || next.game.state.step !== 'ready') return next
+      return { ...next, game: { ...next.game, hold: Math.max(0, readMs - (timeLeft(next, now) ?? readMs)) } }
     },
 
-    deadline({ state, shortSince }) {
-      const due = dueAt(state)
+    // Still on the first screen, which OK goes past.
+    isReadyScreen: ({ hold }) => hold !== null,
+
+    deadline(game) {
+      const due = withHold(game)
+      const { shortSince } = game
       if (shortSince === null) return due
       return Math.min(due ?? Infinity, shortSince + SHORT_OF_PLAYERS_MS)
     },
@@ -369,7 +394,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       if (state.game.shortSince !== null && now >= state.game.shortSince + SHORT_OF_PLAYERS_MS) {
         return tooFew(state, events)
       }
-      const due = dueAt(state.game.state)
+      const due = withHold(state.game)
       if (due === null || now < due) return state
       return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state) }), now, events)
     },
@@ -434,13 +459,18 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
 
     end,
 
-    tv: (state, now) => ({
-      game: id,
-      title,
-      stage: 'playing',
-      timeLeftMs: timeLeft(state, now),
-      panel: tvPanel(state, now),
-    }),
+    tv(state, now) {
+      const view = tvPanel(state, now)
+      return {
+        game: id,
+        title,
+        stage: 'playing',
+        timeLeftMs: timeLeft(state, now),
+        ...(this.isReadyScreen(state.game) ? { ready: true } : {}),
+        doing: doingNow(manifest, view),
+        panel: view,
+      }
+    },
     phone(state, player, now) {
       return {
         game: id,
