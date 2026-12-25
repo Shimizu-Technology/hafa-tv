@@ -350,6 +350,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 .toast-picture { display: grid; flex: none; }
 .toast-picture .icon { width: 20px; height: 20px; }
+.toast-picture img { display: block; width: 36px; height: 36px; margin-left: calc(-1 * var(--s1)); object-fit: cover; border-radius: var(--r-small); }
 .toast-words { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 #notice .toast-action { flex: none; margin: -2px calc(-1 * var(--s2)) -2px auto; background: color-mix(in srgb, var(--inverse), var(--on-inverse) 16%); color: var(--on-inverse); }
 #notice :focus-visible { outline-color: var(--on-inverse); }

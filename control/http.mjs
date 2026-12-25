@@ -211,6 +211,7 @@ export const controlRoutes = new Map(Object.entries({
   '/home.css': readCode('home.css', 'text/css; charset=utf-8'),
   '/photos.css': readCode('photos.css', 'text/css; charset=utf-8'),
   '/albums.css': readCode('albums.css', 'text/css; charset=utf-8'),
+  '/check.css': readCode('check.css', 'text/css; charset=utf-8'),
   '/tv.css': readCode('tv.css', 'text/css; charset=utf-8'),
   '/games.css': readCode('games.css', 'text/css; charset=utf-8'),
   '/people.css': readCode('people.css', 'text/css; charset=utf-8'),
