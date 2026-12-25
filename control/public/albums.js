@@ -75,7 +75,7 @@ export function albumsScreen({
       const allHidden = photos.length > 0 && photos.every(({ state }) => state === 'hidden')
       return [
         { key: 'take-out', icon: 'leave', label: 'Take out' }, { key: 'add-to-album', icon: 'album', label: 'Add to album' },
-        allHidden ? { key: 'restore', icon: 'restore', label: 'Bring back' } : { key: 'hide', icon: 'hide', label: 'Hide' }
+        allHidden ? { key: 'restore', icon: 'show', label: 'Bring back' } : { key: 'hide', icon: 'hide', label: 'Hide' }
       ]
     },
     start(action, photos, opener) {
@@ -99,7 +99,7 @@ export function albumsScreen({
     words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + photoState(photo) }),
     actions(photo) {
       const waits = pending?.ids.includes(photo.id) ? pending.action : null
-      const [away, name, text, doing] = photo.state === 'hidden' ? ['restore', 'restore', 'Bring back', 'Bringing back…'] : ['hide', 'hide', 'Hide', 'Hiding…']
+      const [away, name, text, doing] = photo.state === 'hidden' ? ['restore', 'show', 'Bring back', 'Bringing back…'] : ['hide', 'hide', 'Hide', 'Hiding…']
       const action = (key, icon, text, onTap, label) => ({ key, icon, text, label, busy: Boolean(waits), onTap })
       return [
         action('take-out', 'leave', waits === 'album' ? 'Taking out…' : 'Take out',

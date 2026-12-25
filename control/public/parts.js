@@ -31,7 +31,7 @@ export function button(text, action, className) {
 
 // --- icon(name): one of our own strokes, as big as the words around it ask for (CSS: .icon) ---
 
-const ICONS = {
+export const ICONS = {
   home: 'M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19zM9.5 20.5V14h5v6.5',
   photos: 'M6.5 4.5h11a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-11a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3zM9 8.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4 17l4.8-4.2 3.7 3.2 3-2.6 4.5 3.9',
   remote: 'M11 2.5h2a4 4 0 0 1 4 4v11a4 4 0 0 1-4 4h-2a4 4 0 0 1-4-4v-11a4 4 0 0 1 4-4zM12 6a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM10.5 14.5h.01M13.5 14.5h.01M10.5 17.5h.01M13.5 17.5h.01',

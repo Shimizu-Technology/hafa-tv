@@ -57,7 +57,7 @@ export function homeScreen({
   // What these two are about is the photo that's there to see. When it changes under a finger, the tap doesn't count.
   const photoButton = (picture, label, key, act) => guarded(roundButton(picture, { label, onTap() {} }), key, act,
     () => key + ':' + live.shown().map(({ id }) => id))
-  const hideButton = photoButton('eye', 'Hide this photo', 'live-hide', opener => {
+  const hideButton = photoButton('hidden', 'Hide this photo', 'live-hide', opener => {
     const photos = live.shown()
     if (photos.length > 1) openMore(opener) // Which of the two?
     else if (photos.length) void changePhoto('hide', photos[0], opener)
@@ -90,6 +90,10 @@ export function homeScreen({
   const needs = section('Needs a look')
   const screen = section('On the screen')
   let drawnNeeds = ''
+  // On a phone People has no tab. In the side column it has a link of its own, and this goes (CSS).
+  const people = listCard(listRow({ picture: 'people', title: 'People and invites', href: '/devices' }))
+  people.classList.add('home-people')
+  people.hidden = true
 
   function settingRow(picture, title, key, open) {
     const row = listRow({ picture, title, value: '…', onTap: () => open(row) })
@@ -118,7 +122,7 @@ export function homeScreen({
   })
   const stay = pauseSheet({ node, box, guard, tv })
   const settings = screenSettings({
-    viewer, node, box, api, guard, awake, readDraft, saveDraft, openModal, closeModal, dialog, notify, toast,
+    viewer, node, box, button, api, guard, awake, readDraft, saveDraft, openModal, closeModal, dialog, notify, toast,
     untilBack, onAccessLost, onChange: render
   })
   const power = tvPower({
@@ -228,7 +232,7 @@ export function homeScreen({
       image.src = photoImagePath(photo, 'thumb')
       content.append(image, listCard(
         listRow({ picture: 'photos', title: 'Open it in Photos', href: '/photos#photo=' + photo.id }),
-        ...(photo.state === 'shown' ? [listRow({ picture: 'eye', title: 'Hide it from the TV', arrow: false, onTap() {
+        ...(photo.state === 'shown' ? [listRow({ picture: 'hidden', title: 'Hide it from the TV', arrow: false, onTap() {
           closeModal(content)
           void changePhoto('hide', photo, opener)
         } })] : [])
@@ -353,6 +357,7 @@ export function homeScreen({
         ((!edits || checked !== undefined) && (viewer.role !== 'owner' || joined !== undefined))
     }
     screen.element.hidden = !numbersKnown || !(edits || mayAsk())
+    people.hidden = !numbersKnown || viewer.role !== 'owner'
     const photos = edits ? (list?.waiting ?? []).slice(0, 3) : []
     const key = [numbersKnown, toCheck, waiting, ...photos.map(({ id }) => id)].join()
     if (drawnNeeds === key) return
@@ -373,7 +378,7 @@ export function homeScreen({
 
   main.classList.add('home')
   const side = node('div', '', 'home-side')
-  side.append(round, needs.element, screen.element)
+  side.append(round, needs.element, screen.element, people)
   main.replaceChildren(header, ...away.cards(), live.element, side)
   enterScreen(heading)
   render()

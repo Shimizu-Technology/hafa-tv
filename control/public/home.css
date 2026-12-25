@@ -66,6 +66,7 @@ body:has(.home:not([hidden])) .tabs .live { visibility: hidden; }
 .home-one .round-text { font-size: var(--large); }
 .home-section { display: grid; gap: var(--s2); margin-top: var(--s6); }
 .home-section h2 { font-size: var(--large); }
+.home-people { margin-top: var(--s5); }
 
 /* What a setting is set to has two lines at most. The whole of it is in its sheet. When it's tight, the name wraps first. */
 .setting-row .list-row-words { flex: 1 10000 auto; min-width: min-content; overflow-wrap: break-word; }
@@ -86,6 +87,7 @@ body:has(.home:not([hidden])) .tabs .live { visibility: hidden; }
   .home { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); column-gap: var(--s8); align-items: start; }
   .home > .heading, .home > .away-card { grid-column: 1 / -1; }
   .home-round { margin-top: 0; }
+  .home-people { display: none; } /* The side column has it. */
 }
 
 @media (prefers-reduced-motion: reduce) { .live-layer { transition: none; } }

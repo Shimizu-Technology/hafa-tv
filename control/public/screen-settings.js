@@ -151,13 +151,22 @@ export function screenSettings({
     return control
   }
 
+  // It's only chosen here, and saved with the button under it. So a quick tap counts, also on both.
+  function choiceButton(text, key, onTap) {
+    const control = button(text, onTap)
+    control.dataset.control = key
+    control.dataset.steady = ''
+    return control
+  }
+
   // Theme and speed are for whoever has the whole TV switch. For the others they aren't in the answer.
   const hasSetting = name => can(viewer, 'tv') && (!view.data || view.data[name] !== undefined)
 
   // --- A sheet ---
 
   // `needs` is the right it takes, and it closes when that goes. Its fields come with the first answer. What it says has room at its end, so nothing in it moves.
-  function sheet(name, title, needs, mayShow, ...fields) {
+  // `atOnce`: what's in it is easily undone, so a quick tap after opening it counts.
+  function sheet({ name, title, needs, mayShow, atOnce = false }, ...fields) {
     const heading = node('h2', title)
     heading.id = 'dialog-title'
     heading.tabIndex = -1
@@ -187,9 +196,15 @@ export function screenSettings({
       content, error, status, isOpen,
       open(opener) {
         if (!mayShow()) return
-        render()
-        openModal(opener, content, { needs, focus: () => heading.focus({ preventScroll: true }) })
-        guard.resetAll()
+        const show = () => {
+          render()
+          openModal(opener, content, { needs, focus: () => heading.focus({ preventScroll: true }) })
+        }
+        if (atOnce) guard.own(show)
+        else {
+          show()
+          guard.resetAll()
+        }
         void refresh('background')
         schedulePoll()
       },
@@ -264,10 +279,10 @@ export function screenSettings({
   expiryGroup.setAttribute('role', 'group')
   expiryGroup.setAttribute('aria-label', 'How long the message stays up')
   const expiryButtons = new Map(EXPIRY_OPTIONS.map(([value, label]) => {
-    const choice = guardedButton(label, 'tv-expiry:' + value, () => {
+    const choice = choiceButton(label, 'tv-expiry:' + value, () => {
       view.expiry = value
       saveDraft(draftKey('expiry'), value)
-      renderExpiry()
+      guard.own(renderExpiry)
     })
     expiryGroup.append(choice)
     return [value, choice]
@@ -278,6 +293,7 @@ export function screenSettings({
   const postButton = node('button', 'Post', 'primary')
   postButton.type = 'submit'
   postButton.dataset.control = 'tv-post'
+  postButton.dataset.steady = ''
   guard.register(postButton, { key: 'tv-post' })
   form.append(textLabel, metaRow, expiryWrap, postButton)
   form.addEventListener('submit', event => {
@@ -288,9 +304,9 @@ export function screenSettings({
   textarea.addEventListener('input', () => {
     saveDraft(draftKey('message'), textarea.value)
     setInline(messageSheet.error, '')
-    renderCount()
+    guard.own(renderCount)
   })
-  const messageSheet = sheet('message', 'Message on the TV', earlierTv, () => can(viewer, 'tv-apps'), currentWrap, form)
+  const messageSheet = sheet({ name: 'message', title: 'Message on the TV', needs: earlierTv, mayShow: () => can(viewer, 'tv-apps') }, currentWrap, form)
 
   // --- Theme ---
 
@@ -305,7 +321,7 @@ export function screenSettings({
     themeGroup.append(control)
     return [theme, control]
   }))
-  const themeSheet = sheet('theme', 'Theme', 'tv', () => hasSetting('theme'), themeGroup)
+  const themeSheet = sheet({ name: 'theme', title: 'Theme', needs: 'tv', mayShow: () => hasSetting('theme'), atOnce: true }, themeGroup)
 
   // --- New photo every ---
 
@@ -324,13 +340,14 @@ export function screenSettings({
   presetGroup.setAttribute('role', 'group')
   presetGroup.setAttribute('aria-label', 'Quick speed choices')
   const speedPresets = new Map(SPEED_PRESETS.map(preset => {
-    const control = guardedButton(preset + 's', 'tv-speed:' + preset, () => selectSpeed(preset))
+    const control = choiceButton(preset + 's', 'tv-speed:' + preset, () => selectSpeed(preset))
     control.setAttribute('aria-label', preset + ' seconds')
     presetGroup.append(control)
     return [preset, control]
   }))
   const speedSave = guardedButton('Save speed', 'tv-save-speed', () => void saveSpeed(), 'primary')
-  const speedSheet = sheet('speed', 'New photo every', 'tv', () => hasSetting('seconds'), speedReadout, speedNote, sliderWrap, presetGroup, speedSave)
+  speedSave.dataset.steady = ''
+  const speedSheet = sheet({ name: 'speed', title: 'New photo every', needs: 'tv', mayShow: () => hasSetting('seconds'), atOnce: true }, speedReadout, speedNote, sliderWrap, presetGroup, speedSave)
 
   const settingsSheets = [messageSheet, themeSheet, speedSheet]
 
@@ -345,7 +362,7 @@ export function screenSettings({
       view.speedDraft = value
       saveDraft(draftKey('speed'), String(value))
     }
-    renderSpeed()
+    guard.own(renderSpeed)
   }
 
   // --- What's known ---
@@ -457,14 +474,23 @@ export function screenSettings({
     if (data.messageVersion !== sent.version + 1 || data.message?.text !== cleanText(sent.raw)) return
     view.foundVersion = data.messageVersion
     view.pendingMessage = { kind: 'post', version: data.messageVersion }
-    clearSentDraft(sent.raw)
+    finish(messageSheet, clearSentDraft(sent.raw))
   }
 
-  // Anything typed since it was sent is a new draft.
+  // Anything typed since it was sent is a new draft. Says whether there was nothing new.
   function clearSentDraft(raw) {
-    if (textarea.value !== raw) return
+    if (textarea.value !== raw) return false
     textarea.value = ''
     saveDraft(draftKey('message'), null)
+    return true
+  }
+
+  // Saved, so its sheet closes, and what `settlePending` says stands above the tabs. Until the TV has it, the quiet
+  // line there says so. With something new typed or chosen in it meanwhile, the sheet stays.
+  function finish(target, nothingNew) {
+    if (!nothingNew || !target.isOpen()) return
+    closeModal(target.content)
+    guard.resetAll() // It closed by itself. What was behind it may be under a finger.
   }
 
   // Says a saved change is done only when the TV was given that exact change.
@@ -547,7 +573,7 @@ export function screenSettings({
     try {
       const result = await api('/api/settings/message', { text: raw, expiry: view.expiry, version })
       if (!view.active) return
-      clearSentDraft(raw)
+      finish(messageSheet, clearSentDraft(raw))
       view.lostPost = null
       view.pendingMessage = { kind: 'post', version: result.messageVersion }
       applySaved(result)
@@ -617,6 +643,7 @@ export function screenSettings({
     try {
       const result = await api('/api/settings/speed', { seconds: chosen, version: view.data.secondsVersion })
       if (!view.active) return
+      finish(speedSheet, view.speedDraft === chosen)
       view.pendingSpeed = { version: result.secondsVersion }
       view.busySpeed = false
       forgetSpeedDraft(result.seconds) // Also when another device has set a newer one meanwhile.
@@ -634,6 +661,7 @@ export function screenSettings({
             ? 'The speed is already ' + speedLabel(currentSpeed) + '.'
             : 'Someone else set the speed to ' + speedLabel(currentSpeed) + '. Tap Save speed to use ' + speedLabel(chosen) + ' instead.', 'bad')
       } else if (error.status === undefined && view.data.seconds === chosen) {
+        finish(speedSheet, view.speedDraft === chosen)
         view.pendingSpeed = { version: view.data.secondsVersion } // Only the answer got lost.
         settlePending(view.data)
       } else {
@@ -677,8 +705,11 @@ export function screenSettings({
 
   // A button that couldn't be used for a moment has lost the focus.
   function settle(target, control) {
-    guard.resetAll()
-    render()
+    if (target.error.hidden) guard.own(render)
+    else {
+      guard.resetAll()
+      render()
+    }
     if (control && target.isOpen() && (!document.activeElement || document.activeElement === document.body)) control.focus({ preventScroll: true })
     target.keepFocus()
   }

@@ -1,7 +1,10 @@
+import { ICONS } from './parts.js'
+
 // The strokes only photos need, on top of the shared ones in parts.js.
 const PHOTO_ICONS = {
   more: 'M5 12h.01M12 12h.01M19 12h.01',
-  hide: 'M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 8.5 4 10 7a15 15 0 0 1-3 4M6.5 6.6A15 15 0 0 0 2 12c1.5 3 5 7 10 7a9.5 9.5 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2',
+  hide: ICONS.hidden, // The slashed eye takes a photo off the TV, the open one shows it there again.
+  show: ICONS.eye,
   restore: 'M4 9h10a6 6 0 0 1 0 12H9M4 9l4-4M4 9l4 4',
   album: 'M6 7.5h12a2.5 2.5 0 0 1 2.5 2.5v7.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V10A2.5 2.5 0 0 1 6 7.5zM6 4.5h12M12 10.5v6M9 13.5h6',
   leave: 'M6 7.5h12a2.5 2.5 0 0 1 2.5 2.5v7.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V10A2.5 2.5 0 0 1 6 7.5zM6 4.5h12M9 13.5h6',

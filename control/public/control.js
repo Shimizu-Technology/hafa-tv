@@ -1024,9 +1024,9 @@ document.addEventListener('click', event => {
     return
   }
   const near = Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40
-  // Two keys of the remote are never swapped under a finger, so quick taps on both count.
+  // Two keys of the remote, or two choices in a sheet, are never swapped under a finger, so quick taps on both count.
   const steady = control.dataset?.steady !== undefined && lastTap.control?.dataset?.steady !== undefined
-  const repeatBlocked = (!sameControl(current, lastTap) && !steady) || control.dataset?.singleTap !== undefined
+  const repeatBlocked = sameControl(current, lastTap) ? control.dataset?.singleTap !== undefined : !steady
   if (near && repeatBlocked && (time - lastTap.time < 700 || time - lastTap.recent < 400)) {
     lastTap.recent = time
     event.preventDefault()

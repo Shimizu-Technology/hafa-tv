@@ -1002,10 +1002,12 @@ export function pauseSheet({ node, box, guard, tv }) {
 
   return {
     content,
+    // It's opened to choose, and a choice is easily undone, so a quick one counts.
     open(opener, openModal) {
-      render()
-      openModal(opener, content, { needs: 'tv', focus: () => title.focus({ preventScroll: true }) })
-      guard.resetAll()
+      guard.own(() => {
+        render()
+        openModal(opener, content, { needs: 'tv', focus: () => title.focus({ preventScroll: true }) })
+      })
     },
     render
   }

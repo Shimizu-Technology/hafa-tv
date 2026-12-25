@@ -737,13 +737,12 @@ export function gamesScreen({
 
   function openSettings(opener) {
     if (!drawn || !optionRows.size) return
-    openModal(opener, settingsSheet, {
+    guard.own(() => openModal(opener, settingsSheet, {
       focus() {
         sheetHeading.tabIndex = -1
         sheetHeading.focus({ preventScroll: true })
       }
-    })
-    guard.resetAll()
+    }))
   }
 
   const startTitle = node('p', '', 'games-start-title')
