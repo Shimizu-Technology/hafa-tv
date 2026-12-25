@@ -249,8 +249,8 @@ function say() {
     count: view.points === null ? 'Look at the TV!' : view.holed ? strokes(view.strokes, view.ace) : 'Not in this time!',
   }[view.step] ?? 'Look at the TV!'
   if (parts.words.textContent !== words) parts.words.textContent = words
-  const help = [view.wide && 'a bigger hole', view.free && 'a free putt'].filter(Boolean).join(' and ')
-  const more = !playing() ? '' : result ? 'Tap to wave!' : help && putts === 0 && !finger ? `You get ${help}!${view.free ? ' We help that putt a little.' : ''}` : ''
+  const help = [view.wide && 'a bigger hole', view.free > 0 && (view.free > 1 ? '2 free putts' : 'a free putt')].filter(Boolean).join(' and ')
+  const more = !playing() ? '' : result ? 'Tap to wave!' : help && putts < Math.max(1, view.free) && !finger ? `You get ${help}!${['', ' We help that putt a little.', ' We help these a little.'][view.free]}` : ''
   if (parts.cheer.textContent !== more) parts.cheer.textContent = more
   const counted = view.step === 'count' && view.points > 0
   const points = playing() && result ? PLACES[result[1] - 1] ?? '' : counted ? `+${view.points} points${view.first ? `, first with ${view.strokes}!` : ''}` : ''

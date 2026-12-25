@@ -17,7 +17,7 @@ const names = 'abcdefgh'
 // One hole without a room. `golfers` as in the state.
 function open(id, golfers, { strength = 0.35, time = 'normal', seed = 1 } = {}) {
   const random = mulberry32(seed)
-  const list = golfers.map((more, i) => ({ id: names[i], slot: i, little: false, computer: 0, wide: 0, free: false, ...more }))
+  const list = golfers.map((more, i) => ({ id: names[i], slot: i, little: false, computer: 0, wide: 0, free: 0, ...more }))
   const made = world({ step: 'play', at: 0, holes: [id], time, against: { strength }, golfers: list }, { random })
   const round = { world: made, golfers: made.golfers, events: [], run(steps, thumb = () => HANDS_OFF) {
     for (let i = 0; i < steps && !over(made); i++) {
@@ -272,18 +272,18 @@ test('help never makes a putt worse: not into the water, and round what is in th
 test('whoever is behind gets a bigger hole, and far behind a free putt. The TV and their phone say so', async () => {
   const t = await table({ options: { holes: 'three' }, little: ['p4'] })
   t.waitForDeadline()
-  assert.deepEqual(t.tv().golfers.map(({ wide, free }) => [wide, free]), [[0, false], [0, false], [0, false], [0, false]], 'in front the bigger hole of a little one is not talked about')
+  assert.deepEqual(t.tv().golfers.map(({ wide, free }) => [wide, free]), [[0, 0], [0, 0], [0, 0], [0, 0]], 'in front the bigger hole of a little one is not talked about')
   assert.equal(t.state().golfers[3].wide, 1, 'but it is there')
   assert.equal(t.phone('p4').wide, false)
   endHole(t, [[1, 300], [2, 200], [3, 150], [6, 900]])
-  assert.deepEqual(t.tv().help, { p2: [1, false], p3: [2, true], p4: [3, true] })
+  assert.deepEqual(t.tv().help, { p2: [1, 1], p3: [2, 1], p4: [3, 2] })
   t.waitForDeadline()
-  assert.deepEqual(t.tv().golfers.map(({ wide, free }) => [wide, free]), [[0, false], [1, false], [2, true], [3, true]])
-  assert.deepEqual(['p1', 'p2', 'p4'].map(id => [t.phone(id).wide, t.phone(id).free]), [[false, false], [true, false], [true, true]])
+  assert.deepEqual(t.tv().golfers.map(({ wide, free }) => [wide, free]), [[0, 0], [1, 1], [2, 1], [3, 2]])
+  assert.deepEqual(['p1', 'p2', 'p4'].map(id => [t.phone(id).wide, t.phone(id).free]), [[false, 0], [true, 1], [true, 2]])
 })
 
 test('a free putt is no stroke, the next one is, and only the first putt is a hole in one', () => {
-  const round = open('first', [{ free: true }])
+  const round = open('first', [{ free: 1 }])
   round.run(INTRO_STEPS + 1).run(1, () => pull(-0.3, 0, true)).run(150)
   const [golfer] = round.golfers
   assert.deepEqual([golfer.putts, golfer.strokes], [1, 0])
@@ -292,6 +292,12 @@ test('a free putt is no stroke, the next one is, and only the first putt is a ho
   assert.deepEqual(over(round.world).putts, [{ strokes: 1, in: golfer.in, ace: false }])
   assert.ok(kinds(round).includes(EVENTS.in) && !kinds(round).includes(EVENTS.ace))
   assert.deepEqual(note(round.world, 'a'), [1, 1, 0])
+  const two = open('first', [{ free: 2 }]).run(INTRO_STEPS + 1)
+  for (const strokes of [0, 0, 1]) {
+    place(two.golfers[0], 300, 230)
+    two.run(1, () => pull(-0.2, 0, true)).run(100)
+    assert.equal(two.golfers[0].strokes, strokes)
+  }
 })
 
 test('one stroke after a free putt is no hole in one on the phone or the card', async () => {
@@ -314,7 +320,7 @@ test('one hole in one stroke is said right', async () => {
 
 test('a free putt is turned a little, and the ones after it are not', () => {
   const holed = first => {
-    const round = open('first', [{ free: true }])
+    const round = open('first', [{ free: 1 }])
     const [golfer] = round.golfers
     golfer.putts = first ? 0 : 1
     place(golfer, 540, 230)
@@ -327,7 +333,7 @@ test('a free putt is turned a little, and the ones after it are not', () => {
 test('one helped putt rolls in the same step. Eight in one step stand in line, and all roll within a quarter of a second', () => {
   const one = open('first', [{ little: true }]).run(INTRO_STEPS + 1).run(1, () => pull(-0.4, -0.4, true))
   assert.equal(one.golfers[0].putts, 1)
-  const round = open('rocks', Array.from({ length: 8 }, () => ({ free: true })))
+  const round = open('rocks', Array.from({ length: 8 }, () => ({ free: 1 })))
   round.run(INTRO_STEPS + 1).run(1, () => pull(-0.4, -0.4, true))
   const putted = () => round.golfers.filter(({ putts }) => putts > 0).length
   assert.ok(putted() < 8)
@@ -346,10 +352,10 @@ test('alone it is the holes won that bring help, not the points the computers ha
   t.waitForDeadline()
   assert.equal(t.phone('p1').wide, false)
   endHole(t, [[2, 200], [1, 100], [6, 100], [6, 100]])
-  assert.deepEqual(t.tv().help, { p1: [1, false] })
+  assert.deepEqual(t.tv().help, { p1: [1, 1] })
   t.waitForDeadline()
   endHole(t, [[2, 200], [1, 100], [6, 100], [6, 100]])
-  assert.deepEqual(t.tv().help, { p1: [2, true] })
+  assert.deepEqual(t.tv().help, { p1: [2, 1] })
 })
 
 test('everybody gets a ball into every hole: made-up people, also little ones nobody marked', t => {

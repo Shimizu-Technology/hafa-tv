@@ -19,7 +19,7 @@ const FIRST = 1 // on top, for the first of those who needed as many
 // This many points behind the first, and the hole is one, two or three sizes bigger for them.
 const BEHIND = [2, 4, 6]
 const A_HOLE = 2 // Alone against the computer a hole behind counts as this many points.
-const FREE_FROM = 4 // And this many, and their first putt of a hole is free.
+const FREE_FROM = [2, 6] // And this many, and their first putt of a hole is free, or the first two.
 // How far a putt may be turned for a little one, and how far a free putt. In radians.
 const LITTLE_TURN = 0.08
 const FREE_TURN = 0.15
@@ -57,7 +57,7 @@ function withGolfers(state, seats) {
   const little = littleOnes(seats)
   const free = [0, 1, 2, 3, 4, 5, 6, 7].filter(slot => !seats.some(({ colorSlot }) => colorSlot === slot))
   const many = computerPlayers({ people: playing.length, rivals: state.rivals, free: free.length })
-  const computers = free.slice(0, many).map((slot, i) => ({ id: `computer-${i + 1}`, slot, little: false, computer: i + 1, wide: 0, free: false }))
+  const computers = free.slice(0, many).map((slot, i) => ({ id: `computer-${i + 1}`, slot, little: false, computer: i + 1, wide: 0, free: 0 }))
   // Nobody sees the computers' points. Alone against them it's the holes won that count.
   const { alone, won, lost } = state.against
   const pointsOf = id => state.totals[id] ?? 0
@@ -69,13 +69,13 @@ function withGolfers(state, seats) {
   return { ...state, golfers: [...people, ...computers] }
 }
 
-// Everybody still has a chance on the last hole: whoever is behind plays to a bigger hole, and far behind their first
-// putt is free. The TV and their phone say so. A little one always has a bigger hole, and that's only said (`told`) when
+// Everybody still has a chance on the last hole: whoever is behind plays to a bigger hole, and their first putt
+// is free, or the first two. The TV and their phone say so. A little one always has a bigger hole, and that's only said (`told`) when
 // they're behind, too.
 const helpFor = (behind, little) => ({
   told: behind >= BEHIND[0],
   wide: Math.min(BEHIND.length, BEHIND.filter(points => behind >= points).length + (little ? 1 : 0)),
-  free: behind >= FREE_FROM,
+  free: FREE_FROM.filter(points => behind >= points).length,
 })
 
 // While a hole is being played, or while waiting for people, there's no deadline.
@@ -195,7 +195,7 @@ const pill = state => (state.step === 'ready' ? '' : `Hole ${Math.max(0, state.a
 const drawn = ({ floors, blocks = [], rocks = [], sand = [], water = [], slopes = [], jumps = [], movers = [], tunnel = null, tee, cup }) =>
   ({ floors, blocks, rocks, sand, water, slopes, jumps, movers, tunnel, tee, cup })
 
-// Who gets help on the next hole, for the card: { p2: [sizes bigger, free putt] }.
+// Who gets help on the next hole, for the card: { p2: [sizes bigger, free putts] }.
 const helpNext = (state, seats) => (isLast(state) ? {}
   : Object.fromEntries(withGolfers(state, seats).golfers.filter(({ told }) => told).map(({ id, wide, free }) => [id, [wide, free]])))
 
@@ -236,7 +236,7 @@ export function phone(state, { player }) {
     par: hole.par,
     double: state.step === 'play' && isDouble(state),
     wide: state.step === 'play' && me.told && me.wide > 0,
-    free: state.step === 'play' && me.free,
+    free: state.step === 'play' ? me.free : 0,
     alone: state.golfers.length === 1,
     points: state.last?.points[player.id] ?? null,
     strokes: state.last?.strokes[player.id]?.strokes ?? 0,
@@ -285,7 +285,7 @@ export function world(state, { random }) {
     last: LAST_STEPS[state.time],
     ended: null, // The step it ended,
     show: END_STEPS, // and how long everybody still looks at it.
-    golfers: state.golfers.map(({ id, little, computer, wide = 0, free = false }, i) => ({
+    golfers: state.golfers.map(({ id, little, computer, wide = 0, free = 0 }, i) => ({
       id, little, computer: computer > 0, strength: state.against.strength, gone: false,
       ball: { ...newBall(...spots[i]), wide },
       from: spots[i], // Where the last putt was played,
@@ -318,7 +318,7 @@ export function step(world, inputs, random) {
       golfer.wish = null
       golfer.plan = null
       golfer.putts += 1
-      if (golfer.putts > 1 || !golfer.free) golfer.strokes += 1
+      if (golfer.putts > golfer.free) golfer.strokes += 1
       putt(golfer.ball, to, power)
       tell('putt', power * 100)
     } else if (golfer.wish && world.step > INTRO_STEPS && !canPutt(golfer) && (golfer.wish.left -= 1) <= 0) golfer.wish = null // Before that it waits.
@@ -364,8 +364,8 @@ function decide(world, golfer, ground, open, random) {
 }
 
 // The putt a little one meant: of those a little to the left and right of where they aimed, the one that ends best. Round
-// corners and water too, because it's the end that counts. Whoever is far behind gets the same for their free putt.
-const turnFor = ({ free, putts, little }) => (free && putts === 0 ? FREE_TURN : little ? LITTLE_TURN : 0)
+// corners and water too, because it's the end that counts. Whoever is behind gets the same for their free putts.
+const turnFor = ({ free, putts, little }) => (putts < free ? FREE_TURN : little ? LITTLE_TURN : 0)
 
 // Eight at once would take longer than a step has. So everybody's tries stand in one line, and `at` is the step in which
 // all of these are done: that's when this ball rolls, and what each try goes by. For one alone it's this step.

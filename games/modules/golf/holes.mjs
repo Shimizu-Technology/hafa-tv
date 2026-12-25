@@ -113,7 +113,7 @@ export const HOLES = [
   {
     id: 'volcano', name: 'The Volcano', level: 3, par: 2,
     floors: [box(90, 50, 870, 420)],
-    slopes: [{ hill: [640, 235, 56, 120], push: 0.4 }, { hill: [640, 235, 0, 56], push: -0.3 }], // Up there a crater rolls it in.
+    slopes: [{ hill: [640, 235, 64, 128], push: 0.36 }, { hill: [640, 235, 0, 64], push: -0.4 }], // Up there a crater rolls it in.
     rocks: [[400, 235, 32]],
     tee: [170, 235], cup: [640, 235],
   },

@@ -9,7 +9,7 @@
 export const STEPS = 30
 export const BALL = 10
 // The cup, and the bigger ones for whoever needs some help: a ball's `wide` says which one is its own.
-export const CUPS = [16, 22, 29, 37]
+export const CUPS = [16, 24, 33, 43]
 const CUP = CUPS[0]
 
 const FRICTION = 0.19 // lost in a step
@@ -18,7 +18,7 @@ const BOUNCE = 0.78
 const SLOWEST = 2 // of a putt,
 const FASTEST = 19.5 // and the strongest rolls about 1,000 pixels.
 export const NOTHING = 0.14 // A thumb pulled less than this far is no putt.
-const FALLS_IN = [9.3, 11.5, 14, 16.5] // The fastest a ball may be to drop in over the middle of each cup.
+const FALLS_IN = [9.3, 12.5, 16, 19.5] // The fastest a ball may be to drop in over the middle of each cup.
 const AFTER_LIP = 3.5 // and right after it was turned away by the lip.
 const LIP = 0.6 // How far the lip turns one that's too fast, at most, in radians.
 const TIRED = 5.5 * STEPS // From here on a ball slows down more and more,

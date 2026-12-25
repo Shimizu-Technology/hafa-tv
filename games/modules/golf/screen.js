@@ -142,7 +142,7 @@
   var IN = 4
   var GONE = 5
   var AIR = 8
-  var CUPS = [16, 22, 29, 37]
+  var CUPS = [16, 24, 33, 43]
   var CUP = CUPS[0]
   var CRAB = 19
   var TURN = Math.PI * 2
@@ -184,7 +184,7 @@
     crab = load('art/crab.svg')
     animals = {}
     digits = newCanvas(120, 72).getContext('2d')
-    rings = newCanvas(90, 90).getContext('2d')
+    rings = newCanvas(100, 100).getContext('2d')
     clearRound()
   }
 
@@ -382,7 +382,7 @@
         dot(c, slope.hill[0], slope.hill[1], slope.hill[3] - 7)
         for (var k = 0; k < 6; k++) {
           var to = (k + 0.5) / 6 * TURN
-          chevron(c, slope.hill[0] + Math.cos(to) * 35, slope.hill[1] + Math.sin(to) * 35, to + Math.PI, 8)
+          chevron(c, slope.hill[0] + Math.cos(to) * 40, slope.hill[1] + Math.sin(to) * 40, to + Math.PI, 8)
         }
         return
       }
@@ -638,7 +638,7 @@
 
   function drawCards(numbers) {
     var key = [made]
-    for (var i = 0; i < view.golfers.length; i++) key.push(nameOf(view.golfers[i]), numbers[i * FIELDS + 2] === IN ? 'in' : numbers[i * FIELDS + 2] === GONE ? 'gone' : '', numbers[i * FIELDS + 3], putted[i] ? 'putted' : '')
+    for (var i = 0; i < view.golfers.length; i++) key.push(nameOf(view.golfers[i]), numbers[i * FIELDS + 2] === IN ? 'in' : numbers[i * FIELDS + 2] === GONE ? 'gone' : '', numbers[i * FIELDS + 3], putted[i] || 0)
     key = key.join('|')
     if (key === cardsKey) return
     cardsKey = key
@@ -669,7 +669,7 @@
       c.fillStyle = state === IN ? '#ffd13b' : '#ffffff'
       c.textAlign = 'center'
       var strokes = numbers[i * FIELDS + 3]
-      var free = golfer.free && !putted[i] && strokes === 0 && state !== IN
+      var free = golfer.free > (putted[i] || 0) && strokes === 0 && state !== IN
       if (free) c.fillStyle = '#ffd13b'
       c.font = '900 ' + (free ? 17 : strokes > 9 ? 27 : 36) + FONT
       c.fillText(free ? 'FREE' : String(strokes), middle + (strokes > 9 ? 25 : 30), golfer.name ? 34 : 38)
@@ -720,29 +720,29 @@
     each(view.golfers, function (golfer, i) { if (golfer.wide && numbers[i * FIELDS + 2] !== IN && numbers[i * FIELDS + 2] !== GONE) key += i + ',' })
     if (key !== ringsKey) {
       ringsKey = key
-      rings.clearRect(0, 0, 90, 90)
+      rings.clearRect(0, 0, 100, 100)
       var who = key.split(',').slice(0, -1)
       for (var size = CUPS.length - 1; size > 0; size--) {
         var same = who.filter(function (i) { return view.golfers[i].wide === size })
         if (!same.length) continue
         rings.fillStyle = INK
-        dot(rings, 45, 45, CUPS[size] + 4)
+        dot(rings, 50, 50, CUPS[size] + 4)
         rings.lineWidth = 6
         each(same, function (i, n) {
           rings.strokeStyle = COLOURS[view.golfers[i].slot].colour
           rings.beginPath()
-          rings.arc(45, 45, CUPS[size], n / same.length * TURN - Math.PI / 2, (n + 1) / same.length * TURN - Math.PI / 2)
+          rings.arc(50, 50, CUPS[size], n / same.length * TURN - Math.PI / 2, (n + 1) / same.length * TURN - Math.PI / 2)
           rings.stroke()
         })
       }
       if (who.length) { // The cup everybody has is still there in the middle.
         rings.fillStyle = '#ffffff'
-        dot(rings, 45, 45, CUP + 2)
+        dot(rings, 50, 50, CUP + 2)
         rings.fillStyle = INK
-        dot(rings, 45, 45, CUP)
+        dot(rings, 50, 50, CUP)
       }
     }
-    if (key) g.drawImage(rings.canvas, hole.cup[0] - 45, hole.cup[1] - 45)
+    if (key) g.drawImage(rings.canvas, hole.cup[0] - 50, hole.cup[1] - 50)
   }
 
   // --- Between the holes ---
@@ -950,7 +950,7 @@
       words.appendChild(ctx.el('div', 'golf-name', nameOf(golfer)))
       var help = view.help[golfer.id]
       if (golfer.name) words.appendChild(ctx.el('div', 'golf-tag', 'Computer'))
-      else if (help) words.appendChild(ctx.el('div', 'golf-tag', 'Next: ' + (help[0] ? 'bigger hole' : '') + (help[0] && help[1] ? ', ' : '') + (help[1] ? 'free putt' : '')))
+      else if (help) words.appendChild(ctx.el('div', 'golf-tag', 'Next: ' + (help[0] ? 'bigger hole' : '') + (help[0] && help[1] ? ', ' : '') + (help[1] ? help[1] > 1 ? '2 free putts' : 'free putt' : '')))
       who.appendChild(words)
       row.appendChild(who)
       each(view.card[golfer.id], function (strokes, at) {
@@ -1058,7 +1058,7 @@
       var who = events[i + 1]
       if (kind !== 1 || (events[i + 2] > 3 && now - bounced > 120)) ctx.sound(SOUNDS[kind])
       if (kind === 1) bounced = now
-      if (kind === 0) putted[who] = true
+      if (kind === 0) putted[who] = (putted[who] || 0) + 1
       if (kind === 5 || kind === 6) holed[who] = { at: now, from: places[who] || hole.cup }
       if (kind === 6) {
         aces = { who: who, at: now }
