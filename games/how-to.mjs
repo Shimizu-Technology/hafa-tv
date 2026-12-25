@@ -18,7 +18,8 @@ export function showHowTo(state, game, options, now, durationMs, events) {
   })
 }
 
-function backToLobby(state, events) {
+// Without results: a how-to nobody waited for, or a game somebody stopped on the TV.
+export function backToLobby(state, events) {
   const stageNumber = state.stageNumber + 1
   events.push({ type: 'stage-changed', status: 'lobby', game: null, stage: 'lobby', stageNumber })
   return { ...state, status: 'lobby', game: null, stageNumber }

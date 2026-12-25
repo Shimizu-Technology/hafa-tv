@@ -42,12 +42,13 @@ function stripDrawing(tvView) {
 }
 
 // Stable signature for change detection: ignores countdown fields (`timeLeftMs`,
-// `drawTimeLeftMs`) that tick continuously without any room state change.
+// `drawTimeLeftMs`, `leavingInMs`) that tick continuously without any room state change.
 function viewSignature(view) {
   if (!view || typeof view !== 'object') return ''
   const copy = { ...view }
   delete copy.timeLeftMs
   delete copy.drawTimeLeftMs
+  delete copy.leavingInMs
   return JSON.stringify(copy)
 }
 

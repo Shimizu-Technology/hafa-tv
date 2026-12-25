@@ -37,7 +37,7 @@ import {
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createGames } from './registry.mjs'
-import { createRoom } from './room.mjs'
+import { NOBODY_MS, createRoom } from './room.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
@@ -134,6 +134,7 @@ export async function startGames(config, {
   watchIntervalMs = 1_000,
   autoTimer = true,
   howToMs = HOW_TO_MS,
+  nobodyMs = NOBODY_MS,
   headerTimeout,
   bodyTimeout,
   socketIdle,
@@ -241,6 +242,7 @@ export async function startGames(config, {
         used: lastRoom?.getState().used,
         photos,
         howToMs,
+        ...(isTv ? { nobodyMs } : {}),
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
       if (room.getState().code !== lastCode) break
@@ -392,7 +394,8 @@ export async function startGames(config, {
           getPhotos: () => photos,
           changeSetting: change => {
             if (hub.getRoom()) {
-              const result = hub.dispatch({ type: change.key === undefined ? 'choose' : 'set-up', ...change })
+              // On the family's page a game may be chosen before the people for it are in.
+              const result = hub.dispatch(change.key === undefined ? { type: 'choose', ...change, ahead: true } : { type: 'set-up', ...change })
               if (result.ok || result.code !== 'room-closed') return result
             }
             const next = changeSettings(games, settings, change)

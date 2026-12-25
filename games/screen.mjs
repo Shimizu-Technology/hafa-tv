@@ -36,10 +36,12 @@ export const END_GAME_SIGNAL = 'End game'
 // name the game that was on the screen: if somebody has just chosen another one, nothing starts.
 export function buildScreenSignals(games) {
   const commands = new Map([[END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }]])
+  commands.set('Skip', { type: 'operator-skip' })
   for (const { id: game, options } of games.values()) {
     commands.set(`Choose ${game}`, { type: 'choose', game })
     commands.set(`Start ${game}`, { type: 'operator-start', game })
     commands.set(`Continue ${game}`, { type: 'operator-continue', game })
+    commands.set(`Stop ${game}`, { type: 'operator-stop', game })
     for (const { key, values } of options) {
       for (const { value } of values) commands.set(`Set ${game} ${key} ${value}`, { type: 'set-up', game, key, value })
     }
@@ -441,7 +443,8 @@ export function createTvScreenController({
         hub.tick()
         const command = signalCommands.get(eventName)
         const stage = hub.getRoom?.()?.getState().stageNumber
-        hub.dispatch(command.type === 'operator-start' ? { ...command, stage } : command)
+        const withStage = command.type === 'operator-start' || command.type === 'operator-skip'
+        hub.dispatch(withStage ? { ...command, stage } : command)
       } else if (eventName === 'pulse' && !attempt.finishing) {
         hub.tick()
       }
