@@ -14,6 +14,7 @@ import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { buildGuestUrl, createGamesClient } from './games.mjs'
 import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
+import { readDateList } from './photo-dates.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
 import { movePhotos } from './photo-tables.mjs'
@@ -326,6 +327,12 @@ export async function startControl(config, {
       const lists = readDecidedLists(input.slice(1))
       return transaction(() => review.decided(lists))
     }
+    if (command === 'photo-dates' && input.length === 2) {
+      photoReady()
+      if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
+      const list = readDateList(argument)
+      return transaction(() => photos.fillDates(list))
+    }
     if (command === 'immich-key') {
       if (keyChanging) throw new ControlError(409, 'immich-key-in-progress')
       if (input.length === 2 && input[1] === 'remove') {
@@ -484,7 +491,7 @@ export async function startControl(config, {
     Object.assign(store, {
       listPhotos, readNow, visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
-      removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, confirmPhotoResult: photos.confirmPhotoResult,
+      removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, setTaken: photos.setTaken, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
       useInGames: gamePhotos.use, stopUsingInGames: gamePhotos.stopUsing,
       listAlbums: () => { requirePublished(); return albums.list() },
@@ -500,7 +507,7 @@ export async function startControl(config, {
       backReview: review.back,
       checkReview: review.checkNow,
       visibleReview: review.visible,
-      readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme,
+      readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme, setDates: settings.setDates,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
       prepareTvOpen: loggedStep('tv-open', tv.prepareOpen),
       prepareTvReturn: loggedStep('tv-return', tv.prepareReturn),

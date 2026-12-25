@@ -1552,6 +1552,34 @@ test('worker: kill and Undo at every step (1..5), long reconcile between 4 & 5 w
   })
 })
 
+test('an approved photo keeps the camera\'s date, and without one Immich\'s own date only as a month', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const camera = h.fake.addPhoto({ createdAt: BASE_TIME + 1000, localDateTime: '2015-02-03T18:30:00.000Z' })
+  const saved = h.fake.addPhoto({ createdAt: BASE_TIME + 2000, localDateTime: '2016-04-05T18:30:00.000Z' })
+  // Midnight has passed where it was taken, though not yet in UTC. The month on that clock counts.
+  const offset = h.fake.addPhoto({ createdAt: BASE_TIME + 3000, localDateTime: '2026-04-01T02:00:00.000+10:00' })
+  const store = h.openStore({
+    convert: async inputPath => {
+      const raw = readFileSync(inputPath)
+      return {
+        ok: true, photo: makeCleanJpeg(raw), thumbnail: makeCleanJpeg(Buffer.concat([Buffer.from('t'), raw])),
+        taken: raw.equals(camera.originalBytes) ? '2014-01-02T08:09' : null
+      }
+    }
+  })
+  await store.whenIdle()
+  store.approve(camera.id, 1, 'owner-1')
+  await store.whenIdle()
+  for (const { id } of [saved, offset]) {
+    store.approve(id, 1, 'owner-1')
+    await store.whenIdle()
+  }
+  const date = item => h.db.prepare('SELECT taken, how FROM photo_dates WHERE photo = ?').get(h.getRow(item.id).photo)
+  assert.deepEqual({ ...date(camera) }, { taken: '2014-01-02T08:09', how: 'camera' })
+  assert.deepEqual({ ...date(saved) }, { taken: '2016-04', how: 'saved' })
+  assert.deepEqual({ ...date(offset) }, { taken: '2026-04', how: 'saved' })
+})
+
 test('worker: digests order, bare sha256 hex, duplicate upload matched by every digest and every photo state, GPS absent, key swap, delete', async t => {
   // 1) Digests order & bare hex + GPS absent from result + unstripped GPS rejected by store
   await t.test('digests format and GPS stripped / unstripped rejected', async st => {

@@ -201,6 +201,21 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       message: left > 0 && left <= MAX_MESSAGE_AHEAD_MS ? { text: message.text, left } : null
     }
   }
+  // Which photos this page was given last, under the number or the request it asked with. The page hears
+  // when those are from, and nothing about any other.
+  function given(current, name, photo) {
+    current.given.delete(name)
+    current.given.set(name, photo)
+    if (current.given.size > 16) current.given.delete(current.given.keys().next().value)
+  }
+  function datesFor(manifest, current) {
+    const taken = {}
+    for (const [name, photo] of current.given) {
+      const date = manifest.taken?.get(photo)
+      if (date) taken[name] = date
+    }
+    return Object.keys(taken).length ? { taken } : null
+  }
   function showEnded(current, nowMono) {
     return current.servedAt === null
       ? nowMono - current.takenAt > SHOW_FRESH_MS + photoTimeoutMs
@@ -231,6 +246,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         // Never shorter than the other photos. The page takes at most 60 seconds, the slowest speed there is.
         const stays = Math.min(60_000, Math.max(SHOW_MS, (manifest.seconds ?? 0) * 1000))
         showing = { request: wanted.request, photo: wanted.photo, grant: current, takenAt: nowMono, servedAt: null, stays }
+        given(current, wanted.request, wanted.photo) // So the photo comes in with its date.
       }
     }
     return showing ? { ticket: showing.request, left: showing.stays } : null
@@ -438,6 +454,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         if (recent.length > 2) recent.shift()
         activeGrant.recent = recent
         updateNowStatus(activeGrant.setId, activeGrant.recent)
+        given(activeGrant, photo[2], photoId)
         res.setHeader('Content-Type', 'image/jpeg')
         res.end(data)
         return
@@ -531,7 +548,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
               if (grantBefore) retireGrant(grantBefore, false)
               grant = { token: randomBytes(16).toString('hex'), session,
                 photosId: manifest.photosId, setId: manifest.setId,
-                until: nowMono + PHOTO_GRACE, recent: [], reading: new Set() }
+                until: nowMono + PHOTO_GRACE, recent: [], reading: new Set(), given: new Map() }
               grantSeq++
               clearNowStatus()
             }
@@ -539,7 +556,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             res.setHeader('X-Hafa-Photo-Count', String(count))
             if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
             const show = count > 0 ? showFor(manifest, grant, nowMono, nowWall) : null
-            responseBody = { ...result, home: { ...homeSettings(manifest, nowWall), ...(show && { show }) } }
+            responseBody = { ...result, home: { ...homeSettings(manifest, nowWall), ...(show && { show }), ...datesFor(manifest, grant) } }
           }
         } else if (grantBefore && grantBefore.session === session && holder() !== session) {
           retireGrant(grantBefore, true)

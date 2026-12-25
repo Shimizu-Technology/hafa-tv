@@ -27,12 +27,48 @@
     }
     return order
   }
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+    'September', 'October', 'November', 'December']
   // The home screen's theme. 'auto' follows the date in Guam: Christmas from December 1 to 26.
   var THEMES = ['auto', 'christmas', 'none']
   function themeOn(theme, now) {
     if (theme !== 'auto') return theme
     var day = new Date(now + 10 * 3600000)
     return day.getUTCMonth() === 11 && day.getUTCDate() <= 26 ? 'christmas' : 'none'
+  }
+  // When a photo is from: '2019-06-14', '2019-06' or '1994', as exact as it is known. Gives year, month and day
+  // as numbers (0 for what isn't known), or null for anything that is no date.
+  function dateParts(text) {
+    var found = typeof text === 'string' && /^(\d{4})(?:-(\d\d)(?:-(\d\d))?)?$/.exec(text)
+    if (!found) return null
+    var year = Number(found[1]), month = Number(found[2] || 0), day = Number(found[3] || 0)
+    if (year < 1900 || (found[2] && (month < 1 || month > 12))) return null
+    if (found[3] && (day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate())) return null
+    return [year, month, day]
+  }
+  function ago(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' }
+  // The two lines on the TV: the date, and how long ago that is by today's date in Guam. Null for no date
+  // and for one in the future.
+  function takenLines(text, now) {
+    var parts = dateParts(text), today = new Date(now + 10 * 3600000)
+    if (!parts || isNaN(today.getTime())) return null
+    var year = parts[0], month = parts[1], day = parts[2]
+    var years = today.getUTCFullYear() - year
+    if (!month) {
+      return years < 0 ? null : [String(year), years === 0 ? 'This year' : years === 1 ? 'Last year' : ago(years, 'year')]
+    }
+    var months = years * 12 + today.getUTCMonth() + 1 - month
+    if (!day) {
+      return months < 0 ? null : [MONTHS[month - 1] + ' ' + year,
+        months === 0 ? 'This month' : months === 1 ? 'Last month' : months < 12 ? ago(months, 'month') : ago(Math.floor(months / 12), 'year')]
+    }
+    var days = Math.round((Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()) - Date.UTC(year, month - 1, day)) / 86400000)
+    if (days < 0) return null
+    var sameDay = months > 0 && months % 12 === 0 && today.getUTCDate() === day
+    if (today.getUTCDate() < day) months--
+    return [MONTHS[month - 1] + ' ' + day + ', ' + year,
+      days === 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? ago(days, 'day') : months < 1 ? ago(Math.floor(days / 7), 'week') :
+        months < 12 ? ago(months, 'month') : ago(Math.floor(months / 12), 'year') + (sameDay ? ' today' : '')]
   }
   // A string of lights along the top edge and a little slow snow. All of it is fixed markup.
   function christmas() {
@@ -73,6 +109,8 @@
     move.THEMES = THEMES
     move.themeOn = themeOn
     move.christmas = christmas
+    move.dateParts = dateParts
+    move.takenLines = takenLines
     return
   }
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
@@ -157,6 +195,8 @@
     // "Show on the TV now": the request being shown, the last one started (never twice), and whether
     // a photo loaded ahead was dropped for it, so the host keeps that one in the round.
     var showTicket = null, lastTicket = null, aheadDropped = false, dropping = null
+    // When the photo on screen is from. Two places take turns, so one date fades out while the next fades in.
+    var datesEl = document.getElementById('taken'), dates = {}, dateSlot = 0, dateText = ''
     // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
     // Only opacity changes, so focus and what a screen reader finds stay where they are.
     // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
@@ -176,6 +216,38 @@
         resting = true
       } catch (_) {}
     }
+    // Says when the photo in front is from, or nothing, in `ms` like the photo itself. Decoration only.
+    function sayDate(ms) {
+      try {
+        var lines = front && front._taken ? takenLines(front._taken, Date.now()) : null
+        var text = lines ? lines.join('\n') : ''
+        if (!front) hideOldDate()
+        if (!datesEl || text === dateText) return
+        hideOldDate() // Its place is needed now.
+        var before = datesEl.children[dateSlot], after = datesEl.children[1 - dateSlot]
+        dateText = text
+        dateSlot = 1 - dateSlot
+        before.style.transitionDuration = after.style.transitionDuration = ms + 'ms'
+        before.className = ''
+        if (lines) {
+          after.style.visibility = ''
+          after.children[0].textContent = lines[0]
+          after.children[1].textContent = lines[1]
+        }
+        after.className = lines ? 'on' : ''
+      } catch (_) {}
+    }
+    // The other place may still be fading, and a fade under way can't be cut short by its duration.
+    function hideOldDate() {
+      try {
+        var old = datesEl.children[1 - dateSlot]
+        old.style.visibility = 'hidden'
+        old.children[0].textContent = old.children[1].textContent = ''
+      } catch (_) {}
+    }
+    function fadeTime() {
+      return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : PHOTO_TIMING.fade
+    }
     function letGo() { wakingHeld = wakingClick = false }
     function endedBody() {
       return /(^| )ended( |$)/.test(document.body && document.body.className || '')
@@ -188,6 +260,13 @@
       if (node.parentNode === host) host.removeChild(node)
       image.portrait = null
     }
+    // The photo that fades out goes for good, and whatever is left of its date with it.
+    function dropRetiring() {
+      if (!retiring) return
+      discard(retiring)
+      retiring = null
+      hideOldDate()
+    }
     function reset() {
       clearTimeout(rotation)
       clearTimeout(deadline)
@@ -197,12 +276,13 @@
       clearTimeout(leaseTimer)
       discard(front)
       discard(next)
-      discard(retiring)
-      front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
+      dropRetiring()
+      front = next = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = held = false
       showTicket = null
       aheadDropped = false
+      sayDate(0)
       awake() // Without a photo there is nothing to uncover.
     }
     function clearMessage() {
@@ -321,12 +401,11 @@
       if (!visible() || !ready || rotation !== null) return
       if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
       var shownKey = key
-      var fade = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ? 0 : PHOTO_TIMING.fade
+      var fade = fadeTime()
       // Only a photo asked for comes in while another still fades out. That one goes at once.
       if (retiring) {
         clearTimeout(cleanup)
-        discard(retiring)
+        dropRetiring()
       }
       retiring = front
       front = next
@@ -335,6 +414,7 @@
       shownAt = monotonic()
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
+      sayDate(retiring ? fade : 0)
       if (!retiring) awake() // The first photo starts the countdown.
       if (count > 1 || front._show) scheduleRotation(shownKey)
       else if (!retiring) return
@@ -342,8 +422,7 @@
       layer(retiring).style.transitionDuration = fade + 'ms'
       layer(retiring).className = retiring.portrait ? 'portrait' : ''
       cleanup = setTimeout(function () {
-        discard(retiring)
-        retiring = null
+        dropRetiring()
         if (key !== shownKey || !alive()) return
         preload()
       }, fade)
@@ -356,6 +435,11 @@
       var image = next = new Image()
       image._key = imageKey
       image._show = asked ? asked.ms : 0
+      // The name the host knows this photo by. A number comes back later for another photo, so only an
+      // answer to something sent after this photo was here counts for it.
+      image._name = asked ? asked.ticket : null
+      image._since = asked ? 0 : Infinity
+      image._taken = asked ? dates[asked.ticket] : null
       image.alt = ''
       image.decoding = 'async'
       function failed() {
@@ -408,6 +492,7 @@
         }
         // The host has it as shown now, and the photo dropped for it is back in the round.
         if (asked) aheadDropped = false
+        else image._since = monotonic()
         if (typeof image.decode !== 'function') return decoded()
         image.decode().then(decoded, failed)
       }
@@ -415,6 +500,9 @@
       if (asked) {
         image.src = '/photos/' + imageKey + '/show/' + asked.ticket + '/' + (aheadDropped ? 1 : 0)
       } else {
+        // The number of the photo on screen stays its own for as long as it's there.
+        if (publishedMode && count > 1 && front && front._name === String(order[index])) index = (index + 1) % count
+        image._name = String(order[index])
         image.src = '/photos/' + imageKey + '/' + order[index]
         index = (index + 1) % count
       }
@@ -480,6 +568,7 @@
         rotation = null
         discard(image)
         front = shownAt = null
+        sayDate(0)
         awake()
         preload()
       }, 2000)
@@ -628,6 +717,14 @@
         if (!visible() || held) return
         startShow(ticket, ms)
       },
+      // Each answered heartbeat says when the photos here are from, by the name each was asked for with.
+      dates: function (taken, sentAt) {
+        if (stopped || !publishedMode) return
+        dates = taken && typeof taken === 'object' && !Array.isArray(taken) ? taken : {}
+        var here = [front, next]
+        for (var i = 0; i < 2; i++) if (here[i] && sentAt >= here[i]._since) here[i]._taken = dates[here[i]._name]
+        sayDate(fadeTime())
+      },
       keep: function (ms) {
         if (!stopped && ms > 0 && isFinite(ms)) keepFor = ms
       },
@@ -751,8 +848,6 @@
   window.onblur = function () { held = false }
   tiles[0].focus()
   var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-  var months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
-    'September', 'October', 'November', 'December']
   var dateLine = document.getElementById('date')
   var greeting = document.getElementById('greeting')
   var restClock = document.getElementById('rest-clock')
@@ -770,7 +865,7 @@
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
     var time = (h % 12 || 12) + ':' + ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
-    var date = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
+    var date = days[now.getUTCDay()] + ', ' + MONTHS[now.getUTCMonth()] + ' ' + now.getUTCDate()
     document.getElementById('clock').textContent = time
     if (dateLine) dateLine.textContent = date
     if (restClock) restClock.textContent = time
