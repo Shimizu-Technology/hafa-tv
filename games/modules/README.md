@@ -105,6 +105,7 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 | `frame(world, since)` | Numbers only, nested lists are fine, at most 1 KiB, or your test stops: where things are now, and what changed **after** step `since` |
 | `scene(world)` | Everything the TV needs to start from nothing, the painted floor too. At most 32 KiB, the numbers of its frame included |
 | `over(world)` | `null`, or the outcome as plain data |
+| `note(world, id)` | Only if you need it. What this one player's phone may know right now: `null`, or 1 to 6 whole numbers. More below |
 
 - **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Half a second of silence is hands off.
 - **A power during a live round is the pad's button**, `inputs[id].pressed`. `act` works on the state, which a running world never sees: keep it for taps outside live rounds, such as "I'm ready".
@@ -121,6 +122,14 @@ Everybody sets for themselves how far their thumb goes, in five steps from Calm 
 - Say in `game.json` what your pad is for: `"thumb": "slide"` for a sliding pad, `"none"` for a live game without a pad. Without it it's `"steer"`. The setting that's shown is that one's.
 - If your phone page draws where a sliding thumb takes something, ask `ctx.input.wide()` each time: on the pad, `x` is that times the way from the middle to the edge.
 
+**A note for one phone:** a phone hears nothing from a running round, so nobody has to look down. When one player's page must change in the middle of it, such as "In! 2 strokes" or "Throw!" for a ghost, export `note(world, id)` and give the panel a `note(numbers)`. Dots shows how much of the floor is yours.
+
+- It's `null` for whoever has nothing to know, isn't in the round or came late, or 1 to 6 whole numbers from -1,000,000 to 1,000,000. It only reads the world. It's asked often, so keep it quick.
+- It goes to that player's phone and no other, only when it changed, and at most 5 times a second: numbers in between are left out. A phone that comes back gets it again.
+- The panel's `note(numbers)` comes after the `update` of its stage, and gets `null` when it's gone. A new stage always takes it back, before its `update`: what stays belongs in `phone(state)`.
+- It's for showing only. It may be late or never come, so nothing is decided on the phone from it: `step` goes by the world.
+- A `note` that throws or returns something else is left out and written down once, and the round goes on. In your test it stops.
+
 **TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame, and a TV that fell behind leaves out the ones a newer scene replaces. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
 
 **Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.
@@ -131,11 +140,11 @@ In a live game, somebody alone plays against the computer, and the computer play
 
 - Put `RIVALS_ROW` in `game.json` as one of your three settings, word for word. `players.min` is 1. A test compares the row.
 - **When a round starts**, next to where you fix who plays, ask `computerPlayers({ people: playing.length, rivals: options.rivals, free: free.length })` how many there are. Give each one a colour nobody has, and `id: null`. In a game with other numbers, pass `alone` and `room`.
-- **Keep one `strength` in your state.** It starts at `firstStrength(little)`. After each round it becomes `nextStrength(strength, won, little)`, where `won` is `null` for a tie. `byStrength(strength, weak, strong)` turns it into how far off they aim, how often they miss and how long until they look again.
+- **Keep the score against the computer in your state**, `against: firstAgainst(little)`. After each round that was played it becomes `nextAgainst(against, players)`, with everybody's `score` in that round. `against.strength` goes up when a person won and down when the computer did. `byStrength(strength, weak, strong)` turns it into how far off they aim, how often they miss and how long until they look again.
 - **They play with a thumb like anybody's:** write a function that returns `{ x, y, held, pressed }` and give that to the same code that moves people. Strength never changes speed, size or luck.
 - **They see only what's on the screen, a quarter of a second late.** `seeLate(world.seen, picture)` once in every step gives the picture from then. Decide from that and nothing else, and test that the decision stays the same when you change a secret in the world.
 - **They aren't people:** no points in the room, and never in `points`, `moment.ids` or `standings`. On the TV they look like everybody else in their colour, with a name from `RIVAL_NAMES` and a small "Computer" at the start of a round and in the results panel.
-- Return `endAgainst(id, won, lost)` from `finished`, with the rounds each side won, when somebody played the whole game alone. Without it the results say "Ana won!" over "The computer won 4 to 1."
+- `finished` returns `aloneEnding(against, seats)` when that isn't null: somebody played the whole game alone. `roundsAgainst(against)` is for the results panel. Without it the results say "Ana won!" over "The computer won 4 to 1."
 - Test them with weak, middling and strong thumbs. Somebody average wins about half of the rounds.
 
 ## Trying it

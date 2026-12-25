@@ -82,6 +82,7 @@ const problem = {
   // No answer came. Every page shows these two through error.reason.
   get offline() { return away.noAnswer('offline') },
   get unreachable() { return away.noAnswer('unreachable') },
+  'invalid-taken': 'Hafa TV can’t use that date. Choose another one.',
   'try-again': 'Something went wrong on Hafa TV. Try again.'
 }
 
@@ -433,7 +434,7 @@ function context(slot, path) {
     },
     node, box, panel, button, status, setStatus, run, submit, inputWithDraft, readDraft, saveDraft, rowButton,
     api, sendOnce, read, changeNumber, problem, untilBack, isSignedIn: () => signedIn, onAccessLost: accessLost,
-    notify, toast: toasts.show, showDialog, closeModal: sheet.close, dismissDialog: sheet.dismiss, dropDialog: sheet.drop,
+    notify, toast: toasts.show, showDialog, closeModal: sheet.close, dismissDialog: sheet.dismiss, dropDialog: sheet.drop, leaveDialog: sheet.leave,
     setDialogBusy: sheet.setBusy, dialog,
     confirmEmptyTv: (opener, options) => isShown() ? confirmEmptyTvAction(opener, options) : options.onCancel?.(), formatAlbumNames: formatAlbumNameList,
     findControl, focusNearestControl, isVisible, away, reload: load,

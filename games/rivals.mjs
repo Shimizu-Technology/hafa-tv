@@ -64,3 +64,32 @@ export const endAgainst = (id, won, lost) => ({
   moment: { text: endWords(won, lost), ids: [id] },
   standings: [{ id, place: won > lost ? 1 : null }],
 })
+
+// The whole score against the computer, as one thing to keep in the state.
+// alone: who played every round so far alone against it. null before the first round, false once somebody else played.
+export const firstAgainst = (little = false) => ({ strength: firstStrength(little), alone: null, won: 0, lost: 0 })
+
+// After each round that was played. players: [{ id, score, little }], everybody who was in it, and id is null for the
+// computer's. The side with the best score won it, and a tie is nobody's.
+export function nextAgainst(against, players) {
+  const people = players.filter(({ id }) => id !== null)
+  const rivals = players.filter(({ id }) => id === null)
+  if (people.length === 0) return against
+  const alone = people.length === 1 && rivals.length > 0 && [null, people[0].id].includes(against.alone) ? people[0].id : false
+  if (rivals.length === 0) return { ...against, alone }
+  const best = list => Math.max(...list.map(({ score }) => score))
+  const won = best(people) === best(rivals) ? null : best(people) > best(rivals)
+  return {
+    strength: nextStrength(against.strength, won, people.some(({ little }) => little)),
+    alone,
+    won: against.won + (won === true ? 1 : 0),
+    lost: against.lost + (won === false ? 1 : 0),
+  }
+}
+
+// For the TV after a round: [won, lost] for somebody alone, or null.
+export const roundsAgainst = ({ alone, won, lost }) => (alone ? [won, lost] : null)
+
+// For `finished`: the ending when somebody here played all of it alone, or null.
+export const aloneEnding = ({ alone, won, lost }, seats) =>
+  (seats.some(({ id }) => id === alone) ? endAgainst(alone, won, lost) : null)

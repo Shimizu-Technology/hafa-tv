@@ -17,6 +17,7 @@ func diagnostic(_ error: Error) -> String {
     case HomeError.usage:
         "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate"
     case HomeError.apps: "Check Apps.json, TV binding and firmware."
+    case HomeError.moreApps: "Check MoreApps.json, TV binding and firmware."
     case HomeError.recordHome: "Need a distinct recorded Vizio Home app on SmartCast."
     case HomeError.journalBlocked: "Journal belongs to another TV or is unreadable. Stop the daemon and review the private recovery journal."
     case HomeError.interfaceReview: "Set frontendInterface in the Jellyfin review to the name in localInterface, instead of frontendAddress."

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MAX_NOTE_LETTERS } from './module-game.mjs'
 import { loadModules } from './modules.mjs'
-import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, byStrength, computerPlayers, endAgainst, endWords, firstStrength, nextStrength, seeLate } from './rivals.mjs'
+import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, endAgainst, endWords, firstAgainst, firstStrength, nextAgainst, nextStrength, roundsAgainst, seeLate } from './rivals.mjs'
 
 test('somebody alone gets three, and they go when a second person plays', () => {
   assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 7 }), 3)
@@ -66,6 +66,27 @@ test('the words at the end fit a screen', () => {
 test('whoever plays alone only gets the first place when they beat the computer', () => {
   assert.deepEqual(endAgainst('p1', 3, 2), { moment: { text: 'You beat the computer 3 to 2.', ids: ['p1'] }, standings: [{ id: 'p1', place: 1 }] })
   for (const [won, lost] of [[2, 3], [2, 2], [0, 0]]) assert.equal(endAgainst('p1', won, lost).standings[0].place, null)
+})
+
+test('the score against the computer: the best of each side, and who played all of it alone', () => {
+  const me = (score, id = 'p1') => ({ id, score, little: false })
+  const rivals = (...scores) => scores.map(score => ({ id: null, score, little: false }))
+  let against = firstAgainst()
+  assert.equal(roundsAgainst(against), null)
+  against = nextAgainst(against, [me(5), ...rivals(4, 1)])
+  against = nextAgainst(against, [me(5), ...rivals(9, 1)])
+  against = nextAgainst(against, [me(5), ...rivals(5, 1)])
+  assert.deepEqual(against, { strength: 0.35, alone: 'p1', won: 1, lost: 1 })
+  assert.deepEqual(roundsAgainst(against), [1, 1])
+  assert.equal(aloneEnding(against, [{ id: 'p1' }, { id: 'p2' }]).moment.text, 'You and the computer won 1 each.')
+  assert.equal(aloneEnding(against, [{ id: 'p2' }]), null, 'they left')
+  for (const players of [[me(3), me(2, 'p2')], [me(3, 'p2'), ...rivals(1)], [me(3), me(2, 'p2'), ...rivals(1)]]) {
+    const after = nextAgainst(against, players)
+    assert.deepEqual([after.alone, roundsAgainst(after), aloneEnding(after, [{ id: 'p1' }])], [false, null, null])
+    assert.equal(nextAgainst(after, [me(3), ...rivals(1)]).alone, false, 'and that stays')
+  }
+  assert.equal(nextAgainst(against, rivals(1)), against, 'nobody was there')
+  assert.equal(nextAgainst(firstAgainst(true), [{ ...me(3), little: true }, ...rivals(1)]).strength, 0.27)
 })
 
 test('there is a name for each of the seven', () => {

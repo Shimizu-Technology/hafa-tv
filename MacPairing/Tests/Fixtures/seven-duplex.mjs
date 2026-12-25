@@ -45,7 +45,7 @@ try {
   assert.deepEqual(
     Object.keys(bridge.ready.services).sort(),
     [...expectedNative].sort(),
-    'Synthetic handshake must map all six native favorites'
+    'Synthetic handshake must map all native favorites'
   )
 
   let record = null

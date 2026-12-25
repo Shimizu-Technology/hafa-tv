@@ -188,7 +188,8 @@
 }
 
 .game-splash .splash-buckets {
-  height: 100%;
+  flex: 1 1 0%;
+  min-height: 0;
   padding-bottom: 1.4vh;
   align-items: stretch;
 }
@@ -244,6 +245,27 @@
   height: 5vh;
   font-size: 2.6vw;
   line-height: 5vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.game-splash .splash-tag {
+  font-size: 1.45vw;
+  line-height: 1.4;
+  font-weight: 800;
+  color: #ffd13b;
+}
+
+.game-splash .splash-points.splash-tag {
+  line-height: 3vh;
+}
+
+.game-splash .splash-rounds {
+  height: 5.5vh;
+  margin-top: -0.6vh;
+  padding-bottom: 0.8vh;
+  font-size: 2.6vw;
+  line-height: 5.5vh;
   font-weight: 900;
   color: #ffd13b;
 }

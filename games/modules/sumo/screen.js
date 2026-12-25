@@ -235,9 +235,38 @@
     return null // They left.
   }
 
+  // A computer crab has no player, and a name from the rules.
+  function isRival(i) {
+    return view.crabs[i].id === null
+  }
+
+  function isHere(i) {
+    return isRival(i) || playerOf(i) !== null
+  }
+
   function nameOf(i) {
+    if (isRival(i)) return view.crabs[i].name
     var player = playerOf(i)
     return player ? ctx.name(player) : ''
+  }
+
+  function keyOf(i) {
+    return isRival(i) ? 'rival' + view.crabs[i].slot : view.crabs[i].id
+  }
+
+  // It gets an animal nobody has, and keeps it while that's so.
+  function rivalAvatar(i) {
+    var taken = {}
+    var n
+    for (n = 0; n < view.players.length; n++) taken[view.players[n].avatar] = true
+    for (n = 0; n < view.crabs.length; n++) if (n !== i && isRival(n)) taken[avatars[keyOf(n)]] = true
+    if (avatars[keyOf(i)] && !taken[avatars[keyOf(i)]]) return avatars[keyOf(i)]
+    for (n = 1; n < 12; n++) if (!taken[animal(n)]) break
+    return animal(n)
+  }
+
+  function animal(n) {
+    return 'avatar-' + (n < 10 ? '0' : '') + n
   }
 
   // A crab is made once, when all its pictures have come: an old TV is slow at it. Until then it's a plain dot.
@@ -253,7 +282,8 @@
     for (var i = 0; i < view.crabs.length; i++) {
       var player = playerOf(i)
       if (player) avatars[player.id] = player.avatar
-      var avatar = avatars[view.crabs[i].id]
+      if (isRival(i)) avatars[keyOf(i)] = rivalAvatar(i)
+      var avatar = avatars[keyOf(i)]
       if (avatar && !faces[avatar]) faces[avatar] = load(avatar)
       var whole = late || (settled && (!avatar || faces[avatar].complete))
       var key = [view.crabs[i].slot, avatar, nameOf(i), view.crabs.length > 5, whole ? here : 'dot', whole && ready(faces[avatar]) ? 1 : 0].join()
@@ -263,6 +293,7 @@
       for (var n = 0; n < POSES.length; n++) sprites[i][POSES[n]] = crabPicture(i, POSES[n], SPRITE, whole)
       sprites[i].float = onFloat(sprites[i].big, SPRITE)
       names[i] = wordsOf(nameOf(i), 22, 200, 34, '#ffffff', view.crabs.length > 5 ? 100 : 180) // They start this close.
+      if (isRival(i)) names[i] = withTag(names[i])
     }
     if (made === before) return
     if (ready(art.wave)) waveSprite.getContext('2d').drawImage(art.wave, 0, 0, WAVE, WAVE)
@@ -273,7 +304,7 @@
 
   function crabPicture(i, pose, size, whole) {
     var parts = { shape: ready(art[pose]), lines: ready(art[pose + '-lines']) }
-    if (whole && parts.shape && parts.lines) return makeCrab(parts, view.crabs[i].slot, ready(faces[avatars[view.crabs[i].id]]), size)
+    if (whole && parts.shape && parts.lines) return makeCrab(parts, view.crabs[i].slot, ready(faces[avatars[keyOf(i)]]), size)
     var canvas = newCanvas(size, size)
     var c = canvas.getContext('2d')
     c.fillStyle = COLOURS[view.crabs[i].slot].colour
@@ -305,6 +336,14 @@
     c.strokeText(text, width / 2, height / 2, most || width)
     c.fillStyle = colour
     c.fillText(text, width / 2, height / 2, most || width)
+    return canvas
+  }
+
+  function withTag(name) {
+    var canvas = newCanvas(200, 54)
+    var c = canvas.getContext('2d')
+    c.drawImage(name, 0, 0)
+    c.drawImage(wordsOf('Computer', 17, 200, 28, '#ffd13b'), 0, 26)
     return canvas
   }
 
@@ -374,7 +413,7 @@
   function drawCards(c) {
     var here = []
     var i
-    for (i = 0; i < view.crabs.length; i++) if (playerOf(i)) here.push(i)
+    for (i = 0; i < view.crabs.length; i++) if (isHere(i)) here.push(i)
     var left = Math.ceil(here.length / 2)
     for (var n = 0; n < here.length; n++) {
       i = here[n]
@@ -385,20 +424,29 @@
       round(c, x, y, 144, 102, 16)
       c.fillStyle = COLOURS[view.crabs[i].slot].colour
       round(c, x, y + 14, 7, 74, 3)
-      c.drawImage(sprites[i].idle, x + 8, y, 76, 76)
+      var rival = isRival(i)
+      c.drawImage(sprites[i].idle, x + 8, y, rival ? 64 : 76, rival ? 64 : 76)
       c.textAlign = 'center'
       c.textBaseline = 'middle'
-      c.fillStyle = '#ffd13b'
-      c.font = '900 40' + FONT
-      c.fillText(String(playerOf(i).score), x + 111, y + (pushes[i] && counts(i) ? 32 : 44))
-      if (pushes[i] && counts(i)) {
+      var plus = pushes[i] && counts(i)
+      if (!rival) {
+        c.fillStyle = '#ffd13b'
+        c.font = '900 40' + FONT
+        c.fillText(String(playerOf(i).score), x + 111, y + (plus ? 32 : 44))
+      }
+      if (plus) {
         c.fillStyle = '#ffffff'
         c.font = '900 26' + FONT
-        c.fillText('+' + pushes[i], x + 111, y + 63)
+        c.fillText('+' + pushes[i], x + 111, y + (rival ? 36 : 63))
       }
       c.fillStyle = '#ffffff'
       c.font = '800 19' + FONT
-      c.fillText(nameOf(i), x + 74, y + 86, 124)
+      c.fillText(nameOf(i), x + 74, y + (rival ? 70 : 86), 124)
+      if (rival) {
+        c.fillStyle = '#ffd13b'
+        c.font = '800 16' + FONT
+        c.fillText('Computer', x + 74, y + 89, 124)
+      }
       c.globalAlpha = 1
     }
   }
@@ -466,6 +514,7 @@
     var card = ctx.el('div', 'sumo-who')
     card.appendChild(portrait(i))
     card.appendChild(ctx.el('div', 'sumo-name', nameOf(i)))
+    if (isRival(i)) card.appendChild(ctx.el('div', 'sumo-tag', 'Computer'))
     return card
   }
 
@@ -475,7 +524,7 @@
 
   function everyone(includes) {
     var row = newRow()
-    for (var i = 0; i < view.crabs.length; i++) if (playerOf(i) && includes(i)) row.appendChild(who(i))
+    for (var i = 0; i < view.crabs.length; i++) if (isHere(i) && includes(i)) row.appendChild(who(i))
     return row
   }
 
@@ -504,8 +553,8 @@
     var here = []
     var i
     for (i = 0; i < view.crabs.length; i++) {
-      if (!playerOf(i)) continue
-      if (view.last.indexOf(view.crabs[i].id) !== -1) lastOnes.push(i)
+      if (!isHere(i)) continue
+      if (view.last.indexOf(i) !== -1) lastOnes.push(i)
       here.push(i)
     }
     var top = ctx.el('div', 'sumo-top')
@@ -513,18 +562,34 @@
     cover.appendChild(top)
     cover.appendChild(ctx.el('div', 'sumo-goal', lastOnes.length === 0 ? 'Everybody is wet!'
       : lastOnes.length > 1 ? 'They share it!' : nameOf(lastOnes[0]) + ' stayed on!'))
-    here.sort(function (a, b) { return playerOf(b).score - playerOf(a).score || a - b })
+    here.sort(function (a, b) { return scoreOf(b) - scoreOf(a) || a - b })
     var row = newRow()
     for (i = 0; i < here.length; i++) {
       var card = who(here[i])
+      row.appendChild(card)
+      if (isRival(here[i])) continue
       var points = view.points[view.crabs[here[i]].id]
       card.appendChild(ctx.el('div', 'sumo-points', points ? '+' + points : ' '))
-      card.appendChild(ctx.el('div', 'sumo-total', String(playerOf(here[i]).score)))
-      row.appendChild(card)
+      card.appendChild(ctx.el('div', 'sumo-total', totalOf(playerOf(here[i]).score)))
     }
     cover.appendChild(row)
-    cover.appendChild(ctx.el('div', 'sumo-next', view.level ? 'Level! One extra round.' : ' '))
+    cover.appendChild(ctx.el('div', 'sumo-next', view.level ? 'Level! One extra round.' : view.against ? tally(here[0]) : ' '))
     ctx.sound('win')
+  }
+
+  // The computer crabs come after everybody: they have no points.
+  function scoreOf(i) {
+    return isRival(i) ? -1 : playerOf(i).score
+  }
+
+  // Beside the rounds won it needs its word.
+  function totalOf(score) {
+    return view.against ? score + (score === 1 ? ' point' : ' points') : String(score)
+  }
+
+  // The rounds each side has won.
+  function tally(me) {
+    return nameOf(me) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
   }
 
   // How to play in one moving picture: walk, press, and the other one is in the water.
@@ -634,7 +699,7 @@
       var y = numbers[1][crab * FIELDS + 1]
       ctx.sound(['pop', 'dash', 'bump', 'splat', 'fall', 'splash', 'splash'][kind])
       if (kind === 0) hops[crab] = now
-      if (kind === 5) waved[view.crabs[crab].id] = true
+      if (kind === 5) waved[keyOf(crab)] = true
       if (kind === 4) {
         falls[crab] = now
         if (by !== -1 && counts(by)) effects.push({ kind: 'plus', by: by, at: now })
@@ -700,7 +765,7 @@
     for (i = 0; i < view.crabs.length; i++) if (!(to[1][i * FIELDS + 3] & GONE) || now - falls[i] < FALL_MS) order.push(i)
     order.sort(function (a, b) { return to[1][a * FIELDS + 1] - to[1][b * FIELDS + 1] })
     for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now)
-    for (i = 0; i < tags.length; i += 3) g.drawImage(names[tags[i]], tags[i + 1] - 100, Math.min(505, tags[i + 2] + 22)) // No crab hides a name.
+    for (i = 0; i < tags.length; i += 3) g.drawImage(names[tags[i]], tags[i + 1] - 100, Math.min(539 - names[tags[i]].height, tags[i + 2] + 22)) // No crab hides a name.
     drawEffects(to[1], now)
     drawHints(to[1], now)
   }
@@ -803,12 +868,12 @@
     var lines = []
     for (var n = 0; n < view.crabs.length; n++) {
       var who = view.crabs[n].id
-      if (!(crabs[n * FIELDS + 3] & LOOSE) || clock[0] !== 1) continue
+      if (isRival(n) || !(crabs[n * FIELDS + 3] & LOOSE) || clock[0] !== 1) continue
       if (!moved[who]) moved[who] = now
       if (now - moved[who] < MOVE_MS) g.drawImage(move, crabs[n * FIELDS] - 55, crabs[n * FIELDS + 1] - 104)
     }
     for (var i = 0; i < view.crabs.length; i++) {
-      if (!offNow[i] || clock[0] !== 1 || !falls[i] || now - falls[i] < FALL_MS) continue
+      if (isRival(i) || !offNow[i] || clock[0] !== 1 || !falls[i] || now - falls[i] < FALL_MS) continue
       if (waved[view.crabs[i].id] || now - falls[i] > HINT_MS || crabs[i * FIELDS + 3] & GONE) continue
       var x = Math.max(156, Math.min(564, crabs[i * FIELDS] - 120))
       var y = crabs[i * FIELDS + 1] > Y ? Math.min(500, crabs[i * FIELDS + 1] + 28) : Math.max(4, crabs[i * FIELDS + 1] - 96)

@@ -442,19 +442,37 @@ extension Configuration {
         log("Paired.")
     }
 
+    /// The apps and Vizio Home saved for this TV. The service needs Home; recording doesn't.
+    /// Home and the first apps never wait for the later ones.
+    func saved(target: Target, firmware: String, daemon: Bool) throws -> (FavoriteAppsContext, VizioAppIdentifier?) {
+        _ = try state.data("Apps.json")
+        guard let all = apps.context(target: target, firmware: firmware), all.status == .empty || all.status == .recorded
+        else { throw HomeError.apps }
+        if all.moreStatus != .empty, all.moreStatus != .recorded {
+            log("Can't use MoreApps.json. \(FavoriteAppsSource.moreNames) stay off until they are recorded again.")
+        }
+        let recorded: RecordedHome?
+        if daemon {
+            recorded = try state.load("Home.json", as: RecordedHome.self)
+        } else {
+            recorded = (try? state.load("Home.json", as: RecordedHome.self)) ?? nil
+        }
+        let (context, off) = try recorded?.clearing(all) ?? (all, [])
+        for app in off {
+            log("\(app.rawValue) in MoreApps.json is the same app as Vizio Home. It stays off until it is recorded again.")
+        }
+        guard daemon else { return (context, nil) }
+        guard let recorded else { throw HomeError.recordHome }
+        return (context, try recorded.validated(for: context.registry))
+    }
+
     func connect(daemon: Bool, gate: TurnGate? = nil) async throws -> Connection {
         guard try store.paired else { throw PairingFailure.forgetRequired }
         let local = try localAddress()
         let (location, candidate) = try await find()
-        _ = try state.data("Apps.json")
-        guard let context = apps.context(for: candidate), context.status == .empty || context.status == .recorded
-        else { throw HomeError.apps }
+        guard let firmware = candidate.firmware else { throw HomeError.apps }
+        let (context, home) = try saved(target: candidate.target, firmware: firmware, daemon: daemon)
         let base = context.registry
-        var home: VizioAppIdentifier?
-        if daemon {
-            guard let saved = try state.load("Home.json", as: RecordedHome.self) else { throw HomeError.recordHome }
-            home = try saved.validated(for: base)
-        }
         let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: base.firmware,
             runtime: base.runtime, mappings: base.mappings, recordedHome: home)
         let coordinator = store.coordinator(launcher: launcher, registry: registry, gate: gate)
@@ -467,7 +485,7 @@ extension Configuration {
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
-            return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
+            return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status, moreStatus: context.moreStatus),
                               home: home, coordinator: coordinator, reader: reader,
                               tileReader: tileReader, phoneReader: phoneReader, gameReader: gameReader, local: local)
         } catch {
@@ -535,14 +553,18 @@ struct Connection: Sendable {
         let read = await coordinator.recordCurrentApp(on: target, firmware: firmware)
         guard read == .reading(.app(observed)) else { throw HomeError.offline }
         if let app {
+            let refused: HomeError = FavoriteAppsSource.moreApps.contains(app) ? .moreApps : .apps
             if let saved = try state.load("Home.json", as: RecordedHome.self),
                let home = try? saved.validated(for: context.registry), home.slot == observed.slot {
-                throw HomeError.apps
+                throw refused
             }
             guard case .recorded = apps.record(read, as: app, target: target, firmware: firmware)
-            else { throw HomeError.apps }
+            else { throw refused }
             log("Favorite recorded.")
         } else {
+            if let clash = context.registry.mappings.first(where: { $0.value.launch.slot == observed.slot }) {
+                log("The app on the TV is already recorded as \(clash.key.rawValue).")
+            }
             try state.save(RecordedHome(observed, registry: context.registry), to: "Home.json")
             log("Vizio Home recorded.")
         }

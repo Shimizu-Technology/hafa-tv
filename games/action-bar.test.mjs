@@ -5,6 +5,7 @@ import { readdirSync } from 'node:fs'
 import test from 'node:test'
 import { MODULES_DIR } from './modules.mjs'
 import { openBrowser } from './test-browser.mjs'
+import { SIX_MORE, writeTestGames } from './test-games.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 import { moveTo } from './try/choose.mjs'
 import { startRelay } from './try/relay.mjs'
@@ -19,11 +20,17 @@ const LOOK = `(() => {
   const words = document.createRange()
   words.selectNodeContents(says)
   const [box, room] = [words.getBoundingClientRect(), bar.querySelector('.tv-action-info').getBoundingClientRect()]
-  const cards = [...document.querySelectorAll('.tv-wall-tile')].map(card => card.getBoundingClientRect().bottom)
+  // A wall that's taller than its window is cut off there. Only what shows can be in the way.
+  const { top: from, bottom: to } = document.querySelector('.tv-wall-window').getBoundingClientRect()
+  const cards = [...document.querySelectorAll('.tv-wall-tile')].map(card => card.getBoundingClientRect())
+    .filter(({ top, bottom }) => bottom > from && top < to).map(({ bottom }) => Math.min(bottom, to))
+  const on = document.querySelector('.tv-wall-tile.is-focused')?.getBoundingClientRect()
   const wrong = []
   if (says.scrollWidth > says.clientWidth || box.right > room.right + 1) wrong.push('cut')
   if (box.height > 2.3 * parseFloat(getComputedStyle(says).lineHeight) * (innerHeight / 720)) wrong.push('more than two lines')
   if (Math.max(...cards) > bar.getBoundingClientRect().top + 1) wrong.push('under the cards')
+  const scrolls = document.querySelector('.tv-wall-groups').classList.contains('is-many')
+  if (scrolls && on && (on.top < from - 1 || on.bottom > to + 1)) wrong.push('the marked card is out of sight')
   for (const button of bar.querySelectorAll('button')) {
     const { top, bottom, right } = button.getBoundingClientRect()
     const edge = bar.getBoundingClientRect()
@@ -34,8 +41,8 @@ const LOOK = `(() => {
 
 const GAMES = 2 + readdirSync(MODULES_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory()).length // Two games have no folder.
 
-test('the TV says in full what OK does, for a short and a long name, at 720 and 1080, also with "Back to results"', { timeout: 120_000 }, async t => {
-  const server = await startServer({ moduleDirs: [MODULES_DIR], random: mulberry32(4) })
+for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a short and a long name, at 720 and 1080, also with "Back to results" and ${more.length} more games`, { timeout: 120_000 }, async t => {
+  const server = await startServer({ moduleDirs: [MODULES_DIR, writeTestGames(t, { games: more })], random: mulberry32(4) })
   t.after(() => server.close())
   const relay = await startRelay({ name: 'TV', address: TV_ADDRESS, to: server.screenPort, random: Math.random })
   t.after(() => relay.close())
@@ -45,7 +52,7 @@ test('the TV says in full what OK does, for a short and a long name, at 720 and 
   const tv = await browser.page({ width: 1280, height: 720, url: server.tvUrl })
   await server.matchTv()
   const room = () => server.room().getState()
-  await tv.until(`document.querySelectorAll('.tv-wall-tile').length === ${GAMES}`)
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length === ${GAMES + more.length}`)
   for (const n of [1, 2, 3]) {
     assert.ok(server.hub.dispatch({ type: 'join', code: room().code, avatar: `avatar-0${n}`, tokenHash: `t${n}`, connectionId: `c${n}` }).ok)
   }

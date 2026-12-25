@@ -1411,6 +1411,16 @@
       } catch {}
     })
 
+    // What a live round has for this phone alone. Only to show: the server never hears of it again.
+    es.addEventListener('note', ev => {
+      if (stream !== es) return
+      heard()
+      try {
+        const { r, n } = JSON.parse(ev.data)
+        panelHost.note(r, n)
+      } catch {}
+    })
+
     es.addEventListener('beat', () => {
       if (stream !== es) return
       heard()

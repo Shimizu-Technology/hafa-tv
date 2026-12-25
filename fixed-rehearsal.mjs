@@ -16,7 +16,7 @@ import { simulation } from './supervisor.mjs'
 
 const quiet = () => {}
 const firmware = 'supervised-rehearsal'
-// Jellyfin is the only enabled choice and it is simulated. The six other
+// Jellyfin is the only enabled choice and it is simulated. The other
 // favorites stay unavailable, so OK on them sends nothing.
 const mappings = { firmware, runtime: [{ namespace: 1, appId: 'fixture-0' }],
   services: Object.fromEntries(ORDER.map(name => [name, name === 'Jellyfin' ? { manual: true } :
