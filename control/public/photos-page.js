@@ -117,9 +117,10 @@ export function photosScreen({
     onChosen(album) {
       if (!album) showNewest()
     },
-    seeThem() {
+    async seeThem() {
       if (!isShown()) visit('/photos')
-      if (!showAdded()) showNewest()
+      await list.refresh('change') // With the last one in it.
+      if (!stopped && !showAdded(photo => photo.mine)) showNewest()
     },
     bringBack(photos, opener) {
       const current = theirs(photos).filter(photo => photo?.state === 'deleted')
@@ -278,7 +279,7 @@ export function photosScreen({
 
   const number = count => count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos'
 
-  const latestBatch = () => lastAdded([...list.data.shown, ...(list.data.hidden ?? [])], Date.now())
+  const latestBatch = (which = () => true) => lastAdded([...list.data.shown, ...(list.data.hidden ?? [])].filter(which), Date.now())
 
   function addedWords({ photos, mine, by }) {
     const day = photoDay(photos[0].added)
@@ -300,8 +301,8 @@ export function photosScreen({
     if (!latestPicture.isConnected) latest.insertBefore(latestPicture, latest.firstChild)
   }
 
-  function showAdded() {
-    const batch = list.data && latestBatch()
+  function showAdded(which) {
+    const batch = list.data && latestBatch(which)
     if (!batch) return false
     addedIds = batch.photos.map(({ id }) => id)
     filterPhotos('added')
@@ -424,7 +425,9 @@ export function photosScreen({
   }
 
   // What somebody is sending comes into the whole library, at its top.
+  // Also for who has the oldest first, until the page opens again.
   function showNewest() {
+    order = 'newest'
     if (filter !== 'all') return filterPhotos('all')
     startAt = 0
     render()

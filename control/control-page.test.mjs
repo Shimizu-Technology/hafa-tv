@@ -19148,3 +19148,60 @@ test('a tap near the last one counts when the button stood there before, and one
   assert.equal(tap(make('three', 120), 130), false, 'one that has just come up there')
   assert.deepEqual(flashed, ['two', 'three'])
 })
+
+test('See them and choosing a photo lead to the new ones, also with the oldest first', async () => {
+  for (const role of [owner, { ...tablet, state: 'active', rights: ['uploads'] }]) {
+    const old = Array.from({ length: 5 }, (_, index) => ({ ...photo(index + 1), added: Date.now() - (index + 10) * 86_400_000 }))
+    const f = photoTools(old, { role })
+    const { screen: p } = f
+    p.storage.set('hafa-control:photos:' + role.id + ':order', 'oldest')
+    const again = page('/photos', address => address === '/api/session' ? role : address === '/api/photos'
+      ? { shown: [...f.library.values()].filter(item => item.state === 'shown').sort((a, b) => b.added - a.added), ...(role === owner && { hidden: [], waiting: [], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }) }
+      : { status: 503, error: 'try-again' }, p.storage)
+    await settled()
+    const first = () => again.main.querySelectorAll('img').filter(image => !image.parentElement.className?.includes('photo-latest')).map(image => image.src).find(src => src?.includes('/thumb'))
+    assert.match(first(), new RegExp(photo(5).id), 'the oldest first')
+    pickFiles(again, [synthFile('a.jpg'), synthFile('b.jpg')])
+    await settled()
+    assert.match(first(), new RegExp(photo(1).id), 'the newest are on top')
+    for (const [index, item] of [photo(21), photo(22)].entries()) {
+      f.library.set(item.id, { ...item, added: Date.now() + index, mine: true, addedBy: role.name })
+      again.uploads[index].respond(200, role === owner ? { photo: item } : { message: 'Received. New photos go straight to Hafa TV.' })
+      await settled()
+    }
+    f.library.set(photo(23).id, { ...photo(23), added: Date.now() + 5, addedBy: 'Somebody else' })
+    sendingList(again)
+    again.button('See them').fire('click')
+    await settled()
+    assert.match(photoCountText(again), /, 2 photos from you$/, 'theirs, not somebody else’s')
+    assert.match(first(), new RegExp(photo(22).id))
+  }
+})
+
+test('photos that are in but not in their album yet go in from the next tab, and the ones that can’t don’t come back for ever', async () => {
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const row = (letter, index) => ({ id: letter.repeat(32), phase: 'received', size: 5, called: '1', album: album.id, receipt: { photo: { id: photo(index).id, state: 'shown' } } })
+  const kept = 'kept:hafa-control:photos:owner:uploads'
+  for (const [answer, words] of [[null, null], [{ status: 404, error: 'not-found' }, /That album is no longer there/],
+    [{ status: 403, error: 'access-denied', access: accessLine({ role: 'member', rights: ['uploads'] }) }, /You can’t change albums any more/]]) {
+    const storage = new Map([[kept, JSON.stringify([row('a', 1), row('b', 2)])]])
+    const added = []
+    const open = () => framePage('/photos', { storage, on(address, data) {
+      if (address.startsWith('/api/photos/receipt/')) return { photo: photo(address.includes('aaa') ? 1 : 2) }
+      if (address !== '/api/albums/' + album.id + '/photos') return
+      added.push(data.add)
+      return answer ?? { albums: [], choice: { mode: 'all', version: 1 }, ignored: 0, changed: data.add }
+    } })
+    const { p } = open()
+    await settle()
+    await settle()
+    assert.deepEqual(added, [[photo(1).id, photo(2).id]])
+    assert.equal(sendingStrip(p).textContent, words ? 'Both photos are in · 2 not in the album' : 'Both photos are in')
+    if (words) assert.match(sendingList(p).textContent, words)
+    for (const key of [...storage.keys()]) if (!key.startsWith('kept:')) storage.delete(key)
+    const next = open().p
+    await settle()
+    assert.equal(added.length, 1, 'only once')
+    assert.equal(sendingStrip(next).hidden, true)
+  }
+})

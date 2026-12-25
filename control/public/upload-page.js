@@ -23,6 +23,7 @@ const needsReplacement = new Set([
   'video', 'body-too-large', 'unsupported-photo', 'damaged-photo', 'photo-dimensions', 'prepared-photo-too-large'
 ])
 const NOT_IN_ALBUM = { waiting: 'It’s waiting to be checked.', skipped: 'It was skipped.', deleted: 'It was deleted.' } // The server leaves these out.
+const TRY_AGAIN = 'Try again.'
 const NO_ALBUM_RIGHT = 'You can’t change albums any more. Ask somebody who can to put it in.'
 const ALBUM_PART = 25 // An album gets its photos in parts along the way.
 const retryableBusy = new Set(['uploads-busy', 'slow-down'])
@@ -393,14 +394,19 @@ export function uploadPanel({
   function persist() {
     // Browser storage holds no names and no pictures, only what's needed to go on: receipt IDs, how far each one is,
     // and a mark to know the same photo by when it's chosen again.
-    const text = entries.length ? JSON.stringify(entries.map(({ id, phase, error, receipt, already, album, filed, size, called, mark, deletedBefore }) => ({
-      id, phase, error, album: album && !filed ? album.id : undefined, size, called, mark, already: already || undefined, deletedBefore,
-      receipt: receipt?.photo ? { photo: { id: receipt.photo.id, state: receipt.photo.state } } : receipt
-    }))) : null
-    saveDraft(key, text)
+    const text = needsAlbum => entries.length ? JSON.stringify(entries.map(row => {
+      const { id, phase, error, receipt, already, album, size, called, mark, deletedBefore } = row
+      return {
+        id, phase, error, album: needsAlbum(row) ? album.id : undefined, size, called, mark, already: already || undefined, deletedBefore,
+        receipt: receipt?.photo ? { photo: { id: receipt.photo.id, state: receipt.photo.state } } : receipt
+      }
+    })) : null
+    saveDraft(key, text(row => row.album && !row.filed))
     if (!keeps) return
     try {
-      if (text) localStorage.setItem(keptKey, text)
+      // Somebody was told about the ones that can't go into their album. Another tab needn't start on them again.
+      const later = text(row => row.album && !row.filed && !isOut(row) && (!row.albumProblem || row.albumProblem === TRY_AGAIN))
+      if (later) localStorage.setItem(keptKey, later)
       else localStorage.removeItem(keptKey)
     } catch { /* Then it's only kept with the tab. */ }
   }
@@ -740,7 +746,7 @@ export function uploadPanel({
       if (status >= 200 && status < 300 && (data.message || data.photo)) {
         row.phase = 'received'
         row.receipt = data
-        row.already = before.has(data.photo?.id) || entries.some(other => other !== row && data.photo && other.receipt?.photo?.id === data.photo.id)
+        row.already = data.photo?.state !== 'deleted' && (before.has(data.photo?.id) || entries.some(other => other !== row && data.photo && other.receipt?.photo?.id === data.photo.id))
         goOnTries = troubles = 0
         row.file = null
         // The same photo from before a reload, which couldn't be told by its file.
@@ -940,7 +946,10 @@ export function uploadPanel({
       const all = rows.filter(row => row.album.id === id)
       const group = canEdit() ? all.filter(row => row.receipt?.photo) : []
       for (const row of all) if (!group.includes(row)) row.albumProblem = NO_ALBUM_RIGHT
-      if (!group.length) continue
+      if (!group.length) {
+        persist()
+        continue
+      }
       try {
         const reply = await putIn(id, group.map(row => row.receipt.photo.id))
         if (stopped) return
@@ -953,13 +962,13 @@ export function uploadPanel({
             if (now.photo) row.receipt = now
             row.filed = ['shown', 'hidden'].includes(now.photo?.state)
           }
-          row.albumProblem = row.filed ? '' : NOT_IN_ALBUM[row.receipt.photo.state] ?? 'Try again.'
+          row.albumProblem = row.filed ? '' : NOT_IN_ALBUM[row.receipt.photo.state] ?? TRY_AGAIN
         }
         onAlbums(reply)
       } catch (error) {
         if (stopped) return
         if (error.message === 'access-denied' && canEdit()) return onAccessLost()
-        for (const row of group.filter(row => !row.filed)) row.albumProblem = error.message === 'access-denied' ? NO_ALBUM_RIGHT : error.message === 'not-found' ? 'That album is no longer there.' : 'Try again.'
+        for (const row of group.filter(row => !row.filed)) row.albumProblem = error.message === 'access-denied' ? NO_ALBUM_RIGHT : error.message === 'not-found' ? 'That album is no longer there.' : TRY_AGAIN
       }
       persist()
     }
@@ -1251,7 +1260,7 @@ export function uploadPanel({
     if (navigator.locks && (await navigator.locks.query()).held.some(({ name }) => name === 'hafa-' + key)) return // Another tab is at it.
     if (stopped || entries.length || busy || looking) return
     const rows = readRows(readKept())
-    if (!rows.some(row => row.phase !== 'received')) return
+    if (!rows.some(row => row.phase !== 'received' || row.album)) return
     entries = rows
     hold()
     persist()
