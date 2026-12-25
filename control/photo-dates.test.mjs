@@ -65,7 +65,8 @@ test('a date is kept only as exact as it is known, and one that says nothing is 
     ['1980-01-01', 'person', '1980-01-01'],
     ['2019-02-29', 'person', null], ['2020-02-29', 'person', '2020-02-29'], ['2019-13', 'person', null], ['2019-6-1', 'person', null],
     ['2019-06-14T24:00', 'camera', null], ['2019-06T10:00', 'camera', null], ['2019-06-14T10:00T10:00', 'camera', null],
-    ['0000-00-00T00:00', 'camera', null], ['', 'person', null], [undefined, 'camera', null], [2019, 'person', null]
+    ['0000-00-00T00:00', 'camera', null], ['', 'person', null], [undefined, 'camera', null], [2019, 'person', null],
+    ['2019-06-14', 'bogus', null], ['2019-06-14', undefined, null]
   ]) assert.equal(knownDate(text, how, noon), kept, `${text} ${how}`)
   assert.equal(knownDate('2026-12-26', 'person', noon + 12 * 3_600_000), '2026-12-26', 'midnight is Guam’s')
 })
@@ -166,6 +167,31 @@ test('the camera’s date comes with a new photo, and turning, sending again, de
   }
 })
 
+test('a photo that was here already and only now gets a date has it on the TV at once', async t => {
+  let found
+  const f = await library(t, { settings: { convertPhoto: async () => ({ ok: true, photo: plainJpeg(700), thumbnail: plainJpeg(700), ...(found && { taken: found }) }) } })
+  const { id } = (await f.upload(f.ana, 1)).data.photo
+  const before = f.manifest()
+  assert.equal(before.taken, null)
+  found = '2019-06-14T15:42'
+  assert.equal((await f.ask(f.ben, '/api/photos/upload/' + sha256('again').slice(0, 32), Buffer.from('made-up original 1'))).status, 200)
+  assert.deepEqual(dateOf(await f.photo(id)), ['2019-06-14T15:42', 'camera'])
+  assert.deepEqual([...f.manifest().taken ?? []], [[id, '2019-06-14']])
+  assert.equal(f.manifest().photosId, before.photosId)
+  assert.equal((await f.ask(f.ana, '/api/settings')).data.published, true)
+})
+
+test('a photo changed while the answer is on its way comes back with its date', async t => {
+  let hold = null
+  const f = await library(t, { settings: { beforeReply: async () => { const act = hold; hold = null; await act?.() } } })
+  const photo = await f.photo(photoId(0))
+  let latest
+  hold = async () => { latest = (await f.taken(f.ben, { id: photo.id, version: photo.version + 1 }, '1994')).data }
+  const reply = await f.taken(f.ana, photo, '2018')
+  assert.deepEqual([reply.status, reply.data], [409, { error: 'photo-changed', current: latest }])
+  assert.deepEqual(dateOf(latest), ['1994', 'person'])
+})
+
 test('dates from a file go only to photos without one, and the answer has only counts', async t => {
   const f = await library(t, { stateOf: index => index === 5 ? 'hidden' : 'shown' })
   const second = await f.photo(photoId(1))
@@ -175,18 +201,18 @@ test('dates from a file go only to photos without one, and the answer has only c
     { hash: source(2), taken: '2018-03-09T10:00', how: 'saved' }, { hash: source(5), taken: '2017-07', how: 'saved' },
     { hash: sha256('nobody has it'), taken: '2018-03-09', how: 'camera' }, { hash: sha256('deleted long ago'), taken: '2018-03-09', how: 'camera' },
     { hash: source(3), taken: '1970-01-01T00:00', how: 'camera' }, { hash: source(3), taken: '2018-03-09', how: 'person' },
-    { hash: 'x', taken: '2018', how: 'saved' }, 'not a line', 'null', ''
+    { hash: 'x', taken: '2018', how: 'saved' }, { hash: [source(3)], taken: '2018-03-09', how: 'camera' }, 'not a line', 'null', ''
   ]
   const version = (await f.photo(photoId(0))).version
   const answer = await f.fill(...lines)
-  assert.deepEqual(answer, { data: { set: 3, already: 1, unknown: 2, invalid: 5 } })
+  assert.deepEqual(answer, { data: { set: 3, already: 1, unknown: 2, invalid: 6 } })
   const seen = async () => Object.fromEntries(await Promise.all([0, 1, 2, 3, 5].map(async index => [index, dateOf(await f.photo(photoId(index)))])))
   const expected = { 0: ['2019-06-14T15:42', 'camera'], 1: ['1994', 'person'], 2: ['2018-03', 'saved'], 3: [undefined, undefined], 5: ['2017-07', 'saved'] }
   assert.deepEqual(await seen(), expected)
   assert.equal((await f.photo(photoId(0))).version, version, 'an open page can go on with its photo')
   assert.deepEqual([...f.manifest().taken].sort(), [[photoId(0), '2019-06-14'], [photoId(1), '1994'], [photoId(2), '2018-03']].sort())
   const { setId } = f.manifest()
-  assert.deepEqual((await f.fill(...lines)).data, { set: 0, already: 4, unknown: 2, invalid: 5 })
+  assert.deepEqual((await f.fill(...lines)).data, { set: 0, already: 4, unknown: 2, invalid: 6 })
   assert.deepEqual(await seen(), expected)
   assert.equal(f.manifest().setId, setId, 'the same file again changes nothing')
   const strangers = Array.from({ length: 3_600 }, (_, index) => ({ hash: sha256('stranger ' + index), taken: '2018-03-09T10:00', how: 'camera' }))

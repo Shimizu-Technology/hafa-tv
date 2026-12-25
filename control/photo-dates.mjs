@@ -14,7 +14,7 @@ const guamDay = time => new Date(time + 10 * 3_600_000).toISOString().slice(0, 1
 // The date as it is kept, or null when it says nothing: no date, one in the future, before 1900, or a clock
 // that was never set. Only a camera's date keeps the time of day.
 export function knownDate(text, how, now) {
-  if (typeof text !== 'string') return null
+  if (typeof text !== 'string' || !['camera', 'saved', 'person'].includes(how)) return null
   const [day, time] = text.split('T')
   if (!homePage.dateParts(day) || day > guamDay(now).slice(0, day.length)) return null
   if (text !== day && !(day.length === 10 && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) && text === day + 'T' + time)) return null
@@ -94,7 +94,7 @@ export function photoDates(db, now) {
     fill(entries) {
       const result = { set: 0, already: 0, unknown: 0, invalid: 0 }
       for (const entry of entries) {
-        const usable = HASH.test(entry?.hash) && ['camera', 'saved'].includes(entry.how) && knownDate(entry.taken, entry.how, now())
+        const usable = typeof entry?.hash === 'string' && HASH.test(entry.hash) && ['camera', 'saved'].includes(entry.how) && knownDate(entry.taken, entry.how, now())
         const photo = usable && owner.get(entry.hash)?.photo
         result[!usable ? 'invalid' : !photo ? 'unknown' : found(photo, entry.taken, entry.how) ? 'set' : 'already']++
       }

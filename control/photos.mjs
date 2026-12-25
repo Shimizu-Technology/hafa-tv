@@ -172,7 +172,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         event.run(actor, source, id, time)
       }
       // A photo that has a date keeps it, whoever sends it again.
-      if (id && !dates.found(id, taken, 'camera')) dates.found(id, savedAt, 'saved')
+      // A date found only now goes to the TV too, though the photo itself was here already.
+      if (id && (dates.found(id, taken, 'camera') || dates.found(id, savedAt, 'saved'))) changed = true
       for (const hash of new Set(digests)) remember.run(hash, id, Number(id === null), Number(!importing))
       if (uploading && existing && deleted(existing)) {
         if (!validFiles(id)) { // The new ones are of the same photo.
@@ -739,7 +740,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     confirmPhotoResult(result) {
       const current = select.get(result.id)
       if (!current) return false
-      if (current.version !== result.version) throw new ControlError(409, 'photo-changed', { current })
+      if (current.version !== result.version) throw new ControlError(409, 'photo-changed', { current: withDate(current) })
       return true
     },
     photoBytes(id, thumbnail) {
