@@ -192,8 +192,12 @@
         title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
       }
     } else if (whoList) {
-      title = rawReason ? (whoList + ': ' + rawReason) : whoList
+      // Someone who played alone knows who that was.
+      title = !rawReason ? whoList : (standings.length === 1 ? rawReason : whoList + ': ' + rawReason)
     }
+    // The game says it better: a team won, and not everybody in it by themselves.
+    const own = view && view.moment && view.moment.title
+    if (typeof own === 'string' && own) return { title: own, reason: youWon ? rawReason : own + ' ' + rawReason, winners, youWon }
 
     // Attribute the winner's line explicitly when another player won so nobody in 4th place reads it as their own.
     // When !allFirst, title already carries "Who: <moment>", so leave reason empty to avoid repeating it.
@@ -3444,7 +3448,7 @@
       ui.winnerTitle.hidden = false
       ui.winnerReason.textContent = ''
       ui.winnerReason.hidden = true
-      for (const w of win.winners.slice(0, 3)) {
+      for (const w of win.winners.slice(0, 4)) {
         const img = makeArtImg(w.avatar, avatarLabel(w.avatar))
         img.className = 'results-callout-avatar'
         ui.winnerCalloutAvatars.appendChild(img)
@@ -3452,7 +3456,7 @@
       ui.winnerCalloutText.textContent = win.reason
       ui.winnerCallout.hidden = false
     } else {
-      for (const w of win.winners.slice(0, 3)) {
+      for (const w of win.winners.slice(0, 4)) {
         const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
         const wColor = playerColorOf(w)
         wrap.setAttribute('data-color-slot', String(wColor.slot))

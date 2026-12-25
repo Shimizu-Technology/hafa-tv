@@ -37,7 +37,8 @@
 //              used?: ['q12'] }       ids not to use again this evening, each up to 40 letters. The next
 //                                     game's `start` gets them back as `used`, the oldest first
 //   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
-//   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
+//   moment = { text, ids?, title? }   the one clear ending: why, and who (first place when left out). `title` is for
+//                                     a team: 'Coral team wins!', where it would say who won or tied
 //   standings = [{ id, place, note? }]  only when points don't decide. place: null ranks nobody
 //
 // A game with `"needs": ["photos"]` plays with the family photos an owner chose for the games. Its `start` and
@@ -86,6 +87,7 @@ import { endGameToResults, newStage } from './stages.mjs'
 export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
 export const MAX_NOTE_LETTERS = 40
+const MAX_TITLE_LETTERS = 24
 export const MAX_USED = 300
 export const USED_MS = 12 * 60 * 60_000
 const MAX_USED_LETTERS = 40
@@ -222,14 +224,15 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       standings,
       moment: moment && {
         text: shortText(moment.text),
+        ...(moment.title === undefined ? {} : { title: shortText(moment.title, MAX_TITLE_LETTERS) }),
         ids: moment.ids ?? standings.filter(entry => entry.place === 1).map(entry => entry.id),
       },
     })
   }
 
-  function shortText(text) {
-    if (typeof text !== 'string' || text === '' || [...text].length > MAX_NOTE_LETTERS) {
-      throw new TypeError(`${id}: a moment or note needs 1 to ${MAX_NOTE_LETTERS} letters`)
+  function shortText(text, most = MAX_NOTE_LETTERS) {
+    if (typeof text !== 'string' || text === '' || [...text].length > most) {
+      throw new TypeError(`${id}: a moment, its title or a note needs 1 to ${most} letters`)
     }
     return text
   }

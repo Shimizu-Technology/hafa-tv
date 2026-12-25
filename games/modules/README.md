@@ -14,6 +14,19 @@ A game is one folder, `games/modules/<id>/`, and nothing outside it. The room do
 | `data/*.json` | Words and questions, under `server`: only `start` gets them, as `data.<file name>` |
 | `*.test.mjs` | Tests. Not listed, never served |
 
+## Settings
+
+Up to 3 rows in `"options"`. A row that only matters with one choice in a row above it says so, and is hidden on every screen until then:
+
+```json
+"options": [
+  { "key": "play", "label": "Play", "value": "together", "values": [{ "value": "together", "label": "Together" }, { "value": "solo", "label": "For yourself" }] },
+  { "key": "rivals", "label": "Computer players", "when": { "play": "solo" }, "value": "alone", "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }] }
+]
+```
+
+Your rules still get the hidden row's value in `options`, as it was last chosen.
+
 ## The shelf, and the moment before the game
 
 Both come from `game.json`. No page has a line for your game.
@@ -55,7 +68,7 @@ Every function gets the state and returns `{ state, points, window, reply, used 
 - **A player's colour is their `colorSlot`**, 0 to 7, on every seat in the rules, and on each of `players` and `you` in the panels. It's theirs from joining until they leave. Never take the colour from the place in `seats` or `players`: when somebody leaves, everyone after them moves up. Someone who joins later may get the colour of someone who left.
 - **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
 - **Don't ask the same thing twice in an evening.** Return `used: ['q12']` when a round shows it, not at the start of the game, so a game that ends early uses up nothing it didn't show. The next game's `start` gets the ids as `used`, the oldest first, also after End game and in a new room. The server keeps each game's last 300 in memory, forgets them once the game has used nothing for 12 hours, and sends them to no screen. **With too few unused ones left, take those, then start the list again from the front of `used`:** `[...fresh, ...used].slice(0, rounds)` in the sample.
-- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. While the game goes on, return `null`: nothing at all is an error.
+- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. **A team won?** Add `title`, at most 24 letters: `{ title: 'Coral team wins!', text: '3 to 2', ids: [everyone in it] }`. Without it, everybody in first place "tied". While the game goes on, return `null`: nothing at all is an error.
 - **Too few players left ends the game early.** Then `finished(state, { seats, early })` is asked once more, with `early: true` and only the people still there in `seats`. Return the moment and the notes for what was played so far. A skipped round wasn't played. `null` shows just the points so far.
 - **A game without points** says `"points": false` in `game.json`, for example because points would give away who voted for whom. Then `points` and a `place` are errors, every `score` in a view is `null`, and the results show each player's `note` in the order people sit. Give everyone one.
 - **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
