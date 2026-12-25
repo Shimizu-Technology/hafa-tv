@@ -633,6 +633,7 @@ export function createGuestServer({
   sockets = new Set(),
   headerTimeout = HEADER_TIMEOUT_MS,
   socketIdle = HEADER_TIMEOUT_MS,
+  peerLimit = PEER_SOCKET_LIMIT,
   ...options
 }) {
   const handler = createGuestHandler(options)
@@ -667,6 +668,7 @@ export function createGuestServer({
     allowedPeer: options.allowedPeer ?? (() => true),
     sockets,
     socketIdle,
+    peerLimit,
     streamSockets,
     pending,
   })

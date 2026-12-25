@@ -1,6 +1,6 @@
 import { icon, initial, segments } from './parts.js'
 import { qrSvg } from '/qr.js'
-import { createButtonGuard } from '/tap-guard.js'
+import { QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
 import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion, readTvNow,
   setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
@@ -15,6 +15,7 @@ const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
 const GAMES_CLOSING_MS = 20_000 // from a room ending to the TV having left the game
 const GAMES_TV_WAIT_MS = 25_000 // how long a tap on Play waits for a TV that isn't ready yet
+const GAMES_ASK_AGAIN_MS = 1_100 // a little more than the server wants between two asks
 const GAMES_ASKS = 4 // how often one tap on Play asks the TV
 const GAMES_ENTER_MS = 10_000 // from having a way in to the play page having taken over
 const GAMES_CODE_MS = 40_000 // how long a guest's code stays up. It works for a while longer.
@@ -79,11 +80,11 @@ export function gamesScreen({
 
   const guard = createButtonGuard({ main })
 
-  function guardedButton(text, key, onActivate, className, { getMeaning, pinned } = {}) {
+  function guardedButton(text, key, onActivate, className, { getMeaning, pinned, stillMs } = {}) {
     const control = node('button', text, className)
     control.type = 'button'
     control.dataset.control = key
-    guard.register(control, { key, getMeaning, onActivate, pinned })
+    guard.register(control, { key, getMeaning, onActivate, pinned, stillMs })
     return control
   }
 
@@ -222,6 +223,7 @@ export function gamesScreen({
     phase: 'idle', // waiting-tv, asking-return, confirm-return, return-go, waiting-live, asking-game, game-go
     opener: null,
     until: 0, // how long it may wait for the TV
+    notBefore: 0,
     asks: 0,
     retried: false,
     returnTicketId: null,
@@ -298,6 +300,16 @@ export function gamesScreen({
     }, GAMES_ENTER_MS)
   }
 
+  // Several phones may come at once, and the games take only a few questions at a time. So once more.
+  async function askPass(room) {
+    const ask = () => api('/api/games/pass', { room, guest: false })
+    try { return await ask() } catch (error) {
+      if (error.message !== 'games-unavailable') throw error
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return ask()
+    }
+  }
+
   async function enterRoom() {
     const { entering } = view
     if (!entering || entering.sent || !view.state?.room) return
@@ -307,7 +319,7 @@ export function gamesScreen({
     while (view.changing) await new Promise(resolve => setTimeout(resolve, 20)) // The game somebody just tapped comes first.
     if (view.entering !== entering) return
     try {
-      const { pass } = await api('/api/games/pass', { room: room.id, guest: false })
+      const { pass } = await askPass(room.id)
       if (view.entering !== entering || !view.active) return
       waitToEnter()
       // Behind the #, so it's never in a request or a log. The play page takes it out of its address at once.
@@ -353,8 +365,10 @@ export function gamesScreen({
     waitForTv(++flow.runId)
   }
 
-  function waitForTv(runId) {
+  // After a refusal the next ask is with a later look at the TV, not at once: it would only be refused again.
+  function waitForTv(runId, { refused = false } = {}) {
     if (!isRun(runId)) return
+    if (refused) flow.notBefore = performance.now() + GAMES_ASK_AGAIN_MS
     clearTimeout(flow.waitTimer)
     flow.phase = 'waiting-tv'
     flow.waitTimer = setTimeout(() => finishStart(runId, startBlock()?.text ?? tvRefusedText('busy')), flow.until - performance.now())
@@ -363,6 +377,7 @@ export function gamesScreen({
   }
 
   function whenTvReady(runId) {
+    if (performance.now() < flow.notBefore) return
     const block = startBlock()
     if (block?.lasts) finishStart(runId, block.text)
     else if (block) showOpening(block.waiting ?? GAMES_OPENING_TEXT)
@@ -384,7 +399,7 @@ export function gamesScreen({
     const reply = await askTv(runId, '/api/games/tv/return')
     if (!reply) return
     if (reply.refused && reply.refused !== 'alreadyOpen') {
-      if (mayWaitFor(reply.refused)) return waitForTv(runId)
+      if (mayWaitFor(reply.refused)) return waitForTv(runId, { refused: true })
       finishStart(runId, startRefusedText(reply.refused, 'return'))
       void refreshTv()
       return
@@ -432,7 +447,7 @@ export function gamesScreen({
       }
       if (mayWaitFor(reply.refused)) {
         void refreshTv()
-        return waitForTv(runId)
+        return waitForTv(runId, { refused: true })
       }
       finishStart(runId, reply.refused === 'notLive' && !mayReturn
         ? 'Hafa TV didn’t stay open. Try again once Hafa TV is on.'
@@ -883,7 +898,7 @@ export function gamesScreen({
     if (!drawn.room) beginStartOnTv(opener)
     else if (canEnter()) goIn()
     else startForOthers()
-  }, 'primary games-start', { getMeaning: startMeaning, pinned: true })
+  }, 'primary games-start', { getMeaning: startMeaning, pinned: true, stillMs: QUICK_STILL_MS })
   // For whoever looks after the TV and doesn't play along.
   const othersButton = guardedButton('Play without me', 'games-start-others', startForOthers, 'games-start-others',
     { getMeaning: startOthersMeaning, pinned: true })
@@ -1264,7 +1279,7 @@ export function gamesScreen({
   function askGuestCode(room) {
     const { guestCode } = view
     const key = room.id + ':' + room.players.map(player => player.id).join()
-    if (!view.passes || guestCode.asking || !awake()) return guestCode
+    if (!view.passes || guestCode.asking || view.entering || !awake()) return guestCode
     if (guestCode.key === key && since(guestCode.at) < GAMES_CODE_MS) return guestCode
     if (!guestCode.key.startsWith(room.id + ':')) guestCode.pass = null
     guestCode.asking = true

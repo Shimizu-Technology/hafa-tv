@@ -5,6 +5,7 @@
 // It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
 // sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
 const BUTTON_STILL_MS = 600
+export const QUICK_STILL_MS = 250 // For one button people know and hurry to, that does no harm: only a second tap is ignored.
 const FADE_MS = 120
 const WAITING = '.55' // As pale as a button that's off.
 
@@ -106,14 +107,14 @@ export function createButtonGuard({ main, onObserve } = {}) {
   // In a sheet a button that still waits looks it. On the page, where the photo changes by itself, that would flicker.
   // Nor does one that was just tapped: its second tap does nothing anyway.
   function showWait(el, rec, now) {
-    const waits = rec.visible && rec.enabled && now - rec.stableSince < BUTTON_STILL_MS && rec.stableSince !== rec.tappedAt
+    const waits = rec.visible && rec.enabled && now - rec.stableSince < rec.stillMs && rec.stableSince !== rec.tappedAt
     const since = waits && el.closest?.('dialog') ? rec.stableSince : null
     if (since === rec.shownSince) return
     rec.shownSince = since
     rec.look?.cancel()
     rec.look = null
     if (since === null) return
-    const left = BUTTON_STILL_MS - (now - since)
+    const left = rec.stillMs - (now - since)
     rec.look = el.animate?.(
       [{ opacity: WAITING }, { opacity: WAITING, offset: left / (left + FADE_MS) }, { opacity: '1' }], { duration: left + FADE_MS })
   }
@@ -156,7 +157,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
 
   function isReady(el, now) {
     const rec = records.get(el)
-    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= BUTTON_STILL_MS)
+    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= rec.stillMs)
   }
 
   function startPointerPress(el, event) {
@@ -265,13 +266,14 @@ export function createButtonGuard({ main, onObserve } = {}) {
   }
 
   return {
-    register(el, { key, getMeaning, onActivate, pinned = false, withKeyboard = false }) {
+    register(el, { key, getMeaning, onActivate, pinned = false, withKeyboard = false, stillMs = BUTTON_STILL_MS }) {
       const now = performance.now()
       const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
       const rec = {
         key: key ?? '',
         pinned,
         withKeyboard,
+        stillMs,
         getMeaning: meaningFn,
         visible: false,
         enabled: false,
