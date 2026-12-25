@@ -18910,18 +18910,21 @@ test('a refusal that a browser only sees as a cut connection is waited out too',
   await settled()
   const refusedUntil = screen.now + 60_000
   let answered = 0
-  for (let round = 0; round < 20 && answered < screen.uploads.length; round++) {
-    const upload = screen.uploads[answered++]
-    if (screen.now < refusedUntil) upload.fail('error')
-    else {
-      upload.respond(200, { photo: photo(1) })
+  for (let second = 0; second < 150; second++) {
+    const upload = screen.uploads[answered]
+    if (upload) {
+      answered++
+      if (screen.now < refusedUntil) upload.fail('error')
+      else {
+        upload.respond(200, { photo: photo(1) })
+        await settled()
+        assert.equal(toastWords(screen), 'Photo added.')
+        return
+      }
       await settled()
-      assert.equal(toastWords(screen), 'Photo added.')
-      return
+      assert.match(sendingStrip(screen).textContent, /^Trying again soon/)
     }
-    await settled()
-    if (screen.now < refusedUntil) assert.match(sendingStrip(screen).textContent, /^Trying again soon/)
-    await screen.pass(30_000)
+    await screen.pass(1_000)
     await settled()
   }
   assert.fail('it gave up')
