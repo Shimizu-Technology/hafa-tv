@@ -184,19 +184,31 @@ test('TV panel runs in ES5 sandbox and renders ready, all 24 play visuals, and 8
   assert.match(root.textContent, /Salty/)
   assert.match(root.textContent, /Computer/)
 
-  // Play visual for all 24 challenges
+  // Play visual for all 24 challenges + live done badges & normal-time clock
   const rand = mulberry32(13)
   let stage = 2
   for (const ch of CHALLENGES) {
     const built = ch.build(rand)
     registered.panel.update({
-      stageNumber: stage++, phase: 'play', round: 1, total: 10, double: stage === 5,
-      durationMs: 5000, timeLeftMs: 5000, challenge: built.tv, done: ['p1'],
+      stageNumber: stage, phase: 'play', round: 1, total: 10, double: stage === 5,
+      showLimitMs: 5000, timeLeftMs: 8500, challenge: built.tv, done: [],
       rivals: [{ name: 'Salty', colorSlot: 1 }], players: PLAYERS.slice(0, 2),
     })
     assert.equal(root.one('quick-tv-shout').textContent, ch.shout)
+    assert.equal(root.one('quick-tv-clock').textContent, '5', 'shows normal 5 s clock even when Little player has 8 s')
+    assert.ok(root.one('quick-tv-visual').className.includes(`vis-${ch.id}`))
     assert.ok(root.one('mock-strip'))
+    // When a player finishes during play, the live done row shows them and pops a sound!
+    registered.panel.update({
+      stageNumber: stage, phase: 'play', round: 1, total: 10, double: stage === 5,
+      showLimitMs: 5000, timeLeftMs: 7000, challenge: built.tv, done: ['p1'],
+      rivals: [{ name: 'Salty', colorSlot: 1 }], players: PLAYERS.slice(0, 2),
+    })
+    assert.match(root.one('quick-tv-done-row').textContent, /1 \/ 2 done/)
+    assert.equal(root.all('quick-tv-done-chip').length, 1)
+    stage += 1
   }
+  assert.ok(sounds.includes('pop'))
 
   // Reveal with mix of people and computer players
   registered.panel.update({

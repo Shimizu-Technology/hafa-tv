@@ -145,9 +145,16 @@ test('scoreResult gives 5 done + up to 5 speed + 2 for run of three, doubled on 
   assert.deepEqual(littleLate, { pts: 7, base: 5, speed: 0, streakBonus: 2 })
 })
 
-test('little player gets 8 seconds and simpler variant from the same challenge', async () => {
+test('little player gets 8 seconds and simpler variant while TV shows normal time', async () => {
   const t = await table({ players: 2, little: [2], options: { challenges: 'seven' }, seed: 2 })
-  t.startRound()
+  // Ready view gives preload art keys for the first jobs and advances as soon as both phones signal ready.
+  assert.ok(Array.isArray(t.tv().preload) && t.tv().preload.length > 0)
+  assert.deepEqual(t.phone(1).preload, t.tv().preload)
+  assert.ok(t.act(1, 'ready', {}).ok)
+  assert.equal(t.tv().phase, 'ready', 'waits until all connected phones finish loading')
+  assert.ok(t.act(2, 'ready', {}).ok)
+  assert.equal(t.tv().phase, 'play', 'starts immediately once all phones are ready')
+
   for (let i = 0; i < 7; i++) {
     const p1 = t.phone(1)
     const p2 = t.phone(2)
@@ -157,9 +164,12 @@ test('little player gets 8 seconds and simpler variant from the same challenge',
     if (!ch.dontTouch) {
       assert.equal(p2.limitMs, 8000)
       assert.ok(p1.limitMs <= 5400)
+      // TV shows normal time (5 s), never 8 s, when a regular player is in the room!
+      assert.equal(t.tv().showLimitMs, p1.limitMs)
       // Player 1 finishes fast, little player takes 6.5s and still succeeds!
       t.wait(1500)
       assert.ok(t.act(1, 'done', { ms: 1400 }).ok)
+      assert.deepEqual(t.tv().done, ['p1'])
       t.wait(5000)
       assert.ok(t.act(2, 'done', { ms: 6400 }).ok)
     } else {

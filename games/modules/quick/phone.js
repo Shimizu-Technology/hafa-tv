@@ -8,31 +8,83 @@ let root, ctx, drawnStage, drawnPhase
 let cleanups = []
 let waitingRowRef = null
 let activeDoneFn = null
-let preloaded = false
 
-// Preload shared island art SVGs once on mount so challenges render at 0 ms even on a 300 ms link.
-const PRELOAD_ART = [
-  'crab', 'turtle', 'fish', 'starfish', 'octopus', 'jellyfish', 'shark', 'boat',
-  'coconut', 'mango', 'pineapple', 'banana', 'watermelon', 'grapes', 'lemon',
-  'cat', 'dog', 'frog', 'duck', 'bunny', 'monkey', 'penguin', 'pig',
-  'bee', 'spider', 'ladybug', 'cake', 'ice-cream', 'balloons', 'surfing',
-  'sun-hat', 'sunglasses', 'umbrella', 'star', 'flower', 'drums', 'guitar',
-  'trumpet', 'piano', 'egg', 'pinata', 'presents', 'house', 'tree', 'kite',
-  'airplane', 'sun', 'rainbow', 'bicycle', 'shoe',
-]
+// Persistent in-memory image cache so preloaded SVGs stay decoded across stages.
+const artCache = new Map() // key -> { img, done, ok, promise }
 
-function preloadArt() {
-  if (preloaded || typeof Image === 'undefined' || !ctx) return
-  preloaded = true
-  for (const key of PRELOAD_ART) {
-    try {
-      const sample = ctx.art(key, '')
-      if (sample && sample.src) {
-        const img = new Image()
-        img.src = sample.src
-      }
-    } catch {}
+const prettyName = key => String(key || '').replace(/\.svg$/, '').replace(/-/g, ' ')
+
+function artSrc(key) {
+  try {
+    const probe = ctx && ctx.art ? ctx.art(key, '') : null
+    return probe && probe.src ? probe.src : ''
+  } catch {
+    return ''
   }
+}
+
+function loadArtKey(key) {
+  if (!key) return Promise.resolve(false)
+  const hit = artCache.get(key)
+  if (hit) return hit.promise
+  const src = artSrc(key)
+  if (!src || typeof Image === 'undefined') {
+    const entry = { img: null, done: true, ok: true, promise: Promise.resolve(true) }
+    artCache.set(key, entry)
+    return entry.promise
+  }
+  const img = new Image()
+  let resolveDone
+  const promise = new Promise(resolve => { resolveDone = resolve })
+  const entry = { img, done: false, ok: false, promise }
+  artCache.set(key, entry)
+  const finish = ok => {
+    if (entry.done) return
+    entry.done = true
+    entry.ok = ok
+    resolveDone(ok)
+  }
+  img.onload = () => {
+    if (typeof img.decode === 'function') img.decode().then(() => finish(true), () => finish(true))
+    else finish(true)
+  }
+  img.onerror = () => finish(false)
+  img.src = src
+  if (img.complete && img.naturalWidth > 0) finish(true)
+  return promise
+}
+
+// Priority preload only the exact pictures the upcoming jobs need (never flood with 50 unrelated SVGs).
+function preloadKeys(keys) {
+  if (!Array.isArray(keys) || keys.length === 0) return Promise.resolve()
+  return Promise.all(keys.map(loadArtKey))
+}
+
+// Render an art picture with a clear stand-in if the image is still loading or fails.
+function makeArt(key, alt = '', extraClass = '', standIn = '') {
+  const box = ctx.el('span', `quick-art-box${extraClass ? ` ${extraClass}` : ''}`)
+  const fallback = ctx.el('span', 'quick-art-fallback', standIn || prettyName(key))
+  fallback.setAttribute('aria-hidden', 'true')
+  const img = ctx.art(key, alt)
+  img.className = 'quick-art-img'
+  const cached = artCache.get(key)
+  const readyNow = Boolean((cached && cached.ok) || (img.complete && img.naturalWidth > 0) || typeof Image === 'undefined')
+  if (readyNow) {
+    box.classList.add('is-loaded')
+  } else {
+    box.classList.add('is-loading')
+    img.addEventListener('load', () => {
+      box.classList.remove('is-loading', 'is-broken')
+      box.classList.add('is-loaded')
+    })
+    img.addEventListener('error', () => {
+      box.classList.remove('is-loading')
+      box.classList.add('is-broken')
+    })
+    void loadArtKey(key)
+  }
+  add(box, fallback, img)
+  return box
 }
 
 const add = (parent, ...kids) => { parent.append(...kids.filter(Boolean)); return parent }
@@ -118,20 +170,34 @@ function makeWaitingRow() {
   }
 }
 
-// ---- Ready phase (2.2s intro)
+// ---- Ready phase (waits for the first jobs' pictures to finish loading, up to READY_MS)
 
 function drawReady(view) {
+  const sendReady = ctx.act('ready')
   const card = ctx.el('div', 'quick-ready')
-  const icon = ctx.art('icon.svg', 'Quick Hands')
-  icon.className = 'quick-ready-icon'
+  const icon = makeArt('icon.svg', 'Quick Hands', 'quick-ready-icon', '⏱')
+  const status = ctx.el('p', 'quick-ready-status', Array.isArray(view.preload) && view.preload.length > 0 ? 'Loading pictures…' : 'Ready!')
+  status.setAttribute('role', 'status')
   add(card,
     icon,
     ctx.el('h1', 'quick-ready-title', 'Get ready!'),
     ctx.el('p', 'quick-ready-sub', `${view.total} quick jobs · hands on your phone`),
+    status,
     view.little ? ctx.el('p', 'quick-ready-badge', 'Extra time & simpler jobs on') : null,
     view.rivals > 0 ? ctx.el('p', 'quick-ready-badge', `Playing with ${view.rivals} computer players`) : null,
   )
   root.replaceChildren(card)
+
+  let cancelled = false
+  cleanups.push(() => { cancelled = true })
+  const minBeat = new Promise(resolve => trackTimer(setTimeout(resolve, 900)))
+  const cap = new Promise(resolve => trackTimer(setTimeout(resolve, 3600)))
+  const loaded = Promise.race([preloadKeys(view.preload || []), cap])
+  void Promise.all([loaded, minBeat]).then(() => {
+    if (cancelled) return
+    status.textContent = 'Ready!'
+    void sendReady({})
+  })
 }
 
 // ---- Play phase (one of 24 challenges)
@@ -280,7 +346,7 @@ const BUILDERS = {
         else wrongShake(btn)
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(ctx.art(artKey, artKey))
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
       grid.appendChild(btn)
     }
     board.appendChild(grid)
@@ -290,11 +356,10 @@ const BUILDERS = {
   'swipe-fly'(board, ch, finish) {
     let left = ch.swats
     const arena = ctx.el('div', 'quick-arena quick-swat-arena')
-    const food = ctx.art(ch.food, ch.food)
-    food.className = 'quick-swat-food'
+    const food = makeArt(ch.food, ch.food, 'quick-swat-food')
     const bugBtn = makeBtn('quick-swat-bug', `Swat ${ch.bug}`, () => swat(60, -20))
     bugBtn.setAttribute('data-quick-right', '1')
-    bugBtn.appendChild(ctx.art(ch.bug, ch.bug))
+    bugBtn.appendChild(makeArt(ch.bug, ch.bug, 'quick-swat-bug-art'))
     const cue = ctx.el('div', 'quick-swat-cue', '⇄')
     cue.setAttribute('aria-hidden', 'true')
     const countBadge = ctx.el('div', 'quick-count-pill', left > 1 ? `${left} left` : 'Swipe!')
@@ -333,8 +398,7 @@ const BUILDERS = {
     zone.style.bottom = `${ch.lo}%`
     zone.style.height = `${ch.hi - ch.lo}%`
     const liquid = ctx.el('div', `quick-vessel-liquid is-${ch.fill}`)
-    const icon = ctx.art(ch.art, ch.art)
-    icon.className = 'quick-vessel-art'
+    const icon = makeArt(ch.art, ch.art, 'quick-vessel-art')
     const badge = ctx.el('span', 'quick-vessel-mark', '✓')
     zone.appendChild(badge)
     add(meterBox, liquid, zone, icon)
@@ -419,7 +483,7 @@ const BUILDERS = {
       })
       b.style.left = `${x}%`
       b.style.top = `${y}%`
-      const pic = ctx.art(ch.art, '')
+      const pic = makeArt(ch.art, '', 'quick-bubble-art')
       pic.style.animationDelay = `${(i % 3) * 140}ms`
       b.appendChild(pic)
       arena.appendChild(b)
@@ -448,7 +512,7 @@ const BUILDERS = {
         }
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(ctx.art(artKey, artKey))
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
       grid.appendChild(btn)
       return btn
     })
@@ -463,7 +527,7 @@ const BUILDERS = {
     const ring = ctx.el('div', 'quick-wave-ring')
     ring.style.width = `${ch.zone}%`
     const mover = ctx.el('div', 'quick-wave-mover')
-    mover.appendChild(ctx.art(ch.art, ch.art))
+    mover.appendChild(makeArt(ch.art, ch.art, 'quick-wave-art'))
     add(track, ring, mover)
 
     const tapBtn = makeBtn('quick-timing-btn', 'Tap when inside the ring', () => {
@@ -499,7 +563,7 @@ const BUILDERS = {
     const wrap = ctx.el('div', 'quick-hat-wrap')
     const dock = ctx.el('div', 'quick-hat-dock')
     const hatEl = ctx.el('div', 'quick-hat-item')
-    hatEl.appendChild(ctx.art(ch.hat, ch.hat))
+    hatEl.appendChild(makeArt(ch.hat, ch.hat, 'quick-hat-art'))
     dock.appendChild(hatEl)
 
     const row = ctx.el('div', 'quick-animal-row')
@@ -516,7 +580,7 @@ const BUILDERS = {
       if (isRight) btn.setAttribute('data-quick-right', '1')
       const crown = ctx.el('span', 'quick-hat-slot', isRight ? '↓' : '')
       crown.setAttribute('aria-hidden', 'true')
-      add(btn, crown, ctx.art(animal, animal))
+      add(btn, crown, makeArt(animal, animal, 'quick-animal-art'))
       row.appendChild(btn)
       return { btn, isRight }
     })
@@ -565,9 +629,7 @@ const BUILDERS = {
     const wrap = ctx.el('div', 'quick-split')
     const display = ctx.el('div', 'quick-count-box')
     for (let i = 0; i < ch.answer; i++) {
-      const pic = ctx.art(ch.art, ch.art)
-      pic.className = 'quick-count-img'
-      display.appendChild(pic)
+      display.appendChild(makeArt(ch.art, ch.art, 'quick-count-img'))
     }
     const choices = ctx.el('div', 'quick-num-row')
     for (const n of ch.choices) {
@@ -607,9 +669,9 @@ const BUILDERS = {
       btn.disabled = true
       if (isRight) btn.setAttribute('data-quick-right', '1')
       const prize = ctx.el('div', 'quick-cup-prize')
-      if (isRight) prize.appendChild(ctx.art(ch.prize, ch.prize))
+      if (isRight) prize.appendChild(makeArt(ch.prize, ch.prize, 'quick-cup-art'))
       const cover = ctx.el('div', 'quick-cup-cover')
-      cover.appendChild(ctx.art(ch.cover, ch.cover))
+      cover.appendChild(makeArt(ch.cover, ch.cover, 'quick-cup-art'))
       add(btn, prize, cover)
       btn.style.left = `${slotX[cupId]}%`
       arena.appendChild(btn)
@@ -651,7 +713,7 @@ const BUILDERS = {
     const critter = ctx.el('div', 'quick-sea-critter')
     critter.setAttribute('role', 'img')
     critter.setAttribute('aria-label', `Drag ${ch.art} to the sea`)
-    critter.appendChild(ctx.art(ch.art, ch.art))
+    critter.appendChild(makeArt(ch.art, ch.art, 'quick-sea-art'))
 
     const startPct = ch.seaSide === 'right' ? 22 : 78
     critter.style.left = `${startPct}%`
@@ -710,8 +772,7 @@ const BUILDERS = {
       btn.classList.add('is-tripped')
       finish(false, 'Oops! You touched it!')
     })
-    const art = ctx.art(ch.art, ch.art)
-    art.className = 'quick-dont-art'
+    const art = makeArt(ch.art, ch.art, 'quick-dont-art')
     const stopRing = ctx.el('span', 'quick-dont-stop', 'NO!')
     stopRing.setAttribute('aria-hidden', 'true')
     const zzz = ctx.el('span', 'quick-dont-zzz', 'Zzz')
@@ -809,7 +870,7 @@ const BUILDERS = {
         }
       })
       btn.setAttribute('data-quick-rank', String(rank))
-      const pic = ctx.art(ch.art, ch.art)
+      const pic = makeArt(ch.art, ch.art, 'quick-size-art')
       pic.style.transform = `scale(${scales[rank]})`
       btn.appendChild(pic)
       grid.appendChild(btn)
@@ -825,7 +886,7 @@ const BUILDERS = {
     const showcase = ctx.el('div', 'quick-missing-row')
     const slots = ch.items.map((artKey, i) => {
       const box = ctx.el('div', 'quick-missing-slot')
-      box.appendChild(ctx.art(artKey, artKey))
+      box.appendChild(makeArt(artKey, artKey, 'quick-missing-art'))
       showcase.appendChild(box)
       return { box, i }
     })
@@ -841,7 +902,7 @@ const BUILDERS = {
       })
       btn.disabled = true
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(ctx.art(artKey, artKey))
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
       choices.appendChild(btn)
       return btn
     })
@@ -932,7 +993,7 @@ const BUILDERS = {
       }
       if (hits >= ch.taps) finish(true, 'Cracked!')
     })
-    btn.appendChild(ctx.art(ch.art, ch.art))
+    btn.appendChild(makeArt(ch.art, ch.art, 'quick-crack-art'))
     const bar = ctx.el('div', 'quick-mini-bar')
     const barFill = ctx.el('div', 'quick-mini-fill')
     barFill.style.transform = 'scaleX(0)'
@@ -952,8 +1013,7 @@ const BUILDERS = {
       pic.style.transform = `rotate(${angle}deg)`
       if (angle === 0) finish(true, 'Upright!')
     })
-    const pic = ctx.art(ch.art, ch.art)
-    pic.className = 'quick-turn-art'
+    const pic = makeArt(ch.art, ch.art, 'quick-turn-art')
     pic.style.transform = `rotate(${angle}deg)`
     const badge = ctx.el('span', 'quick-turn-badge', '↻')
     add(btn, pic, badge)
@@ -971,7 +1031,7 @@ const BUILDERS = {
         else wrongShake(btn)
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      const pic = ctx.art(ch.art, ch.art)
+      const pic = makeArt(ch.art, ch.art, 'quick-tile-art')
       pic.style.transform = `scale(${(pct / 100).toFixed(2)})`
       btn.appendChild(pic)
       grid.appendChild(btn)
@@ -983,7 +1043,7 @@ const BUILDERS = {
   'two-taps'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-split')
     const cue = ctx.el('div', 'quick-target-cue')
-    add(cue, ctx.art(ch.target, ch.target), ctx.el('span', 'quick-target-x', '×2'))
+    add(cue, makeArt(ch.target, ch.target, 'quick-target-art'), ctx.el('span', 'quick-target-x', '×2'))
     const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
     let found = 0
     ch.items.forEach((artKey, i) => {
@@ -1000,7 +1060,7 @@ const BUILDERS = {
         }
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(ctx.art(artKey, artKey))
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
       grid.appendChild(btn)
     })
     add(wrap, cue, grid)
@@ -1012,8 +1072,7 @@ const BUILDERS = {
     const arena = ctx.el('div', 'quick-arena quick-dir-arena')
     let idx = 0
     const arrow = ctx.el('div', 'quick-dir-arrow', ARROWS[ch.dirs[0]])
-    const art = ctx.art(ch.art, ch.art)
-    art.className = 'quick-dir-art'
+    const art = makeArt(ch.art, ch.art, 'quick-dir-art')
     const progress = ctx.el('div', 'quick-count-pill', ch.dirs.length > 1 ? `1 / ${ch.dirs.length}` : 'Swipe!')
 
     bindSwipe(arena, (dx, dy) => {
@@ -1040,8 +1099,7 @@ const BUILDERS = {
   // 21. Uncover the hidden treasure (swipe across OR tap puffs)
   'clear-sand'(board, ch, finish) {
     const arena = ctx.el('div', 'quick-arena quick-sand-arena')
-    const prize = ctx.art(ch.prize, ch.prize)
-    prize.className = 'quick-sand-prize'
+    const prize = makeArt(ch.prize, ch.prize, 'quick-sand-prize')
     arena.appendChild(prize)
 
     const positions = ch.puffs === 4
@@ -1085,8 +1143,7 @@ const BUILDERS = {
   'match-shadow'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-split')
     const shadowBox = ctx.el('div', 'quick-shadow-box')
-    const shadowImg = ctx.art(ch.choices[ch.answer], 'Mystery shadow')
-    shadowImg.className = 'quick-shadow-img'
+    const shadowImg = makeArt(ch.choices[ch.answer], 'Mystery shadow', 'quick-shadow-img', '?')
     shadowBox.appendChild(shadowImg)
 
     const grid = ctx.el('div', ch.choices.length === 4 ? 'quick-grid cols-2' : 'quick-choice-row')
@@ -1097,7 +1154,7 @@ const BUILDERS = {
         else wrongShake(btn)
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(ctx.art(artKey, artKey))
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
       grid.appendChild(btn)
     })
 
@@ -1112,8 +1169,7 @@ const BUILDERS = {
     const notch = ctx.el('div', 'quick-gauge-notch')
     notch.style.width = `${ch.notch}%`
     const needle = ctx.el('div', 'quick-gauge-needle')
-    const icon = ctx.art(ch.art, ch.art)
-    icon.className = 'quick-gauge-art'
+    const icon = makeArt(ch.art, ch.art, 'quick-gauge-art')
     add(gauge, notch, needle, icon)
 
     const tapBtn = makeBtn('quick-timing-btn', 'Stop in the center notch', () => {
@@ -1148,10 +1204,9 @@ const BUILDERS = {
   'feed-animal'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-split')
     const petBox = ctx.el('div', 'quick-pet-box')
-    const animal = ctx.art(ch.animal, ch.animal)
-    animal.className = 'quick-pet-art'
+    const animal = makeArt(ch.animal, ch.animal, 'quick-pet-art')
     const bubble = ctx.el('div', 'quick-pet-bubble')
-    bubble.appendChild(ctx.art(ch.want, `Wants ${ch.want}`))
+    bubble.appendChild(makeArt(ch.want, `Wants ${ch.want}`, 'quick-pet-want-art'))
     add(petBox, animal, bubble)
 
     const row = ctx.el('div', 'quick-choice-row')
@@ -1162,7 +1217,7 @@ const BUILDERS = {
         else wrongShake(btn)
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(ctx.art(artKey, artKey))
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
       row.appendChild(btn)
     })
 
@@ -1174,6 +1229,7 @@ const BUILDERS = {
 // ---- Reveal phase (2.4s between challenges)
 
 function drawReveal(view) {
+  if (Array.isArray(view.preload)) void preloadKeys(view.preload)
   const mine = view.mine || { ok: false, ms: null, pts: 0, speed: 0, streakBonus: 0, streak: 0 }
   const card = ctx.el('div', mine.ok ? 'quick-reveal is-good' : 'quick-reveal is-miss')
   const badge = ctx.el('div', 'quick-reveal-badge', mine.ok ? `+${mine.pts}` : '0')
@@ -1212,7 +1268,6 @@ export default {
     ctx = tools
     drawnStage = null
     drawnPhase = null
-    preloadArt()
   },
 
   update(view) {

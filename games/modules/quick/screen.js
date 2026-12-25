@@ -1,7 +1,9 @@
 /* Quick Hands on the TV (old-browser-safe ES5: var, function, no arrow functions or template strings).
  *
- * Calls each challenge big with a moving picture and 1-2 words, ticks off finishers on the strip,
- * and shows a crisp 2-second speed board after every job (with a small "Computer" tag on rivals). */
+ * - Preloads upcoming jobs' art in `ready` and `reveal`, with clear stand-ins if a picture isn't ready.
+ * - Shows a looping transform-only moving illustration for every one of the 24 jobs (still under reduced motion).
+ * - Counts down the normal time (e.g. 5 s) cleanly while any Little player's extra time runs on quietly.
+ * - Shows live "done" badges next to the picture AND ticks on the strip as players finish. */
 (function () {
   'use strict'
 
@@ -13,9 +15,13 @@
   var ctx
   var drawn
   var strip
+  var doneBox
+  var prevDoneCount
   var ticker
   var clockEl
+  var meterFill
   var lastBeep
+  var artCache = {}
 
   function findPlayer(view, id) {
     for (var i = 0; i < view.players.length; i++) {
@@ -26,6 +32,54 @@
 
   function fmtSec(ms) {
     return ms === null || ms === undefined ? '—' : (ms / 1000).toFixed(1) + ' s'
+  }
+
+  function prettyName(key) {
+    return String(key || '').replace(/\.svg$/, '').replace(/-/g, ' ')
+  }
+
+  function preloadKeys(keys) {
+    if (!keys || !keys.length || typeof Image === 'undefined') return
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i]
+      if (!key || artCache[key]) continue
+      try {
+        var sample = ctx.art(key, '')
+        if (!sample || !sample.src) continue
+        var img = new Image()
+        artCache[key] = { img: img, ok: false }
+        ;(function (k, im) {
+          im.onload = function () { artCache[k].ok = true }
+          im.src = sample.src
+          if (im.complete && im.naturalWidth > 0) artCache[k].ok = true
+        }(key, img))
+      } catch (_) {}
+    }
+  }
+
+  // TV art element with a clean stand-in badge if the SVG is still arriving or unavailable.
+  function makeArt(key, alt, className, standIn) {
+    var box = ctx.el('span', 'quick-tv-art-box' + (className ? ' ' + className : ''))
+    var fallback = ctx.el('span', 'quick-tv-art-fallback', standIn || prettyName(key))
+    fallback.setAttribute('aria-hidden', 'true')
+    var img = ctx.art(key, alt || '')
+    img.className = 'quick-tv-art-img'
+    var hit = artCache[key]
+    var ready = Boolean((hit && hit.ok) || (img.complete && img.naturalWidth > 0) || typeof Image === 'undefined')
+    if (ready) {
+      box.className += ' is-loaded'
+    } else {
+      box.className += ' is-loading'
+      img.addEventListener('load', function () {
+        box.className = 'quick-tv-art-box' + (className ? ' ' + className : '') + ' is-loaded'
+      })
+      img.addEventListener('error', function () {
+        box.className = 'quick-tv-art-box' + (className ? ' ' + className : '') + ' is-broken'
+      })
+    }
+    box.appendChild(fallback)
+    box.appendChild(img)
+    return box
   }
 
   function swatch(slot) {
@@ -48,82 +102,287 @@
     return row
   }
 
-  // Animated centerpiece picture for the TV callout, tailored to the challenge kind.
+  // Bespoke looping transform-only moving illustration for each of the 24 challenges.
+  // Every animation freezes cleanly to a clear still pose under prefers-reduced-motion.
   function buildVisual(ch) {
-    var stage = ctx.el('div', 'quick-tv-visual vis-' + ch.id)
-    var main = ctx.art(ch.art, ch.shout)
-    main.className = 'quick-tv-art'
+    var id = ch.id
+    var stage = ctx.el('div', 'quick-tv-visual vis-' + id)
 
-    if (ch.id === 'dont-touch') {
-      stage.appendChild(main)
-      stage.appendChild(ctx.el('span', 'quick-tv-stop', 'NO!'))
-      stage.appendChild(ctx.el('span', 'quick-tv-zzz', 'Zzz'))
+    if (id === 'odd-one') {
+      var grid = ctx.el('div', 'quick-tv-mini-grid')
+      for (var i = 0; i < 4; i++) {
+        var cell = ctx.el('div', i === 1 ? 'quick-tv-mini-cell is-odd' : 'quick-tv-mini-cell')
+        cell.appendChild(makeArt(i === 1 ? ch.art : (ch.other || ch.art), '', 'quick-tv-mini-art'))
+        grid.appendChild(cell)
+      }
+      stage.appendChild(grid)
       return stage
     }
-    if (ch.id === 'swipe-direction') {
-      stage.appendChild(main)
-      stage.appendChild(ctx.el('span', 'quick-tv-arrow', ARROWS[ch.dir] || '→'))
+
+    if (id === 'swipe-fly') {
+      stage.appendChild(makeArt(ch.other || 'mango', '', 'quick-tv-art-base'))
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-fly'))
+      stage.appendChild(ctx.el('span', 'quick-tv-arrow is-swoosh', '→'))
       return stage
     }
-    if (ch.id === 'drag-sea') {
-      stage.appendChild(main)
-      stage.appendChild(ctx.el('span', 'quick-tv-arrow', ch.dir === 'left' ? '←' : '→'))
-      stage.appendChild(ctx.el('span', 'quick-tv-sea', '≈≈'))
+
+    if (id === 'fill-coconut') {
+      var cup = ctx.el('div', 'quick-tv-cup')
+      cup.appendChild(ctx.el('div', 'quick-tv-cup-fill'))
+      var band = ctx.el('div', 'quick-tv-cup-band')
+      band.appendChild(ctx.el('span', 'quick-tv-cup-check', '✓'))
+      cup.appendChild(band)
+      cup.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-cup-art'))
+      stage.appendChild(cup)
       return stage
     }
-    if (ch.id === 'pop-bubbles') {
+
+    if (id === 'pop-bubbles') {
       for (var b = 0; b < 3; b++) {
         var orb = ctx.el('div', 'quick-tv-bubble b-' + b)
-        orb.appendChild(ctx.art(ch.art, ''))
+        orb.appendChild(makeArt(ch.art, '', 'quick-tv-bubble-art'))
         stage.appendChild(orb)
       }
       return stage
     }
-    if (ch.id === 'wave-ring' || ch.id === 'stop-meter') {
-      stage.appendChild(ctx.el('div', 'quick-tv-ring'))
-      stage.appendChild(main)
+
+    if (id === 'connect-pair') {
+      var pair = ctx.el('div', 'quick-tv-pair')
+      pair.appendChild(makeArt(ch.art, '', 'quick-tv-pair-a'))
+      pair.appendChild(ctx.el('span', 'quick-tv-pair-link', '—'))
+      pair.appendChild(makeArt(ch.art, '', 'quick-tv-pair-b'))
+      stage.appendChild(pair)
       return stage
     }
-    if (ch.id === 'match-shadow') {
-      main.className = 'quick-tv-art is-shadow'
-      stage.appendChild(main)
+
+    if (id === 'wave-ring') {
+      stage.appendChild(ctx.el('div', 'quick-tv-ring'))
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-glide'))
+      return stage
+    }
+
+    if (id === 'put-hat') {
+      stage.appendChild(makeArt(ch.other || 'cat', '', 'quick-tv-art-base'))
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-drop'))
+      return stage
+    }
+
+    if (id === 'count-tap') {
+      var crow = ctx.el('div', 'quick-tv-count-row')
+      for (var c = 0; c < 3; c++) {
+        crow.appendChild(makeArt(ch.art, '', 'quick-tv-count-art c-' + c))
+      }
+      stage.appendChild(crow)
+      stage.appendChild(ctx.el('span', 'quick-tv-count-nums', '1 · 2 · 3'))
+      return stage
+    }
+
+    if (id === 'follow-shell') {
+      var srow = ctx.el('div', 'quick-tv-shell-row')
+      var s0 = ctx.el('div', 'quick-tv-shell s-0')
+      s0.appendChild(makeArt(ch.art, '', 'quick-tv-shell-art'))
+      var s1 = ctx.el('div', 'quick-tv-shell s-1')
+      s1.appendChild(makeArt(ch.other || 'star', '', 'quick-tv-shell-prize'))
+      s1.appendChild(makeArt(ch.art, '', 'quick-tv-shell-art is-lift'))
+      var s2 = ctx.el('div', 'quick-tv-shell s-2')
+      s2.appendChild(makeArt(ch.art, '', 'quick-tv-shell-art'))
+      srow.appendChild(s0)
+      srow.appendChild(s1)
+      srow.appendChild(s2)
+      stage.appendChild(srow)
+      return stage
+    }
+
+    if (id === 'drag-sea') {
+      var isLeft = ch.dir === 'left'
+      stage.className += isLeft ? ' is-sea-left' : ' is-sea-right'
+      var sea = ctx.el('div', 'quick-tv-sea-band')
+      sea.appendChild(ctx.el('span', 'quick-tv-sea-waves', '≈≈'))
+      stage.appendChild(sea)
+      stage.appendChild(makeArt(ch.art, ch.shout, isLeft ? 'quick-tv-art-sea-left' : 'quick-tv-art-sea-right'))
+      stage.appendChild(ctx.el('span', 'quick-tv-arrow', isLeft ? '←' : '→'))
+      return stage
+    }
+
+    if (id === 'dont-touch') {
+      var btn = ctx.el('div', 'quick-tv-dont-circle')
+      btn.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-dont-art'))
+      stage.appendChild(btn)
+      stage.appendChild(ctx.el('span', 'quick-tv-stop', 'NO!'))
+      stage.appendChild(ctx.el('span', 'quick-tv-zzz', 'Zzz'))
+      return stage
+    }
+
+    if (id === 'trace-path') {
+      var pts = [[22, 72], [38, 28], [64, 72], [78, 28]]
+      for (var p = 0; p < pts.length; p++) {
+        var node = ctx.el('span', 'quick-tv-trace-node n-' + p, String(p + 1))
+        node.style.left = pts[p][0] + '%'
+        node.style.top = pts[p][1] + '%'
+        stage.appendChild(node)
+      }
+      stage.appendChild(ctx.el('span', 'quick-tv-trace-runner'))
+      return stage
+    }
+
+    if (id === 'size-order') {
+      var zrow = ctx.el('div', 'quick-tv-size-row')
+      zrow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-0'))
+      zrow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-1'))
+      zrow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-2'))
+      stage.appendChild(zrow)
+      return stage
+    }
+
+    if (id === 'spot-missing') {
+      var mrow = ctx.el('div', 'quick-tv-miss-row')
+      mrow.appendChild(makeArt(ch.art, '', 'quick-tv-miss-art'))
+      var vanish = ctx.el('div', 'quick-tv-miss-slot')
+      vanish.appendChild(ctx.el('span', 'quick-tv-miss-q', '?'))
+      vanish.appendChild(makeArt(ch.other || 'star', '', 'quick-tv-miss-fade'))
+      mrow.appendChild(vanish)
+      stage.appendChild(mrow)
+      return stage
+    }
+
+    if (id === 'rhythm-copy') {
+      var shapes = ['●', '▲', '■']
+      var prow = ctx.el('div', 'quick-tv-pad-row')
+      for (var d = 0; d < 3; d++) {
+        prow.appendChild(ctx.el('span', 'quick-tv-pad p-' + d, shapes[d]))
+      }
+      stage.appendChild(prow)
+      return stage
+    }
+
+    if (id === 'crack-coconut') {
+      stage.appendChild(ctx.el('div', 'quick-tv-tap-ring'))
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-crack'))
+      return stage
+    }
+
+    if (id === 'turn-upright') {
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-spin'))
+      stage.appendChild(ctx.el('span', 'quick-tv-turn-cue', '↻'))
+      return stage
+    }
+
+    if (id === 'pick-biggest') {
+      var brow = ctx.el('div', 'quick-tv-size-row')
+      brow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-0'))
+      brow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-big'))
+      stage.appendChild(brow)
+      return stage
+    }
+
+    if (id === 'two-taps') {
+      var trow = ctx.el('div', 'quick-tv-pair')
+      trow.appendChild(makeArt(ch.art, '', 'quick-tv-pair-pulse'))
+      trow.appendChild(makeArt(ch.art, '', 'quick-tv-pair-pulse is-late'))
+      stage.appendChild(trow)
+      stage.appendChild(ctx.el('span', 'quick-tv-two-badge', '×2'))
+      return stage
+    }
+
+    if (id === 'swipe-direction') {
+      var dir = ch.dir || 'right'
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-dir dir-' + dir))
+      stage.appendChild(ctx.el('span', 'quick-tv-arrow dir-' + dir, ARROWS[dir] || '→'))
+      return stage
+    }
+
+    if (id === 'clear-sand') {
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-still'))
+      stage.appendChild(ctx.el('span', 'quick-tv-puff-l' + (ch.cover === 'cloud' ? ' is-cloud' : '')))
+      stage.appendChild(ctx.el('span', 'quick-tv-puff-r' + (ch.cover === 'cloud' ? ' is-cloud' : '')))
+      return stage
+    }
+
+    if (id === 'match-shadow') {
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-shadow', '?'))
       stage.appendChild(ctx.el('span', 'quick-tv-q', '?'))
       return stage
     }
-    if (ch.other) {
-      var side = ctx.art(ch.other, '')
-      side.className = 'quick-tv-art-side'
-      stage.appendChild(side)
+
+    if (id === 'stop-meter') {
+      var gauge = ctx.el('div', 'quick-tv-gauge')
+      gauge.appendChild(ctx.el('div', 'quick-tv-gauge-notch'))
+      gauge.appendChild(ctx.el('div', 'quick-tv-gauge-needle'))
+      gauge.appendChild(makeArt(ch.art, '', 'quick-tv-gauge-art'))
+      stage.appendChild(gauge)
+      return stage
     }
-    stage.appendChild(main)
+
+    if (id === 'feed-animal') {
+      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-top'))
+      stage.appendChild(makeArt(ch.other || 'banana', '', 'quick-tv-art-feed'))
+      return stage
+    }
+
+    stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art'))
     return stage
   }
 
-  function startClock(endsAt) {
+  function renderDoneRow(view) {
+    if (!doneBox) return
+    while (doneBox.firstChild) doneBox.removeChild(doneBox.firstChild)
+    var done = view.done || []
+    var total = view.players ? view.players.length : 0
+    if (done.length > prevDoneCount && ctx.sound) ctx.sound('pop')
+    prevDoneCount = done.length
+
+    var label = ctx.el('span', done.length > 0 ? 'quick-tv-done-count is-lit' : 'quick-tv-done-count',
+      done.length === 0 ? 'Go!' : done.length + ' / ' + total + ' done')
+    doneBox.appendChild(label)
+
+    for (var i = 0; i < done.length; i++) {
+      var p = findPlayer(view, done[i])
+      if (!p) continue
+      var chip = ctx.el('span', 'quick-tv-done-chip')
+      chip.appendChild(swatch(p.colorSlot))
+      var av = ctx.art(p.avatar, '')
+      av.className = 'quick-tv-done-av'
+      chip.appendChild(av)
+      chip.appendChild(ctx.el('span', 'quick-tv-done-check', '✓'))
+      doneBox.appendChild(chip)
+    }
+  }
+
+  function startClock(limitMs) {
     clearTimeout(ticker)
     lastBeep = null
+    var startedAt = Date.now()
+    var endsAt = startedAt + limitMs
     function tick() {
-      var left = Math.ceil((endsAt - Date.now()) / 1000)
-      if (left < 0) left = 0
-      if (clockEl) {
-        clockEl.textContent = String(left)
-        clockEl.className = left <= 2 ? 'quick-tv-clock is-urgent' : 'quick-tv-clock'
+      var now = Date.now()
+      var leftMs = endsAt - now
+      if (leftMs < 0) leftMs = 0
+      var leftSec = Math.ceil(leftMs / 1000)
+      if (meterFill) {
+        var share = limitMs > 0 ? leftMs / limitMs : 0
+        meterFill.style.transform = 'scaleX(' + share.toFixed(4) + ')'
+        meterFill.className = leftMs <= 1500 ? 'quick-tv-meter-fill is-urgent' : 'quick-tv-meter-fill'
       }
-      if (left <= 3 && left > 0 && left !== lastBeep) {
-        lastBeep = left
+      if (clockEl) {
+        clockEl.textContent = String(leftSec)
+        clockEl.className = leftSec === 0 ? 'quick-tv-clock is-quiet'
+          : leftSec <= 2 ? 'quick-tv-clock is-urgent'
+          : 'quick-tv-clock'
+      }
+      if (leftSec <= 3 && leftSec > 0 && leftSec !== lastBeep) {
+        lastBeep = leftSec
         if (ctx.sound) ctx.sound('tick')
       }
-      if (left > 0) ticker = setTimeout(tick, 100)
+      if (leftMs > 0) ticker = setTimeout(tick, 50)
     }
     tick()
   }
 
   var draw = {
     ready: function (view) {
+      preloadKeys(view.preload)
       var box = ctx.el('div', 'quick-tv-ready')
-      var icon = ctx.art('icon.svg', 'Quick Hands')
-      icon.className = 'quick-tv-icon'
-      box.appendChild(icon)
+      box.appendChild(makeArt('icon.svg', 'Quick Hands', 'quick-tv-icon', '⏱'))
       box.appendChild(ctx.el('h1', 'quick-tv-title', 'Get ready!'))
       box.appendChild(ctx.el('p', 'quick-tv-sub', view.total + ' quick jobs · Eyes up, thumbs ready!'))
       if (view.rivals && view.rivals.length > 0) box.appendChild(rivalBadges(view.rivals))
@@ -132,6 +391,12 @@
 
     play: function (view) {
       if (ctx.sound) ctx.sound('go')
+      var limitMs = view.showLimitMs || 5000
+      var meter = ctx.el('div', 'quick-tv-meter')
+      meterFill = ctx.el('div', 'quick-tv-meter-fill')
+      meter.appendChild(meterFill)
+      root.appendChild(meter)
+
       if (view.double) {
         root.appendChild(ctx.el('p', 'quick-tv-banner is-gold', 'LAST CHALLENGE · DOUBLE POINTS!'))
       }
@@ -139,19 +404,23 @@
       hero.appendChild(buildVisual(view.challenge))
       var call = ctx.el('div', 'quick-tv-call')
       call.appendChild(ctx.el('h1', 'quick-tv-shout', view.challenge.shout))
-      clockEl = ctx.el('div', 'quick-tv-clock', String(Math.ceil((view.durationMs || 5000) / 1000)))
+      clockEl = ctx.el('div', 'quick-tv-clock', String(Math.ceil(limitMs / 1000)))
       call.appendChild(clockEl)
+      doneBox = ctx.el('div', 'quick-tv-done-row')
+      call.appendChild(doneBox)
       hero.appendChild(call)
       root.appendChild(hero)
       if (view.rivals && view.rivals.length > 0) root.appendChild(rivalBadges(view.rivals))
+      startClock(limitMs)
     },
 
     reveal: function (view) {
+      preloadKeys(view.preload)
       var rows = view.results || []
       var fastest = null
       var anyStreak = false
       for (var i = 0; i < rows.length; i++) {
-        if (rows[i].ok && !fastest) fastest = rows[i]
+        if (rows[i].ok && (!fastest || (rows[i].ms !== null && (fastest.ms === null || rows[i].ms < fastest.ms)))) fastest = rows[i]
         if (rows[i].ok && rows[i].streak > 0 && rows[i].streak % 3 === 0) anyStreak = true
       }
       if (ctx.sound) {
@@ -189,7 +458,7 @@
         card.appendChild(ctx.el('span', 'quick-tv-time', timeText))
         card.appendChild(ctx.el('span', 'quick-tv-pts', row.pts > 0 ? '+' + row.pts : ''))
         if (row.ok && row.streak >= 3) {
-          card.appendChild(ctx.el('span', 'quick-tv-streak', row.streak + '×'))
+          card.appendChild(ctx.el('span', 'quick-tv-streak', '★' + row.streak))
         }
         board.appendChild(card)
       }
@@ -207,14 +476,15 @@
     if (key !== drawn) {
       drawn = key
       strip = null
+      doneBox = null
+      prevDoneCount = 0
       clockEl = null
+      meterFill = null
       clearTimeout(ticker)
       while (root.firstChild) root.removeChild(root.firstChild)
       if (draw[view.phase]) draw[view.phase](view)
-      if (view.phase === 'play' && view.timeLeftMs) {
-        startClock(Date.now() + Math.min(view.timeLeftMs, view.durationMs || view.timeLeftMs))
-      }
     }
+    if (view.phase === 'play') renderDoneRow(view)
     if (view.phase === 'play' || view.phase === 'reveal') {
       var fresh = ctx.strip({ done: view.done || [], points: view.gains || {} })
       if (strip) root.replaceChild(fresh, strip)
@@ -229,7 +499,10 @@
       ctx = tools
       drawn = null
       strip = null
+      doneBox = null
+      prevDoneCount = 0
       clockEl = null
+      meterFill = null
     },
     update: update,
     unmount: function () {

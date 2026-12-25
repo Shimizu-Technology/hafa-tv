@@ -9,7 +9,7 @@
 
 import { allDone, littleOnes, whoPlays } from '../../rounds.mjs'
 import { RIVAL_NAMES, byStrength, computerPlayers, endAgainst, firstStrength, nextStrength } from '../../rivals.mjs'
-import { BY_ID, pickDeck } from './challenges.mjs'
+import { BY_ID, artKeysOf, pickDeck } from './challenges.mjs'
 
 export const HOW_MANY = Object.freeze({ seven: 7, ten: 10, fifteen: 15 })
 
@@ -20,7 +20,9 @@ export const TIME_MODES = Object.freeze({
   relaxed: Object.freeze({ start: 7400, end: 6400, little: 10000, dontTouch: 5600, littleDontTouch: 5000 }),
 })
 
-export const READY_MS = 1600
+// Ready card waits up to 4.5 s while phones preload the first jobs' pictures, and moves on
+// as soon as every connected phone reports its pictures are loaded.
+export const READY_MS = 4500
 export const REVEAL_MS = 2400
 export const FINAL_REVEAL_MS = 2800
 
@@ -36,6 +38,7 @@ const STREAK_BONUS = 2
 const STREAK_STEP = 3
 
 export const actions = {
+  ready: { from: 'any', fields: {} },
   done: { from: 'any', fields: { ms: { min: 0, max: 15_000 } } },
   fail: { from: 'any', fields: { ms: { min: 0, max: 15_000 } } },
 }
@@ -132,11 +135,24 @@ function runRivals(rivals, ch, limitMs, strength, random) {
 
 // ---- Lifecycle
 
+// Unique sorted art keys needed by the next `count` challenges starting at `fromIndex`.
+// Sorted alphabetically so it tells phones which pictures to fetch without revealing job order.
+function upcomingArt(specs, fromIndex, count) {
+  const keys = new Set()
+  const end = Math.min(specs.length, fromIndex + count)
+  for (let i = fromIndex; i < end; i++) {
+    for (const k of artKeysOf(specs[i])) keys.add(k)
+  }
+  return [...keys].sort()
+}
+
 export function start({ seats, options, used, now, random }) {
   const total = HOW_MANY[options.challenges] ?? HOW_MANY.ten
   const timeMode = Object.hasOwn(TIME_MODES, options.time) ? options.time : 'normal'
   const rivalsMode = options.rivals === 'friends' ? 'friends' : 'alone'
   const deck = pickDeck(used ?? [], total, random).map(c => c.id)
+  // Pre-build the deck's specs at start so `ready` and `reveal` can preload the exact upcoming pictures.
+  const specs = deck.map(id => BY_ID[id].build(random))
   const who = whoPlays(seats)
   const hasLittle = seats.some(s => s.little)
   const rivals = syncRivals([], seats, who.length, rivalsMode)
@@ -145,8 +161,11 @@ export function start({ seats, options, used, now, random }) {
     state: {
       phase: 'ready',
       deck,
+      specs,
       total,
       q: -1,
+      who,
+      readyBy: [],
       timeMode,
       rivalsMode,
       strength: firstStrength(hasLittle),
@@ -162,7 +181,7 @@ export function start({ seats, options, used, now, random }) {
   }
 }
 
-function nextChallenge(before, seats, now, random) {
+function nextChallenge(before, seats, now, _random) {
   const q = before.q + 1
   if (q >= before.total) return { state: { ...before, phase: 'over', dueAt: null } }
 
@@ -171,12 +190,16 @@ function nextChallenge(before, seats, now, random) {
   const solo = before.solo && seats.length === 1
   const rivals = syncRivals(before.rivals, seats, who.length, before.rivalsMode)
   const ch = BY_ID[before.deck[q]]
-  const spec = ch.build(random)
+  const spec = before.specs[q]
 
   const normalLimit = limitFor(before.timeMode, q, before.total, { little: false, dontTouch: Boolean(ch.dontTouch) })
   const littleLimit = limitFor(before.timeMode, q, before.total, { little: true, dontTouch: Boolean(ch.dontTouch) })
   const limits = Object.fromEntries(who.map(id => [id, little.includes(id) ? littleLimit : normalLimit]))
   const maxLimit = who.length > 0 ? Math.max(...Object.values(limits)) : normalLimit
+  // Show the normal time on the TV unless every playing seat is a Little player;
+  // when mixed, the Little player's longer time runs on quietly after the TV hits 0.
+  const allLittle = who.length > 0 && little.length === who.length
+  const tvLimit = allLittle ? littleLimit : normalLimit
 
   return {
     window: true,
@@ -193,6 +216,7 @@ function nextChallenge(before, seats, now, random) {
       spec,
       limits,
       normalLimit,
+      tvLimit,
       maxLimit,
       startedAt: now,
       results: {},
@@ -345,6 +369,12 @@ export function advance(state, { seats, now, random }) {
 }
 
 function maybeSettle(state, seats, now, random) {
+  if (state.phase === 'ready') {
+    if (allDone(seats, state.who, id => state.readyBy.includes(id))) {
+      return nextChallenge(state, seats, now, random)
+    }
+    return { state }
+  }
   if (state.phase !== 'play') return { state }
   if (allDone(seats, state.who, id => Object.hasOwn(state.results, id))) {
     return settleRound(state, seats, now, random)
@@ -353,8 +383,15 @@ function maybeSettle(state, seats, now, random) {
 }
 
 export function act(state, { seats, player, action, now, random }) {
-  if (state.phase !== 'play') return { refuse: 'not-now' }
   const { id } = player
+  if (action.type === 'ready') {
+    if (state.phase !== 'ready') return { refuse: 'not-now' }
+    if (!state.who.includes(id)) return { refuse: 'not-you' }
+    if (state.readyBy.includes(id)) return { state, reply: { ok: true } }
+    const readyBy = [...state.readyBy, id]
+    return { ...maybeSettle({ ...state, readyBy }, seats, now, random), reply: { ok: true } }
+  }
+  if (state.phase !== 'play') return { refuse: 'not-now' }
   if (!state.who.includes(id)) return { refuse: 'not-you' }
   if (Object.hasOwn(state.results, id)) return { refuse: 'already' }
 
@@ -417,6 +454,7 @@ export function tv(state, { seats }) {
       pill: 'Get ready!',
       total: state.total,
       durationMs: READY_MS,
+      preload: upcomingArt(state.specs, 0, 5),
       rivals: state.rivals.map(({ name, colorSlot }) => ({ name, colorSlot })),
     }
   }
@@ -429,7 +467,7 @@ export function tv(state, { seats }) {
       round: state.q + 1,
       total: state.total,
       double: isLast(state),
-      durationMs: state.maxLimit,
+      showLimitMs: state.tvLimit ?? state.normalLimit,
       challenge: state.spec.tv,
       done,
       rivals: state.rivals.map(({ name, colorSlot }) => ({ name, colorSlot })),
@@ -453,6 +491,7 @@ export function tv(state, { seats }) {
       total: state.total,
       double: isLast(state),
       nextDouble: isNextLast(state),
+      preload: upcomingArt(state.specs, state.q + 1, 3),
       challenge: state.spec.tv,
       results: rows,
       gains,
@@ -469,6 +508,7 @@ export function phone(state, { seats, player }) {
       pill: 'Get ready!',
       total: state.total,
       durationMs: READY_MS,
+      preload: upcomingArt(state.specs, 0, 5),
       little: Boolean(player.little),
       rivals: state.rivals.length,
     }
@@ -496,7 +536,9 @@ export function phone(state, { seats, player }) {
   }
   if (state.phase === 'reveal') {
     const myRow = state.reveal.rows.find(row => row.id === id) ?? { ok: false, ms: null, pts: 0, base: 0, speed: 0, streakBonus: 0, streak: 0 }
-    const fastest = state.reveal.rows.find(row => row.ok) ?? null
+    const fastest = state.reveal.rows
+      .filter(row => row.ok)
+      .sort((a, b) => (a.ms ?? Infinity) - (b.ms ?? Infinity))[0] ?? null
     return {
       phase: 'reveal',
       pill,
@@ -504,6 +546,7 @@ export function phone(state, { seats, player }) {
       total: state.total,
       double: isLast(state),
       nextDouble: isNextLast(state),
+      preload: upcomingArt(state.specs, state.q + 1, 3),
       challenge: { id: state.spec.tv.id, shout: state.spec.tv.shout, art: state.spec.tv.art },
       mine: {
         ok: myRow.ok,

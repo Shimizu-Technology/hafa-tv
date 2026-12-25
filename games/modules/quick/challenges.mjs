@@ -575,6 +575,32 @@ export const CHALLENGES = Object.freeze([
 
 export const BY_ID = Object.freeze(Object.fromEntries(CHALLENGES.map(c => [c.id, c])))
 
+const NON_ART_KEYS = new Set(['id', 'shout', 'dir', 'dirs', 'fill', 'cover', 'seaSide'])
+const NON_ART_VALUES = new Set(['left', 'right', 'up', 'down', 'milk', 'juice', 'air', 'sand', 'cloud'])
+
+// Unique games/art/ keys used by one built challenge spec (normal, little, and TV).
+// Used to preload the upcoming jobs' pictures before they start without revealing which job comes next.
+export function artKeysOf(spec) {
+  const found = new Set()
+  const walk = value => {
+    if (!value || typeof value !== 'object') return
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string' && !NON_ART_VALUES.has(item) && !BY_ID[item]) found.add(item)
+        else walk(item)
+      }
+      return
+    }
+    for (const [k, v] of Object.entries(value)) {
+      if (NON_ART_KEYS.has(k)) continue
+      if (typeof v === 'string' && !NON_ART_VALUES.has(v) && !BY_ID[v]) found.add(v)
+      else if (typeof v === 'object') walk(v)
+    }
+  }
+  walk(spec)
+  return [...found].sort()
+}
+
 // Pick `total` distinct challenges for a game: never the same challenge twice in one game,
 // and rarely from one game to the next (fresh ones first, then oldest-used from the front of `used`).
 export function pickDeck(used, total, random) {
