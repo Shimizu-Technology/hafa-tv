@@ -608,6 +608,11 @@ export function createConverter({
       })
       if (!photoCheck.ok) return photoCheck
 
+      // The camera's date comes in a small file of its own, so the picture stays free of it. Without one, or
+      // with a converter from before this, the photo just has no date.
+      const note = await readSafeOutput(outputs[0] + '.taken', 16)
+      const taken = note.ok && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(note.data.toString('latin1')) ? note.data.toString('latin1') : null
+
       const thumbCheck = checkJpegOutput(thumbRead.data, {
         maxBytes: maxPhotoBytes,
         maxDimension: maxThumbDimension
@@ -621,7 +626,8 @@ export function createConverter({
         width: photoCheck.width,
         height: photoCheck.height,
         thumbWidth: thumbCheck.width,
-        thumbHeight: thumbCheck.height
+        thumbHeight: thumbCheck.height,
+        ...(taken && { taken })
       }
     } catch {
       return { ok: false, reason: job.cancelled ? 'closed' : 'converter_failed' }
