@@ -179,6 +179,7 @@ export function tvNow({
     pauseCooldownTimer: null,
     question: null,
     tracked: null,
+    ended: null, // How the last action from here ended: { id, outcome, at }, with when it was sent.
     message: null,
     pauseMessage: null,
     messageTimer: null,
@@ -461,6 +462,7 @@ export function tvNow({
         goSentAt: tv.tracked?.goSentAt ?? performance.now(),
         prevLastId: tv.tracked?.prevLastId ?? (tv.state?.last?.id ?? null)
       }
+      tv.ended = { id: result.id, outcome: result.outcome, at: tv.tracked.goSentAt }
       setSelfMessage({
         text,
         tone,
@@ -591,7 +593,7 @@ export function tvNow({
     const askSentAt = performance.now()
     const epoch = ++tv.epoch
     tv.asking = true
-    tv.tracked = null
+    tv.tracked = tv.ended = null
     setSelfMessage({ text: 'Checking the TV…', tone: 'status', claim: { kind: 'progress' }, inProgress: true })
     changed()
     try {
@@ -603,6 +605,7 @@ export function tvNow({
       tv.serverDown = false
       tv.serverAnswerSeq = ++tv.eventSeq
       if ('refused' in reply) {
+        if (reply.refused === 'alreadyOpen') tv.ended = { id: null, outcome: 'alreadyLive', at: askSentAt }
         setSelfMessage({
           text: tvRefusalText(reply.refused, what, tv.state),
           tone: reply.refused === 'alreadyOpen' ? 'status' : 'error', // That's what they wanted.
@@ -639,6 +642,7 @@ export function tvNow({
     }
   }
 
+  // Both say whether it's saved, or nothing when nothing was sent.
   async function requestPause(minutes) {
     if (!active || isPauseButtonsDisabled() || !can(viewer, 'tv')) return
     const sentAt = performance.now()
@@ -690,6 +694,7 @@ export function tvNow({
           ? { kind: 'tv-unavailable' }
           : { kind: 'transient' }
       setPauseMessage(text, claim)
+      return false
     } finally {
       tv.busyPause = false
       if (active) {
@@ -743,6 +748,7 @@ export function tvNow({
           ? { kind: 'tv-unavailable' }
           : { kind: 'transient' }
       setPauseMessage(text, claim)
+      return false
     } finally {
       tv.busyPause = false
       if (active) {
@@ -882,6 +888,7 @@ export function tvNow({
     get heard() { return tv.heard },
     get everHadActions() { return tv.everHadActions },
     get said() { return tv.message },
+    get ended() { return tv.ended }, // What happened. The words above are only to read.
     whyUnknown,
     get pauseSaid() { return tv.pauseMessage?.text ?? '' },
     get asks() { return Boolean(tv.question) },
@@ -1002,9 +1009,14 @@ export function pauseSheet({ node, box, guard, tv, closeModal, toast }) {
     return control
   }
   async function save(change, text) {
-    if (!await change || !content.isConnected) return
-    closeModal(content)
-    guard.resetAll() // It closed by itself. What was behind it may be under a finger.
+    const saved = await change
+    if (saved === undefined) return
+    const isOpen = Boolean(content.parentElement?.open) // Somebody may have closed it meanwhile. Then it's said above the tabs.
+    if (!saved) return isOpen || !tv.pauseSaid ? undefined : void toast({ text: tv.pauseSaid, tone: 'bad' })
+    if (isOpen) {
+      closeModal(content)
+      guard.resetAll() // It closed by itself. What was behind it may be under a finger.
+    }
     toast({ text, tone: 'good' })
   }
   const choices = PAUSE_OPTIONS.map(([minutes, label]) => guarded(label, 'tv-pause:' + minutes,

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, readdirSync } from 'node:fs'
+import { chmodSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { fakeGames, largestState, player } from './games.fixture.mjs'
+import { ask as askServer, configuration, hafaTv, makeFolders, oldLibrary, person, tvService } from './photo-library.fixture.mjs'
 import { photoChanges as photoChangesAlone } from './public/photo-changes.js'
 import { accessLine, can, withRight } from './public/rights.js'
+import { startControl } from './server.mjs'
 
 // All the page's files as one script, the way the browser puts them together.
 const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import.meta.url), 'utf8')
@@ -2697,7 +2701,7 @@ test('TV drafts survive reload and initial load errors offer Try again', async (
   assert.equal(reloaded.screen.dialog.querySelector('textarea').value, 'Draft across reload')
   assert.equal(reloaded.screen.button('4 hours').attributes.get('aria-pressed'), 'true')
   await reloaded.open('speed')
-  assert.equal(reloaded.screen.dialog.querySelector('input').value, '30')
+  assert.equal(reloaded.screen.dialog.querySelector('input').value, '8', 'a speed that wasn’t saved isn’t the one that’s set')
 })
 
 test('TV Clear preserves an unrelated text draft and an owner downgraded to member loses speed controls', async () => {
@@ -2753,6 +2757,78 @@ test('TV posts the chosen expiry and shows when the message leaves', async () =>
   assert.equal(line(f, 'tv-live-until').textContent, 'Leaves at 6:00 PM')
 })
 
+function slideTo(f, seconds) {
+  const range = f.screen.dialog.querySelector('input')
+  range.value = String(seconds)
+  range.fire('input')
+}
+
+test('a second speed tapped while the first is being saved is saved right after it, and what’s shown is what’s set', async () => {
+  const waiting = []
+  const f = tvPage({}, { onPost: (path, data, state) => new Promise(resolve => waiting.push(reply => {
+    if (!reply) f.setState({ seconds: data.seconds, secondsVersion: state.secondsVersion + 1 })
+    resolve(reply ?? f.getState())
+  })) })
+  const answer = async reply => { waiting.shift()(reply); await settle() }
+  const sent = () => f.screen.calls.filter(call => call.path === '/api/settings/speed').map(call => call.data.seconds)
+  const shown = () => f.screen.dialog.querySelector('input').value
+  const note = () => line(f, 'tv-speed-note').textContent
+  await setImmediate()
+  f.screen.advance(600)
+  await f.open('speed')
+  f.screen.button('30s').fire('click')
+  f.screen.advance(600)
+  f.screen.button('60s').fire('click')
+  await settle()
+  assert.deepEqual([sent(), shown()], [[30], '60'])
+  assert.match(note(), / Saving…$/)
+  await answer()
+  assert.deepEqual([sent(), shown(), f.screen.dialog.open], [[30, 60], '60', true])
+  assert.match(note(), / Saving…$/)
+  assert.equal(toastWords(f.screen), '', 'not a word about the one that’s over')
+  await answer()
+  assert.deepEqual([f.getState().seconds, f.screen.dialog.open, toastWords(f.screen)], [60, false, 'Slideshow speed saved.'])
+
+  // The one that’s being saved, tapped twice, is saved once.
+  f.screen.advance(600)
+  await f.open('speed')
+  for (let i = 0; i < 2; i++) {
+    f.screen.button('15s').fire('click')
+    f.screen.advance(600)
+  }
+  await answer()
+  assert.deepEqual([sent(), f.screen.dialog.open, waiting.length], [[30, 60, 15], false, 0])
+
+  // When it can’t be saved the sheet says so. The next time it opens with the speed that’s set.
+  await f.open('speed')
+  f.screen.button('30s').fire('click')
+  f.screen.advance(600)
+  f.screen.button('60s').fire('click')
+  await answer({ status: 503, error: 'try-again' })
+  assert.deepEqual([sent().length, shown(), waiting.length], [4, '60', 0], 'nothing goes on by itself after that')
+  assert.match(note(), / Not saved yet\.$/)
+  f.screen.dialog.fire('cancel')
+  f.screen.advance(600)
+  await f.open('speed')
+  assert.equal(shown(), '15')
+  assert.doesNotMatch(note(), /Not saved|Saving/)
+})
+
+test('a theme or a speed that somebody else chose at the same time is chosen, so its sheet closes', async () => {
+  for (const [name, choice, theirs] of [['theme', 'tv-theme:none', { theme: 'none', themeVersion: 2 }], ['speed', 'tv-speed:30', { seconds: 30, secondsVersion: 2 }]]) {
+    const f = tvPage({ theme: 'auto', themeVersion: 1 }, { onPost() {
+      f.setState(theirs)
+      return { status: 409, error: 'settings-changed', current: f.getState() }
+    } })
+    await setImmediate()
+    await f.open(name)
+    f.screen.buttonByKey(choice).fire('click')
+    await settle()
+    assert.equal(f.screen.dialog.open, false, name)
+    assert.match(toastWords(f.screen), /saved\.$/)
+  }
+})
+
 test('TV keeps what is typed or chosen while a save is still sending', async () => {
   const waiting = []
   const f = tvPage({}, {
@@ -2784,7 +2860,8 @@ test('TV keeps what is typed or chosen while a save is still sending', async () 
   f.screen.advance(600)
   await f.open('message')
   await f.open('speed')
-  f.screen.button('8s').fire('click') // the speed it had before this save
+  slideTo(f, 8) // the speed it had before this save
+  assert.match(line(f, 'tv-speed-note').textContent, /Not saved yet\.$/)
   waiting.shift()()
   await setImmediate()
   assert.equal(f.getState().seconds, 30)
@@ -3053,7 +3130,7 @@ test('a late theme reply never takes away a speed chosen since, whichever reply 
     await f.open('speed')
     tap('30s')
     tap('Save speed')
-    tap('8s')
+    slideTo(f, 8)
     f.setState({ seconds: 30, secondsVersion: 2 })
     const replies = [() => theme.resolve(themeReply), () => speed.resolve(f.getState())]
     for (const reply of themeFirst ? replies : replies.reverse()) {
@@ -14338,7 +14415,7 @@ function remotePage({ keys = allKeys, answer = () => ({ key: 'sent' }), ...optio
     }
   }
 }
-const readingOf = (on, app = null) => ({ on, app, age: 100 })
+const readingOf = (on, app = null, age = 100) => ({ on, app, age })
 
 test('the remote shows only the keys this TV has, only to whoever may control the TV', async () => {
   const some = remotePage({ keys: ['powerOff', 'volumeUp', 'volumeDown'] })
@@ -15740,7 +15817,7 @@ test('Home says so when no photos play, and when Hafa TV doesn’t answer', asyn
 // Photos, or an album, with a server and a TV behind it. `f.live` is what /api/tv/showing says, `f.tv` what the TV is doing.
 function showPage({ role = owner, photos = [1, 2, 3].map(number => ({ ...photo(number), state: 'shown' })), refused, on, env, path = '/photos', albums, choice } = {}) {
   const f = {
-    live: null, refused, sent: [], down: false,
+    live: null, refused, sent: [], down: false, report: 0,
     tv: { reading: readingOf('hafaTV'), live: true, busy: false, actions: ['return', 'YouTube', 'Netflix'], keys: ['powerOff'], pause: null, last: null }
   }
   const frame = framePage(path, {
@@ -15761,6 +15838,10 @@ function showPage({ role = owner, photos = [1, 2, 3].map(number => ({ ...photo(n
       }
       if (address === '/api/tv') return { available: true, stateAge: 0, state: structuredClone(f.tv) }
       if (address === '/api/tv/key') return { key: 'sent' }
+      if (address === '/api/now') {
+        if (f.down) throw Error('offline')
+        return { ...nowOnTv({ age: f.report }), showing: f.tv.reading.on === 'hafaTV' && f.tv.live, tv: { available: true, stateAge: 0, state: structuredClone(f.tv) } }
+      }
     }
   })
   const { p } = frame
@@ -16124,7 +16205,7 @@ function otherOnTv(extra = {}) {
     return { result }
   }, ...extra })
   f.tv = { ...f.tv, reading: readingOf('app', 'Netflix'), live: false }
-  f.done = () => { f.tv = { ...f.tv, busy: false, live: true, reading: readingOf('hafaTV'), last: { ...result, outcome: 'opened', age: 10 } } }
+  f.done = (more = {}) => { f.tv = { ...f.tv, busy: false, live: true, reading: readingOf('hafaTV'), last: { ...result, outcome: 'opened', age: 10, ...more } } }
   return f
 }
 
@@ -16156,31 +16237,244 @@ test('with something else on, one question switches the TV and shows this photo'
   assert.equal(f.asked('/api/tv/return'), 1, 'and there was one question')
 })
 
-test('after the switch it asks again while the photos get ready, and gives up in words, without a second question', async () => {
-  for (const ready of [true, false]) {
+test('after the switch it waits until the photos play and sends the photo once, or gives up in words', async () => {
+  for (const [ready, words] of [
+    [f => { f.report = 0 }], [() => {}, /^Hafa TV isn't showing photos right now\. The photo wasn’t sent\.$/],
+    [f => { f.down = true }, /^No answer from Hafa TV\. The photo wasn’t sent\.$/]
+  ]) {
     const f = otherOnTv()
     const { p } = f
     await f.open()
     await f.tap(f.button())
     await f.tap(p.button('Switch', p.dialog))
     f.done()
-    f.refused = 'notShowing'
-    await f.pass(4000)
-    assert.equal(f.says(), 'Sending to the TV…')
-    assert.ok(f.sent.length > 2)
-    if (ready) f.refused = null
+    f.report = null
+    f.refused = null
+    await f.pass(6000)
+    assert.deepEqual([f.says(), f.sent.length], ['Sending to the TV…', 1])
+    ready(f)
     let said = ''
     for (let second = 0; second < 25; second++) {
       await f.pass(1000)
       said ||= toastWords(p)
     }
-    assert.equal(p.dialog.open, false)
-    assert.equal(f.asked('/api/tv/return'), 1)
-    if (!ready) assert.deepEqual([f.says(), /The photo wasn’t sent\./.test(said)], ['Show on TV', true])
-    const sent = f.sent.length
-    await f.pass(5000)
-    assert.equal(f.sent.length, sent, 'and that’s the end of it')
+    assert.deepEqual([p.dialog.open, f.asked('/api/tv/return')], [false, 1])
+    assert.equal(f.sent.length, words ? 1 : 2)
+    if (words) assert.match(said, words)
+    if (words) assert.equal(f.says(), 'Show on TV')
+    const asked = p.calls.length
+    if (words) await f.pass(2000)
+    if (words) assert.ok(p.calls.slice(asked).every(call => call.path === '/api/photos'), 'and that’s the end of it')
   }
+})
+
+test('a report from before the switch says nothing about now, nor does an app that was still there a moment ago', async () => {
+  const f = otherOnTv()
+  await f.open()
+  await f.tap(f.button())
+  await f.tap(f.p.button('Switch', f.p.dialog))
+  f.done()
+  f.refused = null
+  f.report = 14_000
+  await f.pass(1000)
+  f.tv = { ...f.tv, reading: readingOf('app', 'Netflix', 4000), live: false }
+  await f.pass(1000)
+  assert.deepEqual([f.says(), f.sent.length, toastWords(f.p)], ['Sending to the TV…', 1, ''])
+  f.done()
+  f.report = 100
+  await f.pass(1100)
+  assert.equal(f.sent.length, 2)
+})
+
+test('how the switch went decides, and not the sentence about it', async () => {
+  for (const result of [{ pauseEnded: true }, { outcome: 'alreadyLive' }, { outcome: 'throughHome' }]) {
+    const f = otherOnTv()
+    await f.open()
+    await f.tap(f.button())
+    await f.tap(f.p.button('Switch', f.p.dialog))
+    f.done(result)
+    f.refused = null
+    await f.pass(2200)
+    assert.deepEqual([f.sent.length, f.says()], [2, 'Sending to the TV…'])
+  }
+  // Somebody else had the photos back before the question came.
+  const g = otherOnTv({ on(address, data, f) {
+    if (address !== '/api/tv/return') return
+    f.tv = { ...f.tv, live: true, reading: readingOf('hafaTV') }
+    f.refused = null
+    return { refused: 'alreadyOpen' }
+  } })
+  await g.open()
+  await g.tap(g.button())
+  await g.pass(1100)
+  assert.deepEqual([Boolean(g.p.dialog.open), g.sent.length], [false, 2])
+
+  const f = otherOnTv()
+  await f.open()
+  await f.tap(f.button())
+  await f.tap(f.p.button('Switch', f.p.dialog))
+  f.done({ outcome: 'unconfirmed' })
+  f.refused = null
+  await f.pass(3000)
+  assert.deepEqual([f.sent.length, f.says(), toastWords(f.p)], [1, 'Show on TV', 'Sent to the TV, not confirmed. Look at the TV before trying again.'])
+})
+
+test('a phone that was locked meanwhile sends nothing later on', async () => {
+  const f = otherOnTv()
+  let clock = 1_000_000
+  f.p.world.Date = class extends Date { static now() { return clock } }
+  await f.open()
+  await f.tap(f.button())
+  await f.tap(f.p.button('Switch', f.p.dialog))
+  f.done()
+  f.report = null
+  await f.pass(1100)
+  f.p.document.visibilityState = 'hidden'
+  f.p.event('visibilitychange')
+  const asked = f.p.calls.length
+  await f.pass(3000)
+  assert.equal(f.p.calls.length, asked)
+  clock += 600_000
+  f.report = 0
+  f.refused = null
+  f.p.document.visibilityState = 'visible'
+  f.p.event('visibilitychange')
+  await f.pass(3000)
+  assert.deepEqual([f.sent.length, f.says(), toastWords(f.p)], [1, 'Show on TV', 'That took too long. The photo wasn’t sent.'])
+})
+
+// The page of Ana's phone with the real server behind it, limits and all, and a made-up TV. One clock for both.
+async function realShow(t) {
+  const folders = makeFolders()
+  const [ana, ben] = [person('Ana'), person('Ben')]
+  const photos = oldLibrary(folders, { count: 4, stateOf: () => 'shown', people: [ana, ben] })
+  const tv = await tvService(t, folders.statusDir)
+  Object.assign(tv.reading, { on: 'app', app: 'Netflix', live: false })
+  const began = Date.now()
+  let p = null
+  const clock = () => p?.now ?? 0
+  const control = await startControl(configuration(folders), { now: () => began + clock(), ran: clock })
+  t.after(async () => {
+    await control.close()
+    rmSync(folders.root, { recursive: true, force: true })
+  })
+  let busy = 0
+  p = page('/photos', async (path, data, number) => {
+    busy++
+    try {
+      const reply = await askServer(control, ana, path, data, number && { 'Hafa-Change': number })
+      return { ...reply.data, status: reply.status }
+    } finally { busy-- }
+  })
+  const f = {
+    p, tv, photos, ana, ben, playing: false,
+    ask: (who, path, data) => askServer(control, who, path, data),
+    async quiet() { for (let calm = 0; calm < 8; calm = busy ? 0 : calm + 1) await setImmediate() },
+    // The TV tells every second which photo it shows, as long as its photos play.
+    report() {
+      if (!f.playing) return
+      const { setId, photos: playing, show } = parseManifest(readFileSync(join(folders.publishedDir, 'manifest.json')))
+      const path = join(folders.statusDir, 'now.json')
+      writeFileSync(path, serializeNowStatus({ setId, photos: [show?.photo ?? playing[0]], updatedAt: began + clock() }), { mode: 0o640 })
+      chmodSync(path, 0o640)
+    },
+    async pass(seconds) {
+      for (let step = 0; step < seconds * 4; step++) {
+        if (step % 4 === 0) f.report()
+        await p.pass(250)
+        await f.quiet()
+      }
+    },
+    async tap(control) { p.advance(1000); control.fire('click'); await f.quiet() },
+    button: (item = photos[0]) => p.buttonByKey('show-now:' + item.id),
+    count: path => p.calls.filter(call => call.path === path).length,
+    showing: async () => (await f.ask(ben, '/api/tv/showing')).data.show,
+    async start() {
+      await f.quiet()
+      openPhoto(p, photos[0])
+      await f.quiet()
+      await f.tap(f.button())
+    },
+    async switch() {
+      await f.pass(1)
+      await f.tap(p.button('Switch', p.dialog))
+      await f.pass(1)
+      tv.arrive()
+      await f.pass(2)
+    }
+  }
+  return f
+}
+
+test('with the real server: photos that take a while to play cost no TV actions, and then the photo is on', async t => {
+  const f = await realShow(t)
+  await f.start()
+  await f.switch()
+  await f.pass(11)
+  assert.equal(f.button().textContent, 'Sending to the TV…')
+  assert.equal(f.count('/api/tv/show'), 1)
+  const pause = await f.ask(f.ana, '/api/tv/show', { photo: f.photos[1].id })
+  assert.deepEqual([pause.status, pause.data], [200, { refused: 'notShowing' }], 'this phone can still use the TV')
+  f.playing = true
+  await f.pass(5)
+  assert.deepEqual([f.count('/api/tv/show'), f.button().textContent], [2, 'On the TV now'])
+  assert.equal((await f.showing()).photo, f.photos[0].id)
+})
+
+test('with the real server: closing the photo, the next one or another tab ends the wait', async t => {
+  for (const leave of [
+    f => f.p.buttonByKey('viewer-back').fire('click'), f => f.p.buttonByKey('viewer-before').fire('click'), f => f.p.tab('/devices')
+  ]) {
+    const f = await realShow(t)
+    await f.start()
+    await f.switch()
+    leave(f)
+    await f.quiet()
+    f.playing = true
+    await f.pass(4)
+    assert.equal(await f.showing(), null, 'nobody wants that photo any more')
+    assert.equal(f.count('/api/tv/show'), 1)
+    assert.equal(toastWords(f.p), '')
+  }
+})
+
+test('with the real server: what somebody else started or sent since Switch stays on, and the page says what it is', async t => {
+  const other = async (f, path, data) => (await f.ask(f.ben, path, data)).data
+  const open = async (f, app) => other(f, '/api/tv/go', { ticket: (await other(f, '/api/tv/open', { app })).ticket.id })
+  for (const [start, said] of [
+    [async f => { f.playing = true; f.report(); assert.ok((await other(f, '/api/tv/show', { photo: f.photos[2].id })).sent) }, 'Somebody just sent another photo to the TV.'],
+    [f => open(f, 'YouTube'), 'Somebody just opened YouTube on the TV.'],
+    [f => Object.assign(f.tv.reading, { on: 'app', app: 'Netflix', live: false }), 'Netflix is on.'],
+    [f => Object.assign(f.tv.reading, { game: 'on' }), 'A game is on.']
+  ]) {
+    const f = await realShow(t)
+    await f.start()
+    await f.switch()
+    await start(f)
+    await f.pass(2)
+    assert.equal(toastWords(f.p), said + ' The photo wasn’t sent.')
+    Object.assign(f.tv.reading, hafaTv, { game: 'ready' })
+    f.playing = true
+    await f.pass(4)
+    assert.equal(f.count('/api/tv/show'), 1, said)
+    assert.equal(f.button().textContent, 'Show on TV')
+    assert.notEqual((await f.showing())?.photo, f.photos[0].id)
+  }
+})
+
+test('with the real server: closing the photo while the TV is being checked asks nothing over the library', async t => {
+  const f = await realShow(t)
+  await f.quiet()
+  openPhoto(f.p, f.photos[0])
+  await f.quiet()
+  f.p.advance(1000)
+  f.button().fire('click')
+  for (let i = 0; i < 2000 && toastWords(f.p) !== 'Checking the TV…'; i++) await setImmediate()
+  assert.equal(toastWords(f.p), 'Checking the TV…')
+  f.p.buttonByKey('viewer-back').fire('click')
+  await f.pass(3)
+  assert.deepEqual([f.p.dialog.open ?? false, toastWords(f.p), f.count('/api/tv/go')], [false, '', 0])
+  assert.equal(viewerOf(f.p), undefined)
 })
 
 test('Cancel and Back leave the TV alone, and the photo open', async () => {
@@ -16257,6 +16551,27 @@ test('the question goes with the right to the TV, and with the tab', async () =>
   await h.pass(3000)
   assert.equal(toastWords(h.p), '', 'what was sent stays sent, and Photos no longer follows it')
   assert.equal(h.sent.length, 2, 'and the photo doesn’t go to the TV behind somebody’s back')
+})
+
+test('a pause that was or wasn’t saved is said above the tabs once its sheet is closed', async () => {
+  for (const [on, reply, said] of [
+    [false, { pause: { left: 900_000 } }, 'The TV can stay in its own menu for 15 minutes.'], [false, { refused: 'failed' }, 'That didn’t save. Try again.'],
+    [false, { status: 503, error: 'tv-unavailable' }, 'The TV controls aren’t working right now. Photos and messages still work.'],
+    [true, { pause: null }, 'The photos come back by themselves again.'], [true, { status: 429, error: 'slow-down' }, 'Wait a minute and try again.']
+  ]) {
+    const answer = Promise.withResolvers()
+    const f = homePage({ on: address => ['/api/tv/pause', '/api/tv/resume'].includes(address) ? answer.promise : undefined })
+    if (on) f.tv.pause = { left: 900_000 }
+    await f.start()
+    await f.tap(f.key('open-pause'))
+    await f.tap(f.key(on ? 'tv-resume' : 'tv-pause:15'))
+    f.p.dialog.fire('cancel')
+    await settle()
+    assert.deepEqual([f.p.dialog.open, toastWords(f.p)], [false, ''])
+    answer.resolve(reply)
+    await settle()
+    assert.equal(toastWords(f.p), said)
+  }
 })
 
 test('Back to photos is offered only where it works', async () => {

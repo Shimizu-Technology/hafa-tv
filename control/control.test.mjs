@@ -389,6 +389,22 @@ test('an old or unknown address opens a page, and everything else keeps its 404'
     assert.deepEqual([reply.status, reply.data], [404, { error: 'not-found' }], path)
   }
   assert.equal((await f.http('/review', { headers: { ...opened, Host: 'elsewhere.example' } })).status, 421)
+  for (const path of ['/API', '/Api/photos', '/API/nothing/']) assert.equal((await f.http(path, { headers: opened })).status, 404, path)
+
+  // Many slashes cost nothing, not even for somebody who isn't signed in.
+  for (const [path, page] of [['/' + 'photos' + '/'.repeat(15_000), '/photos'], ['/'.repeat(15_000) + 'x', '/']]) {
+    const began = process.cpuUsage()
+    assert.equal((await f.http(path, { headers: opened })).headers.location, page)
+    const { user, system } = process.cpuUsage(began)
+    assert.ok(user + system < 150_000, 'it took ' + (user + system) / 1000 + ' ms of work')
+  }
+
+  // As with any other answer, nothing that's left of the request is read as the next one.
+  assert.notEqual((await f.http('/review', { headers: opened })).headers.connection, 'close')
+  const unread = await f.http('/review', { headers: { ...opened, 'Content-Length': '5' } })
+  assert.deepEqual([unread.status, unread.headers.connection], [302, 'close'])
+  const expecting = await f.http('/review', { headers: { ...opened, Expect: '100-continue' } })
+  assert.deepEqual([expecting.status, expecting.headers.connection], [302, 'close'])
 })
 
 test('one approval wins when two active owners confirm an invite together', async t => {

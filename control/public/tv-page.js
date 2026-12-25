@@ -107,7 +107,7 @@ export function tvScreen({
     }
     remote.render({
       list: live ? live.state.keys ?? [] : null, busy: live?.state.busy, paused: live?.pauseLeft > 0,
-      sayBusy: live?.state.busy && !tv.onNow().startsWith('The TV is busy')
+      sayBusy: live?.state.busy && tv.cantOpen() // Otherwise the line above says it.
     })
   }
 
