@@ -13,11 +13,12 @@ import { accessLine, can, rightNames } from './public/rights.js'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { createGamesClient } from './games.mjs'
-import { createTvClient, tvShowRefusal } from './tv.mjs'
+import { createTvClient, tvShowRefusal, tvShowsPhotos } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
 
 const json = 'application/json'
+const LIST_WAITS_FOR_TV_MS = 500
 const cookieName = '__Host-hafa'
 // What an address can need from whoever asks. Every address below names one of these, or the
 // server doesn't start:
@@ -143,11 +144,9 @@ const reviewChange = method => ({
   photoState: true
 })
 
+const tvView = ({ available, stateAge, state }) => available ? { available, stateAge, state } : { available, state: null }
 const tvState = needs => ({
-  ...read(needs, ({ acted }) => ({
-    available: acted.available,
-    ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null })
-  })),
+  ...read(needs, ({ acted }) => tvView(acted)),
   act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
 })
 const tvReturn = needs => ({
@@ -258,9 +257,31 @@ export const controlRoutes = new Map(Object.entries({
   },
   '/api/join-preview': { ...write('joining', ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
   '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
-  '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true, mark: markPhotoList },
-  // Small enough to ask for every few seconds.
-  '/api/now': read('member', ({ identity, store }) => store.readNow(identity)),
+  // A TV that's off or shows something else can leave a new report behind. So a photo is only on the TV when the TV
+  // itself says the photos are on. The list doesn't wait long for that: until it's known, no photo is.
+  '/api/photos': {
+    ...read('member', ({ identity, store, acted }) => {
+      const list = store.listPhotos(identity)
+      if (tvShowsPhotos(acted) !== true) for (const photo of list.shown) photo.onTV = false
+      return list
+    }),
+    act: ({ tv, recheck }, signal) => {
+      const enough = new AbortController()
+      return Promise.race([
+        tv.readState({ signal, recheck }).finally(() => enough.abort()),
+        delay(LIST_WAITS_FOR_TV_MS, null, { signal: enough.signal }).catch(() => null)
+      ])
+    },
+    photoState: true, mark: markPhotoList
+  },
+  // Small enough to ask for every few seconds. Everybody hears whether the TV itself says the photos are on. Whoever may
+  // use the TV hears here what else is on, too, so an open page doesn't have to ask for that as well.
+  '/api/now': {
+    ...read('member', ({ identity, store, acted }) => ({
+      ...store.readNow(identity), showing: tvShowsPhotos(acted), ...(can(identity, 'tv-apps') && { tv: tvView(acted) })
+    })),
+    act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
+  },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {

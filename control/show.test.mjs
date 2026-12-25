@@ -2,42 +2,14 @@
 // what the page is told, and how the request leaves the manifest again.
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import {
   parseManifest, serializeManifest, serializeNowStatus, SHOW_LIFE_MS, SHOW_MISSED_MS
 } from '../published-manifest.mjs'
-import { albumId, ask, configuration, makeFolders, oldLibrary, person, photoId } from './photo-library.fixture.mjs'
+import { albumId, ask, configuration, hafaTv, makeFolders, oldLibrary, person, photoId, tvService } from './photo-library.fixture.mjs'
 import { startControl } from './server.mjs'
-
-const hafaTv = { on: 'hafaTV', app: null, live: true, busy: false }
-
-// The TV service's socket, answering what's on. `tv.reading` can change at any time, and
-// `tv.down` makes it refuse to answer.
-async function tvService(t, statusDir) {
-  const tv = { reading: { ...hafaTv }, down: false, asked: 0 }
-  const server = createServer(socket => {
-    socket.on('error', () => {}).setEncoding('utf8').once('data', async line => {
-      const { command } = JSON.parse(line)
-      tv.asked++
-      await tv.waits?.()
-      if (tv.down || command !== 'state') return socket.destroy()
-      const { on, app, live, busy, age = 0, game } = tv.reading
-      socket.end(JSON.stringify({
-        state: {
-          reading: { on, app, age }, live, busy, actions: ['return'], pause: null, last: null,
-          ...(game ? { game } : {})
-        }
-      }) + '\n')
-    })
-  })
-  await new Promise(resolve => server.listen(join(statusDir, 'tv.sock'), resolve))
-  chmodSync(join(statusDir, 'tv.sock'), 0o660)
-  t.after(() => new Promise(resolve => server.close(resolve)))
-  return tv
-}
 
 async function library(t, { count = 6, stateOf = () => 'shown', socket = true } = {}) {
   const made = makeFolders()
@@ -393,4 +365,32 @@ test('a replacement that cannot be saved leaves the request before it alone, and
   assert.deepEqual([(await f.showing()).request, (await f.showing()).state], [request, 'on'])
   await until(() => !f.copies().includes(odd.id), 'the file of the request that failed leaves')
   assert.equal(f.manifest().show.request, request, 'the one on the TV is still asked for')
+})
+
+test('what is on now goes with whether the TV itself says so, for everybody and in one word', async t => {
+  const f = await library(t)
+  f.report([f.photos[0].id]) // The photo page's own report stays behind when the TV goes to something else.
+  const showing = async someone => (await f.ask(someone, '/api/now')).data.showing
+  for (const [reading, answer] of [
+    [{ on: 'hafaTV', app: null, live: true }, true],
+    [{ on: 'hafaTV', live: false }, false],
+    [{ on: 'app', app: 'Netflix' }, false],
+    [{ on: 'off', app: null }, false],
+    [{ on: 'hafaTV', live: true, game: 'on' }, false],
+    [{ game: undefined, age: 60_000 }, null]
+  ]) {
+    await f.tvNow(reading)
+    for (const someone of [f.ana, f.kiko, f.lei]) assert.equal(await showing(someone), answer, JSON.stringify(reading))
+  }
+  await f.tvNow({ age: 0 })
+  assert.equal(await showing(f.lei), true)
+  f.tv.down = true
+  f.advance(1_000)
+  assert.equal(await showing(f.lei), true, 'one hiccup')
+  f.advance(1_000)
+  assert.equal(await showing(f.lei), null, 'nobody answers')
+  assert.deepEqual((await f.ask(f.ana, '/api/tv')).data, { available: false, state: null })
+  f.tv.down = false
+  f.advance(1_000)
+  assert.equal(await showing(f.lei), true)
 })

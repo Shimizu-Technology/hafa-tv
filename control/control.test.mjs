@@ -18,6 +18,7 @@ import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { readGameIcons } from './game-icons.mjs'
+import { tvService } from './photo-library.fixture.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 import { createGamePhotosReader } from '../games-photos.mjs'
@@ -2785,6 +2786,7 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   for (const count of [149, 150, 151, 240]) {
     const config = photoConfiguration()
     const rows = await seedPhotos(config, { count, owner, now })
+    await tvService(t, config.statusDir)
     const control = await startControl(config, { now, maxPhotos: 150 })
     try {
       const f = client(control)
