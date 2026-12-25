@@ -308,8 +308,23 @@
 
   var still, ctx, view, g, sky, paints, sprites, turtles, names, spritesKey, avatars, pictures
   var crabSpr, woodSpr, waveSpr, jellySpr, shellSpr, finishSpr
-  var stage, cover, bar, clockEl, shoutEl
+  var waterStrip, reefTile, cliffEdgeSpr, shadowSprites, arrowSprites, heartSprites
+  var flutterSpr, jellyBurstSpr, tumbleStarSpr, splashStarSpr, plusOneSpr, botTagSpr
+  var pipSprites, turtlePipSprites
+  var stage, cover, bar, barWide, lastBarKey, onResize, clockEl, shoutEl
   var course, clock, startedAt, effects, pops, tumbledAt, coverKind, timers, demo, lastDist, collectedMap
+
+  function sizeBar() {
+    if (!bar) return
+    var w = bar.clientWidth
+    var h = bar.clientHeight
+    var next = w > 0 && h > 0 ? Math.round(BAR_HIGH * w / h) : 1200
+    if (next > 0 && next !== barWide) {
+      barWide = next
+      bar.width = next
+      lastBarKey = null
+    }
+  }
 
   function mount(to, tools) {
     ctx = tools
@@ -338,6 +353,26 @@
     jellySpr = buildJelly()
     shellSpr = buildShell()
     finishSpr = buildFinish()
+    waterStrip = buildWaterStrip()
+    reefTile = buildReefTile()
+    cliffEdgeSpr = buildCliffEdge()
+    shadowSprites = PAINTS.map(function (_, slot) { return buildShadow(slot) })
+    arrowSprites = PAINTS.map(function (_, slot) { return buildArrow(slot) })
+    heartSprites = [null, buildHearts(1), buildHearts(2)]
+    flutterSpr = buildFlutterRing()
+    jellyBurstSpr = buildJellyBurst()
+    tumbleStarSpr = buildStarDot('#ffd13b')
+    splashStarSpr = buildStarDot('#9ff3dc')
+    plusOneSpr = buildPlusOne()
+    botTagSpr = buildBotTag()
+    pipSprites = PAINTS.map(function (_, slot) { return buildPip(slot, false) })
+    turtlePipSprites = PAINTS.map(function (_, slot) { return buildPip(slot, true) })
+
+    barWide = 1200
+    lastBarKey = null
+    sizeBar()
+    onResize = function () { sizeBar() }
+    window.addEventListener('resize', onResize)
 
     avatars = {}
     pictures = {}
@@ -355,12 +390,17 @@
 
   function unmount() {
     clearCover()
+    if (onResize) {
+      window.removeEventListener('resize', onResize)
+      onResize = null
+    }
   }
 
   function clearRound() {
     course = null
     clock = null
     startedAt = 0
+    lastBarKey = null
     effects = []
     pops = []
     tumbledAt = []
@@ -646,6 +686,207 @@
     c.strokeRect(8, 16, 94, 28)
     c.fillStyle = '#ee2f48'
     for (var x = 14; x < 92; x += 22) c.fillRect(x, 19, 11, 22)
+    return canvas
+  }
+
+  // Pre-baked sparkling water strip (1004 x 124) — copied once per frame instead of 24 arcs!
+  function buildWaterStrip() {
+    var canvas = newCanvas(WIDTH + 44, HEIGHT - GROUND_Y)
+    var c = canvas.getContext('2d')
+    c.fillStyle = '#0c5eb0'
+    c.fillRect(0, 0, canvas.width, canvas.height)
+    c.fillStyle = '#2095e0'
+    c.fillRect(0, 4, canvas.width, 26)
+    c.fillStyle = '#8ef0ff'
+    for (var wx = 0; wx < canvas.width + 44; wx += 44) {
+      c.beginPath()
+      c.arc(wx, 16, 13, Math.PI, 0)
+      c.fill()
+    }
+    return canvas
+  }
+
+  // Pre-baked seamless 396 px coral reef floor tile (all 3 coral/sea-fan/pebble variants baked once!).
+  var REEF_TILE_W = 396
+  var REEF_TILE_H = HEIGHT - GROUND_Y + 14
+  function buildReefTile() {
+    var canvas = newCanvas(REEF_TILE_W, REEF_TILE_H)
+    var c = canvas.getContext('2d')
+    // Lower sandstone & deeper cliff
+    c.fillStyle = '#c97b4b'
+    c.fillRect(0, 40, REEF_TILE_W, REEF_TILE_H - 40)
+    c.fillStyle = '#b5673b'
+    c.fillRect(0, 82, REEF_TILE_W, REEF_TILE_H - 82)
+    // Variant 0 (x=66): coral pink reef cluster
+    c.fillStyle = '#f07184'
+    dot(c, 66, 76, 13)
+    dot(c, 53, 82, 9)
+    dot(c, 78, 83, 10)
+    c.fillStyle = '#ff9cab'
+    dot(c, 63, 72, 5)
+    // Variant 1 (x=198): turquoise sea-fan tuft
+    c.fillStyle = '#38b5a0'
+    dot(c, 198, 78, 11)
+    dot(c, 209, 82, 8)
+    c.fillStyle = '#7ce6d2'
+    dot(c, 196, 74, 4.5)
+    // Variant 2 (x=330): warm sand stones
+    c.fillStyle = '#e3b27d'
+    oval(c, 330, 74, 15, 8)
+    c.fill()
+    oval(c, 348, 84, 9, 5)
+    c.fill()
+    // 3 subtle depth sand strips for back/mid/front lanes
+    c.fillStyle = '#efd39a'
+    c.fillRect(0, 0, REEF_TILE_W, 14)
+    c.fillStyle = '#f6e2b3'
+    c.fillRect(0, 14, REEF_TILE_W, 14)
+    c.fillStyle = '#faeac5'
+    c.fillRect(0, 28, REEF_TILE_W, 14)
+    // Top dark storybook outline & track rim
+    c.fillStyle = INK
+    c.fillRect(0, 0, REEF_TILE_W, 4)
+    c.fillStyle = 'rgba(26, 35, 50, 0.16)'
+    c.fillRect(0, 40, REEF_TILE_W, 3)
+    return canvas
+  }
+
+  function buildCliffEdge() {
+    var canvas = newCanvas(5, REEF_TILE_H)
+    var c = canvas.getContext('2d')
+    c.fillStyle = INK
+    c.fillRect(0, 0, 5, REEF_TILE_H)
+    return canvas
+  }
+
+  function buildShadow(slot) {
+    var canvas = newCanvas(64, 24)
+    var c = canvas.getContext('2d')
+    c.globalAlpha = 0.55
+    c.fillStyle = PAINTS[slot % PAINTS.length].colour
+    oval(c, 32, 12, 24, 6.5)
+    c.fill()
+    c.globalAlpha = 0.85
+    c.lineWidth = 2
+    c.strokeStyle = INK
+    c.stroke()
+    return canvas
+  }
+
+  function buildArrow(slot) {
+    var canvas = newCanvas(20, 14)
+    var c = canvas.getContext('2d')
+    c.beginPath()
+    c.moveTo(3, 2)
+    c.lineTo(17, 2)
+    c.lineTo(10, 11)
+    c.closePath()
+    c.fillStyle = PAINTS[slot % PAINTS.length].colour
+    c.fill()
+    c.lineWidth = 2.5
+    c.strokeStyle = INK
+    c.stroke()
+    return canvas
+  }
+
+  function buildHearts(hearts) {
+    var canvas = newCanvas(56, 24)
+    var c = canvas.getContext('2d')
+    c.fillStyle = 'rgba(26, 35, 50, 0.72)'
+    oval(c, 28, 12, 24, 9.5)
+    c.fill()
+    for (var h = 0; h < 3; h++) {
+      var hx = 15 + h * 13
+      c.fillStyle = h < hearts ? '#ff3d57' : 'rgba(255, 255, 255, 0.28)'
+      c.strokeStyle = '#ffffff'
+      c.lineWidth = 2
+      c.beginPath()
+      c.arc(hx, 12, 4.8, 0, Math.PI * 2)
+      c.fill()
+      c.stroke()
+    }
+    return canvas
+  }
+
+  function buildFlutterRing() {
+    var canvas = newCanvas(80, 80)
+    var c = canvas.getContext('2d')
+    c.strokeStyle = '#ffffff'
+    c.lineWidth = 4
+    c.beginPath()
+    c.arc(40, 40, 34, 0, Math.PI * 2)
+    c.stroke()
+    return canvas
+  }
+
+  function buildJellyBurst() {
+    var canvas = newCanvas(120, 120)
+    var c = canvas.getContext('2d')
+    c.strokeStyle = '#ff8ae2'
+    c.lineWidth = 6
+    c.beginPath()
+    c.arc(60, 60, 52, 0, Math.PI * 2)
+    c.stroke()
+    return canvas
+  }
+
+  function buildStarDot(colour) {
+    var canvas = newCanvas(16, 16)
+    var c = canvas.getContext('2d')
+    c.fillStyle = colour
+    dot(c, 8, 8, 6)
+    return canvas
+  }
+
+  function buildPlusOne() {
+    var canvas = newCanvas(52, 34)
+    var c = canvas.getContext('2d')
+    c.font = '900 24px "Helvetica Neue", Helvetica, Arial, sans-serif'
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.lineJoin = 'round'
+    c.lineWidth = 4
+    c.strokeStyle = INK
+    c.strokeText('+1', 26, 17)
+    c.fillStyle = '#ffd13b'
+    c.fillText('+1', 26, 17)
+    return canvas
+  }
+
+  function buildBotTag() {
+    var canvas = newCanvas(96, 22)
+    canvas.setAttribute('data-label', 'Computer')
+    var c = canvas.getContext('2d')
+    c.fillStyle = 'rgba(26, 35, 50, 0.88)'
+    c.beginPath()
+    c.moveTo(11, 1)
+    c.arcTo(95, 1, 95, 21, 10)
+    c.arcTo(95, 21, 1, 21, 10)
+    c.arcTo(1, 21, 1, 1, 10)
+    c.arcTo(1, 1, 95, 1, 10)
+    c.closePath()
+    c.fill()
+    c.lineWidth = 2
+    c.strokeStyle = '#ffd13b'
+    c.stroke()
+    c.font = '800 13px "Helvetica Neue", Helvetica, Arial, sans-serif'
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.fillStyle = '#ffffff'
+    c.fillText('Computer', 48, 11.5)
+    return canvas
+  }
+
+  function buildPip(slot, onTurtle) {
+    var canvas = newCanvas(28, 28)
+    var c = canvas.getContext('2d')
+    c.fillStyle = PAINTS[slot % PAINTS.length].colour
+    c.strokeStyle = onTurtle ? '#43c667' : '#ffffff'
+    c.lineWidth = 3
+    c.beginPath()
+    c.arc(14, 14, onTurtle ? 8.5 : 10.5, 0, Math.PI * 2)
+    c.fill()
+    c.stroke()
     return canvas
   }
 
@@ -1100,7 +1341,7 @@
     drawProgressBar(dist, to[1], to[4])
   }
 
-  // Draw the scrolling coral reef surface with unmistakable water gaps!
+  // Draw the scrolling coral reef surface with unmistakable water gaps using pre-baked tiles (0 fills, 0 arcs per frame!).
   function drawReefFloor(dist, now) {
     var gaps = course.gaps
     var segments = []
@@ -1116,76 +1357,25 @@
     }
     if (start < WIDTH + 20) segments.push([start, WIDTH + 20])
 
-    // Animated sparkling gap water beneath reef
-    g.fillStyle = '#0c5eb0'
-    g.fillRect(0, GROUND_Y + 6, WIDTH, HEIGHT - GROUND_Y)
-    g.fillStyle = '#2095e0'
-    g.fillRect(0, GROUND_Y + 10, WIDTH, 26)
-    g.fillStyle = '#8ef0ff'
-    var waveOff = still ? 0 : (now / 45) % 44
-    for (var wx = -44 + waveOff; wx < WIDTH + 44; wx += 44) {
-      g.beginPath()
-      g.arc(wx, GROUND_Y + 22, 13, Math.PI, 0)
-      g.fill()
-    }
+    // Animated sparkling gap water copied from pre-baked strip
+    var waveOff = still ? 0 : Math.floor((now / 45) % 44)
+    g.drawImage(waterStrip, -waveOff, GROUND_Y + 6)
 
-    // Draw each solid coral reef landmass segment
+    // Copy each solid coral reef segment from the seamless pre-baked reefTile
+    var floorTop = GROUND_Y - 14
     for (i = 0; i < segments.length; i++) {
-      var left = segments[i][0]
-      var right = segments[i][1]
-      var w = right - left
-      // Lower layered sandstone & coral cliff
-      g.fillStyle = '#c97b4b'
-      g.fillRect(left, GROUND_Y + 26, w, HEIGHT - GROUND_Y)
-      g.fillStyle = '#b5673b'
-      g.fillRect(left, GROUND_Y + 68, w, HEIGHT - GROUND_Y)
-      // Organic storybook coral clusters & sandy pebbles scrolling smoothly with dist
-      var rockStep = 132
-      var firstRock = Math.floor((dist + left) / rockStep) * rockStep
-      for (var rx = firstRock; rx < dist + right; rx += rockStep) {
-        var sx = rx - dist
-        var variant = Math.abs(Math.round(rx / rockStep)) % 3
-        if (sx > left + 26 && sx < right - 26) {
-          if (variant === 0) {
-            // Coral pink reef cluster
-            g.fillStyle = '#f07184'
-            dot(g, sx, GROUND_Y + 62, 13)
-            dot(g, sx - 13, GROUND_Y + 68, 9)
-            dot(g, sx + 12, GROUND_Y + 69, 10)
-            g.fillStyle = '#ff9cab'
-            dot(g, sx - 3, GROUND_Y + 58, 5)
-          } else if (variant === 1) {
-            // Turquoise sea-fan tuft
-            g.fillStyle = '#38b5a0'
-            dot(g, sx, GROUND_Y + 64, 11)
-            dot(g, sx + 11, GROUND_Y + 68, 8)
-            g.fillStyle = '#7ce6d2'
-            dot(g, sx - 2, GROUND_Y + 60, 4.5)
-          } else {
-            // Warm sand stones
-            g.fillStyle = '#e3b27d'
-            oval(g, sx, GROUND_Y + 60, 15, 8)
-            g.fill()
-            oval(g, sx + 18, GROUND_Y + 70, 9, 5)
-            g.fill()
-          }
-        }
+      var left = Math.max(0, Math.floor(segments[i][0]))
+      var right = Math.min(WIDTH, Math.ceil(segments[i][1]))
+      var x = left
+      while (x < right) {
+        var worldX = dist + x
+        var srcX = ((worldX % REEF_TILE_W) + REEF_TILE_W) % REEF_TILE_W
+        var chunk = Math.min(right - x, REEF_TILE_W - srcX)
+        if (chunk > 0) g.drawImage(reefTile, srcX, 0, chunk, REEF_TILE_H, x, floorTop, chunk, REEF_TILE_H)
+        x += Math.max(1, chunk)
       }
-      // Wide sandy reef track with subtle back/mid/front depth bands so 3 lanes clearly stand on the beach!
-      g.fillStyle = '#efd39a'
-      g.fillRect(left, GROUND_Y - 14, w, 14)
-      g.fillStyle = '#f6e2b3'
-      g.fillRect(left, GROUND_Y, w, 14)
-      g.fillStyle = '#faeac5'
-      g.fillRect(left, GROUND_Y + 14, w, 14)
-      // Crisp dark storybook outline along back edge & gap cliff walls
-      g.fillStyle = INK
-      g.fillRect(left, GROUND_Y - 14, w, 4)
-      g.fillStyle = 'rgba(26, 35, 50, 0.16)'
-      g.fillRect(left, GROUND_Y + 26, w, 3)
-      g.fillStyle = INK
-      if (left > -10) g.fillRect(left, GROUND_Y - 14, 4.5, HEIGHT - GROUND_Y + 14)
-      if (right < WIDTH + 10) g.fillRect(right - 4.5, GROUND_Y - 14, 4.5, HEIGHT - GROUND_Y + 14)
+      if (segments[i][0] > -10) g.drawImage(cliffEdgeSpr, Math.floor(segments[i][0]), floorTop)
+      if (segments[i][1] < WIDTH + 10) g.drawImage(cliffEdgeSpr, Math.floor(segments[i][1]) - 5, floorTop)
     }
   }
 
@@ -1247,19 +1437,6 @@
     return i % 3
   }
 
-  function drawPointer(x, y, slot) {
-    g.beginPath()
-    g.moveTo(x - 7, y)
-    g.lineTo(x + 7, y)
-    g.lineTo(x, y + 9)
-    g.closePath()
-    g.fillStyle = PAINTS[slot % PAINTS.length].colour
-    g.fill()
-    g.lineWidth = 2.5
-    g.strokeStyle = INK
-    g.stroke()
-  }
-
   function drawRunners(from, to, mix, now) {
     var order = []
     var i
@@ -1276,7 +1453,7 @@
     })
 
     var startNamed = clock[0] === 0 || (startedAt > 0 && now - startedAt < NAMES_MS)
-    var k, at, x, y, flags, hearts, inAir, fluttering, invuln, onTurtle, gone, lane, laneY, scale, drawY, size
+    var k, at, x, y, flags, hearts, inAir, fluttering, invuln, onTurtle, gone, lane, laneY, scale, drawY, size, slot
     for (k = 0; k < order.length; k++) {
       i = order[k]
       at = i * RUNNER_FIELDS
@@ -1294,33 +1471,23 @@
       scale = LANE_SCALE[lane]
       drawY = y + laneY
       size = SPRITE * scale
+      slot = view.runners[i].slot % PAINTS.length
 
-      // Small coloured shadow on the ground in each runner's own colour so landing & identity stay clear!
+      // Pre-baked coloured ground shadow in each runner's own colour
       if (!gone && !onTurtle && y <= GROUND_Y + 6) {
-        var shadowScale = Math.max(0.38, 1 - Math.max(0, GROUND_Y - y) / 210)
-        var shadowY = GROUND_Y + laneY + 3
-        g.save()
-        g.globalAlpha = 0.55
-        g.fillStyle = PAINTS[view.runners[i].slot % PAINTS.length].colour
-        oval(g, x, shadowY, 24 * scale * shadowScale, 6.5 * scale * shadowScale)
-        g.fill()
-        g.globalAlpha = 0.85
-        g.lineWidth = 2
-        g.strokeStyle = INK
-        g.stroke()
-        g.restore()
+        var shadowScale = Math.max(0.38, 1 - Math.max(0, GROUND_Y - y) / 210) * scale
+        var sw = 64 * shadowScale
+        var sh = 24 * shadowScale
+        g.drawImage(shadowSprites[slot], x - sw / 2, GROUND_Y + laneY + 3 - sh / 2, sw, sh)
       }
 
       if (gone) g.globalAlpha = 0.35
       else if (invuln && !still && Math.floor(now / 70) % 2 === 0) g.globalAlpha = 0.52
 
-      // Flutter sparkle ring!
+      // Pre-baked flutter sparkle ring!
       if (fluttering && !gone) {
-        g.strokeStyle = '#ffffff'
-        g.lineWidth = 4
-        g.beginPath()
-        g.arc(x, drawY - 24 * scale, 34 * scale, 0, Math.PI * 2)
-        g.stroke()
+        var fw = 80 * scale
+        g.drawImage(flutterSpr, x - fw / 2, drawY - 24 * scale - fw / 2, fw, fw)
       }
 
       var img
@@ -1334,26 +1501,13 @@
       if (img) g.drawImage(img, x - size / 2, drawY - size * 0.88, size, size)
       g.globalAlpha = 1
 
-      // Crisp heart pips above active runner once they've taken a tumble.
-      if (!gone && !onTurtle && clock[0] === 1 && hearts > 0 && hearts < 3) {
-        var pipY = drawY - 82 * scale
-        g.fillStyle = 'rgba(26, 35, 50, 0.72)'
-        oval(g, x, pipY, 24, 9.5)
-        g.fill()
-        for (var h = 0; h < 3; h++) {
-          var hx = x - 13 + h * 13
-          g.fillStyle = h < hearts ? '#ff3d57' : 'rgba(255, 255, 255, 0.28)'
-          g.strokeStyle = '#ffffff'
-          g.lineWidth = 2
-          g.beginPath()
-          g.arc(hx, pipY, 4.8, 0, Math.PI * 2)
-          g.fill()
-          g.stroke()
-        }
+      // Pre-baked heart pips above active runner once they've taken a tumble.
+      if (!gone && !onTurtle && clock[0] === 1 && hearts > 0 && hearts < 3 && heartSprites[hearts]) {
+        g.drawImage(heartSprites[hearts], x - 28, drawY - 82 * scale - 12)
       }
     }
 
-    // Second pass: name + coloured arrow above each runner for first 3 s (and countdown), and for 1 s after a tumble!
+    // Second pass: name + coloured arrow (plus "Computer" tag on bots!) for first 3 s of EVERY run (1-5) & 1 s after a tumble.
     for (k = 0; k < order.length; k++) {
       i = order[k]
       at = i * RUNNER_FIELDS
@@ -1365,11 +1519,14 @@
       lane = laneOf(i)
       laneY = LANE_Y[lane]
       scale = LANE_SCALE[lane]
+      slot = view.runners[i].slot % PAINTS.length
       var baseY = (clock[0] === 0 ? GROUND_Y : y) + laneY
-      var stagger = startNamed ? (lane === 0 ? 52 : lane === 1 ? 26 : 0) : 0
-      var arrowY = Math.max(42, baseY - 92 * scale - stagger)
-      drawPointer(x, arrowY, view.runners[i].slot)
-      g.drawImage(names[i], x - 110, Math.max(4, arrowY - 34))
+      var stagger = startNamed ? (lane === 0 ? 58 : lane === 1 ? 30 : 0) : 0
+      var arrowY = Math.max(54, baseY - 92 * scale - stagger)
+      var nameY = Math.max(24, arrowY - 34)
+      g.drawImage(arrowSprites[slot], x - 10, arrowY - 2)
+      g.drawImage(names[i], x - 110, nameY)
+      if (view.runners[i].bot) g.drawImage(botTagSpr, x - 48, Math.max(2, nameY - 20))
     }
   }
 
@@ -1381,18 +1538,14 @@
       var t = (now - ef.at) / 420
       g.globalAlpha = 1 - t
       if (ef.kind === 2) {
-        // Jellyfish bounce ring
-        g.strokeStyle = '#ff8ae2'
-        g.lineWidth = 6
-        g.beginPath()
-        g.arc(ef.x, ef.y, 18 + t * 38, 0, Math.PI * 2)
-        g.stroke()
+        var r = 18 + t * 38
+        g.drawImage(jellyBurstSpr, ef.x - r, ef.y - r, r * 2, r * 2)
       } else if (ef.kind === 3 || ef.kind === 4) {
-        // Tumble splash / star burst
-        g.fillStyle = ef.kind === 4 ? '#9ff3dc' : '#ffd13b'
+        var star = ef.kind === 4 ? splashStarSpr : tumbleStarSpr
+        var sz = Math.max(2, 16 * (1 - t))
         for (var n = 0; n < 6; n++) {
           var a = (n / 6) * Math.PI * 2
-          dot(g, ef.x + Math.cos(a) * (18 + t * 34), ef.y - 20 + Math.sin(a) * (18 + t * 34), 6 * (1 - t))
+          g.drawImage(star, ef.x + Math.cos(a) * (18 + t * 34) - sz / 2, ef.y - 20 + Math.sin(a) * (18 + t * 34) - sz / 2, sz, sz)
         }
       }
     }
@@ -1401,26 +1554,36 @@
       var pop = pops[i]
       var u = (now - pop.at) / 520
       g.globalAlpha = 1 - u
-      g.fillStyle = '#ffd13b'
-      g.strokeStyle = INK
-      g.lineWidth = 4
-      g.font = '900 24px "Helvetica Neue", Helvetica, Arial, sans-serif'
-      g.textAlign = 'center'
-      g.strokeText('+1', pop.x, pop.y - (still ? 10 : u * 28))
-      g.fillText('+1', pop.x, pop.y - (still ? 10 : u * 28))
+      g.drawImage(plusOneSpr, pop.x - 26, pop.y - 17 - (still ? 10 : u * 28))
     }
     g.globalAlpha = 1
   }
 
   // Top progress track showing how far the pack is to the finish flag.
+  // Cached layout (0 DOM reads per frame) and redrawn ONLY when its visible key changes!
   function drawProgressBar(dist, runnersFlat, shellCounts) {
-    var wide = Math.round(BAR_HIGH * bar.clientWidth / Math.max(1, bar.clientHeight))
-    if (bar.width !== wide && wide > 0) bar.width = wide
+    var wide = barWide
+    var waiting = clock && clock[0] === 0
+    var frac = course && course.finishX > 0 ? Math.min(1, dist / course.finishX) : 0
+    var key
+    if (waiting) {
+      key = wide + ':wait:' + (view.double ? 1 : 0)
+    } else {
+      var parts = [wide, Math.round(frac * 240)]
+      for (var j = 0; j < view.runners.length; j++) {
+        var fl = runnersFlat[j * RUNNER_FIELDS + 3]
+        parts.push((fl & 24) + ',' + Math.round(runnersFlat[j * RUNNER_FIELDS] / 8))
+      }
+      key = parts.join('|')
+    }
+    if (key === lastBarKey) return
+    lastBarKey = key
+
     var c = bar.getContext('2d')
     c.fillStyle = '#0c273b'
     c.fillRect(0, 0, wide, BAR_HIGH)
 
-    if (clock && clock[0] === 0) {
+    if (waiting) {
       c.textBaseline = 'middle'
       c.textAlign = 'center'
       c.fillStyle = '#ffd13b'
@@ -1431,7 +1594,6 @@
 
     var pad = 28
     var trackW = Math.max(40, wide - pad * 2)
-    var frac = course && course.finishX > 0 ? Math.min(1, dist / course.finishX) : 0
     // Reef progress track
     c.fillStyle = 'rgba(255, 255, 255, 0.16)'
     c.fillRect(pad, BAR_HIGH / 2 - 6, trackW, 12)
@@ -1444,7 +1606,7 @@
     c.fillStyle = '#ee2f48'
     c.fillRect(wide - pad, 10, 14, 12)
 
-    // Runner pips along progress line, offset by actual pack x so every colour shows clearly!
+    // Pre-baked runner pips along progress line (0 arcs per redraw!)
     var xBase = pad + trackW * frac
     for (var i = 0; i < view.runners.length; i++) {
       var flags = runnersFlat[i * RUNNER_FIELDS + 3]
@@ -1454,13 +1616,8 @@
       var rel = onTurtle ? -26 - (i % 3) * 8 : ((rx - 280) / 190) * 22
       var px = Math.max(pad + 10, Math.min(wide - pad - 10, xBase + rel))
       var py = BAR_HIGH / 2 + (onTurtle ? 8 : (i % 2 === 0 ? -5 : 5))
-      c.fillStyle = PAINTS[view.runners[i].slot].colour
-      c.strokeStyle = onTurtle ? '#43c667' : '#ffffff'
-      c.lineWidth = 3
-      c.beginPath()
-      c.arc(px, py, onTurtle ? 8.5 : 10.5, 0, Math.PI * 2)
-      c.fill()
-      c.stroke()
+      var pip = onTurtle ? turtlePipSprites[view.runners[i].slot % PAINTS.length] : pipSprites[view.runners[i].slot % PAINTS.length]
+      c.drawImage(pip, px - 14, py - 14)
     }
     void shellCounts
   }

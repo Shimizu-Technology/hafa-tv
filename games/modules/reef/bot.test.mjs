@@ -49,13 +49,14 @@ export default {
 
     // Estimate current reef scroll speed from run progress (25 s runs).
     const progress = Math.max(0, Math.min(1, (25 - secLeft - 5) / 20))
-    const speed = scene.speed === 'gentle' ? 4.5 + 2.9 * progress : 5.6 + 4.6 * progress
-    const waveRatio = scene.waveRatio ?? 0.28
+    const ramp = Math.pow(progress, 1.15)
+    const speed = scene.speed === 'gentle' ? 4.5 + 3.3 * ramp : 5.6 + 7.4 * ramp
+    const waveRatio = scene.waveRatio ?? 0.30
 
-    // Sweet-spot takeoff distance scales with current speed (~8.5 steps before obstacle center).
-    const leadSteps = { good: 8.5, normal: 7.5, slow: 5.5, little: 8.0 }[me.typeName] ?? 7.5
+    // Sweet-spot takeoff distance scales with current speed.
+    const leadSteps = { good: 9.0, normal: 8.0, slow: 6.0, little: 8.5 }[me.typeName] ?? 8.0
     const lead = speed * leadSteps
-    const missRate = { good: 0.02, normal: 0.16, slow: 0.32, little: 0.20 }[me.typeName] ?? 0.16
+    const missRate = { good: 0.02, normal: 0.16, slow: 0.30, little: 0.20 }[me.typeName] ?? 0.16
 
     let nearest = Infinity
     let nearestId = -1
@@ -96,7 +97,7 @@ export default {
         me.skipId = nearestId
         return null
       }
-      me.holdLeft = needHigh ? (me.typeName === 'good' ? 4 : me.typeName === 'slow' ? 1 : 3) : 1
+      me.holdLeft = needHigh ? (me.typeName === 'good' ? 5 : me.typeName === 'slow' ? 3 : 4) : 1
       return { x: 0, y: 0, down: true }
     }
 

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
-import { MAX_FRAME_BYTES, MAX_FRAME_GAP_STEPS, MAX_SCENE_BYTES } from '../../live/world.mjs'
+import { MAX_FRAME_BYTES, MAX_FRAME_GAP_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots } from '../../live/world.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
+import { makePerson } from '../../try/bots.mjs'
+import bot from './bot.test.mjs'
 import {
   COYOTE_STEPS, EVENTS, GRACE_STEPS, GROUND_Y, HAZARDS, RUN_STEPS, STEPS, TURTLE_Y, WAIT_STEPS,
-  buildCourse, canClearCourse, computerPlayers, frame, over, scene, screenPicture, step, thinkBot, world,
+  advance, buildCourse, canClearCourse, computerPlayers, finished, frame, over, scene, screenPicture,
+  speedAt, start, step, thinkBot, waveX, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.REEF_GAMES ?? 40)
@@ -90,7 +93,8 @@ function makeSteer(skillById, { delaySteps = 0, seed = 1 } = {}) {
 }
 
 // Accurate obstacle-reading thumb for fairness/skill tests directly on a world.
-function smartThumb(w, r, { skill = 0.7, delaySteps = 0, random }) {
+// Never shifts its lead by delaySteps: a delayed phone uses the exact same jump lead as a quick phone.
+function smartThumb(w, r, { skill = 0.7, delaySteps = 0, leadSteps = 12, random }) {
   r._q ??= Array.from({ length: delaySteps }, () => ({ pressed: false, button: false }))
   r._hold ??= 0
   r._cool ??= 0
@@ -102,9 +106,9 @@ function smartThumb(w, r, { skill = 0.7, delaySteps = 0, random }) {
   if (playing) {
     if (r._cool > 0) r._cool -= 1
     if (r._hold > 0) { r._hold -= 1; wantHold = true }
-    const speed = w.speedSpec.start + (w.speedSpec.end - w.speedSpec.start) * Math.min(1, Math.max(0, (w.step - WAIT_STEPS - 150) / (RUN_STEPS - 150)))
+    const speed = speedAt(w.step + 1, w.speedSpec)
     const wx = w.dist + r.x
-    const leadPx = speed * (delaySteps + 9.5)
+    const leadPx = speed * leadSteps
     const missChance = Math.max(0, (1 - skill) * 0.36)
     let threatDist = Infinity
     let threatId = -1
@@ -215,15 +219,15 @@ test('one button: tap jumps, hold jumps higher, second tap in air flutters', () 
     flutterMinY = Math.min(flutterMinY, w.runners[0].y)
     if (w.events.some(([st, kind]) => st === w.step && kind === EVENTS.flutter)) flutterEvents += 1
     if (i === 0) return tap(true)
-    if (i < 10) return holdInput
-    if (i === 18) return tap(false) // second tap in air!
-    if (i === 28) return tap(false) // third tap in air: should NOT flutter twice!
+    if (i < 12) return holdInput
+    if (i === 15) return tap(false) // second tap in air near apex!
+    if (i === 24) return tap(false) // third tap in air: should NOT flutter twice!
     return idle
   })
 
-  assert.ok(shortMinY < GROUND_Y - 50, `tap jumped: ${shortMinY}`)
+  assert.ok(shortMinY < GROUND_Y - 35, `tap jumped: ${shortMinY}`)
   assert.ok(highMinY < shortMinY - 40, `hold jumped higher: hold ${highMinY} vs tap ${shortMinY}`)
-  assert.ok(flutterMinY < highMinY - 20, `flutter went even higher: flutter ${flutterMinY} vs hold ${highMinY}`)
+  assert.ok(flutterMinY < highMinY - 5, `flutter went even higher: flutter ${flutterMinY} vs hold ${highMinY}`)
   assert.equal(flutterEvents, 1, 'only one flutter per airtime')
 })
 
@@ -359,7 +363,7 @@ test('alone starts with 3 computer players, adaptive strength adjusts, and ends 
   assert.equal(t.tv().step, 'ready')
   assert.equal(t.tv().runners.length, 4)
   assert.equal(t.tv().runners.filter(r => r.bot).length, 3)
-  assert.equal(t.room.getState().game.state.strength, 0.35)
+  assert.equal(t.room.getState().game.state.against.strength, 0.35)
 
   // Play all 5 runs: force outcomes so human wins 3 and computer wins 2!
   t.waitForDeadline() // ready -> run 1
@@ -439,7 +443,7 @@ test('computer players see only what is on screen a quarter second late, never o
 
 test('little player starts computer strength at 0.15 and caps at 0.5', async () => {
   const t = await table({ players: 1, little: ['p1'], options: { runs: 'five', rivals: 'alone', speed: 'normal' } })
-  assert.equal(t.room.getState().game.state.strength, 0.15)
+  assert.equal(t.room.getState().game.state.against.strength, 0.15)
   t.waitForDeadline()
   for (let i = 0; i < 5; i++) {
     const win = [
@@ -449,7 +453,7 @@ test('little player starts computer strength at 0.15 and caps at 0.5', async () 
       { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true },
     ]
     assert.ok(t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome: { runners: win } }, t.room.getState().lastNow).ok)
-    assert.ok(t.room.getState().game.state.strength <= 0.5, `capped at 0.5, got ${t.room.getState().game.state.strength}`)
+    assert.ok(t.room.getState().game.state.against.strength <= 0.5, `capped at 0.5, got ${t.room.getState().game.state.against.strength}`)
     t.waitForDeadline()
   }
 })
@@ -505,25 +509,203 @@ test('computer players adapt to weak, middling, and strong made-up thumbs (fairn
   assert.ok(strong.endStrength > weak.endStrength, `strength adapts: strong ${strong.endStrength} vs weak ${weak.endStrength}`)
 })
 
-test('300 ms phone delay stays playable and fair for a skilled player', () => {
-  let wins = 0
-  let totalHearts = 0
-  const runs = 30
-  for (let seed = 1; seed <= runs; seed++) {
-    const round = openWorld([{ id: 'delayed' }, { id: 'normal' }], { seed: seed * 53 })
-    while (over(round.world) === null) {
-      const [d, n] = round.world.runners
-      step(round.world, {
-        delayed: smartThumb(round.world, d, { skill: 0.9, delaySteps: 9, random: round.random }), // 300 ms delay!
-        normal: smartThumb(round.world, n, { skill: 0.78, delaySteps: 4, random: round.random }),
-      }, round.random)
+test('same 400 ms-lead thumb keeps at least 80% of clean runs at 300 ms delay without jumping early', () => {
+  const cleanAt = delaySteps => {
+    let clean = 0
+    for (let seed = 1; seed <= 30; seed++) {
+      const round = openWorld([{ id: 'p1' }], { seed: seed * 131 + 7 })
+      while (over(round.world) === null) {
+        const inp = smartThumb(round.world, round.world.runners[0], { skill: 1, delaySteps, leadSteps: 12, random: round.random })
+        step(round.world, { p1: inp }, round.random)
+      }
+      if (round.world.runners[0].tumbles === 0) clean += 1
     }
-    const [o0, o1] = over(round.world).runners
-    totalHearts += o0.hearts
-    if (o0.hearts >= o1.hearts && o0.survivedSteps >= o1.survivedSteps) wins += 1
+    return clean
   }
-  assert.ok(totalHearts / runs >= 1.5, `300 ms player still finishes well: avg hearts ${totalHearts / runs}`)
-  assert.ok(wins >= runs * 0.35, `300 ms player stays competitive: ${wins}/${runs}`)
+  const quick = cleanAt(0)
+  const slow100 = cleanAt(3)
+  const slow200 = cleanAt(6)
+  const slow300 = cleanAt(9)
+  assert.ok(quick >= 28, `quick phone clean runs ${quick}/30`)
+  assert.ok(slow100 >= quick * 0.9, `100 ms clean runs ${slow100}/${quick}`)
+  assert.ok(slow200 >= quick * 0.85, `200 ms clean runs ${slow200}/${quick}`)
+  assert.ok(slow300 >= quick * 0.8, `300 ms clean runs ${slow300}/${quick} (>= 80% of quick)`)
+})
+
+test('no forgiveness hole before late-run driftwood (every press 0..200 ms before contact clears)', () => {
+  for (let lead = 0; lead <= 6; lead++) {
+    const round = openWorld([{ id: 'p1' }], { speed: 'normal', seed: 42 })
+    const w = round.world
+    w.step = WAIT_STEPS + 600
+    const sp = speedAt(w.step + 1, w.speedSpec)
+    const me = w.runners[0]
+    w.course.gaps = []
+    w.course.jellies = []
+    const contactAt = w.step + 20
+    w.course.hazards = [{ kind: HAZARDS.wood, x: w.dist + sp * 20 + me.x - 10 }]
+    for (let s = 0; s < 35; s++) {
+      const pressNow = (w.step + 1) === (contactAt - lead)
+      const holdNow = (w.step + 1) >= (contactAt - lead) && (w.step + 1) < (contactAt - lead + 8)
+      step(w, { p1: { x: 0, y: 0, held: holdNow, button: holdNow, pressed: pressNow, away: false } }, round.random)
+    }
+    assert.equal(me.tumbles, 0, `press ${Math.round(lead * 33.3)} ms before late driftwood should clear cleanly`)
+  }
+})
+
+test('a locked/away phone does not count away time as surviving or earn place points above active riders', () => {
+  const round = openWorld([{ id: 'locked' }, { id: 'rider' }], { seed: 7 })
+  // Let both be active briefly during start, then lock p1 for the rest of the run while p2 runs & tumbles onto turtle.
+  round.run(WAIT_STEPS + 20, () => idle)
+  const activeBeforeLock = round.world.runners[0].activeSteps
+  while (over(round.world) === null) {
+    step(round.world, {
+      locked: { x: 0, y: 0, held: false, button: false, pressed: false, away: true },
+      rider: idle,
+    }, round.random)
+  }
+  const out = over(round.world)
+  assert.equal(out.runners[0].gone, true)
+  assert.equal(out.runners[0].survivedSteps, activeBeforeLock, 'away time never adds to survivedSteps')
+  assert.ok(out.runners[1].survivedSteps > out.runners[0].survivedSteps, 'active rider survives longer than away phone')
+
+  const seats = [
+    { id: 'locked', name: 'Locked', colorSlot: 0, little: false },
+    { id: 'rider', name: 'Rider', colorSlot: 1, little: false },
+  ]
+  let st = start({ seats, options: { runs: 'five', rivals: 'alone', speed: 'normal' }, now: 0 }).state
+  st = advance(st, { seats, now: 6000 }).state
+  const counted = advance(st, { seats, now: 30000, outcome: out }).state
+  assert.equal(counted.results[0].place, null, 'away phone gets no place')
+  assert.equal(counted.results[0].basePoints, out.runners[0].shells, 'away phone gets 0 place points')
+  assert.equal(counted.results[1].place, 1, 'active rider ranks 1st above locked phone')
+})
+
+test('solo balance: normal wins about half, slow at least 30%, random tapping never beats trying', () => {
+  const playSolo = (kind, games = 30) => {
+    let gameWins = 0
+    let runWins = 0
+    let totalRuns = 0
+    for (let g = 1; g <= games; g++) {
+      const r = mulberry32(g * 104729 + 7)
+      const person = makePerson(kind.startsWith('rand') ? 'normal' : kind, r)
+      const seats = [{ id: 'p1', name: 'Kid', colorSlot: 0, little: false, connected: true }]
+      let now = 1000
+      let st = start({ seats, options: { runs: 'five', rivals: 'alone', speed: 'normal' }, now }).state
+      st = advance(st, { seats, now: (now += 6000) }).state
+      while (st.step !== 'over') {
+        const w = world(st, { random: r })
+        const sc = scene(w)
+        const slots = createSlots()
+        let btn = 0
+        let tick = 0
+        let fr = frame(w, 0)
+        let outcome = null
+        while (outcome === null) {
+          if (tick % 2 === 0) {
+            const thumb = kind.startsWith('rand')
+              ? (r() < Number(kind.slice(4)) ? { x: 0, y: 0, down: true } : null)
+              : bot.steer({ view: null, state: st, scene: sc, frame: fr, id: 'p1', me: person })
+            const down = Boolean(thumb?.down)
+            if (down !== (btn % 2 === 1)) btn += 1
+            slots.put('p1', 'one', { n: tick + 1, x: 0, y: 0, button: btn }, now)
+          }
+          now += STEP_MS
+          step(w, slots.read(seats, now), r)
+          tick += 1
+          outcome = over(w)
+          if (tick % 3 !== 1) fr = frame(w, tick - 1)
+        }
+        const before = st.against.won
+        st = advance(st, { seats, now, outcome }).state
+        if (st.against.won > before) runWins += 1
+        totalRuns += 1
+        st = advance(st, { seats, now: (now += 3000) }).state
+      }
+      if (st.against.won > st.against.lost) gameWins += 1
+    }
+    return { gameWins, runRate: runWins / totalRuns }
+  }
+
+  const normal = playSolo('normal', 30)
+  const slow = playSolo('slow', 30)
+  const randLow = playSolo('rand0.08', 30)
+  const randMid = playSolo('rand0.15', 30)
+  const randFast = playSolo('rand0.25', 30)
+
+  assert.ok(normal.gameWins >= 10 && normal.gameWins <= 24, `normal wins ~half: ${normal.gameWins}/30`)
+  assert.ok(slow.gameWins >= 9, `slow wins at least 30%: ${slow.gameWins}/30`)
+  for (const [label, res] of [['rand0.08', randLow], ['rand0.15', randMid], ['rand0.25', randFast]]) {
+    assert.ok(res.gameWins < slow.gameWins, `${label} (${res.gameWins}/30) < slow (${slow.gameWins}/30)`)
+    assert.ok(res.runRate < slow.runRate, `${label} runRate (${res.runRate.toFixed(2)}) < slow (${slow.runRate.toFixed(2)})`)
+  }
+})
+
+test('shells break remaining ties and four decent players mostly end with a single winner', () => {
+  // Unit tie-break check: equal hearts & survival -> more shells takes 1st!
+  const seats = [0, 1, 2, 3].map(i => ({ id: `p${i}`, name: `P${i}`, colorSlot: i, little: false, connected: true }))
+  let st = start({ seats, options: { runs: 'five', rivals: 'alone', speed: 'normal' }, now: 0 }).state
+  st = advance(st, { seats, now: 6000 }).state
+  const tiedOutcome = {
+    runners: [
+      { hearts: 3, shells: 5, survivedSteps: 750, gone: false, wasAway: false, everActive: true },
+      { hearts: 3, shells: 3, survivedSteps: 750, gone: false, wasAway: false, everActive: true },
+      { hearts: 2, shells: 6, survivedSteps: 750, gone: false, wasAway: false, everActive: true },
+      { hearts: 0, shells: 4, survivedSteps: 400, gone: false, wasAway: false, everActive: true },
+    ],
+  }
+  const counted = advance(st, { seats, now: 30000, outcome: tiedOutcome }).state
+  assert.deepEqual(counted.results.map(r => r.place), [1, 2, 3, 4], 'shells break hearts tie')
+
+  // 40 runs with four decent (normal) players: most runs produce a single 1st place.
+  let shared = 0
+  for (let i = 1; i <= 40; i++) {
+    const r = mulberry32(i * 4099 + 17)
+    const people = seats.map(s => ({ id: s.id, person: makePerson('normal', r), btn: 0 }))
+    let now = 1000
+    let runState = start({ seats, options: { runs: 'five', rivals: 'alone', speed: 'normal' }, now }).state
+    runState = advance(runState, { seats, now: (now += 6000) }).state
+    const w = world(runState, { random: r })
+    const sc = scene(w)
+    const slots = createSlots()
+    let tick = 0
+    let fr = frame(w, 0)
+    let outcome = null
+    while (outcome === null) {
+      if (tick % 2 === 0) {
+        for (const p of people) {
+          const thumb = bot.steer({ view: null, state: runState, scene: sc, frame: fr, id: p.id, me: p.person })
+          const down = Boolean(thumb?.down)
+          if (down !== (p.btn % 2 === 1)) p.btn += 1
+          slots.put(p.id, 'one', { n: tick + 1, x: 0, y: 0, button: p.btn }, now)
+        }
+      }
+      now += STEP_MS
+      step(w, slots.read(seats, now), r)
+      tick += 1
+      outcome = over(w)
+      if (tick % 3 !== 1) fr = frame(w, tick - 1)
+    }
+    const after = advance(runState, { seats, now, outcome }).state
+    if (after.results.filter(x => x.place === 1).length > 1) shared += 1
+  }
+  assert.ok(shared <= 14, `most 4-player runs end with one winner (shared 1st: ${shared}/40)`)
+})
+
+test('when a friend leaves mid-game, the end does not give a solo score against the computer', async () => {
+  for (const rivals of ['alone', 'friends']) {
+    const t = await table({ players: 2, options: { runs: 'three', rivals } })
+    t.skip() // ready -> run 1
+    playLiveRound(t, makeSteer({ p1: 0.7, p2: 0.7 }))
+    t.skip() // count -> run 2
+    t.leave('p2')
+    playLiveRound(t, makeSteer({ p1: 0.7 }))
+    t.skip() // count -> run 3
+    playLiveRound(t, makeSteer({ p1: 0.7 }))
+    t.skip() // count -> over
+    assert.equal(t.view().stage, 'results')
+    const moment = t.view().moment?.text ?? ''
+    assert.doesNotMatch(moment, /computer/i, `shared game (${rivals}) must not show computer score: "${moment}"`)
+  }
 })
 
 test('an untouched phone does not win against playing players', () => {

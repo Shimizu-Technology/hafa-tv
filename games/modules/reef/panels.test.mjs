@@ -59,10 +59,10 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   // End Run 1 and check results cards on both TV and phone.
   const outcome = {
     runners: [
-      { hearts: 3, shells: 5, survivedSteps: 1050, gone: false, everActive: true },
-      { hearts: 2, shells: 3, survivedSteps: 1050, gone: false, everActive: true },
-      { hearts: 0, shells: 4, survivedSteps: 600, gone: false, everActive: true },
-      { hearts: 0, shells: 1, survivedSteps: 300, gone: false, everActive: true },
+      { hearts: 3, shells: 5, survivedSteps: 1050, gone: false, wasAway: false, everActive: true },
+      { hearts: 2, shells: 3, survivedSteps: 1050, gone: false, wasAway: false, everActive: true },
+      { hearts: 0, shells: 4, survivedSteps: 600, gone: false, wasAway: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 300, gone: false, wasAway: false, everActive: true },
     ],
   }
   assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome }).ok)
@@ -72,7 +72,73 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   assert.equal(await phone.run(says('5 shells') + ' && ' + says('+17 points')), true)
   assert.equal(await phone.run(`document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight`), true)
 
+  // Advance into Run 2 and verify the "Computer" tag is also drawn at the start of Run 2 (not only ready / Run 1)!
+  await tv.run(`(() => {
+    window.__botTagDraws = 0
+    const orig = CanvasRenderingContext2D.prototype.drawImage
+    CanvasRenderingContext2D.prototype.drawImage = function (img) {
+      if (img && img.getAttribute && img.getAttribute('data-label') === 'Computer') window.__botTagDraws += 1
+      return orig.apply(this, arguments)
+    }
+  })()`)
+  assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber }).ok)
+  await tv.until(`window.__botTagDraws >= 3`, 'Computer tag drawn for bots at start of Run 2', 10_000)
+
   assert.deepEqual([await tv.run('pageErrors'), await phone.run('pageErrors')], [[], []])
+})
+
+test('live drawing stays lean with pre-baked canvases and zero layout reads per frame', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ random: mulberry32(9), restartDelayMs: null })
+  t.after(() => server.close())
+  const seats = Array.from({ length: 8 }, (_, i) => server.addBotPlayer({ name: `Runner${i + 1}` }))
+  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  await tv.until(`document.querySelectorAll('.tv-roster-chip').length === 8`)
+  const room = () => server.getRoom().getState()
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: seats[0].tokenHash, game: 'reef', stage: room().stageNumber }).ok)
+  await tv.until(`document.querySelectorAll('.reef-cover.is-ready .reef-name').length === 8`)
+  assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber }).ok)
+  await tv.until(`document.querySelector('.reef-clock').textContent !== ''`, 'live run with 8 runners', 20_000)
+
+  // Measure per-frame fills, arcs, and layout reads on the TV over ~1 second of live animation.
+  const stats = await tv.run(`new Promise(resolve => {
+    const bar = document.querySelector('.reef-bar')
+    const proto = CanvasRenderingContext2D.prototype
+    const orig = { fill: proto.fill, fillRect: proto.fillRect, arc: proto.arc, ellipse: proto.ellipse }
+    let fills = 0, fillRects = 0, arcs = 0, layoutReads = 0, frames = 0
+    proto.fill = function () { fills++; return orig.fill.apply(this, arguments) }
+    proto.fillRect = function () { fillRects++; return orig.fillRect.apply(this, arguments) }
+    proto.arc = function () { arcs++; return orig.arc.apply(this, arguments) }
+    proto.ellipse = function () { arcs++; return orig.ellipse.apply(this, arguments) }
+    const cwDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')
+    const chDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')
+    Object.defineProperty(bar, 'clientWidth', { configurable: true, get() { layoutReads++; return cwDesc.get.call(this) } })
+    Object.defineProperty(bar, 'clientHeight', { configurable: true, get() { layoutReads++; return chDesc.get.call(this) } })
+    function tick() {
+      frames++
+      if (frames >= 30) {
+        Object.assign(proto, orig)
+        delete bar.clientWidth
+        delete bar.clientHeight
+        resolve({
+          frames,
+          fillsPerFrame: fills / frames,
+          fillRectsPerFrame: fillRects / frames,
+          arcsPerFrame: arcs / frames,
+          layoutReads,
+        })
+        return
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })`)
+
+  assert.equal(stats.layoutReads, 0, `no layout reads during live draw (saw ${stats.layoutReads})`)
+  assert.ok(stats.fillsPerFrame <= 2, `fills/frame <= 2 (saw ${stats.fillsPerFrame.toFixed(2)})`)
+  assert.ok(stats.arcsPerFrame <= 2, `arcs/frame <= 2 (saw ${stats.arcsPerFrame.toFixed(2)})`)
+  assert.ok(stats.fillRectsPerFrame <= 6, `fillRects/frame <= 6 (saw ${stats.fillRectsPerFrame.toFixed(2)})`)
 })
 
 test('eight 12-letter names fit cleanly on ready and results at 720p and 1080p', { timeout: 120_000 }, async t => {
