@@ -291,7 +291,7 @@ export function sheets({ dialog, returnFocus, onChange }) {
   let opener = null
   let openerKey = null
   let busy = false
-  let discard
+  let about = {} // The options of the sheet that's open.
   let touched = false
   let openedAt = 0
   let downBeside = false
@@ -309,7 +309,7 @@ export function sheets({ dialog, returnFocus, onChange }) {
   function show(content, options = {}) {
     busy = false
     touched = false
-    discard = options.discard
+    about = options
     dialog.replaceChildren(content, x)
     if (!dialog.open) {
       openedAt = performance.now()
@@ -334,8 +334,19 @@ export function sheets({ dialog, returnFocus, onChange }) {
 
   // The page under it changes. Nobody chose anything.
   function leave() {
-    if (dialog.open && !busy) discard?.()
+    if (dialog.open && !busy) about.discard?.()
     drop()
+  }
+
+  // Somebody may do more here now, or less. A sheet whose right (`needs`) is gone closes. One that doesn't say which
+  // right it takes closes as soon as anything was taken away, so nobody has to think of it. One that's about the
+  // person themselves draws itself again (`accessChanged`).
+  function followAccess(may, lost) {
+    if (!dialog.open) return
+    if (about.accessChanged) return about.accessChanged()
+    if (about.needs ? may(about.needs) : !lost) return
+    if (!busy) about.discard?.()
+    close()
   }
 
   function close(content) {
@@ -347,7 +358,7 @@ export function sheets({ dialog, returnFocus, onChange }) {
 
   function dismiss() {
     if (busy) return
-    discard?.()
+    about.discard?.()
     close()
   }
 
@@ -378,7 +389,7 @@ export function sheets({ dialog, returnFocus, onChange }) {
   }
 
   return {
-    open, close, drop, leave, dismiss,
+    open, close, drop, leave, dismiss, followAccess,
     setBusy(next, content) { if (!content || dialog.firstChild === content) busy = next }
   }
 }

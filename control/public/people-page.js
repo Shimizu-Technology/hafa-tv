@@ -265,6 +265,7 @@ export function peopleScreen({
     showDialog(opener, 'Make ' + (self ? 'yourself' : device.name) + (owner ? ' an owner?' : ' a member?'),
       node('p', text), owner ? 'Make owner' : 'Make member', async () => {
         await api('/api/devices/role', { id: device.id, role })
+        if (self) return // The page has just told them what they can do now.
         return owner ? device.name + ' is an owner now.' : device.name + ' is a member now.'
       }, { explicit: owner })
   }
@@ -369,7 +370,7 @@ export function peopleScreen({
     back.href = '/'
     back.setAttribute('aria-label', 'Back to Home')
     back.append(icon('left'))
-    const invite = rowButton('invite-open', '', openInvite, 'primary')
+    const invite = rowButton('invite-open', '', openInvite, 'primary pill')
     invite.append(icon('plus'), node('span', 'Invite'))
     const header = node('div', '', 'heading people-heading')
     header.append(back, heading, invite)

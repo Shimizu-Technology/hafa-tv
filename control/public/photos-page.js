@@ -118,7 +118,7 @@ export function photosScreen({
     },
     openList(content, opener) {
       if (!isShown()) visit('/photos')
-      openModal(opener, content, { focus: () => content.firstChild.focus({ preventScroll: true }) })
+      openModal(opener, content, { needs: 'member', focus: () => content.firstChild.focus({ preventScroll: true }) })
     },
     closeList: closeModal,
     async openPhoto({ id }) {
@@ -338,7 +338,7 @@ export function photosScreen({
       content.append(listCard(row))
     }
     title.tabIndex = -1
-    openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
+    openModal(opener, content, { needs: 'photos', focus: () => title.focus({ preventScroll: true }) })
   }
 
   function startOver() {

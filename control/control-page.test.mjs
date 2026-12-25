@@ -14967,10 +14967,10 @@ test('all screens share the kept list, and it goes when somebody’s rights chan
 // --- Home ---
 
 // Home with a TV behind it. `f.now` is what the TV told the page, `f.tv` what Hafa TV reads from the TV itself.
-function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], age = 0, reading = readingOf('hafaTV'), actions = ['return', 'YouTube', 'Netflix'], keys = ['powerOff'], on } = {}) {
+function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], age = 0, reading = readingOf('hafaTV'), actions = ['return', 'YouTube', 'Netflix'], keys = ['powerOff'], on, env, path = '/' } = {}) {
   const f = { now: { photos: photos.map(({ id, version, state }) => ({ id, version, state })), age }, tv: { reading, live: reading.on === 'hafaTV', busy: false, actions, keys, pause: null, last: null } }
-  const frame = framePage('/', {
-    role,
+  const frame = framePage(path, {
+    role, env,
     on(address, data) {
       const special = on?.(address, data, f)
       if (special !== undefined) return special
@@ -15687,6 +15687,27 @@ test('the question goes with the right to the TV, and with the tab', async () =>
   assert.equal(f.p.dialog.open, false)
   assert.ok(viewerOf(f.p))
   assert.equal(f.p.location.hash, '#photo=' + f.photos[0].id)
+  const asked = f.asked('/api/tv')
+  await f.pass(9000)
+  assert.equal(f.asked('/api/tv'), asked)
+
+  // Another right that goes is no reason to close it, and the photo's own sheets are the same the other way round.
+  const k = otherOnTv({ role: { id: 'kid', name: 'Kid', role: 'member', rights: ['tv', 'photos', 'games'], state: 'active' } })
+  await k.open()
+  await k.tap(k.button())
+  await k.tap(k.p.button('Back to photos', k.p.notice))
+  k.p.setAccess('member', 'tv', 'photos')
+  await k.pass(3100)
+  assert.match(k.p.dialog.textContent, /Switch the TV/)
+  assert.equal(k.p.dialog.open, true)
+  await k.tap(k.p.button('Cancel', k.p.dialog))
+  k.p.buttonByKey('photo-menu:' + k.photos[0].id).fire('click')
+  k.p.setAccess('member', 'photos')
+  await k.pass(3100)
+  assert.equal(k.p.dialog.open, true, 'the “…” of a photo has nothing to do with the TV')
+  k.p.setAccess('member')
+  await k.pass(3100)
+  assert.equal(k.p.dialog.open, false)
 
   const g = otherOnTv()
   await g.open()
@@ -15742,4 +15763,228 @@ test('a TV that’s off is said, with Turn on where the page can do it, as one k
   await f.tap(f.button())
   assert.equal(toastWords(f.p), 'The TV is off. Turn it on with the TV remote. The photo wasn’t sent.')
   assert.equal(f.p.notice.querySelectorAll('button').length, 0)
+})
+
+// --- When somebody may do less, or more, on an open page ---
+
+test('what a person may no longer know goes with the right, also without a new answer, and a late answer never brings it back', async () => {
+  for (const [sheet, words] of [['open-plays', 'What plays'], ['live-more', 'This photo']]) {
+    let cut = false
+    let late = null
+    const f = homePage({ env: { laptop: true }, on(address, data, f) {
+      if (late === null && cut === 'soon' && address === '/api/now') return new Promise(resolve => { late = resolve })
+      if (cut === true) throw new TypeError('Failed to fetch')
+    } })
+    const plays = { mode: 'albums', count: 9, albums: ['Private album'] }
+    f.now = { ...f.now, plays }
+    await f.start()
+    const { p } = f
+    assert.match(p.nav.textContent, /Private album/)
+    await f.tap(f.key(sheet))
+    assert.match(p.dialog.textContent, new RegExp(words))
+    cut = 'soon' // One look is on its way when the right goes.
+    for (let i = 0; i < 40 && !late; i++) await p.pass(100)
+    assert.ok(late)
+    p.setAccess('member', 'tv')
+    for (let i = 0; i < 40 && !/An owner changed|You’re a member/.test(p.notice.textContent); i++) await p.pass(100)
+    cut = true
+    const nothing = when => {
+      assert.doesNotMatch(p.main.textContent + p.nav.textContent, /Private album/, when)
+      assert.equal(p.dialog.open, false, when)
+      assert.match(f.line(), /Chosen albums/, when)
+    }
+    nothing('at once')
+    p.lateAccess('owner')
+    late(nowOnTv(f.now))
+    await f.settle()
+    nothing('after the late answer')
+    await p.pass(5000)
+    assert.doesNotMatch(p.main.textContent + p.nav.textContent, /Private album/, 'and without a connection')
+  }
+})
+
+test('the numbers for whoever checks photos and lets people in go with the right', async () => {
+  const f = framePage('/', { devices: { waiting: [waiting] } })
+  const { p } = f
+  await settle()
+  assert.match(p.main.textContent, /2 photos to check.*Somebody is waiting to join/)
+  f.role = { ...owner, role: 'member', rights: ['tv'] }
+  p.setAccess('member', 'tv')
+  await p.pass(3000)
+  assert.doesNotMatch(p.main.textContent, /to check|waiting to join/)
+  // With the right back nobody sees the old numbers first.
+  f.role = { ...owner, role: 'member', rights: ['photos'] }
+  p.setAccess('member', 'photos')
+  for (let i = 0; i < 40 && !/You can now edit photos/.test(p.notice.textContent); i++) {
+    assert.doesNotMatch(p.main.textContent, /to check/)
+    await p.pass(100)
+  }
+  assert.match(p.notice.textContent, /You can now edit photos/)
+  assert.doesNotMatch(p.main.textContent, /to check/)
+})
+
+test('an answer made before somebody got a right is asked for again', async () => {
+  let hold = false
+  let late = null
+  const f = homePage({ role: { ...tablet, state: 'active', rights: [] }, on(address) {
+    if (hold && !late && address === '/api/now') return new Promise(resolve => { late = resolve })
+  } })
+  f.now = { ...f.now, plays: { mode: 'albums', count: 9, albums: undefined } }
+  await f.start()
+  const { p } = f
+  assert.match(f.line(), /Chosen albums/)
+  p.tab('/photos')
+  await f.settle()
+  p.tab('/')
+  hold = true
+  for (let i = 0; i < 40 && !late; i++) await p.pass(100)
+  const before = structuredClone(f.now)
+  f.now = { ...f.now, plays: { ...f.now.plays, albums: ['Beach days'] } }
+  p.setAccess('member', 'photos')
+  p.tab('/photos') // Its list is the first answer with the new right.
+  await f.settle()
+  p.tab('/')
+  assert.match(p.notice.textContent, /You can now edit photos/)
+  const asked = f.asked('/api/now')
+  p.lateAccess('member')
+  late(nowOnTv(before))
+  await f.settle()
+  assert.equal(f.asked('/api/now') > asked, true)
+  assert.match(f.line(), /Beach days/)
+})
+
+test('a list without the photos to check never makes half a number once somebody may check them', async () => {
+  let editing = false
+  const f = framePage('/photos', { role: { ...tablet, state: 'active', rights: [] }, on(address) {
+    if (address === '/api/photos') return editing ? { status: 503, error: 'try-again' } : { shown: [photo(1)] }
+  } })
+  const { p } = f
+  await settle()
+  await f.tab('/')
+  editing = true
+  p.setAccess('member', 'photos')
+  for (let i = 0; i < 400; i++) {
+    await p.pass(100)
+    assert.doesNotMatch(p.main.textContent, /2 photos to check/)
+  }
+  assert.ok(p.calls.some(call => call.path === '/api/review'))
+})
+
+test('without the TV switch the side column says at once no more what’s on', async () => {
+  const f = homePage({ env: { laptop: true }, path: '/tv', reading: readingOf('app', 'Netflix'), age: 60_000 })
+  await f.settle()
+  const { p } = f
+  await p.pass(1000)
+  assert.match(p.nav.textContent, /Netflix.*On the TV now/)
+  p.setAccess('member', 'photos')
+  for (let i = 0; i < 40 && !/You’re a member/.test(p.notice.textContent); i++) await p.pass(100)
+  assert.match(p.notice.textContent, /You’re a member/)
+  assert.doesNotMatch(p.nav.textContent, /Netflix/)
+  assert.doesNotMatch(p.main.textContent, /Netflix/)
+})
+
+test('a sheet closes when its right goes, stays for another one, and one that names none closes with any', async () => {
+  const everything = ['photos', 'uploads', 'tv', 'games']
+  const take = async (f, right) => {
+    const rights = everything.filter(item => item !== right)
+    f.p.setAccess('member', ...rights)
+    const said = f.p.notice.textWrites
+    for (let i = 0; i < 40 && f.p.notice.textWrites === said; i++) await f.p.pass(100)
+  }
+  const start = async (key, options) => {
+    const f = homePage({ role: { ...tablet, state: 'active', rights: everything }, ...options })
+    await f.start()
+    await f.p.pass(6000)
+    await f.tap(f.key(key))
+    assert.equal(f.p.dialog.open, true, key)
+    return f
+  }
+  for (const [key, right, other] of [['open-plays', 'photos', 'tv'], ['live-more', 'photos', 'tv'], ['open-apps', 'tv', 'photos'],
+    ['open-message', 'tv', 'photos'], ['open-theme', 'tv', 'photos'], ['open-speed', 'tv', 'games'], ['open-pause', 'tv', 'games']]) {
+    const gone = await start(key)
+    await take(gone, right)
+    assert.equal(gone.p.dialog.open, false, key + ' without ' + right)
+    assert.notEqual(gone.p.document.activeElement, undefined)
+    const kept = await start(key)
+    await take(kept, other)
+    assert.equal(kept.p.dialog.open, true, key + ' without ' + other)
+  }
+  const f = await start('tv-return', { reading: readingOf('app', 'Netflix'), age: 60_000, on(address, data, f) {
+    if (address === '/api/tv/return') return { ticket: { id: 'a'.repeat(32), what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
+  } })
+  await take(f, 'games')
+  assert.equal(f.p.dialog.open, false)
+  assert.equal(f.asked('/api/tv/go'), 0)
+})
+
+test('a photo hidden from Home stays hidden and keeps its Undo when the look after it fails', async () => {
+  let hidden = false
+  const f = homePage({ on(address, data) {
+    if (address === '/api/photos/many/hide') {
+      hidden = true
+      return { changed: [{ ...photo(1), state: 'hidden', version: 2 }], failed: [] }
+    }
+    if (hidden && address === '/api/now') throw new TypeError('Failed to fetch')
+  } })
+  await f.start()
+  await f.tap(f.key('live-hide'))
+  assert.equal(toastWords(f.p), 'Photo hidden.')
+  assert.ok(f.p.button('Undo', f.p.notice))
+  assert.equal(f.line(), 'Hidden. It leaves the TV in a moment.')
+  assert.equal(f.key('live-hide').getAttribute('aria-disabled'), 'true')
+
+  // The last photo, after the question. And a look that began before it still says “shown”.
+  hidden = false
+  const g = homePage({ on(address, data) {
+    if (address === '/api/photos/many/hide') return data.allowEmpty ? { changed: [{ ...photo(1), state: 'hidden', version: 2 }], failed: [] } : { status: 409, error: 'nothing-to-show' }
+  } })
+  await g.start()
+  await g.tap(g.key('live-hide'))
+  await g.tap(g.p.button('Do it anyway', g.p.dialog))
+  await g.p.pass(3000)
+  assert.equal(g.p.dialog.open, false)
+  assert.equal(g.line(), 'Hidden. It leaves the TV in a moment.')
+})
+
+test('an owner who makes themselves a member reads what they can do now', async () => {
+  const f = peoplePage({ people: [owner, { ...tablet, role: 'owner' }], onRequest(path, data, f) {
+    if (path !== '/api/devices/role') return
+    f.p.setAccess('member', 'uploads')
+    return { status: 204 }
+  } })
+  await answered()
+  f.p.buttonByKey('person:owner').fire('click')
+  f.p.buttonByKey('person:role:member').fire('click')
+  f.p.dialog.querySelectorAll('form')[0].fire('submit')
+  await answered()
+  assert.equal(f.p.notice.textContent, 'You’re a member now. You can see photos and add new ones.')
+  assert.equal(f.p.location.pathname, '/')
+})
+
+test('“this phone” follows what somebody may do while it’s open', async () => {
+  const f = framePage('/', { role: { ...tablet, state: 'active', rights: ['games'] } })
+  const { p } = f
+  await settle()
+  p.buttonByKey('this-phone').click()
+  assert.match(p.dialog.textContent, /Start games/)
+  assert.doesNotMatch(p.dialog.textContent, /Edit photos/)
+  p.setAccess('member', 'photos')
+  await p.pass(3000)
+  assert.equal(p.dialog.open, true)
+  assert.match(p.dialog.textContent, /Edit photos and albums/)
+  assert.doesNotMatch(p.dialog.textContent, /Start games/)
+  assert.equal(p.document.activeElement.textContent, 'Test tablet')
+  p.setAccess('owner')
+  await p.pass(3000)
+  assert.match(p.dialog.textContent, /Owner · Does everything.*People and invites/)
+  assert.doesNotMatch(p.dialog.textContent, /An owner can change this/)
+})
+
+test('the buttons in the title rows of Albums and People are made the same way', async () => {
+  const f = framePage('/albums')
+  await settle()
+  await f.tab('/devices')
+  for (const key of ['album-create', 'invite-open']) assert.equal(f.p.buttonByKey(key).className, 'primary pill', key)
+  assert.match(pageStyle('base'), /:is\(\.pill, \.photo-add\) \{[^}]*border-radius: var\(--r-pill\)/)
+  assert.doesNotMatch(pageStyle('people') + pageStyle('albums'), /\.(?:pill|album-pill|people-heading button) \{[^}]*border-radius/)
 })

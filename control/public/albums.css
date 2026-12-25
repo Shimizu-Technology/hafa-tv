@@ -2,9 +2,6 @@
 
 /* --- The title. An open album has the way back and its buttons above its name, so a long name has the whole width --- */
 
-.album-pill { min-height: var(--touch); padding-inline: var(--s3) var(--s4); border-radius: var(--r-pill); font-size: var(--body); }
-button.primary.album-pill { min-height: var(--touch); font-size: var(--body); }
-.album-pill .icon { width: 20px; height: 20px; }
 .album-back { flex: none; width: var(--touch); padding: 0; border-radius: 50%; }
 .album-open { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s2) var(--s3); }
 .album-open .actions { grid-area: 1 / 2; justify-content: flex-end; }

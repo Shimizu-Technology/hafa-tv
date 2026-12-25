@@ -1,5 +1,5 @@
 import { icon, listRow } from './parts.js'
-import { can } from './rights.js'
+import { can, earlierTv } from './rights.js'
 
 // What the TV shows beside the photos: the message, the theme and how long each photo stays. Home opens each as a sheet
 // of its own. What somebody typed or chose stays in its sheet until it's saved.
@@ -156,8 +156,8 @@ export function screenSettings({
 
   // --- A sheet ---
 
-  // Its fields come with the first answer. What it says has room at its end, so nothing in it moves.
-  function sheet(name, title, mayShow, ...fields) {
+  // `needs` is the right it takes, and it closes when that goes. Its fields come with the first answer. What it says has room at its end, so nothing in it moves.
+  function sheet(name, title, needs, mayShow, ...fields) {
     const heading = node('h2', title)
     heading.id = 'dialog-title'
     heading.tabIndex = -1
@@ -188,7 +188,7 @@ export function screenSettings({
       open(opener) {
         if (!mayShow()) return
         render()
-        openModal(opener, content, { focus: () => heading.focus({ preventScroll: true }) })
+        openModal(opener, content, { needs, focus: () => heading.focus({ preventScroll: true }) })
         guard.resetAll()
         void refresh('background')
         schedulePoll()
@@ -290,7 +290,7 @@ export function screenSettings({
     setInline(messageSheet.error, '')
     renderCount()
   })
-  const messageSheet = sheet('message', 'Message on the TV', () => can(viewer, 'tv-apps'), currentWrap, form)
+  const messageSheet = sheet('message', 'Message on the TV', earlierTv, () => can(viewer, 'tv-apps'), currentWrap, form)
 
   // --- Theme ---
 
@@ -305,7 +305,7 @@ export function screenSettings({
     themeGroup.append(control)
     return [theme, control]
   }))
-  const themeSheet = sheet('theme', 'Theme', () => hasSetting('theme'), themeGroup)
+  const themeSheet = sheet('theme', 'Theme', 'tv', () => hasSetting('theme'), themeGroup)
 
   // --- New photo every ---
 
@@ -330,7 +330,7 @@ export function screenSettings({
     return [preset, control]
   }))
   const speedSave = guardedButton('Save speed', 'tv-save-speed', () => void saveSpeed(), 'primary')
-  const speedSheet = sheet('speed', 'New photo every', () => hasSetting('seconds'), speedReadout, speedNote, sliderWrap, presetGroup, speedSave)
+  const speedSheet = sheet('speed', 'New photo every', 'tv', () => hasSetting('seconds'), speedReadout, speedNote, sliderWrap, presetGroup, speedSave)
 
   const settingsSheets = [messageSheet, themeSheet, speedSheet]
 

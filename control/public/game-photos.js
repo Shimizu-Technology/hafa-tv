@@ -147,7 +147,7 @@ export function gamePhotosPanel({
     if (!left) content.append(node('p', skipped.size ? 'You’ve gone through every photo on the TV.'
       : marks.length ? 'Every photo on the TV is already in the games.' : 'No photos are playing on the TV yet.', 'details'))
     content.append(actions)
-    openModal(opener, content, { focus: () => (left ? add : close).focus() })
+    openModal(opener, content, { needs: 'photos', focus: () => (left ? add : close).focus() })
   }
 
   // With a photo: that one, and if the games can't use it now, only to take it out. Without: the next
@@ -370,7 +370,7 @@ export function gamePhotosPanel({
     }
 
     if (several ? advance() : (show(only), true)) {
-      openModal(opener, form, { focus: () => (fixed ? back : several || kind ? name : kindButtons[0]).focus() })
+      openModal(opener, form, { needs: 'photos', focus: () => (fixed ? back : several || kind ? name : kindButtons[0]).focus() })
     }
   }
 

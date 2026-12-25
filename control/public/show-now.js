@@ -189,7 +189,8 @@ export function showNow({
       told = text
     }
     const tv = tvNow({
-      path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, mayAsk: may,
+      path, node, box, api, guard, viewer, awake, closeModal, onAccessLost, mayAsk: may,
+      openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: 'tv' }),
       onChange: () => queueMicrotask(step) // It opens its question right after it said that something changed.
     })
     const mine = help = { tv, end() {
@@ -230,8 +231,7 @@ export function showNow({
       if (!may()) {
         clearTimeout(timer)
         timer = show = null
-        if (help?.tv.asks) history.back() // The question goes, as with Back.
-        else if (help) {
+        if (help && !help.tv.asks) { // The question closes by itself, because it's about this right.
           help.end()
           say('')
         }

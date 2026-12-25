@@ -10,7 +10,7 @@ import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
 import { formatAlbumNameList } from './photo-list.js'
 import { photosScreen } from './photos-page.js'
-import { accessLine, can, readAccessLine } from './rights.js'
+import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
 import { tvScreen } from './tv-page.js'
 
 // The frame around every screen: who is signed in and what they may do, the tabs, talking to the server,
@@ -160,6 +160,9 @@ async function ask(path, options, patience = 10_000, readReply = reply => reply.
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
   }
+  // Asked before somebody's rights changed, and answered after. What it says may not be for them any more.
+  const madeFor = reply.headers.get('Hafa-Access')
+  if (!options?.method && following && madeFor && madeFor !== accessLine(viewer)) throw Object.assign(Error('try-again'), { status: 503, outdated: true })
   if (!reply.ok && reply.status !== 304) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
   return value
 }
@@ -200,7 +203,14 @@ const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
 // whether the change arrived. So each change has a number: the page sends it again with the same number,
 // and the server does it once and gives the same answer.
 async function api(path, data, number = changeNumber()) {
-  if (data === undefined) return path === LIST ? askList() : ask(path)
+  if (data === undefined) {
+    for (let left = 2; ; left--) {
+      try { return await (path === LIST ? askList() : ask(path)) } catch (error) {
+        if (!error.outdated || !left) throw error
+        keptList = null
+      }
+    }
+  }
   const change = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
@@ -248,12 +258,14 @@ function followAccess(line) {
   Object.assign(viewer, readAccessLine(line))
   const text = accessChange(before, viewer)
   clearDrafts(viewer)
+  news = mayKnow(news)
   for (const [path, slot] of opened) {
     if (allowed(path)) slot.screen.accessChanged?.()
     else closeScreen(slot)
   }
   if (allowed(location.pathname) === blocked) openPlace()
   else renderNav()
+  sheet.followAccess(need => can(viewer, need), ['owner', ...rightNames].some(need => can(before, need) && !can(viewer, need)))
   notify(text)
 }
 
@@ -587,6 +599,18 @@ function renderNav() {
 // what nobody else asks.
 let news = {}
 
+// What only some may know, and the right for it. It's left out of whatever a screen tells, and goes when the right goes.
+const newsNeeds = { list: 'photos', review: 'photos', joining: 'owner', tv: earlierTv }
+
+function mayKnow(facts) {
+  const known = Object.fromEntries(Object.entries(facts).filter(([name]) => !newsNeeds[name] || can(viewer, newsNeeds[name])))
+  if (known.now?.plays?.albums && !can(viewer, 'photos')) {
+    const { albums, ...plays } = known.now.plays
+    known.now = { ...known.now, plays }
+  }
+  return known
+}
+
 // Sent photos and photos from the library together. Half of it would be a wrong number, so until both are known
 // there's none (undefined).
 function photosToCheck() {
@@ -600,7 +624,7 @@ let beats = 0
 let pulsing = false
 
 function tell(more) {
-  Object.assign(news, more)
+  Object.assign(news, mayKnow(more))
   if (!following) return
   renderNav()
   current?.screen?.onNews?.(news)
@@ -651,21 +675,32 @@ function startPulse() {
 function openThisPhone(opener) {
   const title = node('h2', viewer.name ?? 'This phone')
   title.id = 'dialog-title'
-  const joining = news.joining ?? 0
-  const content = box(title, ...mayDo({ node }, viewer))
-  if (viewer.role === 'owner' && !wide?.matches) {
-    content.append(listCard(listRow({
-      picture: 'people', title: 'People and invites', value: joining ? joining + ' waiting' : '',
-      onTap() {
-        sheet.dismiss()
-        visit('/devices')
-      }
-    })))
+  const content = box()
+  function draw() {
+    const joining = news.joining ?? 0
+    content.replaceChildren(title, ...mayDo({ node }, viewer))
+    if (viewer.role === 'owner' && !wide?.matches) {
+      content.append(listCard(listRow({
+        picture: 'people', title: 'People and invites', value: joining ? joining + ' waiting' : '',
+        onTap() {
+          sheet.dismiss()
+          visit('/devices')
+        }
+      })))
+    }
+    const cross = away.button()
+    if (cross) content.append(cross)
+    if (viewer.role !== 'owner') content.append(node('p', 'An owner can change this under People.', 'details'))
   }
-  const cross = away.button()
-  if (cross) content.append(cross)
-  if (viewer.role !== 'owner') content.append(node('p', 'An owner can change this under People.', 'details'))
-  sheet.open(opener, content, { focus: () => focusHeading(title) })
+  draw()
+  sheet.open(opener, content, {
+    focus: () => focusHeading(title),
+    accessChanged() {
+      const lost = content.contains(document.activeElement)
+      draw()
+      if (lost && !content.contains(document.activeElement)) focusHeading(title)
+    }
+  })
 }
 
 // --- The sheet ---
@@ -697,7 +732,7 @@ function showDialog(opener, title, description, label, action, { field, explicit
     const message = await action()
     if (generation !== screenGeneration) return
     if (dialog.open && dialog.firstChild === form) sheet.close()
-    notify(message)
+    if (message) notify(message)
     await current?.screen.refresh?.({ changed: true })
   }
   form.append(heading, description)
@@ -759,6 +794,7 @@ function confirmEmptyTvAction(opener, {
       }
       err.textContent = formatError(error)
       err.hidden = false
+      if (!dialog.open || dialog.firstChild !== content) notify(err.textContent) // It closed meanwhile.
     } finally {
       sheet.setBusy(false, content)
       cancel.disabled = false

@@ -197,7 +197,7 @@ export function photoChanges({
     const actions = node('div', '', 'actions')
     actions.append(cancel, confirm)
     const content = box(heading, ...lines.filter(Boolean).map(line => node('p', line)), error, actions)
-    openModal(opener, content, { focus() {
+    openModal(opener, content, { needs: tapped ? 'owner' : 'photos', focus() {
       if (tapped) keepClear(tapped, confirm, cancel, actions)
       cancel.focus()
     } })
@@ -256,7 +256,7 @@ export function photoChanges({
     const content = box(heading,
       ...(done ? [node('p', (done === 1 ? 'The other photo was ' : 'The other ' + photosText(done) + ' were ') + words.done + '.')] : []),
       list, ...(failed.length > most ? [node('p', 'And ' + (failed.length - most) + ' more.')] : []), actions)
-    openModal(opener, content, { focus: () => close.focus() })
+    openModal(opener, content, { needs: 'photos', focus: () => close.focus() })
   }
 
   // Restored doesn't always mean on the TV: some go back to Hidden, and some have no album that's playing.
@@ -512,7 +512,7 @@ export function photoChanges({
       fill()
       controls.push(add)
     } : null
-    openModal(opener, content, { focus: () => cancel.focus() })
+    openModal(opener, content, { needs: 'photos', focus: () => cancel.focus() })
   }
 
   async function turn(photo, to) {
@@ -582,7 +582,7 @@ export function photoChanges({
     else if (state === 'deleted' && mayRemoveForGood()) item('remove', 'delete', 'Delete for good', (current, tapped) => start('remove', [current], opener, tapped), 'danger')
     const content = node('div', '', 'photo-menu')
     content.append(top, list, ...(more ? [more] : []))
-    openModal(opener, content, { focus: () => heading.focus({ preventScroll: true }) })
+    openModal(opener, content, { needs: 'photos', focus: () => heading.focus({ preventScroll: true }) })
   }
 
   return {

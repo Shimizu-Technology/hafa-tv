@@ -61,12 +61,15 @@ What's in the context, besides the parts:
 - `api(path, data?)`: with data it's a change, which is sent again by itself until it's answered. `read` is for a first
   load. On the error `access-denied` call `onAccessLost()`.
 - `toast(…)`, `notify(text)`, `strip(text)`: something happened; the same in short; something stays wrong (`''` ends it).
-- `openModal(opener, content, { focus, discard })`, `closeModal(content)`, `setDialogBusy(on, content)`, and
+- `openModal(opener, content, { focus, discard, needs })`, `closeModal(content)`, `setDialogBusy(on, content)`, and
   `showDialog` for a plain question with one button (`danger: true` when it takes something away).
+  `needs` is the right a sheet is about, such as `'photos'`. It closes when that right goes and stays when another one
+  does. A sheet without `needs` closes as soon as anything was taken away.
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
 - `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos. `addPhotos({ album: { id, name } })`
   sends them straight into that album, and nobody leaves the page.
 - `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and Home.
+  What takes a right to know is in `newsNeeds` in `control.js`: it's never kept for anybody without that right.
   `news().toCheck` is the number of photos to check, and `undefined` until it's known whole. Use it, and add up nothing.
 - `openThisPhone(opener)`: the sheet with who this is and what they may do. On a laptop the side column opens it.
 - `readDraft`, `saveDraft`: text that survives a reload.
@@ -89,7 +92,7 @@ Home and Remote hear from the TV service (`tell({ tv })`), into what the page ma
 
 `node`, `box`, `panel`, `button` · `icon(name)` · `roundButton` · `segments` · `listRow` in a `listCard` · `switchRow` ·
 `emptyState` · `initial` · the toast · the sheet. Each has its options in a comment above it. Status strip: `strip(text)`
-from the context.
+from the context. A button in a screen's title row has the class `pill`.
 
 Three things in `base.css` for anything fixed to the bottom: `--dock` is what the tabs take there (nearly nothing on a
 laptop), a screen with its own bar sets `--raise`, so messages show above it, and `--sending` is the strip while photos are
@@ -145,6 +148,8 @@ const viewer = photoViewer({
 `photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
 `pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
 answer that got lost. `file(album, photos, removing, control)` puts photos in one album, or takes them out, without the sheet.
+One change at a time goes to the server. What's tapped meanwhile waits for its turn: `doing(id)` says what's on its way for
+a photo, for its button, and `inTurn({ text, photos, action }, ask, take)` lets a screen's own change wait too.
 
 ## Show on TV (`show-now.js`)
 
