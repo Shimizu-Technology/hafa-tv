@@ -1,0 +1,80 @@
+// The four games with computer players in real pages, when somebody comes in during the last round of a game that
+// began alone: the TV keeps to who played, and the new phone never reads that it beat the computer.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { startFixtureServer } from './fixture-server.mjs'
+import { openBrowser } from './test-browser.mjs'
+import { mulberry32 } from './test-helpers.mjs'
+
+const wave = caught => ({ caught, golden: 0, saves: 0, reach: 1, rain: 0, quick: 0, close: 0, crabs: 0, feet: 1, played: 1 })
+// The settings for one round, what the room gets from it when the person lost or won, and the line under it.
+const GAMES = {
+  splash: { set: { rounds: 'one' }, row: '.splash-rounds', lost: { cells: [300, 900, 200, 100] }, won: { cells: [900, 300, 200, 100] } },
+  canoe: { set: { races: 'one' }, row: '.canoe-races', lost: { places: [2, 1, 3, 4], close: false }, won: { places: [1, 2, 3, 4], close: false } },
+  coconut: { set: { play: 'solo', waves: 'one' }, row: '.coconut-rounds',
+    lost: { needed: 30, stars: 1, players: [3, 9, 2, 1].map(wave) }, won: { needed: 30, stars: 1, players: [9, 3, 2, 1].map(wave) } },
+  // Its shortest game is three rounds, so there's no last round here.
+  sumo: { set: { rounds: 'three' }, row: '.sumo-next', lost: { last: [1], stayed: true, bumps: [0, 0, 0, 0] } },
+}
+
+test('somebody comes in during the last round: whose rounds they were, and what each screen says at the end', { timeout: 240_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ random: mulberry32(5), restartDelayMs: null, manualClock: true })
+  t.after(() => server.close())
+  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await phone.until(`document.querySelector('.avatar-tile')`)
+  const room = () => server.getRoom().getState()
+  const goOn = () => server.advanceTime(Math.max(0, server.getRoom().nextDeadline() - server.now()))
+  const text = `document.body.innerText`
+
+  let lion = null
+  let bear = null
+  for (const [game, { set, row, lost, won }] of Object.entries(GAMES)) for (const outcome of [lost, won].filter(Boolean)) {
+    const which = `${game} ${outcome === won ? 'won' : 'lost'}`
+    if (lion) for (const { tokenHash } of room().players) server.hub.dispatch({ type: 'leave', tokenHash })
+    lion = server.addBotPlayer({ name: 'Lion' })
+    for (const [key, value] of Object.entries(set)) {
+      const done = server.hub.dispatch({ type: 'set-option', tokenHash: lion.tokenHash, game, key, value, stage: room().stageNumber })
+      assert.ok(done.ok, `${which}: ${done.code}`)
+    }
+    assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: lion.tokenHash, game, stage: room().stageNumber }).ok, which)
+    goOn()
+    assert.ok(['play', 'race'].includes(room().game.state.step), which)
+    // Somebody comes in on a real phone in the middle of it.
+    if (game === 'sumo') bear = server.addBotPlayer({ name: 'Bear' })
+    else {
+      await phone.send('Page.navigate', { url: 'about:blank' })
+      await phone.send('Page.navigate', { url: `${server.guestUrl}/#${server.getCode()}` })
+      await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, which)
+      await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
+      await phone.until(`!document.querySelector('.avatar-tile')`, which)
+      bear = null
+    }
+    assert.ok(room().players.length === 2, which)
+    assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome }).ok, which)
+    if (['splash', 'coconut'].includes(game)) {
+      // Its place is kept before the numbers come.
+      await tv.until(`document.querySelector('${row}')`, which)
+      goOn()
+    }
+    const line = outcome === won ? 'Lion 1 \u00b7 Computer 0' : 'Lion 0 \u00b7 Computer 1'
+    await tv.until(`document.querySelector('${row}')?.textContent === '${line}'`, which)
+    if (game === 'sumo') {
+      server.hub.dispatch({ type: 'leave', tokenHash: lion.tokenHash })
+      await tv.until(`document.querySelector('${row}').textContent.trim() === ''`, which)
+      continue
+    }
+    goOn()
+    assert.equal(room().status, 'results', which)
+    await tv.until(`document.querySelector('.results-winner-title')`, which)
+    const said = `[document.querySelector('.results-winner-title').textContent, document.querySelector('.results-winner-reason').textContent]`
+    assert.deepEqual(await tv.run(said), outcome === won ? ['Lion won!', 'Beat the computer 1 to 0.'] : ['The computer won!', '1 to 0.'], which)
+    const callout = outcome === won ? 'Lion won: Beat the computer 1 to 0.' : 'The computer won! 1 to 0.'
+    await phone.until(`document.querySelector('.results-winner-callout-text')?.textContent === '${callout}'`, which)
+    assert.doesNotMatch(await phone.run(text), /You beat|You won/, which)
+  }
+  assert.ok(bear)
+})

@@ -679,6 +679,10 @@ test('weak, middling and strong thumbs against the computer', t => {
     const slack = GAMES < 400 ? 0.2 : 0
     assert.ok(won > least - slack && won < most + slack, `${who}: ${won}`)
   }
+  // The strength goes on from game to game, so its two ends must be out of reach of the strong and the weak.
+  const share = (type, strength) => Array.from({ length: 45 }, (_, n) => alone(n * 331 + 5, type, n % 3 + 1, strength)).filter(Boolean).length / 45
+  shares.ends = [share('slow', 0), share('good', 1)].map(n => `${Math.round(n * 100)}%`)
+  assert.ok(share('slow', 0) > 0.5 && share('good', 1) < 0.62, JSON.stringify(shares))
   t.diagnostic(`waves won: ${JSON.stringify(shares)}`)
 })
 
