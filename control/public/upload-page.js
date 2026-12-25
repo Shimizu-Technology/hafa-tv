@@ -829,13 +829,13 @@ export function uploadPanel({
     if (filed.length) parts.push(count(filed.length, 'Photo', ' photos') + ' added to ' + albumName(filed[0].album) + '.')
     else if (alone && !already.length) parts.push('Photo added.')
     if (already.length && filed.length !== known.length) {
-      parts.push(alone ? 'This photo was already there.' : already.length === rows.length ? 'They were all there already.'
+      parts.push(alone ? 'This photo was already there.' : already.length === entries.length ? 'They were all there already.'
         : count(already.length, '1 was', ' were') + ' there already.')
     }
     if (hidden) parts.push(alone ? 'It’s hidden from the TV.' : count(hidden, '1 is', ' are') + ' hidden from the TV.')
     if (deleted) parts.push(alone ? 'It has since been deleted.' : count(deleted, '1 has', ' have') + ' since been deleted.')
     if (out.length && !filed.length) {
-      parts.push((alone ? 'It isn’t' : out.length === rows.length ? 'They aren’t' : count(out.length, '1 isn’t', ' aren’t')) + ' playing, because ' +
+      parts.push((alone ? 'It isn’t' : out.length === entries.length ? 'They aren’t' : count(out.length, '1 isn’t', ' aren’t')) + ' playing, because ' +
         (out[0].showing ? 'the TV is showing ' + out[0].showing + '.' : 'no chosen album is playing.'))
     }
     return parts
