@@ -16747,6 +16747,25 @@ test('a date that couldn’t be sent stays in its sheet, and one whose answer go
   }
 })
 
+test('a day that was typed gives its month and year too, and a date is gone at once, also while the list can’t be read', async () => {
+  const f = photoTools([photo(1), { ...photo(2), taken: '1994', takenHow: 'person' }])
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await openDateOf(f, a)
+  typeDate(f, 'input', 0, '2018-02-03')
+  await f.tap(f.ask('Month'))
+  assert.deepEqual([dateField(f, 'select').value, dateField(f, 'input', 1).value], ['02', '2018'])
+  await f.tap(f.ask('Cancel'))
+  closePhoto(f.screen)
+
+  await openDateOf(f, b)
+  await f.tap(f.ask('No date'))
+  f.line.losesLists = true
+  await saveDate(f)
+  assert.match(viewerWords(f), /Added on/)
+  assert.doesNotMatch(viewerWords(f), /1994/)
+})
+
 test('Undo of a date leaves alone what somebody else gave after it', async () => {
   const f = photoTools([photo(1)])
   await f.settle()
