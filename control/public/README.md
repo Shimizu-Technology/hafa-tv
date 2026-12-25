@@ -12,10 +12,10 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `parts.js` | The parts all screens share |
 | `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause) |
 | `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `upload-page.js` (sending, and its strip), `game-photos.js` |
-| `check-page.js`, `review.js` | To check: photos people sent, and photos from the family's library |
+| `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
-| `albums.js` | Albums, the album picker, what the TV plays |
+| `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
 | `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games) |
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
 | `games-page.js` | Games |
@@ -23,7 +23,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
 | `rights.js` | Who may do what. The server uses the same file |
 | `base.css` | Every colour, size and distance, the shared parts, the frame |
-| `entry.css`, `home.css`, `photos.css`, `albums.css`, `tv.css`, `games.css`, `people.css` | One area each. They use the names from `base.css` and no values of their own |
+| `entry.css`, `home.css`, `photos.css`, `albums.css`, `check.css`, `tv.css`, `games.css`, `people.css` | One area each. They use the names from `base.css` and no values of their own |
 
 ## A screen
 
@@ -141,7 +141,7 @@ const viewer = photoViewer({
 
 `photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
 `pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
-answer that got lost.
+answer that got lost. `file(album, photos, removing, control)` puts photos in one album, or takes them out, without the sheet.
 
 ## How they travel
 
