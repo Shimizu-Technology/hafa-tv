@@ -1,14 +1,13 @@
 import { monthNames, shortDate } from './dates.js'
 import { gamePhotosPanel } from './game-photos.js'
 import { emptyState, icon, listCard, listRow, segments } from './parts.js'
-import { daysLeftText, photoChanges, photoDownload, photoImagePath, photoOrigin, photoState } from './photo-changes.js'
+import { daysLeftText, photoChanges, photoDownload, photoImagePath } from './photo-changes.js'
 import { photoGrid } from './photo-grid.js'
 import { photoList, photoMessages, showingAlbumsText, slowText } from './photo-list.js'
 import { photoSelectBar } from './photo-select.js'
-import { photoViewer } from './photo-viewer.js'
 import { reviewScreen } from './review.js'
 import { can } from './rights.js'
-import { showNow } from './show-now.js'
+import { photoViewerWithTv } from './show-now.js'
 import { uploadPanel } from './upload-page.js'
 
 const GUAM_MS = 10 * 3_600_000 // Always ten hours ahead, with no summer time.
@@ -84,17 +83,9 @@ export function photosScreen({
     reload: () => list.refresh('change')
   })
   const bar = photoSelectBar({ node, button, grid, chosen: chosenPhotos, actions: chosenActions, start: startMany })
-  const viewing = photoViewer({
-    node, button, order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, onMove: () => theTV.sync(),
-    picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
-    words(photo) {
-      const state = photoState({ ...photo, onTV: isOnTV(photo) })
-      return { state, details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + state }
-    }
-  })
-  const theTV = showNow({
-    viewer, node, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast,
-    photo: () => findForViewer(viewing.current()), onChange: () => viewing.update(), hear: text => viewing.tell(text)
+  const viewing = photoViewerWithTv({
+    node, button, path: '/photos', order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, isOnTV,
+    tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast }
   })
   const games = gamePhotosPanel({
     node, box, button, api, notify, openModal, closeModal, setDialogBusy, onAccessLost,
@@ -232,7 +223,6 @@ export function photosScreen({
     renderNothing()
     bar.render()
     viewing.update()
-    theTV.sync()
     if (gamesFor?.section.isConnected && dialog.open) games.render(gamesFor.section, list.find(gamesFor.id))
     if (startAt !== null) {
       window.scrollTo(0, startAt)
@@ -470,10 +460,9 @@ export function photosScreen({
     return filter === 'skipped' && photo.state !== 'skipped' ? null : photo
   }
 
-  function viewerActions(photo) {
+  function viewerActions(photo, showable) {
     const download = { key: 'download', icon: 'download', text: 'Download', link: () => photoDownload(node, photo) }
-    const show = theTV.action(photo)
-    if (!mayEdit()) return photo.fileMissing ? [] : [...(show ? [show] : []), download]
+    if (!mayEdit()) return photo.fileMissing ? [] : [download]
     const waits = many.doing(photo.id)
     const change = (key, icon, text, doing, extra) => ({
       key: 'change', icon, text: waits === key ? doing : text, busy: Boolean(waits), onTap: (current, control) => many.start(key, [current], control), ...extra
@@ -492,12 +481,11 @@ export function photosScreen({
     }
     const album = { key: 'album', icon: 'album', text: 'Album', busy: Boolean(waits), onTap: (current, control) => many.pickAlbum([current], false, control, { stay: true }) }
     return [
-      ...(show ? [show] : []),
       ...(photo.fileMissing ? [] : [photo.state === 'hidden'
         ? change('restore', 'show', 'Bring back', 'Bringing back…') : change('hide', 'hide', 'Hide', 'Hiding…')]),
       ...(list.data.albums ? [album] : []),
       ...(photo.fileMissing ? [remove, ...(photo.game ? [more] : [])] : [
-        { key: 'turn', icon: 'right', text: waits === 'turn' ? 'Turning…' : 'Turn', label: 'Turn right', busy: Boolean(waits), onTap: current => many.turn(current, 'right'), wide: Boolean(show) }, // Then it's in More on a phone.
+        { key: 'turn', icon: 'right', text: waits === 'turn' ? 'Turning…' : 'Turn', label: 'Turn right', busy: Boolean(waits), onTap: current => many.turn(current, 'right'), wide: showable }, // Then it's in More on a phone.
         more
       ])
     ]
@@ -507,7 +495,7 @@ export function photosScreen({
     const section = node('section', '', 'stack photo-menu-games')
     gamesFor = { section, id: photo.id }
     games.render(section, photo)
-    many.menu(photo, opener, { more: section, turnRight: Boolean(theTV.action(photo)) })
+    many.menu(photo, opener, { more: section, turnRight: viewing.showable(photo) })
   }
 
   function closedPhoto(id) {
@@ -561,7 +549,6 @@ export function photosScreen({
   return {
     refresh() {
       viewing.update() // What was heard about the TV may be old by now.
-      theTV.sync()
       void list.refresh()
       review?.onVisibilityChange()
     },
@@ -579,12 +566,14 @@ export function photosScreen({
     onHide() {
       saveDraft(key + 'scroll', String(window.scrollY))
       grid.stop()
-      viewing.hide()
-      theTV.onHide()
+      viewing.onHide()
       review?.onVisibilityChange()
     },
-    onHashChange() { if (!theTV.onHashChange() && list.data) viewing.follow() },
-    onVisibilityChange: () => { if (!awake()) review?.onVisibilityChange() }, // Coming back is refresh().
+    onHashChange() { if (!viewing.onHashChange() && list.data) viewing.follow() },
+    onVisibilityChange() {
+      viewing.onVisibilityChange()
+      if (!awake()) review?.onVisibilityChange() // Coming back is refresh().
+    },
     onDialogChange: () => review?.onDialogChange?.(),
     onOnline: () => review?.onOnline(),
     onBack: () => void uploads.resume(),
@@ -602,8 +591,7 @@ export function photosScreen({
       messages.stop()
       uploads.stop()
       review?.stop()
-      viewing.hide()
-      theTV.stop()
+      viewing.stop()
       grid.remove()
     }
   }

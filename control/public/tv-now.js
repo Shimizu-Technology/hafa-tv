@@ -409,7 +409,10 @@ export function tvNow({
         guard.resetAll()
         void sendGo(ticket, epoch)
       },
-      onCancel: discardQuestion
+      onCancel(options) {
+        discardQuestion(options)
+        changed()
+      }
     })
     guard.resetAll()
   }
@@ -903,7 +906,9 @@ export function tvNow({
     },
     changed,
     onHashChange() {
-      if (tv.question && location.hash !== TV_CONFIRM_HASH) discardQuestion({ closeDialog: true, fromHistory: true })
+      if (!tv.question || location.hash === TV_CONFIRM_HASH) return
+      discardQuestion({ closeDialog: true, fromHistory: true })
+      changed()
     },
     // Nothing that was only asked goes on. What was sent stays sent.
     onHide() {
