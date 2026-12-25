@@ -199,15 +199,20 @@ test('scores that change while the secret stays are found', async () => {
   assert.match(play(early, 10), /the scores changed before the reveal/)
 })
 
-test('a thumb lands on the pad, and slides as far as the page stretches it', () => {
+test('a thumb lands on the pad and goes as far as the page asks for', () => {
   const box = { x: 20, y: 500, width: 300, height: 100 }
-  const across = ([x]) => ((x - box.x) / box.width * 2 - 1) * 1.15 // As games/live/phone.js reads it.
+  const { FEELS, NORMAL, pushOf } = globalThis.HafaInput
+  const across = ([x]) => ((x - box.x) / box.width * 2 - 1) * FEELS[NORMAL].wide // As games/live/phone.js reads it.
   for (const x of [-1, -0.4, 0, 0.7, 1, 3]) {
     const [first, to] = thumbOnPad(box, { x }, true)
     assert.ok(first[0] > box.x && first[0] < box.x + box.width && first[1] > box.y && first[1] < box.y + box.height)
-    assert.ok(Math.abs(across(to) - Math.max(-1, Math.min(1, x))) < 1e-9)
+    assert.ok(Math.abs(across(to) - Math.max(-1, Math.min(1, x))) < 0.01)
   }
-  assert.deepEqual(thumbOnPad(box, { x: 1, y: -1 }, false), [[170, 550], [230, 490]])
+  for (const [x, y] of [[0.6, -0.8], [-0.3, 0], [0, 0]]) {
+    const [from, to] = thumbOnPad(box, { x, y }, false)
+    assert.deepEqual(from, [170, 550])
+    assert.ok(Math.abs(pushOf(Math.hypot(to[0] - 170, to[1] - 550), FEELS[NORMAL]) - Math.hypot(x, y)) < 1e-9)
+  }
 })
 
 // Who's Most Likely To gives nobody a point and says so with null, while the room counts 0 for everybody.

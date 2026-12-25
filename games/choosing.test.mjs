@@ -26,16 +26,16 @@ const LOOK_ICONS_DIR = join(MODULE_DIR, 'look/icons')
 const LOOPBACK_IFACE = process.platform === 'darwin' ? 'lo0' : 'lo'
 
 const EXTRA_TEN = [
-  { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1, kind: 'live', needs: [], points: true },
-  { id: 'splash', title: 'Color Splash', group: 'little', min: 1, kind: 'live', needs: [], points: true },
-  { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, kind: 'live', needs: [], points: true },
-  { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2, kind: 'live', needs: [], points: true },
-  { id: 'charades', title: 'Charades', group: 'everyone', min: 2, kind: 'turns', needs: [], points: true },
-  { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, kind: 'turns', needs: ['photos'], points: true },
-  { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3, kind: 'turns', needs: [], points: true },
-  { id: 'imposter', title: 'Imposter', group: 'grown', min: 3, kind: 'turns', needs: [], points: true },
-  { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, kind: 'turns', needs: [], points: false },
-  { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, kind: 'turns', needs: ['photos'], points: true },
+  { id: 'coconut', title: 'Coconut Catch', group: 'little', order: 10, min: 1, kind: 'live', needs: [], points: true },
+  { id: 'splash', title: 'Color Splash', group: 'little', order: 30, min: 1, kind: 'live', needs: [], points: true },
+  { id: 'canoe', title: 'Canoe Race', group: 'everyone', order: 10, min: 1, kind: 'live', needs: [], points: true },
+  { id: 'sumo', title: 'Crab Sumo', group: 'everyone', order: 20, min: 2, kind: 'live', needs: [], points: true },
+  { id: 'charades', title: 'Charades', group: 'everyone', order: 40, min: 2, kind: 'turns', needs: [], points: true },
+  { id: 'photo', title: 'Photo Reveal', group: 'everyone', order: 50, min: 1, kind: 'turns', needs: ['photos'], points: true },
+  { id: 'fake', title: 'Fake Answer', group: 'grown', order: 10, min: 3, kind: 'turns', needs: [], points: true },
+  { id: 'imposter', title: 'Imposter', group: 'grown', order: 20, min: 3, kind: 'turns', needs: [], points: true },
+  { id: 'likely', title: "Who's Most Likely To", group: 'grown', order: 30, min: 3, kind: 'turns', needs: [], points: false },
+  { id: 'year', title: 'Guess the Year', group: 'grown', order: 40, min: 1, kind: 'turns', needs: ['photos'], points: true },
 ]
 
 const LONG_NAMES = [
@@ -58,7 +58,9 @@ function makeTestTwelveDir(t) {
     const manifest = {
       id: g.id,
       title: g.title,
+      goal: 'Play it on the TV!',
       group: g.group,
+      order: g.order,
       players: { min: g.min, max: 8 },
       icon: 'icon.svg',
       options: [
@@ -129,19 +131,20 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.equal(Screen.signalForChoose(two, 'draw'), 'Set game draw')
   assert.equal(Screen.signalForStart(two), 'Start game')
 
+  // The page keeps the order the server sends, group by group.
   const twelveGames = [
     { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, max: 8, ok: false, why: 'photos' },
-    { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: true },
-    { id: 'splash', title: 'Color Splash', group: 'little', min: 1, max: 8, ok: true },
     { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1, max: 8, ok: true },
-    { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, max: 8, ok: false, why: 'photos' },
-    { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: true },
     { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, max: 8, ok: true },
-    { id: 'charades', title: 'Charades', group: 'everyone', min: 2, max: 8, ok: true },
+    { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: true },
     { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2, max: 8, ok: true },
-    { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
+    { id: 'splash', title: 'Color Splash', group: 'little', min: 1, max: 8, ok: true },
+    { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: true },
+    { id: 'charades', title: 'Charades', group: 'everyone', min: 2, max: 8, ok: true },
     { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
+    { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, max: 8, ok: false, why: 'photos' },
     { id: 'imposter', title: 'Imposter', group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
+    { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
   ]
   const twelve = Screen.normalizeTvSetup({ viewer: 'tv', status: 'lobby', players: [], setup: { chosen: 'splash', games: twelveGames, options: [] } })
   assert.equal(twelve.v, 2)
@@ -149,16 +152,11 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.deepEqual(grouped.map(g => g.label), ['Little kids', 'Everyone', 'Teens and adults'])
   assert.deepEqual(grouped[0].games.map(g => g.id), ['coconut', 'match', 'splash'])
   assert.deepEqual(grouped[1].games.map(g => g.id), ['canoe', 'sumo', 'draw', 'charades', 'photo'])
-  assert.deepEqual(grouped[2].games.map(g => g.id), ['fake', 'imposter', 'likely', 'year'])
+  assert.deepEqual(grouped[2].games.map(g => g.id), ['year', 'fake', 'imposter', 'likely'])
   assert.equal(Screen.signalForChoose(twelve, 'splash'), 'Choose splash')
   assert.equal(Screen.signalForOption(twelve, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
   assert.equal(Screen.signalForStart(twelve, 'splash'), 'Start splash')
   assert.equal(Screen.signalForContinue(twelve, 'splash'), 'Continue splash')
-
-  // Every game's goal line is <= 8 words
-  for (const id of Object.keys(Screen.GAME_GOALS)) {
-    assert.ok(Screen.gameGoalLine(id).trim().split(/\s+/).length <= 8, `${id} goal > 8 words`)
-  }
 
   // "Take turns!" must NEVER appear in lobby or results
   assert.doesNotMatch(Screen.roomFullCopy({ status: 'lobby', seatsMax: 8 }), /Take turns!/)

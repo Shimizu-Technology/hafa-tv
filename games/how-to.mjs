@@ -5,6 +5,7 @@
 // this stands in for the game (it answers the same calls as those in registry.mjs). The options are the
 // ones that were shown when Start was pressed: what's changed now counts from the next game.
 
+import { howToPictures } from './shelf.mjs'
 import { newStage } from './stages.mjs'
 
 export const HOW_TO_MS = 15_000
@@ -51,15 +52,21 @@ export const howTo = Object.freeze({
   end: (state, reason, message, events) => backToLobby(state, events), // Everyone left.
 
   tv: view,
-  phone: (state, player, now) => view(state, now),
+  phone(state, player, now) {
+    const { thumb } = gameOf(state)
+    return { ...view(state, now), ...(thumb ? { thumb } : {}) }
+  },
 })
 
 function view(state, now) {
   const { kind, durationMs, endsAt } = state.game
+  const { title, goal, manifest } = gameOf(state)
   return {
     stage: 'how-to',
     game: kind,
-    title: gameOf(state).title,
+    title,
+    goal,
+    ...(manifest ? { pictures: howToPictures(manifest) } : {}),
     durationMs,
     waiting: endsAt === null, // For a phone that only locked: it goes on as soon as that's back.
     timeLeftMs: endsAt === null ? 0 : Math.max(0, endsAt - now),

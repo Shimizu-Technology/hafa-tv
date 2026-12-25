@@ -6,13 +6,41 @@ A game is one folder, `games/modules/<id>/`, and nothing outside it. The room do
 
 | File | What it is |
 |---|---|
-| `game.json` | Title, group, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading. `"points": false` for a game without points |
+| `game.json` | Title, goal, group and place on the shelf, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading. `"points": false` for a game without points |
 | `rules.mjs` | The rules: pure functions, no clock, no files |
 | `phone.js`, `phone.css` | The panel on each phone |
 | `screen.js`, `screen.css` | The panel on the TV |
-| `icon.svg` | The game's picture, 256 by 256, plain shapes like those in `games/art/` |
+| `icon.svg` | The game's picture, 256 by 256, plain shapes like those in `games/art/`. The TV, the phones and the control page all take it from here |
 | `data/*.json` | Words and questions, under `server`: only `start` gets them, as `data.<file name>` |
 | `*.test.mjs` | Tests. Not listed, never served |
+
+## The shelf, and the moment before the game
+
+Both come from `game.json`. No page has a line for your game.
+
+- **`"goal"`**: what to do, in at most 40 letters and better 8 words: "Bump them off the island!" Every screen shows it before the game.
+- **`"group"`** is `little`, `everyone` or `grown`, and **`"order"`** the place in it, 1 to 999, the smallest first. The games there are count in tens (`grep '"order"' games/modules/*/game.json`; Picture Match-Up is 20 in `little`, Draw and Guess 30 in `everyone`), so there's room between them. With the same number the title decides.
+- **`"howTo"`** is optional: the small moving drawing beside the goal. Without it that's your icon with three players hopping below, which is fine. With it, show the one thing your players do:
+
+```json
+"howTo": [
+  { "picture": "wave.svg", "size": 90, "x": 50, "y": 80, "move": "sway" },
+  { "picture": "icon.svg", "size": 60, "x": 50, "y": 45, "move": "bob" },
+  { "picture": "coconut", "size": 20, "x": 80, "y": 20, "move": "drop", "later": true }
+]
+```
+
+One to eight pictures on a square, the last on top. `x` and `y` are the picture's middle and `size` its width, all in percent of the square. `picture` is your icon, an svg you list under both `phone` and `tv`, or a name from `games/art/`. `later` starts it a little after the others.
+
+| `move` | |
+|---|---|
+| `still`, `bob`, `hop` | Stands, breathes, jumps |
+| `sway`, `glide`, `cross` | Side to side, side to side with a tilt, all the way through |
+| `drop` | Falls about its own height, again and again |
+| `turn`, `grow`, `blink` | Goes round, gets bigger and smaller, fades and comes back |
+| `bump-left`, `bump-right` | Two that knock into each other: the left one and the right one |
+
+With reduced motion every picture stands where you put it, so the drawing must make sense like that too.
 
 ## Rules
 
@@ -86,6 +114,12 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 - A new stage throws the world away. In `seat`, don't return `window: true` during a live round unless the round should end.
 
 **Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
+
+Everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it (`FEELS` in `games/live/phone.js`). So:
+
+- Take 0.7 as full speed, as Color Splash and Crab Sumo do, and not 1: the soft start and the long way end there.
+- Say in `game.json` what your pad is for: `"thumb": "slide"` for a sliding pad, `"none"` for a live game without a pad. Without it it's `"steer"`. The setting that's shown is that one's.
+- If your phone page draws where a sliding thumb takes something, ask `ctx.input.wide()` each time: on the pad, `x` is that times the way from the middle to the edge.
 
 **TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame, and a TV that fell behind leaves out the ones a newer scene replaces. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
 

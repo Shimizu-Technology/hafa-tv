@@ -1,7 +1,9 @@
 {
   "id": "canoe",
   "title": "Canoe Race",
+  "goal": "Steer round the reef. Ride the waves!",
   "group": "everyone",
+  "order": 10,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
   "options": [
@@ -26,6 +28,7 @@
   ],
   "needs": [],
   "kind": "live",
+  "thumb": "slide",
   "phone": ["phone.js", "phone.css", "canoe-1.svg", "canoe-2.svg", "canoe-3.svg", "canoe-4.svg", "canoe-5.svg", "canoe-6.svg", "canoe-7.svg", "canoe-8.svg"],
   "tv": ["screen.js", "screen.css", "canoe-1.svg", "canoe-2.svg", "canoe-3.svg", "canoe-4.svg", "canoe-5.svg", "canoe-6.svg", "canoe-7.svg", "canoe-8.svg", "paddle.svg", "coral-a.svg", "coral-b.svg", "coral-c.svg", "wave.svg", "palm.svg", "parasol.svg"],
   "server": []

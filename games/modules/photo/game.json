@@ -1,7 +1,9 @@
 {
   "id": "photo",
   "title": "Photo Reveal",
+  "goal": "Who is it? Tap when you know!",
   "group": "everyone",
+  "order": 50,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
   "options": [
