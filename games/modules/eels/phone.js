@@ -155,9 +155,8 @@ export default {
     const counted = view.step === 'count' && view.points !== null
     parts.points.textContent = counted ? `+${view.points} ${view.points === 1 ? 'point' : 'points'}` : ''
     // The points are how long it grew and what it ate from others.
-    const caught = `${view.caught} ${view.caught === 1 ? 'eel' : 'eels'}`
     const eaten = view.points - view.longest
-    parts.more.textContent = !counted ? '' : eaten > 0 ? `+${eaten} from others${view.caught > 0 ? `, ${caught} caught` : ''}` : view.caught > 0 ? `You caught ${caught}.` : ''
+    parts.more.textContent = !counted ? '' : eaten > 0 ? `+${eaten} from others${view.caught > 0 ? `, ${view.caught} caught` : ''}` : view.caught > 0 ? `You caught ${view.caught} ${view.caught === 1 ? 'eel' : 'eels'}.` : ''
     if (counted && view.first && before?.step === 'play') ctx.buzz(40)
     say()
     if (swims()) wake()
