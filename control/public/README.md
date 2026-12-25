@@ -16,7 +16,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
-| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games) |
+| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own` |
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
 | `games-page.js` | Games |
 | `people-page.js`, `people.js` | People and invites, one person's switches, the words for rights |

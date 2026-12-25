@@ -15432,7 +15432,12 @@ test('a button of the question about the TV looks as if it waits while it does',
   assert.equal(looksPale(change), true)
   f.p.advance(730)
   assert.equal(looksPale(change), false)
-  assert.equal(looksPale(f.key('tv-power')), false, 'on the page nothing flickers')
+  await f.tap(f.p.button('Cancel', f.p.dialog))
+  const power = f.key('tv-power')
+  assert.equal(looksPale(power), false, 'on the page nothing flickers')
+  power.fire('click')
+  await f.settle()
+  assert.equal(f.asked('/api/tv/key'), 0, 'though it waits there too')
 })
 
 test('a saved message or speed closes its sheet and says so below; a failed one stays, with the words and the reason', async () => {
