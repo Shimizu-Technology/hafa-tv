@@ -52,7 +52,10 @@ export const howTo = Object.freeze({
   end: (state, reason, message, events) => backToLobby(state, events), // Everyone left.
 
   tv: view,
-  phone: (state, player, now) => view(state, now),
+  phone(state, player, now) {
+    const { thumb } = gameOf(state)
+    return { ...view(state, now), ...(thumb ? { thumb } : {}) }
+  },
 })
 
 function view(state, now) {

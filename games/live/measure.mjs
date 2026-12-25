@@ -164,7 +164,7 @@ try {
           side = -side
           turnAt = started + TURN_MS * (0.75 + Math.random() / 2)
         }
-        const touchPoints = [{ x: held ? 195 + side * 60 : 195, y: 520 + (k % 5) * 6 }]
+        const touchPoints = [{ x: held ? 195 + side * 80 : 195, y: 520 + (k % 5) * 6 }]
         await phone.send('Input.dispatchTouchEvent', { type: held ? 'touchMove' : 'touchStart', touchPoints })
         held = true
       }

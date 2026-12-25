@@ -115,6 +115,12 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 
 **Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
 
+Everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it (`FEELS` in `games/live/phone.js`). So:
+
+- Take 0.7 as full speed, as Color Splash and Crab Sumo do, and not 1: the soft start and the long way end there.
+- Say in `game.json` what your pad is for: `"thumb": "slide"` for a sliding pad, `"none"` for a live game without a pad. Without it it's `"steer"`. The setting that's shown is that one's.
+- If your phone page draws where a sliding thumb takes something, ask `ctx.input.wide()` each time: on the pad, `x` is that times the way from the middle to the edge.
+
 **TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame, and a TV that fell behind leaves out the ones a newer scene replaces. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
 
 **Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.

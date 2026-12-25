@@ -823,9 +823,12 @@ body.playing-locked .phone-root {
   font-size: 16px;
   font-weight: 800;
   color: var(--accent);
+  white-space: nowrap;
 }
 
 .play-round-tag {
+  min-width: 0;
+  text-align: center;
   font-size: 14px;
   font-weight: 800;
   color: var(--ink-muted);
@@ -1246,6 +1249,174 @@ body.playing-locked .phone-root {
 
 .dialog-actions .btn {
   flex: 1;
+}
+
+/* Your thumb: five stops and a field to try them on */
+.play-head-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.thumb-more {
+  font-size: 1.5rem;
+  line-height: 1;
+  padding-bottom: 10px;
+}
+
+.thumb-backdrop {
+  padding: 10px;
+  background: rgba(4, 11, 17, 0.92);
+  touch-action: none;
+}
+
+.thumb-card {
+  max-width: 440px;
+  padding: 12px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.thumb-field {
+  height: min(300px, 44vh);
+  border-radius: 16px;
+  background: #e9cf98 radial-gradient(circle at 50% 45%, #f5e2b6 0%, #e4c588 100%);
+  --live-knob: #178a72;
+}
+
+.thumb-field .live-ring {
+  border-color: rgba(26, 35, 50, 0.4);
+  background: rgba(26, 35, 50, 0.07);
+}
+
+.thumb-field.is-held .live-ring {
+  border-color: #1a2332;
+}
+
+.thumb-field:not(.is-held) .live-knob,
+.thumb-field:not(.is-held) .live-ring {
+  opacity: 0;
+}
+
+.thumb-star,
+.thumb-me {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+}
+
+.thumb-star {
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+}
+
+.thumb-me {
+  z-index: 1;
+}
+
+.thumb-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  margin: 0;
+  color: var(--ink-dark);
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.thumb-hint.is-gone {
+  visibility: hidden;
+}
+
+.thumb-side .btn {
+  width: 100%;
+}
+
+.thumb-words {
+  margin: 6px 0 10px;
+}
+
+.thumb-note {
+  margin: 10px 0 0;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+}
+
+.thumb-stops {
+  position: relative;
+  display: flex;
+  margin-bottom: 14px;
+  touch-action: none;
+}
+
+.thumb-stops::before {
+  content: '';
+  position: absolute;
+  top: 25px;
+  left: 10%;
+  right: 10%;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.thumb-stop {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 76px;
+  padding: 0;
+  position: relative;
+  touch-action: none;
+}
+
+.thumb-dot {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 18px auto 18px;
+  border-radius: 50%;
+  background: #7d95a5;
+}
+
+.thumb-stop[aria-checked="true"] .thumb-dot {
+  width: 44px;
+  height: 44px;
+  margin: 6px auto;
+  border: 5px solid #fff;
+  background: var(--accent-strong);
+}
+
+.thumb-word {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.thumb-stop[aria-checked="true"] .thumb-word {
+  color: #fff;
+  font-weight: 900;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .thumb-card {
+    max-width: 760px;
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .thumb-field {
+    flex: 1.1 1 0;
+    height: auto;
+    min-height: 250px;
+  }
+  .thumb-side {
+    flex: 1 1 0;
+    align-self: center;
+  }
 }
 
 /* Narrow phone polish (320x568) — crisp 3x2 palette next to Clear, no orphan dot */
@@ -2098,6 +2269,25 @@ body.playing-locked .phone-root {
   bottom: 10px;
 }
 
+/* Short phones: everything on one screen, the button for the thumb too */
+@media (orientation: portrait) and (max-height: 700px) {
+  .howto-phone-card {
+    gap: 8px;
+    margin-top: 8px;
+    padding: 12px 14px;
+  }
+  .howto-stage {
+    height: 26vh;
+    min-height: 120px;
+  }
+  .howto-phone-card .screen-title {
+    font-size: 1.6rem;
+  }
+  .howto-phone-goal {
+    font-size: 1.2rem;
+  }
+}
+
 /* How the pictures move: the names are HOW_TO_MOVES in games/shelf.mjs. In percent of the picture. */
 .howto-move-bob { animation: howto-bob 1.8s ease-in-out infinite; }
 .howto-move-sway { animation: howto-sway 2s ease-in-out infinite; }
@@ -2331,6 +2521,8 @@ body.playing-locked .phone-root {
   }
   .howto-phone-art {
     max-width: 220px;
+    grid-row: 1 / span 6;
+    align-self: center;
   }
   .howto-stage {
     height: 132px;
@@ -2341,8 +2533,15 @@ body.playing-locked .phone-root {
     height: 98px;
   }
   .howto-phone-card {
-    gap: 8px;
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    align-content: center;
+    justify-items: center;
+    gap: 6px 20px;
     padding: 12px 14px;
+  }
+  .howto-ok-btn {
+    grid-column: 2;
   }
   .howto-phone-card .screen-title {
     font-size: 1.35rem;
