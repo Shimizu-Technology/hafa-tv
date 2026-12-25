@@ -1,0 +1,32 @@
+{
+  "id": "golf",
+  "title": "Island Mini Golf",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "holes",
+      "label": "Holes",
+      "value": "five",
+      "values": [{ "value": "three", "label": "3" }, { "value": "five", "label": "5" }, { "value": "nine", "label": "9" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
+    },
+    {
+      "key": "time",
+      "label": "Time",
+      "value": "normal",
+      "values": [{ "value": "normal", "label": "Normal" }, { "value": "relaxed", "label": "Relaxed" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "screen.js"],
+  "tv": ["screen.js", "screen.css", "art/crab.svg"],
+  "server": ["ground.mjs", "golfer.mjs", "holes.mjs"]
+}

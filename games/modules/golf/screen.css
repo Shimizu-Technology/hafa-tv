@@ -1,0 +1,298 @@
+.game-golf .golf-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-golf .golf-shout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 16%;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 900;
+  text-align: center;
+  text-shadow: 0.35vh 0.35vh 0 #1a2332, -0.35vh 0.35vh 0 #1a2332, 0.35vh -0.35vh 0 #1a2332, -0.35vh -0.35vh 0 #1a2332,
+    0.5vh 0 0 #1a2332, -0.5vh 0 0 #1a2332, 0 0.5vh 0 #1a2332, 0 -0.5vh 0 #1a2332;
+  animation: golf-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-golf .golf-big {
+  font-size: 11vh;
+  line-height: 1.1;
+}
+
+.game-golf .golf-small {
+  margin-top: 0.6vh;
+  font-size: 6vh;
+  line-height: 1.15;
+}
+
+.game-golf .is-ace .golf-big,
+.game-golf .is-hole .golf-small {
+  color: #ffd13b;
+}
+
+.game-golf .golf-shout.is-hole {
+  justify-content: flex-start;
+  padding-top: 0.4vh;
+}
+
+.game-golf .is-hole .golf-big {
+  font-size: 8.4vh;
+}
+
+.game-golf .is-hole .golf-small {
+  margin-top: 0;
+  font-size: 5vh;
+}
+
+/* Over the hole, so the ball that did it is seen. */
+.game-golf .golf-shout.is-ace {
+  justify-content: flex-start;
+  padding-top: 0.5vh;
+  animation: golf-pop-away 2.6s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes golf-pop {
+  0% { opacity: 0; transform: scale(1.3); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes golf-pop-away {
+  0% { opacity: 0; transform: scale(1.3); }
+  12% { opacity: 1; transform: scale(1); }
+  88% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.97); }
+}
+
+.game-golf .golf-cover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 2vh 1.5vw;
+  border-radius: 1.6vw;
+  background: #0b2a3d;
+  animation: golf-in 0.25s ease-out both;
+}
+
+.game-golf .golf-cover.is-same {
+  animation: none;
+}
+
+.game-golf .golf-cover[hidden] {
+  display: none;
+}
+
+.game-golf .golf-cover.is-wait {
+  justify-content: center;
+}
+
+@keyframes golf-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.game-golf .golf-goal {
+  font-size: 5vw;
+  line-height: 1.15;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-golf .golf-demo {
+  width: 109vh;
+  height: 38vh;
+  margin: 1vh 0;
+}
+
+.game-golf .golf-row {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.game-golf .golf-who {
+  flex: 0 1 16vw;
+  min-width: 0;
+  text-align: center;
+}
+
+.game-golf .golf-who canvas {
+  width: 10.8vw;
+  height: 7.2vw;
+  max-width: 100%;
+}
+
+.game-golf .golf-name {
+  overflow: hidden;
+  padding: 0 0.3vw;
+  font-size: 2vw;
+  line-height: 1.3;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.game-golf .is-many .golf-name {
+  font-size: 1.6vw;
+}
+
+.game-golf .golf-tag {
+  font-size: 1.35vw;
+  line-height: 1.3;
+  font-weight: 700;
+  color: #bdd0dc;
+}
+
+/* The card. */
+.game-golf .golf-title {
+  font-size: 4vw;
+  line-height: 1.15;
+  font-weight: 900;
+}
+
+.game-golf .golf-par {
+  margin-left: 1.6vw;
+  font-size: 2.4vw;
+  color: #ffd13b;
+}
+
+.game-golf .golf-table {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  max-width: 82vw;
+  min-height: 0;
+}
+
+.game-golf .golf-line {
+  display: flex;
+  align-items: center;
+  height: 11vh;
+  margin-top: 0.8vh;
+  padding: 0 1.4vw;
+  border-radius: 1.2vw;
+  background: #123a52;
+}
+
+.game-golf .is-many .golf-line {
+  height: 6.9vh;
+  margin-top: 0.5vh;
+}
+
+.game-golf .golf-line.is-head {
+  height: 4vh;
+  margin-top: 0;
+  background: transparent;
+  color: #bdd0dc;
+  font-size: 1.7vw;
+  font-weight: 800;
+}
+
+.game-golf .golf-whom {
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.game-golf .golf-whom canvas {
+  flex: 0 0 auto;
+  width: 12vh;
+  height: 8vh;
+}
+
+.game-golf .is-many .golf-whom canvas {
+  width: 9vh;
+  height: 6vh;
+}
+
+.game-golf .golf-words {
+  min-width: 0;
+  padding-left: 0.6vw;
+}
+
+.game-golf .is-many .golf-words {
+  display: flex;
+  align-items: baseline;
+}
+
+.game-golf .golf-cell {
+  flex: 0 0 5.4vw;
+  text-align: center;
+}
+
+.game-golf .is-long .golf-cell {
+  flex-basis: 4.2vw;
+}
+
+.game-golf .golf-strokes {
+  display: inline-block;
+  width: 5.6vh;
+  height: 5.6vh;
+  border-radius: 50%;
+  background: #0b2a3d;
+  font-size: 3.8vh;
+  line-height: 5.6vh;
+  font-weight: 900;
+}
+
+.game-golf .golf-strokes.is-ace {
+  background: #ffd13b;
+  color: #1a2332;
+}
+
+.game-golf .golf-strokes.is-out {
+  color: #bdd0dc;
+}
+
+.game-golf .golf-got {
+  flex: 0 0 7vw;
+  color: #ffd13b;
+  font-size: 2.6vw;
+  font-weight: 900;
+  text-align: right;
+}
+
+.game-golf .golf-total {
+  flex: 0 0 8vw;
+  font-size: 3vw;
+  font-weight: 900;
+  text-align: right;
+}
+
+.game-golf .is-head .golf-total {
+  font-size: 1.7vw;
+}
+
+.game-golf .golf-foot {
+  height: 5vh;
+  font-size: 2.4vw;
+  line-height: 5vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-golf .golf-shout,
+  .game-golf .golf-cover {
+    animation: none;
+  }
+}

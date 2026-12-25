@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { playLiveGame, playLiveRound } from '../../live/play.mjs'
+import { MAX_FRAME_BYTES, openRound } from '../../live/world.mjs'
+import { startTable } from '../../table.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
+import bot, { person } from './bot.test.mjs'
+import { HOLES } from './holes.mjs'
+import { EVENTS, INTRO_STEPS, STATES, TIME_STEPS, finished, frame, over, pickHoles, scene, step, world } from './rules.mjs'
+
+const GAMES = Number(process.env.GOLF_GAMES ?? 40) // for each number of players
+const table = (more = {}) => startTable({ folder: new URL('.', import.meta.url), players: 4, ...more })
+const HANDS_OFF = { x: 0, y: 0, held: false, button: false, pressed: false, away: false }
+const pull = (x, y, pressed = false) => ({ ...HANDS_OFF, x, y, held: true, pressed })
+const names = 'abcdefgh'
+
+// One hole without a room. `golfers` as in the state.
+function open(id, golfers, { strength = 0.35, time = 'normal', seed = 1 } = {}) {
+  const random = mulberry32(seed)
+  const list = golfers.map((more, i) => ({ id: names[i], slot: i, little: false, computer: 0, ...more }))
+  const made = world({ step: 'play', at: 0, holes: [id], time, strength, golfers: list }, { random })
+  const round = { world: made, golfers: made.golfers, events: [], run(steps, thumb = () => HANDS_OFF) {
+    for (let i = 0; i < steps && !over(made); i++) {
+      step(made, Object.fromEntries(list.filter(({ computer }) => !computer).map(golfer => [golfer.id, thumb(golfer.id, i)]).filter(([, input]) => input)), random)
+      round.events.push(...made.events.filter(([at]) => at === made.step))
+    }
+    return round
+  } }
+  return round
+}
+const place = ({ ball }, x, y) => Object.assign(ball, { x, y })
+const kinds = round => round.events.map(([, kind]) => kind)
+
+// People who play like people.
+function family(t, seed, type = () => 'normal') {
+  const random = mulberry32(seed)
+  const people = {}
+  let seen = null
+  return {
+    steer: id => bot.steer({ frame: seen, state: t.state(), id, me: people[id] ??= person(random, type(id)) }),
+    onStep: (tick, round) => { if (tick % 3 !== 1) seen = JSON.parse(round.frame(tick).json).f },
+  }
+}
+const play = (t, seed, type) => {
+  const { steer, onStep } = family(t, seed, type)
+  playLiveGame(t, steer, { seed, onStep })
+}
+
+// Ends the hole that's on: [strokes, the step it went in or null] for each golfer.
+function endHole(t, putts, best = null) {
+  const { room } = t
+  const outcome = { putts: t.state().golfers.map((_, i) => ({ strokes: putts[i]?.[0] ?? 0, in: putts[i]?.[1] ?? null })), best }
+  const result = room.dispatch({ type: 'world', stage: room.getState().stageNumber, outcome }, room.getState().lastNow)
+  assert.ok(result.ok, result.code)
+}
+
+test('points by strokes, one more for the first of those who are level, and the last hole twice', async () => {
+  const t = await table({ options: { holes: 'three' } })
+  assert.equal(t.tv().step, 'ready')
+  t.waitForDeadline()
+  assert.deepEqual([t.tv().step, t.tv().pill, t.tv().golfers.length, t.tv().double], ['play', 'Hole 1 of 3', 4, false])
+  endHole(t, [[1, 300], [2, 200], [2, 150], [6, 900]])
+  assert.deepEqual(t.scores(), { p1: 10, p2: 7, p3: 8, p4: 2 })
+  assert.deepEqual([t.phone('p3').points, t.phone('p3').first, t.phone('p1').first], [8, true, false])
+  assert.equal(t.tv().nextDouble, false)
+  t.waitForDeadline()
+  endHole(t, [[3, 300], [4, 300], [5, 300], [3, null]])
+  assert.deepEqual(t.scores(), { p1: 15, p2: 10, p3: 10, p4: 2 })
+  assert.deepEqual(t.tv().card.p4, [6, 0, null], 'not in is a dash')
+  assert.equal(t.tv().nextDouble, true)
+  t.waitForDeadline()
+  assert.equal(t.tv().double, true)
+  endHole(t, [[4, 500], [1, 100], [3, 100], [3, 100]])
+  assert.deepEqual(t.scores(), { p1: 21, p2: 30, p3: 22, p4: 14 })
+  t.waitForDeadline()
+  assert.equal(t.view().stage, 'results')
+  assert.deepEqual(t.view().moment, { text: 'With a hole in one!', ids: ['p2'] })
+})
+
+test('settings: three, five or nine holes, no hole twice, an easy one first', async () => {
+  for (const [holes, many] of [['three', 3], ['five', 5], ['nine', 9]]) {
+    const t = await table({ options: { holes } })
+    const list = t.state().holes
+    assert.equal(new Set(list).size, many)
+    const levels = list.map(id => HOLES.find(hole => hole.id === id).level)
+    assert.deepEqual(levels, [...levels].sort())
+    assert.equal(levels[0], 1)
+  }
+})
+
+test('no hole comes twice in an evening while there are new ones, and then the oldest come first', async () => {
+  const t = await table({ options: { holes: 'five' } })
+  const seen = []
+  for (let game = 0; game < 3; game++) {
+    seen.push(...t.state().holes)
+    while (t.room.getState().status === 'playing') {
+      if (t.state().step === 'play') endHole(t, [])
+      t.waitForDeadline()
+    }
+    if (game < 2) t.again()
+  }
+  assert.equal(new Set(seen).size, 15)
+  const used = HOLES.map(({ id }) => id)
+  assert.deepEqual(new Set(pickHoles([1, 2, 3], used, mulberry32(3))), new Set(used.slice(0, 3)))
+})
+
+test('alone: two computers in free colours. They go when a second person comes, and with "Always" they fill up to four', async () => {
+  const t = await table({ players: 1 })
+  t.waitForDeadline()
+  const { golfers } = t.tv()
+  assert.equal(golfers.length, 3)
+  assert.equal(new Set(golfers.map(({ slot }) => slot)).size, 3)
+  assert.equal(golfers.filter(({ name }) => name).length, 2)
+  t.join()
+  assert.equal(t.phone('p2'), null, 'next hole')
+  assert.equal(t.tv().golfers.length, 3)
+  endHole(t, [[2, 100], [3, 100], [3, 200]])
+  assert.deepEqual(Object.keys(t.scores()), ['p1', 'p2'])
+  t.waitForDeadline()
+  assert.deepEqual(t.tv().golfers.map(({ id }) => id), ['p1', 'p2'])
+  for (const [players, all] of [[2, 4], [3, 4], [4, 4], [8, 8]]) {
+    const more = await table({ players, options: { rivals: 'friends' } })
+    more.waitForDeadline()
+    assert.equal(more.tv().golfers.length, all)
+  }
+})
+
+test('the computers get better when they lose and worse when they win, and the end says who won how many holes', async () => {
+  const t = await table({ players: 1, options: { holes: 'three' } })
+  t.waitForDeadline()
+  assert.equal(t.state().strength, 0.35)
+  endHole(t, [[1, 100], [2, 100], [2, 100], [2, 100]])
+  assert.equal(t.state().strength, 0.47)
+  assert.deepEqual(t.tv().versus, [1, 0])
+  t.waitForDeadline()
+  endHole(t, [[4, 100], [2, 100], [9, null], [9, null]])
+  assert.equal(t.state().strength, 0.35)
+  t.waitForDeadline()
+  endHole(t, [[2, 100], [3, 100], [3, 101], [3, 102]])
+  t.waitForDeadline()
+  assert.deepEqual(t.view().moment, { text: 'You beat the computer 2 to 1.', ids: ['p1'] })
+  const little = await table({ players: 1, little: ['p1'] })
+  assert.equal(little.state().strength, 0.15)
+})
+
+test('a pull back is a putt the other way, once, and only while the ball lies still', () => {
+  const round = open('first', [{}])
+  const [golfer] = round.golfers
+  const { x, y } = golfer.ball
+  round.run(INTRO_STEPS, (_, i) => pull(-0.5, 0, i === 3))
+  assert.equal(golfer.strokes, 0, 'not before the hole is open')
+  round.run(1).run(4, () => pull(-0.5, 0))
+  assert.deepEqual(frame(round.world, 0)[1].slice(3), [0, 0, 50], 'the arrow points to the right')
+  round.run(1, () => pull(-0.5, 0, true))
+  assert.equal(golfer.strokes, 1)
+  round.run(10, (_, i) => pull(-0.5, 0, i === 5))
+  assert.equal(golfer.aim, null, 'the thumb that let go is no new aim')
+  assert.equal(golfer.strokes, 1, 'a ball that rolls is not putted')
+  round.run(120)
+  assert.ok(golfer.ball.x > x + 100 && Math.abs(golfer.ball.y - y) < 1)
+  assert.equal(golfer.ball.rolling, false)
+})
+
+test('back in the middle, a lost thumb and a tap are no putt', () => {
+  const round = open('first', [{}])
+  round.run(INTRO_STEPS + 1)
+  round.run(10, () => pull(-0.6, 0)).run(10, () => pull(-0.05, 0)).run(10)
+  round.run(10, () => pull(-0.6, 0)).run(20) // The phone was locked: hands off without a press.
+  round.run(5, (_, i) => ({ ...HANDS_OFF, pressed: i === 2 }))
+  assert.equal(round.golfers[0].strokes, 0)
+})
+
+test('a thumb that comes and goes between two looks is still a putt, where it was last', () => {
+  const round = open('first', [{}])
+  round.run(INTRO_STEPS + 1).run(1, () => pull(-0.4, 0)).run(1, () => ({ ...HANDS_OFF, pressed: true }))
+  assert.equal(round.golfers[0].strokes, 1)
+})
+
+test('let go a moment too early, and it counts when the ball lies still', () => {
+  const round = open('first', [{}])
+  round.run(INTRO_STEPS + 1).run(1, () => pull(0, -0.3, true))
+  const [golfer] = round.golfers
+  while (Math.hypot(golfer.ball.dx, golfer.ball.dy) > 1) round.run(1)
+  round.run(1, () => pull(-0.5, 0, true)).run(12)
+  assert.equal(golfer.strokes, 2)
+})
+
+test('water costs a stroke, and the ball is back where it was', () => {
+  const round = open('lagoon', [{}])
+  const [golfer] = round.golfers
+  place(golfer, 480, 390)
+  round.run(INTRO_STEPS + 1).run(1, () => pull(0, 0.5, true)).run(20)
+  assert.ok(kinds(round).includes(EVENTS.splash))
+  assert.equal(frame(round.world, 0)[1][2], STATES.wet)
+  assert.equal(golfer.strokes, 2)
+  round.run(40)
+  assert.deepEqual([golfer.ball.x, golfer.ball.y, golfer.wet], [480, 390, 0])
+})
+
+test('hole in one, the end when all are in, and what comes out of it', () => {
+  const round = open('first', [{}, {}])
+  const [a, b] = round.golfers
+  place(a, 700, 230)
+  place(b, 700, 260)
+  round.run(INTRO_STEPS + 1).run(1, id => (id === 'a' ? pull(-0.25, 0, true) : HANDS_OFF)).run(40)
+  assert.ok(kinds(round).includes(EVENTS.ace))
+  assert.equal(round.world.ended, null)
+  round.run(1, () => ({ ...HANDS_OFF, pressed: true }))
+  assert.ok(kinds(round).includes(EVENTS.cheer), 'whoever is in can cheer')
+  place(b, 710, 230)
+  round.run(1, id => (id === 'b' ? pull(-0.25, 0, true) : HANDS_OFF)).run(200)
+  const outcome = over(round.world)
+  assert.deepEqual(outcome.putts.map(({ strokes }) => strokes), [1, 1])
+  assert.ok(outcome.best.ace && outcome.best.path.length >= 4)
+})
+
+test('60 s for a hole, 90 when relaxed, and 20 for the last one', () => {
+  const out = open('first', [{}, {}]).run(5_000)
+  assert.ok(Math.abs(out.world.ended - INTRO_STEPS - TIME_STEPS.normal) <= 1)
+  assert.deepEqual(over(out.world).putts, [{ strokes: 0, in: null }, { strokes: 0, in: null }])
+  assert.ok(open('first', [{}, {}], { time: 'relaxed' }).run(5_000).world.ended > TIME_STEPS.relaxed)
+  const last = open('first', [{}, {}])
+  last.golfers[0].in = 5
+  assert.ok(last.run(5_000).world.ended < 21.5 * 30)
+})
+
+test('somebody who leaves or locks their phone is not waited for, and comes back to their ball', () => {
+  const round = open('first', [{}, {}])
+  round.run(100, id => (id === 'a' ? HANDS_OFF : null))
+  assert.equal(frame(round.world, 0)[1][6 + 2], STATES.gone)
+  round.run(5)
+  assert.equal(frame(round.world, 0)[1][6 + 2], STATES.still)
+  round.golfers[0].in = 100
+  round.run(50, id => (id === 'a' ? HANDS_OFF : null))
+  assert.notEqual(round.world.ended, null)
+})
+
+test('a little one is helped: a wider cup, and a putt that is a little off', () => {
+  const holed = little => {
+    const round = open('first', [{ little }])
+    place(round.golfers[0], 540, 230)
+    round.run(INTRO_STEPS + 1).run(1, () => pull(-0.52, -0.057, true)).run(100)
+    return round.golfers[0].in !== null
+  }
+  assert.deepEqual([holed(false), holed(true)], [false, true])
+})
+
+test('a computer waits, thinks for 1 to 2 s, pulls like a thumb, and gets the same ball', () => {
+  for (const strength of [0, 0.35, 1]) {
+    const round = open('toes', [{}, { computer: 1 }], { strength })
+    const golfer = round.golfers[1]
+    let still = INTRO_STEPS
+    round.run(1_500, (_, i) => {
+      // `i` steps are over. The newest putt was in the last one of them, or it's an old one.
+      const putt = round.world.events.find(([at, kind, who]) => at === i && kind === EVENTS.putt && who === 1)
+      if (putt) assert.ok(i - still >= 28, `${i - still} steps`)
+      if (golfer.ball.rolling || golfer.wet) still = i
+      return HANDS_OFF
+    })
+    assert.ok(golfer.strokes > 0)
+    for (const [, kind, who, hard] of round.events) if (kind === EVENTS.putt && who === 1) assert.ok(hard <= 100)
+  }
+})
+
+test('stronger computers need fewer strokes', () => {
+  const strokes = strength => {
+    let sum = 0
+    for (const { id } of HOLES) {
+      const round = open(id, [{}, { computer: 1 }, { computer: 2 }, { computer: 3 }], { strength, seed: 5 })
+      round.run(3_000)
+      for (const golfer of round.golfers.slice(1)) sum += golfer.in === null ? 9 : golfer.strokes
+    }
+    return sum / HOLES.length / 3
+  }
+  const [weak, middling, strong] = [0, 0.4, 1].map(strokes)
+  assert.ok(weak > middling + 0.3 && middling > strong + 0.2, `${weak} ${middling} ${strong}`)
+})
+
+test('against somebody alone the computers win about half of the holes, however good that person is', async () => {
+  for (const type of ['slow', 'normal', 'good']) {
+    let [won, lost] = [0, 0]
+    for (let seed = 1; seed <= 14; seed++) {
+      const t = await table({ players: 1, seed, options: { holes: 'nine' } })
+      const { steer, onStep } = family(t, seed, () => type)
+      for (let n = 0; t.room.getState().status === 'playing'; n++) {
+        const state = t.state()
+        if (state.step === 'over') break
+        if (openRound(t.room.getState(), 0)) playLiveRound(t, steer, { seed: seed * 100 + n, onStep })
+        else {
+          if (state.step === 'count' && state.at === 8) [won, lost] = [won + state.won, lost + state.lost]
+          t.waitForDeadline()
+        }
+      }
+    }
+    assert.ok(won / (won + lost) > 0.32 && won / (won + lost) < 0.72, `${type}: ${won} to ${lost}`)
+  }
+})
+
+test('everything in one frame, at the busiest moment, is far below what it may be', () => {
+  const round = open('horseshoe', Array.from({ length: 8 }, () => ({})))
+  const random = mulberry32(8)
+  round.run(1_500, () => pull(random() * 1.4 - 0.7, random() * 1.4 - 0.7, random() < 0.2))
+  for (const golfer of round.golfers) Object.assign(golfer, { strokes: 88, in: null, aim: { turn: -0.1, power: 1 } })
+  for (let i = 0; i < 24; i++) round.world.events.push([round.world.step, 11, 7, 19])
+  const most = JSON.stringify(frame(round.world, round.world.step - 3)).length
+  assert.ok(most < MAX_FRAME_BYTES * 0.7, `${most} bytes`)
+  for (const { id } of HOLES) assert.ok(JSON.stringify(scene(open(id, [{}]).world)).length < 4_000)
+})
+
+test('somebody leaves in the middle, everybody locks their phone, and Skip', async () => {
+  const t = await table({ players: 2, options: { holes: 'three' } })
+  t.waitForDeadline()
+  t.leave('p2')
+  endHole(t, [[2, 100], [3, 100]])
+  assert.deepEqual(t.scores(), { p1: 7 })
+  t.waitForDeadline()
+  assert.equal(t.tv().golfers.length, 3, 'and now the computers come')
+  t.skip()
+  assert.deepEqual(t.tv().pill, 'Hole 3 of 3')
+  t.skip()
+  assert.equal(t.view().stage, 'results')
+  assert.equal(finished({ step: 'play' }, { seats: [], early: false }), null)
+})
+
+test('whole games with made-up people, for every number of players', async () => {
+  for (let players = 1; players <= 8; players++) {
+    for (let seed = 1; seed <= GAMES / 4; seed++) {
+      const types = ['normal', 'good', 'slow', 'little']
+      const t = await table({ players, seed, little: ['p4'], options: { holes: 'three', rivals: seed % 2 ? 'friends' : 'alone' } })
+      play(t, seed, id => types[Number(id.slice(1)) % 4])
+      assert.equal(t.view().stage, 'results')
+      assert.ok(t.view().moment.text.length > 5)
+    }
+  }
+})
