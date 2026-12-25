@@ -127,6 +127,10 @@ export function photosScreen({
     }
   })
 
+  // The list's lines and pictures go when the sheet does: there may be hundreds.
+  const sheetClosed = () => { if (!dialog.open) uploads.close() }
+  dialog.addEventListener('close', sheetClosed)
+
   // --- The page ---
 
   const heading = node('h1', 'Photos')
@@ -599,6 +603,7 @@ export function photosScreen({
       clearInterval(poll)
       messages.stop()
       uploads.stop()
+      dialog.removeEventListener('close', sheetClosed)
       review?.stop()
       viewing.stop()
       grid.remove()

@@ -164,7 +164,7 @@ async function ask(path, options, patience = 10_000, readReply = reply => reply.
   // Asked before somebody's rights changed, and answered after. What it says may not be for them any more.
   const madeFor = reply.headers.get('Hafa-Access')
   if (!options?.method && following && madeFor && madeFor !== accessLine(viewer)) throw Object.assign(Error('try-again'), { status: 503, outdated: true })
-  if (!reply.ok && reply.status !== 304) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
+  if (!reply.ok && reply.status !== 304) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind, retryAfter: Number(reply.headers.get('Retry-After')) || 0 })
   return value
 }
 

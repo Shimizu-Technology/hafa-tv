@@ -220,6 +220,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/remote.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-page.js': { method: 'GET', who: 'public', status: [200] },
     '/upload-page.js': { method: 'GET', who: 'public', status: [200] },
+    '/upload-pictures.js': { method: 'GET', who: 'public', status: [200] },
     ...Object.fromEntries(['parts.js', 'dates.js', 'photo-date.js', 'live.js', 'tv-now.js', 'screen-settings.js', 'home-page.js', 'photos-page.js', 'photo-grid.js', 'photo-icons.js', 'photo-list.js', 'photo-viewer.js', 'show-now.js', 'check-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css', 'home.css',
       'photos.css', 'albums.css', 'check.css', 'tv.css', 'games.css', 'people.css'].map(file => ['/' + file, { method: 'GET', who: 'public', status: [200] }])),
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
@@ -2205,7 +2206,7 @@ test('hide publishes immediately, stale changes return current state, and a dele
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/base.css',
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/home-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/home.css', '/photos.css',
     '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
     '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js']
@@ -3476,6 +3477,24 @@ test('the upload pool admits one upload per device and three total; conversion s
   assert.equal(library.waiting[0].sentAgain, true)
   assert.deepEqual(published(f.configs).photos, [c.data.photo.id])
   assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('photos count on their own: many of them never hold up another change, and too many are refused before any work', async t => {
+  let time = Date.now()
+  const f = await uploadFixture(t, { settings: { now: () => time } })
+  for (let i = 0; i < 130; i++) assert.equal((await send(f, f.owner, Buffer.of(1 + i % 3))).status, 200)
+  const [photo] = (await listPhotos(f, f.owner)).shown
+  assert.equal((await change(f, f.owner, photo, 'hide')).status, 200)
+  for (let i = 130; i < 600; i++) assert.equal((await send(f, f.owner, Buffer.alloc(0))).status, 422) // Counted too.
+  const prepared = f.tool.calls().length
+  const refused = await send(f, f.owner, Buffer.of(5))
+  assert.deepEqual([refused.status, refused.data], [429, { error: 'slow-down' }])
+  const wait = Number(refused.headers['retry-after'])
+  assert.ok(wait >= 1 && wait <= 60)
+  assert.equal(f.tool.calls().length, prepared, 'nothing was prepared')
+  assert.equal((await send(f, f.member, Buffer.of(6))).status, 200, 'only for who sent that many')
+  time += wait * 1000
+  assert.equal((await send(f, f.owner, Buffer.of(5))).status, 200, 'after that it goes')
 })
 
 test('the shared photo writer reattaches a deleted digest in every list position', async t => {

@@ -42,6 +42,8 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 // leaves it for a moment, to paste an invite into a message for example. 75 seconds covers that. Longer
 // would mostly keep connections of phones that have left.
 const restDeadline = 75_000
+// Photos are prepared one at a time, so a batch of any size stays far below this.
+const uploadsPerMinute = 600
 const socketLimit = 128
 const peerLimit = 32
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
@@ -208,6 +210,7 @@ export const controlRoutes = new Map(Object.entries({
   '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
@@ -761,7 +764,11 @@ export function rateLimits(now) {
   }
   return {
     check(key, limit) {
-      if (recent(key).length >= limit) throw new ControlError(429, 'slow-down')
+      const hits = recent(key)
+      if (hits.length < limit) return
+      const error = new ControlError(429, 'slow-down')
+      error.retryAfter = Math.max(1, Math.ceil((hits.at(-limit) + minute - now()) / 1000)) // Seconds.
+      throw error
     },
     take(key) {
       counts.set(key, [...recent(key), now()])
@@ -920,7 +927,7 @@ export function controlHTTP({
       if (route.tvKey) {
         limits.check(`key:${identity.id}`, keysPerMinute)
         limits.take(`key:${identity.id}`)
-      } else if (identity.state === 'active') {
+      } else if (identity.state === 'active' && !uploadSender) { // A photo was counted before it was read.
         const bucket = `device:${identity.id}`
         limits.check(bucket, 120)
         if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
@@ -980,6 +987,13 @@ export function controlHTTP({
     try { return await change(...args, controller.signal) } finally { clearTimeout(deadline) }
   }
 
+  // Photos count on their own, so sending hundreds of them never holds up anything else. It's looked at before any work.
+  function takePhoto(chunks, onCleanup, signal, identity) {
+    limits.check(`upload:${identity.id}`, uploadsPerMinute)
+    limits.take(`upload:${identity.id}`)
+    return readUpload(chunks, onCleanup, signal, identity)
+  }
+
   async function handle(req, response, expect = false) {
     const socket = req.socket
     resting.delete(socket)
@@ -1005,7 +1019,7 @@ export function controlHTTP({
       const data = await budget.wait(readBody(req, route.body, job => {
         if (budget.signal.aborted) void dispose(job)
         else cleanup.push(job)
-      }, budget.signal, sender, readUpload))
+      }, budget.signal, sender, takePhoto))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       const photoRoute = route.photoState === true
@@ -1145,6 +1159,7 @@ export function controlHTTP({
       if (!known) report('controlRequestFailed')
       const status = known ? error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
+      if (error.retryAfter) response.setHeader('Retry-After', error.retryAfter)
       response.writeHead(status, { 'Content-Type': json })
       response.end(errorBody(error),
         status === 400 ? () => req.socket.destroy() : undefined)

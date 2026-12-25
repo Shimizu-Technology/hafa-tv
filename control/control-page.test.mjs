@@ -16,7 +16,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -212,6 +212,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     }
     open(method, path) { this.method = method; this.path = path }
     setRequestHeader(name, value) { this.headers[name] = value }
+    getResponseHeader(name) { return this.answers?.[name] ?? null }
     addEventListener(name, callback) {
       const list = this.events.get(name) ?? []
       list.push(callback)
@@ -227,9 +228,10 @@ function page(path, respond, storage = new Map(), env = {}) {
         progress: (loaded, total) => {
           for (const callback of this.upload.events.get('progress') ?? []) callback({ loaded, total })
         },
-        respond: (status, response) => {
+        respond: (status, response, answers = {}) => {
           this.status = status
           this.response = response
+          this.answers = answers
           this.emit('load')
         },
         fail: (kind = 'error') => {
@@ -269,6 +271,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   const world = {
     document, location, history, navigator: env.navigator ?? {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
     crypto: { randomUUID, subtle: webcrypto.subtle }, XMLHttpRequest, queueMicrotask,
+    ...(env.createImageBitmap ? { createImageBitmap: env.createImageBitmap } : {}),
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
     window: win,
     sessionStorage: new Proxy({
@@ -287,7 +290,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     },
     setTimeout: (callback, ms) => !env.repeats && repeatWaits.includes(ms) ? queueMicrotask(callback) : timer(callback, ms),
     setInterval: (callback, ms) => timer(callback, ms, true),
-    URL, clearTimeout: key => timers.delete(key), clearInterval: key => timers.delete(key),
+    URL: env.URL ?? URL, clearTimeout: key => timers.delete(key), clearInterval: key => timers.delete(key),
     requestAnimationFrame: callback => timer(callback, 16), cancelAnimationFrame: key => timers.delete(key),
     fetch: async (path, options) => {
       const data = options.body && JSON.parse(options.body)
@@ -304,7 +307,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
       const status = result.status ?? (result.error ? 500 : 200)
-      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : name === 'Retry-After' ? result.retryAfter ?? null : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
       if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
       // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
       const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
@@ -1988,7 +1991,7 @@ test('photos chosen again are recognised: those that are in aren’t sent, and t
     before.screen.uploads[index].respond(200, { photo: photo(index + 1) })
     await settled()
   }
-  await until(() => JSON.parse(storage.get('hafa-control:photos:owner:uploads')).filter(row => row.mark).length === 2)
+  await until(() => JSON.parse(storage.get('hafa-control:photos:owner:uploads')).filter(row => row.mark && row.phase === 'received').length === 2)
 
   // The tab is gone, and another one knows what was on its way.
   for (const key of [...storage.keys()]) if (!key.startsWith('kept:')) storage.delete(key)
@@ -2021,7 +2024,8 @@ test('after a reload a photo that had failed is among those to choose again', as
     { id: 'b'.repeat(32), phase: 'failed', error: 'server-error', size: 1000 },
     { id: 'c'.repeat(32), phase: 'failed', error: 'body-too-large', size: 1000 }
   ]
-  const { screen } = gallery([photo(1)], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]) })
+  const { screen } = gallery([photo(1)], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]),
+    receipt: id => id[0] === 'a' ? { photo: photo(1) } : { received: false } })
   await settled()
   assert.equal(sendingStrip(screen).textContent, '1 of 3 are in · Choose them again')
   assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'done'])
@@ -15065,13 +15069,13 @@ test('sending goes on while another tab is open, in one line that opens the list
   p.uploads[2].respond(200, { photo: photo(1) }) // It was there before.
   await settle()
   assert.equal(p.uploads.length, 3, 'a video isn’t sent')
-  assert.equal(line(), '3 of 4 are in · 1 couldn’t be sent')
+  assert.equal(line(), '3 of 4 are in · 1 video couldn’t be sent')
   assert.equal(sendingStrip(p).dataset.tone, 'problem')
   assert.equal(p.location.pathname, '/tv')
   sendingStrip(p).fire('click')
   assert.equal(p.location.pathname, '/photos')
   assert.deepEqual(uploadRows(p).map(row => row.dataset.state), ['problem', 'done', 'done', 'done'])
-  assert.match(sendingList(p).textContent, /3 of 4 are in\.1 photo couldn’t be sent\. 1 was there already\./)
+  assert.match(sendingList(p).textContent, /3 of 4 are in\.1 video couldn’t be sent\. 1 was there already\./)
   assert.match(uploadRows(p)[3].textContent, /Already there/)
   assert.match(uploadRows(p)[0].textContent, /That’s a video\. Hafa TV shows photos only\./)
   assert.equal(uploadRows(p)[0].querySelectorAll('button').length, 0)
@@ -15087,8 +15091,8 @@ test('a member hears that somebody checks the photos first', async () => {
     p.uploads[index].respond(202, { message: 'Sent to be checked' })
     await settle()
   }
-  assert.equal(sendingStrip(p).textContent, 'Both photos are in')
-  assert.match(sendingList(p).textContent, /They show once somebody has checked them\./)
+  assert.equal(sendingStrip(p).textContent, '2 photos sent. Somebody checks them first')
+  assert.match(sendingList(p).textContent, /^2 photos sent\. Somebody checks them first\./)
   assert.equal(p.button('See them').hidden, true, 'there is nothing to see yet')
   p.button('Done').fire('click')
   assert.equal(sendingStrip(p).hidden, true)
@@ -16746,6 +16750,7 @@ test('a photo that can’t go into the album yet isn’t said to be in it', asyn
   const inIt = new Set([sent[0].id]) // This one was in the album all along.
   const f = framePage('/tv', { on(address, data) {
     if (address === '/api/photos') return { shown: [sent[0]], hidden: [], waiting: [sent[1]], skipped: [sent[2]], albums: [], choice: { mode: 'all', version: 1 } }
+    if (address.startsWith('/api/photos/receipt/')) return { photo: sent[p.uploads.findIndex(({ path }) => path.endsWith(address.split('/').at(-1)))] }
     if (address !== '/api/albums/' + album.id + '/photos') return
     const may = data.add.filter(id => states.get(id) === 'shown')
     const changed = may.filter(id => !inIt.has(id))
@@ -18252,4 +18257,321 @@ test('the switch for the photo dates waits for the settings without saying on or
 
 test('the date in More wraps where the words are big, and nothing sticks out', () => {
   assert.match(pageStyle('photos'), /\.photo-menu-value \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/)
+})
+
+test('a photo that couldn’t be sent shows a small drawn copy, never the file itself, and that goes with the list', async () => {
+  const made = []
+  const gone = []
+  let opens = true
+  class FakeURL extends URL {
+    static createObjectURL(blob) { made.push(blob); return 'blob:' + made.length }
+    static revokeObjectURL(url) { gone.push(url) }
+  }
+  const env = {
+    URL: FakeURL,
+    IntersectionObserver: class {
+      constructor(callback) { this.callback = callback }
+      observe(target) { queueMicrotask(() => this.callback([{ target, isIntersecting: true }])) }
+      unobserve() {}
+    },
+    createImageBitmap: async () => { if (!opens) throw Error('damaged'); return { width: 40, height: 30, close() {} } }
+  }
+  const { screen } = gallery([], { env })
+  const create = screen.document.createElement
+  screen.document.createElement = tag => Object.assign(create(tag), tag === 'canvas' && {
+    getContext: () => ({ drawImage() {} }), toBlob(done, type) { done({ drawn: true, type }) }
+  })
+  await settled()
+  const files = [synthFile('a.jpg'), synthFile('b.svg', 1000, 'image/svg+xml'), synthFile('c', 1000, ''), synthFile('d.html', 1000, 'text/html')]
+  pickFiles(screen, files.map(file => ({ ...file, slice() {} })))
+  await settled()
+  for (let index = 0; index < 4; index++) {
+    screen.uploads[index].respond(415, { error: 'unsupported-photo' })
+    await settled()
+  }
+  const images = () => uploadRows(screen).map(row => row.querySelector('img')?.src)
+  images()
+  await settled()
+  assert.deepEqual(images(), ['blob:1', undefined, undefined, undefined])
+  assert.deepEqual(made, [{ drawn: true, type: 'image/jpeg' }])
+  assert.equal(uploadRows(screen).every(row => row.querySelector('img') || row.querySelector('svg')), true, 'the others have the plain sign')
+
+  screen.dialog.open = false
+  screen.dialog.fire('close')
+  assert.deepEqual(gone, ['blob:1'])
+  assert.equal(screen.dialog.querySelectorAll('li').length, 0, 'a closed list keeps no lines')
+
+  opens = false
+  images()
+  await settled()
+  assert.deepEqual(images(), [undefined, undefined, undefined, undefined])
+  assert.ok(uploadRows(screen)[0].querySelector('svg'))
+})
+
+test('a batch that is told to slow down waits as long as Hafa TV says, and the photo goes in after', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  screen.uploads[0].respond(429, { error: 'slow-down' }, { 'Retry-After': '37' })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Waiting for a turn · 0 of 2 are in')
+  screen.tick(2000)
+  await settled()
+  assert.equal(screen.uploads.length, 1)
+  screen.tick(37_000)
+  await settled()
+  assert.equal(screen.uploads.length, 2)
+  assert.equal(screen.uploads[1].path, screen.uploads[0].path)
+  screen.uploads[1].respond(200, { photo: photo(1) })
+  await settled()
+  screen.uploads[2].respond(200, { photo: photo(2) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Both photos are in')
+})
+
+function albumBatch({ add, role = owner, receipt } = {}) {
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const parts = []
+  const f = framePage('/photos', { role, on(address, data) {
+    if (address.startsWith('/api/photos/receipt/') && receipt) return receipt(address.split('/').at(-1))
+    if (address !== '/api/albums/' + album.id + '/photos') return
+    const answer = add?.(data.add, parts)
+    if (answer) return answer
+    parts.push(data.add)
+    return { albums: [], choice: { mode: 'all', version: 1 }, ignored: 0, changed: data.add }
+  } })
+  return { ...f, album, parts, async send(count) {
+    await settle()
+    f.p.world.addPhotos({ album })
+    await settle()
+    pickFiles(f.p, Array.from({ length: count }, (_, index) => synthFile(index + '.jpg')))
+    await settle()
+  }, async arrive(from, to) {
+    for (let index = from; index < to; index++) {
+      f.p.uploads[index].respond(200, { photo: photo(100 + index) })
+      await settle()
+    }
+  } }
+}
+
+test('an album gets its photos in parts along the way, and a part that has to wait goes in after', async () => {
+  let refusals = 1
+  const f = albumBatch({ add: (_ids, parts) => parts.length === 1 && refusals-- > 0 ? { status: 429, error: 'slow-down', retryAfter: 20 } : null })
+  await f.send(60)
+  await f.arrive(0, 24)
+  assert.deepEqual(f.parts.map(part => part.length), [])
+  await f.arrive(24, 25)
+  assert.deepEqual(f.parts.map(part => part.length), [25])
+  await f.arrive(25, 50)
+  assert.deepEqual(f.parts.map(part => part.length), [25])
+  assert.equal(f.p.uploads.length, 50)
+  f.p.tick(20_000)
+  await settle()
+  assert.deepEqual(f.parts.map(part => part.length), [25, 25])
+  await f.arrive(50, 60)
+  assert.deepEqual(f.parts.map(part => part.length), [25, 25, 10])
+  assert.equal(new Set(f.parts.flat()).size, 60)
+  assert.equal(sendingStrip(f.p).textContent, 'All 60 photos are in')
+  assert.match(sendingList(f.p).textContent, /60 photos added to Lantern walk\./)
+})
+
+test('photos are only said to be in the album once they are, also when somebody may not change albums any more', async () => {
+  const f = albumBatch({ add() { f.p.setAccess('member', 'uploads'); return { status: 403, error: 'access-denied', access: accessLine({ role: 'member', rights: ['uploads'] }) } } })
+  await f.send(2)
+  await f.arrive(0, 1)
+  assert.doesNotMatch(sendingList(f.p).textContent, /Added to|added to/)
+  await f.arrive(1, 2)
+  assert.equal(sendingStrip(f.p).textContent, 'Both photos are in · 2 not in the album')
+  assert.equal(sendingStrip(f.p).dataset.tone, 'problem')
+  const text = sendingList(f.p).textContent
+  assert.match(text, /Both photos are in\.2 photos aren’t in the album\. You can’t change albums any more\. Ask somebody who can to put them in\./)
+  assert.doesNotMatch(text, /Added to|added to/)
+})
+
+test('a photo that was deleted before it got into the album isn’t said to be in it', async () => {
+  const f = albumBatch({ add: () => ({ albums: [], choice: { mode: 'all', version: 1 }, ignored: 1, changed: [] }),
+    receipt: () => ({ photo: { ...photo(100), state: 'deleted' } }) })
+  await f.send(1)
+  await f.arrive(0, 1)
+  assert.equal(sendingStrip(f.p).textContent, 'Your photo is in · 1 not in the album')
+  assert.doesNotMatch(sendingList(f.p).textContent, /Added to|added to/)
+})
+
+const realFile = (name, text) => new File([text], name, { type: 'image/jpeg' })
+async function sentBefore(files, arrived) {
+  const storage = new Map()
+  const received = new Map()
+  const receipt = id => received.get(id) ?? { received: false }
+  const before = gallery([], { storage, receipt })
+  await settled()
+  pickFiles(before.screen, files)
+  await settled()
+  for (let index = 0; index < arrived; index++) {
+    received.set(before.screen.uploads[index].path.split('/').at(-1), { photo: photo(index + 1) })
+    before.screen.uploads[index].respond(200, { photo: photo(index + 1) })
+    await settled()
+  }
+  await until(() => JSON.parse(storage.get('hafa-control:photos:owner:uploads')).filter(row => row.mark).length >= arrived)
+  const after = gallery(Array.from({ length: arrived }, (_, index) => photo(index + 1)), { storage, receipt })
+  await settled()
+  return { ...after, storage, received }
+}
+
+test('the same photos under other names after a reload leave no lines behind', async () => {
+  const texts = ['aaaa', 'bbbbb', 'cccccc', 'ddddddd', 'eeeeeeee']
+  const { screen } = await sentBefore(texts.map((text, index) => realFile('IMG_' + index + '.jpg', text)), 2)
+  assert.equal(sendingStrip(screen).textContent, '2 of 5 are in · Choose them again')
+  pickFiles(screen, texts.map((text, index) => realFile('image-' + index + 'x.jpg', text)))
+  await until(() => screen.uploads.length)
+  for (let index = 0; index < 3; index++) {
+    screen.uploads[index].respond(200, { photo: photo(index + 11) })
+    await settled()
+  }
+  assert.equal(screen.uploads.length, 3)
+  assert.equal(sendingStrip(screen).textContent, 'All 5 photos are in')
+})
+
+test('another photo with the name of one that is in gets a line of its own', async () => {
+  const { screen } = await sentBefore([realFile('image.jpg', 'aaaa'), realFile('other.jpg', 'bbbbb')], 1)
+  assert.equal(sendingStrip(screen).textContent, '1 of 2 are in · Choose them again')
+  pickFiles(screen, [realFile('image.jpg', 'a different one'), realFile('other.jpg', 'bbbbb')])
+  await until(() => screen.uploads.length)
+  assert.equal(sendingStrip(screen).textContent, '1 of 3 are in')
+  screen.uploads[0].respond(200, { photo: photo(11) })
+  await settled()
+  screen.uploads[1].respond(200, { photo: photo(12) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'All 3 photos are in')
+})
+
+test('a photo from before a reload that only Hafa TV can recognise is counted once', async () => {
+  const { screen } = await sentBefore([realFile('a.jpg', 'aaaa'), realFile('b.jpg', 'bbbbb')], 1)
+  pickFiles(screen, [realFile('x.jpg', 'made anew'), realFile('b.jpg', 'bbbbb')])
+  await until(() => screen.uploads.length)
+  screen.uploads[0].respond(200, { photo: photo(1) }) // The same picture.
+  await settled()
+  screen.uploads[1].respond(200, { photo: photo(12) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Both photos are in')
+})
+
+test('when nothing goes by itself any more it says so, with a way to try again', async () => {
+  const { screen } = gallery([])
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg'), synthFile('c.jpg')])
+  await settled()
+  for (let round = 0; round < 40; round++) {
+    const open = screen.uploads.find(upload => !upload.done)
+    if (!open) {
+      const sent = screen.uploads.length
+      await goOn(screen)
+      await settled()
+      if (screen.uploads.length === sent) break
+      continue
+    }
+    open.done = true
+    open.respond(503, { error: 'converter-unavailable' })
+    await settled()
+  }
+  assert.equal(screen.uploads.length, 12)
+  assert.equal(sendingStrip(screen).textContent, '0 of 3 are in · 3 couldn’t be sent')
+  assert.doesNotMatch(sendingList(screen).textContent, /goes on by itself/)
+  screen.button('Try all again').fire('click')
+  await settled()
+  assert.equal(screen.uploads.length, 13)
+})
+
+// The locks of one browser, for several tabs.
+function sharedLocks() {
+  let holder = null
+  return {
+    async query() { return { held: holder ? [{ name: holder.name }] : [] } },
+    request(name, { ifAvailable, steal }, callback) {
+      const turn = { name }
+      if (holder && ifAvailable) return Promise.resolve(callback(null))
+      if (steal) holder?.lose(Object.assign(Error('stolen'), { name: 'AbortError' }))
+      holder = turn
+      const lost = new Promise((_resolve, reject) => { turn.lose = reject })
+      const held = Promise.resolve(callback({ name })).finally(() => { if (holder === turn) holder = null })
+      return Promise.race([held, lost])
+    }
+  }
+}
+
+test('the tab that sends keeps the list for later, also with an idle one open', async () => {
+  const locks = sharedLocks()
+  const storage = new Map()
+  const tab = () => gallery([], { env: { navigator: { locks } }, storage: { // A tab's own things, and what all of them share.
+    own: new Map(),
+    side(key) { return key.startsWith('kept:') ? storage : this.own },
+    get(key) { return this.side(key).get(key) }, set(key, value) { this.side(key).set(key, value) },
+    has(key) { return this.side(key).has(key) }, delete(key) { this.side(key).delete(key) }, keys() { return this.own.keys() }
+  } })
+  const kept = () => JSON.parse(storage.get('kept:hafa-control:photos:owner:uploads') ?? '[]').length
+  tab()
+  await settled()
+  const { screen } = tab()
+  await settled()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  assert.equal(kept(), 2)
+  const third = tab().screen
+  await settled()
+  assert.equal(sendingStrip(third).hidden, true, 'nobody else takes it over meanwhile')
+  pickFiles(third, [synthFile('c.jpg'), synthFile('d.jpg'), synthFile('e.jpg')])
+  await settled()
+  assert.equal(kept(), 3)
+  screen.uploads[0].respond(200, { photo: photo(1) })
+  await settled()
+  assert.equal(kept(), 3, 'the one that sent before lets go')
+})
+
+test('after a reload nothing is said to be added before Hafa TV says so', async () => {
+  const rows = ['a', 'b'].map((letter, index) => ({ id: letter.repeat(32), phase: 'received', size: 5, called: '1', mark: letter.repeat(32), receipt: { photo: { id: photo(index + 1).id, state: 'shown' } } }))
+  const answers = Promise.withResolvers()
+  const { screen } = gallery([], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]),
+    receipt: id => answers.promise.then(() => id[0] === 'a' ? { photo: photo(1) } : { received: false }) })
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, 'Checking what arrived…')
+  assert.doesNotMatch(sendingList(screen).textContent, /Added|are in/)
+  answers.resolve()
+  await settled()
+  assert.equal(sendingStrip(screen).textContent, '1 of 2 are in · Choose them again')
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
+})
+
+test('a photo whose answer got lost is known by what’s in it all the same', async () => {
+  const received = new Map()
+  const { screen } = gallery([], { receipt: id => received.get(id) ?? { received: false } })
+  await settled()
+  pickFiles(screen, [realFile('a.jpg', 'aaaa'), realFile('b.jpg', 'bbbbb')])
+  await settled()
+  received.set(screen.uploads[0].path.split('/').at(-1), { photo: photo(1) })
+  screen.uploads[0].fail()
+  await settled()
+  screen.tick(3000)
+  await settled()
+  screen.uploads.at(-1).respond(200, { photo: photo(2) })
+  await settled()
+  screen.tick(3000)
+  await settled()
+  await until(() => JSON.parse(screen.storage.get('hafa-control:photos:owner:uploads')).every(row => row.mark))
+  assert.equal(sendingStrip(screen).textContent, 'Both photos are in')
+})
+
+test('somebody who was removed while photos went sees the same as anywhere else', async () => {
+  const f = framePage('/photos')
+  await settle()
+  pickFiles(f.p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  f.gone = true
+  const sessions = () => f.p.calls.filter(call => call.path === '/api/session').length
+  const before = sessions()
+  f.p.uploads[0].respond(403, { error: 'access-denied' })
+  await settle()
+  assert.ok(sessions() > before)
+  assert.equal(f.p.uploads.length, 1)
+  assert.equal(sendingStrip(f.p), undefined)
+  assert.notEqual(f.heading(), 'Photos')
 })
