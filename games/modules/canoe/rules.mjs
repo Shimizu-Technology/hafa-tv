@@ -2,25 +2,24 @@
 //
 // ready -> race, a live round -> places, the points -> race again or over.
 
-import { computerPlayers } from '../../rivals.mjs'
+import { RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { allDone, littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 11_000 // At most: the race starts as soon as everyone has tapped "I'm ready".
 const PLACES_MS = 5_500
 const RACES = { one: 1, three: 3, five: 5 }
 const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
-const BOTS = 2 // Somebody alone gets two canoes to race against.
 
 export const actions = { ready: { from: 'any', fields: {} } }
 
 export const start = ({ seats, options, now }) => ({
   state: withPlayers({
     step: 'ready', race: 0, raced: 0, races: RACES[options.races], water: options.water, slots: {}, totals: {}, wins: {}, ready: [],
-    before: null, alone: true, canoes: [], lanes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
+    before: null, rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0), canoes: [], lanes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
   }, seats),
 })
 
-// Who's in the next race, and in which colour.
+// Who's in the next race, and in which colour. A canoe whose id is null is the computer's.
 function withPlayers(state, seats) {
   const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
   for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
@@ -28,8 +27,8 @@ function withPlayers(state, seats) {
   const little = littleOnes(seats)
   const canoes = playing.map(id => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
-  const bots = computerPlayers({ people: playing.length, free: free.length, alone: BOTS })
-  for (const slot of free.slice(0, bots)) canoes.push({ id: null, slot, little: false })
+  const rivals = computerPlayers({ people: playing.length, rivals: state.rivals, free: free.length })
+  for (const slot of free.slice(0, rivals)) canoes.push({ id: null, slot, little: false })
   return { ...state, slots, canoes }
 }
 
@@ -74,7 +73,8 @@ function places(state, { places: order, close }, now) {
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
   state.canoes.forEach(({ id }, i) => { if (id !== null && order[i] === 1) wins[id] = (wins[id] ?? 0) + 1 })
   return {
-    state: { ...after, raced: state.raced + 1, totals, wins, before: isLast(state) ? state.totals : null, alone: state.alone && Object.keys(points).length < 2 },
+    state: { ...after, raced: state.raced + 1, totals, wins, before: isLast(state) ? state.totals : null,
+      against: nextAgainst(state.against, state.canoes.map(({ id, little }, i) => ({ id, little, score: -order[i] }))) },
     points,
     window: true,
   }
@@ -86,16 +86,11 @@ const next = (state, seats, random) => (isLast(state)
 
 // One line that says why the winner won, for the races that were raced: a skipped one, or one cut short, gave no points.
 // `before` is how things stood before the last one.
-function momentOf({ totals, wins, before, alone, raced, canoes, places, close }, seats, early = false) {
+function momentOf({ totals, wins, before, raced, canoes, places, close }, seats, early = false) {
   const here = seats.map(({ id }) => id)
   const top = list => Math.max(...here.map(id => list[id] ?? 0))
   const most = top(totals)
   if (here.length === 0 || most === 0) return null
-  if (alone) {
-    const won = wins[here[0]] ?? 0
-    if (raced === 1) return { text: won ? 'First over the line!' : 'Over the line!' }
-    return { text: won === 0 ? 'Next time you catch them!' : `Won ${won === raced ? 'every race' : `${won} of ${raced} races`}!` }
-  }
   const winners = here.filter(id => totals[id] === most)
   if (winners.length > 1) {
     // Level on points can also be two easy wins against one double one. Neck and neck is only for a finish like that.
@@ -132,6 +127,8 @@ export const skip = (state, { seats, random }) => (state.step === 'ready' ? race
 
 // `early`: nobody is left to play. Then it says how the races so far went.
 export function finished(state, { seats, early }) {
+  const alone = early || state.step === 'over' ? aloneEnding(state.against, seats) : null
+  if (alone) return alone
   if (state.step === 'over') return { moment: state.moment }
   const moment = early ? momentOf(state, seats, true) : null
   return moment && { moment }
@@ -142,9 +139,14 @@ function pill(state) {
   return isDouble(state) ? 'Last race: double!' : `Race ${state.race} of ${state.races}`
 }
 
+function named(canoes) {
+  const rivals = canoes.filter(({ id }) => id === null)
+  return canoes.map(canoe => ({ id: canoe.id, slot: canoe.slot, ...(canoe.id === null ? { name: RIVAL_NAMES[rivals.indexOf(canoe)] } : {}) }))
+}
+
 export const tv = state => ({
   step: state.step,
-  canoes: state.canoes.map(({ id, slot }) => ({ id, slot })),
+  canoes: named(state.canoes),
   ready: state.step === 'ready' ? state.ready : [],
   race: state.race,
   double: isDouble(state),
@@ -152,6 +154,7 @@ export const tv = state => ({
   places: state.places,
   close: state.close,
   points: state.step === 'places' ? pointsOf(state) : {},
+  against: state.step === 'places' ? roundsAgainst(state.against) : null,
   pill: pill(state),
 })
 
@@ -179,6 +182,7 @@ export function phone(state, { player }) {
 // LENGTH. `cam` is the d at the bottom of the picture, so a canoe is `d - cam` pixels up from there.
 
 const MIDDLE = 480
+const HEIGHT = 540
 export const SHORE = [70, 890] // Water between the two.
 const REACH = 384 // How far a canoe gets from the middle.
 export const LEAST_X = MIDDLE - REACH
@@ -320,6 +324,8 @@ export function world(state, { random }) {
     nextWave: WAIT_STEPS + 2 * STEPS,
     cam: -340,
     events: [], // [step, event, canoe]
+    strength: state.against.strength,
+    seen: [], // The last frames, for the computer's canoes.
   }
 }
 
@@ -327,11 +333,12 @@ const racing = world => world.step > WAIT_STEPS && world.step <= world.stopAt
 const here = world => world.canoes.filter(canoe => !canoe.gone)
 
 export function step(world, inputs, random) {
+  const picture = world.canoes.some(({ id }) => id === null) ? seeLate(world.seen, frame(world, world.step)) : null
   world.step += 1
   const on = racing(world)
   const { canoes } = world
   canoes.forEach((canoe, i) => {
-    const thumb = canoe.id === null ? think(world, i, random) : inputs[canoe.id]
+    const thumb = canoe.id === null ? think(world, picture, i, random) : inputs[canoe.id]
     look(world, canoe, thumb)
   })
   if (on) moveWaves(world, random)
@@ -574,7 +581,7 @@ export function over(world) {
   return { places: placesOf(world), close: second !== undefined && second - first < CLOSE_STEPS }
 }
 
-// Where to go from here, for canoes without a person and for the bots that try the game: the line that misses the next
+// Where to go from here, for the computer's canoes and for the bots that try the game: the line that misses the next
 // reefs, isn't far, and has a wave on it. reefs: { x, d, w, r }. waves: { x, d }.
 export function bestLine({ x, d, reefs, waves }, random, { far = 420, wobble = 30 } = {}) {
   let best = x
@@ -596,12 +603,20 @@ export function bestLine({ x, d, reefs, waves }, random, { far = 420, wobble = 3
 // The thumb that takes a canoe there.
 export const thumbFor = x => clamp((x - MIDDLE) / REACH, -1, 1) * FULL_PUSH
 
-// A canoe without a person: it looks up now and then, and not very far.
-function think(world, i, random) {
+// A computer canoe: a thumb that looks up now and then, at the frame the TV had a moment ago and the reefs in its picture.
+// `strength` is how far ahead it looks, how sure its choice is and how often it looks, never how fast it is.
+function think(world, picture, i, random) {
   const canoe = world.canoes[i]
-  if (world.step >= canoe.thinkAt) {
-    canoe.thinkAt = world.step + 18 + Math.floor(random() * 16)
-    canoe.goal = bestLine({ ...canoe, reefs: world.reefs, waves: random() < 0.4 ? world.waves : [] }, random, { far: 240, wobble: 90 })
+  const { step, strength } = world
+  if (step >= canoe.thinkAt) {
+    canoe.thinkAt = step + Math.round(byStrength(strength, 24, 8) + random() * 8)
+    const [, cam, canoes, waves] = picture
+    const [x, up] = canoes.slice(i * 5)
+    const shown = world.reefs.filter(({ d }) => d < cam + HEIGHT)
+    const riding = random() < byStrength(strength, 0.1, 0.9) ? waves : []
+    canoe.goal = bestLine({
+      x, d: cam + up, reefs: shown, waves: riding.flatMap((_, n) => (n % 4 === 0 ? [{ x: riding[n + 1], d: cam + riding[n + 2] }] : [])),
+    }, random, { far: byStrength(strength, 160, 420), wobble: byStrength(strength, 190, 15) })
   }
   return { x: thumbFor(canoe.goal), held: true }
 }

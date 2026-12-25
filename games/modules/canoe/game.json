@@ -16,6 +16,12 @@
       "label": "Water",
       "value": "normal",
       "values": [{ "value": "calm", "label": "Calm" }, { "value": "normal", "label": "Normal" }, { "value": "wild", "label": "Wild" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
     }
   ],
   "needs": [],

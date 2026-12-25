@@ -4,6 +4,8 @@ import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { MAX_FRAME_BYTES, MAX_SCENE_BYTES } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import { REACT_STEPS, firstStrength, nextStrength } from '../../rivals.mjs'
+import { makePerson } from '../../try/bots.mjs'
 import bot from './bot.test.mjs'
 import {
   EVENTS, HALF_WIDTH, LEAST_X, LENGTH, MOST_X, ON, RACE_STEPS, SHORE, STOP_STEPS, WAIT_STEPS,
@@ -25,10 +27,10 @@ const still = () => null
 // A race without a room, for a look at the world itself. An empty course unless it says otherwise.
 const nobody = { x: 0, y: 0, held: false, away: false }
 const at = x => ({ x: (x - 480) / 384 * 0.7, y: 0, held: true, away: false }) // The thumb for this place in the water.
-const open = (ids, { water = 'normal', seed = 1, race = 1, totals = {}, little = [], reefs = [], waves = false } = {}) => {
+const open = (ids, { water = 'normal', seed = 1, race = 1, totals = {}, little = [], reefs = [], waves = false, strength = 0.35 } = {}) => {
   const random = mulberry32(seed)
   const canoes = ids.map(id => ({ id, little: little.includes(id) }))
-  const made = world({ step: 'race', race, water, totals, canoes, lanes: shuffled(canoes.length, random) }, { random })
+  const made = world({ step: 'race', race, water, totals, against: { strength }, canoes, lanes: shuffled(canoes.length, random) }, { random })
   if (reefs !== null) made.reefs = reefs
   if (!waves) made.nextWave = Infinity
   return { world: made, random, run(steps, thumb = () => nobody) {
@@ -62,7 +64,7 @@ function people(seed, types = ['normal']) {
 function races(ids, { seed, types, water = 'normal', count = 3, little = [] }) {
   const steer = people(seed, types)
   const random = mulberry32(seed * 7_919)
-  let state = { step: 'race', water, totals: {}, canoes: ids.map(id => ({ id, little: little.includes(id) })) }
+  let state = { step: 'race', water, totals: {}, against: { strength: 0.35 }, canoes: ids.map(id => ({ id, little: little.includes(id) })) }
   const after = []
   for (let race = 1; race <= count; race++) {
     state = { ...state, race }
@@ -462,14 +464,112 @@ test('Skip: past the explaining, out of a race without points, and past the plac
   assert.equal(none.view().moment, null, 'nobody raced, so nobody is praised')
 })
 
-test('one player races two canoes, and the end says how that went', async () => {
+const rivalsOf = t => t.tv().canoes.filter(({ id }) => id === null)
+const endRace = (t, places) => {
+  const { stageNumber, lastNow } = t.room.getState()
+  assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { places, close: false } }, lastNow).ok)
+}
+
+test('one player races three canoes, and the end says who won', async () => {
+  const end = async list => {
+    const t = await table({ players: 1 })
+    assert.deepEqual(t.tv().canoes.map(({ id, name }) => name ?? id), ['p1', 'Salty', 'Sandy', 'Shelly'])
+    t.act('p1', 'ready')
+    assert.equal(t.tv().step, 'race')
+    for (const places of list) {
+      endRace(t, places)
+      t.waitForDeadline()
+    }
+    assert.equal(t.view().standings.length, 1)
+    return [t.view().moment.text, t.view().standings[0].place]
+  }
+  assert.deepEqual(await end([[1, 2, 3, 4], [2, 1, 3, 4], [1, 2, 3, 4]]), ['You beat the computer 2 to 1.', 1])
+  assert.deepEqual(await end([[1, 2, 3, 4], [2, 1, 3, 4], [4, 2, 3, 1]]), ['The computer won 2 to 1.', null])
+})
+
+test('they go when a second person plays, come back when that one leaves, and with Always fill up to four', async () => {
   const t = await table({ players: 1 })
-  assert.deepEqual(t.tv().canoes.map(({ id }) => id), ['p1', null, null])
-  t.act('p1', 'ready')
-  assert.equal(t.tv().step, 'race')
-  playLiveGame(t, wander(2))
-  assert.match(t.view().moment.text, /^(Won (every race|\d of 3 races)!|Next time you catch them!)$/)
-  assert.equal(t.view().standings.length, 1)
+  t.waitForDeadline()
+  t.join()
+  assert.equal(rivalsOf(t).length, 3, 'not in the middle of a race')
+  endRace(t, [1, 2, 3, 4])
+  assert.deepEqual([t.tv().against, t.scores()], [[1, 0], { p1: 8, p2: 0 }])
+  assert.equal(t.state().against.strength, 0.47)
+  t.waitForDeadline()
+  assert.equal(rivalsOf(t).length, 0)
+  t.leave('p2')
+  endRace(t, [1, 2])
+  t.waitForDeadline()
+  assert.equal(rivalsOf(t).length, 3)
+  for (const [players, rivals] of [[1, 3], [2, 2], [3, 1], [4, 0], [8, 0]]) {
+    const always = await table({ players, options: { rivals: 'friends' } })
+    assert.equal(rivalsOf(always).length, rivals)
+    assert.equal(new Set(always.tv().canoes.map(({ slot }) => slot)).size, players + rivals)
+  }
+})
+
+// Somebody alone for one race. `strength` is the computer's.
+function alone(seed, type, strength, little = false) {
+  const round = open(['a', null, null, null], { seed, strength, little: little ? ['a'] : [], reefs: null, waves: true })
+  const state = { canoes: [{ id: 'a' }] }
+  const me = makePerson(type, round.random)
+  const course = scene(round.world)
+  const seen = []
+  let thumb = null
+  while (over(round.world) === null) {
+    seen.push(frame(round.world, round.world.step))
+    if (seen.length > 4) seen.shift()
+    if (round.world.step % 2 === 0) thumb = bot.steer({ frame: seen[0], scene: course, state, id: 'a', me })
+    step(round.world, thumb ? { a: { ...nobody, x: thumb.x, held: true } } : { a: nobody }, round.random)
+  }
+  const [mine, ...others] = over(round.world).places
+  return mine === Math.min(...others) ? null : mine === 1
+}
+
+test('weak, middling and strong thumbs against the computer', t => {
+  const games = GAMES < 400 ? 14 : 200
+  const shares = {}
+  for (const [who, type, little, least, most] of [['weak', 'slow', false, 0.2, 0.55], ['middling', 'normal', false, 0.4, 0.65], ['strong', 'good', false, 0.5, 0.8], ['little', 'little', true, 0.45, 0.85]]) {
+    let won = 0
+    for (let game = 1; game <= games; game++) {
+      let strength = firstStrength(little)
+      for (let n = 0; n < 3; n++) {
+        const result = alone(game * 977 + n, type, strength, little)
+        strength = nextStrength(strength, result, little)
+        won += result ? 1 / games / 3 : 0
+      }
+    }
+    shares[who] = `${Math.round(won * 100)}%`
+    const slack = GAMES < 400 ? 0.2 : 0
+    assert.ok(won > least - slack && won < most + slack, `${who}: ${won}`)
+  }
+  t.diagnostic(`races won: ${JSON.stringify(shares)}`)
+})
+
+test('a computer canoe knows only what the TV showed a quarter of a second ago', () => {
+  const goals = change => {
+    const round = open(['a', null], { strength: 1, water: 'normal' })
+    round.run(WAIT_STEPS + 60)
+    const canoe = round.world.canoes[1]
+    change(round.world)
+    const list = []
+    for (let i = 0; i < REACT_STEPS; i++) {
+      canoe.thinkAt = 0
+      round.run(1)
+      list.push(canoe.goal)
+    }
+    return list
+  }
+  const wave = made => { made.waves.push({ n: 9, x: made.canoes[1].x - 110, d: made.canoes[1].d - 100, dx: 0, born: made.step }) }
+  const same = goals(() => {})
+  assert.deepEqual(goals(wave), same, 'it has not seen that wave yet')
+  assert.notDeepEqual(goals(made => {
+    for (const picture of made.seen) picture[3] = [9, made.canoes[1].x - 110, picture[2][6] - 100, 5]
+  }), same)
+  // A reef above the picture isn't there for it yet.
+  const above = made => { made.reefs.push({ x: made.canoes[1].x, d: made.cam + 540 + 60, w: 40, r: 40 }) }
+  assert.deepEqual(goals(above), same)
+  assert.notDeepEqual(goals(made => { made.reefs.push({ x: made.canoes[1].x, d: made.cam + 440, w: 40, r: 40 }) }), same)
 })
 
 test('the last line says why: from behind, neck and neck, every race, by a little, or simply fastest', async () => {
@@ -541,14 +641,14 @@ test('nobody is left: the game ends with a kind line for the races so far', asyn
   assert.deepEqual(await cut([[2, 1, 3]], { leaves: 'p2' }), { text: 'The fastest canoe on the water', ids: ['p1'] })
   assert.deepEqual(await cut([[1, 2, 3], [1, 3, 2]], { leaves: 'p3' }), { text: 'Won every race!', ids: ['p1'] })
   assert.deepEqual(await cut([[1, 2], [2, 1]], { players: 2 }), { text: 'All square! You share it!', ids: ['p1', 'p2'] })
-  assert.deepEqual(await cut([[1, 2, 3]], { players: 1 }), { text: 'First over the line!', ids: ['p1'] })
-  assert.deepEqual(await cut([[1, 2, 3], [2, 1, 3]], { players: 1 }), { text: 'Won 1 of 2 races!', ids: ['p1'] })
+  assert.deepEqual(await cut([[1, 2, 3, 4]], { players: 1 }), { text: 'You beat the computer 1 to 0.', ids: ['p1'] })
+  assert.deepEqual(await cut([[1, 2, 3, 4], [2, 1, 3, 4]], { players: 1 }), { text: 'You and the computer won 1 each.', ids: ['p1'] })
   // A race that was skipped wasn't raced.
   assert.equal(await cut(['skip']), null)
   assert.equal(await cut(['skip', 'skip']), null)
   assert.deepEqual(await cut(['skip', [2, 1, 3]]), { text: 'First over the line!', ids: ['p2'] })
   assert.deepEqual(await cut([[2, 1, 3], 'skip']), { text: 'First over the line!', ids: ['p2'] })
-  assert.deepEqual(await cut(['skip', [2, 1, 3]], { players: 1 }), { text: 'Over the line!', ids: ['p1'] })
+  assert.deepEqual(await cut(['skip', [2, 1, 3, 4]], { players: 1 }), { text: 'The computer won 1 to 0.', ids: ['p1'] })
 
   const t = await table({ players: 2 })
   t.leave('p1')

@@ -32,7 +32,6 @@
   var STROKE_MS = 360
   var BAR_HIGH = 56
   var GOAL = 'Steer round the reef. Ride the waves!'
-  var BOT_NAMES = ['Salty', 'Sandy']
   var PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
 
   var still, ctx, view, g, art, tile, line, wake, swell, badges
@@ -304,13 +303,34 @@
     return null
   }
 
+  // A computer canoe has no player, and a name from the rules.
+  function isRival(i) {
+    return view.canoes[i].id === null
+  }
+
   function nameOf(i) {
+    if (isRival(i)) return view.canoes[i].name
     var player = playerOf(i)
-    if (player) return ctx.name(player)
-    if (view.canoes[i].id !== null) return '' // They left.
-    var bots = 0
-    for (var n = 0; n < i; n++) if (view.canoes[n].id === null) bots++
-    return BOT_NAMES[bots]
+    return player ? ctx.name(player) : '' // They left.
+  }
+
+  function keyOf(i) {
+    return isRival(i) ? 'rival' + view.canoes[i].slot : view.canoes[i].id
+  }
+
+  // It gets an animal nobody has, and keeps it while that's so.
+  function rivalAvatar(i) {
+    var taken = {}
+    var n
+    for (n = 0; n < view.players.length; n++) taken[view.players[n].avatar] = true
+    for (n = 0; n < view.canoes.length; n++) if (n !== i && isRival(n)) taken[avatars[keyOf(n)]] = true
+    if (avatars[keyOf(i)] && !taken[avatars[keyOf(i)]]) return avatars[keyOf(i)]
+    for (n = 1; n < 12; n++) if (!taken[animal(n)]) break
+    return animal(n)
+  }
+
+  function animal(n) {
+    return 'avatar-' + (n < 10 ? '0' : '') + n
   }
 
   // Each canoe with its animal, once with the paddle on the left and once on the right.
@@ -320,7 +340,8 @@
     for (i = 0; i < view.canoes.length; i++) {
       var player = playerOf(i)
       if (player) avatars[player.id] = player.avatar
-      var avatar = avatars[view.canoes[i].id] || ''
+      if (isRival(i)) avatars[keyOf(i)] = rivalAvatar(i)
+      var avatar = avatars[keyOf(i)] || ''
       if (avatar && !faces[avatar]) loadFace(avatar)
       var hull = 'canoe-' + (view.canoes[i].slot + 1)
       if (!art[hull]) loadArt(hull)
@@ -333,10 +354,19 @@
     for (i = 0; i < view.canoes.length; i++) {
       sprites.push([spriteOf(i, 1, SPRITE), spriteOf(i, -1, SPRITE)])
       names.push(wordsOf(shorten(nameOf(i)), 24, 220, 40))
+      if (isRival(i)) names[i] = withTag(names[i])
     }
     barAt = null
     var places = cover.querySelectorAll('.canoe-boat')
     for (i = 0; i < places.length; i++) drawPortrait(places[i], Number(places[i].getAttribute('data-canoe')))
+  }
+
+  function withTag(name) {
+    var canvas = newCanvas(220, 60)
+    var c = canvas.getContext('2d')
+    c.drawImage(name, 0, 0)
+    c.drawImage(wordsOf('Computer', 18, 220, 30, '#ffd13b'), 0, 30)
+    return canvas
   }
 
   function loadFace(avatar) {
@@ -349,7 +379,7 @@
   }
 
   function faceOf(i) {
-    var img = faces[avatars[view.canoes[i].id]]
+    var img = faces[avatars[keyOf(i)]]
     return loaded(img) ? img : null
   }
 
@@ -372,7 +402,7 @@
   }
 
   // White words with a dark edge, on a canvas of their own: a TV is slow at writing.
-  function wordsOf(text, high, width, height) {
+  function wordsOf(text, high, width, height, colour) {
     var canvas = newCanvas(width, height)
     var c = canvas.getContext('2d')
     c.font = '900 ' + high + FONT
@@ -382,7 +412,7 @@
     c.lineWidth = 7
     c.strokeStyle = INK
     c.strokeText(text, width / 2, height / 2, width - 14)
-    c.fillStyle = '#ffffff'
+    c.fillStyle = colour || '#ffffff'
     c.fillText(text, width / 2, height / 2, width - 14)
     return canvas
   }
@@ -482,6 +512,7 @@
         var card = ctx.el('div', 'canoe-who')
         card.appendChild(portrait(i))
         card.appendChild(ctx.el('div', 'canoe-name', nameOf(i)))
+        if (isRival(i)) card.appendChild(ctx.el('div', 'canoe-tag', 'Computer'))
         row.appendChild(card)
       }
       cover.appendChild(row)
@@ -603,14 +634,16 @@
       card.appendChild(ctx.el('div', 'canoe-place', PLACES[view.places[n] - 1]))
       card.appendChild(portrait(n))
       card.appendChild(ctx.el('div', 'canoe-name', nameOf(n)))
-      card.appendChild(ctx.el('div', 'canoe-points', player ? '+' + view.points[player.id] : ''))
+      card.appendChild(ctx.el('div', isRival(n) ? 'canoe-points canoe-tag' : 'canoe-points',
+        player ? '+' + view.points[player.id] : isRival(n) ? 'Computer' : ''))
       var total = ctx.el('div', 'canoe-total', player && view.race > 1 ? player.score + ' in all' : '')
-      if (player && view.race > 1 && player.score === most) total.className += ' is-most' // A star: who leads the game.
+      if (player && view.race > 1 && !view.against && player.score === most) total.className += ' is-most' // A star: who leads the game.
       card.appendChild(total)
       row.appendChild(card)
     }
     cover.appendChild(row)
     fitNames(row)
+    if (view.against) cover.appendChild(ctx.el('div', 'canoe-races', nameOf(0) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
     if (view.doubleNext) cover.appendChild(ctx.el('div', 'canoe-next', 'Next: the last race. Double points!'))
     if (fresh) ctx.sound('win')
   }
