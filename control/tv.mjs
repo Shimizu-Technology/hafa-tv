@@ -202,6 +202,14 @@ export function tvShowRefusal(view) {
   return null
 }
 
+// Whether the TV itself says that Hafa TV's photos are on. Null while nobody can tell.
+export function tvShowsPhotos(view) {
+  if (!view?.available || !view.state) return null
+  const { reading, live, game } = view.state
+  if (reading.age === null || reading.age > STATE_MAX_AGE_MS) return null
+  return reading.on === 'hafaTV' && live && game !== 'on'
+}
+
 function adjustStateForAge(state, stateAge) {
   const readingAge = state.reading.age === null ? null : state.reading.age + stateAge
   const pauseLeft = state.pause ? state.pause.left - stateAge : 0

@@ -5,14 +5,18 @@ import { photoImagePath } from './photo-changes.js'
 // in control.js), and keeps what `hear` makes of the answer for all screens.
 export const liveNews = {
   path: '/api/now',
-  hear: answer => ({ now: { ...answer, heard: performance.now() } })
+  hear: (answer, place) => ({ now: { ...answer, heard: performance.now(), holds: place === 'away' ? NEWS_IS_NEW_AWAY_MS : NEWS_IS_NEW_MS } })
 }
 
 const REPORT_IS_NEW_MS = 15_000 // The TV tells which photo it shows with every photo, or every few seconds.
 const TOLD_IS_NEW_MS = 6_000
-const NEWS_IS_NEW_MS = 25_000 // Away from home the frame asks only every 20 seconds.
+const NEWS_IS_NEW_MS = 8_000
+const NEWS_IS_NEW_AWAY_MS = 25_000 // There the frame asks only every 20 seconds.
 const LIVE_FADE_MS = 240
 const LIVE_RETRY_MS = 5_000
+
+export const CANT_SEE_TV = 'Can’t see the TV right now'
+const COMES_BACK = 'It shows here again by itself.'
 
 export function whatPlays(plays) {
   if (!plays) return ''
@@ -33,38 +37,45 @@ function agoText(ms) {
   return days === 1 ? 'yesterday' : days + ' days ago'
 }
 
-// What the page may say about the TV. The TV's own report (`now`) names photos and gets old. What Home and Remote hear
-// about the TV itself (`tv`) goes before it when it's sure that something else is on, and otherwise only fills in.
-// `expectsTv` waits until that has come once.
+// What the page may say about the TV. The TV's own report (`now`) names photos and gets old. Whoever may control the TV
+// also hears what the TV itself says (`tv`), and for everybody else the server says whether that's the photos
+// (`now.showing`). "On the TV now" takes both: a new report, and a TV that says so.
+// `expectsTv` waits until the TV itself was heard once.
 //   kind   'waiting' nothing is known yet · 'photo' on the TV now · 'seen' the last one it told us · 'other' an app, a
 //          game or a TV that's off · 'none' nothing plays · 'gone' nobody answers
 export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   const time = performance.now()
-  const told = tv?.title && time - tv.at < TOLD_IS_NEW_MS ? { kind: 'other', title: tv.title, line: tv.line } : null
+  const said = tv && !tv.checking && time - tv.at < TOLD_IS_NEW_MS ? tv : null
+  const told = said?.title ? { kind: said.down ? 'gone' : 'other', title: said.title, line: said.line } : null
   const photos = now?.photos ?? []
   const heard = now ? time - now.heard : Infinity
+  const isHeard = heard < (now?.holds ?? NEWS_IS_NEW_MS)
   const age = now && now.age !== null ? now.age + heard : Infinity
   // Whether the TV's report was new is about when the page heard it. That grows old only when asking doesn't work.
-  const isNew = failed ? age < REPORT_IS_NEW_MS : now?.age < REPORT_IS_NEW_MS && heard < NEWS_IS_NEW_MS
-  if (told && tv.sure) return { ...told, photos }
-  if (expectsTv && !tv && !failed) return { kind: 'waiting', photos: [] }
-  if (photos.length && now.age !== null && isNew) {
+  const isNew = failed ? age < REPORT_IS_NEW_MS && isHeard : now?.age < REPORT_IS_NEW_MS && isHeard
+  const showing = now?.showing === undefined ? true : now.showing // An older server doesn't say. Null: nobody can tell.
+  const photosAreOn = said ? said.on === 'hafaTV' : showing
+  if (failed && failed.status === undefined) return { kind: 'gone', title: CANT_SEE_TV, photos, line: failed.reason ?? COMES_BACK }
+  if (told && said.sure) return { ...told, photos }
+  if (expectsTv && (!tv || tv.checking) && !failed) return { kind: 'waiting', photos: [] }
+  if (photos.length && now.age !== null && isNew && photosAreOn) {
     return { kind: 'photo', title: 'Family photos', line: whatPlays(now.plays) + ', ' + howFast(now.seconds), photos }
   }
   if (failed) {
     const outdated = failed.status === 404 // Hafa TV was put back to a version that doesn't know this address.
     return {
-      kind: 'gone', title: 'Can’t see the TV right now', outdated, photos,
-      line: outdated ? 'Hafa TV changed. Reload the page.' : failed.reason ?? 'It shows here again by itself.'
+      kind: 'gone', title: CANT_SEE_TV, outdated, photos,
+      line: outdated ? 'Hafa TV changed. Reload the page.' : COMES_BACK
     }
   }
   if (told) return { ...told, photos }
   if (!now) return { kind: 'waiting', photos: [] }
   // Nobody asked for a while, such as from another screen. The answer is on its way.
-  if (heard >= NEWS_IS_NEW_MS) return { kind: 'waiting', title: 'Family photos', line: 'Looking at the TV…', photos }
+  if (!isHeard) return { kind: 'waiting', title: 'Family photos', line: 'Looking at the TV…', photos }
+  if (!said && showing === null) return { kind: 'gone', title: CANT_SEE_TV, photos, line: COMES_BACK }
   if (!now.plays.count) return { kind: 'none', title: 'No photos are playing', line: 'The TV shows a plain background.', photos: [] }
   if (photos.length) return { kind: 'seen', title: 'Family photos', line: 'This was on last. Something else may be on now.', badge: 'Seen ' + agoText(age), photos }
-  if (tv?.on === 'hafaTV') return { kind: 'waiting', title: 'Family photos', line: 'The photo shows here in a moment.', photos: [] }
+  if (said?.on === 'hafaTV') return { kind: 'waiting', title: 'Family photos', line: 'The photo shows here in a moment.', photos: [] }
   return { kind: 'gone', title: 'No photo from the TV yet', line: 'It shows here when Hafa TV is on.', photos: [] }
 }
 

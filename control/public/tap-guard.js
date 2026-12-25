@@ -1,12 +1,17 @@
 // A tap counts only when it began on a button that had been still, and meant the same thing, for long enough
 // to be read. A finger resting while the page changes, a held key and a second tap in the same spot do nothing.
+// A button that was only off for a moment, in its place and with the same words, has been read: it counts as soon as
+// it's on again. Only the button that was just tapped itself waits then.
 // It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
 // sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
 const BUTTON_STILL_MS = 600
+export const QUICK_STILL_MS = 250 // For one button people know and hurry to, that does no harm: only a second tap is ignored.
 const FADE_MS = 120
 const WAITING = '.55' // As pale as a button that's off.
 
-export function createButtonGuard({ main, onObserve } = {}) {
+//   showWaits   a button on the page that still waits looks it, as one in a sheet always does. For a page where nothing
+//               changes by itself every few seconds.
+export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   const records = new Map()
   let pressGen = 0
   let activePress = null
@@ -76,6 +81,8 @@ export function createButtonGuard({ main, onObserve } = {}) {
     const enabled = visible && isEnabled(el)
     const meaning = rec.getMeaning()
     const pos = visible ? readPos(el) : null
+    // Since when it has stood here and meant this, whether it was on or off.
+    if (!visible || !rec.visible || rec.meaning !== meaning || (!mine && posMoved(rec.pos, pos, rec))) rec.readSince = now
     if (!visible || !enabled) {
       rec.visible = visible
       rec.enabled = enabled
@@ -86,10 +93,11 @@ export function createButtonGuard({ main, onObserve } = {}) {
       return
     }
     const isNew = !rec.visible || !rec.enabled || rec.meaning !== meaning
+    if (!rec.enabled) rec.onSince = now // A finger that came down before that didn't press a button that was on.
     if (mine) {
       if (isNew) rec.stableSince = -Infinity
     } else if (isNew || posMoved(rec.pos, pos, rec)) {
-      rec.stableSince = now
+      rec.stableSince = Math.max(rec.readSince, rec.tappedAt ?? -Infinity)
     }
     rec.visible = visible
     rec.enabled = enabled
@@ -98,17 +106,16 @@ export function createButtonGuard({ main, onObserve } = {}) {
     showWait(el, rec, now)
   }
 
-  // In a sheet a button that still waits looks it. On the page, where the photo changes by itself, that would flicker.
-  // Nor does one that was just tapped: its second tap does nothing anyway.
+  // Not one that was just tapped: its second tap does nothing anyway. Nor one with an answer of its own to an early tap.
   function showWait(el, rec, now) {
-    const waits = rec.visible && rec.enabled && now - rec.stableSince < BUTTON_STILL_MS && rec.stableSince !== rec.tappedAt
-    const since = waits && el.closest?.('dialog') ? rec.stableSince : null
+    const waits = rec.visible && rec.enabled && now - rec.stableSince < rec.stillMs && rec.stableSince !== rec.tappedAt
+    const since = waits && !rec.onEarly && (showWaits || el.closest?.('dialog')) ? rec.stableSince : null
     if (since === rec.shownSince) return
     rec.shownSince = since
     rec.look?.cancel()
     rec.look = null
     if (since === null) return
-    const left = BUTTON_STILL_MS - (now - since)
+    const left = rec.stillMs - (now - since)
     rec.look = el.animate?.(
       [{ opacity: WAITING }, { opacity: WAITING, offset: left / (left + FADE_MS) }, { opacity: '1' }], { duration: left + FADE_MS })
   }
@@ -144,14 +151,24 @@ export function createButtonGuard({ main, onObserve } = {}) {
     allowedSubmit = null
     for (const [el, rec] of records) {
       syncRecord(el, rec, now)
-      rec.stableSince = now
+      rec.stableSince = rec.readSince = now
+      showWait(el, rec, now)
+    }
+  }
+
+  // These buttons came up through somebody's own tap, such as on a tab, so nothing has moved under their finger.
+  function ownScreen(now = performance.now()) {
+    syncAll(now)
+    for (const [el, rec] of records) {
+      if (!rec.visible || !rec.enabled) continue
+      rec.stableSince = rec.readSince = rec.onSince = -Infinity
       showWait(el, rec, now)
     }
   }
 
   function isReady(el, now) {
     const rec = records.get(el)
-    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= BUTTON_STILL_MS)
+    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= rec.stillMs)
   }
 
   function startPointerPress(el, event) {
@@ -203,7 +220,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     if (el && records.has(el)) {
       const rec = records.get(el)
       const allowed = isReady(el, now)
-      if (!allowed) event.preventDefault?.()
+      if (!allowed && !rec.onEarly) event.preventDefault?.()
       activePress = {
         control: el,
         kind: 'key',
@@ -260,26 +277,31 @@ export function createButtonGuard({ main, onObserve } = {}) {
   }
 
   return {
-    register(el, { key, getMeaning, onActivate, pinned = false, withKeyboard = false }) {
+    // `onEarly` answers a tap that came too soon after a change, for a button that changes too often to look pale each time.
+    register(el, { key, getMeaning, onActivate, onEarly, pinned = false, withKeyboard = false, stillMs = BUTTON_STILL_MS }) {
       const now = performance.now()
       const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
       const rec = {
         key: key ?? '',
         pinned,
         withKeyboard,
+        stillMs,
+        onEarly,
         getMeaning: meaningFn,
         visible: false,
         enabled: false,
         meaning: meaningFn(),
         pos: null,
         stableSince: now,
+        readSince: now,
+        onSince: now,
         tappedAt: null,
         shownSince: null, // The start of the wait it looks pale for.
         look: null
       }
       records.set(el, rec)
       syncRecord(el, rec, now)
-      rec.stableSince = now
+      rec.stableSince = rec.readSince = now
 
       el.addEventListener('pointerdown', event => startPointerPress(el, event))
       el.addEventListener('pointerup', event => endPointerPress(event))
@@ -303,12 +325,14 @@ export function createButtonGuard({ main, onObserve } = {}) {
             Boolean(currentRec && currentRec.visible && currentRec.enabled) &&
             currentRec.meaning === press.meaning &&
             !posMoved(currentRec.pos, press.pos, currentRec) &&
-            currentRec.stableSince <= press.startedAt
+            Math.max(currentRec.stableSince, currentRec.onSince) <= press.startedAt
         } else {
           allowed = isReady(el, clickNow)
         }
         if (!allowed) {
           event?.preventDefault?.()
+          const again = clickNow - (currentRec?.tappedAt ?? -Infinity) < BUTTON_STILL_MS
+          if (currentRec?.visible && currentRec.enabled && !again) currentRec.onEarly?.(el, event)
           return
         }
         currentRec.stableSince = currentRec.tappedAt = clickNow
@@ -341,6 +365,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     syncAll,
     resetAll,
     own,
+    ownScreen,
     stop() {
       resizeObserver?.disconnect()
       resizeObserver = null

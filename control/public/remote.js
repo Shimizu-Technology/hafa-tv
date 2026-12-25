@@ -37,7 +37,7 @@ export function remoteAnswerText(reply) {
 export function remoteErrorText(error) {
   if (error.status === undefined) return 'No answer from Hafa TV. Look at the TV before you press again.'
   if (error.status === 429) return 'That was a lot at once. Wait a minute and try again.'
-  if (error.message === 'tv-unavailable') return "The TV service isn't answering. Nothing was sent."
+  if (error.message === 'tv-unavailable') return 'The TV controls aren’t working right now. Nothing was sent.'
   return "Couldn't send it. Nothing was sent."
 }
 

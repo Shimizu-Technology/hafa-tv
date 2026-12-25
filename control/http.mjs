@@ -13,7 +13,7 @@ import { accessLine, can, rightNames } from './public/rights.js'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { createGamesClient } from './games.mjs'
-import { createTvClient, tvShowRefusal } from './tv.mjs'
+import { createTvClient, tvShowRefusal, tvShowsPhotos } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
 
@@ -255,8 +255,12 @@ export const controlRoutes = new Map(Object.entries({
   '/api/join-preview': { ...write('joining', ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
   '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
   '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true, mark: markPhotoList },
-  // Small enough to ask for every few seconds.
-  '/api/now': read('member', ({ identity, store }) => store.readNow(identity)),
+  // Small enough to ask for every few seconds. A TV that's off or shows something else can leave a new report behind,
+  // so it goes with whether the TV itself says the photos are on, and no more than that.
+  '/api/now': {
+    ...read('member', ({ identity, store, acted }) => ({ ...store.readNow(identity), showing: tvShowsPhotos(acted) })),
+    act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
+  },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {

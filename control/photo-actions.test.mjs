@@ -278,7 +278,11 @@ test('what is on the TV now is a small answer, with only the photos somebody may
   const { setId } = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
   const report = (photos, updatedAt = f.now(), set = setId) =>
     writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: set, photos: photos.map(photo => photo.id), updatedAt }), { mode: 0o640 })
-  const now = async (someone = f.ana) => (await f.ask(someone, '/api/now')).data
+  const now = async (someone = f.ana) => {
+    const { showing, ...answer } = (await f.ask(someone, '/api/now')).data
+    assert.equal(showing, null, 'nobody can ask the TV here')
+    return answer
+  }
   const plays = { mode: 'all', count: 4, albums: [] }
   assert.deepEqual(await now(), { photos: [], age: null, plays, seconds: 8 }, 'the TV has said nothing yet')
 

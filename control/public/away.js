@@ -25,8 +25,8 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
   }
   const noAnswer = {
     offline: {
-      home: 'This device isn’t connected. Check its Wi-Fi.',
-      away: 'This device isn’t connected. Check its Wi-Fi or mobile data.'
+      home: 'No connection. Check the Wi-Fi.',
+      away: 'No connection. Check the Wi-Fi or mobile data.'
     },
     unreachable: {
       home: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.',

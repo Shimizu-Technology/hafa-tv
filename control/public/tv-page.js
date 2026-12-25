@@ -10,7 +10,7 @@ import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 export function tvScreen({
   main, path, viewer, node, box, button, api, sendOnce, awake, enterScreen, openModal, closeModal, tell, onAccessLost
 }) {
-  const guard = createButtonGuard({ main })
+  const guard = createButtonGuard({ main, showWaits: true })
   const heading = node('h1', 'Remote')
   const header = node('div', '', 'heading')
   header.append(heading)
@@ -152,7 +152,7 @@ export function tvScreen({
 
     renderRemote(live)
     renderSaid()
-    tell({ tv: tvForPicture(tv) })
+    tell({ tv: tvForPicture(tv, viewer) })
   }
 
   function renderSaid() {
@@ -181,7 +181,7 @@ export function tvScreen({
     },
     onHashChange: tv.onHashChange,
     onDialogChange: () => guard.syncAll(),
-    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    onShow: () => guard.ownScreen(),
     // Nothing that was only asked goes on, and a held key lets go. What was sent stays sent.
     onHide() {
       remote?.release()

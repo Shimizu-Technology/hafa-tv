@@ -367,7 +367,8 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 #notice .toast-action { flex: none; margin: -2px calc(-1 * var(--s2)) -2px auto; background: color-mix(in srgb, var(--inverse), var(--on-inverse) 16%); color: var(--on-inverse); }
 #notice :focus-visible { outline-color: var(--on-inverse); }
 /* The second tap of a double tap on a toast ends here, not on what the toast covered. */
-.toast-shade { position: fixed; z-index: 5; pointer-events: auto; }
+.toast-shade { position: fixed; z-index: 5; pointer-events: auto; border-radius: var(--r-control); background: var(--inverse); opacity: .3; animation: toast-out .6s linear; }
+@keyframes toast-out { from { opacity: .9; } to { opacity: .3; } }
 
 .strip {
   position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2)); left: calc(var(--side) + var(--s3)); right: var(--s3);

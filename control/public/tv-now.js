@@ -2,6 +2,7 @@ import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_NOT_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion,
   readTvNow, setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
 } from '/tv-shared.js'
+import { CANT_SEE_TV } from './live.js'
 import { can } from './rights.js'
 
 // What Home and Remote know about the TV and do with it: read it, open an app, go back to the photos, and pause Hafa TV
@@ -20,8 +21,7 @@ const PAUSE_OPTIONS = [
   [240, '4 hours']
 ]
 
-const TV_UNAVAILABLE_TEXT = "The TV service isn't answering. Photos and messages still work."
-export const TV_SERVER_DOWN_TEXT = "The TV service isn't answering."
+const TV_UNAVAILABLE_TEXT = 'The TV controls aren’t working right now. Photos and messages still work.'
 export const TV_NO_ACTIONS_TEXT = 'No TV actions are ready yet. Use the TV remote.'
 
 // What's on the TV, in one line. With the remote on this page nobody has to look for the TV's own.
@@ -379,9 +379,16 @@ export function tvNow({
   }
 
   function currentTvView() {
-    if (!tv.available) return null
+    if (!tv.available || navigator.onLine === false) return null
     const live = readTvNow(tv.state, tv.stateAge, tvElapsed())
     return live && { ...live, pauseLeft: live.state.pause ? Math.max(0, live.state.pause.left - tvElapsed()) : 0 }
+  }
+
+  // Why there's nothing to say about the TV: nobody has heard yet, or not for a while (''), or it doesn't work.
+  function whyUnknown() {
+    if (!tv.loaded) return ''
+    if (tv.serverDown) return tv.noAnswer || TV_UNAVAILABLE_TEXT // Without a connection it isn't the TV controls.
+    return tv.available ? '' : TV_UNAVAILABLE_TEXT
   }
 
   function isTvActionBusy() {
@@ -395,7 +402,7 @@ export function tvNow({
     tv.question = null
     tv.epoch += 1
     question.close({ closeDialog, fromHistory })
-    guard.resetAll()
+    if (!closeDialog) guard.resetAll() // It closed by itself. What was behind it may be under a finger.
   }
 
   function openQuestion(ticket, opener, epoch, askSentAt = performance.now()) {
@@ -442,7 +449,6 @@ export function tvNow({
       }
       setSelfMessage({ text, tone, claim, inProgress: true, resultId: result.id, stateSeq })
     } else {
-      const wasWorking = Boolean(tv.tracked && !tv.tracked.settled)
       tv.tracked = {
         id: result.id,
         what: result.what,
@@ -464,7 +470,6 @@ export function tvNow({
         originAgeMs: result.outcome === 'unconfirmed' ? resultAgeMs : 0,
         stateSeq
       })
-      if (wasWorking) guard.resetAll()
     }
     if (render) changed()
   }
@@ -516,7 +521,6 @@ export function tvNow({
         tv.serverAnswerSeq = ++tv.eventSeq
         tv.tracked = null
         setSelfMessage({ text: 'That question is no longer open. Nothing was sent.', tone: 'error', claim: { kind: 'transient' } })
-        guard.resetAll()
         changed()
         return
       }
@@ -525,7 +529,6 @@ export function tvNow({
         tv.serverAnswerSeq = ++tv.eventSeq
         tv.tracked = null
         setSelfMessage({ text: 'Wait a minute and try again.', tone: 'error', claim: { kind: 'transient' } })
-        guard.resetAll()
         changed()
         return
       }
@@ -577,7 +580,6 @@ export function tvNow({
         claim: { kind: 'transient' },
         resultId: tracked.id
       })
-      guard.resetAll()
       changed()
     }
   }
@@ -607,7 +609,6 @@ export function tvNow({
           claim: tvRefusalClaim(reply.refused, what)
         })
         invalidateTvPolls()
-        guard.resetAll()
         changed()
         void refreshTv('background')
         return
@@ -634,7 +635,6 @@ export function tvNow({
         tv.serverDown = true
       }
       setSelfMessage({ text: tvAskErrorText(error), tone: 'error', claim: { kind: 'transient' } })
-      guard.resetAll()
       changed()
     }
   }
@@ -693,7 +693,6 @@ export function tvNow({
       tv.busyPause = false
       if (active) {
         startPauseCooldown()
-        guard.resetAll()
         changed()
       }
     }
@@ -746,7 +745,6 @@ export function tvNow({
       tv.busyPause = false
       if (active) {
         startPauseCooldown()
-        guard.resetAll()
         changed()
       }
     }
@@ -793,7 +791,6 @@ export function tvNow({
           claim: { kind: 'transient' },
           resultId: tracked.id
         })
-        guard.resetAll()
       } else if (tracked && tracked.settled &&
         ((tracked.sawInState && (!last || last.id !== tracked.id)) ||
          (last && last.id !== tracked.id && last.id !== tracked.prevLastId))) {
@@ -883,19 +880,25 @@ export function tvNow({
     get heard() { return tv.heard },
     get everHadActions() { return tv.everHadActions },
     get said() { return tv.message },
+    whyUnknown,
     get pauseSaid() { return tv.pauseMessage?.text ?? '' },
     get asks() { return Boolean(tv.question) },
     // What's on, in a line.
     onNow() {
       const live = currentTvView()
-      if (!tv.loaded) return 'Checking the TV…'
-      if (!live) return tv.serverDown ? tv.noAnswer || TV_SERVER_DOWN_TEXT : TV_UNAVAILABLE_TEXT
+      if (!live) return whyUnknown() || 'Checking the TV…'
       return tvOnNowText(live, can(viewer, 'tv') ? live.state.keys : [])
     },
     // Whether an app can be opened now, or the photos brought back.
     canAct() {
       const live = currentTvView()
       return Boolean(live && !tvBlockedText(live) && !isTvActionBusy() && !tv.question)
+    },
+    // Whether the TV is known not to open an app: it's off, on another input, or nobody can tell. Being busy passes.
+    cantOpen() {
+      const live = currentTvView()
+      if (!live) return Boolean(whyUnknown()) || navigator.onLine === false
+      return Boolean(tvBlockedText({ ...live, state: { ...live.state, busy: false } }))
     },
     isActing: isTvActionBusy,
     pauseWaits: isPauseButtonsDisabled,
@@ -1032,17 +1035,25 @@ export function pauseValue(left) {
 
 // Something else that's on, for the live picture: a name and a line. Without a title the photos speak for themselves.
 // `sure` goes before a photo the TV has just reported. `on` is what the TV itself said. `heard` says which of two is newer.
-export const tvForPicture = tv => ({ at: performance.now(), heard: tv.heard, ...otherOnTv(tv.live()) })
+// `down`: nobody can tell. `checking`: nobody knows yet.
+export const tvForPicture = (tv, viewer) => ({ at: performance.now(), heard: tv.heard, ...otherOnTv(tv.live(), tv.whyUnknown(), viewer) })
 
-function otherOnTv(live) {
-  if (!live) return {}
+// The same from one answer of /api/tv that was asked for at `heard`, for when neither Home nor Remote is up.
+export function tvAnswerForPicture({ available, state, stateAge = 0 }, heard, viewer) {
+  const at = performance.now()
+  const live = available ? readTvNow(state, stateAge, at - heard) : null
+  return { at, heard, ...otherOnTv(live && { ...live, pauseLeft: state.pause?.left ?? 0 }, available ? '' : TV_UNAVAILABLE_TEXT, viewer) }
+}
+
+function otherOnTv(live, whyUnknown, viewer) {
+  if (!live) return whyUnknown ? { sure: true, down: true, title: CANT_SEE_TV, line: whyUnknown } : { checking: true }
   const { reading, game } = live.state
   const fresh = live.readingAge !== null && live.readingAge <= TV_READING_MAX_AGE_MS
   if (reading.on === 'needsPairing') return { sure: true, on: reading.on, title: 'The TV needs pairing', line: 'That’s done on the Mac mini.' }
-  if (reading.on === 'unreachable') return { on: reading.on, title: 'Can’t reach the TV', line: 'Trying again. It shows here by itself.' }
-  if (!fresh) return {}
+  if (reading.on === 'unreachable') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'Trying again. It shows here by itself.' }
+  if (!fresh) return { sure: true, down: true, title: CANT_SEE_TV, line: 'Trying again. It shows here by itself.' }
   if (reading.on === 'off') {
-    return { sure: true, on: 'off', title: 'The TV is off', line: live.state.keys?.includes('powerOn') ? 'Turn it on below.' : 'Turn it on with the TV remote.' }
+    return { sure: true, on: 'off', title: 'The TV is off', line: can(viewer, 'tv') && live.state.keys?.includes('powerOn') ? 'You can turn it on here.' : 'Turn it on with the TV remote.' }
   }
   if (reading.on === 'otherInput') return { sure: true, on: reading.on, title: 'Another input', line: 'The TV shows something that’s plugged into it.' }
   if (reading.on === 'game' || game === 'on') return { sure: true, on: 'game', title: 'A game', line: 'On the TV now' }

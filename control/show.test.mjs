@@ -394,3 +394,25 @@ test('a replacement that cannot be saved leaves the request before it alone, and
   await until(() => !f.copies().includes(odd.id), 'the file of the request that failed leaves')
   assert.equal(f.manifest().show.request, request, 'the one on the TV is still asked for')
 })
+
+test('what is on now goes with whether the TV itself says so, for everybody and in one word', async t => {
+  const f = await library(t)
+  f.report([f.photos[0].id]) // The photo page's own report stays behind when the TV goes to something else.
+  const showing = async someone => (await f.ask(someone, '/api/now')).data.showing
+  for (const [reading, answer] of [
+    [{ on: 'hafaTV', app: null, live: true }, true],
+    [{ on: 'hafaTV', live: false }, false],
+    [{ on: 'app', app: 'Netflix' }, false],
+    [{ on: 'off', app: null }, false],
+    [{ on: 'hafaTV', live: true, game: 'on' }, false],
+    [{ game: undefined, age: 60_000 }, null]
+  ]) {
+    await f.tvNow(reading)
+    for (const someone of [f.ana, f.kiko, f.lei]) assert.equal(await showing(someone), answer, JSON.stringify(reading))
+  }
+  await f.tvNow({ age: 0 })
+  assert.equal(await showing(f.lei), true)
+  f.tv.down = true
+  f.advance(10_000)
+  assert.equal(await showing(f.lei), null)
+})
