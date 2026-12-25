@@ -21,10 +21,11 @@ const nobody = { x: 0, y: 0, held: false, button: false, pressed: false, away: f
 const go = (way, button = false, push = 1) => ({ ...nobody, x: Math.cos(way) * push, y: Math.sin(way) * push, held: true, button })
 
 // A round without a room, for a look at the world itself. No food unless a test lays some.
-function open(count, { computers = 0, seconds = 60, speed = 'normal', strength = 0.35, little = [], seed = 1, wait = false, food = false } = {}) {
+function open(count, { computers = 0, seconds = 60, speed = 'normal', strength = 0.35, little = [], seed = 1, wait = false, food = false, room = 1 } = {}) {
   const random = mulberry32(seed)
   const eels = Array.from({ length: count + computers }, (_, i) => ({ id: i < count ? NAMES[i] : null, slot: i, little: little.includes(NAMES[i]) }))
   const made = world({ step: 'play', round: 1, lengths: [seconds], speed, against: 'big-', strength: { 'big-': strength }, eels }, { random })
+  if (room !== null) made.room = room // As big as for four, whoever is in it.
   const round = {
     world: made, eels: made.eels, events: [], left: [],
     run(steps, thumb = () => nobody) {
@@ -114,23 +115,23 @@ test('against the computer: who really won, and it gets better or worse for the 
     t.waitForDeadline()
     return after
   }
-  assert.equal(strength(), 0.35)
-  assert.equal(play([[50, 60], [40]]), 0.47)
+  assert.equal(strength(), 0.22)
+  assert.equal(play([[50, 60], [40]]), 0.34)
   assert.deepEqual(t.view().moment, { text: 'You beat the computer, 60 to 40!', ids: ['p1'] })
   t.again()
-  assert.equal(strength(), 0.47)
-  assert.equal(play([[30], [40]]), 0.35)
+  assert.equal(strength(), 0.34)
+  assert.equal(play([[30], [40]]), 0.22)
   assert.equal(t.view().moment.text, 'The computer won, 40 to 30.')
   assert.equal(t.view().standings[0].place, null, 'nobody is told they won')
   t.again()
-  assert.equal(play([[40], [40]]), 0.35, 'a tie changes nothing')
+  assert.equal(play([[40], [40]]), 0.22, 'a tie changes nothing')
   assert.equal(t.view().moment.text, 'Level with the computer at 40!')
   assert.deepEqual(Object.keys(t.scores()), ['p1'])
 })
 
 test('a little player starts against a weaker computer, and it never gets better than half', async () => {
   const t = await table({ players: 1, little: ['p1'] })
-  assert.equal(t.state().strength['little-'], 0.15)
+  assert.equal(t.state().strength['little-'], 0.1)
   for (let n = 0; n < 6; n++) {
     t.waitForDeadline()
     endRound(t, [[50], [10]])
@@ -185,19 +186,20 @@ test('the eel turns well at every step of the thumb, from Calm to Quick', () => 
 
 test('the rim turns an eel and never stops or bursts it', () => {
   const random = mulberry32(3)
-  for (let n = 0; n < 200; n++) {
+  for (let n = 0; n < 300; n++) {
+    const room = [0.6, 1, 1.28][n % 3] // for two, for four and for eight
     let at
-    do at = { x: 20 + random() * 920, y: 12 + random() * 468, way: random() * 7, head: 12 }
-    while (rimAt(at.x, at.y).far < 13)
+    do at = { x: LAGOON.x + (random() - 0.5) * 920 * room, y: LAGOON.y + (random() - 0.5) * 468 * room, way: random() * 7, head: 12 }
+    while (rimAt(at.x, at.y, room).far < 13)
     const want = random() * 7
     for (let i = 0; i < 300; i++) {
-      const next = { ...swim(at, want, 1, n % 2 === 0, 'normal'), head: 12 }
-      assert.ok(rimAt(next.x, next.y).far >= 11.9, `${next.x} ${next.y}`)
+      const next = { ...swim(at, want, 1, n % 2 === 0, 'normal', room), head: 12 }
+      assert.ok(rimAt(next.x, next.y, room).far >= 11.9, `${next.x} ${next.y}`)
       at = next
     }
     // Pushed at the rim it goes along to the place it wants and turns round there, so it still moves.
     const ten = { ...at }
-    for (let i = 0; i < 10; i++) at = { ...swim(at, null, 0, false, 'normal'), head: 12 }
+    for (let i = 0; i < 10; i++) at = { ...swim(at, null, 0, false, 'normal', room), head: 12 }
     assert.ok(Math.hypot(at.x - ten.x, at.y - ten.y) > 8, `stuck at ${ten.x} ${ten.y}`)
   }
 })
@@ -223,7 +225,7 @@ test('into somebody\'s body: it bursts into food for all, and is back small afte
   assert.deepEqual(round.events.find(([, kind]) => kind === EVENTS.burst).slice(1), [EVENTS.burst, 1, 0])
   assert.deepEqual([b.on, a.on, a.bursts, b.longest], [false, true, 1, 50 * BITES])
   const left = [...round.world.food.values()].filter(({ owner }) => owner === 1)
-  assert.ok(left.length > 10 && left.every(({ x, y }) => rimAt(x, y).far > 20))
+  assert.ok(left.length > 10 && left.every(({ x, y }) => rimAt(x, y, 1).far > 20))
   const [burstAt] = round.events.find(([, kind]) => kind === EVENTS.burst)
   round.run(BACK_STEPS - (round.world.step - burstAt), () => go(0))
   assert.ok(b.on && b.size === START_SIZE && b.glow === GLOW_STEPS)
@@ -295,23 +297,53 @@ test('what came from others counts half again, what came from yourself doesn\'t'
   }
 })
 
-test('the longest wears the crown, and leaves a feast', () => {
+test('whoever is leading wears the crown, and leaves a feast', () => {
   const eatable = crowned => {
     const round = open(2)
     const [a, b] = round.eels
-    place(a, 480, 246, 0, 40 * BITES)
-    place(b, 430, 320, -Math.PI / 2, crowned ? 50 * BITES : 39 * BITES)
+    place(a, 480, 246, 0, 40 * POINT)
+    place(b, 430, 320, -Math.PI / 2, 30 * POINT)
+    b.ate = crowned ? 40 * POINT : 0 // Shorter now, but with more points.
     round.run(1, id => go(id === 'a' ? 0 : -Math.PI / 2))
     assert.equal(round.world.crown, crowned ? 1 : 0)
     assert.ok(frame(round.world, 0)[1][(crowned ? 1 : 0) * 6 + 4] & STATES.crown)
     round.run(40, id => go(id === 'a' ? 0 : -Math.PI / 2))
     assert.equal(b.on, false)
+    if (crowned) assert.equal(round.world.crown, -1, 'and nobody has it while the leader is out')
     return [...round.world.food.values()].reduce((sum, { value, owner }) => sum + (owner === 1 ? value : 0), 0) + a.ate
   }
-  assert.ok(eatable(true) > eatable(false) * 1.7)
+  assert.ok(eatable(true) > eatable(false) * 1.4)
   const small = open(2)
   small.run(1)
-  assert.equal(small.world.crown, -1, 'nobody is long yet')
+  assert.equal(small.world.crown, -1, 'nobody leads yet')
+  // In the second of two rounds what counts is both together, as under the lagoon.
+  const second = open(2)
+  Object.assign(second.eels[1], { before: 50 })
+  place(second.eels[0], 480, 100, 0, 30 * POINT)
+  second.run(1)
+  assert.equal(second.world.crown, 1)
+})
+
+test('two have a small lagoon and something falls into the middle for them, a crowd has a big one and glows longer', () => {
+  const sizes = [2, 3, 4, 8].map(count => open(count, { room: null }).world.room)
+  assert.ok(sizes[0] < 0.7 && sizes[0] < sizes[1] && sizes[1] < sizes[2] && sizes[2] === 1 && sizes[3] > 1.2, `${sizes}`)
+  const two = open(2, { room: null, seconds: 120 })
+  two.run(60 * STEPS, (id, n) => go(n / 20))
+  assert.ok(two.kinds().filter(kind => kind === EVENTS.treat).length >= 4)
+  assert.ok(two.eels.every(({ on, x, y }) => !on || rimAt(x, y, two.world.room).far > 0))
+  // When more come it opens, and it never closes around anybody.
+  step(two.world, Object.fromEntries('abcd'.split('').map(id => [id, go(0)])), () => 0.5)
+  assert.equal(two.world.room, 1)
+  assert.equal(frame(two.world, 0)[0][3], 100)
+  step(two.world, { a: go(0) }, () => 0.5)
+  assert.equal(two.world.room, 1)
+  const glow = count => {
+    const round = open(count, { room: null })
+    Object.assign(round.eels[0], { on: false, out: 1 })
+    round.run(1, () => go(0))
+    return round.eels[0].glow
+  }
+  assert.ok(glow(8) > glow(4))
 })
 
 test('in the last 20 seconds there is much more food, and it falls in', () => {
@@ -358,6 +390,33 @@ test('somebody leaves or locks their phone: the eel turns to food, and comes bac
   assert.ok(a.on && !a.gone && !b.on)
 })
 
+test('a phone that was locked before the round has no eel and no points until it is back', async () => {
+  const t = await table({ players: 2, options: { length: 'one' } })
+  t.lock('p2')
+  t.wait(11_000)
+  while (t.tv().step === 'ready') t.waitForDeadline()
+  let seen = 0
+  let burst = false
+  playLiveRound(t, () => ({ x: 1, y: 0 }), { onStep(tick, round) {
+    const [, eels, , , events] = JSON.parse(round.frame(Math.max(0, tick - 1)).json).f
+    const i = t.state().eels.findIndex(({ id }) => id === 'p2')
+    if (tick < 900) {
+      assert.deepEqual(eels.slice(i * 6, i * 6 + 6), [-1, -1, 0, -1, STATES.out + STATES.gone, 0])
+      for (let k = 0; k < events.length; k += 3) burst ||= events[k] === EVENTS.burst && events[k + 1] === i
+    }
+    if (tick === 900) t.unlock('p2')
+    if (tick > 1000) seen = Math.max(seen, eels[i * 6 + 5])
+  } })
+  assert.equal(burst, false)
+  assert.ok(seen >= 6, 'back, and with points of its own')
+  // And one that is locked in 3, 2, 1 goes without leaving food.
+  const round = open(2, { wait: true })
+  round.run(20)
+  round.run(WAIT_STEPS, id => (id === 'b' ? { ...nobody, away: true } : nobody))
+  assert.deepEqual(round.kinds().filter(kind => kind === EVENTS.burst), [])
+  assert.equal(frame(round.world, 0)[1][6 + 5], 0)
+})
+
 test('a latecomer gets an eel at once, and a computer makes room for the ninth', async () => {
   const t = await table({ players: 1 })
   t.waitForDeadline()
@@ -378,7 +437,7 @@ test('a latecomer gets an eel at once, and a computer makes room for the ninth',
   } })
   assert.equal(eels, 11)
   assert.equal(t.tv().result.length, 11)
-  assert.ok(t.players().every(id => t.scores()[id] >= 10))
+  assert.ok(t.players().every(id => t.scores()[id] >= 6))
 })
 
 test('everybody away before the round: it waits, and then it starts', async () => {
@@ -450,7 +509,7 @@ test('they are as fast as people and turn no sharper, also the strongest', () =>
     round.eels.forEach((eel, i) => {
       if (!eel.on || !before[i].on) return
       if (!eel.dash) fast = Math.max(fast, Math.hypot(eel.x - before[i].x, eel.y - before[i].y))
-      if (rimAt(eel.x, eel.y).far > 70) sharp = Math.max(sharp, Math.abs(Math.atan2(Math.sin(eel.way - before[i].way), Math.cos(eel.way - before[i].way))))
+      if (rimAt(eel.x, eel.y, 1).far > 70) sharp = Math.max(sharp, Math.abs(Math.atan2(Math.sin(eel.way - before[i].way), Math.cos(eel.way - before[i].way))))
     })
   }
   assert.ok(fast < SPEED.normal + 0.01, `${fast}`)

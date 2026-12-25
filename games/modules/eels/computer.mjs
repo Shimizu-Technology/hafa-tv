@@ -6,7 +6,7 @@
 // often they cut in front of somebody. It's never speed, size or luck.
 
 import { REACT_STEPS, byStrength } from '../../rivals.mjs'
-import { SPEED, bodyOf, between, rimAt, swim } from './lagoon.mjs'
+import { LAGOON, SPEED, bodyOf, between, rimAt, swim } from './lagoon.mjs'
 
 const WAYS = [0, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, 1.9, -1.9, 2.6, -2.6, 3.1]
 const TIRED_STEPS = 90 // Whatever it's after, it looks for something else after this long.
@@ -39,6 +39,10 @@ function decide(world, eel, i, strength, random) {
   return { x: Math.cos(way), y: Math.sin(way), held: true, button: aim.dash && safe && eel.size >= DASH_FROM }
 }
 
+const anywhere = ({ room }, wide, high, random) => ({
+  x: LAGOON.x + (random() - 0.5) * wide * room, y: LAGOON.y + (random() - 0.5) * high * room,
+})
+
 // To the best food it can see from here. What's behind it is farther than it looks.
 function feeding(world, eel, strength, random) {
   const { mind } = eel
@@ -46,12 +50,12 @@ function feeding(world, eel, strength, random) {
   if (!mind.goal || eaten || world.step > mind.goal.until) {
     // A weak one often just swims about for a while.
     if (random() < (1 - strength) * 0.8) {
-      return mind.goal = { id: null, x: 480 + (random() - 0.5) * 700, y: 246 + (random() - 0.5) * 320, until: world.step + 30 + random() * 40, dash: false }
+      return mind.goal = { id: null, ...anywhere(world, 700, 320, random), until: world.step + 30 + random() * 40, dash: false }
     }
     let best = null
     for (const { id, x, y, value } of world.food.values()) {
       const far = Math.hypot(x - eel.x, y - eel.y)
-      if (far > byStrength(strength, 150, 500) || rimAt(x, y).far < 26) continue
+      if (far > byStrength(strength, 150, 500) || rimAt(x, y, world.room).far < 26) continue
       const turn = Math.abs(between(eel.way, Math.atan2(y - eel.y, x - eel.x)))
       // Good ones leave alone what somebody else gets to first.
       const taken = random() < strength && world.eels.some(other => other !== eel && other.on && Math.hypot(x - other.x, y - other.y) < far - 10)
@@ -60,7 +64,7 @@ function feeding(world, eel, strength, random) {
     }
     mind.goal = best && { ...best, until: world.step + TIRED_STEPS, dash: best.value > 1 && best.far > 110 && random() < strength * 0.5 }
   }
-  return mind.goal ?? { x: 480 + (random() - 0.5) * 500, y: 246 + (random() - 0.5) * 240, dash: false }
+  return mind.goal ?? { ...anywhere(world, 500, 240, random), dash: false }
 }
 
 // Cuts in front of somebody close by: to a place a little ahead of their head.
@@ -89,7 +93,7 @@ function soon(world, { x, y, way, head, dash, mind }) {
   let { thumb } = mind
   for (let step = world.step; step < world.step + REACT_STEPS; step++) {
     thumb = mind.plans.findLast(plan => plan.at <= step) ?? thumb
-    at = { ...swim(at, thumb.held ? Math.atan2(thumb.y, thumb.x) : null, 1, dash && thumb.button, world.speed), head }
+    at = { ...swim(at, thumb.held ? Math.atan2(thumb.y, thumb.x) : null, 1, dash && thumb.button, world.speed, world.room), head }
   }
   return at
 }
@@ -117,7 +121,7 @@ function freest(world, eel, i, wish, look, strength) {
     let at = from
     let free = look
     for (let step = 1; step <= look && free === look; step++) {
-      at = { ...swim(at, wish + off, 1, false, world.speed), head: eel.head }
+      at = { ...swim(at, wish + off, 1, false, world.speed, world.room), head: eel.head }
       if (step % 2 === 1) continue
       const time = step + REACT_STEPS
       const hit = walls.some(([x, y, wide]) => Math.hypot(x - at.x, y - at.y) < wide) ||

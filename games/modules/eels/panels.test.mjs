@@ -47,12 +47,16 @@ function makePage() {
           for (const arg of args) assert.ok(typeof arg !== 'number' || Number.isFinite(arg), `${String(name)}(${args})`)
           if (name === 'drawImage') assert.ok(args[0], 'a picture that is there')
           if (this.onStage) count(name)
+          if (this.onStage && name === 'drawImage' && args[0].width === 960) count('whole')
+          if (this.onStage && /To$|^arc$/.test(name)) count('points')
+          if (name === 'fillText') page.texts.push({ text: args[0], colour: target.fillStyle, font: target.font })
           return name === 'createRadialGradient' ? { addColorStop() {} } : undefined
         }),
       })
       return this.context
     }
   }
+  page.texts = []
   const art = key => ({ key, complete: true, naturalWidth: 256 })
   page.window = {
     document: { createElement: tag => { return new Element(tag) } },
@@ -142,16 +146,43 @@ test('the TV through a whole game of eight: every state is there, and never too 
     playRound(table, tv, {
       at: { 400: () => { table.leave(table.players().at(-1)); panel.update(view(table)) }, 600: () => { table.join(); panel.update(view(table)) }, scene: 300 },
       each() {
-        const { drawImage = 0, stroke = 0, fill = 0 } = page.drawn
-        for (const [name, n] of Object.entries({ drawImage, 'fill and stroke': fill + stroke })) most[name] = Math.max(most[name] ?? 0, n)
+        const { drawImage = 0, stroke = 0, fill = 0, points = 0, whole = 0 } = page.drawn
+        for (const [name, n] of Object.entries({ drawImage, points, whole, 'fill and stroke': fill + stroke })) most[name] = Math.max(most[name] ?? 0, n)
       },
     })
   }
   panel.unmount()
   assert.deepEqual(states, ['ready', 'play', 'count'])
-  t.diagnostic(`at most in one picture: ${most.drawImage} pictures, ${most['fill and stroke']} shapes`)
-  assert.ok(most.drawImage <= 110 && most['fill and stroke'] <= 130, JSON.stringify(most))
+  t.diagnostic(`at most in one picture: ${most.drawImage} pictures, ${most['fill and stroke']} shapes, ${most.points} points of paths`)
+  assert.ok(most.drawImage <= 110 && most['fill and stroke'] <= 130 && most.points <= 380 && most.whole === 1, JSON.stringify(most))
   for (const name of ['tick', 'go', 'dash', 'splat', 'good', 'pop', 'splash', 'gold', 'win']) assert.ok(page.ctx.sounds.includes(name), name)
+})
+
+test('the table: everybody level at the top is gold, and it says where the points come from', async () => {
+  const table = await start({ players: 4 })
+  const { page, panel, says } = await openTV({ reducedMotion: true })
+  table.waitForDeadline()
+  const of = (longest, points, caught = 0) => ({ longest, points, caught })
+  const outcome = { eels: [of(17, 23, 1), of(23, 23), of(9, 9), of(0, 0)] }
+  table.room.dispatch({ type: 'world', stage: table.room.getState().stageNumber, outcome }, table.room.getState().lastNow)
+  page.texts = []
+  panel.update(view(table))
+  assert.ok(says('Level at the top!'))
+  const colours = points => page.texts.filter(({ text }) => text === points).map(({ colour }) => colour)
+  assert.deepEqual([colours('23'), colours('9')], [['#ffd13b', '#ffd13b'], ['#ffffff']])
+  const words = page.texts.map(({ text }) => text)
+  for (const line of ['grew to 17, caught 1', '+6 eaten from others', 'grew to 23', 'did not swim']) assert.ok(words.includes(line), line)
+  assert.equal(words.filter(text => text.startsWith('+')).length, 1)
+})
+
+test('names under the lagoon are big enough to read', async () => {
+  const table = await start({ players: 8 })
+  const tv = await openTV()
+  table.waitForDeadline()
+  tv.panel.update(view(table))
+  playRound(table, tv)
+  const names = tv.page.texts.filter(({ text, font }) => text === 'Name 3' && !font.startsWith('900'))
+  assert.ok(names.length > 0 && names.every(({ font }) => parseInt(font.split(' ')[1], 10) >= 16))
 })
 
 test('somebody who came just now is in a frame before they are in the view, and the TV waits for the view', async () => {

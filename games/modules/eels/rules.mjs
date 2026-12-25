@@ -6,8 +6,8 @@
 // The room allows a live round 150 s, so three minutes are two rounds of a minute and a half.
 
 import { computerThumb, newMind } from './computer.mjs'
-import { LAGOON, STEPS, bodyOf, headOf, rimAt, swim } from './lagoon.mjs'
-import { RIVAL_NAMES, computerPlayers, firstStrength, nextStrength } from '../../rivals.mjs'
+import { LAGOON, STEPS, bodyOf, headOf, rimAt, roomFor, swim } from './lagoon.mjs'
+import { RIVAL_NAMES, computerPlayers, nextStrength } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 export { STEPS }
@@ -23,10 +23,11 @@ export const actions = {}
 // is only one or two rounds. Little players have a number of their own.
 const LITTLE = 'little-'
 const BIG = 'big-'
+const FIRST = { [BIG]: 0.22, [LITTLE]: 0.1 } // Weaker than in other games: a slow thumb should win about one first game in three.
 
 function strengthOf(who, used) {
   const last = used.filter(id => id.startsWith(who)).at(-1)
-  return last ? Number(last.slice(who.length)) / 100 : firstStrength(who === LITTLE)
+  return last ? Number(last.slice(who.length)) / 100 : FIRST[who]
 }
 
 export function start({ seats, options, used, now }) {
@@ -45,11 +46,11 @@ function withEels(state, seats) {
   const here = whoPlays(seats)
   const free = [7, 6, 5, 4, 3, 2, 1, 0].filter(slot => !seats.some(({ colorSlot }) => colorSlot === slot))
   const computers = computerPlayers({ people: here.length, rivals: state.rivals, free: free.length })
-  const people = seats.map(({ id, colorSlot }) => ({ id, key: id, name: null, slot: colorSlot, little: little.includes(id) }))
+  const people = seats.map(({ id, colorSlot }) => ({ id, key: id, name: null, slot: colorSlot, little: little.includes(id), away: !here.includes(id) }))
   return {
     ...state,
     against: here.some(id => little.includes(id)) ? LITTLE : BIG,
-    eels: [...people, ...free.slice(0, computers).map((slot, i) => ({ id: null, key: `computer-${i}`, name: RIVAL_NAMES[i], slot, little: false }))],
+    eels: [...people, ...free.slice(0, computers).map((slot, i) => ({ id: null, key: `computer-${i}`, name: RIVAL_NAMES[i], slot, little: false, away: false }))],
   }
 }
 
@@ -123,7 +124,7 @@ export function seat(state, { seats, player, change, now }) {
   if (state.step === 'ready') return { state: withEels(state, seats) }
   if (state.step === 'wait' && whoPlays(seats).length > 0) return play(state, seats, now)
   if (state.step !== 'play' || change !== 'joined') return { state }
-  return { state: { ...state, eels: [...state.eels, { id: player.id, key: player.id, name: null, slot: player.colorSlot, little: false }] } }
+  return { state: { ...state, eels: [...state.eels, { id: player.id, key: player.id, name: null, slot: player.colorSlot, little: false, away: false }] } }
 }
 
 export function skip(state, { seats, now }) {
@@ -179,7 +180,10 @@ const DASH_STEPS = 6 // for so many steps of dashing.
 export const BACK_STEPS = 2 * STEPS
 const PLACE_STEPS = 24 // This long before it's back, everyone can see where.
 export const GLOW_STEPS = 2 * STEPS
-const LITTLE_GLOW_STEPS = 4 * STEPS
+const CROWD = 6 // From so many eels up they glow longer,
+const CROWD_GLOW_STEPS = 4 * STEPS
+const CROWD_LONG = 0.75 // and are drawn shorter, so that there's water left to swim in.
+const LITTLE_MORE_STEPS = 2 * STEPS // A little player glows so much longer.
 
 const REACH = 14 // Food this far from the head is eaten. With less, an eel could go round and round a piece for ever.
 const LITTLE_REACH = 24
@@ -189,26 +193,29 @@ const SOFT_HEADS = 0.65 // and two heads this close.
 const FOOD = 44 // Plankton in the lagoon, and for each eel so many more.
 const FOOD_EACH = 8
 const REGROW_STEPS = 4 // One new piece in so many steps, or in every step of the last part.
+const SLOW_REGROW_STEPS = 11 // Or for two eels: they have it all to themselves.
+const TREAT_STEPS = 12 * STEPS // And for two something falls into the middle so often, and draws them together:
+const TREAT = 8 // so many pieces.
 const RUSH = 1.7
 const PER_STEP = 5 // A long eel turns into food over a few steps, and never too much of it for one frame.
 const PIECES = [4, 34]
 const CRUMBS = 8 // A small eel leaves only these bites, so that bursting often feeds nobody.
 const LEFT = 0.7 // of what it had grown is there to eat after it bursts
 const FEAST = 1.6 // and so much more when it wore the crown.
-const CROWN_FROM = 16 * BITES // Nobody is long yet.
+const CROWN_FROM = 11 // points. Before that nobody leads yet.
 
-export const EVENTS = { burst: 0, back: 1, dash: 2, small: 3 }
+export const EVENTS = { burst: 0, back: 1, dash: 2, small: 3, treat: 4 }
 export const STATES = { out: 1, gone: 2, glow: 4, dash: 8, crown: 16 }
 
-// How long an eel is in the picture. The longest ones grow slower, so eight of them still leave water to swim in.
+// How long an eel is in the picture. The longest ones grow slower.
 export const longOf = (size, eels = 1) => {
   const n = size / BITES
-  return (48 + 5.4 * Math.min(n, 60) + 2.6 * Math.max(0, Math.min(n, 160) - 60)) * (eels > 5 ? 0.85 : 1)
+  return (48 + 5.4 * Math.min(n, 60) + 2.6 * Math.max(0, Math.min(n, 160) - 60)) * (eels >= CROWD ? CROWD_LONG : 1)
 }
 
 const newEel = more => ({
   on: false, gone: false, x: LAGOON.x, y: LAGOON.y, way: 0, head: headOf(START_SIZE), look: -1, size: START_SIZE, long: 0,
-  swum: 0, trail: [], out: 0, glow: 0, dashed: 0, dash: false, tried: false, longest: START_SIZE, ate: 0, bursts: 0, ...more,
+  swum: 0, trail: [], out: 0, glow: 0, dashed: 0, dash: false, tried: false, longest: 0, ate: 0, bursts: 0, ...more,
 })
 
 export function world(state, { random }) {
@@ -218,8 +225,11 @@ export function world(state, { random }) {
     left: state.lengths[state.round - 1] * STEPS,
     endedAt: WAIT_STEPS + state.lengths[state.round - 1] * STEPS,
     speed: state.speed,
+    room: 0,
     strength: state.strength[state.against],
-    eels: state.eels.map(({ id, little }) => newEel({ id, little, computer: id === null, mind: id === null ? newMind() : null })),
+    eels: state.eels.map(({ id, key, little, away = false }) => newEel({
+      id, little, gone: away, computer: id === null, mind: id === null ? newMind() : null, before: state.totals?.[key] ?? 0,
+    })),
     crown: -1,
     food: new Map(), // id -> { id, x, y, value, owner, at, falls }. owner: an eel, or -1 for plankton
     named: 0,
@@ -227,17 +237,18 @@ export function world(state, { random }) {
     lost: [], // [step, id, who ate it]
     events: [], // [step, event, eel, and for a burst whose body it was, or -1]
   }
+  made.room = roomFor(swimming(made).length)
   // Around the lagoon, one behind the other, in a new order each round.
-  const { eels } = made
+  const eels = swimming(made)
   const places = eels.map((_, i) => i)
   for (let i = places.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
     [places[i], places[j]] = [places[j], places[i]]
   }
   eels.forEach((eel, i) => {
-    const at = turn => ({ x: LAGOON.x + Math.cos(turn) * 320, y: LAGOON.y + Math.sin(turn) * 145 })
+    const at = turn => ({ x: LAGOON.x + Math.cos(turn) * 320 * made.room, y: LAGOON.y + Math.sin(turn) * 145 * made.room })
     const turn = places[i] / eels.length * Math.PI * 2 - Math.PI / 2
-    Object.assign(eel, at(turn), { on: true, glow: GLOW_STEPS, long: longOf(START_SIZE, eels.length) })
+    Object.assign(eel, at(turn), { on: true, glow: GLOW_STEPS, longest: START_SIZE, long: longOf(START_SIZE, eels.length) })
     // Its body lies along the same curve.
     const body = [at(turn)]
     let far = 0
@@ -258,7 +269,7 @@ export function world(state, { random }) {
 }
 
 const swimming = ({ eels }) => eels.filter(eel => !eel.gone)
-const foodFor = world => Math.round((FOOD + FOOD_EACH * Math.min(MOST, swimming(world).length)) * (world.left <= RUSH_STEPS ? RUSH : 1))
+const foodFor = world => Math.round((FOOD * Math.min(1, world.room) + FOOD_EACH * Math.min(MOST, swimming(world).length)) * (world.left <= RUSH_STEPS ? RUSH : 1))
 
 function put(world, x, y, value, owner, falls = false) {
   do world.named = (world.named + 1) % 1000
@@ -266,27 +277,35 @@ function put(world, x, y, value, owner, falls = false) {
   world.food.set(world.named, { id: world.named, x: Math.round(x), y: Math.round(y), value, owner, at: world.step, falls })
 }
 
-function somewhere(random, margin) {
+function somewhere(world, random, margin) {
   for (;;) {
-    const x = LAGOON.x + (random() * 2 - 1) * LAGOON.halfWide
-    const y = LAGOON.y + (random() * 2 - 1) * LAGOON.halfHigh
-    if (rimAt(x, y).far >= margin) return { x, y }
+    const x = LAGOON.x + (random() * 2 - 1) * LAGOON.halfWide * world.room
+    const y = LAGOON.y + (random() * 2 - 1) * LAGOON.halfHigh * world.room
+    if (rimAt(x, y, world.room).far >= margin) return { x, y }
   }
 }
 
 // Plankton comes in small clouds: half of it near some that is there. In the last part it falls in from the rim
 // and is worth two.
 function grow(world, random) {
-  let at = somewhere(random, 34)
+  let at = somewhere(world, random, 34)
   if (random() < 0.5) {
     const near = [...world.food.values()][Math.floor(random() * world.food.size)]
     if (near?.owner === -1) {
       const cloud = { x: near.x + (random() - 0.5) * 90, y: near.y + (random() - 0.5) * 90 }
-      if (rimAt(cloud.x, cloud.y).far >= 34) at = cloud
+      if (rimAt(cloud.x, cloud.y, world.room).far >= 34) at = cloud
     }
   }
   const late = world.step > 0 && world.left <= RUSH_STEPS
   put(world, at.x, at.y, late ? 2 : 1, -1, late)
+}
+
+function treat(world, random) {
+  for (let n = 0; n < TREAT; n++) {
+    const [turn, far] = [n * 2.4, 10 + 14 * Math.sqrt(n) + random() * 6]
+    put(world, LAGOON.x + Math.cos(turn) * far, LAGOON.y + Math.sin(turn) * far, 2, -1, true)
+  }
+  world.events.push([world.step, EVENTS.treat, -1])
 }
 
 export function step(world, inputs, random) {
@@ -294,12 +313,13 @@ export function step(world, inputs, random) {
   const { eels } = world
   const playing = world.step > WAIT_STEPS && world.left > 0
   newcomers(world, inputs)
+  world.room = Math.max(world.room, roomFor(swimming(world).length)) // It never gets smaller around anybody.
   eels.forEach((eel, i) => {
     const thumb = eel.computer
       ? eel.gone ? null : world.step > WAIT_STEPS && eel.on ? computerThumb(world, i, world.strength, random) : NOBODY
       : inputs[eel.id]
     if (!thumb || thumb.away) return leave(world, eel, i, random)
-    if (eel.gone) Object.assign(eel, { gone: false, out: BACK_STEPS })
+    if (eel.gone) Object.assign(eel, { gone: false, out: eel.longest > 0 ? BACK_STEPS : PLACE_STEPS + 1 })
     const push = thumb.held ? Math.min(1, Math.hypot(thumb.x, thumb.y)) : 0
     const want = push > 0 ? Math.atan2(thumb.y, thumb.x) : null
     eel.look = want === null ? -1 : (Math.round(want / Math.PI * 18) + 36) % 36
@@ -312,8 +332,9 @@ export function step(world, inputs, random) {
     eat(world)
     touch(world, random)
     crown(world)
-    if ((world.left <= RUSH_STEPS || world.step % REGROW_STEPS === 0) && plankton(world) < foodFor(world)) grow(world, random)
+    if ((world.left <= RUSH_STEPS || world.step % (world.room < 0.7 ? SLOW_REGROW_STEPS : REGROW_STEPS) === 0) && plankton(world) < foodFor(world)) grow(world, random)
   }
+  if (playing && world.room < 0.7 && world.left > RUSH_STEPS && (world.step - WAIT_STEPS) % TREAT_STEPS === 0) treat(world, random)
   for (const piece of world.pieces.splice(0, PER_STEP)) put(world, ...piece)
   const old = world.step - REMEMBER_STEPS
   while (world.events.length > 0 && world.events[0][0] <= old) world.events.shift()
@@ -333,7 +354,7 @@ function plankton({ food }) {
 function newcomers(world, inputs) {
   for (const id of Object.keys(inputs)) {
     if (world.eels.some(eel => eel.id === id)) continue
-    world.eels.push(newEel({ id, little: false, computer: false, mind: null, out: PLACE_STEPS + 1 }))
+    world.eels.push(newEel({ id, little: false, computer: false, mind: null, before: 0, out: PLACE_STEPS + 1 }))
     const extra = swimming(world).length > MOST && world.eels.findLast(eel => eel.computer && !eel.gone)
     if (extra) leave(world, extra, world.eels.indexOf(extra), () => 0.5)
   }
@@ -341,7 +362,9 @@ function newcomers(world, inputs) {
 
 function leave(world, eel, i, random) {
   if (eel.gone) return
-  if (eel.on) burst(world, i, -1, random)
+  // Nobody has swum yet: it just isn't there, and gets no points until it is.
+  if (world.step <= WAIT_STEPS) Object.assign(eel, { on: false, trail: [], glow: 0, longest: 0 })
+  else if (eel.on) burst(world, i, -1, random)
   Object.assign(eel, { gone: true, look: -1 })
 }
 
@@ -354,14 +377,14 @@ function glide(world, eel, i, want, push, button) {
     if (eel.dashed % DASH_STEPS === 0) {
       eel.size -= DASH_BITES
       const [x, y] = eel.trail[0]
-      if (rimAt(x, y).far > 14) put(world, x, y, DASH_BITES, i)
+      if (rimAt(x, y, world.room).far > 14) put(world, x, y, DASH_BITES, i)
     }
   } else {
     if (button && !eel.dash && !eel.tried) world.events.push([world.step, EVENTS.small, i])
     eel.dash = false
   }
   eel.tried = button
-  const to = swim(eel, want, push, eel.dash, world.speed)
+  const to = swim(eel, want, push, eel.dash, world.speed, world.room)
   eel.swum += Math.hypot(to.x - eel.x, to.y - eel.y)
   Object.assign(eel, to, { head: headOf(eel.size) })
   const long = longOf(eel.size, swimming(world).length)
@@ -375,8 +398,8 @@ function comeBack(world, eel, i, random) {
   if (eel.out === PLACE_STEPS) {
     // Of a few places the one farthest from everybody.
     let best = null
-    for (let n = 0; n < 10; n++) {
-      const at = somewhere(random, 70)
+    for (let n = 0; n < 20; n++) {
+      const at = somewhere(world, random, 70)
       let free = 400
       for (const other of world.eels) {
         if (!other.on) continue
@@ -388,7 +411,7 @@ function comeBack(world, eel, i, random) {
   }
   if (eel.out > 0) return
   Object.assign(eel, {
-    on: true, size: START_SIZE, long: 0, swum: 0, trail: [[eel.x, eel.y, 0]], glow: eel.little ? LITTLE_GLOW_STEPS : GLOW_STEPS,
+    on: true, size: START_SIZE, longest: Math.max(eel.longest, START_SIZE), long: 0, swum: 0, trail: [[eel.x, eel.y, 0]], glow: (swimming(world).length >= CROWD ? CROWD_GLOW_STEPS : GLOW_STEPS) + (eel.little ? LITTLE_MORE_STEPS : 0),
     dash: false, dashed: 0, head: headOf(START_SIZE), mind: eel.computer ? newMind() : null,
   })
   world.events.push([world.step, EVENTS.back, i])
@@ -458,7 +481,7 @@ function burst(world, i, by, random) {
   for (let n = 0; n < pieces; n++) {
     const [x, y] = eel.trail[Math.floor((1 - n / pieces) * (eel.trail.length - 1))]
     const at = { x: x + (random() - 0.5) * 26, y: y + (random() - 0.5) * 26 }
-    const rim = rimAt(at.x, at.y)
+    const rim = rimAt(at.x, at.y, world.room)
     const inside = Math.max(0, 26 - rim.far)
     // Whole numbers that add up to what it's worth.
     const value = Math.max(1, Math.round(worth * (n + 1) / pieces) - Math.round(worth * n / pieces))
@@ -469,14 +492,13 @@ function burst(world, i, by, random) {
   if (world.crown === i) world.crown = -1
 }
 
-// The longest eel's. When two are the same it stays where it is.
+// Whoever is leading wears it, as under the lagoon: nobody else while they're out. When two are level it stays.
 function crown(world) {
   const { eels } = world
-  let who = world.crown
-  eels.forEach((eel, i) => {
-    if (eel.on && eel.size >= CROWN_FROM && (who === -1 || eel.size > eels[who].size)) who = i
-  })
-  world.crown = who !== -1 && eels[who].on && eels[who].size >= CROWN_FROM ? who : -1
+  const points = eels.map(eel => eel.before + pointsOf(eel).points)
+  const most = Math.max(...points)
+  const leads = i => i !== -1 && points[i] === most && eels[i].on
+  world.crown = most < CROWN_FROM ? -1 : leads(world.crown) ? world.crown : eels.findIndex((_, i) => leads(i))
 }
 
 // What a piece of food looks like: 0 plankton, -1 plankton that falls in, or 1 + whose it was, and 20 more for a big one.
@@ -485,7 +507,7 @@ const kindOf = ({ value, owner, falls }) => (owner === -1 ? (falls ? -1 : 0) : 1
 const stateOf = (world, eel, i) => (eel.on ? 0 : STATES.out) + (eel.gone ? STATES.gone : 0) + (eel.glow > 0 ? STATES.glow : 0) +
   (eel.dash ? STATES.dash : 0) + (world.crown === i ? STATES.crown : 0)
 
-// [[what's on: 0 wait, 1 play, 2 the end, its seconds left, 1 in the last part],
+// [[what's on: 0 wait, 1 play, 2 the end, its seconds left, 1 in the last part, `room` in hundredths],
 //  [x, y, how long in the picture, where the thumb points, state, points, for each eel],
 //  [id, x, y, kind, for each new food], [id, who ate it], [event, eel, whose body or -1],
 //  the way since the last frame for each eel, when that was more than three steps ago]
@@ -496,7 +518,7 @@ export function frame(world, since) {
   const fresh = []
   for (const one of food.values()) if (one.at > since) fresh.push(one.id, one.x, one.y, kindOf(one))
   return [
-    [...clock, left <= RUSH_STEPS ? 1 : 0],
+    [...clock, left <= RUSH_STEPS ? 1 : 0, Math.round(world.room * 100)],
     eels.flatMap((eel, i) => {
       const placed = eel.on || (!eel.gone && eel.out <= PLACE_STEPS)
       return [placed ? Math.round(eel.x) : -1, placed ? Math.round(eel.y) : -1, Math.round(eel.on ? eel.long : 0), eel.look,

@@ -3,6 +3,8 @@
 export const STEPS = 30 // in a second
 
 // The picture is 960 by 540. The lagoon is a rectangle with very round corners, and everybody's points are under it.
+// `room` makes all of it smaller or bigger around the same middle, by how many eels are in it. The TV always shows the
+// whole lagoon, so two eels are drawn bigger and eight a little smaller.
 export const LAGOON = { x: 480, y: 246, halfWide: 462, halfHigh: 236, round: 150 }
 
 export const SPEED = { gentle: 2.7, normal: 3.5 } // pixels a step
@@ -18,27 +20,31 @@ const BANK = 44 // This close to the rim it starts to turn an eel that swims tow
 export const bodyOf = size => 7.5 + Math.min(5.5, size * 0.01) // Half as wide as the body.
 export const headOf = size => bodyOf(size) * 1.3 + 1
 
+const ROOMS = [1, 0.6, 0.6, 0.8, 1, 1, 1.12, 1.2, 1.28]
+export const roomFor = eels => ROOMS[Math.min(eels, ROOMS.length - 1)]
+
 // How far it is to the rim, and which way out that is.
-export function rimAt(x, y) {
+export function rimAt(x, y, room) {
+  const round = LAGOON.round * room
   const [dx, dy] = [x - LAGOON.x, y - LAGOON.y]
-  const qx = Math.abs(dx) - (LAGOON.halfWide - LAGOON.round)
-  const qy = Math.abs(dy) - (LAGOON.halfHigh - LAGOON.round)
+  const qx = Math.abs(dx) - (LAGOON.halfWide * room - round)
+  const qy = Math.abs(dy) - (LAGOON.halfHigh * room - round)
   const [sx, sy] = [dx < 0 ? -1 : 1, dy < 0 ? -1 : 1]
   if (qx > 0 && qy > 0) {
     const far = Math.hypot(qx, qy)
-    return { far: LAGOON.round - far, nx: sx * qx / far, ny: sy * qy / far }
+    return { far: round - far, nx: sx * qx / far, ny: sy * qy / far }
   }
-  return qx > qy ? { far: LAGOON.round - qx, nx: sx, ny: 0 } : { far: LAGOON.round - qy, nx: 0, ny: sy }
+  return qx > qy ? { far: round - qx, nx: sx, ny: 0 } : { far: round - qy, nx: 0, ny: sy }
 }
 
 export const between = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from))
 
 // One step of swimming: { x, y, way } after it. `want` is where the thumb points, or null, and `push` how far out it is.
-export function swim({ x, y, way, head }, want, push, fast, speed) {
+export function swim({ x, y, way, head }, want, push, fast, speed, room) {
   const most = TURN[speed]
   const ease = (goal, limit) => Math.max(-limit, Math.min(limit, between(way, goal) * EASE))
   let turn = want === null ? 0 : ease(want, most * Math.min(1, LEAST_TURN + (1 - LEAST_TURN) * push / FULL_TURN))
-  const rim = rimAt(x, y)
+  const rim = rimAt(x, y, room)
   const close = rim.far - head
   const next = way + turn
   const out = Math.cos(next) * rim.nx + Math.sin(next) * rim.ny
@@ -53,7 +59,7 @@ export function swim({ x, y, way, head }, want, push, fast, speed) {
   const far = SPEED[speed] * (fast ? DASH : 1)
   to.x = x + Math.cos(to.way) * far
   to.y = y + Math.sin(to.way) * far
-  const now = rimAt(to.x, to.y)
+  const now = rimAt(to.x, to.y, room)
   if (now.far < head) {
     to.x -= now.nx * (head - now.far)
     to.y -= now.ny * (head - now.far)

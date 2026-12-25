@@ -22,7 +22,6 @@
     { name: 'green with checks', colour: '#2bbd6e', light: '#a4f5c5', deep: '#0c4527', shape: 'checks' },
     { name: 'brown with bars', colour: '#c57a1c', light: '#ffc98a', deep: '#4a2a02', shape: 'bars' }
   ]
-  var GAP = 8 // Pixels from one point of a drawn body to the next.
 
   function newCanvas(width, height) {
     var canvas = document.createElement('canvas')
@@ -37,155 +36,220 @@
     c.fill()
   }
 
-  // Evenly spaced points along a way, from the head to the tail: [x, y, across x, across y] each.
-  // `way` is x, y, x, y... with the head first. `sway` swings the body a little.
-  function bodyOf(way, long, time, sway) {
-    var out = []
+  // The points of the body that is being drawn, from the head to the tail: x, y, across x, across y each. There's one
+  // list for all eels, filled again and again, so that a slow TV has nothing to throw away.
+  var P = []
+  var count = 0
+
+  // Fills P along a way, evenly. `way` is x, y, x, y... with the head first, or without it when there's an `x`, `y`.
+  // `sway` swings the body a little.
+  function layBody(way, x, y, long, gap, time, sway) {
     var left = 0 // To the next point.
     var far = 0
-    for (var i = 0; i + 3 < way.length && far <= long; i += 2) {
-      var dx = way[i + 2] - way[i]
-      var dy = way[i + 3] - way[i + 1]
+    var i = 0
+    count = 0
+    if (x === undefined) {
+      x = way[0]
+      y = way[1]
+      i = 2
+    }
+    for (; i + 1 < way.length && far <= long; i += 2) {
+      var dx = way[i] - x
+      var dy = way[i + 1] - y
       var part = Math.sqrt(dx * dx + dy * dy)
       if (part < 0.01) continue
       dx /= part
       dy /= part
       while (left <= part && far <= long) {
         var swing = sway ? Math.sin(far / 19 - time / 110) * sway * Math.min(1, far / 70) : 0
-        out.push([way[i] + dx * left - dy * swing, way[i + 1] + dy * left + dx * swing, -dy, dx])
-        left += GAP
-        far += GAP
+        put(count, x + dx * left - dy * swing, y + dy * left + dx * swing, -dy, dx)
+        count += 1
+        left += gap
+        far += gap
       }
       left -= part
+      x = way[i]
+      y = way[i + 1]
     }
-    return out
-  }
-
-  function trace(c, body, from, to) {
-    c.beginPath()
-    c.moveTo(body[from][0], body[from][1])
-    for (var i = from + 1; i <= to; i++) c.lineTo(body[i][0], body[i][1])
-  }
-
-  // One thick line, and a tail that gets thin.
-  function strokeBody(c, body, wide, more, style) {
-    var last = body.length - 1
-    var tail = Math.min(10, last - 1)
-    var from = Math.max(1, last - tail)
-    c.strokeStyle = c.fillStyle = style
-    c.lineCap = c.lineJoin = 'round'
-    c.lineWidth = wide * 2 + more
-    trace(c, body, 0, from)
-    c.stroke()
-    if (tail < 1) return
-    c.beginPath()
-    for (var side = 1; side >= -1; side -= 2) {
-      for (var n = 0; n <= tail; n++) {
-        var b = body[from + (side > 0 ? n : tail - n)]
-        var part = (side > 0 ? n : tail - n) / tail
-        var half = wide * (1 - part * part * 0.92) + more / 2
-        if (side > 0 && n === 0) c.moveTo(b[0] + b[2] * half, b[1] + b[3] * half)
-        else c.lineTo(b[0] + b[2] * half * side, b[1] + b[3] * half * side)
-      }
+    if (count === 0) {
+      put(0, x, y, 0, 1)
+      count = 1
     }
-    c.fill()
+    if (count === 1) {
+      put(1, P[0] - 0.1, P[1], 0, 1)
+      count = 2
+    }
   }
 
-  // The pattern goes along with the body, all in one stroke or fill.
-  function drawMarks(c, body, wide, look) {
+  function put(k, x, y, ax, ay) {
+    k *= 4
+    P[k] = x
+    P[k + 1] = y
+    P[k + 2] = ax
+    P[k + 3] = ay
+  }
+
+  // The middle of the body in one path. Between two points it bends, so a few are enough.
+  function trace(c, to) {
+    c.beginPath()
+    c.moveTo(P[0], P[1])
+    for (var k = 4; k < to * 4; k += 4) c.quadraticCurveTo(P[k], P[k + 1], (P[k] + P[k + 4]) / 2, (P[k + 1] + P[k + 5]) / 2)
+    c.lineTo(P[to * 4], P[to * 4 + 1])
+  }
+
+  // Where the tail begins to get thin.
+  function tailFrom(gap) {
+    return Math.max(1, count - 1 - Math.round(80 / gap))
+  }
+
+  // The tail is an open path: its front lies on the body and gets no line.
+  function traceTail(c, from, wide) {
+    var last = count - 1
+    c.beginPath()
+    edge(c, from, last, wide, 1)
+    edge(c, last, from, wide, -1)
+  }
+
+  function edge(c, k, to, wide, side) {
+    var from = side > 0 ? k : to
+    var last = count - 1
+    for (;;) {
+      var part = last > from ? (k - from) / (last - from) : 1
+      var half = wide * (1 - part * part * 0.92) * side
+      var x = P[k * 4] + P[k * 4 + 2] * half
+      var y = P[k * 4 + 1] + P[k * 4 + 3] * half
+      if (side > 0 && k === from) c.moveTo(x, y)
+      else c.lineTo(x, y)
+      if (k === to) return
+      k += side
+    }
+  }
+
+  function to(c, k, across, start) {
+    k *= 4
+    if (start) c.moveTo(P[k] + P[k + 2] * across, P[k + 1] + P[k + 3] * across)
+    else c.lineTo(P[k] + P[k + 2] * across, P[k + 1] + P[k + 3] * across)
+  }
+
+  // The pattern goes along with the body, all in one stroke or fill. One mark for about every 28 pixels.
+  function drawMarks(c, wide, look, gap) {
     var shape = look.shape
-    var last = body.length - 4
-    var i, b, side
+    var last = count - 1 - Math.round(24 / gap)
+    var step = Math.max(1, Math.round(28 / gap))
+    var i, x, y, s
     c.strokeStyle = c.fillStyle = look.light
     c.lineCap = 'butt'
     c.lineJoin = 'miter'
     c.beginPath()
-    function to(k, across, start) {
-      var p = body[k]
-      if (start) c.moveTo(p[0] + p[2] * across, p[1] + p[3] * across)
-      else c.lineTo(p[0] + p[2] * across, p[1] + p[3] * across)
-    }
     if (shape === 'dots' || shape === 'rings') {
       var r = wide * (shape === 'dots' ? 0.42 : 0.48)
-      for (i = 3; i < last; i += 3) {
-        b = body[i]
-        c.moveTo(b[0] + r, b[1])
-        c.arc(b[0], b[1], r, 0, Math.PI * 2)
+      for (i = step; i <= last; i += step) {
+        x = P[i * 4]
+        y = P[i * 4 + 1]
+        c.moveTo(x + r, y)
+        c.arc(x, y, r, 0, Math.PI * 2)
       }
       if (shape === 'dots') c.fill()
       else { c.lineWidth = 2.6; c.stroke() }
       return
     }
-    if (shape === 'diamonds') {
-      for (i = 3; i + 1 < last; i += 3) {
-        to(i - 1, 0, true)
-        to(i, wide * 0.62)
-        to(i + 1, 0)
-        to(i, -wide * 0.62)
+    if (shape === 'diamonds' || shape === 'checks') {
+      s = wide * (shape === 'checks' ? 0.8 : 0.64)
+      for (i = step; i <= last; i += step) {
+        var k = i * 4
+        x = P[k]
+        y = P[k + 1]
+        var ax = P[k + 2] // Across the body,
+        var ay = P[k + 3]
+        if (shape === 'diamonds') {
+          c.moveTo(x + ay * s, y - ax * s) // and along it.
+          c.lineTo(x + ax * s, y + ay * s)
+          c.lineTo(x - ay * s, y + ax * s)
+          c.lineTo(x - ax * s, y - ay * s)
+        } else { // Two squares, one on each side.
+          for (var side = 1; side >= -1; side -= 2) {
+            c.moveTo(x, y)
+            c.lineTo(x + ax * s * side, y + ay * s * side)
+            c.lineTo(x + (ax + ay) * s * side, y + (ay - ax) * s * side)
+            c.lineTo(x + ay * s * side, y - ax * s * side)
+          }
+        }
       }
       c.fill()
       return
     }
-    if (shape === 'checks') {
-      for (i = 3; i + 1 < last; i += 1) {
-        side = i % 2 ? 1 : -1
-        to(i, 0, true)
-        to(i, side * wide * 0.8)
-        to(i + 1, side * wide * 0.8)
-        to(i + 1, 0)
+    if (shape === 'waves' || shape === 'zigzags') { // One line from side to side, soft or sharp.
+      step = Math.max(1, Math.round(16 / gap))
+      s = wide * (shape === 'waves' ? 0.8 : 0.62)
+      for (i = step, x = 0; i <= last; i += step, x++) {
+        y = (x % 2 ? 1 : -1) * s
+        if (shape === 'zigzags' || x === 0 || i + step > last) to(c, i, y, x === 0)
+        else {
+          var a = i * 4
+          var b = (i + step) * 4
+          c.quadraticCurveTo(P[a] + P[a + 2] * y, P[a + 1] + P[a + 3] * y,
+            (P[a] + P[a + 2] * y + P[b] - P[b + 2] * y) / 2, (P[a + 1] + P[a + 3] * y + P[b + 1] - P[b + 3] * y) / 2)
+        }
       }
-      c.fill()
-      return
-    }
-    if (shape === 'waves') { // One soft line from side to side.
-      for (i = 2; i < last; i++) to(i, Math.sin(i * 0.8) * wide * 0.5, i === 2)
-      c.lineJoin = 'round'
-      c.lineWidth = 3.4
+      if (shape === 'waves') c.lineJoin = 'round'
+      c.lineWidth = 3.3
       c.stroke()
       return
     }
-    if (shape === 'zigzags') {
-      for (i = 2; i < last; i += 1) to(i, (i % 4 < 2 ? 1 : -1) * wide * 0.62 * (i % 2 ? 1 : 0), i === 2)
-      c.lineWidth = 3.2
-      c.stroke()
-      return
-    }
-    for (i = 3; i + 1 < last; i += 3) { // Stripes lean, bars don't.
-      to(i, wide * 0.85, true)
-      to(shape === 'stripes' ? i + 1 : i, -wide * 0.85)
+    for (i = step; i <= last; i += step) { // Stripes lean, bars don't.
+      var lean = shape === 'stripes' ? 5 : 0
+      s = wide * 0.85
+      x = P[i * 4] + P[i * 4 + 3] * lean
+      y = P[i * 4 + 1] - P[i * 4 + 2] * lean
+      c.moveTo(x + P[i * 4 + 2] * s, y + P[i * 4 + 3] * s)
+      x = P[i * 4] - P[i * 4 + 3] * lean
+      y = P[i * 4 + 1] + P[i * 4 + 2] * lean
+      c.lineTo(x - P[i * 4 + 2] * s, y - P[i * 4 + 3] * s)
     }
     c.lineWidth = shape === 'stripes' ? 3.4 : 6
     c.stroke()
   }
 
-  // `eel`: { way, long, wide, slot, look: where it looks or null, face: a picture or null, glow, crown, plain, still, time }
+  function line(c, width, style) {
+    c.lineWidth = width
+    c.strokeStyle = style
+    c.stroke()
+  }
+
+  // `eel`: { way, x and y: its head when that isn't in the way yet, long, wide, slot, look: where it looks or null,
+  // face: a picture or null, glow, crown, plain, still, time, many: true when there are a lot of them }
   function drawEel(c, eel) {
     var look = COLOURS[eel.slot]
     var wide = eel.wide
-    var body = bodyOf(eel.way, eel.long, eel.time, eel.plain || eel.still ? 0 : 2.2)
-    if (body.length < 2) body = [[eel.way[0], eel.way[1], 0, 1], [eel.way[0] - 0.1, eel.way[1], 0, 1]]
-    var glows = eel.glow || eel.crown
-    if (!eel.plain || glows) {
+    var gap = eel.many || eel.long > 200 ? 16 : 10
+    layBody(eel.way, eel.x, eel.y, eel.long, gap, eel.time, eel.plain || eel.still ? 0 : 2.2)
+    var from = tailFrom(gap)
+    // One path for the light around it, the dark edge and the colour.
+    trace(c, from)
+    c.lineCap = c.lineJoin = 'round'
+    if (!eel.plain || eel.glow || eel.crown) {
       c.globalAlpha = eel.glow ? 0.34 : eel.crown ? 0.3 : 0.17
-      // One stroke, because two on top of each other would show.
-      c.strokeStyle = eel.glow ? '#ffffff' : eel.crown ? '#ffd13b' : look.light
-      c.lineCap = c.lineJoin = 'round'
-      c.lineWidth = wide * 2 + (eel.glow ? 24 : 16)
-      trace(c, body, 0, Math.max(1, body.length - 6))
-      c.stroke()
+      line(c, wide * 2 + (eel.glow ? 24 : 16), eel.glow ? '#ffffff' : eel.crown ? '#ffd13b' : look.light)
       c.globalAlpha = 1
     }
-    strokeBody(c, body, wide, 5, INK)
-    strokeBody(c, body, wide, 0, look.colour)
-    drawMarks(c, body, wide, look)
-    var x = body[0][0]
-    var y = body[0][1]
-    var way = Math.atan2(body[0][2], -body[0][3]) // The body goes the other way from here.
+    line(c, wide * 2 + 5, INK)
+    line(c, wide * 2, look.colour)
+    traceTail(c, from, wide)
+    c.lineCap = 'butt' // Or its ends would stick out into the body.
+    line(c, 5, INK)
+    c.fillStyle = look.colour
+    c.fill()
+    drawMarks(c, wide, look, gap)
+    var x = P[0]
+    var y = P[1]
+    var way = Math.atan2(P[2], -P[3]) // The body goes the other way from here.
     drawHead(c, x, y, way, wide * 1.3 + 1, look, eel.look)
     if (eel.face) {
-      var seat = body[Math.min(body.length - 1, Math.round((wide * 1.3 + 13) / GAP))]
+      var seat = Math.min(count - 1.01, (wide * 1.3 + 13) / gap)
+      var at = Math.floor(seat) * 4
+      seat -= at / 4
       var size = wide * 2 + 15
-      c.drawImage(eel.face, seat[0] - size / 2, seat[1] - size / 2 - 3, size, size)
+      c.drawImage(eel.face, P[at] + (P[at + 4] - P[at]) * seat - size / 2, P[at + 1] + (P[at + 5] - P[at + 1]) * seat - size / 2 - 3, size, size)
     }
     if (eel.crown) drawCrown(c, x, y - wide * 1.3 - 5, wide)
   }
@@ -269,7 +333,9 @@
   var SLOW_MS = 38 // Painting takes longer than this on average: plain eels.
 
   var ctx, still, g, stage, cover, coverKey, shoutEl, demo, repaint, view
-  var ground, foodLayer, chips, chipsKey, dots, faces, small, tags, gotcha
+  // `back` is all that stands still on one canvas, so that each picture begins with one copy: the lagoon, the food
+  // that lies, and everybody's points. `stale` when it has to be made again.
+  var ground, back, stale, zoom, chipsKey, dots, faces, small, tags, gotcha
   var eels, food, moving, eaten, bursts, words, clock, playedAt, backAt, popAt, plain, pace, paintedAt
 
   function mount(to, tools) {
@@ -282,8 +348,7 @@
     cover.hidden = true
     stage.appendChild(cover)
     ground = null
-    foodLayer = newCanvas(960, 540).getContext('2d')
-    chips = newCanvas(960, 540 - CHIPS).getContext('2d')
+    back = newCanvas(960, 540).getContext('2d')
     dots = {}
     faces = {}
     small = {}
@@ -315,8 +380,8 @@
     playedAt = 0
     backAt = []
     popAt = 0
-    chipsKey = null
-    foodLayer.clearRect(0, 0, 960, 540)
+    stale = true
+    zoom = 0
   }
 
   // --- Who is who ---
@@ -468,37 +533,42 @@
     }
     if (key === chipsKey) return
     chipsKey = key
-    chips.clearRect(0, 0, 960, 540 - CHIPS)
-    var total = function (n) { return numbers[n * FIELDS + 5] + (view.before[n] || 0) }
+    back.fillStyle = '#07111a'
+    back.fillRect(0, CHIPS, 960, 540 - CHIPS)
+    back.save()
+    back.translate(0, CHIPS)
     var most = 0
-    for (i = 0; i < here.length; i++) most = Math.max(most, total(here[i]))
+    for (i = 0; i < here.length; i++) most = Math.max(most, totalOf(numbers, here[i]))
     var wide = Math.min(150, 952 / Math.max(1, here.length))
     var from = 480 - wide * here.length / 2
     for (var k = 0; k < here.length; k++) {
       i = here[k]
       var x = from + k * wide + 2
       var look = COLOURS[view.eels[i].slot]
-      var first = total(i) === most && most > 10
-      chips.globalAlpha = numbers[i * FIELDS + 4] & OUT ? 0.5 : 1
-      chips.fillStyle = first ? '#3a3210' : '#10283a'
-      round(chips, x, 2, wide - 4, 46, 12)
-      chips.fill()
-      chips.fillStyle = look.colour
-      round(chips, x, 2, 9, 46, 4)
-      chips.fill()
+      var first = totalOf(numbers, i) === most && most > 10
+      back.globalAlpha = numbers[i * FIELDS + 4] & OUT ? 0.5 : 1
+      back.fillStyle = first ? '#3a3210' : '#10283a'
+      round(back, x, 1, wide - 4, 49, 12)
+      back.fill()
+      back.fillStyle = look.colour
+      round(back, x, 1, 9, 49, 4)
+      back.fill()
       var face = faceOf(i)
-      if (face) chips.drawImage(face, x + 11, 6, 38, 38)
-      chips.textAlign = 'left'
-      chips.textBaseline = 'middle'
-      chips.fillStyle = first ? '#ffd13b' : '#ffffff'
-      chips.font = '900 25' + FONT
-      chips.fillText(String(total(i)), x + 53, 17)
-      chips.fillStyle = '#cfe3f0'
-      chips.font = '700 14' + FONT
-      chips.fillText(nameOf(i), x + 53, 38, wide - 62)
-      chips.globalAlpha = 1
+      if (face) back.drawImage(face, x + 14, 2, 28, 28)
+      back.textAlign = 'left'
+      back.textBaseline = 'middle'
+      back.fillStyle = first ? '#ffd13b' : '#ffffff'
+      back.font = '900 25' + FONT
+      back.fillText(String(totalOf(numbers, i)), x + 48, 17)
+      back.fillStyle = '#e3eff8'
+      back.font = '700 17' + FONT
+      back.fillText(nameOf(i), x + 15, 39, wide - 24)
+      back.globalAlpha = 1
     }
+    back.restore()
   }
+
+  function totalOf(numbers, n) { return numbers[n * FIELDS + 5] + (view.before[n] || 0) }
 
   // --- Food ---
 
@@ -525,8 +595,42 @@
     return dots[kind] = canvas
   }
 
+  // The lagoon fills the TV whatever its size (`room` in rules.mjs), so everything in it is drawn `zoom` times as big.
+  function zoomed(c) {
+    c.translate(LAGOON.x * (1 - zoom), LAGOON.y * (1 - zoom))
+    c.scale(zoom, zoom)
+  }
+  function screenX(x) { return LAGOON.x + (x - LAGOON.x) * zoom }
+  function screenY(y) { return LAGOON.y + (y - LAGOON.y) * zoom }
+
+  // Makes `back` again when it has to be, and while the lagoon opens for somebody who came.
+  function makeBack(room) {
+    var goal = 100 / room
+    if (zoom !== goal) {
+      zoom = !zoom || still || Math.abs(goal - zoom) < 0.004 ? goal : zoom + (goal - zoom) * 0.12
+      stale = true
+    }
+    if (!stale) return
+    stale = false
+    chipsKey = null
+    back.drawImage(ground, 0, 0)
+    back.save()
+    zoomed(back)
+    for (var id in food) if (!moving[id]) lay(id)
+    back.restore()
+  }
+
   function lay(id) {
-    foodLayer.drawImage(dotOf(food[id][2]), food[id][0] - 18, food[id][1] - 18)
+    back.drawImage(dotOf(food[id][2]), food[id][0] - 18, food[id][1] - 18)
+  }
+
+  // One that has come to rest.
+  function layDown(id) {
+    if (stale) return
+    back.save()
+    zoomed(back)
+    lay(id)
+    back.restore()
   }
 
   // Takes one away, and draws again what lay under its light.
@@ -537,26 +641,32 @@
       delete moving[id]
       return
     }
-    foodLayer.save()
-    foodLayer.beginPath()
-    foodLayer.rect(one[0] - 18, one[1] - 18, 36, 36)
-    foodLayer.clip()
-    foodLayer.clearRect(one[0] - 18, one[1] - 18, 36, 36)
+    if (stale) return
+    var x = Math.max(0, Math.floor(screenX(one[0] - 18)) - 1)
+    var y = Math.max(0, Math.floor(screenY(one[1] - 18)) - 1)
+    var wide = Math.min(960 - x, Math.ceil(36 * zoom) + 3)
+    var high = Math.min(CHIPS - y, Math.ceil(36 * zoom) + 3)
+    back.save()
+    back.beginPath()
+    back.rect(x, y, wide, high)
+    back.clip()
+    back.drawImage(ground, x, y, wide, high, x, y, wide, high)
+    zoomed(back)
+    var near = 37 + 3 / zoom
     for (var other in food) {
-      if (!moving[other] && Math.abs(food[other][0] - one[0]) < 36 && Math.abs(food[other][1] - one[1]) < 36) lay(other)
+      if (!moving[other] && Math.abs(food[other][0] - one[0]) < near && Math.abs(food[other][1] - one[1]) < near) lay(other)
     }
-    foodLayer.restore()
+    back.restore()
   }
 
   function drawFood(now, to, from, mix) {
-    g.drawImage(foodLayer.canvas, 0, 0)
     for (var id in moving) {
       var one = food[id]
       var falls = one[2] === -1
       var part = (now - moving[id]) / (falls ? FALL_MS : POP_MS)
       if (part >= 1 || still) {
         delete moving[id]
-        lay(id)
+        layDown(id)
         if (part >= 1) continue
       }
       var size = falls ? 1 : 0.3 + 0.7 * Math.sin(Math.min(1, part) * Math.PI * 0.62) / 0.93
@@ -571,16 +681,16 @@
       g.drawImage(dotOf(one[2]), x - 18 * size, y - 18 * size, 36 * size, 36 * size)
     }
     // What was just eaten goes into the mouth.
-    var kept = []
+    var kept = 0
     for (var i = 0; i < eaten.length; i++) {
       var bite = eaten[i]
       var gone = (now - bite.at) / EATEN_MS
       if (gone >= 1 || still || to[bite.by * FIELDS + 4] & OUT) continue
-      kept.push(bite)
-      var mouth = headAt(bite.by, from, to, mix)
-      g.drawImage(dotOf(bite.kind), bite.x + (mouth[0] - bite.x) * gone - 18, bite.y + (mouth[1] - bite.y) * gone - 18)
+      eaten[kept++] = bite
+      findHead(bite.by, from, to, mix)
+      g.drawImage(dotOf(bite.kind), bite.x + (headX - bite.x) * gone - 18, bite.y + (headY - bite.y) * gone - 18)
     }
-    eaten = kept
+    eaten.length = kept
   }
 
   // --- The live round ---
@@ -590,11 +700,9 @@
     food = {}
     moving = {}
     eaten = []
-    foodLayer.clearRect(0, 0, 960, 540)
-    for (var i = 0; i < all.food.length; i += 4) {
-      food[all.food[i]] = [all.food[i + 1], all.food[i + 2], all.food[i + 3]]
-      lay(all.food[i])
-    }
+    stale = true
+    var i
+    for (i = 0; i < all.food.length; i += 4) food[all.food[i]] = [all.food[i + 1], all.food[i + 2], all.food[i + 3]]
     for (i = 0; i < all.ways.length; i++) {
       var way = []
       for (var k = all.ways[i].length - 2; k >= 0; k -= 2) way.push(all.ways[i][k], all.ways[i][k + 1])
@@ -660,7 +768,7 @@
     }
   }
 
-  // Events are EVENTS in rules.mjs: burst, back, dash, small.
+  // Events are EVENTS in rules.mjs: burst, back, dash, small, treat.
   function happened(kind, i, by, list, now) {
     if (kind === 0) {
       var eel = eels[i]
@@ -676,6 +784,7 @@
     }
     if (kind === 2) ctx.sound('dash')
     if (kind === 3) ctx.sound('bump')
+    if (kind === 4) ctx.sound('splash')
   }
 
   // As thick as it is long: the same as in lagoon.mjs, by the length in the picture.
@@ -683,15 +792,32 @@
     return 7.5 + Math.min(5.5, Math.max(0, long - 48) / 90)
   }
 
-  function headAt(i, from, to, mix) {
+  // Where a head is between two frames goes into headX and headY.
+  var headX = 0
+  var headY = 0
+  function findHead(i, from, to, mix) {
     var at = i * FIELDS
-    var x = to[at]
-    var y = to[at + 1]
-    if (at + 1 < from.length && !(from[at + 4] & OUT) && Math.abs(from[at] - x) + Math.abs(from[at + 1] - y) < 90) {
-      x = from[at] + (x - from[at]) * mix
-      y = from[at + 1] + (y - from[at + 1]) * mix
+    headX = to[at]
+    headY = to[at + 1]
+    if (at + 1 < from.length && !(from[at + 4] & OUT) && Math.abs(from[at] - headX) + Math.abs(from[at + 1] - headY) < 90) {
+      headX = from[at] + (headX - from[at]) * mix
+      headY = from[at + 1] + (headY - from[at + 1]) * mix
     }
-    return [x, y]
+  }
+
+  // Which eel is drawn when: short ones on top.
+  var order = []
+  function sortEels(list) {
+    order.length = 0
+    for (var i = 0; i < list.length / FIELDS; i++) {
+      if (!view.eels[i] || !eels[i]) continue
+      var k = order.length
+      while (k > 0 && list[order[k - 1] * FIELDS + 2] < list[i * FIELDS + 2]) {
+        order[k] = order[k - 1]
+        k -= 1
+      }
+      order[k] = i
+    }
   }
 
   function draw(from, to, mix) {
@@ -701,16 +827,16 @@
     if (pace > SLOW_MS) plain = true
     if (!ground) makeGround()
     tellTime(to[0], now)
+    makeBack(to[0][3] || 100)
     drawChips(to[1])
-    g.drawImage(ground, 0, 0)
-    g.drawImage(chips.canvas, 0, CHIPS)
+    g.drawImage(back.canvas, 0, 0)
+    g.save()
+    zoomed(g)
     drawFood(now, to[1], from[1], mix)
     drawBursts(now)
-    var i
-    var order = []
-    for (i = 0; i < to[1].length / FIELDS; i++) if (view.eels[i] && eels[i]) order.push(i)
-    order.sort(function (a, b) { return to[1][b * FIELDS + 2] - to[1][a * FIELDS + 2] }) // Short ones on top.
-    for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now)
+    sortEels(to[1])
+    for (var i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now)
+    g.restore()
     drawWords(from[1], to[1], mix, now)
     if (clock && clock[0] > 0) drawClock()
   }
@@ -724,28 +850,28 @@
       if (to[at] >= 0) drawPlace(i, to[at], to[at + 1], now)
       return
     }
-    var head = headAt(i, from, to, mix)
+    findHead(i, from, to, mix)
     var was = at < from.length && !(from[at + 4] & OUT) ? from[at + 2] : 0
     eel.long = was + (to[at + 2] - was) * mix
     eel.crowned = (state & CROWN) !== 0
     var glow = (state & GLOW) !== 0 && clock[0] === 1
     if (state & DASH) drawBubbles(eel.way, now)
     drawEel(g, {
-      way: head.concat(eel.way), long: Math.max(6, eel.long), wide: wideOf(eel.long), slot: view.eels[i].slot,
+      way: eel.way, x: headX, y: headY, many: order.length > 5, long: Math.max(6, eel.long), wide: wideOf(eel.long), slot: view.eels[i].slot,
       look: to[at + 3] < 0 ? null : to[at + 3] * Math.PI / 18, face: faceOf(i),
       glow: glow && (still || now % 400 < 260), crown: eel.crowned, plain: plain, still: still, time: now + i * 370
     })
-    if (clock[0] === 0) drawArrow(head, to[at + 3])
+    if (clock[0] === 0) drawArrow(headX, headY, to[at + 3])
   }
 
   // In the countdown an eel stays where it is, and its arrow shows whose thumb it is.
-  function drawArrow(head, look) {
+  function drawArrow(x, y, look) {
     if (look < 0) return
     var way = look * Math.PI / 18
     g.beginPath()
-    g.moveTo(head[0] + Math.cos(way) * 48, head[1] + Math.sin(way) * 48)
-    g.lineTo(head[0] + Math.cos(way - 0.4) * 28, head[1] + Math.sin(way - 0.4) * 28)
-    g.lineTo(head[0] + Math.cos(way + 0.4) * 28, head[1] + Math.sin(way + 0.4) * 28)
+    g.moveTo(x + Math.cos(way) * 48, y + Math.sin(way) * 48)
+    g.lineTo(x + Math.cos(way - 0.4) * 28, y + Math.sin(way - 0.4) * 28)
+    g.lineTo(x + Math.cos(way + 0.4) * 28, y + Math.sin(way + 0.4) * 28)
     g.closePath()
     g.lineJoin = 'round'
     g.lineWidth = 6
@@ -785,19 +911,20 @@
 
   // The body lights up and is gone, and the food comes out of it.
   function drawBursts(now) {
-    var kept = []
+    var kept = 0
     for (var i = 0; i < bursts.length; i++) {
       var burst = bursts[i]
       var part = (now - burst.at) / BURST_MS
       if (part >= 1) continue
-      kept.push(burst)
-      var body = bodyOf(burst.way, burst.long, 0, 0)
-      if (body.length < 2) continue
+      bursts[kept++] = burst
+      layBody(burst.way, undefined, undefined, burst.long, 16, 0, 0)
+      trace(g, count - 1)
+      g.lineCap = g.lineJoin = 'round'
       g.globalAlpha = (1 - part) * 0.8
-      strokeBody(g, body, burst.wide * (still ? 1 : 1 + part * 0.7), 4, part < 0.35 ? '#ffffff' : COLOURS[burst.slot].light)
+      line(g, burst.wide * 2 * (still ? 1 : 1 + part * 0.7) + 4, part < 0.35 ? '#ffffff' : COLOURS[burst.slot].light)
       g.globalAlpha = 1
     }
-    bursts = kept
+    bursts.length = kept
   }
 
   function drawWords(from, to, mix, now) {
@@ -807,21 +934,22 @@
       if (clock[0] !== 0 && now - playedAt > NAMES_MS && !(backAt[i] && now - backAt[i] < NAMES_MS)) continue
       var tag = tagOf(i)
       if (!tag) continue
-      var head = headAt(i, from, to, mix)
-      g.drawImage(tag, Math.max(4, Math.min(806, head[0] - 75)), head[1] > 420 ? head[1] - 62 : head[1] + 22)
+      findHead(i, from, to, mix)
+      var y = screenY(headY)
+      g.drawImage(tag, Math.max(4, Math.min(806, screenX(headX) - 75)), y > 420 ? y - 34 - 28 * zoom : y + 22 * zoom)
     }
-    var kept = []
+    var kept = 0
     for (i = 0; i < words.length; i++) {
       var word = words[i]
       var part = (now - word.at) / WORD_MS
       if (part >= 1 || to[word.by * FIELDS + 4] & OUT) continue
-      kept.push(word)
-      var by = headAt(word.by, from, to, mix)
+      words[kept++] = word
+      findHead(word.by, from, to, mix)
       g.globalAlpha = part < 0.7 ? 1 : (1 - part) / 0.3
-      g.drawImage(gotcha, Math.max(4, Math.min(826, by[0] - 65)), Math.max(2, by[1] - 66 - (still ? 0 : part * 16)))
+      g.drawImage(gotcha, Math.max(4, Math.min(826, screenX(headX) - 65)), Math.max(2, screenY(headY) - 36 - 30 * zoom - (still ? 0 : part * 16)))
       g.globalAlpha = 1
     }
-    words = kept
+    words.length = kept
   }
 
   function drawClock() {
@@ -1075,12 +1203,13 @@
     table.setAttribute('aria-label', here.map(function (i) { return nameOf(i) + ', ' + view.result[i].points + ' points' }).join('. '))
     cover.appendChild(table)
     var longest = 1
+    top = Math.max(1, top) // Nobody is first with nothing.
     for (var i = 0; i < here.length; i++) longest = Math.max(longest, view.result[here[i]].longest)
     ctx.sound('win')
-    play(function (t) { paintTable(table.getContext('2d'), here, high, longest, t) }, function () { return true })
+    play(function (t) { paintTable(table.getContext('2d'), here, high, longest, top, t) }, function () { return true })
   }
 
-  function paintTable(c, here, high, longest, t) {
+  function paintTable(c, here, high, longest, top, t) {
     var grown = Math.min(1, t / 1600)
     grown = 1 - (1 - grown) * (1 - grown)
     c.clearRect(0, 0, 940, 450)
@@ -1092,7 +1221,8 @@
       var result = view.result[i]
       var computer = view.eels[i].id === null
       var y = from + (k + 0.5) * high
-      c.fillStyle = k === 0 ? 'rgba(255,209,59,0.16)' : 'rgba(255,255,255,0.06)'
+      var first = result.points === top // Everybody who's level at the top.
+      c.fillStyle = first ? 'rgba(255,209,59,0.16)' : 'rgba(255,255,255,0.06)'
       round(c, 0, y - high / 2 + 2, 940, high - 4, 14)
       c.fill()
       c.textAlign = 'left'
@@ -1104,15 +1234,24 @@
         c.font = '700 15' + FONT
         c.fillText('Computer', 16, y + 13)
       }
-      var long = 40 + result.longest / longest * 330
-      var now = 40 + (long - 40) * grown
-      drawEel(c, { way: straight(196 + now, y, now, t === Infinity ? 0 : t + k * 200), long: now, wide: wide, slot: view.eels[i].slot, look: null, face: faceOf(i), crown: k === 0 && grown === 1, still: true, time: 0 })
-      c.textAlign = 'left'
-      c.fillStyle = '#cfe3f0'
-      c.font = '700 18' + FONT
-      if (grown === 1) c.fillText('grew to ' + result.longest + (result.caught > 0 ? ', caught ' + result.caught : ''), 196 + now + wide * 1.3 + 14, y)
+      var now = (40 + result.longest / longest * 330 - 40) * grown + 40
+      var end = 196
+      if (result.longest > 0) {
+        drawEel(c, { way: straight(196 + now, y, now, t === Infinity ? 0 : t + k * 200), long: now, wide: wide, slot: view.eels[i].slot, look: null, face: faceOf(i), crown: first && grown === 1, still: true, time: 0 })
+        end += now + wide * 1.3 + 14
+      }
+      // The two things its points come from, one under the other.
+      if (grown === 1) {
+        var eaten = result.points - result.longest
+        c.textAlign = 'left'
+        c.font = '700 18' + FONT
+        c.fillStyle = '#cfe3f0'
+        c.fillText(result.longest > 0 ? 'grew to ' + result.longest + (result.caught > 0 ? ', caught ' + result.caught : '') : 'did not swim', end, y - (eaten > 0 ? 11 : 0))
+        c.fillStyle = '#ffe27a'
+        if (eaten > 0) c.fillText('+' + eaten + ' eaten from others', end, y + 11)
+      }
       c.textAlign = 'right'
-      c.fillStyle = k === 0 ? '#ffd13b' : '#ffffff'
+      c.fillStyle = first ? '#ffd13b' : '#ffffff'
       c.font = '900 38' + FONT
       c.fillText(String(Math.round(result.points * grown)), 922, y + 1)
     }
