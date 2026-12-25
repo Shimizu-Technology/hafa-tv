@@ -13,7 +13,7 @@ const SKILL = {
 }
 
 export default {
-  length: [150, 420],
+  length: [90, 420],
   button: '.ball-kick',
 
   steer({ frame, state, id, me }) {

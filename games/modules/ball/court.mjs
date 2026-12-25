@@ -84,8 +84,8 @@ export function goingIn({ x, y, dx, dy, r }, goals, steps = 60) {
   return -1
 }
 
-// One step for everything that moves. `crabs` is [{ x, y, dx, dy }], and `told` hears of each touch:
-// touch(i, how hard), wall(how hard, whether it was the side of a goal).
+// One step for everything that moves. `crabs` is [{ x, y, dx, dy, over }]: with `over` more than 0 the
+// ball goes over that one. `told` hears of each touch: touch(i, how hard), wall(how hard, whether it was the side of a goal).
 export function move(ball, crabs, goals, told) {
   const reach = ball.r + CRAB
   for (let part = 0; part < TURNS; part++) {
@@ -97,7 +97,7 @@ export function move(ball, crabs, goals, told) {
     }
     crabs.forEach((crab, i) => {
       const far = Math.hypot(ball.x - crab.x, ball.y - crab.y)
-      if (far >= reach) return
+      if (far >= reach || crab.over > 0) return
       const [nx, ny] = far > 0 ? [(ball.x - crab.x) / far, (ball.y - crab.y) / far] : [1, 0]
       const into = (crab.dx - ball.dx) * nx + (crab.dy - ball.dy) * ny
       if (into > 0) {
@@ -150,7 +150,7 @@ function settle(ball, crabs, goals, reach) {
     const last = again >= SETTLE - 2
     for (const crab of crabs) {
       const far = Math.hypot(ball.x - crab.x, ball.y - crab.y)
-      if (far >= reach - 0.01) continue
+      if (far >= reach - 0.01 || crab.over > 0) continue
       const [nx, ny] = far > 0 ? [(ball.x - crab.x) / far, (ball.y - crab.y) / far] : [1, 0]
       const apart = reach - far
       const give = last ? 0 : 0.7

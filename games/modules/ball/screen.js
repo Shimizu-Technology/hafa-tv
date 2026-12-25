@@ -163,7 +163,7 @@
     }
   }
 
-  // `parts` is { shape, lines }. `face` is the player's animal. A computer has none, and wears its band on its shell.
+  // `parts` is { shape, lines }. `face` is its animal. Without one it wears its band on its shell.
   function makeCrab(parts, slot, team, face, size) {
     var canvas = newCanvas(size, size)
     var c = canvas.getContext('2d')
@@ -189,12 +189,13 @@
 
   // A beach ball that has rolled `turned`, a list of nine numbers. Three coloured pieces on white.
   var PIECES = ['#ffc928', '#e8439a', '#3a8dff']
+  var points = [] // Used again and again: this runs for every picture on the TV.
   function drawBall(c, x, y, r, turned) {
     c.fillStyle = '#ffffff'
     dot(c, x, y, r)
     var m = turned
     for (var k = 0; k < 3; k++) {
-      var points = []
+      var many = 0
       var seen = false
       for (var side = 0; side < 2; side++) {
         var along = (k * 2 + side) * Math.PI / 3
@@ -211,13 +212,14 @@
             vx /= far
             vy /= far
           } else seen = true
-          points.push(x + vx * r, y + vy * r)
+          points[many++] = x + vx * r
+          points[many++] = y + vy * r
         }
       }
       if (!seen) continue
       c.beginPath()
       c.moveTo(points[0], points[1])
-      for (n = 2; n < points.length; n += 2) c.lineTo(points[n], points[n + 1])
+      for (n = 2; n < many; n += 2) c.lineTo(points[n], points[n + 1])
       c.closePath()
       c.fillStyle = PIECES[k]
       c.fill()
@@ -234,22 +236,24 @@
     dot(c, x - r * 0.36, y - r * 0.42, r * 0.17)
   }
 
-  // The ball rolled dx, dy.
+  // Rolls the ball dx, dy. It changes `m` itself.
   function roll(m, dx, dy, r) {
     var far = Math.sqrt(dx * dx + dy * dy)
     if (far < 0.01) return m
-    var turn = far / r
     var ax = -dy / far
     var ay = dx / far
-    var cos = Math.cos(turn)
-    var sin = Math.sin(turn)
+    var cos = Math.cos(far / r)
+    var sin = Math.sin(far / r)
     var t = 1 - cos
-    var a = [cos + ax * ax * t, ax * ay * t, ay * sin, ax * ay * t, cos + ay * ay * t, -ax * sin, -ay * sin, ax * sin, cos]
-    var out = []
-    for (var row = 0; row < 3; row++) {
-      for (var col = 0; col < 3; col++) out.push(a[row * 3] * m[col] + a[row * 3 + 1] * m[col + 3] + a[row * 3 + 2] * m[col + 6])
+    for (var col = 0; col < 3; col++) {
+      var a = m[col]
+      var b = m[col + 3]
+      var c = m[col + 6]
+      m[col] = (cos + ax * ax * t) * a + ax * ay * t * b + ay * sin * c
+      m[col + 3] = ax * ay * t * a + (cos + ay * ay * t) * b - ax * sin * c
+      m[col + 6] = -ay * sin * a + ax * sin * b + cos * c
     }
-    return out
+    return m
   }
   var FIRST_TURN = roll([1, 0, 0, 0, 1, 0, 0, 0, 1], 0.7, 1.1, 1)
 
@@ -280,7 +284,7 @@
   var ctx, still, view, g, ground, art, faces, avatars, sprites, made, late, names, tags
   var stage, cover, coverKey, shoutEl, moving, standing
   var clock, playedAt, effects, kicks, hops, groundKey, ballR, turned, rolledTo, tickedAt, goalAt, scored
-  var seen, clip, leftNow
+  var seen, clip, leftNow, walls, clockFace, clockKey, demoTurn
 
   function mount(to, tools) {
     ctx = tools
@@ -292,6 +296,10 @@
     cover.hidden = true
     stage.appendChild(cover)
     ground = newCanvas(960, 540).getContext('2d')
+    walls = [patternOf(ground, TEAMS[0].colour, 'rgba(255,255,255,0.7)', 'dots'), patternOf(ground, TEAMS[1].colour, 'rgba(255,255,255,0.7)', 'stripes')]
+    clockFace = newCanvas(124, 56).getContext('2d')
+    clockKey = null
+    demoTurn = []
     avatars = {} // By player.
     faces = {}
     sprites = []
@@ -336,7 +344,7 @@
     kicks = []
     hops = []
     groundKey = null
-    turned = FIRST_TURN
+    turned = FIRST_TURN.slice()
     rolledTo = null
     tickedAt = 0
     goalAt = 0
@@ -350,8 +358,32 @@
     return null // They left.
   }
 
+  // A computer crab has no player, and a name from the rules.
+  function isRival(i) {
+    return view.crabs[i].id === null
+  }
+
   function isHere(i) {
-    return view.crabs[i].id === null || playerOf(i) !== null
+    return isRival(i) || playerOf(i) !== null
+  }
+
+  function keyOf(i) {
+    return isRival(i) ? 'rival' + view.crabs[i].slot : view.crabs[i].id
+  }
+
+  // It gets an animal nobody has, and keeps it while that's so. The same as in the other games.
+  function rivalAvatar(i) {
+    var taken = {}
+    var n
+    for (n = 0; n < view.players.length; n++) taken[view.players[n].avatar] = true
+    for (n = 0; n < view.crabs.length; n++) if (n !== i && isRival(n)) taken[avatars[keyOf(n)]] = true
+    if (avatars[keyOf(i)] && !taken[avatars[keyOf(i)]]) return avatars[keyOf(i)]
+    for (n = 1; n < 12; n++) if (!taken[animal(n)]) break
+    return animal(n)
+  }
+
+  function animal(n) {
+    return 'avatar-' + (n < 10 ? '0' : '') + n
   }
 
   function nameOf(i) {
@@ -369,7 +401,8 @@
       var crab = view.crabs[i]
       var player = playerOf(i)
       if (player) avatars[player.id] = player.avatar
-      var avatar = avatars[crab.id]
+      if (isRival(i)) avatars[keyOf(i)] = rivalAvatar(i)
+      var avatar = avatars[keyOf(i)]
       if (avatar && !faces[avatar]) faces[avatar] = load(avatar)
       var face = ready(faces[avatar])
       var whole = shape && lines && (late || !avatar || faces[avatar].complete)
@@ -430,7 +463,7 @@
 
   function drawGround(to) {
     var open = [to[0][2], to[0][3]]
-    var key = [open.join(), clock[0] === 0 ? 'w' + leftNow : clock[1], score(0), score(1), view.stageNumber].join('|')
+    var key = open.join() + '|' + score(0) + '|' + score(1) + '|' + view.stageNumber
     if (key === groundKey) return
     groundKey = key
     var c = ground
@@ -472,7 +505,7 @@
       c.strokeStyle = INK
       c.lineWidth = 17
       c.stroke()
-      c.strokeStyle = teamPattern(c, team)
+      c.strokeStyle = walls[team]
       c.lineWidth = 11
       c.stroke()
       c.restore()
@@ -486,14 +519,10 @@
     drawScore(c)
   }
 
-  function teamPattern(c, team) {
-    return patternOf(c, TEAMS[team].colour, 'rgba(255,255,255,0.7)', team ? 'stripes' : 'dots')
-  }
-
   function drawGoal(c, team, open) {
     var x = team ? X + WIDE - 6 : X - WIDE - DEEP
     rounded(c, x, Y - open - 4, DEEP + 6, open * 2 + 8, 14)
-    c.fillStyle = teamPattern(c, team)
+    c.fillStyle = walls[team]
     c.fill()
     c.strokeStyle = INK
     c.lineWidth = 5
@@ -525,15 +554,24 @@
       c.fillStyle = '#ffd13b'
       c.fillText(String(score(team)), team ? 594 : 366, 34)
     }
+  }
+
+  // On its own canvas, so that the court isn't drawn again every second.
+  function drawClock() {
     var secs = clock[0] === 0 ? leftNow : clock[1]
     var last = clock[0] === 1 && secs <= 20
+    if (clockKey === secs + '|' + last) return
+    clockKey = secs + '|' + last
+    var c = clockFace
+    c.clearRect(0, 0, 124, 56)
     c.fillStyle = last ? '#ffd13b' : '#08131c'
-    rounded(c, 418, 4, 124, 56, 20)
+    rounded(c, 0, 0, 124, 56, 20)
     c.fill()
     c.fillStyle = last ? INK : '#ffffff'
     c.font = '900 38' + FONT
     c.textAlign = 'center'
-    c.fillText(Math.floor(secs / 60) + ':' + ('0' + secs % 60).slice(-2), 480, 34)
+    c.textBaseline = 'middle'
+    c.fillText(Math.floor(secs / 60) + ':' + ('0' + secs % 60).slice(-2), 62, 30)
   }
 
   // --- Between the rounds ---
@@ -659,6 +697,7 @@
       return (points ? '+' + points : '') + (points && did ? ' · ' : '') + did
     }))
     var c = picture.getContext('2d')
+    if (clip) clip.turns = turnsOf(clip.frames)
     if (clip) play(function (at) { drawClip(c, at) }, (clip.frames.length - AFTER) * 50)
     else drawBall(c, 480, 230, 150, FIRST_TURN)
     ctx.sound('win')
@@ -675,6 +714,15 @@
     else run(began)
   }
 
+  // How the ball lies in each of them.
+  function turnsOf(frames) {
+    var turns = [FIRST_TURN]
+    for (var i = 1; i < frames.length; i++) {
+      turns.push(roll(turns[i - 1].slice(), frames[i][1][0] - frames[i - 1][1][0], frames[i][1][1] - frames[i - 1][1][1], ballR))
+    }
+    return turns
+  }
+
   function drawClip(c, at) {
     var long = clip.frames.length
     var place = Math.min(long - 1, at % (long * 50 + 900) / 50)
@@ -685,10 +733,6 @@
     c.save()
     c.translate(0, -TOP)
     c.drawImage(clip.ground, 0, 0)
-    var turn = FIRST_TURN
-    for (i = 1; i <= Math.floor(place); i++) {
-      turn = roll(turn, clip.frames[i][1][0] - clip.frames[i - 1][1][0], clip.frames[i][1][1] - clip.frames[i - 1][1][1], ballR)
-    }
     var x = from[1][0] + (to[1][0] - from[1][0]) * mix
     var y = from[1][1] + (to[1][1] - from[1][1]) * mix
     var order = byHeight(to[2], clip.sprites.length)
@@ -697,7 +741,7 @@
       if (to[2][k + 3] & 1) continue
       crabOn(c, clip.sprites[order[i]], from[2][k] + (to[2][k] - from[2][k]) * mix, from[2][k + 1] + (to[2][k + 1] - from[2][k + 1]) * mix, 0, 1)
     }
-    ballOn(c, x, y, ballR, turn)
+    ballOn(c, x, y, ballR, clip.turns[Math.floor(place)])
     c.restore()
   }
 
@@ -741,7 +785,7 @@
     c.fillRect(240, 0, 300, 260)
     c.fillStyle = TEAMS[1].floor
     c.fillRect(540, 0, 320, 260)
-    c.fillStyle = teamPattern(c, 1)
+    c.fillStyle = walls[1]
     c.fillRect(780, 40, 80, 180)
     c.strokeStyle = INK
     c.lineWidth = 5
@@ -763,7 +807,8 @@
       c.lineWidth = 9
       c.stroke()
     }
-    drawBall(c, ballX, 146, 34, roll(FIRST_TURN, fly * 330, 0, 34))
+    for (var n = 0; n < 9; n++) demoTurn[n] = FIRST_TURN[n]
+    drawBall(c, ballX, 146, 34, roll(demoTurn, fly * 330, 0, 34))
     c.restore()
     if (fly === 1) {
       c.lineWidth = 12
@@ -894,11 +939,15 @@
     var i
     tellTime(from[0], now)
     drawGround(to)
+    drawClock()
     g.drawImage(ground.canvas, 0, 0)
+    g.drawImage(clockFace.canvas, 418, 4)
     var x = from[1][0] + (to[1][0] - from[1][0]) * mix
     var y = from[1][1] + (to[1][1] - from[1][1]) * mix
-    if (rolledTo) turned = roll(turned, x - rolledTo[0], y - rolledTo[1], ballR)
-    rolledTo = [x, y]
+    if (rolledTo) roll(turned, x - rolledTo[0], y - rolledTo[1], ballR)
+    else rolledTo = [x, y]
+    rolledTo[0] = x
+    rolledTo[1] = y
     var order = byHeight(to[2], view.crabs.length)
     tags = []
     for (i = 0; i < order.length; i++) drawRing(order[i], from[2], to[2], mix)

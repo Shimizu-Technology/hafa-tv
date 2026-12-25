@@ -12,7 +12,7 @@ import bot, { person } from './bot.test.mjs'
 
 // Just enough of a page for these two panels.
 function makePage() {
-  const page = { now: 0, drawn: {}, frames: [], stopped: 0, fills: [], canvases: 0 }
+  const page = { now: 0, drawn: {}, frames: [], stopped: 0, fills: [], canvases: 0, patterns: 0, pads: 0 }
   const count = name => { page.drawn[name] = (page.drawn[name] ?? 0) + 1 }
   class Element {
     constructor(tag, className = '', text = '') {
@@ -50,6 +50,7 @@ function makePage() {
           for (const arg of args) assert.ok(typeof arg !== 'number' || Number.isFinite(arg), `${String(name)}(${args})`)
           if (name === 'drawImage') assert.ok(args[0], 'a picture that is there')
           if (this.onStage) count(name)
+          if (name === 'createPattern') page.patterns += 1
           return name === 'createPattern' ? {} : undefined
         }),
       })
@@ -75,7 +76,7 @@ function makePage() {
       parent.appendChild(canvas)
       return canvas.getContext('2d')
     },
-    input: { pad(surface, { button }) { page.pad = surface; page.button = button } },
+    input: { pad(surface, { button }) { page.pad = surface; page.button = button; page.pads += 1; return () => { page.pads -= 1 } } },
   }
   return page
 }
@@ -87,7 +88,7 @@ const view = (t, id) => {
 }
 const end = (t, goal, { by = -1, left = 0 } = {}) => {
   const none = t.state().crabs.map(() => 0)
-  t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome: { goal, by, left, saves: none, lines: none } }, t.room.getState().lastNow)
+  t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome: { goal, by, left, saves: none, lines: none, ran: 1000, played: none.map(() => 1000), there: none.map(() => true) } }, t.room.getState().lastNow)
 }
 
 function openTV(more = {}) {
@@ -101,13 +102,14 @@ function openTV(more = {}) {
 }
 
 test('the TV through a whole game: every state is there, and never too much to draw at once', async t => {
-  let goals = 0
+  let goals
   for (const [players, reducedMotion] of [[8, false], [1, true]]) {
     const table = await startTable({ folder, players, options: { time: 'two' } })
     const { page, panel, says } = openTV({ reducedMotion })
     const random = mulberry32(4)
     const people = Object.fromEntries(table.players().map(id => [id, person(random)]))
     const states = new Set()
+    goals = 0
     let most = 0
     while (table.room.getState().status === 'playing') {
       panel.update(view(table))
@@ -117,8 +119,10 @@ test('the TV through a whole game: every state is there, and never too much to d
         if (step === 'ready') assert.ok(says('Push the ball into their goal!') && says('Coral') && says('Lagoon'))
         if (step === 'half') assert.ok(says('Half time!'))
         if (step === 'end') assert.ok(says('wins!') || says('Nobody could win it!'))
-        assert.equal(page.frames.length, reducedMotion ? 0 : 1, 'without motion nothing moves')
+        assert.equal(page.frames.length, reducedMotion || (step !== 'ready' && !goals) ? 0 : 1, 'nothing moves without motion, or without a goal to see again')
+        const made = [page.canvases, page.patterns]
         for (let i = 0; i < 200 && page.frames.length; i++) page.frames.shift()(i ? page.now += 16 : page.now - 5)
+        assert.deepEqual([page.canvases, page.patterns], made, 'nothing new is made while it moves')
         table.waitForDeadline()
         continue
       }
@@ -135,7 +139,9 @@ test('the TV through a whole game: every state is there, and never too much to d
         goals += seen[3].filter((kind, i) => i % 3 === 0 && kind === 6).length
         panel.frame(seen)
         page.drawn = {}
+        const made = [page.canvases, page.patterns]
         panel.draw(before ?? seen, seen, 0.5)
+        assert.deepEqual([page.canvases, page.patterns], made)
         const { drawImage = 0, stroke = 0, fill = 0 } = page.drawn
         most = Math.max(most, drawImage + stroke + fill)
       } })
@@ -215,9 +221,18 @@ test('the phone: the team, which way, the words for each state, and the button t
   end(table, -1)
   show()
   assert.ok(says('You lead!') && says('1 to 0'))
+  button.fire('pointerdown')
+  assert.equal(page.fills.length, 1, 'no kick at half time')
+  assert.equal(button.getAttribute('aria-disabled'), 'true')
   table.waitForDeadline()
   end(table, -1)
   show()
   assert.ok(says('You won!') && says('+20 points'))
+  // Somebody who changes over gets a new pad, and the old one listens no more.
+  const changed = view(table, me)
+  panel.update({ ...changed, team: 1 - changed.team })
+  assert.notEqual(page.pad, pad)
+  assert.equal(page.pads, 1)
   panel.unmount()
+  assert.equal(page.pads, 0)
 })

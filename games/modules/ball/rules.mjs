@@ -27,6 +27,7 @@ const SAVE = 3
 const WIN = 20
 const DRAW = 10
 const LOSE = 5
+const ENOUGH = 1 / 3 // Whoever was there for less of the game than this gets no points for how it ended.
 
 export const actions = {}
 
@@ -37,20 +38,24 @@ function strengthOf(who, used) {
   return last ? Number(last.slice(who.length)) / 100 : firstStrength(who === LITTLE)
 }
 
-// So does how well everybody plays, compared with the others: 1 is like everybody. Ids of players begin again in a
+// So does how well everybody plays, compared with the others: 1 is like most people. Ids of players begin again in a
 // new room, so there somebody may start with another one's number. That mixes the teams no worse than chance does.
 const OWN = 'own-'
 const formOf = (id, used) => {
   const last = used.findLast(one => one.startsWith(`${OWN}${id}-`))
-  return last ? Number(last.slice(OWN.length + id.length + 1)) / 100 : 1
+  return last ? Number(last.slice(OWN.length + id.length + 1)) / 100 : undefined
 }
+const LITTLE_FORM = 0.6 // Until there's a game to go by.
+const formNow = ({ form }, id, little) => form[id] ?? (little ? LITTLE_FORM : 1)
 
 export function start({ seats, options, used, now, random }) {
   const state = {
     step: 'ready', parts: TIMES[options.time].map(seconds => seconds * STEPS), part: 0, left: TIMES[options.time][0] * STEPS, extra: false,
     ball: options.ball, rivals: options.rivals, strength: { [BIG]: strengthOf(BIG, used), [LITTLE]: strengthOf(LITTLE, used) },
     form: Object.fromEntries(used.filter(one => one.startsWith(OWN)).map(one => one.split('-')[1]).map(id => [id, formOf(id, used)])),
-    teams: {}, moved: [], crabs: [], small: -1, score: [0, 0], atHalf: [0, 0], goals: {}, saves: {}, lines: {}, scorer: null,
+    teams: {}, moved: [], crabs: [], small: -1, score: [0, 0], atHalf: [0, 0], scorer: null,
+    goals: {}, saves: {}, lines: {}, // What each did, for each team: somebody may change over.
+    ran: 0, played: {}, // Steps the ball was in play, and how many of them each was there.
     alone: null, kickOffs: 0, playedAt: null, result: null, dueAt: now + READY_MS,
   }
   return { state: withTeams(state, seats, random) }
@@ -95,8 +100,8 @@ function withTeams(state, seats, random) {
 
 // Of all the ways to give these a team: as many people on both sides, then the little ones shared out, then two teams
 // that have been about as good this evening. Without an evening so far, that's chance.
-const ABOUT = 0.1
-function fairest({ form }, here, little, teams, fresh, random) {
+const ABOUT = 0.25
+function fairest(state, here, little, teams, fresh, random) {
   const ways = []
   for (let n = 0; n < 2 ** fresh.length; n++) {
     const given = Object.fromEntries(fresh.map((id, i) => [id, n >> i & 1]))
@@ -105,7 +110,7 @@ function fairest({ form }, here, little, teams, fresh, random) {
       const team = given[id] ?? teams[id]
       many[team] += 1
       if (little.includes(id)) small[team] += 1
-      good[team] += form[id] ?? 1
+      good[team] += formNow(state, id, little.includes(id))
     }
     const apart = ([a, b]) => Math.abs(a - b)
     ways.push({ given, cost: apart(many) * 1000 + apart(small) * 100 + apart(good) })
@@ -134,28 +139,31 @@ function kickOff(state, seats, now, random) {
 
 const nextPart = (state, seats, now, random) => kickOff({ ...state, part: state.part + 1, left: state.parts[state.part + 1], atHalf: state.score }, seats, now, random)
 
-const add = (list, id, n) => (n > 0 ? { ...list, [id]: (list[id] ?? 0) + n } : list)
+const sum = list => (list ? list[0] + list[1] : 0)
+const add = (list, id, team, n) => (n > 0 ? { ...list, [id]: [0, 1].map(one => (list[id]?.[one] ?? 0) + (one === team ? n : 0)) } : list)
 
 // A kick-off's round is over: a goal, the whistle, or a team without anybody.
 function played(state, outcome, seats, now, random) {
   const points = {}
   let { goals, saves, lines, scorer } = state
+  const played = { ...state.played }
   const score = [...state.score]
   const people = state.crabs.flatMap(({ id, team }, i) => (id === null ? [] : [{ id, team, i }]))
   if (outcome.goal !== -1) {
     score[outcome.goal] += 1
-    for (const { id, team } of people) if (team === outcome.goal) points[id] = GOAL
+    for (const { id, team, i } of people) if (team === outcome.goal && outcome.there[i]) points[id] = GOAL
     const by = outcome.by === -1 ? null : state.crabs[outcome.by].key
-    if (by !== null) goals = add(goals, by, 1)
+    if (by !== null) goals = add(goals, by, outcome.goal, 1)
     if (by in points) points[by] += LAST_TOUCH
     scorer = by
   }
-  for (const { id, i } of people) {
-    saves = add(saves, id, outcome.saves[i])
-    lines = add(lines, id, outcome.lines[i])
+  for (const { id, team, i } of people) {
+    played[id] = (played[id] ?? 0) + outcome.played[i]
+    saves = add(saves, id, team, outcome.saves[i])
+    lines = add(lines, id, team, outcome.lines[i])
     if (outcome.saves[i] > 0) points[id] = (points[id] ?? 0) + outcome.saves[i] * SAVE
   }
-  const next = { ...state, score, goals, saves, lines, scorer, left: outcome.left }
+  const next = { ...state, score, goals, saves, lines, scorer, played, ran: state.ran + outcome.ran, left: outcome.left }
   const over = state.extra ? outcome.goal !== -1 || outcome.left <= 0 : outcome.left < SHORT
   if (!over) return { ...kickOff(next, seats, now, random), points }
   return { ...endPart(next, seats, now, random, points) }
@@ -172,19 +180,25 @@ function endPart(state, seats, now, random, points, skipped = false) {
   const [a, b] = state.score
   const won = a === b ? -1 : a > b ? 0 : 1
   const result = {}
-  if (!skipped) for (const { id, team } of state.crabs) if (id !== null) result[id] = won === -1 ? DRAW : team === won ? WIN : LOSE
+  // For whoever was in it for a good part, also when their phone is locked just now.
+  if (!skipped) for (const { id } of seats) if (id in state.teams && (state.played[id] ?? 0) > state.ran * ENOUGH) result[id] = won === -1 ? DRAW : state.teams[id] === won ? WIN : LOSE
   if (!skipped) used.push(...formsAfter(state))
   const all = { ...points }
   for (const [id, n] of Object.entries(result)) all[id] = (all[id] ?? 0) + n
   return { state: { ...next, result }, points: all, window: true, used }
 }
 
-// What each did for their team in this game, next to the others. Half of it is what they did before.
-function formsAfter({ crabs, goals, saves, form }) {
-  const people = crabs.flatMap(({ id }) => (id === null ? [] : [{ id, did: 1 + (goals[id] ?? 0) * 2 + (saves[id] ?? 0) }]))
+// How good each was in this game: what they did themselves, next to the others, and how it went for their team. A
+// quick thumb that only gets in the way isn't a good one. Half of it is what they did before.
+function formsAfter(state) {
+  const { crabs, goals, saves, score } = state
+  const people = crabs.flatMap(({ id, team, little }) => (id === null ? [] : [{ id, team, little, did: 2 + sum(goals[id]) * 2 + sum(saves[id]) }]))
   if (people.length < 2) return []
-  const usual = people.reduce((sum, { did }) => sum + did, 0) / people.length
-  return people.map(({ id, did }) => `${OWN}${id}-${Math.round(((form[id] ?? 1) + did / usual) * 50)}`)
+  const usual = people.reduce((all, { did }) => all + did, 0) / people.length
+  return people.map(({ id, team, little, did }) => {
+    const went = (score[team] + 1) / (score[0] + score[1] + 2) * 2
+    return `${OWN}${id}-${Math.round((formNow(state, id, little) + did / usual * went) * 50)}`
+  })
 }
 
 // After each part the computer gets better or worse, but only when it was people against computers.
@@ -230,14 +244,15 @@ export function finished(state, { seats, early }) {
   if (a === b) return { moment: { text: `Level at ${a}! Nobody could win it.`, ids: here } }
   const won = a > b ? 0 : 1
   const winners = here.filter(id => state.teams[id] === won)
-  const top = [...winners].sort((x, y) => (state.goals[y] ?? 0) - (state.goals[x] ?? 0))[0]
+  const goalsFor = id => state.goals[id]?.[won] ?? 0
+  const top = [...winners].sort((x, y) => goalsFor(y) - goalsFor(x))[0]
   const text = early ? `${TEAMS[won]} led ${most} to ${least}.` : `${TEAMS[won]} won ${most} to ${least}!`
   if (winners.length === 0) return { moment: { text, ids: [] } }
-  const saver = here.find(id => state.lines[id] > 0)
-  if (!early && winners.length > 1 && most > 2 && (state.goals[top] ?? 0) >= most * 0.7) {
-    return { moment: { text: `Scored ${state.goals[top]} of ${TEAMS[won]}'s ${most} goals!`, ids: [top] } }
+  const saver = winners.find(id => state.lines[id]?.[won] > 0)
+  if (!early && winners.length > 1 && most > 2 && goalsFor(top) >= most * 0.7) {
+    return { moment: { text: `Scored ${goalsFor(top)} of ${TEAMS[won]}'s ${most} goals!`, ids: [top] } }
   }
-  if (!early && most - least === 1 && winners.includes(saver)) return { moment: { text: `${text} Saved on the line!`, ids: winners } }
+  if (!early && most - least === 1 && saver) return { moment: { text: `${text} Saved on the line!`, ids: winners } }
   return { moment: { text, ids: winners } }
 }
 
@@ -257,8 +272,8 @@ export const tv = state => ({
   extra: state.extra,
   first: state.kickOffs === 1,
   scorer: state.crabs.findIndex(({ key }) => key === state.scorer),
-  goals: state.crabs.map(({ key }) => state.goals[key] ?? 0),
-  saves: state.crabs.map(({ key }) => state.saves[key] ?? 0),
+  goals: state.crabs.map(({ key }) => sum(state.goals[key])),
+  saves: state.crabs.map(({ key }) => sum(state.saves[key])),
   points: state.result ?? {},
   pill: pill(state),
 })
@@ -275,8 +290,8 @@ export function phone(state, { player, now }) {
     moved: state.moved.includes(player.id),
     small: state.small,
     score: state.score,
-    goals: state.goals[player.id] ?? 0,
-    saves: state.saves[player.id] ?? 0,
+    goals: sum(state.goals[player.id]),
+    saves: sum(state.saves[player.id]),
     points: state.result?.[player.id] ?? null,
     extra: state.extra,
     goMs: state.step === 'play' ? Math.max(0, state.playedAt + WAIT_STEPS * 1000 / STEPS - now) : 0,
@@ -308,19 +323,20 @@ export const FULL_STEPS = STEPS // The button down for this long is a full kick.
 const REST_STEPS = 10
 const LATE_STEPS = 12 // A kick that finds no ball waits this long for one,
 export const REACH = 38 // and the ball is near enough with this much room between.
-const LITTLE_REACH = 56
+const LITTLE_REACH = 54
 const SOFTEST = 7.5 // Pixels a step,
-const LITTLE_SOFTEST = 10 // because a small thumb only taps.
+const LITTLE_SOFTEST = 9 // because a small thumb only taps.
 const HARDEST = 18
 const HELP = 0.45 // How much of the way from "away from me" to "where I steer" a kick turns,
-const HELP_MOST = 0.6 // and never more than this, in radians.
+const HELP_LEAVES = 0.7 // and never less than leaves it this near to that, in radians: a ball just behind goes forward too.
+const OVER_STEPS = 20 // Such a ball may go over its own crab. After this at the latest they touch again.
 const HOLD = 0.22 // With the button down the ball in front stays a little.
 
 const LITTLE_NEAR = 120 // A slow ball this near rolls to a little player.
 const LITTLE_PULL = 0.13
-const LITTLE_AIM = 0.8 // So much of a little player's kick goes to the goal by itself, when that's about the way.
+const LITTLE_AIM = 0.7 // So much of a little player's kick goes to the goal by itself.
 
-const STUCK_STEPS = 5 * STEPS // In one place for this long with crabs on it, and the ball hops free.
+const STUCK_STEPS = 2.7 * STEPS // In one place for this long with crabs on it, and the ball hops free.
 const STUCK_NEAR = 45
 const TOUCH_LASTS = 6 * STEPS // Whoever touched it before this has nothing to do with a goal.
 const EMPTY_STEPS = 3 * STEPS // A team without anybody for this long, and there's a new kick-off with new teams.
@@ -344,7 +360,7 @@ export function world(state, { random }) {
     crabs: state.crabs.map(({ id, team, little }, i) => ({
       id, team, little, ...placeOf(team, sides[team].indexOf(i), sides[team].length),
       dx: 0, dy: 0, faceX: team === 0 ? 1 : -1, faceY: 0, held: false, gone: false,
-      charge: 0, kick: 0, wait: 0, rest: 0, touched: -99, saves: 0, lines: 0, mind: id === null ? newMind() : null,
+      charge: 0, kick: 0, wait: 0, rest: 0, over: 0, played: 0, touched: -99, saves: 0, lines: 0, mind: id === null ? newMind() : null,
     })),
     seen: [],
     last: [null, null], // The newest touch of each team: { by, at }
@@ -353,6 +369,8 @@ export function world(state, { random }) {
     empty: 0,
     knocked: 0, // The newest bounce off a wall that could be heard.
     late: 0,
+    ran: 0, // Steps the ball was in play.
+    there: [], // Who was there when it ended.
     ended: null, // The step it ended,
     goal: -1, // and the team that scored,
     by: -1, // with whose touch.
@@ -386,6 +404,11 @@ export function step(world, inputs, random) {
     const here = crabs.filter(crab => !crab.gone)
     const touches = []
     if (playing) for (const [i, crab] of crabs.entries()) if (!crab.gone && swing(world, crab, i, say)) touches.push(i)
+    for (const crab of here) {
+      const [x, y] = [ball.x - crab.x, ball.y - crab.y]
+      const gone = Math.hypot(x, y) >= ball.r + CRAB && x * (ball.dx - crab.dx) + y * (ball.dy - crab.dy) > 0
+      crab.over = gone ? 0 : Math.max(0, crab.over - 1)
+    }
     move(ball, here, goals, {
       touch(n, hard) {
         const crab = here[n]
@@ -402,8 +425,9 @@ export function step(world, inputs, random) {
     if (playing) {
       credit(world, touches, danger, say)
       if (crabs.some(crab => crab.little)) helpLittle(world)
-      getFree(world, say)
+      getFree(world, say, random)
       clock(world, inputs, say)
+      if (world.ended !== null) world.there = crabs.map(crab => !crab.gone)
     } else if (world.goal !== -1) {
       ball.dx *= 0.86
       ball.dy *= 0.86
@@ -463,7 +487,7 @@ function swing(world, crab, i, say) {
   const { ball } = world
   const [x, y] = [ball.x - crab.x, ball.y - crab.y]
   const near = Math.hypot(x, y) - ball.r - CRAB < (crab.little ? LITTLE_REACH : REACH)
-  if (crab.charge > 0 && crab.charge < FULL_STEPS && near) {
+  if (crab.charge > 0 && near) {
     ball.dx += (crab.dx - ball.dx) * HOLD
     ball.dy += (crab.dy - ball.dy) * HOLD
   }
@@ -476,17 +500,18 @@ function swing(world, crab, i, say) {
     return false
   }
   let way = Math.atan2(y, x)
-  if (crab.held) way += clamp(turnTo(way, Math.atan2(crab.faceY, crab.faceX)) * HELP, -HELP_MOST, HELP_MOST)
-  if (crab.little) {
-    const goal = turnTo(way, Math.atan2(COURT.y - ball.y, goalLine(other(crab.team)) - ball.x))
-    if (Math.abs(goal) < 1.9) way += goal * LITTLE_AIM
+  if (crab.held) {
+    const turn = turnTo(way, Math.atan2(crab.faceY, crab.faceX))
+    way += Math.sign(turn) * Math.max(Math.abs(turn) * HELP, Math.abs(turn) - HELP_LEAVES)
   }
+  if (crab.little) way += turnTo(way, Math.atan2(COURT.y - ball.y, goalLine(other(crab.team)) - ball.x)) * LITTLE_AIM
   const softest = crab.little ? LITTLE_SOFTEST : SOFTEST
-  const hard = softest + (HARDEST - softest) * Math.min(1, crab.kick / FULL_STEPS)
+  const hard = softest + (HARDEST - softest) * Math.min(1, crab.kick / FULL_STEPS) +
+    (Math.cos(way) * x + Math.sin(way) * y < 0 ? Math.hypot(crab.dx, crab.dy) : 0) // From behind it has to get past the crab.
   ball.dx = Math.cos(way) * hard + ball.dx * 0.1
   ball.dy = Math.sin(way) * hard + ball.dy * 0.1
   say(EVENTS.kick, i, hard)
-  Object.assign(crab, { kick: 0, rest: REST_STEPS })
+  Object.assign(crab, { kick: 0, rest: REST_STEPS, over: OVER_STEPS })
   return true
 }
 
@@ -516,8 +541,11 @@ function helpLittle({ crabs, ball }) {
   }
 }
 
-// Crabs all round it, and nobody gets it out: it hops off to the emptier side.
-function getFree(world, say) {
+// Crabs on both sides of it, or one that has it at a wall, and nobody gets it out: it hops off sideways, where there's
+// the most room, and those crabs are pushed back a little.
+const WAYS = 16
+const HOP = 13
+function getFree(world, say, random) {
   const { ball, still, crabs, step } = world
   if (Math.hypot(ball.x - still.x, ball.y - still.y) > STUCK_NEAR || !crabs.some(crab => step - crab.touched < STEPS)) {
     world.still = { x: ball.x, y: ball.y, at: step }
@@ -525,25 +553,35 @@ function getFree(world, say) {
   }
   if (step - still.at < STUCK_STEPS) return
   world.still = { x: ball.x, y: ball.y, at: step }
-  let [x, y] = [COURT.x - ball.x, (COURT.y - ball.y) * 1.5]
-  for (const crab of crabs) {
-    const far = Math.hypot(ball.x - crab.x, ball.y - crab.y)
-    if (crab.gone || far > 110) continue
-    const [nx, ny] = [(ball.x - crab.x) / far, (ball.y - crab.y) / far]
-    x += nx * 120
-    y += ny * 120
-    crab.dx = -nx * 9
-    crab.dy = -ny * 9
+  const others = crabs.filter(crab => !crab.gone).map(crab => ({ crab, x: crab.x - ball.x, y: crab.y - ball.y, far: Math.hypot(crab.x - ball.x, crab.y - ball.y) }))
+  const near = others.filter(({ far }) => far < ball.r + CRAB + 30)
+  // How good a way is: far from the crabs on it, no wall soon, and few crabs over there. Chance decides between equals.
+  let [best, most] = [0, -Infinity]
+  const turn = near.length > 0 ? Math.atan2(near[0].y, near[0].x) : 0 // So that straight to the side is one of them.
+  for (let n = 0; n < WAYS; n++) {
+    const way = turn + n / WAYS * Math.PI * 2
+    const [ux, uy] = [Math.cos(way), Math.sin(way)]
+    let room = 0
+    while (room < 160 && !wallAt(ball.x + ux * (room + 20), ball.y + uy * (room + 20), ball.r)) room += 20
+    const beside = Math.min(1, ...near.map(({ x, y }) => Math.abs(turnTo(way, Math.atan2(y, x))) / (Math.PI / 2)))
+    const crowd = others.filter(({ x, y, far }) => far < 260 && x * ux + y * uy > far * 0.5).length
+    const good = beside * 2 + room / 160 - crowd * 0.15 + random() * 0.05
+    if (good > most) [best, most] = [way, good]
   }
-  const far = Math.hypot(x, y)
-  ball.dx = far > 1 ? x / far * 11 : 0
-  ball.dy = far > 1 ? y / far * 11 : 11
+  ball.dx = Math.cos(best) * HOP
+  ball.dy = Math.sin(best) * HOP
+  for (const { crab, x, y, far } of near) {
+    crab.dx = x / (far || 1) * 9
+    crab.dy = y / (far || 1) * 9
+  }
   say(EVENTS.free)
 }
 
 function clock(world, inputs, say) {
   const { ball, crabs, goals, last, step } = world
   world.left = Math.max(0, world.left - 1)
+  world.ran += 1
+  for (const crab of crabs) if (!crab.gone) crab.played += 1
   if (world.extra) {
     const part = clamp(1 - world.left / (EXTRA * STEPS), 0, 1)
     world.goals = world.base.map(open => Math.round(open + (WIDEST - open) * part))
@@ -588,7 +626,7 @@ export function frame(world, since) {
 
 export const scene = ({ ball, left }) => ({ r: ball.r, left: Math.ceil(left / STEPS) })
 
-export function over({ step, ended, goal, by, left, crabs }) {
+export function over({ step, ended, goal, by, left, ran, there, crabs }) {
   if (ended === null || step < ended + (goal === -1 ? WHISTLE_STEPS : GOAL_STEPS)) return null
-  return { goal, by, left, saves: crabs.map(crab => crab.saves), lines: crabs.map(crab => crab.lines) }
+  return { goal, by, left, ran, there, played: crabs.map(crab => crab.played), saves: crabs.map(crab => crab.saves), lines: crabs.map(crab => crab.lines) }
 }

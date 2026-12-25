@@ -49,11 +49,11 @@
   width: 64px;
 }
 
-.game-ball .ball-way.is-right {
+.game-ball .is-right .ball-way {
   right: 12px;
 }
 
-.game-ball .ball-way.is-left {
+.game-ball .is-left .ball-way {
   left: 12px;
 }
 
@@ -163,13 +163,13 @@
     height: 78px;
   }
 
-  .game-ball.is-play .ball-pad:has(.is-right) .ball-me,
-  .game-ball.is-ready .ball-pad:has(.is-right) .ball-me {
+  .game-ball.is-play .ball-pad.is-right .ball-me,
+  .game-ball.is-ready .ball-pad.is-right .ball-me {
     left: 6px;
   }
 
-  .game-ball.is-play .ball-pad:has(.is-left) .ball-me,
-  .game-ball.is-ready .ball-pad:has(.is-left) .ball-me {
+  .game-ball.is-play .ball-pad.is-left .ball-me,
+  .game-ball.is-ready .ball-pad.is-left .ball-me {
     right: 6px;
   }
 

@@ -7,14 +7,16 @@ import './screen.js' // For its pictures only.
 
 const { TEAMS, PLAYERS, makeCrab } = window.HafaBallArt
 
-let root, ctx, parts, look, view, art, filling
+let root, ctx, parts, look, view, art, filling, stopPad
 
 const lookOf = ({ slot, team }) => `${slot}/${team}`
 
 function build() {
+  stopPad?.() // Somebody changed over: the old pad listens no more.
   look = lookOf(view)
   const team = TEAMS[view.team]
-  const pad = ctx.el('div', 'ball-pad')
+  // Coral plays to the right and lagoon to the left, the same as on the TV.
+  const pad = ctx.el('div', `ball-pad ${view.team === 0 ? 'is-right' : 'is-left'}`)
   const crab = document.createElement('canvas')
   crab.width = crab.height = 320
   crab.className = 'ball-me'
@@ -23,8 +25,7 @@ function build() {
   const words = ctx.el('p', 'ball-words', '')
   words.setAttribute('aria-live', 'polite')
   const more = ctx.el('p', 'ball-more', '')
-  // Coral plays to the right and lagoon to the left, the same as on the TV.
-  const way = ctx.el('div', `ball-way ${view.team === 0 ? 'is-right' : 'is-left'}`)
+  const way = ctx.el('div', 'ball-way')
   way.setAttribute('aria-hidden', 'true')
   way.append(ctx.el('span', 'ball-way-arrow'), ctx.el('span', 'ball-way-word', 'Their goal'))
   pad.setAttribute('role', 'application')
@@ -41,7 +42,7 @@ function build() {
   button.append(fill, label, hint)
   root.replaceChildren(pad, button)
   parts = { pad, crab, words, more, button, fill, hint }
-  ctx.input.pad(pad, { button })
+  stopPad = ctx.input.pad(pad, { button })
   button.addEventListener('pointerdown', charge)
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, letGo)
   drawMe()
@@ -56,8 +57,13 @@ function drawMe() {
   c.drawImage(makeCrab(art, view.slot, view.team, loaded(art.face) ? art.face : null, 320), 0, 0)
 }
 
+// Not `disabled`: a finger that is still on it must be able to let go.
+const kicks = () => view.step === 'ready' || view.step === 'play'
+
 function charge() {
   filling?.cancel()
+  filling = null
+  if (!kicks()) return
   filling = parts.fill.animate([{ transform: 'scaleX(0.08)' }, { transform: 'scaleX(1)' }], { duration: view.fullMs, easing: 'linear', fill: 'forwards' })
 }
 
@@ -88,7 +94,7 @@ export default {
   mount(to, tools) {
     root = to
     ctx = tools
-    parts = view = filling = null
+    parts = view = filling = stopPad = null
     look = ''
     art = { shape: ctx.art('art/crab.svg'), lines: ctx.art('art/crab-lines.svg'), face: null }
     art.shape.onload = art.lines.onload = drawMe
@@ -103,13 +109,16 @@ export default {
     if (!parts || look !== lookOf(view)) build()
     root.classList.remove('is-ready', 'is-wait', 'is-play', 'is-half', 'is-end')
     root.classList.add(`is-${view.step}`)
+    parts.button.setAttribute('aria-disabled', String(!kicks()))
+    if (!kicks()) letGo()
     const [words, more] = wordsNow()
     if (parts.words.textContent !== words) parts.words.textContent = words
     parts.more.textContent = more
     if (before && (view.goals > before.goals || (view.step === 'end' && before.step !== 'end'))) ctx.buzz(40)
   },
   unmount() {
+    stopPad?.()
     filling?.cancel()
-    parts = filling = null
+    parts = filling = stopPad = null
   },
 }

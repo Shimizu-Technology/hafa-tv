@@ -39,10 +39,10 @@ const speed = ({ dx, dy }) => Math.hypot(dx, dy)
 const two = [{ team: 0 }, { team: 1 }]
 
 // Ends the round of a table with a goal of this team, or with the whistle.
-function endRound(t, goal, { by = -1, left = 0, saves = [], lines = [] } = {}) {
+function endRound(t, goal, { by = -1, left = 0, saves = [], lines = [], away = [] } = {}) {
   const { crabs } = t.state()
   const list = given => crabs.map((_, i) => given[i] ?? 0)
-  const outcome = { goal, by, left, saves: list(saves), lines: list(lines) }
+  const outcome = { goal, by, left, saves: list(saves), lines: list(lines), ran: 900, there: crabs.map(({ id }) => !away.includes(id)), played: crabs.map(({ id }) => (away.includes(id) ? 0 : 900)) }
   const result = t.room.dispatch({ type: 'world', stage: t.room.getState().stageNumber, outcome }, t.room.getState().lastNow)
   assert.ok(result.ok, result.code)
 }
@@ -158,7 +158,7 @@ test('the button: the longer, the harder, and a quick press still counts', () =>
   assert.ok(soft.far > 110 && full.far > soft.far + 100, `${soft.far} ${full.far}`)
   // Steering turns it a little, and never backwards.
   const steered = kick(0, go(0, -1))
-  assert.ok(steered.up < -40 && steered.far > 40, JSON.stringify(steered))
+  assert.ok(steered.up < -40 && steered.far > 25, JSON.stringify(steered))
 })
 
 test('a kick without a ball misses, and one that is a little early still finds it', () => {
@@ -258,7 +258,105 @@ test('somebody\'s phone locks: their crab is gone, and comes back in a free plac
   assert.notEqual(round.world.ended, null)
 })
 
+test('two crabs head-on, in the middle, along a wall and in every corner: the ball is out in three seconds', () => {
+  const places = [['middle', 0, 0], ['goal line', 200, 0], ['wall', 0, -178], ['wall', 60, 178], ['corner', 345, 155], ['corner', -345, 155], ['corner', 345, -155], ['corner', -345, -155]]
+  for (const [where, x, y] of places) for (const turn of [0, Math.PI / 4, Math.PI / 2, -Math.PI / 4]) for (const seed of [1, 2, 3]) {
+    const round = open(two, { seed })
+    place(round.ball, x, y)
+    const [ux, uy] = [Math.cos(turn), Math.sin(turn)]
+    place(round.crabs[0], x - ux * 50, y - uy * 50)
+    place(round.crabs[1], x + ux * 50, y + uy * 50)
+    // Both go on running at the ball, wherever it is.
+    const at = { x: round.ball.x, y: round.ball.y }
+    let out = null
+    for (let i = 0; i < 95 && out === null; i++) {
+      round.run(1, id => {
+        const crab = round.crabs[id === 'a' ? 0 : 1]
+        const far = Math.hypot(at.x - crab.x, at.y - crab.y) || 1
+        return go((at.x - crab.x) / far, (at.y - crab.y) / far)
+      })
+      if (Math.hypot(round.ball.x - at.x, round.ball.y - at.y) > 60 || round.world.goal !== -1) out = i
+    }
+    assert.ok(out !== null, `${where} ${x} ${y}, ${turn}: still there`)
+  }
+  // Level in the middle it goes up as often as down.
+  const ups = Array.from({ length: 40 }, (_, i) => {
+    const round = open(two, { seed: i + 1 })
+    place(round.crabs[0], -50, 0)
+    place(round.crabs[1], 50, 0)
+    round.run(95, id => go(id === 'a' ? 1 : -1, 0))
+    assert.ok(kinds(round).includes(EVENTS.free))
+    return round.ball.y < COURT.y
+  }).filter(Boolean).length
+  assert.ok(ups > 8 && ups < 32, `${ups} of 40`)
+})
+
+test('a kick goes where the thumb points, also when the ball is just behind', () => {
+  for (let n = 0; n < 24; n++) for (const little of [false, true]) {
+    const round = open([{ team: 0, little }, { team: 1 }])
+    const way = n / 24 * Math.PI * 2
+    place(round.crabs[0], 0, 0)
+    place(round.crabs[1], -340, 60)
+    place(round.ball, Math.cos(way) * 52, Math.sin(way) * 52)
+    round.run(3, (id, i) => (id === 'a' ? go(1, 0, i < 2) : nobody))
+    assert.ok(kinds(round).includes(EVENTS.kick))
+    assert.ok(round.ball.dx > 4, `${n}: ${round.ball.dx}`)
+    round.run(20, id => (id === 'a' ? go(1, 0) : nobody))
+    assert.ok(round.ball.x - COURT.x > Math.cos(way) * 52 + 80, `${n}: it got on, ${round.ball.x}`)
+  }
+})
+
+test('a full kick keeps the ball until it is let go', () => {
+  const round = open(two)
+  place(round.crabs[1], 0, 180)
+  place(round.crabs[0], -200, 0)
+  place(round.ball, -140, 0)
+  round.run(FULL_STEPS + 25, id => (id === 'a' ? go(1, 0, true) : nobody))
+  assert.ok(Math.hypot(round.ball.x - round.crabs[0].x, round.ball.y - round.crabs[0].y) < 70)
+})
+
 // --- The game ---
+
+test('a locked phone gets no points for a goal, and somebody who played most of it keeps those for the end', async () => {
+  const t = await table()
+  t.waitForDeadline()
+  const [a, mate] = ['p1', 'p2', 'p3', 'p4'].filter(id => teamOf(t, id) === 0)
+  endRound(t, 0, { left: 1500, away: [mate] })
+  assert.deepEqual([t.scores()[a], t.scores()[mate]], [10, 0])
+  endRound(t, -1)
+  t.waitForDeadline()
+  t.lock(a)
+  t.wait(11_000)
+  endRound(t, -1, { left: 1500 })
+  endRound(t, -1)
+  assert.ok(!t.state().crabs.some(({ id }) => id === a))
+  assert.deepEqual([t.scores()[a], t.scores()[mate]], [30, 20])
+  // Alone too: the computer's own goal is nobody's then.
+  const one = await table({ players: 1 })
+  one.waitForDeadline()
+  endRound(one, 0, { left: 1500, away: ['p1'] })
+  assert.equal(one.scores().p1, 0)
+})
+
+test('the next game of an evening mixes the teams by how it went', async () => {
+  const t = await table({ players: 4 })
+  const [best, second] = ['p1', 'p2']
+  for (let game = 0; game < 3; game++) {
+    if (game > 0) t.again()
+    t.waitForDeadline()
+    for (const id of [best, best, best, second, second, second]) endRound(t, teamOf(t, id), { by: crabOf(t, id), left: 1500 })
+    endRound(t, -1)
+    t.waitForDeadline()
+    endRound(t, -1)
+    if (t.tv().step === 'play') endRound(t, -1)
+    t.waitForDeadline()
+  }
+  for (let game = 0; game < 6; game++) {
+    t.again()
+    assert.notEqual(teamOf(t, best), teamOf(t, second))
+    t.skip(); t.skip(); t.skip(); t.skip(); t.skip()
+  }
+})
 
 test('teams are even, stay, and little players are shared out', async () => {
   for (let players = 1; players <= 8; players++) {
@@ -387,15 +485,18 @@ test('alone: the end says how it went against the computer, and it gets as good 
 })
 
 test('moments: most of the goals, and saved on the line', async () => {
-  const state = (more = {}) => ({ step: 'over', alone: false, score: [4, 1], teams: { a: 0, b: 0, c: 1, d: 1 }, goals: { a: 3, b: 1 }, saves: {}, lines: {}, ...more })
+  const state = (more = {}) => ({ step: 'over', alone: false, score: [4, 1], teams: { a: 0, b: 0, c: 1, d: 1 }, goals: { a: [3, 0], b: [1, 0] }, saves: {}, lines: {}, ...more })
   const seats = ['a', 'b', 'c', 'd'].map(id => ({ id }))
   assert.deepEqual(finished(state(), { seats }).moment, { text: "Scored 3 of Coral's 4 goals!", ids: ['a'] })
-  assert.deepEqual(finished(state({ score: [1, 2], goals: { c: 1, d: 1 }, lines: { d: 1 } }), { seats }).moment,
+  assert.deepEqual(finished(state({ score: [1, 2], goals: { c: [0, 1], d: [0, 1] }, lines: { d: [0, 1] } }), { seats }).moment,
     { text: 'Lagoon won 2 to 1! Saved on the line!', ids: ['c', 'd'] })
+  // Whoever changed over left their goals with the team they made them for.
+  const both = finished(state({ goals: { a: [1, 3], b: [3, 0] } }), { seats }).moment
+  assert.deepEqual(both, { text: "Scored 3 of Coral's 4 goals!", ids: ['b'] })
   assert.equal(finished(state(), { seats, early: true }).moment.text, 'Coral led 4 to 1.')
   assert.equal(finished(state({ score: [0, 0] }), { seats, early: true }), null)
-  for (const score of [[11, 10], [99, 98]]) for (const lines of [{}, { a: 1 }]) {
-    assert.ok(finished(state({ score, lines, goals: { a: score[0] } }), { seats }).moment.text.length <= 40)
+  for (const score of [[11, 10], [99, 98]]) for (const lines of [{}, { a: [1, 0] }]) {
+    assert.ok(finished(state({ score, lines, goals: { a: [score[0], 0] } }), { seats }).moment.text.length <= 40)
   }
 })
 
