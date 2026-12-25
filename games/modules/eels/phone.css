@@ -1,0 +1,208 @@
+.game-eels .eels-pad {
+  flex: 1 1 260px;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 16px 16px;
+  border-radius: 28px;
+  color: #fff;
+  text-align: center;
+}
+
+.game-eels .eels-pad > * {
+  pointer-events: none;
+}
+
+.game-eels .eels-me {
+  position: relative;
+  width: 240px;
+  height: 180px;
+}
+
+.game-eels .eels-words {
+  position: relative;
+  min-height: 32px;
+  margin: 2px 0 0;
+  font-size: 25px;
+  line-height: 32px;
+  font-weight: 800;
+}
+
+.game-eels .eels-got {
+  position: relative;
+  min-height: 58px;
+  margin: 6px 0 0;
+  font-size: 46px;
+  line-height: 58px;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+/* The points: the eel is big and in the middle. The ring isn't needed, and a thumb that's down still counts
+   in the next round. */
+.game-eels.is-count .eels-pad {
+  justify-content: center;
+}
+
+.game-eels.is-count .eels-me {
+  width: 288px;
+  height: 216px;
+}
+
+.game-eels.is-count .live-ring,
+.game-eels.is-count .live-knob {
+  opacity: 0;
+}
+
+.game-eels .eels-dash {
+  position: relative;
+  flex: 0 0 auto;
+  min-height: 104px;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 28px;
+  background: var(--gold);
+  color: var(--ink-dark);
+  font-size: 34px;
+  font-weight: 900;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.1s ease-out, opacity 0.2s ease-out;
+}
+
+.game-eels .eels-label,
+.game-eels .eels-hold {
+  display: block;
+}
+
+.game-eels .eels-hold {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.game-eels .eels-more {
+  position: relative;
+  min-height: 26px;
+  margin: 2px 0 0;
+  font-size: 19px;
+  line-height: 26px;
+  font-weight: 700;
+}
+
+.game-eels .eels-dash.is-down {
+  transform: scale(0.96);
+}
+
+.game-eels.is-count .eels-dash,
+.game-eels.is-wait .eels-dash {
+  opacity: 0.4;
+}
+
+/* A short phone: the eel goes to the corner and leaves the middle to the thumb. */
+@media (max-height: 700px) {
+  .game-eels .eels-pad {
+    align-items: flex-start;
+  }
+
+  .game-eels .eels-me {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    width: 120px;
+    height: 90px;
+  }
+
+  .game-eels .eels-words {
+    margin: 12px 0 0 130px;
+    font-size: 21px;
+    line-height: 26px;
+    text-align: left;
+  }
+
+  .game-eels .eels-got {
+    margin: 0 0 0 120px;
+    font-size: 34px;
+    line-height: 44px;
+    min-height: 44px;
+  }
+
+  .game-eels.is-count .eels-pad {
+    align-items: center;
+    justify-content: center;
+  }
+
+  .game-eels.is-count .eels-me {
+    position: relative;
+    top: 0;
+    left: 0;
+    width: 176px;
+    height: 132px;
+  }
+
+  .game-eels.is-count .eels-words,
+  .game-eels.is-count .eels-got {
+    margin-left: 0;
+    text-align: center;
+  }
+
+  .game-eels .eels-dash {
+    min-height: 84px;
+  }
+}
+
+/* On its side: a thumb on each half. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-eels.game-panel {
+    flex-direction: row;
+  }
+
+  .game-eels .eels-pad {
+    min-height: 170px;
+  }
+
+  .game-eels .eels-words {
+    margin-top: 8px;
+    font-size: 17px;
+    line-height: 20px;
+    min-height: 20px;
+  }
+
+  .game-eels .eels-dash {
+    flex: 0 0 34%;
+    margin: 0 0 0 12px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 900px) {
+  .game-eels .eels-me {
+    width: 320px;
+    height: 240px;
+  }
+
+  .game-eels.is-count .eels-me {
+    width: 400px;
+    height: 300px;
+  }
+
+  .game-eels .eels-words {
+    font-size: 34px;
+    line-height: 44px;
+  }
+
+  .game-eels .eels-dash {
+    min-height: 140px;
+    font-size: 46px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-eels .eels-dash {
+    transition: none;
+  }
+}

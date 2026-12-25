@@ -41,9 +41,9 @@ const pairs = list => Array.from({ length: list.length / 2 }, (_, k) => [list[k 
 // late: thumbs (of 1/15 s) from seeing to doing. far: how many steps they look ahead. miss: how often they don't
 // look at all. shake: how badly they aim.
 const HOW = {
-  good: { late: 4, far: 28, miss: 0.04, shake: 0.12, dash: 0.04 },
-  normal: { late: 5, far: 20, miss: 0.16, shake: 0.3, dash: 0.03 },
-  wanders: { late: 5, far: 20, miss: 0.16, shake: 0.3, dash: 0.03 },
+  good: { late: 3, far: 28, miss: 0.04, shake: 0.12, dash: 0.04 },
+  normal: { late: 4, far: 20, miss: 0.16, shake: 0.3, dash: 0.03 },
+  wanders: { late: 4, far: 20, miss: 0.16, shake: 0.3, dash: 0.03 },
   slow: { late: 7, far: 14, miss: 0.25, shake: 0.5, dash: 0.01 },
   little: { late: 7, far: 8, miss: 0.4, shake: 0.8, dash: 0.06 },
 }
@@ -54,7 +54,7 @@ export function steer(seen, i, me) {
   const how = HOW[me.typeName] ?? HOW.normal
   me.plans ??= []
   me.turns = (me.turns ?? 0) + 1
-  if (me.turns % 3 === 1) me.plans.push({ at: me.turns + how.late, thumb: decide(seen, i, me, how) })
+  if (me.turns % 2 === 1) me.plans.push({ at: me.turns + how.late, thumb: decide(seen, i, me, how) })
   while (me.plans.length > 0 && me.plans[0].at <= me.turns) me.thumb = me.plans.shift().thumb
   return me.thumb ?? null
 }
@@ -69,7 +69,7 @@ function decide(seen, i, me, how) {
   if (!eel?.on) return { x: 0, y: 0, down: false }
   const far = place => Math.hypot(place.x - eel.x, place.y - eel.y)
   const way = wayOf(eel)
-  if (me.goal && far(me.goal) < 26) seen.food.delete(me.goal.id) // Also when they missed on the TV who ate it.
+  if (me.goal && far(me.goal) < 28) seen.food.delete(me.goal.id) // Also when they missed on the TV who ate it.
   if (!me.goal || !seen.food.has(me.goal.id) || me.turns > me.until) {
     const worth = food => {
       const turn = Math.atan2(food.y - eel.y, food.x - eel.x) - way
@@ -95,7 +95,7 @@ function around(seen, i, me, wish, how) {
   const thumb = me.thumb && Math.atan2(me.thumb.y, me.thumb.x)
   const swim = (at, to) => {
     const turn = Math.atan2(Math.sin(to - at.way), Math.cos(to - at.way)) * 0.4
-    const next = at.way + Math.max(-0.13, Math.min(0.13, turn))
+    const next = at.way + Math.max(-0.15, Math.min(0.15, turn))
     return { x: at.x + Math.cos(next) * STEP, y: at.y + Math.sin(next) * STEP, way: next }
   }
   let from = { x: eel.x, y: eel.y, way: wayOf(eel) }

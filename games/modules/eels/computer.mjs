@@ -1,12 +1,13 @@
 // The computer's eels. They go through the same `swim` as everybody: one thumb and one button, from what is on
-// the TV. What they decide reaches the eel 8 steps later, as with a person who sees something and then moves.
+// the TV. What they decide reaches the eel REACT_STEPS later. That's the same as seeing it late (`seeLate`), without
+// keeping eight copies of a lagoon full of eels.
 //
 // `strength`, 0 to 1, is how far ahead they look, how often they overlook an eel, how well they aim and how
 // often they cut in front of somebody. It's never speed, size or luck.
 
+import { REACT_STEPS, byStrength } from '../../rivals.mjs'
 import { SPEED, bodyOf, between, rimAt, swim } from './lagoon.mjs'
 
-export const REACT_STEPS = 8
 const WAYS = [0, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, 1.9, -1.9, 2.6, -2.6, 3.1]
 const TIRED_STEPS = 90 // Whatever it's after, it looks for something else after this long.
 const NEAR = 210
@@ -19,7 +20,7 @@ export function computerThumb(world, i, strength, random) {
   const eel = world.eels[i]
   const { mind } = eel
   if (world.step >= mind.next) {
-    mind.next = world.step + 4 + Math.round((1 - strength) * 5)
+    mind.next = world.step + Math.round(byStrength(strength, 9, 4))
     mind.plans.push({ at: world.step + REACT_STEPS, ...decide(world, eel, i, strength, random) })
   }
   while (mind.plans.length > 0 && mind.plans[0].at <= world.step) mind.thumb = mind.plans.shift()
@@ -32,8 +33,8 @@ function decide(world, eel, i, strength, random) {
   const wobble = (random() - 0.5) * (1 - strength) * 1.1
   const wish = Math.atan2(aim.y - eel.y, aim.x - eel.x) + wobble
   // Now and then it doesn't notice an eel in its way for a moment. That's how it bumps into one.
-  if (mind.blind <= world.step && random() < (1 - strength) ** 2 * 0.2) mind.blind = world.step + 8 + Math.round((1 - strength) * 22)
-  const { way, safe } = mind.blind > world.step ? { way: wish, safe: true } : freest(world, eel, i, wish, 10 + strength * 24, strength)
+  if (mind.blind <= world.step && random() < (1 - strength) ** 2 * 0.2) mind.blind = world.step + Math.round(byStrength(strength, 30, 8))
+  const { way, safe } = mind.blind > world.step ? { way: wish, safe: true } : freest(world, eel, i, wish, Math.round(byStrength(strength, 10, 34)), strength)
   if (!safe) mind.hunt = null
   return { x: Math.cos(way), y: Math.sin(way), held: true, button: aim.dash && safe && eel.size >= DASH_FROM }
 }
@@ -50,7 +51,7 @@ function feeding(world, eel, strength, random) {
     let best = null
     for (const { id, x, y, value } of world.food.values()) {
       const far = Math.hypot(x - eel.x, y - eel.y)
-      if (far > 150 + 350 * strength || rimAt(x, y).far < 26) continue
+      if (far > byStrength(strength, 150, 500) || rimAt(x, y).far < 26) continue
       const turn = Math.abs(between(eel.way, Math.atan2(y - eel.y, x - eel.x)))
       // Good ones leave alone what somebody else gets to first.
       const taken = random() < strength && world.eels.some(other => other !== eel && other.on && Math.hypot(x - other.x, y - other.y) < far - 10)
@@ -66,12 +67,15 @@ function feeding(world, eel, strength, random) {
 function hunting(world, eel, i, strength, random) {
   const { mind } = eel
   if (!mind.hunt && eel.size >= 90 && random() < 0.008 + 0.035 * strength) {
-    const near = world.eels.filter((other, n) => n !== i && other.on && other.glow === 0 && Math.hypot(other.x - eel.x, other.y - eel.y) < NEAR)
-    if (near.length > 0) mind.hunt = { id: near[Math.floor(random() * near.length)].id, until: world.step + 50 }
+    const near = world.eels.map((_, n) => n).filter(n => {
+      const other = world.eels[n]
+      return n !== i && other.on && other.glow === 0 && Math.hypot(other.x - eel.x, other.y - eel.y) < NEAR
+    })
+    if (near.length > 0) mind.hunt = { who: near[Math.floor(random() * near.length)], until: world.step + 50 }
   }
   if (!mind.hunt) return null
-  const other = world.eels.find(({ id }) => id === mind.hunt.id)
-  if (!other?.on || world.step > mind.hunt.until || Math.hypot(other.x - eel.x, other.y - eel.y) > NEAR * 1.4) {
+  const other = world.eels[mind.hunt.who]
+  if (!other.on || world.step > mind.hunt.until || Math.hypot(other.x - eel.x, other.y - eel.y) > NEAR * 1.4) {
     mind.hunt = null
     return null
   }

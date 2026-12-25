@@ -7,7 +7,7 @@ export const LAGOON = { x: 480, y: 246, halfWide: 462, halfHigh: 236, round: 150
 
 export const SPEED = { gentle: 2.7, normal: 3.5 } // pixels a step
 export const DASH = 1.75 // times as fast
-const TURN = { gentle: 0.105, normal: 0.13 } // the most an eel turns in a step, in radians
+const TURN = { gentle: 0.115, normal: 0.15 } // the most an eel turns in a step, in radians
 const EASE = 0.4 // It comes out of a turn softly.
 const FULL_TURN = 0.5 // A thumb this far out turns as sharply as it goes. Nearer to the middle is calmer.
 const BANK = 44 // This close to the rim it starts to turn an eel that swims toward it.

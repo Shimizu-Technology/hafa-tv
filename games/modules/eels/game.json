@@ -28,5 +28,5 @@
   "kind": "live",
   "phone": ["phone.js", "phone.css", "screen.js"],
   "tv": ["screen.js", "screen.css"],
-  "server": ["lagoon.mjs", "computer.mjs", "rivals.mjs"]
+  "server": ["lagoon.mjs", "computer.mjs"]
 }

@@ -7,7 +7,7 @@
 
 import { computerThumb, newMind } from './computer.mjs'
 import { LAGOON, STEPS, bodyOf, headOf, rimAt, swim } from './lagoon.mjs'
-import { computerPlayers } from './rivals.mjs'
+import { RIVAL_NAMES, computerPlayers, firstStrength, nextStrength } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 export { STEPS }
@@ -19,20 +19,21 @@ const MOST = 8 // eels at a time
 
 export const actions = {}
 
-// How good the computer is goes along from game to game of an evening, in the room's list of what was used.
-const STRENGTH = { big: { from: 0.35, most: 1 }, little: { from: 0.15, most: 0.5 } }
-const HARDER = 0.12
+// How good the computer is goes along from game to game of an evening, in the room's list of what was used: a game
+// is only one or two rounds. Little players have a number of their own.
+const LITTLE = 'little-'
+const BIG = 'big-'
 
 function strengthOf(who, used) {
-  const last = used.filter(id => id.startsWith(`${who}-`)).at(-1)
-  return last ? Number(last.slice(who.length + 1)) / 100 : STRENGTH[who].from
+  const last = used.filter(id => id.startsWith(who)).at(-1)
+  return last ? Number(last.slice(who.length)) / 100 : firstStrength(who === LITTLE)
 }
 
 export function start({ seats, options, used, now }) {
   const state = {
     step: 'ready', round: 0, lengths: LENGTHS[options.length], speed: options.speed, rivals: options.rivals, eels: [],
-    strength: { big: strengthOf('big', used), little: strengthOf('little', used) },
-    totals: {}, best: {}, caught: {}, result: null, moment: null, playedAt: null, dueAt: now + READY_MS,
+    strength: { [BIG]: strengthOf(BIG, used), [LITTLE]: strengthOf(LITTLE, used) },
+    totals: {}, best: {}, caught: {}, result: null, dueAt: now + READY_MS,
   }
   return { state: withEels(state, seats) }
 }
@@ -44,12 +45,11 @@ function withEels(state, seats) {
   const here = whoPlays(seats)
   const free = [7, 6, 5, 4, 3, 2, 1, 0].filter(slot => !seats.some(({ colorSlot }) => colorSlot === slot))
   const computers = computerPlayers({ people: here.length, rivals: state.rivals, free: free.length })
-  const people = seats.map(({ id, colorSlot }) => ({ id, slot: colorSlot, little: little.includes(id), computer: false }))
+  const people = seats.map(({ id, colorSlot }) => ({ id, key: id, name: null, slot: colorSlot, little: little.includes(id) }))
   return {
     ...state,
-    // Little ones only: then the computer is one too.
-    against: here.length > 0 && here.every(id => little.includes(id)) ? 'little' : 'big',
-    eels: [...people, ...free.slice(0, computers).map((slot, i) => ({ id: `computer-${i + 1}`, slot, little: false, computer: true }))],
+    against: here.some(id => little.includes(id)) ? LITTLE : BIG,
+    eels: [...people, ...free.slice(0, computers).map((slot, i) => ({ id: null, key: `computer-${i}`, name: RIVAL_NAMES[i], slot, little: false }))],
   }
 }
 
@@ -64,57 +64,56 @@ export function advance(state, { seats, now, outcome }) {
 function play(state, seats, now) {
   const step = whoPlays(seats).length === 0 ? 'wait' : 'play'
   const round = state.round + (step === 'play' ? 1 : 0)
-  return { state: withEels({ ...state, step, round, result: null, playedAt: now, dueAt: null }, seats), window: true }
+  return { state: withEels({ ...state, step, round, result: null, dueAt: null }, seats), window: true }
 }
 
 const most = (list, who) => Math.max(0, ...who.map(id => list[id] ?? 0))
-const people = state => state.eels.filter(eel => !eel.computer).map(eel => eel.id)
-const computers = state => state.eels.filter(eel => eel.computer).map(eel => eel.id)
+const people = state => state.eels.filter(eel => eel.id !== null).map(eel => eel.id)
+const computers = state => state.eels.filter(eel => eel.id === null).map(eel => eel.key) // `key` is an eel's name in the lists.
 
 function count(state, eels, now) {
   const result = {}
   const [totals, best, caught] = [{ ...state.totals }, { ...state.best }, { ...state.caught }]
-  state.eels.forEach(({ id }, i) => {
-    result[id] = eels[i] ?? { longest: 0, caught: 0, points: 0 }
-    totals[id] = (totals[id] ?? 0) + result[id].points
-    best[id] = Math.max(best[id] ?? 0, result[id].longest)
-    caught[id] = (caught[id] ?? 0) + result[id].caught
+  state.eels.forEach(({ key }, i) => {
+    result[key] = eels[i] ?? { longest: 0, caught: 0, points: 0 }
+    totals[key] = (totals[key] ?? 0) + result[key].points
+    best[key] = Math.max(best[key] ?? 0, result[key].longest)
+    caught[key] = (caught[key] ?? 0) + result[key].caught
   })
   const points = Object.fromEntries(people(state).map(id => [id, result[id].points]))
   const after = { ...state, step: 'count', result, totals, best, caught, dueAt: now + COUNT_MS }
   if (computers(state).length === 0) return { state: after, points, window: true }
-  // They won the round: the computer gets a little better. They lost it: a little worse.
-  const won = Math.max(...Object.values(points)) > Math.max(...computers(state).map(id => result[id].points))
+  const lead = Math.max(...Object.values(points)) - Math.max(...computers(state).map(key => result[key].points))
   const { against } = state
-  const strength = Math.max(0, Math.min(STRENGTH[against].most, state.strength[against] + (won ? HARDER : -HARDER)))
+  const strength = nextStrength(state.strength[against], lead === 0 ? null : lead > 0, against === LITTLE)
   return {
     state: { ...after, strength: { ...state.strength, [against]: strength } },
-    points, window: true, used: [`${against}-${Math.round(strength * 100)}`],
+    points, window: true, used: [`${against}${Math.round(strength * 100)}`],
   }
 }
 
 function next(state, seats, now) {
   if (state.round < state.lengths.length) return play(state, seats, now)
-  return { state: { ...state, step: 'over', moment: momentOf(state, seats), dueAt: null }, window: true }
+  return { state: { ...state, step: 'over', dueAt: null }, window: true }
 }
 
-// One line that says why the winner won.
-function momentOf(state, seats) {
-  const { totals, best, caught } = state
+// One line that says why the winner won. The room's results know nothing of computers, so whoever was alone and
+// came behind one gets no first place there.
+function endOf({ totals, best, caught, eels }, seats) {
   const here = seats.map(({ id }) => id)
   const top = most(totals, here)
+  const rival = most(totals, eels.filter(eel => eel.id === null).map(eel => eel.key))
   if (top === 0) return null
-  const winners = here.filter(id => (totals[id] ?? 0) === top)
-  const rival = most(totals, computers(state))
-  const you = here.length === 1 ? 'You' : 'You all'
-  if (rival > top) return { text: `The computer won, ${rival} to ${top}.` }
-  if (rival === top) return { text: `Level with the computer at ${top}!` }
-  if (rival > 0 && here.length === 1) return { text: `${you} beat the computer, ${top} to ${rival}!` }
-  if (winners.length > 1) return { text: 'They share it!' }
+  if (rival >= top) {
+    const text = rival > top ? `The computer won, ${rival} to ${top}.` : `Level with the computer at ${top}!`
+    return { moment: { text, ids: here.filter(id => totals[id] === top) }, ...(here.length === 1 ? { standings: [{ id: here[0], place: null }] } : {}) }
+  }
+  if (rival > 0 && here.length === 1) return { moment: { text: `You beat the computer, ${top} to ${rival}!` } }
+  const winners = here.filter(id => totals[id] === top)
+  if (winners.length > 1) return { moment: { text: 'They share it!' } }
   const [id] = winners
-  const grew = `Grew to ${best[id]}`
-  if (caught[id] > 0) return { text: `${grew} and caught ${caught[id]} ${caught[id] === 1 ? 'eel' : 'eels'}!` }
-  return { text: `${grew}!` }
+  const prey = `${caught[id]} ${caught[id] === 1 ? 'eel' : 'eels'}`
+  return { moment: { text: caught[id] > 0 ? `Grew to ${best[id]} and caught ${prey}!` : `Grew to ${best[id]}!` } }
 }
 
 export const act = () => ({ refuse: 'unknown' })
@@ -124,7 +123,7 @@ export function seat(state, { seats, player, change, now }) {
   if (state.step === 'ready') return { state: withEels(state, seats) }
   if (state.step === 'wait' && whoPlays(seats).length > 0) return play(state, seats, now)
   if (state.step !== 'play' || change !== 'joined') return { state }
-  return { state: { ...state, eels: [...state.eels, { id: player.id, slot: player.colorSlot, little: false, computer: false }] } }
+  return { state: { ...state, eels: [...state.eels, { id: player.id, key: player.id, name: null, slot: player.colorSlot, little: false }] } }
 }
 
 export function skip(state, { seats, now }) {
@@ -133,22 +132,15 @@ export function skip(state, { seats, now }) {
   return next(state, seats, now)
 }
 
-export function finished(state, { seats, early }) {
-  if (state.step === 'over') return { moment: state.moment }
-  const moment = early ? momentOf(state, seats) : null
-  return moment && { moment }
-}
+export const finished = (state, { seats, early }) => (state.step === 'over' ? endOf(state, seats) ?? {} : early ? endOf(state, seats) : null)
 
 const pill = state => (state.lengths.length > 1 && state.round > 0 ? `Round ${state.round} of ${state.lengths.length}` : '')
 
 export const tv = state => ({
   step: state.step,
-  eels: state.eels.map(({ id, slot, computer }) => ({ id, slot, computer })),
-  before: state.step === 'play' && state.round > 1 ? state.eels.map(({ id }) => state.totals[id] ?? 0) : [],
-  result: state.step === 'count' ? state.eels.map(({ id }) => {
-    const { longest = 0, caught = 0, points = 0 } = state.result[id] ?? {}
-    return { longest, caught, points }
-  }) : [],
+  eels: state.eels.map(({ id, name, slot }) => ({ id, name, slot })),
+  before: state.step === 'play' && state.round > 1 ? state.eels.map(({ key }) => state.totals[key] ?? 0) : [],
+  result: state.step === 'count' ? state.eels.map(({ key }) => state.result[key]) : [],
   pill: pill(state),
 })
 
@@ -187,7 +179,7 @@ const PLACE_STEPS = 24 // This long before it's back, everyone can see where.
 export const GLOW_STEPS = 2 * STEPS
 const LITTLE_GLOW_STEPS = 4 * STEPS
 
-const REACH = 12 // Food this far from the head is eaten.
+const REACH = 14 // Food this far from the head is eaten. With less, an eel could go round and round a piece for ever.
 const LITTLE_REACH = 24
 const SOFT_HEAD = 0.45 // Two eels may brush. A head has to be this far in before it counts,
 const SOFT_HEADS = 0.65 // and two heads this close.
@@ -224,7 +216,7 @@ export function world(state, { random }) {
     endedAt: WAIT_STEPS + state.lengths[state.round - 1] * STEPS,
     speed: state.speed,
     strength: state.strength[state.against],
-    eels: state.eels.map(({ id, little, computer }) => newEel({ id, little, computer, mind: computer ? newMind() : null })),
+    eels: state.eels.map(({ id, little }) => newEel({ id, little, computer: id === null, mind: id === null ? newMind() : null })),
     crown: -1,
     food: new Map(), // id -> { id, x, y, value, owner, at, falls }. owner: an eel, or -1 for plankton
     named: 0,
