@@ -1635,6 +1635,20 @@ body.playing-locked .phone-root {
   width: 100%;
 }
 
+/* More than twelve games: three beside each other, where the letters leave room for it. */
+.phone-wall-groups.is-many .phone-wall-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.6rem), 1fr));
+}
+
+.phone-wall-groups.is-many .phone-wall-tile {
+  padding: 10px 5px;
+}
+
+.phone-wall-groups.is-many .phone-wall-title {
+  font-size: 0.9rem;
+  overflow-wrap: break-word;
+}
+
 .phone-wall-tile {
   position: relative;
   min-width: 0;
@@ -1974,15 +1988,23 @@ body.playing-locked .phone-root {
   justify-content: center;
 }
 
-.howto-scene-coconut,
-.howto-scene-group {
-  flex-direction: column;
+/* A square that a game fills with pictures (howTo in its game.json). */
+.howto-pictures {
+  position: relative;
+  height: 100%;
+  aspect-ratio: 1;
+  margin: 0 auto;
 }
 
-.howto-main-icon-host {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.howto-picture {
+  position: absolute;
+}
+
+.howto-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .howto-hero-icon {
@@ -1992,23 +2014,9 @@ body.playing-locked .phone-root {
   display: block;
 }
 
-.howto-hero-icon-sm {
-  width: min(30vw, 120px);
-  height: min(30vw, 120px);
-  object-fit: contain;
-  display: block;
-}
-
 .howto-sprite-lg {
   width: 82px;
   height: 82px;
-  object-fit: contain;
-  display: block;
-}
-
-.howto-sprite-md {
-  width: 64px;
-  height: 64px;
   object-fit: contain;
   display: block;
 }
@@ -2071,52 +2079,6 @@ body.playing-locked .phone-root {
   justify-content: center;
 }
 
-.howto-drop-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.howto-scene-splash {
-  background: #122c40;
-}
-
-.howto-splash-dot {
-  position: absolute;
-  border-radius: 50%;
-}
-
-.howto-splash-dot.is-a {
-  width: 90px;
-  height: 90px;
-  left: 10%;
-  top: 12%;
-  background: rgba(18, 148, 240, 0.72);
-}
-
-.howto-splash-dot.is-b {
-  width: 104px;
-  height: 104px;
-  right: 8%;
-  bottom: 10%;
-  background: rgba(199, 38, 70, 0.72);
-}
-
-.howto-splash-dot.is-c {
-  width: 74px;
-  height: 74px;
-  left: 24%;
-  bottom: 12%;
-  background: rgba(255, 209, 59, 0.65);
-}
-
-.howto-avatar-trio {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 10px;
-}
-
 .howto-svg {
   width: 100%;
   display: block;
@@ -2136,61 +2098,69 @@ body.playing-locked .phone-root {
   bottom: 10px;
 }
 
-.howto-anim-glide { animation: howto-glide 2.2s ease-in-out infinite; }
-.howto-anim-slide { animation: howto-slide 2s ease-in-out infinite; }
-.howto-anim-drop { animation: howto-drop 1.8s ease-in-out infinite; }
-.howto-anim-steer { animation: howto-steer 2.4s ease-in-out infinite; }
-.howto-anim-wave { animation: howto-wave 2.2s ease-in-out infinite; }
-.howto-anim-bump-l { animation: howto-bump-l 1.6s ease-in-out infinite; }
-.howto-anim-bump-r { animation: howto-bump-r 1.6s ease-in-out infinite; }
-.howto-anim-clear { animation: howto-clear 2.8s ease-in-out infinite; }
-.howto-anim-bob { animation: howto-bob 1.8s ease-in-out infinite; }
-.howto-anim-bob-delay { animation: howto-bob 1.8s ease-in-out 0.45s infinite; }
-.howto-anim-pop { animation: howto-pop 2.2s ease-in-out infinite; }
-.howto-anim-pop-delay { animation: howto-pop 2.2s ease-in-out 0.6s infinite; }
+/* How the pictures move: the names are HOW_TO_MOVES in games/shelf.mjs. In percent of the picture. */
+.howto-move-bob { animation: howto-bob 1.8s ease-in-out infinite; }
+.howto-move-sway { animation: howto-sway 2s ease-in-out infinite; }
+.howto-move-glide { animation: howto-glide 2.4s ease-in-out infinite; }
+.howto-move-cross { animation: howto-cross 4s ease-in-out infinite; }
+.howto-move-drop { animation: howto-drop 1.8s ease-in-out infinite; }
+.howto-move-hop { animation: howto-hop 1.3s ease-in-out infinite; }
+.howto-move-turn { animation: howto-turn 3s linear infinite; }
+.howto-move-grow { animation: howto-grow 2.2s ease-in-out infinite; }
+.howto-move-blink { animation: howto-blink 1.6s ease-in-out infinite; }
+.howto-move-bump-left { animation: howto-bump-left 1.6s ease-in-out infinite; }
+.howto-move-bump-right { animation: howto-bump-right 1.6s ease-in-out infinite; }
+.howto-move-bob.is-later { animation-delay: 0.45s; }
+.howto-pictures .is-later { animation-delay: 0.65s; }
 
-@keyframes howto-glide {
-  0%, 100% { transform: translate(-22px, -5px); }
-  50% { transform: translate(22px, 6px); }
-}
-@keyframes howto-slide {
-  0%, 100% { transform: translateX(-30px); }
-  50% { transform: translateX(30px); }
-}
-@keyframes howto-drop {
-  0% { transform: translateY(-8px); opacity: 0.4; }
-  70% { transform: translateY(50px); opacity: 1; }
-  100% { transform: translateY(56px); opacity: 0.15; }
-}
-@keyframes howto-steer {
-  0%, 100% { transform: translate(0, -12px); }
-  50% { transform: translate(22px, 12px); }
-}
-@keyframes howto-wave {
-  0%, 100% { transform: translateX(-8px); }
-  50% { transform: translateX(8px); }
-}
-@keyframes howto-bump-l {
-  0%, 100% { transform: translateX(0); }
-  45% { transform: translateX(12px); }
-  75% { transform: translateX(-8px); }
-}
-@keyframes howto-bump-r {
-  0%, 100% { transform: translateX(0); }
-  45% { transform: translateX(-12px); }
-  75% { transform: translateX(14px); }
-}
-@keyframes howto-clear {
-  0%, 20% { opacity: 0.85; }
-  75%, 100% { opacity: 0; }
-}
 @keyframes howto-bob {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
+  50% { transform: translateY(-5%); }
 }
-@keyframes howto-pop {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 0.95; }
+@keyframes howto-sway {
+  0%, 100% { transform: translateX(-14%); }
+  50% { transform: translateX(14%); }
+}
+@keyframes howto-glide {
+  0%, 100% { transform: translate(-14%, -5%) rotate(-3deg); }
+  50% { transform: translate(14%, 5%) rotate(3deg); }
+}
+@keyframes howto-cross {
+  0% { transform: translateX(-160%); opacity: 0; }
+  12%, 88% { opacity: 1; }
+  100% { transform: translateX(160%); opacity: 0; }
+}
+@keyframes howto-drop {
+  0% { transform: translateY(-20%); opacity: 0; }
+  20% { opacity: 1; }
+  75% { transform: translateY(95%); opacity: 1; }
+  100% { transform: translateY(110%); opacity: 0; }
+}
+@keyframes howto-hop {
+  0%, 60%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-26%); }
+}
+@keyframes howto-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes howto-grow {
+  0%, 100% { transform: scale(0.72); }
+  50% { transform: scale(1); }
+}
+@keyframes howto-blink {
+  0%, 55%, 100% { opacity: 1; }
+  75% { opacity: 0.25; }
+}
+@keyframes howto-bump-left {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(16%); }
+  70% { transform: translateX(-12%); }
+}
+@keyframes howto-bump-right {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(-16%); }
+  70% { transform: translateX(12%); }
 }
 
 /* Results upgrades */
@@ -2409,9 +2379,6 @@ body.playing-locked .phone-root {
   .choice-card.is-correct,
   .choice-card.is-faded {
     transform: none !important;
-  }
-  .howto-anim-clear {
-    opacity: 0 !important;
   }
 }
 

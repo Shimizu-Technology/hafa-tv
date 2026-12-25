@@ -25,7 +25,9 @@ function reveal(state, now, events) {
 export const matchGame = Object.freeze({
   id: 'match',
   title: 'Picture Match-Up',
+  goal: 'Match the picture on the TV!',
   group: 'little',
+  order: 20,
   min: MATCH_MIN_PLAYERS,
   options: packs => [
     packRow(packs, 'Pictures'),

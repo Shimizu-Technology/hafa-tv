@@ -8,7 +8,7 @@ import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
 // The smallest new game: it lasts until someone taps.
 const tapGame = (id, min = 1, rules = {}) => ({
-  manifest: { id, title: `The ${id}`, group: 'everyone', icon: 'art/me.svg', players: { min, max: 8 }, options: [], needs: [] },
+  manifest: { id, title: `The ${id}`, goal: `Play the ${id}!`, group: 'everyone', order: 50, icon: 'art/me.svg', players: { min, max: 8 }, options: [], needs: [] },
   data: {},
   rules: {
     actions: { tap: { from: 'any', fields: {} } },
