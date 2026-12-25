@@ -4042,6 +4042,15 @@ test('the host tells the page only when the photos it was given are from, a day 
   assert.deepEqual(homeOf(await h.event('pulse', r1.key)).taken, { [ASK]: '2001-02-03' })
 })
 
+test('an answer has the dates of the last 16 photos at most, however long the page is open', async t => {
+  const ids = idsOf(20)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  h.fx.publish(ids, { taken: new Map(ids.map(id => [id, '1994'])) })
+  const { key } = await h.event('pulse')
+  for (let number = 0; number < 20; number++) assert.equal((await h.photo(key, number)).status, 200)
+  assert.deepEqual(Object.keys(homeOf(await h.event('pulse', key)).taken).map(Number), Array.from({ length: 16 }, (_, i) => i + 4))
+})
+
 test('every photo is on the TV with its own date and never with another’s, through rounds, a photo asked for and broken files', async t => {
   for (const [count, broken] of [[2, false], [3, false], [7, false], [3, true], [7, true]]) {
     const ids = idsOf(count), X = syntheticPhotoId(900)
@@ -4138,6 +4147,27 @@ test('no date outlives its photo, and a photo asked for comes in with its own', 
   b.document.hidden = true
   b.emit('visibilitychange')
   assert.equal(b.date(), null)
+})
+
+test('while photos fail to load, the number of the one on screen is never asked for again', async () => {
+  const b = browserHarness({ onEvent: async () => ({ key: '1'.repeat(32), count: 3, home: { seconds: 8, message: null, taken: { 0: '2019-06-14' } } }) })
+  await b.activate()
+  b.images[0].onload()
+  const front = b.images[0].src
+  const asked = []
+  for (let at = 2500; at <= 60500; at += 2000) {
+    if (b.images.length > asked.length + 1) {
+      const image = b.images[asked.length + 1]
+      asked.push(image.src) // It loses its address when it fails.
+      image.onerror()
+    }
+    b.advance(at - b.time)
+    await b.until(() => b.hasTimerAt(at + 2000))
+  }
+  assert.ok(asked.length > 4, `${asked.length} tries`)
+  assert.deepEqual(b.shown(), [b.images[0]])
+  assert.equal(asked.includes(front), false)
+  assert.equal(b.date(), 'June 14, 2019 / 4 years ago')
 })
 
 test('anything odd about the dates, or a fault in showing them, costs nothing else', async () => {
