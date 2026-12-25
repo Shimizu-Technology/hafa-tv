@@ -1004,7 +1004,7 @@ export function pauseSheet({ node, box, guard, tv }) {
     content,
     open(opener, openModal) {
       render()
-      openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
+      openModal(opener, content, { needs: 'tv', focus: () => title.focus({ preventScroll: true }) })
       guard.resetAll()
     },
     render

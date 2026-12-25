@@ -6,11 +6,9 @@
 .photo-quiet { padding-inline: var(--s3); background: none; color: var(--accent); }
 .photo-away { visibility: hidden; }
 .photo-header .actions { flex-wrap: nowrap; }
-button.photo-add { width: var(--touch); min-height: var(--touch); padding: 0; border-radius: 50%; }
-.photo-add span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@media (min-width: 40em) {
-  button.photo-add { width: auto; padding-inline: var(--s4) var(--s5); border-radius: var(--r-pill); }
-  button.photo-add span { position: static; width: auto; height: auto; clip-path: none; }
+@media (max-width: 39.99em) {
+  button.photo-add { width: var(--touch); padding: 0; border-radius: 50%; }
+  .photo-add span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .photo-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--s2) var(--s3); min-height: var(--touch); margin-bottom: var(--s2); }
 .photo-tools .photo-count { flex: 1 1 96px; min-width: 0; font-size: var(--small); line-height: 1.4; font-variant-numeric: tabular-nums; }

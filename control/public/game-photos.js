@@ -370,7 +370,7 @@ export function gamePhotosPanel({
     }
 
     if (several ? advance() : (show(only), true)) {
-      openModal(opener, form, { focus: () => (fixed ? back : several || kind ? name : kindButtons[0]).focus() })
+      openModal(opener, form, { needs: 'photos', focus: () => (fixed ? back : several || kind ? name : kindButtons[0]).focus() })
     }
   }
 
