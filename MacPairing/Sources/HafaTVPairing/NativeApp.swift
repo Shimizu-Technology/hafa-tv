@@ -1,6 +1,6 @@
 import Foundation
 
-/// Closed set of the six non-Jellyfin favorites for Phase 2.
+/// Closed set of the favorites besides Jellyfin, in the order of the row on the TV.
 /// Jellyfin stays on the fixed launcher/web runtime with local operator confirmation.
 package enum NativeApp: String, CaseIterable, Hashable, Sendable {
     case youtube = "YouTube"
@@ -9,6 +9,8 @@ package enum NativeApp: String, CaseIterable, Hashable, Sendable {
     case hulu = "Hulu"
     case spotify = "Spotify"
     case peacock = "Peacock"
+    case paramountPlus = "Paramount+"
+    case starz = "Starz"
 }
 
 /// A Vizio SmartCast (APP_ID, NAME_SPACE) pair matching Node's `destination.mjs` bounds, plus the

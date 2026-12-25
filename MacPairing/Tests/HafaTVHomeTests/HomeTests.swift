@@ -79,10 +79,13 @@ import HafaTVOperator
     #expect(try Command(["resume"]) == .resume)
     #expect(try Command(["record-home"]) == .recordHome)
     #expect(try Command(["record", "disney+"]) == .record(.disneyPlus))
+    #expect(try Command(["record", "Paramount+"]) == .record(.paramountPlus))
+    #expect(try Command(["record", "Starz"]) == .record(.starz))
+    #expect(try Command(["record", "Spotify"]) == .record(.spotify))
     #expect(try Command(["run"]) == .run)
     #expect(try Command(["status"]) == .status)
     for args in [[], ["pause", "0"], ["pause", "1441"], ["pair", "192.0.2.1"], ["pair", "--pin"],
-                 ["record", "Jellyfin"], ["record"], ["run", "now"], ["resume", "1"]] {
+                 ["record", "Jellyfin"], ["record", "Paramount"], ["record"], ["run", "now"], ["resume", "1"]] {
         #expect(throws: HomeError.self) { try Command(args) }
     }
 }

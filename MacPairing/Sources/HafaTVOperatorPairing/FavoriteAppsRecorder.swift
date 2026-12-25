@@ -1,12 +1,13 @@
+import HafaTVPairing
 import SwiftUI
 
-/// Records the six other favorites from the TV's own answer. The operator opens each app from
+/// Records the other favorites from the TV's own answer. The operator opens each app from
 /// Vizio Home with the remote, then presses Record here. This Mac reads which app is open and
 /// saves it privately. Nothing is sent to the TV but that read, and no identifier is shown.
 struct FavoriteAppsRecorder: View {
     @ObservedObject var model: PairingModel
     @State private var choice = "YouTube"
-    nonisolated static let apps = ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"]
+    nonisolated static let apps = NativeApp.allCases.map(\.rawValue)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -19,6 +20,11 @@ struct FavoriteAppsRecorder: View {
                     Text(Self.statusText(summary.status))
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let trouble = Self.moreStatusText(summary.moreStatus) {
+                        Text(trouble)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(Self.apps, id: \.self) { app in
                         HStack {
                             Image(systemName: summary.active.contains(app) ? "checkmark.circle.fill"
@@ -68,6 +74,17 @@ struct FavoriteAppsRecorder: View {
         case "otherFirmware": "This TV's software changed since the apps were recorded. Record each app again."
         case "invalid": "The saved apps file couldn't be used. If recording fails, other accounts can reach Apps.json in Application Support › Hafa TV, or it can't be read: fix its access or move it aside, then record each app again."
         default: "No apps recorded for this TV yet. Unrecorded apps stay greyed out on the TV."
+        }
+    }
+
+    /// Trouble with the later apps' own file. Nil when there is none.
+    nonisolated static func moreStatusText(_ status: String) -> String? {
+        let apps = FavoriteAppsSource.moreNames
+        return switch status {
+        case "otherTV": "\(apps): saved for a different TV or certificate. Record each for this TV."
+        case "otherFirmware": "\(apps): this TV's software changed since they were recorded. Record each again."
+        case "invalid": "\(apps): their saved file couldn't be used. If recording fails, other accounts can reach MoreApps.json in Application Support › Hafa TV, or it can't be read: fix its access or move it aside, then record each again."
+        default: nil
         }
     }
 

@@ -115,6 +115,9 @@ button.tv-return-button { flex: none; min-height: var(--touch); padding-inline: 
   display: flex; margin-inline: calc(-1 * var(--gutter)); padding: 2px var(--gutter); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-padding-inline: var(--gutter);
 }
 .remote:not([hidden]) ~ .tv-apps .tv-app-button { flex: none; width: auto; }
+@media (hover: hover) and (pointer: fine) { /* A mouse can't slide the row, so nothing may hide at its end. */
+  .remote:not([hidden]) ~ .tv-apps .tv-app-grid { flex-wrap: wrap; }
+}
 .remote-screen .tv-app-button:not([aria-current]) { background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
 
 @media (max-width: 52.49em) and (max-height: 40em) { /* A small phone. */
