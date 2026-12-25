@@ -15232,6 +15232,25 @@ test('coming back to Home asks about the picture at once, and guesses nothing me
   assert.deepEqual([f.line(), f.badge()], ['All photos, every 8 seconds', 'On the TV now'])
 })
 
+test('coming back to Home while another look is on its way still asks about the picture right after it', async () => {
+  let hold = false
+  const waiting = []
+  const f = homePage({ role: { ...owner, place: 'away' }, on: address => hold && address === '/api/review' ? new Promise(resolve => waiting.push(resolve)) : undefined })
+  await f.start()
+  f.p.tab('/devices')
+  await f.settle()
+  hold = true
+  for (let second = 0; second < 40 && !waiting.length; second++) await f.p.pass(1000)
+  assert.equal(waiting.length, 1, 'the numbers are being asked for')
+  hold = false
+  const asked = f.asked('/api/now')
+  f.p.tab('/')
+  await f.settle()
+  waiting[0]({ immich: 'ok', paused: null, checking: false, waiting: 2, approving: 0, next: [], recent: [] })
+  await f.settle()
+  assert.equal(f.asked('/api/now'), asked + 1)
+})
+
 test('away from home the page asks less often, and Home doesn’t doubt the picture in between', async () => {
   const f = homePage({ role: { ...owner, place: 'away' }, age: 4_000 })
   await f.start()
