@@ -803,10 +803,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return select.get(id)
     },
     // As exact as somebody knows: a day, a month or a year, or null for no date.
-    setTaken(id, version, taken, actor) {
+    // With `undo` instead, what was there before the last person's change comes back.
+    setTaken(id, { version, taken, undo }, actor) {
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+      if (undo !== undefined && (undo !== true || taken !== undefined)) throw new ControlError(400, 'invalid-taken')
       requireUnchanged(id, version)
-      dates.set(id, taken, actor)
+      if (!undo) dates.set(id, taken, actor)
+      else if (!dates.undo(id, actor)) throw new ControlError(409, 'photo-changed', { current: withDate(select.get(id)) })
       const time = now()
       update.run(select.get(id).state, actor, time, id)
       event.run(actor, 'taken', id, time)
