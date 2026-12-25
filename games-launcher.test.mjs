@@ -422,7 +422,7 @@ test('Games button: arrows, the texts for down, opening and failed, and a beat e
   assert.ok(view.gamesBtn, 'Games button present')
   assert.equal(view.gamesBtn.attrs['data-unavailable'], 'true')
 
-  // Up from any of the 7 tiles moves to Games; Left/Right on Games do nothing; Down returns to that exact tile.
+  // Up from any of the tiles moves to Games; Left/Right on Games do nothing; Down returns to that exact tile.
   for (let i = 0; i < ORDER.length; i++) {
     assert.equal(view.focused, ORDER[i])
     view.press('ArrowUp')

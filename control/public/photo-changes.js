@@ -1,6 +1,8 @@
 // What people can do with their photos, one or many in one go: the questions before a big step, Undo, a list of what
 // didn't work, the albums they go into, and the "…" of a photo.
 
+import { fullDate, takenText } from './dates.js'
+import { photoDateSheet } from './photo-date.js'
 import { photoIcon } from './photo-icons.js'
 
 const PHOTO_CHANGES = {
@@ -29,13 +31,13 @@ export function leavesGamesText(photos) {
   return which + ' chosen for the games ' + leave + ' those too, and ' + have + ' to be chosen again if you bring ' + it + ' back.'
 }
 
-const photoFullDate = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Pacific/Guam'
-})
+const photoAdded = photo => 'Added' + (photo.addedBy ? ' by ' + photo.addedBy : '') + (photo.fromLibrary ? ' from your photo library' : '') +
+  ' on ' + fullDate.format(photo.added ?? 0)
 
+// When a photo is from. Who added it and when is in its "…" then, or here too for a photo that has none.
 export function photoOrigin(photo) {
-  return 'Added' + (photo.addedBy ? ' by ' + photo.addedBy : '') + (photo.fromLibrary ? ' from your photo library' : '') +
-    ' on ' + photoFullDate.format(photo.added ?? 0)
+  const taken = takenText(photo)
+  return !taken ? photoAdded(photo) : photo.fileMissing || ['waiting', 'deleted'].includes(photo.state) ? taken + ' · ' + photoAdded(photo) : taken
 }
 
 // What a photo is for the TV, in a few words.
@@ -60,10 +62,10 @@ export function photoDownload(node, photo) {
 // `now()` gives the page's current photos and album choice, and `say` shows a line at the bottom with an optional button.
 // `applied(results, { settle, albums, action, undoing })` puts an answer on the page. With `settle` something was done, so
 // choosing is over, for the photos with those `ids`. `onBusy(text)` hears what's on its way, and null when all is done.
-// `doing(id)` says what's on its way for one photo.
+// `doing(id)` says what's on its way for one photo. A date that isn't saved yet is kept under `draftKey`.
 export function photoChanges({
   node, button, status, box, api, run, notify, problem, changeNumber, now, isCurrent, mayEdit = isCurrent, mayRemoveForGood, openModal, closeModal,
-  confirmEmptyTv, applied, say: sayLine, reload, onAccessLost, onBusy
+  confirmEmptyTv, applied, say: sayLine, reload, onAccessLost, onBusy, readDraft = () => null, saveDraft = () => {}, draftKey = ''
 }) {
   let lines = 0 // How many were said. A late one never takes the place of a newer one, which may have an Undo.
   const say = (text, action) => { lines++; sayLine(text, action) }
@@ -163,6 +165,7 @@ export function photoChanges({
   function runFrom(content, { control, label = control, busyLabel, cancel, others = [], error }, step) {
     const before = label.textContent
     const way = cancel.textContent
+    const used = others.find(other => other === document.activeElement) // Some browsers take the focus from what's disabled.
     void run(control, error, async () => {
       label.textContent = busyLabel
       cancel.textContent = 'Close'
@@ -175,6 +178,7 @@ export function photoChanges({
         label.textContent = before
         cancel.textContent = way
         for (const other of others) other.disabled = other.dataset.full !== undefined
+        if (document.activeElement === document.body) used?.focus({ preventScroll: true })
         repaintAlbums?.()
       }
     })
@@ -556,22 +560,83 @@ export function photoChanges({
     }
   }
 
-  // The "…" of a photo: who added it, and what isn't needed every day. `more` are parts for its end.
+  // --- When a photo is from ---
+
+  const openDate = photoDateSheet({ node, button, status, box, openModal, closeModal, runFrom, say, readDraft, saveDraft, draftKey })
+
+  // The answer says how it is now. Without a date these two aren't in it.
+  const dated = result => ({ taken: undefined, takenHow: undefined, ...result })
+
+  async function sendDate(photo, what, close) {
+    const result = await inTurn({ text: '', photos: [photo], action: 'date' }, ([{ version }]) =>
+      change('/api/photos/' + photo.id + '/taken', { version, ...what }), result => {
+      keepVersions([photo], [result])
+      applied([dated(result)])
+      close?.()
+    })
+    return result && isCurrent() ? result : null
+  }
+
+  async function saveDate(photo, taken, close) {
+    let done
+    try { done = await sendDate(photo, { taken }, close) } catch (error) {
+      const { current } = error
+      if (error.status !== 409 || !current || !isCurrent()) throw error
+      applied([dated(current)])
+      if (current.state === 'deleted') {
+        close()
+        say('Someone deleted this photo. It’s in Recently deleted.')
+        return void await reload()
+      }
+      const same = current.taken === photo.taken && current.takenHow === photo.takenHow
+      if (same && current.version > photo.version) return saveDate({ ...photo, ...current }, taken, close) // They changed something else.
+      // The answer to our own change got lost.
+      if ((current.taken ?? null) !== taken || (taken && current.takenHow !== 'person')) return { ...photo, ...dated(current) }
+      close()
+      done = current
+    }
+    if (!done) return
+    say(taken ? 'Date saved: ' + takenText(done) + '.' : 'Date taken away.', { label: 'Undo', onClick: () => void undoDate(photo, done) })
+    await reload()
+  }
+
+  // The server knows what was there, also the time of day and that it's only about right.
+  async function undoDate(photo, { version }) {
+    say('')
+    try {
+      const done = await sendDate({ ...photo, version }, { undo: true })
+      if (!done) return
+      say(takenText(done) ? 'Undone. It says ' + takenText(done) + ' again.' : 'Undone. It has no date again.')
+    } catch (error) {
+      if (!isCurrent()) return tellProblem(error)
+      if (error.message === 'access-denied') return onAccessLost()
+      if (error.current) applied([dated(error.current)])
+      if (error.status === 409) say('Someone else changed this photo just now, so its date stays as it is.')
+      else tellProblem(error)
+    }
+    await reload()
+  }
+
+  function smallPicture(photo) {
+    if (photo.fileMissing) return null
+    const frame = node('span', '', 'photo-small')
+    const image = node('img')
+    image.alt = ''
+    image.src = photoImagePath(photo, 'thumb')
+    frame.append(image)
+    return frame
+  }
+
+  // The "…" of a photo: when it's from, who added it, and what isn't needed every day. `more` are parts for its end.
   function menu(photo, opener, { more, turnRight = false } = {}) {
     const heading = node('h2', photoState(photo))
     heading.id = 'dialog-title'
     heading.tabIndex = -1
     const info = node('div', '', 'photo-menu-info')
-    info.append(heading, node('p', photoOrigin(photo) + '.', 'details'))
+    info.append(heading, node('p', photoAdded(photo) + '.', 'details'))
     const top = node('div', '', 'photo-menu-top')
-    if (!photo.fileMissing) {
-      const frame = node('span', '', 'photo-small')
-      const image = node('img')
-      image.alt = ''
-      image.src = photoImagePath(photo, 'thumb')
-      frame.append(image)
-      top.append(frame)
-    }
+    const frame = smallPicture(photo)
+    if (frame) top.append(frame)
     top.append(info)
     const list = node('div', '', 'photo-menu-list')
     function item(key, icon, label, act, className) {
@@ -587,6 +652,12 @@ export function photoChanges({
       list.append(control)
     }
     const { state } = photo
+    if (mayEdit() && state !== 'deleted') {
+      item('date', 'date', 'Date', current => openDate(current, opener, {
+        picture: smallPicture(current), save: (taken, seen, close) => saveDate(seen, taken, close)
+      }))
+      list.lastChild.append(node('span', takenText(photo) || 'Add', 'photo-menu-value'))
+    }
     if (!photo.fileMissing) {
       if (mayEdit() && state !== 'deleted') {
         const alone = state === 'waiting' || state === 'skipped'

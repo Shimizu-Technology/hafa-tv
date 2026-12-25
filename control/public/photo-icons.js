@@ -3,6 +3,7 @@ import { ICONS } from './parts.js'
 // The strokes only photos need, on top of the shared ones in parts.js.
 const PHOTO_ICONS = {
   more: 'M5 12h.01M12 12h.01M19 12h.01',
+  date: ICONS.calendar,
   hide: ICONS.hidden, // The slashed eye takes a photo off the TV, the open one shows it there again.
   show: ICONS.eye,
   restore: 'M4 9h10a6 6 0 0 1 0 12H9M4 9l4-4M4 9l4 4',

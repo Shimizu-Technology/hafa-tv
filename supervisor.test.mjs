@@ -42,7 +42,7 @@ async function viewer({ page, operator }, action = 'start') {
   return { tiles, packet, id: start.attempt, approve: () => operator.match(start.attempt, match) }
 }
 
-test('seven signed selections across fresh sessions require separate destination evidence', async () => {
+test('nine signed selections across fresh sessions require separate destination evidence', async () => {
   const sim = await setup()
   const { operator: op, page } = sim
   assert.deepEqual(Object.keys(page).sort(), ['begin','comparison','live','submit'])
@@ -71,7 +71,7 @@ test('seven signed selections across fresh sessions require separate destination
       assert.equal(op.confirmJellyfin(id).outcome, 'verified')
     }
   }
-  assert.equal(op.outcomes().filter(o => o.kind === 'tile' && o.outcome === 'verified').length, 7)
+  assert.equal(op.outcomes().filter(o => o.kind === 'tile' && o.outcome === 'verified').length, 9)
   await op.stop()
 })
 

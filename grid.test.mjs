@@ -2,11 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { ORDER } from './destination.mjs'
 import { createHash, createPublicKey, verify, webcrypto } from 'node:crypto'
 
 const home = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 const client = readFileSync(new URL('./grid.cjs', import.meta.url), 'utf8')
-const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
+const names = ORDER
 const origin = 'https://simulation.invalid'
 const id = 'synthetic-attempt'
 
@@ -161,7 +162,7 @@ test('disabled tiles explain themselves and allow movement without signing a cho
 test('in-flight movement sends the pending choice once with the next challenge', async () => {
   const b = browser({delay:'move'})
   await b.activate()
-  for (let j=0;j<3;j++) b.press('ArrowLeft')
+  for (let j=0;j<5;j++) b.press('ArrowLeft')
   b.advance(2000)
   await b.until(()=>b.events.includes('move'))
   b.press('Enter')

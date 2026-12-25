@@ -164,7 +164,7 @@ async function runAdversarial() {
   }
 }
 
-// The same journal, Mac channel and frontend survive all seven page lifetimes.
+// The same journal, Mac channel and frontend survive every page lifetime.
 async function sevenChoices(trial) {
   for (const [index, name] of ORDER.entries()) {
     const { screen, attempt } = await openGrid(trial, { action: index ? 'relaunch' : 'start' })

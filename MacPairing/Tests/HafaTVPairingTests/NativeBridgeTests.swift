@@ -876,7 +876,7 @@ private struct AdversarialBridgeCase: Sendable, CustomTestStringConvertible {
 @Suite(.enabled(if: bridgeNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 private struct NativeBridgeEndToEndTests {
     @Test(.timeLimit(.minutes(1)))
-    func oneServedGridExercisesAllSevenFavorites() async throws {
+    func oneServedGridExercisesEveryFavorite() async throws {
         try await withBridgeHome("seven") { home in
             var mappings: [NativeApp: VerifiedNativeAppMapping] = [:]
             var reads: [CurrentAppRead] = []
@@ -899,7 +899,7 @@ private struct NativeBridgeEndToEndTests {
             #expect(await host.completedCleanly)
             #expect(await peer.dispatchedLaunches.map { $0.0 } == NativeApp.allCases)
             #expect(await peer.reads.count == reads.count)
-            #expect(try readFixtureSummary(in: home)["count"] as? Int == 7)
+            #expect(try readFixtureSummary(in: home)["count"] as? Int == NativeApp.allCases.count + 1)
             #expect(try readUnresolvedWarning(in: home) == nil)
             try recorder.expectNoPrivateLeakAndValidParentWire()
         }

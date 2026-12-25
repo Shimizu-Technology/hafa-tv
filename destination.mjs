@@ -1,7 +1,9 @@
 // Pure functions only: no sockets, TV driver, request bodies, URLs or storage.
 // Every tile stays disabled until the operator supplies a mapping proven on this set and firmware.
 
-export const ORDER = Object.freeze(['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock'])
+// The row on the TV, left to right. Every other list has to match it: apps.test.mjs checks them.
+export const ORDER = Object.freeze(['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock',
+  'Paramount+', 'Starz'])
 const HELP = 'Choose another app or press Home for Vizio Home.'
 
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
