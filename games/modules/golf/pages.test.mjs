@@ -81,7 +81,7 @@ test('a hole on real pages: a pull, the putt where the thumb let go, a cancelled
     const { golfers } = room().game.state
     go({ type: 'world', stage: room().stageNumber, outcome: { putts: golfers.map((_, i) => ({ strokes: i + 1, in: 100 })), best: null } })
   }
-  await tv.until(`document.querySelector('.golf-cover.is-count') && document.querySelectorAll('.golf-line').length === 4`)
+  await tv.until(`document.querySelector('.golf-cover.is-count') && document.querySelectorAll('.golf-line').length === 5`)
   await phone.until(`document.querySelector('.game-golf.is-count')`)
   while (room().status === 'playing') skip()
   await tv.until(`document.body.innerText.includes('Results')`)

@@ -21,7 +21,7 @@ const BEHIND = [2, 4, 6]
 const FREE_FROM = 4 // And this many, and their first putt of a hole is free.
 // How far a putt may be turned for a little one, and for whoever has a free putt. In radians.
 const LITTLE_TURN = 0.08
-const FAR_TURN = 0.13
+const FAR_TURN = 0.15
 const BEST_FROM = 260 // A putt shorter than this isn't shown again.
 
 export const actions = {}

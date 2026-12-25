@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mulberry32 } from '../../test-helpers.mjs'
-import { BALL, STEPS, groundOf, isOn, moverAt, newBall, putt, stepBall, tryPutt, wayToCup } from './ground.mjs'
+import { BALL, CUPS, STEPS, groundOf, isOn, moverAt, newBall, putt, stepBall, tryPutt, wayToCup } from './ground.mjs'
 import { HOLES } from './holes.mjs'
 import { teeSpots } from './rules.mjs'
 
@@ -34,7 +34,7 @@ test(`${PUTTS} random putts on each hole: never outside, never stuck, still with
       const [turn, power, begun] = [random() * Math.PI * 2, random() < 0.2 ? 1 : random(), Math.floor(random() * 5_000)]
       const from = { x: ball.x, y: ball.y }
       const where = `${hole.id}, putt ${n}: from ${from.x}, ${from.y}, turn ${turn}, power ${power}, step ${begun}`
-      ball = { ...newBall(from.x, from.y), little: n % 5 === 0 }
+      ball = { ...newBall(from.x, from.y), wide: n % 4 }
       putt(ball, turn, power)
       let since = 0
       for (let step = 1; ball.rolling || ball.tunnel; step++) {
@@ -132,5 +132,30 @@ test('every hole can be done in par by a careful player', () => {
       }
     }
     assert.ok(good >= 6, `${hole.id}: ${good} of 12 in par ${hole.par}`)
+  }
+})
+
+test('a ball so fast that it would roll far past the cup does not drop in, and not right after the lip turned it away either', () => {
+  const ground = groundOf(HOLES[0])
+  const [x, y] = HOLES[0].cup
+  const past = speed => speed ** 2 / 2 / 0.19
+  for (const [off, speed] of [[0, 9.6], [6, 9], [12, 7]]) {
+    const ball = { ...newBall(x - 30, y + off), dx: speed, dy: 0, rolling: true }
+    for (let i = 0; i < 12; i++) stepBall(ground, ball, i)
+    assert.ok(!ball.in, `${off} beside the middle at ${speed}`)
+  }
+  assert.ok(past(9.3) < 235)
+})
+
+test('the biggest hole reaches through no wall, over no water and to nothing that moves', () => {
+  for (const hole of HOLES) {
+    const ground = groundOf(hole)
+    for (let i = 0; i < 64; i++) {
+      const turn = i / 32 * Math.PI
+      const [x, y] = [hole.cup[0] + Math.cos(turn) * CUPS.at(-1), hole.cup[1] + Math.sin(turn) * CUPS.at(-1)]
+      assert.ok(isOn(ground, x, y), hole.id)
+      const { ball } = tryPutt(ground, { x, y, wide: 3 }, turn + Math.PI, 0.2, 0)
+      assert.ok(ball.in, `${hole.id} ${turn}`)
+    }
   }
 })
