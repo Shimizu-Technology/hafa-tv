@@ -310,7 +310,7 @@ group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
 currently on the TV, offers listed app buttons and **Back to Hafa TV**, and
 provides automatic-return pause and resume controls. Which of these a member gets
 depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
-that the TV service isn't answering while home screen messages and slideshow
+that the TV controls aren't working right now while home screen messages and slideshow
 speed keep working.
 
 When the TV service lists `remoteKeys` (see the main README), a device with
@@ -416,8 +416,10 @@ question. A refused write changes nothing and answers 409 with one word.
 four letters. With no room it first opens games on the TV, and waits for it.
 `POST /api/games/pass` gets a pass from the game server over the private socket:
 a secret for one phone, one room and one use, that soon runs out. The page goes to the play
-page with it behind the `#`, so it's never in a request's address, and nobody
-logs or keeps it. The game server hears a made-up word for the phone (from its
+page with it behind the `#`, so it's never in a request's address or a log.
+This server doesn't keep it, also not for a repeat with the same number, which
+gets a new one. The game server keeps only a digest. If **Start games** is
+switched off while such a phone asks, it gets no pass. The game server hears a made-up word for the phone (from its
 device id), this server's own address for the way back, and whether it may run
 games. `guest: true`, which needs **Start games**, is for the code on the page,
 which brings a guest in the same way. `passes` in `GET /api/games` says that

@@ -18,6 +18,7 @@ import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { readGameIcons } from './game-icons.mjs'
+import { tvService } from './photo-library.fixture.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 import { createGamePhotosReader } from '../games-photos.mjs'
@@ -607,6 +608,10 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ method: 'POST', first: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ harmless: 'yes' }, 'invalid-route'],
     [{ method: 'GET', harmless: true }, 'invalid-route'],
+    [{ secret: 'yes' }, 'invalid-route'],
+    [{ method: 'GET', secret: true }, 'invalid-route'],
+    [{ also: () => 'games' }, 'invalid-route'],
+    [{ also: 'games', act: () => {} }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])
@@ -1092,7 +1097,8 @@ test('every change on the page can be repeated, and a new one can too without do
     if (done.get(path) === 2) runsAgain.push(path)
     else assert.deepEqual(replies[1].data, replies[0].data, path)
   }
-  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
+  // A pass is a secret that nothing keeps, so a repeat gets another one.
+  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview', '/api/games/pass'], 'only what changes nothing may run again')
 })
 
 test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {
@@ -2786,6 +2792,7 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   for (const count of [149, 150, 151, 240]) {
     const config = photoConfiguration()
     const rows = await seedPhotos(config, { count, owner, now })
+    await tvService(t, config.statusDir)
     const control = await startControl(config, { now, maxPhotos: 150 })
     try {
       const f = client(control)

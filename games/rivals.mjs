@@ -65,9 +65,21 @@ export const endAgainst = (id, won, lost) => ({
   standings: [{ id, place: won > lost ? 1 : null }],
 })
 
-// The whole score against the computer, as one thing to keep in the state.
+// The whole score against the computer, as one thing to keep in the state. With `seats` and the `kept` that `start` got,
+// somebody who's still alone goes on with the strength from their last game.
 // alone: who played every round so far alone against it. null before the first round, false once somebody else played.
-export const firstAgainst = (little = false) => ({ strength: firstStrength(little), alone: null, won: 0, lost: 0 })
+export function firstAgainst(little = false, seats = [], kept = null) {
+  const same = kept !== null && seats.length === 1 && seats[0].id === kept.id
+  const strength = same ? nextStrength(kept.strength, null, little) : firstStrength(little)
+  return { strength, alone: null, won: 0, lost: 0 }
+}
+
+// What the result of a counted round keeps for this game's next start in the room: `keep: keepAgainst(against)`. Null, so
+// nothing, once somebody else played too, and undefined, so no change, before the first round.
+export function keepAgainst({ alone, strength }) {
+  if (alone === null) return undefined
+  return alone ? { id: alone, strength } : null
+}
 
 // After each round that was played. players: [{ id, score, little }], everybody who was in it, and id is null for the
 // computer's. The side with the best score won it, and a tie is nobody's.
@@ -90,6 +102,18 @@ export function nextAgainst(against, players) {
 // For the TV after a round: [won, lost] for somebody alone, or null.
 export const roundsAgainst = ({ alone, won, lost }) => (alone ? [won, lost] : null)
 
-// For `finished`: the ending when somebody here played all of it alone, or null.
-export const aloneEnding = ({ alone, won, lost }, seats) =>
-  (seats.some(({ id }) => id === alone) ? endAgainst(alone, won, lost) : null)
+// For `finished`: the ending when somebody here played all of it alone, or null. Whoever came in during the last round
+// reads it too, on the TV and on their own phone, so then nothing in it says "you". The names are there already when
+// somebody won, and otherwise the title takes their place.
+export function aloneEnding({ alone, won, lost }, seats) {
+  if (!seats.some(({ id }) => id === alone)) return null
+  const ending = endAgainst(alone, won, lost)
+  return seats.length === 1 ? ending : { ...ending, moment: { ids: [alone], ...wordsForAll(won, lost) } }
+}
+
+function wordsForAll(won, lost) {
+  if (won > lost) return { text: `Beat the computer ${won} to ${lost}.` }
+  if (won < lost) return { title: 'The computer won!', text: `${lost} to ${won}.` }
+  if (won === 0) return { title: 'No winner!', text: endWords(won, lost) }
+  return { title: 'A tie with the computer!', text: `${won} to ${lost}.` }
+}

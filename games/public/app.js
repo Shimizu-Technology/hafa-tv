@@ -16,6 +16,7 @@
   const HERE_INTERVAL_MS = 3000
   const SILENCE_TIMEOUT_MS = 9000
   const REQUEST_TIMEOUT_MS = 5000
+  const FRESH_WAIT_MS = 10_000 // how long a tap waits for the line to come back
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const ACT_TRIES = 3
   const DOUBLE_TAP_GUARD_MS = 450
@@ -63,7 +64,9 @@
     replaced: 'Playing in another tab.',
     entering: 'Getting you in…',
     justIn: 'You’re in!',
-    oldPass: 'That way in is used up or too old. Point your camera at the TV, or go back and tap Play.',
+    oldPass: 'That code is too old. Scan the new one on the phone or the TV.',
+    slowPass: 'That took too long. Go back to Games and tap Play again.',
+    brokenPass: 'That code didn’t work. Scan it again, or type the four letters from the TV.',
     stillOnTv: 'Your drawing is still on the TV. Keep going, or tap Clear.',
     lateJoiner: "You're in next",
     watchTv: 'Watch the TV',
@@ -153,13 +156,14 @@
     }
     if (!hasPoints) {
       let reason = (view && view.moment && typeof view.moment.text === 'string') ? view.moment.text : ''
-      const momentIsOther = Boolean(reason && winners.length > 0 && (!youId || !winners.some(w => w.id === youId)))
+      const own = (view && view.moment && view.moment.title) || ''
+      const momentIsOther = Boolean(!own && reason && winners.length > 0 && (!youId || !winners.some(w => w.id === youId)))
       if (momentIsOther) {
         const who = winners.map(w => w.name || avatarLabel(w.avatar))
         const prefix = who.length === 1 ? who[0] : (who.length === 2 ? who[0] + ' & ' + who[1] : who.slice(0, 2).join(', ') + ' +' + (who.length - 2))
         reason = prefix + ': ' + reason
       }
-      return { title: 'Results', reason, winners, youWon: false }
+      return { title: own || 'Results', reason, winners, youWon: false }
     }
     if (winners.length === 0) {
       for (const s of standings) {
@@ -756,15 +760,19 @@
 
   if (!appEl || !rootEl) return
 
-  // Taken out of the address before anything else, so nobody finds it there or sends it on.
+  // Taken out of the address before anything else, so nobody finds it there or sends it on. One that's cut off or
+  // broken goes too, and is never read as the four letters.
   function takePass() {
-    const pass = passInHash(location.hash)
-    if (pass) history.replaceState(null, '', location.pathname)
-    return pass
+    const { hash } = location
+    if (!/^#pass=/i.test(hash)) return null
+    history.replaceState(null, '', location.pathname)
+    return { pass: passInHash(hash) }
   }
+  const cameWith = takePass()
 
   const state = {
-    pass: takePass(),
+    pass: cameWith && cameWith.pass,
+    brokenPass: Boolean(cameWith && !cameWith.pass),
     home: null, // Hafa TV's own page, when this phone came from there
     justIn: false,
     wasIn: false, // This page has been in a room, so a closed one is a game that's over
@@ -807,7 +815,7 @@
   let hereTimer = null
   let drawFlushTimer = null
   let wakeLock = null
-  let confirmState = null // { onOk, stage }
+  let confirmState = null // { openedAt, onOk, onNo, stage, close }
   let lastStartAt = -Infinity
   let screenEnteredAt = 0
 
@@ -946,39 +954,40 @@
     return img
   }
 
-  // The question goes away with the stage it was asked in, or, for one about the whole game, when `still` says no.
+  // A question, in a sheet like the others. It goes away with the stage it was asked in, or, for one about more than
+  // that, when `still` says no.
   function openConfirm(title, body, okLabel, onOk, onNo, still = null) {
-    closeConfirm()
     confirmTitle.textContent = title
     confirmBody.textContent = body
     confirmOk.textContent = okLabel
-    confirmState = {
-      openedAt: nowMono(),
-      onOk,
-      onNo,
-      still,
-      stage: !still && state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null,
-    }
-    confirmDialog.hidden = false
-    confirmCancel.focus()
+    const stage = !still && state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null
+    const mine = { openedAt: nowMono(), onOk, onNo, stage }
+    const opener = document.activeElement === document.body ? null : document.activeElement
+    mine.close = openSheet(opener, confirmDialog.firstElementChild, {
+      back: confirmDialog,
+      stops: () => [confirmCancel, confirmOk],
+      focus: confirmCancel,
+      still: () => (still ? still(state.view) : !shouldCloseConfirmForStage(stage, state.view)),
+      onClose() {
+        confirmState = null
+        if (mine.onNo) mine.onNo()
+      },
+    })
+    confirmState = mine
   }
 
-  function closeConfirm() {
-    const saved = confirmState
-    confirmState = null
-    confirmDialog.hidden = true
-    if (saved && saved.onNo) saved.onNo()
-  }
+  const closeConfirm = () => confirmState && confirmState.close()
 
-  confirmCancel.addEventListener('click', closeConfirm)
+  // The second half of a double tap on what led here isn't an answer.
+  const answers = () => confirmState && nowMono() - confirmState.openedAt >= DOUBLE_TAP_GUARD_MS
+  confirmCancel.addEventListener('click', () => { if (answers()) closeConfirm() })
   confirmOk.addEventListener('click', () => {
+    if (!answers()) return
     const saved = confirmState
-    // The second half of a double tap on what led here isn't an answer.
-    if (saved && nowMono() - saved.openedAt < DOUBLE_TAP_GUARD_MS) return
-    const late = saved && saved.stage !== null && state.view && state.view.stageNumber !== saved.stage
-    if (saved && !late) saved.onNo = null
+    const late = saved.stage !== null && state.view && state.view.stageNumber !== saved.stage
+    if (!late) saved.onNo = null
     closeConfirm()
-    if (saved && saved.onOk && !late) saved.onOk(saved.stage)
+    if (saved.onOk && !late) saved.onOk(saved.stage)
   })
 
   // Prevent context menu / save-image sheet on game surfaces
@@ -1344,7 +1353,18 @@
     }, HERE_INTERVAL_MS)
   }
 
+  // Whether what's on the page is the server's word over the line that's open now.
+  let fresh = false
+  let onFresh = []
+  function untilFresh() {
+    return new Promise(done => {
+      onFresh.push(done)
+      setTimeout(done, FRESH_WAIT_MS)
+    })
+  }
+
   function closeStream() {
+    fresh = false
     state.connectionId = null
     if (silenceTimer) {
       clearTimeout(silenceTimer)
@@ -1507,8 +1527,10 @@
       heard()
       try {
         const nextView = JSON.parse(ev.data)
+        fresh = true
         applyView(nextView)
       } catch {}
+      for (const done of onFresh.splice(0)) done()
     })
 
     // What a live round has for this phone alone. Only to show: the server never hears of it again.
@@ -1538,9 +1560,6 @@
   }
 
   function applyView(nextView) {
-    if (confirmState && (confirmState.still ? !confirmState.still(nextView) : shouldCloseConfirmForStage(confirmState.stage, nextView))) {
-      closeConfirm()
-    }
     const before = state.view && state.view.you
     state.view = nextView
     if (!nextView) return render()
@@ -1772,7 +1791,7 @@
       return
     }
     state.view = data && data.status === 'unjoined' ? data : state.view
-    state.banner = err === 'wrong-pass' ? { text: MESSAGES.oldPass, isError: false }
+    state.banner = err === 'wrong-pass' ? { text: state.home ? MESSAGES.slowPass : MESSAGES.oldPass, isError: false }
       : { text: res.status === 429 ? MESSAGES.rateLimited : 'Could not join right now. Try again.', isError: true }
     render()
   }
@@ -1800,6 +1819,8 @@
     if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
       state.view = data
+      if (state.brokenPass) state.banner = { text: MESSAGES.brokenPass, isError: true }
+      state.brokenPass = false
       if (data.full) {
         state.terminal = 'full'
         render()
@@ -1867,20 +1888,26 @@
 
   let sheet = null // { close, still }
 
-  // `stops` are the buttons Tab goes round. The sheet closes by itself once `still` says no.
-  function openSheet(opener, card, { stops, still = () => true, className = '', focus, onClose = () => {} }) {
+  // `stops` are the buttons Tab goes round. The sheet closes by itself once `still` says no. `back` is one that's in the
+  // page already.
+  function openSheet(opener, card, { stops, still = () => true, className = '', focus, onClose = () => {}, back = null }) {
     if (sheet) sheet.close()
-    const back = el('div', 'dialog-backdrop ' + className)
+    input.letGo() // Whatever is held stops here: nobody sees any more where it goes.
+    const kept = Boolean(back)
+    back ??= el('div', 'dialog-backdrop ' + className)
     card.setAttribute('role', 'dialog')
     card.setAttribute('aria-modal', 'true')
-    back.append(card)
+    if (kept) back.hidden = false
+    else back.append(card)
     const mine = { close, still }
     function close() {
       if (sheet !== mine) return
       sheet = null
-      onClose()
-      back.remove()
+      if (kept) back.hidden = true
+      else back.remove()
       document.removeEventListener('keydown', onKey)
+      back.removeEventListener('click', onBack)
+      onClose()
       if (opener && opener.isConnected) opener.focus({ preventScroll: true })
     }
     const onKey = ev => {
@@ -1891,9 +1918,11 @@
       all[(all.indexOf(document.activeElement) + (ev.shiftKey ? all.length - 1 : 1)) % all.length].focus()
     }
     document.addEventListener('keydown', onKey)
-    back.addEventListener('click', ev => { if (ev.target === back) close() })
+    const openedAt = nowMono() // The second half of a double tap on what opened it doesn't close it.
+    const onBack = ev => { if (ev.target === back && nowMono() - openedAt >= DOUBLE_TAP_GUARD_MS) close() }
+    back.addEventListener('click', onBack)
     sheet = mine
-    appEl.appendChild(back)
+    if (!kept) appEl.appendChild(back)
     ;(focus || stops()[0]).focus({ preventScroll: true })
     return close
   }
@@ -1961,7 +1990,9 @@
   function askLeave() {
     const back = state.home ? 'You can come back in from Games.' : 'To come back, point your camera at the TV.'
     openConfirm('Leave?', back, 'Leave', async () => {
-      await sendDo({ type: 'leave' })
+      const res = await sendDo({ type: 'leave' })
+      // Without a connection it would be back in the game with the Wi-Fi.
+      if (!res.ok) return void (stillIn(state.view) && !state.terminal && tellTrouble())
       closeStream()
       if (state.home) return location.replace(state.home)
       state.view = null
@@ -1985,13 +2016,14 @@
 
   // Only a game that's on is worth a question.
   function askPhotos() {
+    const { game } = state.view
     const go = async () => {
       const res = await sendDo({ type: 'end-games' })
       if (!res.ok && state.view && state.view.you) tellTrouble()
     }
     if (state.view.status !== 'playing') return go()
     openConfirm('Back to photos?', 'This stops the game and closes the games on the TV for everybody.', 'Back to photos', go, null,
-      view => Boolean(view && view.you && view.you.isHost))
+      view => Boolean(view && view.you && view.you.isHost && view.status === 'playing' && view.game === game))
   }
 
   // --- Your thumb: how far it goes, for this phone only ---
@@ -2471,9 +2503,18 @@
   }
 
   // Choosing, settings and Start go to the server one after the other, so they count in the order of the taps.
+  // A phone that has just come back still shows how things were. A tap then waits for the server's word, and is
+  // forgotten if this phone doesn't choose any more or something else is on by now.
   let lastSetup = Promise.resolve()
   function sendSetup(payload) {
-    lastSetup = lastSetup.then(() => sendDo(payload))
+    lastSetup = lastSetup.then(async () => {
+      if (!fresh) {
+        await untilFresh()
+        const { view } = state
+        if (fresh && !(view && view.you && view.you.isHost && view.stageNumber === payload.stage)) return { ok: true, forgotten: true }
+      }
+      return sendDo(payload)
+    })
     return lastSetup
   }
 
@@ -2513,8 +2554,9 @@
     lastStartAt = nowMono()
     setFeedback('')
     const res = await sendSetup({ type: 'start-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
-    if (res.ok) return // Still "Starting…" until the next screen comes.
+    if (res.ok && !res.forgotten) return // Still "Starting…" until the next screen comes.
     if (state.pendingStartStage === stage) state.pendingStartStage = null
+    if (res.forgotten) return render()
     const text = errorCode(res) === 'too-few-players' ? 'More people are needed.' : 'Could not start right now. Try again.'
     setFeedback(refusedText(res, text), true)
   }
@@ -2907,9 +2949,9 @@
         text: 'Remove',
         more: 'Out of the games.',
         red: true,
-        onTap: () => openConfirm('Remove ' + label + '?', 'They can’t come back in until the games are opened again.', 'Remove', stage => {
-          sendDo({ type: 'remove-player', targetPlayerId: id, ...(typeof stage === 'number' ? { stage } : {}) })
-        }),
+        onTap: () => openConfirm('Remove ' + label + '?', 'They can’t come back in until the games are opened again.', 'Remove', () => {
+          sendDo({ type: 'remove-player', targetPlayerId: id })
+        }, null, () => choosingNow() && Boolean(find())),
       })
     }
     openMenu(opener, {
@@ -4185,10 +4227,12 @@
   })
 
   window.addEventListener('hashchange', () => {
-    const pass = takePass()
-    if (pass) {
+    const taken = takePass()
+    if (taken) {
       if (!state.terminal && state.view && state.view.you) return // In already.
-      state.pass = pass
+      state.pass = taken.pass
+      state.brokenPass = !taken.pass
+      state.code = ''
       state.view = null
       state.roomInfo = null
       state.checkedSession = false

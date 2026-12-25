@@ -314,6 +314,12 @@
     return player ? ctx.name(player) : '' // They left.
   }
 
+  // The name beside the races won, or nothing: whoever played alone against the computer can have left since.
+  function soloName() {
+    for (var n = 0; n < view.players.length; n++) if (view.players[n].id === view.solo) return ctx.name(view.players[n])
+    return ''
+  }
+
   function keyOf(i) {
     return isRival(i) ? 'rival' + view.canoes[i].slot : view.canoes[i].id
   }
@@ -643,7 +649,7 @@
     }
     cover.appendChild(row)
     fitNames(row)
-    if (view.against) cover.appendChild(ctx.el('div', 'canoe-races', nameOf(0) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
+    if (view.against && soloName()) cover.appendChild(ctx.el('div', 'canoe-races', soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
     if (view.doubleNext) cover.appendChild(ctx.el('div', 'canoe-next', 'Next: the last race. Double points!'))
     if (fresh) ctx.sound('win')
   }

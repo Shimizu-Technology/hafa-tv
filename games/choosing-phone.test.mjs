@@ -121,6 +121,22 @@ test('what the phone reads from the server: the chosen game, who has the crown, 
   })
   assert.deepEqual([alone.title, alone.reason], ['The computer won 2 to 1.', ''])
 
+  // Somebody came in during the last round: nothing on their phone says that they beat or lost to it.
+  const late = (you, place, moment) => {
+    const { title, reason, youWon } = resultsWinnerLine({ you: { id: you }, moment: { ...moment, ids: ['p1'] }, standings: [
+      { id: 'p1', name: 'Lion', avatar: 'avatar-01', place, score: 5 }, { id: 'p2', name: 'Bear', avatar: 'avatar-02', place: null, score: 0 },
+    ] })
+    return [title, reason, youWon]
+  }
+  assert.deepEqual(late('p2', null, { title: 'The computer won!', text: '1 to 0.' }), ['The computer won!', 'The computer won! 1 to 0.', false])
+  assert.deepEqual(late('p2', 1, { text: 'Beat the computer 1 to 0.' }), ['Lion won!', 'Lion won: Beat the computer 1 to 0.', false])
+  assert.deepEqual(late('p1', 1, { text: 'Beat the computer 1 to 0.' }), ['You won!', 'Beat the computer 1 to 0.', true])
+
+  // A game without points can have a title too.
+  const noPoints = moment => resultsWinnerLine({ you: { id: 'p2' }, moment, standings: [{ id: 'p1', name: 'Lion', avatar: 'avatar-01', place: null, score: null }] })
+  assert.deepEqual([noPoints({ title: 'All home!', text: 'In 3 minutes', ids: ['p1'] })].map(({ title, reason }) => [title, reason]), [['All home!', 'In 3 minutes']])
+  assert.deepEqual([noPoints({ text: 'In 3 minutes', ids: ['p1'] })].map(({ title, reason }) => [title, reason]), [['Results', 'Lion: In 3 minutes']])
+
   // "tied" only when all named players really are in first place.
   const mixed = resultsWinnerLine({
     you: { id: 'p4', avatar: 'avatar-06' },
@@ -309,6 +325,31 @@ test('the how-to waits for a phone that is locked, and goes on by itself', { tim
   assert.equal(room().game.stage, 'how-to')
   server.hub.dispatch({ type: 'connect', tokenHash, connectionId })
   await crown.until(onScreen('panel'))
+})
+
+test('a phone that comes back shows how things were, and a tap waits for how they are', { timeout: 90_000 }, async t => {
+  for (const begunMeanwhile of [false, true]) {
+    const table = await openTable(t)
+    if (!table) return
+    const { server, room, crown, tap, sent, choose } = table
+    await choose('match')
+    // Its line to the TV is gone while it still shows the button, as after a while in a pocket.
+    await crown.block(['*/api/stream'])
+    await crown.run(`document.dispatchEvent(new Event('visibilitychange'))`)
+    await tap(crown, START)
+    await crown.run('new Promise(done => setTimeout(done, 400))')
+    assert.deepEqual([await sent(crown, 'start-game'), room().status], [[], 'lobby'])
+    assert.equal(await crown.run(says('Could not start')), false)
+    if (begunMeanwhile) {
+      const { hostId, players, stageNumber } = room()
+      const begun = server.botDispatch({ tokenHash: players.find(({ id }) => id === hostId).tokenHash }, { type: 'start-game', game: 'match', stage: stageNumber })
+      assert.equal(begun.ok, true)
+    }
+    await crown.block([])
+    await crown.until(onScreen('how-to'))
+    assert.equal((await sent(crown, 'start-game')).length, begunMeanwhile ? 0 : 1)
+    assert.equal(await crown.run(says('Could not start')), false)
+  }
 })
 
 test('Start stays in view with twelve games on every size, nothing sticks out, and large text is large everywhere', { timeout: 90_000 }, async t => {

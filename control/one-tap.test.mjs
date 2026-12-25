@@ -13,12 +13,12 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const inRoom = `document.querySelector('#app')?.dataset.screen === 'lobby'`
 
-async function open(t, people) {
+async function open(t, people, tvTimes) {
   const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
   if (!browser) return null
   let tvPage
   const house = await startHouse({
-    people, tvTimes: { homeMs: 200, sendMs: 50 },
+    people, tvTimes: { homeMs: 200, sendMs: 50, ...tvTimes },
     gamesOptions: { peerLimit: 60 }, // Every phone here has the same address.
     async showTv(url) {
       tvPage ??= await browser.page({ width: 1280, height: 720, url: 'about:blank' })
@@ -142,8 +142,16 @@ test('two family phones at once, a guest by the code on a phone, a pass used twi
   await guest.until(says('Pick your animal'))
   assert.equal(await guest.run(`document.querySelector('#home-link').hidden`), true, 'the way to Hafa TV is only for who came from there')
   const late = await f.guestAt('pass=' + pass)
-  await late.until(says('That way in is used up or too old.'))
+  await late.until(says('That code is too old. Scan the new one on the phone or the TV.'))
   assert.equal(seat().players.length, 3)
+
+  // One that got cut off isn't the four letters P, A, S, S, and it's out of the address too.
+  const cut = await f.guestAt('pass=short')
+  await cut.until(says('That code didn’t work. Scan it again, or type the four letters from the TV.'))
+  assert.deepEqual(await cut.run(`[location.hash, document.querySelector('.code-input').value]`), ['', ''])
+  await cut.run(`location.hash = 'pass=' + 'x'.repeat(80)`)
+  await cut.until(`location.hash === ''`)
+  await cut.until(says('That code didn’t work.'))
 
   // Somebody who may not run games finds the room, and doesn't choose.
   const kid = await f.family(people[2])
@@ -159,8 +167,10 @@ test('two family phones at once, a guest by the code on a phone, a pass used twi
   const other = seat().hostId
   assert.notEqual(other, first)
   await host.hide(false)
-  await host.until(says('Play Picture Match-Up'))
+  // What the page shows is from before it was locked, so ask the room itself.
+  for (const end = Date.now() + 20_000; seat().hostId !== first && Date.now() < end;) await pause(50)
   assert.equal(seat().hostId, first)
+  await host.until(says('Play Picture Match-Up'))
   assert.equal(seat().players.length, 4)
 })
 
@@ -179,4 +189,56 @@ test('a room that closes on the way in, and the play page without one, say that 
   house.games.hub.dispatch({ type: 'remote-key', key: 'end-game' })
   const late = await f.guestAt('pass=' + pass)
   await late.until(says('No game is open on the TV right now.'))
+})
+
+test('a game page left behind on the TV, which it still reports for a while after Return, is not taken for the new game', { timeout: 120_000 }, async t => {
+  const someone = person('Someone')
+  const f = await open(t, [someone], { homeMs: 4_000 })
+  if (!f) return t.skip('no Chrome')
+  const { house, seat, isAt } = f
+  house.tv.show('game')
+  const phone = await f.family(someone)
+  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play'`)
+  await pause(1_500)
+  await phone.tap(PLAY)
+  await phone.until(isAt(house.gamesUrl))
+  await phone.until(inRoom)
+  assert.deepEqual(house.tv.asks, ['return', 'game'])
+  assert.equal(seat().players.length, 1)
+})
+
+test('with letters twice as large on a small phone Play is whole and the bar does not cover the games', { timeout: 120_000 }, async t => {
+  const someone = person('Someone')
+  const f = await open(t, [someone])
+  if (!f) return t.skip('no Chrome')
+  const { house, seat } = f
+  assert.equal(await house.tv.openGames(), 'opened')
+  while (!seat()) await pause(50)
+  const { pass } = house.games.hub.givePass(seat().id, null, house.control.origin + '/', false)
+  await (await f.guestAt('pass=' + pass)).until(inRoom)
+
+  const phone = await f.family(someone)
+  const look = `(() => { const box = item => { const { x, y, width, height } = item.getBoundingClientRect(); return { x, y, width, height } }
+    const play = document.querySelector('${PLAY}'), others = document.querySelector('[data-control="games-start-others"]'), bar = document.querySelector('.games-bar')
+    return { play: box(play), whole: play.scrollWidth <= play.clientWidth, others: box(others), bar: box(bar), fixed: getComputedStyle(bar).position === 'fixed',
+      wide: document.documentElement.scrollWidth > document.documentElement.clientWidth } })()`
+  const size = async (width, height, text) => {
+    await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true })
+    await phone.run(`document.documentElement.style.fontSize = '${text}%'`)
+    await pause(300)
+    return phone.run(look)
+  }
+  await phone.until(`document.querySelector('[data-control="games-start-others"]')?.offsetHeight > 0`)
+  for (const [width, height] of [[320, 568], [390, 844]]) {
+    const large = await size(width, height, 200)
+    assert.ok(large.whole && large.play.width > width * .75, JSON.stringify(large))
+    assert.ok(large.others.y >= large.play.y + large.play.height, 'Play comes first')
+    assert.ok(!large.wide)
+    assert.ok(!large.fixed || large.bar.height <= height * .36, JSON.stringify(large))
+  }
+  assert.equal((await size(320, 568, 200)).fixed, false)
+  for (const [width, height] of [[320, 568], [390, 844], [667, 375]]) {
+    const usual = await size(width, height, 100)
+    assert.deepEqual([usual.fixed, usual.others.y === usual.play.y, usual.whole], [true, true, true], `${width}x${height}`)
+  }
 })

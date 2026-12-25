@@ -572,6 +572,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     howToMs,
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
+    kept: {}, // What each game keeps for its next start in this room only (module-game.mjs). In no view and no answer.
   }
 }
 
@@ -1059,7 +1060,8 @@ export function stepRoom(state, command, now, random) {
     const target = cur.players.find(p => p.id === command.targetPlayerId)
     if (!target) return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
     if (!target.connected) return { ok: false, status: 409, code: 'player-away', state: cur, events }
-    if (target.id !== player.id) events.push({ type: 'host-changed', hostId: target.id, reason: 'given' })
+    if (target.id === player.id) return { ok: true, status: 200, reply: { hostId: player.id }, state: cur, events } // They choose already.
+    events.push({ type: 'host-changed', hostId: target.id, reason: 'given' })
     return { ok: true, status: 200, reply: { hostId: target.id }, state: { ...cur, hostId: target.id, lent: [], lastActivityAt: now }, events }
   }
 

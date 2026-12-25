@@ -252,12 +252,13 @@ const REMEMBER_STEPS = 31
 const HUMAN_TURTLE_GRACE_STEPS = 3 * STEPS
 
 // Jump & flutter physics (pixels / step at 30 Hz).
-// Short tap gives a crisp hop (~40 px, 0.45 s) for crabs; holding gives a tall reef arc (~115 px, 0.9 s) for logs, waves & wide gaps!
+// Short tap gives a crisp hop (~40 px, 0.45 s) for crabs; holding gives a tall reef arc (~96 px, 0.75 s) for logs, waves & wide gaps!
 export const JUMP_VY = -12.8
-export const GRAVITY = 1.08
-export const LITTLE_GRAVITY = 1.07
-export const HOLD_GRAVITY = 0.44
-export const HOLD_MAX_STEPS = 12
+export const GRAVITY = 1.10
+export const LITTLE_GRAVITY = 1.08
+export const GENTLE_GRAVITY_MULT = 0.80 // Gentler arc on Gentle speed so slow horizontal travel never makes clearing obstacles harder!
+export const HOLD_GRAVITY = 0.52
+export const HOLD_MAX_STEPS = 10
 export const CUT_VY = -1.6
 export const FLUTTER_VY = -5.6
 export const JELLY_VY = -17.2
@@ -274,7 +275,7 @@ export const GRACE_STEPS = 3
 export const LITTLE_GRACE_STEPS = 4
 export const REWIND_STEPS = 8 // Max deferred-hit window (~267 ms) for delayed phones — never undoes a shown fall!
 export const RISING_CLEAR_STEPS = 6 // A jump that started right before hazard contact cleanly clears it
-export const INVULN_STEPS = 30
+export const INVULN_STEPS = 24
 export const TUMBLE_ANIM_STEPS = 18
 
 // Speeds (px / step): easy first 5 s, then ramps briskly into an exciting finish so runs narrow to one winner.
@@ -366,12 +367,12 @@ export function buildCourse(speedKey, random) {
     const progress = Math.min(1, cursor / totalDist)
     const curSpeed = speedSpec.start + (speedSpec.end - speedSpec.start) * Math.pow(progress, 1.15)
     // Strongly varied spacing (alternating brisk pairs and longer stretches) so NO steady blind beat fits the course!
-    const swing = random() < 0.45 ? random() * 5 : 10 + random() * 22
+    const swing = random() < 0.50 ? random() * 4 : 8 + random() * 20
     const restSteps = speedKey === 'gentle'
-      ? 43 - progress * 3 + swing * 0.7
+      ? 45 - progress * 3 + swing * 0.7
       : progress < 0.45
-        ? 38 - progress * 4 + swing
-        : 35 - (progress - 0.45) * 4 + swing * 0.85
+        ? 36 - progress * 4 + swing
+        : 34 - (progress - 0.45) * 3 + swing * 0.80
     const restGap = Math.round(curSpeed * restSteps)
 
     const pool = pieces === 0
@@ -396,8 +397,8 @@ export function buildCourse(speedKey, random) {
       cursor += restGap + Math.round(curSpeed * 5)
     } else if (pick === 'gap') {
       // Gap width grows cleanly with speed — requires a real timed jump/hold (punishes blind beating!)
-      const maxW = Math.round(Math.min(180, curSpeed * (progress > 0.45 ? 17.5 : 16.0)))
-      const minW = Math.round(Math.min(126, curSpeed * (progress > 0.45 ? 13.5 : 12.2)))
+      const maxW = Math.round(Math.min(168, curSpeed * (progress > 0.45 ? 16.5 : 15.2)))
+      const minW = Math.round(Math.min(122, curSpeed * (progress > 0.45 ? 13.0 : 12.0)))
       const w = Math.round(minW + random() * (maxW - minW))
       gaps.push({ x: cursor, w })
       if (random() < 0.7) addShellArc(cursor + Math.round(w / 2), random() < 0.5 ? GROUND_Y - 142 : GROUND_Y - 110, 2, 46)
@@ -731,10 +732,11 @@ function stepRunner(w, r, idx, input, playing) {
 
   // --- Vertical integration (hold to jump higher!) ---
   if (!r.onGround) {
-    const baseG = r.little ? LITTLE_GRAVITY : GRAVITY
+    const gentleMult = w.speedKey === 'gentle' ? GENTLE_GRAVITY_MULT : 1
+    const baseG = (r.little ? LITTLE_GRAVITY : GRAVITY) * gentleMult
     let g = baseG
     if (button && r.vy < 0 && r.holdSteps < HOLD_MAX_STEPS && !r.fromJelly) {
-      g = HOLD_GRAVITY
+      g = HOLD_GRAVITY * gentleMult
       r.holdSteps += 1
     } else if (!button && r.vy < CUT_VY && !r.fromJelly) {
       g = baseG * 1.65
@@ -810,12 +812,15 @@ function stepRunner(w, r, idx, input, playing) {
   // --- Ground hazards (crab, driftwood, rolling wave) ---
   if (r.invuln === 0 && r.grace === 0) {
     const waveRatio = w.speedSpec.waveRatio
+    const gentleBox = w.speedKey === 'gentle' ? 0.76 : 1
     for (let h = 0; h < w.course.hazards.length; h++) {
       if (h === r.savedHazard) continue
       const haz = w.course.hazards[h]
       const hx = waveX(haz, w.dist, waveRatio)
       const box = HAZARD_BOX[haz.kind]
-      if (Math.abs(wx - hx) <= box.hw + 11 && r.y > GROUND_Y - box.h) {
+      const hitHw = box.hw * gentleBox + (w.speedKey === 'gentle' ? 8 : 11)
+      const hitH = box.h * gentleBox
+      if (Math.abs(wx - hx) <= hitHw && r.y > GROUND_Y - hitH) {
         // A fresh ground jump that began right before contact (and is still rising) cleanly vaults over the hazard — no vertical snap!
         if (!r.onGround && r.vy < 0 && r.jumpAge <= RISING_CLEAR_STEPS && r.flutterLeft === 1) {
           r.savedHazard = h

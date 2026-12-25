@@ -96,7 +96,8 @@ export function privateSocket({ dir, name, uid, gid, unavailable, beforeConnect,
 
 // The service's state, read once for every page that's watching. A read that began before an
 // action is never kept, because it may show how things were before it.
-export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown }) {
+// With `soonDown` a second read that fails a poll later is enough to say that nobody answers. One alone is a hiccup.
+export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown, soonDown = false }) {
   let generation = 0
   let kept = null
   let reading = null
@@ -104,6 +105,8 @@ export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown 
   let timer = null
   let closed = false
   let toldDown = false
+  let missedSince = null
+  let isDown = false
 
   function refresh() {
     if (closed) return Promise.resolve()
@@ -121,6 +124,8 @@ export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown 
         const state = await read()
         if (!closed && mine.generation === generation) keep(state, at)
       } catch {
+        missedSince ??= clock()
+        if (soonDown && clock() - missedSince >= pollMs) isDown = true
         if (!closed && !toldDown) {
           toldDown = true
           onDown()
@@ -147,6 +152,8 @@ export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown 
     if (closed) return
     kept = { state, at, generation }
     toldDown = false
+    missedSince = null
+    isDown = false
   }
 
   return {
@@ -167,7 +174,7 @@ export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown 
         recheck?.()
         await waitWithSignal(refresh(), signal)
       }
-      if (!kept) return null
+      if (!kept || isDown) return null
       const age = Math.max(0, clock() - kept.at)
       return age > maxAgeMs ? null : { state: kept.state, age }
     },

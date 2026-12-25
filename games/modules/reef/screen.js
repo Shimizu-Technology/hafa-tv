@@ -7,15 +7,16 @@
   // --- Shared storybook art: 8 CVD-safe colours + 8 distinct patterns ---
 
   var INK = '#1a2332'
+  // Matches the shared 8-player order in games/look/palette.mjs (Coral, Sky, Marigold, Orchid, Lagoon, Hibiscus, Palm, Sunset).
   var PAINTS = [
-    { name: 'red with dots', colour: '#ee2f48', mark: 'rgba(255,255,255,0.42)', deep: '#5c0f1d', shape: 'dots' },
-    { name: 'blue with waves', colour: '#14a3f4', mark: 'rgba(255,255,255,0.5)', deep: '#06385a', shape: 'waves' },
-    { name: 'lime with checks', colour: '#a2ee4a', mark: 'rgba(26,35,50,0.24)', deep: '#2c4a0c', shape: 'grid' },
-    { name: 'purple with diamonds', colour: '#5b2dee', mark: 'rgba(255,255,255,0.36)', deep: '#22105c', shape: 'diamonds' },
-    { name: 'orange with stripes', colour: '#e89c00', mark: 'rgba(255,255,255,0.5)', deep: '#4f3500', shape: 'stripes' },
-    { name: 'teal with zigzags', colour: '#00857c', mark: 'rgba(255,255,255,0.36)', deep: '#003a36', shape: 'zigzags' },
-    { name: 'pink with rings', colour: '#ff6fbe', mark: 'rgba(110,10,70,0.36)', deep: '#5e1440', shape: 'rings' },
-    { name: 'brown with bars', colour: '#7a3014', mark: 'rgba(255,255,255,0.3)', deep: '#3a1608', shape: 'bars' }
+    { name: 'coral red with dots', colour: '#C72646', mark: 'rgba(255,255,255,0.42)', deep: '#5c0f1d', shape: 'dots' },
+    { name: 'sky blue with waves', colour: '#1294F0', mark: 'rgba(255,255,255,0.5)', deep: '#06385a', shape: 'waves' },
+    { name: 'marigold gold with stripes', colour: '#B58E00', mark: 'rgba(255,255,255,0.45)', deep: '#4f3b00', shape: 'stripes' },
+    { name: 'orchid purple with diamonds', colour: '#7149F5', mark: 'rgba(255,255,255,0.36)', deep: '#281466', shape: 'diamonds' },
+    { name: 'lagoon teal with zigzags', colour: '#007C70', mark: 'rgba(255,255,255,0.38)', deep: '#003a36', shape: 'zigzags' },
+    { name: 'hibiscus pink with rings', colour: '#F0489A', mark: 'rgba(110,10,70,0.34)', deep: '#5e1440', shape: 'rings' },
+    { name: 'palm green with checks', colour: '#1FA65E', mark: 'rgba(255,255,255,0.34)', deep: '#0e4527', shape: 'grid' },
+    { name: 'sunset amber with bars', colour: '#AD6306', mark: 'rgba(255,255,255,0.32)', deep: '#4a2802', shape: 'bars' }
   ]
   var TILE = 32
 
@@ -297,6 +298,7 @@
   var SPRITE = 112
   var RUNNER_FIELDS = 5
   var GOAL = 'Tap to jump! Last one running wins.'
+  var FINISH_RULE = 'Still running at the finish? More hearts, then shells, wins.'
   var BOT_NAMES = ['Salty', 'Sandy', 'Shelly', 'Pebble', 'Breezy', 'Coral', 'Misty']
   var BOT_AVATARS = ['avatar-12', 'avatar-06', 'avatar-07', 'avatar-05', 'avatar-09', 'avatar-10', 'avatar-11', 'avatar-04']
   var NAMES_MS = 3200
@@ -987,15 +989,16 @@
   function wordsOf(text, high, width, height) {
     var canvas = newCanvas(width, height)
     var c = canvas.getContext('2d')
+    var maxW = width - 76
     c.font = '900 ' + high + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
     c.textAlign = 'center'
     c.textBaseline = 'middle'
     c.lineJoin = 'round'
     c.lineWidth = high < 50 ? 6 : 12
     c.strokeStyle = INK
-    c.strokeText(text, width / 2, height / 2)
+    c.strokeText(text, width / 2, height / 2, maxW)
     c.fillStyle = '#ffffff'
-    c.fillText(text, width / 2, height / 2)
+    c.fillText(text, width / 2, height / 2, maxW)
     return canvas
   }
 
@@ -1081,6 +1084,7 @@
     for (i = 0; i < view.runners.length; i++) who.push(view.runners[i].slot + nameOf(i) + (view.runners[i].bot ? 'B' : ''))
     if (!openCover('ready ' + who.join())) return
     cover.appendChild(ctx.el('div', 'reef-goal', GOAL))
+    cover.appendChild(ctx.el('div', 'reef-subgoal', FINISH_RULE))
     var picture = newCanvas(860, 286)
     picture.className = 'reef-demo'
     picture.setAttribute('role', 'img')

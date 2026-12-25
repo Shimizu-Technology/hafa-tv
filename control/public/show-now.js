@@ -361,7 +361,7 @@ export function showNow({
 function showErrorText(error) {
   if (error.status === undefined) return 'No answer from Hafa TV. Look at the TV before you try again.'
   if (error.message === 'slow-down') return error.status === 503 ? tvRefusedText('busy') : 'Wait a minute and try again.'
-  if (error.message === 'tv-unavailable') return 'The TV service isn’t answering.' + NOT_SENT
+  if (error.message === 'tv-unavailable') return 'The TV controls aren’t working right now.' + NOT_SENT
   if (error.status === 404) return 'This photo is no longer available.'
   return 'Couldn’t send it. Try again.'
 }

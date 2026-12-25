@@ -1547,6 +1547,7 @@
   margin-top: 10px;
   min-height: 30px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -1554,9 +1555,36 @@
   color: var(--ink-muted, #bdd0dc);
 }
 
+.game-quick .quick-waiting-who {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-waiting-img,
 .game-quick .quick-waiting img {
   width: 26px;
   height: 26px;
+  object-fit: contain;
+}
+
+.game-quick .quick-waiting-name {
+  display: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.16);
+  color: #eaf6ff;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.game-quick .quick-waiting-who.is-fallback .quick-waiting-img {
+  display: none;
+}
+
+.game-quick .quick-waiting-who.is-fallback .quick-waiting-name {
+  display: inline-block;
 }
 
 .game-quick .quick-reveal-badge {
