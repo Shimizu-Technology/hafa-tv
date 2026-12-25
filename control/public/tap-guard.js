@@ -5,11 +5,24 @@
 // It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
 // sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
 export const BUTTON_STILL_MS = 600
-export const QUICK_STILL_MS = 250 // For one button people know and hurry to, that does no harm: only a second tap is ignored.
+// For one button people know and hurry to, that does no harm: only a second tap is ignored. Play on the Games page is one
+// (`stillMs`, asked each time, because the same button may do something else later).
+export const QUICK_STILL_MS = 250
 const FADE_MS = 120
 const WAITING = '.55' // As pale as a button that's off.
 
-export function createButtonGuard({ main, onObserve } = {}) {
+//   showWaits   a button on the page that still waits looks it, as one in a sheet always does. For a page where nothing
+//               changes by itself every few seconds. On every page one that has just come up looks it.
+let screenComesUp = false
+
+// The frame shows a screen that somebody chose with a tap of their own. What a screen's guard is told meanwhile is about
+// that: its buttons were all there to see before, and nothing has moved under a finger.
+export function screenByTap(show) {
+  screenComesUp = true
+  try { show() } finally { screenComesUp = false }
+}
+
+export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   const records = new Map()
   let pressGen = 0
   let activePress = null
@@ -79,6 +92,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     const enabled = visible && isEnabled(el)
     const meaning = rec.getMeaning()
     const pos = visible ? readPos(el) : null
+    if (visible && !rec.visible) rec.cameUpAt = now
     // Since when it has stood here and meant this, whether it was on or off.
     if (!visible || !rec.visible || rec.meaning !== meaning || (!mine && posMoved(rec.pos, pos, rec))) rec.readSince = now
     if (!visible || !enabled) {
@@ -104,11 +118,10 @@ export function createButtonGuard({ main, onObserve } = {}) {
     showWait(el, rec, now)
   }
 
-  // In a sheet a button that still waits looks it. On the page, where the photo changes by itself, that would flicker.
-  // Nor does one that was just tapped: its second tap does nothing anyway.
+  // Not one that was just tapped: its second tap does nothing anyway. Nor one with an answer of its own to an early tap.
   function showWait(el, rec, now) {
     const waits = rec.visible && rec.enabled && now - rec.stableSince < rec.stillMs() && rec.stableSince !== rec.tappedAt
-    const since = waits && el.closest?.('dialog') ? rec.stableSince : null
+    const since = waits && !rec.onEarly && (showWaits || rec.cameUpAt === rec.stableSince || el.closest?.('dialog')) ? rec.stableSince : null
     if (since === rec.shownSince) return
     rec.shownSince = since
     rec.look?.cancel()
@@ -139,6 +152,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
   }
 
   function resetAll(now = performance.now()) {
+    if (screenComesUp) return ownScreen(now)
     pressGen += 1
     if (pointerHeld > 0) {
       activePress = { control: null, kind: 'pointer', allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
@@ -151,6 +165,16 @@ export function createButtonGuard({ main, onObserve } = {}) {
     for (const [el, rec] of records) {
       syncRecord(el, rec, now)
       rec.stableSince = rec.readSince = now
+      showWait(el, rec, now)
+    }
+  }
+
+  // These buttons came up through somebody's own tap, such as on a tab, so nothing has moved under their finger.
+  function ownScreen(now = performance.now()) {
+    syncAll(now)
+    for (const [el, rec] of records) {
+      if (!rec.visible || !rec.enabled) continue
+      rec.stableSince = rec.readSince = rec.onSince = -Infinity
       showWait(el, rec, now)
     }
   }
@@ -209,7 +233,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     if (el && records.has(el)) {
       const rec = records.get(el)
       const allowed = isReady(el, now)
-      if (!allowed) event.preventDefault?.()
+      if (!allowed && !rec.onEarly) event.preventDefault?.()
       activePress = {
         control: el,
         kind: 'key',
@@ -266,7 +290,8 @@ export function createButtonGuard({ main, onObserve } = {}) {
   }
 
   return {
-    register(el, { key, getMeaning, onActivate, pinned = false, withKeyboard = false, stillMs = () => BUTTON_STILL_MS }) {
+    // `onEarly` answers a tap that came too soon after a change, for a button that changes too often to look pale each time.
+    register(el, { key, getMeaning, onActivate, onEarly, pinned = false, withKeyboard = false, stillMs = () => BUTTON_STILL_MS }) {
       const now = performance.now()
       const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
       const rec = {
@@ -274,6 +299,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
         pinned,
         withKeyboard,
         stillMs,
+        onEarly,
         getMeaning: meaningFn,
         visible: false,
         enabled: false,
@@ -283,6 +309,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
         readSince: now,
         onSince: now,
         tappedAt: null,
+        cameUpAt: null, // Since when it's there to see.
         shownSince: null, // The start of the wait it looks pale for.
         look: null
       }
@@ -318,6 +345,8 @@ export function createButtonGuard({ main, onObserve } = {}) {
         }
         if (!allowed) {
           event?.preventDefault?.()
+          const again = clickNow - (currentRec?.tappedAt ?? -Infinity) < BUTTON_STILL_MS
+          if (currentRec?.visible && currentRec.enabled && !again) currentRec.onEarly?.(el, event)
           return
         }
         currentRec.stableSince = currentRec.tappedAt = clickNow
@@ -350,6 +379,7 @@ export function createButtonGuard({ main, onObserve } = {}) {
     syncAll,
     resetAll,
     own,
+    ownScreen,
     stop() {
       resizeObserver?.disconnect()
       resizeObserver = null

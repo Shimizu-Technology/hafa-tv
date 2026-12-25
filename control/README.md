@@ -310,7 +310,7 @@ group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
 currently on the TV, offers listed app buttons and **Back to Hafa TV**, and
 provides automatic-return pause and resume controls. Which of these a member gets
 depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
-that the TV service isn't answering while home screen messages and slideshow
+that the TV controls aren't working right now while home screen messages and slideshow
 speed keep working.
 
 When the TV service lists `remoteKeys` (see the main README), a device with

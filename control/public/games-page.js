@@ -124,7 +124,7 @@ export function gamesScreen({
   // What's on the page now. A tap acts on this, never on something newer that nobody has seen yet.
   let drawn = null
 
-  const guard = createButtonGuard({ main })
+  const guard = createButtonGuard({ main, showWaits: true })
 
   function guardedButton(text, key, onActivate, className, { getMeaning, pinned, stillMs } = {}) {
     const control = node('button', text, className)
@@ -1485,7 +1485,7 @@ export function gamesScreen({
     onHashChange() {
       if (flow.question && location.hash !== TV_CONFIRM_HASH) cancelStart({ fromHistory: true, clearMessage: true })
     },
-    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    onShow: () => guard.ownScreen(),
     // Like leaving the page always did: a start that waits for something isn't followed any further.
     onHide() {
       stopEntering()

@@ -153,13 +153,14 @@
     }
     if (!hasPoints) {
       let reason = (view && view.moment && typeof view.moment.text === 'string') ? view.moment.text : ''
-      const momentIsOther = Boolean(reason && winners.length > 0 && (!youId || !winners.some(w => w.id === youId)))
+      const own = (view && view.moment && view.moment.title) || ''
+      const momentIsOther = Boolean(!own && reason && winners.length > 0 && (!youId || !winners.some(w => w.id === youId)))
       if (momentIsOther) {
         const who = winners.map(w => w.name || avatarLabel(w.avatar))
         const prefix = who.length === 1 ? who[0] : (who.length === 2 ? who[0] + ' & ' + who[1] : who.slice(0, 2).join(', ') + ' +' + (who.length - 2))
         reason = prefix + ': ' + reason
       }
-      return { title: 'Results', reason, winners, youWon: false }
+      return { title: own || 'Results', reason, winners, youWon: false }
     }
     if (winners.length === 0) {
       for (const s of standings) {

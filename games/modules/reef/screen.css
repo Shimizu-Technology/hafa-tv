@@ -53,17 +53,27 @@
   color: #ffffff;
   font-weight: 900;
   text-align: center;
+  pointer-events: none;
   text-shadow: 0.35vh 0.35vh 0 #1a2332, -0.35vh 0.35vh 0 #1a2332, 0.35vh -0.35vh 0 #1a2332, -0.35vh -0.35vh 0 #1a2332,
     0.5vh 0 0 #1a2332, -0.5vh 0 0 #1a2332, 0 0.5vh 0 #1a2332, 0 -0.5vh 0 #1a2332;
 }
 
+/* Keep the countdown number in the open right sky so all 8 runner names on the left stay 100% readable. */
 .game-reef .reef-shout.is-count {
-  font-size: 30vh;
+  top: 11%;
+  right: 4%;
+  bottom: auto;
+  left: 56%;
+  font-size: 24vh;
+  line-height: 1;
   animation: reef-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 .game-reef .reef-shout.is-word {
-  font-size: 17vh;
+  top: 6%;
+  bottom: auto;
+  font-size: 14vh;
+  line-height: 1;
   animation: reef-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
@@ -112,17 +122,27 @@
 }
 
 .game-reef .reef-goal {
-  font-size: 3.8vw;
-  line-height: 1.15;
+  font-size: 3.6vw;
+  line-height: 1.12;
   font-weight: 900;
   text-align: center;
   white-space: nowrap;
 }
 
+.game-reef .reef-subgoal {
+  margin-top: 0.4vh;
+  font-size: 1.75vw;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #ffe382;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .game-reef .reef-demo {
-  width: 108vh;
-  height: 36vh;
-  margin: 0.8vh 0;
+  width: 102vh;
+  height: 34vh;
+  margin: 0.4vh 0;
 }
 
 .game-reef .reef-lineup,

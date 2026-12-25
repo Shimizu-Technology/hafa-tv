@@ -2,7 +2,7 @@
 //
 // ready -> race, a live round -> places, the points -> race again or over.
 
-import { RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
+import { RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, keepAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { allDone, littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 11_000 // At most: the race starts as soon as everyone has tapped "I'm ready".
@@ -12,10 +12,10 @@ const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the
 
 export const actions = { ready: { from: 'any', fields: {} } }
 
-export const start = ({ seats, options, now }) => ({
+export const start = ({ seats, options, kept, now }) => ({
   state: withPlayers({
     step: 'ready', race: 0, raced: 0, races: RACES[options.races], water: options.water, slots: {}, totals: {}, wins: {}, ready: [],
-    before: null, rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0), canoes: [], lanes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
+    before: null, rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0, seats, kept), canoes: [], lanes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
   }, seats),
 })
 
@@ -75,10 +75,11 @@ function places(state, { places: order, close }, now) {
   const wins = { ...state.wins }
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
   state.canoes.forEach(({ id }, i) => { if (id !== null && order[i] === 1) wins[id] = (wins[id] ?? 0) + 1 })
+  const against = nextAgainst(state.against, state.canoes.map(({ id, little }, i) => ({ id, little, score: -order[i] })))
   return {
-    state: { ...after, raced: state.raced + 1, totals, wins, before: isLast(state) ? state.totals : null,
-      against: nextAgainst(state.against, state.canoes.map(({ id, little }, i) => ({ id, little, score: -order[i] }))) },
+    state: { ...after, raced: state.raced + 1, totals, wins, before: isLast(state) ? state.totals : null, against },
     points,
+    keep: keepAgainst(against),
     window: true,
   }
 }
@@ -159,6 +160,7 @@ export const tv = state => ({
   close: state.close,
   points: state.step === 'places' ? pointsOf(state) : {},
   against: state.step === 'places' ? roundsAgainst(state.against) : null,
+  solo: state.against.alone || null, // Whose races those are.
   pill: pill(state),
 })
 
