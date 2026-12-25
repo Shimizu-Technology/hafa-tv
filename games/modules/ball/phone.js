@@ -76,12 +76,12 @@ function wordsNow() {
   const name = TEAMS[team].name
   if (step === 'ready') return [`You're ${name}!`, 'Push the ball into their goal']
   if (step === 'wait') return ['Waiting for the others', '']
-  if (step === 'half') return [mine > theirs ? 'You lead!' : mine < theirs ? 'Catch up!' : 'All level!', `${mine} to ${theirs}`]
-  if (step === 'end') return [mine > theirs ? 'You won!' : mine < theirs ? 'Good game!' : 'All level!', points === null ? `${mine} to ${theirs}` : `+${points} points`]
+  if (step === 'half') return [mine > theirs ? 'You lead!' : mine < theirs ? 'Catch up!' : 'All level!', `${mine}\u00a0to\u00a0${theirs}`]
+  if (step === 'end') return [mine > theirs ? 'You won!' : mine < theirs ? 'Good game!' : 'All level!', points === null ? `${mine}\u00a0to\u00a0${theirs}` : `+${points} points`]
   if (moved) return [`Now you're ${name}!`, 'To make the teams even']
   if (view.extra) return ['Next goal wins!', '']
-  if (small === team) return [`${name} ${mine} to ${theirs}`, 'You\'re one fewer, so your goal is smaller']
-  return [`${name} ${mine} to ${theirs}`, goals > 0 ? `${goals} by you!` : '']
+  if (small === team) return [`${name} ${mine}\u00a0to\u00a0${theirs}`, 'You\'re one fewer, so your goal is smaller']
+  return [`${name} ${mine}\u00a0to\u00a0${theirs}`, goals > 0 ? `${goals} by you!` : '']
 }
 
 export default {

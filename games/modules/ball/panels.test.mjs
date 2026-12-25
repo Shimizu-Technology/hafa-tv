@@ -189,7 +189,7 @@ test('the phone: the team, which way, the words for each state, and the button t
   Object.assign(globalThis, { window, document, performance })
   t.after(() => Object.assign(globalThis, before))
   const { default: panel } = await import('./phone.js')
-  const says = text => page.root.textContent.includes(text)
+  const says = text => page.root.textContent.replaceAll('\u00a0', ' ').includes(text) // The score stays on one line.
   const table = await startTable({ folder, players: 3 })
   const small = table.state().small
   const me = table.players().find(id => table.state().teams[id] === small)
