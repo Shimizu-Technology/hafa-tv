@@ -67,5 +67,19 @@ test('on real pages: the explaining, a thumb and the button, the score, the end,
   await phone.until(`document.querySelector('.game-ball.is-half')`, 'half time on the phone')
   while (room().status === 'playing') skip()
   await tv.until(`document.body.innerText.includes('Results')`)
+
+  // The heading on this phone after a game: the team when it won or nobody did, and the quiet word when the others won.
+  for (const result of ['won', 'lost', 'level']) {
+    await phone.until(`document.body.innerText.includes('Play again')`)
+    go({ type: 'start-game', tokenHash, game: 'ball', stage: room().stageNumber })
+    while (state().step !== 'play') skip()
+    const mine = state().teams[id]
+    const [first, name] = [result === 'level' ? -1 : result === 'won' ? mine : 1 - mine, ['Coral', 'Lagoon'][mine]]
+    while (state()?.step !== 'end') state().step === 'play' ? end(state().score[0] + state().score[1] ? -1 : first) : skip()
+    skip()
+    const says = { won: `${name} team wins!`, lost: 'Results', level: 'Level, 0 to 0!' }[result]
+    await phone.until(`document.querySelector('h1.screen-title')?.textContent === ${JSON.stringify(says)}`, `the phone to say "${says}"`)
+    if (process.env.BALL_PICTURES) writeFileSync(`${process.env.BALL_PICTURES}/phone-${result}.png`, Buffer.from((await phone.send('Page.captureScreenshot')).data, 'base64'))
+  }
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })
