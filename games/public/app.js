@@ -16,6 +16,7 @@
   const HERE_INTERVAL_MS = 3000
   const SILENCE_TIMEOUT_MS = 9000
   const REQUEST_TIMEOUT_MS = 5000
+  const FRESH_WAIT_MS = 10_000 // how long a tap waits for the line to come back
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const ACT_TRIES = 3
   const DOUBLE_TAP_GUARD_MS = 450
@@ -1335,7 +1336,18 @@
     }, HERE_INTERVAL_MS)
   }
 
+  // Whether what's on the page is the server's word over the line that's open now.
+  let fresh = false
+  let onFresh = []
+  function untilFresh() {
+    return new Promise(done => {
+      onFresh.push(done)
+      setTimeout(done, FRESH_WAIT_MS)
+    })
+  }
+
   function closeStream() {
+    fresh = false
     state.connectionId = null
     if (silenceTimer) {
       clearTimeout(silenceTimer)
@@ -1489,8 +1501,10 @@
       heard()
       try {
         const nextView = JSON.parse(ev.data)
+        fresh = true
         applyView(nextView)
       } catch {}
+      for (const done of onFresh.splice(0)) done()
     })
 
     // What a live round has for this phone alone. Only to show: the server never hears of it again.
@@ -2348,9 +2362,18 @@
   }
 
   // Choosing, settings and Start go to the server one after the other, so they count in the order of the taps.
+  // A phone that has just come back still shows how things were. A tap then waits for the server's word, and is
+  // forgotten if this phone doesn't choose any more or something else is on by now.
   let lastSetup = Promise.resolve()
   function sendSetup(payload) {
-    lastSetup = lastSetup.then(() => sendDo(payload))
+    lastSetup = lastSetup.then(async () => {
+      if (!fresh) {
+        await untilFresh()
+        const { view } = state
+        if (fresh && !(view && view.you && view.you.isHost && view.stageNumber === payload.stage)) return { ok: true, forgotten: true }
+      }
+      return sendDo(payload)
+    })
     return lastSetup
   }
 
@@ -2390,8 +2413,9 @@
     lastStartAt = nowMono()
     setFeedback('')
     const res = await sendSetup({ type: 'start-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
-    if (res.ok) return // Still "Starting…" until the next screen comes.
+    if (res.ok && !res.forgotten) return // Still "Starting…" until the next screen comes.
     if (state.pendingStartStage === stage) state.pendingStartStage = null
+    if (res.forgotten) return render()
     const text = errorCode(res) === 'too-few-players' ? 'Needs more players.' : 'Could not start right now. Try again.'
     setFeedback(refusedText(res, text), true)
   }

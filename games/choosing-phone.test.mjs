@@ -324,6 +324,31 @@ test('the how-to waits for a phone that is locked, and goes on by itself', { tim
   await crown.until(onScreen('panel'))
 })
 
+test('a phone that comes back shows how things were, and a tap waits for how they are', { timeout: 90_000 }, async t => {
+  for (const begunMeanwhile of [false, true]) {
+    const table = await openTable(t)
+    if (!table) return
+    const { server, room, crown, tap, sent, choose } = table
+    await choose('match')
+    // Its line to the TV is gone while it still shows the button, as after a while in a pocket.
+    await crown.block(['*/api/stream'])
+    await crown.run(`document.dispatchEvent(new Event('visibilitychange'))`)
+    await tap(crown, START)
+    await crown.run('new Promise(done => setTimeout(done, 400))')
+    assert.deepEqual([await sent(crown, 'start-game'), room().status], [[], 'lobby'])
+    assert.equal(await crown.run(says('Could not start')), false)
+    if (begunMeanwhile) {
+      const { hostId, players, stageNumber } = room()
+      const begun = server.botDispatch({ tokenHash: players.find(({ id }) => id === hostId).tokenHash }, { type: 'start-game', game: 'match', stage: stageNumber })
+      assert.equal(begun.ok, true)
+    }
+    await crown.block([])
+    await crown.until(onScreen('how-to'))
+    assert.equal((await sent(crown, 'start-game')).length, begunMeanwhile ? 0 : 1)
+    assert.equal(await crown.run(says('Could not start')), false)
+  }
+})
+
 test('Start stays in view with twelve games on every size, nothing sticks out, and large text is large everywhere', { timeout: 90_000 }, async t => {
   const table = await openTable(t, { bots: 6, width: 320, height: 568 })
   if (!table) return

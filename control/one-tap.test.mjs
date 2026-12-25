@@ -167,8 +167,10 @@ test('two family phones at once, a guest by the code on a phone, a pass used twi
   const other = seat().hostId
   assert.notEqual(other, first)
   await host.hide(false)
-  await host.until(says('Play Picture Match-Up'))
+  // What the page shows is from before it was locked, so ask the room itself.
+  for (const end = Date.now() + 20_000; seat().hostId !== first && Date.now() < end;) await pause(50)
   assert.equal(seat().hostId, first)
+  await host.until(says('Play Picture Match-Up'))
   assert.equal(seat().players.length, 4)
 })
 
