@@ -252,7 +252,7 @@ test('the phone: its eel, the words for each state, and the button', async t => 
   const outcome = { eels: [{ longest: 40, points: 52, caught: 2 }, { longest: 20, points: 20, caught: 0 }] }
   table.room.dispatch({ type: 'world', stage: table.room.getState().stageNumber, outcome }, table.room.getState().lastNow)
   show()
-  assert.ok(says('You ate the most!') && says('+52 points') && says('You caught 2 eels.'))
+  assert.ok(says('You ate the most!') && says('+52 points') && says('+12 from others, 2 caught'))
   assert.equal(page.pad, pad, 'the pad stays, so a thumb can too')
   panel.unmount()
 })

@@ -4,6 +4,8 @@
 // ready -> play, a live round -> count, how long everybody got -> play again or over.
 // wait: nobody there for a round, because the phones are locked. The room ends the game after a while.
 // The room allows a live round 150 s, so three minutes are two rounds of a minute and a half.
+//
+// For later: with 300 ms of delay a phone hardly ever wins. That matters for guests far away.
 
 import { computerThumb, newMind } from './computer.mjs'
 import { LAGOON, STEPS, bodyOf, headOf, rimAt, roomFor, swim } from './lagoon.mjs'
@@ -185,6 +187,9 @@ const CROWD_GLOW_STEPS = 4 * STEPS
 const CROWD_LONG = 0.75 // and are drawn shorter, so that there's water left to swim in.
 const LITTLE_MORE_STEPS = 2 * STEPS // A little player glows so much longer.
 
+const APART = 8 // So far from a body, and from a head a little more, a head isn't in it any more.
+const HEADS_APART = 14
+
 const REACH = 14 // Food this far from the head is eaten. With less, an eel could go round and round a piece for ever.
 const LITTLE_REACH = 24
 const SOFT_HEAD = 0.45 // Two eels may brush. A head has to be this far in before it counts,
@@ -193,8 +198,9 @@ const SOFT_HEADS = 0.65 // and two heads this close.
 const FOOD = 44 // Plankton in the lagoon, and for each eel so many more.
 const FOOD_EACH = 8
 const REGROW_STEPS = 4 // One new piece in so many steps, or in every step of the last part.
-const SLOW_REGROW_STEPS = 11 // Or for two eels: they have it all to themselves.
-const TREAT_STEPS = 12 * STEPS // And for two something falls into the middle so often, and draws them together:
+const FEW = 2 // So many eels have it all to themselves:
+const SLOW_REGROW_STEPS = 11 // food grows slower for them,
+const TREAT_STEPS = 12 * STEPS // and something falls into the middle so often, and draws them together:
 const TREAT = 8 // so many pieces.
 const RUSH = 1.7
 const PER_STEP = 5 // A long eel turns into food over a few steps, and never too much of it for one frame.
@@ -234,6 +240,7 @@ export function world(state, { random }) {
     food: new Map(), // id -> { id, x, y, value, owner, at, falls }. owner: an eel, or -1 for plankton
     named: 0,
     pieces: [], // What burst, on its way to being food.
+    through: new Set(), // 'a b' for each two that are in each other since one of them glowed: see `apart`
     lost: [], // [step, id, who ate it]
     events: [], // [step, event, eel, and for a burst whose body it was, or -1]
   }
@@ -331,14 +338,15 @@ export function step(world, inputs, random) {
     if (eel.on) glide(world, eel, i, want, push, playing && thumb.button)
     else if (playing) comeBack(world, eel, i, random)
   })
+  const few = swimming(world).length <= FEW // Now, and not by the lagoon: that stays as big as it was for three.
   if (playing) {
     world.left -= 1
     eat(world)
     touch(world, random)
     crown(world)
-    if ((world.left <= RUSH_STEPS || world.step % (world.room < 0.7 ? SLOW_REGROW_STEPS : REGROW_STEPS) === 0) && plankton(world) < foodFor(world)) grow(world, random)
+    if ((world.left <= RUSH_STEPS || world.step % (few ? SLOW_REGROW_STEPS : REGROW_STEPS) === 0) && plankton(world) < foodFor(world)) grow(world, random)
   }
-  if (playing && world.room < 0.7 && world.left > RUSH_STEPS && (world.step - WAIT_STEPS) % TREAT_STEPS === 0) treat(world, random)
+  if (playing && few && world.left > RUSH_STEPS && (world.step - WAIT_STEPS) % TREAT_STEPS === 0) treat(world, random)
   for (const piece of world.pieces.splice(0, PER_STEP)) put(world, ...piece)
   const old = world.step - REMEMBER_STEPS
   while (world.events.length > 0 && world.events[0][0] <= old) world.events.shift()
@@ -373,7 +381,7 @@ function leave(world, eel, i, random) {
 }
 
 function glide(world, eel, i, want, push, button) {
-  if (eel.glow > 1 || !onSomebody(world, eel, i)) eel.glow = Math.max(0, eel.glow - 1) // It never goes out on top of an eel.
+  eel.glow = Math.max(0, eel.glow - 1)
   if (button && eel.size > LEAST_SIZE) {
     if (!eel.dash) world.events.push([world.step, EVENTS.dash, i])
     eel.dash = true
@@ -457,16 +465,32 @@ function into(eel, other, more = 0) {
   return other.trail.some(([x, y, at]) => at < neck && Math.abs(x - eel.x) < close && Math.hypot(x - eel.x, y - eel.y) < close)
 }
 
-const onSomebody = ({ eels }, eel, i) => eels.some((other, n) => n !== i && other.on && (heads(eel, other, 14) || into(eel, other, 8)))
+// A glow goes out on time, but nobody bursts because of that: two that are in each other when it does, whichever
+// one's head it is, do nothing to each other until they're apart. For everybody else the glow is over, so nobody
+// stays safe by following a tail.
+function apart({ eels, through }) {
+  eels.forEach((a, i) => {
+    for (let n = i + 1; n < eels.length; n++) {
+      const b = eels[n]
+      const pair = `${i} ${n}`
+      if (!a.on || !b.on || (a.glow === 0 && b.glow === 0 && !through.has(pair))) through.delete(pair)
+      else if (heads(a, b, HEADS_APART) || into(a, b, APART) || into(b, a, APART)) through.add(pair)
+      else through.delete(pair)
+    }
+  })
+}
+
+const safe = ({ through }, i, n) => through.has(i < n ? `${i} ${n}` : `${n} ${i}`)
 
 // All heads at once, so nobody's place in the list is worth anything.
 function touch(world, random) {
   const { eels } = world
+  apart(world)
   const out = new Map() // who bursts -> on whose body, or -1
   eels.forEach((eel, i) => {
     if (!eel.on || eel.glow > 0) return
     eels.forEach((other, n) => {
-      if (n === i || !other.on || other.glow > 0 || out.has(i)) return
+      if (n === i || !other.on || other.glow > 0 || out.has(i) || safe(world, i, n)) return
       if (heads(eel, other)) {
         if (eel.size <= other.size) out.set(i, eel.size < other.size ? n : -1)
       } else if (into(eel, other)) out.set(i, n)
