@@ -149,10 +149,30 @@ struct FavoriteAppsTests {
             #expect(context.recorded.subtracting([.starz]) == [.youtube, .disneyPlus, .netflix, .hulu, .peacock])
             #expect(context.recorded.contains(.starz) == (status == .recorded))
         }
-        // Two apps in one slot can't be told apart, also across the two files.
+        // Between the files `Apps.json` wins: a later app in Peacock's slot is off and Peacock stays on.
         let shared = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: old,
                                                              more: later(id: "synthetic-5")))
-        #expect(shared.recorded == [.youtube, .disneyPlus, .netflix, .hulu])
+        #expect(shared.recorded == [.youtube, .disneyPlus, .netflix, .hulu, .peacock])
+        // Two apps in the same file that share a slot can't be told apart, so both are off.
+        let slot = try VizioAppIdentifier(appID: "synthetic-8", namespace: 2)
+        let twins = try FavoriteAppsSource.encode(tv: tvA.appsBinding, firmware: "synthetic-fw",
+                                                  apps: [.paramountPlus: slot, .starz: slot])
+        let both = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: old, more: twins))
+        #expect(both.recorded == [.youtube, .disneyPlus, .netflix, .hulu, .peacock])
+    }
+
+    /// The window names the later file's trouble also when the first file is fine.
+    @Test func theWindowNamesTheRightFile() throws {
+        let bad = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw",
+                                                          data: Data(Self.before.utf8), more: Data("not json".utf8)))
+        #expect(bad.summary(saved: []).status == "recorded")
+        #expect(bad.summary(saved: []).moreStatus == "invalid")
+        for status in ["empty", "recorded"] { #expect(FavoriteAppsRecorder.moreStatusText(status) == nil) }
+        for status in ["otherTV", "otherFirmware", "invalid"] {
+            #expect(try #require(FavoriteAppsRecorder.moreStatusText(status)).hasPrefix("Paramount+ and Starz: "))
+        }
+        #expect(try #require(FavoriteAppsRecorder.moreStatusText("invalid")).contains("MoreApps.json"))
+        #expect(!FavoriteAppsRecorder.statusText("invalid").contains("MoreApps.json"))
     }
 
     @Test func emptyOrMissingFileStillAllowsRecordingReads() throws {

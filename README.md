@@ -553,6 +553,8 @@ both files in place. For the settings it depends on how you go back:
 
 **If `MoreApps.json` is damaged** or from another TV or firmware, only Paramount+ and Starz go grey. The log
 says so. Move the file aside and record them again.
+If one of its apps has the same slot as Vizio Home or an app in `Apps.json`, only the app in `MoreApps.json` is off.
+Record it again while the right app is open.
 
 An open app is left alone however long nobody presses a key, for example while Spotify plays
 music. Hafa TV comes back when the TV shows its own Home. It doesn't matter whether that app is

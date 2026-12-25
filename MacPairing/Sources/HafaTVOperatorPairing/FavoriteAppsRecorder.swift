@@ -20,6 +20,11 @@ struct FavoriteAppsRecorder: View {
                     Text(Self.statusText(summary.status))
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let trouble = Self.moreStatusText(summary.moreStatus) {
+                        Text(trouble)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(Self.apps, id: \.self) { app in
                         HStack {
                             Image(systemName: summary.active.contains(app) ? "checkmark.circle.fill"
@@ -69,6 +74,17 @@ struct FavoriteAppsRecorder: View {
         case "otherFirmware": "This TV's software changed since the apps were recorded. Record each app again."
         case "invalid": "The saved apps file couldn't be used. If recording fails, other accounts can reach Apps.json in Application Support › Hafa TV, or it can't be read: fix its access or move it aside, then record each app again."
         default: "No apps recorded for this TV yet. Unrecorded apps stay greyed out on the TV."
+        }
+    }
+
+    /// Trouble with the later apps' own file. Nil when there is none.
+    nonisolated static func moreStatusText(_ status: String) -> String? {
+        let apps = FavoriteAppsSource.moreNames
+        return switch status {
+        case "otherTV": "\(apps): saved for a different TV or certificate. Record each for this TV."
+        case "otherFirmware": "\(apps): this TV's software changed since they were recorded. Record each again."
+        case "invalid": "\(apps): their saved file couldn't be used. If recording fails, other accounts can reach MoreApps.json in Application Support › Hafa TV, or it can't be read: fix its access or move it aside, then record each again."
+        default: nil
         }
     }
 

@@ -2,7 +2,7 @@ import Foundation
 import HafaTVPairing
 
 /// What the private apps file holds for the TV the operator verified.
-package enum FavoriteAppsStatus: Equatable, Sendable {
+package enum FavoriteAppsStatus: String, Equatable, Sendable {
     /// No file yet, or nothing recorded for this TV.
     case empty
     /// Recorded apps for this TV and firmware. Others stay off.
@@ -43,7 +43,10 @@ public struct FavoriteAppsSummary: Equatable, Sendable {
     public let saved: [String]
     /// False when the TV reported no usable firmware. No app can be recorded or opened.
     public let available: Bool
+    /// The first apps' file, or "recorded" when only the later apps are recorded.
     public let status: String
+    /// The later apps' file.
+    public var moreStatus = "empty"
 }
 
 /// The verified TV's registry: recorded apps only, bound to its identity and firmware.
@@ -59,6 +62,27 @@ package struct FavoriteAppsContext: Sendable, PrivateValue {
         self.moreStatus = moreStatus
     }
     package var recorded: Set<NativeApp> { Set(NativeApp.allCases.filter { registry.mapping(for: $0) != nil }) }
+
+    /// Names only, for the operator window. Trouble with either file shows.
+    func summary(saved: Set<NativeApp>) -> FavoriteAppsSummary {
+        let order = NativeApp.allCases
+        let onlyLater = status == .empty && moreStatus == .recorded
+        return FavoriteAppsSummary(active: order.filter(recorded.contains).map(\.rawValue),
+                                   saved: order.filter(saved.contains).map(\.rawValue), available: true,
+                                   status: (onlyLater ? .recorded : status).rawValue, moreStatus: moreStatus.rawValue)
+    }
+
+    /// Without the later apps that claim `slot`, and which apps those were. An app from the first
+    /// file stays, so its clash is still refused by whoever needs the slot.
+    package func freeing(_ slot: VizioAppIdentifier.Slot) throws -> (context: FavoriteAppsContext, off: [NativeApp]) {
+        let off = NativeApp.allCases.filter {
+            FavoriteAppsSource.moreApps.contains($0) && registry.mapping(for: $0)?.launch.slot == slot
+        }
+        guard !off.isEmpty else { return (self, []) }
+        let rest = try VerifiedNativeAppRegistry(target: registry.target, firmware: registry.firmware, runtime: registry.runtime,
+                                                 mappings: registry.mappings.filter { !off.contains($0.key) })
+        return (FavoriteAppsContext(registry: rest, status: status, moreStatus: moreStatus), off)
+    }
 }
 
 /// The private file of apps recorded on this Mac from the TV's own readback.
@@ -67,7 +91,8 @@ package struct FavoriteAppsContext: Sendable, PrivateValue {
 /// `{"v":1,"tv":"<64 hex>","firmware":"<id>","apps":{"YouTube":{"appId":"…","namespace":5}, …}}`
 /// An app may also carry `"message"`, the fixed address the TV reported for it. Nothing here is
 /// typed by a person, read from a page or received from the child. Launch and readback use the
-/// recorded identifier. An app whose slot collides with the launcher runtime or another app stays off.
+/// recorded identifier. An app whose slot collides with the launcher runtime or another app in its
+/// file stays off. Between the files `Apps.json` wins, so a later app never turns off a first one.
 ///
 /// A program from before Paramount+ and Starz refuses a whole `Apps.json` that names an app it
 /// doesn't know, and then doesn't start its service. So `Apps.json` holds only the apps that program
@@ -78,6 +103,8 @@ package struct FavoriteAppsSource: Sendable {
     /// that doesn't know it can come back. Otherwise it needs a file of its own.
     package static let moreApps: Set<NativeApp> = [.paramountPlus, .starz]
     static let firstApps = Set(NativeApp.allCases).subtracting(moreApps)
+    /// "Paramount+ and Starz", for messages about `MoreApps.json`.
+    package static let moreNames = NativeApp.allCases.filter(moreApps.contains).map(\.rawValue).joined(separator: " and ")
     package let launcher: FixedLauncher
     package let file: URL
     package var moreFile: URL { file.deletingLastPathComponent().appendingPathComponent("MoreApps.json") }
@@ -128,12 +155,17 @@ package struct FavoriteAppsSource: Sendable {
         guard let runtime = try? runtime() else { return nil }
         let (status, first) = contents(of: data, holding: firstApps, target: target, firmware: firmware)
         let (moreStatus, later) = contents(of: more, holding: moreApps, target: target, firmware: firmware)
-        var apps = first.merging(later) { mine, _ in mine }
-        // Apps that share a slot are ambiguous: every claimant stays off. Then add the rest one
-        // at a time, so an entry the registry refuses (for example the runtime's slot) turns only itself off.
-        var claims: [VizioAppIdentifier.Slot: Int] = [:]
-        for identifier in apps.values { claims[identifier.slot, default: 0] += 1 }
-        apps = apps.filter { claims[$0.value.slot] == 1 }
+        // Apps in one file that share a slot are ambiguous: every claimant stays off. Between the files
+        // `Apps.json` wins: a later app that claims a slot from it is off, and the first app stays on.
+        // Then add the rest one at a time, so an entry the registry refuses (for example the runtime's
+        // slot) turns only itself off.
+        func distinct(_ apps: [NativeApp: VizioAppIdentifier]) -> [NativeApp: VizioAppIdentifier] {
+            var claims: [VizioAppIdentifier.Slot: Int] = [:]
+            for identifier in apps.values { claims[identifier.slot, default: 0] += 1 }
+            return apps.filter { claims[$0.value.slot] == 1 }
+        }
+        let taken = Set(first.values.map(\.slot))
+        let apps = distinct(first).merging(distinct(later).filter { !taken.contains($0.value.slot) }) { mine, _ in mine }
         var mappings: [NativeApp: VerifiedNativeAppMapping] = [:]
         var registry = try? VerifiedNativeAppRegistry(target: target, firmware: firmware, runtime: runtime, mappings: [:])
         for app in NativeApp.allCases {
