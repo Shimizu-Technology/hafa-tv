@@ -241,19 +241,16 @@ export function finished(state, { seats, early }) {
     if (mine !== theirs) return endAgainst(alone, mine, theirs)
     return { ...endAgainst(alone, 0, 1), moment: { text: `Level with the computer, ${mine} each!`, ids: [alone] } }
   }
-  if (a === b) return { moment: { text: `Level at ${a}! Nobody could win it.`, ids: here } }
+  if (a === b) return { moment: { title: `Level, ${a} to ${b}!`, text: 'Nobody could win it.', ids: here } }
   const won = a > b ? 0 : 1
   const winners = here.filter(id => state.teams[id] === won)
   const goalsFor = id => state.goals[id]?.[won] ?? 0
-  const top = [...winners].sort((x, y) => goalsFor(y) - goalsFor(x))[0]
-  const text = early ? `${TEAMS[won]} led ${most} to ${least}.` : `${TEAMS[won]} won ${most} to ${least}!`
-  if (winners.length === 0) return { moment: { text, ids: [] } }
-  const saver = winners.find(id => state.lines[id]?.[won] > 0)
-  if (!early && winners.length > 1 && most > 2 && goalsFor(top) >= most * 0.7) {
-    return { moment: { text: `Scored ${goalsFor(top)} of ${TEAMS[won]}'s ${most} goals!`, ids: [top] } }
-  }
-  if (!early && most - least === 1 && saver) return { moment: { text: `${text} Saved on the line!`, ids: winners } }
-  return { moment: { text, ids: winners } }
+  const best = Math.max(0, ...winners.map(goalsFor))
+  const title = `${TEAMS[won]} team ${early ? 'led!' : 'wins!'}`
+  const why = early ? ''
+    : winners.length > 1 && most > 2 && best >= most * 0.7 ? `, and one crab made ${best} of them!`
+      : most - least === 1 && winners.some(id => state.lines[id]?.[won] > 0) ? ', and saved on the line!' : ''
+  return { moment: { title, text: `${most} to ${least}${why}`, ids: winners } }
 }
 
 const ORDINAL = ['First', 'Second']

@@ -428,7 +428,7 @@ test('points: ten for the team, five for the last touch, three for a save, and t
   assert.deepEqual(t.scores(), { [a]: 35, [mate]: 30, [b]: 11, [rival]: 5 })
   t.waitForDeadline()
   assert.equal(t.view().stage, 'results')
-  assert.equal(t.view().moment.text, 'Coral won 1 to 0!')
+  assert.deepEqual([t.view().moment.title, t.view().moment.text], ['Coral team wins!', '1 to 0'])
   assert.deepEqual([...t.view().moment.ids].sort(), [a, mate].sort())
 })
 
@@ -443,7 +443,7 @@ test('level after the last part: the next goal wins, and without one nobody does
     endRound(t, goal, { left: goal === 1 ? 500 : 0 })
     assert.equal(t.tv().step, 'end')
     t.waitForDeadline()
-    assert.equal(t.view().moment.text, goal === 1 ? 'Lagoon won 1 to 0!' : 'Level at 0! Nobody could win it.')
+    assert.equal(t.view().moment.title, goal === 1 ? 'Lagoon team wins!' : 'Level, 0 to 0!')
   }
 })
 
@@ -487,13 +487,13 @@ test('alone: the end says how it went against the computer, and it gets as good 
 test('moments: most of the goals, and saved on the line', async () => {
   const state = (more = {}) => ({ step: 'over', alone: false, score: [4, 1], teams: { a: 0, b: 0, c: 1, d: 1 }, goals: { a: [3, 0], b: [1, 0] }, saves: {}, lines: {}, ...more })
   const seats = ['a', 'b', 'c', 'd'].map(id => ({ id }))
-  assert.deepEqual(finished(state(), { seats }).moment, { text: "Scored 3 of Coral's 4 goals!", ids: ['a'] })
+  assert.deepEqual(finished(state(), { seats }).moment, { title: 'Coral team wins!', text: '4 to 1, and one crab made 3 of them!', ids: ['a', 'b'] })
   assert.deepEqual(finished(state({ score: [1, 2], goals: { c: [0, 1], d: [0, 1] }, lines: { d: [0, 1] } }), { seats }).moment,
-    { text: 'Lagoon won 2 to 1! Saved on the line!', ids: ['c', 'd'] })
+    { title: 'Lagoon team wins!', text: '2 to 1, and saved on the line!', ids: ['c', 'd'] })
   // Whoever changed over left their goals with the team they made them for.
   const both = finished(state({ goals: { a: [1, 3], b: [3, 0] } }), { seats }).moment
-  assert.deepEqual(both, { text: "Scored 3 of Coral's 4 goals!", ids: ['b'] })
-  assert.equal(finished(state(), { seats, early: true }).moment.text, 'Coral led 4 to 1.')
+  assert.equal(both.text, '4 to 1, and one crab made 3 of them!')
+  assert.equal(finished(state(), { seats, early: true }).moment.title, 'Coral team led!')
   assert.equal(finished(state({ score: [0, 0] }), { seats, early: true }), null)
   for (const score of [[11, 10], [99, 98]]) for (const lines of [{}, { a: [1, 0] }]) {
     assert.ok(finished(state({ score, lines, goals: { a: [score[0], 0] } }), { seats }).moment.text.length <= 40)
