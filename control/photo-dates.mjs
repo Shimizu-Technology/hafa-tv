@@ -30,6 +30,9 @@ export function photoDates(db, now) {
       taken TEXT, -- NULL: a person said it has no date, and nothing later brings one back.
       how TEXT NOT NULL CHECK (how IN ('camera', 'saved', 'person')),
       changed_by TEXT REFERENCES devices(id), changed_at INTEGER NOT NULL,
+      -- What a person's change replaced, for one Undo. Without a before_how there was nothing.
+      undo INTEGER NOT NULL DEFAULT 0 CHECK (undo IN (0, 1)),
+      before_taken TEXT, before_how TEXT CHECK (before_how IN ('camera', 'saved', 'person')),
       CHECK (taken IS NOT NULL OR how = 'person')
     ) STRICT
   `)
@@ -37,8 +40,13 @@ export function photoDates(db, now) {
     SELECT photo_dates.photo, taken, how, file FROM photo_dates
     LEFT JOIN photo_turns ON photo_turns.photo = photo_dates.photo WHERE taken IS NOT NULL
   `)
-  const add = db.prepare('INSERT OR IGNORE INTO photo_dates VALUES (?, ?, ?, NULL, ?)')
-  const put = db.prepare('INSERT OR REPLACE INTO photo_dates VALUES (?, ?, ?, ?, ?)')
+  const add = db.prepare('INSERT OR IGNORE INTO photo_dates (photo, taken, how, changed_at) VALUES (?, ?, ?, ?)')
+  const row = db.prepare('SELECT * FROM photo_dates WHERE photo = ?')
+  const put = db.prepare(`
+    INSERT OR REPLACE INTO photo_dates (photo, taken, how, changed_by, changed_at, undo, before_taken, before_how)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  const drop = db.prepare('DELETE FROM photo_dates WHERE photo = ?')
   const owner = db.prepare('SELECT photo FROM digests WHERE hash = ? AND photo IS NOT NULL')
 
   // Everything the list, the TV and the settings ask for, read again after a change.
@@ -71,7 +79,17 @@ export function photoDates(db, now) {
       const known = taken === null ? null : knownDate(taken, 'person', now())
       if (known === null && taken !== null) throw new ControlError(400, 'invalid-taken')
       read = null
-      put.run(id, known, 'person', actor, now())
+      const before = row.get(id)
+      put.run(id, known, 'person', actor, now(), 1, before?.taken ?? null, before?.how ?? null)
+    },
+    // Puts back exactly what a person's last change replaced, once. False when there's nothing to put back.
+    undo(id, actor) {
+      const last = row.get(id)
+      if (!last?.undo) return false
+      read = null
+      if (last.before_how) put.run(id, last.before_taken, last.before_how, actor, now(), 0, null, null)
+      else drop.run(id)
+      return true
     },
     fill(entries) {
       const result = { set: 0, already: 0, unknown: 0, invalid: 0 }

@@ -189,9 +189,42 @@ test('dates from a file go only to photos without one, and the answer has only c
   assert.deepEqual((await f.fill(...lines)).data, { set: 0, already: 4, unknown: 2, invalid: 5 })
   assert.deepEqual(await seen(), expected)
   assert.equal(f.manifest().setId, setId, 'the same file again changes nothing')
+  const strangers = Array.from({ length: 3_600 }, (_, index) => ({ hash: sha256('stranger ' + index), taken: '2018-03-09T10:00', how: 'camera' }))
+  assert.deepEqual((await f.fill(...strangers, lines[0])).data, { set: 0, already: 1, unknown: 3_600, invalid: 0 })
   for (const path of ['dates.jsonl', join(f.root, 'missing'), f.root]) {
     assert.deepEqual(await adminCommand(f.control.socket, ['photo-dates', path]), { error: 'invalid-date-list' })
   }
+})
+
+test('Undo puts back exactly what a person’s last change replaced, once', async t => {
+  const f = await library(t)
+  await f.fill({ hash: source(0), taken: '2019-06-14T15:42', how: 'camera' }, { hash: source(1), taken: '2018-03-09T10:00', how: 'saved' })
+  const undo = (someone, { id, version }, more) => f.ask(someone, `/api/photos/${id}/taken`, { version, undo: true, ...more })
+  const before = [['2019-06-14T15:42', 'camera'], ['2018-03', 'saved'], [undefined, undefined]]
+  for (const [index, was] of before.entries()) {
+    let photo = await f.photo(photoId(index))
+    assert.equal((await undo(f.ana, photo)).status, 409, 'no person changed it yet')
+    for (const said of ['1994', null]) {
+      const set = (await f.taken(f.ana, photo, said)).data
+      assert.equal((await undo(f.ben, photo)).status, 409, 'an old version')
+      const reply = await undo(f.ben, set)
+      const expected = { id: photo.id, state: 'shown', version: set.version + 1, ...(was[0] && { taken: was[0], takenHow: was[1] }) }
+      assert.deepEqual([reply.status, reply.data], [200, expected])
+      assert.deepEqual(dateOf(photo = await f.photo(photo.id)), was)
+      const twice = await undo(f.ana, photo)
+      assert.deepEqual([twice.status, twice.data], [409, { error: 'photo-changed', current: expected }])
+    }
+  }
+  const [id, version] = [photoId(3), (await f.photo(photoId(3))).version]
+  await f.taken(f.ana, { id, version }, null)
+  await f.taken(f.ana, { id, version: version + 1 }, '2001')
+  assert.equal((await undo(f.ana, { id, version: version + 2 })).data.taken, undefined)
+  assert.deepEqual((await f.fill({ hash: source(3), taken: '2018', how: 'saved' })).data, { set: 0, already: 1, unknown: 0, invalid: 0 }, '“no date” is back too')
+  for (const body of [{ taken: '2018' }, { taken: null }, { undo: false }, { undo: 1 }]) {
+    const reply = await undo(f.ana, { id, version: version + 3 }, body)
+    assert.deepEqual([reply.status, reply.data.error], [400, 'invalid-taken'])
+  }
+  assert.equal((await undo(f.kiko, { id, version: version + 3 })).status, 403)
 })
 
 test('Photo dates off takes them off the TV and leaves the list alone, and only the TV switch may', async t => {

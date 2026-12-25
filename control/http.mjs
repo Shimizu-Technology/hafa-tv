@@ -294,7 +294,7 @@ export const controlRoutes = new Map(Object.entries({
     visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
   },
   '/api/photos/:id/taken': {
-    ...write('photos', ({ id, data, identity, store }) => store.setTaken(id, data.version, data.taken, identity.id)),
+    ...write('photos', ({ id, data, identity, store }) => store.setTaken(id, data, identity.id)),
     param: PHOTO_ID, photoState: true,
     visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
   },
