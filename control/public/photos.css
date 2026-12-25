@@ -74,7 +74,7 @@ button.photo-add { width: var(--touch); min-height: var(--touch); padding: 0; bo
 .viewer-stage { grid-area: 1 / 1 / 4 / 2; position: relative; overflow: hidden; touch-action: pinch-zoom; user-select: none; -webkit-user-select: none; }
 .viewer-stage.viewer-zoomed { touch-action: auto; }
 /* --before and --behind keep a photo clear of what stands beside it. The slides are as wide as the screen, so the next one waits outside it. */
-.viewer-track { --before: 0px; --behind: 0px; position: absolute; inset: calc(64px + env(safe-area-inset-top, 0px)) 0 calc(84px + var(--safe)); }
+.viewer-track { --before: 0px; --behind: 0px; position: absolute; inset: calc(64px + env(safe-area-inset-top, 0px)) 0 calc(88px + var(--safe)); }
 .viewer-moving { transition: transform var(--slide) var(--ease); }
 .viewer-slide { position: absolute; inset: 0; }
 .viewer-slide[data-place="-1"] { left: -100%; right: 100%; }
@@ -99,19 +99,28 @@ button.photo-add { width: var(--touch); min-height: var(--touch); padding: 0; bo
 .viewer-count { flex: none; color: var(--dim); font-size: var(--small); font-variant-numeric: tabular-nums; }
 
 /* On a phone the arrows lie at the foot of the photo, where a thumb is. */
-.viewer-arrow { position: absolute; z-index: 1; bottom: calc(92px + var(--safe)); background: var(--photo-shade); }
+.viewer-arrow { position: absolute; z-index: 1; bottom: calc(96px + var(--safe)); background: var(--photo-shade); }
 .viewer-before { left: var(--s2); }
 .viewer-after { right: var(--s2); }
 
 .viewer-actions {
-  grid-area: 3 / 1; position: relative; display: flex; justify-content: center; gap: var(--s1); min-height: 84px;
+  grid-area: 3 / 1; position: relative; display: flex; justify-content: center; gap: var(--s1); min-height: 88px;
   padding: var(--s2) max(var(--s2), env(safe-area-inset-right, 0px)) calc(var(--s3) + var(--safe)) max(var(--s2), env(safe-area-inset-left, 0px));
 }
-.viewer-action { flex: 1 1 0; flex-direction: column; gap: var(--s1); min-width: 0; max-width: 112px; min-height: 60px; padding: var(--s1); background: none; color: var(--on-photo); font-size: var(--small); overflow-wrap: anywhere; }
+/* The pictures stay in one line, however long the text under them is. */
+.viewer-action { flex: 1 1 0; flex-direction: column; justify-content: flex-start; gap: var(--s1); min-width: 0; max-width: 112px; min-height: 60px; padding: var(--s1) 0; background: none; color: var(--on-photo); font-size: var(--small); overflow-wrap: anywhere; }
 .viewer-action[aria-disabled="true"] { cursor: wait; opacity: .6; }
+.viewer-action.viewer-lit { cursor: default; color: var(--on-photo-good); }
+/* Room for the longest text it will have. */
+.viewer-room { display: grid; }
+.viewer-room > *, .viewer-room::after { grid-area: 1 / 1; }
+.viewer-room::after { content: attr(data-room); visibility: hidden; }
+/* With more than four of them on a phone, turning is in More. */
+@media (max-width: 39.99em) { .viewer-wide { display: none; } }
+@media (min-width: 40em) { .photo-menu-list > .photo-narrow { display: none; } }
 [data-control^="photo-menu:"] .photo-icon { stroke-width: 3.4; }
 /* What's said shows above the actions, and in the middle, because the photo lies over the side column. */
-body:has(> .viewer) { --raise: calc(84px + var(--safe) - var(--dock)); }
+body:has(> .viewer) { --raise: calc(88px + var(--safe) - var(--dock)); }
 body:has(> .viewer) > :is(#notice:not(:empty, .sr-only), .strip) { z-index: 5; left: var(--s3); }
 
 @media (min-width: 52.5em) {

@@ -7,6 +7,7 @@ import { photoSelectBar } from './photo-select.js'
 import { photoViewer } from './photo-viewer.js'
 import { reviewScreen } from './review.js'
 import { can } from './rights.js'
+import { showNow } from './show-now.js'
 import { uploadPanel } from './upload-page.js'
 
 const GUAM_MS = 10 * 3_600_000 // Always ten hours ahead, with no summer time.
@@ -42,7 +43,7 @@ const FILTERS = {
 // The library: every photo on the TV and the hidden ones, one photo over the whole screen (photo-viewer.js), choosing
 // many (photo-select.js), and sending photos (upload-page.js), which goes on while another tab is open.
 export function photosScreen({
-  main, viewer, isShown, awake, node, box, panel, button, status, api, read, run, changeNumber, problem, rowButton,
+  main, viewer, isShown, awake, node, box, panel, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton,
   readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, closeModal, dropDialog, setDialogBusy, dismissDialog, dialog,
   confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit
 }) {
@@ -64,6 +65,7 @@ export function photosScreen({
   const seen = new Set() // Sent photos that have been in the list.
 
   const isCurrent = () => !stopped
+  const isOnTV = photo => Boolean(photo.onTV && !offline) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const grid = photoGrid({
     node, button, look, onOpen: id => viewing.open(id), onChoosing: choosing, mayChoose: () => mayEdit() && filter !== 'skipped',
@@ -85,9 +87,16 @@ export function photosScreen({
   })
   const bar = photoSelectBar({ node, button, grid, chosen: chosenPhotos, actions: chosenActions, start: startMany })
   const viewing = photoViewer({
-    node, button, order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto,
+    node, button, order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, onMove: () => theTV.sync(),
     picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
-    words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + photoState(photo) })
+    words(photo) {
+      const state = photoState({ ...photo, onTV: isOnTV(photo) })
+      return { state, details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + state }
+    }
+  })
+  const theTV = showNow({
+    viewer, node, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast,
+    photo: () => findForViewer(viewing.current()), onChange: () => viewing.update(), hear: text => viewing.tell(text)
   })
   const games = gamePhotosPanel({
     node, box, button, api, notify, openModal, closeModal, setDialogBusy, onAccessLost,
@@ -175,6 +184,7 @@ export function photosScreen({
     loading.hidden = true
     if (list.data) {
       offline = true
+      render()
       return messages.render()
     }
     const line = node('p', 'Couldn’t load photos.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
@@ -203,10 +213,10 @@ export function photosScreen({
     return {
       src: photo.fileMissing ? null : photoImagePath(photo, 'thumb'),
       icon: away ?? (photo.fileMissing ? 'missing' : null), dim: Boolean(away),
-      tag: photo.onTV ? 'On the TV' : filter === 'deleted' && left ? left : null,
+      tag: isOnTV(photo) ? 'On the TV' : filter === 'deleted' && left ? left : null,
       label: 'Photo ' + number + ', added ' + shortDay.format(photo.added ?? 0) + (photo.fileMissing ? ', file missing' : '') +
         (state !== 'shown' ? ', ' + { hidden: 'hidden', deleted: left ? left.toLowerCase() : 'deleted', skipped: 'skipped', waiting: 'waiting to be checked' }[state]
-          : photo.onTV ? ', on the TV now' : photo.plays === false ? ', isn’t playing' : '') + (filed ? ', in an album' : '') + (photo.sentAgain ? ', sent again' : '')
+          : isOnTV(photo) ? ', on the TV now' : photo.plays === false ? ', isn’t playing' : '') + (filed ? ', in an album' : '') + (photo.sentAgain ? ', sent again' : '')
     }
   }
 
@@ -221,6 +231,7 @@ export function photosScreen({
     renderNothing()
     bar.render()
     viewing.update()
+    theTV.sync()
     if (gamesFor?.section.isConnected && dialog.open) games.render(gamesFor.section, list.find(gamesFor.id))
     if (startAt !== null) {
       window.scrollTo(0, startAt)
@@ -460,7 +471,8 @@ export function photosScreen({
 
   function viewerActions(photo) {
     const download = { key: 'download', icon: 'download', text: 'Download', link: () => photoDownload(node, photo) }
-    if (!mayEdit()) return photo.fileMissing ? [] : [download]
+    const show = theTV.action(photo)
+    if (!mayEdit()) return photo.fileMissing ? [] : [...(show ? [show] : []), download]
     const waits = pending?.ids.includes(photo.id) ? pending.action : null
     const change = (key, icon, text, doing, extra) => ({
       key: 'change', icon, text: waits === key ? doing : text, busy: Boolean(waits), onTap: (current, control) => many.start(key, [current], control), ...extra
@@ -479,14 +491,12 @@ export function photosScreen({
     }
     const album = { key: 'album', icon: 'album', text: 'Album', busy: Boolean(waits), onTap: (current, control) => many.pickAlbum([current], false, control, { stay: true }) }
     return [
-      // SHOW ON THE TV NOW goes here, as the first action, once the server has it (POST /api/tv/show with { photo }, for
-      // whoever `can(viewer, 'tv')`): { key: 'show-now', icon: 'tv', text: 'Show on the TV', onTap }. For a photo that's
-      // 'shown' and not missing. The answer's `refused` words are in tv-shared.js (tvRefusedText).
+      ...(show ? [show] : []),
       ...(photo.fileMissing ? [] : [photo.state === 'hidden'
         ? change('restore', 'restore', 'Bring back', 'Bringing back…') : change('hide', 'hide', 'Hide', 'Hiding…')]),
       ...(list.data.albums ? [album] : []),
       ...(photo.fileMissing ? [remove] : [
-        { key: 'turn', icon: 'right', text: waits === 'turn' ? 'Turning…' : 'Turn', label: 'Turn right', busy: Boolean(waits), onTap: current => many.turn(current, 'right') },
+        { key: 'turn', icon: 'right', text: waits === 'turn' ? 'Turning…' : 'Turn', label: 'Turn right', busy: Boolean(waits), onTap: current => many.turn(current, 'right'), wide: Boolean(show) }, // Then it's in More on a phone.
         more
       ])
     ]
@@ -496,7 +506,7 @@ export function photosScreen({
     const section = node('section', '', 'stack photo-menu-games')
     gamesFor = { section, id: photo.id }
     games.render(section, photo)
-    many.menu(photo, opener, section)
+    many.menu(photo, opener, { more: section, turnRight: Boolean(theTV.action(photo)) })
   }
 
   function closedPhoto(id) {
@@ -550,6 +560,8 @@ export function photosScreen({
 
   return {
     refresh() {
+      viewing.update() // What was heard about the TV may be old by now.
+      theTV.sync()
       void list.refresh()
       review?.onVisibilityChange()
     },
@@ -568,9 +580,10 @@ export function photosScreen({
       saveDraft(key + 'scroll', String(window.scrollY))
       grid.stop()
       viewing.hide()
+      theTV.onHide()
       review?.onVisibilityChange()
     },
-    onHashChange() { if (list.data) viewing.follow() },
+    onHashChange() { if (!theTV.onHashChange() && list.data) viewing.follow() },
     onVisibilityChange: () => { if (!awake()) review?.onVisibilityChange() }, // Coming back is refresh().
     onDialogChange: () => review?.onDialogChange?.(),
     onOnline: () => review?.onOnline(),
@@ -590,6 +603,7 @@ export function photosScreen({
       uploads.stop()
       review?.stop()
       viewing.hide()
+      theTV.stop()
       grid.remove()
     }
   }

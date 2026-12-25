@@ -14,6 +14,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `upload-page.js` (sending, and its strip), `game-photos.js` |
 | `check-page.js`, `review.js` | To check: photos people sent, and photos from the family's library |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
+| `show-now.js` | **Show on TV** on the open photo: sending it, following it, and what to do when something else is on |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Albums, the album picker, what the TV plays |
 | `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games) |
@@ -137,11 +138,27 @@ const viewer = photoViewer({
   and `hide()` from `onHide` and `stop()`.
 - `leave(id)` goes on to the next photo, after hiding one or taking it out of an album. A photo that `find` no longer gives
   is left by itself. `goTo(id)` is for Undo.
+- An action with `room` keeps the place of that text, so nothing moves when its own text changes. `lit` is for something
+  that's on now. `wide` leaves it out on a phone: with **Show on TV** there, **Turn** is in More.
 - The buttons are made anew for every photo and have its id in `data-control`, so a double tap never changes two photos.
 
 `photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
 `pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
 answer that got lost.
+
+## Show on TV (`show-now.js`)
+
+`showNow({ …, photo, onChange, hear })` gives the button of the open photo (`action(photo)`) to whoever has the right `tv`.
+What the server does is in `../README.md`, "Show on the TV now". The rules here:
+
+- "On the TV now" is only said after `/api/tv/showing` said `on`, and for 8 seconds at most without a new answer. The
+  answer to the tap itself isn't enough.
+- It asks every second while the photo is on its way and every three while it's on. It stops when it's over, when another
+  photo, tab or app is in front, and when the right goes. The screen calls `sync()` for that.
+- Photos go one after the other. A tap on another photo waits for the answer to the one before, so an answer that got lost
+  never puts the earlier photo back.
+- When something else is on, it says what, with **Back to photos**: `tvNow` from Home, for as long as that takes. A TV
+  that's off gets **Turn on** when the TV service lists that key. The photo never goes by itself afterwards.
 
 ## How they travel
 

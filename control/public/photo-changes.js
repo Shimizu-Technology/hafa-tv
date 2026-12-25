@@ -490,7 +490,7 @@ export function photoChanges({
   }
 
   // The "…" of a photo: who added it, and what isn't needed every day. `more` are parts for its end.
-  function menu(photo, opener, ...more) {
+  function menu(photo, opener, { more, turnRight = false } = {}) {
     const heading = node('h2', photoState(photo))
     heading.id = 'dialog-title'
     heading.tabIndex = -1
@@ -522,7 +522,8 @@ export function photoChanges({
     const { state } = photo
     if (!photo.fileMissing) {
       if (mayEdit() && state !== 'deleted') {
-        if (state === 'waiting' || state === 'skipped') item('right', 'right', 'Turn right', current => void turn(current, 'right'))
+        const alone = state === 'waiting' || state === 'skipped'
+        if (alone || turnRight) item('right', 'right', 'Turn right', current => void turn(current, 'right'), alone ? '' : 'photo-narrow')
         item('left', 'left', 'Turn left', current => void turn(current, 'left'))
       }
       const download = photoDownload(node, photo)
@@ -532,7 +533,7 @@ export function photoChanges({
     if (mayEdit() && state !== 'deleted') item('delete', 'delete', 'Delete', current => start('delete', [current], opener), 'danger')
     else if (state === 'deleted' && mayRemoveForGood()) item('remove', 'delete', 'Delete for good', (current, tapped) => start('remove', [current], opener, tapped), 'danger')
     const content = node('div', '', 'photo-menu')
-    content.append(top, list, ...more)
+    content.append(top, list, ...(more ? [more] : []))
     openModal(opener, content, { focus: () => heading.focus({ preventScroll: true }) })
   }
 
