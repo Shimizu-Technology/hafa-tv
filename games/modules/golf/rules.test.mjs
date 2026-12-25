@@ -272,7 +272,9 @@ test('help never makes a putt worse: not into the water, and round what is in th
 test('whoever is behind gets a bigger hole, and far behind a free putt. The TV and their phone say so', async () => {
   const t = await table({ options: { holes: 'three' }, little: ['p4'] })
   t.waitForDeadline()
-  assert.deepEqual(t.tv().golfers.map(({ wide, free }) => [wide, free]), [[0, false], [0, false], [0, false], [1, false]])
+  assert.deepEqual(t.tv().golfers.map(({ wide, free }) => [wide, free]), [[0, false], [0, false], [0, false], [0, false]], 'in front the bigger hole of a little one is not talked about')
+  assert.equal(t.state().golfers[3].wide, 1, 'but it is there')
+  assert.equal(t.phone('p4').wide, false)
   endHole(t, [[1, 300], [2, 200], [3, 150], [6, 900]])
   assert.deepEqual(t.tv().help, { p2: [1, false], p3: [2, true], p4: [3, true] })
   t.waitForDeadline()
@@ -289,6 +291,88 @@ test('a free putt is no stroke, the next one is, and only the first putt is a ho
   round.run(1, () => pull(-0.25, 0, true)).run(200)
   assert.deepEqual(over(round.world).putts, [{ strokes: 1, in: golfer.in, ace: false }])
   assert.ok(kinds(round).includes(EVENTS.in) && !kinds(round).includes(EVENTS.ace))
+  assert.deepEqual(note(round.world, 'a'), [1, 1, 0])
+})
+
+test('one stroke after a free putt is no hole in one on the phone or the card', async () => {
+  const t = await table({ players: 2, options: { holes: 'three' } })
+  t.waitForDeadline()
+  const { room } = t
+  room.dispatch({ type: 'world', stage: room.getState().stageNumber, outcome: { putts: [{ strokes: 1, in: 90, ace: true }, { strokes: 1, in: 200, ace: false }], best: null } }, room.getState().lastNow)
+  assert.deepEqual([t.phone('p1').ace, t.phone('p2').ace, t.phone('p2').strokes], [true, false, 1])
+  assert.deepEqual(t.tv().aces, { p1: [0] })
+})
+
+test('one hole in one stroke is said right', async () => {
+  const t = await table({ players: 2, options: { holes: 'three' } })
+  t.waitForDeadline()
+  const { room } = t
+  room.dispatch({ type: 'world', stage: room.getState().stageNumber, outcome: { putts: [{ strokes: 1, in: 200, ace: false }, { strokes: 0, in: null, ace: false }], best: null } }, room.getState().lastNow)
+  while (t.view().stage !== 'results') t.skip()
+  assert.equal(t.view().moment.text, '1 hole in 1 stroke!')
+})
+
+test('a free putt is turned a little, and the ones after it are not', () => {
+  const holed = first => {
+    const round = open('first', [{ free: true }])
+    const [golfer] = round.golfers
+    golfer.putts = first ? 0 : 1
+    place(golfer, 540, 230)
+    round.run(INTRO_STEPS + 1).run(1, () => pull(-0.52, -0.062, true)).run(100)
+    return golfer.in !== null
+  }
+  assert.deepEqual([holed(true), holed(false)], [true, false])
+})
+
+test('one helped putt rolls in the same step. Eight in one step stand in line, and all roll within a quarter of a second', () => {
+  const one = open('first', [{ little: true }]).run(INTRO_STEPS + 1).run(1, () => pull(-0.4, -0.4, true))
+  assert.equal(one.golfers[0].putts, 1)
+  const round = open('rocks', Array.from({ length: 8 }, () => ({ free: true })))
+  round.run(INTRO_STEPS + 1).run(1, () => pull(-0.4, -0.4, true))
+  const putted = () => round.golfers.filter(({ putts }) => putts > 0).length
+  assert.ok(putted() < 8)
+  round.run(7)
+  assert.equal(putted(), 8)
+  assert.deepEqual(round.world.looks, [])
+})
+
+test('alone it is the holes won that bring help, not the points the computers have', async () => {
+  const t = await table({ players: 1, options: { holes: 'five' } })
+  t.waitForDeadline()
+  endHole(t, [[1, 100], [2, 100], [2, 100], [2, 100]])
+  t.waitForDeadline()
+  endHole(t, [[6, 100], [1, 100], [1, 100], [1, 100]])
+  assert.deepEqual(t.tv().help, {}, 'one all')
+  t.waitForDeadline()
+  assert.equal(t.phone('p1').wide, false)
+  endHole(t, [[2, 200], [1, 100], [6, 100], [6, 100]])
+  assert.deepEqual(t.tv().help, { p1: [1, false] })
+  t.waitForDeadline()
+  endHole(t, [[2, 200], [1, 100], [6, 100], [6, 100]])
+  assert.deepEqual(t.tv().help, { p1: [2, true] })
+})
+
+test('everybody gets a ball into every hole: made-up people, also little ones nobody marked', t => {
+  for (const { id } of HOLES) {
+    const tries = GAMES >= 400 ? 200 : id === 'volcano' ? 60 : 12
+    for (const [type, more] of [['normal', {}], ['little', {}], ['little', { little: true, wide: 1 }]]) {
+      let done = 0
+      for (let seed = 1; seed <= tries; seed++) {
+        const round = open(id, [more], { seed })
+        const me = person(mulberry32(seed * 131), type)
+        const state = { step: 'play', at: 0, holes: [id], golfers: [{ id: 'a' }] }
+        let seen = null
+        round.run(3_000, () => {
+          const thumb = bot.steer({ frame: seen, state, id: 'a', me })
+          seen = frame(round.world, round.world.step)
+          return thumb ? pull(thumb.x, thumb.y, thumb.down) : HANDS_OFF
+        })
+        done += Number(round.golfers[0].in !== null)
+      }
+      t.diagnostic(`${id}, ${type}${more.little ? ', marked' : ''}: ${done} of ${tries}`)
+      if (id === 'volcano') assert.ok(done >= tries * 0.95, `${type}: ${done} of ${tries}`)
+    }
+  }
 })
 
 test('a putt let go while the name of the hole is still there is played when it opens', () => {
@@ -303,11 +387,11 @@ test('the phone of whoever is in hears its strokes and its place, which changes 
   const round = open('first', [{}, {}, {}])
   const [a, b] = round.golfers
   Object.assign(a, { in: 200, strokes: 3 })
-  assert.deepEqual(['a', 'b', 'z'].map(id => note(round.world, id)), [[3, 1], null, null])
+  assert.deepEqual(['a', 'b', 'z'].map(id => note(round.world, id)), [[3, 1, 0], null, null])
   Object.assign(b, { in: 300, strokes: 2 })
-  assert.deepEqual(['a', 'b'].map(id => note(round.world, id)), [[3, 2], [2, 1]])
+  assert.deepEqual(['a', 'b'].map(id => note(round.world, id)), [[3, 2, 0], [2, 1, 0]])
   b.strokes = 3
-  assert.deepEqual(note(round.world, 'b'), [3, 2], 'level, and later')
+  assert.deepEqual(note(round.world, 'b'), [3, 2, 0], 'level, and later')
 })
 
 test('skipping every hole is no win', async () => {

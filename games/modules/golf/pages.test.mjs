@@ -135,9 +135,37 @@ test('a full pull from every edge, on a small phone and one lying on its side, a
       await touch('touchMove', ...to)
       await phone.until(`posts.some(post => post.x !== null && Math.hypot(post.x, post.y) >= 97)`, `full strength from ${name} at ${width}`)
       await touch('touchMove', ...from)
+      // A thumb that trembles is no putt, wherever it is.
+      await phone.until(`document.body.innerText.includes('Pull back!')`)
+      await phone.run('void (posts.length = 0)')
+      for (const [dx, dy] of [[-4, 0], [4, 0], [0, 4], [0, -4], [-9, 0]]) {
+        await touch('touchMove', from[0] + dx, from[1] + dy)
+        assert.equal(await phone.run(`document.body.innerText.includes('Let go!')`), false, `${name} at ${width}: ${dx} ${dy}`)
+      }
       await touch('touchEnd')
+      assert.equal(await phone.run('posts.some(post => post.button > 0)'), false)
     }
+    // The ring round the thumb is on the whole screen, not cut off by the pad.
+    await touch('touchStart', left + 2, y)
+    await phone.until(`!document.querySelector('.golf-ring').hidden`)
+    assert.deepEqual(await phone.run(`(({ left, top, width, height }) => [left, top, width, height].map(Math.round))(document.querySelector('.golf-ring').getBoundingClientRect())`), [0, 0, width, height])
+    await touch('touchEnd')
+    await phone.until(`document.querySelector('.golf-ring').hidden`)
   }
+  // The ball flies off the phone after a putt, and is back at once for whoever pulls again.
+  const flights = () => phone.run(`document.querySelector('.golf-picture').getAnimations().length`)
+  await touch('touchStart', 400, 200)
+  await touch('touchMove', 330, 200)
+  await touch('touchEnd')
+  await phone.until(`document.querySelector('.golf-picture').getAnimations().length === 1`)
+  await touch('touchStart', 400, 200)
+  assert.equal(await flights(), 0)
+  await touch('touchMove', 330, 200)
+  await touch('touchEnd')
+  assert.equal(await flights(), 1)
+  await phone.run('window.dispatchEvent(new Event("blur"))')
+  assert.equal(await flights(), 0)
+  await phone.until('posts.at(-1).x === null')
   // Its ball is in. games/live/ has its own test of how a note gets here, so this one is given by hand.
   const words = () => phone.run(`document.querySelector('.golf-pad').innerText`)
   const note = numbers => phone.run(`import('/games/golf/phone.js').then(file => file.default.note(${JSON.stringify(numbers)}))`)
@@ -156,8 +184,10 @@ test('a full pull from every edge, on a small phone and one lying on its side, a
     assert.equal(await phone.run('posts.some(post => post.x !== null && Math.hypot(post.x, post.y) > 8)'), false, 'a wave is no pull')
     await note([2, 2])
     assert.match(await words(), /2nd/)
-    await note([1, 1])
+    await note([1, 1, 0])
     assert.match(await words(), /In! 1 stroke\b(?!s)/)
+    await note([1, 1, 1])
+    assert.match(await words(), /Hole in one!/)
     await note(null)
     assert.match(await words(), /Pull back, let go!/)
   }

@@ -18,10 +18,13 @@ const MORE = 2
 const FIRST = 1 // on top, for the first of those who needed as many
 // This many points behind the first, and the hole is one, two or three sizes bigger for them.
 const BEHIND = [2, 4, 6]
+const A_HOLE = 2 // Alone against the computer a hole behind counts as this many points.
 const FREE_FROM = 4 // And this many, and their first putt of a hole is free.
-// How far a putt may be turned for a little one, and for whoever has a free putt. In radians.
+// How far a putt may be turned for a little one, and how far a free putt. In radians.
 const LITTLE_TURN = 0.08
-const FAR_TURN = 0.15
+const FREE_TURN = 0.15
+const PARTS = [0, -1 / 3, 1 / 3, -2 / 3, 2 / 3, -1, 1] // of that. What they aimed comes first, so a good putt stays as it is.
+const TRIES = 8 // of these in one step, for everybody together
 const BEST_FROM = 260 // A putt shorter than this isn't shown again.
 
 export const actions = {}
@@ -55,17 +58,22 @@ function withGolfers(state, seats) {
   const free = [0, 1, 2, 3, 4, 5, 6, 7].filter(slot => !seats.some(({ colorSlot }) => colorSlot === slot))
   const many = computerPlayers({ people: playing.length, rivals: state.rivals, free: free.length })
   const computers = free.slice(0, many).map((slot, i) => ({ id: `computer-${i + 1}`, slot, little: false, computer: i + 1, wide: 0, free: false }))
+  // Nobody sees the computers' points. Alone against them it's the holes won that count.
+  const { alone, won, lost } = state.against
   const pointsOf = id => state.totals[id] ?? 0
-  const most = Math.max(0, ...playing.map(pointsOf), ...computers.map(({ id }) => pointsOf(id)))
+  const most = Math.max(0, ...playing.map(pointsOf))
+  const behind = id => (playing.length === 1 && alone === id && computers.length > 0 ? (lost - won) * A_HOLE : most - pointsOf(id))
   const people = seats.filter(({ id }) => playing.includes(id)).map(({ id, colorSlot }) => ({
-    id, slot: colorSlot, little: little.includes(id), computer: 0, ...helpFor(most - pointsOf(id), little.includes(id)),
+    id, slot: colorSlot, little: little.includes(id), computer: 0, ...helpFor(behind(id), little.includes(id)),
   }))
   return { ...state, golfers: [...people, ...computers] }
 }
 
 // Everybody still has a chance on the last hole: whoever is behind plays to a bigger hole, and far behind their first
-// putt is free. The TV shows both. A little one always has a bigger hole.
+// putt is free. The TV and their phone say so. A little one always has a bigger hole, and that's only said (`told`) when
+// they're behind, too.
 const helpFor = (behind, little) => ({
+  told: behind >= BEHIND[0],
   wide: Math.min(BEHIND.length, BEHIND.filter(points => behind >= points).length + (little ? 1 : 0)),
   free: behind >= FREE_FROM,
 })
@@ -151,7 +159,7 @@ function momentOf(state, seats, early = false) {
   if (!early && last && (before[id] ?? 0) < Math.max(0, ...people.map(other => before[other] ?? 0))) return { text: 'Came from behind on the last hole!' }
   const played = strokesOf(state, id).filter(one => one.in)
   const strokes = played.reduce((sum, one) => sum + one.strokes, 0)
-  return { text: `${played.length} ${played.length === 1 ? 'hole' : 'holes'} in ${strokes} strokes!` }
+  return { text: `${played.length} ${played.length === 1 ? 'hole' : 'holes'} in ${strokes} ${strokes === 1 ? 'stroke' : 'strokes'}!` }
 }
 
 export const act = () => ({ refuse: 'unknown' })
@@ -189,12 +197,12 @@ const drawn = ({ floors, blocks = [], rocks = [], sand = [], water = [], slopes 
 
 // Who gets help on the next hole, for the card: { p2: [sizes bigger, free putt] }.
 const helpNext = (state, seats) => (isLast(state) ? {}
-  : Object.fromEntries(withGolfers(state, seats).golfers.filter(({ wide, free }) => wide || free).map(({ id, wide, free }) => [id, [wide, free]])))
+  : Object.fromEntries(withGolfers(state, seats).golfers.filter(({ told }) => told).map(({ id, wide, free }) => [id, [wide, free]])))
 
 export function tv(state, { seats }) {
   const hole = holeOf(state)
-  const golfers = state.golfers.map(({ id, slot, computer, wide, free }) => ({
-    id, slot, name: computer ? RIVAL_NAMES[computer - 1] : null, ...(state.step === 'play' ? { wide, free } : {}),
+  const golfers = state.golfers.map(({ id, slot, computer, wide, free, told }) => ({
+    id, slot, name: computer ? RIVAL_NAMES[computer - 1] : null, ...(state.step === 'play' ? { wide: told ? wide : 0, free } : {}),
   }))
   const view = { step: state.step, golfers, pill: pill(state) }
   if (state.step === 'play') return { ...view, name: hole.name, par: hole.par, double: isDouble(state) }
@@ -206,6 +214,8 @@ export function tv(state, { seats }) {
         const one = state.card[id]?.[i]
         return !one ? null : one.in ? one.strokes : 0
       })])),
+      // Which holes were in one: after a free putt one stroke isn't.
+      aces: Object.fromEntries(golfers.map(({ id }) => [id, state.holes.map((_, i) => i).filter(i => state.card[id]?.[i]?.ace)]).filter(([, list]) => list.length > 0)),
     }
   }
   if (state.step === 'best') {
@@ -225,12 +235,13 @@ export function phone(state, { player }) {
     name: state.step === 'ready' ? '' : hole.name,
     par: hole.par,
     double: state.step === 'play' && isDouble(state),
-    wide: state.step === 'play' && me.wide > 0,
+    wide: state.step === 'play' && me.told && me.wide > 0,
     free: state.step === 'play' && me.free,
     alone: state.golfers.length === 1,
     points: state.last?.points[player.id] ?? null,
     strokes: state.last?.strokes[player.id]?.strokes ?? 0,
     holed: state.last?.strokes[player.id]?.in ?? false,
+    ace: state.last?.strokes[player.id]?.ace ?? false,
     first: state.last?.extra.includes(player.id) ?? false,
     nothing: NOTHING,
     pill: pill(state),
@@ -265,6 +276,7 @@ export function teeSpots({ tee: [x, y] }, many) {
 export function world(state, { random }) {
   if (state.step !== 'play') return null
   const hole = holeOf(state)
+  wayToCup(groundOf(hole), ...hole.tee) // The first look works out the whole hole, so not in the middle of a putt.
   const spots = shuffle(teeSpots(hole, state.golfers.length), random)
   return {
     hole: hole.id,
@@ -281,6 +293,7 @@ export function world(state, { random }) {
       free, putts: 0, strokes: 0, ace: false, in: null, wet: 0, aim: null, wish: null, fired: null, plan: null, wave: 0,
     })),
     best: null,
+    looks: [], // The helped putts being worked out.
     events: [], // [step, event, golfer, how hard]
   }
 }
@@ -290,13 +303,16 @@ export function step(world, inputs, random) {
   const ground = groundOf(HOLES.find(({ id }) => id === world.hole))
   const { golfers } = world
   const open = world.step > INTRO_STEPS && world.ended === null && world.left > 0
+  const tellOf = i => (what, hard = 0) => world.events.push([world.step, EVENTS[what], i, Math.round(hard)])
   golfers.forEach((golfer, i) => {
-    const tell = (what, hard = 0) => world.events.push([world.step, EVENTS[what], i, Math.round(hard)])
-    pull(golfer, golfer.computer ? decide(world, golfer, ground, open, random) : inputs[golfer.id], world.step, tell)
-    if (golfer.wish && open && canPutt(golfer)) {
-      const { turn, power } = golfer.wish
-      const most = golfer.free ? FAR_TURN : golfer.little ? LITTLE_TURN : 0
-      const to = most > 0 ? helped(ground, golfer.ball, turn, power, world.step - 1, most) : turn
+    pull(golfer, golfer.computer ? decide(world, golfer, ground, open, random) : inputs[golfer.id], world.step, tellOf(i))
+  })
+  if (open) lookAhead(world, ground)
+  golfers.forEach((golfer, i) => {
+    const tell = tellOf(i)
+    if (golfer.wish && open && canPutt(golfer) && !(golfer.wish.look?.at > world.step)) {
+      const { turn, power, look } = golfer.wish
+      const to = look ? look.best.turn : turn
       golfer.from = [golfer.ball.x, golfer.ball.y]
       golfer.putt = { start: world.step, path: [Math.round(golfer.ball.x), Math.round(golfer.ball.y)] }
       golfer.wish = null
@@ -305,7 +321,7 @@ export function step(world, inputs, random) {
       if (golfer.putts > 1 || !golfer.free) golfer.strokes += 1
       putt(golfer.ball, to, power)
       tell('putt', power * 100)
-    } else if (golfer.wish && world.step > INTRO_STEPS && (golfer.wish.left -= 1) <= 0) golfer.wish = null // Before that it waits.
+    } else if (golfer.wish && world.step > INTRO_STEPS && !canPutt(golfer) && (golfer.wish.left -= 1) <= 0) golfer.wish = null // Before that it waits.
     move(world, golfer, i, ground, tell)
   })
   tellTime(world)
@@ -348,17 +364,35 @@ function decide(world, golfer, ground, open, random) {
 }
 
 // The putt a little one meant: of those a little to the left and right of where they aimed, the one that ends best. Round
-// corners and water too, because it's the end that counts. What they aimed comes first, so a good putt stays as it is.
-function helped(ground, ball, turn, power, step, most) {
-  let best = null
-  for (const part of [0, -1 / 3, 1 / 3, -2 / 3, 2 / 3, -1, 1]) {
-    const one = turn + part * most
-    const { ball: end } = tryPutt(ground, ball, one, power, step)
-    if (end.in) return one
-    const far = end.wet ? Infinity : wayToCup(ground, end.x, end.y)
-    if (!best || far < best.far - 1) best = { far, one }
+// corners and water too, because it's the end that counts. Whoever is far behind gets the same for their free putt.
+const turnFor = ({ free, putts, little }) => (free && putts === 0 ? FREE_TURN : little ? LITTLE_TURN : 0)
+
+// Eight at once would take longer than a step has. So everybody's tries stand in one line, and `at` is the step in which
+// all of these are done: that's when this ball rolls, and what each try goes by. For one alone it's this step.
+function lookAhead(world, ground) {
+  for (const golfer of world.golfers) {
+    const { wish, ball } = golfer
+    if (!wish || !canPutt(golfer) || turnFor(golfer) === 0) continue
+    if (wish.look && wish.look.x === ball.x && wish.look.y === ball.y) continue // A crab may have kicked it since.
+    world.looks = world.looks.filter(look => look !== wish.look)
+    const ahead = world.looks.reduce((sum, { done }) => sum + PARTS.length - done, 0)
+    wish.look = { golfer, wish, x: ball.x, y: ball.y, done: 0, best: null, at: world.step + Math.ceil((ahead + PARTS.length) / TRIES) - 1 }
+    world.looks.push(wish.look)
   }
-  return best.one
+  for (let left = TRIES; left > 0; left--) {
+    world.looks = world.looks.filter(({ golfer, wish, done }) => golfer.wish === wish && done < PARTS.length)
+    if (world.looks.length === 0) return
+    tryPart(ground, world.looks[0])
+  }
+}
+
+function tryPart(ground, look) {
+  const { golfer, wish, at } = look
+  const turn = wish.turn + PARTS[look.done] * turnFor(golfer)
+  const { ball: end } = tryPutt(ground, golfer.ball, turn, wish.power, at - 1)
+  const far = end.in ? -1 : end.wet ? Infinity : wayToCup(ground, end.x, end.y)
+  if (!look.best || far < look.best.far - 1) look.best = { far, turn }
+  look.done = end.in ? PARTS.length : look.done + 1
 }
 
 function move(world, golfer, i, ground, tell) {
@@ -429,12 +463,12 @@ export function frame(world, since) {
   ]
 }
 
-// For the phone of whoever is in: [strokes, place so far]. Fewer strokes are better, and then whoever was in first.
+// For the phone of whoever is in: [strokes, place so far, 1 for a hole in one]. Fewer strokes are better, and then whoever was in first.
 export function note({ golfers }, id) {
   const me = golfers.find(golfer => golfer.id === id)
   if (!me || me.in === null) return null
   const before = golfers.filter(other => other.in !== null && (other.strokes < me.strokes || (other.strokes === me.strokes && other.in < me.in)))
-  return [me.strokes, before.length + 1]
+  return [me.strokes, before.length + 1, Number(me.ace)]
 }
 
 export const scene = ({ hole }) => ({ hole: drawn(HOLES.find(({ id }) => id === hole)) })

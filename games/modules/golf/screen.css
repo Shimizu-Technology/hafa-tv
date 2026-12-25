@@ -154,6 +154,7 @@
 
 .game-golf .golf-tag {
   padding: 0 0.3vw;
+  white-space: nowrap;
   font-size: 1.35vw;
   line-height: 1.3;
   font-weight: 800;
@@ -230,9 +231,10 @@
   padding-left: 0.6vw;
 }
 
-.game-golf .is-many .golf-words {
-  display: flex;
-  align-items: baseline;
+.game-golf .is-long .golf-tag,
+.game-golf .is-many .golf-tag {
+  font-size: 1.1vw;
+  line-height: 1.2;
 }
 
 .game-golf .golf-cell {
@@ -241,7 +243,7 @@
 }
 
 .game-golf .is-long .golf-cell {
-  flex-basis: 4.2vw;
+  flex-basis: 3.6vw;
 }
 
 .game-golf .golf-strokes {
@@ -277,6 +279,15 @@
   font-size: 3vw;
   font-weight: 900;
   text-align: right;
+}
+
+/* Nine holes: room for the names. */
+.game-golf .is-long .golf-got {
+  flex-basis: 6vw;
+}
+
+.game-golf .is-long .golf-total {
+  flex-basis: 6.4vw;
 }
 
 .game-golf .is-head .golf-total {

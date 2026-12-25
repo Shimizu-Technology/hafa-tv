@@ -3,7 +3,6 @@
   flex: 1 1 320px;
   margin: 0 12px 14px; /* Away from where a phone's own swipes begin. */
   min-height: 250px;
-  overflow: hidden;
   border-radius: 28px;
   color: #fff;
   text-align: center;
@@ -11,6 +10,21 @@
 
 .game-golf .golf-pad > * {
   pointer-events: none;
+}
+
+.game-golf .golf-sky {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.game-golf .golf-ring {
+  position: absolute;
+  z-index: 1;
 }
 
 .game-golf .golf-picture {

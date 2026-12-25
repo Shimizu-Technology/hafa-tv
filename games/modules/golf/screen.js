@@ -377,6 +377,15 @@
         }
         return
       }
+      if (slope.push < 0) { // A crater: everything rolls to its middle.
+        c.fillStyle = '#8ccf97'
+        dot(c, slope.hill[0], slope.hill[1], slope.hill[3] - 7)
+        for (var k = 0; k < 6; k++) {
+          var to = (k + 0.5) / 6 * TURN
+          chevron(c, slope.hill[0] + Math.cos(to) * 35, slope.hill[1] + Math.sin(to) * 35, to + Math.PI, 8)
+        }
+        return
+      }
       each([[slope.hill[3], 'rgba(16,94,60,0.2)'], [(slope.hill[3] + slope.hill[2]) / 2, 'rgba(16,94,60,0.12)']], function (ring) {
         c.fillStyle = ring[1]
         dot(c, slope.hill[0], slope.hill[1], ring[0])
@@ -947,7 +956,7 @@
       each(view.card[golfer.id], function (strokes, at) {
         var cell = ctx.el('div', 'golf-cell')
         // 0: they didn't get in.
-        if (strokes !== null) cell.appendChild(ctx.el('span', 'golf-strokes' + (strokes === 1 ? ' is-ace' : strokes === 0 ? ' is-out' : ''), strokes === 0 ? '–' : String(strokes)))
+        if (strokes !== null) cell.appendChild(ctx.el('span', 'golf-strokes' + (view.aces[golfer.id] && view.aces[golfer.id].indexOf(at) !== -1 ? ' is-ace' : strokes === 0 ? ' is-out' : ''), strokes === 0 ? '–' : String(strokes)))
         row.appendChild(cell)
       })
       var got = view.last.points[golfer.id]

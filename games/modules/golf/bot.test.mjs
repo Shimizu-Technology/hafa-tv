@@ -7,7 +7,9 @@ import { NOTHING, groundOf, tryPutt, wayToCup } from './ground.mjs'
 
 const FIELDS = 6
 const PULL = 130 // Points on the phone for a full pull: phone.js has the same. In real pages the harness moves one by 72 at most.
-const REACH = 72 / PULL
+const DEAD = 14 // This far is no putt yet, and full - nothing is on the rest of the way.
+const pointsOf = power => DEAD + (power - NOTHING) / (1 - NOTHING) * (PULL - DEAD)
+const REACH = NOTHING + (1 - NOTHING) * (72 - DEAD) / (PULL - DEAD)
 // How many putts they think of, how far off they aim (in radians), how wrong the strength is, seconds to think.
 const HANDS = {
   good: [160, 0.03, 0.06, 1], normal: [70, 0.11, 0.2, 1.4], slow: [50, 0.13, 0.22, 3], wanders: [50, 0.14, 0.25, 1.8], little: [22, 0.3, 0.45, 1.6],
@@ -50,7 +52,7 @@ export default {
     if (now < at - 15) return null
     // The harness turns a wish into points as the shared pad does at Normal: this is that the other way round.
     const { pushOf, FEELS, NORMAL } = globalThis.HafaInput ?? {}
-    const far = step === undefined ? 1 : pushOf(Math.min(power, REACH) * PULL, FEELS[NORMAL]) / power
+    const far = step === undefined ? 1 : pushOf(pointsOf(Math.min(power, REACH)), FEELS[NORMAL]) / power
     const thumb = { x: -Math.cos(turn) * power * far, y: -Math.sin(turn) * power * far }
     if (now < at) return { ...thumb, down: false }
     me.plan.done = now
