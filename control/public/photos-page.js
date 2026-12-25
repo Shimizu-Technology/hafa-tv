@@ -122,14 +122,14 @@ export function photosScreen({
       if (!showAdded()) showNewest()
     },
     bringBack(photos, opener) {
-      const current = photos.map(({ id }) => list.find(id)).filter(photo => photo?.state === 'deleted')
+      const current = theirs(photos).filter(photo => photo?.state === 'deleted')
       if (current.length) many.start('undelete', current, opener)
       else void list.refresh('change')
     },
     say: (text, action, tone) => say(text, { action, tone }),
     chooseAlbum(photos, opener) {
       if (!isShown()) visit('/photos')
-      const current = photos.map(({ id }) => list.find(id)).filter(Boolean)
+      const current = theirs(photos).filter(Boolean)
       if (current.length && list.data.albums) many.pickAlbum(current, false, opener)
     },
     onAlbums({ choice, albums }) {
@@ -586,6 +586,9 @@ export function photosScreen({
   // --- Sending ---
 
   // What a photo that was sent is by now, also when somebody hid or deleted it since.
+  // The same photo may have been sent twice, under two names.
+  const theirs = photos => [...new Set(photos.map(({ id }) => id))].map(id => list.find(id))
+
   function describeSent({ id, state: was }) {
     const live = list.find(id)
     if (live) seen.add(id)
