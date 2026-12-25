@@ -5,7 +5,7 @@
 // wait: nobody's phone is on, so there's nobody to play. The room ends the game after a while.
 // When people are level after the last round there is one extra round between them, once.
 
-import { REACT_STEPS, RIVAL_NAMES, byStrength, computerPlayers, endAgainst, firstStrength, nextStrength, seeLate } from '../../rivals.mjs'
+import { REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
@@ -21,7 +21,7 @@ export const start = ({ seats, options, now }) => ({
   state: withPlayers({
     step: 'ready', round: 0, rounds: ROUNDS[options.rounds], extra: false, island: options.island, slots: {}, crabs: [],
     totals: {}, before: {}, wins: {}, bumps: {}, result: null, moment: null, playedAt: null, dueAt: now + READY_MS,
-    rivals: options.rivals, strength: firstStrength(littleOnes(seats).length > 0), alone: null, won: 0, lost: 0,
+    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0),
   }, seats),
 })
 
@@ -74,26 +74,11 @@ function count(state, { last, stayed, bumps }, now) {
   return {
     state: {
       ...state, step: 'count', result, before: state.totals, totals: add(state.totals, result.points),
-      wins: add(state.wins, wins), bumps: add(state.bumps, result.bumps), dueAt: now + COUNT_MS, ...againstRivals(state, last),
+      wins: add(state.wins, wins), bumps: add(state.bumps, result.bumps), dueAt: now + COUNT_MS,
+      against: nextAgainst(state.against, state.crabs.flatMap(({ id, little, off }, i) => (off ? [] : [{ id, little, score: last.includes(i) ? 1 : 0 }]))),
     },
     points: result.points,
     window: true,
-  }
-}
-
-// How the round went between people and the computer. `alone` is who played every round so far alone against it, null
-// before the first round and false once somebody else played.
-function againstRivals(state, last) {
-  const people = state.crabs.filter(({ id, off }) => id !== null && !off)
-  const alone = people.length === 1 && [null, people[0].id].includes(state.alone) ? people[0].id : false
-  if (!state.crabs.some(({ id }) => id === null)) return { alone }
-  const rivals = last.filter(i => state.crabs[i].id === null).length
-  const won = rivals === 0 ? true : rivals === last.length ? false : null
-  return {
-    alone,
-    won: state.won + (won === true ? 1 : 0),
-    lost: state.lost + (won === false ? 1 : 0),
-    strength: nextStrength(state.strength, won, people.some(({ little }) => little)),
   }
 }
 
@@ -156,7 +141,8 @@ export function skip(state, { seats, now }) {
 
 // `early`: nobody is left to play. Then it says how things stood, once somebody here has a point.
 export function finished(state, { seats, early }) {
-  if ((early || state.step === 'over') && seats.some(({ id }) => id === state.alone)) return endAgainst(state.alone, state.won, state.lost)
+  const alone = early || state.step === 'over' ? aloneEnding(state.against, seats) : null
+  if (alone) return alone
   if (state.step === 'over') return { moment: state.moment }
   const moment = early ? momentOf(state, seats, true) : null
   return moment && { moment }
@@ -175,7 +161,7 @@ export const tv = (state, { seats }) => ({
   extra: state.extra,
   last: state.result?.last ?? [],
   points: state.result?.points ?? {},
-  against: state.step === 'count' && state.alone ? [state.won, state.lost] : null, // rounds won, by the person and by the computer
+  against: state.step === 'count' ? roundsAgainst(state.against) : null,
   level: state.step === 'count' && level(state, seats).length > 0,
   pill: pill(state),
 })
@@ -288,7 +274,7 @@ export function world(state, { random }) {
     }),
     waves: [], // { by, x, y, dx, dy, left }
     events: [], // [step, event, crab, and for a fall who pushed or -1]
-    strength: state.strength,
+    strength: state.against.strength,
     seen: [], // The last frames, for the computer crabs.
   }
   for (const crab of made.crabs) if (crab.off) Object.assign(crab, floatAt(made, crab.turn))

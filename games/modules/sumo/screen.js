@@ -570,7 +570,7 @@
       if (isRival(here[i])) continue
       var points = view.points[view.crabs[here[i]].id]
       card.appendChild(ctx.el('div', 'sumo-points', points ? '+' + points : ' '))
-      card.appendChild(ctx.el('div', 'sumo-total', String(playerOf(here[i]).score)))
+      card.appendChild(ctx.el('div', 'sumo-total', totalOf(playerOf(here[i]).score)))
     }
     cover.appendChild(row)
     cover.appendChild(ctx.el('div', 'sumo-next', view.level ? 'Level! One extra round.' : view.against ? tally(here[0]) : ' '))
@@ -580,6 +580,11 @@
   // The computer crabs come after everybody: they have no points.
   function scoreOf(i) {
     return isRival(i) ? -1 : playerOf(i).score
+  }
+
+  // Beside the rounds won it needs its word.
+  function totalOf(score) {
+    return view.against ? score + (score === 1 ? ' point' : ' points') : String(score)
   }
 
   // The rounds each side has won.

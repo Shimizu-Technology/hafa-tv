@@ -23,7 +23,7 @@ const PLAY_STEPS = playSteps(3)
 function open(crabs, { island = 'normal', seed = 1, wait = false } = {}) {
   const list = typeof crabs === 'number' ? Array.from({ length: crabs }, () => ({})) : crabs
   const made = world({
-    step: 'play', island, crabs: list.map((crab, i) => ({ id: names[i], slot: i, little: false, off: false, ...crab })),
+    step: 'play', island, against: { strength: 0.35 }, crabs: list.map((crab, i) => ({ id: names[i], slot: i, little: false, off: false, ...crab })),
   }, { random: mulberry32(seed) })
   const round = { world: made, crabs: made.crabs, events: [], run(steps, thumb = () => nobody) {
     for (let i = 0; i < steps; i++) {
@@ -257,11 +257,11 @@ test('alone: the end says who won, and nobody is first who lost', async () => {
 test('they get stronger when you win and weaker when you lose, and stay gentle for a little player', async () => {
   const after = async (winners, little = []) => {
     const t = await table({ players: 1, options: { rounds: 'seven' }, little })
-    const all = [t.state().strength]
+    const all = [t.state().against.strength]
     t.waitForDeadline()
     for (const last of winners) {
       endRound(t, last)
-      all.push(t.state().strength)
+      all.push(t.state().against.strength)
       t.waitForDeadline()
     }
     return all
@@ -274,7 +274,7 @@ test('they get stronger when you win and weaker when you lose, and stay gentle f
 // Somebody alone in a round, without a room. `strength` is the computer's.
 function duel(random, { type = 'normal', strength = 0.35, little = false, onStep = () => {} } = {}) {
   const crabs = [{ id: 'a', slot: 0, little, off: false }, ...[1, 2, 3].map(slot => ({ id: null, slot, little: false, off: false }))]
-  const made = world({ step: 'play', island: 'normal', crabs, strength }, { random })
+  const made = world({ step: 'play', island: 'normal', crabs, against: { strength } }, { random })
   const me = person(random, type)
   const seen = [frame(made, 0)]
   let thumb = null
@@ -351,7 +351,7 @@ test('a computer crab knows only what the TV showed a quarter of a second ago', 
   // Two worlds that are the same but for the last steps, and for what no screen shows.
   const start = () => {
     const random = mulberry32(3)
-    const made = world({ step: 'play', island: 'normal', strength: 1,
+    const made = world({ step: 'play', island: 'normal', against: { strength: 1 },
       crabs: [{ id: 'a', slot: 0 }, { id: null, slot: 1 }].map(crab => ({ little: false, off: false, ...crab })) }, { random })
     for (let i = 0; i < WAIT_STEPS + 40; i++) step(made, { a: nobody }, random)
     return made
@@ -376,7 +376,7 @@ test('a computer crab knows only what the TV showed a quarter of a second ago', 
 
 test('nobody watches the computer play against itself: when the person is off, the tide comes', () => {
   const random = mulberry32(5)
-  const made = world({ step: 'play', island: 'normal', strength: 1,
+  const made = world({ step: 'play', island: 'normal', against: { strength: 1 },
     crabs: [{ id: 'a', slot: 0 }, ...[1, 2, 3].map(slot => ({ id: null, slot }))].map(crab => ({ little: false, off: false, ...crab })) }, { random })
   for (let i = 0; i < WAIT_STEPS + 5; i++) step(made, { a: nobody }, random)
   place(made.crabs[0], 900, 0)
@@ -763,7 +763,7 @@ test('nobody left: the game says how things stood, and nothing that isn\'t so', 
   t.leave('p1')
   everybodyGone(t)
   assert.deepEqual(t.view().moment, { text: 'Bumped 1 crab off the island!', ids: ['p2'] })
-  const state = { step: 'wait', result: null, totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false }
+  const state = { step: 'wait', result: null, totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false, against: { alone: null } }
   const seats = [{ id: 'p1' }, { id: 'p2' }]
   assert.deepEqual(finished(state, { seats, early: true }), { moment: { text: 'Level when the game stopped!' } })
   assert.equal(finished(state, { seats, early: false }), null)
@@ -947,7 +947,7 @@ test('a TV that starts in the busiest moment: the whole scene with its numbers i
 // A round without a room: quick enough for thousands. The first of `types` can be a little one.
 function quickRound(types, random, little = false) {
   const crabs = types.map((_, i) => ({ id: names[i], slot: i, little: little && i === 0, off: false }))
-  const made = world({ step: 'play', island: 'normal', crabs }, { random })
+  const made = world({ step: 'play', island: 'normal', crabs, against: { strength: 0.35 } }, { random })
   const start = made.crabs.map(({ turn }) => Math.round((turn / Math.PI / 2 + 0.25) * types.length - 0.5))
   const people = types.map(type => person(random, type))
   const seats = crabs.map(({ id }) => ({ id, away: false }))

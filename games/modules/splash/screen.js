@@ -226,7 +226,6 @@
   var CRAB_FIELDS = 4
   var RUSH_SECONDS = 10
   var GOAL = 'Paint the most floor!'
-  var BOT_NAMES = ['Salty', 'Sandy']
   var FILL_MS = 3000
   var NAMES_MS = 2500
   var BAR_HIGH = 56
@@ -304,13 +303,34 @@
     return null
   }
 
+  // A computer crab has no player, and a name from the rules.
+  function isRival(i) {
+    return view.crabs[i].id === null
+  }
+
   function nameOf(i) {
+    if (isRival(i)) return view.crabs[i].name
     var player = playerOf(i)
-    if (player) return ctx.name(player)
-    if (view.crabs[i].id !== null) return '' // They left. Their paint stays.
-    var bots = 0
-    for (var n = 0; n < i; n++) if (view.crabs[n].id === null) bots++
-    return BOT_NAMES[bots]
+    return player ? ctx.name(player) : '' // They left. Their paint stays.
+  }
+
+  function keyOf(i) {
+    return isRival(i) ? 'rival' + view.crabs[i].slot : view.crabs[i].id
+  }
+
+  // It gets an animal nobody has, and keeps it while that's so.
+  function rivalAvatar(i) {
+    var taken = {}
+    var n
+    for (n = 0; n < view.players.length; n++) taken[view.players[n].avatar] = true
+    for (n = 0; n < view.crabs.length; n++) if (n !== i && isRival(n)) taken[avatars[keyOf(n)]] = true
+    if (avatars[keyOf(i)] && !taken[avatars[keyOf(i)]]) return avatars[keyOf(i)]
+    for (n = 1; n < 12; n++) if (!taken[animal(n)]) break
+    return animal(n)
+  }
+
+  function animal(n) {
+    return 'avatar-' + (n < 10 ? '0' : '') + n
   }
 
   // Each crab with its animal, drawn once in two strides and copied from then on.
@@ -320,6 +340,7 @@
     for (i = 0; i < view.crabs.length; i++) {
       var player = playerOf(i)
       if (player) avatars[player.id] = player.avatar
+      if (isRival(i)) avatars[keyOf(i)] = rivalAvatar(i)
       var avatar = avatarOf(i)
       if (avatar && !pictures[avatar]) loadFace(avatar)
       key.push(view.crabs[i].slot + avatar + (faceOf(avatar) ? 1 : 0) + nameOf(i))
@@ -331,8 +352,17 @@
     for (i = 0; i < view.crabs.length; i++) {
       sprites.push([spriteOf(i, 1, SPRITE), spriteOf(i, -1, SPRITE)])
       names.push(wordsOf(shorten(nameOf(i)), 24, 220, 40))
+      if (isRival(i)) names[i] = withTag(names[i])
     }
     barKey = null
+  }
+
+  function withTag(name) {
+    var canvas = newCanvas(220, 60)
+    var c = canvas.getContext('2d')
+    c.drawImage(name, 0, 0)
+    c.drawImage(wordsOf('Computer', 18, 220, 30, '#ffd13b'), 0, 30)
+    return canvas
   }
 
   function loadFace(avatar) {
@@ -353,7 +383,7 @@
   }
 
   function avatarOf(i) {
-    return avatars[view.crabs[i].id] || ''
+    return avatars[keyOf(i)] || ''
   }
 
   function spriteOf(i, stride, size) {
@@ -461,6 +491,7 @@
       var card = ctx.el('div', 'splash-who')
       card.appendChild(portrait(i))
       card.appendChild(ctx.el('div', 'splash-name', nameOf(i)))
+      if (isRival(i)) card.appendChild(ctx.el('div', 'splash-tag', 'Computer'))
       row.appendChild(card)
     }
     cover.appendChild(row)
@@ -562,9 +593,13 @@
       var row = ctx.el('div', 'splash-buckets')
       for (i = 0; i < here.length; i++) row.appendChild(bucket(here[i], Math.max(1, most)))
       cover.appendChild(row)
+      // Its place is kept while the buckets fill, so nothing moves when it comes.
+      if (view.players.length === 1 && view.crabs.length > 1) cover.appendChild(ctx.el('div', 'splash-rounds', ' '))
       fitNames(row)
     }
     if (view.step !== 'count') return
+    var rounds = cover.querySelector('.splash-rounds')
+    if (rounds && view.against) rounds.textContent = nameOf(0) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
     var all = cover.querySelectorAll('.splash-bucket')
     var top = 0
     for (i = 0; i < view.players.length; i++) top = Math.max(top, view.players[i].score)
@@ -576,7 +611,7 @@
       all[n].querySelector('.splash-points').textContent = '+' + view.points[player.id]
       if (view.round === 1) continue
       // Whoever wins the last round may not be the one who wins the game.
-      var wins = view.double && top > 0 && player.score === top
+      var wins = view.double && !view.against && top > 0 && player.score === top
       var total = all[n].querySelector('.splash-total')
       total.textContent = wins ? 'Wins: ' + top : player.score + ' in all'
       total.className = wins ? 'splash-total is-top' : 'splash-total'
@@ -609,7 +644,7 @@
     box.appendChild(pail)
     box.appendChild(portrait(i))
     box.appendChild(ctx.el('div', 'splash-name', nameOf(i)))
-    box.appendChild(ctx.el('div', 'splash-points', ''))
+    box.appendChild(ctx.el('div', isRival(i) ? 'splash-points splash-tag' : 'splash-points', isRival(i) ? 'Computer' : ''))
     box.appendChild(ctx.el('div', 'splash-total', ''))
     timers.push(setTimeout(function () {
       paint.style.transition = 'transform ' + ms + 'ms linear'
@@ -712,7 +747,7 @@
   }
 
   // White words with a dark edge, on a canvas of their own: a TV is slow at writing.
-  function wordsOf(text, high, width, height) {
+  function wordsOf(text, high, width, height, colour) {
     var canvas = newCanvas(width, height)
     var c = canvas.getContext('2d')
     c.font = '900 ' + high + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
@@ -722,7 +757,7 @@
     c.lineWidth = high < 50 ? 7 : 14
     c.strokeStyle = INK
     c.strokeText(text, width / 2, height / 2)
-    c.fillStyle = '#ffffff'
+    c.fillStyle = colour || '#ffffff'
     c.fillText(text, width / 2, height / 2)
     return canvas
   }
@@ -786,7 +821,7 @@
     if (state & 1) g.drawImage(tokens[0], x + 16, Math.max(0, y - 58), 34, 34)
     if (state & 2) g.drawImage(tokens[1], x - 50, Math.max(0, y - 58), 34, 34)
     if (to[at + 2] >= 0 && clock[0] < 2) drawArrow(x, y, to[at + 2] * Math.PI / 18)
-    if (named && !(state & 4)) g.drawImage(names[i], x - 110, y > 470 ? y - 86 : y + 42)
+    if (named && !(state & 4)) g.drawImage(names[i], x - 110, y > (isRival(i) ? 440 : 470) ? y - 46 - names[i].height : y + 42)
   }
 
   // Which way this crab's thumb points, so everybody finds their own before it starts.
