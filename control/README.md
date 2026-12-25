@@ -117,6 +117,9 @@ It skips dot files and lists the names and reasons for refused entries. Any
 hidden-side failure or unaccepted missing file blocks the entire shown side.
 Any failure exits with status 1.
 
+A photo that's sent again is recognised by its file or by the picture made from it. Known limit: when a phone saves the
+same photo again with other pixels (another quality, or edited), it comes in as another photo.
+
 The server uses the configured converter for uploads and import. Set
 `HAFA_CONTROL_CONVERTER` before starting the daemon. With no converter, the
 server still serves the existing photo library and reports that new photos
