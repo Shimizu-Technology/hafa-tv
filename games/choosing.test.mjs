@@ -158,10 +158,17 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.equal(Screen.signalForStart(twelve, 'splash'), 'Start splash')
   assert.equal(Screen.signalForContinue(twelve, 'splash'), 'Continue splash')
 
-  // "Take turns!" must NEVER appear in lobby or results
-  assert.doesNotMatch(Screen.roomFullCopy({ status: 'lobby', seatsMax: 8 }), /Take turns!/)
-  assert.doesNotMatch(Screen.roomFullCopy({ status: 'results', seatsMax: 8 }), /Take turns!/)
-  assert.match(Screen.roomFullCopy({ status: 'playing', seatsMax: 8 }), /Take turns!/)
+  assert.equal(Screen.roomFullCopy({ status: 'lobby', seatsMax: 8 }), 'Full: 8 players')
+
+  // What's missing counts only phones that are here, and says what to do.
+  const fake = grouped[2].games[1]
+  assert.deepEqual([0, 1, 2].map(here => Screen.whyNotText(fake, here)), ['Needs 3 more', 'Needs 2 more', 'Needs 1 more'])
+  assert.equal(Screen.whyNotFullText(fake, 1), '2 more people needed. They point their camera at the code.')
+  assert.equal(Screen.whyNotFullText(fake, 2), '1 more person needed. They point their camera at the code.')
+  assert.equal(Screen.shortAddress('https://games.example.test:8756/'), 'games.example.test:8756')
+  assert.equal(Screen.isNobodyIn({ players: [] }), true)
+  assert.equal(Screen.isNobodyIn({ players: [{ connected: false, away: true }] }), true)
+  assert.equal(Screen.isNobodyIn({ players: [{ connected: false, away: false }] }), false, 'a phone that locked a moment ago is still in')
 
   // Results winner line handles ties, non-first-place moments (never "tied"), and no-points games cleanly
   const tied = Screen.resultsWinnerLine({
@@ -311,8 +318,8 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await waitUntil(() => daemonMsgs.some(m => m.type === 'shown' && m.attempt === attemptId))
   daemonSocket.write(`${JSON.stringify({ type: 'matched', attempt: attemptId })}\n`)
 
-  // Wait for real signed /begin -> /event focus -> matched -> /stream/<key> -> lobby with all 12 games
-  await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`, '12 real game tiles in signed TV lobby')
+  // Wait for real signed /begin -> /event focus -> matched -> /stream/<key> -> how to join
+  await page.until(`document.querySelector('.tv-join-title') !== null`, 'how to join on the signed TV')
   await waitUntil(() => games.hub.getRoom() !== null)
   // HafaSound only: one sound button (#sound-btn), no second sound button (#sound-toggle-btn)
   assert.equal(await page.run(`document.getElementById('sound-toggle-btn')`), null, 'second sound button must be gone')
@@ -329,7 +336,9 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   }
   const p1 = addPlayer('Guadalupe-12', 'avatar-01')
   const p2 = addPlayer('Kai', 'avatar-02')
-  await page.until(`document.body.innerText.includes('Guadalupe-12 is choosing')`)
+  await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`, '12 real game tiles in signed TV lobby')
+  await page.until(`document.body.innerText.includes('Guadalupe-12 chooses')`)
+  await new Promise(resolve => setTimeout(resolve, 750)) // Right after somebody came in, OK was for the screen before.
 
   const pressKey = async (key, code, opts = {}) => {
     await page.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, keyCode: ${code}, repeat: ${Boolean(opts.repeat)}, bubbles: true, cancelable: true }))`)
@@ -441,7 +450,7 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await new Promise(resolve => setTimeout(resolve, 350))
   assert.equal(roomState().status, 'lobby', 'queued Start for match must be dropped when chosen changed to draw')
   assert.deepEqual(await page.run(`window.__sentAfterHold.filter(n => n.startsWith('Start'))`), [])
-  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start Draw and Guess'`)
+  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Play Draw and Guess'`)
 
   // 5b. Must fix 2: TV bar and Start button always match; Down 3x from top row lands on Start (not Settings)
   // Highlight Picture Match-Up while server switches chosen to Color Splash!
@@ -455,15 +464,15 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   }
   games.hub.dispatch({ type: 'choose', game: 'splash' })
   await page.until(`document.querySelector('[data-game-id="splash"]').classList.contains('is-chosen')`)
-  assert.equal(await page.run(`document.querySelector('[data-focus-key="action:start"]').textContent`), 'Start Color Splash', 'Start button must name the chosen game')
-  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), 'Picture Match-Up', 'bar title tracks focused tile')
+  assert.equal(await page.run(`document.querySelector('[data-focus-key="action:start"]').textContent`), 'Play Color Splash', 'Play button must name the chosen game')
+  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), 'Color Splash', 'the ring and the bar go where the phone is')
   // Press Down three times from Picture Match-Up -> lands on Start (action:start), NOT Change settings!
   await pressKey('ArrowDown', 40)
   await pressKey('ArrowDown', 40)
   await pressKey('ArrowDown', 40)
   assert.equal(await page.run(`document.querySelector('.is-focused')?.getAttribute('data-focus-key')`), 'action:start', 'Down from bottom wall row lands on Start')
   assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), 'Color Splash')
-  assert.equal(await page.run(`document.querySelector('.tv-action-reason').textContent`), 'Press OK to start Color Splash', 'focused Start bar never says Press OK to confirm')
+  assert.equal(await page.run(`document.querySelector('.tv-action-reason').textContent`), 'Press OK to play', 'focused Play bar never says Press OK to confirm')
 
   // 5c. Should fix 9: Slow link settings queue — two setting changes + Start all arrive in order, none lost!
   await page.run(`(() => {
@@ -506,11 +515,11 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   // Leave p2 right before Start draw hits the server, then wait until Start draw has actually been refused!
   games.hub.dispatch({ type: 'leave', tokenHash: p2.tokenHash })
   await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
-  await page.until(`window.__refusedStartSettled === true || document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start draw refused or disabled', 6_000)
+  await page.until(`window.__refusedStartSettled === true || document.querySelector('[data-focus-key="action:start"]').getAttribute('aria-disabled') === 'true'`, 'Start draw refused or disabled', 6_000)
   await page.run(`window.fetch = window.__realFetchRefuse`)
   assert.equal(roomState().status, 'lobby')
   const p2b = addPlayer('Mina', 'avatar-03')
-  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start Draw and Guess' && !document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start button recovers from Starting…', 6_000)
+  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Play Draw and Guess' && document.querySelector('[data-focus-key="action:start"]').getAttribute('aria-disabled') === 'false'`, 'Start button recovers from Starting…', 6_000)
 
   // 6b. How-to -> too few players leave -> returns to lobby with new stage and NOTHING stays stuck!
   games.hub.dispatch({ type: 'choose', game: 'draw' })
@@ -523,7 +532,7 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await waitUntil(() => roomState().status === 'lobby')
   await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'lobby'`)
   const p2c = addPlayer('Nadia', 'avatar-04')
-  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start Draw and Guess' && !document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start works cleanly after returning from how-to to lobby')
+  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Play Draw and Guess' && document.querySelector('[data-focus-key="action:start"]').getAttribute('aria-disabled') === 'false'`, 'Start works cleanly after returning from how-to to lobby')
 
   // 7. Real remote OK starts Coconut Catch -> enters real how-to -> immediate double-OK is IGNORED ->
   //    OK after guard sends Continue coconut -> playing -> finish ->
@@ -552,7 +561,6 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null`)
 
   // Must fix 1: immediate OK on results must NOT vanish results!
-  assert.equal(await page.run(`document.querySelector('[data-focus-key="results:again"]').disabled`), true, 'Play again must settle for 1.5 s when results first appear')
   await pressKey('Enter', 13)
   await new Promise(resolve => setTimeout(resolve, 250))
   assert.equal(roomState().status, 'results', 'immediate OK on results must keep results on screen')
@@ -562,8 +570,9 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await page.until(`document.querySelector('[data-game-id="draw"]') !== null`)
   await page.run(`document.querySelector('[data-game-id="draw"]').click()`)
   await waitUntil(() => roomState().settings.chosen === 'draw')
-  await pressKey('Backspace', 8)
-  await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null && !document.querySelector('[data-focus-key="results:again"]').disabled`, 'Play again unlocks after 1.5 s results guard', 4_000)
+  await new Promise(resolve => setTimeout(resolve, 1_500)) // Play again takes no press right after the results come.
+  await page.run(`document.querySelector('[data-focus-key="action:back-results"]').click()`)
+  await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null && document.querySelector('[data-focus-key="results:again"]').getAttribute('aria-disabled') === 'false'`, 'Play again unlocks after 1.5 s results guard', 4_000)
   await page.run(`document.querySelector('[data-focus-key="results:again"]').click()`)
   await waitUntil(() => roomState().status === 'playing')
   assert.equal(roomState().game.kind, 'coconut', 'Play again from Coconut Catch Results must restart coconut, not draw')
@@ -598,7 +607,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       if (endBtn) endBtn.hidden = true
     })()`)
 
-    await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`)
+    await page.until(`document.querySelector('.tv-join-title') !== null`)
 
     // 1 player with longest name
     const bots = []
@@ -606,7 +615,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       bots.push(server.addBotPlayer({ name: LONG_NAMES[0] }))
       bots.push(server.addBotPlayer({ name: LONG_NAMES[1] }))
     }
-    await page.until(`document.querySelectorAll('.tv-roster-chip').length >= 2`)
+    await page.until(`document.querySelectorAll('.tv-roster-chip').length >= 2 && document.querySelectorAll('.tv-wall-tile').length === 12`)
 
     // Finding 6 + whole-pixel QR check under 1.5x zoom: big QR while seats free + exact whole real pixels per square + whole address shown (never clipped)
     const qrCheck = await page.run(`(() => {
@@ -627,7 +636,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     const qrModules = encodeQR(`${server.guestUrl}/#${server.getCode()}`).length + 2 // 1-module canvas quiet zone each side (frame padding supplies outer quiet zone)
     assert.equal(qrCheck.canvasAttrW % qrModules, 0, `${w}x${h} QR width ${qrCheck.canvasAttrW} must be an exact integer multiple of ${qrModules} modules`)
     assert.equal(qrCheck.addrClipped, false, `${w}x${h} address must not clip`)
-    assert.ok(qrCheck.addrText.includes(server.guestUrl), 'whole guest address must be shown')
+    assert.ok(qrCheck.addrText.includes(server.guestUrl.replace('https://', '').replace('http://', '')), 'whole guest address must be shown')
 
     // Finding 7: reasons sit below titles and never overlap icons
     const overlapCount = await page.run(`[...document.querySelectorAll('.tv-wall-tile')].filter(t => {
@@ -640,7 +649,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     assert.equal(overlapCount, 0, `${w}x${h} reason must never overlap icon`)
 
     // Chooser named with visible crown
-    assert.ok(await page.run(`document.querySelector('.tv-chooser-text')?.textContent.includes('is choosing')`))
+    assert.ok(await page.run(`document.querySelector('.tv-chooser-text')?.textContent.includes('chooses')`))
     assert.ok(await page.run(`document.querySelector('.tv-chooser-crown svg') !== null`))
 
     // Safe zone & >= 24px audit
@@ -666,8 +675,8 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     assert.deepEqual(audit.badText, [], `${w}x${h} text < 24px`)
     assert.deepEqual(audit.badBounds, [], `${w}x${h} text outside 5% safe zone`)
 
-    // Player strip names & corner QR at BOTH 720p and 1080p: 2, 5, and 8 players with 12-char names.
-    // Free width used for few players; shrink down to 18px (720p) / 27px (1080p) before wrapping; zero ellipsis; corner QR scaled 1.5x at 1080p.
+    // Player strip names & the letters at BOTH 720p and 1080p: 2, 5, and 8 players with 12-char names.
+    // Free width used for few players; shrink down to 18px (720p) / 27px (1080p) before wrapping; zero ellipsis.
     {
       const stripServer = await startFixtureServer({
         moduleDirs: [twelveDir],
@@ -685,7 +694,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
         const endBtn = document.getElementById('end-game-btn')
         if (endBtn) endBtn.hidden = true
       })()`)
-      await stripPage.until(`document.querySelectorAll('.tv-wall-tile').length === 12`)
+      await stripPage.until(`document.querySelector('.tv-join-title') !== null`)
       const stripNames = ['Guadalupe-12', 'WWWWWWWWWWWW', 'Maximilian W', 'ChristopherM', 'BartholomewJ', 'Kamehameha-9', 'Constantine8', 'Alexandria-7']
       const stripBots = []
       stripBots.push(stripServer.addBotPlayer({ name: stripNames[0] }))
@@ -695,19 +704,9 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       stripServer.hub.dispatch({ type: 'operator-start', game: 'match', stage: stripServer.getRoom().getState().stageNumber })
       await stripPage.until(`document.querySelectorAll('.strip-player').length === 2`)
 
-      // Corner QR scaled 1.5x at 1080p and whole real pixels at both sizes
-      const cqr = await stripPage.run(`(() => {
-        const frame = document.querySelector('.corner-qr-frame')
-        const canvas = document.querySelector('.corner-qr-canvas')
-        const cr = canvas ? canvas.getBoundingClientRect() : null
-        return {
-          frameW: frame ? Math.round(frame.getBoundingClientRect().width) : 0,
-          attrW: canvas ? canvas.width : 0,
-          rectW: cr ? cr.width : 0,
-        }
-      })()`)
-      assert.ok(cqr.frameW >= (h === 720 ? 145 : 220), `${w}x${h} corner QR frame width ${cqr.frameW}px`)
-      assert.ok(cqr.attrW > 0 && Math.abs(cqr.rectW - cqr.attrW) < 0.5, `${w}x${h} corner QR whole pixels (attr=${cqr.attrW}, rect=${cqr.rectW})`)
+      // During a game only the letters, small, and nothing over the game.
+      assert.match(await stripPage.run(`document.getElementById('join-line').innerText`), new RegExp(`Join with these letters\\s*${stripServer.getCode()}`))
+      assert.equal(await stripPage.run(`document.querySelectorAll('.match-layout canvas, .topbar canvas').length`), 0)
 
       const checkStrip = async (count) => {
         const res = await stripPage.run(`(() => [...document.querySelectorAll('.strip-name')].map(el => {

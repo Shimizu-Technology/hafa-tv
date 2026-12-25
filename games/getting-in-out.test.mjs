@@ -1,0 +1,241 @@
+// Getting into the games on the TV and back out, on the real, signed page and with nothing but the remote's keys.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { MODULES_DIR } from './modules.mjs'
+import { LEAVING_MS } from './room.mjs'
+import { openBrowser } from './test-browser.mjs'
+import { mulberry32 } from './test-helpers.mjs'
+import { startRelay } from './try/relay.mjs'
+import { TV_ADDRESS, startServer } from './try/server.mjs'
+
+const KEYS = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Enter: 13, Backspace: 8 }
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+const GUARD = 750 // Right after the screen changed by itself, a key was for the one before.
+
+async function openTv(t, more = {}) {
+  const server = await startServer({ moduleDirs: [MODULES_DIR], random: mulberry32(4), ...more })
+  t.after(() => server.close())
+  const relay = await startRelay({ name: 'TV', address: TV_ADDRESS, to: server.screenPort, random: Math.random })
+  t.after(() => relay.close())
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors', `--proxy-server=${relay.url}`, '--proxy-bypass-list=<-loopback>'] })
+  if (!browser) return null
+  await server.openTv()
+  const tv = await browser.page({ width: 1920, height: 1080, url: server.tvUrl })
+  await server.matchTv()
+  const state = () => server.room().getState()
+  const run = command => server.hub.dispatch(command)
+  const ok = command => assert.ok(run(command).ok, command.type)
+  const until = async (done, what) => {
+    for (let i = 0; i < 200; i++) { if (await done()) return; await pause(50) }
+    assert.fail(`waited for ${what}`)
+  }
+  const table = {
+    server, tv, state, run, until,
+    async press(...keys) {
+      for (const key of keys) {
+        for (const type of ['keydown', 'keyup']) {
+          await tv.run(`document.dispatchEvent(new KeyboardEvent('${type}', { key: '${key}', keyCode: ${KEYS[key]}, bubbles: true, cancelable: true }))`)
+        }
+      }
+    },
+    join: n => ok({ type: 'join', code: state().code, avatar: `avatar-0${n}`, tokenHash: `t${n}`, connectionId: `c${n}` }),
+    send: (n, type, fields = {}) => ok({ type, tokenHash: `t${n}`, stage: state().stageNumber, ...fields }),
+    at: screen => tv.until(`document.getElementById('stage').getAttribute('data-screen') === '${screen}'`),
+    text: css => tv.run(`document.querySelector(${JSON.stringify(css)})?.innerText ?? null`),
+    // What is marked. More than one ring, or one that the browser's own focus drew, is a mistake.
+    async ring() {
+      const marked = await tv.run(`[...document.querySelectorAll('.is-focused')].filter(node => node.offsetParent).map(node => ({
+        text: node.innerText.trim(), key: node.dataset.focusKey ?? node.id }))`)
+      const drawn = await tv.run(`[...document.querySelectorAll('button')].filter(node => node.offsetParent && /0px 0px 0px [3-9]/.test(getComputedStyle(node).boxShadow)).length`)
+      const open = await tv.run(`['end-modal', 'round-bar'].some(id => !document.getElementById(id).hidden)`)
+      if (!open) assert.deepEqual([marked.length, drawn], [1, 1], 'one ring')
+      return open ? tv.run(`[...document.querySelectorAll('.modal-btn.is-focused')].find(node => node.offsetParent).innerText`) : marked[0].key
+    },
+    asks: () => tv.run(`!document.getElementById('end-modal').hidden`),
+    isGone: () => until(() => server.daemon.messages.some(({ type }) => type === 'finish'), 'the way to the photos'),
+  }
+  return table
+}
+
+test('nobody in yet: joining is the screen, and the one marked button leads to the photos', { timeout: 120_000 }, async t => {
+  const table = await openTv(t)
+  if (!table) return t.skip('no Chrome here')
+  await table.at('lobby')
+  const words = await table.text('#screen-root')
+  for (const line of ['Point your phone’s camera here to play', 'No camera?', table.state().code, 'Back to photos']) assert.ok(words.includes(line), line)
+  assert.doesNotMatch(words, /https?:|OK/)
+  const seen = await table.tv.run(`({
+    code: document.querySelector('.tv-join-qr').getBoundingClientRect().width,
+    games: document.querySelectorAll('.tv-join-games .wall-icon-host, .tv-join-games svg').length,
+    buttons: [...document.querySelectorAll('button')].filter(node => node.offsetParent).map(node => node.innerText),
+    small: [...document.querySelectorAll('#stage *')].filter(node => node.offsetParent && [...node.childNodes].some(n => n.nodeType === 3 && n.nodeValue.trim())
+      && parseFloat(getComputedStyle(node).fontSize) * (node.closest('.tv-join-layout') ? 1.5 : 1) < 36).map(node => node.innerText),
+  })`)
+  assert.ok(seen.code >= 1080 / 2, `the code is ${seen.code} px`)
+  assert.ok(seen.games >= 12)
+  assert.deepEqual(seen.buttons, ['Back to photos'])
+  assert.deepEqual(seen.small, [])
+  assert.equal(await table.ring(), 'action:photos')
+  await table.press('ArrowDown', 'ArrowRight', 'ArrowUp')
+  assert.equal(await table.ring(), 'action:photos')
+
+  // The first one is in, and the games are there. An OK at that moment was for the button that's gone.
+  table.join(1)
+  await table.tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await table.press('Enter', 'Backspace')
+  assert.equal(await table.ring(), 'game:match')
+  assert.equal(await table.text('.tv-photos-btn'), 'Back to photos')
+  await pause(GUARD)
+  assert.equal(table.state().status, 'lobby')
+
+  // A phone that went away doesn't count, so it's how to join again.
+  table.run({ type: 'disconnect', tokenHash: 't1', connectionId: 'c1' })
+  await pause(5_000)
+  assert.equal(await table.text('.tv-join-title'), null, 'a phone that locks for a moment changes nothing')
+  await table.tv.until(`document.querySelector('.tv-join-away')?.innerText === 'Lion is away. Open the phone to come back.'`)
+  await pause(GUARD)
+  await table.press('Enter')
+  await table.isGone()
+  assert.equal(await table.text('#screen-root'), 'Back to the photos…')
+})
+
+test('choosing: only what can be played, one ring that goes where the phone is, and Back leads to the photos', { timeout: 120_000 }, async t => {
+  const table = await openTv(t)
+  if (!table) return t.skip('no Chrome here')
+  await table.at('lobby')
+  table.join(1)
+  await table.tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await pause(GUARD)
+  assert.equal(await table.text('.tv-chooser-text'), 'Lion chooses')
+  assert.equal(await table.text('.tv-roster-count'), '1')
+  // Nobody has touched the remote, so nothing speaks of its buttons.
+  assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')
+  assert.equal(await table.text('[data-game-id="draw"] .tv-wall-reason'), 'Needs 1 more')
+
+  await table.press('ArrowDown')
+  assert.equal(await table.ring(), 'game:draw')
+  await table.press('Enter')
+  await pause(300)
+  assert.equal(table.state().settings.chosen, 'match', 'it never takes the place of what somebody chose')
+  assert.match(await table.text('.tv-action-info'), /1 more person needed. They point their camera at the code./)
+  await table.press('ArrowLeft')
+  assert.equal(await table.ring(), 'game:sumo')
+  assert.match(await table.text('.tv-action-info'), /Press OK to choose/)
+  // The room says no as well, to the remote and to a phone.
+  assert.equal(table.run({ type: 'choose', game: 'draw' }).code, 'needs-players')
+  assert.equal(table.run({ type: 'choose-game', tokenHash: 't1', game: 'draw', stage: table.state().stageNumber }).code, 'needs-players')
+
+  table.send(1, 'choose-game', { game: 'sumo' })
+  await table.tv.until(`document.querySelector('[data-game-id="sumo"]').classList.contains('is-chosen')`)
+  assert.equal(await table.ring(), 'game:sumo')
+  assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')
+
+  // Left from Play is the way back.
+  await table.press('ArrowDown', 'ArrowDown')
+  assert.equal(await table.ring(), 'action:start')
+  await table.press('ArrowLeft')
+  assert.equal(await table.ring(), 'action:photos')
+
+  // Back closes the settings first.
+  await table.press('ArrowRight', 'ArrowRight', 'Enter')
+  await table.tv.until(`!document.querySelector('.tv-settings-backdrop').hidden`)
+  await table.press('Backspace')
+  assert.equal(await table.tv.run(`document.querySelector('.tv-settings-backdrop').hidden`), true)
+  await table.press('Backspace')
+  assert.equal(await table.asks(), false)
+  await table.isGone()
+})
+
+test('a game is on: Back asks, OK opens the bar, and the letters are small', { timeout: 120_000 }, async t => {
+  const table = await openTv(t)
+  if (!table) return t.skip('no Chrome here')
+  await table.at('lobby')
+  table.join(1)
+  table.join(2)
+  await table.tv.until(`document.querySelectorAll('.tv-roster-chip').length === 2`)
+  await pause(GUARD)
+  const start = async () => {
+    table.send(1, 'start-game', { game: 'draw' })
+    await table.at('how-to')
+  }
+  await start()
+  assert.match(await table.text('.topbar'), new RegExp(`Join with these letters\\s*${table.state().code}\\s*Back\\s*Photos`))
+  assert.equal(await table.tv.run(`document.querySelectorAll('.topbar canvas, .howto-layout canvas').length`), 0)
+
+  await table.press('Backspace')
+  assert.equal(await table.asks(), true)
+  assert.match(await table.text('#end-modal'), /Stop playing\?\s*The game stops for everybody\.\s*Keep playing\s*Another game\s*Back to photos/)
+  assert.equal(await table.ring(), 'Keep playing')
+  await table.press('Enter')
+  assert.equal(await table.asks(), false)
+  await table.press('Backspace', 'Backspace') // Back is the way out of the question too.
+  assert.equal(await table.asks(), false)
+  assert.equal(table.state().status, 'playing')
+
+  // Another game: they choose again, with no results.
+  await table.press('Backspace', 'ArrowRight', 'Enter')
+  await table.at('lobby')
+  assert.deepEqual([table.state().status, table.state().settings.chosen, table.state().players.length], ['lobby', 'draw', 2])
+  assert.equal(await table.ring(), 'game:draw')
+
+  await start()
+  table.send(1, 'continue')
+  await table.at('draw-ready')
+  await table.press('Enter')
+  assert.equal(await table.tv.run(`document.getElementById('round-bar').hidden`), true, 'that OK was for the screen before')
+  await table.at('draw-watch')
+  await pause(700)
+  await table.press('Enter')
+  assert.match(await table.text('#round-bar'), /Back to photos\s*Turn sound (on|off)\s*Skip/)
+  assert.match(await table.ring(), /^Turn sound/)
+  const drawer = table.state().game.drawerId
+  await table.press('ArrowRight')
+  assert.equal(await table.ring(), 'Skip')
+  await table.press('Enter')
+  await table.until(() => table.state().game.stage === 'reveal' || table.state().game.drawerId !== drawer, 'the next one')
+  assert.equal(await table.tv.run(`document.getElementById('round-bar').hidden`), true)
+  await pause(700)
+  await table.press('Enter', 'Backspace') // Back closes the bar.
+  assert.deepEqual([await table.tv.run(`document.getElementById('round-bar').hidden`), await table.asks()], [true, false])
+  await table.press('Enter', 'ArrowLeft', 'Enter')
+  assert.equal(await table.asks(), true)
+  assert.equal(await table.ring(), 'Keep playing')
+
+  // The game ends while the question is there. There's nothing left to ask.
+  for (let i = 0; i < 400 && table.state().status === 'playing'; i++) {
+    table.run({ type: 'operator-skip', stage: table.state().stageNumber })
+    await pause(100)
+  }
+  await table.at('results')
+  assert.equal(await table.asks(), false)
+  await table.press('Backspace', 'Enter') // They were for the game.
+  await pause(1_600)
+  assert.equal(table.state().status, 'results')
+  assert.equal(await table.ring(), 'results:again')
+  await table.press('ArrowLeft')
+  assert.equal(await table.ring(), 'results:photos')
+  await table.press('Backspace')
+  assert.equal(await table.asks(), false)
+  await table.isGone()
+})
+
+test('nobody there: the TV says it goes back to the photos, any button stops that, and then it goes', { timeout: 120_000 }, async t => {
+  const table = await openTv(t, { nobodyMs: LEAVING_MS + 3_000 }) // As if it were 5 minutes.
+  if (!table) return t.skip('no Chrome here')
+  await table.at('lobby')
+  const leaving = `(document.querySelector('.tv-leaving') && !document.querySelector('.tv-leaving').hidden)`
+  await table.tv.until(leaving)
+  assert.match(await table.text('.tv-leaving'), /Going back to the photos…\s*Nobody is playing. Press any button to stay here./)
+  const before = table.state().lastActivityAt
+  await table.press('Enter') // On "Back to photos", but it only says that somebody is there.
+  assert.equal(await table.tv.run(`!${leaving}`), true)
+  await table.until(() => table.state().lastActivityAt > before, 'the room to hear it')
+  assert.equal(table.state().status, 'lobby')
+
+  await table.tv.until(leaving)
+  await pause(LEAVING_MS - 3_000)
+  assert.equal(table.state().status, 'lobby')
+  await table.isGone()
+  assert.equal(await table.text('#screen-root'), 'Back to the photos…')
+})

@@ -168,57 +168,6 @@ body {
   flex-direction: column;
 }
 
-/* Corner QR during play (720p base px, scaled 1.5x at 1080p, hidden when room full) */
-.corner-qr {
-  position: absolute;
-  top: 68px;
-  right: 34px;
-  z-index: 6;
-  width: 154px;
-  text-align: center;
-  pointer-events: none;
-}
-
-.corner-qr-frame {
-  width: 154px;
-  height: 154px;
-  background: #ffffff;
-  border-radius: 13px;
-  padding: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 9px 22px rgba(0, 0, 0, 0.45);
-}
-
-.corner-qr-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  image-rendering: pixelated;
-}
-
-.corner-qr-code {
-  margin-top: 5px;
-  padding: 3px 8px;
-  border-radius: 8px;
-  background: rgba(8, 19, 28, 0.82);
-  border: 2px solid rgba(159, 243, 220, 0.35);
-  color: #9ff3dc;
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  text-indent: 0.2em;
-}
-
-.corner-qr-hint {
-  margin-top: 4px;
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.16;
-  color: rgba(255, 255, 255, 0.84);
-}
-
 /* Centered message states (connecting, closed) */
 .center-state {
   flex: 1;
@@ -300,13 +249,6 @@ body {
   font-weight: 600;
   color: #e5f1f8;
   word-break: break-all;
-  text-align: center;
-}
-
-.wifi-note {
-  margin-top: 1vh;
-  font-size: 1.2vw;
-  color: rgba(255, 255, 255, 0.72);
   text-align: center;
 }
 
@@ -522,11 +464,6 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding-right: 13.5vw;
-}
-
-.match-layout.is-full {
-  padding-right: 0;
 }
 
 .match-top {
@@ -756,11 +693,6 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding-right: 13.5vw;
-}
-
-.draw-ready-layout.is-full {
-  padding-right: 0;
 }
 
 .draw-ready-center {
@@ -844,15 +776,10 @@ body {
   flex: 1;
   height: 100%;
   margin-left: 1.6vw;
-  padding-right: 13.5vw;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-
-.draw-play-layout.is-full .draw-sidebar {
-  padding-right: 0;
 }
 
 .draw-sidebar-top {
@@ -1430,8 +1357,8 @@ body {
 }
 
 .modal-card {
-  width: 38vw;
-  padding: 4vh 3vw;
+  max-width: 84vw;
+  padding: 5vh 3vw;
   border-radius: 2vw;
   background: #102637;
   border: 0.2vw solid rgba(159, 243, 220, 0.45);
@@ -1441,14 +1368,14 @@ body {
 
 .modal-title {
   margin: 0;
-  font-size: 2.8vw;
+  font-size: 4vw;
   font-weight: 900;
   color: #ffffff;
 }
 
 .modal-copy {
-  margin: 1.6vh 0 3.4vh 0;
-  font-size: 1.45vw;
+  margin: 1.6vh 0 4vh 0;
+  font-size: 2.2vw;
   color: rgba(255, 255, 255, 0.8);
 }
 
@@ -1463,14 +1390,82 @@ body {
   border-radius: 1vw;
   border: 0.18vw solid transparent;
   font: inherit;
-  font-size: 1.45vw;
+  font-size: 2.2vw;
   font-weight: 800;
+  line-height: 1.15;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .modal-btn:focus {
-  outline: 0.26vw solid #ffffff;
-  outline-offset: 0.22vw;
+  outline: none;
+}
+
+/* The one ring on the TV: where the remote is. */
+.modal-btn.is-focused {
+  box-shadow: 0 0 0 0.35vw #ffffff, 0 1vh 2.4vh rgba(0, 0, 0, 0.55);
+}
+
+.modal-btn-quiet {
+  background: #1a323e;
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+}
+
+.stage:not(.tv-mode) .modal-btn:focus,
+.stage:not(.tv-mode) .tv-cta-btn:focus {
+  box-shadow: 0 0 0 0.35vw #ffffff;
+}
+
+/* OK in a round: over the bottom of the game, which goes on. */
+.round-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  padding: 3vh 5vw 6vh 4.2vw;
+  display: flex;
+  align-items: center;
+  background: rgba(4, 11, 17, 0.94);
+  border-top: 0.2vw solid rgba(159, 243, 220, 0.45);
+}
+
+/* During a game: how to join, and the way out. */
+.topbar-right > * {
+  margin-left: 1.4vw;
+}
+
+.join-line,
+.back-hint {
+  display: flex;
+  align-items: center;
+  font-size: 24px;
+  font-weight: 600;
+  color: #c6d7e3;
+  white-space: nowrap;
+}
+
+.join-letters {
+  margin-left: 0.7vw;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #9ff3dc;
+}
+
+.back-key {
+  margin-right: 0.6vw;
+  padding: 0.2vh 0.7vw;
+  border-radius: 0.6vw;
+  border: 0.14vw solid rgba(255, 255, 255, 0.55);
+  color: #ffffff;
+  font-weight: 800;
+}
+
+/* The game's name and the way out need the room. */
+.stage[data-in-game] .brand-name,
+.stage[data-in-game] .brand-sep {
+  display: none;
 }
 
 .modal-btn-primary {
@@ -1499,20 +1494,6 @@ body {
   right: 5vw;
   bottom: 5vh;
   padding: 1vh 0 0 0;
-}
-
-.stage.tv-mode .corner-qr {
-  top: 90px;
-  right: 64px;
-}
-
-.stage.tv-mode .corner-qr-hint {
-  font-size: 24px;
-  line-height: 1.16;
-}
-
-.stage.tv-mode .wifi-note {
-  font-size: 1.28vw;
 }
 
 .stage.tv-mode .reconnect-banner {
@@ -1695,8 +1676,7 @@ body {
   justify-content: center;
 }
 
-.qr-canvas-lg,
-.corner-qr-canvas {
+.qr-canvas-lg {
   image-rendering: -webkit-optimize-contrast;
   image-rendering: crisp-edges;
   image-rendering: pixelated;
@@ -1735,14 +1715,6 @@ body {
   text-overflow: clip;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-.qr-panel-compact .wifi-note {
-  margin-top: 4px;
-  font-size: 24px;
-  line-height: 1.06;
-  text-align: left;
-  color: #c6d7e3;
 }
 
 .tv-lobby-roster {
@@ -1815,25 +1787,6 @@ body {
   overflow: visible;
   text-overflow: clip;
   overflow-wrap: break-word;
-}
-
-.tv-roster-empty {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 12px;
-  border-radius: 12px;
-  border: 2px dashed rgba(159, 243, 220, 0.3);
-}
-
-.tv-roster-empty-text {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: #c6d7e3;
 }
 
 .tv-roster-grid {
@@ -1928,6 +1881,134 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tv-photos-btn {
+  flex: 0 0 auto;
+}
+
+.tv-lobby-left .tv-photos-btn {
+  margin-left: 0;
+  margin-top: 6px;
+  padding: 16px 12px;
+}
+
+/* Six or seven people and the code beside them. */
+.tv-lobby-layout.is-crowded .room-address {
+  display: none;
+}
+
+.tv-lobby-layout.is-crowded .tv-roster-chip {
+  margin: 1px 0;
+  padding: 1px 8px;
+}
+
+/* ---------------------------------------------------------------------------
+ * Nobody is in yet: joining is the whole screen. 720p px, as the lobby.
+ * ------------------------------------------------------------------------- */
+.tv-join-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.tv-join-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+
+.tv-join-qr {
+  width: 404px;
+  height: 404px;
+  flex: 0 0 404px;
+  margin-right: 44px;
+  padding: 10px;
+  border-radius: 22px;
+  background: #ffffff;
+}
+
+.tv-join-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.tv-join-title {
+  margin: 0;
+  font-size: 60px;
+  font-weight: 900;
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.tv-join-away {
+  margin: 14px 0 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #ffffff;
+}
+
+.tv-join-other {
+  margin-top: 26px;
+}
+
+.tv-join-ask,
+.tv-join-address,
+.tv-join-letters {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #c6d7e3;
+}
+
+.tv-join-address {
+  font-size: 34px;
+  font-weight: 800;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tv-join-letters {
+  display: flex;
+  align-items: center;
+}
+
+.tv-join-code {
+  margin-left: 16px;
+  font-size: 56px;
+  font-weight: 900;
+  line-height: 1.1;
+  letter-spacing: 0.16em;
+  color: #9ff3dc;
+}
+
+.tv-join-games {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0 14px 0;
+}
+
+.tv-join-games .wall-icon-host,
+.tv-join-games .tv-wall-icon {
+  width: 52px;
+  height: 52px;
+  flex: 0 0 auto;
+}
+
+.tv-join-foot {
+  display: flex;
+}
+
+.tv-join-foot .tv-photos-btn {
+  padding: 14px 26px;
 }
 
 .tv-roster-away {
@@ -2125,8 +2206,12 @@ body {
 }
 
 .tv-wall-tile:focus,
-.tv-wall-tile.is-focused {
+.tv-cta-btn:focus,
+.tv-set-opt:focus {
   outline: none;
+}
+
+.tv-wall-tile.is-focused {
   border-color: #ffffff;
   box-shadow: 0 0 0 4px #ffffff, 0 10px 24px rgba(0, 0, 0, 0.55);
   z-index: 3;
@@ -2216,7 +2301,7 @@ body {
   width: 100%;
   margin-top: 0;
   padding-bottom: 3px;
-  color: #ffd13b;
+  color: #b7c8d3;
   font-size: 24px;
   font-weight: 700;
   line-height: 1.16;
@@ -2335,16 +2420,16 @@ body {
 }
 
 .tv-action-reason.is-flash {
-  color: #ffd13b;
+  color: #ffffff;
   font-weight: 800;
 }
 
 .tv-action-notice {
   margin-top: 2px;
   font-size: 24px;
-  font-weight: 700;
+  font-weight: 800;
   line-height: 1.12;
-  color: #ffd13b;
+  color: #ffffff;
 }
 
 .tv-action-btns {
@@ -2382,14 +2467,15 @@ body {
   color: #ffffff;
 }
 
-.tv-cta-btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
+/* Not now: it never looks like the one to press. */
+.tv-cta-btn[aria-disabled="true"] {
+  background: #22343f;
+  border-color: transparent;
+  color: #a9bac5;
+  cursor: default;
 }
 
-.tv-cta-btn:focus,
 .tv-cta-btn.is-focused {
-  outline: none;
   box-shadow: 0 0 0 4px #ffffff, 0 10px 24px rgba(0, 0, 0, 0.55);
 }
 
@@ -2496,9 +2582,7 @@ body {
   border-color: #ffd13b;
 }
 
-.tv-set-opt:focus,
 .tv-set-opt.is-focused {
-  outline: none;
   box-shadow: 0 0 0 4px #ffffff, 0 8px 20px rgba(0, 0, 0, 0.55);
 }
 
@@ -2524,11 +2608,6 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-right: 174px;
-}
-
-.howto-layout.is-full {
-  padding-right: 0;
 }
 
 .howto-layout .timer-track {
@@ -2855,8 +2934,13 @@ body {
   margin-right: 0;
 }
 
+.results-winner-bar {
+  margin-top: auto;
+}
+
 .results-actions {
-  margin-top: 6px;
+  margin-top: auto;
+  padding-top: 6px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2905,9 +2989,6 @@ body {
   font-size: 24px;
 }
 
-.stage.tv-mode .corner-qr-code,
-.stage.tv-mode .corner-qr-hint,
-.stage.tv-mode .wifi-note,
 .stage.tv-mode .away-tag {
   font-size: 24px;
 }
@@ -2925,9 +3006,7 @@ body {
 .stage.tv-mode .results-newcomers-title,
 .stage.tv-mode .standing-place,
 .stage.tv-mode .standing-name,
-.stage.tv-mode .standing-score,
-.stage.tv-mode .modal-copy,
-.stage.tv-mode .modal-btn {
+.stage.tv-mode .standing-score {
   font-size: 24px;
 }
 
@@ -2938,15 +3017,23 @@ body {
   line-height: 32px;
 }
 
-/* 1920x1080: exact 1.5x scale of the 720p shared screens (lobby, settings, how-to, results, corner QR).
+/* 1920x1080: exact 1.5x scale of the 720p shared screens (lobby, settings, how-to, results, joining).
  * Individual game panels handle 1080p themselves. */
 @media (min-width: 1600px) {
-  .brand,
-  .round-pill,
-  .sound-btn,
-  .sound-sign,
-  .sound-words,
-  .reconnect-banner {
+  .stage .brand,
+  .join-line,
+  .back-hint,
+  .stage .round-pill,
+  .stage .sound-btn,
+  .stage .sound-sign,
+  .stage .sound-words,
+  .stage .reconnect-banner,
+  .stage.tv-mode .brand,
+  .stage.tv-mode .round-pill,
+  .stage.tv-mode .sound-btn,
+  .stage.tv-mode .sound-sign,
+  .stage.tv-mode .sound-words,
+  .stage.tv-mode .reconnect-banner {
     font-size: 36px;
   }
   .strip-tick,
@@ -2958,7 +3045,7 @@ body {
   .tv-lobby-layout,
   .howto-layout,
   .results-layout,
-  .corner-qr {
+  .tv-join-layout {
     zoom: 1.5;
   }
 }
@@ -2993,11 +3080,6 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-right: 13.5vw;
-}
-
-.panel-layout.is-full {
-  padding-right: 0;
 }
 
 .panel-slot,
@@ -3031,7 +3113,6 @@ body {
 .sound-btn {
   display: flex;
   align-items: center;
-  margin-right: 1vw;
   padding: 0.7vh 1vw;
   border: 0.14vw solid rgba(255, 255, 255, 0.25);
   border-radius: 999px;

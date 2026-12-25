@@ -130,7 +130,7 @@ async function startScreenServer(t, { seed = 17, playerCount = 8 } = {}) {
 async function assertInsideOwnBox(page, label, { withJoinPanel = false, narrowBoxPx = null } = {}) {
   const report = await page.run(`(() => {
     const layout = document.querySelector('.panel-layout')
-    const qr = document.getElementById('corner-qr')
+    const qr = document.getElementById('join-line')
     if (${JSON.stringify(withJoinPanel)}) {
       if (layout) {
         layout.classList.remove('is-full')
@@ -193,18 +193,18 @@ test('TV panel stays inside its own box at 1280x720 and 1920x1080 with join pane
     { label: '1920x1080', width: 1920, height: 1080, narrowBoxPx: Math.round(979 * 1920 / 1280) },
   ]) {
     await t.test(label, async () => {
-      // Start with 7 long-named players so the TV paints the real corner QR + room code on round 1.
+      // Start with 7 long-named players so the TV shows the letters to join on round 1.
       const srv = await startScreenServer(t, { seed: 23, playerCount: 7 })
       const tv = await browser.page({ width, height, url: `${srv.screenUrl}/` })
-      await tv.until(`document.body.innerText.includes('Lobby')`, `${label} lobby`)
+      await tv.until(`document.querySelector('.tv-wall-tile') !== null`, `${label} lobby`)
 
       // Start Photo Reveal directly through the server (never touches choosing-screen UI copy).
       srv.hub.dispatch({ type: 'set-up', game: 'photo', key: 'photos', value: 'p5' })
       srv.hub.dispatch({ type: 'choose', game: 'photo' })
       assert.ok(srv.hub.dispatch({ type: 'operator-start', game: 'photo', stage: srv.getRoom().getState().stageNumber }).ok)
 
-      // 1) Round 1 (7 players, real join panel visible): check blur & 2-winner non-compact reveal.
-      await tv.until(`document.querySelector('.photo-tv-rung.is-now') && !document.getElementById('corner-qr').hidden`, `${label} blur with join panel`)
+      // 1) Round 1 (7 players, the letters to join visible): check blur & 2-winner non-compact reveal.
+      await tv.until(`document.querySelector('.photo-tv-rung.is-now') && !document.getElementById('join-line').hidden`, `${label} blur with join panel`)
       await assertInsideOwnBox(tv, `${label} r1 blur join-panel`, { withJoinPanel: true })
       await assertInsideOwnBox(tv, `${label} r1 blur narrow-${narrowBoxPx}px`, { withJoinPanel: true, narrowBoxPx })
 

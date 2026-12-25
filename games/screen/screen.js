@@ -15,6 +15,10 @@
   var HOWTO_MAX_MS = 15000
   var DOUBLE_TAP_GUARD_MS = 450
   var RESULTS_GUARD_MS = 1500
+  var JOIN_GUARD_MS = 700
+  var TASTE_GAMES = 18
+  var INVITE = 'Point your phone\u2019s camera here to join'
+  var HOWTO_HINT = 'Starts by itself. Ready now? Press OK.'
   var PENDING_SIGNAL_TIMEOUT_MS = 3500
   var SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
   var SAFE_ICON_RE = /^\/(?:games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?|art\/|look\/icons\/)[a-z0-9-]+\.svg$/
@@ -119,29 +123,59 @@
     return RECONNECT_DELAYS[idx]
   }
 
-  function whyNotText(game) {
+  function whyNotText(game, connectedCount) {
     if (!game || game.ok) return ''
     if (game.why === 'photos') return game.short ? 'Add ' + game.short.more + (game.short.more === 1 ? ' photo' : ' photos') : 'Needs photos'
     if (game.why === 'words') return 'Needs words'
-    var min = typeof game.min === 'number' ? game.min : 1
-    return min === 1 ? '1+ player' : min + '+ players'
+    return 'Needs ' + peopleMissing(game, connectedCount) + ' more'
   }
 
+  // How many more people this game needs. People whose phone isn't here don't count.
+  function peopleMissing(game, connectedCount) {
+    var min = typeof game.min === 'number' ? game.min : 1
+    return Math.max(1, min - (connectedCount || 0))
+  }
+
+  // What's missing, and what to do about it.
   function whyNotFullText(game, connectedCount) {
-    if (!game) return ''
-    if (game.ok) return 'Press OK to start'
+    if (!game || game.ok) return ''
     if (game.why === 'photos') return 'Needs ' + (game.short ? game.short.what : 'family photos from the control page')
     if (game.why === 'words') return 'Needs a word pack first.'
-    var min = typeof game.min === 'number' ? game.min : 1
-    if ((connectedCount || 0) === 0 && min === 1) return 'Scan the code to join first.'
-    return game.title + ' needs ' + min + (min === 1 ? ' player.' : ' players.')
+    var missing = peopleMissing(game, connectedCount)
+    return missing === 1
+      ? '1 more person needed. They point their camera at the code.'
+      : missing + ' more people needed. They point their camera at the code.'
+  }
+
+  // The address as somebody types it.
+  function shortAddress(address) {
+    return typeof address === 'string' ? address.replace(/^https?:\/\//, '').replace(/\/$/, '') : ''
+  }
+
+  function isHere(player) {
+    return Boolean(player && player.connected !== false && !player.away)
+  }
+
+  // Nobody is in, or every phone that was has gone away. A phone that locked a moment ago is still in.
+  function isNobodyIn(view) {
+    var players = (view && Array.isArray(view.players)) ? view.players : []
+    return !players.some(function (player) { return player && !player.away })
+  }
+
+  // A game is on: how to play, or a round.
+  function isGameScreen(screen) {
+    return screen === 'how-to' || isRoundScreen(screen)
+  }
+
+  function isRoundScreen(screen) {
+    return screen === 'panel' || /^(match|draw)-/.test(screen || '')
   }
 
   function countConnected(players) {
     var count = 0
     if (!Array.isArray(players)) return 0
     for (var i = 0; i < players.length; i++) {
-      if (players[i] && players[i].connected !== false && !players[i].away) count += 1
+      if (isHere(players[i])) count += 1
     }
     return count
   }
@@ -440,26 +474,9 @@
     return view.players.length >= max
   }
 
-  function partyInviteCopy(view) {
-    if (isRoomFull(view)) {
-      var max = (view && typeof view.seatsMax === 'number') ? view.seatsMax : 8
-      return max + ' of ' + max + ' playing. Take turns!'
-    }
-    if (view && view.status === 'lobby') {
-      return 'Scan to play'
-    }
-    return 'Scan to join the next round'
-  }
-
   function roomFullCopy(view) {
     var max = (view && typeof view.seatsMax === 'number') ? view.seatsMax : 8
-    if (view && view.status === 'lobby') {
-      return 'Room full \u00b7 ' + max + ' of ' + max
-    }
-    if (view && view.status === 'results') {
-      return max + ' of ' + max + ' in the room'
-    }
-    return max + ' of ' + max + ' playing. Take turns!'
+    return 'Full: ' + max + ' players'
   }
 
   function hostPlayerOf(view) {
@@ -776,18 +793,20 @@
     var screenRoot = elements.screenRoot
     var headerContext = elements.headerContext
     var roundPill = elements.roundPill
-    var cornerQrEl = elements.cornerQrEl
-    var cornerQrCanvas = elements.cornerQrCanvas
-    var cornerQrCode = elements.cornerQrCode
+    var joinLine = elements.joinLine || null
+    var joinLetters = elements.joinLetters || null
+    var backHint = elements.backHint || null
     var endGameBtn = elements.endGameBtn || null
     var options = opts || {}
     var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting\u2026'
     var connectingSub = options.connectingSub !== undefined ? options.connectingSub : 'Getting the game room ready'
-    var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'Game over'
-    var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting a new room in a moment\u2026'
+    var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'The games have stopped'
+    var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting again in a moment\u2026'
     var onClosedRender = typeof options.onClosedRender === 'function' ? options.onClosedRender : null
     var onSignal = typeof options.onSignal === 'function' ? options.onSignal : null
     var onLiveBehind = typeof options.onLiveBehind === 'function' ? options.onLiveBehind : null
+    var onPhotos = typeof options.onPhotos === 'function' ? options.onPhotos : null
+    var onScreen = typeof options.onScreen === 'function' ? options.onScreen : null
     var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
 
     function playSound(name) {
@@ -810,9 +829,16 @@
     var lastCountdownDigit = null
 
     // Persistent DOM shells so live updates NEVER lose focus or press state.
+    var mountedJoin = null // The lobby while nobody is in.
     var mountedLobby = null
     var mountedResults = null
     var mountedHowTo = null
+
+    // The remote is only spoken about after somebody used it, and no longer when a phone chose after that.
+    var remoteUsed = false
+    var joinChangedAt = -Infinity // When the first one came in, or the last one went.
+    var leavingEl = null
+    var leavingOff = false // Somebody pressed a button, and the server doesn't know yet.
 
     // Interactive focus & action guards
     var focusKey = null
@@ -838,6 +864,11 @@
 
     function isResultsSettling() {
       return currentScreen === 'results' && (nowMono() - screenEnteredAt < RESULTS_GUARD_MS)
+    }
+
+    // OK was for what was here a moment ago.
+    function isJoinSettling() {
+      return nowMono() - joinChangedAt < JOIN_GUARD_MS
     }
 
     function clearResultsGuard() {
@@ -977,13 +1008,13 @@
     }
 
     // What OK does is never cut: when it's too long for one line it takes both. The game's name is on the card or on
-    // Start already.
+    // Play already.
     function fitActionInfo(shell) {
       if (!shell.actionInfo || !shell.actionReason) return
       shell.actionInfo.className = 'tv-action-info'
       shell.actionBar.className = 'tv-action-bar'
-      // "Start Who's Most Likely To" leaves too little room, and so does "Back to results" as a third button. Then
-      // the buttons take two lines too: first only Start, then all of them.
+      // "Play Who's Most Likely To" leaves too little room, and so does "Scores" as a third button. Then
+      // the buttons take two lines too: first only Play, then all of them.
       if (shell.actionInfo.clientWidth < 215) shell.actionBar.className += ' has-long-start'
       if (shell.actionInfo.clientWidth < 215) shell.actionBar.className += ' has-narrow-buttons'
       var tooLong = shell.actionReason.scrollWidth > shell.actionReason.clientWidth
@@ -1041,42 +1072,31 @@
         }
       }
 
-      // The bar always describes the button currently in focus, and Start always names the chosen game.
+      // The bar always describes the button currently in focus, and Play always names the chosen game.
+      var host = hostPlayerOf(view)
+      var toPlay = isTvMode && (remoteUsed || !isHere(host))
+        ? 'Press OK to play'
+        : (isHere(host) ? playerDisplayName(host) + ', press Play on your phone' : '')
+      var shownGame = focusedGame || activeGame
+      var title = shownGame ? shownGame.title : ''
+      var line = ''
       var blockedGame = null // The one it says what's missing for.
-      if (focusKey === 'action:start' && activeGame) {
-        shell.actionTitle.textContent = activeGame.title
-        if (!activeGame.ok) {
-          blockedGame = activeGame
-          shell.actionReason.textContent = whyNotFullText(activeGame, setup.connected)
-        } else {
-          shell.actionReason.textContent = isTvMode ? ('Press OK to start ' + activeGame.title) : 'Chosen \u00b7 Crown player starts'
-        }
-      } else if (focusKey === 'action:settings') {
-        shell.actionTitle.textContent = activeGame ? activeGame.title : 'Settings'
-        shell.actionReason.textContent = isTvMode ? 'Press OK for settings' : 'Game settings'
+      if (focusKey === 'action:settings') {
+        line = 'Press OK for settings'
       } else if (focusKey === 'action:back-results') {
-        shell.actionTitle.textContent = 'Results'
-        shell.actionReason.textContent = 'Press OK to go back to results'
-      } else {
-        var previewGame = focusedGame || activeGame
-        if (previewGame) {
-          shell.actionTitle.textContent = previewGame.title
-          var line = ''
-          if (!previewGame.ok) {
-            blockedGame = previewGame
-            line = whyNotFullText(previewGame, setup.connected)
-          } else if (previewGame.id === setup.chosen) {
-            if (remotePickGuard && remotePickGuard.id === previewGame.id) {
-              line = isTvMode ? 'Chosen \u00b7 Press OK to confirm' : 'Chosen \u00b7 Crown player starts'
-            } else {
-              line = isTvMode ? 'Chosen \u00b7 Press OK again to start' : 'Chosen \u00b7 Crown player starts'
-            }
-          } else {
-            line = isTvMode ? 'Press OK to choose' : 'Ready to play'
-          }
-          shell.actionReason.textContent = line
-        }
+        title = 'Scores'
+        line = 'Press OK for the scores'
+      } else if (focusKey === 'action:photos') {
+        title = 'Photos'
+        line = 'Press OK to go back to the photos'
+      } else if (shownGame && !shownGame.ok) {
+        blockedGame = shownGame
+        line = whyNotFullText(shownGame, setup.connected)
+      } else if (shownGame) {
+        line = shownGame.id === setup.chosen ? toPlay : 'Press OK to choose'
       }
+      shell.actionTitle.textContent = title
+      shell.actionReason.textContent = line
       // What a game with photos needs always takes both lines.
       shell.needsPhotos = Boolean(blockedGame && blockedGame.why === 'photos')
 
@@ -1089,8 +1109,8 @@
       shell.startBtn._boundGameId = activeGame ? activeGame.id : null
       var canStartChosen = Boolean(activeGame && activeGame.ok)
       var startingNow = Boolean(pendingStart && pendingStart.stage === view.stageNumber)
-      shell.startBtn.disabled = !canStartChosen || startingNow
-      var startLabel = activeGame ? ('Start ' + activeGame.title) : 'Start'
+      shell.startBtn.setAttribute('aria-disabled', !canStartChosen || startingNow ? 'true' : 'false')
+      var startLabel = activeGame ? ('Play ' + activeGame.title) : 'Play'
       shell.startBtn.textContent = startingNow ? 'Starting\u2026' : startLabel
       shell.startBtn.setAttribute('aria-label', startLabel)
       refreshNoticeNodes()
@@ -1152,6 +1172,14 @@
         focusKey = null
       }
       applyFocusVisuals(moveDomFocus)
+    }
+
+    // Down from the games always leads to Play.
+    function startIn(row) {
+      for (var i = 0; i < row.length; i++) {
+        if (row[i].key === 'action:start') return i
+      }
+      return -1
     }
 
     // The one straight above or below, or the closest to it.
@@ -1233,7 +1261,7 @@
       } else if (dir === 'down') {
         if (nextR < focusRows.length - 1) {
           nextR += 1
-          nextC = focusRows[nextR][0].key === 'action:start' ? 0 : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
+          nextC = startIn(focusRows[nextR]) >= 0 ? startIn(focusRows[nextR]) : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }
       }
       var nextItem = focusRows[nextR] && focusRows[nextR][nextC]
@@ -1363,7 +1391,7 @@
       problem: function () {
         var box = el('div', 'center-state')
         box.appendChild(el('h1', 'center-title', 'This game had a problem'))
-        box.appendChild(el('p', 'center-sub', 'End game brings back Hafa TV.'))
+        box.appendChild(el('p', 'center-sub', isTvMode ? 'Press Back for another game or the photos.' : 'Stop playing brings back the games.'))
         return box
       }
     }) : null
@@ -1377,15 +1405,18 @@
         layout.appendChild(el('div', 'panel-slot'))
         screenRoot.appendChild(layout)
       }
-      layout.className = isRoomFull(view) ? 'panel-layout is-full' : 'panel-layout'
       layout.firstChild.hidden = !view.panel.durationMs
       activeTimerFill = layout.firstChild.firstChild
       setTimerSync(view.timeLeftMs, view.panel.durationMs)
       panelHost.show(layout.lastChild, view.game, root.HafaPanels.panelView(view))
     }
 
-    function buildQrPanel(inviteText, compactMode) {
-      var panel = el('section', compactMode ? 'qr-panel qr-panel-compact' : 'qr-panel')
+    function lettersLabel(letters) {
+      return 'The four letters: ' + letters.split('').join(' ')
+    }
+
+    function buildQrPanel(inviteText) {
+      var panel = el('section', 'qr-panel qr-panel-compact')
       panel.setAttribute('aria-label', 'Join this game')
 
       var top = el('div', 'qr-top-row')
@@ -1404,21 +1435,16 @@
       side.appendChild(inviteEl)
       var codeText = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
       var codeEl = el('div', 'room-code-lg', codeText)
-      codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
+      codeEl.setAttribute('aria-label', lettersLabel(codeText))
       side.appendChild(codeEl)
-      var wifiEl = el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi')
-      if (compactMode) {
-        side.appendChild(wifiEl)
-      }
       top.appendChild(side)
       panel.appendChild(top)
 
-      var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
-      var addrEl = el('div', 'room-address', addrText)
-      panel.appendChild(addrEl)
-      if (!compactMode) {
-        panel.appendChild(wifiEl)
-      }
+      var addrLine = el('div', 'room-address')
+      addrLine.appendChild(el('span', 'room-address-ask', 'No camera? Go to '))
+      var addrEl = el('span', 'room-address-text', shortAddress(roomInfo && roomInfo.address))
+      addrLine.appendChild(addrEl)
+      panel.appendChild(addrLine)
 
       if (roomInfo && roomInfo.qr) {
         renderQrToCanvas(canvas, roomInfo.qr)
@@ -1442,9 +1468,9 @@
       var codeText = (view && view.code) || (roomInfo && roomInfo.code) || ''
       if (refs.codeEl.textContent !== codeText) {
         refs.codeEl.textContent = codeText
-        refs.codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
+        refs.codeEl.setAttribute('aria-label', lettersLabel(codeText))
       }
-      var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
+      var addrText = shortAddress(roomInfo && roomInfo.address)
       if (refs.addrEl.textContent !== addrText) {
         refs.addrEl.textContent = addrText
       }
@@ -1459,30 +1485,25 @@
       }
     }
 
-    function updateCornerQr(screen, view) {
-      if (!cornerQrEl) return
-      var show = (
-        screen === 'match-countdown' ||
-        screen === 'match-question' ||
-        screen === 'match-reveal' ||
-        screen === 'draw-ready' ||
-        screen === 'draw-watch' ||
-        screen === 'draw-guess' ||
-        screen === 'draw-reveal' ||
-        screen === 'panel' ||
-        screen === 'how-to'
-      ) && !isRoomFull(view) && Boolean(roomInfo && roomInfo.qr)
-
-      cornerQrEl.hidden = !show
-      if (show) {
-        renderQrToCanvas(cornerQrCanvas, roomInfo.qr)
-        cornerQrCode.textContent = (view && view.code) || roomInfo.code || ''
+    // During a game: small, only the letters, and which button leads out.
+    function updateGameLine(screen, view) {
+      var inGame = isGameScreen(screen)
+      if (inGame) stageEl.setAttribute('data-in-game', '')
+      else stageEl.removeAttribute('data-in-game')
+      var letters = (view && view.code) || (roomInfo && roomInfo.code) || ''
+      if (joinLine) {
+        joinLine.hidden = !inGame || isRoomFull(view) || !letters
+        if (joinLetters && joinLetters.textContent !== letters) {
+          joinLetters.textContent = letters
+          joinLetters.setAttribute('aria-label', lettersLabel(letters))
+        }
       }
+      if (backHint) backHint.hidden = !inGame
     }
 
     function updateHeader(screen, view) {
-      if (screen === 'lobby') {
-        headerContext.textContent = 'Lobby'
+      if (screen === 'lobby' || (screen === 'results' && resultsChoosing)) {
+        headerContext.textContent = 'Games'
         roundPill.hidden = true
       } else if (screen === 'how-to') {
         var gTitle = (view && view.title) || 'Get ready'
@@ -1514,9 +1535,6 @@
         roundPill.hidden = true
       } else if (screen === 'results') {
         headerContext.textContent = view && view.game === 'draw' ? 'Draw and Guess \u00b7 Results' : 'Picture Match-Up \u00b7 Results'
-        roundPill.hidden = true
-      } else if (screen === 'closed' || screen === 'ended') {
-        headerContext.textContent = 'Game over'
         roundPill.hidden = true
       } else {
         headerContext.textContent = 'Games'
@@ -1695,6 +1713,7 @@
     }
 
     function clearPersistentShells() {
+      mountedJoin = null
       mountedLobby = null
       mountedResults = null
       mountedHowTo = null
@@ -1775,9 +1794,15 @@
           break
         }
       }
-      if (!game) return
+      if (!game || !onSignal) return
 
       if (setup.chosen !== game.id) {
+        // What can't be played never takes the place of the chosen one. OK says what's missing.
+        if (!game.ok) {
+          playSound('oops')
+          flashNotice(whyNotFullText(game, setup.connected))
+          return
+        }
         // First OK picks the game (never claims chosen until server confirms!)
         remotePickGuard = null
         pendingChoose = { id: game.id, sentAt: nowMono() }
@@ -1797,7 +1822,7 @@
         remotePickGuard = null
         playSound('pop')
         updateLobbyActionBar()
-        flashNotice('Chosen \u00b7 Press OK again to start')
+        flashNotice('Press OK again to play')
         return
       }
 
@@ -1925,6 +1950,123 @@
       return true
     }
 
+    // The way back, bottom left wherever no game is on.
+    function makePhotosBtn(key) {
+      var btn = el('button', 'tv-cta-btn tv-cta-secondary tv-photos-btn', 'Back to photos')
+      btn.type = 'button'
+      btn.hidden = !onPhotos
+      btn.setAttribute('data-focus-key', key)
+      btn.addEventListener('click', goToPhotos)
+      return btn
+    }
+
+    function goToPhotos() {
+      if (!onPhotos || isResultsSettling() || isJoinSettling()) return
+      onPhotos()
+    }
+
+    // --- Nobody is in yet: joining is the whole screen, with the games as a taste ---
+    function ensureJoinShell() {
+      if (mountedJoin && screenRoot.contains(mountedJoin.layout)) return mountedJoin
+      clearNode(screenRoot)
+      var layout = el('div', 'tv-join-layout')
+      var main = el('section', 'tv-join-main')
+      main.setAttribute('aria-label', 'Join the games')
+
+      var frame = el('div', 'tv-join-qr')
+      var canvas = document.createElement('canvas')
+      canvas.className = 'qr-canvas-lg'
+      canvas.setAttribute('aria-label', 'Square code for your phone')
+      frame.appendChild(canvas)
+      main.appendChild(frame)
+
+      var copy = el('div', 'tv-join-copy')
+      copy.appendChild(el('h1', 'tv-join-title', 'Point your phone\u2019s camera here to play'))
+      var awayEl = el('p', 'tv-join-away', '')
+      awayEl.hidden = true
+      copy.appendChild(awayEl)
+      var other = el('div', 'tv-join-other')
+      other.appendChild(el('p', 'tv-join-ask', 'No camera? On the home Wi-Fi, go to'))
+      var addrEl = el('p', 'tv-join-address', '')
+      other.appendChild(addrEl)
+      var letters = el('p', 'tv-join-letters')
+      letters.appendChild(el('span', 'tv-join-ask', 'and type'))
+      var codeEl = el('span', 'tv-join-code', '')
+      letters.appendChild(codeEl)
+      other.appendChild(letters)
+      copy.appendChild(other)
+      main.appendChild(copy)
+      layout.appendChild(main)
+
+      var taste = el('div', 'tv-join-games')
+      taste.setAttribute('aria-hidden', 'true')
+      layout.appendChild(taste)
+
+      var foot = el('div', 'tv-join-foot')
+      var photosBtn = makePhotosBtn('action:photos')
+      foot.appendChild(photosBtn)
+      layout.appendChild(foot)
+      screenRoot.appendChild(layout)
+      mountedJoin = {
+        layout: layout, canvas: canvas, frame: frame, awayEl: awayEl, addrEl: addrEl, codeEl: codeEl,
+        taste: taste, photosBtn: photosBtn, lastQrKey: '', lastGamesSig: ''
+      }
+      return mountedJoin
+    }
+
+    function renderJoin(view) {
+      var shell = ensureJoinShell()
+      var letters = (view && view.code) || (roomInfo && roomInfo.code) || ''
+      if (shell.codeEl.textContent !== letters) {
+        shell.codeEl.textContent = letters
+        shell.codeEl.setAttribute('aria-label', lettersLabel(letters))
+      }
+      var address = shortAddress(roomInfo && roomInfo.address)
+      if (shell.addrEl.textContent !== address) shell.addrEl.textContent = address
+      var qrKey = roomInfo && roomInfo.qr ? roomInfo.code + ':' + roomInfo.qr.length + ':' + shell.frame.clientWidth : ''
+      if (qrKey && shell.lastQrKey !== qrKey) {
+        shell.lastQrKey = qrKey
+        renderQrToCanvas(shell.canvas, roomInfo.qr)
+      }
+
+      var away = (view && view.players) || []
+      shell.awayEl.hidden = away.length === 0
+      shell.awayEl.textContent = away.length === 0 ? '' : (away.length === 1
+        ? playerDisplayName(away[0]) + ' is away. Open the phone to come back.'
+        : away.length + ' players are away. Open a phone to come back.')
+
+      var games = []
+      groupGames(normalizeTvSetup(view).games).forEach(function (group) { games = games.concat(group.games) })
+      games = games.slice(0, TASTE_GAMES)
+      var gamesSig = games.map(function (game) { return game.id }).join(',')
+      if (shell.lastGamesSig !== gamesSig) {
+        shell.lastGamesSig = gamesSig
+        clearNode(shell.taste)
+        for (var i = 0; i < games.length; i++) shell.taste.appendChild(makeGameIconNode(games[i], 'tv-wall-icon'))
+      }
+      focusRows = onPhotos ? [[{ key: 'action:photos', el: shell.photosBtn }]] : []
+      ensureValidFocus('action:photos', false)
+    }
+
+    // The games to choose from, or the way in while nobody is.
+    function renderChoosing(view) {
+      var nobody = isNobodyIn(view)
+      if (nobody && !mountedJoin || !nobody && !mountedLobby) {
+        // The first one came in, or the last one went.
+        if (nobody ? mountedLobby : mountedJoin) joinChangedAt = nowMono()
+        settingsOpen = false
+        focusKey = nobody ? 'action:photos' : 'game:' + normalizeTvSetup(view).chosen
+      }
+      if (nobody) {
+        mountedLobby = null
+        renderJoin(view)
+        return
+      }
+      mountedJoin = null
+      ensureLobbyShell()
+      syncMountedWall()
+    }
+
     function ensureLobbyShell() {
       if (mountedLobby && screenRoot.contains(mountedLobby.layout)) return mountedLobby
       clearNode(screenRoot)
@@ -1932,13 +2074,13 @@
 
       // Left column: QR + Who's in
       var leftCol = el('div', 'tv-lobby-left')
-      var qrPanel = buildQrPanel('Scan to play', true)
+      var qrPanel = buildQrPanel(INVITE)
       leftCol.appendChild(qrPanel)
 
       var roster = el('section', 'tv-lobby-roster')
-      roster.setAttribute('aria-label', 'Joined players')
+      roster.setAttribute('aria-label', 'Players')
       var rosterHead = el('div', 'tv-roster-head')
-      var rosterTitle = el('h2', 'tv-roster-title', "Who's in")
+      var rosterTitle = el('h2', 'tv-roster-title', 'Players')
       var rosterCount = el('span', 'tv-roster-count', '')
       rosterHead.appendChild(rosterTitle)
       rosterHead.appendChild(rosterCount)
@@ -1953,13 +2095,11 @@
       chooserBanner.hidden = true
       roster.appendChild(chooserBanner)
 
-      var rosterEmpty = el('div', 'tv-roster-empty')
-      rosterEmpty.appendChild(el('p', 'tv-roster-empty-text', 'Scan the QR code to join'))
-      roster.appendChild(rosterEmpty)
-
-      var rosterGrid = el('div', 'tv-roster-grid')
+      var rosterGrid = el('div', 'tv-roster-grid is-single-col')
       roster.appendChild(rosterGrid)
       leftCol.appendChild(roster)
+      var photosBtn = makePhotosBtn('action:photos')
+      leftCol.appendChild(photosBtn)
       layout.appendChild(leftCol)
 
       // Right column: 3-group picture wall + Action bar
@@ -1988,7 +2128,7 @@
       actionBar.appendChild(actionInfo)
 
       var actionBtns = el('div', 'tv-action-btns')
-      var startBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Start')
+      var startBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Play')
       startBtn.type = 'button'
       startBtn.setAttribute('data-focus-key', 'action:start')
       startBtn.addEventListener('click', function () {
@@ -1996,7 +2136,7 @@
         triggerStartActivate(startBtn._boundStage, startBtn._boundGameId)
       })
 
-      var settingsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Change settings')
+      var settingsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Settings')
       settingsBtn.type = 'button'
       settingsBtn.setAttribute('data-focus-key', 'action:settings')
       settingsBtn.addEventListener('click', function () {
@@ -2004,7 +2144,7 @@
         openSettingsOverlay('action:settings')
       })
 
-      var backResultsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Back to results')
+      var backResultsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Scores')
       backResultsBtn.type = 'button'
       backResultsBtn.setAttribute('data-focus-key', 'action:back-results')
       backResultsBtn.hidden = true
@@ -2054,7 +2194,7 @@
         rosterCount: rosterCount,
         chooserBanner: chooserBanner,
         chooserText: chooserText,
-        rosterEmpty: rosterEmpty,
+        photosBtn: photosBtn,
         rosterGrid: rosterGrid,
         playerNodes: {},
         wallGroupsEl: wallGroupsEl,
@@ -2084,32 +2224,26 @@
     function syncLobbyPlayers(shell, view) {
       var players = (view && view.players) || []
       var count = players.length
-      var max = (view && view.seatsMax) || 8
       var full = isRoomFull(view)
 
-      shell.layout.className = full ? 'tv-lobby-layout is-full' : 'tv-lobby-layout'
+      shell.layout.className = 'tv-lobby-layout' + (full ? ' is-full' : (count > 5 ? ' is-crowded' : ''))
       shell.qrPanel.hidden = full
       if (!full) {
-        updateQrPanel(shell.qrPanel, 'Scan to play', view)
+        updateQrPanel(shell.qrPanel, INVITE, view)
       }
 
-      shell.rosterTitle.textContent = full ? roomFullCopy(view) : "Who's in"
-      shell.rosterCount.textContent = full ? '' : (count > 0 ? (count + '/' + max) : '')
+      shell.rosterTitle.textContent = full ? roomFullCopy(view) : 'Players'
+      shell.rosterCount.textContent = full ? '' : String(countConnected(players))
 
       var host = hostPlayerOf(view)
-      if (host) {
-        shell.chooserText.textContent = playerDisplayName(host) + ' is choosing'
+      if (isHere(host)) {
+        shell.chooserText.textContent = playerDisplayName(host) + ' chooses'
         shell.chooserBanner.hidden = false
       } else {
         shell.chooserText.textContent = ''
         shell.chooserBanner.hidden = true
       }
 
-      shell.rosterEmpty.hidden = count > 0
-      shell.rosterGrid.hidden = count === 0
-      // Use a single wide column whenever names fit vertically so long names are never cut beside empty space.
-      var singleCol = full || count <= 5
-      shell.rosterGrid.className = singleCol ? 'tv-roster-grid is-single-col' : 'tv-roster-grid is-two-col'
 
       var keepIds = {}
       for (var ai = 0; ai < players.length; ai++) {
@@ -2128,7 +2262,7 @@
           var meta = el('div', 'tv-roster-meta')
           var nameRow = el('div', 'tv-roster-name-row')
           var crown = el('span', 'tv-roster-crown')
-          crown.setAttribute('aria-label', 'Crown player')
+          crown.setAttribute('aria-label', 'Chooses')
           crown.appendChild(makeCrownSvg())
           var nameEl = el('div', 'tv-roster-name', '')
           var awayEl = el('span', 'tv-roster-away', 'Away')
@@ -2176,6 +2310,10 @@
         )
         if (!tvPicked) {
           remotePickGuard = { id: setup.chosen, at: nowMono() }
+          // The ring goes where the phone is.
+          remoteUsed = false
+          if (settingsOpen) settingsReturnKey = 'game:' + setup.chosen
+          else focusKey = 'game:' + setup.chosen
         } else {
           remotePickGuard = null
         }
@@ -2290,7 +2428,7 @@
           if (ref.btn.className !== tileCls) ref.btn.className = tileCls
           ref.btn.setAttribute('aria-pressed', isChosen ? 'true' : 'false')
           ref.btn.setAttribute('aria-disabled', gm.ok ? 'false' : 'true')
-          var reasonShort = whyNotText(gm)
+          var reasonShort = whyNotText(gm, setup.connected)
           ref.reasonPill.textContent = reasonShort
           ref.reasonPill.hidden = gm.ok || !reasonShort
           ref.chosenBadge.hidden = !isChosen
@@ -2319,6 +2457,7 @@
       updateLobbyActionBar()
 
       var actionRow = []
+      if (!shell.photosBtn.hidden) actionRow.push({ key: 'action:photos', el: shell.photosBtn })
       if (!shell.startBtn.hidden) actionRow.push({ key: 'action:start', el: shell.startBtn })
       if (!shell.settingsBtn.hidden) actionRow.push({ key: 'action:settings', el: shell.settingsBtn })
       if (!shell.backResultsBtn.hidden) actionRow.push({ key: 'action:back-results', el: shell.backResultsBtn })
@@ -2413,8 +2552,7 @@
       mountedResults = null
       mountedHowTo = null
       resultsChoosing = false
-      ensureLobbyShell()
-      syncMountedWall()
+      renderChoosing(view)
     }
 
     // --- Before each game (How-to screen, <= 15 s, goal line + 1 moving drawing) ---
@@ -2441,12 +2579,13 @@
         screen: 'how-to'
       })
       if (mountedHowTo && mountedHowTo.okBtn) {
-        mountedHowTo.okBtn.disabled = true
+        mountedHowTo.okBtn.setAttribute('aria-disabled', 'true')
         mountedHowTo.okBtn.textContent = 'Starting\u2026'
       }
     }
 
     function renderHowTo(view) {
+      mountedJoin = null
       mountedLobby = null
       mountedResults = null
       settingsOpen = false
@@ -2478,13 +2617,13 @@
         textCol.appendChild(goalEl)
 
         var actions = el('div', 'howto-actions')
-        var okBtn = el('button', 'tv-cta-btn tv-cta-primary', 'OK \u00b7 Let\u2019s play')
+        var okBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Play')
         okBtn.type = 'button'
         okBtn.setAttribute('data-focus-key', 'howto:ok')
         okBtn.addEventListener('click', function () {
           triggerContinueActivate(okBtn._boundStage)
         })
-        var hintEl = el('span', 'howto-hint', 'Crown phone or OK goes on')
+        var hintEl = el('span', 'howto-hint', HOWTO_HINT)
         var missingEl = el('span', 'howto-missing', '')
         missingEl.hidden = true
         actions.appendChild(okBtn)
@@ -2508,16 +2647,15 @@
         focusKey = 'howto:ok'
       }
 
-      mountedHowTo.layout.className = isRoomFull(view) ? 'howto-layout is-full' : 'howto-layout'
       mountedHowTo.titleEl.textContent = title
       mountedHowTo.goalEl.textContent = goal
       mountedHowTo.okBtn._boundStage = view.stageNumber
       var phoneLocked = Boolean(view.waiting)
       var startingNow = Boolean(pendingContinue && pendingContinue.stage === view.stageNumber)
-      mountedHowTo.okBtn.disabled = phoneLocked || startingNow
-      mountedHowTo.okBtn.textContent = phoneLocked ? 'Waiting\u2026' : (startingNow ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play')
+      mountedHowTo.okBtn.setAttribute('aria-disabled', phoneLocked || startingNow ? 'true' : 'false')
+      mountedHowTo.okBtn.textContent = phoneLocked ? 'Waiting\u2026' : (startingNow ? 'Starting\u2026' : 'Play')
       if (mountedHowTo.hintEl) {
-        mountedHowTo.hintEl.textContent = phoneLocked ? 'Waiting for everyone to come back' : 'Crown phone or OK goes on'
+        mountedHowTo.hintEl.textContent = phoneLocked ? 'Waiting for everyone to come back' : HOWTO_HINT
       }
       if (mountedHowTo.missingEl) {
         var missingNames = []
@@ -2564,8 +2702,7 @@
     function renderMatchQuestionOrReveal(view, isReveal) {
       clearPersistentShells()
       clearNode(screenRoot)
-      var full = isRoomFull(view)
-      var layout = el('div', full ? 'match-layout is-full' : 'match-layout')
+      var layout = el('div', 'match-layout')
 
       var top = el('div', 'match-top')
       top.appendChild(buildTimerBar())
@@ -2601,8 +2738,7 @@
     function renderDrawReady(view) {
       clearPersistentShells()
       clearNode(screenRoot)
-      var full = isRoomFull(view)
-      var layout = el('div', full ? 'draw-ready-layout is-full' : 'draw-ready-layout')
+      var layout = el('div', 'draw-ready-layout')
       layout.appendChild(buildTimerBar())
 
       var center = el('div', 'draw-ready-center')
@@ -2794,7 +2930,7 @@
 
       var newcomersBox = el('div', 'results-newcomers')
       newcomersBox.hidden = true
-      newcomersBox.appendChild(el('div', 'results-newcomers-title', 'Joined for the next round'))
+      newcomersBox.appendChild(el('div', 'results-newcomers-title', 'In for the next game'))
       var newcomersRow = el('div', 'results-newcomers-row')
       newcomersBox.appendChild(newcomersRow)
       main.appendChild(newcomersBox)
@@ -2810,18 +2946,11 @@
       var anotherBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Another game')
       anotherBtn.type = 'button'
       anotherBtn.setAttribute('data-focus-key', 'results:another')
-      anotherBtn.addEventListener('click', function () {
-        clearPendingPlayAgain(false)
-        resultsChoosing = true
-        mountedResults = null
-        var setup = normalizeTvSetup(currentView)
-        focusKey = 'game:' + setup.chosen
-        playSound('pop')
-        render()
-        applyFocusVisuals(true)
-      })
+      anotherBtn.addEventListener('click', chooseAnother)
       var noticeEl = el('span', 'results-action-notice', '')
       noticeEl.hidden = true
+      var photosBtn = makePhotosBtn('results:photos')
+      actionsRow.appendChild(photosBtn)
       actionsRow.appendChild(againBtn)
       actionsRow.appendChild(anotherBtn)
       actionsRow.appendChild(noticeEl)
@@ -2829,7 +2958,7 @@
 
       layout.appendChild(main)
 
-      var qrPanel = buildQrPanel('Scan to join the next round', true)
+      var qrPanel = buildQrPanel(INVITE)
       layout.appendChild(qrPanel)
       screenRoot.appendChild(layout)
 
@@ -2849,6 +2978,7 @@
         newcomersRow: newcomersRow,
         lastNewcomersSig: '',
         actionsRow: actionsRow,
+        photosBtn: photosBtn,
         againBtn: againBtn,
         anotherBtn: anotherBtn,
         noticeEl: noticeEl,
@@ -2880,7 +3010,7 @@
       shell.layout.className = full ? 'results-layout is-full' : 'results-layout'
       shell.qrPanel.hidden = full
       if (!full) {
-        updateQrPanel(shell.qrPanel, 'Scan to join the next round', view)
+        updateQrPanel(shell.qrPanel, INVITE, view)
       }
 
       var win = resultsWinnerLine(view)
@@ -2927,7 +3057,7 @@
         if (!shell.emptyNode) {
           var empty = el('div', 'lobby-empty')
           empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
-          empty.appendChild(el('p', 'lobby-empty-sub', 'Scan the QR code to play another round'))
+          empty.appendChild(el('p', 'lobby-empty-sub', 'Point your phone\u2019s camera at the code to play'))
           shell.emptyNode = empty
         }
         if (shell.emptyNode.parentNode !== shell.list) shell.list.appendChild(shell.emptyNode)
@@ -3068,21 +3198,21 @@
         (pendingStart && pendingStart.stage === view.stageNumber) ||
         (pendingPlayAgain && pendingPlayAgain.stage === view.stageNumber)
       )
-      var settling = isResultsSettling()
-      shell.againBtn.disabled = !canAgain || startingNow || settling
+      shell.againBtn.setAttribute('aria-disabled', !canAgain || startingNow ? 'true' : 'false')
       shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
 
       focusRows = []
       if (showActions) {
-        focusRows.push([
+        var resultsRow = [
           { key: 'results:again', el: shell.againBtn },
           { key: 'results:another', el: shell.anotherBtn }
-        ])
+        ]
+        if (onPhotos) resultsRow.unshift({ key: 'results:photos', el: shell.photosBtn })
+        focusRows.push(resultsRow)
       }
+      // Nobody pressed anything yet, and it can't be played again any more.
+      if (focusKey === 'results:again' && !canAgain && !remoteUsed) focusKey = 'results:another'
       var expectedFocus = canAgain ? 'results:again' : 'results:another'
-      if (focusKey === 'results:again' && !canAgain) {
-        focusKey = 'results:another'
-      }
       ensureValidFocus(expectedFocus, false)
       refreshNoticeNodes()
     }
@@ -3091,18 +3221,29 @@
       mountedHowTo = null
       if (resultsChoosing) {
         mountedResults = null
-        ensureLobbyShell()
-        syncMountedWall()
+        renderChoosing(view)
         return
       }
+      mountedJoin = null
       mountedLobby = null
       ensureResultsShell()
       syncMountedResults()
     }
 
+    function chooseAnother() {
+      clearPendingPlayAgain(false)
+      resultsChoosing = true
+      mountedResults = null
+      focusKey = 'game:' + normalizeTvSetup(currentView).chosen
+      playSound('pop')
+      render()
+      applyFocusVisuals(true)
+    }
+
     function exitResultsChoosing() {
       resultsChoosing = false
       settingsOpen = false
+      mountedJoin = null
       mountedLobby = null
       focusKey = 'results:another'
       if (currentView && currentView.game) {
@@ -3121,15 +3262,20 @@
       applyFocusVisuals(true)
     }
 
+    // Back closes the settings. Where no game is on it's the way to the photos: 'photos'. False: ask first.
     function handleBack() {
-      if (settingsOpen) {
-        return closeSettingsOverlay()
-      }
-      if (currentScreen === 'results' && resultsChoosing) {
-        exitResultsChoosing()
-        return true
-      }
-      return false
+      if (settingsOpen) return closeSettingsOverlay()
+      if (isGameScreen(currentScreen)) return false
+      // The game ended, or the last one went, just when somebody pressed.
+      if (isResultsSettling() || isJoinSettling()) return true
+      return 'photos'
+    }
+
+    // Somebody is using the remote, so the TV may say what its buttons do.
+    function useRemote() {
+      if (remoteUsed) return
+      remoteUsed = true
+      if (mountedLobby && !settingsOpen) updateLobbyActionBar()
     }
 
     function handleKey(e) {
@@ -3142,6 +3288,7 @@
       }
       var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to'
       if (!interactiveScreen) return false
+      useRemote()
 
       if (c === 37 || k === 'ArrowLeft') return moveFocus('left')
       if (c === 39 || k === 'ArrowRight') return moveFocus('right')
@@ -3173,16 +3320,15 @@
             return true
           }
           if (focusKey === 'results:another') {
-            clearPendingPlayAgain(false)
-            resultsChoosing = true
-            mountedResults = null
-            var resSetup = normalizeTvSetup(currentView)
-            focusKey = 'game:' + resSetup.chosen
-            playSound('pop')
-            render()
-            applyFocusVisuals(true)
+            chooseAnother()
             return true
           }
+          if (focusKey === 'results:photos') goToPhotos()
+          return true
+        }
+        if (isJoinSettling()) return true
+        if (focusKey === 'action:photos') {
+          goToPhotos()
           return true
         }
         // Lobby or Results-choosing wall
@@ -3208,6 +3354,30 @@
       return false
     }
 
+    // Nobody has been here for a while. It says where it's going before it goes.
+    function showLeaving(on) {
+      if (!on) leavingOff = false
+      var show = on && !leavingOff
+      if (show && !leavingEl) {
+        leavingEl = el('div', 'modal-backdrop tv-leaving')
+        leavingEl.setAttribute('role', 'alertdialog')
+        var card = el('div', 'modal-card')
+        card.appendChild(el('h2', 'modal-title', 'Going back to the photos\u2026'))
+        card.appendChild(el('p', 'modal-copy', 'Nobody is playing. Press any button to stay here.'))
+        leavingEl.appendChild(card)
+        stageEl.appendChild(leavingEl)
+      }
+      if (leavingEl) leavingEl.hidden = !show
+    }
+
+    // The first button only says that somebody is there.
+    function stayHere() {
+      if (!leavingEl || leavingEl.hidden) return false
+      leavingOff = true
+      leavingEl.hidden = true
+      return true
+    }
+
     function render() {
       var screen = terminalMessage ? 'ended' : (replaced ? 'replaced' : screenForView(currentView))
       var prevScreen = currentScreen
@@ -3231,12 +3401,13 @@
         remotePickGuard = null
         lastConfirmedChosen = null
         if (screen === 'lobby') {
+          joinChangedAt = isGameScreen(prevScreen) ? nowMono() : -Infinity
           var initSetup = normalizeTvSetup(currentView)
           focusKey = 'game:' + initSetup.chosen
           settingsOpen = false
           resultsChoosing = false
-          if (prevScreen === 'how-to') {
-            flashNotice('Not enough players \u2014 back in the lobby.')
+          if (prevScreen === 'how-to' && initSetup.chosenGame && !initSetup.chosenGame.ok) {
+            flashNotice('Somebody left, so the game didn\u2019t start.')
           }
         } else if (screen === 'results') {
           var resSetup = normalizeTvSetup(currentView)
@@ -3274,6 +3445,9 @@
         }
       }
 
+      showLeaving(Boolean(screen !== 'ended' && screen !== 'replaced' && currentView && currentView.leaving))
+      if (prevScreen !== screen && onScreen) onScreen(screen)
+
       activeTimerFill = null
       activeCountdownEl = null
       if (screen !== 'draw-watch' && screen !== 'draw-guess' && screen !== 'draw-reveal') {
@@ -3303,7 +3477,7 @@
       }
 
       updateHeader(screen, currentView)
-      updateCornerQr(screen, currentView)
+      updateGameLine(screen, currentView)
       if (endGameBtn) {
         endGameBtn.hidden = (screen === 'replaced' || screen === 'ended')
       }
@@ -3380,6 +3554,8 @@
       },
       handleKey: handleKey,
       handleBack: handleBack,
+      stayHere: stayHere,
+      msOnScreen: function () { return nowMono() - screenEnteredAt },
       clearPending: function () {
         pendingChoose = null
         pendingOption = null
@@ -3415,6 +3591,10 @@
     reconnectDelay: reconnectDelay,
     whyNotText: whyNotText,
     whyNotFullText: whyNotFullText,
+    shortAddress: shortAddress,
+    isNobodyIn: isNobodyIn,
+    isGameScreen: isGameScreen,
+    isRoundScreen: isRoundScreen,
     normalizeTvSetup: normalizeTvSetup,
     groupGames: groupGames,
     wallLines: wallLines,
@@ -3426,7 +3606,6 @@
     playerColorOf: playerColorOf,
     screenForView: screenForView,
     isRoomFull: isRoomFull,
-    partyInviteCopy: partyInviteCopy,
     resultsNewcomers: resultsNewcomers,
     renderQrToCanvas: renderQrToCanvas,
     createDrawingModel: createDrawingModel,
@@ -3451,9 +3630,8 @@
   var headerContext = document.getElementById('header-context')
   var roundPill = document.getElementById('round-pill')
   var reconnectBanner = document.getElementById('reconnect-banner')
-  var cornerQrEl = document.getElementById('corner-qr')
-  var cornerQrCanvas = document.getElementById('corner-qr-canvas')
-  var cornerQrCode = document.getElementById('corner-qr-code')
+  var joinLine = document.getElementById('join-line')
+  var joinLetters = document.getElementById('join-letters')
   var endGameBtn = document.getElementById('end-game-btn')
   var endModal = document.getElementById('end-modal')
   var modalKeepBtn = document.getElementById('modal-keep-btn')
@@ -3518,9 +3696,8 @@
     screenRoot: screenRoot,
     headerContext: headerContext,
     roundPill: roundPill,
-    cornerQrEl: cornerQrEl,
-    cornerQrCanvas: cornerQrCanvas,
-    cornerQrCode: cornerQrCode,
+    joinLine: joinLine,
+    joinLetters: joinLetters,
     endGameBtn: endGameBtn
   }, {
     onClosedRender: closeEndModal,
