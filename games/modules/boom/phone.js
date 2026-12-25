@@ -8,7 +8,7 @@ const { COLOURS, makeCrab } = window.HafaBoomArt
 const HINT_MS = 2_500
 const LEAN = 58
 
-let root, ctx, parts, slot, little, view, art, hint, goAt
+let root, ctx, parts, slot, little, view, art, hint, goAt, liveNote
 
 function build() {
   slot = view.slot
@@ -35,10 +35,11 @@ function build() {
   button.setAttribute('aria-label', 'Drop a coconut, or throw one as a ghost')
   const refill = ctx.el('span', 'boom-refill')
   refill.setAttribute('aria-hidden', 'true')
-  button.append(refill, ctx.el('span', 'boom-label', 'Drop!'))
+  const label = ctx.el('span', 'boom-label', 'Drop!')
+  button.append(refill, label)
 
   root.replaceChildren(pad, button)
-  parts = { pad, crab, words, sub, points, button, refill, fills: [] }
+  parts = { pad, crab, words, sub, points, button, refill, label, fills: [] }
   ctx.input.pad(pad, { button })
   lean(pad, crab)
   button.addEventListener('pointerdown', dropped)
@@ -52,7 +53,8 @@ function drawMe() {
   if (!parts || !loaded(art.shape) || !loaded(art.lines)) return
   const c = parts.crab.getContext('2d')
   c.clearRect(0, 0, 320, 320)
-  c.drawImage(makeCrab(art, slot, loaded(art.face) ? art.face : null, 320, little), 0, 0)
+  const helmetOn = liveNote ? liveNote[2] === 1 : little
+  c.drawImage(makeCrab(art, slot, loaded(art.face) ? art.face : null, 320, helmetOn), 0, 0)
 }
 
 function lean(pad, crab) {
@@ -111,18 +113,25 @@ function countHeadline() {
 }
 
 function say() {
+  if (!parts || !view) return
+  const ghost = view.step === 'play' && (liveNote ? liveNote[0] === 1 : Boolean(view.off))
+  const comeback = view.step === 'play' && liveNote !== null && liveNote[0] === 0 && liveNote[1] === 1
+  const helmetLost = view.step === 'play' && little && liveNote !== null && liveNote[0] === 0 && liveNote[2] === 0
   const words = {
     ready: 'This is your crab!',
     wait: 'Waiting for the others',
-    play: held() ? 'Drop a coconut, then run!' : 'Slide your thumb!',
+    play: ghost ? 'Ghost! Glide the rim!' : comeback ? "You're back in!" : helmetLost ? 'Helmet saved you!' : held() ? 'Drop a coconut, then run!' : 'Slide your thumb!',
     count: countHeadline(),
   }[view.step] ?? ''
   const sub = {
     ready: view.little ? 'Coconut helmet saves 1 hit' : 'Drop a coconut, then run!',
     wait: '',
-    play: 'Hit? Throw from the rim!',
+    play: ghost ? 'Hit someone to jump back in!' : 'Hit? Throw from the rim!',
     count: view.hits > 0 ? `${view.hits} ${view.hits === 1 ? 'hit' : 'hits'} this round` : '',
   }[view.step] ?? ''
+  const btnText = ghost ? 'Throw!' : 'Drop!'
+  root.classList.toggle('is-ghost', ghost)
+  if (parts.label.textContent !== btnText) parts.label.textContent = btnText
   if (parts.words.textContent !== words) parts.words.textContent = words
   if (parts.sub.textContent !== sub) parts.sub.textContent = sub
 }
@@ -133,6 +142,7 @@ export default {
     ctx = tools
     parts = null
     view = null
+    liveNote = null
     goAt = 0
     art = { shape: ctx.art('art/idle.svg'), lines: ctx.art('art/idle-lines.svg'), face: null }
     art.shape.onload = art.lines.onload = drawMe
@@ -146,8 +156,10 @@ export default {
     }
     if (!parts || slot !== view.slot || little !== Boolean(view.little)) build()
     if (view.step === 'play' && before?.stageNumber !== view.stageNumber) {
+      liveNote = null
       for (const old of parts.fills.splice(0)) old.cancel()
       fill(view.goMs)
+      drawMe()
     }
     root.classList.remove('is-ready', 'is-wait', 'is-play', 'is-count')
     root.classList.add(`is-${view.step}`)
@@ -156,8 +168,22 @@ export default {
     if (counted && view.won && before?.step === 'play') ctx.buzz(40)
     say()
   },
+  note(numbers) {
+    const prev = liveNote
+    liveNote = numbers
+    if (!parts || !view) return
+    const prevGhost = prev ? prev[0] === 1 : Boolean(view.off)
+    const nextGhost = numbers ? numbers[0] === 1 : Boolean(view.off)
+    const prevHelmet = prev ? prev[2] === 1 : little
+    const nextHelmet = numbers ? numbers[2] === 1 : little
+    if (numbers && nextGhost && !prevGhost) ctx.buzz(30)
+    else if (numbers && !nextGhost && prevGhost) ctx.buzz(40)
+    if (prevHelmet !== nextHelmet) drawMe()
+    say()
+  },
   unmount() {
     clearTimeout(hint)
+    liveNote = null
     parts = null
   },
 }

@@ -6,7 +6,7 @@
 // Alone: you play against 3 computer crabs. With 2+ people they go away unless Computer players is Always.
 
 import {
-  REACT_STEPS, RIVAL_NAMES, byStrength, computerPlayers, endAgainst, firstStrength, nextStrength, seeLate,
+  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate,
 } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
@@ -32,10 +32,7 @@ export const start = ({ seats, options, now }) => {
       speed: options.speed ?? 'normal',
       slots: {},
       crabs: [],
-      strength: firstStrength(anyLittle),
-      alone: seats.length === 1,
-      aloneWon: 0,
-      aloneLost: 0,
+      against: firstAgainst(anyLittle),
       totals: {},
       before: {},
       wins: {},
@@ -68,7 +65,7 @@ function withPlayers(state, seats) {
   for (let i = 0; i < bots; i++) {
     crabs.push({ id: null, slot: free[i], little: false, off: false, name: RIVAL_NAMES[i] })
   }
-  return { ...state, slots, crabs, alone: state.alone && seats.length === 1 }
+  return { ...state, slots, crabs }
 }
 
 export const deadline = state => state.dueAt
@@ -128,16 +125,6 @@ function count(state, seats, outcome, now) {
 
   const topVal = sorted.length > 0 ? sorted[0].rankVal : -1
   const winnerIndices = sorted.filter(c => c.rankVal === topVal).map(c => c.i)
-  const humanParticipants = participants.filter(c => c.id !== null)
-  const botParticipants = participants.filter(c => c.id === null)
-
-  let humanWonRound = null
-  if (botParticipants.length > 0 && humanParticipants.length > 0) {
-    const bestHuman = Math.max(...humanParticipants.map(c => c.rankVal))
-    const bestBot = Math.max(...botParticipants.map(c => c.rankVal))
-    if (bestHuman > bestBot) humanWonRound = true
-    else if (bestBot > bestHuman) humanWonRound = false
-  }
 
   const points = {}
   const roundHits = {}
@@ -157,10 +144,10 @@ function count(state, seats, outcome, now) {
     return total
   })
 
-  const anyLittle = littleOnes(seats).length > 0
-  const strength = nextStrength(state.strength, humanWonRound, anyLittle)
-  const aloneWon = state.aloneWon + (state.alone && humanWonRound === true ? 1 : 0)
-  const aloneLost = state.aloneLost + (state.alone && humanWonRound === false ? 1 : 0)
+  const against = nextAgainst(
+    state.against,
+    state.crabs.flatMap(({ id, little, off }, i) => (off ? [] : [{ id, little, score: order[i] }])),
+  )
 
   const result = {
     winners: winnerIndices,
@@ -175,9 +162,7 @@ function count(state, seats, outcome, now) {
     state: {
       ...state,
       step: 'count',
-      strength,
-      aloneWon,
-      aloneLost,
+      against,
       result,
       before: state.totals,
       totals: addMap(state.totals, points),
@@ -220,8 +205,7 @@ export const act = () => ({ refuse: 'unknown' })
 export function seat(state, { seats, now }) {
   if (state.step === 'ready') return { state: withPlayers(state, seats) }
   if (state.step === 'wait' && whoPlays(seats).length > 0) return play(state, seats, now)
-  const alone = state.alone && seats.length === 1
-  return { state: alone === state.alone ? state : { ...state, alone } }
+  return { state }
 }
 
 export function skip(state, { seats, now }) {
@@ -231,14 +215,9 @@ export function skip(state, { seats, now }) {
 }
 
 export function finished(state, { seats, early }) {
-  if (state.step === 'over') {
-    if (state.alone && seats.length === 1) return endAgainst(seats[0].id, state.aloneWon, state.aloneLost)
-    return { moment: state.moment }
-  }
+  if (state.step === 'over') return aloneEnding(state.against, seats) ?? { moment: state.moment }
   if (!early) return null
-  if (state.alone && seats.length === 1) return endAgainst(seats[0].id, state.aloneWon, state.aloneLost)
-  const moment = momentOf(state, seats, true)
-  return moment && { moment }
+  return aloneEnding(state.against, seats) ?? (momentOf(state, seats, true) ? { moment: momentOf(state, seats, true) } : null)
 }
 
 const pill = state => (state.step === 'ready' ? '' : `Round ${Math.max(1, state.round)} of ${state.rounds}`)
@@ -250,6 +229,7 @@ export const tv = state => ({
   places: state.result?.places ?? [],
   scores: state.result?.scores ?? [],
   points: state.result?.points ?? {},
+  against: state.step === 'count' ? roundsAgainst(state.against) : null,
   pill: pill(state),
 })
 
@@ -305,9 +285,11 @@ export const GHOST_FUSE_STEPS = 69 // 2.3 seconds after landing
 export const THROW_AIR_STEPS = 9 // 0.3 seconds arc from rim into lane
 export const CHAIN_STEPS = 2
 export const SPLASH_STEPS = 12
-export const SPLASH_LETHAL_STEPS = 10
+export const SPLASH_CONFIRM_STEPS = 8 // ~267 ms (~250 ms) grace window during splash so an in-flight 300 ms thumb arrives and dodges
 export const GHOST_COOLDOWN = 5 * STEPS // 5 seconds between ghost throws
 export const INVULN_STEPS = 45 // 1.5 seconds shimmer after helmet pop or comeback
+export const FORGIVE_STEPS = 8 // ~267 ms (~250 ms) splash & tide lag forgiveness
+const OWN_BOMB_GRACE_STEPS = 24 // 0.8 s grace to reverse past your own freshly dropped coconut (saves 300 ms lag dead-ends)
 const WISH_STEPS = 8 // Remember a quick button press for 266 ms (helps high-latency phones too)
 
 export const MAX_BOMBS_CAP = 4
@@ -315,7 +297,7 @@ export const MAX_RANGE_CAP = 5
 export const MAX_FEET_CAP = 3
 const MAX_PICKUPS_ON_BOARD = 12
 
-const SPEEDS = { gentle: 0.094, normal: 0.118 } // Grid cells per step
+const SPEEDS = { gentle: 0.084, normal: 0.102 } // Grid cells per step (~3.06 cells/s normal: snappy, never overshoots a 1-cell turn at 300 ms)
 const FEET_BONUS = 0.12 // +12% per quicker-feet pickup (up to +36%)
 const GHOST_SPEED = 0.155 // Brisk glide along the rim
 const DEADZONE = 0.06
@@ -449,24 +431,24 @@ export function world(state, { random }) {
   const spawns = spawnPositions(active.length, random)
   let spawnIdx = 0
   const baseSpeed = SPEEDS[state.speed] ?? SPEEDS.normal
-  const crabs = state.crabs.map(({ id, slot, little, off }) => {
+  const crabs = state.crabs.map(({ id, slot, little, off }, idx) => {
     if (off) {
       const rp = nearestRimPos(7.5, 0.5)
       const g = rimToGrid(rp)
       return {
-        id, slot, little, off: true, gone: true, ghost: true, revived: true, small: false,
+        idx, id, slot, little, off: true, gone: true, ghost: true, revived: true, small: false,
         helmet: false, invuln: 0, x: g.x, y: g.y, rimPos: rp, faceX: 0, faceY: 1,
         moving: false, wish: 0, ghostRest: 0, maxBombs: 1, range: 2, feet: 0,
-        passBombs: [], outAt: 0, hits: 0, castles: 0, comebacks: 0, ai: {},
+        passBombs: [], trail: [], lastThumb: null, outAt: 0, hits: 0, castles: 0, comebacks: 0, ai: {},
       }
     }
     const [c, r] = spawns[spawnIdx++]
     const fx = c < COLS / 2 ? 1 : -1
     return {
-      id, slot, little, off: false, gone: false, ghost: false, revived: false, small: false,
+      idx, id, slot, little, off: false, gone: false, ghost: false, revived: false, small: false,
       helmet: Boolean(little), invuln: 0, x: c + 0.5, y: r + 0.5, rimPos: nearestRimPos(c + 0.5, r + 0.5),
       faceX: fx, faceY: 0, moving: false, wish: 0, ghostRest: 0,
-      maxBombs: 1, range: 2, feet: 0, passBombs: [],
+      maxBombs: 1, range: 2, feet: 0, passBombs: [], trail: [[c + 0.5, r + 0.5]], lastThumb: null, thumbs: [],
       outAt: null, hits: 0, castles: 0, comebacks: 0, ai: {},
     }
   })
@@ -476,7 +458,7 @@ export function world(state, { random }) {
     left: PLAY_STEPS,
     ended: null,
     baseSpeed,
-    strength: state.strength,
+    strength: state.against?.strength ?? state.strength ?? 0.35,
     tiles,
     tideRing: -1, // Rings <= tideRing are flooded
     tideWarnRing: -1, // Ring currently showing 2s warning
@@ -525,7 +507,7 @@ function makePicture(w) {
     tideRing: w.tideRing,
     tideWarnRing: w.tideWarnRing,
     bombs: w.bombs.map(b => ({ c: b.c, r: b.r, fuse: b.fuse + b.air, range: b.range, owner: b.owner })),
-    splashes: w.splashes.filter(s => s.left > SPLASH_STEPS - SPLASH_LETHAL_STEPS).map(s => ({ cells: s.cells })),
+    splashes: w.splashes.filter(s => s.left > SPLASH_STEPS - SPLASH_CONFIRM_STEPS).map(s => ({ cells: s.cells })),
     pickups: w.pickups.map(p => ({ c: p.c, r: p.r, kind: p.kind })),
     crabs: w.crabs.map(c => ({
       x: c.x, y: c.y, rimPos: c.rimPos, ghost: c.ghost, gone: c.gone, off: c.off,
@@ -540,7 +522,10 @@ function isSolidFor(w, crab, c, r) {
   if (!inBounds(c, r)) return true
   if (w.tiles[cellOf(c, r)] !== TILE_OPEN) return true
   for (const b of w.bombs) {
-    if (b.air === 0 && b.c === c && b.r === r && !crab.passBombs.includes(b.id)) return true
+    if (b.air !== 0 || b.c !== c || b.r !== r) continue
+    if (crab.passBombs.includes(b.id)) continue
+    if (b.owner === crab.idx && w.step - b.born <= OWN_BOMB_GRACE_STEPS) continue
+    return true
   }
   return false
 }
@@ -786,9 +771,21 @@ function tryGhostThrow(w, crab, i) {
 
 function explodeBomb(w, bomb, random) {
   const { arms, cells, castles } = blastArms(w.tiles, bomb.c, bomb.r, bomb.range)
+  const splashSet = new Set(cells.map(([sc, sr]) => cellOf(sc, sr)))
+  // Record which crabs were already inside the blast at detonation (both now AND ~233 ms ago).
+  const caught = []
+  w.crabs.forEach((crab, i) => {
+    if (crab.ghost || crab.gone || crab.invuln > 0) return
+    const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
+    const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
+    const old = crab.trail.length > 0 ? crab.trail[0] : [crab.x, crab.y]
+    const oc = Math.max(0, Math.min(COLS - 1, Math.floor(old[0])))
+    const or = Math.max(0, Math.min(ROWS - 1, Math.floor(old[1])))
+    if (splashSet.has(cellOf(cc, cr)) && splashSet.has(cellOf(oc, or))) caught.push(i)
+  })
   w.splashes.push({
     step: w.step, c: bomb.c, r: bomb.r, arms, owner: bomb.owner, slot: bomb.slot,
-    left: SPLASH_STEPS, cells,
+    left: SPLASH_STEPS, cells, caught,
   })
   w.events.push([w.step, EVENTS.pop, bomb.owner, -1])
 
@@ -872,6 +869,7 @@ function reviveGhost(w, shooter, idx) {
   shooter.x = best[0] + 0.5
   shooter.y = best[1] + 0.5
   shooter.passBombs = []
+  shooter.trail = [[shooter.x, shooter.y]]
   shooter.comebacks += 1
   w.events.push([w.step, EVENTS.comeback, idx, -1])
 }
@@ -939,7 +937,50 @@ function updateTide(w) {
       if (crab.ghost || crab.gone) return
       const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
       const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
-      if (ringOf(cc, cr) <= r) hitCrab(w, crab, i, -1, true)
+      if (ringOf(cc, cr) <= r) {
+        // Same ~250 ms lag forgiveness on the tide ring boundary:
+        // 1) If you were on dry inner sand ~250 ms ago and only overshot onto the edge, step back onto dry sand.
+        const old = crab.trail.length > 0 ? crab.trail[0] : null
+        if (old) {
+          const oc = Math.max(0, Math.min(COLS - 1, Math.floor(old[0])))
+          const or = Math.max(0, Math.min(ROWS - 1, Math.floor(old[1])))
+          if (ringOf(oc, or) > r && w.tiles[cellOf(oc, or)] === TILE_OPEN) {
+            crab.x = oc + 0.5
+            crab.y = or + 0.5
+            return
+          }
+        }
+        // 2) If actively steering onto dry sand within ~250 ms, let them step across!
+        if (crab.lastThumb?.held) {
+          const probe = { idx: crab.idx, x: crab.x, y: crab.y, faceX: crab.faceX, faceY: crab.faceY, moving: false, passBombs: [...crab.passBombs] }
+          const spd = w.baseSpeed * (1 + crab.feet * FEET_BONUS)
+          for (let f = 0; f < FORGIVE_STEPS; f++) {
+            const nx = Math.max(0.5, Math.min(COLS - 0.5, probe.x + crab.lastThumb.x * spd))
+            const ny = Math.max(0.5, Math.min(ROWS - 0.5, probe.y + crab.lastThumb.y * spd))
+            const nc = Math.max(0, Math.min(COLS - 1, Math.floor(nx)))
+            const nr = Math.max(0, Math.min(ROWS - 1, Math.floor(ny)))
+            if (w.tiles[cellOf(nc, nr)] === TILE_OPEN && ringOf(nc, nr) > r) {
+              crab.x = nc + 0.5
+              crab.y = nr + 0.5
+              return
+            }
+            // Try corner-assisted glide toward dry inner cells as well.
+            for (const [dc, dr] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+              if (dc * crab.lastThumb.x + dr * crab.lastThumb.y <= 0.15) continue
+              const ac = Math.max(0, Math.min(COLS - 1, Math.floor(probe.x) + dc))
+              const ar = Math.max(0, Math.min(ROWS - 1, Math.floor(probe.y) + dr))
+              if (ringOf(ac, ar) > r && w.tiles[cellOf(ac, ar)] === TILE_OPEN) {
+                crab.x = ac + 0.5
+                crab.y = ar + 0.5
+                return
+              }
+            }
+            probe.x = nx
+            probe.y = ny
+          }
+        }
+        hitCrab(w, crab, i, -1, true)
+      }
     })
   }
 }
@@ -1055,12 +1096,12 @@ export function think(view, myIndex, strength, mem, random) {
 
   // Ghost computer player: glide along the rim to line up with an opponent or castle and throw!
   if (me.ghost) {
-    const cadence = Math.round(byStrength(strength, 24, 8))
+    const cadence = Math.round(byStrength(strength, 32, 8))
     if (mem.ghostTarget === undefined || view.step % cadence === 0) {
       const live = view.crabs.filter((c, i) => i !== myIndex && !c.ghost && !c.gone && !c.off)
       if (live.length > 0) {
         const pick = live[Math.floor(random() * live.length)]
-        const aim = nearestRimPos(pick.x, pick.y) + (random() - 0.5) * byStrength(strength, 3.0, 0.4)
+        const aim = nearestRimPos(pick.x, pick.y) + (random() - 0.5) * byStrength(strength, 4.4, 0.35)
         mem.ghostTarget = ((aim % RIM_PERIM) + RIM_PERIM) % RIM_PERIM
       } else {
         mem.ghostTarget = (me.rimPos + 4) % RIM_PERIM
@@ -1069,7 +1110,7 @@ export function think(view, myIndex, strength, mem, random) {
     let diff = ((mem.ghostTarget - me.rimPos + RIM_PERIM * 1.5) % RIM_PERIM) - RIM_PERIM * 0.5
     const g = rimToGrid(me.rimPos)
     const dir = Math.abs(diff) < 0.45 ? 0 : diff > 0 ? 1 : -1
-    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(strength, 0.25, 0.85)
+    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(strength, 0.08, 0.85)
     return {
       x: dir * g.tx * 0.85,
       y: dir * g.ty * 0.85,
@@ -1108,9 +1149,10 @@ export function think(view, myIndex, strength, mem, random) {
   }
 
   // Priority 1: Always flee splashes, our own bomb's blast, and imminent bombs we could have seen 250 ms ago!
-  // Lower-strength bots react slightly later to OTHER crabs' far-off bombs, giving humans a fair window to box them in.
+  // Lower-strength bots react later to OTHER crabs' bombs, giving casual and slow players a fair chance to box them in.
   const firstTenSec = view.step < WAIT_STEPS + 10 * STEPS
-  const reactFuse = (ownDanger[myCell] || firstTenSec) ? FUSE_STEPS : Math.round(byStrength(strength, 32, 75))
+  const sharp = strength * strength
+  const reactFuse = (ownDanger[myCell] || firstTenSec) ? FUSE_STEPS : Math.round(byStrength(sharp, 18, 75))
   if (danger[myCell] > 0 && danger[myCell] <= reactFuse) {
     mem.goal = null
     mem.pauseUntil = 0
@@ -1134,7 +1176,7 @@ export function think(view, myIndex, strength, mem, random) {
         mem.escFor = null
         mem.escTicks = 0
       }
-      return steerToCell(me.x, me.y, esc.nextCell, firstTenSec ? 0 : jitter * 0.35, random)
+      return steerToCell(me.x, me.y, esc.nextCell, firstTenSec ? 0 : jitter * 0.45, random)
     }
     return { x: 0, y: 0, held: false, pressed: false }
   }
@@ -1143,8 +1185,8 @@ export function think(view, myIndex, strength, mem, random) {
 
   // Lower-strength bots pause briefly when safe, like a casual player taking in the whole TV.
   if (mem.pauseUntil && view.step < mem.pauseUntil) return { x: 0, y: 0, held: false, pressed: false }
-  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.11, 0.004)) {
-    mem.pauseUntil = view.step + Math.round(byStrength(strength, 26, 4))
+  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.22, 0.005)) {
+    mem.pauseUntil = view.step + Math.round(byStrength(strength, 38, 4))
     return { x: 0, y: 0, held: false, pressed: false }
   }
 
@@ -1170,12 +1212,12 @@ export function think(view, myIndex, strength, mem, random) {
         if (hypo[idx] === 0 || FUSE_STEPS < hypo[idx]) hypo[idx] = FUSE_STEPS
       }
       const esc = bfsEscape(view, cx, cy, danger, myCell, hypo)
-      // First 10 s: never misjudge! Also settle briefly before pressing Drop so 250 ms lag never places the bomb in the wrong cell.
+      // First 10 s: never misjudge! After 10 s: weaker bots sometimes misjudge tight drops.
       const cleanOut = esc.safe && esc.dist <= (firstTenSec ? 3 : 4)
-      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(strength, 0.14, 0.008)
+      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(strength, 0.26, 0.008)
       if (cleanOut || misjudge) {
         if (!mem.wantDrop) {
-          const dropChance = hitsRival ? byStrength(strength, 0.14, 0.85) : byStrength(strength, 0.10, 0.55)
+          const dropChance = hitsRival ? byStrength(sharp, 0.08, 0.88) : byStrength(strength, 0.14, 0.55)
           if (random() < dropChance) mem.wantDrop = { cell: myCell, at: view.step }
         }
         if (mem.wantDrop) {
@@ -1350,7 +1392,13 @@ export function step(w, inputs, random) {
       if (crab.wish > 0 && tryGhostThrow(w, crab, i)) crab.wish = 0
     } else {
       const spd = w.baseSpeed * (1 + crab.feet * FEET_BONUS)
+      crab.lastThumb = thumb ? { x: thumb.x, y: thumb.y, held: Boolean(thumb.held) } : null
+      crab.thumbs ??= []
+      crab.thumbs.push(crab.lastThumb)
+      while (crab.thumbs.length > FORGIVE_STEPS + 1) crab.thumbs.shift()
       moveCrab(w, crab, thumb, spd)
+      crab.trail.push([crab.x, crab.y])
+      while (crab.trail.length > FORGIVE_STEPS + 1) crab.trail.shift()
       if (crab.wish > 0 && tryDropBomb(w, crab, i)) crab.wish = 0
     }
   })
@@ -1387,11 +1435,12 @@ export function step(w, inputs, random) {
       for (const b of exploding) explodeBomb(w, b, random)
     }
 
-    // 4) Advance splashes & check crab hits.
+    // 4) Advance splashes & confirm hits after SPLASH_CONFIRM_STEPS (~233 ms):
+    //    A splash hits a crab only if it was in the blast ~233 ms before pop, at pop, AND is still in it
+    //    ~233 ms after pop (letting an in-flight 300 ms thumb arrive and escape the edge cleanly!).
     for (const s of w.splashes) s.left -= 1
-    const lethal = w.splashes.filter(s => s.left >= SPLASH_STEPS - SPLASH_LETHAL_STEPS)
-    if (lethal.length > 0) {
-      // Check crabs in rotating order so ties are unbiased.
+    const confirm = w.splashes.filter(s => s.left === SPLASH_STEPS - SPLASH_CONFIRM_STEPS)
+    if (confirm.length > 0) {
       const n = w.crabs.length
       for (let k = 0; k < n; k++) {
         const i = (k + w.step) % n
@@ -1399,7 +1448,8 @@ export function step(w, inputs, random) {
         if (crab.ghost || crab.gone || crab.invuln > 0) continue
         const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
         const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
-        const hitter = lethal.find(s => s.cells.some(([sc, sr]) => sc === cc && sr === cr))
+        const hitter = confirm.find(s =>
+          s.caught.includes(i) && s.cells.some(([sc, sr]) => sc === cc && sr === cr))
         if (hitter) hitCrab(w, crab, i, hitter.owner, false)
       }
     }
@@ -1483,6 +1533,13 @@ export const scene = w => ({
   tiles: Array.from(w.tiles).join(''),
   tideRing: w.tideRing,
 })
+
+// Live note pushed to one player's phone only when it changes: [ghost (0/1), small/comeback (0/1), helmet (0/1)].
+export function note(w, id) {
+  const crab = w.crabs.find(c => c.id === id)
+  if (!crab || crab.off) return null
+  return [crab.ghost ? 1 : 0, crab.small ? 1 : 0, crab.helmet ? 1 : 0]
+}
 
 const SURVIVED_SENTINEL = 1_000_000
 

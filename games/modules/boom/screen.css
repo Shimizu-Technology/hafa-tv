@@ -97,6 +97,15 @@
   color: #ffffff;
 }
 
+.game-boom .boom-against {
+  font-size: 2.3vw;
+  line-height: 1.2;
+  font-weight: 800;
+  text-align: center;
+  color: #9ff3dc;
+  font-variant-numeric: tabular-nums;
+}
+
 .game-boom .boom-demo {
   width: 108vh;
   height: 36vh;

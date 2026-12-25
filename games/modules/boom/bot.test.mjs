@@ -193,14 +193,18 @@ export default {
       }
     }
 
-    const every = { good: 2, normal: 3, slow: 6, little: 6 }[me.typeName] ?? 3
-    if (me.thumb && me.turns % every !== 0) return { ...me.thumb, down: false }
-
     const px = crabs[i * 4]
     const py = crabs[i * 4 + 1]
     const flags = crabs[i * 4 + 3]
     const gx = (px - BOARD_X) / CELL_PX
     const gy = (py - BOARD_Y) / CELL_PX
+    const cx0 = Math.max(0, Math.min(COLS - 1, Math.floor(gx)))
+    const cy0 = Math.max(0, Math.min(ROWS - 1, Math.floor(gy)))
+    const cellChanged = me.lastCell !== cellOf(cx0, cy0)
+    me.lastCell = cellOf(cx0, cy0)
+
+    const every = { good: 2, normal: 3, slow: 6, little: 6 }[me.typeName] ?? 3
+    if (me.thumb && !cellChanged && me.turns % every !== 0) return { ...me.thumb, down: false }
     const shake = { good: 0.12, normal: 0.3, slow: 0.45, little: 0.65 }[me.typeName] ?? 0.3
     const aim = (dx, dy, down = false) => {
       if (Math.hypot(dx, dy) < 0.05) { me.thumb = { x: 0, y: 0 }; return { x: 0, y: 0, down } }
@@ -248,8 +252,19 @@ export default {
     // Escape danger! Real players notice a bomb they just dropped or is about to pop.
     const fleeProb = { good: 1, normal: 0.94, slow: 0.62, little: 0.65 }[me.typeName] ?? 0.92
     if (danger[myCell] && me.chance(fleeProb)) {
-      const next = nearestSafe(me.tiles, danger, bombSet, cx, cy, 5)
+      let next = nearestSafe(me.tiles, danger, bombSet, cx, cy, 5)
+      // If boxed into a 1-cell pocket behind our own freshly dropped coconut, step back through it during the 0.6 s grace window.
+      if (next === -1) {
+        const mySlot = state.crabs[i]?.slot
+        const solidBombs = new Set()
+        for (let b = 0; b < bombs.length; b += 4) {
+          const isOwnFresh = (bombs[b + 3] & 7) === mySlot && bombs[b + 1] >= 52
+          if (!isOwnFresh) solidBombs.add(bombs[b])
+        }
+        next = nearestSafe(me.tiles, danger, solidBombs, cx, cy, 5)
+      }
       if (next !== -1) return aim((next % COLS) + 0.5 - gx, Math.floor(next / COLS) + 0.5 - gy, false)
+      if (clock[3] >= 0) return aim(7.5 - gx, 4.5 - gy, false)
     }
 
     // Look for a safe move or bomb opportunity.
@@ -296,10 +311,20 @@ export default {
       const stepCell = safeStepToward(me.tiles, danger, bombSet, cx, cy, goals)
       if (stepCell !== -1) return aim((stepCell % COLS) + 0.5 - gx, Math.floor(stepCell / COLS) + 0.5 - gy, false)
     }
-    if (clock[1] <= 30 && safeDirs.length > 0) {
-      safeDirs.sort((a, b) => (Math.abs(cx + a[0] - 7) + Math.abs(cy + a[1] - 4)) - (Math.abs(cx + b[0] - 7) + Math.abs(cy + b[1] - 4)))
-      const [dx, dy] = safeDirs[0]
-      return aim(dx, dy, false)
+    if (clock[1] <= 30) {
+      const wantRing = Math.min(4, Math.max(2, clock[2] + 2))
+      const curRing = Math.min(cx, COLS - 1 - cx, cy, ROWS - 1 - cy)
+      if (curRing < wantRing) {
+        const innerGoals = new Set()
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            const idx = cellOf(c, r)
+            if (Math.min(c, COLS - 1 - c, r, ROWS - 1 - r) >= wantRing && me.tiles[idx] === TILE_OPEN && !danger[idx]) innerGoals.add(idx)
+          }
+        }
+        const inward = safeStepToward(me.tiles, danger, bombSet, cx, cy, innerGoals)
+        if (inward !== -1) return aim((inward % COLS) + 0.5 - gx, Math.floor(inward / COLS) + 0.5 - gy, false)
+      }
     }
     if (safeDirs.length > 0) {
       if (me.typeName === 'good' || (me.typeName === 'normal' && me.chance(0.65))) {

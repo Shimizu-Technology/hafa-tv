@@ -228,7 +228,7 @@
     standing = null
     view = null
     threwHint = {}
-    throwHintCanvas = wordsOf('Tap Drop to throw!', 20, 220, 34, '#ffffff')
+    throwHintCanvas = wordsOf('Tap Throw!', 20, 180, 34, '#ffffff')
     botTagCanvas = wordsOf('Computer', 15, 110, 24, '#9ff3dc')
     art = {}
     var files = ['idle', 'idle-lines', 'dizzy', 'dizzy-lines', 'castle', 'rock', 'coconut', 'splash']
@@ -615,6 +615,11 @@
       : winList.length > 1 ? 'They share the beach!'
         : nameOf(winList[0]) + ' is last crab standing!'
     cover.appendChild(ctx.el('div', 'boom-goal', headline))
+    if (view.against) {
+      var me = 0
+      for (i = 0; i < view.crabs.length; i++) if (!isBot(i) && !view.crabs[i].off) { me = i; break }
+      cover.appendChild(ctx.el('div', 'boom-against', nameOf(me) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]))
+    }
 
     var here = []
     for (i = 0; i < view.crabs.length; i++) if (isBot(i) || playerOf(i)) here.push(i)
@@ -1206,7 +1211,7 @@
       if (threwHint[view.crabs[i].id || i] || now - ghostedAt[i] > HINT_MS) continue
       var x = Math.max(240, Math.min(720, crabs[i * FIELDS]))
       var y = crabs[i * FIELDS + 1] < 270 ? crabs[i * FIELDS + 1] + 34 : crabs[i * FIELDS + 1] - 54
-      g.drawImage(throwHintCanvas, x - 110, y)
+      g.drawImage(throwHintCanvas, x - 90, y)
     }
   }
 

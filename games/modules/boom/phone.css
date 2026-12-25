@@ -112,6 +112,10 @@
   transform: scale(0.95);
 }
 
+.game-boom.is-ghost .boom-refill {
+  background: #9ff3dc;
+}
+
 .game-boom.is-count .boom-drop,
 .game-boom.is-wait .boom-drop {
   opacity: 0.4;

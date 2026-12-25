@@ -21,6 +21,12 @@ function makePage() {
       this.classList = {
         contains: name => names().includes(name),
         add: name => { this.className = [...new Set([...names(), name])].join(' ') },
+        toggle: (name, on) => {
+          const has = names().includes(name)
+          const want = on === undefined ? !has : Boolean(on)
+          if (want) this.className = [...new Set([...names(), name])].join(' ')
+          else this.className = names().filter(n => n !== name).join(' ')
+        },
         remove: (...gone) => { this.className = names().filter(name => !gone.includes(name)).join(' ') },
       }
     }
@@ -157,7 +163,7 @@ test('alone against computer players: TV shows Computer tags on ready and count 
   }, table.room.getState().lastNow)
   assert.ok(res.ok)
   panel.update(view(table))
-  assert.ok(says('Computer') && says('last crab standing!'))
+  assert.ok(says('Computer') && says('last crab standing!') && says('1 \u00b7 Computer 0'))
   panel.unmount()
 })
 
@@ -189,6 +195,15 @@ test('the phone: crab with helmet for Little player, thumb lean, Drop press, pad
   table.waitForDeadline()
   show()
   assert.ok(says('Slide your thumb!'))
+  // Live note from rules.mjs: hit -> ghost ("Throw!"), comeback -> alive ("Drop!"), helmet pop -> "Helmet saved you!"
+  panel.note([0, 0, 0])
+  assert.ok(says('Helmet saved you!') && says('Drop!'))
+  panel.note([1, 0, 0])
+  assert.ok(says('Throw!') && says('Ghost! Glide the rim!'))
+  panel.note([0, 1, 0])
+  assert.ok(says('Drop!') && says("You're back in!"))
+  panel.note(null)
+  assert.ok(says('Drop!'))
   const { pad } = page
   pad.classList.add('is-held')
   pad.fire('pointerdown', { clientX: 10, clientY: 10 })
