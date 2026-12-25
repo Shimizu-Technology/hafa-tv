@@ -1,0 +1,51 @@
+{
+  "id": "reef",
+  "title": "Reef Run",
+  "goal": "Tap to jump! Last one running wins.",
+  "group": "little",
+  "order": 40,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "howTo": [
+    { "picture": "icon.svg", "size": 48, "x": 50, "y": 26, "move": "bob" },
+    { "picture": "avatar-01", "size": 22, "x": 26, "y": 65, "move": "hop" },
+    { "picture": "avatar-07", "size": 22, "x": 74, "y": 65, "move": "hop", "later": true },
+    { "picture": "crab", "size": 19, "x": 50, "y": 89, "move": "cross" }
+  ],
+  "options": [
+    {
+      "key": "runs",
+      "label": "Runs",
+      "value": "five",
+      "values": [
+        { "value": "three", "label": "3" },
+        { "value": "five", "label": "5" },
+        { "value": "seven", "label": "7" }
+      ]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [
+        { "value": "alone", "label": "When alone" },
+        { "value": "friends", "label": "Always" }
+      ]
+    },
+    {
+      "key": "speed",
+      "label": "Speed",
+      "value": "normal",
+      "values": [
+        { "value": "gentle", "label": "Gentle" },
+        { "value": "normal", "label": "Normal" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "thumb": "none",
+  "phone": ["phone.js", "phone.css", "screen.js"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}

@@ -1,0 +1,249 @@
+.game-ball .ball-pad {
+  flex: 1 1 260px;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 16px 16px;
+  border-radius: 28px;
+  color: #fff;
+  text-align: center;
+}
+
+.game-ball .ball-pad > * {
+  pointer-events: none;
+}
+
+.game-ball .ball-me {
+  position: relative;
+  width: 112px;
+  height: 112px;
+}
+
+.game-ball .ball-words {
+  position: relative;
+  min-height: 32px;
+  margin: 2px 0 0;
+  font-size: 25px;
+  line-height: 32px;
+  font-weight: 800;
+}
+
+.game-ball .ball-more {
+  position: relative;
+  min-height: 24px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+/* Which way to play, at the side of the pad where their goal is. */
+.game-ball .ball-way {
+  position: absolute;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 64px;
+}
+
+.game-ball .is-right .ball-way {
+  right: 12px;
+}
+
+.game-ball .is-left .ball-way {
+  left: 12px;
+}
+
+.game-ball .ball-way-arrow {
+  width: 0;
+  height: 0;
+  border: 24px solid transparent;
+  border-right-width: 0;
+  border-left: 34px solid #fff;
+}
+
+.game-ball .is-left .ball-way-arrow {
+  transform: rotate(180deg);
+}
+
+.game-ball .ball-way-word {
+  margin-top: 4px;
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 800;
+}
+
+.game-ball .ball-kick {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 108px;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 28px;
+  background: #ffd13b;
+  color: #1a2332;
+  font-weight: 900;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.1s ease-out, opacity 0.2s ease-out;
+}
+
+.game-ball .ball-fill {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: #ff8a3d;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.game-ball .ball-label {
+  position: relative;
+  font-size: 34px;
+  line-height: 38px;
+}
+
+.game-ball .ball-hint {
+  position: relative;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 800;
+}
+
+.game-ball .ball-kick.is-down {
+  transform: scale(0.96);
+}
+
+.game-ball.is-half .ball-kick,
+.game-ball.is-end .ball-kick,
+.game-ball.is-wait .ball-kick {
+  opacity: 0.4;
+}
+
+.game-ball.is-half .ball-pad,
+.game-ball.is-end .ball-pad {
+  justify-content: center;
+}
+
+.game-ball.is-half .live-ring,
+.game-ball.is-half .live-knob,
+.game-ball.is-end .live-ring,
+.game-ball.is-end .live-knob,
+.game-ball.is-half .ball-way,
+.game-ball.is-end .ball-way {
+  opacity: 0;
+}
+
+.game-ball.is-half .ball-me,
+.game-ball.is-end .ball-me {
+  width: 180px;
+  height: 180px;
+}
+
+/* A short phone: the crab goes to one corner and their goal to the other, and the middle is for the thumb. */
+@media (max-height: 700px) {
+  .game-ball.is-play .ball-me,
+  .game-ball.is-ready .ball-me {
+    position: absolute;
+    top: 6px;
+    width: 78px;
+    height: 78px;
+  }
+
+  .game-ball.is-play .ball-pad.is-right .ball-me,
+  .game-ball.is-ready .ball-pad.is-right .ball-me {
+    left: 6px;
+  }
+
+  .game-ball.is-play .ball-pad.is-left .ball-me,
+  .game-ball.is-ready .ball-pad.is-left .ball-me {
+    right: 6px;
+  }
+
+  .game-ball.is-play .ball-pad,
+  .game-ball.is-ready .ball-pad {
+    padding: 12px 84px;
+  }
+
+  .game-ball .ball-words {
+    font-size: 21px;
+    line-height: 25px;
+    min-height: 25px;
+  }
+
+  .game-ball .ball-more {
+    font-size: 15px;
+    line-height: 18px;
+  }
+
+  .game-ball.is-half .ball-me,
+  .game-ball.is-end .ball-me {
+    width: 120px;
+    height: 120px;
+  }
+
+  .game-ball .ball-kick {
+    min-height: 88px;
+  }
+}
+
+/* On its side: a thumb on each half. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-ball.game-panel {
+    flex-direction: row;
+  }
+
+  .game-ball .ball-pad {
+    min-height: 170px;
+  }
+
+  .game-ball .ball-kick {
+    flex: 0 0 34%;
+    margin: 0 0 0 12px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 900px) {
+  .game-ball .ball-me {
+    width: 170px;
+    height: 170px;
+  }
+
+  .game-ball .ball-words {
+    font-size: 34px;
+    line-height: 44px;
+  }
+
+  .game-ball .ball-more {
+    font-size: 24px;
+    line-height: 32px;
+  }
+
+  .game-ball .ball-kick {
+    min-height: 140px;
+  }
+
+  .game-ball .ball-label {
+    font-size: 46px;
+    line-height: 52px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-ball .ball-kick {
+    transition: none;
+  }
+}
