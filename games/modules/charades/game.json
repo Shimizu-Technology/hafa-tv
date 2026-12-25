@@ -1,7 +1,9 @@
 {
   "id": "charades",
   "title": "Charades",
+  "goal": "Act it out. No talking!",
   "group": "everyone",
+  "order": 40,
   "players": { "min": 2, "max": 8 },
   "icon": "icon.svg",
   "options": [

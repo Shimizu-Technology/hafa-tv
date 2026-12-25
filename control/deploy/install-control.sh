@@ -449,6 +449,13 @@ build_code() {
   copy_modules root "$RELEASE/control" "$CODE.new/control"
   run cp -R "$RELEASE/control/public" "$CODE.new/control/"
   run cp -R "$RELEASE/games/look/icons" "$CODE.new/games/look/"
+  local icon game
+  for icon in "$RELEASE"/games/modules/*/icon.svg; do # A release from before the games had folders has none.
+    [ -f "$icon" ] || continue
+    game=${icon%/icon.svg}
+    run mkdir -p "$CODE.new/games/modules/${game##*/}"
+    run cp "$icon" "$CODE.new/games/modules/${game##*/}/"
+  done
   run cp "$RELEASE/bin/hafa-photo-convert" "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE.new/"
   run chown -R 0:0 "$CODE.new"
   run chmod -R u=rwX,go=rX "$CODE.new"
@@ -852,7 +859,9 @@ same_page() { # Each listing is its own assignment, so one that fails counts as 
     want=$(sig root "$RELEASE/control/public") &&
     have=$(sig root "$CODE/control/public") && [ "$have" = "$want" ] &&
     want=$(sig root "$RELEASE/games/look/icons") &&
-    have=$(sig root "$CODE/games/look/icons") && [ "$have" = "$want" ]
+    have=$(sig root "$CODE/games/look/icons") && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE/games" -maxdepth 3 -path './modules/*/icon.svg') &&
+    have=$(sig root "$CODE/games" -path './modules/*') && [ "$have" = "$want" ]
 }
 
 same_release() { local changes; changes=$(tv_changes) && [ -z "$changes" ] && same_page; }
