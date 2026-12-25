@@ -850,7 +850,7 @@
       shout('Eat!', 'is-word is-short')
       ctx.sound('go')
     } else if (before && next[2] && !before[2]) {
-      shout('More food!', 'is-word is-short')
+      shout('More food!', 'is-word is-short is-top')
       ctx.sound('splash')
     } else if (next[1] <= 5) ctx.sound('tick')
   }
@@ -961,7 +961,7 @@
     for (var k = 0; k < here.length; k++) {
       var i = here[k]
       var x = from + (k + 0.5) * wide
-      drawEel(c, { way: straight(x + 32, 42, 62, time + k * 300), long: 62, wide: 12, slot: view.eels[i].slot, look: null, face: faceOf(i), still: true, time: time })
+      drawEel(c, { way: straight(x + 20, 42, 62, time + k * 300), long: 62, wide: 12, slot: view.eels[i].slot, look: null, face: faceOf(i), still: true, time: time })
       c.textAlign = 'center'
       c.textBaseline = 'middle'
       c.fillStyle = '#ffffff'

@@ -108,7 +108,9 @@ function paint(now = 0) {
   c.setTransform(1, 0, 0, 1, 0, 0)
   c.clearRect(0, 0, 480, 360)
   // In the middle of its body, so that it's all in the picture whichever way it goes.
-  const [mx, my] = [trail[Math.min(trail.length, 30) - 2], trail[Math.min(trail.length, 30) - 1]]
+  let k = 0
+  for (let far = 0; far < LONG / 2 - 12 && k + 3 < trail.length; k += 2) far += Math.hypot(trail[k + 2] - trail[k], trail[k + 3] - trail[k + 1])
+  const [mx, my] = [trail[k], trail[k + 1]]
   c.translate(240 - mx * 1.5, 180 - my * 1.5)
   c.scale(1.5, 1.5)
   drawEel(c, { way: trail, long: LONG, wide: 14, slot, look: held() ? want : null, face, still: ctx.reducedMotion || !swims(), time: now })
