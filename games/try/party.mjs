@@ -13,6 +13,7 @@ import { hashToken } from '../http.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { PHOTO_ADDRESS } from '../photo-names.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
+import '../live/phone.js'
 import { CAST, loadBot, makePerson, stepOf } from './bots.mjs'
 import { makeHand, openScreen, pressAnything } from './browsers.mjs'
 import { startWith } from './choose.mjs'
@@ -42,12 +43,20 @@ export async function gameList(dirs = [MODULES_DIR, SAMPLES_DIR]) {
   return { modules, rejected, ids: ['match', 'draw', ...modules.map(({ manifest }) => manifest.id)] }
 }
 
+const { HafaInput } = globalThis
+const FEEL = HafaInput.FEELS[HafaInput.NORMAL]
+function pushed(x, y, right, down) {
+  const push = Math.hypot(right, down)
+  const far = push === 0 ? 0 : HafaInput.farFor(Math.min(1, push), FEEL) / push
+  return [x + right * far, y + down * far]
+}
+
 // Where a thumb goes down and where it goes then. On a sliding pad the place counts, so it lands where it wants
-// to be, and games/live/phone.js stretches the way by 1.15. On any other pad the middle is where it lands.
+// to be, and on any other pad the middle is where it lands. A new phone is at Normal (games/live/phone.js).
 export function thumbOnPad(box, wish, slide) {
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
-  if (!slide) return [[x, y], [x + wish.x * 60, y + (wish.y ?? 0) * 60]]
-  const at = [x + Math.max(-1, Math.min(1, wish.x)) * (box.width / 2 / 1.15), y]
+  if (!slide) return [[x, y], pushed(x, y, wish.x, wish.y ?? 0)]
+  const at = [x + Math.max(-1, Math.min(1, wish.x)) * Math.min(box.width / 2 - 1, box.width / 2 / FEEL.wide), y]
   return [at, at]
 }
 

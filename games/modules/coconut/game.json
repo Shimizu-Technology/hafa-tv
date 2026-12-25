@@ -27,6 +27,7 @@
   ],
   "needs": [],
   "kind": "live",
+  "thumb": "slide",
   "phone": ["phone.js", "phone.css", "screen.js"],
   "tv": ["screen.js", "screen.css", "coconut.svg", "golden.svg", "crab.svg", "gull.svg", "palm.svg", "bow.svg"],
   "server": []

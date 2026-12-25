@@ -6,9 +6,9 @@
 const PAINTS = ['red with dots', 'blue with waves', 'lime with checks', 'purple with diamonds', 'orange with stripes',
   'teal with zigzags', 'pink with rings', 'brown with bars']
 const PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
-// A thumb this far from the middle has its canoe at the beach: rules.mjs reaches it at 0.7, and the pad makes 1.15 of
-// the way to its edge.
-const BEACH = 0.7 / 1.15
+// A thumb this far from the middle has its canoe at the beach: rules.mjs reaches it at 0.7, and everybody sets for
+// themselves what the pad makes of the way to its edge.
+const beachAt = () => 0.7 / ctx.input.wide()
 const LEAST_SIZE = 96 // Of the canoe. It grows with the pad,
 const MOST_SIZE = 176 // up to this.
 const FLOW = 0.16 // Pixels a millisecond, down the pad.
@@ -119,7 +119,7 @@ function paint(now) {
   const passed = lastAt ? Math.min(50, now - lastAt) : 16
   lastAt = now
   const { width, height } = box
-  const beach = (1 - BEACH) / 2
+  const beach = (1 - beachAt()) / 2
   const placed = view.step === 'places' // The canoe rests above its place.
   const goal = placed ? 0.5 : Math.min(1 - beach, Math.max(beach, at.x))
   const before = shown
@@ -250,7 +250,7 @@ export default {
     const { pad, card, place, points, ready } = parts
     if (fresh) {
       send = ctx.act('ready')
-      if (view.step === 'race' && !held()) at = { ...at, x: 0.5 + view.start * BEACH / 2 }
+      if (view.step === 'race' && !held()) at = { ...at, x: 0.5 + view.start * beachAt() / 2 }
       if (view.step === 'places') drops = []
       say()
     }
