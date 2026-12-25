@@ -97,7 +97,9 @@ test('every game with computer players has the same settings row', async () => {
   const { modules, rejected } = await loadModules()
   assert.deepEqual(rejected, [])
   for (const { manifest } of modules) {
-    const row = manifest.options.find(({ key }) => key === RIVALS_ROW.key)
-    if (row) assert.deepEqual(row, { ...RIVALS_ROW }, manifest.id)
+    const found = manifest.options.find(({ key }) => key === RIVALS_ROW.key)
+    if (!found) continue
+    const { when, ...row } = found // Coconut Catch only has it for "For yourself".
+    assert.deepEqual(row, { ...RIVALS_ROW }, manifest.id)
   }
 })
