@@ -36,7 +36,9 @@ function withPlayers(state, seats) {
 }
 
 const isLast = state => state.round === state.rounds
-const isDouble = state => isLast(state) && state.rounds > 1
+// Alone against the computer the rounds won decide, so no round is worth more points than another.
+const isAlone = ({ crabs }) => crabs.some(({ id }) => id === null) && crabs.filter(({ id }) => id !== null).length === 1
+const isDouble = state => isLast(state) && state.rounds > 1 && !isAlone(state)
 
 // While a round is being played there's no deadline: the world says when it's over.
 export const deadline = state => state.dueAt
@@ -111,7 +113,8 @@ export const finished = (state, { seats, early }) =>
 
 function pill(state) {
   if (state.step === 'ready' || state.rounds === 1) return ''
-  return isDouble(state) ? 'Last round: double!' : `Round ${state.round} of ${state.rounds}`
+  if (isLast(state)) return isDouble(state) ? 'Last round: double!' : 'Last round!'
+  return `Round ${state.round} of ${state.rounds}`
 }
 
 function named(crabs) {

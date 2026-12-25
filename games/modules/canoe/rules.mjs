@@ -33,7 +33,10 @@ function withPlayers(state, seats) {
 }
 
 const isLast = state => state.race === state.races
-const isDouble = state => isLast(state) && state.races > 1 // So the last race can still turn everything round.
+const withRivals = ({ canoes }) => canoes.some(({ id }) => id === null)
+// Alone against the computer the races won decide, so no race is worth more points than another.
+const isAlone = state => withRivals(state) && state.canoes.filter(({ id }) => id !== null).length === 1
+const isDouble = state => isLast(state) && state.races > 1 && !isAlone(state) // So the last race can still turn everything round.
 
 // While a race is on there's no deadline: the world says when it's over.
 export const deadline = state => state.dueAt
@@ -136,7 +139,8 @@ export function finished(state, { seats, early }) {
 
 function pill(state) {
   if (state.step === 'ready' || state.races === 1) return ''
-  return isDouble(state) ? 'Last race: double!' : `Race ${state.race} of ${state.races}`
+  if (isLast(state)) return isDouble(state) ? 'Last race: double!' : 'Last race!'
+  return `Race ${state.race} of ${state.races}`
 }
 
 function named(canoes) {
@@ -297,13 +301,14 @@ export function course(random, water, canoes) {
 
 const laneX = ({ canoes, lanes }, i) => MIDDLE + ((lanes[i] + 0.5) / canoes.length - 0.5) * (REACH * 2 + 40)
 
-// In the first race everyone starts level. After that whoever has the most points starts at the back.
+// In the first race everyone starts level. After that whoever has the most points starts at the back. The computer's canoes
+// have no points, so with them everyone always starts level.
 function grid(state) {
   const { canoes, totals, race } = state
   const points = canoes.map(({ id }) => totals[id] ?? 0)
   return canoes.map((_, i) => ({
     x: laneX(state, i),
-    d: -60 - (race > 1 ? points.filter(n => n < points[i]).length * Math.min(26, 150 / (canoes.length - 1)) : 0),
+    d: -60 - (race > 1 && !withRivals(state) ? points.filter(n => n < points[i]).length * Math.min(26, 150 / (canoes.length - 1)) : 0),
   }))
 }
 

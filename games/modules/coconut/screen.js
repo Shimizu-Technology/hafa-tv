@@ -735,7 +735,8 @@
     drawGulls(from[3], steps, now)
     if (EXTRAS >= 1) drawShadows(from[2], steps)
     // Wide ones behind, whoever just caught something in front of them, and whoever is tipped over on top.
-    for (var layer = 0; layer < 5; layer++) {
+    // The computer's are behind everybody's, so nobody loses their own.
+    for (var layer = -5; layer < 5; layer++) {
       for (i = 0; i < view.baskets.length; i++) if (layerOf(i, to[1], now) === layer) drawPlayer(i, from[1], to[1], mix, now)
     }
     drawNames(to[1], now)
@@ -762,6 +763,7 @@
 
   function layerOf(i, baskets, now) {
     var state = baskets[i * 3 + 1]
+    if (isRival(i)) return state & 1 ? -1 : wobbles[i] && now - wobbles[i] < WOBBLE_MS ? -2 : -3
     if (state & 1) return 4
     if (wobbles[i] && now - wobbles[i] < WOBBLE_MS) return 3
     return state & 18 ? 0 : state & 8 ? 1 : 2

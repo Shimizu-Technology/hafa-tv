@@ -636,7 +636,7 @@
       card.appendChild(ctx.el('div', 'canoe-name', nameOf(n)))
       card.appendChild(ctx.el('div', isRival(n) ? 'canoe-points canoe-tag' : 'canoe-points',
         player ? '+' + view.points[player.id] : isRival(n) ? 'Computer' : ''))
-      var total = ctx.el('div', 'canoe-total', player && view.race > 1 ? player.score + ' in all' : '')
+      var total = ctx.el('div', 'canoe-total', player && view.race > 1 && !view.against ? player.score + ' in all' : '')
       if (player && view.race > 1 && !view.against && player.score === most) total.className += ' is-most' // A star: who leads the game.
       card.appendChild(total)
       row.appendChild(card)

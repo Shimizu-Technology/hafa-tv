@@ -487,6 +487,20 @@ test('one player races three canoes, and the end says who won', async () => {
   assert.deepEqual(await end([[1, 2, 3, 4], [2, 1, 3, 4], [4, 2, 3, 1]]), ['The computer won 2 to 1.', null])
 })
 
+test('against the computer everyone starts level in every race, and no race is worth double', async () => {
+  const round = open(['a', null, null, null], { race: 2, totals: { a: 8 } })
+  assert.equal(new Set(round.world.canoes.map(({ d }) => d)).size, 1)
+  const t = await table({ players: 1 })
+  t.waitForDeadline()
+  for (let race = 1; race <= 3; race++) {
+    assert.deepEqual([t.tv().pill, t.tv().double, t.phone('p1').double], [race === 3 ? 'Last race!' : `Race ${race} of 3`, false, false])
+    endRace(t, [1, 2, 3, 4])
+    assert.equal(t.tv().doubleNext, false)
+    t.waitForDeadline()
+  }
+  assert.equal(t.scores().p1, 24)
+})
+
 test('they go when a second person plays, come back when that one leaves, and with Always fill up to four', async () => {
   const t = await table({ players: 1 })
   t.waitForDeadline()
