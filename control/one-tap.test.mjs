@@ -221,6 +221,16 @@ test('with letters twice as large on a small phone Play is whole and the bar doe
   const look = `(() => { const box = item => { const { x, y, width, height } = item.getBoundingClientRect(); return { x, y, width, height } }
     const play = document.querySelector('${PLAY}'), others = document.querySelector('[data-control="games-start-others"]'), bar = document.querySelector('.games-bar')
     return { play: box(play), whole: play.scrollWidth <= play.clientWidth, others: box(others), bar: box(bar), fixed: getComputedStyle(bar).position === 'fixed',
+      settings: (() => { // How high the place is where a finger finds it. The words themselves are lower.
+        const button = document.querySelector('[data-control="games-settings"]')
+        button.scrollIntoView({ block: 'nearest' })
+        const { x: left, width, y: top, height } = box(button)
+        const hits = y => button.contains(document.elementFromPoint(left + width / 2, y))
+        let up = top + height / 2, down = up
+        while (hits(up - 1)) up--
+        while (hits(down + 1)) down++
+        return down - up
+      })(),
       wide: document.documentElement.scrollWidth > document.documentElement.clientWidth } })()`
   const size = async (width, height, text) => {
     await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true })
@@ -234,11 +244,13 @@ test('with letters twice as large on a small phone Play is whole and the bar doe
     assert.ok(large.whole && large.play.width > width * .75, JSON.stringify(large))
     assert.ok(large.others.y >= large.play.y + large.play.height, 'Play comes first')
     assert.ok(!large.wide)
+    assert.ok(large.settings >= 43, `${width}x${height}: ${large.settings}`)
     assert.ok(!large.fixed || large.bar.height <= height * .36, JSON.stringify(large))
   }
   assert.equal((await size(320, 568, 200)).fixed, false)
   for (const [width, height] of [[320, 568], [390, 844], [667, 375]]) {
     const usual = await size(width, height, 100)
+    assert.ok(usual.settings >= 43, `${width}x${height}: ${usual.settings}`)
     assert.deepEqual([usual.fixed, usual.others.y === usual.play.y, usual.whole], [true, true, true], `${width}x${height}`)
   }
 })

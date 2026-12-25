@@ -172,8 +172,13 @@ export async function openParty(options, closers, say = () => {}) {
     closers.push(() => phone.context.close())
     phone.person = makePerson(options.types[i] ?? CAST[i], random)
     phone.hand = makeHand(phone, phone.person, pause)
-    await phone.page.getByRole('button', { name: `Join as ${name}` }).tap()
-    await until(async () => !['avatar-pick', 'loading', 'code-entry'].includes(await phone.showing()), `${name} to be let in`)
+    await phone.page.getByRole('button', { name, exact: true }).tap()
+    // "Who's playing?" A tap right after the animal's own isn't an answer yet.
+    await until(async () => {
+      if (!['avatar-pick', 'loading', 'code-entry'].includes(await phone.showing())) return true
+      await phone.page.evaluate(() => { document.querySelector('.btn-who')?.click() })
+      return false
+    }, `${name} to be let in`)
     const cookie = (await phone.context.cookies()).find(({ name: key }) => key.endsWith('hafagame'))
     phone.token = hashToken(cookie.value)
     phone.seat = () => room.getState().players.find(({ tokenHash }) => tokenHash === phone.token) ?? null

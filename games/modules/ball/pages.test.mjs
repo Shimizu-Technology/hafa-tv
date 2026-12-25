@@ -93,7 +93,7 @@ test('at 320x568 with uneven teams, "You\'re one fewer, so your goal is smaller"
   const phone = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(`document.body.innerText.includes('Leave')`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const [{ id, tokenHash }] = server.getRoom().getState().players
   server.addBotPlayer({ name: 'Two' })
   server.addBotPlayer({ name: 'Three' })
