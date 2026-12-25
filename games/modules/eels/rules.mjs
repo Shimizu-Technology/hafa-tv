@@ -186,6 +186,7 @@ const SOFT_HEADS = 0.65 // and two heads this close.
 
 const FOOD = 44 // Plankton in the lagoon, and for each eel so many more.
 const FOOD_EACH = 8
+const REGROW_STEPS = 4 // One new piece in so many steps, or in every step of the last part.
 const RUSH = 1.7
 const PER_STEP = 5 // A long eel turns into food over a few steps, and never too much of it for one frame.
 const PIECES = [4, 34]
@@ -271,7 +272,8 @@ function somewhere(random, margin) {
   }
 }
 
-// Plankton comes in small clouds: half of it near some that is there. In the last part it falls in from the rim.
+// Plankton comes in small clouds: half of it near some that is there. In the last part it falls in from the rim
+// and is worth two.
 function grow(world, random) {
   let at = somewhere(random, 34)
   if (random() < 0.5) {
@@ -281,7 +283,8 @@ function grow(world, random) {
       if (rimAt(cloud.x, cloud.y).far >= 34) at = cloud
     }
   }
-  put(world, at.x, at.y, 1, -1, world.step > 0 && world.left <= RUSH_STEPS)
+  const late = world.step > 0 && world.left <= RUSH_STEPS
+  put(world, at.x, at.y, late ? 2 : 1, -1, late)
 }
 
 export function step(world, inputs, random) {
@@ -307,8 +310,7 @@ export function step(world, inputs, random) {
     eat(world)
     touch(world, random)
     crown(world)
-    const wanted = foodFor(world)
-    for (let n = 0; n < 2; n++) if (plankton(world) < wanted && (n === 0 || world.left <= RUSH_STEPS)) grow(world, random)
+    if ((world.left <= RUSH_STEPS || world.step % REGROW_STEPS === 0) && plankton(world) < foodFor(world)) grow(world, random)
   }
   for (const piece of world.pieces.splice(0, PER_STEP)) put(world, ...piece)
   const old = world.step - REMEMBER_STEPS
@@ -338,7 +340,7 @@ function newcomers(world, inputs) {
 function leave(world, eel, i, random) {
   if (eel.gone) return
   if (eel.on) burst(world, i, -1, random)
-  eel.gone = true
+  Object.assign(eel, { gone: true, look: -1 })
 }
 
 function glide(world, eel, i, want, push, button) {
@@ -396,11 +398,12 @@ function eat(world) {
     if (world.step - at < 6) continue // It has to be seen first.
     let who = -1
     let nearest = Infinity
-    eels.forEach((eel, i) => {
-      if (!eel.on) return
+    for (let i = 0; i < eels.length; i++) {
+      const eel = eels[i]
+      if (!eel.on || Math.abs(eel.x - x) > 50 || Math.abs(eel.y - y) > 50) continue // Far more than anybody's reach.
       const far = Math.hypot(eel.x - x, eel.y - y) - eel.head - (eel.little ? LITTLE_REACH : REACH)
       if (far < 0 && far < nearest) [who, nearest] = [i, far]
-    })
+    }
     if (who === -1) continue
     const eel = eels[who]
     eel.size += value
@@ -508,7 +511,7 @@ const wayOf = (trail, every) => trail.filter((_, i) => (trail.length - 1 - i) % 
 
 export const scene = ({ eels, food }) => ({
   ways: eels.map(({ on, trail }) => (on ? wayOf(trail, 2) : [])),
-  food: [...food.values()].flatMap(one => [one.id, one.x, one.y, Math.max(0, kindOf(one))]),
+  food: [...food.values()].flatMap(one => [one.id, one.x, one.y, kindOf(one)]),
 })
 
 export const over = ({ left, step, endedAt, eels }) => (left > 0 || step < endedAt + END_STEPS ? null

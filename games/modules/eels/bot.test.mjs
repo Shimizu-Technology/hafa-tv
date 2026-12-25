@@ -75,8 +75,18 @@ function decide(seen, i, me, how) {
       const turn = Math.atan2(food.y - eel.y, food.x - eel.x) - way
       return (far(food) + Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) * 40) / (food.kind > 20 ? 2.5 : 1)
     }
-    const near = [...seen.food].map(([id, food]) => ({ id, ...food })).sort((a, b) => worth(a) - worth(b))
-    me.goal = near[me.typeName === 'little' ? me.pick(8) : me.pick(2)] ?? { id: -1, ...MIDDLE }
+    // One of the best, and not always the very best.
+    const skip = me.typeName === 'little' ? me.pick(8) : me.pick(2)
+    const best = []
+    for (const [id, food] of seen.food) {
+      const n = worth(food)
+      if (best.length > skip && n >= best.at(-1).n) continue
+      best.push({ n, id, food })
+      best.sort((a, b) => a.n - b.n)
+      if (best.length > skip + 1) best.pop()
+    }
+    const last = best.at(-1)
+    me.goal = last ? { id: last.id, ...last.food } : { id: -1, ...MIDDLE }
     me.until = me.turns + 45
   }
   let turn = Math.atan2(me.goal.y - eel.y, me.goal.x - eel.x) + (me.pick(1000) / 1000 - 0.5) * how.shake
@@ -89,7 +99,7 @@ function decide(seen, i, me, how) {
 function around(seen, i, me, wish, how) {
   const eel = seen.eels[i]
   const others = seen.eels.filter((other, n) => n !== i && other.on && !other.glow)
-  const walls = others.flatMap(other => other.way.filter(([x, y]) => Math.hypot(x - eel.x, y - eel.y) < 260))
+  const walls = others.flatMap(other => other.way.filter(([x, y], k) => k % 2 === 0 && Math.abs(x - eel.x) < 200 && Math.abs(y - eel.y) < 200))
   const heads = others.map(other => ({ x: other.x, y: other.y, way: wayOf(other) }))
   // They know what their thumb is doing, so they know about where they'll be.
   const thumb = me.thumb && Math.atan2(me.thumb.y, me.thumb.x)

@@ -497,14 +497,13 @@
 
   // --- Food ---
 
-  // Plankton is a small light. What came from an eel has its colour, and is bigger.
+  // Plankton is a small light, and gold in the last part. What came from an eel has its colour, and is bigger.
   function dotOf(kind) {
-    if (kind < 0) kind = 0
     if (dots[kind]) return dots[kind]
-    var plankton = kind === 0
+    var plankton = kind <= 0
     var big = Math.floor(kind / 20)
     var slot = plankton ? 0 : (view.eels[kind % 20 - 1] || view.eels[0]).slot
-    var r = plankton ? 3.6 : 5 + big * 1.6
+    var r = plankton ? 3.6 - kind * 1.2 : 5 + big * 1.6
     var canvas = newCanvas(36, 36)
     var c = canvas.getContext('2d')
     var halo = c.createRadialGradient(18, 18, 1, 18, 18, r + 9)
@@ -512,7 +511,7 @@
     halo.addColorStop(1, 'rgba(170,220,255,0)')
     c.fillStyle = halo
     dot(c, 18, 18, r + 9)
-    c.fillStyle = plankton ? '#eef8ff' : COLOURS[slot].light
+    c.fillStyle = plankton ? (kind ? '#ffe27a' : '#eef8ff') : COLOURS[slot].light
     dot(c, 18, 18, r)
     if (!plankton) {
       c.fillStyle = '#ffffff'
