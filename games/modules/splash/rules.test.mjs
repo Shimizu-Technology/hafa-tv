@@ -317,7 +317,7 @@ function alone(seed, type, strength, little = false) {
 test('weak, middling and strong thumbs against the computer', t => {
   const games = GAMES < 400 ? 14 : 200
   const shares = {}
-  for (const [who, type, little, least, most] of [['weak', 'slow', false, 0.2, 0.55], ['middling', 'normal', false, 0.4, 0.62], ['strong', 'good', false, 0.5, 0.8], ['little', 'little', true, 0.35, 0.7]]) {
+  for (const [who, type, little, least, most] of [['weak', 'slow', false, 0.3, 0.6], ['middling', 'normal', false, 0.45, 0.7], ['strong', 'good', false, 0.6, 0.85], ['little', 'little', true, 0.5, 0.82]]) {
     let won = 0
     for (let game = 1; game <= games; game++) {
       let strength = firstStrength(little)

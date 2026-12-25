@@ -408,7 +408,7 @@ export function think({ step, crabs, tokens, floor }, mind, i, random, strength 
     }
     const good = place => place.worth - Math.hypot(place.x - x, place.y - y) / 80
     const best = places.reduce((most, place) => (good(place) > good(most) ? place : most))
-    mind.goal = { x: best.x, y: best.y, until: step + 60, off: (random() - 0.5) * byStrength(strength, 1.6, 0.1), rests: random() < 0.65 - strength * 1.2 ? step + 35 : 0 }
+    mind.goal = { x: best.x, y: best.y, until: step + 60, off: (random() - 0.5) * byStrength(strength, 1.6, 0.1), rests: random() < 0.85 - strength * 1.5 ? step + Math.round(byStrength(strength, 70, 20)) : 0 }
   }
   const to = mind.goal
   if (step < to.rests) return { x: 0, y: 0, held: false }
