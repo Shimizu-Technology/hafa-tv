@@ -416,8 +416,10 @@ question. A refused write changes nothing and answers 409 with one word.
 four letters. With no room it first opens games on the TV, and waits for it.
 `POST /api/games/pass` gets a pass from the game server over the private socket:
 a secret for one phone, one room and one use, that soon runs out. The page goes to the play
-page with it behind the `#`, so it's never in a request's address, and nobody
-logs or keeps it. The game server hears a made-up word for the phone (from its
+page with it behind the `#`, so it's never in a request's address or a log.
+This server doesn't keep it, also not for a repeat with the same number, which
+gets a new one. The game server keeps only a digest. If **Start games** is
+switched off while such a phone asks, it gets no pass. The game server hears a made-up word for the phone (from its
 device id), this server's own address for the way back, and whether it may run
 games. `guest: true`, which needs **Start games**, is for the code on the page,
 which brings a guest in the same way. `passes` in `GET /api/games` says that

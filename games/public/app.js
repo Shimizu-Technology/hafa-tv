@@ -63,7 +63,9 @@
     replaced: 'Playing in another tab.',
     entering: 'Getting you in…',
     justIn: 'You’re in!',
-    oldPass: 'That way in is used up or too old. Scan the code again, or go back and tap Play.',
+    oldPass: 'That code is too old. Scan the new one on the phone or the TV.',
+    slowPass: 'That took too long. Go back to Games and tap Play again.',
+    brokenPass: 'That code didn’t work. Scan it again, or type the four letters from the TV.',
     stillOnTv: 'Your drawing is still on the TV. Keep going, or tap Clear.',
     waitingForHost: 'Waiting for the crown player',
     lateJoiner: "You're in next",
@@ -753,15 +755,19 @@
 
   if (!appEl || !rootEl) return
 
-  // Taken out of the address before anything else, so nobody finds it there or sends it on.
+  // Taken out of the address before anything else, so nobody finds it there or sends it on. One that's cut off or
+  // broken goes too, and is never read as the four letters.
   function takePass() {
-    const pass = passInHash(location.hash)
-    if (pass) history.replaceState(null, '', location.pathname)
-    return pass
+    const { hash } = location
+    if (!/^#pass=/i.test(hash)) return null
+    history.replaceState(null, '', location.pathname)
+    return { pass: passInHash(hash) }
   }
+  const cameWith = takePass()
 
   const state = {
-    pass: takePass(),
+    pass: cameWith && cameWith.pass,
+    brokenPass: Boolean(cameWith && !cameWith.pass),
     home: null, // Hafa TV's own page, when this phone came from there
     justIn: false,
     wasIn: false, // This page has been in a room, so a closed one is a game that's over
@@ -1738,7 +1744,7 @@
       return
     }
     state.view = data && data.status === 'unjoined' ? data : state.view
-    state.banner = err === 'wrong-pass' ? { text: MESSAGES.oldPass, isError: false }
+    state.banner = err === 'wrong-pass' ? { text: state.home ? MESSAGES.slowPass : MESSAGES.oldPass, isError: false }
       : { text: res.status === 429 ? MESSAGES.rateLimited : 'Could not join right now. Try again.', isError: true }
     render()
   }
@@ -1766,6 +1772,8 @@
     if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
       state.view = data
+      if (state.brokenPass) state.banner = { text: MESSAGES.brokenPass, isError: true }
+      state.brokenPass = false
       if (data.full) {
         state.terminal = 'full'
         render()
@@ -3969,10 +3977,12 @@
   })
 
   window.addEventListener('hashchange', () => {
-    const pass = takePass()
-    if (pass) {
+    const taken = takePass()
+    if (taken) {
       if (!state.terminal && state.view && state.view.you) return // In already.
-      state.pass = pass
+      state.pass = taken.pass
+      state.brokenPass = !taken.pass
+      state.code = ''
       state.view = null
       state.roomInfo = null
       state.checkedSession = false

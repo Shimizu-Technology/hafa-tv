@@ -607,6 +607,10 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ method: 'POST', first: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ harmless: 'yes' }, 'invalid-route'],
     [{ method: 'GET', harmless: true }, 'invalid-route'],
+    [{ secret: 'yes' }, 'invalid-route'],
+    [{ method: 'GET', secret: true }, 'invalid-route'],
+    [{ also: () => 'games' }, 'invalid-route'],
+    [{ also: 'games', act: () => {} }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])
@@ -1092,7 +1096,8 @@ test('every change on the page can be repeated, and a new one can too without do
     if (done.get(path) === 2) runsAgain.push(path)
     else assert.deepEqual(replies[1].data, replies[0].data, path)
   }
-  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
+  // A pass is a secret that nothing keeps, so a repeat gets another one.
+  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview', '/api/games/pass'], 'only what changes nothing may run again')
 })
 
 test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {

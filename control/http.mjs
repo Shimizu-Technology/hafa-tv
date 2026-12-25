@@ -34,7 +34,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn', 'also', 'secret'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -462,6 +462,9 @@ export const controlRoutes = new Map(Object.entries({
       if (place !== 'home') throw new ControlError(409, 'home-only')
       return { ...prepared, runs }
     }),
+    // Such a pass chooses the game or lets a guest in, so the right has to be there until it's handed over.
+    also: ({ runs }) => runs ? 'games' : null,
+    secret: true,
     act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
   },
   // Starting games takes the TV from whatever is on, so whoever may do that sees what's on and confirms the
@@ -547,6 +550,8 @@ function validateRoutes(routes) {
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
         ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
         ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
+        ('also' in route && (typeof route.also !== 'function' || !route.act || route.method === 'GET')) ||
+        ('secret' in route && (route.secret !== true || route.method === 'GET')) ||
         ('harmless' in route && (route.harmless !== true || route.method === 'GET')) ||
         ('mark' in route && (typeof route.mark !== 'function' || route.method !== 'GET' || route.type !== json || route.public === true)) ||
         ('photoState' in route && (route.photoState !== true || route.public === true))) {
@@ -623,8 +628,9 @@ function mayUse(route, identity) {
   return route.needs === 'joining' ? !signedIn : signedIn && can(identity, route.needs)
 }
 
-function authorize(route, identity) {
-  if (mayUse(route, identity)) return
+// `also` is a right this one request needs beside the route's own.
+function authorize(route, identity, also = null) {
+  if (mayUse(route, identity) && (also === null || can(identity, also))) return
   if (route.needs === 'joining') throw new ControlError(409, 'already-approved')
   throw new ControlError(403, 'access-denied')
 }
@@ -959,6 +965,7 @@ export function controlHTTP({
       return {
         result,
         selfRemoval: route.allowSelfRemoval && identity.id === data?.id,
+        also: route.also?.(result) ?? null,
         actorId: identity.id
       }
     }, options)
@@ -982,7 +989,7 @@ export function controlHTTP({
     if (!route.act) return done
     const recheck = () => {
       const current = store.identity(session.hash)
-      authorize(route, current)
+      authorize(route, current, done.also)
       if (current.id !== done.actorId) throw new ControlError(403, 'access-denied')
     }
     signal.throwIfAborted()
@@ -1049,7 +1056,8 @@ export function controlHTTP({
         if (route.body.kind === 'json' && !route.harmless && session.hash) number = changeNumber(req)
         // A browser may send a request again by itself when the connection breaks. For a key that must show.
         if (route.tvKey && !number) throw new ControlError(400, 'invalid-change-number')
-        result = await budget.wait(number
+        // A secret is for this answer only. Nothing keeps it, and a repeat gets a new one.
+        result = await budget.wait(number && !route.secret
           ? (route.tvKey ? pressOnce : doOnce)(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
             () => changeForRepeats(req, route, details))
           : change(req, route, details, budget.signal))
@@ -1082,7 +1090,7 @@ export function controlHTTP({
         response.end()
         return
       }
-      authorize(route, identity)
+      authorize(route, identity, result?.also)
       if (uploadSender && identity.id !== uploadSender.id) throw new ControlError(403, 'access-denied')
       if (result && route.signsIn) {
         if (identity.state !== 'active' || identity.id !== result.result.device) throw new ControlError(403, 'access-denied')

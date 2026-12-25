@@ -11966,6 +11966,43 @@ test('Play waits for a TV that is busy, takes a left-behind game page away itsel
   assert.equal(stuck.get('games-start').getAttribute('aria-disabled'), null)
 })
 
+test('after Return the old game page is not taken for the new game, however long the TV still reports it', async () => {
+  const f = await openGames({ tv: { reading: { on: 'game', app: null, age: 10 }, live: false },
+    on: (path, data, f) => path === '/api/games' ? { ...f.answer(path), passes: true, seat: null } : undefined })
+  await f.tap(f.get('games-start'))
+  f.finish('throughHome')
+  await f.screen.pass(12_000)
+  assert.equal(f.said(), 'Opening on the TV…')
+  assert.equal(f.calls('/api/tv/game').length, 0)
+  Object.assign(f.tv, { reading: { on: 'hafaTV', app: null, age: 10 }, live: true })
+  await f.screen.pass(1_000)
+  assert.equal(f.calls('/api/tv/game').length, 1)
+
+  // A page that shows up later is a new game: somebody took the remote.
+  const remote = await openGames({ tv: { reading: { on: 'game', app: null, age: 10 }, live: false } })
+  await remote.tap(remote.get('games-start'))
+  remote.finish('throughHome')
+  await remote.screen.pass(1_000)
+  Object.assign(remote.tv, { reading: { on: 'web', app: null, age: 10 } })
+  await remote.screen.pass(1_000)
+  Object.assign(remote.tv, { reading: { on: 'game', app: null, age: 10 } })
+  await remote.screen.pass(1_000)
+  assert.equal(remote.said(), 'Games are on the TV now.')
+})
+
+test('after an opening nobody confirmed, Play looks at the TV again before it asks again', async () => {
+  const f = await openGames()
+  await f.tap(f.get('games-start'))
+  assert.equal(f.calls('/api/tv/game').length, 1)
+  // The TV service's own look at the TV is older than its answer.
+  f.finish('unconfirmed', { on: 'hafaTV', age: 3_000 })
+  await f.screen.pass(1_500)
+  assert.equal(f.calls('/api/tv/game').length + f.calls('/api/games/tv/return').length, 1)
+  Object.assign(f.tv, { reading: { on: 'game', app: null, age: 10 }, live: false })
+  await f.screen.pass(1_500)
+  assert.deepEqual([f.calls('/api/tv/game').length, f.calls('/api/games/tv/return').length], [1, 1])
+})
+
 test('Play right after choosing a game counts, however quick', async () => {
   const slow = Promise.withResolvers()
   const f = await openGames({ on: path => path === '/api/games/choose' ? slow.promise : undefined })
@@ -11987,7 +12024,7 @@ test('with passes, whoever reads the page counts as a player and nobody hears th
   await f.screen.pass(1_000)
   assert.doesNotMatch(f.text(), /away|Needs 1 player|Play on this phone/i)
   assert.match(f.text(), /This phone/)
-  assert.equal(f.get('games-start').textContent, 'Play')
+  assert.equal(f.get('games-start').textContent, 'Back to the game')
   assert.match(shown(f.get('games-choose:sumo')), /Needs 2 players/)
   assert.match(shown(f.get('games-choose:canoe')), /1–8 players/)
   await f.tap(f.get('games-choose:fake'))
@@ -12245,6 +12282,49 @@ test('without “Start games” Games is only the way into a room that is open',
   Object.assign(answer, { passes: false, seat: null })
   await f.screen.pass(2_000)
   assert.match(f.text(), /You need the four letters from the TV\. +Play on this phone/)
+})
+
+test('Join asks once more when the games are busy, says why not, and leaves nothing running behind', async () => {
+  const went = []
+  let reply
+  const f = await openGames({
+    role: 'member', rights: [],
+    on: path => path === '/api/games/room' ? {
+      passes: true, room: { id: 'r1', status: 'lobby', game: 'canoe', title: 'Canoe Race' }, seat: null, configured: true, available: true, guestUrl: 'https://games.example.test:8756/'
+    } : path === '/api/games/pass' ? reply() : undefined
+  })
+  f.screen.location.assign = address => went.push(address)
+  const join = () => f.get('games-join')
+  const asked = () => f.calls('/api/games/pass').length
+
+  let busy = 1
+  reply = () => busy-- > 0 ? { status: 503, error: 'games-unavailable' } : { pass: 'y'.repeat(32) }
+  await f.tap(join())
+  await f.screen.pass(600)
+  assert.deepEqual([asked(), went.length], [2, 1])
+
+  // Back from the play page. The wait from before mustn't end the next one.
+  await f.screen.pass(5_000)
+  f.screen.event('pageshow', { persisted: true })
+  await settle()
+  assert.equal(join().textContent, 'Join the game')
+  const slow = Promise.withResolvers()
+  reply = () => slow.promise
+  await f.tap(join())
+  await f.screen.pass(6_000)
+  assert.deepEqual([join().textContent, f.said()], ['Getting you in…', ''])
+  slow.resolve({ status: 409, error: 'stage-changed' })
+  await settle()
+  assert.equal(f.said(), 'A new game just began. Tap again.')
+  assert.equal(join().textContent, 'Join the game')
+
+  busy = 2
+  reply = () => ({ status: 503, error: 'games-unavailable' })
+  const before = asked()
+  await f.tap(join())
+  await f.screen.pass(600)
+  assert.equal(asked(), before + 2)
+  assert.equal(f.said(), 'The games service isn’t answering. Try again in a moment.')
 })
 
 test('Games closes with its question when “Start games” is turned off, and opens by itself when it is on again', async () => {
