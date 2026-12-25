@@ -103,6 +103,7 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
   assert.equal(room().status, 'results')
   const another = `document.querySelector('[data-focus-key="results:another"]')`
   await tv.until(another)
+  await new Promise(resolve => setTimeout(resolve, 1_600)) // Right after the end a press was for the game.
   await tv.run(`${another}.click()`)
   await tv.until(`document.querySelector('[data-focus-key="action:back-results"]') && !document.querySelector('[data-focus-key="action:back-results"]').hidden`)
   await choose('likely')
