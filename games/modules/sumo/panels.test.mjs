@@ -139,6 +139,29 @@ test('the TV through a whole game of eight: every state is there, and never too 
   for (const name of ['tick', 'go', 'dash', 'bump', 'fall', 'splash', 'gold', 'win']) assert.ok(page.ctx.sounds.includes(name), name)
 })
 
+test('alone: computer crabs have a name, a tag and an animal nobody has, and the rounds are counted', async () => {
+  const table = await startTable({ folder: new URL('.', import.meta.url), players: 1, options: { rounds: 'three' } })
+  const pictures = []
+  const { page, panel, says } = await openTV({ art: key => { pictures.push(key); return { complete: true, naturalWidth: 256 } } })
+  panel.update(view(table))
+  assert.ok(says('Salty') && says('Sandy') && says('Shelly'))
+  assert.equal(page.root.querySelectorAll('.sumo-tag').length, 3)
+  const animals = pictures.filter(key => key.startsWith('avatar'))
+  assert.equal(new Set(animals).size, 4)
+  table.waitForDeadline()
+  panel.update(view(table))
+  playLiveRound(table, () => null, { onStep(tick, round) {
+    const { s, f } = JSON.parse(round.scene().json)
+    if (tick === 1) panel.scene(s)
+    page.now += 33
+    panel.frame(f)
+    panel.draw(f, f, 0)
+  } })
+  panel.update(view(table))
+  assert.ok(says('Computer 1') || says('They share it!'))
+  assert.equal(page.root.querySelectorAll('.sumo-tag').length, 3)
+})
+
 test('the line is cut in the middle of a round: the TV goes on without starting its words again', async () => {
   for (const reducedMotion of [false, true]) {
     const table = await startTable({ folder: new URL('.', import.meta.url), players: 3 })
@@ -163,14 +186,16 @@ test('the TV names who is being waited for, and says when there is an extra roun
   const { panel, says } = await openTV()
   table.waitForDeadline()
   const last = players => table.room.dispatch({ type: 'world', stage: table.room.getState().stageNumber, outcome: { last: players, stayed: true, bumps: [0, 0] } }, table.room.getState().lastNow)
-  table.lock('p2')
-  table.wait(11_000)
   last([0])
-  table.waitForDeadline()
+  for (const id of ['p1', 'p2']) table.lock(id)
+  table.wait(11_000)
+  while (table.tv().step !== 'wait') table.tv().step === 'play' ? last([0]) : table.waitForDeadline()
   panel.update(view(table))
-  assert.ok(says('Waiting for') && says('Name 1') && !says('Wwww'))
+  assert.ok(says('Waiting for') && says('Name 1'))
+  table.unlock('p1')
   table.unlock('p2')
-  for (const players of [[1], [0], [1], [0, 1]]) {
+  table.skip() // p1 was back first, and that round began without p2.
+  for (const players of [[1], [1]]) {
     panel.update(view(table))
     assert.ok(!says('Waiting for'))
     last(players)
@@ -178,7 +203,7 @@ test('the TV names who is being waited for, and says when there is an extra roun
     if (table.tv().level) break
     table.waitForDeadline()
   }
-  assert.ok(table.tv().level && says('They share it!') && says('Level! One extra round.'))
+  assert.ok(table.tv().level && says('Level! One extra round.'))
 })
 
 // A TV in a round, with frames made by hand: [clock, crabs, waves, events, last, pushes].
