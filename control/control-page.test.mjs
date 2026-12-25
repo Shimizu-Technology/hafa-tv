@@ -2489,7 +2489,7 @@ test('Home opens a sheet for the message, the theme and the speed for owners, an
   assert.equal(ownerView.screen.nav.querySelectorAll('a').find(a => a.href === '/').attributes.get('aria-current'), 'page')
   for (const [name, title, text] of [
     ['message', 'Message on the TV', /Leaves at 12:00 AM/],
-    ['theme', 'Theme', /Christmas is up from December 1 to 26/],
+    ['theme', 'Theme', /Christmas is up from December 1 to 26, New Year from December 30 to January 2/],
     ['speed', 'New photo every', /8 seconds per photo.*default pace/]
   ]) {
     await ownerView.open(name)
@@ -14576,7 +14576,7 @@ test('TV theme: one tap saves, another device\'s change is said, and it goes awa
   await setImmediate()
   await f.open('theme')
   const choice = name => f.screen.dialog.querySelectorAll('button').find(item => item.textContent.startsWith(name))
-  const pressed = () => ['By date', 'Christmas', 'None'].filter(name => choice(name).attributes.get('aria-pressed') === 'true')
+  const pressed = () => ['By date', 'Christmas', 'New Year', 'None'].filter(name => choice(name).attributes.get('aria-pressed') === 'true')
   assert.deepEqual(pressed(), ['By date'])
   assert.match(f.screen.dialog.textContent, /Christmas is up from December 1 to 26/)
 
@@ -14585,6 +14585,7 @@ test('TV theme: one tap saves, another device\'s change is said, and it goes awa
   await setImmediate()
   assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'christmas', version: 1 })
   assert.deepEqual(pressed(), ['Christmas'])
+  assert.match(choice('New Year').textContent, /fireworks.*“Happy New Year”/)
   assert.match(f.screen.dialog.textContent, /Theme saved\./)
 
   conflict = true

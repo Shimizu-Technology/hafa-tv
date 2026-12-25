@@ -626,4 +626,22 @@ test('the theme is saved, published and kept over a restart, and only the TV swi
   t.after(() => again.close())
   const after = (await client(again).http('/api/settings', { cookie: owner.browser })).data
   assert.deepEqual([after.theme, after.themeVersion, after.published], ['christmas', 2, true])
+
+  const f2 = client(again)
+  const newYear = await f2.post('/api/settings/theme', { theme: 'newyear', version: 2 }, owner.browser)
+  assert.deepEqual([newYear.status, newYear.data.theme, published(config).theme], [200, 'newyear', 'newyear'])
+
+  // Another version of the server left a theme this one doesn't know: it goes by the date, and can be changed as ever.
+  await again.close()
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  db.exec("UPDATE home_theme SET theme = 'fromlater', version = 9")
+  db.close()
+  const manifest = join(config.publishedDir, 'manifest.json')
+  writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('newyear', 'fromlater'))
+  const older = await startControl(config)
+  t.after(() => older.close())
+  const f3 = client(older)
+  const found = (await f3.http('/api/settings', { cookie: owner.browser })).data
+  assert.deepEqual([found.theme, found.themeVersion, found.published, published(config).theme], ['auto', 9, true, 'auto'])
+  assert.deepEqual((await f3.post('/api/settings/theme', { theme: 'none', version: 9 }, owner.browser)).data.theme, 'none')
 })
