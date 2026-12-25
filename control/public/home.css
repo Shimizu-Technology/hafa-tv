@@ -89,5 +89,11 @@ body:has(.home:not([hidden])) .tabs .live { visibility: hidden; }
   .home-round { margin-top: 0; }
   .home-people { display: none; } /* The side column has it. */
 }
+/* A phone on its side or a narrow window: the picture is small here, so its buttons go under its words. */
+@media (min-width: 52.5em) and (max-width: 63.99em) {
+  .home { grid-template-columns: minmax(0, 1fr) minmax(280px, 1fr); column-gap: var(--s5); }
+  .live-main .live-words { flex-wrap: wrap; }
+  .live-main .live-lines { flex-basis: 100%; }
+}
 
 @media (prefers-reduced-motion: reduce) { .live-layer { transition: none; } }

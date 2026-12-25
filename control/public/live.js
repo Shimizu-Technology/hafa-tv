@@ -10,6 +10,7 @@ export const liveNews = {
 
 const REPORT_IS_NEW_MS = 15_000 // The TV tells which photo it shows with every photo, or every few seconds.
 const TOLD_IS_NEW_MS = 6_000
+const NEWS_IS_NEW_MS = 25_000 // Away from home the frame asks only every 20 seconds.
 const LIVE_FADE_MS = 240
 
 export function whatPlays(plays) {
@@ -40,15 +41,20 @@ export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   const time = performance.now()
   const told = tv?.title && time - tv.at < TOLD_IS_NEW_MS ? { kind: 'other', title: tv.title, line: tv.line } : null
   const photos = now?.photos ?? []
-  const age = now && now.age !== null ? now.age + (time - now.heard) : Infinity
+  const heard = now ? time - now.heard : Infinity
+  const age = now && now.age !== null ? now.age + heard : Infinity
+  // Whether the TV's report was new is about when the page heard it. That grows old only when asking doesn't work.
+  const isNew = failed ? age < REPORT_IS_NEW_MS : now?.age < REPORT_IS_NEW_MS && heard < NEWS_IS_NEW_MS
   if (told && tv.sure) return { ...told, photos }
   if (expectsTv && !tv && !failed) return { kind: 'waiting', photos: [] }
-  if (photos.length && age < REPORT_IS_NEW_MS) {
+  if (photos.length && now.age !== null && isNew) {
     return { kind: 'photo', title: 'Family photos', line: whatPlays(now.plays) + ', ' + howFast(now.seconds), photos }
   }
   if (failed) return { kind: 'gone', title: 'Can’t see the TV right now', line: failed.reason ?? 'It shows here again by itself.', photos }
   if (told) return { ...told, photos }
   if (!now) return { kind: 'waiting', photos: [] }
+  // Nobody asked for a while, such as from another screen. The answer is on its way.
+  if (heard >= NEWS_IS_NEW_MS) return { kind: 'waiting', title: 'Family photos', line: 'Looking at the TV…', photos }
   if (!now.plays.count) return { kind: 'none', title: 'No photos are playing', line: 'The TV shows a plain background.', photos: [] }
   if (photos.length) return { kind: 'seen', title: 'Family photos', line: 'This was on last. Something else may be on now.', badge: 'Seen ' + agoText(age), photos }
   if (tv?.on === 'hafaTV') return { kind: 'waiting', title: 'Family photos', line: 'The photo shows here in a moment.', photos: [] }
