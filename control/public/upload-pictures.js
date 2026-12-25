@@ -1,5 +1,5 @@
 // The small pictures of photos that were just chosen, made on the phone from the photos themselves. There may be
-// hundreds of big ones, so only what somebody looks at is made, two at a time, and only the small result is kept.
+// hundreds of big ones, so only what somebody looks at is made, two at a time, and kept while it's near the screen.
 //   of(id, file)   an <img> for that photo, or null when it isn't a kind of photo we know. The same one each time, so
 //                  moving it never makes it flicker.
 //   forget(id)     lets go of it, and clear() of all
@@ -15,10 +15,20 @@ export function chosenPictures({ node, none }) {
   const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver(changes => {
     for (const { target, isIntersecting } of changes) {
       const picture = pictures.get(target.dataset.photo)
-      if (picture) picture.wanted = isIntersecting
+      if (!picture) continue
+      picture.wanted = isIntersecting
+      if (!isIntersecting) letGo(picture) // It's made again when somebody comes back to it.
     }
     makeNext()
-  }, { rootMargin: '300px' }) : null
+  }, { rootMargin: '600px' }) : null
+
+  function letGo(picture) {
+    if (!picture.url) return
+    URL.revokeObjectURL(picture.url)
+    picture.image.removeAttribute('src')
+    picture.url = undefined
+    picture.made = false
+  }
 
   function makeNext() {
     while (working < MOST_AT_ONCE) {
@@ -29,12 +39,12 @@ export function chosenPictures({ node, none }) {
       void make(next.file).catch(() => null).then(blob => {
         working--
         if (![...pictures.values()].includes(next)) return makeNext()
-        if (blob) next.image.src = next.url = URL.createObjectURL(blob)
+        if (blob && !next.wanted) next.made = false // Gone from the screen meanwhile.
+        else if (blob) next.image.src = next.url = URL.createObjectURL(blob)
         else {
           next.none = true
           none(next.image)
         }
-        next.file = null
         makeNext()
       })
     }
@@ -58,7 +68,7 @@ export function chosenPictures({ node, none }) {
     if (!picture) return
     pictures.delete(id)
     seen?.unobserve(picture.image)
-    if (picture.url) URL.revokeObjectURL(picture.url)
+    letGo(picture)
   }
 
   return {

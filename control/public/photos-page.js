@@ -602,7 +602,7 @@ export function photosScreen({
     const state = live?.state ?? (seen.has(id) && list.data ? 'deleted' : was)
     const albums = state === 'shown' && mayEdit() && list.data?.choice?.mode === 'albums'
     const notPlaying = albums && (live ? live.plays === false : true)
-    return { state, notPlaying, showing: notPlaying ? showingAlbumsText(list.data) : null }
+    return { state, notPlaying, albums: live?.albums, showing: notPlaying ? showingAlbumsText(list.data) : null }
   }
 
   // --- The frame ---
