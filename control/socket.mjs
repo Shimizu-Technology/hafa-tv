@@ -53,7 +53,7 @@ export async function listenAdmin(path, command, report) {
 
 export async function adminCommand(path, args) {
   const socket = createConnection(path)
-  const timeoutMs = args[0] === 'import' ? 0 : args[0] === 'immich-key' ? 15_000 : 5_000
+  const timeoutMs = ['import', 'photo-dates'].includes(args[0]) ? 0 : args[0] === 'immich-key' ? 15_000 : 5_000
   if (timeoutMs) socket.setTimeout(timeoutMs, () => socket.destroy(Error('command-timeout')))
   try {
     await once(socket, 'connect')

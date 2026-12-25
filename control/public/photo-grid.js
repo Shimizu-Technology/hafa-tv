@@ -196,6 +196,10 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
       sections.push(group.section)
     }
     for (const key of [...groups.keys()]) if (!keys.includes(key)) groups.delete(key)
+    for (const key of keys) { // In the order they're shown in, for ids().
+      const group = groups.get(key)
+      if (group && groups.delete(key)) groups.set(key, group)
+    }
     arrange(element, sections)
     for (const [id, tile] of tiles) {
       if (kept.has(id)) continue
@@ -207,6 +211,13 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
       draw(id, tile, listed.get(id) ?? find(id))
     }
     if (!tiles.has(current)) setCurrent(ids()[0] ?? null)
+    else if (tiles.get(current).entry.getAttribute('aria-hidden')) {
+      const all = [...groups.values()].flatMap(group => group.ids)
+      const at = all.indexOf(current)
+      const listedNow = id => tiles.get(id).listed
+      setCurrent(all.slice(at).find(listedNow) ?? all.slice(0, at).findLast(listedNow) ?? null)
+      if (document.activeElement === element) tiles.get(current)?.entry.focus({ preventScroll: true }) // draw() left it there.
+    }
     keepInView(place)
     renderChosen()
   }

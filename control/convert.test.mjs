@@ -309,6 +309,30 @@ test('converter isolates environment, generates its own argument paths, and clea
   assert.deepEqual(readdirSync(workDir), [], 'per-job temp directory must be removed')
 })
 
+test('the camera’s date comes back in a file of its own, and anything odd about it only costs the date', async t => {
+  const dir = makeTempDir(t)
+  const workDir = join(dir, 'work')
+  const tool = makeFakeTool(dir, `
+    import { readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+    const [input, photo, thumb] = process.argv.slice(2)
+    const clean = Buffer.from(${JSON.stringify(CLEAN_JPEG.toString('base64'))}, 'base64')
+    for (const path of [photo, thumb]) writeFileSync(path, clean, { mode: 0o600 })
+    const note = readFileSync(input, 'utf8')
+    if (note === 'link') symlinkSync(input, photo + '.taken')
+    else if (note !== 'none') writeFileSync(photo + '.taken', note, { mode: note === 'open to all' ? 0o644 : 0o600 })
+  `)
+  const converter = createConverter({ toolPath: tool, workDir })
+  t.after(() => converter.close())
+  const input = join(dir, 'in.jpg')
+  for (const [note, taken] of [['2019-06-14T15:42', '2019-06-14T15:42'], ['none', undefined], ['2019-06-14T15:42:10', undefined],
+    ['2019-06-14', undefined], ['link', undefined], ['open to all', undefined], ['x'.repeat(5000), undefined]]) {
+    writeFileSync(input, note)
+    const result = await converter.convert(input)
+    assert.deepEqual([result.ok, result.taken], [true, taken], note.slice(0, 30))
+  }
+  assert.deepEqual(readdirSync(workDir), [])
+})
+
 test('pictures for the games come back smallest first, and one bad file refuses them all', async t => {
   const dir = makeTempDir(t)
   const workDir = join(dir, 'work')
@@ -817,6 +841,18 @@ test(
 
     const afterBad = await converter.convert(dirtyJpg)
     assert.equal(afterBad.ok, true)
+
+    // The camera's date comes along, and stays out of the pictures.
+    assert.equal(jpgRes.taken, undefined)
+    const exif = Buffer.concat([
+      Buffer.from('Exif\0\0MM\0*\0\0\0\x08\0\x01\x87\x69\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0', 'latin1'),
+      Buffer.from('\0\x01\x90\x03\0\x02\0\0\0\x14\0\0\0\x2c\0\0\0\0' + '2019:06:14 15:42:10\0', 'latin1')
+    ])
+    const datedJpg = join(dir, 'dated.jpg')
+    writeFileSync(datedJpg, insertSegment(CLEAN_JPEG, 0xe1, exif))
+    const datedRes = await converter.convert(datedJpg)
+    assert.deepEqual([datedRes.ok, datedRes.taken], [true, '2019-06-14T15:42'])
+    assert.equal(datedRes.photo.includes('2019:06:14'), false)
 
     // 5. The games get five clean pictures, never larger than the photo.
     for (const [path, widths] of [[dirtyJpg, [1, 1, 2, 5, 16]], [webpFixture, [1, 2, 5, 10, 32]]]) {

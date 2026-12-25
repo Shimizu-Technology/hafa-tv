@@ -56,6 +56,7 @@ export const ICONS = {
   more: 'M5.5 12h.01M12 12h.01M18.5 12h.01',
   eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6z',
   hidden: 'M4 4l16 16M9.5 5.8A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.7M6.3 7.5A15.5 15.5 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-.9M10 10a2.8 2.8 0 0 0 4 4',
+  calendar: 'M6.5 5.5h11a2.5 2.5 0 0 1 2.5 2.5v9.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5V8a2.5 2.5 0 0 1 2.5-2.5zM4 10.5h16M8.5 3.5v4M15.5 3.5v4',
   clock: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7v5l3.5 2',
   theme: 'M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9',
   search: 'M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5',
@@ -156,15 +157,20 @@ export function listCard(...rows) {
 }
 
 // A line with a switch. onSwitch(on) is called with what was asked for. The switch moves when update(on) says so,
-// so it never shows something the server hasn't agreed to.
+// so it never shows something the server hasn't agreed to. update(null, busy) is for when nobody knows yet: it says
+// neither on nor off. While it's busy a tap does nothing, and otherwise onSwitch(null) can ask again.
 export function switchRow({ picture, title, details, onSwitch }) {
   let on = false
-  const element = listRow({ picture, title, details, onTap: () => onSwitch(!on), arrow: false })
+  let waits = false
+  const element = listRow({ picture, title, details, onTap: () => { if (!waits) onSwitch(on === null ? null : !on) }, arrow: false })
   element.append(node('span', '', 'switch'))
-  element.setAttribute('role', 'switch')
   function update(next, busy = false) {
     on = next
-    element.setAttribute('aria-checked', String(on))
+    waits = on === null && busy
+    for (const [name, value] of [['role', on !== null && 'switch'], ['aria-checked', on !== null && String(on)], ['aria-disabled', waits && 'true']]) {
+      if (value) element.setAttribute(name, value)
+      else element.removeAttribute(name)
+    }
     element.setAttribute('aria-busy', String(busy))
   }
   update(false)

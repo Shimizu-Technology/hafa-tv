@@ -266,9 +266,10 @@ private func connectedNative(
 }
 
 struct NativeAppRegistryTests {
-    @Test func closedSixCaseEnumMatchesSpecOrderAndExcludesJellyfin() {
-        #expect(NativeApp.allCases == [.youtube, .disneyPlus, .netflix, .hulu, .spotify, .peacock])
-        #expect(NativeApp.allCases.map(\.rawValue) == ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"])
+    @Test func closedEnumMatchesSpecOrderAndExcludesJellyfin() {
+        #expect(NativeApp.allCases == [.youtube, .disneyPlus, .netflix, .hulu, .spotify, .peacock, .paramountPlus, .starz])
+        #expect(NativeApp.allCases.map(\.rawValue) == ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock",
+                                                      "Paramount+", "Starz"])
         #expect(NativeApp(rawValue: "Jellyfin") == nil)
     }
 

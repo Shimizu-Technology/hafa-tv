@@ -473,6 +473,95 @@ private func assertSilent(
     #expect(wtDim.width == 32 && wtDim.height == 24)
 }
 
+private func datedFixture(_ uti: String, original: String?, digitized: String? = nil) -> Data {
+    let buffer = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(buffer, uti as CFString, 1, nil)!
+    var exif: [CFString: Any] = [kCGImagePropertyExifLensModel: "SyntheticLens50"]
+    exif[kCGImagePropertyExifDateTimeOriginal] = original
+    exif[kCGImagePropertyExifDateTimeDigitized] = digitized
+    // When the file was last changed. It never counts.
+    let tiff: [CFString: Any] = [kCGImagePropertyTIFFDateTime: "2024:02:03 04:05:06"]
+    let properties: [CFString: Any] = [kCGImagePropertyExifDictionary: exif, kCGImagePropertyTIFFDictionary: tiff]
+    CGImageDestinationAddImage(dest, makeSolidImage(width: 64, height: 48, r: 0.2, g: 0.5, b: 0.8), properties as CFDictionary)
+    precondition(CGImageDestinationFinalize(dest))
+    return buffer as Data
+}
+
+/// The committed WebP picture with other EXIF: one DateTimeOriginal.
+private func datedWebP(_ text: String) throws -> Data {
+    let url = Bundle.module.url(forResource: "synthetic", withExtension: "webp", subdirectory: "Fixtures")!
+    let source = try Data(contentsOf: url)
+    var exif = Data([0x4D, 0x4D, 0, 0x2A, 0, 0, 0, 8, 0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0x1A, 0, 0, 0, 0])
+    exif.append(contentsOf: [0, 1, 0x90, 0x03, 0, 2, 0, 0, 0, 20, 0, 0, 0, 0x2C, 0, 0, 0, 0])
+    exif.append(Data(text.utf8) + Data([0]))
+    var out = Data()
+    var i = 12
+    while i + 8 <= source.count {
+        let size = Int(source[i + 4]) | Int(source[i + 5]) << 8 | Int(source[i + 6]) << 16 | Int(source[i + 7]) << 24
+        let end = i + 8 + size + size % 2
+        if source[i..<(i + 4)] == Data("EXIF".utf8) {
+            var length = UInt32(exif.count).littleEndian
+            out.append(Data("EXIF".utf8) + Data(bytes: &length, count: 4) + exif)
+            if exif.count % 2 == 1 { out.append(0) }
+        } else {
+            out.append(source[i..<end])
+        }
+        i = end
+    }
+    var length = UInt32(out.count + 4).littleEndian
+    return Data("RIFF".utf8) + Data(bytes: &length, count: 4) + Data("WEBP".utf8) + out
+}
+
+@Test func tellsTheCamerasDateAndNeverPutsItInThePictures() throws {
+    let converter = PhotoConverter()
+    func taken(_ data: Data) throws -> String? {
+        let pair = try converter.convertData(data)
+        for picture in [pair.photo, pair.thumbnail] {
+            assertCleanOutputJPEG(picture, maxSide: 1920)
+            #expect(picture.range(of: Data("2019:".utf8)) == nil)
+        }
+        return pair.taken
+    }
+    for uti in ["public.jpeg", "public.heic", "public.png"] {
+        #expect(try taken(datedFixture(uti, original: "2019:06:14 15:42:10", digitized: "2020:01:02 03:04:05")) == "2019-06-14T15:42", "\(uti)")
+        #expect(try taken(datedFixture(uti, original: nil, digitized: "2020:01:02 03:04:05")) == "2020-01-02T03:04", "\(uti)")
+        #expect(try taken(datedFixture(uti, original: nil)) == nil, "\(uti): the file's own date doesn't count")
+    }
+    #expect(try taken(datedWebP("2019:06:14 15:42:10")) == "2019-06-14T15:42")
+    for text in ["", "0000:00:00 00:00:00", "    :  :     :  :  ", "2019:06:14", "June 14, 2019, 3 PM"] {
+        #expect(PhotoConverter.dateAndTime(text) == nil, "\(text)")
+    }
+    // No such day or time, so the other date in the file counts.
+    for text in ["2019:00:14 15:42:10", "2019:99:14 15:42:10", "2019:06:00 15:42:10", "2019:06:31 15:42:10", "2019:02:30 15:42:10",
+                 "2019:02:29 15:42:10", "1900:02:29 15:42:10", "2019:06:14 25:42:10", "2019:06:14 24:00:00", "2019:06:14 15:60:10",
+                 "1899:12:31 15:42:10"] {
+        #expect(PhotoConverter.dateAndTime(text) == nil, "\(text)")
+        let exif = [kCGImagePropertyExifDateTimeOriginal: text, kCGImagePropertyExifDateTimeDigitized: "2020:01:02 03:04:05"]
+        #expect(PhotoConverter.cameraDate([kCGImagePropertyExifDictionary: exif]) == "2020-01-02T03:04", "\(text)")
+    }
+    for (text, kept) in [("2020:02:29 23:59:59", "2020-02-29T23:59"), ("2000:02:29 00:00:00", "2000-02-29T00:00"),
+                         ("1900:01:01 00:00:00", "1900-01-01T00:00"), ("2019:12:31 15:42:10", "2019-12-31T15:42")] {
+        #expect(PhotoConverter.dateAndTime(text) == kept)
+    }
+
+    // The command writes it beside the photo, for its own account only, and nothing when there is none.
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    for (name, original) in [("dated", "2019:06:14 15:42:10"), ("undated", nil)] as [(String, String?)] {
+        let input = dir.appendingPathComponent(name)
+        try datedFixture("public.jpeg", original: original).write(to: input)
+        let photo = input.path + ".jpg", note = photo + ".taken"
+        #expect(try runCLI([input.path, photo, input.path + ".thumb.jpg"]).status == 0)
+        #expect(FileManager.default.fileExists(atPath: photo))
+        #expect(FileManager.default.fileExists(atPath: note) == (original != nil))
+        if original != nil {
+            #expect(try String(contentsOfFile: note, encoding: .utf8) == "2019-06-14T15:42")
+            let mode = try FileManager.default.attributesOfItem(atPath: note)[.posixPermissions] as? Int
+            #expect(mode == 0o600)
+        }
+    }
+}
+
 @Test func acceptsGainMapAndTrailingDataOnInputButStripsFromOutput() throws {
     let converter = PhotoConverter()
     let mainImg = makeQuadrantImage(width: 240, height: 160)

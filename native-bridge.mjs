@@ -1,14 +1,13 @@
 // Offline private-pipe adapter between native-trial.mjs and Swift HafaTVPairing.
 // Packaged only in the separately signed Hafa TV favorites app, never in Stage A/B bundles.
 // No arbitrary commands, destination URLs, launch IDs, or pairing operations cross this pipe.
+import { ORDER } from './destination.mjs'
 import { BINDING } from './recovery.mjs'
 
 export const CONTROL_LINE_LIMIT = 256
 export const HANDSHAKE_LINE_LIMIT = 4096
 export const MAX_TTL_MS = 10_000
-export const NATIVE_APPS = Object.freeze([
-  'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock'
-])
+export const NATIVE_APPS = Object.freeze(ORDER.filter(name => name !== 'Jellyfin'))
 
 const NATIVE_APP_SET = new Set(NATIVE_APPS)
 const IDENTIFIER = /^[A-Za-z0-9._-]{1,64}$/

@@ -82,6 +82,8 @@ struct JPEGFrameInfo: Equatable, Sendable {
 struct ConvertedPair: Sendable {
     let photo: Data
     let thumbnail: Data
+    /// When the camera took it, such as "2019-06-14T15:42" on the camera's own clock. Never a file's date.
+    let taken: String?
 }
 
 struct PhotoConverter: Sendable {
@@ -92,6 +94,7 @@ struct PhotoConverter: Sendable {
     static let maxThumbSide = 480
     /// Longest sides, smallest first. gamePhotoSides in games-photos.mjs has the same rule.
     static let gameSides = [12, 24, 48, 96, 1280]
+    static let takenSuffix = ".taken"
     static let defaultMaxOutputBytes = 4 * 1024 * 1024
     static let primaryQuality: CGFloat = 0.82
     static let fallbackQuality: CGFloat = 0.70
@@ -142,6 +145,11 @@ struct PhotoConverter: Sendable {
         let inputData = try readInputFile(inputPath)
         let pair = try convertData(inputData)
         try writeOutputs([(pair.photo, photoPath), (pair.thumbnail, thumbPath)])
+        // Beside the photo rather than in it, and only if there is one. A control server from before this
+        // removes the file with the folder, and one that finds none goes without a date.
+        if let taken = pair.taken {
+            try? writeOutputs([(Data(taken.utf8), photoPath + Self.takenSuffix)])
+        }
     }
 
     func convertForGames(inputPath: String, outputPaths: [String]) throws(ConvertFailure) {
@@ -157,7 +165,7 @@ struct PhotoConverter: Sendable {
     /// four shrink with it, so they stay blurred beside the last. Each is drawn from the next larger one, so
     /// it holds no more detail than its own pixels.
     func convertDataForGames(_ data: Data) throws(ConvertFailure) -> [Data] {
-        let photo = try renderPhoto(data)
+        let photo = try renderPhoto(data).image
         var previous = photo
         var pictures: [Data] = []
         let sharp = min(max(photo.width, photo.height), Self.gameSides[4])
@@ -174,7 +182,7 @@ struct PhotoConverter: Sendable {
     }
 
     func convertData(_ data: Data) throws(ConvertFailure) -> ConvertedPair {
-        let photoImage = try renderPhoto(data)
+        let (photoImage, taken) = try renderPhoto(data)
         let (thumbW, thumbH) = Self.fitDimensions(
             width: photoImage.width,
             height: photoImage.height,
@@ -190,11 +198,11 @@ struct PhotoConverter: Sendable {
         let photoData = try encodeCleanJPEG(photoImage)
         let thumbData = try encodeCleanJPEG(thumbImage)
 
-        return ConvertedPair(photo: photoData, thumbnail: thumbData)
+        return ConvertedPair(photo: photoData, thumbnail: thumbData, taken: taken)
     }
 
     /// Checks the whole input, then draws it upright in sRGB on a new canvas of at most 1920 pixels a side.
-    private func renderPhoto(_ data: Data) throws(ConvertFailure) -> CGImage {
+    private func renderPhoto(_ data: Data) throws(ConvertFailure) -> (image: CGImage, taken: String?) {
         let (format, jpegFrame) = try Self.sniffAndValidateContainerWithDetails(data)
 
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -266,7 +274,40 @@ struct PhotoConverter: Sendable {
             throw .damaged
         }
 
-        return photoImage
+        return (photoImage, Self.cameraDate(props))
+    }
+
+    /// EXIF's DateTimeOriginal, or DateTimeDigitized when that is missing or no real day and time.
+    /// The control server decides whether to believe it (a clock never set, or one that runs ahead).
+    static func cameraDate(_ properties: [CFString: Any]) -> String? {
+        guard let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] else { return nil }
+        for key in [kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized] {
+            if let text = exif[key] as? String, let date = dateAndTime(text) { return date }
+        }
+        return nil
+    }
+
+    /// "2019:06:14 15:42:10" becomes "2019-06-14T15:42".
+    static func dateAndTime(_ text: String) -> String? {
+        let characters = Array(text.utf8.prefix(16))
+        guard characters.count == 16 else { return nil }
+        for (index, character) in characters.enumerated() {
+            let fits = switch index {
+            case 4, 7: character == UInt8(ascii: ":") || character == UInt8(ascii: "-")
+            case 10: character == UInt8(ascii: " ") || character == UInt8(ascii: "T")
+            case 13: character == UInt8(ascii: ":")
+            default: character >= UInt8(ascii: "0") && character <= UInt8(ascii: "9")
+            }
+            guard fits else { return nil }
+        }
+        let part = { (range: Range<Int>) in String(decoding: characters[range], as: UTF8.self) }
+        let number = { (range: Range<Int>) in Int(part(range)) ?? 0 }
+        let year = number(0..<4), month = number(5..<7), day = number(8..<10)
+        guard year >= 1900, (1...12).contains(month), number(11..<13) < 24, number(14..<16) < 60 else { return nil }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+        guard (1...days).contains(day) else { return nil }
+        return part(0..<4) + "-" + part(5..<7) + "-" + part(8..<10) + "T" + part(11..<13) + ":" + part(14..<16)
     }
 
     /// Forces a subsampled full-stream JPEG decode so truncated scan data fails as damaged

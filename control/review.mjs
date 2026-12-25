@@ -1286,7 +1286,10 @@ export function reviewStore(db, {
               actor: current.changed_by,
               digests,
               photo: converted.photo,
-              thumbnail: converted.thumbnail
+              thumbnail: converted.thumbnail,
+              // Immich fills in its own date from the file's when there's no camera date, so that one only says about when.
+              taken: converted.taken,
+              savedAt: new Date(step1Photo.taken).toISOString().slice(0, 16)
             })
             const outcome = added.alreadyKnown ? 'already-known' : 'added'
             const decision = decideWorkerOutcome(5, outcome)

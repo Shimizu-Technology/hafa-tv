@@ -1,3 +1,4 @@
+import { monthNames, shortDate } from './dates.js'
 import { gamePhotosPanel } from './game-photos.js'
 import { emptyState, icon, listCard, listRow, segments } from './parts.js'
 import { daysLeftText, photoChanges, photoDownload, photoImagePath } from './photo-changes.js'
@@ -11,8 +12,6 @@ import { uploadPanel } from './upload-page.js'
 
 const GUAM_MS = 10 * 3_600_000 // Always ten hours ahead, with no summer time.
 const PHOTO_DAY_MS = 86_400_000
-const monthName = new Intl.DateTimeFormat('en-GB', { month: 'long', timeZone: 'UTC' })
-const shortDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'Pacific/Guam' })
 const photoDay = time => Math.floor((time + GUAM_MS) / PHOTO_DAY_MS)
 
 // Photos under Today, Yesterday, This week, Last week, and then by month.
@@ -27,7 +26,7 @@ export function photoGroups(photos, now) {
     key ??= date.getUTCFullYear() + '-' + (date.getUTCMonth() + 1)
     if (groups.at(-1)?.key !== key) {
       const title = { today: 'Today', yesterday: 'Yesterday', week: 'This week', 'last-week': 'Last week' }[key] ??
-        monthName.format(date) + (date.getUTCFullYear() === new Date(today * PHOTO_DAY_MS).getUTCFullYear() ? '' : ' ' + date.getUTCFullYear())
+        monthNames[date.getUTCMonth()] + (date.getUTCFullYear() === new Date(today * PHOTO_DAY_MS).getUTCFullYear() ? '' : ' ' + date.getUTCFullYear())
       groups.push({ key, title, photos: [] })
     }
     groups.at(-1).photos.push(photo)
@@ -43,7 +42,7 @@ const FILTERS = {
 // many (photo-select.js), and sending photos (upload-page.js), which goes on while another tab is open.
 export function photosScreen({
   main, viewer, isShown, awake, node, box, panel, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton,
-  readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, closeModal, dropDialog, setDialogBusy, dismissDialog, dialog,
+  readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, closeModal, dropDialog, leaveDialog, setDialogBusy, dismissDialog, dialog,
   confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit
 }) {
   const mayEdit = () => can(viewer, 'photos')
@@ -63,7 +62,7 @@ export function photosScreen({
   const seen = new Set() // Sent photos that have been in the list.
 
   const isCurrent = () => !stopped
-  const isOnTV = photo => Boolean(photo.onTV && !offline) // Without an answer nobody knows.
+  const isOnTV = photo => Boolean(photo.onTV && !offline && !list.isOld()) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const grid = photoGrid({
     node, button, look, onOpen: id => viewing.open(id), onChoosing: choosing, mayChoose: () => mayEdit() && filter !== 'skipped',
@@ -79,13 +78,13 @@ export function photosScreen({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, mayEdit, mayRemoveForGood,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: showingAlbumsText(list.data) }),
     isCurrent: () => !stopped && mayEdit(),
-    confirmEmptyTv, applied, onAccessLost, onBusy,
+    confirmEmptyTv, applied, onAccessLost, onBusy, readDraft, saveDraft, draftKey: key + 'date:',
     say: (text, action) => say(text, { action }),
     reload: () => list.refresh('change')
   })
   const bar = photoSelectBar({ node, button, grid, chosen: chosenPhotos, actions: chosenActions, start: startMany })
   const viewing = photoViewerWithTv({
-    node, button, path: '/photos', order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, isOnTV,
+    node, button, path: '/photos', order: () => grid.ids(), find: findForViewer, actions: viewerActions, onClose: closedPhoto, isOnTV, leaveSheet: leaveDialog,
     tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast }
   })
   const games = gamePhotosPanel({
@@ -207,7 +206,7 @@ export function photosScreen({
       src: photo.fileMissing ? null : photoImagePath(photo, 'thumb'),
       icon: away ?? (photo.fileMissing ? 'missing' : null), dim: Boolean(away),
       tag: isOnTV(photo) ? 'On the TV' : filter === 'deleted' && left ? left : null,
-      label: 'Photo ' + number + ', added ' + shortDay.format(photo.added ?? 0) + (photo.fileMissing ? ', file missing' : '') +
+      label: 'Photo ' + number + ', added ' + shortDate.format(photo.added ?? 0) + (photo.fileMissing ? ', file missing' : '') +
         (state !== 'shown' ? ', ' + { hidden: 'hidden', deleted: left ? left.toLowerCase() : 'deleted', skipped: 'skipped', waiting: 'waiting to be checked' }[state]
           : isOnTV(photo) ? ', on the TV now' : photo.plays === false ? ', isn’t playing' : '') + (filed ? ', in an album' : '') + (photo.sentAgain ? ', sent again' : '')
     }
@@ -526,7 +525,7 @@ export function photosScreen({
       if (!wasEditing) {
         bar.setWorking(null)
         grid.stop()
-        viewing.hide()
+        viewing.onHide()
         endSkipped()
         if (isShown()) dropDialog()
         saveDraft(key + 'filter', null)
@@ -554,6 +553,7 @@ export function photosScreen({
       review?.onVisibilityChange()
     },
     onShow() {
+      viewing.onShow()
       if (location.hash === '#skipped') {
         history.replaceState(null, '', location.pathname)
         if (mayEdit()) filterPhotos('skipped')
@@ -572,6 +572,10 @@ export function photosScreen({
     },
     onHashChange() { if (!viewing.onHashChange() && list.data) viewing.follow() },
     onVisibilityChange() {
+      if (!awake()) {
+        list.growOld()
+        render()
+      }
       viewing.onVisibilityChange()
       if (!awake()) review?.onVisibilityChange() // Coming back is refresh().
     },

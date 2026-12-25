@@ -1,5 +1,5 @@
 import { howFast, liveCard, liveNews, liveState, whatPlays } from './live.js'
-import { initial, listCard, listRow, roundButton } from './parts.js'
+import { initial, listCard, listRow, roundButton, switchRow } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
 import { tvPower } from './remote.js'
 import { can, earlierTv } from './rights.js'
@@ -50,7 +50,8 @@ export function homeScreen({
   const gamesLink = node('a', 'Open Games', 'button-link')
   gamesLink.href = '/games'
   const overPicture = node('div', '', 'live-over')
-  overPicture.append(returnButton, gamesLink)
+  const reloadButton = button('Reload page', () => location.reload(), 'primary')
+  overPicture.append(returnButton, gamesLink, reloadButton)
   const photoButtons = node('div', '', 'live-buttons')
   const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto, overPicture], beside: [photoButtons], onShown: render })
   live.element.classList.toggle('live-main', true)
@@ -105,6 +106,10 @@ export function homeScreen({
   const playsRow = settingRow('album', 'What plays', 'open-plays', openPlays)
   const themeRow = settingRow('theme', 'Theme', 'open-theme', opener => settings.openTheme(opener))
   const speedRow = settingRow('clock', 'New photo every', 'open-speed', opener => settings.openSpeed(opener))
+  const datesSwitch = switchRow({ picture: 'calendar', title: 'Photo dates', onSwitch: on => void (on === null ? settings.ask() : settings.setDates(on)) })
+  datesSwitch.element.dataset.control = 'photo-dates'
+  datesSwitch.element.dataset.singleTap = ''
+  const datesRow = { row: datesSwitch.element }
   const messageRow = settingRow('message', 'Message', 'open-message-row', opener => settings.openMessage(opener))
   const stayRow = settingRow('tv', 'Stay on other things', 'open-pause', opener => stay.open(opener, openModal))
 
@@ -280,12 +285,13 @@ export function homeScreen({
     renderApps(tvLive)
     renderNeeds(known, edits)
 
-    const rows = [edits && playsRow, settings.has('theme') && themeRow, settings.has('seconds') && speedRow, mayOpen && messageRow, whole && stayRow]
+    const rows = [edits && playsRow, settings.has('theme') && themeRow, settings.has('seconds') && speedRow, settings.has('dates') && datesRow, mayOpen && messageRow, whole && stayRow]
     put(screen.rows, rows.filter(Boolean).map(({ row }) => row))
     playsRow.set(known.now && whatPlays(known.now.plays))
     themeRow.set(settings.theme)
     const seconds = settings.seconds ?? known.now?.seconds
     speedRow.set(seconds && seconds + ' seconds')
+    datesSwitch.update(settings.dates ?? null, settings.dates === undefined ? !settings.failed : settings.datesBusy)
     messageRow.set(settings.message === null ? 'None' : settings.message)
     stayRow.set(tvLive ? pauseValue(tvLive.pauseLeft) : tv.loaded ? '' : undefined)
     stay.render()
@@ -317,7 +323,8 @@ export function homeScreen({
     returnButton.hidden = !other || !tvLive?.state.actions.includes('return') || ['off', 'otherInput', 'needsPairing', 'unreachable'].includes(on)
     setAriaDisabled(returnButton, !tv.canAct())
     gamesLink.hidden = !other || on !== 'game' || !can(viewer, 'games')
-    overPicture.hidden = returnButton.hidden && gamesLink.hidden
+    reloadButton.hidden = !state.outdated
+    overPicture.hidden = returnButton.hidden && gamesLink.hidden && reloadButton.hidden
   }
 
   function renderPower(whole, tvLive) {

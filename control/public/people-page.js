@@ -319,7 +319,7 @@ export function peopleScreen({
     }
     view.screen?.update(person, devices.filter(device => device.role === 'owner').length === 1)
     if (previous && !person) {
-      document.title = 'People · Hafa TV'
+      enterScreen(view.heading) // Also for the next time somebody comes back to this tab.
       window.scrollTo(0, view.scroll ?? 0)
       if (!dialog.open) restoreControl(view, 'person:' + previous.id)
     }
@@ -406,7 +406,8 @@ export function peopleScreen({
       const slot = view.slots[kind]
       const items = overview[kind]
       // Last seen changes all the time and the list doesn't show it.
-      const signature = JSON.stringify(items.map(({ lastSeen, ...item }) => item))
+      // What it does show is when an invite ends, and tomorrow that's "today".
+      const signature = JSON.stringify(items.map(({ lastSeen, ...item }) => [item, item.expires && endsText(item.expires)]))
       if (slot.dataset.signature === signature) continue
       slot.dataset.signature = signature
       slot.hidden = !items.length
@@ -482,6 +483,7 @@ export function peopleScreen({
       inviteGeneration++
       clearInterval(poll)
       setInviteLink(null)
+      devicesView?.screen?.stop() // Nobody looks up any more whether a switch was saved.
       shareSheet = devicesView = null
     }
   }

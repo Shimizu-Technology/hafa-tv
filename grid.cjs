@@ -1,11 +1,11 @@
 // Load after home.cjs on the isolated signed grid page.
 (function () {
   'use strict'
-  var names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
+  var names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock', 'Paramount+', 'Starz']
   var buttons = document.querySelectorAll('nav button')
   var status = document.getElementById('status')
   var focused = document.getElementById('focused')
-  var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock']
+  var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock', 'paramount', 'starz']
   var requestedIcons = []
   var iconFailures = []
   var check = document.getElementById('check')
@@ -260,6 +260,13 @@
       else backdrop.show(null)
     } catch (_) {}
   }
+  // When the photos on this page are from. Every answer has it anew, so none means no dates. Decoration too.
+  function applyDates(reply, sentMono) {
+    var nowMono = performance.now(), taken = reply && reply.home && reply.home.taken
+    if (!backdrop || typeof backdrop.dates !== 'function' ||
+        !isFinite(sentMono) || !(nowMono >= sentMono && nowMono < sentMono + PHOTO_LEASE)) return
+    try { backdrop.dates(taken && typeof taken === 'object' && !Array.isArray(taken) ? taken : {}, sentMono) } catch (_) {}
+  }
   function request(path, body) {
     var options = {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -419,6 +426,7 @@
       if (reply.state === 'active' && (event === 'pulse' || event === 'move' || (gamesDestination && event === 'Games'))) {
         if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)
         applyPhotos(result.response, result.sentMono, result.sentWall)
+        if (publishedPhotos) applyDates(reply, result.sentMono)
         if (publishedPhotos) applyShow(reply, result.sentMono, result.sentWall)
       }
       if (gamesDestination && reply.state === 'active') {

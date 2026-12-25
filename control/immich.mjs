@@ -62,7 +62,8 @@ function daysInMonth(year, month) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate()
 }
 
-function parseIsoDateTime(value) {
+// With `wall`, the clock as it's written, whatever offset stands behind it.
+function parseIsoDateTime(value, wall = false) {
   if (typeof value !== 'string') return null
   const match = ISO_DATETIME_RE.exec(value)
   if (!match) return null
@@ -84,7 +85,7 @@ function parseIsoDateTime(value) {
     if (offH > 23 || offM > 59) return null
     offsetMs = sign * (offH * 60 + offM) * 60_000
   }
-  const ms = Date.UTC(year, month - 1, day, hour, minute, second, frac) - offsetMs
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second, frac) - (wall ? 0 : offsetMs)
   return Number.isFinite(ms) ? ms : null
 }
 
@@ -237,7 +238,7 @@ export function normalizeAsset(raw) {
 
   const added = parseIsoDateTime(raw.createdAt)
   const changed = parseIsoDateTime(raw.updatedAt)
-  const taken = parseIsoDateTime(raw.localDateTime)
+  const taken = parseIsoDateTime(raw.localDateTime, true)
   if (added === null || changed === null || taken === null) throw new ImmichError('bad-response')
 
   if (typeof raw.isEdited !== 'boolean') throw new ImmichError('bad-response')

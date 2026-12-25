@@ -99,7 +99,7 @@ function makePassingRecord() {
   return rec
 }
 
-test('template preserves fixed seven-service order and scores as pending without failures', () => {
+test('template preserves the fixed service order and scores as pending without failures', () => {
   const tpl = createTemplate()
   assert.deepEqual(Object.keys(tpl.services), SERVICES)
   assert.equal(tpl.services.Jellyfin.mode, 'manual')
@@ -112,7 +112,7 @@ test('template preserves fixed seven-service order and scores as pending without
   assert.equal(report.acceptanceAwarded, false)
   assert.equal(report.waiversApplied, 0)
   assert.equal(report.requiresLeonSignOff, true)
-  assert.equal(report.sections.services.pendingCount, 7)
+  assert.equal(report.sections.services.pendingCount, 9)
   assert.equal(report.sections.services.failedCount, 0)
 })
 
@@ -128,7 +128,7 @@ test('complete passing synthetic record meets criteria but never awards acceptan
   assert.equal(report.sections.timing.custom.moveMedianMs, 165)
   assert.equal(report.sections.timing.startupComparison, 'faster')
   assert.equal(report.sections.timing.fasterStartupClaimAllowed, true)
-  assert.equal(report.sections.services.passedCount, 7)
+  assert.equal(report.sections.services.passedCount, 9)
 })
 
 test('median handles odd and even sample counts accurately', () => {

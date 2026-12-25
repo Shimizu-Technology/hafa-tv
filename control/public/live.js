@@ -12,6 +12,7 @@ const REPORT_IS_NEW_MS = 15_000 // The TV tells which photo it shows with every 
 const TOLD_IS_NEW_MS = 6_000
 const NEWS_IS_NEW_MS = 25_000 // Away from home the frame asks only every 20 seconds.
 const LIVE_FADE_MS = 240
+const LIVE_RETRY_MS = 5_000
 
 export function whatPlays(plays) {
   if (!plays) return ''
@@ -50,7 +51,13 @@ export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   if (photos.length && now.age !== null && isNew) {
     return { kind: 'photo', title: 'Family photos', line: whatPlays(now.plays) + ', ' + howFast(now.seconds), photos }
   }
-  if (failed) return { kind: 'gone', title: 'Can’t see the TV right now', line: failed.reason ?? 'It shows here again by itself.', photos }
+  if (failed) {
+    const outdated = failed.status === 404 // Hafa TV was put back to a version that doesn't know this address.
+    return {
+      kind: 'gone', title: 'Can’t see the TV right now', outdated, photos,
+      line: outdated ? 'Hafa TV changed. Reload the page.' : failed.reason ?? 'It shows here again by itself.'
+    }
+  }
   if (told) return { ...told, photos }
   if (!now) return { kind: 'waiting', photos: [] }
   // Nobody asked for a while, such as from another screen. The answer is on its way.
@@ -84,6 +91,7 @@ export function liveCard({ node, small = false, thumb = () => small, over = [], 
   let layer = null // The photos that are there to see.
   let coming = null
   let shown = []
+  let failedAt = 0
 
   const write = (item, text) => { if (item.textContent !== text) item.textContent = text }
 
@@ -91,8 +99,8 @@ export function liveCard({ node, small = false, thumb = () => small, over = [], 
   function draw(photos) {
     const paths = photos.map(photo => photoImagePath(photo, thumb() ? 'thumb' : 'full'))
     if (paths.join() === wanted) {
-      if (!coming) shown = photos // The same photos, perhaps hidden meanwhile.
-      return
+      if (layer && !coming) shown = photos // The same photos, perhaps hidden meanwhile.
+      if (layer || coming || !paths.length || performance.now() - failedAt < LIVE_RETRY_MS) return
     }
     wanted = paths.join()
     coming?.remove()
@@ -112,6 +120,7 @@ export function liveCard({ node, small = false, thumb = () => small, over = [], 
       shown = failed ? [] : photos
       layer = failed ? null : next
       if (failed) {
+        failedAt = performance.now()
         next.remove()
         before?.remove()
       } else {

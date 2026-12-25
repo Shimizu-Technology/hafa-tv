@@ -113,3 +113,39 @@ test('steering, the TV drawing the round again after its line was cut, and the b
   assert.ok(other)
   assert.deepEqual([await tv.run('pageErrors'), await phone.run('pageErrors')], [[], []])
 })
+
+test('eight names of twelve letters are there in full, under the crabs and under the buckets', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const names = ['Guadalupe-12', 'WWWWWWWWWWWW', 'Maximilianos', 'Bartholomews', 'Stra\u00dfenmaier', 'Kamehameha-8', 'Kai', 'Christophers']
+  for (const [width, height] of [[1280, 720], [1920, 1080]]) {
+    const server = await startFixtureServer({ random: mulberry32(5), restartDelayMs: null })
+    t.after(() => server.close())
+    const seats = names.map(name => server.addBotPlayer({ name }))
+    const tv = await browser.page({ width, height, url: `${server.screenUrl}/` })
+    await tv.until(`document.querySelectorAll('.tv-roster-chip').length === 8`)
+    await tv.run(`document.getElementById('stage').classList.add('tv-mode')`) // The real TV leaves an edge free.
+    const room = () => server.getRoom().getState()
+    const check = async where => {
+      const seen = await tv.run(`[...document.querySelectorAll('.splash-name')].map(name => {
+        const words = document.createRange()
+        words.selectNodeContents(name)
+        const [text, box] = [words.getBoundingClientRect(), name.getBoundingClientRect()]
+        const size = parseFloat(getComputedStyle(name).fontSize) / innerWidth * 100
+        const isIn = text.left > box.left - 1 && text.right < box.right + 1 && text.bottom < box.bottom + 1
+        return { name: name.textContent, isIn, isBigEnough: size >= 1.29, isSmaller: name.style.fontSize !== '', below: Math.round(box.bottom) }
+      })`)
+      // The widest is on two lines in its full size, and a short one is as it was.
+      const isSmaller = name => !['WWWWWWWWWWWW', 'Kai'].includes(name) && seen[names.indexOf(name)].isSmaller
+      assert.deepEqual(seen, names.map(name => ({ name, isIn: true, isBigEnough: true, isSmaller: isSmaller(name), below: seen[0].below })), `${where} at ${height}`)
+    }
+
+    assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: seats[0].tokenHash, game: 'splash', stage: room().stageNumber }).ok)
+    await tv.until(`document.querySelectorAll('.splash-cover.is-ready .splash-name').length === 8`)
+    await check('the crabs')
+    assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber }).ok)
+    assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: { cells: [300, 260, 240, 220, 200, 180, 160, 140] } }).ok)
+    await tv.until(`document.querySelectorAll('.splash-cover.is-buckets .splash-name').length === 8`)
+    await check('the buckets')
+  }
+})

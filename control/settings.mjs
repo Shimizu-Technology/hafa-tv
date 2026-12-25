@@ -57,6 +57,12 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
       version INTEGER NOT NULL CHECK (version >= 1)
     ) STRICT;
     INSERT OR IGNORE INTO home_theme (id, theme, version) VALUES (1, '${DEFAULT_THEME}', 1);
+    CREATE TABLE IF NOT EXISTS tv_dates (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      shown INTEGER NOT NULL CHECK (shown IN (0, 1)),
+      version INTEGER NOT NULL CHECK (version >= 1)
+    ) STRICT;
+    INSERT OR IGNORE INTO tv_dates (id, shown, version) VALUES (1, 1, 1);
   `)
 
   const select = db.prepare(`
@@ -66,6 +72,8 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
   const updateSpeed = db.prepare('UPDATE settings SET seconds = ?, seconds_version = seconds_version + 1 WHERE id = 1')
   const selectTheme = db.prepare('SELECT theme, version FROM home_theme WHERE id = 1')
   const updateTheme = db.prepare('UPDATE home_theme SET theme = ?, version = version + 1 WHERE id = 1')
+  const selectDates = db.prepare('SELECT shown, version FROM tv_dates WHERE id = 1')
+  const updateDates = db.prepare('UPDATE tv_dates SET shown = ?, version = version + 1 WHERE id = 1')
   const updateMessage = db.prepare(`
     UPDATE settings SET message = ?, message_until = ?, message_version = message_version + 1 WHERE id = 1
   `)
@@ -77,6 +85,7 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
   function active(time = now()) {
     const row = select.get()
     const look = selectTheme.get()
+    const dates = selectDates.get()
     const message = row.message !== null && row.message_until > time
       ? { text: row.message, until: row.message_until }
       : null
@@ -86,13 +95,15 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
       message,
       messageVersion: row.message_version,
       theme: isTheme(look.theme) ? look.theme : DEFAULT_THEME,
-      themeVersion: look.version
+      themeVersion: look.version,
+      dates: dates.shown === 1,
+      datesVersion: dates.version
     }
   }
 
   function view(identity, { time = now(), published } = {}) {
     const state = active(time)
-    const live = published ?? isPublished({ seconds: state.seconds, message: state.message, theme: state.theme }, time)
+    const live = published ?? isPublished(state, time)
     const base = {
       message: state.message,
       messageVersion: state.messageVersion,
@@ -100,7 +111,10 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
       serverTime: time
     }
     return can(identity, 'tv')
-      ? { seconds: state.seconds, secondsVersion: state.secondsVersion, theme: state.theme, themeVersion: state.themeVersion, ...base }
+      ? {
+          seconds: state.seconds, secondsVersion: state.secondsVersion, theme: state.theme, themeVersion: state.themeVersion,
+          dates: state.dates, datesVersion: state.datesVersion, ...base
+        }
       : base
   }
 
@@ -114,8 +128,8 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
 
   return {
     forManifest(time = now()) {
-      const { seconds, message, theme } = active(time)
-      return { seconds, message, theme }
+      const { seconds, message, theme, dates } = active(time)
+      return { seconds, message, theme, dates }
     },
     readSettings(identity) {
       requireAvailable()
@@ -145,6 +159,20 @@ export function settingsStore(db, { publishedDir }, now, { markChanged = () => {
       }
       updateTheme.run(theme)
       event.run(identity.id, 'settings-theme', time)
+      markChanged()
+      return view(identity, { time, published: true })
+    },
+    // Whether the TV says when each photo is from.
+    setDates(dates, version, identity) {
+      requireAvailable()
+      requireVersion(version)
+      if (typeof dates !== 'boolean') throw new ControlError(400, 'invalid-dates')
+      const time = now()
+      if (active(time).datesVersion !== version) {
+        throw new ControlError(409, 'settings-changed', { current: view(identity, { time }) })
+      }
+      updateDates.run(Number(dates))
+      event.run(identity.id, 'settings-dates', time)
       markChanged()
       return view(identity, { time, published: true })
     },

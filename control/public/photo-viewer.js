@@ -21,9 +21,10 @@ const FULL_AGAIN_MS = 2500
 //   address(id)      the part after # for a photo, or '' for none. addressed() reads it back.
 //   borrowed()       something over the photo has the address for a moment, such as a question. It's left alone meanwhile,
 //                    and follow() puts it right afterwards.
+//   leaveSheet()     closes the sheet over the photo. It's asked for when the address takes the photo away under it.
 //   onClose(id)      it closed, and this one was last
 export function photoViewer({
-  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false,
+  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false, leaveSheet = () => {},
   address = id => id ? '#photo=' + id : '',
   addressed = () => /^#photo=([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null
 }) {
@@ -53,6 +54,7 @@ export function photoViewer({
   let ids = []
   let slides = [] // Before, this one, after: { id, src, element, full }
   let drawn = ''
+  let buttons = new Map() // Of the photo that shows, by what they do.
   let swipe = null
   let settling = null
   let covered = []
@@ -163,7 +165,7 @@ export function photoViewer({
     const about = words(photo)
     const shown = ids.filter(id => find(id))
     const offered = actions(photo)
-    const next = JSON.stringify([about, shown.indexOf(current), shown.length, offered.map(({ onTap, link, ...rest }) => rest)])
+    const next = JSON.stringify([about, photo.turned, shown.indexOf(current), shown.length, offered.map(({ onTap, link, ...rest }) => rest)])
     if (drawn === next) return
     const moved = drawn === ''
     drawn = next
@@ -177,33 +179,57 @@ export function photoViewer({
     // Said when it comes up. What changes after that, the toast says.
     said.textContent = moved ? about.label + (count.textContent ? ', ' + count.textContent : '') : ''
     const active = row.contains(document.activeElement) && document.activeElement.dataset.control?.split(':')[0]
-    // Made anew for every photo, so the second tap of a double tap never reaches the next one.
-    row.replaceChildren(...offered.map(({ key, icon: name, text, label, danger, busy, lit, wide, room, link }) => {
-      if (link) {
-        const control = link()
-        control.classList.toggle('viewer-action', true)
-        return control
-      }
-      const control = button('', () => {
-        const latest = find(photo.id)
-        if (latest && !busy) actions(latest).find(item => item.key === key)?.onTap(latest, control)
-      }, 'viewer-action' + (danger ? ' danger' : '') + (lit ? ' viewer-lit' : '') + (wide ? ' viewer-wide' : ''))
-      control.dataset.control = key + ':' + photo.id
-      if (label) control.setAttribute('aria-label', label)
-      if (busy) control.setAttribute('aria-disabled', 'true')
-      const words = node('span', room ? '' : text)
-      if (room) {
-        words.classList.toggle('viewer-room', true)
-        words.dataset.room = room
-        words.append(node('span', text))
-      }
-      control.append(photoIcon(name), words)
+    // Made anew for every photo, so the second tap of a double tap never reaches the next one. For the same photo they
+    // stay the same ones, so a finger that's on one still taps it.
+    const earlier = moved ? new Map() : buttons
+    buttons = new Map()
+    const controls = offered.map(item => {
+      const name = item.key + ' ' + item.icon // Hide and Bring back are two.
+      const control = item.link ? linkFor(item, earlier.get(name)) : actionButton(item, photo.id, earlier.get(name))
+      buttons.set(name, control)
       return control
-    }))
+    })
+    // One that stays is never taken out, not even for a moment: that would end the tap as well.
+    for (const control of Array.from(row.children)) if (!controls.includes(control)) control.remove()
+    controls.forEach((control, index) => { if (row.children[index] !== control) row.insertBefore(control, row.children[index] ?? null) })
     if (active) {
       const controls = Array.from(row.children)
       ;(controls.find(control => control.dataset.control.split(':')[0] === active) ?? element).focus({ preventScroll: true })
     }
+  }
+
+  function linkFor({ link }, old) {
+    const control = link()
+    if (old?.href === control.href) return old
+    control.classList.toggle('viewer-action', true)
+    return control
+  }
+
+  function actionButton({ key, icon: name, text, label, danger, busy, lit, wide, room }, id, old) {
+    const control = old ?? button('', () => {
+      const latest = find(id)
+      const item = latest && actions(latest).find(item => item.key === key)
+      if (item && !item.busy) item.onTap(latest, control)
+    }, 'viewer-action')
+    if (!old) {
+      control.dataset.control = key + ':' + id
+      control.append(photoIcon(name), node('span'))
+    }
+    const look = 'viewer-action' + (danger ? ' danger' : '') + (lit ? ' viewer-lit' : '') + (wide ? ' viewer-wide' : '')
+    if (control.className !== look) control.className = look
+    for (const [name, value] of [['aria-label', label], ['aria-disabled', busy && 'true']]) {
+      if (value) control.setAttribute(name, value)
+      else control.removeAttribute(name)
+    }
+    let words = control.children[1]
+    words.classList.toggle('viewer-room', Boolean(room))
+    if (room) {
+      words.dataset.room = room
+      if (!words.childElementCount) words.append(node('span'))
+      words = words.children[0]
+    }
+    if (words.textContent !== text) words.textContent = text
+    return control
   }
 
   // The list or a photo changed. When the one that shows is gone, the next one takes its place.
@@ -235,8 +261,10 @@ export function photoViewer({
       clearTimeout(settling?.timer)
       settling = null
       moveTrack(0, false)
-      setAddress(id)
-      show(id)
+      const to = find(id) ? id : beside(step) // It may have gone while it slid in.
+      if (!to) return update()
+      setAddress(to)
+      show(to)
     }
     if (calm() || !slides[step + 1]) return done()
     settling = { done, timer: setTimeout(done, SLIDE_MS) }
@@ -343,6 +371,7 @@ export function photoViewer({
   function lower() {
     if (current === null) return
     const last = current
+    goingBack = false
     clearTimeout(settling?.timer)
     clearTimeout(neighboursTimer)
     for (const slide of slides) clearTimeout(slide?.timer)
@@ -380,15 +409,25 @@ export function photoViewer({
     behind = false
     if (id === current) return
     if (late && current !== null) return setAddress(current)
-    if (late && id && !find(id) && history.state?.photo) return history.back() // It closed, and this was its address.
+    if (!goingBack && (current !== null || (id && find(id)))) leaveSheet()
+    if (late && id && !find(id) && history.state?.photo) { // It closed, and this was its address.
+      onClose(id) // The page has its own address again.
+      return history.back()
+    }
     if (!id) return lower()
     if (find(id)) return raise(id)
     history.replaceState(null, '', location.pathname + address(null))
     lower()
   }
 
+  // The screen shows something else.
+  function hide() {
+    if (current !== null && !borrowed()) leaveSheet()
+    lower()
+  }
+
   return {
-    element, open, close, follow, update, leave, hide: lower, isOpen: () => current !== null, current: () => current,
+    element, open, close, follow, update, leave, hide, isOpen: () => current !== null, current: () => current,
     goTo(id) {
       if (current === null || id === current || !find(id)) return
       finishSlide()

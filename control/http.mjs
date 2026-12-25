@@ -178,6 +178,7 @@ export const controlRoutes = new Map(Object.entries({
   '/across': shell,
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/parts.js': readCode('parts.js', 'text/javascript; charset=utf-8'),
+  '/dates.js': readCode('dates.js', 'text/javascript; charset=utf-8'),
   '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
   '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
   '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
@@ -194,6 +195,7 @@ export const controlRoutes = new Map(Object.entries({
   '/photo-changes.js': readCode('photo-changes.js', 'text/javascript; charset=utf-8'),
   '/photo-select.js': readCode('photo-select.js', 'text/javascript; charset=utf-8'),
   '/photo-grid.js': readCode('photo-grid.js', 'text/javascript; charset=utf-8'),
+  '/photo-date.js': readCode('photo-date.js', 'text/javascript; charset=utf-8'),
   '/photo-icons.js': readCode('photo-icons.js', 'text/javascript; charset=utf-8'),
   '/photo-list.js': readCode('photo-list.js', 'text/javascript; charset=utf-8'),
   '/photo-viewer.js': readCode('photo-viewer.js', 'text/javascript; charset=utf-8'),
@@ -293,6 +295,11 @@ export const controlRoutes = new Map(Object.entries({
     first: ({ id, data, turnedPhoto }, signal) => turnedPhoto(id, data.version, data.to, signal),
     visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
   },
+  '/api/photos/:id/taken': {
+    ...write('photos', ({ id, data, identity, store }) => store.setTaken(id, data, identity.id)),
+    param: PHOTO_ID, photoState: true,
+    visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
+  },
   '/api/photos/many/hide': { ...manyPhotos('hide'), allowWhileUpdating: true },
   '/api/photos/many/restore': manyPhotos('restore'),
   '/api/photos/many/delete': { ...manyPhotos('delete'), allowWhileUpdating: true },
@@ -358,6 +365,10 @@ export const controlRoutes = new Map(Object.entries({
   },
   '/api/settings/theme': {
     ...write('tv', ({ data, identity, store }) => store.setTheme(data.theme, data.version, identity)),
+    allowPendingPublish: true
+  },
+  '/api/settings/dates': {
+    ...write('tv', ({ data, identity, store }) => store.setDates(data.dates, data.version, identity)),
     allowPendingPublish: true
   },
   '/api/settings/message': {

@@ -121,7 +121,7 @@ try {
     } else {
       process.stdout.write(JSON.stringify(response.data, null, 2) + '\n')
     }
-  } else if (['first-owner', 'replace-owner', 'confirm', 'devices', 'import', 'immich-decided'].includes(command)) {
+  } else if (['first-owner', 'replace-owner', 'confirm', 'devices', 'import', 'immich-decided', 'photo-dates'].includes(command)) {
     const response = await adminCommand(socketPath(env.HAFA_CONTROL_STATE), [command, ...args])
     if (response.error) {
       console.error(response.error)
@@ -131,7 +131,7 @@ try {
       if (command === 'import' && (response.data.shownBlocked || response.data.shown.failed.length)) process.exitCode = 1
     }
   } else {
-    console.error('Usage: node control/cli.mjs serve [--private] | first-owner | replace-owner DEVICE | confirm CODE | devices | import --shown DIR --hidden DIR --expect-hidden LIST [--accept-missing-hidden LIST] | immich-key [--remove] | immich-decided [--added LIST] [--skipped LIST]')
+    console.error('Usage: node control/cli.mjs serve [--private] | first-owner | replace-owner DEVICE | confirm CODE | devices | import --shown DIR --hidden DIR --expect-hidden LIST [--accept-missing-hidden LIST] | photo-dates FILE | immich-key [--remove] | immich-decided [--added LIST] [--skipped LIST]')
     process.exitCode = 1
   }
 } catch (error) {

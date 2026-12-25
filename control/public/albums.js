@@ -30,7 +30,7 @@ function albumAddress() {
 // Opening one shows its photos. Adding is choosing them from the library, in the same grid.
 export function albumsScreen({
   main, node, box, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton, notify, toast, strip, enterScreen, readDraft, saveDraft,
-  isShown, awake, viewer, onAccessLost, openModal, closeModal, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
+  isShown, awake, viewer, onAccessLost, openModal, closeModal, leaveDialog, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
 }) {
   const key = 'albums:' + viewer.id + ':'
   let stopped = false
@@ -43,12 +43,13 @@ export function albumsScreen({
   let wanted = null // What was tapped for the TV and the server hasn't agreed to yet: { mode, albums }
   let sending = false
   let undoing = false // The latest tap was an Undo.
+  let menu = null // The sheet of an album's "…", the last one that was open.
   let base = 0 // The version of the choice somebody saw when they tapped.
   let picked = new Set()
   let filter = 'all'
 
   const isCurrent = () => !stopped
-  const isOnTV = photo => Boolean(photo.onTV && !offline) // Without an answer nobody knows.
+  const isOnTV = photo => Boolean(photo.onTV && !offline && !list.isOld()) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const albums = () => list.data?.albums ?? []
   const findAlbum = id => albums().find(album => album.id === id) ?? null
@@ -69,7 +70,7 @@ export function albumsScreen({
   const many = photoChanges({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, isCurrent, mayRemoveForGood: () => false,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: null }),
-    confirmEmptyTv, applied, onAccessLost, onBusy, say: (text, action) => say(text, { action }), reload: () => list.refresh('change')
+    confirmEmptyTv, applied, onAccessLost, onBusy, readDraft, saveDraft, draftKey: key + 'date:', say: (text, action) => say(text, { action }), reload: () => list.refresh('change')
   })
   const bar = photoSelectBar({
     node, button, grid, chosen: () => grid.isChoosing() ? grid.chosen().map(list.find).filter(Boolean) : [],
@@ -95,7 +96,7 @@ export function albumsScreen({
     }
   })
   const viewing = photoViewerWithTv({
-    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV,
+    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV, leaveSheet: leaveDialog,
     tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast },
     address: id => '#album=' + at.album + (id ? '&photo=' + id : ''), addressed: () => albumAddress().photo,
     actions(photo, showable) {
@@ -130,8 +131,8 @@ export function albumsScreen({
   more.append(icon('more'))
   // New photos from this phone, straight into the open album.
   function sendHere() {
-    const { id, name } = findAlbum(at.album)
-    addPhotos({ album: { id, name } })
+    const album = findAlbum(at.album)
+    if (album) addPhotos({ album: { id: album.id, name: album.name } }) // Not in the moment its "…" slides away.
   }
   const sendNew = rowButton('album-send-new', '', sendHere, 'pill album-send')
   sendNew.append(photoIcon('send'), node('span', 'Send new photos'))
@@ -232,6 +233,7 @@ export function albumsScreen({
 
   function tellGone(album) {
     history.replaceState(null, '', location.pathname)
+    if (menu) closeModal(menu) // Rename and Remove say it themselves.
     dropPicked(album)
     say('That album is no longer there.')
     render()
@@ -830,7 +832,7 @@ export function albumsScreen({
     rename.dataset.control = 'album-rename'
     const remove = listRow({ picture: photoIcon('delete'), title: 'Remove album', details: 'The photos stay', danger: true, onTap: () => openRemove(opener, album), arrow: false })
     remove.dataset.control = 'album-remove'
-    const content = box(title, listCard(send, rename, remove))
+    const content = menu = box(title, listCard(send, rename, remove))
     openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
   }
 
@@ -957,9 +959,16 @@ export function albumsScreen({
       viewing.onHashChange()
       render()
     },
-    onVisibilityChange: () => viewing.onVisibilityChange(),
+    onVisibilityChange() {
+      if (!awake()) {
+        list.growOld()
+        render()
+      }
+      viewing.onVisibilityChange()
+    },
     accessChanged: render, // The button goes with the right to control the TV.
     onShow() {
+      viewing.onShow()
       settle = true
       render()
     },

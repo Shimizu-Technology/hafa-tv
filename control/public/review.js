@@ -1,3 +1,4 @@
+import { shortDateSince, takenWords } from './dates.js'
 import { can } from './rights.js'
 
 // To check: one photo at a time, from two places. What people sent comes first, then what's new in the photo library.
@@ -16,19 +17,6 @@ const REVIEW_NEXT_COUNT = 8
 const REVIEW_RECENT_LIMIT = 10
 const REVIEW_GUAM_OFFSET_MS = 10 * 60 * 60 * 1000
 const REVIEW_DAY_MS = 24 * 60 * 60 * 1000
-
-const reviewTakenFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'
-})
-const reviewAddedYearFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Pacific/Guam'
-})
-const reviewAddedShortFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'long', timeZone: 'Pacific/Guam'
-})
-const reviewGuamYearFormat = new Intl.DateTimeFormat('en-CA', {
-  year: 'numeric', timeZone: 'Pacific/Guam'
-})
 
 const REVIEW_IMMICH_TROUBLE = {
   unreachable: 'Can’t reach the photo library. Your choices are saved.',
@@ -60,17 +48,19 @@ function reviewFormatAdded(added, nowMs) {
   const today = reviewGuamDay(nowMs)
   if (addedDay === today) return 'added today'
   if (addedDay === today - 1) return 'added yesterday'
-  const sameYear = reviewGuamYearFormat.format(added) === reviewGuamYearFormat.format(nowMs)
-  return 'added ' + (sameYear ? reviewAddedShortFormat.format(added) : reviewAddedYearFormat.format(added))
+  return 'added ' + shortDateSince(added, nowMs)
 }
+
+// The photo library's date is the wall clock where it was taken.
+const reviewTakenText = taken => takenWords(new Date(taken).toISOString().slice(0, 10))
 
 function reviewFormatCaption(item, nowMs) {
   const hasTaken = typeof item?.taken === 'number'
   const hasAdded = typeof item?.added === 'number'
   if (hasTaken && hasAdded) {
-    return 'Taken ' + reviewTakenFormat.format(item.taken) + ' · ' + reviewFormatAdded(item.added, nowMs)
+    return 'Taken ' + reviewTakenText(item.taken) + ' · ' + reviewFormatAdded(item.added, nowMs)
   }
-  if (hasTaken) return 'Taken ' + reviewTakenFormat.format(item.taken)
+  if (hasTaken) return 'Taken ' + reviewTakenText(item.taken)
   if (hasAdded) {
     const addedText = reviewFormatAdded(item.added, nowMs)
     return addedText[0].toUpperCase() + addedText.slice(1)
@@ -120,7 +110,8 @@ function reviewCanApprove({ item, entry, stageGate, lastApprovedAt, nowMs }) {
 }
 
 //   sent          the photos people sent: { waiting() or null while it isn't known, failed(), find(id), src(photo, size), words(photo),
-//                 decided(results), refresh() }. Without it only the photo library's are here.
+//                 decided(results), arrived() how many lists have come, busy(id) whether it's being changed, refresh() }.
+//                 Without it only the photo library's are here.
 //   toast         where a message goes (parts.js)
 //   hideShown(photo, opener)  takes a photo that people sent off the TV again, for Undo
 //   onSaved(photo)  one of those is on the TV now
@@ -149,11 +140,12 @@ export function reviewScreen({
     line: [], // Both kinds. The first is on the stage.
     queue: [], // The photo library's, as far as the server lists them.
     sentDecided: new Map(), // id -> version, of what people sent: these left the line
-    sentLost: new Map(), // id -> { item, action, order }, when no answer came
+    sentLost: new Map(), // id -> { item, action, order, arrived }, when no answer came
     done: new Set(), // What was decided in this visit, for "3 of 14".
     steps: [], // The same in the order of the taps, for Undo: { id, sent, action, version, order }
     tapped: new Map(), // id -> the order of the latest tap on it
     undoing: null,
+    hiding: null, // The id of a sent photo that Undo takes off the TV
     undoWaits: false,
     currentId: null,
     currentNotice: null, // { id, text } when server reports current photo is no longer waiting
@@ -1349,9 +1341,14 @@ export function reviewScreen({
     }
   }
 
-  // A new list of what people sent is here. It also says what became of a choice whose answer never came.
+  // What people sent is drawn again. Once a newer list is here, it says what became of a choice whose answer never came.
   function sentChanged() {
-    for (const [id, { item, action, order }] of [...view.sentLost]) {
+    if (view.hiding && sent.find(view.hiding)?.state !== 'shown') {
+      view.steps = view.steps.filter(({ id }) => id !== view.hiding)
+      view.hiding = null
+    }
+    for (const [id, { item, action, order, arrived }] of [...view.sentLost]) {
+      if (arrived === sent.arrived()) continue
       view.sentLost.delete(id)
       const now = sent.find(id)
       if (view.banner?.forLostId === id) setBanner(null)
@@ -1842,7 +1839,7 @@ export function reviewScreen({
       view.inFlight.delete(item.id)
       if (error.message === 'access-denied') return void await onAccessLost()
       if (error.status === undefined) {
-        view.sentLost.set(item.id, { item, action, order })
+        view.sentLost.set(item.id, { item, action, order, arrived: sent.arrived() })
         setBanner({ text: 'Couldn’t reach Hafa TV, so that choice may not have been saved. Checking again…', tone: 'error', forLostId: item.id })
       } else if (error.status === 409 && error.current) {
         const { current } = error
@@ -2181,7 +2178,7 @@ export function reviewScreen({
   // The latest choice first. A photo that isn't on the TV yet comes back to the stage. One that is goes off it again,
   // because the server has no way back to waiting from there.
   async function undo(opener) {
-    if (!view.active || view.undoing) return
+    if (!view.active || view.undoing || isHiding()) return
     if (view.inFlight.size || view.recoveringCount || view.sentLost.size || view.lostDecisions.size) {
       view.undoWaits = true
       onWaitingCount?.()
@@ -2209,9 +2206,16 @@ export function reviewScreen({
     }
   }
 
+  const isHiding = () => view.hiding !== null && sent.busy(view.hiding)
+
   async function undoSent(step, opener) {
     const photo = sent.find(step.id)
-    if (photo?.state === 'shown') return hideShown(photo, opener)
+    if (photo?.state === 'shown') {
+      // It may ask first, or fail. So the choice can be undone until the photo is off the TV.
+      view.steps.push(step)
+      view.hiding = step.id
+      return hideShown(photo, opener)
+    }
     if (photo?.state !== 'skipped') return notify('This photo has changed since then.')
     try {
       const result = await api('/api/photos/' + photo.id + '/reconsider', { version: photo.version })
@@ -3041,6 +3045,7 @@ export function reviewScreen({
     void refresh('change')
   }
 
+  // Gives true when a new list came.
   async function refresh(mode = 'background') {
     if (!view.active || !can(viewer, 'photos')) return
     if (view.refreshing) {
@@ -3066,6 +3071,7 @@ export function reviewScreen({
         return
       }
       applyOverviewSnapshot(data, requestedCurrentId)
+      return true
     } catch (error) {
       if (!view.active || !can(viewer, 'photos')) return
       if (error.message === 'access-denied') {
@@ -3283,7 +3289,7 @@ export function reviewScreen({
     undo,
     canUndo,
     lastChoice,
-    isUndoing: () => view.undoing !== null || view.undoWaits,
+    isUndoing: () => view.undoing !== null || view.undoWaits || isHiding(),
     // Where somebody is: the first of what's left, after what they decided. Null while it isn't known.
     place() {
       const left = sentLeft() + (view.data?.immich === 'not-set-up' ? 0 : effectiveWaiting())

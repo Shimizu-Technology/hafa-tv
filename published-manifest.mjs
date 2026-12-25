@@ -93,6 +93,23 @@ function hasExactShape(raw) {
     Object.keys(raw).sort().join(',') === 'at,photo,request'
 }
 
+// When a photo is from, as exact as it is known, a day at most: '2019-06-14', '2019-06' or '1994'.
+export function isTaken(value) {
+  return homePage.dateParts(value) !== null
+}
+
+// The dates belong to the photos in order, '' for a photo without one. While the manifest asks for a photo
+// that isn't among them, that photo's date comes last. A list that doesn't fit, or a bad date in it, only
+// costs dates. An older TV ignores the field. Gives a map from photo to date, or null without any.
+const datedPhotos = (photos, show) => show && !photos.includes(show.photo) ? [...photos, show.photo] : photos
+function parseManifestTaken(raw, photos, show) {
+  const dated = datedPhotos(photos, show)
+  if (!Array.isArray(raw) || raw.length !== dated.length) return null
+  const taken = new Map()
+  raw.forEach((date, index) => { if (isTaken(date)) taken.set(dated[index], date) })
+  return taken.size ? taken : null
+}
+
 // Everyone identifies a published set by the SHA-256 of its manifest bytes, not by revision.
 export function manifestSetId(bytes) {
   if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array)) {
@@ -115,7 +132,7 @@ export function manifestPhotosId(photos) {
 }
 
 // Parse and validate manifest bytes. Unknown fields are ignored so later phases can extend it.
-// A bad speed, message or theme never costs the photos. Returns null for any malformed, oversized or invalid manifest.
+// A bad speed, message, theme or date never costs the photos. Returns null for any malformed, oversized or invalid manifest.
 export function parseManifest(bytes) {
   if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array)) return null
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_MANIFEST_BYTES) return null
@@ -138,6 +155,7 @@ export function parseManifest(bytes) {
   }
   const seconds = isValidSeconds(parsed.seconds) ? parsed.seconds : DEFAULT_SECONDS
   const message = parseManifestMessage(parsed.message)
+  const show = parseManifestShow(parsed.show)
   return Object.freeze({
     v: MANIFEST_VERSION,
     revision: parsed.revision,
@@ -145,14 +163,15 @@ export function parseManifest(bytes) {
     seconds,
     message,
     theme: isTheme(parsed.theme) ? parsed.theme : DEFAULT_THEME,
-    show: parseManifestShow(parsed.show),
+    show,
+    taken: parseManifestTaken(parsed.taken, photos, show),
     setId: manifestSetId(bytes),
     photosId: manifestPhotosId(photos)
   })
 }
 
-// Serialize a valid manifest to UTF-8 JSON bytes.
-export function serializeManifest({ revision, photos, seconds, message, theme = DEFAULT_THEME, show = null }) {
+// Serialize a valid manifest to UTF-8 JSON bytes. `taken` is a map from photo to date.
+export function serializeManifest({ revision, photos, seconds, message, theme = DEFAULT_THEME, show = null, taken = null }) {
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
     throw new TypeError('Manifest revision must be a non-negative safe integer')
   }
@@ -187,7 +206,15 @@ export function serializeManifest({ revision, photos, seconds, message, theme = 
     if (!parsedShow) throw new TypeError('Manifest show must have a photo ID, a request ID and epoch ms at')
     payload.show = { photo: parsedShow.photo, request: parsedShow.request, at: parsedShow.at }
   }
-  const bytes = Buffer.from(JSON.stringify(payload), 'utf8')
+  const encode = value => Buffer.from(JSON.stringify(value), 'utf8')
+  const dates = datedPhotos(list, payload.show).map(id => taken?.get(id) ?? '')
+  if (dates.some(Boolean)) {
+    if (!dates.every(date => date === '' || isTaken(date))) throw new TypeError('Manifest taken must have dates such as 2019-06-14, 2019-06 or 1994')
+    // 5,000 photos with a date each fit. Should they ever not, the photos matter more.
+    const bytes = encode({ ...payload, taken: dates })
+    if (bytes.byteLength <= MAX_MANIFEST_BYTES) return bytes
+  }
+  const bytes = encode(payload)
   if (bytes.byteLength > MAX_MANIFEST_BYTES) throw new RangeError('Manifest exceeds size limit')
   return bytes
 }

@@ -169,7 +169,7 @@ function captureRelease({ accept = true } = {}) {
   return { releases, release }
 }
 
-test('combined mode exercises all seven destinations with mixed relaunches and one journal', async () => {
+test('combined mode exercises all nine destinations with mixed relaunches and one journal', async () => {
   let currentReading = reading(0)
   const h = await combinedFixture({
     baseline: () => currentReading
@@ -216,7 +216,7 @@ test('combined mode exercises all seven destinations with mixed relaunches and o
   h.advance(900000)
   assert.equal(h.server.listening, true)
 
-  // 2..7. Relaunch for each of the six native apps from a different starting app.
+  // 2..9. Relaunch for each of the eight native apps from a different starting app.
   for (let i = 1; i < ORDER.length; i++) {
     const name = ORDER[i]
     const startingIndex = i === 1 ? 0 : i - 1
@@ -266,7 +266,7 @@ test('combined mode exercises all seven destinations with mixed relaunches and o
   assert.equal(secondJf.releases.length, 1)
   const secondId = op.status().attempt.id
   assert.equal(op.confirmJellyfin(secondId)?.outcome, 'verified')
-  assert.equal(h.launches.length, 6)
+  assert.equal(h.launches.length, 8)
   assert.equal(h.launches.some(l => l.name === 'Jellyfin'), false)
 
   assert.equal(await op.stop(), true)

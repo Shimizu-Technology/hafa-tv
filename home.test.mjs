@@ -13,16 +13,16 @@ const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
 const names = [...html.matchAll(/<button [^>]*>([^<]+)<span class="art"/g)].map(m => m[1])
 const js = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 
-test('all seven favorites wrap in one row with each app within three presses', () => {
-  assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock'])
-  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key))), [
-    [6,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,0,6]
+test('all nine favorites wrap in one row with each app within four presses', () => {
+  assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock','Paramount+','Starz'])
+  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key,names.length))), [
+    [8,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,7,6],[6,7,8,7],[7,8,0,8]
   ])
   const seen = new Set([0])
-  for (let step = 0; step < 3; step++) {
-    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k))
+  for (let step = 0; step < 4; step++) {
+    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k,names.length))
   }
-  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6])
+  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6,7,8])
   assert.doesNotMatch(html, /position:\s*fixed|\binset:|\bgap:|What are we watching/)
   assert.match(html, /prefers-reduced-motion:reduce/)
 })
@@ -70,7 +70,7 @@ test('OK explains unavailability once, leaves focus usable, Home and Back pass t
   assert.equal(ui.active(),1)
   ui.key(37)
   ui.key(37)
-  assert.equal(ui.active(),6)
+  assert.equal(ui.active(),8)
 })
 
 test('static screen accepts only two file requests and has no command or account endpoint', () => {
@@ -446,4 +446,31 @@ test('a chosen theme wins over the date, and an unknown one goes by the date', (
   page.theme('<img src=x>')
   assert.equal(page.look().dressed, true)
   assert.doesNotMatch(move.christmas(), /<img|script|url\(|href|undefined|NaN/)
+})
+
+test('how long ago a photo is from, by today in Guam, never more exactly than it is known', () => {
+  const noon = Date.UTC(2026, 11, 25, 2) // December 25, 2026
+  const at = (text, now = noon) => move.takenLines(text, now)?.join(' / ') ?? null
+  for (const [text, lines] of [
+    ['2026-12-25', 'December 25, 2026 / Today'], ['2026-12-24', 'December 24, 2026 / Yesterday'],
+    ['2026-12-22', 'December 22, 2026 / 3 days ago'], ['2026-12-19', 'December 19, 2026 / 6 days ago'],
+    ['2026-12-18', 'December 18, 2026 / 1 week ago'], ['2026-12-11', 'December 11, 2026 / 2 weeks ago'],
+    ['2026-11-26', 'November 26, 2026 / 4 weeks ago'], ['2026-11-25', 'November 25, 2026 / 1 month ago'],
+    ['2026-07-04', 'July 4, 2026 / 5 months ago'], ['2025-12-26', 'December 26, 2025 / 11 months ago'],
+    ['2025-12-25', 'December 25, 2025 / 1 year ago today'], ['2025-12-24', 'December 24, 2025 / 1 year ago'],
+    ['2019-12-25', 'December 25, 2019 / 7 years ago today'], ['2019-06-14', 'June 14, 2019 / 7 years ago'],
+    ['1900-01-01', 'January 1, 1900 / 126 years ago'],
+    ['2026-12', 'December 2026 / This month'], ['2026-11', 'November 2026 / Last month'], ['2026-07', 'July 2026 / 5 months ago'],
+    ['2026-01', 'January 2026 / 11 months ago'], ['2025-12', 'December 2025 / 1 year ago'], ['2019-06', 'June 2019 / 7 years ago'],
+    ['2026', '2026 / This year'], ['2025', '2025 / Last year'], ['1994', '1994 / 32 years ago'],
+    ['2026-12-26', null], ['2027-01', null], ['2027', null], ['1899', null], ['2026-02-29', null], ['2026-00', null], ['2026-1-1', null],
+    ['2019-06-14T15:42', null], ['', null], [undefined, null], [2019, null], [{}, null]
+  ]) assert.equal(at(text), lines, String(text))
+  // Midnight is Guam's: 14:00 UTC.
+  assert.equal(at('2026-12-25', Date.UTC(2026, 11, 25, 13, 59)), 'December 25, 2026 / Today')
+  assert.equal(at('2026-12-25', Date.UTC(2026, 11, 25, 14)), 'December 25, 2026 / Yesterday')
+  assert.equal(at('2026-01', Date.UTC(2026, 1, 2)), 'January 2026 / Last month')
+  assert.equal(at('2025-12', Date.UTC(2026, 0, 2)), 'December 2025 / Last month')
+  assert.equal(at('2024-02-29', Date.UTC(2028, 1, 29, 2)), 'February 29, 2024 / 4 years ago today')
+  assert.equal(at('2019-06-14', NaN), null)
 })
