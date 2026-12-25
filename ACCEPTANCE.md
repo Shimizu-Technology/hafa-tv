@@ -1,6 +1,6 @@
 # Household trial worksheet
 
-This worksheet scores a supervised trial. It cannot grant approval, waive a missing service or authorize a TV session. The signed Hafa TV app opens the six native favorites only as recorded from this TV. Use a reviewed build and an approved window before collecting physical results.
+This worksheet scores a supervised trial. It cannot grant approval, waive a missing service or authorize a TV session. The signed Hafa TV app opens the eight native favorites only as recorded from this TV. Use a reviewed build and an approved window before collecting physical results.
 
 ## Record results privately
 
@@ -33,7 +33,7 @@ Use the least technical viewer with the physical remote, without coaching. Cance
 1. Confirm the fixed Jellyfin sign-in screen or library on the Mac before the ten-second cutoff. Verify Quick Connect availability, reach it within six directions, cancel and check focus returns. Approve privately on a signed-in device only during an authorized sign-in trial.
 2. Play a familiar H.264/AAC title with sound for two minutes. Pause, seek and resume. Check subtitles and a second title. Record Back behavior in menus, playback and the launcher. Sign out with the remote. Reopen and verify fresh authorization is required.
 3. Complete three consecutive Jellyfin openings with timely confirmation, Home and manual Relaunch. A recovery acknowledgment breaks the sequence.
-4. For YouTube, Disney+, Netflix, Hulu, Spotify and Peacock, first open each from stock Home and press Record on the Mac. Then press Stop and disconnect and check the TV again so the recorded apps take effect. Start from a different known destination. Require a visible opening and matching changed readback before ten seconds. Any intervening change invalidates the run.
+4. For YouTube, Disney+, Netflix, Hulu, Spotify, Peacock, Paramount+ and Starz, first open each from stock Home and press Record on the Mac. Then press Stop and disconnect and check the TV again so the recorded apps take effect. Start from a different known destination. Require a visible opening and matching changed readback before ten seconds. Any intervening change invalidates the run.
 5. Check a disabled tile explains why and keeps focus. Move to an enabled tile, Stop on the Mac, then press OK. Nothing should launch or queue. Require disconnect guidance within ten seconds. Start fresh with Jellyfin focused and open only the next selection.
 6. For `missedPressesHandled`, verify that a missed input never triggers a delayed or duplicate action. A miss during the timed Hafa TV run still fails timing. Check rapid movement and double OK produce one launch. Verify Home works after expiry and host loss. Use synthetic fixtures for interruption during dispatch. A saved warning must survive restart, Stop and Forget.
 
