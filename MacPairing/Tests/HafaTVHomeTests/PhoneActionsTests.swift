@@ -23,6 +23,7 @@ private let phoneHome = try! VizioAppIdentifier(appID: "synthetic-home", namespa
 private let phoneYouTube = try! VizioAppIdentifier(appID: "synthetic-yt", namespace: 2)
 private let phoneNetflix = try! VizioAppIdentifier(appID: "synthetic-nf", namespace: 3)
 private let phoneSpotify = try! VizioAppIdentifier(appID: "synthetic-sp", namespace: 5)
+private let phoneParamount = try! VizioAppIdentifier(appID: "synthetic-pp", namespace: 6)
 
 private let phoneRegistry = try! VerifiedNativeAppRegistry(
     target: phoneTarget,
@@ -31,11 +32,12 @@ private let phoneRegistry = try! VerifiedNativeAppRegistry(
     mappings: [
         .youtube: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneYouTube, readback: [phoneYouTube]),
         .netflix: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneNetflix, readback: [phoneNetflix]),
-        .spotify: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneSpotify, readback: [phoneSpotify])
+        .spotify: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneSpotify, readback: [phoneSpotify]),
+        .paramountPlus: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneParamount, readback: [phoneParamount])
     ],
     recordedHome: phoneHome
 )
-// Notice Hulu, Disney+, and Peacock are intentionally NOT recorded in phoneRegistry.
+// Notice Hulu, Disney+, Peacock and Starz are intentionally NOT recorded in phoneRegistry.
 private let phoneContext = FavoriteAppsContext(registry: phoneRegistry, status: .recorded)
 private let phoneLocation = Location(address: "192.0.2.60", port: 7345)
 
@@ -593,6 +595,7 @@ private actor FakePhoneTV: LaunchTransport {
             case .youtube: id = phoneYouTube
             case .netflix: id = phoneNetflix
             case .spotify: id = phoneSpotify
+            case .paramountPlus: id = phoneParamount
             default: id = phoneYouTube
             }
             return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"\#(id.appID)","NAME_SPACE":\#(id.namespace),"MESSAGE":""}}}"#.utf8)
@@ -1091,7 +1094,7 @@ struct PhoneActionsTests {
         // Verify remaining ON values via daemon poll.
         let checks: [(FakeScreen, WireOn, String?)] = [
             (.native(.netflix), .app, "Netflix"),
-            (.native(.spotify), .unknown, nil), // Spotify is not one of the 5 phone apps
+            (.native(.spotify), .unknown, nil), // Recorded, but not in phoneActions: an older control page doesn't know it.
             (.jellyfin, .web, nil),
             (.web, .web, nil),
             (.home, .vizioHome, nil),
@@ -1135,6 +1138,66 @@ struct PhoneActionsTests {
         #expect(lateGo.outcome == .opened)
         #expect(await h.tv.sendCount == 1)
 
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func laterAppsAreNamedAndOpenedOnceListed() async throws {
+        let clock = PhoneTestClock()
+        let h = await Harness.start(
+            screen: .launcher,
+            phoneActions: [.return, .spotify, .paramountPlus, .starz],
+            clock: clock
+        )
+        await h.waitConnectedAndPolled()
+        // Starz is listed but was never recorded, so no phone offers it.
+        #expect(await h.state().actions == ["return", "Spotify", "Paramount+"])
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .starz)) == .refused(.notListed))
+        h.host()?.emitState("active")
+        #expect(await stepClock(clock, step: .milliseconds(50)) { (await h.state()).live == true })
+
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.paramountPlus)))
+        guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .paramountPlus)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+            (await h.state()).last?.outcome == .opened
+        })
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+            (await h.state()).reading.app == "Paramount+"
+        })
+        #expect(await h.state().last?.what == "Paramount+")
+        #expect(await h.tv.sendCount == 1)
+        await h.stop()
+    }
+
+    /// Music plays for hours and nobody presses a key. The TV shows an app all that time, recorded or
+    /// not, so nothing is ever sent to it. Only the TV's own Home brings Hafa TV back.
+    @MainActor
+    @Test(arguments: [FakeScreen.native(.spotify), .native(.paramountPlus), .unknownApp("synthetic-starz")])
+    fileprivate func anOpenAppIsLeftAloneForHours(_ app: FakeScreen) async throws {
+        let clock = PhoneTestClock()
+        let h = await Harness.start(screen: .launcher, phoneActions: [.return, .spotify, .paramountPlus], clock: clock)
+        await h.waitConnectedAndPolled()
+        h.host()?.emitState("active")
+        #expect(await stepClock(clock, step: .milliseconds(50)) { (await h.state()).live == true })
+
+        // Hafa TV was on the screen, then somebody opened the app and its page is gone.
+        await h.tv.setScreen(app)
+        h.host()?.emitState("pageEnded")
+        for _ in 0..<8 {
+            for _ in 0..<30 { await clock.advance(by: .seconds(2)) }
+            clock.shiftNow(by: .seconds(3600))
+            clock.shiftWall(by: 3600)
+        }
+        for _ in 0..<30 { await clock.advance(by: .seconds(1)) }
+        #expect(await h.state().live == false)
+        #expect(await h.tv.sendCount == 0)
+
+        await h.tv.setDispatchMode(.accept(switchTo: .launcher))
+        await h.tv.setScreen(.home)
+        #expect(await stepClock(clock, step: .milliseconds(250), maxSteps: 80) { await h.tv.sendCount == 1 })
         await h.stop()
     }
 

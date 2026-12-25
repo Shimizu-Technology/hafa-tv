@@ -295,7 +295,7 @@ test('Back stays on the unattended launcher and sends nothing', async t => {
   assert.equal(page.label, 'Jellyfin')
   assert.equal(page.status, 'OK to open')
   page.press('ArrowLeft')
-  assert.equal(page.label, 'Peacock')
+  assert.equal(page.label, 'Starz')
   assert.match(page.status, /Unavailable/)
   page.press('ArrowRight')
   assert.equal(page.label, 'Jellyfin')

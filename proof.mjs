@@ -26,7 +26,7 @@ export function handler(host, tv, trial, report) {
   return serveProof(host, tv, trial, report, files)
 }
 
-// Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
+// Same restricted surface with the tile simulator. The operator stays outside HTTP.
 export function gridHandler(host, tv, page, report, {
   jellyfinLocal, combinedTrial = false, nativeTrial = false,
   comesBack = false, photos, published, nowStatus, icons, clock, wallClock,

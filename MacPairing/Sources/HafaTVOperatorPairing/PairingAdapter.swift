@@ -165,7 +165,7 @@ public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter, Favo
             return FavoriteAppsSummary(active: [], saved: [], available: false, status: "unavailable")
         }
         let order = NativeApp.allCases
-        let status = switch native.status {
+        let status = switch native.status == .empty ? native.moreStatus : native.status {
         case .empty: "empty"
         case .recorded: "recorded"
         case .otherTV: "otherTV"

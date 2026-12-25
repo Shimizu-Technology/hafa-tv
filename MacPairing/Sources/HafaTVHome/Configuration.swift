@@ -449,6 +449,10 @@ extension Configuration {
         _ = try state.data("Apps.json")
         guard let context = apps.context(for: candidate), context.status == .empty || context.status == .recorded
         else { throw HomeError.apps }
+        // The home screen and the first apps never wait for the later ones.
+        if context.moreStatus != .empty, context.moreStatus != .recorded {
+            log("Can't use MoreApps.json. Paramount+ and Starz stay off until they are recorded again.")
+        }
         let base = context.registry
         var home: VizioAppIdentifier?
         if daemon {
@@ -467,7 +471,7 @@ extension Configuration {
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
-            return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
+            return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status, moreStatus: context.moreStatus),
                               home: home, coordinator: coordinator, reader: reader,
                               tileReader: tileReader, phoneReader: phoneReader, gameReader: gameReader, local: local)
         } catch {

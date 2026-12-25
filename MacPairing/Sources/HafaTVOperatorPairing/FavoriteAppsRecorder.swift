@@ -1,12 +1,13 @@
+import HafaTVPairing
 import SwiftUI
 
-/// Records the six other favorites from the TV's own answer. The operator opens each app from
+/// Records the other favorites from the TV's own answer. The operator opens each app from
 /// Vizio Home with the remote, then presses Record here. This Mac reads which app is open and
 /// saves it privately. Nothing is sent to the TV but that read, and no identifier is shown.
 struct FavoriteAppsRecorder: View {
     @ObservedObject var model: PairingModel
     @State private var choice = "YouTube"
-    nonisolated static let apps = ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"]
+    nonisolated static let apps = NativeApp.allCases.map(\.rawValue)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

@@ -19,6 +19,7 @@ import {
 } from './published-manifest.mjs'
 import { createNowStatusWriter, createPhotoOrder, createPublishedReader, PHOTO_ORDER_FILENAME } from './published.mjs'
 import { createPublishedFixture, syntheticJpeg, syntheticPhotoId } from './published.fixture.mjs'
+import { ORDER } from './destination.mjs'
 import { gridHandler, PHOTO_GRACE, SHOW_FRESH_MS as HOST_SHOW_FRESH_MS, SHOW_MS as HOST_SHOW_MS } from './proof.mjs'
 
 const MANIFEST_READ_TIMEOUT = 2000
@@ -640,7 +641,7 @@ function hostHarness(t, {
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   let now = 0, wall = 1700000000000, live = true, session = 'sess-1'
   const replies = {}
-  const tiles = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock'].map(name => ({ name, enabled: true, reason: '' }))
+  const tiles = ORDER.map(name => ({ name, enabled: true, reason: '' }))
   const trial = {
     live: () => live ? session : null,
     begin: () => live ? { id: 'syn', challenge: 'c', tiles } : null,
@@ -1207,7 +1208,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
 // --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
 
 function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice = null, published = true, comesBack = false, games = false, random = () => 0 } = {}) {
-  const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
+  const names = ORDER
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   const origin = 'https://tv.example.test:8754'
   const id = 'syn-session'
@@ -2475,7 +2476,7 @@ test('page message lifecycle: expiry, host down, late reply, fade continuity, hi
     'proof-trial': { getAttribute: n => n === 'data-published-photos' ? 'true' : null }
   }
   const on = (n, fn, cap) => { const l = handlers[n] ||= []; cap ? l.unshift(fn) : l.push(fn) }
-  const btns = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock'].map(name => ({
+  const btns = ORDER.map(name => ({
     textContent: name, setAttribute() {}, addEventListener() {},
     focus() { doc.activeElement = this; this.onfocus?.() }
   }))
@@ -3205,7 +3206,7 @@ test('the first key only wakes: no move, no choice, also while it is held down',
 test('a key from the phone wakes the tiles like one from the remote, and the next one works at once', async () => {
   // The TV gives its page a press from the phone as a key that is already up again.
   const tap = (b, key, keyCode) => { b.emit('keydown', { key, keyCode }); b.emit('keyup', { key, keyCode }) }
-  const arrows = [['ArrowRight', 39, 1], ['ArrowLeft', 37, 6], ['ArrowUp', 38, 0], ['ArrowDown', 40, 0]]
+  const arrows = [['ArrowRight', 39, 1], ['ArrowLeft', 37, 8], ['ArrowUp', 38, 0], ['ArrowDown', 40, 0]]
   for (const [key, code, to] of arrows) {
     const b = await withPhoto({}, 10000)
     assert.equal(resting(b), true)
@@ -3291,7 +3292,7 @@ test('a waking key held down stays one key, also on a remote that never marks re
   b.emit('keydown', right)
   assert.equal(b.document.activeElement, b.buttons[0], 'the keyup of another key changes nothing')
   b.emit('keydown', { key: 'ArrowLeft', keyCode: 37 })
-  assert.equal(b.document.activeElement, b.buttons[6], 'another key works at once')
+  assert.equal(b.document.activeElement, b.buttons[8], 'another key works at once')
   b.emit('keydown', right)
   assert.equal(b.document.activeElement, b.buttons[0])
 

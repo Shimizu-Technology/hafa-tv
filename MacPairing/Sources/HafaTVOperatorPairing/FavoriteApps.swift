@@ -50,9 +50,13 @@ public struct FavoriteAppsSummary: Equatable, Sendable {
 package struct FavoriteAppsContext: Sendable, PrivateValue {
     package let registry: VerifiedNativeAppRegistry
     package let status: FavoriteAppsStatus
-    package init(registry: VerifiedNativeAppRegistry, status: FavoriteAppsStatus) {
+    /// The same for the file with the later apps. Trouble with it turns only those apps off.
+    package let moreStatus: FavoriteAppsStatus
+    package init(registry: VerifiedNativeAppRegistry, status: FavoriteAppsStatus,
+                 moreStatus: FavoriteAppsStatus = .empty) {
         self.registry = registry
         self.status = status
+        self.moreStatus = moreStatus
     }
     package var recorded: Set<NativeApp> { Set(NativeApp.allCases.filter { registry.mapping(for: $0) != nil }) }
 }
@@ -64,10 +68,19 @@ package struct FavoriteAppsContext: Sendable, PrivateValue {
 /// An app may also carry `"message"`, the fixed address the TV reported for it. Nothing here is
 /// typed by a person, read from a page or received from the child. Launch and readback use the
 /// recorded identifier. An app whose slot collides with the launcher runtime or another app stays off.
+///
+/// A program from before Paramount+ and Starz refuses a whole `Apps.json` that names an app it
+/// doesn't know, and then doesn't start its service. So `Apps.json` holds only the apps that program
+/// knows. The later ones are in `MoreApps.json` beside it, in the same shape, which it never opens.
 package struct FavoriteAppsSource: Sendable {
     package static let fileLimit = 16 * 1024
+    /// The apps in `MoreApps.json`. An app added after these goes here too, only once no program
+    /// that doesn't know it can come back. Otherwise it needs a file of its own.
+    package static let moreApps: Set<NativeApp> = [.paramountPlus, .starz]
+    static let firstApps = Set(NativeApp.allCases).subtracting(moreApps)
     package let launcher: FixedLauncher
     package let file: URL
+    package var moreFile: URL { file.deletingLastPathComponent().appendingPathComponent("MoreApps.json") }
 
     package init(launcher: FixedLauncher, file: URL) {
         self.launcher = launcher
@@ -87,29 +100,35 @@ package struct FavoriteAppsSource: Sendable {
     /// Nil only when the TV reported no usable firmware. Without it no app can be read or opened.
     package func context(for candidate: PairingCandidate) -> FavoriteAppsContext? {
         guard let firmware = candidate.firmware else { return nil }
-        switch load() {
-        case .missing: return Self.context(target: candidate.target, firmware: firmware, data: nil)
-        case .data(let data): return Self.context(target: candidate.target, firmware: firmware, data: data)
-        case .failed: return Self.context(target: candidate.target, firmware: firmware, data: Data("unreadable".utf8))
-        }
+        return context(target: candidate.target, firmware: firmware)
     }
 
-    package static func context(target: Target, firmware: String, data: Data?) -> FavoriteAppsContext? {
-        guard let runtime = try? runtime() else { return nil }
-        let status: FavoriteAppsStatus
-        var apps: [NativeApp: VizioAppIdentifier] = [:]
-        if let data {
-            switch parse(data) {
-            case nil: status = .invalid
-            case let file? where file.tv != target.appsBinding: status = .otherTV
-            case let file? where file.firmware != firmware: status = .otherFirmware
-            case let file?:
-                apps = file.apps
-                status = apps.isEmpty ? .empty : .recorded
+    package func context(target: Target, firmware: String) -> FavoriteAppsContext? {
+        func data(_ loaded: Loaded) -> Data? {
+            switch loaded {
+            case .missing: nil
+            case .data(let data): data
+            case .failed: Data("unreadable".utf8)
             }
-        } else {
-            status = .empty
         }
+        return Self.context(target: target, firmware: firmware, data: data(load(file)), more: data(load(moreFile)))
+    }
+
+    private static func contents(of data: Data?, holding known: Set<NativeApp>, target: Target,
+                                 firmware: String) -> (FavoriteAppsStatus, [NativeApp: VizioAppIdentifier]) {
+        guard let data else { return (.empty, [:]) }
+        guard let file = parse(data, holding: known) else { return (.invalid, [:]) }
+        guard file.tv == target.appsBinding else { return (.otherTV, [:]) }
+        guard file.firmware == firmware else { return (.otherFirmware, [:]) }
+        return (file.apps.isEmpty ? .empty : .recorded, file.apps)
+    }
+
+    package static func context(target: Target, firmware: String, data: Data?,
+                                more: Data? = nil) -> FavoriteAppsContext? {
+        guard let runtime = try? runtime() else { return nil }
+        let (status, first) = contents(of: data, holding: firstApps, target: target, firmware: firmware)
+        let (moreStatus, later) = contents(of: more, holding: moreApps, target: target, firmware: firmware)
+        var apps = first.merging(later) { mine, _ in mine }
         // Apps that share a slot are ambiguous: every claimant stays off. Then add the rest one
         // at a time, so an entry the registry refuses (for example the runtime's slot) turns only itself off.
         var claims: [VizioAppIdentifier.Slot: Int] = [:]
@@ -130,14 +149,19 @@ package struct FavoriteAppsSource: Sendable {
             }
         }
         guard let registry else { return nil }
-        return FavoriteAppsContext(registry: registry, status: status)
+        return FavoriteAppsContext(registry: registry, status: status, moreStatus: moreStatus)
     }
 
     /// The apps already saved for this TV and firmware.
     package func recorded(target: Target, firmware: String) -> [NativeApp: VizioAppIdentifier] {
-        guard case .data(let data) = load(), let file = Self.parse(data), file.tv == target.appsBinding,
-              file.firmware == firmware else { return [:] }
-        return file.apps
+        saved(in: file, holding: Self.firstApps, target: target, firmware: firmware)
+            .merging(saved(in: moreFile, holding: Self.moreApps, target: target, firmware: firmware)) { mine, _ in mine }
+    }
+
+    private func saved(in file: URL, holding known: Set<NativeApp>, target: Target,
+                       firmware: String) -> [NativeApp: VizioAppIdentifier] {
+        guard case .data(let data) = load(file) else { return [:] }
+        return Self.contents(of: data, holding: known, target: target, firmware: firmware).1
     }
 
     /// What one raw current-app read means for `app`, saving it when it is a usable app. The
@@ -166,16 +190,12 @@ package struct FavoriteAppsSource: Sendable {
     /// Records one app for this TV and firmware, keeping its other recorded apps. A file for a
     /// different TV or firmware is replaced. Owner-only, written atomically.
     package func save(_ app: NativeApp, as identifier: VizioAppIdentifier, target: Target, firmware: String) throws {
-        var apps: [NativeApp: VizioAppIdentifier] = [:]
-        switch load() {
-        case .missing: break
+        let later = Self.moreApps.contains(app)
+        let known = later ? Self.moreApps : Self.firstApps
+        let file = later ? moreFile : self.file
         // A file that cannot be read now is never overwritten. Its recorded apps may still be fine.
-        case .failed: throw PairingFailure.storageUnavailable
-        case .data(let data):
-            if let file = Self.parse(data), file.tv == target.appsBinding, file.firmware == firmware {
-                apps = file.apps
-            }
-        }
+        if case .failed = load(file) { throw PairingFailure.storageUnavailable }
+        var apps = saved(in: file, holding: known, target: target, firmware: firmware)
         apps[app] = identifier
         let data = try Self.encode(tv: target.appsBinding, firmware: firmware, apps: apps)
         let directory = file.deletingLastPathComponent()
@@ -209,7 +229,7 @@ package struct FavoriteAppsSource: Sendable {
     /// Trusted only when this account owns the folder and the file, nobody else can write the
     /// folder, and nobody else can read or write the file. Read through one no-follow descriptor,
     /// so the checked file is the file read.
-    func load() -> Loaded {
+    func load(_ file: URL) -> Loaded {
         let directory = file.deletingLastPathComponent().path
         var folder = stat()
         if lstat(directory, &folder) != 0 { return errno == ENOENT ? .missing : .failed }
@@ -256,8 +276,8 @@ package struct FavoriteAppsSource: Sendable {
         let apps: [NativeApp: VizioAppIdentifier]
     }
 
-    /// Strict: exact keys, plain ASCII with no escapes, valid identifiers and addresses, known apps only.
-    static func parse(_ data: Data) -> File? {
+    /// Strict: exact keys, plain ASCII with no escapes, valid identifiers and addresses, only the apps that belong in this file.
+    static func parse(_ data: Data, holding known: Set<NativeApp> = firstApps) -> File? {
         guard !data.isEmpty, data.count <= fileLimit,
               data.allSatisfy({ ((0x20...0x7e).contains($0) && $0 != 0x5c) || $0 == 0x0a }),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -269,7 +289,7 @@ package struct FavoriteAppsSource: Sendable {
               let entries = root["apps"] as? [String: Any] else { return nil }
         var apps: [NativeApp: VizioAppIdentifier] = [:]
         for (name, value) in entries {
-            guard let app = NativeApp(rawValue: name), let fields = value as? [String: Any],
+            guard let app = NativeApp(rawValue: name), known.contains(app), let fields = value as? [String: Any],
                   Set(fields.keys).isSubset(of: ["appId", "namespace", "message"]),
                   let appID = fields["appId"] as? String,
                   let namespace = fields["namespace"] as? NSNumber, CFGetTypeID(namespace) == CFNumberGetTypeID(),

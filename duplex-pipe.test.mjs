@@ -32,7 +32,9 @@ const readbacks = {
   Netflix: [{ appId: 'synthetic-netflix-read', namespace: 3 }],
   Hulu: [{ appId: 'synthetic-hulu-read', namespace: 4 }],
   Spotify: [{ appId: 'synthetic-spotify-read', namespace: 5 }],
-  Peacock: [{ appId: 'synthetic-peacock-read', namespace: 6 }]
+  Peacock: [{ appId: 'synthetic-peacock-read', namespace: 6 }],
+  'Paramount+': [{ appId: 'synthetic-paramount-read', namespace: 7 }],
+  Starz: [{ appId: 'synthetic-starz-read', namespace: 8 }]
 }
 
 function readyJson(overrides = {}) {

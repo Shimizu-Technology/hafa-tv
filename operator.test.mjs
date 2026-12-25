@@ -12,7 +12,7 @@ import { rehearsal } from './rehearsal.mjs'
 import { ORDER } from './destination.mjs'
 
 const origin = 'https://trial.invalid:8754'
-const shape = /^\{"revision":\d+,"state":"(idle|waiting|active|warning|acknowledged|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$|^\{"revision":\d+,"state":"selected","tile":"(Jellyfin|YouTube|Disney\+|Netflix|Hulu|Spotify|Peacock)"\}$/
+const shape = /^\{"revision":\d+,"state":"(idle|waiting|active|warning|acknowledged|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$|^\{"revision":\d+,"state":"selected","tile":"(Jellyfin|YouTube|Disney\+|Netflix|Hulu|Spotify|Peacock|Paramount\+|Starz)"\}$/
 
 // No sockets. Pipes stand in for the Mac app, a memory store for the journal.
 async function setup({ record = null, save } = {}) {
