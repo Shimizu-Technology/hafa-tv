@@ -5,18 +5,17 @@
 // ready -> play (live run) -> count (run results & points) -> next play or over.
 
 import { littleOnes, whoPlays } from '../../rounds.mjs'
+import {
+  RIVAL_NAMES, byStrength, computerPlayers, endAgainst, firstStrength, nextStrength, seeLate,
+} from '../../rivals.mjs'
 
-const READY_MS = 6_500
-const COUNT_MS = 3_800
+const READY_MS = 6_000
+const COUNT_MS = 3_200
 const RUNS = { three: 3, five: 5, seven: 7 }
 const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7]
-const PLACE_POINTS = [10, 7, 5, 4, 3, 2, 1, 1]
+const PLACE_POINTS = [12, 9, 7, 5, 4, 3, 2, 1]
 
-// Local copy of games/rivals.mjs until it lands on games-next.
-export function computerPlayers({ people, rivals, free, alone = 3, room = 4 }) {
-  const wanted = people <= 1 ? alone : rivals === 'friends' ? Math.max(0, room - people) : 0
-  return Math.min(Math.max(0, free), Math.max(0, wanted))
-}
+export { computerPlayers }
 
 export const actions = {}
 
@@ -29,7 +28,7 @@ export const start = ({ seats, options, now }) => {
       runs: RUNS[options.runs] ?? 5,
       rivals: options.rivals ?? 'alone',
       speed: options.speed ?? 'normal',
-      strength: hasLittle ? 0.15 : 0.35,
+      strength: firstStrength(hasLittle),
       runners: [],
       results: [],
       totals: {},
@@ -49,16 +48,15 @@ function withPlayers(state, seats) {
   const runners = seats.map((seat, i) => {
     const slot = Number.isInteger(seat.colorSlot) ? seat.colorSlot : SLOTS.find(s => !used.has(s)) ?? (i % 8)
     used.add(slot)
-    return { id: seat.id, slot, little: little.includes(seat.id), bot: false }
+    return { id: seat.id, slot, little: little.includes(seat.id), bot: false, name: null }
   })
   const free = SLOTS.filter(slot => !used.has(slot))
   const active = whoPlays(seats).length
   const bots = computerPlayers({ people: active, rivals: state.rivals, free: free.length })
   for (let i = 0; i < bots; i++) {
-    runners.push({ id: null, slot: free[i], little: false, bot: true })
+    runners.push({ id: null, slot: free[i], little: false, bot: true, name: RIVAL_NAMES[i % RIVAL_NAMES.length] })
   }
-  const maxStrength = little.length > 0 ? 0.5 : 1
-  return { ...state, runners, strength: Math.min(maxStrength, state.strength) }
+  return { ...state, runners, strength: nextStrength(state.strength, null, little.length > 0) }
 }
 
 const isLast = state => state.round === state.runs
@@ -143,7 +141,6 @@ function count(state, outcome, seats, now) {
   const activeHumans = state.runners.map((r, i) => ({ r, res: results[i] })).filter(({ r, res }) => r.id !== null && !res.gone)
   const activeBots = state.runners.map((r, i) => ({ r, res: results[i] })).filter(({ r, res }) => r.id === null && !res.gone)
   const hasLittle = littleOnes(seats).length > 0 || state.runners.some(r => r.little)
-  const maxStrength = hasLittle ? 0.5 : 1
 
   let strength = state.strength
   let soloWins = state.soloWins
@@ -158,10 +155,11 @@ function count(state, outcome, seats, now) {
     }, null)
     const bestHuman = bestOf(activeHumans)
     const bestBot = bestOf(activeBots)
-    const humanWon = bestHuman.res.place < bestBot.res.place ||
-      (bestHuman.res.place === bestBot.res.place && bestHuman.res.shells >= bestBot.res.shells)
-    strength = Math.round(Math.max(0, Math.min(maxStrength, strength + (humanWon ? 0.12 : -0.12))) * 100) / 100
-    if (activeHumans.length === 1) {
+    const tied = bestHuman.res.place === bestBot.res.place && bestHuman.res.shells === bestBot.res.shells
+    const humanWon = tied ? null : (bestHuman.res.place < bestBot.res.place ||
+      (bestHuman.res.place === bestBot.res.place && bestHuman.res.shells > bestBot.res.shells))
+    strength = nextStrength(strength, humanWon, hasLittle)
+    if (activeHumans.length === 1 && humanWon !== null) {
       if (humanWon) soloWins += 1
       else botWins += 1
     }
@@ -225,7 +223,13 @@ export function skip(state, { seats }) {
   return next(state, seats)
 }
 
-export const finished = (state, { seats, early }) => (early || state.step === 'over' ? { moment: momentOf(state, seats) } : null)
+export function finished(state, { seats, early }) {
+  if (!early && state.step !== 'over') return null
+  if (state.soloOnly && seats.length === 1 && state.playedRuns > 0) {
+    return endAgainst(seats[0].id, state.soloWins, state.botWins)
+  }
+  return { moment: momentOf(state, seats) }
+}
 
 function pill(state) {
   if (state.step === 'ready' || state.runs === 1) return ''
@@ -234,7 +238,7 @@ function pill(state) {
 
 export const tv = state => ({
   step: state.step,
-  runners: state.runners.map(({ id, slot, bot }) => ({ id, slot, bot })),
+  runners: state.runners.map(({ id, slot, bot, name }) => ({ id, slot, bot, name: name ?? null })),
   round: state.round,
   runs: state.runs,
   double: isDouble(state),
@@ -298,8 +302,8 @@ export const TUMBLE_ANIM_STEPS = 18
 
 // Speeds (px / step): gentle ramp after the easy first 5 seconds.
 const SPEEDS = {
-  gentle: { start: 4.5, end: 7.2, waveRatio: 0.24 },
-  normal: { start: 5.6, end: 9.4, waveRatio: 0.28 },
+  gentle: { start: 4.5, end: 7.4, waveRatio: 0.24 },
+  normal: { start: 5.6, end: 10.4, waveRatio: 0.28 },
 }
 const WARMUP_STEPS = 5 * STEPS
 
@@ -316,11 +320,11 @@ const JELLY_R = 30
 const SHELL_R = 34
 const LITTLE_SHELL_R = 42
 
-// Runner screen X slots: everyone spread nicely on the left third so obstacles appear >2 s ahead.
-const RUN_X_MIN = 180
-const RUN_X_MAX = 320
+// Runner screen X slots: everyone spread cleanly on the left so names never collide and obstacles appear >2 s ahead.
+const RUN_X_MIN = 150
+const RUN_X_MAX = 360
 const TUMBLE_BACK = 26
-const TURTLE_X_BASE = 92
+const TURTLE_X_BASE = 84
 
 // Wave position is a deterministic function of world.dist so server & TV match without per-wave frame bytes.
 export function waveX(hazard, dist, waveRatio) {
@@ -359,14 +363,14 @@ export function buildCourse(speedKey, random) {
   }
 
   // First 5 seconds: easy warm-up!
-  // 1) Low welcoming line of 3 shells at ~2.0 s.
+  // 1) Welcoming pair of low shells at ~2.0 s.
   const introX = Math.round(320 + startSpeed * 60)
-  shells.push({ x: introX, y: GROUND_Y - 28 }, { x: introX + 48, y: GROUND_Y - 28 }, { x: introX + 96, y: GROUND_Y - 28 })
+  shells.push({ x: introX, y: GROUND_Y - 28 }, { x: introX + 52, y: GROUND_Y - 28 })
 
-  // 2) One friendly sleeping crab at ~3.5 s with an inviting shell arc over it.
+  // 2) One friendly sleeping crab at ~3.5 s with an inviting shell above it.
   const firstCrabX = Math.round(introX + startSpeed * 58)
   hazards.push({ kind: HAZARDS.crab, x: firstCrabX })
-  addShellArc(firstCrabX, GROUND_Y - 102, 3, 44)
+  addShellArc(firstCrabX, GROUND_Y - 102, 1, 44)
 
   // Cursor advances through rhythmic set-pieces until 460 px before finishX.
   let cursor = firstCrabX + Math.round(startSpeed * 64)
@@ -377,7 +381,7 @@ export function buildCourse(speedKey, random) {
     const progress = Math.min(1, cursor / totalDist)
     const curSpeed = speedSpec.start + (speedSpec.end - speedSpec.start) * progress
     // Safe runway after a high hold-jump (~40 steps) so you ALWAYS land cleanly before the next obstacle!
-    const restGap = Math.round(curSpeed * (44 - progress * 6 + random() * 10))
+    const restGap = Math.round(curSpeed * (45 - progress * 5 + random() * 9))
 
     // Pick a varied set-piece without repeating the exact same one twice in a row.
     const pool = pieces === 0
@@ -392,11 +396,11 @@ export function buildCourse(speedKey, random) {
 
     if (pick === 'crab') {
       hazards.push({ kind: HAZARDS.crab, x: cursor })
-      if (random() < 0.72) addShellArc(cursor, GROUND_Y - 104, 3, 42)
+      if (random() < 0.55) addShellArc(cursor, GROUND_Y - 104, 1, 42)
       cursor += restGap
     } else if (pick === 'wood') {
       hazards.push({ kind: HAZARDS.wood, x: cursor })
-      if (random() < 0.65) addShellArc(cursor, GROUND_Y - 126, 3, 44)
+      if (random() < 0.5) addShellArc(cursor, GROUND_Y - 126, 1, 44)
       cursor += restGap + Math.round(curSpeed * 6)
     } else if (pick === 'gap') {
       // Gap width scales gently with speed, always comfortably inside a hold-jump span!
@@ -404,7 +408,7 @@ export function buildCourse(speedKey, random) {
       const minW = Math.round(Math.min(88, curSpeed * 11))
       const w = Math.round(minW + random() * (maxW - minW))
       gaps.push({ x: cursor, w })
-      if (random() < 0.8) addShellArc(cursor + Math.round(w / 2), GROUND_Y - 112, 3, 44)
+      if (random() < 0.6) addShellArc(cursor + Math.round(w / 2), GROUND_Y - 112, 2, 46)
       cursor += w + restGap + Math.round(curSpeed * 5)
     } else if (pick === 'wave') {
       // Wave rolls left once it enters screen (from x - 980). Meet point lands cleanly at `cursor + 40`.
@@ -412,7 +416,7 @@ export function buildCourse(speedKey, random) {
       const waveSpawnX = cursor + rollOffset + 40
       if (waveSpawnX < finishX - 420) {
         hazards.push({ kind: HAZARDS.wave, x: waveSpawnX })
-        if (random() < 0.7) addShellArc(cursor + 40, GROUND_Y - 118, 3, 44)
+        if (random() < 0.55) addShellArc(cursor + 40, GROUND_Y - 118, 1, 44)
         cursor += restGap + Math.round(curSpeed * 8)
       } else {
         cursor += restGap
@@ -420,24 +424,24 @@ export function buildCourse(speedKey, random) {
     } else if (pick === 'jelly') {
       const jellyY = GROUND_Y - 58
       jellies.push({ x: cursor, y: jellyY })
-      // High celebratory sky arc of 3–4 shells reached via the jellyfish bounce!
+      // High celebratory sky arc of 3 bonus shells reached via the jellyfish bounce!
       const arcStart = cursor + Math.round(curSpeed * 15)
-      addShellArc(arcStart + Math.round(curSpeed * 10), 210, 4, Math.round(curSpeed * 5.2))
+      addShellArc(arcStart + Math.round(curSpeed * 10), 210, 3, Math.round(curSpeed * 5.6))
       // Optional safe low crab right under the high arc (only with plenty of landing room after!)
       if (progress > 0.25 && random() < 0.45) {
         hazards.push({ kind: HAZARDS.crab, x: cursor + Math.round(curSpeed * 20) })
       }
       cursor += Math.round(curSpeed * 52) + restGap
     } else {
-      // Cheerful shell wave on flat reef (gives little kids a fun breather & reward!).
+      // Cheerful shell pair on flat reef (gives little kids a fun breather & reward!).
       const high = random() < 0.5
-      addShellArc(cursor + 60, high ? GROUND_Y - 105 : GROUND_Y - 30, 4, 42)
+      addShellArc(cursor + 60, high ? GROUND_Y - 105 : GROUND_Y - 30, 2, 48)
       cursor += Math.round(curSpeed * 24) + Math.round(restGap * 0.7)
     }
   }
 
-  // Cap shells nicely to keep scene compact and scoring balanced (~28-36 shells).
-  const trimmedShells = shells.length > 36 ? shells.slice(0, 36) : shells
+  // Cap shells cleanly (~14-16 per run) so shells reward every player while place stays decisive.
+  const trimmedShells = shells.length > 16 ? shells.slice(0, 16) : shells
   return { speedKey, finishX, gaps, hazards, jellies, shells: trimmedShells }
 }
 
@@ -469,6 +473,7 @@ export function world(state, { random }) {
     strength,
     ending: null, // counts down from STOP_STEPS once run finish is triggered
     humanTurtleSteps: 0,
+    seen: [], // Quarter-second delayed screen pictures for computer players (via seeLate).
     runners: state.runners.map((r, i) => ({
       id: r.id,
       slot: r.slot,
@@ -498,8 +503,6 @@ export function world(state, { random }) {
       gone: false,
       everActive: r.bot,
       holding: false,
-      // Computer player 250 ms reaction pipeline (7-8 steps delay!).
-      botQueue: Array.from({ length: 7 }, () => ({ pressed: false, button: false })),
       botHoldLeft: 0,
       botCooldown: 0,
       botSkipId: -1,
@@ -775,99 +778,118 @@ function applyTumble(w, r, idx) {
   }
 }
 
-// Computer player brain: sees ONLY visible obstacles on screen, decides with human error scaled by `strength`,
-// and routes every action through a 7-step (~233-267 ms) reaction delay queue. Same physics as every person.
-export function thinkBot(w, r, random) {
-  const playing = w.step > WAIT_STEPS && w.ending === null
+// Plain copy of ONLY what is visible on the TV screen right now (fed through seeLate for computer players).
+export function screenPicture(w) {
+  const dist = w.dist
   const speed = speedAt(w.step, w.speedSpec)
-  const strength = w.strength
   const waveRatio = w.speedSpec.waveRatio
-  const wx = w.dist + r.x
+  const gaps = []
+  for (let g = 0; g < w.course.gaps.length; g++) {
+    const gap = w.course.gaps[g]
+    const sx = gap.x - dist
+    if (sx + gap.w >= -40 && sx <= 940) gaps.push({ id: 1000 + g, x: gap.x, w: gap.w })
+  }
+  const hazards = []
+  for (let h = 0; h < w.course.hazards.length; h++) {
+    const haz = w.course.hazards[h]
+    const hx = waveX(haz, dist, waveRatio)
+    const sx = hx - dist
+    if (sx >= -60 && sx <= 940) hazards.push({ id: h, kind: haz.kind, x: hx })
+  }
+  const shells = []
+  for (let s = 0; s < w.course.shells.length; s++) {
+    const sh = w.course.shells[s]
+    const sx = sh.x - dist
+    if (sx >= -30 && sx <= 940) shells.push({ id: s, x: sh.x, y: sh.y })
+  }
+  return {
+    playing: w.step > WAIT_STEPS && w.ending === null,
+    dist,
+    speed,
+    waveRatio,
+    gaps,
+    hazards,
+    shells,
+    runners: w.runners.map(r => ({ x: r.x, y: r.y, vy: r.vy, onGround: r.onGround, hearts: r.hearts, flutterLeft: r.flutterLeft })),
+  }
+}
 
+// Computer player brain: sees ONLY the quarter-second-delayed TV picture from seeLate(), never hidden state.
+// Returns a standard thumb { x, y, held, button, pressed, away } fed to the exact same stepRunner() as humans.
+export function thinkBot(picture, idx, mem, strength, random) {
   let wantPress = false
   let wantHold = false
+  const me = picture?.runners?.[idx]
 
-  if (playing) {
-    if (r.botCooldown > 0) r.botCooldown -= 1
-    if (r.botHoldLeft > 0) {
-      r.botHoldLeft -= 1
+  if (picture?.playing && me) {
+    if (mem.botCooldown > 0) mem.botCooldown -= 1
+    if (mem.botHoldLeft > 0) {
+      mem.botHoldLeft -= 1
       wantHold = true
     }
 
-    if (r.hearts === 0) {
-      // Turtle rider: hop toward visible passing shells!
-      if (r.y >= TURTLE_Y - 2 && r.botCooldown === 0) {
-        const ahead = w.course.shells.find((sh, s) => !r.collected[s] && sh.x - wx > 20 && sh.x - wx < 130 && sh.y < TURTLE_Y - 20)
-        if (ahead && random() < 0.35 + strength * 0.4) {
+    const speed = picture.speed
+    const waveRatio = picture.waveRatio
+    const wx = picture.dist + me.x
+
+    if (me.hearts === 0) {
+      if (me.y >= TURTLE_Y - 2 && mem.botCooldown === 0) {
+        const ahead = picture.shells.find(sh => sh.x - wx > 20 && sh.x - wx < 130 && sh.y < TURTLE_Y - 20)
+        if (ahead && random() < byStrength(strength, 0.35, 0.75)) {
           wantPress = true
           wantHold = ahead.y < 300
-          r.botHoldLeft = wantHold ? 6 : 0
-          r.botCooldown = 14
+          mem.botHoldLeft = wantHold ? 6 : 0
+          mem.botCooldown = 14
         }
       }
     } else {
-      // Look ahead at visible obstacles on the TV (screenX < 940), compensating for ~7 steps of reaction time.
-      const leadPx = speed * (7 + 9.5) // reaction delay + comfortable takeoff lead
-      const jitter = (1 - strength) * 34
+      // Picture is already REACT_STEPS (8 steps) behind reality, so lead compensates for that + takeoff!
+      const leadPx = speed * (8 + 8.5)
+      const jitter = byStrength(strength, 36, 4)
       const triggerPx = leadPx + (random() - 0.5) * jitter
-      const missChance = 0.46 * Math.pow(1 - strength, 1.8) + 0.02 // human-like mistakes; 3 bots together stay fair!
+      const missChance = 0.46 * Math.pow(1 - strength, 1.8) + 0.02
 
-      // Nearest approaching visible hazard or gap.
-      let threat = null
       let threatDist = Infinity
       let threatId = -1
       let needHigh = false
 
-      for (let g = 0; g < w.course.gaps.length; g++) {
-        const gap = w.course.gaps[g]
-        const screenX = gap.x - w.dist
-        if (screenX > 940) continue
+      for (const gap of picture.gaps) {
         const d = gap.x - wx
         if (d > -10 && d < threatDist) {
           threatDist = d
-          threat = 'gap'
-          threatId = 1000 + g
+          threatId = gap.id
           needHigh = gap.w > 95
         }
       }
-      for (let h = 0; h < w.course.hazards.length; h++) {
-        const haz = w.course.hazards[h]
-        const hx = waveX(haz, w.dist, waveRatio)
-        const screenX = hx - w.dist
-        if (screenX > 940) continue
+      for (const haz of picture.hazards) {
         const relSpeed = haz.kind === HAZARDS.wave ? speed * (1 + waveRatio) : speed
-        const d = (hx - wx) * (speed / relSpeed)
+        const d = (haz.x - wx) * (speed / relSpeed)
         if (d > -12 && d < threatDist) {
           threatDist = d
-          threat = haz.kind
-          threatId = h
+          threatId = haz.id
           needHigh = haz.kind === HAZARDS.wood || haz.kind === HAZARDS.wave
         }
       }
 
-      if (threat !== null && threatDist <= triggerPx && r.botCooldown === 0) {
-        if (r.botSkipId !== threatId) {
+      if (threatId !== -1 && threatDist <= triggerPx && mem.botCooldown === 0) {
+        if (mem.botSkipId !== threatId) {
           if (random() < missChance) {
-            // Human-like occasional mistime/hesitation!
-            r.botSkipId = threatId
-          } else if (r.onGround || r.coyote > 0) {
+            mem.botSkipId = threatId
+          } else if (me.onGround) {
             wantPress = true
-            wantHold = needHigh || random() < 0.35 + strength * 0.3
-            r.botHoldLeft = wantHold ? (needHigh ? 10 : 6) : 0
-            r.botCooldown = 10
-          } else if (r.flutterLeft > 0 && r.vy > 0 && threatDist < 80 && random() < 0.25 + strength * 0.65) {
-            // Mid-air flutter save!
+            wantHold = needHigh || random() < byStrength(strength, 0.3, 0.7)
+            mem.botHoldLeft = wantHold ? (needHigh ? 10 : 6) : 0
+            mem.botCooldown = 10
+          } else if (me.flutterLeft > 0 && me.vy > 0 && threatDist < 90 && random() < byStrength(strength, 0.25, 0.9)) {
             wantPress = true
-            r.botCooldown = 10
+            mem.botCooldown = 10
           }
         }
       }
     }
   }
 
-  // Push decision into the 7-step (~233 ms) reaction delay queue and pop the delayed action!
-  r.botQueue.push({ pressed: wantPress, button: wantPress || wantHold })
-  return r.botQueue.shift()
+  return { x: 0, y: 0, held: wantPress || wantHold, button: wantPress || wantHold, pressed: wantPress, away: false }
 }
 
 export function step(w, inputs, random) {
@@ -881,9 +903,10 @@ export function step(w, inputs, random) {
     w.ending -= 1
   }
 
+  const past = w.runners.some(r => r.bot) ? seeLate(w.seen, screenPicture(w)) : null
   for (let i = 0; i < w.runners.length; i++) {
     const r = w.runners[i]
-    const input = r.bot ? thinkBot(w, r, random) : inputs[r.id]
+    const input = r.bot ? thinkBot(past, i, r, w.strength, random) : inputs[r.id]
     stepRunner(w, r, i, input, playing)
   }
 

@@ -112,10 +112,11 @@
 }
 
 .game-reef .reef-goal {
-  font-size: 4.6vw;
+  font-size: 3.8vw;
   line-height: 1.15;
   font-weight: 900;
   text-align: center;
+  white-space: nowrap;
 }
 
 .game-reef .reef-demo {

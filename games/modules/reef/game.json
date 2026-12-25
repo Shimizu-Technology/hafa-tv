@@ -1,9 +1,17 @@
 {
   "id": "reef",
   "title": "Reef Run",
+  "goal": "Tap to jump! Last one running wins.",
   "group": "little",
+  "order": 40,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "icon.svg", "size": 62, "x": 50, "y": 42, "move": "hop" },
+    { "picture": "crab", "size": 24, "x": 74, "y": 78, "move": "cross" },
+    { "picture": "avatar-01", "size": 22, "x": 26, "y": 82, "move": "hop" },
+    { "picture": "avatar-07", "size": 22, "x": 52, "y": 84, "move": "hop", "later": true }
+  ],
   "options": [
     {
       "key": "runs",

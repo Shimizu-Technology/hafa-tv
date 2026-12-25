@@ -4,16 +4,15 @@ const AIR = 1
 const TURTLE = 8
 
 export default {
-  length: [90, 240],
+  length: [110, 235],
 
   // One-button jump: returns { x: 0, y: 0, down: true } to tap/hold jump, or null to release.
   steer({ frame, scene, state, id, me }) {
     if (!frame || !scene) return null
     const i = state.runners.findIndex(r => r.id === id)
     if (i === -1) return null
-    const [phase, , dist] = frame[0]
+    const [phase, secLeft, dist] = frame[0]
     const x = frame[1][i * 5]
-    const y = frame[1][i * 5 + 1]
     const vy = frame[1][i * 5 + 2] / 10
     const flags = frame[1][i * 5 + 3]
 
@@ -38,8 +37,8 @@ export default {
       const shells = scene.shells ?? []
       for (let s = 0; s < shells.length; s += 2) {
         const dx = shells[s] - wx
-        if (dx > 10 && dx < 120 && shells[s + 1] < 390) {
-          if (me.chance(me.typeName === 'slow' ? 0.35 : 0.65)) {
+        if (dx > 10 && dx < 115 && shells[s + 1] < 390) {
+          if (me.chance(me.typeName === 'slow' ? 0.35 : 0.7)) {
             me.holdLeft = shells[s + 1] < 300 ? 2 : 0
             return { x: 0, y: 0, down: true }
           }
@@ -48,12 +47,18 @@ export default {
       return me.chance(0.08) ? { x: 0, y: 0, down: true } : null
     }
 
-    // Active runner: check nearest gap or hazard ahead.
-    const lead = { good: 112, normal: 98, slow: 78, little: 108 }[me.typeName] ?? 95
-    const missRate = { good: 0.02, normal: 0.14, slow: 0.28, little: 0.16 }[me.typeName] ?? 0.14
+    // Estimate current reef scroll speed from run progress.
+    const progress = Math.max(0, Math.min(1, (35 - secLeft - 5) / 30))
+    const speed = scene.speed === 'gentle' ? 4.5 + 2.9 * progress : 5.6 + 4.8 * progress
     const waveRatio = scene.waveRatio ?? 0.28
 
+    // Sweet-spot takeoff distance scales with current speed (~8.5 steps before obstacle center).
+    const leadSteps = { good: 8.5, normal: 7.5, slow: 5.5, little: 8.0 }[me.typeName] ?? 7.5
+    const lead = speed * leadSteps
+    const missRate = { good: 0.02, normal: 0.16, slow: 0.32, little: 0.20 }[me.typeName] ?? 0.16
+
     let nearest = Infinity
+    let nearestId = -1
     let needHigh = false
 
     const gaps = scene.gaps ?? []
@@ -63,7 +68,8 @@ export default {
       const d = gx - wx
       if (d > -8 && d < nearest) {
         nearest = d
-        needHigh = gw > 95
+        nearestId = 1000 + g
+        needHigh = gw > 90
       }
     }
 
@@ -75,25 +81,42 @@ export default {
       const d = (hx - wx) / (kind === 2 ? 1 + waveRatio : 1)
       if (d > -10 && d < nearest) {
         nearest = d
+        nearestId = h
         needHigh = kind !== 0
       }
     }
 
-    if (nearest <= lead) {
+    if (nearest <= lead && nearestId !== me.skipId) {
       if (inAir) {
-        // Mid-air flutter save when falling into danger!
-        if (vy > 1 && me.knows()) return { x: 0, y: 0, down: true }
+        // Mid-air flutter save when descending into danger!
+        if (vy > 0.8 && me.knows()) return { x: 0, y: 0, down: true }
         return null
       }
-      if (!me.chance(missRate)) {
-        me.holdLeft = needHigh ? (me.typeName === 'good' ? 4 : 3) : 1
-        return { x: 0, y: 0, down: true }
+      if (me.chance(missRate)) {
+        me.skipId = nearestId
+        return null
       }
+      me.holdLeft = needHigh ? (me.typeName === 'good' ? 4 : me.typeName === 'slow' ? 1 : 3) : 1
+      return { x: 0, y: 0, down: true }
     }
 
-    // Occasional cheerful hop for high shells on open reef.
-    if (!inAir && me.chance(me.typeName === 'little' ? 0.06 : 0.02)) {
-      return { x: 0, y: 0, down: true }
+    // Good players also hop onto jellyfish and grab high shells when clear of hazards!
+    if (!inAir && nearest > lead * 2.2) {
+      const jellies = scene.jellies ?? []
+      for (let j = 0; j < jellies.length; j += 2) {
+        const dj = jellies[j] - wx
+        if (dj > 15 && dj < speed * 9 && me.chance(me.typeName === 'good' ? 0.85 : 0.35)) {
+          return { x: 0, y: 0, down: true }
+        }
+      }
+      const shells = scene.shells ?? []
+      for (let s = 0; s < shells.length; s += 2) {
+        const ds = shells[s] - wx
+        if (ds > 15 && ds < speed * 9 && shells[s + 1] < 350 && me.chance(me.typeName === 'good' ? 0.65 : 0.2)) {
+          me.holdLeft = shells[s + 1] < 290 ? 2 : 0
+          return { x: 0, y: 0, down: true }
+        }
+      }
     }
     return null
   },

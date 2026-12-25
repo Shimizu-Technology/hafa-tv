@@ -69,7 +69,7 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   await tv.until(`document.querySelectorAll('.reef-card').length === 4`)
   assert.equal(await tv.run(`document.querySelectorAll('.reef-bot-tag').length`), 3, 'three Computer tags on results')
   await phone.until(says('1st place!'))
-  assert.equal(await phone.run(says('5 shells') + ' && ' + says('+15 points')), true)
+  assert.equal(await phone.run(says('5 shells') + ' && ' + says('+17 points')), true)
   assert.equal(await phone.run(`document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight`), true)
 
   assert.deepEqual([await tv.run('pageErrors'), await phone.run('pageErrors')], [[], []])

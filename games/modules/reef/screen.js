@@ -297,7 +297,8 @@
   var SPRITE = 112
   var RUNNER_FIELDS = 5
   var GOAL = 'Tap to jump! Last one running wins.'
-  var BOT_NAMES = ['Koa', 'Tala', 'Milo', 'Nani', 'Sami', 'Lani', 'Beto', 'Rina']
+  var BOT_NAMES = ['Salty', 'Sandy', 'Shelly', 'Pebble', 'Breezy', 'Coral', 'Misty']
+  var BOT_AVATARS = ['avatar-12', 'avatar-06', 'avatar-07', 'avatar-05', 'avatar-09', 'avatar-10', 'avatar-11', 'avatar-04']
   var NAMES_MS = 2600
   var BAR_HIGH = 52
   var SMALLEST_NAME = 1.3
@@ -393,17 +394,38 @@
       c.fillRect(cx - 26 * s, cy + 8 * s, 52 * s, 20 * s)
     }
 
-    // Distant lagoon islands
-    c.fillStyle = '#5bb88b'
+    // Distant lagoon islands with gentle tropical palm silhouettes
+    c.fillStyle = '#4aa87c'
     c.beginPath()
     c.moveTo(0, 340)
-    c.quadraticCurveTo(130, 275, 270, 340)
-    c.quadraticCurveTo(470, 295, 620, 340)
-    c.quadraticCurveTo(790, 268, 960, 340)
+    c.quadraticCurveTo(130, 272, 270, 340)
+    c.quadraticCurveTo(470, 294, 620, 340)
+    c.quadraticCurveTo(790, 265, 960, 340)
     c.lineTo(960, 360)
     c.lineTo(0, 360)
     c.closePath()
     c.fill()
+    // Little silhouetted palms on the distant hills
+    var palms = [[126, 296, 0.9], [164, 304, 0.7], [818, 290, 1], [856, 300, 0.75]]
+    for (var p = 0; p < palms.length; p++) {
+      var px = palms[p][0]
+      var py = palms[p][1]
+      var ps = palms[p][2]
+      c.strokeStyle = '#33835e'
+      c.lineWidth = 4 * ps
+      c.lineCap = 'round'
+      c.beginPath()
+      c.moveTo(px, py + 24 * ps)
+      c.quadraticCurveTo(px - 4 * ps, py + 8 * ps, px + 2 * ps, py - 12 * ps)
+      c.stroke()
+      c.fillStyle = '#33835e'
+      for (var f = 0; f < 5; f++) {
+        var ang = -Math.PI * 0.95 + f * 0.52
+        c.beginPath()
+        c.ellipse(px + 2 * ps + Math.cos(ang) * 10 * ps, py - 12 * ps + Math.sin(ang) * 7 * ps, 11 * ps, 3.5 * ps, ang, 0, Math.PI * 2)
+        c.fill()
+      }
+    }
 
     // Distant turquoise ocean band
     c.fillStyle = '#1896d4'
@@ -634,6 +656,7 @@
   function nameOf(i) {
     var player = playerOf(i)
     if (player) return ctx.name(player)
+    if (view.runners[i].name) return view.runners[i].name
     if (view.runners[i].id !== null) return ''
     var bots = 0
     for (var n = 0; n < i; n++) if (view.runners[n].id === null) bots++
@@ -641,12 +664,22 @@
   }
 
   function avatarOf(i) {
-    return avatars[view.runners[i].id] || ''
+    if (view.runners[i].id !== null) return avatars[view.runners[i].id] || ''
+    // Give each computer player an unused animal avatar so they look just like everyone else!
+    var used = {}
+    var n
+    for (n = 0; n < view.players.length; n++) used[view.players[n].avatar] = true
+    var botIdx = 0
+    for (n = 0; n < i; n++) if (view.runners[n].id === null) botIdx++
+    var pick = BOT_AVATARS[botIdx % BOT_AVATARS.length]
+    if (!used[pick]) return pick
+    for (n = 0; n < BOT_AVATARS.length; n++) if (!used[BOT_AVATARS[n]]) return BOT_AVATARS[n]
+    return pick
   }
 
   function faceOf(avatar) {
     var img = pictures[avatar]
-    return img && img.complete && img.naturalWidth ? img : null
+    return img && img.tagName === 'IMG' && img.complete && img.naturalWidth ? img : null
   }
 
   function loadFace(avatar) {
@@ -911,7 +944,7 @@
     }
 
     function loop(now) {
-      paintDemo(((now - began) / 1000) % CYCLE)
+      paintDemo((Math.max(0, now - began) / 1000) % CYCLE)
       demo = requestAnimationFrame(loop)
     }
     if (still) paintDemo(1.1)
@@ -1080,13 +1113,15 @@
     if (start < WIDTH + 20) segments.push([start, WIDTH + 20])
 
     // Animated sparkling gap water beneath reef
-    g.fillStyle = '#0d63b8'
+    g.fillStyle = '#0c5eb0'
     g.fillRect(0, GROUND_Y + 6, WIDTH, HEIGHT - GROUND_Y)
-    g.fillStyle = '#3ec6f5'
-    var waveOff = still ? 0 : (now / 45) % 48
-    for (var wx = -48 + waveOff; wx < WIDTH + 48; wx += 48) {
+    g.fillStyle = '#2095e0'
+    g.fillRect(0, GROUND_Y + 10, WIDTH, 26)
+    g.fillStyle = '#8ef0ff'
+    var waveOff = still ? 0 : (now / 45) % 44
+    for (var wx = -44 + waveOff; wx < WIDTH + 44; wx += 44) {
       g.beginPath()
-      g.arc(wx, GROUND_Y + 26, 16, Math.PI, 0)
+      g.arc(wx, GROUND_Y + 22, 13, Math.PI, 0)
       g.fill()
     }
 
@@ -1095,23 +1130,49 @@
       var left = segments[i][0]
       var right = segments[i][1]
       var w = right - left
-      // Lower coral cliff
-      g.fillStyle = '#d98a5b'
-      g.fillRect(left, GROUND_Y + 20, w, HEIGHT - GROUND_Y)
-      // Decorative coral rocks scrolling cleanly with dist
-      g.fillStyle = '#ee7b8a'
-      var rockStep = 140
+      // Lower layered sandstone & coral cliff
+      g.fillStyle = '#c97b4b'
+      g.fillRect(left, GROUND_Y + 22, w, HEIGHT - GROUND_Y)
+      g.fillStyle = '#b5673b'
+      g.fillRect(left, GROUND_Y + 64, w, HEIGHT - GROUND_Y)
+      // Organic storybook coral clusters & sandy pebbles scrolling smoothly with dist
+      var rockStep = 132
       var firstRock = Math.floor((dist + left) / rockStep) * rockStep
       for (var rx = firstRock; rx < dist + right; rx += rockStep) {
         var sx = rx - dist
-        if (sx > left + 18 && sx < right - 18) dot(g, sx, GROUND_Y + 56, 16)
+        var variant = Math.abs(Math.round(rx / rockStep)) % 3
+        if (sx > left + 26 && sx < right - 26) {
+          if (variant === 0) {
+            // Coral pink reef cluster
+            g.fillStyle = '#f07184'
+            dot(g, sx, GROUND_Y + 56, 13)
+            dot(g, sx - 13, GROUND_Y + 62, 9)
+            dot(g, sx + 12, GROUND_Y + 63, 10)
+            g.fillStyle = '#ff9cab'
+            dot(g, sx - 3, GROUND_Y + 52, 5)
+          } else if (variant === 1) {
+            // Turquoise sea-fan tuft
+            g.fillStyle = '#38b5a0'
+            dot(g, sx, GROUND_Y + 58, 11)
+            dot(g, sx + 11, GROUND_Y + 62, 8)
+            g.fillStyle = '#7ce6d2'
+            dot(g, sx - 2, GROUND_Y + 54, 4.5)
+          } else {
+            // Warm sand stones
+            g.fillStyle = '#e3b27d'
+            oval(g, sx, GROUND_Y + 54, 15, 8)
+            g.fill()
+            oval(g, sx + 18, GROUND_Y + 64, 9, 5)
+            g.fill()
+          }
+        }
       }
-      // Warm sandy top ledge
+      // Warm sandy top ledge with scalloped underside
       g.fillStyle = '#f6e2b3'
       g.fillRect(left, GROUND_Y, w, 24)
       // Bright sun edge highlight
-      g.fillStyle = '#fff5dc'
-      g.fillRect(left, GROUND_Y + 2, w, 6)
+      g.fillStyle = '#fff6df'
+      g.fillRect(left, GROUND_Y + 3, w, 6)
       // Crisp dark storybook outline along top & gap cliff edges
       g.fillStyle = INK
       g.fillRect(left, GROUND_Y, w, 4.5)
@@ -1230,23 +1291,36 @@
       if (img) g.drawImage(img, x - SPRITE / 2, y - SPRITE * 0.88, SPRITE, SPRITE)
       g.globalAlpha = 1
 
-      // Small heart pips under/above active runner so everyone sees how many tumbles remain.
+      // Crisp heart pips above active runner once they've taken a tumble so everyone sees lives left from the sofa.
       if (!gone && !onTurtle && clock[0] === 1 && hearts > 0 && hearts < 3) {
+        g.fillStyle = 'rgba(26, 35, 50, 0.72)'
+        oval(g, x, y - 86, 26, 10)
+        g.fill()
         for (var h = 0; h < 3; h++) {
-          var hx = x - 12 + h * 12
-          var hy = y - 82
-          g.fillStyle = h < hearts ? '#ee2f48' : 'rgba(26, 35, 50, 0.35)'
+          var hx = x - 14 + h * 14
+          var hy = y - 86
+          g.fillStyle = h < hearts ? '#ff3d57' : 'rgba(255, 255, 255, 0.28)'
           g.strokeStyle = '#ffffff'
           g.lineWidth = 2
           g.beginPath()
-          g.arc(hx, hy, 4.5, 0, Math.PI * 2)
+          g.arc(hx, hy, 5.2, 0, Math.PI * 2)
           g.fill()
           g.stroke()
         }
       }
+    }
 
-      if (named && !gone && names[i]) {
-        g.drawImage(names[i], x - 110, y - 108)
+    // Draw name tags in a second pass on top of all runner sprites so no hopping animal covers a neighbor's name.
+    if (named) {
+      for (k = 0; k < order.length; k++) {
+        i = order[k]
+        at = i * RUNNER_FIELDS
+        if ((to[at + 3] & 16) !== 0 || !names[i]) continue
+        x = from[at] + (to[at] - from[at]) * mix
+        y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
+        var baseLine = clock[0] === 0 ? GROUND_Y : y
+        var nameY = baseLine - 118 - (k % 3) * 26
+        g.drawImage(names[i], x - 110, Math.max(6, nameY))
       }
     }
   }
@@ -1322,19 +1396,21 @@
     c.fillStyle = '#ee2f48'
     c.fillRect(wide - pad, 10, 14, 12)
 
-    // Runner pips along progress line
+    // Runner pips along progress line, offset by actual pack x so every colour shows clearly!
     var xBase = pad + trackW * frac
     for (var i = 0; i < view.runners.length; i++) {
       var flags = runnersFlat[i * RUNNER_FIELDS + 3]
       if (flags & 16) continue
       var onTurtle = (flags & 8) !== 0
-      var px = Math.max(pad + 8, Math.min(wide - pad - 8, xBase - (onTurtle ? 28 : 0) + (i % 3 - 1) * 4))
-      var py = BAR_HIGH / 2 + (onTurtle ? 8 : -2)
+      var rx = runnersFlat[i * RUNNER_FIELDS]
+      var rel = onTurtle ? -26 - (i % 3) * 8 : ((rx - 255) / 110) * 20
+      var px = Math.max(pad + 10, Math.min(wide - pad - 10, xBase + rel))
+      var py = BAR_HIGH / 2 + (onTurtle ? 8 : (i % 2 === 0 ? -5 : 5))
       c.fillStyle = PAINTS[view.runners[i].slot].colour
-      c.strokeStyle = '#ffffff'
+      c.strokeStyle = onTurtle ? '#43c667' : '#ffffff'
       c.lineWidth = 3
       c.beginPath()
-      c.arc(px, py, onTurtle ? 8 : 11, 0, Math.PI * 2)
+      c.arc(px, py, onTurtle ? 8.5 : 10.5, 0, Math.PI * 2)
       c.fill()
       c.stroke()
     }

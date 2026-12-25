@@ -6,7 +6,7 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import {
   COYOTE_STEPS, EVENTS, GRACE_STEPS, GROUND_Y, HAZARDS, RUN_STEPS, STEPS, TURTLE_Y, WAIT_STEPS,
-  buildCourse, canClearCourse, computerPlayers, frame, over, scene, step, world,
+  buildCourse, canClearCourse, computerPlayers, frame, over, scene, screenPicture, step, thinkBot, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.REEF_GAMES ?? 40)
@@ -392,6 +392,40 @@ test('alone starts with 3 computer players, adaptive strength adjusts, and ends 
   assert.equal(t.view().stage, 'results')
   assert.equal(t.view().moment.text, 'You beat the computer 3 to 2.')
   assert.equal(t.view().standings.length, 1)
+  assert.equal(t.view().standings[0].place, 1, 'gets 1st place when beating the computer')
+
+  // And when the computer wins more runs, solo standings place is null so results do not say "You won!"
+  const lost = await table({ players: 1, options: { runs: 'three', rivals: 'alone', speed: 'normal' } })
+  lost.waitForDeadline()
+  for (let i = 0; i < 3; i++) {
+    const botWin = [
+      { hearts: 0, shells: 1, survivedSteps: 200, gone: false, everActive: true },
+      { hearts: 3, shells: 5, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 2, shells: 3, survivedSteps: RUN_STEPS, gone: false, everActive: true },
+      { hearts: 0, shells: 1, survivedSteps: 300, gone: false, everActive: true },
+    ]
+    assert.ok(lost.room.dispatch({ type: 'world', stage: lost.room.getState().stageNumber, outcome: { runners: botWin } }, lost.room.getState().lastNow).ok)
+    lost.waitForDeadline()
+  }
+  assert.equal(lost.view().moment.text, 'The computer won 3 to 0.')
+  assert.equal(lost.view().standings[0].place, null)
+})
+
+test('computer players see only what is on screen a quarter second late, never off-screen secrets', () => {
+  const r1 = openWorld([{ id: 'p1' }, { id: null }], {
+    course: { gaps: [], hazards: [{ kind: HAZARDS.crab, x: 420 }, { kind: HAZARDS.wood, x: 2400 }], jellies: [], shells: [] },
+  })
+  const r2 = openWorld([{ id: 'p1' }, { id: null }], {
+    course: { gaps: [{ x: 2200, w: 120 }], hazards: [{ kind: HAZARDS.crab, x: 420 }, { kind: HAZARDS.wave, x: 2500 }], jellies: [], shells: [] },
+  })
+  r1.run(WAIT_STEPS + 20)
+  r2.run(WAIT_STEPS + 20)
+  const pic1 = screenPicture(r1.world)
+  const pic2 = screenPicture(r2.world)
+  assert.deepEqual(pic1, pic2, 'off-screen obstacles are not in the visible screen picture')
+  const a1 = thinkBot(pic1, 1, { botCooldown: 0, botHoldLeft: 0, botSkipId: -1 }, 0.5, mulberry32(9))
+  const a2 = thinkBot(pic2, 1, { botCooldown: 0, botHoldLeft: 0, botSkipId: -1 }, 0.5, mulberry32(9))
+  assert.deepEqual(a1, a2, 'same decision regardless of off-screen course data')
 })
 
 test('little player starts computer strength at 0.15 and caps at 0.5', async () => {
