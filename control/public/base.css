@@ -290,6 +290,9 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 [aria-checked="true"] > .switch { background: var(--accent); box-shadow: none; }
 [aria-checked="true"] > .switch::after { background: var(--on-accent); transform: translateX(20px); }
 [aria-busy="true"] > .switch { opacity: .6; }
+/* Nobody knows yet whether it's on. */
+.list-row:not([role="switch"]) > .switch { opacity: .6; }
+.list-row:not([role="switch"]) > .switch::after { visibility: hidden; }
 
 .empty-state { display: grid; justify-items: center; gap: var(--s2); padding: var(--s8) var(--s4); text-align: center; }
 .empty-state .icon { width: 40px; height: 40px; color: var(--dim); }

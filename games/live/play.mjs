@@ -8,7 +8,8 @@
 // steer(id, tick) is each player's thumb, asked 15 times a second as a phone would send it. null is hands off,
 // and { down: true } the button alone.
 // onStep(tick, round) runs after every step, for someone leaving, a Skip, or a look at the world's frames.
-// Every frame and scene is made and checked on the way, as the server does.
+// Every frame, scene and note is made and checked on the way, as the server does. round.note(id) is that phone's
+// note right now, as JSON.
 
 import { MAX_FRAME_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
 
@@ -38,6 +39,7 @@ export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
     if (round.tick % 3 !== 1) {
       if (round.frame(shown).event !== 'frame') throw new RangeError(`the live frame after step ${shown} is over ${MAX_FRAME_BYTES} bytes`)
       shown = round.tick
+      for (const { id } of players) round.note(id)
     }
     onStep(round.tick, round)
     if (room.getState().status !== 'playing' || room.getState().stageNumber !== round.stage) return null

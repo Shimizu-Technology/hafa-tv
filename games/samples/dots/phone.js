@@ -10,12 +10,14 @@ function draw(view) {
   ctx.input.stop()
   const words = ctx.el('p', 'dots-words')
   const pad = ctx.el('div', 'dots-pad')
+  const share = ctx.el('p', 'dots-share')
   const button = ctx.el('button', 'dots-splash', 'Splash')
   button.type = 'button'
   pad.style.setProperty('--live-knob', COLOURS[view.me])
+  pad.append(share)
   root.append(words, pad, button)
   ctx.input.pad(pad, { button })
-  parts = { words }
+  parts = { words, share }
   if (view.numbers) {
     timer = setInterval(() => {
       const ms = ctx.input.reply()
@@ -35,6 +37,10 @@ export default {
     if (drawn !== view.me) draw(view)
     drawn = view.me
     parts.words.textContent = view.step === 'ready' ? 'Get ready!' : 'Slide your thumb to paint'
+  },
+  // From note() in rules.mjs, a moment after it changed. null: there's none.
+  note(numbers) {
+    parts.share.textContent = numbers ? `${numbers[0]}% is yours` : ''
   },
   unmount() {
     clearInterval(timer)

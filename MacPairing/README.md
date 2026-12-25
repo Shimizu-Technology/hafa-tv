@@ -107,23 +107,23 @@ Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path Mac
 
 ## Native favorites under development
 
-The package has an optional native app registry. The Stage A and Stage B operators never supply one. The Hafa TV favorites build supplies one built from the apps recorded on this Mac for the verified TV (see the repository README, "Hafa TV app · seven favorites"). Without it, the transport rejects current-app reads and native launches. A registry is scoped to one verified target and firmware. The firmware reported at identification and validation must agree. Missing or malformed versions leave native controls unavailable without disabling the fixed launcher.
+The package has an optional native app registry. The Stage A and Stage B operators never supply one. The Hafa TV favorites build supplies one built from the apps recorded on this Mac for the verified TV (see the repository README, "Hafa TV app · favorites"). Without it, the transport rejects current-app reads and native launches. A registry is scoped to one verified target and firmware. The firmware reported at identification and validation must agree. Missing or malformed versions leave native controls unavailable without disabling the fixed launcher.
 
 The channel accepts only registered service names. It sends the fixed address recorded for that app from this TV's own current-app reading, or an empty message when none was recorded. A reading in a recorded app's slot counts only with exactly its recorded address. Any other address reads as a reserved other app: it never verifies a launch and is never used as a baseline. So does any other app that reports an address, since two such apps can share a slot. The Swift tests use synthetic identities, transport responses and stores. The offline bridge connects the Node trial to the Swift coordinator through private pipes. Only the favorites build packages the Node bridge, as one child over the duplex pipe; Stage A and Stage B never include it. Firmware compatibility and the recorded mappings still need the supervised session on the TV before live use.
 
-From the repository root, run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter NativeBridge` on macOS with Node 22.13 or later. A disposable home holds each recovery journal. The tests use signed synthetic choices, an in-memory pairing store and a fake TV channel. The seven-tile test runs a simulated browser against the served grid and uses one Mac connection and recovery journal across all seven choices. It checks the Jellyfin handoff separately and expects exactly six native launches with independent readbacks. A smaller registry covers unmapped-service refusal. These tests simulate the initial launcher opening, the operator and the TV. They provide no evidence of physical openings or playback.
+From the repository root, run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter NativeBridge` on macOS with Node 22.13 or later. A disposable home holds each recovery journal. The tests use signed synthetic choices, an in-memory pairing store and a fake TV channel. The nine-tile test runs a simulated browser against the served grid and uses one Mac connection and recovery journal across all nine choices. It checks the Jellyfin handoff separately and expects exactly eight native launches with independent readbacks. A smaller registry covers unmapped-service refusal. These tests simulate the initial launcher opening, the operator and the TV. They provide no evidence of physical openings or playback.
 
 The Mac advertises services only when the firmware observed during pairing matches the registry. Each bridge belongs to one connection. Even if the same TV reconnects, an older bridge cannot read from it, launch an app or stop the new connection. The Mac supplies the recovery binding, firmware and readback mappings. The child can request a current-app read or one registered service by name after a fresh baseline. It cannot supply launch payloads or request pairing or deletion. A command response alone never verifies an opening. Stop revokes the pending grant and preserves a warning if the Mac cannot establish that the request stayed local.
 
 Stop revokes the selection immediately. Concurrent Stop and Forget calls share a one-second wait for the peer to close and the native read or launch to settle. If that expires, the old operation still blocks reuse until it finishes. Forget can delete the local record after that wait without a late reply restoring it. The fixed launcher keeps its own callback grace period even when the coordinator also has native mappings.
 
-### Offline seven-favorite operator
+### Offline favorites operator
 
 With `HAFATV_E2E_NODE` set to the absolute path of Node 22, run
 `swift test --filter sevenFavoritesOperatorPipe` from this directory.
 The Swift state machine drives a Node child over private pipes. An in-memory
 TV signs choices on the served grid. The test confirms Jellyfin separately
-and requires six changed readbacks. The driver and frontend are synthetic.
+and requires eight changed readbacks. The driver and frontend are synthetic.
 
 Outside the tests, only the separately signed Hafa TV app enables the supervised favorites mode. A native choice blocks
 Relaunch during verification. A verified switch, an app already open and
@@ -148,8 +148,8 @@ server dies. CI doesn't run it.
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --filter SevenDuplex`
 from this directory and `node --test duplex-pipe.test.mjs` from the repository root.
 The offline test connects the operator and native bridge to the same Node child.
-It uses one in-memory journal and a fake paired TV. The test requires all seven
-choices in order, six native launch requests, twelve reads and a clean exit.
+It uses one in-memory journal and a fake paired TV. The test requires all nine
+choices in order, eight native launch requests, sixteen reads and a clean exit.
 The fixed launcher response and Jellyfin confirmation are simulated.
 
 Each line starts with `N` for the native bridge or `O` for the operator, followed
@@ -167,7 +167,7 @@ drains stdout through EOF before it reports clean shutdown. A truncated final
 line or a stream still open one second after process close fails that check.
 
 The same offline fixture now also drives `OperatorSession` through Start,
-Match, Jellyfin confirmation, six Relaunch actions and Stop. The test repeats
+Match, Jellyfin confirmation, eight Relaunch actions and Stop. The test repeats
 Match, Confirm Jellyfin and Relaunch immediately after each accepted press
 and checks that each action runs once. A separate test stops the session
 before the first host event or after a refused Start. Both channels close

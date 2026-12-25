@@ -7,6 +7,7 @@ import { startFixtureServer } from '../fixture-server.mjs'
 import { SAMPLES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
 import { until } from './tv-server.mjs'
+import { createSlots } from './world.mjs'
 import './phone.js'
 
 const { FEELS, NORMAL, createFeel, createPad, createThumb, farFor, pushOf } = globalThis.HafaInput
@@ -508,6 +509,92 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   const { length } = heard
   await delay(700)
   assert.equal(heard.length, length, 'nothing more after the panel went')
+})
+
+test('the real phone page, with real touches: every finger on the button is a press, and the steering thumb has nothing to do with it', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await page.until(`document.querySelector('.avatar-tile')`)
+  await page.run(`document.querySelector('.avatar-tile').click()`)
+  await page.until(`document.body.innerText.includes('Leave')`)
+  const { players: [{ tokenHash }], stageNumber } = server.getRoom().getState()
+  assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'dots', stage: stageNumber }).ok)
+  await page.until(`document.querySelector('.dots-pad')`)
+  await until(() => server.getRoom().getState().game.state.step === 'play', 'the round')
+
+  // What a game would see, from what really arrives: a world's steps go on beside it.
+  const slots = createSlots()
+  let [n, steps] = [0, []]
+  const { input } = server.hub
+  server.hub.input = (...args) => { slots.put('me', 'a', { ...args[2], n: ++n }, performance.now()); return input(...args) }
+  const world = setInterval(() => steps.push(slots.read([{ id: 'me', away: false }], performance.now()).me), 1000 / 30)
+  t.after(() => clearInterval(world))
+  const count = () => steps.filter(({ pressed }) => pressed).length
+  const start = async () => { await delay(250); steps = [] }
+
+  const on = await page.run(`(() => { const { left, top, width, height } = document.querySelector('.dots-splash').getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2, wide: width / 4 } })()`)
+  const [left, right] = [{ id: 1, x: on.x - on.wide, y: on.y }, { id: 2, x: on.x + on.wide, y: on.y }]
+  const steering = { id: 3, x: 195, y: 400 }
+  const touch = (type, ...touchPoints) => page.send('Input.dispatchTouchEvent', { type, touchPoints })
+  const isDown = () => page.run(`document.querySelector('.dots-splash').classList.contains('is-down')`)
+
+  // Two thumbs in turn. The next one is down 40 ms before the last one leaves.
+  await start()
+  for (let i = 0; i < 12; i++) {
+    const [now, last] = i % 2 ? [right, left] : [left, right]
+    await touch('touchStart', ...(i === 0 ? [now] : [last, now]))
+    await delay(40)
+    if (i > 0) await touch('touchEnd', last) // The one that leaves.
+    await delay(80)
+  }
+  await touch('touchEnd')
+  await delay(300)
+  assert.equal(count(), 12, 'two thumbs in turn')
+  assert.deepEqual([steps.at(-1).button, await isDown()], [false, false])
+
+  // One finger rests on it, and another one taps.
+  await start()
+  await touch('touchStart', left)
+  for (let i = 0; i < 6; i++) {
+    await delay(70)
+    await touch('touchStart', left, right)
+    await delay(50)
+    await touch('touchEnd', right)
+  }
+  await delay(150)
+  assert.equal(count(), 7, 'a resting finger and six taps')
+  assert.deepEqual([steps.at(-1).button, await isDown()], [true, true], 'the resting one still holds it')
+  await touch('touchEnd')
+  await delay(150)
+  assert.deepEqual([steps.at(-1).button, await isDown()], [false, false])
+
+  // The steering thumb and the button: either may come and go while the other one stays.
+  await start()
+  await touch('touchStart', steering)
+  await touch('touchMove', { ...steering, x: 285 })
+  await touch('touchStart', { ...steering, x: 285 }, left)
+  await delay(150)
+  assert.deepEqual([steps.at(-1).x, steps.at(-1).button], [1, true])
+  await touch('touchEnd', left)
+  await delay(150)
+  assert.deepEqual([steps.at(-1).x, steps.at(-1).button], [1, false])
+  await touch('touchStart', { ...steering, x: 285 }, right)
+  await touch('touchEnd', { ...steering, x: 285 })
+  await delay(150)
+  assert.deepEqual([steps.at(-1).held, steps.at(-1).button], [false, true])
+  assert.equal(count(), 2)
+
+  // The phone is turned with a finger on the button: it holds on until that finger leaves, and that's no new press.
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true })
+  await delay(300)
+  const heldWhenTurned = steps.at(-1).button
+  await touch('touchEnd')
+  await delay(200)
+  assert.deepEqual([heldWhenTurned, steps.at(-1).button, count()], [true, false, 2])
 })
 
 test('the real phone page: everybody sets their own thumb before a live game and during it, and the server never hears of it', { timeout: 120_000 }, async t => {
