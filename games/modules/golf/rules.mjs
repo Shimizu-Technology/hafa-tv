@@ -225,8 +225,8 @@ export function phone(state, { player }) {
 
 export const INTRO_STEPS = 36 // The name of the hole. Thumbs may aim, and balls stay.
 export const TIME_STEPS = { normal: 60 * STEPS, relaxed: 90 * STEPS }
-const LAST_STEPS = { normal: 20 * STEPS, relaxed: 40 * STEPS } // for the last one, when all the others are in
-const HURRY_STEPS = 6 * STEPS // for computers, when all the people are in
+const LAST_STEPS = { normal: 15 * STEPS, relaxed: 35 * STEPS } // for the last one, when all the others are in
+const HURRY_STEPS = 9 * STEPS // for computers, when all the people are in
 const END_STEPS = 45
 const ACE_STEPS = 80
 const WET_STEPS = 30

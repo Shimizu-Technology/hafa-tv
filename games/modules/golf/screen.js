@@ -588,12 +588,10 @@
       var up = still ? 0 : Math.sin(now / 260 + pin.i) * 1.5
       var turn = Math.atan2(pin.y - pin.py, pin.x - pin.px)
       var look = COLOURS[golfer.slot]
+      g.strokeStyle = INK
+      g.lineWidth = 5
+      line(g, [pin.x - Math.cos(turn) * 13, pin.y - Math.sin(turn) * 13, pin.px, pin.py + up])
       g.fillStyle = INK
-      g.beginPath()
-      g.moveTo(pin.x - Math.cos(turn) * 14, pin.y - Math.sin(turn) * 14)
-      g.lineTo(pin.px + Math.cos(turn + 1.2) * 15, pin.py + up + Math.sin(turn + 1.2) * 15)
-      g.lineTo(pin.px + Math.cos(turn - 1.2) * 15, pin.py + up + Math.sin(turn - 1.2) * 15)
-      g.fill()
       dot(g, pin.px, pin.py + up, PIN / 2 + 1)
       g.fillStyle = look.colour
       dot(g, pin.px, pin.py + up, PIN / 2 - 1.5)
@@ -632,7 +630,7 @@
       roundBox(c, x, 6, w, 7, 3)
       c.fill()
       var face = faceOf(golfer)
-      var middle = x + w / 2
+      var middle = x + w / 2 - 4
       c.drawImage(ballOf(golfer), middle - 52, 28, 26, 26)
       if (face) c.drawImage(face, middle - 36, 17, 42, 42)
       c.fillStyle = state === IN ? '#ffd13b' : '#ffffff'
@@ -651,7 +649,7 @@
       }
       c.fillStyle = '#ffffff'
       c.font = '800 17' + FONT
-      c.fillText(golfer.name && clock[1] === 0 ? 'Computer' : nameOf(golfer), middle, 70, w - 10)
+      c.fillText(golfer.name && clock[1] === 0 ? 'Computer' : nameOf(golfer), middle + 4, 70, w - 10)
       c.globalAlpha = 1
     }
   }

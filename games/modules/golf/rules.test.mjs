@@ -214,14 +214,14 @@ test('hole in one, the end when all are in, and what comes out of it', () => {
   assert.ok(outcome.best.ace && outcome.best.path.length >= 4)
 })
 
-test('60 s for a hole, 90 when relaxed, and 20 for the last one', () => {
+test('60 s for a hole, 90 when relaxed, and 15 for the last one', () => {
   const out = open('first', [{}, {}]).run(5_000)
   assert.ok(Math.abs(out.world.ended - INTRO_STEPS - TIME_STEPS.normal) <= 1)
   assert.deepEqual(over(out.world).putts, [{ strokes: 0, in: null }, { strokes: 0, in: null }])
   assert.ok(open('first', [{}, {}], { time: 'relaxed' }).run(5_000).world.ended > TIME_STEPS.relaxed)
   const last = open('first', [{}, {}])
   last.golfers[0].in = 5
-  assert.ok(last.run(5_000).world.ended < 21.5 * 30)
+  assert.ok(last.run(5_000).world.ended < 16.5 * 30)
 })
 
 test('somebody who leaves or locks their phone is not waited for, and comes back to their ball', () => {
