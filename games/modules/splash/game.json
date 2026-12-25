@@ -1,9 +1,17 @@
 {
   "id": "splash",
   "title": "Color Splash",
+  "goal": "Paint the most floor!",
   "group": "little",
+  "order": 30,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "dab-blue.svg", "size": 46, "x": 24, "y": 26, "move": "grow" },
+    { "picture": "dab-red.svg", "size": 48, "x": 76, "y": 74, "move": "grow", "later": true },
+    { "picture": "dab-yellow.svg", "size": 36, "x": 24, "y": 78, "move": "grow" },
+    { "picture": "icon.svg", "size": 62, "x": 50, "y": 48, "move": "glide" }
+  ],
   "options": [
     {
       "key": "rounds",
@@ -20,7 +28,7 @@
   ],
   "needs": [],
   "kind": "live",
-  "phone": ["phone.js", "phone.css", "screen.js"],
-  "tv": ["screen.js", "screen.css"],
+  "phone": ["phone.js", "phone.css", "screen.js", "dab-blue.svg", "dab-red.svg", "dab-yellow.svg"],
+  "tv": ["screen.js", "screen.css", "dab-blue.svg", "dab-red.svg", "dab-yellow.svg"],
   "server": []
 }
