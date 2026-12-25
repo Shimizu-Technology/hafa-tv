@@ -38,7 +38,7 @@ color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-f
 #theme .burst svg{height:100%;opacity:0}
 #theme .rays{animation:open 15s linear infinite}
 #theme .sparks{animation:sink 15s linear infinite}
-#theme.beside .under{visibility:hidden}
+#theme.beside .under,#theme .wait{visibility:hidden}
 #theme .more{display:none}
 #theme.rich .more{display:block}
 #theme.over .more{opacity:0;transition:opacity .9s ease}
@@ -116,7 +116,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .ended #games{display:none}
 .resting #games{opacity:0;transition:opacity 1.5s ease}
 .reconnecting #games{opacity:.45;transform:none;transition:none;box-shadow:none}
-@media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}#theme .burst svg{animation:none;opacity:.7}#theme .burst:nth-child(n+4){display:none}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
+@media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}#theme .burst svg{animation:none;opacity:.7}#theme .burst:nth-child(n+4){display:none}#theme:not(.beside) .wait{visibility:visible}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
 @media(prefers-reduced-motion:reduce){#games:focus{transform:none}.resting #games{transition:none}}
 @media(max-aspect-ratio:4/3){
   .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
@@ -124,6 +124,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
   time{font-size:13vw}.date{font-size:3.2vw}.clock{bottom:calc(13vh + 12vw)}
   #games{bottom:calc(13vh + 12vw);padding:1.6vw 3vw;border-radius:2vw;font-size:3vw}
   #games:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
+  #theme .burst:nth-child(3){top:38%!important}#theme .burst:nth-child(4){top:26%!important}#theme .burst:nth-child(5){top:25%!important}#theme.beside .burst{visibility:hidden}
   nav{bottom:10vh}button{width:8.6vw;height:8.6vw;border-radius:1.9vw}button+button{margin-left:1.55vw}
   button:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
   .art{font-size:4.1vw}.disney .art:before,.hulu .art:before{font-size:2.8vw}.netflix .art:before{font-size:4.3vw}.paramount .art:before{font-size:3.4vw}.starz .art:before{font-size:1.95vw}
