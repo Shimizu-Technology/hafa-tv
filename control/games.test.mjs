@@ -740,6 +740,56 @@ test('everybody who is signed in gets a way into the room that is open, at home 
   assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE action LIKE 'games-%'").get().n, 0)
 })
 
+test('a pass is never kept for a repeat, and whoever loses “Start games” meanwhile gets none', async t => {
+  const config = gamesConfiguration()
+  const [owner, member] = [actor(), actor()]
+  await seed(config, { owner, member })
+  const passes = []
+  const srv = await createFakeGameServer(config.gamesDir, { passes })
+  t.after(() => srv.close())
+  const room = srv.games.openRoom([player(1)]).id
+  let before = {}
+  const meanwhile = async at => { const run = before[at]; delete before[at]; await run?.() }
+  const control = await startControl(config, {
+    gamesOptions: { pollMs: 1, beforeConnect: () => meanwhile('asking') },
+    beforeReply: url => url === '/api/games/pass' ? meanwhile('answering') : undefined
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  const right = async on => assert.equal((await f.post('/api/devices/right', { id: member.id, right: 'games', on }, owner.browser)).status, 200)
+  const ask = (guest, number) => f.post('/api/games/pass', { room, guest }, member.browser, { 'Hafa-Change': number })
+
+  for (const [guest, digit] of [[true, 'a'], [false, 'b']]) {
+    const number = digit.repeat(32)
+    const first = await ask(guest, number)
+    const again = await ask(guest, number)
+    assert.deepEqual([first.status, again.status], [200, 200])
+    assert.notEqual(again.data.pass, first.data.pass, 'a repeat gets another pass')
+
+    // The switch goes off between the request and the game server, and between its answer and this one.
+    for (const [at, asked] of [['asking', 0], ['answering', 1]]) {
+      const had = passes.length
+      before = { [at]: () => right(false) }
+      const refused = await ask(guest, digit.repeat(31) + asked)
+      assert.deepEqual([refused.status, refused.data], [403, { error: 'access-denied' }], `${guest} ${at}`)
+      assert.equal(refused.headers['hafa-access'], 'member', 'what this device may do now')
+      assert.equal(passes.length, had + asked)
+      await right(true)
+    }
+
+    await right(false)
+    const late = await ask(guest, number)
+    if (guest) assert.deepEqual([late.status, late.data], [403, { error: 'access-denied' }])
+    else {
+      // Anybody signed in may join. This pass just doesn't choose.
+      assert.equal(late.status, 200)
+      assert.ok(![first.data.pass, again.data.pass].includes(late.data.pass))
+      assert.equal(passes.at(-1).runs, false)
+    }
+    await right(true)
+  }
+})
+
 test('with a game server from before the passes everything else works, and it is not asked about them all the time', async t => {
   const config = gamesConfiguration()
   const owner = actor()

@@ -1,16 +1,18 @@
+import { screenByTap } from '/tap-guard.js'
 import { albumsScreen } from './albums.js'
 import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen, joinScreen } from './games-page.js'
 import { homeScreen } from './home-page.js'
-import { liveCard, liveNews } from './live.js'
+import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
 import { formatAlbumNameList } from './photo-list.js'
 import { photosScreen } from './photos-page.js'
 import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
+import { tvAnswerForPicture } from './tv-now.js'
 import { tvScreen } from './tv-page.js'
 
 // The frame around every screen: who is signed in and what they may do, the tabs, talking to the server,
@@ -110,7 +112,15 @@ function setStatus(line, error) {
 
 // --- What's said ---
 
-const toasts = toaster({ host: document.querySelector('#notice'), dialog })
+// Behind an open dialog nobody would see or hear it, so there it goes into the dialog: all of it in one column, so nothing
+// lies on top of something else.
+const sheetSays = node('div', '', 'sheet-says')
+function sayingPlace() {
+  if (!dialog.open) return document.body
+  if (sheetSays.parentElement !== dialog) dialog.append(sheetSays)
+  return sheetSays
+}
+const toasts = toaster({ host: document.querySelector('#notice'), place: sayingPlace })
 
 // One line above the tabs. `announceOnly` is only read out, for what somebody can see for themselves.
 function notify(message, announceOnly = false) {
@@ -129,8 +139,24 @@ const strip = node('p', '', 'strip')
 strip.role = 'status'
 document.body.append(strip)
 function renderStrip() {
-  const text = current?.strip ?? ''
+  const text = noConnection && following ? problem[noConnection] : current?.strip ?? ''
   if (strip.textContent !== text) strip.textContent = text
+  const parent = noConnection ? sayingPlace() : document.body
+  if (strip.parentElement !== parent) parent.append(strip)
+}
+
+// Nobody answers: said at once, on every screen, and gone with the next answer.
+let noConnection = '' // 'offline' or 'unreachable'
+function connectionLost(code) {
+  if (!following) return
+  noConnection = code
+  renderStrip()
+  tell({ failed: Object.assign(Error(code), { reason: problem[code] }) })
+}
+function checkOffline() {
+  if (navigator.onLine !== false) return
+  connectionLost('offline')
+  current?.screen.refresh?.() // So its own buttons know it too.
 }
 
 const trying = node('p', '', 'strip trying')
@@ -139,7 +165,7 @@ trying.role = 'alert' // It appears together with its text, which a status line 
 function placeTrying() {
   if (trying.parentElement) trying.remove()
   if (!changesTrying) return
-  ;(dialog.open ? dialog : document.body).append(trying) // Behind an open dialog nobody would see it.
+  sayingPlace().append(trying)
   trying.textContent = 'Trying again…'
 }
 
@@ -284,15 +310,16 @@ async function accessLost() {
 }
 
 // Opening a page or its list: a request that drops is tried twice more before the page says so.
-async function read(path, wanted) {
+async function read(path, wanted, patience) {
+  const look = () => patience ? ask(path, undefined, patience) : api(path)
   for (const wait of [300, 1000]) {
-    try { return await api(path) } catch (error) {
+    try { return await look() } catch (error) {
       if (!error.dropped) throw error
       await new Promise(resolve => setTimeout(resolve, wait))
       if (!wanted()) throw error
     }
   }
-  return api(path)
+  return look()
 }
 
 const unanswered = new Map()
@@ -303,6 +330,12 @@ function untilBack(line) {
 }
 
 function connectionWorks() {
+  if (noConnection) {
+    noConnection = ''
+    renderStrip()
+  }
+  // Whoever comes to Home next doesn't read that nobody answers. What's on is asked for again.
+  if (following && news.failed?.reason) tell({ failed: null })
   for (const [line, text] of unanswered) {
     if (line.textContent !== text) continue // It says something else by now.
     line.textContent = 'Hafa TV is back. Check what’s shown here first, then try again.'
@@ -470,7 +503,7 @@ function openPlace() {
       slot.screen.refresh?.()
       if (path === '/') void pulse(true) // Nobody asked for the picture meanwhile.
     }
-    slot.screen.onShow?.(path)
+    screenByTap(() => slot.screen.onShow?.(path))
   } else {
     current = slot = { root: node('div', '', 'screen'), scroll: 0, strip: '' }
     main.append(slot.root)
@@ -584,7 +617,7 @@ function renderNav() {
   const joining = viewer.role === 'owner' ? news.joining ?? 0 : 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
   setCount(tabLinks.get('/devices'), joining, 'waiting to join')
-  if (wide?.matches) sideCard.update(news)
+  if (wide?.matches) sideCard.update(liveState(news, { expectsTv: can(viewer, earlierTv) && performance.now() - lookingSince < TV_WAIT_MS }))
   if (thisPhone.dataset.name !== viewer.name) {
     thisPhone.dataset.name = viewer.name
     thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'side-me-name'))
@@ -621,9 +654,13 @@ function photosToCheck() {
   if (!can(viewer, 'photos')) return 0
   return news.list && news.review !== undefined ? (news.list.waiting?.length ?? 0) + news.review : undefined
 }
-const PULSE_MS = 2500 // The answer is small, and a photo may stay for only 5 seconds.
-const SLOW_BEATS = 12 // Numbers matter less than the picture.
+const PULSE_MS = 2000 // The answer is small, and what it says about the TV should be true.
+const SLOW_BEATS = 15 // Numbers matter less than the picture.
+const PULSE_PATIENCE_MS = 5000 // Away from the home Wi-Fi a request can hang. By then nobody can say what's on.
+const FORGET_MS = 8_000 // After such a gap without a look, such as while a laptop slept, nobody knows what's on.
 let pulseTimer
+let lookingSince = 0
+let lookedAt = 0 // By the clock on the wall, because the other one may stand still while a laptop sleeps.
 let beats = 0
 let pulsing = false
 let pulseAgain = false
@@ -637,8 +674,17 @@ function tell(more) {
   current?.screen?.onNews?.(news)
 }
 
+// What was known before a long gap is no longer said about now. The picture stays until the answer comes.
+function forgetOld() {
+  const gap = Date.now() - lookedAt
+  lookedAt = Date.now()
+  if (gap >= 0 && gap < FORGET_MS) return
+  if (news.now) tell({ now: { ...news.now, heard: -Infinity }, tv: { checking: true } })
+}
+
 async function pulse(now = false) {
   if (!following || document.visibilityState !== 'visible') return
+  forgetOld()
   if (pulsing) {
     if (now) pulseAgain = true // Somebody has just come to look. The look on its way may not ask for that.
     return
@@ -646,18 +692,19 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (now || viewer.place !== 'away' || beats % 8 === 0)
+  const picture = (location.pathname === '/' || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
   beats++
   const showing = path => current && opened.get(path) === current
   async function hear(path, wanted, learn) {
-    if (!wanted || generation !== screenGeneration || !following) return
+    const current = () => generation === screenGeneration && following
+    if (!wanted || !current()) return
     try {
-      const answer = await api(path)
+      const answer = path === liveNews.path ? await read(path, current, PULSE_PATIENCE_MS) : await api(path)
       if (generation === screenGeneration && following) tell(learn(answer))
     } catch (error) {
       if (generation !== screenGeneration || !following) return
       if (error.message === 'access-denied') await accessLost()
-      else if (path === liveNews.path) tell({ failed: error })
+      else if (path === liveNews.path) error.reason ? connectionLost(error.message) : tell({ failed: error })
       else if (path === '/api/review' && news.review === undefined) tell({ review: 0 }) // At least the rest counts.
     }
   }
@@ -665,8 +712,14 @@ async function pulse(now = false) {
   try {
     const listShows = showing('/photos') || showing('/check') || showing('/albums') // They ask for it themselves.
     const numbers = slow && can(viewer, 'photos')
-    await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST),
-      answer => ({ ...liveNews.hear(answer), failed: null }))
+    const askedAt = performance.now()
+    await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST), answer => {
+      const { now } = liveNews.hear(answer, viewer.place)
+      // Home and Remote ask about the TV themselves, and know it better once they've heard.
+      const theirs = (showing('/') || showing('/tv')) && news.tv && !news.tv.checking
+      const tv = answer.tv && !theirs && { ...tvAnswerForPicture(answer.tv, askedAt, viewer), ...(viewer.place === 'away' && { holds: now.holds }) }
+      return { now, failed: null, ...(tv && { tv }) }
+    })
     await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
     await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
@@ -683,6 +736,7 @@ async function pulse(now = false) {
 function startPulse() {
   clearInterval(pulseTimer)
   beats = 0
+  lookingSince = performance.now()
   pulseTimer = setInterval(() => void pulse(), PULSE_MS)
   if (location.pathname === '/' || wide?.matches || can(viewer, 'photos')) void pulse(true)
 }
@@ -726,7 +780,8 @@ const sheet = sheets({
   dialog,
   onChange() {
     toasts.place()
-    placeTrying()
+    renderStrip()
+    placeTrying() // After the strip: the page gives it the line above.
     current?.screen?.onDialogChange?.()
   },
   // The button that opened it is gone. The screen knows what's nearest.
@@ -938,6 +993,7 @@ window.addEventListener('visibilitychange', () => {
   entry.recheck()
   comeBack()
 })
+window.addEventListener('offline', checkOffline)
 window.addEventListener('online', () => {
   entry.recheck()
   comeBack()
@@ -946,6 +1002,7 @@ window.addEventListener('online', () => {
 function comeBack() {
   current?.screen.refresh?.()
   for (const { screen } of opened.values()) screen.onBack?.()
+  checkOffline() // A phone can lose it in somebody's pocket.
   void pulse(true)
 }
 window.addEventListener('pagehide', () => {
@@ -984,6 +1041,33 @@ function sameControl(a, b) {
   if (a.control === b.control) return true
   return Boolean(a.key) && a.key === b.key && a.label === b.label
 }
+// What a finger could have reached around the last tap, and where it stood. A button that was there already isn't one that
+// came up under the finger, so a tap on it counts, unless it's quick enough for a double tap that slipped.
+const NEAR_PX = 40
+const DOUBLE_TAP_MS = 300
+function controlsAround({ clientX, clientY }) {
+  const found = new Map()
+  if (typeof document.elementFromPoint !== 'function' || typeof clientX !== 'number') return found
+  for (let x = -NEAR_PX; x <= NEAR_PX; x += NEAR_PX / 2) {
+    for (let y = -NEAR_PX; y <= NEAR_PX; y += NEAR_PX / 2) {
+      const control = document.elementFromPoint(clientX + x, clientY + y)?.closest?.('button, a')
+      if (!control || found.has(control)) continue
+      const { left, top } = control.getBoundingClientRect()
+      found.set(control, { ...controlSnapshot(control), left, top })
+    }
+  }
+  return found
+}
+function stoodThere(now) {
+  const then = lastTap.around?.get(now.control)
+  if (!then || then.key !== now.key || then.label !== now.label) return false
+  const { left, top } = now.control.getBoundingClientRect()
+  return Math.abs(left - then.left) <= 1 && Math.abs(top - then.top) <= 1
+}
+// A tap that doesn't count shows that it didn't.
+function notYet(control) {
+  control.animate?.([{ opacity: '.4' }, { opacity: '.55', offset: .6 }, { opacity: '1' }], { duration: 400 })
+}
 function isDisabledControl(control) {
   return Boolean(control?.disabled || control?.getAttribute?.('aria-disabled') === 'true')
 }
@@ -1006,7 +1090,7 @@ document.addEventListener('pointerdown', event => {
   pressed = controlSnapshot(control) ?? { control: null, key: '', label: '' }
   if (control && isDisabledControl(control)) {
     const time = eventTime(event)
-    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...pressed }
+    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, around: controlsAround(event), ...pressed }
   }
 }, true)
 document.addEventListener('pointerup', event => {
@@ -1016,7 +1100,7 @@ document.addEventListener('pointerup', event => {
   if (control && isDisabledControl(control)) {
     const time = eventTime(event)
     const current = controlSnapshot(control)
-    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...current }
+    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, around: controlsAround(event), ...current }
   }
 }, true)
 document.addEventListener('pointercancel', event => {
@@ -1032,10 +1116,11 @@ document.addEventListener('click', event => {
   const current = controlSnapshot(control)
   const time = eventTime(event)
   if (isDisabledControl(control)) {
-    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...current }
+    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, around: controlsAround(event), ...current }
     return
   }
   if (down && !sameControl(down, current)) {
+    notYet(control)
     event.preventDefault()
     event.stopImmediatePropagation()
     return
@@ -1043,16 +1128,18 @@ document.addEventListener('click', event => {
   const near = Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40
   // Two keys of the remote, or two choices in a sheet, are never swapped under a finger, so quick taps on both count.
   const steady = control.dataset?.steady !== undefined && lastTap.control?.dataset?.steady !== undefined
-  const repeatBlocked = sameControl(current, lastTap) ? control.dataset?.singleTap !== undefined : !steady
+  const repeatBlocked = sameControl(current, lastTap) ? control.dataset?.singleTap !== undefined
+    : !steady && !(time - lastTap.time >= DOUBLE_TAP_MS && stoodThere(current))
   // A choice in a sheet is easily undone, so only a real double tap on what opened the sheet passes it by.
   const wait = control.dataset?.quick !== undefined ? 400 : 700
   if (near && repeatBlocked && (time - lastTap.time < wait || time - lastTap.recent < 400)) {
     lastTap.recent = time
+    notYet(control)
     event.preventDefault()
     event.stopImmediatePropagation()
     return
   }
-  lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...current }
+  lastTap = { time, recent: time, x: event.clientX, y: event.clientY, around: controlsAround(event), ...current }
 }, true)
 document.addEventListener('keydown', event => {
   if (event.repeat && (event.key === 'Enter' || event.key === ' ') && event.target?.closest?.('button')) {

@@ -584,7 +584,12 @@ export function photosScreen({
       viewing.onHide()
       review?.onVisibilityChange()
     },
-    onHashChange() { if (!viewing.onHashChange() && list.data) viewing.follow() },
+    onHashChange() {
+      followGames()
+      if (!viewing.onHashChange() && list.data) viewing.follow()
+    },
+    // Nobody answers. It says so at once, before the next list fails.
+    onNews({ failed }) { if (failed?.reason && list.data && !offline) onFailed(failed) },
     onVisibilityChange() {
       if (!awake()) {
         list.growOld()

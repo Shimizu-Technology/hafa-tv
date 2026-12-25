@@ -416,6 +416,26 @@ test('a game remembers what it used, in the next room too, and no screen hears o
   assert.deepEqual(u.room.getState().used.sides.ids, many.slice(5))
 })
 
+test('what a game keeps is there for its own next start in this room, and in no view', () => {
+  const given = []
+  const keeping = (name, keeps) => ({ ...sides, start: more => {
+    given.push([name, more.kept])
+    return { ...sides.start(more), keep: keeps.shift() }
+  } })
+  const t = table({ rules: keeping('sides', [{ secret: 7 }, undefined, null, undefined]), others: [{ manifest: manifestOf('more'), rules: keeping('more', [undefined]), data: {} }] })
+  for (const game of ['sides', 'more', 'sides', 'sides', 'sides']) {
+    const started = t.start(game)
+    assert.deepEqual(Object.keys(started.reply).sort(), ['game', 'stage', 'stageNumber'])
+    assert.doesNotMatch(JSON.stringify([t.tv(), t.phone(1), t.phone(2)]), /secret|kept/)
+    while (t.tv().stage === 'playing') t.wait(10_000)
+  }
+  // Undefined changes nothing, and null forgets it.
+  assert.deepEqual(given, [['sides', null], ['more', null], ['sides', { secret: 7 }], ['sides', { secret: 7 }], ['sides', null]])
+  for (const bad of ['x', 7, [1], { long: 'x'.repeat(600) }, { at: new Date(0) }]) {
+    assert.throws(() => playing({ rules: { start: more => ({ ...sides.start(more), keep: bad }) } }), /keep/)
+  }
+})
+
 test('two games keep what they used apart, and using nothing changes nothing', () => {
   const given = []
   const using = (name, ids) => ({ ...sides, start: more => {

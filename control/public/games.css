@@ -108,9 +108,10 @@
 .games-in-count { font-size: var(--small); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .games-asking { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .games-asking button { min-height: var(--action); }
-.games-start-buttons { display: flex; gap: var(--s2); }
-.games-start-others { flex: none; min-height: var(--action); }
-.games-start { flex: 1 1 0; min-width: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* With large letters they stand under each other. It depends on the size alone, never on what Play says just then. */
+.games-start-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.games-start-others { flex: 1 1 auto; min-height: var(--action); }
+.games-start { flex: 1000 1 6em; min-width: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .games-start-hint { color: var(--ink); font-size: var(--body); }
 :is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
@@ -141,14 +142,15 @@
 }
 /* Little height, but width: everything in the bar goes on one line. */
 @media (max-width: 69.99em) and (max-height: 34em) and (min-width: 34em) {
-  .games-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); align-items: center; padding-block: var(--s2); border-radius: 0; }
+  .games-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 18rem); align-items: center; padding-block: var(--s2); border-radius: 0; }
   .games-bar > .games-start-hint { grid-column: 1 / -1; }
   .games-content:has(.games-bar:not([hidden])) { padding-bottom: 4rem; }
   body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden])) { --raise: 4.5rem; }
 }
-/* Very large letters on a phone: the bar would cover the games, so it ends the page instead. */
-@media (max-width: 33.99em) and (max-height: 34em) {
-  .games-bar { position: static; margin-inline: calc(-1 * var(--gutter)); border-radius: 0; }
-  .games-content:has(.games-bar:not([hidden])) { padding-bottom: 0; }
-  body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden])) { --raise: 0px; }
+/* The bar would cover too much, so it ends the page instead (fitBar in games-page.js). */
+@media (max-width: 69.99em) {
+  .games-bar-still .games-bar { position: static; margin-inline: calc(-1 * var(--gutter)); border-radius: 0; }
+  .games-content.games-bar-still:has(.games-bar:not([hidden])) { padding-bottom: 0; }
+  html:has(.screen:not([hidden]) .games-bar-still .games-bar:not([hidden])) { scroll-padding-bottom: var(--dock); }
+  body:has(.screen:not([hidden]) .games-content.games-bar-still:not([hidden]) .games-bar:not([hidden]) .games-start) { --raise: 0px; }
 }

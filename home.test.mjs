@@ -288,7 +288,7 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
 
     for (const [label, text] of samples) {
       const m = await evalPage(`(() => {
-        document.getElementById('check').textContent = 'Shared TV · Sign out after watching';
+        document.getElementById('check').textContent = 'Favorites · Choose an app';
         document.getElementById('focused').textContent = 'Jellyfin';
         document.getElementById('status').textContent = 'OK to open';
         const el = document.getElementById('message');
@@ -503,7 +503,7 @@ test('no firework comes near what is there to read, with the longest message too
     const tab = await browser.page({ width, height, url: 'data:text/html;base64,' + Buffer.from(page).toString('base64') })
     await tab.until("document.readyState === 'complete' && document.querySelectorAll('.burst').length")
     const { bursts, read } = await tab.run(`(() => {
-      document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
+      document.getElementById('check').textContent = 'Favorites · Choose an app'
       document.getElementById('message').textContent = 'W'.repeat(120)
       document.getElementById('clock').textContent = '12:58 AM'
       document.getElementById('rest-clock').textContent = '10'

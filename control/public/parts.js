@@ -209,7 +209,8 @@ export function initial(name) {
 const TOAST_SHADE_MS = 600
 const TOAST_ICONS = { info: 'info', good: 'check', bad: 'alert' }
 
-export function toaster({ host, dialog }) {
+//   place()   where it goes now: the page, or a place in the sheet that's open
+export function toaster({ host, place: whereNow }) {
   const shade = node('div', '', 'toast-shade')
   shade.hidden = true
   host.after(shade)
@@ -273,7 +274,7 @@ export function toaster({ host, dialog }) {
 
   // Behind an open dialog nobody could hear it or tap it, so there it goes into the dialog.
   function place() {
-    const parent = dialog.open ? dialog : document.body
+    const parent = whereNow()
     if (host.parentElement !== parent) parent.append(host)
   }
 

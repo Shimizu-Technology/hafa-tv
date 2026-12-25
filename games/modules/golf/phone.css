@@ -1,0 +1,131 @@
+.game-golf .golf-pad {
+  position: relative;
+  flex: 1 1 320px;
+  margin: 0 12px 14px; /* Away from where a phone's own swipes begin. */
+  min-height: 250px;
+  border-radius: 28px;
+  color: #fff;
+  text-align: center;
+}
+
+.game-golf .golf-pad > * {
+  pointer-events: none;
+}
+
+.game-golf .golf-sky {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.game-golf .golf-ring {
+  position: absolute;
+  z-index: 1;
+}
+
+.game-golf .golf-picture {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.game-golf .golf-hole {
+  position: relative;
+  min-height: 24px;
+  margin: 14px 16px 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.game-golf .golf-words {
+  position: relative;
+  min-height: 34px;
+  margin: 4px 16px 0;
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 800;
+}
+
+.game-golf .golf-points {
+  position: relative;
+  margin: 6px 16px 0;
+  font-size: 34px;
+  line-height: 44px;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+.game-golf .golf-cheer {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  left: 16px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+/* Between the holes the words are under the ball, which phone.js draws at 0.3 of the height. */
+.game-golf:not(.is-play) .golf-words,
+.game-golf.is-in .golf-words {
+  position: absolute;
+  top: calc(30% + 58px);
+  right: 16px;
+  left: 16px;
+  margin: 0;
+  font-size: 32px;
+  line-height: 40px;
+}
+
+.game-golf:not(.is-play) .golf-points,
+.game-golf.is-in .golf-points {
+  position: absolute;
+  top: calc(30% + 104px);
+  right: 16px;
+  left: 16px;
+  margin: 0;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-golf .golf-pad {
+    flex-basis: 180px;
+    min-height: 180px;
+    margin-bottom: 18px; /* The page leaves less at the edge here. */
+  }
+
+  .game-golf .golf-hole {
+    margin-top: 6px;
+    font-size: 15px;
+    line-height: 18px;
+    min-height: 18px;
+  }
+
+  .game-golf .golf-words {
+    margin-top: 0;
+    font-size: 18px;
+    line-height: 24px;
+    min-height: 24px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 900px) {
+  .game-golf .golf-hole {
+    font-size: 26px;
+    line-height: 34px;
+  }
+
+  .game-golf .golf-words {
+    font-size: 38px;
+    line-height: 48px;
+  }
+}

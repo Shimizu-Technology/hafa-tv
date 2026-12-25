@@ -55,6 +55,8 @@ body.playing-locked {
 
 .app {
   --bar-top: 12px;
+  /* What's in the middle stands between the notches. */
+  --notches: (env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)) / 2;
   position: relative;
   min-height: 100vh;
   min-height: 100dvh;
@@ -230,7 +232,7 @@ a.btn {
   position: absolute;
   z-index: 6;
   top: calc(env(safe-area-inset-top, 0px) + 10px);
-  right: calc(env(safe-area-inset-right, 0px) + max(18px, 50% - 262px));
+  right: calc(env(safe-area-inset-right, 0px) + max(18px, 50% - var(--notches) - 262px));
   width: 48px;
   height: 48px;
   padding: 0 0 10px;
@@ -1363,7 +1365,9 @@ a.btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  --edge: 20px;
+  padding: max(var(--edge), env(safe-area-inset-top, 0px)) max(var(--edge), env(safe-area-inset-right, 0px))
+    max(var(--edge), env(safe-area-inset-bottom, 0px)) max(var(--edge), env(safe-area-inset-left, 0px));
 }
 
 .dialog-card {
@@ -1388,13 +1392,22 @@ a.btn {
   color: var(--ink-muted);
 }
 
+/* With large letters the buttons go under each other, and what's higher than the screen scrolls in the card. */
+.confirm-card {
+  max-height: 100%;
+  overflow-y: auto;
+  overflow-wrap: break-word;
+}
+
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
 .dialog-actions .btn {
-  flex: 1;
+  flex: 1 1 auto;
+  max-width: 100%;
 }
 
 /* Your thumb: five stops and a field to try them on */
@@ -1404,7 +1417,7 @@ a.btn {
 }
 
 .thumb-backdrop {
-  padding: 10px;
+  --edge: 10px;
   background: rgba(4, 11, 17, 0.92);
   touch-action: none;
 }
@@ -1762,6 +1775,11 @@ a.btn {
 }
 
 .phone-root:has(.start-dock) {
+  padding-bottom: 0;
+}
+
+/* The bar has the room for the phone's own line in it. */
+.app:has(.start-dock) {
   padding-bottom: 0;
 }
 
@@ -2575,7 +2593,7 @@ html:has(.start-dock) {
     --bar-top: 16px;
   }
   .more-btn {
-    right: calc(env(safe-area-inset-right, 0px) + max(24px, 50% - 386px));
+    right: calc(env(safe-area-inset-right, 0px) + max(24px, 50% - var(--notches) - 386px));
   }
   .home-link[hidden] ~ .phone-root .player-bar,
   .play-head,

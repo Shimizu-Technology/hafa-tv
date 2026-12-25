@@ -7,7 +7,7 @@
 // The points come after the tally, so no phone gives away who won before the TV does.
 
 import {
-  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate,
+  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, firstStrength, keepAgainst, nextAgainst, roundsAgainst, seeLate,
 } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
@@ -22,11 +22,11 @@ export const STAR_MARKS = [0.4, 0.7, 1] // Of a full canoe.
 
 export const actions = {}
 
-export const start = ({ seats, options, now }) => ({
+export const start = ({ seats, options, kept, now }) => ({
   state: withPlayers({
     step: 'ready', wave: 0, levels: WAVES[options.waves],
     together: options.play === 'together', // Never with the computer: somebody alone fills a smaller canoe.
-    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0), rivalTotals: {},
+    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0, seats, kept), rivalTotals: {},
     slots: {}, baskets: [], caught: [], golden: [], load: 0, before: 0, needed: 0, stars: 0,
     totals: {}, stats: {}, earlier: null, titles: [], moment: null, dueAt: now + READY_MS,
   }, seats),
@@ -110,7 +110,7 @@ function count(state, seats, now) {
   if (isLast(state) && state.together) {
     Object.assign(next, { step: 'titles', titles: giveTitles(state.stats, seats), dueAt: now + TITLES_MS })
   }
-  return { state: next, points, window: true }
+  return { state: next, points, keep: keepAgainst(against), window: true }
 }
 
 const next = (state, seats) => (isLast(state)
@@ -228,6 +228,7 @@ export const tv = (state, { seats }) => ({
   baskets: named(state.baskets),
   alone: isAlone(state),
   against: state.step === 'count' ? roundsAgainst(state.against) : null,
+  solo: state.against.alone || null, // Whose waves those are.
   wave: state.wave,
   last: isLast(state),
   fall: LEVELS[state.levels[Math.max(0, state.wave - 1)]].fall,
@@ -467,12 +468,15 @@ function slide(basket, thumb, step) {
 
 // A computer basket: a thumb that looks up now and then, at the frame the TV had a moment ago. It runs to the coconut that's
 // worth it and that nobody else is under. `strength` is how far ahead it looks, how often, and how well it aims, never
-// how fast it is.
+// how fast it is. Below the first strength it soon aims much worse and pauses longer, so somebody on a slow line can win too.
+const FIRST = firstStrength(false)
+
 function think(world, picture, i, random) {
   const basket = world.baskets[i]
   const { step, strength } = world
+  const lazy = Math.max(0, FIRST - strength)
   if (step >= (basket.thinkAt ?? 0)) {
-    basket.thinkAt = step + Math.round(byStrength(strength, 36, 20) * (1 + random()))
+    basket.thinkAt = step + Math.round((byStrength(strength, 37, 18) + lazy * 60) * (1 + random()))
     const [, baskets, list] = picture
     const x = baskets[i * 3]
     const all = []
@@ -489,7 +493,7 @@ function think(world, picture, i, random) {
       return (kind === KINDS.golden ? 900 : 500) - far - others * 260 - left * 3
     }
     const best = all.map(thing => ({ at: thing.at, good: worth(thing) })).filter(({ good }) => good > 0).sort((a, b) => b.good - a.good)[0]
-    if (best) basket.goal = best.at + (random() * 2 - 1) * byStrength(strength, 104, 50)
+    if (best) basket.goal = best.at + (random() * 2 - 1) * (byStrength(strength, 108, 45) + lazy * 160)
     // Out from under a crab, when it notices.
     const goal = basket.goal ?? x
     const crab = all.find(({ kind, at, left }) => kind === KINDS.crab && left < 26 && Math.abs(at - goal) < 66)

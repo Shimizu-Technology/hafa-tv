@@ -28,9 +28,11 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of nine favorites: Jellyfin, YouTube, Disney+, Netflix, Hulu, Spotify, Peacock, Paramount+ and Starz. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
-After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
+After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner with "Press OK for apps" beside it, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
 
 The control page can dress the screen up: Christmas, New Year, none, or by date in Guam (Christmas from December 1 to 26, New Year from December 30 to January 2). New Year is a few slow fireworks at the sides and high up, never where there is something to read, and those under a message wait until it's gone. On December 31, while photos are on screen, the last ten seconds are counted where the clock is. "Happy New Year" with the year follows, with more fireworks, until the clock says 12:01, also if the photos leave for a moment. It goes by the TV's clock, as the clock on the screen does, and happens once however that clock is set. With Reduce Motion the fireworks stand still and there is no count.
+
+On the TV service's page, OK on an app says "Opening Netflix…" in the middle of the photo, and how to come back. The photo stays, and nothing loads or moves any more. The page only says that an app didn't open when the service answered that nothing was sent. If the app hasn't taken the screen after 15 seconds, it says that it can't tell. Page recovery then opens Hafa TV again. The next page has the ring on the last app chosen with the remote, and says so if that one certainly didn't open in the last two minutes. The child process keeps this in memory, so after a new TV connection the ring is on the first tile. Apps opened from a phone aren't remembered.
 
 Household photos can fill the background. Add them on the Mac:
 
@@ -44,7 +46,7 @@ Adding converts each picture, including iPhone HEIC, to a 1920-pixel JPEG with m
 
 A launcher starts without waiting for photos. It reads up to 150 prepared JPEGs in the background. Each one must have a complete JPEG structure: tables, a frame with real dimensions, scan data and an end marker. If the scan reaches eight seconds, the host uses every photo already validated and ignores late reads. The host serves the grid immediately and includes the latest photo count with each signed photo grant. Each page load shuffles the photo indexes and shows every photo once before repeating the order. The first photo appears as soon as it decodes. Wide photos fill the screen. Portraits fit in full over a dim copy that blurs where supported. The TV holds only two images at a time, including during a fade. It preloads one image ahead and rotates every 8 seconds with a 1.2-second crossfade. Adjust both values in `PHOTO_TIMING` in [home.cjs](home.cjs). Reduce Motion disables the fade. Rotation pauses while the page is hidden. A slow image leaves the current one visible. The page cancels a load after 15 seconds.
 
-Only the signed HTTPS launchers serve photos, and only to the selected TV, behind the same address, host name and TLS checks as the page. Photo access also follows the signed launcher session. Photos are served only at URLs carrying a random key. The host hands that key to the page in a response header, and only after a signed heartbeat that the matched session answers as active. Unsigned enrollment, an unmatched page, or another browser at the TV's address gets no key. The page loses the key at once when it makes a choice, when the operator relaunches or stops, or when the session ends. If the page simply stops answering, the key expires within 10 seconds. A retired page cannot disturb its successor's key. When the launcher page ends, it immediately takes the current photo off the screen, cancels any pending photo and stops the rotation. A host that stays up for Jellyfin playback therefore stops serving photos once its launcher session is over. The plain HTTP navigation test and Jellyfin shortcut never serve photos, so household pictures never cross the network unencrypted. Photos are sent with `no-store`, so a removed photo cannot reappear from the TV's cache. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up changes. Keep the photos to pictures the household is happy to see on the shared TV.
+Only the signed HTTPS launchers serve photos, and only to the selected TV, behind the same address, host name and TLS checks as the page. Photo access also follows the signed launcher session. Photos are served only at URLs carrying a random key. The host hands that key to the page in a response header, and only after a signed heartbeat that the matched session answers as active. Unsigned enrollment, an unmatched page, or another browser at the TV's address gets no key. The page loses the key at once when it makes a choice, when the operator relaunches or stops, or when the session ends. If the page simply stops answering, the key expires within 10 seconds. A retired page cannot disturb its successor's key. When the launcher page ends, it immediately takes the current photo off the screen, cancels any pending photo and stops the rotation. Only after a choice on the TV service's page does the photo on screen stay, until the app takes the screen or for about three minutes. A host that stays up for Jellyfin playback therefore stops serving photos once its launcher session is over. The plain HTTP navigation test and Jellyfin shortcut never serve photos, so household pictures never cross the network unencrypted. Photos are sent with `no-store`, so a removed photo cannot reappear from the TV's cache. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up changes. Keep the photos to pictures the household is happy to see on the shared TV.
 
 ## Hafa TV home screen · navigation test
 
@@ -436,7 +438,8 @@ out and the home screen has no Games button. Set all four or none:
 If a setting is missing or wrong, games stay off and everything else works. The
 log says `gamesIgnored` once and `status` ends with `games=ignored`. If the
 socket can't be opened, the log says `gameLinkFailed` once and the service tries
-again every 30 seconds. Until the game server connects, the Games button is dimmed.
+again every 30 seconds. Until the game server connects, the Games button is grey and says that games are starting. After two
+minutes it says that they aren't working right now.
 
 To let phones start a game too, add `"game"` to the `phoneActions` list.
 Update the control page before you do: an older one refuses the service's answer
@@ -465,6 +468,27 @@ The host reads the directory at startup. Missing, unsafe or undecodable
 images leave their glyphs in place. The selected TV needs a live signed
 grant to fetch the icons over HTTPS. Its private cache can keep them for a
 day. Household photos still use `no-store`.
+
+### Optional words for a tile without an app
+
+An app that isn't recorded on this TV has a grey tile that says "Unavailable". It can say
+what to do instead, for example for Spotify. Off by default. To switch it on, put
+`tile-cards.json` in `<stateDir>`, owned by `agent` with mode 0600, and restart the service:
+
+```json
+{
+  "Spotify": {
+    "title": "Music plays from your phone",
+    "steps": ["Open Spotify on your phone", "Tap the speaker sign", "Choose this TV"]
+  }
+}
+```
+
+Try the steps on the real TV first. The key is the app's name on the tile. The title has at most
+60 characters, and there are exactly three steps of at most 80. The pictures are fixed: a phone,
+the speaker sign and a TV. The tile then has its colors, and OK opens the card. Back, OK or an
+arrow closes it, and so do 60 seconds. If the file is wrong or can be read by others, the tile stays
+grey. Once the app is recorded, the tile opens the app and the words are ignored.
 
 ### DNS and certificate keeper
 

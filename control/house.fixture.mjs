@@ -85,12 +85,15 @@ async function startTvService({ statusDir, gamesDir, showTv, confirmMs = 10_000,
     state.last = { id, what, outcome, pauseEnded: false, age: 0 }
   }
 
+  // Return is done once Vizio's Home has taken it, and the TV goes on reporting the page that was there until Hafa TV
+  // has loaded.
   async function goHome() {
     attempt = null
     state.game = 'ready'
-    await showTv(null)
-    await pause(homeMs)
-    if (!closed) show('hafaTV', true)
+    state.live = false
+    void showTv(null)
+    setTimeout(() => { if (!closed && !attempt) show('hafaTV', true) }, homeMs).unref()
+    await pause(Math.min(100, homeMs))
   }
 
   // The remote's Games button does the same without a phone.

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { playLiveGame } from './live/play.mjs'
 import { MAX_NOTE_LETTERS } from './module-game.mjs'
-import { loadModules } from './modules.mjs'
-import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, endAgainst, endWords, firstAgainst, firstStrength, nextAgainst, nextStrength, roundsAgainst, seeLate } from './rivals.mjs'
+import { MODULES_DIR, loadModules } from './modules.mjs'
+import { startTable } from './table.mjs'
+import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, endAgainst, endWords, firstAgainst, firstStrength, keepAgainst, nextAgainst, nextStrength, roundsAgainst, seeLate } from './rivals.mjs'
 
 test('somebody alone gets three, and they go when a second person plays', () => {
   assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 7 }), 3)
@@ -78,7 +80,7 @@ test('the score against the computer: the best of each side, and who played all 
   against = nextAgainst(against, [me(5), ...rivals(5, 1)])
   assert.deepEqual(against, { strength: 0.35, alone: 'p1', won: 1, lost: 1 })
   assert.deepEqual(roundsAgainst(against), [1, 1])
-  assert.equal(aloneEnding(against, [{ id: 'p1' }, { id: 'p2' }]).moment.text, 'You and the computer won 1 each.')
+  assert.equal(aloneEnding(against, [{ id: 'p1' }]).moment.text, 'You and the computer won 1 each.')
   assert.equal(aloneEnding(against, [{ id: 'p2' }]), null, 'they left')
   for (const players of [[me(3), me(2, 'p2')], [me(3, 'p2'), ...rivals(1)], [me(3), me(2, 'p2'), ...rivals(1)]]) {
     const after = nextAgainst(against, players)
@@ -87,6 +89,67 @@ test('the score against the computer: the best of each side, and who played all 
   }
   assert.equal(nextAgainst(against, rivals(1)), against, 'nobody was there')
   assert.equal(nextAgainst(firstAgainst(true), [{ ...me(3), little: true }, ...rivals(1)]).strength, 0.27)
+})
+
+test('somebody who came in during the last round reads the ending too, so it never says "you"', () => {
+  const seats = [{ id: 'p1' }, { id: 'p2' }]
+  const end = (won, lost) => aloneEnding({ alone: 'p1', won, lost }, seats)
+  assert.deepEqual(end(3, 2), { moment: { text: 'Beat the computer 3 to 2.', ids: ['p1'] }, standings: [{ id: 'p1', place: 1 }] })
+  assert.deepEqual(end(0, 1), { moment: { title: 'The computer won!', text: '1 to 0.', ids: ['p1'] }, standings: [{ id: 'p1', place: null }] })
+  assert.deepEqual(end(2, 2).moment, { title: 'A tie with the computer!', text: '2 to 2.', ids: ['p1'] })
+  assert.deepEqual(end(0, 0).moment, { title: 'No winner!', text: 'Nobody won a round.', ids: ['p1'] })
+  for (const [won, lost] of [[3, 2], [0, 1], [2, 2], [0, 0]]) {
+    const { title = '', text } = end(won, lost).moment
+    assert.ok(title.length <= 24 && text.length <= MAX_NOTE_LETTERS)
+    assert.doesNotMatch(`${title} ${text}`, /\byou\b/i)
+  }
+})
+
+test('the strength goes on in the next game for the same one alone, and for nobody else', () => {
+  const me = [{ id: 'p1' }]
+  const kept = keepAgainst({ alone: 'p1', strength: 0.83, won: 2, lost: 1 })
+  assert.deepEqual(kept, { id: 'p1', strength: 0.83 })
+  assert.deepEqual(firstAgainst(false, me, kept), { strength: 0.83, alone: null, won: 0, lost: 0 })
+  assert.equal(firstAgainst(true, me, kept).strength, 0.5, 'a little player still has the gentle ones')
+  assert.equal(firstAgainst(false, [{ id: 'p2' }], kept).strength, 0.35)
+  assert.equal(firstAgainst(false, [...me, { id: 'p2' }], kept).strength, 0.35)
+  assert.equal(firstAgainst(false, me, null).strength, 0.35)
+  const between = (strength, little = false) => firstAgainst(little, me, { id: 'p1', strength }, { least: 0.22, most: 0.43 }).strength
+  assert.deepEqual([0.1, 0.3, 0.9].map(n => between(n)), [0.22, 0.3, 0.43])
+  assert.equal(between(0.03, true), 0.15, 'never higher than where a little player begins')
+  assert.equal(keepAgainst({ alone: false, strength: 0.83 }), null, 'others played too')
+  assert.equal(keepAgainst(firstAgainst()), undefined, 'nothing was played, so what is kept stays')
+})
+
+// With the lowest strength a game of theirs starts at. Quick Hands is fair with one that starts again in every game.
+const KEEPING = { boom: 0.35, canoe: 0, coconut: 0, reef: 0.22, splash: 0, sumo: 0 }
+
+test('the strength is kept in the room, and forgotten when somebody else plays', async () => {
+  const { modules } = await loadModules()
+  let games = 0
+  for (const { manifest } of modules) {
+    const row = manifest.options.find(({ key }) => key === RIVALS_ROW.key)
+    if (!row || !(manifest.id in KEEPING)) continue
+    games += 1
+    const options = row.when ?? {}
+    const folder = new URL(`file://${MODULES_DIR}/${manifest.id}/`)
+    const t = await startTable({ folder, players: 1, options })
+    playLiveGame(t, () => null) // Their phone lies there, so the computer wins and gets weaker.
+    const { strength } = t.room.getState().game?.state.against ?? t.room.getState().kept[manifest.id]
+    assert.ok(strength < 0.35, `${manifest.id}: ${strength}`)
+    t.again()
+    assert.equal(t.state().against.strength, Math.max(KEEPING[manifest.id], strength), manifest.id)
+    assert.doesNotMatch(JSON.stringify([t.view(), t.view('p1')]), /kept|strength/)
+    playLiveGame(t, () => null)
+    t.join()
+    t.again()
+    assert.equal(t.state().against.strength, 0.35, manifest.id)
+    playLiveGame(t, () => null)
+    assert.equal(t.room.getState().kept[manifest.id], null, manifest.id)
+    const other = await startTable({ folder, players: 1, options })
+    assert.equal(other.state().against.strength, 0.35, 'a new room')
+  }
+  assert.equal(games, Object.keys(KEEPING).length)
 })
 
 test('there is a name for each of the seven', () => {

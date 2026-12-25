@@ -184,6 +184,21 @@ test('whoever chooses can hand it on for good, stop a game, and close the games;
   assert.deepEqual([now().status, now().closeReason], ['closed', 'tv-end-game'])
 })
 
+test('to hand the choosing to oneself changes nothing: whoever lent it by a locked phone gets it back', () => {
+  const room = makeRoom(6)
+  const { code } = room.getState()
+  const send = (n, command, at) => room.dispatch({ tokenHash: 't' + n, ...command }, at)
+  for (const n of [1, 2]) send(n, { type: 'join', code, avatar: 'avatar-0' + n }, n)
+  send(1, { type: 'disconnect' }, 10)
+  room.tick(10 + HOST_HANDOVER_MS)
+  assert.equal(room.getState().hostId, 'p2')
+  const before = room.getState()
+  assert.equal(send(2, { type: 'let-choose', targetPlayerId: 'p2' }, 11 + HOST_HANDOVER_MS).ok, true)
+  assert.deepEqual(room.getState().lent, before.lent)
+  send(1, { type: 'connect' }, 12 + HOST_HANDOVER_MS)
+  assert.equal(room.getState().hostId, 'p1')
+})
+
 test('a family phone that may run games chooses, also when a guest was first, and takes no crown out of another one’s game', () => {
   const room = makeRoom(5)
   const { code } = room.getState()

@@ -14,7 +14,7 @@
 // rules.mjs exports pure functions. `state` is the game's own plain data (what JSON can hold) and is
 // frozen: return a new one. No clock, no files: time and chance come in as `now` (ms) and `random`.
 //
-//   start({ seats, options, data, used, now, random })        -> result
+//   start({ seats, options, data, used, kept, now, random })  -> result
 //   advance(state, { seats, now, random })                    -> result   the deadline has come. One change
 //   act(state, { seats, player, action, now, random })        -> result or { refuse }
 //   seat(state, { seats, player, change, now, random })       -> result   joined, left, removed, away, back
@@ -34,8 +34,10 @@
 //              points?: { p1: 2 },    added once by the room. Points for someone who left are dropped
 //              window?: true,         a new stage or a fresh prompt: taps from the one before no longer count
 //              reply?: {...},         act only: just for the player who acted, at most 512 bytes
-//              used?: ['q12'] }       ids not to use again this evening, each up to 40 letters. The next
+//              used?: ['q12'],        ids not to use again this evening, each up to 40 letters. The next
 //                                     game's `start` gets them back as `used`, the oldest first
+//              keep?: {...} }         something small for this game's next `start`, which gets it as `kept`, or null.
+//                                     It takes the place of what was kept before. Null forgets it
 //   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
 //   moment = { text, ids?, title? }   the one clear ending: why, and who (first place when left out). `title` is for
 //                                     a team: 'Coral team wins!', where it would say who won or tied
@@ -69,6 +71,8 @@
 //   - It holds the points, equal scores share a place, and the standings are fixed when the results appear.
 //   - It keeps the last 300 `used` ids of each game and hands them to the next room, in memory only, until
 //     the game has used nothing for 12 hours. They are in no view, answer or log.
+//   - It holds what each game last asked to `keep` until the room ends. That is in no view, answer or log either, and
+//     never goes on into the next room: there the same id is somebody else.
 //   - Skip ends the round without points and always starts a new stage.
 //   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
 //   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
@@ -86,6 +90,7 @@ import { endGameToResults, newStage } from './stages.mjs'
 
 export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
+export const MAX_KEEP_BYTES = 512
 export const MAX_NOTE_LETTERS = 40
 const MAX_TITLE_LETTERS = 24
 export const MAX_USED = 300
@@ -100,7 +105,7 @@ export const RULE_FUNCTIONS = Object.freeze([
 export const PHOTO_FUNCTIONS = Object.freeze(['checkPhotos', 'photosNeeded', 'photos'])
 export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over']) // and `note`, if it has one
 
-const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used'])
+const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used', 'keep'])
 const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber', 'photo']
 const FIELD_KINDS = new Set(['max,min', 'words', 'letters'])
 
@@ -262,10 +267,15 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     return { ...state.used, [id]: Object.freeze({ ids: Object.freeze(all.slice(-MAX_USED)), at: now }) }
   }
 
+  function keepsake(keep) {
+    if (keep !== null && !isObject(keep)) throw new TypeError(`${id}: keep must be an object or null`)
+    return atMost(keep, MAX_KEEP_BYTES, `${id}: keep`)
+  }
+
   // The one place where what a rule returned becomes the room's new state.
   function apply(state, result, now, events, { fresh = false, points: withPoints = true } = {}) {
     if (!isObject(result) || !isObject(result.state) || Object.keys(result).some(key => !RESULT_KEYS.has(key))) {
-      throw new TypeError(`${id}: a rule must return { state, points, window, reply, used }`)
+      throw new TypeError(`${id}: a rule must return { state, points, window, reply, used, keep }`)
     }
     let { players } = state
     if (withPoints && result.points !== undefined) {
@@ -278,7 +288,11 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         : player))
     }
     const game = { ...state.game, state: plain(result.state, `${id}: state`) }
-    let next = { ...state, players, game, ...(result.used === undefined ? {} : { used: remember(state, result.used, now) }) }
+    let next = {
+      ...state, players, game,
+      ...(result.used === undefined ? {} : { used: remember(state, result.used, now) }),
+      ...(result.keep === undefined ? {} : { kept: { ...state.kept, [id]: keepsake(result.keep) } }),
+    }
     const over = ending(next, false)
     if (over !== null) return end(next, 'completed', null, events, over)
     if (fresh || result.window) next = newStage(next, 'playing', events)
@@ -335,7 +349,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     start(state, options, now, random, events) {
       const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null }
       const result = rules.start({
-        seats: seatsOf(state), options, data, used: usedBefore(state, now), now, random, ...photosFor(state),
+        seats: seatsOf(state), options, data, used: usedBefore(state, now), kept: state.kept[id] ?? null, now, random, ...photosFor(state),
       })
       return apply({ ...state, game }, result, now, events, { fresh: true })
     },
