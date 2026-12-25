@@ -239,11 +239,14 @@ export function checkScreen({
     if (!isCurrent()) return
     render()
     const count = done.length === 1 ? '1 photo' : done.length.toLocaleString('en') + ' photos'
+    const some = done.length + others > 0
     say([
-      action === 'show' ? 'Put on the TV: ' + count + '.' : 'Skipped ' + count + '.',
+      done.length > 0 && (action === 'show' ? 'Put on the TV: ' + count + '.' : 'Skipped ' + count + '.'),
       others && (others === 1 ? '1 was already chosen by someone else.' : others + ' were already chosen by someone else.'),
       left > 0 && (left === 1 ? '1 is still here, because you haven’t seen it yet.' : left + ' are still here, because you haven’t seen them yet.'),
-      failed && (failed.status === 429 ? 'Wait a minute, then go on with the rest.' : failed.status === undefined ? 'Then the connection was cut. What’s still here wasn’t chosen.' : 'The rest wasn’t saved. Try again.')
+      failed && (failed.status === 429 ? (some ? 'Wait a minute, then go on with the rest.' : 'Wait a minute, then try again.')
+        : failed.status === undefined ? (some ? 'Then the connection was cut.' : 'The connection was cut.') + ' What’s still here wasn’t chosen.'
+          : some ? 'The rest wasn’t saved. Try again.' : 'Nothing was saved. Try again.')
     ].filter(Boolean).join(' '), {
       tone: failed ? 'bad' : undefined, action: done.length ? { label: 'Undo', onClick: () => void undoMany(done) } : null
     })
@@ -308,8 +311,10 @@ export function checkScreen({
 
   const heading = node('h1', 'To check')
   const place = node('p', '', 'check-place')
-  const undo = rowButton('check-undo', 'Undo', () => void review.undo(undo), 'photo-quiet')
-  undo.setAttribute('aria-label', 'Undo the last choice')
+  const undo = rowButton('check-undo', '', () => void review.undo(undo), 'photo-quiet')
+  const undoPicture = node('span', '', 'check-undo-picture') // Which photo comes back.
+  undo.append(undoPicture, node('span', 'Undo'))
+  let undoes = null
   const back = rowButton('check-back', '', closeMany, 'check-back')
   back.setAttribute('aria-label', 'Back to one at a time')
   back.append(icon('left'))
@@ -373,6 +378,20 @@ export function checkScreen({
     renderAround()
   }
 
+  function renderUndo() {
+    const { id, action, src } = review.lastChoice()
+    undo.setAttribute('aria-label', 'Undo the last choice: ' + (action === 'approve' ? 'put on the TV' : 'skipped'))
+    if (undoes === id) return
+    undoes = id
+    undoPicture.replaceChildren()
+    if (!src) return
+    const image = node('img')
+    image.alt = ''
+    image.addEventListener('error', () => image.remove())
+    image.src = src
+    undoPicture.append(image)
+  }
+
   // The title and the grid, which also change with what the photo library says.
   function renderAround() {
     messages.render()
@@ -383,6 +402,7 @@ export function checkScreen({
     const canUndo = !many && review.canUndo()
     if (!canUndo && !undo.hidden && undo === document.activeElement) focusNearestControl(main, 'review-skip') || heading.focus({ preventScroll: true })
     undo.hidden = !canUndo
+    if (canUndo) renderUndo()
     if (review.isUndoing()) undo.setAttribute('aria-disabled', 'true')
     else undo.removeAttribute('aria-disabled')
     back.hidden = manyPart.hidden = !many

@@ -6,8 +6,9 @@ import { can } from './rights.js'
 // The library uses the same file for the photos of the photo library that were skipped (`setMode('skipped')`).
 
 const REVIEW_POLL_MS = 3000
-const REVIEW_SKIP_DWELL_MS = 700
-const REVIEW_APPROVE_DWELL_MS = 700
+// How long a photo is there before it can be decided, so the second tap of a double tap, or a tap meant for the photo
+// before it, decides nothing. The buttons look off until then.
+const REVIEW_DWELL_MS = 450
 const REVIEW_PICTURE_LOAD_TIMEOUT_MS = 8000
 const REVIEW_PICTURE_RETRY_MS = 30_000
 const REVIEW_PRELOAD_COUNT = 3
@@ -113,8 +114,8 @@ function reviewCanApprove({ item, entry, stageGate, lastApprovedAt, nowMs }) {
   if (!item) return false
   if (entry?.status !== 'loaded' || entry.version !== item.version) return false
   if (stageGate.id !== item.id || stageGate.version !== item.version || stageGate.loadedAt === null) return false
-  if (nowMs - stageGate.loadedAt < REVIEW_APPROVE_DWELL_MS) return false
-  if (lastApprovedAt !== null && nowMs - lastApprovedAt < REVIEW_APPROVE_DWELL_MS) return false
+  if (nowMs - stageGate.loadedAt < REVIEW_DWELL_MS) return false
+  if (lastApprovedAt !== null && nowMs - lastApprovedAt < REVIEW_DWELL_MS) return false
   return true
 }
 
@@ -150,7 +151,8 @@ export function reviewScreen({
     sentDecided: new Map(), // id -> version, of what people sent: these left the line
     sentLost: new Map(), // id -> { item, action, order }, when no answer came
     done: new Set(), // What was decided in this visit, for "3 of 14".
-    steps: [], // The same in order, for Undo: { id, sent, action, version }
+    steps: [], // The same in the order of the taps, for Undo: { id, sent, action, version, order }
+    tapped: new Map(), // id -> the order of the latest tap on it
     undoing: null,
     undoWaits: false,
     currentId: null,
@@ -632,7 +634,7 @@ export function reviewScreen({
     clearTimeout(view.stageGate.skipTimer)
     view.stageGate.skipTimer = null
     if (!view.active || view.stageGate.id !== id || view.stageGate.version !== version || view.stageGate.shownAt === null) return
-    const remaining = REVIEW_SKIP_DWELL_MS - (monotonicNow() - view.stageGate.shownAt)
+    const remaining = REVIEW_DWELL_MS - (monotonicNow() - view.stageGate.shownAt)
     if (remaining <= 0) {
       view.stageGate.skipReady = true
       return
@@ -644,12 +646,13 @@ export function reviewScreen({
         syncStageGate()
         return
       }
-      const left = REVIEW_SKIP_DWELL_MS - (monotonicNow() - view.stageGate.shownAt)
+      const left = REVIEW_DWELL_MS - (monotonicNow() - view.stageGate.shownAt)
       if (left > 0) {
         scheduleSkipGate(id, version)
         return
       }
       view.stageGate.skipReady = true
+      renderCardControls()
     }, Math.ceil(remaining))
   }
 
@@ -658,10 +661,10 @@ export function reviewScreen({
     view.stageGate.approveTimer = null
     if (!view.active || view.stageGate.id !== id || view.stageGate.version !== version || view.stageGate.loadedAt === null) return
     const nowMs = monotonicNow()
-    const sinceLoad = REVIEW_APPROVE_DWELL_MS - (nowMs - view.stageGate.loadedAt)
+    const sinceLoad = REVIEW_DWELL_MS - (nowMs - view.stageGate.loadedAt)
     const sincePrev = view.lastApprovedAt === null
       ? 0
-      : REVIEW_APPROVE_DWELL_MS - (nowMs - view.lastApprovedAt)
+      : REVIEW_DWELL_MS - (nowMs - view.lastApprovedAt)
     const remaining = Math.max(sinceLoad, sincePrev)
     if (remaining <= 0) {
       view.stageGate.approveReady = true
@@ -676,14 +679,15 @@ export function reviewScreen({
       }
       const t = monotonicNow()
       const left = Math.max(
-        REVIEW_APPROVE_DWELL_MS - (t - view.stageGate.loadedAt),
-        view.lastApprovedAt === null ? 0 : REVIEW_APPROVE_DWELL_MS - (t - view.lastApprovedAt)
+        REVIEW_DWELL_MS - (t - view.stageGate.loadedAt),
+        view.lastApprovedAt === null ? 0 : REVIEW_DWELL_MS - (t - view.lastApprovedAt)
       )
       if (left > 0) {
         scheduleApproveGate(id, version)
         return
       }
       view.stageGate.approveReady = true
+      renderCardControls()
     }, Math.ceil(remaining))
   }
 
@@ -695,14 +699,13 @@ export function reviewScreen({
     const activeVersion = head && !blocked ? head.version : null
     if (visible && head) ensureStageObserver()
     const inView = activeId ? isStageInView() : false
-    const prevInView = view.stageInView
     view.stageInView = inView
 
     if (!activeId || !inView) {
       if (view.stageGate.id !== null || view.stageGate.shownAt !== null || view.stageGate.loadedAt !== null) {
         clearStageGate()
       }
-      if (prevInView !== inView) renderCardControls()
+      renderCardControls()
       return
     }
 
@@ -738,7 +741,7 @@ export function reviewScreen({
       view.stageGate.approveReady = false
       if (view.armedButton?.action === 'approve') view.armedButton.allowed = false
     }
-    if (prevInView !== inView) renderCardControls()
+    renderCardControls()
   }
 
   function canSkipCurrent(at) {
@@ -747,7 +750,7 @@ export function reviewScreen({
     if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
     if (!isStageInView()) return false
     if (view.stageGate.id !== item.id || view.stageGate.version !== item.version || view.stageGate.shownAt === null) return false
-    return resolveCheckTime(at) - view.stageGate.shownAt >= REVIEW_SKIP_DWELL_MS
+    return resolveCheckTime(at) - view.stageGate.shownAt >= REVIEW_DWELL_MS
   }
 
   function canApproveCurrent(at) {
@@ -1775,7 +1778,9 @@ export function reviewScreen({
 
   // It worked, so Undo knows about it.
   function decided(item, action, result) {
-    view.steps = [...view.steps.filter(({ id }) => id !== item.id), { id: item.id, sent: Boolean(item.sent), action, version: result.version }]
+    const step = { id: item.id, sent: Boolean(item.sent), action, version: result.version, order: view.tapped.get(item.id) ?? 0 }
+    // Answers can come in another order than the taps.
+    view.steps = [...view.steps.filter(({ id }) => id !== item.id), step].sort((a, b) => a.order - b.order)
   }
 
   async function decide(action, at, from = '') {
@@ -1788,6 +1793,7 @@ export function reviewScreen({
 
     if (action === 'approve') view.lastApprovedAt = monotonicNow()
     const order = ++view.tapOrder
+    view.tapped.set(item.id, order)
     const wasFocusedInCard = stage.contains(document.activeElement) || cardActions.contains(document.activeElement)
     flyOut(action, from)
 
@@ -2164,6 +2170,14 @@ export function reviewScreen({
 
   const canUndo = () => view.steps.length > 0 || view.inFlight.size > 0 || view.sentLost.size > 0
 
+  // What Undo takes back: { id, action, src }, with its small picture.
+  function lastChoice() {
+    const onTheirWay = [...view.inFlight.values(), ...view.sentLost.values()].map(({ item, action, order }) => ({ id: item.id, sent: item.sent, action, order }))
+    const { id, sent: fromPeople, action } = [...view.steps, ...onTheirWay].reduce((last, one) => one.order > last.order ? one : last)
+    const photo = fromPeople ? sent.find(id) : null
+    return { id, action, src: !fromPeople ? '/api/review/' + id + '/thumb' : photo && !photo.fileMissing ? sent.src(photo, 'thumb') : null }
+  }
+
   // The latest choice first. A photo that isn't on the TV yet comes back to the stage. One that is goes off it again,
   // because the server has no way back to waiting from there.
   async function undo(opener) {
@@ -2517,10 +2531,11 @@ export function reviewScreen({
       reviewSetAriaDisabled(skipBtn, true)
       return
     }
-    const entry = view.imagePool.get(item.id)
-    // Keep button look steady during the 700 ms dwell when in view; dim Approve while picture isn't loaded.
-    reviewSetAriaDisabled(skipBtn, false)
-    reviewSetAriaDisabled(approveBtn, entry?.status !== 'loaded' || entry.version !== item.version)
+    const { id, version, skipReady, approveReady } = view.stageGate
+    const here = id === item.id && version === item.version
+    // They look the way they work: off until this photo can be decided, and Put on the TV until its picture is there.
+    reviewSetAriaDisabled(skipBtn, !(here && skipReady))
+    reviewSetAriaDisabled(approveBtn, !(here && approveReady))
   }
 
   function renderCard() {
@@ -3267,6 +3282,7 @@ export function reviewScreen({
     trouble,
     undo,
     canUndo,
+    lastChoice,
     isUndoing: () => view.undoing !== null || view.undoWaits,
     // Where somebody is: the first of what's left, after what they decided. Null while it isn't known.
     place() {

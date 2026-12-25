@@ -8,6 +8,10 @@
 .check-place { flex: 1 1 auto; padding-top: .3em; white-space: nowrap; color: var(--dim); font-weight: 600; font-variant-numeric: tabular-nums; }
 .check-header .photo-quiet { flex: none; margin-inline: auto calc(-1 * var(--s3)); font-size: var(--large); }
 .check-header [aria-disabled="true"] { opacity: .5; }
+.check-undo-picture { width: 28px; height: 28px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); }
+.check-undo-picture:empty { display: none; }
+@media (max-width: 22.99em) { .check-undo-picture { display: none; } } /* It would push Undo to a line of its own, and the photo down. */
+.check-undo-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .check-back { flex: none; width: var(--touch); padding: 0; border-radius: 50%; }
 .check-choosing > .segments { display: none; }
 
@@ -61,6 +65,10 @@ main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
 .review-actions button { gap: var(--s2); width: 100%; min-height: var(--action); padding-inline: var(--s2); font-size: var(--large); }
 .review-actions .icon { flex: none; width: 20px; height: 20px; }
 .review-btn-skip { background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), 0 1px 2px #0a151214; }
+/* Off at once with a new photo, and in with a short fade once it can be decided. */
+.review-actions button:not([aria-disabled="true"]) { transition: transform var(--press) var(--ease), background-color var(--quick) var(--ease), opacity var(--quick) var(--ease); }
+/* Without movement it fades both ways, because a jump at every photo would flicker. */
+@media (prefers-reduced-motion: reduce) { .review-actions button:is([aria-disabled="true"], :not([aria-disabled="true"])) { transition: opacity var(--quick) linear !important; } }
 .review-actions button[aria-disabled="true"], .review-recent-action button[aria-disabled="true"], #notice button[aria-disabled="true"] { cursor: default; opacity: .5; }
 
 .review-next { display: flex; align-items: center; gap: var(--s3); }
