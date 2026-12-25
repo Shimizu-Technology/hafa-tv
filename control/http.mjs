@@ -5,6 +5,7 @@ import { createServer } from 'node:https'
 import { METHODS } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { MAX_PHOTOS, PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, hashFor, isToken, token } from './devices.mjs'
@@ -33,7 +34,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless', 'signsIn'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -63,7 +64,26 @@ function readAsset(file, type) {
   return publicAsset(readFileSync(new URL(`./public/${file}`, import.meta.url)), type)
 }
 
-const publicAsset = (bytes, type) => ({ method: 'GET', public: true, body: noBody, type, handler: () => bytes })
+// The page's own files, the same for everybody, are packed once at the start. Answers about the family aren't packed,
+// because how small one gets could tell something about what's in it to somebody who can add words of their own to it and
+// watch. Only the list of photos is (`mark`): nothing in it comes from the request, and since cookies are
+// SameSite=Strict, another site can't have it asked for in the family's name.
+const publicAsset = (bytes, type) => ({
+  method: 'GET', public: true, body: noBody, type, handler: () => bytes,
+  packed: {
+    br: brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }),
+    gzip: gzipSync(bytes, { level: 9 })
+  }
+})
+
+// The packing to send: Brotli, else gzip, else none. A browser that says q=0 doesn't want that one.
+function packing(accepted, offered = ['br', 'gzip']) {
+  const wants = new Map(String(accepted ?? '').toLowerCase().split(',').map(part => {
+    const [name, ...options] = part.split(';').map(word => word.trim())
+    return [name, !options.some(option => /^q=0(?:\.0*)?$/.test(option))]
+  }))
+  return offered.find(name => wants.get(name))
+}
 
 // Browsers may keep the page's own code and pictures, but ask every time whether they changed.
 const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
@@ -71,6 +91,18 @@ const readCode = (file, type) => kept(readAsset(file, type))
 
 function read(needs, handler) {
   return { method: 'GET', needs, body: noBody, type: json, handler }
+}
+
+// An open page asks for the list of photos every few seconds, also over mobile data. Its mark says whether anything
+// changed: it's made from the whole answer, and from who asks and what they may do, so it's never good for anybody else.
+// Which photo is on the TV changes all the time, so that's not in the mark, and goes along with every answer instead.
+// The days a deleted photo has left are in it: they change once a day, and the page has to hear that.
+function markPhotoList(list, identity) {
+  const onTV = list.shown.filter(photo => photo.onTV)
+  for (const photo of onTV) photo.onTV = false
+  const mark = createHash('sha256').update(JSON.stringify([identity.id, accessLine(identity), list])).digest('base64url')
+  for (const photo of onTV) photo.onTV = true
+  return { ETag: `W/"${mark}"`, 'Hafa-On-TV': onTV.map(photo => photo.id).join(' ') }
 }
 
 function write(needs, handler) {
@@ -136,6 +168,8 @@ const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
 const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
+  '/photos': shell,
+  '/check': shell,
   '/tv': shell,
   '/games': shell,
   '/albums': shell,
@@ -143,6 +177,14 @@ export const controlRoutes = new Map(Object.entries({
   '/devices': shell,
   '/across': shell,
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
+  '/parts.js': readCode('parts.js', 'text/javascript; charset=utf-8'),
+  '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
+  '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
+  '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
+  '/home-page.js': readCode('home-page.js', 'text/javascript; charset=utf-8'),
+  '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
+  '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),
+  '/entry.js': readCode('entry.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
@@ -151,6 +193,12 @@ export const controlRoutes = new Map(Object.entries({
   '/game-photos.js': readCode('game-photos.js', 'text/javascript; charset=utf-8'),
   '/photo-changes.js': readCode('photo-changes.js', 'text/javascript; charset=utf-8'),
   '/photo-select.js': readCode('photo-select.js', 'text/javascript; charset=utf-8'),
+  '/photo-grid.js': readCode('photo-grid.js', 'text/javascript; charset=utf-8'),
+  '/photo-icons.js': readCode('photo-icons.js', 'text/javascript; charset=utf-8'),
+  '/photo-list.js': readCode('photo-list.js', 'text/javascript; charset=utf-8'),
+  '/photo-viewer.js': readCode('photo-viewer.js', 'text/javascript; charset=utf-8'),
+  '/show-now.js': readCode('show-now.js', 'text/javascript; charset=utf-8'),
+  '/check-page.js': readCode('check-page.js', 'text/javascript; charset=utf-8'),
   '/people.js': readCode('people.js', 'text/javascript; charset=utf-8'),
   '/rights.js': readCode('rights.js', 'text/javascript; charset=utf-8'),
   '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
@@ -158,7 +206,15 @@ export const controlRoutes = new Map(Object.entries({
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
-  '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
+  '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
+  '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
+  '/home.css': readCode('home.css', 'text/css; charset=utf-8'),
+  '/photos.css': readCode('photos.css', 'text/css; charset=utf-8'),
+  '/albums.css': readCode('albums.css', 'text/css; charset=utf-8'),
+  '/check.css': readCode('check.css', 'text/css; charset=utf-8'),
+  '/tv.css': readCode('tv.css', 'text/css; charset=utf-8'),
+  '/games.css': readCode('games.css', 'text/css; charset=utf-8'),
+  '/people.css': readCode('people.css', 'text/css; charset=utf-8'),
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
     [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
   '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured }) => {
@@ -196,7 +252,9 @@ export const controlRoutes = new Map(Object.entries({
   },
   '/api/join-preview': { ...write('joining', ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
   '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
-  '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true },
+  '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true, mark: markPhotoList },
+  // Small enough to ask for every few seconds.
+  '/api/now': read('member', ({ identity, store }) => store.readNow(identity)),
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
@@ -453,6 +511,7 @@ function validateRoutes(routes) {
         ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
         ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
         ('harmless' in route && (route.harmless !== true || route.method === 'GET')) ||
+        ('mark' in route && (typeof route.mark !== 'function' || route.method !== 'GET' || route.type !== json || route.public === true)) ||
         ('photoState' in route && (route.photoState !== true || route.public === true))) {
       throw Error('invalid-route')
     }
@@ -1027,16 +1086,41 @@ export function controlHTTP({
       if (!contentType || (Array.isArray(route.type) && !route.type.includes(contentType))) {
         throw Error('invalid-byte-response')
       }
+      const packed = route.packed && packing(req.headers['accept-encoding'])
+      if (route.packed) response.setHeader('Vary', 'Accept-Encoding')
       if (route.etag) {
+        // Other bytes, so another mark.
+        const etag = packed ? route.etag.slice(0, -1) + '-' + packed + '"' : route.etag
         response.setHeader('Cache-Control', 'no-cache')
-        response.setHeader('ETag', route.etag)
-        if (req.headers['if-none-match'] === route.etag) {
+        response.setHeader('ETag', etag)
+        if (req.headers['if-none-match'] === etag) {
           response.writeHead(304)
           response.end()
           return
         }
       }
+      if (route.mark) {
+        // Still no-store: the browser keeps nothing. The page has the list, and says which one with its next request.
+        const marks = route.mark(payload, identity)
+        for (const [name, value] of Object.entries(marks)) response.setHeader(name, value)
+        response.setHeader('Vary', 'Accept-Encoding')
+        if (req.headers['if-none-match'] === marks.ETag) {
+          response.writeHead(304)
+          response.end()
+          return
+        }
+        if (packing(req.headers['accept-encoding'], ['gzip'])) {
+          response.setHeader('Content-Type', contentType)
+          response.setHeader('Content-Encoding', 'gzip')
+          response.end(gzipSync(JSON.stringify(payload)))
+          return
+        }
+      }
       response.setHeader('Content-Type', contentType)
+      if (packed) {
+        response.setHeader('Content-Encoding', packed)
+        payload = route.packed[packed]
+      }
       response.end(route.type === json ? JSON.stringify(payload) : payload)
     } catch (error) {
       if (replyAt && !budget.signal.aborted) {

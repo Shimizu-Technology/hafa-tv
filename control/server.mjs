@@ -469,8 +469,20 @@ export async function startControl(config, {
         ...(gamePhotos.behind() && { gamesBehind: true })
       }
     }
+    // What's on the TV now, what plays and how fast. Which albums play is for whoever may see the albums.
+    function readNow(identity) {
+      const { mode, albums: names } = albums.playing()
+      return {
+        ...photos.onTvNow(identity),
+        plays: {
+          mode, count: photos.playingCount(),
+          ...(can(identity, 'photos') && { albums: names })
+        },
+        seconds: settings.forManifest().seconds
+      }
+    }
     Object.assign(store, {
-      listPhotos, visiblePhoto: photos.visiblePhoto,
+      listPhotos, readNow, visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
       removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,

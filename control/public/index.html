@@ -2,32 +2,32 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f6f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1514" media="(prefers-color-scheme: dark)">
   <title>Connecting to Hafa TV</title>
-  <link rel="stylesheet" href="/control.css">
+  <link rel="stylesheet" href="/base.css">
+  <link rel="stylesheet" href="/entry.css">
+  <link rel="stylesheet" href="/home.css">
+  <link rel="stylesheet" href="/photos.css">
+  <link rel="stylesheet" href="/albums.css">
+  <link rel="stylesheet" href="/check.css">
+  <link rel="stylesheet" href="/tv.css">
+  <link rel="stylesheet" href="/games.css">
+  <link rel="stylesheet" href="/people.css">
   <script type="module" src="/control.js"></script>
 </head>
 <body>
-  <header>
-    <span class="brand"><span class="tv" aria-hidden="true"></span>Hafa TV</span>
-    <nav aria-label="Control page" hidden>
-      <a href="/">Photos</a>
-      <a href="/albums">Albums</a>
-      <a href="/tv">TV</a>
-      <a href="/games" hidden>Games</a>
-      <a href="/devices">Devices</a>
-    </nav>
-  </header>
-  <div id="notice" role="status" aria-live="polite"></div>
+  <nav class="tabs" aria-label="Hafa TV" hidden></nav>
   <main id="main" aria-busy="true">
-    <section class="panel stack entry">
-      <h1>Connecting to Hafa TV</h1>
+    <section class="stack entry connecting">
+      <h1>Opening Hafa TV…</h1>
       <button type="button" id="reload">Reload page</button>
     </section>
     <noscript><p>Turn on JavaScript in your browser, then reload the page.</p></noscript>
   </main>
-  <footer></footer>
+  <div id="notice" role="status" aria-live="polite"></div>
   <dialog aria-labelledby="dialog-title"></dialog>
 </body>
 </html>

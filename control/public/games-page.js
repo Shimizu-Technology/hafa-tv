@@ -1,3 +1,5 @@
+import { icon, initial, segments } from './parts.js'
+import { qrSvg } from '/qr.js'
 import { createButtonGuard } from '/tap-guard.js'
 import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion, readTvNow,
@@ -7,7 +9,6 @@ import {
 const GAMES_POLL_MS = 1_000
 const GAMES_STATE_MAX_AGE_MS = 5_000
 const GAMES_FEEDBACK_TTL_MS = 8_000
-const GAMES_SHADE_MS = 600 // how long a tap where a message just was still does nothing
 const GAMES_RETURN_WAIT_MS = 45_000
 const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the page says so
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
@@ -19,7 +20,7 @@ const GAMES_CHECKING_TEXT = 'Checking what happened…'
 const GAMES_ENDED_TEXT = 'That game already ended.'
 const GAMES_PLAYER_LEFT_TEXT = 'That player already left.'
 const GAMES_OUTDATED_TEXT = 'Update Hafa TV to use games.'
-const GAMES_GROUPS = [['little', 'Little kids'], ['everyone', 'Everyone'], ['grown', 'Teens and adults']]
+const GAMES_GROUPS = [['little', 'Little kids'], ['everyone', 'Everyone'], ['grown', 'Grown-ups']]
 const GAMES_ANIMALS = [
   'Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 'Penguin', 'Panda', 'Giraffe', 'Tiger', 'Whale'
 ]
@@ -27,9 +28,12 @@ const GAMES_ANIMALS = [
 const gamesAnimal = avatar => GAMES_ANIMALS[Number(avatar?.slice('avatar-'.length)) - 1] ?? 'Player'
 
 export function gamesScreen({
-  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost
+  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost, toast, isShown, awake
 }) {
   forgetTvQuestion('/games')
+
+  // Here the settings stand beside the games. On anything smaller they're in the sheet.
+  const small = window.matchMedia?.('(max-width: 69.99em)')
 
   const view = {
     active: true,
@@ -51,7 +55,6 @@ export function gamesScreen({
     actionBusy: false,
     feedback: null,
     feedbackTimer: null,
-    shadeTimer: null,
     dialog: null,
     openedUntil: 0,
     endedAt: -Infinity, // when this page saw a room end
@@ -99,40 +102,48 @@ export function gamesScreen({
 
   function refusalText(error, what, state) {
     const chosen = gameById(state, state?.chosen)
-    if (error.status === undefined) return (error.reason ?? "Can't reach Hafa TV.") + ' This may not have gone through.'
+    if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + ' This may not have gone through.'
     switch (error.message) {
       case 'no-room': return GAMES_ENDED_TEXT
       // Another room's id gets the same word as an old stage. Remove and End name only the room.
       case 'stage-changed': return what === 'remove' || what === 'end' ? GAMES_ENDED_TEXT : 'The game moved on before that tap arrived.'
       case 'game-changed': return what === 'start'
         ? 'Someone chose another game first. Check the game, then start.'
-        : "Someone chose another game first. That setting wasn't changed."
+        : 'Someone chose another game first. That setting wasn’t changed.'
       case 'needs-players': return chosen ? chosen.title + ' needs ' + players(chosen.min) + '.' : 'More players need to join first.'
       case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs ' + (chosen?.short?.what ?? 'photos') + '.'
       case 'needs-words': return (chosen?.title ?? 'This game') + ' needs words.'
       case 'game-problem': return 'That game had a problem. Choose another one.'
-      case 'not-now': return "That can't be done right now."
-      case 'unknown-setting': return "That option isn't available."
+      case 'not-now': return 'That can’t be done right now.'
+      case 'unknown-setting': return 'That option isn’t available.'
       case 'unknown-player': return GAMES_PLAYER_LEFT_TEXT
       case 'slow-down': return 'Wait a minute and try again.'
-      case 'games-unavailable': return "The games service isn't answering. Try again in a moment."
+      case 'games-unavailable': return 'The games service isn’t answering. Try again in a moment.'
       case 'games-outdated': return GAMES_OUTDATED_TEXT
-      default: return "Couldn't update the game. Try again."
+      default: return 'Couldn’t update the game. Try again.'
     }
   }
+
+  let said = null // The toast that says `view.feedback`.
 
   // `text` is words, or a list of words and names. An error is over once the room is another one or at another
   // point than `room`. An `away` one, about a service that didn't answer, is over as soon as it does.
   function setFeedback(text, tone = 'status', { sticky = false, away = false, room = roomNow(view.state) } = {}) {
     clearTimeout(view.feedbackTimer)
-    view.feedback = text ? { parts: [text].flat(), tone, sticky, away, room, at: performance.now() } : null
-    if (text && !sticky) {
-      view.feedbackTimer = setTimeout(() => {
-        view.feedback = null
-        if (view.active) render()
-      }, GAMES_FEEDBACK_TTL_MS)
-    }
-    renderFeedback()
+    const before = said
+    said = null
+    const feedback = view.feedback = text ? { parts: [text].flat(), tone, sticky, away, room, at: performance.now() } : null
+    if (!text) return before?.close()
+    if (!sticky) view.feedbackTimer = setTimeout(() => { if (view.feedback === feedback) setFeedback('') }, GAMES_FEEDBACK_TTL_MS)
+    if (!isShown()) return // Another screen is up. It isn't about that one.
+    said = toast({
+      text: feedback.parts, tone: tone === 'error' ? 'bad' : 'info', stays: true,
+      onClose() {
+        if (view.feedback !== feedback) return
+        view.feedback = said = null
+        clearTimeout(view.feedbackTimer)
+      }
+    })
   }
 
   function showRefusal(error, command) {
@@ -235,6 +246,7 @@ export function gamesScreen({
     if (message === GAMES_OPENED_TEXT) view.openedUntil = performance.now() + GAMES_OPENED_MS
     setFeedback(message, tone, options)
     render()
+    if (message === GAMES_OPENED_TEXT && isShown()) window.scrollTo(0, 0) // To the way in.
   }
 
   function showOpening(text = GAMES_OPENING_TEXT) {
@@ -311,7 +323,7 @@ export function gamesScreen({
     clearTimeout(flow.waitTimer)
     flow.phase = 'asking-game'
     showOpening()
-    const reply = await askTv(runId, '/api/tv/game', "Games didn't open. Try again in a few seconds.")
+    const reply = await askTv(runId, '/api/tv/game', 'Games didn’t open. Try again in a few seconds.')
     if (!reply) return
     if (reply.refused) {
       if (reply.refused === 'notLive' && mayReturn && view.tv.state?.actions.includes('return')) {
@@ -319,7 +331,7 @@ export function gamesScreen({
         return
       }
       finishStart(runId, reply.refused === 'notLive' && !mayReturn
-        ? "Hafa TV didn't stay open. Try again once Hafa TV is on."
+        ? 'Hafa TV didn’t stay open. Try again once Hafa TV is on.'
         : startRefusedText(reply.refused, 'game'))
       void refreshTv()
       return
@@ -337,9 +349,9 @@ export function gamesScreen({
     if (why === 'alreadyOpen') return 'A game is already on the TV.'
     if (why === 'notListed') {
       return what === 'return' ? tvRefusedText('notLive')
-        : "Starting games from a phone isn't ready yet. Open Games on the TV with the remote."
+        : 'Starting games from a phone isn’t ready yet. Open Games on the TV with the remote.'
     }
-    return tvRefusedText(why) || (what === 'game' ? "Games didn't open. Try again in a few seconds." : tvOutcomeText('notSent'))
+    return tvRefusedText(why) || (what === 'game' ? 'Games didn’t open. Try again in a few seconds.' : tvOutcomeText('notSent'))
   }
 
   async function sendStartGo(ticket, runId, what) {
@@ -406,7 +418,7 @@ export function gamesScreen({
       void refreshTv()
     } else {
       const text = what === 'game' && outcome === 'notSent'
-        ? "Games didn't open. Try again in a few seconds."
+        ? 'Games didn’t open. Try again in a few seconds.'
         : what === 'game' && outcome === 'throughHome' ? TV_MAYBE_SENT_TEXT : tvOutcomeText(outcome)
       finishStart(runId, text + tvPauseOverText(result))
     }
@@ -416,7 +428,7 @@ export function gamesScreen({
     clearTimeout(flow.waitTimer)
     flow.phase = 'waiting-live'
     flow.waitTimer = setTimeout(() => {
-      finishStart(runId, "Hafa TV didn't come back in time. Try again once Hafa TV is on.")
+      finishStart(runId, 'Hafa TV didn’t come back in time. Try again once Hafa TV is on.')
     }, GAMES_RETURN_WAIT_MS)
     showOpening()
     void refreshTv()
@@ -455,14 +467,14 @@ export function gamesScreen({
     } else if (reading.on === 'needsPairing') {
       finishStart(runId, tvRefusedText('needsPairing'))
     } else if (fresh && reading.on === 'off') {
-      finishStart(runId, "The TV turned off. Games weren't started.")
+      finishStart(runId, 'The TV turned off. Games weren’t started.')
     } else if (fresh && reading.on === 'otherInput') {
-      finishStart(runId, "The TV switched to another input. Games weren't started.")
+      finishStart(runId, 'The TV switched to another input. Games weren’t started.')
     } else if (fresh && reading.on === 'app' && reading.app) {
-      finishStart(runId, 'Someone opened ' + reading.app + ". Games weren't started.")
+      finishStart(runId, 'Someone opened ' + reading.app + '. Games weren’t started.')
     } else if (last && last.id !== flow.returnTicketId && last.id !== flow.prevLastId &&
         last.what !== 'return' && last.what !== 'game') {
-      finishStart(runId, "Someone else used the TV. Games weren't started.")
+      finishStart(runId, 'Someone else used the TV. Games weren’t started.')
     } else if (fresh && reading.on === 'hafaTV' && state.live && !busy) {
       void askGameAndGo(runId)
     }
@@ -542,7 +554,7 @@ export function gamesScreen({
       if (reply.error) showRefusal(reply.error, command)
       else setFeedback(done)
       // On a phone Start is a screen or more below what a game shows.
-      if (command === 'start' && !reply.error) window.scrollTo(0, 0)
+      if (command === 'start' && !reply.error && isShown()) window.scrollTo(0, 0)
     } finally {
       if (dialog) setDialogBusy(false, dialog.content)
       view.actionBusy = false
@@ -627,52 +639,122 @@ export function gamesScreen({
   // --- The page, built once. Every update changes only what's different, so taps, focus and scroll stay put. ---
 
   const heading = node('h1', 'Games')
-  const refreshButton = guardedButton('Refresh', 'games-refresh', () => {
-    void refreshGames('now')
-    void refreshTv('now')
-  })
   const header = node('div', '', 'heading')
-  header.append(heading, refreshButton)
-  const subtitle = node('p', '', 'games-sub')
-  const feedbackLine = node('p', '', 'games-feedback')
-  feedbackLine.role = 'status'
-  // The line keeps the same room, and its words lie over the page, so nothing moves when they come and go.
-  // A tap on them closes them, and never reaches what they cover. The shade keeps that so for a moment after.
-  const feedbackWords = node('span', '', 'games-feedback-words')
-  feedbackWords.addEventListener('click', () => setFeedback(''))
-  const feedbackShade = node('span', '', 'games-feedback-shade')
-  feedbackShade.hidden = true
-  feedbackLine.append(feedbackShade, feedbackWords)
-  const notice = node('p', '', 'inline-error games-unavailable')
+  header.append(heading)
+  const checking = node('p', 'Checking games…')
+  const noticeText = node('p')
+  const notice = node('div', '', 'empty-state games-unavailable')
   notice.role = 'status'
+  notice.append(icon('games'), noticeText)
 
-  // A plain link, there before it's tapped: iPhones block one opened after a wait. The code is never in it.
-  const guestLink = node('a', 'Play on this phone', 'games-play-link')
+  // The room: what's on, who's in it, and the way in. Only what somebody may tap while it goes on is at its top,
+  // so players who come and go never move a button.
+  const roomPicture = node('span', '', 'games-picture games-room-picture')
+  const roomTitle = node('h2')
+  const roomStatus = node('p', '', 'games-room-status')
+  const roomWords = node('div', '', 'games-room-words')
+  roomWords.append(roomTitle, roomStatus)
+  const endButton = guardedButton('End game', 'games-end', askEnd, 'danger games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
+  const roomHead = node('div', '', 'games-room-head')
+  roomHead.append(roomPicture, roomWords, endButton)
+
+  const turnLine = node('p', '', 'games-turn')
+  const skipButton = guardedButton('Skip turn', 'games-skip', () => {
+    const room = drawn?.room
+    if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
+  }, 'games-skip', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
+
+  // The code on the TV holds the room's four letters. This page never learns those, so its own code only has the address.
+  const joinCode = node('div', '', 'games-join-code')
+  let joinCodeUrl = null
+  const joinHint = node('p', 'Too far from the TV? Point the other phone here, then type the four letters from the TV.', 'details')
+  // A plain link, there before it's tapped: iPhones block one opened after a wait.
+  const guestLink = node('a', 'Play on this phone', 'button-link games-play-link')
   guestLink.target = '_blank'
   guestLink.rel = 'noopener noreferrer'
   const guestLinkWrap = node('div', '', 'games-guest-wrap')
   guestLinkWrap.append(guestLink)
   // The games have only a home address, so this link and the code on the TV work there.
   if (viewer.place === 'away') guestLinkWrap.append(node('p', 'Phones join on the home Wi-Fi.', 'details'))
+  const join = node('div', '', 'games-join')
+  join.append(joinCode, joinHint, guestLinkWrap)
 
-  const turnLine = node('p', '', 'games-turn')
-  const playersHeading = node('h2', 'Players')
+  const playersHeading = node('h3', 'Players')
   const playersEmpty = node('p', 'No players yet.', 'details')
   const playersList = node('ul', '', 'rows games-players')
-  const playersPanel = panel(playersHeading, playersEmpty, playersList)
+  const playersBox = node('div', '', 'games-players-box')
+  playersBox.append(playersHeading, playersEmpty, playersList)
+  const roomPanel = panel(roomHead, turnLine, skipButton, join, playersBox)
+  roomPanel.classList.add('games-room')
   const playerRows = new Map()
 
-  const setupNote = node('p', 'Changes apply to the next game.', 'details games-setup-note')
+  // Choosing a game, also the next one while another is on.
+  let group = 'all'
+  const groups = segments('Which games to show', [['all', 'All'], ...GAMES_GROUPS].map(([key, label]) => ({ key, label })), {
+    onPick(key) {
+      group = key
+      renderGroups()
+    }
+  })
+  groups.element.classList.add('games-groups')
+  const nextHeading = node('h2', 'Next game')
+  const nextNote = node('p', 'Changes apply to the next game.', 'details')
+  const nextSettings = guardedButton('', 'games-next-settings', openSettings, 'games-next-settings')
+  const setupNote = node('div', '', 'games-next')
+  const nextWords = node('div')
+  nextWords.append(nextHeading, nextNote)
+  setupNote.append(nextWords, nextSettings)
   const wall = node('div', '', 'games-wall')
   const cards = new Map()
+  const sections = new Map()
   let wallKey = ''
   const optionsHeading = node('h2')
   const optionsList = node('div', '', 'games-options-list')
-  const optionsPanel = panel(optionsHeading, optionsList)
+  const optionsPanel = node('div', '', 'games-options')
+  optionsPanel.append(optionsHeading)
   const optionRows = new Map() // key -> value -> button
   let optionsKey = ''
 
+  const sheetHeading = node('h2')
+  sheetHeading.id = 'dialog-title'
+  const sheetDone = guardedButton('Done', 'games-settings-done', () => closeModal(settingsSheet), 'primary')
+  const settingsSheet = box(sheetHeading, sheetDone)
+  settingsSheet.classList.add('games-settings-sheet')
+
+  function placeOptions() {
+    if (small?.matches) settingsSheet.insertBefore(optionsList, sheetDone)
+    else {
+      closeModal(settingsSheet)
+      optionsPanel.append(optionsList)
+    }
+  }
+  function onSize() {
+    placeOptions()
+    render()
+  }
+  placeOptions()
+  small?.addEventListener('change', onSize)
+
+  function openSettings(opener) {
+    if (!drawn || !optionRows.size) return
+    guard.own(() => openModal(opener, settingsSheet, {
+      focus() {
+        sheetHeading.tabIndex = -1
+        sheetHeading.focus({ preventScroll: true })
+      }
+    }))
+  }
+
   const startTitle = node('p', '', 'games-start-title')
+  const settingsText = node('span', '', 'games-settings-text')
+  const settingsButton = guardedButton('', 'games-settings', openSettings, 'games-settings-button', { pinned: true })
+  settingsButton.append(settingsText, node('span', 'Change', 'games-settings-change'))
+  const whoIsIn = node('p', '', 'games-in')
+  const whoPictures = node('span', '', 'games-in-pictures')
+  whoPictures.setAttribute('aria-hidden', 'true')
+  const whoCount = node('span', '', 'games-in-count')
+  whoIsIn.append(whoPictures, whoCount)
+  let whoKey = ''
   const startHint = node('p', '', 'details games-start-hint')
   const startMeaning = () => 'start:' + [drawn?.chosen, drawn?.room?.id, drawn?.room?.status, drawn?.room?.stage].join(':')
   const startButton = guardedButton('Start on the TV', 'games-start', opener => {
@@ -683,39 +765,24 @@ export function gamesScreen({
       void act('start', { game: chosen, room: room.id, stage: room.stage }, gameTitle(drawn, chosen) + ' started.')
     }
   }, 'primary games-start', { getMeaning: startMeaning, pinned: true })
-  // On a phone the settings are a long way down, under all the pictures.
-  const settingsButton = guardedButton('Change settings', 'games-settings', () => {
-    optionsPanel.scrollIntoView({ block: 'start' })
-    optionRows.values().next().value?.values().next().value.focus({ preventScroll: true })
-  }, 'games-settings-button', { pinned: true })
+  const startWords = node('div', '', 'games-start-words')
+  startWords.append(startTitle, settingsButton)
   const startLine = node('div', '', 'games-start-line')
-  startLine.append(startTitle, settingsButton)
+  startLine.append(startWords, whoIsIn)
   const startBar = node('div', '', 'games-bar')
-  startBar.append(startLine, startButton, startHint) // The hint is last, so it can't push the button away.
+  startBar.append(startLine, startButton, startHint) // On a phone the hint shows on top, so it pushes nothing away.
 
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
   const setup = node('div', '', 'games-setup')
-  setup.append(setupNote, wall, side)
+  setup.append(setupNote, groups.element, wall)
   const content = node('div', '', 'games-content')
-  content.append(guestLinkWrap, turnLine, playersPanel, setup)
+  content.append(roomPanel, setup, side)
   notice.hidden = content.hidden = true
-
-  optionsPanel.classList.add('games-options')
-  playersPanel.classList.add('games-players-panel')
-
-  const skipButton = guardedButton('Skip turn', 'games-skip', () => {
-    const room = drawn?.room
-    if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
-  }, '', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
-  const endButton = guardedButton('End game', 'games-end', askEnd, 'danger', { getMeaning: () => 'end:' + drawn?.room?.id })
-  const roomActions = node('div', '', 'actions games-room-actions')
-  roomActions.append(skipButton, endButton)
-  playersPanel.append(roomActions)
 
   // --- Drawing ---
 
-  // Runs `update`, and if that took the focused control away, moves focus to `next()` or Refresh.
+  // Runs `update`, and if that took the focused control away, moves focus to `next()` or the heading.
   function keepingFocus(area, next, update) {
     if (!area.contains(document.activeElement)) {
       update()
@@ -724,45 +791,46 @@ export function gamesScreen({
     update()
     for (let element = document.activeElement; ; element = element.parentElement) {
       if (!element || element.hidden) break
-      if (element === main) return
+      if (element === main || element === settingsSheet) return
     }
-    ;(next?.() ?? refreshButton).focus({ preventScroll: true })
+    ;(next?.() ?? heading).focus({ preventScroll: true })
   }
 
   function setPressed(button, on) {
     if (button.getAttribute('aria-pressed') !== String(on)) button.setAttribute('aria-pressed', String(on))
   }
 
-  function renderFeedback() {
-    const { parts = [], tone } = view.feedback ?? {}
-    if (feedbackWords.textContent && feedbackWords.textContent !== plain(parts)) {
-      const { width, height } = feedbackWords.getBoundingClientRect()
-      Object.assign(feedbackShade.style, { width: width + 'px', height: height + 'px' })
-      feedbackShade.hidden = false
-      clearTimeout(view.shadeTimer)
-      view.shadeTimer = setTimeout(() => { feedbackShade.hidden = true }, GAMES_SHADE_MS)
-    }
-    fill(feedbackWords, parts)
-    feedbackLine.classList.toggle('inline-error', tone === 'error')
-    feedbackLine.classList.toggle('tv-status', tone === 'status')
-  }
-
-  function buildCard({ id, title }) {
-    const picture = node('span', '', 'games-picture')
+  function drawPicture(picture, { id, title }) {
     const image = node('img')
     image.alt = ''
     image.draggable = false
     image.width = image.height = 96
     image.addEventListener('error', () => { picture.textContent = title.slice(0, 1) })
     image.src = '/game-icons/' + id + '.svg'
-    picture.append(image)
+    picture.replaceChildren(image)
+  }
+
+  function buildCard({ id, title }) {
+    const picture = node('span', '', 'games-picture')
+    drawPicture(picture, { id, title })
+    const tick = node('span', '', 'games-card-tick')
+    tick.append(icon('check'))
     const details = node('span', '', 'games-card-details')
     const card = guardedButton('', 'games-choose:' + id, () => {
       const game = gameById(drawn, id)
       if (game && canChoose(game)) void change('choose', { game: id }, 'choose')
     }, 'games-card')
-    card.append(picture, node('span', title, 'games-card-title'), details)
+    card.append(picture, node('span', title, 'games-card-title'), details, tick)
     return { card, details }
+  }
+
+  // A choice without games isn't offered.
+  function renderGroups() {
+    if (group !== 'all' && !sections.has(group)) group = 'all'
+    for (const [key, section] of sections) section.hidden = group !== 'all' && key !== group
+    groups.update(Object.fromEntries(GAMES_GROUPS.map(([key]) => [key, sections.has(key) ? 0 : null])), group)
+    groups.element.hidden = sections.size < 2
+    guard.syncAll()
   }
 
   // Too few players is no reason to stop someone choosing: the rest may be about to join.
@@ -775,10 +843,11 @@ export function gamesScreen({
       keepingFocus(wall, () => cards.get(state.chosen)?.card, () => {
         for (const { card } of cards.values()) guard.unregister(card)
         cards.clear()
+        sections.clear()
         wall.replaceChildren(...GAMES_GROUPS.flatMap(([group, label]) => {
           const games = state.games.filter(game => game.group === group)
           if (!games.length) return []
-          const title = node('h2', label)
+          const title = node('h2', label, 'sr-only')
           title.id = 'games-group-' + group
           const grid = node('div', '', 'games-cards')
           grid.setAttribute('role', 'group')
@@ -789,15 +858,17 @@ export function gamesScreen({
           }
           const section = node('section', '', 'games-group')
           section.append(title, grid)
+          sections.set(group, section)
           return [section]
         }))
+        renderGroups()
       })
     }
     const waiting = view.changes.findLast(item => item.command === 'choose')?.payload.game
     for (const game of state.games) {
       const { card, details } = cards.get(game.id)
-      // With no room there are no players yet, so that says nothing about a game.
-      const grey = !game.ok && !(game.why === 'players' && !state.room)
+      // Before anybody is in, too few players says nothing about a game.
+      const grey = !game.ok && !(game.why === 'players' && !state.room?.players.length)
       setTextIfChanged(details, grey ? shortReason(game)
         : game.min === game.max ? players(game.min) : game.min + '–' + players(game.max))
       setPressed(card, game.id === state.chosen)
@@ -814,16 +885,22 @@ export function gamesScreen({
       optionsKey = key
       const focusedRow = [...optionRows].find(([, buttons]) => [...buttons.values()].includes(document.activeElement))?.[0]
       const pressedIn = row => row && optionRows.get(row.key)?.get(row.value)
-      keepingFocus(optionsPanel,
-        () => pressedIn(rows.find(row => row.key === focusedRow)) ?? cards.get(state.chosen)?.card,
+      keepingFocus(optionsList,
+        () => pressedIn(rows.find(row => row.key === focusedRow)) ?? (small?.matches ? sheetDone : cards.get(state.chosen)?.card),
         () => {
           for (const buttons of optionRows.values()) for (const button of buttons.values()) guard.unregister(button)
           optionRows.clear()
           optionsList.replaceChildren(...rows.map(row => buildOption(state.chosen, row)))
-          optionsPanel.hidden = !rows.length
-          setTextIfChanged(optionsHeading, gameTitle(state, state.chosen))
+          if (!rows.length) closeModal(settingsSheet)
         })
     }
+    optionsPanel.hidden = !rows.length || Boolean(small?.matches)
+    setTextIfChanged(optionsHeading, gameTitle(state, state.chosen))
+    setTextIfChanged(sheetHeading, gameTitle(state, state.chosen))
+    const words = rows.map(row => row.label + ': ' + row.values.find(item => item.value === row.value)?.label).join(' · ')
+    setTextIfChanged(settingsText, words)
+    settingsButton.hidden = nextSettings.hidden = !rows.length
+    setTextIfChanged(nextSettings, 'Settings for ' + gameTitle(state, state.chosen))
     for (const row of rows) {
       const waiting = view.changes.findLast(item => item.key === state.chosen + ' ' + row.key)?.payload.value
       for (const [value, button] of optionRows.get(row.key)) {
@@ -854,7 +931,14 @@ export function gamesScreen({
     return element
   }
 
+  function faceOf(player) {
+    const face = initial(nameOf(player).name)
+    face.setAttribute('aria-hidden', 'true')
+    return face
+  }
+
   function buildPlayer(id) {
+    const picture = node('span', '', 'games-player-picture')
     const place = node('span', '', 'games-place')
     const name = node('bdi')
     const strong = node('strong', '', 'games-player-name')
@@ -864,20 +948,19 @@ export function gamesScreen({
     info.append(strong, details)
     const score = node('span', '', 'games-score')
     // What it means includes the room: the next room's first player has the same id.
-    const remove = guardedButton('Remove', 'games-remove:' + id, opener => askRemove(id, opener), 'danger games-remove',
+    const remove = guardedButton('', 'games-remove:' + id, opener => askRemove(id, opener), 'games-remove',
       { getMeaning: () => 'remove:' + drawn?.room?.id + ':' + id })
-    const right = node('div', '', 'actions games-player-right')
-    right.append(score, remove)
-    const line = node('div', '', 'row games-player-row')
-    line.append(info, right)
+    remove.append(icon('close'))
+    const line = node('div', '', 'games-player-row')
+    line.append(picture, info, score, remove)
     const item = node('li')
     item.dataset.playerId = id
     item.append(line)
-    return { item, place, name, details, score, remove }
+    return { item, picture, place, name, details, score, remove }
   }
 
   function renderPlayers(room) {
-    playersPanel.hidden = !room
+    playersBox.hidden = !room
     // In the results they already come in the order of their places, which need not follow the points.
     const list = room?.players ?? []
     // Some games have no points. Then there are only names, also in the results.
@@ -895,7 +978,10 @@ export function gamesScreen({
       if (!playerRows.has(id)) playerRows.set(id, buildPlayer(id))
       const row = playerRows.get(id)
       setTextIfChanged(row.place, room.status === 'results' && player.score !== null && player.place ? '#' + player.place + ' ' : '')
-      setTextIfChanged(row.name, nameOf(player).name)
+      if (row.name.textContent !== nameOf(player).name) {
+        row.name.textContent = nameOf(player).name
+        row.picture.replaceChildren(faceOf(player))
+      }
       const details = [
         player.name && gamesAnimal(player.avatar),
         player.isHost && 'Crown',
@@ -924,6 +1010,7 @@ export function gamesScreen({
     view.kept.skip ||= playing && room.canSkip
     const player = playing && room.players.find(item => item.id === room.turnPlayerId)
     turnLine.hidden = !view.kept.turn
+    endButton.hidden = !room
     fill(turnLine, !player ? ['Next turn soon.']
       : room.game === 'draw' ? ['Drawing now: ', nameOf(player)] : [nameOf(player), "'s turn"])
 
@@ -938,7 +1025,7 @@ export function gamesScreen({
     if (!view.tv.loaded) return 'Checking the TV…'
     const tv = currentTv()
     if (!tv) {
-      return view.tv.failed ? "The TV service isn't answering. Use the TV remote to open Games." : 'Checking the TV…'
+      return view.tv.failed ? 'The TV service isn’t answering. Use the TV remote to open Games.' : 'Checking the TV…'
     }
     if (!tv.state.actions.includes('game')) return startRefusedText('notListed', 'game')
     if (tv.state.game === 'down') return tvRefusedText('gamesDown')
@@ -965,12 +1052,48 @@ export function gamesScreen({
     return { text, off: view.actionBusy }
   }
 
+  // Who's in, beside Start: a few initials and the number, for when the list itself is out of sight.
+  function renderWho(room) {
+    const here = room?.players.filter(player => player.connected) ?? []
+    whoIsIn.hidden = !here.length
+    const key = JSON.stringify(here.map(({ id, name, avatar }) => [id, name, avatar]))
+    if (key === whoKey) return
+    whoKey = key
+    whoPictures.replaceChildren(...here.slice(0, 4).map(faceOf))
+    whoCount.textContent = here.length + ' in'
+  }
+
+  // What the room says about itself, and the way in for more phones.
+  function renderRoom(state) {
+    const { room } = state
+    const opening = !room && performance.now() < view.openedUntil
+    roomPanel.hidden = !room && !opening
+    join.hidden = guestLinkWrap.hidden = roomPanel.hidden || !view.guestUrl
+    if (roomPanel.hidden) return
+    const inLobby = !room || room.status === 'lobby'
+    const game = gameById(state, inLobby ? state.chosen : room.game)
+    if (game && roomPicture.dataset.game !== game.id) {
+      roomPicture.dataset.game = game.id
+      drawPicture(roomPicture, game)
+    }
+    setTextIfChanged(roomTitle, inLobby ? 'Who’s playing?' : gameTitle(state, room.game))
+    setTextIfChanged(roomStatus, !room ? GAMES_OPENING_TEXT
+      : inLobby ? 'Scan the code on the TV to join.' : room.status === 'results' ? 'Results' : 'Playing now')
+    roomPanel.classList.toggle('games-on', !inLobby)
+    joinCode.hidden = joinHint.hidden = !inLobby || !room || viewer.place === 'away'
+    if (!view.guestUrl) return
+    if (guestLink.href !== view.guestUrl) guestLink.href = view.guestUrl
+    if (joinCodeUrl === view.guestUrl) return
+    joinCodeUrl = view.guestUrl
+    try { joinCode.replaceChildren(qrSvg(view.guestUrl, { label: 'Code for the address of the games' })) } catch { /* The link is still there. */ }
+  }
+
   function renderStart(state) {
     startBar.hidden = state.room?.status === 'playing'
     if (startBar.hidden) return
     const { text, hint = '', off = false } = startState(state)
     setTextIfChanged(startTitle, gameTitle(state, state.chosen))
-    settingsButton.hidden = optionsPanel.hidden
+    renderWho(state.room)
     setTextIfChanged(startButton, text)
     setTextIfChanged(startHint, hint)
     startHint.hidden = !hint
@@ -981,15 +1104,9 @@ export function gamesScreen({
     const { room } = state
     if (room && room.status !== 'lobby') forgetOpened()
     checkDialog(room)
-    setTextIfChanged(subtitle, !room ? 'Ready to play'
-      : room.status === 'lobby' ? 'Scan the code on the TV to join.'
-        : gameTitle(state, room.game) + (room.status === 'results' ? ' · Results' : ''))
-
-    guestLinkWrap.hidden = !view.guestUrl || (!room && performance.now() >= view.openedUntil)
-    if (view.guestUrl && guestLink.href !== view.guestUrl) guestLink.href = view.guestUrl
     setupNote.hidden = room?.status !== 'playing'
-
-    keepingFocus(playersPanel, () => playerRows.get(room?.players[0]?.id)?.remove, () => {
+    keepingFocus(roomPanel, () => playerRows.get(room?.players[0]?.id)?.remove, () => {
+      renderRoom(state)
       renderPlayers(room)
       renderTurn(room)
     })
@@ -1004,17 +1121,17 @@ export function gamesScreen({
     // A look that's on its way says more in a moment, so what's there stays until it fails.
     const waiting = !state && view.configured && !view.failed
     drawn = state
-    refreshButton.hidden = !view.configured
-    subtitle.hidden = !state && !waiting
-    if (waiting) setTextIfChanged(subtitle, 'Checking games…')
-    setTextIfChanged(notice, !view.configured ? "Games aren't set up on this Hafa TV yet."
+    checking.hidden = !waiting
+    setTextIfChanged(noticeText, !view.configured ? 'Games aren’t set up on this Hafa TV yet.'
       : view.outdated ? GAMES_OUTDATED_TEXT
-        : view.serverDown ? "Can't reach Hafa TV. Trying again."
-          : "The games service isn't answering. Trying again.")
+        : view.serverDown ? 'Can’t reach Hafa TV. Trying again.'
+          : 'The games service isn’t answering. Trying again.')
     notice.hidden = Boolean(state) || waiting
-    notice.classList.toggle('inline-error', view.configured && !view.outdated)
     // With nothing to show there's nothing to ask about either. One already sent waits for its answer.
-    if (!state && !waiting && !view.dialog?.sent) closeAction(view.dialog)
+    if (!state && !waiting) {
+      if (!view.dialog?.sent) closeAction(view.dialog)
+      closeModal(settingsSheet)
+    }
     keepingFocus(content, null, () => {
       if (!state && !waiting) content.hidden = true
       content.classList.toggle('games-stale', waiting)
@@ -1022,7 +1139,6 @@ export function gamesScreen({
       content.hidden = false
       renderContent(state)
     })
-    renderFeedback()
     guard.syncAll()
   }
 
@@ -1096,7 +1212,7 @@ export function gamesScreen({
   function schedulePoll() {
     if (!view.active || !view.configured) return
     view.timer = setTimeout(() => {
-      if (document.visibilityState === 'visible') {
+      if (awake()) {
         render()
         void refreshGames()
         if (needsTv()) void refreshTv()
@@ -1105,7 +1221,7 @@ export function gamesScreen({
     }, GAMES_POLL_MS)
   }
 
-  main.replaceChildren(header, subtitle, feedbackLine, notice, content)
+  main.replaceChildren(header, checking, notice, content)
   enterScreen(heading)
   render()
   void refreshGames()
@@ -1114,18 +1230,25 @@ export function gamesScreen({
 
   return {
     refresh() {
+      render() // What's known has grown old meanwhile.
       void refreshGames()
       if (needsTv()) void refreshTv()
     },
     onHashChange() {
       if (flow.question && location.hash !== TV_CONFIRM_HASH) cancelStart({ fromHistory: true, clearMessage: true })
     },
-    fallbackFocus: () => refreshButton,
+    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    // Like leaving the page always did: a start that waits for something isn't followed any further.
+    onHide() {
+      cancelStart({ closeDialog: false, fromHistory: true, clearMessage: true })
+      closeAction(view.dialog, { closeDialog: false })
+    },
+    fallbackFocus: () => heading,
     stop() {
       view.active = false
+      small?.removeEventListener('change', onSize)
       clearTimeout(view.timer)
       clearTimeout(view.feedbackTimer)
-      clearTimeout(view.shadeTimer)
       cancelStart({ closeDialog: false, fromHistory: true })
       closeAction(view.dialog, { closeDialog: false })
       guard.stop()

@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, before, after } from 'node:test'
+import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
@@ -192,6 +193,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
   ]
   const checks = {
     '/': { method: 'GET', who: 'public', status: [200] },
+    '/photos': { method: 'GET', who: 'public', status: [200] },
+    '/check': { method: 'GET', who: 'public', status: [200] },
     '/tv': { method: 'GET', who: 'public', status: [200] },
     '/games': { method: 'GET', who: 'public', status: [200] },
     '/albums': { method: 'GET', who: 'public', status: [200] },
@@ -216,7 +219,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/remote.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-page.js': { method: 'GET', who: 'public', status: [200] },
     '/upload-page.js': { method: 'GET', who: 'public', status: [200] },
-    '/control.css': { method: 'GET', who: 'public', status: [200] },
+    ...Object.fromEntries(['parts.js', 'live.js', 'tv-now.js', 'screen-settings.js', 'home-page.js', 'photos-page.js', 'photo-grid.js', 'photo-icons.js', 'photo-list.js', 'photo-viewer.js', 'show-now.js', 'check-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css', 'home.css',
+      'photos.css', 'albums.css', 'check.css', 'tv.css', 'games.css', 'people.css'].map(file => ['/' + file, { method: 'GET', who: 'public', status: [200] }])),
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
     '/api/join-cookie': { method: 'POST', body: {}, who: 'joining', status: [200] },
     // This server has no second address, so nobody can make or use a link to one.
@@ -226,6 +230,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'joining', status: [200] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, who: 'joining', status: [200, 409] },
     '/api/photos': { method: 'GET', who: 'member', status: [200] },
+    '/api/now': { method: 'GET', who: 'member', status: [200] },
     '/api/photos/:id/thumb': { method: 'GET', who: 'member', status: [404] },
     '/api/photos/:id/full': { method: 'GET', who: 'member', status: [404] },
     '/api/photos/upload/:id': { method: 'POST', body: 'test', headers: rawPhotoHeaders, who: 'member', status: [503] },
@@ -2197,8 +2202,10 @@ test('hide publishes immediately, stale changes return current state, and a dele
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/control.css',
-    '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/base.css',
+    '/parts.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/home-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/home.css', '/photos.css',
+    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
+    '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -2228,6 +2235,44 @@ test('a browser may keep the page code but checks it each time, and nothing else
     const reply = await f.http(path)
     assert.equal(reply.headers['cache-control'], 'no-store', path)
     assert.equal(reply.headers.etag, undefined, path)
+  }
+})
+
+// The one exception, the list of photos, has its own test in photo-actions.test.mjs.
+test('the page itself travels packed for a browser that takes it, and answers about the family don’t', async t => {
+  const f = await fixture(t)
+  const open = { br: brotliDecompressSync, gzip: gunzipSync }
+  const { origin } = f.control
+  const get = (path, headers) => new Promise((resolve, reject) => {
+    request(origin + path, { rejectUnauthorized: false, headers }, async response => {
+      const chunks = []
+      try { for await (const chunk of response) chunks.push(chunk) } catch (error) { return reject(error) }
+      resolve({ status: response.statusCode, headers: response.headers, bytes: Buffer.concat(chunks) })
+    }).on('error', reject).end()
+  })
+  for (const path of ['/', '/control.js', '/base.css', '/game-icons/match.svg']) {
+    const plain = await get(path, {})
+    assert.equal(plain.headers['content-encoding'], undefined, path)
+    assert.equal(plain.headers.vary, 'Accept-Encoding')
+    for (const [accepted, packed] of [['gzip, deflate, br, zstd', 'br'], ['gzip', 'gzip'], ['BR;q=1.0, gzip', 'br'],
+      ['br;q=0, gzip;q=0.5', 'gzip'], ['br;q=0.000,gzip;q=0', undefined], ['identity', undefined], ['*', undefined], ['x', undefined]]) {
+      const reply = await get(path, { 'Accept-Encoding': accepted })
+      assert.equal(reply.status, 200)
+      assert.equal(reply.headers['content-encoding'], packed, accepted)
+      assert.equal(reply.headers['content-type'], plain.headers['content-type'])
+      assert.equal(Number(reply.headers['content-length']), reply.bytes.length)
+      assert.ok((packed ? open[packed](reply.bytes) : reply.bytes).equals(plain.bytes), path + ' ' + accepted)
+      if (packed && path !== '/game-icons/match.svg') assert.ok(reply.bytes.length < plain.bytes.length / 2, path)
+      if (!plain.headers.etag) continue
+      const again = await get(path, { 'Accept-Encoding': accepted, 'If-None-Match': reply.headers.etag })
+      assert.deepEqual([again.status, again.bytes.length], [304, 0], accepted)
+      if (packed) assert.equal((await get(path, { 'If-None-Match': reply.headers.etag })).status, 200, 'a mark is only for its own bytes')
+    }
+  }
+  for (const path of ['/api/session', '/api/devices', '/missing.js']) {
+    const reply = await get(path, { 'Accept-Encoding': 'gzip, br' })
+    assert.equal(reply.headers['content-encoding'], undefined, path)
+    assert.equal(reply.headers.vary, undefined, path)
   }
 })
 

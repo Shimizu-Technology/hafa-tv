@@ -1,4 +1,6 @@
-// The TV's own remote, on the TV page. It shows only the keys the TV service lists right now.
+import { icon } from './parts.js'
+
+// The TV's own remote. It shows only the keys the TV service lists right now.
 //
 // A key is sent once. When its answer gets lost nobody knows whether the TV heard it, and pressing again
 // by itself could turn the TV off or jump a step too far. So the page says so and leaves it to the person.
@@ -16,29 +18,6 @@ const REMOTE_LABELS = {
   powerOn: 'Turn on the TV', powerOff: 'Turn off', input: 'Input',
   up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK',
   back: 'Back', home: 'Home', volumeDown: 'Volume down', mute: 'Mute', volumeUp: 'Volume up'
-}
-
-// Drawn on a 24 by 24 grid.
-const REMOTE_ICONS = {
-  power: 'M12 3v8M7.1 6.3a7 7 0 1 0 9.8 0',
-  input: 'M4 9V5h16v14H4v-4M3 12h11M10.5 8.5 14 12l-3.5 3.5',
-  up: 'm6 14.5 6-6 6 6', down: 'm6 9.5 6 6 6-6', left: 'm14.5 6-6 6 6 6', right: 'm9.5 6 6 6-6 6',
-  back: 'M9 7 5 11l4 4M5 11h9a5 5 0 0 1 0 10h-2',
-  home: 'm4 11 8-7 8 7M6.5 9.5V20h11V9.5',
-  volumeDown: 'M6 12h12', volumeUp: 'M6 12h12M12 6v12',
-  mute: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5'
-}
-
-function remoteIcon(name) {
-  const drawing = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  for (const [key, value] of Object.entries({
-    viewBox: '0 0 24 24', class: 'remote-icon', fill: 'none', stroke: 'currentColor',
-    'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true'
-  })) drawing.setAttribute(key, value)
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  line.setAttribute('d', REMOTE_ICONS[name])
-  drawing.append(line)
-  return drawing
 }
 
 export function remoteAnswerText(reply) {
@@ -62,6 +41,41 @@ export function remoteErrorText(error) {
   return "Couldn't send it. Nothing was sent."
 }
 
+const powerNote = name => name === 'powerOn' ? 'Turning the TV on…' : 'Turning the TV off…'
+
+// Turning the TV on or off from Home. One tap is one key. `say(text, tone, forMs)` gets what to tell, or '' for nothing.
+export function tvPower({ send, onAccessLost, onSent, say }) {
+  let active = true
+  let sending = false
+  return {
+    get sending() { return sending },
+    async press(name) {
+      if (sending) return
+      sending = true
+      say('Sending…', 'status', 30_000)
+      try {
+        const text = remoteAnswerText(await send(name))
+        if (!active) return
+        if (text) say(text, 'error', REMOTE_NOTE_MS)
+        else say(powerNote(name), 'status', POWER_NOTE_MS)
+        onSent(name)
+      } catch (error) {
+        if (!active) return
+        if (error.message === 'access-denied') {
+          say('')
+          await onAccessLost()
+          return
+        }
+        say(remoteErrorText(error), 'error', REMOTE_NOTE_MS)
+        onSent(name)
+      } finally {
+        sending = false
+      }
+    },
+    stop() { active = false }
+  }
+}
+
 const isVolumeKey = key => key === 'volumeUp' || key === 'volumeDown' || key === 'mute'
 
 export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
@@ -73,41 +87,34 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   let skipClick = null
   let offered = []
   let blocked = { all: true, screen: true }
-  let whyBlocked = ''
+  let whyBlocked = '' // Said while there's nothing about a key to say.
   let note = null
   let noteTimer = null
   let slowTimer = null
   let showsOff = null
 
-  function face(key, icon, text) {
-    const control = buttons.get(key)
-    const label = node('span', text, 'remote-label')
-    control.replaceChildren(...(icon ? [remoteIcon(icon)] : []), ...(text ? [label] : []))
-    if (text !== REMOTE_LABELS[key]) control.setAttribute('aria-label', REMOTE_LABELS[key])
-  }
-
-  function key(name, icon, text, className = '') {
+  function key(name, picture, text, className = '') {
     const control = node('button', '', ('remote-key ' + className).trim())
     control.type = 'button'
     control.dataset.control = 'tv-key:' + name
     control.dataset.key = name
+    if (picture) control.append(icon(picture))
+    if (text) control.append(node('span', text, 'remote-label'))
+    if (text !== REMOTE_LABELS[name]) control.setAttribute('aria-label', REMOTE_LABELS[name])
     buttons.set(name, control)
-    face(name, icon, text)
     return control
   }
 
   // Power is the one key that hurts by accident: it waits until the button stood still for a moment,
   // and a second tap never turns the TV straight back on.
   const powerOn = key('powerOn', 'power', REMOTE_LABELS.powerOn, 'primary remote-power-on')
-  const powerOff = key('powerOff', 'power', REMOTE_LABELS.powerOff, 'remote-power-off')
+  const powerOff = key('powerOff', 'power', '', 'remote-round remote-power-off')
   for (const control of [powerOn, powerOff]) {
     guard.register(control, { key: control.dataset.control, onActivate: () => press(control.dataset.key) })
   }
 
-  const heading = node('h2', 'Remote')
-  const inputKey = key('input', 'input', 'Input')
-  const top = node('div', '', 'remote-top')
-  top.append(powerOff, inputKey)
+  const top = node('div', '', 'remote-top') // For the title row of the page.
+  top.append(key('input', 'input', '', 'remote-round'), powerOff)
 
   const pad = node('div', '', 'remote-pad')
   pad.setAttribute('role', 'group')
@@ -122,24 +129,25 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   const sound = node('div', '', 'remote-sound')
   sound.setAttribute('role', 'group')
   sound.setAttribute('aria-label', 'Volume')
-  sound.append(key('volumeDown', 'volumeDown', 'Volume'), key('mute', 'mute', 'Mute'), key('volumeUp', 'volumeUp', 'Volume'))
+  sound.append(key('volumeDown', 'minus', 'Volume'), key('mute', 'mute', 'Mute'), key('volumeUp', 'plus', 'Volume'))
 
   const side = node('div', '', 'remote-side')
   side.append(steps, sound)
   const keys = node('div', '', 'remote-keys')
 
   const onHint = node('p', 'Hafa TV comes up by itself, unless the TV starts on another input or app.', 'details')
-  const wake = node('div', '', 'stack remote-wake')
+  const wake = node('div', '', 'remote-wake')
   wake.append(powerOn, onHint)
 
   const homeHint = node('p', '', 'details remote-hint')
   const feedback = node('p', '', 'remote-feedback')
   feedback.role = 'status'
-  keys.append(pad, feedback, side) // In the middle: on a small phone that's in view whatever key was pressed.
+  keys.append(pad, side)
 
-  const element = node('section', '', 'panel stack remote')
-  element.append(heading, top, wake, keys, homeHint)
-  element.hidden = true
+  const element = node('section', '', 'remote')
+  element.setAttribute('aria-label', 'Keys')
+  element.append(wake, keys)
+  element.hidden = top.hidden = homeHint.hidden = true
 
   // --- Sending ---
 
@@ -196,8 +204,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
       const reply = await send(name)
       if (!active) return false
       const text = remoteAnswerText(reply)
-      if (!text && name === 'powerOn') say('Turning the TV on…', 'status', POWER_NOTE_MS)
-      else if (!text && name === 'powerOff') say('Turning the TV off…', 'status', POWER_NOTE_MS)
+      if (!text && (name === 'powerOn' || name === 'powerOff')) say(powerNote(name), 'status', POWER_NOTE_MS)
       else say(text)
       onSent(name)
       return !text
@@ -291,9 +298,12 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
   }
 
   return {
-    element,
+    // Each has a place of its own on the page: the keys, the two for the title row, what Home does, how a key went.
+    element, top, homeHint, feedback,
+    release: stopAll,
     // `list` is what the TV service offers now, or null while it doesn't answer.
-    render({ list, busy = false, paused = false }) {
+    // `sayBusy`: nothing else on the page says that the TV is busy.
+    render({ list, busy = false, sayBusy = busy, paused = false }) {
       if (!list) {
         blocked = { all: true, screen: true }
       } else {
@@ -306,9 +316,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
           showsOff = off
         }
       }
-      whyBlocked = !list ? "The TV service isn't answering."
-        : blocked.all ? "Can't reach the TV right now."
-          : busy && !list.includes('powerOn') ? 'The TV is busy for a moment.' : ''
+      whyBlocked = sayBusy && !blocked.all && !list.includes('powerOn') ? 'The TV is busy for a moment.' : ''
       showFeedback()
       if (blocked.all || (held && !mayPress(held.name))) forget()
       const focused = [...buttons.values()].find(control => control === document.activeElement)
@@ -326,7 +334,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
       side.hidden = steps.hidden && sound.hidden
       homeHint.hidden = !shows(['home'])
       const hint = paused
-        ? 'Hafa TV is paused, so it won’t come back by itself after Home.'
+        ? 'Hafa TV is paused, so it won’t come back by itself after Home. Back to photos ends that.'
         : 'After Home, Hafa TV comes back by itself. To stay there, pause it first.'
       if (homeHint.textContent !== hint) homeHint.textContent = hint
       if (focused?.hidden) {
@@ -342,7 +350,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
       for (const control of [powerOn, powerOff]) guard.unregister(control)
       window.removeEventListener('blur', stopAll)
       document.removeEventListener('visibilitychange', stopAll)
-      element.remove()
+      for (const part of [element, top, homeHint, feedback]) part.remove()
     }
   }
 }

@@ -1,0 +1,151 @@
+/* Games (games-page.js). */
+
+.games-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
+.games-stale { opacity: .6; }
+.games-unavailable { max-width: 480px; margin-inline: auto; padding-block: 12vh; }
+.games-unavailable p { color: var(--ink); font-size: var(--large); text-wrap: balance; }
+
+/* --- The room: what's on, who's in it, and the way in --- */
+
+.games-room { gap: var(--s4); }
+.games-room-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+.games-room-picture.games-room-picture { flex: none; width: 56px; aspect-ratio: 1; }
+.games-room-words { flex: 1 1 6.5rem; display: grid; gap: 2px; min-width: 0; }
+.games-end { flex: none; margin-left: auto; }
+@media (max-width: 22.5em) { .games-room-head > .games-room-picture { display: none; } }
+.games-turn { padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--accent-soft); color: var(--ink); font-size: var(--large); font-weight: 600; }
+.games-skip { width: 100%; min-height: var(--action); font-size: var(--large); }
+
+.games-join { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); }
+.games-join > .details { flex: 1 1 6rem; min-width: 0; }
+.games-join-code { flex: none; width: 128px; overflow: hidden; border-radius: var(--r-small); background: #fff; } /* A camera reads it from white. */
+.games-join-code svg { display: block; width: 100%; height: auto; }
+.games-join-code:empty { display: none; }
+.games-guest-wrap { flex: 1 0 100%; display: grid; gap: var(--s2); }
+/* Once a game is on, the way in is for a phone that lost it. */
+.games-on > .games-join { order: 1; }
+.games-play-link { width: 100%; min-height: var(--action); font-size: var(--large); }
+
+.games-players-box { display: grid; gap: var(--s2); }
+.games-players li { padding-block: var(--s1); }
+.games-player-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 var(--s3); min-height: 48px; }
+.games-player-picture { flex: none; }
+.games-player-info { flex: 1 1 5rem; display: grid; gap: 1px; min-width: 0; }
+.games-player-name { font-weight: 500; overflow-wrap: anywhere; }
+.games-place { color: var(--dim); font-variant-numeric: tabular-nums; }
+.games-score { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.games-remove { flex: none; width: var(--touch); padding: 0; margin-right: calc(-1 * var(--s2)); border-radius: 50%; background: none; color: var(--dim); }
+.games-remove .icon { width: 18px; height: 18px; }
+
+/* --- Choosing --- */
+
+.games-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
+.games-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
+.games-next-settings { max-width: 100%; }
+.games-groups { flex-wrap: wrap; width: 100%; max-width: 480px; }
+.games-groups > * { overflow-wrap: normal; }
+@media (max-width: 22.5em) {
+  .games-groups > * { padding-inline: var(--s1); font-size: var(--small); }
+}
+/* The groups are for the choice above and for screen readers. To the eye it's one wall of pictures. */
+.games-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.25rem), 1fr)); gap: var(--s3); }
+.games-group, .games-cards { display: contents; }
+.games-card {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0;
+  min-width: 0; padding: var(--s2) var(--s2) var(--s3); border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
+  text-align: left; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+@media (hover: hover) {
+  .games-card.games-card:hover:not([aria-disabled="true"], [aria-pressed="true"]) { background: var(--surface); box-shadow: 0 0 0 1px var(--edge); }
+}
+/* The pictures have dark outlines, so they sit on a light tile in the dark too. */
+.games-picture {
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1.5;
+  border-radius: var(--r-control); background: var(--game-tile); color: var(--on-game-tile); font-size: var(--huge); font-weight: 700;
+}
+.games-picture img { position: absolute; top: 10%; left: 10%; width: 80%; height: 80%; object-fit: contain; }
+.games-card-title { margin: var(--s2) var(--s1) 0; font-size: var(--body); font-weight: 600; overflow-wrap: anywhere; }
+.games-card-details { margin: 2px var(--s1) 0; font-size: var(--small); font-weight: 400; color: var(--dim); overflow-wrap: anywhere; }
+.games-card[aria-pressed="true"] { background: var(--surface); box-shadow: 0 0 0 3px var(--accent); }
+.games-card-tick { position: absolute; top: var(--s3); right: var(--s3); display: none; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.games-card-tick .icon { width: 16px; height: 16px; stroke-width: 2.6; }
+.games-card[aria-pressed="true"] .games-card-tick { display: grid; }
+.games-grey .games-picture { filter: grayscale(1); opacity: .5; }
+.games-grey .games-card-title { color: var(--dim); }
+.games-grey .games-card-details { color: var(--ink); font-weight: 500; }
+.games-card[aria-disabled="true"] { cursor: not-allowed; }
+.games-waiting { outline: 2px dashed var(--accent); outline-offset: -2px; }
+
+/* --- Settings: in a sheet on a phone, beside the games on a laptop --- */
+
+.games-options { display: grid; gap: var(--s4); }
+.games-options-list { display: grid; gap: var(--s5); }
+.games-option { display: grid; gap: var(--s2); }
+.games-option-label { font-weight: 600; color: var(--ink); }
+.games-values { display: grid; gap: var(--s2); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.games-values[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.games-values[data-count="many"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); }
+.games-value { min-width: 0; min-height: 48px; padding: var(--s2); overflow-wrap: anywhere; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.games-settings-sheet { gap: var(--s5); }
+
+/* --- The chosen game and Start --- */
+
+.games-bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.games-start-line { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: var(--touch); }
+.games-start-words { position: relative; display: grid; align-content: center; gap: 1px; min-width: 0; min-height: var(--touch); }
+.games-start-title { font-size: var(--large); font-weight: 600; line-height: 1.3; color: var(--ink); overflow-wrap: anywhere; }
+/* The name above it opens the settings too. */
+.games-settings-button { display: flex; justify-content: flex-start; gap: var(--s2); min-width: 0; max-width: 100%; min-height: 0; padding: 0; background: none; font-size: var(--small); font-weight: 400; }
+.games-settings-button::after { content: ''; position: absolute; inset: 0; }
+.games-settings-text { min-width: 0; overflow: hidden; color: var(--dim); text-overflow: ellipsis; white-space: nowrap; }
+.games-settings-change { flex: none; color: var(--accent); font-weight: 600; }
+@media (hover: hover) { .games-settings-button.games-settings-button:hover { background: none; } }
+.games-in { display: flex; flex: none; align-items: center; gap: var(--s2); }
+.games-in-pictures { display: flex; }
+.games-in-pictures .initial { width: 32px; height: 32px; font-size: var(--small); box-shadow: 0 0 0 2px var(--surface); }
+.games-in-pictures .initial + .initial { margin-left: -9px; }
+.games-in-count { font-size: var(--small); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.games-asking { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.games-asking button { min-height: var(--action); }
+.games-start { width: 100%; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.games-start-hint { color: var(--ink); font-size: var(--body); }
+:is(.games-start, .games-skip, .games-end, .games-remove, .games-asking button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+
+@media (min-width: 70em) {
+  .games-content { grid-template-columns: minmax(0, 1fr) 320px; gap: var(--s5) var(--s8); align-items: start; }
+  .games-content > * { grid-column: 1; }
+  .games-content > .games-side { grid-column: 2; grid-row: 1 / span 3; position: sticky; top: var(--s8); display: grid; gap: var(--s5); padding: var(--s5); border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
+  .games-side:has(.games-options[hidden]):has(.games-bar[hidden]) { display: none; }
+  .games-wall { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }
+  .games-in, .games-settings-button, .games-next-settings, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }
+  /* Why Start is off. It stands under the button, where it pushes nothing. */
+  .games-start-hint { min-height: 3em; }
+}
+
+@media (max-width: 69.99em) {
+  .games-options { display: none; }
+  /* A bar over the page. It's held at its bottom edge, so a line that comes or goes in it moves no button. */
+  .games-bar {
+    position: fixed; z-index: 1; bottom: var(--dock); left: var(--side); right: 0; padding: var(--s3) max(var(--gutter), env(safe-area-inset-right, 0px)) var(--s4) max(var(--gutter), env(safe-area-inset-left, 0px));
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), 0 -8px 28px #0a15121a;
+  }
+  .games-bar > .games-start-hint { order: -1; }
+  .games-content:has(.games-bar:not([hidden])) { padding-bottom: 9.5rem; }
+  html:has(.screen:not([hidden]) .games-bar:not([hidden])) { scroll-padding-bottom: calc(var(--dock) + 13rem); }
+  /* Messages show above the bar, so they never lie on Start. */
+  body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden])) { --raise: 9rem; }
+  body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden]) .games-start-hint:not([hidden])) { --raise: 12rem; }
+}
+/* Little height, but width: everything in the bar goes on one line. */
+@media (max-width: 69.99em) and (max-height: 34em) and (min-width: 34em) {
+  .games-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); align-items: center; padding-block: var(--s2); border-radius: 0; }
+  .games-bar > .games-start-hint { grid-column: 1 / -1; }
+  .games-content:has(.games-bar:not([hidden])) { padding-bottom: 4rem; }
+  body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden])) { --raise: 4.5rem; }
+}
+/* Very large letters on a phone: the bar would cover the games, so it ends the page instead. */
+@media (max-width: 33.99em) and (max-height: 34em) {
+  .games-bar { position: static; margin-inline: calc(-1 * var(--gutter)); border-radius: 0; }
+  .games-content:has(.games-bar:not([hidden])) { padding-bottom: 0; }
+  body:has(.screen:not([hidden]) .games-content:not([hidden]) .games-bar:not([hidden])) { --raise: 0px; }
+}

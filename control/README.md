@@ -31,7 +31,7 @@ Run the control tests with `node --test control/control.test.mjs control/control
 ## Who may do what
 
 An owner may do everything, and only an owner invites, changes and removes people. A member may see photos and
-send new ones to be checked. An owner turns on the rest for each member under **Devices**, and it takes effect
+send new ones to be checked. An owner turns on the rest for each member under **People**, and it takes effect
 at the member's next request. An open page follows within three seconds.
 
 | Switch | Name in the code | What it allows |

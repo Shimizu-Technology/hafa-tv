@@ -1,0 +1,127 @@
+/* To check (check-page.js, review.js): one photo at a time, uncropped, and choosing many from a grid. */
+
+/* --- The title, "3 of 14" and Undo --- */
+
+.check-header { justify-content: flex-start; }
+.screen > .check-header { margin-bottom: var(--s2); }
+.check-header h1 { flex: 0 1 auto; }
+.check-place { flex: 1 1 auto; padding-top: .3em; white-space: nowrap; color: var(--dim); font-weight: 600; font-variant-numeric: tabular-nums; }
+.check-header .photo-quiet { flex: none; margin-inline: auto calc(-1 * var(--s3)); font-size: var(--large); }
+.check-header [aria-disabled="true"] { opacity: .5; }
+.check-undo-picture { width: 28px; height: 28px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); }
+.check-undo-picture:empty { display: none; }
+@media (max-width: 22.99em) { .check-undo-picture { display: none; } } /* It would push Undo to a line of its own, and the photo down. */
+.check-undo-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.check-back { flex: none; width: var(--touch); padding: 0; border-radius: 50%; }
+.check-choosing > .segments { display: none; }
+
+/* --- The photo, the two buttons and the next few. All in view at once, at any size of screen --- */
+
+.review-panel { --around: 19.5rem; --tall: clamp(min(300px, 44dvh), calc(100dvh - var(--dock) - var(--around)), 860px); gap: var(--s5); max-width: max(24rem, calc(var(--tall) * 1.55)); }
+.review-viewport { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.review-viewport-idle { display: none; }
+main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
+.review-stage {
+  position: relative; height: var(--tall);
+  touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+/* The edge of the next one, while there is one. */
+.review-stage-more::before {
+  content: ''; position: absolute; inset: auto var(--s4) -6px; height: 40px; border-radius: 0 0 var(--r-card) var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), var(--shadow);
+}
+.review-card { position: absolute; inset: 0; overflow: hidden; border-radius: var(--r-card); background: var(--sunken-solid); transition: transform var(--slide) var(--ease); }
+.review-card-held { transition: none; will-change: transform; }
+/* Under it lies the next one. */
+.review-preload { position: absolute; inset: 0; overflow: hidden; border-radius: var(--r-card); pointer-events: none; }
+.review-preload:has(img) { background: var(--sunken-solid); }
+.review-preload img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; }
+.review-preload .review-under { visibility: visible; }
+.review-stage-slot { position: absolute; inset: 0; }
+.review-stage-slot img, .review-leaving img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; -webkit-user-drag: none; }
+.review-leaving { position: absolute; z-index: 1; inset: 0; overflow: hidden; border-radius: var(--r-card); background: var(--sunken-solid); pointer-events: none; }
+.review-about {
+  position: absolute; left: 10px; bottom: 10px; max-width: calc(100% - 20px); padding: 7px var(--s3) var(--s2); border-radius: var(--r-control);
+  background: var(--photo-shade); color: var(--on-photo); font-size: var(--small); line-height: 1.35; pointer-events: none;
+}
+.review-from { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: inherit; font-weight: 600; }
+.review-about .review-caption { color: inherit; font-size: inherit; line-height: inherit; font-variant-numeric: tabular-nums; }
+.review-stage-reason {
+  position: absolute; inset: 10px 10px auto; width: fit-content; max-width: calc(100% - 20px); margin-inline: auto; padding: var(--s2) var(--s3);
+  border-radius: var(--r-small); background: var(--bad-soft); color: var(--bad); font-size: var(--small); font-weight: 600; text-align: center;
+}
+.review-stage-overlay { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s4) var(--s4) 4.5rem; text-align: center; }
+.review-stage-overlay-scrim { background: var(--photo-shade); }
+.review-stage-overlay-scrim p { color: var(--on-photo); font-size: var(--large); font-weight: 600; }
+
+/* What letting go would do. */
+.review-swipe {
+  position: absolute; top: calc(50% - 1.4rem); padding: var(--s2) var(--s4); border-radius: var(--r-pill); opacity: 0; pointer-events: none;
+  background: var(--accent); color: var(--on-accent); font-size: var(--large); font-weight: 700;
+}
+.review-swipe-yes { left: var(--s4); }
+.review-swipe-no { right: var(--s4); background: var(--inverse); color: var(--on-inverse); }
+
+.review-actions { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--s3); margin-top: 2px; background: var(--page); }
+.review-actions button { gap: var(--s2); width: 100%; min-height: var(--action); padding-inline: var(--s2); font-size: var(--large); }
+.review-actions .icon { flex: none; width: 20px; height: 20px; }
+.review-btn-skip { background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), 0 1px 2px #0a151214; }
+/* Off at once with a new photo, and in with a short fade once it can be decided. */
+.review-actions button:not([aria-disabled="true"]) { transition: transform var(--press) var(--ease), background-color var(--quick) var(--ease), opacity var(--quick) var(--ease); }
+/* Without movement it fades both ways, because a jump at every photo would flicker. */
+@media (prefers-reduced-motion: reduce) { .review-actions button:is([aria-disabled="true"], :not([aria-disabled="true"])) { transition: opacity var(--quick) linear !important; } }
+.review-actions button[aria-disabled="true"], .review-recent-action button[aria-disabled="true"], #notice button[aria-disabled="true"] { cursor: default; opacity: .5; }
+
+.review-next { display: flex; align-items: center; gap: var(--s3); }
+.review-next-thumbs { display: flex; flex: 1 1 0; gap: var(--s2); min-width: 0; padding: 4px; margin: -4px; overflow: hidden; }
+.review-next-tile { flex: none; width: 46px; height: 46px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); }
+.review-next-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.review-next-tile:first-child { box-shadow: 0 0 0 2px var(--page), 0 0 0 4px var(--accent); }
+.review-next .check-many { flex: none; margin-right: calc(-1 * var(--s3)); }
+
+/* --- Nothing left, and what became of the ones from the photo library --- */
+
+.review-state-title { color: var(--ink); font-size: var(--title); font-weight: 600; }
+.review-recovery { justify-items: start; }
+.review-recent h2 { font-size: var(--large); }
+.review-approving-note { color: var(--dim); font-size: var(--small); }
+.review-recent-list .review-recent-item { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s3); }
+.review-recent-thumb { flex: none; width: 52px; height: 52px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); }
+.review-recent-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.review-recent-info { display: grid; flex: 1 1 8.5rem; gap: 2px; min-width: 0; }
+.review-recent-text { color: var(--ink); font-weight: 600; line-height: 1.35; }
+.review-recent-meta, .review-recent-error { font-size: var(--small); }
+.review-recent-error { font-weight: 600; }
+.review-recent-action button { min-height: var(--touch); padding-inline: var(--s3); background: none; color: var(--accent); }
+.review-recent-action { margin-inline: auto calc(-1 * var(--s3)); }
+
+/* --- Choosing many --- */
+
+.check-more { margin-top: var(--s4); }
+.check-grid .photo-group-all { flex: none; }
+
+/* --- On a phone. What's said goes over the top of the photo here, off the two buttons, and lets every other tap through --- */
+
+@media (max-width: 640px), (max-height: 460px) {
+  .review-immich-active #notice:not(:empty, .sr-only), .review-immich-active > .strip:not(:empty) {
+    top: calc(7.4rem + env(safe-area-inset-top, 0px)); bottom: auto; pointer-events: none;
+  }
+  .review-immich-active:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); bottom: auto; }
+  .review-immich-active > .strip:not(:empty) ~ .trying:not(:empty) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); }
+  .review-immich-active #notice button { pointer-events: auto; }
+  .review-panel { --around: calc(17.2rem + env(safe-area-inset-top, 0px)); max-width: none; }
+  /* With very large text the page is longer than the screen. The two buttons stay in reach. */
+  .review-actions { position: sticky; bottom: calc(var(--dock) + var(--s2)); z-index: 2; border-radius: var(--r-control); box-shadow: 0 0 0 var(--s1) var(--page); }
+}
+/* A small phone keeps its room for the photo. The next few lie just below. */
+@media (max-height: 640px) and (max-width: 640px) {
+  .review-panel { --around: calc(13.4rem + env(safe-area-inset-top, 0px)); }
+}
+/* A phone on its side: the buttons beside the photo. */
+@media (max-height: 460px) and (min-width: 520px) {
+  .review-panel { --around: calc(11rem + env(safe-area-inset-top, 0px)); }
+  .review-viewport { grid-template-columns: minmax(0, 1fr) 11rem; }
+  .review-stage { grid-area: 1 / 1; }
+  .review-actions { position: static; box-shadow: none; grid-area: 1 / 2; grid-template-columns: minmax(0, 1fr); align-content: center; }
+  .review-btn-approve { order: -1; }
+  .review-next { grid-column: 1 / -1; }
+}

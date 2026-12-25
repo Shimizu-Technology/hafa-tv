@@ -471,6 +471,30 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     if (mutation) checkpoint(5)
   }
 
+  // The picture of the TV on the page: which photos the TV's own report names and how old that is, without the ones
+  // this person may not see. The report may be about an earlier list, such as right after a change. Then the TV still
+  // shows what it says.
+  function onTvNow(identity) {
+    if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+    const nothing = { photos: [], age: null }
+    if (!statusDir || !Number.isInteger(statusUid)) return nothing
+    try {
+      directory(statusDir, SHARED_DIR_MODE, statusUid, sharedGid)
+      const bytes = readPhotoFile(join(statusDir, NOW_FILENAME), { ...shared, uid: statusUid, limit: MAX_NOW_BYTES })
+      const status = bytes && parseNowStatus(bytes)
+      const age = status ? now() - status.updatedAt : -1
+      if (age < 0) return nothing
+      const named = status.photos.flatMap(file => select.get(turnedPhoto.get(file)?.photo ?? replaced.get(file) ?? file) ?? [])
+      return {
+        photos: named.filter(({ id, state }) => canSee(identity, state) && available(id)).map(photo => {
+          const turned = turnedBy(photo.id)
+          return { ...photo, ...(turned && { turned }) }
+        }),
+        age
+      }
+    } catch { return nothing } // The report is advisory.
+  }
+
   function list(identity) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     const inRotation = new Set(manifest?.photos)
@@ -674,6 +698,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
     },
     listPhotos: list,
+    onTvNow,
+    playingCount: () => manifest?.photos.length ?? 0,
     addPhoto,
     uploadPhoto(id, identity, prepared) {
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')

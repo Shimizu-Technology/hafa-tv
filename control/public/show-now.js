@@ -1,0 +1,356 @@
+import { TV_CONFIRM_HASH, forgetTvQuestion, readTvNow, tvRefusedText } from '/tv-shared.js'
+import { createButtonGuard } from '/tap-guard.js'
+import { photoImagePath, photoOrigin, photoState } from './photo-changes.js'
+import { photoViewer } from './photo-viewer.js'
+import { can } from './rights.js'
+import { tvPower } from './remote.js'
+import { tvNow, tvOnNowText } from './tv-now.js'
+
+const SHOW_SOON_MS = 1_000 // How often to look while the photo is on its way,
+const SHOW_CALM_MS = 3_000 // and while it's on.
+const SHOW_FRESH_MS = 8_000 // How long an "it's on" counts. Without a new one, nobody knows any more.
+const SHOW_MISSED_MS = 15_000 // The server knows by then whether the TV took it.
+const SHOW_GIVE_UP_MS = 25_000
+const SHOW_FORGET_MS = 90_000 // By then it's over, whatever anybody heard.
+
+const SHOW_WORDS = { ready: 'Show on TV', sending: 'Sending to the TV…', on: 'On the TV now' }
+const NOT_SENT = ' The photo wasn’t sent.'
+
+// One photo over the whole screen with "Show on TV" on it, for the library and for an album. It's the viewer of
+// photo-viewer.js, with the button first in the row and the TV followed for as long as the photo is open.
+//   path              the page it's on, for the address of the question about the TV
+//   actions(photo, showable)  the other buttons. `showable`: the button is there, so on a phone Turn is in More.
+//   isOnTV(photo)     what the list says, or no when nobody knows
+//   tv                what showNow() needs from the page
+export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClose, ...options }) {
+  const viewing = photoViewer({
+    ...options, node, find, onMove: () => theTV.sync(), borrowed: () => location.hash === TV_CONFIRM_HASH,
+    onClose(id) {
+      theTV.sync()
+      onClose(id)
+    },
+    picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
+    words(photo) {
+      const state = photoState({ ...photo, onTV: isOnTV(photo) || theTV.isOn(photo) }) // The list may come a little later.
+      return { state, details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + state }
+    },
+    actions(photo) {
+      const show = theTV.action(photo)
+      return [...(show ? [show] : []), ...actions(photo, Boolean(show))]
+    }
+  })
+  const theTV = showNow({
+    ...tv, node, path, photo: () => find(viewing.current()), onChange: viewing.update, hear: viewing.tell
+  })
+  return {
+    ...viewing,
+    showable: photo => Boolean(theTV.action(photo)),
+    // The list, the rights or the time changed.
+    update() {
+      viewing.update()
+      theTV.sync()
+    },
+    // True while the address is the question's. The photo and the page under it stay as they are.
+    onHashChange: theTV.onHashChange,
+    onVisibilityChange() {
+      theTV.sync()
+      viewing.update()
+    },
+    onHide() {
+      viewing.hide()
+      theTV.onHide()
+    },
+    stop() {
+      viewing.hide()
+      theTV.stop()
+    }
+  }
+}
+
+// "Show on TV" on the open photo: send it, follow it until it's over, and help when the TV shows something else. The
+// server decides. Here "On the TV now" is only said after it said so for this request, and only while that's fresh.
+//   photo()     the photo somebody looks at, or nothing
+//   onChange()  the button may read differently now
+//   hear(text)  for a screen reader, because the button says it to everybody else
+export function showNow({
+  viewer, node, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast, photo, onChange, hear, path
+}) {
+  let stopped = false
+  // The last one asked for here: { photo, state: 'sending' | 'sent' | 'on', request, at, heard, away, unsure, listed }.
+  // `away` while nobody looks at it, `unsure` from then until the next answer, `listed` when the list said it's on.
+  let show = null
+  let line = Promise.resolve() // One at a time, so an answer that got lost never puts an earlier photo over a later one.
+  let looking = null // The look that's on its way. One from before somebody was away doesn't count.
+  let timer = null
+  let staleTimer = null
+  let help = null // Going back to the photos
+  let note = null
+  forgetTvQuestion(path)
+
+  const now = () => performance.now()
+  const may = () => can(viewer, 'tv')
+  const offered = item => may() && item.state === 'shown' && !item.fileMissing
+  const isFresh = mine => now() - mine.heard < SHOW_FRESH_MS
+
+  function phase(id) {
+    if (show?.photo !== id) return 'ready'
+    if (show.state === 'on') return isFresh(show) ? 'on' : 'ready'
+    return show.state === 'sent' && show.unsure && now() - show.at > SHOW_MISSED_MS ? 'ready' : 'sending'
+  }
+
+  function say(text, options = {}) {
+    note?.close()
+    note = text ? toast({ text, ...options }) : null
+  }
+
+  function forget() {
+    show = null
+    onChange()
+  }
+
+  // --- Sending ---
+
+  function send(item, control) {
+    if (stopped || !offered(item) || phase(item.id) !== 'ready') return
+    const mine = { photo: item.id, state: 'sending', request: null, at: now(), heard: -Infinity }
+    const before = show
+    show = mine
+    say('')
+    onChange()
+    hear(SHOW_WORDS.sending)
+    line = line.then(() => ask(mine, before, control)).catch(() => {})
+  }
+
+  async function ask(mine, before, control) {
+    if (stopped || show !== mine) return // Another photo was chosen meanwhile, and that one goes.
+    const isMine = () => !stopped && show === mine
+    // What an earlier photo was doing still holds when this one isn't taken.
+    const back = () => {
+      show = ['sent', 'on'].includes(before?.state) ? before : null
+      onChange()
+    }
+    try {
+      // When its answer gets lost, api() sends it again with the same number, and the server does it once.
+      const { sent, refused } = await api('/api/tv/show', { photo: mine.photo })
+      if (refused) {
+        mine.state = 'refused'
+        if (!isMine()) return
+        await explain(refused, control, isMine)
+        if (isMine()) back()
+        return
+      }
+      Object.assign(mine, { state: 'sent', request: sent.request, at: now() })
+      if (isMine()) follow(sent.state === 'on' ? 0 : SHOW_SOON_MS)
+    } catch (error) {
+      mine.state = 'refused'
+      if (!isMine()) return
+      if (error.status === undefined) forget() // It may be on its way, or not.
+      else back()
+      if (error.message === 'access-denied') return void await onAccessLost()
+      say(showErrorText(error), { tone: 'bad' })
+    }
+  }
+
+  // --- Following it, while it's there to see ---
+
+  const inSight = () => Boolean(!stopped && show && awake() && photo()?.id === show.photo)
+  const wanted = () => inSight() && ['sent', 'on'].includes(show.state)
+
+  // What was heard until now no longer counts. The next answer says how it is.
+  function doubt() {
+    clearTimeout(timer)
+    timer = looking = null
+    show.unsure = true
+    show.heard = -Infinity
+  }
+
+  function follow(soon) {
+    clearTimeout(timer)
+    timer = null
+    if (!wanted() || looking) return
+    timer = setTimeout(look, soon ?? (show.state === 'on' ? SHOW_CALM_MS : SHOW_SOON_MS))
+  }
+
+  async function look() {
+    timer = null
+    if (!wanted()) return
+    const mine = show
+    const askedAt = now()
+    const look = looking = {}
+    try {
+      const { show: live } = await api('/api/tv/showing')
+      if (looking === look && !stopped && show === mine) heard(mine, live, askedAt)
+    } catch (error) {
+      if (looking !== look || stopped || show !== mine) return
+      if (error.message === 'access-denied') return void await onAccessLost()
+      const waited = now() - mine.at
+      if (mine.state === 'sent' && waited > SHOW_GIVE_UP_MS) {
+        forget()
+        say('No answer from Hafa TV. Look at the TV before you try again.', { tone: 'bad' })
+      } else if (waited > SHOW_FORGET_MS) forget()
+    } finally {
+      if (looking === look) {
+        looking = null
+        follow()
+      }
+    }
+  }
+
+  function heard(mine, live, askedAt) {
+    const was = mine.state
+    const ours = live?.photo === mine.photo // Somebody may have asked for the same one again.
+    if (ours && (live.state === 'sent' || live.state === 'on')) {
+      if (live.state === 'sent' && was === 'on' && live.request === mine.request) return // An older answer.
+      Object.assign(mine, { state: live.state, request: live.request, heard: askedAt, unsure: false })
+      if (live.state === 'on') {
+        clearTimeout(staleTimer)
+        staleTimer = setTimeout(onChange, askedAt + SHOW_FRESH_MS - now() + 1)
+      }
+      onChange()
+      if (live.state === 'on' && was !== 'on') hear(SHOW_WORDS.on)
+      return
+    }
+    const missed = was === 'sent' && (!live || (ours && live.state === 'missed')) && now() - mine.at < SHOW_FORGET_MS
+    forget()
+    if (missed) say('The TV didn’t show it. Try again.', { tone: 'bad' })
+  }
+
+  // --- When the TV shows something else ---
+
+  // Says what's on, and what somebody can do about it here. The photo doesn't go by itself afterwards.
+  async function explain(why, control, isMine) {
+    let live = null
+    if (why === 'notLive' || why === 'off') {
+      const askedAt = now()
+      try {
+        const { state, stateAge } = await api('/api/tv')
+        live = readTvNow(state, stateAge ?? 0, now() - askedAt)
+      } catch {} // Then the refusal alone has to do.
+      if (!isMine()) return
+    }
+    const { on } = live?.state.reading ?? {}
+    if (why === 'off') {
+      const turnOn = awake() && on === 'off' && live.state.keys.includes('powerOn')
+      return say((turnOn ? 'The TV is off.' : tvRefusedText('off')) + NOT_SENT, turnOn && { action: { label: 'Turn on', onClick: () => void power.press('powerOn') } })
+    }
+    if (why === 'notLive' && live && !['off', 'otherInput', 'unreachable', 'needsPairing'].includes(on)) {
+      const back = awake() && live.state.actions.includes('return')
+      const what = on === 'hafaTV' && live.state.game !== 'on' ? tvRefusedText('notShowing') : tvOnNowText(live)
+      return say(what + NOT_SENT + (back ? '' : ' ' + tvRefusedText('notLive')), back && { action: { label: 'Back to photos', onClick: () => goBack(control) } })
+    }
+    say((tvRefusedText(why) || 'The TV didn’t take it.') + (why.startsWith('photo') ? '' : NOT_SENT), { tone: 'bad' })
+  }
+
+  const power = tvPower({
+    send: key => sendOnce('/api/tv/key', { key }), onAccessLost, onSent() {},
+    say: (text, tone) => { if (!stopped) say(text, { tone: tone === 'error' ? 'bad' : 'info' }) }
+  })
+
+  // The same steps and the same question as on Home. It reads the TV only until that's done.
+  function goBack(control) {
+    if (stopped || help || !may()) return
+    const guard = createButtonGuard()
+    let started = false
+    let told = ''
+    const tell = (text, options) => {
+      if (told !== text) say(text, options)
+      told = text
+    }
+    const tv = tvNow({
+      path, node, box, api, guard, viewer, awake, closeModal, onAccessLost, mayAsk: may,
+      openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: 'tv' }),
+      onChange: () => queueMicrotask(step) // It opens its question right after it said that something changed.
+    })
+    const mine = help = { tv, end() {
+      tv.stop()
+      guard.stop()
+      help = null
+    } }
+    tell('Checking the TV…', { stays: true })
+    function step() {
+      if (help !== mine || !tv.loaded) return
+      if (!started) {
+        started = true
+        if (tv.canAct() && tv.live().state.actions.includes('return')) return void tv.start('return', control)
+        mine.end()
+        return tell(tv.onNow())
+      }
+      if (tv.asks) return tell('')
+      const { text, tone } = tv.said ?? {}
+      if (tv.isActing()) return text && tell(text, { stays: true })
+      mine.end()
+      tell(text === 'Hafa TV is on.' && photo() ? text + ' Now you can show the photo.' : text ?? '', { tone: tone === 'error' ? 'bad' : 'info' })
+    }
+  }
+
+  return {
+    // The button for this photo, or nothing when it can't go on the TV.
+    action(item) {
+      if (!offered(item)) return null
+      const at = phase(item.id)
+      return {
+        key: 'show-now', icon: 'tv', text: SHOW_WORDS[at], room: SHOW_WORDS.sending, busy: at === 'sending', lit: at === 'on',
+        onTap: send
+      }
+    },
+    isOn: item => phase(item.id) === 'on',
+    // Another photo, another tab, the screen is on again, other rights: look again, or stop.
+    sync() {
+      if (stopped) return
+      if (!may()) {
+        clearTimeout(timer)
+        timer = looking = show = null
+        if (help && !help.tv.asks) { // The question closes by itself, because it's about this right.
+          help.end()
+          say('')
+        }
+        return
+      }
+      const open = photo()
+      if (show && open?.id === show.photo && !offered(open)) show = null // Hidden or deleted: it leaves the TV as well.
+      if (!show) return follow()
+      if (!inSight()) {
+        show.away = true
+        return doubt()
+      }
+      const listed = Boolean(open.onTV)
+      const left = show.state === 'on' && show.listed && !listed // The list knows before the next look.
+      show.listed = listed
+      if (left) {
+        doubt()
+        onChange()
+      }
+      if (show.away || left) {
+        show.away = false
+        return follow(0)
+      }
+      if (!timer) follow(!isFresh(show) && show.state === 'on' ? 0 : undefined)
+    },
+    // True while the address is the question's, and not a photo's.
+    onHashChange() {
+      help?.tv.onHashChange()
+      return location.hash === TV_CONFIRM_HASH
+    },
+    onHide() {
+      help?.end()
+      say('') // Its button is about a photo nobody looks at any more.
+      clearTimeout(timer)
+      timer = null
+    },
+    stop() {
+      help?.end()
+      power.stop()
+      stopped = true
+      clearTimeout(timer)
+      clearTimeout(staleTimer)
+    }
+  }
+}
+
+function showErrorText(error) {
+  if (error.status === undefined) return 'No answer from Hafa TV. Look at the TV before you try again.'
+  if (error.message === 'slow-down') return error.status === 503 ? tvRefusedText('busy') : 'Wait a minute and try again.'
+  if (error.message === 'tv-unavailable') return 'The TV service isn’t answering.' + NOT_SENT
+  if (error.status === 404) return 'This photo is no longer available.'
+  return 'Couldn’t send it. Try again.'
+}
