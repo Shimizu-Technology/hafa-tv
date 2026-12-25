@@ -1,11 +1,12 @@
+import { TV_CONFIRM_HASH } from '/tv-shared.js'
 import { emptyState, icon, listCard, listRow, segments, switchRow } from './parts.js'
-import { photoChanges, photoImagePath, photoOrigin, photoState } from './photo-changes.js'
+import { photoChanges, photoImagePath } from './photo-changes.js'
 import { photoGrid } from './photo-grid.js'
 import { photoIcon } from './photo-icons.js'
 import { formatAlbumNameList, photoList, photoMessages, slowText } from './photo-list.js'
 import { photoSelectBar } from './photo-select.js'
-import { photoViewer } from './photo-viewer.js'
 import { photoGroups } from './photos-page.js'
+import { photoViewerWithTv } from './show-now.js'
 
 const ALBUM_MAX_COUNT = 50
 const ALBUM_MAX_NAME = 40
@@ -28,7 +29,7 @@ function albumAddress() {
 // Albums. "Play everything" and the tick on a cover change what the TV plays: one tap is one change, with Undo.
 // Opening one shows its photos. Adding is choosing them from the library, in the same grid.
 export function albumsScreen({
-  main, node, box, button, status, api, read, run, changeNumber, problem, rowButton, notify, toast, strip, enterScreen, readDraft, saveDraft,
+  main, node, box, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton, notify, toast, strip, enterScreen, readDraft, saveDraft,
   isShown, awake, viewer, onAccessLost, openModal, closeModal, dialog, photoSections, tell, confirmEmptyTv, focusNearestControl, addPhotos
 }) {
   const key = 'albums:' + viewer.id + ':'
@@ -47,6 +48,7 @@ export function albumsScreen({
   let filter = 'all'
 
   const isCurrent = () => !stopped
+  const isOnTV = photo => Boolean(photo.onTV && !offline) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const albums = () => list.data?.albums ?? []
   const findAlbum = id => albums().find(album => album.id === id) ?? null
@@ -92,23 +94,22 @@ export function albumsScreen({
       else many.file(findAlbum(at.album), photos, false, opener)
     }
   })
-  const viewing = photoViewer({
-    node, button, order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto,
+  const viewing = photoViewerWithTv({
+    node, button, path: '/albums', order: () => grid.ids(), find: findInAlbum, onClose: closedPhoto, isOnTV,
+    tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast },
     address: id => '#album=' + at.album + (id ? '&photo=' + id : ''), addressed: () => albumAddress().photo,
-    picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
-    words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + photoState(photo) }),
-    actions(photo) {
+    actions(photo, showable) {
       const waits = many.doing(photo.id)
       const [away, name, text, doing] = photo.state === 'hidden' ? ['restore', 'show', 'Bring back', 'Bringing back…'] : ['hide', 'hide', 'Hide', 'Hiding…']
-      const action = (key, icon, text, onTap, label) => ({ key, icon, text, label, busy: Boolean(waits), onTap })
+      const action = (key, icon, text, onTap, label, wide = false) => ({ key, icon, text, label, busy: Boolean(waits), onTap, wide })
       return [
         action('take-out', 'leave', waits === 'album' ? 'Taking out…' : 'Take out',
           (current, control) => many.file(findAlbum(at.album), [current], true, control), 'Take out of this album'),
         ...(photo.fileMissing ? [] : [
           action('change', name, waits === away ? doing : text, (current, control) => many.start(away, [current], control)),
-          action('turn', 'right', waits === 'turn' ? 'Turning…' : 'Turn', current => many.turn(current, 'right'), 'Turn right')
+          action('turn', 'right', waits === 'turn' ? 'Turning…' : 'Turn', current => many.turn(current, 'right'), 'Turn right', showable) // Then it's in More on a phone.
         ]),
-        action('photo-menu', 'more', 'More', (current, control) => many.menu(current, control), 'More for this photo')
+        action('photo-menu', 'more', 'More', (current, control) => many.menu(current, control, { turnRight: viewing.showable(current) }), 'More for this photo')
       ]
     }
   })
@@ -193,7 +194,7 @@ export function albumsScreen({
     if (list.data) {
       offline = true
       messages.render()
-      return renderEverything()
+      return render()
     }
     const line = node('p', error.message === 'photo-checking' ? problem['photo-checking']
       : 'Couldn’t load albums.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
@@ -214,10 +215,11 @@ export function albumsScreen({
   // Nothing is drawn while another tab is open: the place and the focus are that one's.
   function render() {
     if (!list.data?.albums || !isShown()) return
-    const { album, picking } = albumAddress()
+    const asking = location.hash === TV_CONFIRM_HASH // The question about the TV has the address for a moment. All stays.
+    const { album, picking } = asking ? at : albumAddress()
     const from = at.album
     const moved = !drawn || album !== from || picking !== at.picking
-    if (album && !findAlbum(album)) return tellGone(album)
+    if (album && !findAlbum(album)) return asking ? undefined : tellGone(album)
     if (moved) move(album, picking)
     renderHeading()
     if (picking) renderPicker()
@@ -523,8 +525,8 @@ export function albumsScreen({
     return {
       src: photo.fileMissing ? null : photoImagePath(photo, 'thumb'), dim: !inside,
       icon: !inside ? photo.state === 'deleted' ? 'delete' : 'leave' : photo.fileMissing ? 'missing' : null,
-      tag: photo.state === 'hidden' ? 'Hidden' : photo.onTV ? 'On the TV' : null,
-      label: 'Photo ' + number + (photo.fileMissing ? ', file missing' : '') + (photo.state === 'hidden' ? ', hidden' : photo.onTV ? ', on the TV now' : '') + (inside && !moved ? '' : ', not in this album any more')
+      tag: photo.state === 'hidden' ? 'Hidden' : isOnTV(photo) ? 'On the TV' : null,
+      label: 'Photo ' + number + (photo.fileMissing ? ', file missing' : '') + (photo.state === 'hidden' ? ', hidden' : isOnTV(photo) ? ', on the TV now' : '') + (inside && !moved ? '' : ', not in this album any more')
     }
   }
 
@@ -947,8 +949,16 @@ export function albumsScreen({
   // --- The frame ---
 
   return {
-    refresh: () => void list.refresh('manual'), // Somebody came back, so a look from before that doesn't count.
-    onHashChange: render,
+    refresh() {
+      viewing.update() // What was heard about the TV may be old by now.
+      void list.refresh('manual') // Somebody came back, so a look from before that doesn't count.
+    },
+    onHashChange() {
+      viewing.onHashChange()
+      render()
+    },
+    onVisibilityChange: () => viewing.onVisibilityChange(),
+    accessChanged: render, // The button goes with the right to control the TV.
     onShow() {
       settle = true
       render()
@@ -956,7 +966,7 @@ export function albumsScreen({
     onHide() {
       saveScroll()
       grid.stop()
-      viewing.hide()
+      viewing.onHide()
     },
     returnFocus(from) {
       if (viewing.isOpen()) return viewing.focus(from)
@@ -968,7 +978,7 @@ export function albumsScreen({
       stopped = true
       clearInterval(poll)
       messages.stop()
-      viewing.hide()
+      viewing.stop()
       grid.remove()
       library.remove()
     }
