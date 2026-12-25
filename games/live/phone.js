@@ -1,7 +1,8 @@
 /* A thumb on a phone, on its way to the TV. The shell gives a live game's panel this as `ctx.input`:
  *
  *   pad(surface, { slide?, button?, look? })   steer anywhere on `surface`. The centre is where the thumb lands
- *   steer(x, y), lift(), press(down)           the same from anything else. -1 to 1, y down
+ *   steer(x, y), lift(), press(down, again?)   the same from anything else. -1 to 1, y down. `again` is one more
+ *                                              press while it's down: another finger
  *   reply()                                    how long the server took to answer lately, in ms, or null
  *   wide()                                     on a sliding pad: x is this times the way from the middle to the edge
  *
@@ -157,12 +158,13 @@
     return {
       steer: (toX, toY) => change(whole(toX), whole(toY), false),
       lift: () => change(null, null, true),
-      press(on) {
-        if (down === on) return
+      press(on, again = false) {
+        if (down === on && !(on && again)) return
         down = on
         look()
-        if ((button % 2 === 1) === on) return
-        button += 1
+        const isDown = button % 2 === 1
+        if (isDown === on && !again) return
+        button += isDown && on ? 2 : 1 // Let go and pressed: the server lets a game see both.
         changed = true
         plan()
       },
@@ -202,9 +204,11 @@
       }
     }
     const fingers = new Map() // pointer id -> { x, y, touch }, where its centre is. The newest one steers.
+    const presses = new Map() // pointer id -> { touch }, for the fingers on the button.
     const ring = div('live-ring')
     const knob = div('live-knob')
     surface.classList.add('live-pad')
+    button?.classList.add('live-button')
     if (look) surface.append(ring, knob)
     let box = null
 
@@ -271,6 +275,15 @@
       }
     }
 
+    function letGoOfButton(which) {
+      let some = false
+      for (const [id, finger] of [...presses]) if (which(id, finger)) some = presses.delete(id) || some
+      if (some && presses.size === 0) {
+        button.classList.remove('is-down')
+        thumb.press(false)
+      }
+    }
+
     on(surface, 'pointerdown', ev => {
       if (ev.pointerType === 'mouse' && ev.button !== 0) return
       if (button && button.contains(ev.target)) return
@@ -287,36 +300,41 @@
     on(surface, 'pointermove', ev => follow(ev.pointerId, ev.clientX, ev.clientY))
     on(surface, 'pointerup pointercancel lostpointercapture', ev => letGo(id => id === ev.pointerId))
     on(window, 'touchend touchcancel', ev => {
-      if (ev.touches.length === 0) letGo((id, finger) => finger.touch)
+      if (ev.touches.length > 0) return
+      letGo((id, finger) => finger.touch)
+      letGoOfButton((id, finger) => finger.touch)
     }, { passive: true })
     // No scroll, zoom, magnifier or selection while steering.
     on(surface, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
 
     if (button) {
-      let holder = null
-      const press = (id, down) => {
-        holder = down ? id : null
-        button.classList.toggle('is-down', down)
-        thumb.press(down)
+      // Every finger that comes down is a press of its own, also with another one still there. The button is let go
+      // when the last one leaves. These fingers and the steering ones never touch each other's lists.
+      const press = (id, touch) => {
+        presses.set(id, { touch })
+        button.classList.add('is-down')
+        thumb.press(true, true)
       }
       on(button, 'pointerdown', ev => {
         if (ev.pointerType === 'mouse' && ev.button !== 0) return
+        if (ev.isPrimary) presses.clear()
         try { button.setPointerCapture(ev.pointerId) } catch {}
         buzz(18)
-        press(ev.pointerId, true)
+        press(ev.pointerId, ev.pointerType === 'touch')
       })
-      on(button, 'pointerup pointercancel lostpointercapture', ev => {
-        if (ev.pointerId === holder) press(null, false)
-      })
+      on(button, 'pointerup pointercancel lostpointercapture', ev => letGoOfButton(id => id === ev.pointerId))
+      // Two thumbs on it are two presses, and not a pinch or a double tap that takes them away.
+      on(button, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
       on(button, 'click', ev => {
         if (ev.detail !== 0) return // A real finger was handled above. This is a keyboard or VoiceOver.
-        press(null, true)
-        press(null, false)
+        press('click', false)
+        letGoOfButton(id => id === 'click')
       })
     }
 
     const everything = () => {
       fingers.clear()
+      presses.clear()
       button?.classList.remove('is-down')
       rest()
       thumb.release()
@@ -338,6 +356,7 @@
       ring.remove()
       knob.remove()
       surface.classList.remove('live-pad', 'is-held')
+      button?.classList.remove('live-button')
     }
   }
 

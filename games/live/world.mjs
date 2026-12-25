@@ -89,10 +89,22 @@ export function openRound(roomState, seed) {
   }
 }
 
-const pressesIn = button => Math.ceil(button / 2)
+const MOST_WAITING = 6 // Changes of the button: three presses. Older ones are gone, so nothing goes off by itself.
+
+// What a step sees of the button. Odd is down. A press and letting go fit in one step, and the next press comes after
+// a step with the button up. So two thumbs that tap in turn are as many presses as taps, also when they overlap, and
+// a game where letting go counts sees that too.
+function nextOf(slot) {
+  if (slot.button < slot.seen) slot.seen = slot.button // A page that began to count again.
+  if (slot.button - slot.seen > MOST_WAITING) slot.seen = slot.button - MOST_WAITING
+  const wasDown = slot.seen % 2 === 1
+  const pressed = !wasDown && slot.button > slot.seen
+  slot.seen = Math.min(slot.button, slot.seen + (pressed ? 2 : 1))
+  return { button: slot.seen % 2 === 1, pressed }
+}
 
 export function createSlots() {
-  const slots = new Map() // seat id -> the newest input, and how many presses the world has had
+  const slots = new Map() // seat id -> the newest input, and how many changes of its button the world has had
 
   return {
     // input: { n, x, y, button }. x and y are -100 to 100, or null with no thumb down. `button` counts every
@@ -102,7 +114,7 @@ export function createSlots() {
       const old = slots.get(id)
       const same = old?.connection === connection
       if (same && n <= old.n) return 'old-number'
-      slots.set(id, { connection, n, x, y, button, at: time, presses: same ? old.presses : 0 })
+      slots.set(id, { connection, n, x, y, button, at: time, seen: same ? old.seen : 0 })
       return null
     },
     // Every seat in the room is in the answer. A seat that isn't there has left. No thumb is longer than 1.
@@ -113,15 +125,16 @@ export function createSlots() {
         const fresh = slot !== undefined && time - slot.at < HANDS_OFF_MS
         const held = fresh && slot.x !== null
         const size = held ? Math.max(100, Math.hypot(slot.x, slot.y)) : 100
+        const { button, pressed } = fresh ? nextOf(slot) : { button: false, pressed: false }
+        if (slot && !fresh) slot.seen = slot.button
         inputs[id] = {
           x: held ? slot.x / size : 0,
           y: held ? slot.y / size : 0,
           held,
-          button: fresh && slot.button % 2 === 1,
-          pressed: fresh && pressesIn(slot.button) > slot.presses,
+          button,
+          pressed,
           away,
         }
-        if (slot) slot.presses = pressesIn(slot.button)
       }
       return inputs
     },
