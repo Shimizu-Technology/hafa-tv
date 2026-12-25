@@ -2398,11 +2398,25 @@ body.playing-locked .phone-root {
   flex-shrink: 0;
 }
 
+/* A whole team of four beside each other */
+.results-winner-avatars-phone > :first-child:nth-last-child(4),
+.results-winner-avatars-phone > :first-child:nth-last-child(4) ~ * {
+  width: 60px;
+  height: 60px;
+  padding: 7px;
+}
+
 .results-callout-avatar {
   width: 2.25rem;
   height: 2.25rem;
   object-fit: contain;
   display: block;
+}
+
+.results-callout-avatar:first-child:nth-last-child(4),
+.results-callout-avatar:first-child:nth-last-child(4) ~ .results-callout-avatar {
+  width: 1.6rem;
+  height: 1.6rem;
 }
 
 .results-winner-callout-text {
