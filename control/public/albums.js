@@ -43,6 +43,7 @@ export function albumsScreen({
   let wanted = null // What was tapped for the TV and the server hasn't agreed to yet: { mode, albums }
   let sending = false
   let undoing = false // The latest tap was an Undo.
+  let menu = null // The sheet of an album's "…", the last one that was open.
   let base = 0 // The version of the choice somebody saw when they tapped.
   let picked = new Set()
   let filter = 'all'
@@ -130,8 +131,8 @@ export function albumsScreen({
   more.append(icon('more'))
   // New photos from this phone, straight into the open album.
   function sendHere() {
-    const { id, name } = findAlbum(at.album)
-    addPhotos({ album: { id, name } })
+    const album = findAlbum(at.album)
+    if (album) addPhotos({ album: { id: album.id, name: album.name } }) // Not in the moment its "…" slides away.
   }
   const sendNew = rowButton('album-send-new', '', sendHere, 'pill album-send')
   sendNew.append(photoIcon('send'), node('span', 'Send new photos'))
@@ -232,6 +233,7 @@ export function albumsScreen({
 
   function tellGone(album) {
     history.replaceState(null, '', location.pathname)
+    if (menu) closeModal(menu) // Rename and Remove say it themselves.
     dropPicked(album)
     say('That album is no longer there.')
     render()
@@ -830,7 +832,7 @@ export function albumsScreen({
     rename.dataset.control = 'album-rename'
     const remove = listRow({ picture: photoIcon('delete'), title: 'Remove album', details: 'The photos stay', danger: true, onTap: () => openRemove(opener, album), arrow: false })
     remove.dataset.control = 'album-remove'
-    const content = box(title, listCard(send, rename, remove))
+    const content = menu = box(title, listCard(send, rename, remove))
     openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
   }
 

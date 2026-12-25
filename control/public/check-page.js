@@ -37,6 +37,7 @@ export function checkScreen({
   const messages = photoMessages({ toast, strip, isCurrent, trouble: () => offline ? slowText(problem, false) : review.trouble() })
   const { say } = messages
   let offAgain = false
+  let arrived = 0 // How many lists have come.
   const changes = photoChanges({
     node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, mayRemoveForGood: () => false,
     now: () => ({ list: list.data, photos: list.all(), albums: list.data?.albums, showing: showingAlbumsText(list.data) }),
@@ -56,7 +57,8 @@ export function checkScreen({
       await list.refresh('change')
       void review.refresh('change')
     },
-    onAccessLost, onBusy() {}
+    onAccessLost,
+    onBusy() { if (isShown()) renderAround() } // Undo waits while a photo is on its way off the TV.
   })
   const addToAlbum = (photo, opener) => {
     const current = list.find(photo.id)
@@ -76,6 +78,8 @@ export function checkScreen({
       src: photoImagePath,
       words: photo => sentWords(photo, Date.now()),
       decided: list.update,
+      arrived: () => arrived,
+      busy: id => changes.doing(id) !== null,
       refresh: () => list.refresh('change')
     },
     hideShown(photo, opener) {
@@ -211,6 +215,7 @@ export function checkScreen({
     const left = photos.length - ready.length
     let others = 0
     let failed = null
+    let unsure = null // The one that got no answer.
     working = true
     say('')
     for (const [index, item] of ready.entries()) {
@@ -226,6 +231,7 @@ export function checkScreen({
         if (error.message === 'access-denied') return void await onAccessLost()
         if (error.status !== 409 && error.message !== 'not-found') {
           failed = error
+          if (error.status === undefined) unsure = { sent }
           break
         }
         others++
@@ -233,7 +239,8 @@ export function checkScreen({
       }
       if (!isCurrent()) return
     }
-    await applyMany(done)
+    const [people, library] = await applyMany(done)
+    if (unsure && (unsure.sent ? people : library)) unsure = null // A new list says what became of it.
     working = false
     bar.setWorking(null)
     if (!isCurrent()) return
@@ -245,19 +252,22 @@ export function checkScreen({
       others && (others === 1 ? '1 was already chosen by someone else.' : others + ' were already chosen by someone else.'),
       left > 0 && (left === 1 ? '1 is still here, because you haven’t seen it yet.' : left + ' are still here, because you haven’t seen them yet.'),
       failed && (failed.status === 429 ? (some ? 'Wait a minute, then go on with the rest.' : 'Wait a minute, then try again.')
-        : failed.status === undefined ? (some ? 'Then the connection was cut.' : 'The connection was cut.') + ' What’s still here wasn’t chosen.'
+        : failed.status === undefined ? (some ? 'Then the connection was cut.' : 'The connection was cut.') +
+          (unsure ? ' One photo may have been saved anyway. Look again once you’re connected.' : ' What’s still here wasn’t chosen.')
           : some ? 'The rest wasn’t saved. Try again.' : 'Nothing was saved. Try again.')
     ].filter(Boolean).join(' '), {
       tone: failed ? 'bad' : undefined, action: done.length ? { label: 'Undo', onClick: () => void undoMany(done) } : null
     })
   }
 
+  // Gives whether a new list came, of what people sent and of the photo library.
   async function applyMany(done) {
     list.update(done.filter(({ sent }) => sent).map(({ result }) => result))
     review.chosen(done.filter(({ sent }) => !sent))
     settle = true
-    await Promise.all([list.refresh('change'), review.refresh('change')])
+    const came = await Promise.all([list.refresh('change'), review.refresh('change')])
     settle = true
+    return came
   }
 
   // What's on the TV already goes off it again. The rest waits to be checked once more.
@@ -338,6 +348,7 @@ export function checkScreen({
 
   function onData() {
     offline = failed = false
+    arrived++
     recovery.replaceChildren()
     messages.settle()
     render()
