@@ -167,7 +167,12 @@
     var glows = eel.glow || eel.crown
     if (!eel.plain || glows) {
       c.globalAlpha = eel.glow ? 0.34 : eel.crown ? 0.3 : 0.17
-      strokeBody(c, body, wide, eel.glow ? 24 : 16, eel.glow ? '#ffffff' : eel.crown ? '#ffd13b' : look.light)
+      // One stroke, because two on top of each other would show.
+      c.strokeStyle = eel.glow ? '#ffffff' : eel.crown ? '#ffd13b' : look.light
+      c.lineCap = c.lineJoin = 'round'
+      c.lineWidth = wide * 2 + (eel.glow ? 24 : 16)
+      trace(c, body, 0, Math.max(1, body.length - 6))
+      c.stroke()
       c.globalAlpha = 1
     }
     strokeBody(c, body, wide, 5, INK)
@@ -175,7 +180,7 @@
     drawMarks(c, body, wide, look)
     var x = body[0][0]
     var y = body[0][1]
-    var way = Math.atan2(-body[0][2], body[0][3])
+    var way = Math.atan2(body[0][2], -body[0][3]) // The body goes the other way from here.
     drawHead(c, x, y, way, wide * 1.3 + 1, look, eel.look)
     if (eel.face) {
       var seat = body[Math.min(body.length - 1, Math.round((wide * 1.3 + 13) / GAP))]

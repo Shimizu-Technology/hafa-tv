@@ -104,6 +104,14 @@
   opacity: 0.4;
 }
 
+/* Most phones: the words end above the ring. */
+@media (max-height: 880px) {
+  .game-eels .eels-me {
+    width: 200px;
+    height: 150px;
+  }
+}
+
 /* A short phone: the eel goes to the corner and leaves the middle to the thumb. */
 @media (max-height: 700px) {
   .game-eels .eels-pad {

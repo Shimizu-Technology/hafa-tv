@@ -1,9 +1,18 @@
 {
   "id": "eels",
   "title": "Eel Feast",
+  "goal": "Eat, grow, and don't bump an eel!",
   "group": "everyone",
+  "order": 15,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "howto-food.svg", "size": 30, "x": 84, "y": 22, "move": "blink" },
+    { "picture": "howto-eel.svg", "size": 56, "x": 37, "y": 24, "move": "glide" },
+    { "picture": "howto-long.svg", "size": 58, "x": 75, "y": 72, "move": "still" },
+    { "picture": "howto-eel.svg", "size": 46, "x": 28, "y": 72, "move": "bump-left" },
+    { "picture": "howto-burst.svg", "size": 24, "x": 57, "y": 68, "move": "grow" }
+  ],
   "options": [
     {
       "key": "length",
@@ -26,7 +35,7 @@
   ],
   "needs": [],
   "kind": "live",
-  "phone": ["phone.js", "phone.css", "screen.js"],
-  "tv": ["screen.js", "screen.css"],
+  "phone": ["phone.js", "phone.css", "screen.js", "howto-eel.svg", "howto-food.svg", "howto-long.svg", "howto-burst.svg"],
+  "tv": ["screen.js", "screen.css", "howto-eel.svg", "howto-food.svg", "howto-long.svg", "howto-burst.svg"],
   "server": ["lagoon.mjs", "computer.mjs"]
 }

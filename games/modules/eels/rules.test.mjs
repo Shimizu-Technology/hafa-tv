@@ -256,10 +256,14 @@ test('a dash is faster, leaves food behind that adds up, and stops at the least 
   assert.equal(a.size + dropped, 30 * BITES)
   assert.ok(dropped >= 15)
   assert.equal(a.longest, 30 * BITES, 'the points stay')
-  place(a, 100, 200, 0, LEAST_SIZE)
+  round.run(1, () => go(0)) // Lets go of the button.
+  place(a, 160, 330, 0, LEAST_SIZE)
   round.events.length = 0
+  const own = () => [...round.world.food.values()].filter(({ owner }) => owner === 0).length
+  const before = own()
   round.run(20, id => go(0, id === 'a'))
-  assert.equal(a.size, LEAST_SIZE)
+  assert.ok(a.size >= LEAST_SIZE)
+  assert.equal(own(), before)
   assert.deepEqual(round.kinds(), [EVENTS.small], 'once for a press')
 })
 
