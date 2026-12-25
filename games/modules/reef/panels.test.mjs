@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { startFixtureServer } from '../../fixture-server.mjs'
+import { PLAYER_COLORS } from '../../look/palette.mjs'
 import { openBrowser } from '../../test-browser.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 
@@ -31,9 +32,16 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: crown.tokenHash, game: 'reef', stage: room().stageNumber }).ok)
 
   await phone.until(says('Tap anywhere to jump!'))
+  await phone.until(says('Hold = jump higher. Tap again in the air = little extra jump.'))
   await tv.until(says('Tap to jump! Last one running wins.'))
+  await tv.until(says('Still running at the finish? More hearts, then shells, wins.'))
   await tv.until(`document.querySelectorAll('.reef-who').length === 4`)
   assert.equal(await tv.run(`document.querySelectorAll('.reef-bot-tag').length`), 3, 'three Computer tags on ready screen')
+  assert.deepEqual(
+    await tv.run(`window.HafaReefArt.PAINTS.map(p => p.colour.toUpperCase())`),
+    PLAYER_COLORS.map(c => c.hex.toUpperCase()),
+    'Reef Run colours match shared games/look/palette.mjs order',
+  )
   assert.match(await phone.run(`document.querySelector('.reef-jump').getAttribute('aria-label')`), /^Jump button\. Your runner: /)
 
   // Skip ready into Run 1, wait for countdown -> run, tap the whole-phone jump button!
