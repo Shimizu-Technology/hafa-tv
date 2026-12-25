@@ -21,6 +21,19 @@ color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-f
 .reconnecting nav{opacity:.45}
 .reconnecting button:focus{transform:none;box-shadow:none}
 .ended #theme{display:none}
+/* An app is opening, or a card is open. The snow stands still for an app, so the page costs it nothing.
+   Only unseen: what is taken away or made invisible loses the focus, and then the remote has nowhere to go on from. */
+.opening #theme *{animation-play-state:paused!important}
+.opening header,.opening .clock,.opening nav,.opening .caption,.showing .clock,.showing nav,.showing .caption,.showing #message{opacity:0}
+#card{position:absolute;z-index:3;top:50%;left:50%;width:max-content;max-width:84vw;padding:2.8vw 3.6vw;border-radius:1.8vw;background:rgba(4,9,13,.84);
+text-align:center;font-size:2.1vw;line-height:1.35;transform:translate(-50%,-50%)}
+#card:empty{display:none}
+#card .title{font-size:4vw;font-weight:700;line-height:1.15;letter-spacing:-.02em}
+#card .more{margin-top:1.4vw;color:#e3eaef}
+#card ol{display:flex;margin:2.4vw 0 0;padding:0;list-style:none}
+#card li{width:21vw;padding:0 1vw}
+#card li svg{width:9vw;color:#9ff3dc}
+#card p{margin:.8vw 0 0}
 /* Seasonal decoration, over the photos and under everything else. Only transform and opacity move, so an older TV can keep up. */
 #theme{position:absolute;top:0;left:0;width:100%;height:100%;overflow:hidden;pointer-events:none}
 #theme svg{display:block;position:absolute;top:0;left:0;width:100%;overflow:visible}
@@ -47,22 +60,23 @@ color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-f
 /* Nobody has used the remote for a while: only the photo, a message and a small clock. No transition on the way back. */
 .resting:before,.resting header,.resting .clock,.resting nav,.resting .caption{opacity:0;transition:opacity 1.5s ease}
 /* The tight shadow is drawn once and carries the text on a bright photo. The shade stays faint and below the faces. */
-#rest{position:absolute;left:0;bottom:0;height:12vh;padding:2vh 6vw 0 3vw;opacity:0;font-size:1.2vw;line-height:1.3;
+#rest{display:flex;align-items:center;position:absolute;left:0;bottom:0;height:12vh;padding:0 6vw 2.4vh 3vw;opacity:0;font-size:1.55vw;white-space:nowrap;line-height:1.3;
 text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
 background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
 #rest-clock{font-size:2.1vw;line-height:1.1}
 /* The last ten seconds of the year and the minute after it stand where the clock is, and grow upwards from there. */
-#rest .counts{font-size:5vw;line-height:1;margin-top:-6.2vh}
-#rest .greets{font-size:3.2vw;margin-top:-2.4vh}
+#rest .counts{font-size:5vw;line-height:1;margin-top:-4.6vh}
+#rest .greets{font-size:3.2vw;margin-top:-1.4vh}
 #clock.greets{font-size:4.4vw;letter-spacing:-.03em;line-height:1.1}
+.rest-how{margin-left:2vw;padding:.45vw 1.1vw;border-radius:.8vw;background:rgba(4,9,13,.46);font-size:1.9vw;white-space:nowrap}
 .resting #rest,.resting #taken{opacity:1;transition:opacity 1.5s ease}
 /* When the photo is from. Each of the two belongs to one photo and fades with it. */
 #taken{position:absolute;right:0;bottom:0;opacity:0}
-#taken>div{position:absolute;right:0;bottom:0;height:12vh;padding:2vh 3vw 0 6vw;opacity:0;transition:opacity 0s ease;text-align:right;white-space:nowrap;font-size:1.2vw;line-height:1.3;
+#taken>div{position:absolute;right:0;bottom:0;height:12vh;padding:2vh 3vw 0 6vw;opacity:0;transition:opacity 0s ease;text-align:right;white-space:nowrap;font-size:1.55vw;line-height:1.3;
 text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
 background:radial-gradient(farthest-side at 100% 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
 #taken>.on{opacity:1}
-#taken div div:first-child{font-size:1.5vw;line-height:1.1;padding-top:.6vw;margin-bottom:.25vw}
+#taken div div:first-child{font-size:1.9vw;line-height:1.1;padding-top:.3vw;margin-bottom:.2vw}
 /* Whatever went wrong before, an ended page says what to press. */
 .ended .resting:before,.ended .resting header,.ended .resting .clock,.ended .resting nav,.ended .resting .caption{opacity:1;transition:none}
 .ended .resting #taken,.reconnecting .resting #taken,.ended .resting #rest,.reconnecting .resting #rest{opacity:0;transition:none}
@@ -76,10 +90,10 @@ header{position:absolute;top:5.18vh;right:5vw;text-align:right;text-shadow:0 .1v
 .brand{display:flex;justify-content:flex-end;align-items:center;font-size:1.146vw;font-weight:bold;letter-spacing:.02em;color:#9ff3dc;opacity:.85}
 .brand svg{width:2.083vw;margin-right:.625vw}
 #check{display:block;margin-top:.4vh;font-size:.99vw;color:rgba(255,255,255,.85)}
-.clock{position:absolute;left:5vw;bottom:25.56vh;text-shadow:0 .1vw .625vw rgba(0,0,0,.5)}
+.clock{position:absolute;left:5vw;bottom:27.4vh;text-shadow:0 .1vw .625vw rgba(0,0,0,.5)}
 time{display:block;font-size:6.667vw;font-weight:200;letter-spacing:-.05em;line-height:.9;text-shadow:0 .2vw 1.56vw rgba(0,0,0,.35)}
-.date{margin-top:1.3vh;font-size:1.354vw;color:#e3eaef}
-nav{position:absolute;left:5vw;bottom:8.15vh;display:flex}
+.date{margin-top:1.3vh;font-size:1.9vw;line-height:1.3;color:#e3eaef}
+nav{position:absolute;left:5vw;bottom:11.2vh;display:flex}
 button{display:block;position:relative;padding:0;border:0;outline:0;width:6.667vw;height:6.667vw;border-radius:1.458vw;
 font-size:0;background:transparent;color:#fff;transition:transform .12s ease-out}
 button+button{margin-left:1.25vw}
@@ -107,9 +121,12 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .paramount .art:before{content:"P+";font-size:2.6vw}
 .starz .art{background:#0a0a0a}
 .starz .art:before{content:"STARZ";font-size:1.5vw;letter-spacing:.02em}
-.caption{position:absolute;z-index:2;left:5vw;right:5vw;top:93.33vh;height:6.67vh;line-height:1.35;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
+.caption{position:absolute;z-index:2;left:5vw;top:91.2vh;width:max-content;max-width:90vw;font-size:1.9vw;line-height:1.3;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
+.reconnecting .caption{font-size:2.4vw}
 #focused:not(:empty){margin-right:.73vw}
 #status{display:inline;margin:0;color:#d3dde3}
+/* What it is about is not in the row but above its right end. */
+.caption.aside{left:auto;right:5vw;top:74.6vh;width:auto;max-width:19.4vw;padding:.4vw .8vw;border-radius:.8vw;background:rgba(4,9,13,.62);text-align:right}
 @media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}#theme .burst svg{animation:none;opacity:.7}#theme .burst:nth-child(n+4){display:none}#theme:not(.beside) .wait{visibility:visible}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
 @media(max-aspect-ratio:4/3){
   .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
@@ -119,9 +136,10 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
   nav{bottom:10vh}button{width:8.6vw;height:8.6vw;border-radius:1.9vw}button+button{margin-left:1.55vw}
   button:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
   .art{font-size:4.1vw}.disney .art:before,.hulu .art:before{font-size:2.8vw}.netflix .art:before{font-size:4.3vw}.paramount .art:before{font-size:3.4vw}.starz .art:before{font-size:1.95vw}
-  #rest{padding-top:1.4vh;font-size:1.7vw}#rest-clock{font-size:2.9vw}
+  #rest{font-size:1.7vw}.rest-how{font-size:2vw}#rest-clock{font-size:2.9vw}
   #taken>div{padding-top:1.4vh;font-size:1.7vw}#taken div div:first-child{font-size:2.1vw}
-  .caption{top:92vh;font-size:3vw;height:8vh}#focused:not(:empty){margin-right:2vw}
+  .caption{top:92vh;font-size:3vw}.caption.aside{top:91vh;max-width:90vw}
+  #focused:not(:empty){margin-right:2vw}
 }
 </style>
 </head>
@@ -132,7 +150,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 <header><span class="brand"><svg viewBox="0 0 48 40" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><span id="check">Checking browser support…</span></header>
 <div id="message"></div>
 <div class="clock"><time id="clock"></time><div class="date"><span id="date"></span> · <span id="greeting">Håfa adai</span></div></div>
-<div id="rest" aria-hidden="true"><div id="rest-clock"></div><div id="rest-date"></div></div>
+<div id="rest" aria-hidden="true"><div><div id="rest-clock"></div><div id="rest-date"></div></div><div class="rest-how">Press OK for apps</div></div>
 <div id="taken" aria-hidden="true"><div><div></div><div></div></div><div><div></div><div></div></div></div>
 <nav aria-label="Favorites">
 <button class="jellyfin">Jellyfin<span class="art" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 19h18z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 10 8.5 16.5h7z" fill="#fff"/></svg></span></button>
@@ -146,6 +164,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 <button class="starz">Starz<span class="art" aria-hidden="true"></span></button>
 </nav>
 <div class="caption"><strong id="focused"></strong><p id="status" role="status">Checking the TV connection…</p></div>
+<div id="card"></div>
 </main>
 <script src="home.cjs" defer></script>
 <script src="proof.cjs" defer></script></body>

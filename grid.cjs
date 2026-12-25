@@ -24,6 +24,14 @@
   // minute to open Hafa TV again, and tries more than once in this time.
   var RECONNECT = 180000
   var comesBack = false
+  // An app takes the screen away within a few seconds. After this long without that, the page says that it
+  // can't tell: the Mac may know better, but it has no way to say so to a page that has made its choice.
+  var OPENS_WITHIN = 15000
+  var MINUTES_FOR_GAMES = 120000 // How long "Games are starting" stays believable.
+  var CARD_STAYS = 60000
+  var card = document.getElementById('card')
+  var caption = focused && focused.parentNode
+  var cards = {}, cardOpen = false, cardTimer = null, leaving = null, gamesDownSince = null
 
   var openingDeadline = started + 10000
 
@@ -45,6 +53,130 @@
       return String(Number(part)) === part && Number(part) <= 255
     })
   }
+  // Is this the TV service's own page? Its words are for the family, the others' for whoever tests them.
+  function atHome() { return unattended || comesBack }
+  // What the line under the tiles says, right under the tile or button it is about.
+  function say(label, text) {
+    if (focused) focused.textContent = label
+    status.textContent = text
+    place()
+  }
+  function place() {
+    try {
+      var at = document.activeElement, screen = caption.parentNode.clientWidth, edge = screen * 0.05
+      if (at === gamesBtn && gamesBtn) {
+        caption.className = 'caption aside'
+        caption.style.left = ''
+        return
+      }
+      caption.className = 'caption'
+      if (!at || !at.offsetParent || !at.offsetWidth) return
+      var middle = at.offsetParent.offsetLeft + at.offsetLeft + at.offsetWidth / 2
+      var width = caption.offsetWidth
+      caption.style.left = Math.round(Math.max(edge, Math.min(middle - width / 2, screen - edge - width))) + 'px'
+    } catch (_) {}
+  }
+  function bodyClass(name, on) {
+    var body = document.body
+    if (!body) return
+    var rest = (' ' + (body.className || '') + ' ').replace(' ' + name + ' ', ' ').trim()
+    body.className = on ? rest + ' ' + name : rest
+  }
+  // The large words in the middle of the photo. The line under the tiles is hidden then, and has them for a
+  // screen reader.
+  function tell(title, more) {
+    closeCard()
+    say('', title + ' ' + more)
+    bodyClass('opening', true)
+    fillCard(title, more)
+  }
+  function untell() {
+    bodyClass('opening', false)
+    if (card) card.textContent = ''
+  }
+  function line(kind, text) {
+    var element = document.createElement('div')
+    element.className = kind
+    element.textContent = text
+    card.appendChild(element)
+    return element
+  }
+  function fillCard(title, more) {
+    if (!card) return
+    card.textContent = ''
+    line('title', title)
+    if (more) line('more', more)
+  }
+  // Three steps for something that doesn't open here but works another way. The words are the household's own,
+  // from the service's settings. The pictures are fixed: a phone, the sign for speakers and TVs, the TV.
+  var STEP_PICTURES = [
+    '<rect x="34" y="8" width="52" height="84" rx="9"/><path d="M54 82h12"/><path d="M48 34c9-3 17-2 25 2M50 45c7-2 13-1 19 2M52 56c5-1 9-1 13 1"/>',
+    '<path d="M14 62V26a6 6 0 0 1 6-6h50"/><path d="M8 78h44"/><rect x="66" y="32" width="38" height="58" rx="6"/><circle cx="85" cy="68" r="10"/><circle cx="85" cy="46" r="3"/>',
+    '<rect x="10" y="16" width="100" height="60" rx="7"/><path d="M42 90h36M60 76v14"/><path d="M52 58V34l20-4v24"/><circle cx="47" cy="58" r="5"/><circle cx="67" cy="54" r="5"/>'
+  ]
+  function cardFor(index) { return !session.tiles[index].enabled && cards[names[index]] || null }
+  function openCard(index) {
+    var words = cardFor(index)
+    if (!card || !words) return
+    fillCard(words.title)
+    var list = document.createElement('ol')
+    for (var n = 0; n < 3; n++) {
+      var step = document.createElement('li')
+      step.innerHTML = '<svg viewBox="0 0 120 100" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + STEP_PICTURES[n] + '</svg><p></p>'
+      step.lastChild.textContent = n + 1 + '. ' + words.steps[n]
+      list.appendChild(step)
+    }
+    card.appendChild(list)
+    line('more', 'Press Back to close this.')
+    cardOpen = true
+    bodyClass('showing', true)
+    holdTiles(true)
+    clearTimeout(cardTimer)
+    cardTimer = setTimeout(closeCard, CARD_STAYS)
+  }
+  function closeCard() {
+    if (!cardOpen) return
+    cardOpen = false
+    clearTimeout(cardTimer)
+    card.textContent = ''
+    bodyClass('showing', false)
+    if (!ended) holdTiles(false)
+  }
+  // Only what is plain text of a sensible length. Anything else, and that tile stays as it is without one.
+  function readCards(given) {
+    var found = {}
+    if (!given || typeof given !== 'object') return found
+    names.forEach(function (name) {
+      var one = hasOwn(given, name) && given[name]
+      if (one && typeof one.title === 'string' && one.title && one.title.length <= 60 && Array.isArray(one.steps) &&
+          one.steps.length === 3 && one.steps.every(function (s) { return typeof s === 'string' && s && s.length <= 80 })) found[name] = one
+    })
+    return found
+  }
+  // An app was chosen, so this page is done. The photo stays under the words, and nothing loads or moves.
+  // The Mac brings the page back by itself if the app never comes. An unconfirmed Jellyfin may be on its way
+  // to the screen, so the Mac leaves that one alone, and there it takes Home.
+  var HOME_WAY = 'To come back to the photos, press Home on the remote.'
+  function leave(title, more, sure) {
+    var name = selected || 'Games'
+    close()
+    photoKey = null
+    if (!backdrop || typeof backdrop.still !== 'function' || !backdrop.still()) dropPictures()
+    tell(title, more)
+    if (!sure) leaving = setTimeout(function () { unsure(name) }, OPENS_WITHIN)
+    else leaving = setTimeout(gone, RECONNECT)
+  }
+  function unsure(name) {
+    tell(name + ' may not have opened.', name === 'Jellyfin' || name === 'Games' ? 'Press Home on the remote for the photos and apps.' :
+      'We can’t tell. The photos and apps come back by themselves in a moment.')
+    clearTimeout(leaving)
+    leaving = setTimeout(gone, RECONNECT - OPENS_WITHIN)
+  }
+  // Nothing came and nobody brought the page back. A photo doesn't stay longer than on a page that lost its connection.
+  function gone() {
+    dropPictures()
+    tell('Press Home on the remote.', 'The photos and apps come back from there.')
+  }
   function dropPictures() {
     photoKey = null
     if (backdrop) backdrop.end()
@@ -58,6 +190,7 @@
   }
   function close() {
     ended = true
+    closeCard()
     if (focused) focused.textContent = ''
     pair = session = null
     if (choiceRequest) choiceRequest.abort()
@@ -74,28 +207,33 @@
   // An unconfirmed Jellyfin may be on its way to the screen, so the Mac leaves that one alone.
   function lost(message) {
     if (ended) return
-    if (!comesBack || selected === 'Jellyfin') return end(message, comesBack)
+    if (atHome() && selected && active) {
+      var name = selected
+      leave(name, '')
+      return unsure(name)
+    }
+    untell()
+    if (!comesBack) return end(message)
     close()
     if (!backdrop || typeof backdrop.reconnect !== 'function' || !backdrop.reconnect()) dropPictures()
     photoKey = null
     if (document.body) document.body.className += ' reconnecting'
-    check.textContent = 'Connection lost'
-    if (focused) focused.textContent = 'Reconnecting…'
-    status.textContent = selected ? message : 'Hafa TV comes back by itself'
+    check.textContent = ''
+    say('Reconnecting…', 'Hafa TV comes back by itself')
     setTimeout(function () {
       ended = false
-      end('Hafa TV couldn’t reconnect.', true)
+      end('Hafa TV couldn’t reconnect.')
     }, Math.max(1, contact + RECONNECT - performance.now()))
   }
-  function end(message, disconnected) {
+  function end(message) {
     if (ended) return
     close()
     // Take any household photo off the screen with the session. home.cjs stops rotating too.
     if (document.body) document.body.className += ' ended'
     dropPictures()
-    check.textContent = disconnected ? 'Connection lost' : launcher ? 'Launcher ended' : 'Test ended'
-    status.textContent = message + (unattended || comesBack ? ' Press Home to return.' : launcher ?
-      ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
+    check.textContent = atHome() ? '' : launcher ? 'Launcher ended' : 'Test ended'
+    say('', message + (atHome() ? ' Press Home on the remote for the photos and apps.' : launcher ?
+      ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.'))
   }
   function failed() {
     lost(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
@@ -278,7 +416,8 @@
     return fetch(path, options).then(function (response) {
       // The Mac is there and refuses this page. That is no lost connection, so nothing says that these
       // photos may still be shown.
-      if (!response.ok) dropPictures()
+      // A choice has ended the page's photos on the Mac already, and the one on screen stays under the words.
+      if (!response.ok && !(atHome() && body && body[0] === selected)) dropPictures()
       if (!response.ok || !live()) throw Error()
       return Promise.resolve(response.json()).then(function (data) {
         return { data: data, response: response, sentMono: sentMono, sentWall: sentWall }
@@ -288,8 +427,7 @@
   function describe(index) {
     var tile = session.tiles[index]
     if (unattended && focused) {
-      focused.textContent = tile.name
-      status.textContent = tile.enabled ? 'OK to open' : 'Unavailable · Choose another app'
+      say(tile.name, tile.enabled ? 'OK to open' : cardFor(index) ? 'OK to see how' : 'Unavailable · Choose another app')
       return
     }
     status.textContent = tile.enabled ? 'Press OK to ' + (launcher ? 'open ' : 'test ') + tile.name + '.' :
@@ -298,12 +436,13 @@
   }
   function describeGames() {
     if (gamesOpening) return
-    if (unattended && focused) {
-      focused.textContent = 'Games'
-      status.textContent = gamesState === 'ready' ? 'OK to open' : "Games aren't ready. Try again in a minute."
+    if (gamesState !== 'ready') {
+      say('', gamesDownSince !== null && performance.now() - gamesDownSince >= MINUTES_FOR_GAMES ?
+        'Games aren’t working right now. The photos and apps still work.' :
+        'Games are starting. This turns green when you can play.')
       return
     }
-    status.textContent = gamesState === 'ready' ? 'Press OK to open Games.' : "Games aren't ready. Try again in a minute."
+    say('Games', 'OK to open')
   }
   function endGamesOpening() {
     clearTimeout(gamesOpeningTimer)
@@ -312,16 +451,15 @@
     gamesAskPending = false
     if (!ended) {
       holdTiles(false)
-      if (focused) focused.textContent = ''
-      status.textContent = "Games didn't open. Try again in a few seconds."
+      untell()
+      say('', document.activeElement === gamesBtn ? 'Games didn’t open. Press OK to try again.' : 'Games didn’t open.')
     }
   }
   function startGamesOpening(fromButton) {
     gamesOpening = true
     if (fromButton) gamesAskPending = true
     holdTiles(true)
-    if (focused) focused.textContent = ''
-    status.textContent = 'Opening games…'
+    tell('Opening Games…', HOME_WAY)
     clearTimeout(gamesOpeningTimer)
     gamesOpeningTimer = setTimeout(function () {
       if (!ended && gamesOpening) endGamesOpening()
@@ -332,6 +470,8 @@
     var prev = gamesState
     var wasOpening = gamesOpening
     gamesState = next
+    if (next !== 'down') gamesDownSince = null
+    else if (gamesDownSince === null) gamesDownSince = performance.now()
     if (gamesBtn) {
       gamesBtn.setAttribute('aria-disabled', String(next !== 'ready'))
       gamesBtn.setAttribute('data-unavailable', String(next !== 'ready'))
@@ -340,7 +480,7 @@
       if (!gamesOpening) startGamesOpening(false)
     } else if (wasOpening && !gamesAskPending) {
       endGamesOpening()
-    } else if (!gamesOpening && prev !== 'opening' && next !== prev && gamesBtn && document.activeElement === gamesBtn) {
+    } else if (!gamesOpening && prev !== 'opening' && (next !== prev || next === 'down') && gamesBtn && document.activeElement === gamesBtn) {
       describeGames()
     }
   }
@@ -362,10 +502,9 @@
         gamesOpening = false
         gamesAskPending = false
         choiceRequest = null
-        end('Opening games…')
-        try { location.replace(gamesDestination) } catch (_) {
-          status.textContent = 'Press Home to try again.'
-        }
+        selected = null // A game that took the turn of a tile.
+        leave('Opening Games…', HOME_WAY)
+        try { location.replace(gamesDestination) } catch (_) { unsure('Games') }
         return
       }
       if (event === selected) {
@@ -378,18 +517,26 @@
           if (selected !== 'Jellyfin' || reply.state !== 'jellyfinHandoff' ||
               reply.destination !== jellyfinDestination || Object.keys(reply).length !== 2) return failed()
           choiceRequest = null
-          end(unattended ? 'Opening Jellyfin…' : 'Jellyfin opening needs confirmation on the Mac.')
+          if (unattended) leave('Opening Jellyfin…', HOME_WAY)
+          else end('Jellyfin opening needs confirmation on the Mac.')
           try { location.replace(jellyfinDestination) } catch (_) {
-            status.textContent = unattended ? 'Press Home to try again.' : 'Jellyfin opening unconfirmed. Press Home and ask the operator for help.'
+            if (unattended) unsure('Jellyfin')
+            else status.textContent = 'Jellyfin opening unconfirmed. Press Home and ask the operator for help.'
           }
           return
         }
         if ((mode === 'native' || mode === 'combined') && selected !== 'Jellyfin') {
           if (Object.keys(reply).length !== 1) return failed()
           choiceRequest = null
+          if (unattended && reply.state === 'alreadyOpen') return leave(selected + ' is already open.', HOME_WAY, true)
+          // The Mac knows that nothing was sent.
+          if (unattended && reply.state === 'preDispatchFailed') {
+            return leave(selected + ' didn’t open.', 'The photos and apps come back in a moment. Then try again.', true)
+          }
+          if (unattended && reply.state === 'nativeChoice') return leave('Opening ' + selected + '…', HOME_WAY)
           if (reply.state === 'alreadyOpen') return end(selected + ' · Already open.')
           if (reply.state === 'preDispatchFailed') return lost('Could not check the current app. Nothing was sent.')
-          if (reply.state === 'nativeChoice') return end(unattended ? 'Opening ' + selected + '…' : selected + ' choice received. Check the result on the Mac.')
+          if (reply.state === 'nativeChoice') return end(selected + ' choice received. Check the result on the Mac.')
           return failed()
         }
         if (launcher) return failed()
@@ -413,12 +560,17 @@
         active = true
         if (comesBack && backdrop && typeof backdrop.keep === 'function') backdrop.keep(RECONNECT)
         for (var i = 0; i < names.length; i++) {
-          buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
-          buttons[i].setAttribute('data-unavailable', String(!session.tiles[i].enabled))
+          var answers = session.tiles[i].enabled || !!cardFor(i)
+          buttons[i].setAttribute('aria-disabled', String(!answers))
+          buttons[i].setAttribute('data-unavailable', String(!answers))
         }
-        check.textContent = unattended ? 'Shared TV · Sign out after watching' : mode === 'native' ? 'Favorites · Choose an app' :
-          launcher ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
-        describe(0)
+        check.textContent = unattended ? '' : mode === 'native' ? 'Favorites · Choose an app' :
+          launcher ? '' : 'Test only · No apps open'
+        // Back from an app, the ring is on that app.
+        var last = unattended && session.last, mark = last ? names.indexOf(last.name) : -1
+        if (mark > 0) buttons[mark].focus()
+        describe(Math.max(mark, 0))
+        if (mark >= 0 && last.failed === true && session.tiles[mark].enabled) say('', last.name + ' didn’t open. Press OK to try again.')
         // Opt-in: answer this reply's challenge at once. The host reports
         // ready only after that pulse, so a choice always follows it.
         answering = session.activationPulse === true
@@ -453,11 +605,7 @@
   function chooseGames() {
     if (!live() || !active || selected || gamesOpening || !gamesDestination) return
     input = performance.now()
-    if (gamesState !== 'ready') {
-      if (focused) focused.textContent = 'Games'
-      status.textContent = "Games aren't ready. Try again in a minute."
-      return
-    }
+    if (gamesState !== 'ready') return describeGames()
     startGamesOpening(true)
     clearTimeout(pulse)
     if (!sending) {
@@ -471,18 +619,27 @@
     var index = Array.prototype.indexOf.call(buttons, document.activeElement)
     if (index < 0) return
     input = performance.now()
+    if (cardFor(index)) return openCard(index)
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
     holdTiles(true)
-    if (focused) focused.textContent = ''
     if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)
-    status.textContent = 'Checking ' + selected + '…'
+    if (unattended) tell('Opening ' + selected + '…', HOME_WAY)
+    else say('', 'Checking ' + selected + '…')
     // A pending heartbeat owns the current challenge. Its reply sends the frozen choice.
     send(selected)
   }
   document.addEventListener('keydown', function (e) {
     var woke = wakes(e.keyCode || e.key, e.repeat)
+    // With the card open Back and OK only close it. An arrow closes it and moves on.
+    if (cardOpen && live() && !selected) {
+      if (e.repeat) woke = true
+      else {
+        closeCard()
+        if (e.keyCode === 13 || e.key === 'Enter') { woke = true; held = true }
+      }
+    }
     // Unattended: Back stays on Hafa TV. Home still reaches Vizio Home, the
     // remote's Input and Menu keys still reach inputs and settings.
     if (unattended && active && !selected &&
@@ -520,7 +677,7 @@
     released(e.keyCode || e.key)
   })
   window.addEventListener('blur', function () { held = false; released() })
-  window.addEventListener('pagehide', failed)
+  window.addEventListener('pagehide', function () { failed(); clearTimeout(leaving) })
   document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
   document.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   window.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
@@ -528,6 +685,7 @@
     button.onclick = function () {
       if (!live() || !active || selected || gamesOpening || held || wakes()) return
       button.focus()
+      if (cardOpen) return closeCard()
       choose()
     }
     button.addEventListener('focus', function () {
@@ -559,7 +717,7 @@
       })
     }
   }
-  check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
+  check.textContent = comesBack ? '' : mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
     local ? 'Jellyfin only · Waiting for the Mac' : 'No apps will open'
   arm()
   try {
@@ -600,6 +758,7 @@
         if (!unattended || start.gamesDestination !== gamesDestination) throw Error()
       } else if (hasOwn(start, 'gamesDestination')) throw Error()
       session = start
+      cards = unattended ? readCards(start.cards) : {}
       return api.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign', 'verify'])
     }).then(function (keys) {
       if (!live() || keys.privateKey.extractable !== false) throw Error()
@@ -612,7 +771,8 @@
         var comparison = Array.prototype.map.call(new Uint8Array(digest, 0, 6), function (n) {
           return ('0' + n.toString(16)).slice(-2)
         }).join('')
-        status.textContent = unattended ? 'Connecting…' : 'Match on Mac: ' + comparison.match(/..../g).join(' ')
+        if (!unattended) status.textContent = 'Match on Mac: ' + comparison.match(/..../g).join(' ')
+        else say('', 'Connecting…')
         return send('focus', pub)
       })
     }).catch(failed)

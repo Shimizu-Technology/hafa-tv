@@ -243,6 +243,8 @@
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
     // While the page reconnects it keeps the photos it already has, for this long at most.
     var keepFor = 0, held = false
+    // The photo that stays under "Opening Netflix…", after everything else here has stopped.
+    var still = null
     var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
     var resting = false, restTimer = null, choosing = false
     var wakingKey = null, wakingHeld = false, wakingClick = false, wakingTimer = null
@@ -635,7 +637,12 @@
         preload()
       }, 2000)
     }
+    function dropStill() {
+      discard(still)
+      still = null
+    }
     function onSuspend() {
+      dropStill()
       if (publishedMode || lease) clear()
       if (publishedMode || msgLease) clearMessage()
     }
@@ -800,6 +807,19 @@
         armLease()
         return true
       },
+      // An app was chosen: the photo in front stays, and nothing loads, counts or fades any more.
+      // It goes with the page, when the screen is taken away, or with `end`.
+      still: function () {
+        if (stopped) return false
+        choosing = true
+        var photo = alive() && !document.hidden ? front : null
+        if (photo) {
+          front = null
+          still = photo
+        }
+        stop()
+        return !!photo
+      },
       // Any key starts the countdown again. True means this one only brings the tiles back. So do its
       // repeats, marked or not, until it is let go, another key comes or, without a keyup, it pauses.
       // Without a key this is a click. A browser can make one from the waking key, and that never chooses.
@@ -833,7 +853,7 @@
         choosing = on !== false
         awake()
       },
-      end: stop
+      end: function () { dropStill(); stop() }
     }
   }
 
@@ -1015,7 +1035,7 @@
     }
   }
   if (shortcut) {
-    document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
+    document.getElementById('check').textContent = ''
     return
   }
   var api = window.crypto && window.crypto.subtle

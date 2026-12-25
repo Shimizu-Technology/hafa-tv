@@ -33,6 +33,7 @@ const services = {
   YouTube: [{ appId: 'synthetic-1', namespace: 5 }],
   Netflix: [{ appId: 'synthetic-2', namespace: 3 }]
 }
+const HOME_WAY = 'To come back to the photos, press Home on the remote.'
 const settle = () => new Promise(setImmediate)
 
 async function until(predicate, label = 'condition') {
@@ -362,7 +363,7 @@ async function servedPage(options = {}) {
 // changed on purpose, make the same change in games-off-page.fixture.html.
 test('with games off the page is the recorded one, apart from style rules for a button that is not there', async () => {
   const recorded = readFileSync(new URL('./games-off-page.fixture.html', import.meta.url), 'utf8')
-  const unusedRule = /^ *(@media[^{]*\{)?(\.(ended|resting|reconnecting) )?#games[^\n]*\n/gm
+  const unusedRule = /^ *(@media[^{]*\{)?(\.(ended|resting|reconnecting|opening) )?#games[^\n]*\n/gm
   assert.doesNotMatch(recorded, /games/i)
   assert.equal((await servedPage()).replace(unusedRule, ''), recorded)
   assert.notEqual((await servedPage({ gamesHost: GAMES_HOST })).replace(unusedRule, ''), recorded)
@@ -441,7 +442,7 @@ test('Games button: arrows, the texts for down, opening and failed, and a beat e
   assert.equal(view.focused, 'Games')
   const packetsBeforeDownOK = view.packets.length
   view.press('Enter')
-  assert.equal(view.status, "Games aren't ready. Try again in a minute.")
+  assert.equal(view.status, 'Games are starting. This turns green when you can play.')
   assert.equal(view.packets.length, packetsBeforeDownOK)
   assert.deepEqual(f.notices(), [])
 
@@ -456,7 +457,7 @@ test('Games button: arrows, the texts for down, opening and failed, and a beat e
   // OK on ready sends signed Games (without ending session), shows exact "Opening games…",
   // ignores other keys, and beats every 500 ms.
   view.press('Enter')
-  assert.equal(view.status, 'Opening games…')
+  assert.equal(view.status, 'Opening Games… ' + HOME_WAY)
   await until(() => f.notices().includes('gameAsked'), 'gameAsked notice')
   assert.equal(f.lastState().state, 'active')
   // Keys are ignored while opening.
@@ -470,20 +471,20 @@ test('Games button: arrows, the texts for down, opening and failed, and a beat e
   const repliesBeforeEnd = view.replies.length
   view.advance(500)
   await until(() => view.replies.length > repliesBeforeEnd, 'opening ended heartbeat')
-  assert.equal(view.status, "Games didn't open. Try again in a few seconds.")
+  assert.equal(view.status, 'Games didn’t open. Press OK to try again.')
   assert.equal(f.lastState().state, 'active')
 
   // Also check 10 s local fallback when daemon sends no ready/down/offer
   // while the page beats every 500 ms.
   view.press('Enter')
-  assert.equal(view.status, 'Opening games…')
+  assert.equal(view.status, 'Opening Games… ' + HOME_WAY)
   await until(() => f.notices().filter(n => n === 'gameAsked').length === 2, 'second gameAsked')
   for (let i = 0; i < 20; i++) {
     const before = view.replies.length
     view.advance(500)
     await until(() => view.replies.length > before, `opening beat ${i}`)
   }
-  assert.equal(view.status, "Games didn't open. Try again in a few seconds.")
+  assert.equal(view.status, 'Games didn’t open. Press OK to try again.')
   assert.equal(f.lastState().state, 'active')
 })
 
@@ -630,7 +631,7 @@ test('a tile that took an offer opens its own app when the game does not come', 
     }
     await until(() => f.native.some(n => n.op === 'current'), `${end}: the tile's own check of the TV`)
     assert.equal(count(f, 'gameNotTaken'), 1, end)
-    await until(() => view.status === 'Opening YouTube… Press Home to return.', `${end}: YouTube opens`)
+    await until(() => view.status === 'Opening YouTube… ' + HOME_WAY, `${end}: YouTube opens`)
     assert.deepEqual(view.navigation, [])
   }
 })
@@ -803,7 +804,7 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
     document.getElementById('clock').textContent = '10:30 AM';
     document.getElementById('date').textContent = 'Wednesday, December 24';
     document.getElementById('greeting').textContent = 'Buenas dias';
-    document.getElementById('check').textContent = 'Shared TV · Sign out after watching';
+    document.getElementById('check').textContent = 'Favorites · Choose an app';
     document.getElementById('focused').textContent = 'Jellyfin';
     document.getElementById('status').textContent = 'OK to open';
     document.getElementById('message').textContent = 'W'.repeat(120);
