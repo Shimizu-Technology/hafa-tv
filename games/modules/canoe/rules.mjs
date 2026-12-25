@@ -2,6 +2,7 @@
 //
 // ready -> race, a live round -> places, the points -> race again or over.
 
+import { computerPlayers } from '../../rivals.mjs'
 import { allDone, littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 11_000 // At most: the race starts as soon as everyone has tapped "I'm ready".
@@ -27,7 +28,8 @@ function withPlayers(state, seats) {
   const little = littleOnes(seats)
   const canoes = playing.map(id => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
-  if (playing.length < 2) for (let i = 0; i < BOTS && i < free.length; i++) canoes.push({ id: null, slot: free[i], little: false })
+  const bots = computerPlayers({ people: playing.length, free: free.length, alone: BOTS })
+  for (const slot of free.slice(0, bots)) canoes.push({ id: null, slot, little: false })
   return { ...state, slots, canoes }
 }
 
