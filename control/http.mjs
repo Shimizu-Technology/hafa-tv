@@ -209,6 +209,7 @@ export const controlRoutes = new Map(Object.entries({
   '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/dropped-photos.js': readCode('dropped-photos.js', 'text/javascript; charset=utf-8'),
   '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),

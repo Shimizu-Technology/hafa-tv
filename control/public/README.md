@@ -12,7 +12,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `parts.js` | The parts all screens share |
 | `dates.js` | How a day and a time are written, on every screen: "December 25, 2026", "October 24, 5:32 AM". No other file has a date format of its own |
 | `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause). **Photo dates** is a switch in the card itself, also from `screen-settings.js` |
-| `photos-page.js` | The library, with Just added on top. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip) with its page of small pictures (`upload-pictures.js`), which opens over any screen, `game-photos.js` |
+| `photos-page.js` | The library, with Just added on top. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip) with its page of small pictures (`upload-pictures.js`), which opens over any screen, `dropped-photos.js` (what was dropped, folders too), `game-photos.js` |
 | `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
@@ -128,7 +128,7 @@ grid.update([{ key: 'today', title: 'Today', photos }], { find: id => list.find(
 - `look` gives `src` (nothing when the file is missing), `label` for a screen reader, `tag` for words in the corner,
   `icon` (from `photo-icons.js`) for the middle, and `dim`.
 - Choosing: `begin()`, `stop()`, `chosen()` (ids, in the order of the list), `choose(ids, on)`. A long press begins it if
-  `mayChoose()` agrees. For a page where choosing is all there is, `begin({ stays: true, chosen: [ids] })`.
+  `mayChoose()` agrees. A photo for which `mayPick(id)` says no can't be chosen. For a page where choosing is all there is, `begin({ stays: true, chosen: [ids] })`.
   `photoSelectBar({ node, button, grid, chosen, actions, start })` is the bar that takes the place of the tabs. Append its
   `bar` to the screen.
 - `focus(id)` brings a photo into view and gives it the focus. Call `remove()` in the screen's `stop()`.

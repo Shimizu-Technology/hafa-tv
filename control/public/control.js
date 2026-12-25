@@ -980,6 +980,15 @@ document.addEventListener('click', event => {
   visit(address.pathname + address.hash)
 })
 
+// On a laptop photos can be dropped on any screen. Without this the browser would leave Hafa TV and show the file.
+const carriesFiles = event => following && Boolean(event.dataTransfer?.types?.includes('Files'))
+document.addEventListener('dragover', event => { if (carriesFiles(event)) event.preventDefault() })
+document.addEventListener('drop', event => {
+  if (!carriesFiles(event)) return
+  event.preventDefault()
+  photosBehind().dropPhotos(event.dataTransfer)
+})
+
 // Back and Forward. Inside one screen the browser says so with hashchange.
 window.addEventListener('popstate', () => {
   movedTo = null

@@ -264,7 +264,8 @@ dialog:has(> .upload-results-panel) { height: 100%; max-height: 100%; }
 .upload-result[data-state="done"] .upload-sign { color: var(--good); }
 .upload-result[data-state="problem"] .upload-sign { color: var(--bad); }
 .upload-result:not([data-state="problem"]) :is(p, strong) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.upload-result .upload-view { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; overflow: hidden; border-radius: var(--r-small); background: none; box-shadow: none; font-size: 0; }
+/* As high as the picture, so it never lies over what's under that. */
+.upload-result .upload-view { position: absolute; inset: 0 0 auto; aspect-ratio: 1; width: 100%; min-height: 0; padding: 0; overflow: hidden; border-radius: var(--r-small); background: none; box-shadow: none; font-size: 0; }
 .upload-result .upload-view:focus-visible { outline-offset: -3px; }
 .upload-result[data-state="done"] button:not(.upload-view) { width: 100%; margin-top: var(--s1); padding: var(--s1); font-size: var(--small); overflow-wrap: anywhere; }
 /* One with a problem has a line of its own, with what to do. */

@@ -13,8 +13,9 @@ const PICTURE_AGAIN_MS = [2000, 8000, 30_000]
 //   onOpen(id)    a tap, while nobody is choosing
 //   onChoosing()  choosing began, ended, or another photo was chosen
 //   mayChoose()   whether a long press begins choosing
+//   mayPick(id)   whether that photo can be chosen at all
 //   covered()     how many pixels at the bottom of the screen lie under a bar, for scrolling while dragging
-export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, mayChoose = () => false, covered = () => 0 }) {
+export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, mayChoose = () => false, mayPick = () => true, covered = () => 0 }) {
   const element = node('div', '', 'photo-wall')
   const groups = new Map() // By key: { section, title, count, all, tiles, ids }
   const tiles = new Map() // By photo: { entry, image, number, listed, ... }
@@ -36,18 +37,18 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
     const entry = button('', event => tapped(id, event), 'photo-square')
     entry.dataset.photo = id
     entry.tabIndex = -1
-    const tile = { entry, image: null, number: nextNumber++, listed: true, drawn: null, tries: 0, timer: null, words: null, sign: null }
+    const tile = { entry, image: null, number: nextNumber++, listed: true, picks: true, drawn: null, tries: 0, timer: null, words: null, sign: null }
     tiles.set(id, tile)
     return tile
   }
 
   function draw(id, tile, photo) {
     const { src, label, tag, icon, dim } = photo ? look(photo, { number: tile.number, moved: !tile.listed }) : {}
-    const drawn = [src, label, tag, icon, dim, on && tile.listed].join('|')
+    const drawn = [src, label, tag, icon, dim, on && tile.picks].join('|')
     if (tile.drawn === drawn) return
     tile.drawn = drawn
     const { entry } = tile
-    entry.dataset.control = (on && tile.listed ? 'pick:' : 'open-photo:') + id
+    entry.dataset.control = (on && tile.picks ? 'pick:' : 'open-photo:') + id
     if (!photo) { // It's gone. Its place stays empty, so nothing moves under a finger.
       if (entry.contains(document.activeElement)) element.focus({ preventScroll: true })
       clearTimeout(tile.timer)
@@ -208,6 +209,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
     }
     for (const [id, tile] of tiles) {
       tile.listed = listed.has(id)
+      tile.picks = tile.listed && mayPick(id)
       draw(id, tile, listed.get(id) ?? find(id))
     }
     if (!tiles.has(current)) setCurrent(ids()[0] ?? null)
@@ -238,6 +240,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
   }
 
   const ids = () => [...groups.values()].flatMap(group => group.ids).filter(id => tiles.get(id)?.listed)
+  const pickable = () => ids().filter(id => tiles.get(id).picks)
 
   // --- One tile at a time, with the keyboard ---
 
@@ -291,8 +294,8 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
       if (!tiles.get(id).entry.getAttribute('aria-hidden')) onOpen(id)
       return
     }
-    if (still || !tiles.get(id).listed) return
-    const all = ids()
+    if (still || !tiles.get(id).picks) return
+    const all = pickable()
     if (event?.shiftKey && all.includes(anchor)) range(all, anchor, id, chosen.has(anchor), new Set(chosen))
     else if (chosen.has(id)) chosen.delete(id)
     else chosen.add(id)
@@ -311,14 +314,14 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
   }
 
   function chooseGroup(group) {
-    const listed = group.ids.filter(id => tiles.get(id).listed)
+    const listed = group.ids.filter(id => tiles.get(id).picks)
     choose(listed, !listed.every(id => chosen.has(id)))
   }
 
   function choose(some, picked = true) {
     if (!on || still) return
     for (const id of some) {
-      if (picked && tiles.get(id)?.listed) chosen.add(id)
+      if (picked && tiles.get(id)?.picks) chosen.add(id)
       else chosen.delete(id)
     }
     anchor = null
@@ -331,9 +334,9 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
   }
 
   function renderChosen() {
-    for (const id of chosen) if (!tiles.get(id)?.listed) chosen.delete(id)
-    for (const [id, { entry, listed }] of tiles) {
-      const picked = on && listed ? String(chosen.has(id)) : null
+    for (const id of chosen) if (!tiles.get(id)?.picks) chosen.delete(id)
+    for (const [id, { entry, picks }] of tiles) {
+      const picked = on && picks ? String(chosen.has(id)) : null
       if (entry.getAttribute('aria-pressed') === picked) continue
       if (picked === null) entry.removeAttribute('aria-pressed')
       else entry.setAttribute('aria-pressed', picked)
@@ -343,9 +346,10 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
       const count = listed.length === 1 ? '1 photo' : listed.length.toLocaleString('en') + ' photos'
       if (group.count.textContent !== count) group.count.textContent = count
       group.count.hidden = on
-      group.all.hidden = !on || !listed.length
+      const picks = listed.filter(id => tiles.get(id).picks)
+      group.all.hidden = !on || !picks.length
       group.all.disabled = still
-      const words = listed.every(id => chosen.has(id)) ? 'Select none' : 'Select all'
+      const words = picks.every(id => chosen.has(id)) ? 'Select none' : 'Select all'
       if (group.all.textContent !== words) group.all.textContent = words
       group.all.setAttribute('aria-label', words + ', ' + group.title.textContent)
     }
@@ -353,7 +357,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
 
   function redraw() {
     element.classList.toggle('photo-choosing', on)
-    for (const [id, { entry, listed }] of tiles) entry.dataset.control = (on && listed ? 'pick:' : 'open-photo:') + id
+    for (const [id, { entry, picks }] of tiles) entry.dataset.control = (on && picks ? 'pick:' : 'open-photo:') + id
     changed()
   }
 
@@ -380,7 +384,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
 
   function tileAt(x, y) {
     const id = document.elementFromPoint(x, y)?.closest('.photo-square')?.dataset.photo
-    return tiles.get(id)?.listed ? id : null
+    return tiles.get(id)?.picks ? id : null
   }
 
   function dragTo(x, y) {
@@ -420,7 +424,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
   function startDrag(id, event, picked) {
     drag = {
       from: id, at: id, pointer: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
-      picked, before: new Set(chosen), ids: ids(), active: false
+      picked, before: new Set(chosen), ids: pickable(), active: false
     }
   }
 
@@ -479,7 +483,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
   window.addEventListener('online', picturesAgain)
 
   return {
-    element, update, ids, focus, reveal, begin, stop, choose,
+    element, update, ids, pickable, focus, reveal, begin, stop, choose,
     has: id => tiles.has(id),
     tile: id => tiles.get(id)?.entry,
     isEmpty: () => !tiles.size,

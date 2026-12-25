@@ -24,6 +24,7 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
   let data = null
   let index = new Map()
   let sequence = 0
+  let answered = 0 // Which request the list in `data` is the answer to.
   let refreshing = false
   let oldUntil = 0 // Answers that were asked for up to this one don't say what's on the TV now.
   let old = false
@@ -40,6 +41,7 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
       const answer = await read('/api/photos', latest)
       if (!latest()) return
       data = answer
+      answered = turn
       if (turn > oldUntil) old = false
       reindex()
       tell({ list: data, failed: null })
@@ -104,6 +106,10 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
   return {
     refresh, update, updateAlbums, all,
     get data() { return data },
+    // The last request that went out, and the one the list came with. A list is newer than something that was heard when
+    // it was asked for after that.
+    get asked() { return sequence },
+    get answered() { return answered },
     find: id => index.get(id),
     // The screen went off. What's on the TV counts again with an answer that was asked for afterwards.
     growOld() {

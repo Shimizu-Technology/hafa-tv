@@ -11,12 +11,12 @@ import { accessLine, can, withRight } from './public/rights.js'
 
 // All the page's files as one script, the way the browser puts them together.
 const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import.meta.url), 'utf8')
-  .replace(/^import [^']+'[^']+'\n/gm, '').replace(/^export (?=const|function)/gm, '')
+  .replace(/^import [^']+'[^']+'\n/gm, '').replace(/^export (?=const|function|async)/gm, '')
 const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', import.meta.url), 'utf8')
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -12488,6 +12488,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     if (path === '/api/session') return role
     if (path === '/api/review') return { immich: 'not-set-up', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: [] }
     if (path === '/api/review/skipped') return { items: [], next: null }
+    if (path.startsWith('/api/photos/receipt/')) return { received: false }
     if (path === '/api/photos') {
       if (line.losesLists) throw new TypeError('offline')
       if (tools.holdLists) return new Promise(resolve => tools.holdLists.push(resolve)).then(lists)
@@ -19440,4 +19441,289 @@ test('after a reload the ones that were in the album already still say so, unles
   const rows = uploadRows(p).map(row => row.textContent)
   assert.equal(rows.filter(text => /Added to Lantern walk/.test(text)).length, 25)
   assert.doesNotMatch(rows[3], /Added to/)
+})
+
+const headButtons = p => sendingList(p).querySelectorAll('button').filter(control => !control.hidden && control.parentElement.className === 'actions').map(control => control.textContent)
+
+test('what Hafa TV says about a photo that was sent counts until a list that was asked for after it', async () => {
+  const lists = []
+  let held = false
+  const listed = (state, more = {}) => ({ shown: [], hidden: [], waiting: [], skipped: [], deleted: [], albums: [], choice: { mode: 'all', version: 1 }, ...(state && { [state]: [{ ...photo(1, state), daysLeft: 30 }] }), ...more })
+  const { p } = framePage('/photos', { on(address) {
+    if (address !== '/api/photos') return
+    return held ? new Promise(resolve => lists.push(resolve)) : listed('shown')
+  } })
+  await settle()
+  held = true
+  p.tick(3000) // One is on its way, from before somebody deleted the photo.
+  await settle()
+  assert.equal(lists.length, 1)
+  pickFiles(p, [synthFile('a.jpg')])
+  await settle()
+  p.uploads[0].respond(200, { photo: photo(1, 'deleted') })
+  await settle()
+  assert.match(toastWords(p), /This photo was deleted before, so it isn’t on Hafa TV\./)
+  lists.shift()(listed('shown'))
+  await settle()
+  const words = () => uploadRows(p)[0].textContent
+  assert.match(words(), /Deleted before/, 'that list was asked for before the answer')
+  p.dialog.fire('cancel')
+  p.tick(3000)
+  await settle()
+  lists.shift()(listed('shown')) // Somebody brought it back.
+  await settle()
+  assert.doesNotMatch(words(), /Deleted before/)
+})
+
+test('while a photo is going to be tried again the page says so, and neither See them nor Done drops it without a word', async () => {
+  const f = photoTools([])
+  const { screen: p } = f
+  await settled()
+  pickFiles(p, ['a', 'b', 'c'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  const arrives = async (index, item) => {
+    f.library.set(item.id, { ...item, albums: [], added: Date.now(), mine: true })
+    p.uploads[index].respond(200, { photo: item })
+    await settled()
+  }
+  await arrives(0, photo(1))
+  p.uploads[1].respond(500, { error: 'server-error' })
+  await settled()
+  await arrives(2, photo(2))
+  assert.equal(sendingStrip(p).textContent, 'Trying again soon · 2 of 3 are in')
+  assert.match(sendingList(p).textContent, /1 photo isn’t in yet\. We’ll try again soon\./)
+  p.button('Done').fire('click')
+  await settled()
+  assert.match(sendingList(p).textContent, /1 photo isn’t in yet\. If you stop now, it won’t be added\./)
+  assert.deepEqual(headButtons(p), ['Keep trying', 'Stop'])
+  p.button('Keep trying').fire('click')
+  await settled()
+  p.button('See them').fire('click')
+  await settled()
+  assert.equal(p.dialog.open, false)
+  assert.equal(sendingStrip(p).hidden, false)
+  await p.pass(3_000)
+  await settled()
+  assert.equal(p.uploads.length, 4, 'it went again by itself')
+  await arrives(3, photo(3))
+  assert.equal(sendingStrip(p).textContent, 'All 3 photos are in')
+  sendingList(p)
+  p.button('Done').fire('click')
+  await settled()
+  assert.equal(sendingStrip(p).hidden, true, 'nothing is left to ask about')
+})
+
+test('stopping while a photo is still to go drops it once somebody has said so', async () => {
+  const { screen: p } = photoTools([])
+  await settled()
+  pickFiles(p, ['a', 'b'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  p.uploads[0].respond(200, { photo: photo(1) })
+  await settled()
+  p.uploads[1].respond(503, { error: 'photos-unavailable' })
+  await settled()
+  sendingList(p)
+  p.button('Done').fire('click')
+  p.button('Stop').fire('click')
+  await settled()
+  assert.equal(sendingStrip(p).hidden, true)
+  await p.pass(60_000)
+  assert.equal(p.uploads.length, 2)
+})
+
+test('after a passing error a phone that was locked meanwhile tries that photo again when it’s back', async () => {
+  const { screen: p } = gallery([])
+  await settled()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  p.uploads[0].respond(200, { photo: photo(1) })
+  await settled()
+  p.uploads[1].respond(500, { error: 'server-error' })
+  await settled()
+  p.document.visibilityState = 'hidden'
+  p.event('visibilitychange')
+  await p.pass(60_000)
+  assert.equal(p.uploads.length, 2)
+  p.document.visibilityState = 'visible'
+  p.event('visibilitychange')
+  await settled()
+  assert.equal(p.uploads.length, 3)
+})
+
+test('a photo that was deleted for good meanwhile can’t be brought back: it says so, and offers to send it again', async () => {
+  const items = [21, 22].map(index => ({ ...photo(index, 'deleted'), added: 0, daysLeft: 20, was: 'shown' }))
+  const f = photoTools([{ ...photo(1), added: 1 }, ...items])
+  const { screen: p } = f
+  await settle()
+  // One photo has the offer in the line at the bottom.
+  pickFiles(p, [synthFile('a.jpg')])
+  await settle()
+  p.uploads[0].respond(200, { photo: photo(21, 'deleted') })
+  await settle()
+  f.library.delete(photo(21).id)
+  p.button('Bring it back').fire('click')
+  await settle()
+  assert.match(toastWords(p), /This photo was deleted for good\./)
+  p.button('Send it again').fire('click')
+  await settle()
+  assert.equal(p.uploads.length, 2)
+  assert.notEqual(p.uploads[1].path, p.uploads[0].path, 'as a new photo, or it would get the old answer')
+  p.uploads[1].respond(200, { photo: photo(31) })
+  await settle()
+  assert.match(toastWords(p), /^Photo added\./)
+
+  // Several have it on the page.
+  pickFiles(p, [synthFile('b.jpg'), synthFile('c.jpg')])
+  await settle()
+  p.uploads[2].respond(200, { photo: photo(1) })
+  await settle()
+  p.uploads[3].respond(200, { photo: photo(22, 'deleted') })
+  await settle()
+  sendingList(p)
+  f.library.delete(photo(22).id)
+  p.button('Bring it back').fire('click')
+  await settle()
+  assert.match(sendingList(p).textContent, /1 photo was deleted for good\./)
+  assert.doesNotMatch(sendingList(p).textContent, /deleted before/i)
+  assert.ok(!headButtons(p).includes('Bring it back'))
+  p.button('Send it again').fire('click')
+  await settle()
+  assert.equal(p.uploads.length, 5)
+  p.uploads[4].respond(200, { photo: photo(32) })
+  await settle()
+  assert.equal(sendingStrip(p).textContent, 'Both photos are in')
+})
+
+test('View photo is as high as the picture, so Add to album under it can be tapped', () => {
+  const rule = /\.upload-result \.upload-view \{([^}]*)\}/.exec(pageStyle('photos'))[1]
+  assert.match(rule, /inset: 0 0 auto;/)
+  assert.match(rule, /aspect-ratio: 1;/)
+})
+
+const fileEntry = file => ({ name: file.name, isDirectory: false, file: resolve => resolve(file) })
+const folderEntry = (name, entries, fails) => ({ name, isDirectory: true, createReader() {
+  const left = [...entries]
+  return { readEntries: (resolve, reject) => fails ? reject(Error('NotReadableError')) : resolve(left.splice(0, 2)) }
+} })
+const dropOf = entries => ({ types: ['Files'], files: [], items: entries.map(entry => ({
+  kind: 'file', webkitGetAsEntry: () => entry, getAsFile: () => entry.isDirectory ? synthFile(entry.name, 96, '') : synthFile(entry.name)
+})) })
+
+test('photos in a dropped folder go too, and one that can’t be opened stops none of the others', async () => {
+  const { p } = framePage('/photos')
+  await settle()
+  const folder = folderEntry('Trip', [
+    fileEntry(synthFile('10.jpg')), fileEntry(synthFile('2.HEIC', 1000, '')), fileEntry(synthFile('.DS_Store', 10, '')), fileEntry(synthFile('notes.txt', 10, 'text/plain')),
+    folderEntry('More', [fileEntry(synthFile('3.jpg'))])
+  ])
+  p.event('drop', { dataTransfer: dropOf([fileEntry(synthFile('1.jpg')), folder, folderEntry('Locked', [], true)]) })
+  for (let turn = 0; turn < 4; turn++) await settle()
+  assert.equal(sendingStrip(p).textContent, '0 of 4 are in')
+  assert.match(toastWords(p), /Couldn’t open one of the files or folders you dropped\. The photos in the others are being added\./)
+  for (let index = 0; index < 4; index++) {
+    p.uploads[index].respond(200, { photo: photo(40 + index) })
+    await settle()
+  }
+  assert.deepEqual(p.uploads.map(({ file }) => file.name), ['1.jpg', '2.HEIC', '10.jpg', '3.jpg'])
+})
+
+test('a dropped folder without photos, and one from a browser that can’t open folders, are said and never sent', async () => {
+  const { p } = framePage('/photos')
+  await settle()
+  p.event('drop', { dataTransfer: dropOf([folderEntry('Papers', [fileEntry(synthFile('notes.txt', 10, 'text/plain'))])]) })
+  await settle()
+  assert.match(toastWords(p), /There are no photos in what you dropped\./)
+  const folder = { ...synthFile('Trip', 96, ''), slice: () => ({ arrayBuffer: () => Promise.reject(Error('NotReadableError')) }) }
+  p.event('drop', { dataTransfer: { types: ['Files'], files: [folder] } })
+  await settle()
+  assert.match(toastWords(p), /Couldn’t open one of the files or folders you dropped\. Try “Add photos” instead\./)
+  assert.equal(p.uploads.length, 0)
+  assert.equal(sendingStrip(p).hidden, true)
+})
+
+test('photos dropped on any other screen are added too, and the ones that were there already are known', async () => {
+  for (const path of ['/', '/tv', '/albums']) {
+    const { p } = framePage(path)
+    await settle()
+    assert.equal(p.event('dragover', { dataTransfer: { types: ['Files'] } }), true, path)
+    assert.equal(p.event('drop', { dataTransfer: { types: ['Files'], files: [synthFile('a.jpg')] } }), true, path)
+    await settle()
+    await settle()
+    assert.equal(p.location.pathname, path)
+    assert.equal(p.uploads.length, 1)
+    p.uploads[0].respond(200, { photo: photo(1) })
+    await settle()
+    assert.match(toastWords(p), /This photo was already there\./)
+  }
+})
+
+test('in Just added a deleted photo can’t be chosen, and with only those there is no Select', async () => {
+  const mine = index => ({ ...photo(index), added: Date.now() - index * 1000, mine: true })
+  const f = photoTools([mine(1), mine(2), mine(3)])
+  const { screen: p } = f
+  await settle()
+  await f.tap(f.key('just-added'))
+  Object.assign(f.library.get(photo(2).id), { state: 'deleted', was: 'shown', daysLeft: 30, version: 9 })
+  p.tick(3000)
+  await settle()
+  await f.tap(f.key('select-photos'))
+  assert.equal(f.key('pick:' + photo(2).id), undefined)
+  await f.tap(f.key('select-all'))
+  assert.equal(f.count(), '2 selected')
+  assert.equal(f.key('select-all').textContent, 'Select none')
+  await f.tap(f.key('select-cancel'))
+  for (const index of [1, 3]) Object.assign(f.library.get(photo(index).id), { state: 'deleted', was: 'shown', daysLeft: 30, version: 9 })
+  p.tick(3000)
+  await settle()
+  assert.equal(photoCountText(p), 'They’re in Recently deleted now.')
+  assert.equal(f.key('select-photos').hidden, true)
+})
+
+test('Bring them back on another screen shows which ones couldn’t be', async () => {
+  const items = [21, 22].map(index => ({ ...photo(index, 'deleted'), added: 0, daysLeft: 20, was: 'shown' }))
+  const f = photoTools(items)
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  for (const [index, item] of items.entries()) {
+    p.uploads[index].respond(200, { photo: { id: item.id, state: 'deleted' } })
+    await settle()
+  }
+  p.dialog.fire('cancel')
+  p.tab('/')
+  await settle()
+  f.answers.push(() => { f.library.delete(photo(22).id) }) // In the very last moment.
+  sendingList(p)
+  p.button('Bring them back').fire('click')
+  await settle()
+  await settle()
+  assert.ok(p.dialog.open)
+  assert.match(p.dialog.textContent, /Couldn’t bring back 1 photo/)
+  assert.match(p.dialog.textContent, /Someone deleted it for good\./)
+})
+
+test('no space ends it for all, also when the other photo’s line was cut before or after', async () => {
+  for (const fullFirst of [true, false]) {
+    const { screen: p } = gallery([], { env: { twoAtOnce: true } })
+    await settled()
+    pickFiles(p, ['a', 'b', 'c', 'd'].map(name => synthFile(name + '.jpg')))
+    await settled()
+    assert.equal(p.uploads.length, 2)
+    const full = async () => { p.uploads[0].respond(507, { error: 'photo-storage-full' }); await settled() }
+    if (fullFirst) await full()
+    p.uploads[1].fail('error')
+    await settled()
+    if (!fullFirst) await full()
+    assert.doesNotMatch(sendingStrip(p).textContent, /Trying again soon/)
+    assert.doesNotMatch(sendingList(p).textContent, /by itself|try again soon/)
+    await p.pass(120_000)
+    p.event('visibilitychange')
+    await settled()
+    assert.equal(p.uploads.length, 2, 'nothing goes by itself')
+    sendingList(p)
+    p.button('Try all again').fire('click')
+    await settled()
+    assert.equal(p.uploads.length, 4, 'until somebody says so')
+  }
 })

@@ -77,12 +77,15 @@ export function photosScreen({
   let review = null
   let gamesFor = null // { section, id } in the "…" of a photo
   const seen = new Set() // Sent photos that have been in the list.
+  const heard = new Map() // What Hafa TV said about a sent photo itself, and the last list that was asked for by then.
+  let bringing = false
 
   const isCurrent = () => !stopped
   const isOnTV = photo => Boolean(photo.onTV && !offline && !list.isOld()) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const grid = photoGrid({
     node, button, look, onOpen: id => viewing.open(id), onChoosing: choosing, mayChoose: () => mayEdit() && filter !== 'skipped',
+    mayPick: id => filter !== 'added' || list.find(id)?.state !== 'deleted', // Those are only there to see what went.
     covered: () => bar.bar.offsetHeight ?? 0
   })
   const messages = photoMessages({
@@ -112,8 +115,14 @@ export function photosScreen({
   const uploads = uploadPanel({
     node, button, api, readDraft, saveDraft, key: key + 'uploads', onAccessLost,
     refresh: () => list.refresh(), canEdit: mayEdit, onSendingChange: () => messages.render(),
-    known: () => new Set(list.all().map(({ id }) => id)), albums: () => list.data?.albums ?? [],
+    async known() {
+      // Dropped on another screen before there was a list. Without an answer it goes on all the same.
+      if (!list.data) await Promise.race([list.refresh('change'), new Promise(resolve => setTimeout(resolve, 5_000))])
+      return new Set(list.all().map(({ id }) => id))
+    },
+    albums: () => list.data?.albums ?? [],
     describe: describeSent,
+    onHeard: ({ id, state }) => heard.set(id, { state, asked: list.asked }),
     onChosen(album) {
       if (!album) showNewest()
     },
@@ -122,10 +131,20 @@ export function photosScreen({
       await list.refresh('change') // With the last one in it.
       if (!stopped && !showAdded(photo => photo.mine)) showNewest()
     },
-    bringBack(photos, opener) {
+    async bringBack(photos, opener) {
+      if (bringing) return
+      bringing = true
+      const { asked } = list
+      offline = false
+      // Somebody may have brought it back or deleted it for good since, and the list may not know of it yet.
+      for (let left = 3; left && !stopped && !offline && list.answered <= asked; left--) await list.refresh('change')
+      bringing = false
+      if (stopped || !mayEdit()) return
       const current = theirs(photos).filter(photo => photo?.state === 'deleted')
-      if (current.length) many.start('undelete', current, opener)
-      else void list.refresh('change')
+      if (current.length) {
+        if (!isShown()) visit('/photos') // There it can say what didn't work.
+        many.start('undelete', current, opener)
+      } else if (offline) say(problem['try-again'])
     },
     say: (text, action, tone) => say(text, { action, tone }),
     chooseAlbum(photos, opener) {
@@ -315,7 +334,7 @@ export function photosScreen({
     takeOut.hidden = filter !== 'added' || !mayEdit() || !photos.some(({ state }) => state !== 'deleted')
     const { shown, hidden, deleted } = list.data
     tools.hidden = false
-    select.hidden = !mayEdit() || filter === 'skipped' || !photos.length
+    select.hidden = !mayEdit() || filter === 'skipped' || !photos.some(({ state }) => filter !== 'added' || state !== 'deleted')
     select.classList.toggle('photo-away', grid.isChoosing())
     empties.hidden = filter !== 'deleted' || !mayRemoveForGood() || !deleted?.length
     goesSoon.hidden = filter !== 'deleted' || !photos.length
@@ -509,6 +528,7 @@ export function photosScreen({
   const LEAVES = ['hide', 'restore', 'delete', 'undelete', 'remove', 'reconsider']
   function applied(results, { settle: done = false, ids = [], albums, action, undoing } = {}) {
     list.update(results)
+    for (const { id, state } of results) if (heard.has(id)) heard.set(id, { state: state === 'gone' ? 'deleted' : state, asked: list.asked })
     if (albums) list.updateAlbums(albums)
     if (done && ids.some(id => grid.chosen().includes(id))) {
       settle = true
@@ -597,12 +617,17 @@ export function photosScreen({
   const theirs = photos => [...new Set(photos.map(({ id }) => id))].map(id => list.find(id))
 
   function describeSent({ id, state: was }) {
-    const live = list.find(id)
-    if (live) seen.add(id)
-    const state = live?.state ?? (seen.has(id) && list.data ? 'deleted' : was)
+    const listed = list.find(id)
+    if (listed) seen.add(id)
+    // A list that was asked for before Hafa TV said something about this photo doesn't know better.
+    const told = heard.get(id)
+    const isOlder = Boolean(told) && list.answered <= told.asked
+    const live = isOlder && listed?.state !== told.state ? undefined : listed
+    const state = live?.state ?? (isOlder ? told.state : seen.has(id) && list.data ? 'deleted' : was)
+    const gone = state === 'deleted' && !live && !isOlder && Array.isArray(list.data?.deleted) // Not in Recently deleted either.
     const albums = state === 'shown' && mayEdit() && list.data?.choice?.mode === 'albums'
     const notPlaying = albums && (live ? live.plays === false : true)
-    return { state, notPlaying, albums: live?.albums, showing: notPlaying ? showingAlbumsText(list.data) : null }
+    return { state, gone, notPlaying, albums: live?.albums, showing: notPlaying ? showingAlbumsText(list.data) : null }
   }
 
   // --- The frame ---
@@ -675,6 +700,7 @@ export function photosScreen({
     onBack: () => void uploads.resume(),
     accessChanged: followAccess,
     addPhotos: album => uploads.choose(album),
+    dropPhotos: data => void uploads.drop(data),
     // A photo that changed has other buttons now. Stay on it, or on Select after changing many.
     returnFocus(from) {
       if (viewing.isOpen()) return viewing.focus(from)
