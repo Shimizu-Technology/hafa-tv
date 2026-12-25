@@ -6,7 +6,7 @@
 // Alone: you play against 3 computer crabs. With 2+ people they go away unless Computer players is Always.
 
 import {
-  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate,
+  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, firstStrength, keepAgainst, nextAgainst, roundsAgainst, seeLate,
 } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
@@ -21,7 +21,11 @@ const CASTLE_POINTS = 1
 
 export const actions = {}
 
-export const start = ({ seats, options, now }) => {
+// Somebody alone goes on with the strength of their last game, but never starts lower than the first one: below it,
+// somebody who only walks and never drops a coconut would win too often.
+const KEPT = { least: firstStrength(false) }
+
+export const start = ({ seats, options, kept, now }) => {
   const anyLittle = littleOnes(seats).length > 0
   return {
     state: withPlayers({
@@ -32,7 +36,7 @@ export const start = ({ seats, options, now }) => {
       speed: options.speed ?? 'normal',
       slots: {},
       crabs: [],
-      against: firstAgainst(anyLittle),
+      against: firstAgainst(anyLittle, seats, kept, KEPT),
       totals: {},
       before: {},
       wins: {},
@@ -183,6 +187,7 @@ function count(state, seats, outcome, now) {
       dueAt: now + COUNT_MS,
     },
     points,
+    keep: keepAgainst(against),
     window: true,
   }
 }
@@ -258,6 +263,7 @@ export const tv = state => ({
   scores: state.result?.scores ?? [],
   points: state.result?.points ?? {},
   against: state.step === 'count' ? roundsAgainst(state.against) : null,
+  solo: state.against.alone || null, // Whose rounds those are.
   pill: pill(state),
 })
 
