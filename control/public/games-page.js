@@ -679,7 +679,6 @@ export function gamesScreen({
       if (dialog) closeAction(dialog)
       if (reply.error) showRefusal(reply.error, command)
       else setFeedback(done)
-      if (command === 'start' && !reply.error && view.seat && canEnter()) return goIn() // This phone plays too.
       // On a phone Start is a screen or more below what a game shows.
       if (command === 'start' && !reply.error && isShown()) window.scrollTo(0, 0)
     } finally {
@@ -899,7 +898,7 @@ export function gamesScreen({
     else if (canEnter()) goIn()
     else startForOthers()
   }, 'primary games-start', { getMeaning: startMeaning, pinned: true, stillMs: () => isPlay(drawn) ? QUICK_STILL_MS : BUTTON_STILL_MS })
-  // For whoever looks after the TV and doesn't play along.
+  // For whoever looks after the TV and doesn't play along. A phone that's in begins the game in there.
   const othersButton = guardedButton('Play without me', 'games-start-others', startForOthers, 'games-start-others',
     { getMeaning: startOthersMeaning, pinned: true })
   othersButton.hidden = true
@@ -1257,7 +1256,7 @@ export function gamesScreen({
     }
     setTextIfChanged(roomTitle, inLobby ? 'Who’s playing?' : gameTitle(state, room.game))
     setTextIfChanged(roomStatus, !room ? GAMES_OPENING_TEXT
-      : inLobby ? (view.seat ? 'You’re in. ' : '') + (view.seat || !canEnter() ? 'Scan the code on the TV to join.' : 'Tap Play, or scan the code on the TV.') : room.status === 'results' ? 'Results' : 'Playing now')
+      : inLobby ? view.seat ? 'You’re in. Others point their camera at the TV.' : canEnter() ? 'Tap Play. Others point their camera at the TV.' : 'Point your phone’s camera at the TV to join.' : room.status === 'results' ? 'Results' : 'Playing now')
     roomPanel.classList.toggle('games-on', !inLobby)
     joinCode.hidden = joinHint.hidden = !inLobby || !room || viewer.place === 'away'
     guestLinkWrap.hidden ||= view.passes // Play does it.
@@ -1306,10 +1305,8 @@ export function gamesScreen({
     setTextIfChanged(startHint, hint || note)
     startHint.hidden = !hint && !note
     setAriaDisabled(startButton, off || Boolean(hint) || (!isPlay(state) && view.changes.length > 0))
-    // Without this phone. When it's in, the game takes it along.
     const others = room?.players.filter(player => player.connected).length ?? 0
-    othersButton.hidden = !room || playing || !isPlay(state) || others < room.needed || !canChoose(gameById(state, state.chosen))
-    setTextIfChanged(othersButton, view.seat ? 'Play now' : 'Play without me')
+    othersButton.hidden = !room || Boolean(view.seat) || playing || !isPlay(state) || others < room.needed || !canChoose(gameById(state, state.chosen))
     setAriaDisabled(othersButton, view.actionBusy || Boolean(view.entering) || view.changes.length > 0)
   }
 

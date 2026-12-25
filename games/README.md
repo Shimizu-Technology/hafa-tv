@@ -38,6 +38,15 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 | `POST /remove` | `room`, `playerId` |
 | `POST /end` | `room` |
 
+Two more, apart from the state, so a control server from before them never meets a field it doesn't know:
+
+| | |
+|---|---|
+| `POST /pass`: `room`, `holder`, `home`, `runs` | `{ pass }`: a way into this room for one phone, once and not for long (`passes.mjs`). `holder` is the control server's word for that phone, or `null` for a guest. `home` is where its way back goes. `runs`: it may run games, so it's the one that chooses |
+| `GET /seats` | `{ room, seats: { holder: playerId } }`: who the phones with a pass are in the room |
+
+A phone sends its pass to `/api/join` as `{ pass, avatar?, name?, little? }` in place of the letters, under the same limits. It gets the animal it had last time if that's free, or another one.
+
 `room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
 
 ### Family photos
@@ -59,11 +68,13 @@ Three screens can choose a game, change its settings and start it. They follow t
 | Start | `start-game`: `game` | `Start <game>` | `/start` |
 | Go on from the how-to | `continue` | `Continue <game>` | |
 
+One phone chooses: the first one in, or a family phone that may run games as soon as it comes in. When it's away too long somebody else does, and it gets the choice back when it returns.
+
 Start names the game that was on the screen when somebody pressed it. From the TV and the control page it's refused if another one has been chosen since. From the phone it starts the game it names, which everybody then sees as the chosen one.
 
 In a live game everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it. It stays on that phone (`localStorage`: `hafa-thumb-steer` and `hafa-thumb-slide`) and never reaches the server. Top speed is the same in every step. The steps are `FEELS` in `games/live/phone.js`.
 
-The how-to comes before every game, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it. The game's own rules only start after it, so a game has nothing to do for it.
+The how-to comes before every game, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it, and so does a phone that sends `known: true` with `start-game` because somebody has tapped "Got it" for that game on it before. The game's own rules only start after it, so a game has nothing to do for it.
 
 ## Games
 

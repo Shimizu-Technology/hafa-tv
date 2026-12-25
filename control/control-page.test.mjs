@@ -11697,7 +11697,7 @@ test('an error goes away when the room appears or changes, or the service is bac
   }
 })
 
-test('the lobby says "Scan the code" once', async () => {
+test('the lobby says how phones come in once', async () => {
   const f = await openGames()
   await f.tap(f.get('games-start'))
   f.finish('opened', { on: 'game' })
@@ -11706,7 +11706,7 @@ test('the lobby says "Scan the code" once', async () => {
   assert.equal(f.said(), 'Games are on the TV now.')
   assert.match(f.text(), /No players yet\./)
   assert.match(f.text(), /Somebody needs to join first\./)
-  assert.equal(f.text().match(/scan the code/gi).length, 1)
+  assert.equal(f.text().match(/camera at the TV/g).length, 1)
 })
 
 // A control server that remembers numbered changes, in front of a TV service that remembers its tickets.
@@ -11876,7 +11876,7 @@ test('"Games are on the TV now" goes away when the room ends somewhere else', as
   f.games.closeRoom()
   await f.screen.pass(1_000)
   assert.equal(f.said(), '')
-  assert.doesNotMatch(f.text(), /Scan the code|Play on this phone/)
+  assert.doesNotMatch(f.text(), /camera at the TV|Play on this phone/)
 })
 
 test('a room that ended and began again between reading and tapping is left alone', async () => {
@@ -11926,7 +11926,7 @@ test('right after a game ends the page looks at the TV before it says anything a
   await f.tap(f.inDialog('games-end-game-confirm'))
   assert.equal(f.calls('/api/games/tv').length, looks + 1)
   assert.equal(f.get('games-start').textContent, 'Play')
-  assert.doesNotMatch(f.text(), /isn’t answering|Scan the code|Play on this phone/)
+  assert.doesNotMatch(f.text(), /isn’t answering|camera at the TV|Play on this phone/)
 
   gate.resolve({ available: true, stateAge: 0, state: structuredClone(f.tv) })
   gate = null
@@ -12090,7 +12090,7 @@ test('a game that is on keeps its rows, buttons and focus while scores and turns
 test('results keep the order they come in, and Play again only for the same game', async () => {
   const f = await openGames({ role: 'member' })
   const room = await inRoom(f, 0)
-  assert.match(f.text(), /Scan the code on the TV to join\./)
+  assert.match(f.text(), /Point your phone’s camera at the TV to join\./)
   assert.equal(f.get('games-start').textContent, 'Play')
   assert.match(f.text(), /Somebody needs to join first\./)
   room.players = [player(2, { score: 250, place: 1 }), player(1, { score: 100, place: 2 }), player(3, { score: 1, connected: false })]
