@@ -21,6 +21,7 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
   await phone.until(says('Pick your animal'))
   await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await phone.until(says('Play Picture Match-Up'))
   const room = () => server.getRoom().getState()
   const crown = room().players[0]

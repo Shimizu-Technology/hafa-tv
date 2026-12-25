@@ -1177,7 +1177,7 @@ export function gamesScreen({
     const passing = (text, waiting) => ({ text, waiting })
     const lasting = text => ({ text, lasts: true })
     const tv = view.tv.loaded ? currentTv() : null
-    if (!tv) return passing('The TV service isn’t answering. Try again in a minute.', view.tv.failed ? 'Waiting for the TV…' : undefined)
+    if (!tv) return passing('The TV controls aren’t working right now. Try again in a minute.', view.tv.failed ? 'Waiting for the TV…' : undefined)
     const { reading, actions, game } = tv.state
     if (!actions.includes('game')) return lasting(startRefusedText('notListed', 'game'))
     if (game === 'down') return passing(tvRefusedText('gamesDown'), 'Getting the games ready…')

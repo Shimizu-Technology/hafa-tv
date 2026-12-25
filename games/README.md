@@ -67,8 +67,12 @@ Three screens can choose a game, change its settings and start it. They follow t
 | Change a setting | `set-option`: `game`, `key`, `value` | `Set <game> <key> <value>` | `/set` |
 | Start | `start-game`: `game` | `Start <game>` | `/start` |
 | Go on from the how-to | `continue` | `Continue <game>` | |
+| Stop the game, back to choosing | `stop-game`: `game`, without `stage` | | |
+| Close the games, back to the photos | `end-games`, without `stage` | End game | `/end` |
 
-One phone chooses: the first one in, or a family phone that may run games as soon as it comes in. When it's away too long somebody else does, and it gets the choice back when it returns.
+One phone chooses: the first one in, or a family phone that may run games as soon as it comes in. When it's away too long somebody else does, and it gets the choice back when it returns. With `let-choose` (`targetPlayerId`) it hands the choice on for good.
+
+The play page remembers who a phone was (`localStorage`, `hafa-me`: animal, name, Little player), so with the letters or the TV's code it's one tap to be back in. Everybody can set `set-little` for themselves, and whoever chooses for everybody.
 
 Start names the game that was on the screen when somebody pressed it. From the TV and the control page it's refused if another one has been chosen since. From the phone it starts the game it names, which everybody then sees as the chosen one.
 

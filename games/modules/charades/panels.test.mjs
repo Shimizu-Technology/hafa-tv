@@ -70,6 +70,7 @@ async function joinPhone(server, page, avatarIndex) {
   const before = server.getRoom().getState().players.length
   await page.until(`document.querySelectorAll('.avatar-tile').length > ${avatarIndex}`, 'avatar tiles')
   await page.run(`document.querySelectorAll('.avatar-tile')[${avatarIndex}].click()`)
+  await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await until(() => {
     const players = server.getRoom().getState().players
     return players.length > before && players[before].connected

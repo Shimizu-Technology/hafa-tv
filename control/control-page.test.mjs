@@ -14800,6 +14800,19 @@ test('the question before deleting says when a photo leaves the games too', asyn
   assert.deepEqual(f.changes(), [])
 })
 
+test('/photos#games opens the photos for games, once, and only for somebody who may choose them', async () => {
+  for (const may of [true, false]) {
+    const f = framePage('/photos#games', {
+      role: may ? owner : { id: 'kid', name: 'Kid', role: 'member', rights: [], state: 'active' },
+      photos: [{ ...photo(1), plays: true, ...(may ? { game: null } : {}) }]
+    })
+    await settle()
+    assert.equal(Boolean(f.p.dialog.open), may)
+    if (may) assert.match(f.p.dialog.textContent, /Photos for games/)
+    assert.equal(f.p.location.hash, '')
+  }
+})
+
 test('Photos for games shows a turned photo the way it’s turned', async () => {
   const f = photoTools(several(2, index => ({ plays: true, turned: index ? 3 : undefined, game: index ? gameMark('Captain Test') : null, takenYear: null })))
   await f.settle()
