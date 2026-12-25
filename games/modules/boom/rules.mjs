@@ -36,6 +36,7 @@ export const start = ({ seats, options, now }) => {
       totals: {},
       before: {},
       wins: {},
+      botWins: 0,
       hits: {},
       castles: {},
       comebacks: {},
@@ -49,18 +50,24 @@ export const start = ({ seats, options, now }) => {
 
 // Who plays the next round and in which colour. Computer players fill in when alone or when Always is set.
 function withPlayers(state, seats) {
-  const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
-  for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
   const active = whoPlays(seats)
   const little = littleOnes(seats)
-  const crabs = seats.map(({ id }) => ({
-    id,
-    slot: slots[id],
-    little: little.includes(id),
-    off: !active.includes(id),
-    name: null,
-  }))
-  const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
+  const used = new Set()
+  const crabs = seats.map((seat, i) => {
+    const slot = typeof seat.colorSlot === 'number'
+      ? seat.colorSlot
+      : (state.slots[seat.id] ?? SLOTS.find(s => !used.has(s)) ?? (i % SLOTS.length))
+    used.add(slot)
+    return {
+      id: seat.id,
+      slot,
+      little: little.includes(seat.id),
+      off: !active.includes(seat.id),
+      name: null,
+    }
+  })
+  const slots = Object.fromEntries(crabs.map(({ id, slot }) => [id, slot]))
+  const free = SLOTS.filter(slot => !used.has(slot))
   const bots = computerPlayers({ people: active.length, rivals: state.rivals, free: free.length, alone: 3, room: 4 })
   for (let i = 0; i < bots; i++) {
     crabs.push({ id: null, slot: free[i], little: false, off: false, name: RIVAL_NAMES[i] })
@@ -158,6 +165,8 @@ function count(state, seats, outcome, now) {
     castles: roundCastles,
   }
 
+  const botWon = winnerIndices.length > 0 && winnerIndices.every(i => state.crabs[i].id === null)
+
   return {
     state: {
       ...state,
@@ -167,6 +176,7 @@ function count(state, seats, outcome, now) {
       before: state.totals,
       totals: addMap(state.totals, points),
       wins: addMap(state.wins, wins),
+      botWins: (state.botWins ?? 0) + (botWon ? 1 : 0),
       hits: addMap(state.hits, roundHits),
       castles: addMap(state.castles, roundCastles),
       comebacks: addMap(state.comebacks, roundComebacks),
@@ -185,8 +195,12 @@ function next(state, seats, now) {
 const mostOf = (seats, totals) => Math.max(0, ...seats.map(({ id }) => totals[id] ?? 0))
 
 function momentOf(state, seats, early = false) {
-  const { totals, before, wins, hits, comebacks, result } = state
+  const { totals, before, wins, hits, comebacks, result, botWins = 0, round = 0 } = state
   const played = !early && result !== null
+  const totalHumanWins = Object.values(wins).reduce((a, b) => a + b, 0)
+  if (!state.against?.alone && botWins > 0 && totalHumanWins === 0 && round > 0) {
+    return { text: botWins >= round && round > 1 ? 'The computer won every round!' : 'The computer won!' }
+  }
   const most = mostOf(seats, totals)
   if (seats.length === 0 || most === 0) return null
   const winners = seats.map(({ id }) => id).filter(id => (totals[id] ?? 0) === most)
@@ -237,6 +251,7 @@ export function phone(state, { player, now }) {
   const idx = state.crabs.findIndex(({ id }) => id === player.id)
   if (idx === -1) return null
   const me = state.crabs[idx]
+  if (state.step === 'play' && me.off) return null
   const { result } = state
   return {
     step: state.step,
@@ -274,9 +289,9 @@ export const TILE_TIDE = 3
 export const STEPS = 30
 export const WAIT_STEPS = 3 * STEPS
 export const PLAY_STEPS = 75 * STEPS
-export const TIDE_START_LEFT = 25 * STEPS // Last 25 s: ring by ring, announced 2 s before
-export const TIDE_WARN_STEPS = 2 * STEPS
-export const TIDE_RING_INTERVAL = 6 * STEPS // Rings 0, 1, 2, 3 at 23s, 17s, 11s, 5s left
+export const TIDE_START_LEFT = 25 * STEPS // Last 25 s: ring by ring, announced 4 s before
+export const TIDE_WARN_STEPS = 4 * STEPS
+export const TIDE_RING_INTERVAL = 6 * STEPS // Rings 0, 1, 2, 3 at 21s, 15s, 9s, 3s left
 const END_STEPS = 60
 const REMEMBER_STEPS = 31
 
@@ -427,6 +442,7 @@ export function ringOf(c, r) {
 export function world(state, { random }) {
   if (state.step !== 'play') return null
   const active = state.crabs.filter(c => !c.off)
+  const duel = active.length === 2
   const tiles = makeBoard(active.length, random)
   const spawns = spawnPositions(active.length, random)
   let spawnIdx = 0
@@ -446,7 +462,7 @@ export function world(state, { random }) {
     const fx = c < COLS / 2 ? 1 : -1
     return {
       idx, id, slot, little, off: false, gone: false, ghost: false, revived: false, small: false,
-      helmet: Boolean(little), invuln: 0, x: c + 0.5, y: r + 0.5, rimPos: nearestRimPos(c + 0.5, r + 0.5),
+      helmet: Boolean(little || duel), invuln: 0, x: c + 0.5, y: r + 0.5, rimPos: nearestRimPos(c + 0.5, r + 0.5),
       faceX: fx, faceY: 0, moving: false, wish: 0, ghostRest: 0,
       maxBombs: 1, range: 2, feet: 0, passBombs: [], trail: [[c + 0.5, r + 0.5]], lastThumb: null, thumbs: [],
       outAt: null, hits: 0, castles: 0, comebacks: 0, ai: {},
@@ -598,22 +614,36 @@ export function moveCrab(w, crab, thumb, speed) {
       return true
     }
 
-    // Ahead cell is blocked!
-    // 1) Decide if we should round a corner laterally.
+    // Ahead cell is blocked! Find the nearest open perpendicular junction along the corridor.
+    // The nearest open junction wins unless the thumb leans sideways by >= 35 degrees (~0.574).
+    const LEAN_35 = 0.574
+    const baseLat = axisX ? cy : cx
+    const findJunction = s => {
+      for (let k = 1; k <= 2; k++) {
+        if (solid(0, s * k)) return null
+        if (!solid(dir, s * k)) {
+          return { dir: s, dist: Math.abs((baseLat + s * k + 0.5) - latPos) }
+        }
+      }
+      return null
+    }
+    const jNeg = findJunction(-1)
+    const jPos = findJunction(1)
     let slideDir = 0
     const canSlide = s => !solid(0, s)
-    const canTurn = s => !solid(0, s) && !solid(dir, s)
 
-    if (Math.abs(latThumb) > 0.16) {
+    if (Math.abs(latThumb) >= LEAN_35) {
       const want = latThumb > 0 ? 1 : -1
-      if (canSlide(want)) slideDir = want
-    }
-    if (slideDir === 0 && Math.abs(offLat) > 0.04) {
-      const side = offLat > 0 ? 1 : -1
-      if (canTurn(side)) slideDir = side
-    }
-    if (slideDir === 0 && canTurn(-1) !== canTurn(1)) {
-      slideDir = canTurn(-1) ? -1 : 1
+      const jWant = want < 0 ? jNeg : jPos
+      if (jWant) slideDir = want
+      else if (canSlide(want)) slideDir = want
+      else if (jNeg || jPos) slideDir = (jNeg ?? jPos).dir
+    } else if (jNeg && jPos) {
+      if (Math.abs(jNeg.dist - jPos.dist) > 0.02) slideDir = jNeg.dist < jPos.dist ? -1 : 1
+      else if (Math.abs(latThumb) > 0.05) slideDir = latThumb > 0 ? 1 : -1
+      else slideDir = offLat >= 0 ? 1 : -1
+    } else if (jNeg || jPos) {
+      slideDir = (jNeg ?? jPos).dir
     }
 
     let moved = false
@@ -776,6 +806,7 @@ function explodeBomb(w, bomb, random) {
   const caught = []
   w.crabs.forEach((crab, i) => {
     if (crab.ghost || crab.gone || crab.invuln > 0) return
+    if (crab.little && bomb.owner === i) return
     const cc = Math.max(0, Math.min(COLS - 1, Math.floor(crab.x)))
     const cr = Math.max(0, Math.min(ROWS - 1, Math.floor(crab.y)))
     const old = crab.trail.length > 0 ? crab.trail[0] : [crab.x, crab.y]
@@ -895,9 +926,17 @@ function nudgeInward(w, crab) {
 
 function hitCrab(w, crab, i, by, fromTide = false) {
   if (crab.ghost || crab.gone || crab.invuln > 0) return
+  if (crab.little && !fromTide && by === i) return
   if (crab.helmet) {
     crab.helmet = false
     crab.invuln = INVULN_STEPS
+    if (!crab.little) {
+      crab.maxBombs = 1 + Math.floor((crab.maxBombs - 1) / 2)
+      crab.range = 2 + Math.floor((crab.range - 2) / 2)
+      crab.feet = Math.floor(crab.feet / 2)
+      const credit = by !== -1 && by !== i ? by : -1
+      if (credit !== -1) w.crabs[credit].hits += 1
+    }
     if (fromTide) nudgeInward(w, crab)
     w.events.push([w.step, EVENTS.helmet, i, by === i ? -1 : by])
     return
@@ -913,6 +952,17 @@ function updateTide(w) {
   const wantWarn = elapsed < 4 * TIDE_RING_INTERVAL && inRing < TIDE_WARN_STEPS ? ring : -1
   if (wantWarn !== -1 && w.tideWarnRing !== wantWarn) {
     w.tideWarnRing = wantWarn
+    // Wash away sandcastles on the warned ring right away so incoming tide never traps a crab behind castles.
+    for (let row = 0; row < ROWS; row++) {
+      for (let col = 0; col < COLS; col++) {
+        if (ringOf(col, row) !== wantWarn) continue
+        const idx = cellOf(col, row)
+        if (w.tiles[idx] === TILE_CASTLE) {
+          w.tiles[idx] = TILE_OPEN
+          w.broken.push([w.step, idx])
+        }
+      }
+    }
     w.events.push([w.step, EVENTS.tide, wantWarn, -1])
   } else if (wantWarn === -1) {
     w.tideWarnRing = -1
@@ -1079,11 +1129,11 @@ function bfsEscape(view, startC, startR, danger, extraBlockedCell = -1, extraDan
   return { safe: bestSafe !== -1, nextCell: stepCell, dist: dist[target], target }
 }
 
-function steerToCell(x, y, targetCell, jitter, random) {
+function steerToCell(x, y, targetCell, jitter, random, mag = 0.9) {
   const tx = colOf(targetCell) + 0.5 - x
   const ty = rowOf(targetCell) + 0.5 - y
   const angle = Math.atan2(ty, tx) + (random() - 0.5) * jitter * 2
-  return { x: Math.cos(angle) * 0.9, y: Math.sin(angle) * 0.9, held: true, pressed: false }
+  return { x: Math.cos(angle) * mag, y: Math.sin(angle) * mag, held: true, pressed: false }
 }
 
 // Pure decision function for computer players: sees ONLY `view` (250 ms late), never `world`.
@@ -1092,16 +1142,18 @@ export function think(view, myIndex, strength, mem, random) {
   if (!me || me.gone || me.off) return { x: 0, y: 0, held: false, pressed: false }
   if (view.step <= WAIT_STEPS) return { x: 0, y: 0, held: false, pressed: false }
 
-  const jitter = byStrength(strength, 0.32, 0.04)
+  const jitter = byStrength(strength, 0.36, 0.04)
+  const firstTenSec = view.step < WAIT_STEPS + 10 * STEPS
+  const moveMag = firstTenSec ? 0.85 : byStrength(strength, 0.44, 0.74)
 
   // Ghost computer player: glide along the rim to line up with an opponent or castle and throw!
   if (me.ghost) {
-    const cadence = Math.round(byStrength(strength, 32, 8))
+    const cadence = Math.round(byStrength(strength, 38, 8))
     if (mem.ghostTarget === undefined || view.step % cadence === 0) {
       const live = view.crabs.filter((c, i) => i !== myIndex && !c.ghost && !c.gone && !c.off)
       if (live.length > 0) {
         const pick = live[Math.floor(random() * live.length)]
-        const aim = nearestRimPos(pick.x, pick.y) + (random() - 0.5) * byStrength(strength, 4.4, 0.35)
+        const aim = nearestRimPos(pick.x, pick.y) + (random() - 0.5) * byStrength(strength, 5.5, 0.4)
         mem.ghostTarget = ((aim % RIM_PERIM) + RIM_PERIM) % RIM_PERIM
       } else {
         mem.ghostTarget = (me.rimPos + 4) % RIM_PERIM
@@ -1110,7 +1162,7 @@ export function think(view, myIndex, strength, mem, random) {
     let diff = ((mem.ghostTarget - me.rimPos + RIM_PERIM * 1.5) % RIM_PERIM) - RIM_PERIM * 0.5
     const g = rimToGrid(me.rimPos)
     const dir = Math.abs(diff) < 0.45 ? 0 : diff > 0 ? 1 : -1
-    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(strength, 0.08, 0.85)
+    const fire = Math.abs(diff) < 0.85 && me.ghostRest === 0 && random() < byStrength(strength * strength, 0.008, 0.25)
     return {
       x: dir * g.tx * 0.85,
       y: dir * g.ty * 0.85,
@@ -1149,10 +1201,11 @@ export function think(view, myIndex, strength, mem, random) {
   }
 
   // Priority 1: Always flee splashes, our own bomb's blast, and imminent bombs we could have seen 250 ms ago!
-  // Lower-strength bots react later to OTHER crabs' bombs, giving casual and slow players a fair chance to box them in.
-  const firstTenSec = view.step < WAIT_STEPS + 10 * STEPS
+  // Lower-strength bots react later to rival bombs after the opening 10 s, giving players a fair chance to box them in.
   const sharp = strength * strength
-  const reactFuse = (ownDanger[myCell] || firstTenSec) ? FUSE_STEPS : Math.round(byStrength(sharp, 18, 75))
+  const ownReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(strength, 48, FUSE_STEPS))
+  const rivalReact = firstTenSec ? FUSE_STEPS : Math.round(byStrength(sharp, 12, 70))
+  const reactFuse = ownDanger[myCell] ? ownReact : rivalReact
   if (danger[myCell] > 0 && danger[myCell] <= reactFuse) {
     mem.goal = null
     mem.pauseUntil = 0
@@ -1176,7 +1229,7 @@ export function think(view, myIndex, strength, mem, random) {
         mem.escFor = null
         mem.escTicks = 0
       }
-      return steerToCell(me.x, me.y, esc.nextCell, firstTenSec ? 0 : jitter * 0.45, random)
+      return steerToCell(me.x, me.y, esc.nextCell, firstTenSec ? 0 : jitter * 0.45, random, moveMag)
     }
     return { x: 0, y: 0, held: false, pressed: false }
   }
@@ -1185,8 +1238,8 @@ export function think(view, myIndex, strength, mem, random) {
 
   // Lower-strength bots pause briefly when safe, like a casual player taking in the whole TV.
   if (mem.pauseUntil && view.step < mem.pauseUntil) return { x: 0, y: 0, held: false, pressed: false }
-  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.22, 0.005)) {
-    mem.pauseUntil = view.step + Math.round(byStrength(strength, 38, 4))
+  if (danger[myCell] === 0 && !mem.wantDrop && random() < byStrength(strength, 0.24, 0.006)) {
+    mem.pauseUntil = view.step + Math.round(byStrength(strength, 44, 4))
     return { x: 0, y: 0, held: false, pressed: false }
   }
 
@@ -1214,10 +1267,10 @@ export function think(view, myIndex, strength, mem, random) {
       const esc = bfsEscape(view, cx, cy, danger, myCell, hypo)
       // First 10 s: never misjudge! After 10 s: weaker bots sometimes misjudge tight drops.
       const cleanOut = esc.safe && esc.dist <= (firstTenSec ? 3 : 4)
-      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(strength, 0.26, 0.008)
+      const misjudge = !firstTenSec && esc.nextCell !== -1 && random() < byStrength(strength, 0.20, 0.005)
       if (cleanOut || misjudge) {
         if (!mem.wantDrop) {
-          const dropChance = hitsRival ? byStrength(sharp, 0.08, 0.88) : byStrength(strength, 0.14, 0.55)
+          const dropChance = hitsRival ? byStrength(sharp, 0.03, 0.65) : byStrength(strength, 0.05, 0.35)
           if (random() < dropChance) mem.wantDrop = { cell: myCell, at: view.step }
         }
         if (mem.wantDrop) {
@@ -1228,7 +1281,7 @@ export function think(view, myIndex, strength, mem, random) {
           mem.wantDrop = null
           mem.goal = null
           mem.ownDrop = { c: cx, r: cy, range: me.range, at: view.step }
-          const move = esc.nextCell !== -1 ? steerToCell(me.x, me.y, esc.nextCell, jitter * 0.25, random) : { x: 0, y: 0, held: false }
+          const move = esc.nextCell !== -1 ? steerToCell(me.x, me.y, esc.nextCell, jitter * 0.25, random, moveMag) : { x: 0, y: 0, held: false }
           return { ...move, pressed: true }
         }
       } else {
@@ -1247,9 +1300,10 @@ export function think(view, myIndex, strength, mem, random) {
   }
 
   // Priority 2: Move toward powerups, opponents, or sandcastles without stepping into danger (or overshooting into danger!).
-  const thinkEvery = Math.round(byStrength(strength, 20, 6))
+  const avoidFuse = firstTenSec ? FUSE_STEPS : Math.round(byStrength(sharp, 18, FUSE_STEPS))
+  const thinkEvery = Math.round(byStrength(strength, 22, 6))
   const bombCells = new Set(view.bombs.map(b => cellOf(b.c, b.r)))
-  if (!mem.goal || view.step >= mem.rethinkAt || myCell === mem.goal || danger[mem.goal] > 0) {
+  if (!mem.goal || view.step >= mem.rethinkAt || myCell === mem.goal || (danger[mem.goal] > 0 && danger[mem.goal] <= avoidFuse)) {
     mem.rethinkAt = view.step + thinkEvery
     const visited = new Uint8Array(CELLS)
     const parent = new Int16Array(CELLS).fill(-1)
@@ -1297,9 +1351,9 @@ export function think(view, myIndex, strength, mem, random) {
         if (!inBounds(nc, nr)) continue
         const next = cellOf(nc, nr)
         if (visited[next] || view.tiles[next] !== TILE_OPEN || bombCells.has(next)) continue
-        if (danger[next] > 0) continue // Stay out of danger!
+        if (danger[next] > 0 && (ownDanger[next] || danger[next] <= avoidFuse)) continue // Stay out of visible imminent danger!
         // Avoid 250 ms overshoot straight into an adjacent danger cell beyond `next`.
-        if (d === 0 && inBounds(nc + dx, nr + dy) && view.tiles[cellOf(nc + dx, nr + dy)] === TILE_OPEN && danger[cellOf(nc + dx, nr + dy)] > 0) continue
+        if (d === 0 && inBounds(nc + dx, nr + dy) && view.tiles[cellOf(nc + dx, nr + dy)] === TILE_OPEN && danger[cellOf(nc + dx, nr + dy)] > 0 && (ownDanger[cellOf(nc + dx, nr + dy)] || danger[cellOf(nc + dx, nr + dy)] <= avoidFuse)) continue
         visited[next] = 1
         parent[next] = cur
         dist[next] = d + 1
@@ -1318,15 +1372,15 @@ export function think(view, myIndex, strength, mem, random) {
     }
   }
 
-  if (mem.next !== undefined && mem.next !== -1 && danger[mem.next] === 0 && !bombCells.has(mem.next)) {
+  if (mem.next !== undefined && mem.next !== -1 && (danger[mem.next] === 0 || (!ownDanger[mem.next] && danger[mem.next] > avoidFuse)) && !bombCells.has(mem.next)) {
     const ndx = colOf(mem.next) - cx
     const ndy = rowOf(mem.next) - cy
     const beyondC = colOf(mem.next) + ndx
     const beyondR = rowOf(mem.next) + ndy
-    if (inBounds(beyondC, beyondR) && view.tiles[cellOf(beyondC, beyondR)] === TILE_OPEN && danger[cellOf(beyondC, beyondR)] > 0) {
+    if (inBounds(beyondC, beyondR) && view.tiles[cellOf(beyondC, beyondR)] === TILE_OPEN && danger[cellOf(beyondC, beyondR)] > 0 && (ownDanger[cellOf(beyondC, beyondR)] || danger[cellOf(beyondC, beyondR)] <= avoidFuse)) {
       return { x: 0, y: 0, held: false, pressed: false }
     }
-    return steerToCell(me.x, me.y, mem.next, jitter, random)
+    return steerToCell(me.x, me.y, mem.next, jitter, random, moveMag)
   }
   return { x: 0, y: 0, held: false, pressed: false }
 }

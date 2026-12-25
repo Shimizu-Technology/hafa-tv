@@ -201,7 +201,7 @@
   var FONT = 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
   var DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]]
 
-  var ctx, still, view, g, ground, art, faces, avatars, sprites, made, late, names
+  var ctx, still, view, g, ground, clockCanvas, clockKey, art, props, faces, avatars, sprites, made, late, names
   var stage, cover, coverKey, shoutEl, demo, standing
   var tiles, tideRing, tideWarnRing, clock, playedAt, activeSplashes, effects, hops, ghostedAt, threwHint, winners, ghostNow, groundKey
   var throwHintCanvas, botTagCanvas
@@ -216,6 +216,9 @@
     cover.hidden = true
     stage.appendChild(cover)
     ground = newCanvas(960, 540).getContext('2d')
+    clockCanvas = newCanvas(108, 62)
+    clockKey = null
+    props = {}
     avatars = {}
     faces = {}
     sprites = []
@@ -229,7 +232,7 @@
     view = null
     threwHint = {}
     throwHintCanvas = wordsOf('Tap Throw!', 20, 180, 34, '#ffffff')
-    botTagCanvas = wordsOf('Computer', 15, 110, 24, '#9ff3dc')
+    botTagCanvas = wordsOf('Computer', 16, 120, 26, '#9ff3dc')
     art = {}
     var files = ['idle', 'idle-lines', 'dizzy', 'dizzy-lines', 'castle', 'rock', 'coconut', 'splash']
     for (var i = 0; i < files.length; i++) art[files[i]] = load('art/' + files[i] + '.svg')
@@ -270,6 +273,7 @@
     winners = []
     ghostNow = []
     groundKey = null
+    clockKey = null
   }
 
   function playerOf(i) {
@@ -291,7 +295,23 @@
     return view.crabs[i] && view.crabs[i].id === null
   }
 
+  function stampCanvas(img, size) {
+    var canvas = newCanvas(size, size)
+    canvas.getContext('2d').drawImage(img, 0, 0, size, size)
+    return canvas
+  }
+
+  function makePropCanvases() {
+    if (ready(art.rock) && !props.rock) props.rock = stampCanvas(art.rock, CELL_PX - 2)
+    if (ready(art.castle) && !props.castle) props.castle = stampCanvas(art.castle, CELL_PX - 2)
+    if (ready(art.coconut) && !props.coconut) {
+      props.coconut = stampCanvas(art.coconut, 38)
+      props.miniCoconut = stampCanvas(art.coconut, 22)
+    }
+  }
+
   function makeSprites() {
+    makePropCanvases()
     var before = made
     var here = 0
     var settled = true
@@ -390,7 +410,7 @@
   // --- Static Ground Canvas ---
 
   function drawGround() {
-    var key = [tiles.join(''), tideRing, clock && clock[0] === 1 ? clock[1] : '', ghostNow.join(), made]
+    var key = [tiles.join(''), tideRing, ghostNow.join(), made, props.rock ? 1 : 0, props.castle ? 1 : 0]
     for (var i = 0; i < view.players.length; i++) key.push(view.players[i].score)
     key = key.join('|')
     if (key === groundKey) return
@@ -414,8 +434,8 @@
     c.fillStyle = '#c88d52'
     round(c, BOARD_X - 8, BOARD_Y - 8, COLS * CELL_PX + 16, ROWS * CELL_PX + 16, 14)
 
-    var rockImg = ready(art.rock)
-    var castleImg = ready(art.castle)
+    var rockImg = props.rock
+    var castleImg = props.castle
     for (var r = 0; r < ROWS; r++) {
       for (var col = 0; col < COLS; col++) {
         var tx = BOARD_X + col * CELL_PX
@@ -434,13 +454,13 @@
           c.fillStyle = (col + r) % 2 === 0 ? '#f8dfb4' : '#f1cf98'
           c.fillRect(tx, ty, CELL_PX, CELL_PX)
           if (tile === TILE_ROCK) {
-            if (rockImg) c.drawImage(rockImg, tx + 1, ty + 1, CELL_PX - 2, CELL_PX - 2)
+            if (rockImg) c.drawImage(rockImg, tx + 1, ty + 1)
             else {
               c.fillStyle = '#6c7d8e'
               round(c, tx + 4, ty + 4, CELL_PX - 8, CELL_PX - 8, 8)
             }
           } else if (tile === TILE_CASTLE) {
-            if (castleImg) c.drawImage(castleImg, tx + 1, ty + 1, CELL_PX - 2, CELL_PX - 2)
+            if (castleImg) c.drawImage(castleImg, tx + 1, ty + 1)
             else {
               c.fillStyle = '#e5a965'
               round(c, tx + 5, ty + 5, CELL_PX - 10, CELL_PX - 10, 6)
@@ -451,17 +471,24 @@
     }
 
     drawCards(c)
+  }
 
-    // Countdown timer at bottom-right.
-    if (clock && clock[0] === 1) {
+  function drawClock() {
+    if (!clock || clock[0] !== 1) return
+    var key = String(clock[1])
+    if (key !== clockKey) {
+      clockKey = key
+      var c = clockCanvas.getContext('2d')
+      c.clearRect(0, 0, 108, 62)
       c.fillStyle = 'rgba(8,19,28,0.78)'
-      round(c, 846, 466, 108, 62, 16)
+      round(c, 0, 0, 108, 62, 16)
       c.font = '900 40' + FONT
       c.textAlign = 'center'
       c.textBaseline = 'middle'
       c.fillStyle = clock[1] <= 25 ? '#ffd13b' : '#ffffff'
-      c.fillText(String(clock[1]), 900, 498)
+      c.fillText(key, 54, 32)
     }
+    g.drawImage(clockCanvas, 846, 466)
   }
 
   function drawCards(c) {
@@ -493,16 +520,16 @@
       c.textAlign = 'center'
       c.textBaseline = 'middle'
       c.fillStyle = '#ffffff'
-      c.font = '800 15' + FONT
-      c.fillText(nameOf(i), x + 54, y + 73, 94)
+      c.font = '800 16' + FONT
+      c.fillText(nameOf(i), x + 54, y + 71, 94)
       if (ghost) {
         c.fillStyle = '#c2e8ff'
-        c.font = '800 12' + FONT
-        c.fillText('Ghost', x + 54, y + 91)
+        c.font = '800 16' + FONT
+        c.fillText('Ghost', x + 54, y + 91, 94)
       } else if (isBot(i)) {
         c.fillStyle = '#9ff3dc'
-        c.font = '800 12' + FONT
-        c.fillText('Computer', x + 54, y + 91)
+        c.font = '800 16' + FONT
+        c.fillText('Computer', x + 54, y + 91, 94)
       }
       c.globalAlpha = 1
     }
@@ -695,9 +722,9 @@
           c.fillRect(gx + col * cell, gy + r * cell, cell, cell)
         }
       }
-      var rockImg = ready(art.rock)
-      var castleImg = ready(art.castle)
-      var cocoImg = ready(art.coconut)
+      var rockImg = props.rock || ready(art.rock)
+      var castleImg = props.castle || ready(art.castle)
+      var cocoImg = props.coconut || ready(art.coconut)
       if (rockImg) {
         c.drawImage(rockImg, gx + cell + 4, gy + cell + 4, cell - 8, cell - 8)
         c.drawImage(rockImg, gx + cell * 3 + 4, gy + cell + 4, cell - 8, cell - 8)
@@ -854,6 +881,7 @@
     tellTime(from[0])
     drawGround()
     g.drawImage(ground.canvas, 0, 0)
+    drawClock()
 
     drawTideWarning(now)
     drawDangerZones(to[2], now)
@@ -876,7 +904,7 @@
       var above = ty > 400
       var ny = above ? ty - 58 : ty + 16
       g.drawImage(names[idx], tx - 85, ny)
-      if (isBot(idx)) g.drawImage(botTagCanvas, tx - 55, above ? ny - 20 : ny + 22)
+      if (isBot(idx)) g.drawImage(botTagCanvas, tx - 60, above ? ny - 22 : ny + 24)
     }
     drawEffects(now)
     drawGhostHints(to[1], now)
@@ -907,12 +935,12 @@
     g.restore()
   }
 
-  // Danger preview on every cell a wobbling coconut will splash: faint at first, crisp pattern + colour in last second.
+  // Danger preview on every cell a wobbling coconut will splash: clear warning at first, bold pulse in last second.
+  // Chained coconuts inherit the earliest trigger fuse in their chain so they never pop without warning!
   function drawDangerZones(bombs, now) {
     if (!bombs || bombs.length === 0) return
-    var urgent = []
-    var faint = []
-    var i, d, k
+    var items = []
+    var i, j, d, k
     for (i = 0; i < bombs.length; i += 4) {
       var flags = bombs[i + 3]
       if (flags & 16) continue // Still arcing through the air.
@@ -921,8 +949,7 @@
       var range = bombs[i + 2]
       var bc = cell % COLS
       var br = Math.floor(cell / COLS)
-      var list = fuse <= 30 ? urgent : faint
-      list.push(cell)
+      var cells = [cell]
       for (d = 0; d < 4; d++) {
         for (k = 1; k <= range; k++) {
           var nc = bc + DIRS[d][0] * k
@@ -930,10 +957,30 @@
           if (nc < 0 || nc >= COLS || nr < 0 || nr >= ROWS) break
           var t = tiles[nr * COLS + nc]
           if (t === TILE_ROCK || t === TILE_TIDE) break
-          list.push(nr * COLS + nc)
+          cells.push(nr * COLS + nc)
           if (t === TILE_CASTLE) break
         }
       }
+      items.push({ cell: cell, fuse: fuse, cells: cells })
+    }
+    var changed = true
+    while (changed) {
+      changed = false
+      for (i = 0; i < items.length; i++) {
+        for (j = 0; j < items.length; j++) {
+          if (i === j) continue
+          if (items[i].cells.indexOf(items[j].cell) !== -1 && items[i].fuse + 2 < items[j].fuse) {
+            items[j].fuse = items[i].fuse + 2
+            changed = true
+          }
+        }
+      }
+    }
+    var urgent = []
+    var faint = []
+    for (i = 0; i < items.length; i++) {
+      var dest = items[i].fuse <= 30 ? urgent : faint
+      for (k = 0; k < items[i].cells.length; k++) dest.push(items[i].cells[k])
     }
     if (faint.length > 0) paintDangerCells(faint, false, now)
     if (urgent.length > 0) paintDangerCells(urgent, true, now)
@@ -941,11 +988,11 @@
 
   function paintDangerCells(cells, hot, now) {
     var seen = {}
-    var alpha = hot ? (still ? 0.48 : 0.36 + Math.abs(Math.sin(now / 95)) * 0.24) : 0.18
+    var alpha = hot ? (still ? 0.56 : 0.44 + Math.abs(Math.sin(now / 95)) * 0.28) : 0.34
     g.save()
-    g.fillStyle = hot ? 'rgba(255,209,59,' + alpha.toFixed(2) + ')' : 'rgba(255,246,229,' + alpha.toFixed(2) + ')'
-    g.strokeStyle = hot ? 'rgba(26,35,50,0.68)' : 'rgba(26,35,50,0.2)'
-    g.lineWidth = hot ? 2.5 : 1.5
+    g.fillStyle = hot ? 'rgba(255,209,59,' + alpha.toFixed(2) + ')' : 'rgba(255,224,102,' + alpha.toFixed(2) + ')'
+    g.strokeStyle = hot ? 'rgba(26,35,50,0.82)' : 'rgba(26,35,50,0.44)'
+    g.lineWidth = hot ? 2.8 : 2
     g.beginPath()
     for (var i = 0; i < cells.length; i++) {
       var cell = cells[i]
@@ -954,15 +1001,17 @@
       var tx = BOARD_X + (cell % COLS) * CELL_PX
       var ty = BOARD_Y + Math.floor(cell / COLS) * CELL_PX
       g.fillRect(tx + 1, ty + 1, CELL_PX - 2, CELL_PX - 2)
-      // Diagonal hazard stripes so colour is never the only cue.
+      // Diagonal hazard stripes + crisp inset box so every threatened square reads clearly at 720p.
       g.moveTo(tx + 6, ty + CELL_PX - 6)
       g.lineTo(tx + CELL_PX - 6, ty + 6)
+      g.moveTo(tx + 6, ty + 20)
+      g.lineTo(tx + 20, ty + 6)
       if (hot) {
-        g.moveTo(tx + 6, ty + 18)
-        g.lineTo(tx + 18, ty + 6)
-        g.moveTo(tx + 24, ty + CELL_PX - 6)
-        g.lineTo(tx + CELL_PX - 6, ty + 24)
+        g.moveTo(tx + 22, ty + CELL_PX - 6)
+        g.lineTo(tx + CELL_PX - 6, ty + 22)
         g.rect(tx + 3, ty + 3, CELL_PX - 6, CELL_PX - 6)
+      } else {
+        g.rect(tx + 2, ty + 2, CELL_PX - 4, CELL_PX - 4)
       }
     }
     g.stroke()
@@ -1019,7 +1068,7 @@
 
   function drawBombs(bombs, now) {
     if (!bombs || bombs.length === 0) return
-    var cocoImg = ready(art.coconut)
+    var cocoImg = props.coconut
     for (var i = 0; i < bombs.length; i += 4) {
       var cell = bombs[i]
       var fuse = bombs[i + 1]
@@ -1042,7 +1091,7 @@
       g.rotate(tilt)
       g.scale(scale * swell, scale * (2 - swell))
       if (cocoImg) {
-        g.drawImage(cocoImg, -19, -21, 38, 38)
+        g.drawImage(cocoImg, -19, -21)
       } else {
         g.fillStyle = '#8f4e24'
         dot(g, 0, 0, 14)
@@ -1160,8 +1209,8 @@
       g.fill()
       g.stroke()
       g.restore()
-      if (readyThrow && ready(art.coconut)) {
-        g.drawImage(art.coconut, x - 11, y - 34 - bob, 22, 22)
+      if (readyThrow && props.miniCoconut) {
+        g.drawImage(props.miniCoconut, x - 11, y - 34 - bob)
       }
     }
 

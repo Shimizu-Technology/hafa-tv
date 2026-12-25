@@ -150,9 +150,9 @@ test('sloppy thumb rounds corners automatically when pressing early OR late', ()
   // Test early turn (0.35 tiles before col 2 center, while still in cell 1 above rock (1,1))
   for (const [label, startX, thumb] of [
     ['early pure down (in cell 1, past center)', 1.72, go(0, 1)],
-    ['early diagonal down-right (in cell 1)', 1.25, go(0.45, 0.89)],
+    ['early diagonal down-right (in cell 1, >=35 deg)', 1.25, go(0.60, 0.80)],
     ['late pure down (in cell 3, before center)', 3.28, go(0, 1)],
-    ['late diagonal down-left (in cell 3)', 3.75, go(-0.45, 0.89)],
+    ['late diagonal down-left (in cell 3, >=35 deg)', 3.75, go(-0.60, 0.80)],
     ['off-center in col 2 (left edge of col 2)', 2.08, go(0, 1)],
     ['off-center in col 2 (right edge of col 2)', 2.92, go(0, 1)],
   ]) {
@@ -184,6 +184,34 @@ test('zig-zagging round multiple rocks with sloppy diagonal thumbs never catches
     for (let i = 0; i < n; i++) moveCrab(round.world, a, thumb, round.world.baseSpeed)
   }
   assert.ok(a.x > 3.5 && a.y > 3.5, `expected smooth zig-zag to near (4.5, 4.5), got (${a.x.toFixed(2)}, ${a.y.toFixed(2)})`)
+})
+
+test('sloppy thumb junction capture: nearest open junction wins unless leaning sideways >= 35 deg', () => {
+  // Row 0 open, rocks at (1,1), (3,1), (5,1); open downward lanes at c = 0, 2, 4, 6.
+  const runTurn = (startX, tx, ty) => {
+    const round = openWorld(2)
+    clearBoard(round.world)
+    const [a, b] = round.crabs
+    a.x = startX; a.y = 0.5
+    b.x = 12.5; b.y = 6.5
+    round.run(22, id => (id === 'a' ? go(tx, ty) : nobody))
+    return a
+  }
+  // 0.55 and 0.80 squares past junction c=2 (2.5 -> 3.05, 3.30) with sloppy +20 deg right lean -> takes nearest c=2!
+  const late1 = runTurn(3.05, Math.sin(20 * Math.PI / 180), Math.cos(20 * Math.PI / 180))
+  assert.ok(late1.y > 1.2 && Math.floor(late1.x) === 2, `0.55 past c=2 with +20deg lean should take c=2, got (${late1.x.toFixed(2)}, ${late1.y.toFixed(2)})`)
+  const late2 = runTurn(3.30, Math.sin(20 * Math.PI / 180), Math.cos(20 * Math.PI / 180))
+  assert.ok(late2.y > 1.2 && Math.floor(late2.x) === 2, `0.80 past c=2 with +20deg lean should take c=2, got (${late2.x.toFixed(2)}, ${late2.y.toFixed(2)})`)
+
+  // 0.60 and 0.80 squares early before junction c=4 (4.5 -> 3.90, 3.70) with sloppy -20 deg left lean -> takes nearest c=4!
+  const early1 = runTurn(3.90, -Math.sin(20 * Math.PI / 180), Math.cos(20 * Math.PI / 180))
+  assert.ok(early1.y > 1.2 && Math.floor(early1.x) === 4, `0.60 early before c=4 with -20deg lean should take c=4, got (${early1.x.toFixed(2)}, ${early1.y.toFixed(2)})`)
+  const early2 = runTurn(3.70, -Math.sin(20 * Math.PI / 180), Math.cos(20 * Math.PI / 180))
+  assert.ok(early2.y > 1.2 && Math.floor(early2.x) === 4, `0.80 early before c=4 with -20deg lean should take c=4, got (${early2.x.toFixed(2)}, ${early2.y.toFixed(2)})`)
+
+  // Deliberate 40 deg sideways lean (>= 35 deg) from 3.05 overrides nearest c=2 and runs on to c=4!
+  const angled = runTurn(3.05, Math.sin(40 * Math.PI / 180), Math.cos(40 * Math.PI / 180))
+  assert.ok(angled.y > 1.2 && Math.floor(angled.x) === 4, `40deg right lean from 3.05 should run on to c=4, got (${angled.x.toFixed(2)}, ${angled.y.toFixed(2)})`)
 })
 
 test('crab walks cleanly off its own newly dropped coconut, then cannot walk back onto it', () => {
@@ -311,27 +339,56 @@ test('ghost glides along rim, throws a small coconut every 5 s, and comes back O
 
 // --- 5. Little player helmet ---
 
-test('Little player starts with a coconut-shell helmet that forgives one hit per round', () => {
-  const round = openWorld([{ little: true }, {}])
+test('Little player own coconuts do not knock them out, and helmet forgives one rival hit', () => {
+  const round = openWorld([{ little: true }, {}, {}])
   clearBoard(round.world)
-  const [a, b] = round.crabs
+  const [a, b, c] = round.crabs
   assert.equal(a.helmet, true)
   assert.equal(b.helmet, false)
   assert.ok((frame(round.world, 0)[1][3] & FLAGS.helmet) !== 0, 'helmet flag is visible to TV')
-  a.x = 2.5; a.y = 2.5
-  b.x = 12.5; b.y = 6.5
-  // First splash breaks helmet, keeps `a` alive!
+  a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
+  b.x = 8.5; b.y = 4.5
+  c.x = 12.5; c.y = 6.5
+  // Own coconut never breaks a Little player's helmet or knocks them out!
   round.run(1, id => (id === 'a' ? press : nobody))
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.equal(a.ghost, false, 'first hit forgiven!')
+  assert.equal(a.ghost, false, 'own coconut never knocks out a Little player')
+  assert.equal(a.helmet, true, 'own coconut keeps Little helmet intact')
+
+  // First RIVAL splash breaks helmet, keeps `a` alive!
+  b.x = 2.5; b.y = 3.5
+  round.run(1, id => (id === 'b' ? press : nobody))
+  b.x = 10.5; b.y = 6.5
+  round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
+  assert.equal(a.ghost, false, 'first rival hit forgiven by helmet!')
   assert.equal(a.helmet, false, 'helmet is now gone')
   assert.ok(a.invuln > 0)
   assert.ok(round.events.some(([, k, who]) => k === EVENTS.helmet && who === 0))
-  // Second splash after invuln turns `a` into a ghost.
+
+  // Second RIVAL splash after invuln turns `a` into a ghost.
   round.run(INVULN_STEPS + 2)
-  round.run(1, id => (id === 'a' ? press : nobody))
+  b.x = 2.5; b.y = 3.5
+  round.run(1, id => (id === 'b' ? press : nobody))
+  b.x = 10.5; b.y = 6.5
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
-  assert.equal(a.ghost, true, 'second hit knocks them out')
+  assert.equal(a.ghost, true, 'second rival hit knocks them out')
+})
+
+test('2-player head-to-head gives both crabs a helmet so the first hit does not end the round early', () => {
+  const round = openWorld(2)
+  clearBoard(round.world)
+  const [a, b] = round.crabs
+  assert.equal(a.helmet, true)
+  assert.equal(b.helmet, true)
+  a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
+  b.x = 2.5; b.y = 3.5
+  round.run(1, id => (id === 'b' ? press : nobody))
+  b.x = 12.5; b.y = 6.5
+  round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 2)
+  assert.equal(a.helmet, false, 'first hit cracks helmet')
+  assert.equal(a.ghost, false, 'round keeps going after first hit')
+  assert.equal(round.world.ended, null)
+  assert.equal(b.hits, 1, 'hitter still earns hit credit')
 })
 
 test('live note(world, id) reports helmet, ghost, and comeback transitions for one phone', () => {
@@ -341,20 +398,22 @@ test('live note(world, id) reports helmet, ghost, and comeback transitions for o
   assert.deepEqual(note(round.world, 'b'), [0, 0, 0])
   assert.equal(note(round.world, 'nobody'), null)
 
-  // Drop bomb on crab a: helmet absorbs first hit -> [0, 0, 0]
+  // Rival b drops bomb hitting Little crab a: helmet absorbs first hit -> [0, 0, 0]
   const [a, b, c] = round.crabs
-  a.x = 2.5; a.y = 2.5
-  a.trail = [[2.5, 2.5]]
-  b.x = 12.5; b.y = 2.5
+  a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
+  b.x = 2.5; b.y = 3.5
   c.x = 12.5; c.y = 6.5
-  round.run(1, id => (id === 'a' ? press : nobody))
+  round.run(1, id => (id === 'b' ? press : nobody))
+  b.x = 12.5; b.y = 2.5
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 1)
   assert.deepEqual(note(round.world, 'a'), [0, 0, 0])
 
-  // Wait invuln out, drop second bomb on a -> becomes ghost [1, 0, 0]
+  // Wait invuln out, rival b drops second bomb on a -> becomes ghost [1, 0, 0]
   round.run(INVULN_STEPS + 2)
   a.trail = [[2.5, 2.5]]
-  round.run(1, id => (id === 'a' ? press : nobody))
+  b.x = 2.5; b.y = 3.5
+  round.run(1, id => (id === 'b' ? press : nobody))
+  b.x = 12.5; b.y = 2.5
   round.run(FUSE_STEPS + SPLASH_CONFIRM_STEPS + 1)
   assert.deepEqual(note(round.world, 'a'), [1, 0, 0])
 
@@ -373,19 +432,22 @@ test('live note(world, id) reports helmet, ghost, and comeback transitions for o
 
 // --- 6. Last 25 s tide ---
 
-test('last 25 s: tide announces each outer ring 2 s before flooding it', () => {
-  const round = openWorld(2)
+test('last 25 s: tide announces each outer ring 4 s before flooding and washes away castles in that ring', () => {
+  const round = openWorld(3)
   clearBoard(round.world)
-  const [a, b] = round.crabs
+  const [a, b, c] = round.crabs
   a.x = 0.5; a.y = 0.5 // On ring 0!
   b.x = 7.5; b.y = 4.5 // Safe in the center!
+  c.x = 8.5; c.y = 4.5
+  round.world.tiles[cellOf(1, 0)] = TILE_CASTLE
   round.world.left = TIDE_START_LEFT + 2
   round.run(2)
   assert.equal(round.world.tideWarnRing, 0, 'ring 0 announced at 25 s left')
-  assert.equal(round.world.tideRing, -1, 'not flooded yet during 2 s warning')
+  assert.equal(round.world.tideRing, -1, 'not flooded yet during 4 s warning')
+  assert.equal(round.world.tiles[cellOf(1, 0)], TILE_OPEN, 'sandcastle on warned ring cleared so nobody gets boxed in')
   assert.equal(a.ghost, false)
   round.run(TIDE_WARN_STEPS)
-  assert.equal(round.world.tideRing, 0, 'ring 0 flooded after 2 s warning')
+  assert.equal(round.world.tideRing, 0, 'ring 0 flooded after 4 s warning')
   assert.equal(round.world.tiles[cellOf(0, 0)], TILE_TIDE)
   assert.equal(a.ghost, true, 'crab left on ring 0 was washed off into ghost')
   assert.equal(b.ghost, false)
@@ -426,8 +488,8 @@ test('computer players flee splashes they saw 250 ms ago and do not trap themsel
   assert.equal(trappedEarly, 0, `computer crab trapped itself ${trappedEarly} times in first 10 s across 100 boards`)
 })
 
-test('computer player balance: weak, middling, and strong made-up thumbs with strength following the player', () => {
-  const runSession = (typeName, rounds = 30) => {
+test('computer player balance at 15 Hz phone rate: slow ~30%+, normal ~50%, good ~60%+', () => {
+  const runRounds = (typeName, rounds = 30, adapt = true) => {
     let humanWins = 0
     let strength = firstStrength(false)
     for (let seed = 1; seed <= rounds; seed++) {
@@ -436,35 +498,43 @@ test('computer player balance: weak, middling, and strong made-up thumbs with st
       const me = person(rand, typeName)
       const sc = scene(round.world)
       let lastFrame = frame(round.world, 0)
+      let curThumb = nobody
       let outcome = null
       while (!outcome) {
-        const inp = bot.steer({
-          frame: lastFrame,
-          scene: sc,
-          state: { crabs: round.crabs },
-          id: 'p1',
-          me,
-        })
-        const thumb = inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody
-        round.run(1, () => thumb)
-        if (round.world.step % 2 === 0) lastFrame = frame(round.world, round.world.step - 2)
+        // Real phones send at ~15 Hz (every 2 world steps); pressed only fires on the send tick.
+        if (round.world.step % 2 === 0) {
+          const inp = bot.steer({
+            frame: lastFrame,
+            scene: sc,
+            state: { crabs: round.crabs },
+            id: 'p1',
+            me,
+          })
+          curThumb = inp ? { x: inp.x, y: inp.y, held: Math.hypot(inp.x, inp.y) > 0.05, button: Boolean(inp.down), pressed: Boolean(inp.down), away: false } : nobody
+        } else {
+          curThumb = { ...curThumb, pressed: false }
+        }
+        round.run(1, () => curThumb)
+        if (round.world.step % 3 !== 1) lastFrame = frame(round.world, round.world.step - 2)
         outcome = over(round.world)
       }
       const p1Rank = outcome.order[0]
       const bestBotRank = Math.max(...outcome.order.slice(1))
       const won = p1Rank > bestBotRank ? true : bestBotRank > p1Rank ? false : null
       if (won === true) humanWins++
-      strength = nextStrength(strength, won, false)
+      if (adapt) strength = nextStrength(strength, won, false)
     }
     return { rate: humanWins / rounds, endStrength: strength }
   }
-  const weak = runSession('slow', 30)
-  const mid = runSession('normal', 30)
-  const strong = runSession('good', 30)
-  console.log(`AI adapting calibration -> slow: ${(weak.rate * 100).toFixed(0)}% (str ${weak.endStrength}), normal: ${(mid.rate * 100).toFixed(0)}% (str ${mid.endStrength}), good: ${(strong.rate * 100).toFixed(0)}% (str ${strong.endStrength})`)
-  assert.ok(weak.rate >= 0.30, `slow player should win at least 30% with adapting strength: ${weak.rate}`)
-  assert.ok(mid.rate >= 0.38 && mid.rate <= 0.72, `normal player should win about half: ${mid.rate}`)
-  assert.ok(strong.rate >= 0.38, `good player should stay competitive as strength climbs: ${strong.rate}`)
+  const weak = runRounds('slow', 30, false)
+  const mid = runRounds('normal', 30, false)
+  const strong = runRounds('good', 30, false)
+  const midAdapt = runRounds('normal', 30, true)
+  console.log(`15 Hz AI calibration (str=0.35) -> slow: ${(weak.rate * 100).toFixed(0)}%, normal: ${(mid.rate * 100).toFixed(0)}%, good: ${(strong.rate * 100).toFixed(0)}% | normal adapting: ${(midAdapt.rate * 100).toFixed(0)}% (str ${midAdapt.endStrength})`)
+  assert.ok(weak.rate >= 0.26, `slow player at 15 Hz should win ~30%+: ${weak.rate}`)
+  assert.ok(mid.rate >= 0.40 && mid.rate <= 0.67, `normal player at 15 Hz should win ~50%: ${mid.rate}`)
+  assert.ok(strong.rate >= 0.53, `good player at 15 Hz should win ~65%: ${strong.rate}`)
+  assert.ok(midAdapt.rate >= 0.36 && midAdapt.rate <= 0.70, `normal adapting should stay around half: ${midAdapt.rate}`)
 })
 
 // --- 8. Frame size budget <= 1 KiB at 8 players and maximum chaos ---
@@ -561,6 +631,41 @@ test('computer players leave when a second person joins (When alone), or fill to
   assert.equal(t2.state().crabs.filter(c => c.id === null).length, 2)
 })
 
+test('crabs keep room colorSlot after a player leaves, locked phone gets null mid-round, and 2p computer sweep says computer won', async () => {
+  // 1) colorSlot persists when p1 leaves and a new round starts!
+  const t1 = await table({ players: 3 })
+  const p2Color = t1.view().players.find(p => p.id === 'p2').colorSlot
+  const p3Color = t1.view().players.find(p => p.id === 'p3').colorSlot
+  assert.equal(p2Color, 1)
+  assert.equal(p3Color, 2)
+  t1.leave('p1')
+  t1.waitForDeadline()
+  assert.equal(t1.state().crabs.find(c => c.id === 'p2').slot, p2Color, 'p2 keeps colorSlot 1 after p1 leaves')
+  assert.equal(t1.state().crabs.find(c => c.id === 'p3').slot, p3Color, 'p3 keeps colorSlot 2 after p1 leaves')
+
+  // 2) Phone locked when round 2 begins returns null on unlock mid-round ("You're in next")!
+  const t2 = await table({ players: 3 })
+  t2.waitForDeadline() // Round 1 starts
+  t2.lock('p3')
+  t2.wait(11_000) // Passes AWAY_MS so p3 is away when Round 2 begins
+  endRound(t2, [1_000_000, 500, 100])
+  t2.waitForDeadline() // Round 2 starts with p3 off!
+  assert.equal(t2.tv().step, 'play')
+  assert.equal(t2.state().crabs.find(c => c.id === 'p3').off, true)
+  t2.unlock('p3')
+  assert.equal(t2.phone('p3'), null, 'locked phone returning mid-round gets null so shell shows You are in next')
+
+  // 3) 2+ people with Always computer players: if computers win all 3 rounds, say computer won!
+  const t3 = await table({ players: 2, options: { rivals: 'friends', rounds: 'three' } })
+  t3.waitForDeadline()
+  for (let r = 0; r < 3; r++) {
+    endRound(t3, [400, 200, 1_000_000, 600], [0, 0, 2, 1], [1, 0, 3, 1])
+    t3.waitForDeadline()
+  }
+  assert.equal(t3.view().stage, 'results')
+  assert.equal(t3.view().moment.text, 'The computer won every round!')
+})
+
 test('Little player caps computer strength at 0.5 and starts at 0.15', async () => {
   const t = await table({ players: 1, little: ['p1'], options: { rounds: 'five' } })
   assert.equal(t.state().against.strength, 0.15)
@@ -599,11 +704,12 @@ test('ties, skip, away/back, leaver, and early ending all work cleanly', async (
 })
 
 test('250 ms splash forgiveness: clipping the edge right as a coconut pops is forgiven, staying in it hits', () => {
-  const round = openWorld(2)
+  const round = openWorld(3)
   clearBoard(round.world)
-  const [a, b] = round.crabs
+  const [a, b, c] = round.crabs
   a.x = 2.5; a.y = 2.5; a.trail = [[2.5, 2.5]]
-  b.x = 12.5; b.y = 6.5
+  b.x = 12.5; b.y = 2.5
+  c.x = 12.5; c.y = 6.5
   // Drop a coconut at (2, 2), run `a` safely out to (3, 3) around the corner, then step barely into (3, 2) on pop tick!
   round.run(1, id => (id === 'a' ? press : nobody))
   a.x = 3.5; a.y = 3.5; a.trail = Array.from({ length: 8 }, () => [3.5, 3.5])

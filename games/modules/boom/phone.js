@@ -8,7 +8,7 @@ const { COLOURS, makeCrab } = window.HafaBoomArt
 const HINT_MS = 2_500
 const LEAN = 58
 
-let root, ctx, parts, slot, little, view, art, hint, goAt, liveNote
+let root, ctx, parts, slot, little, view, art, hint, goAt, liveNote, hadHelmet
 
 function build() {
   slot = view.slot
@@ -116,7 +116,7 @@ function say() {
   if (!parts || !view) return
   const ghost = view.step === 'play' && (liveNote ? liveNote[0] === 1 : Boolean(view.off))
   const comeback = view.step === 'play' && liveNote !== null && liveNote[0] === 0 && liveNote[1] === 1
-  const helmetLost = view.step === 'play' && little && liveNote !== null && liveNote[0] === 0 && liveNote[2] === 0
+  const helmetLost = view.step === 'play' && (little || hadHelmet) && liveNote !== null && liveNote[0] === 0 && liveNote[2] === 0
   const words = {
     ready: 'This is your crab!',
     wait: 'Waiting for the others',
@@ -143,6 +143,7 @@ export default {
     parts = null
     view = null
     liveNote = null
+    hadHelmet = false
     goAt = 0
     art = { shape: ctx.art('art/idle.svg'), lines: ctx.art('art/idle-lines.svg'), face: null }
     art.shape.onload = art.lines.onload = drawMe
@@ -157,6 +158,7 @@ export default {
     if (!parts || slot !== view.slot || little !== Boolean(view.little)) build()
     if (view.step === 'play' && before?.stageNumber !== view.stageNumber) {
       liveNote = null
+      hadHelmet = Boolean(view.little)
       for (const old of parts.fills.splice(0)) old.cancel()
       fill(view.goMs)
       drawMe()
@@ -171,6 +173,7 @@ export default {
   note(numbers) {
     const prev = liveNote
     liveNote = numbers
+    if (numbers && numbers[2] === 1) hadHelmet = true
     if (!parts || !view) return
     const prevGhost = prev ? prev[0] === 1 : Boolean(view.off)
     const nextGhost = numbers ? numbers[0] === 1 : Boolean(view.off)
@@ -184,6 +187,7 @@ export default {
   unmount() {
     clearTimeout(hint)
     liveNote = null
+    hadHelmet = false
     parts = null
   },
 }

@@ -225,3 +225,35 @@ test('the phone: crab with helmet for Little player, thumb lean, Drop press, pad
   pad.fire('pointerup')
   panel.unmount()
 })
+
+test('TV render budget & accessibility: clock ticks do not redraw ground, fonts >= 16px, reduced motion stops shout animations', async () => {
+  const css = readFileSync(new URL('./screen.css', import.meta.url), 'utf8')
+  const js = readFileSync(new URL('./screen.js', import.meta.url), 'utf8')
+  const rmBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+  for (const sel of ['.is-count', '.is-word', '.is-short']) {
+    assert.ok(rmBlock.includes(sel), `reduced motion block must include ${sel}`)
+  }
+  for (const m of js.matchAll(/font\s*=\s*['"][0-9]+\s+(\d+)['"]\s*\+\s*FONT/g)) {
+    assert.ok(Number(m[1]) >= 16, `TV canvas font ${m[1]}px should be >= 16px`)
+  }
+  for (const m of js.matchAll(/wordsOf\([^,]+,\s*(\d+)/g)) {
+    assert.ok(Number(m[1]) >= 16, `wordsOf font ${m[1]}px should be >= 16px`)
+  }
+
+  // Clock ticks must NOT redraw the 960x540 ground canvas (clock has its own 108x62 canvas).
+  const table = await startTable({ folder: new URL('.', import.meta.url), players: 2 })
+  table.waitForDeadline()
+  const { page, panel } = await openTV()
+  panel.update(view(table))
+  const emptyTiles = '0'.repeat(15 * 9)
+  panel.scene({ cols: 15, rows: 9, tiles: emptyTiles, tideRing: -1 })
+  const f1 = [[1, 60, -1, -1], [200, 120, 0, 0, 400, 200, 0, 0], [], [], [], [], [], []]
+  const f2 = [[1, 59, -1, -1], [200, 120, 0, 0, 400, 200, 0, 0], [], [], [], [], [], []]
+  panel.frame(f1)
+  panel.draw(f1, f1, 0)
+  page.drawn = {}
+  panel.frame(f2)
+  panel.draw(f2, f2, 0)
+  assert.ok((page.drawn.fillRect ?? 0) < 20, `ground was redrawn on clock tick (fillRect=${page.drawn.fillRect})`)
+  panel.unmount()
+})

@@ -203,9 +203,9 @@ export default {
     const cellChanged = me.lastCell !== cellOf(cx0, cy0)
     me.lastCell = cellOf(cx0, cy0)
 
-    const every = { good: 2, normal: 3, slow: 6, little: 6 }[me.typeName] ?? 3
+    const every = { good: 3, normal: 5, slow: 8, little: 8 }[me.typeName] ?? 5
     if (me.thumb && !cellChanged && me.turns % every !== 0) return { ...me.thumb, down: false }
-    const shake = { good: 0.12, normal: 0.3, slow: 0.45, little: 0.65 }[me.typeName] ?? 0.3
+    const shake = { good: 0.08, normal: 0.28, slow: 0.48, little: 0.65 }[me.typeName] ?? 0.28
     const aim = (dx, dy, down = false) => {
       if (Math.hypot(dx, dy) < 0.05) { me.thumb = { x: 0, y: 0 }; return { x: 0, y: 0, down } }
       const turn = Math.atan2(dy, dx) + (me.pick(1000) / 1000 - 0.5) * shake * 2
@@ -226,12 +226,15 @@ export default {
         }
       }
       if (targets.length === 0) return aim(1, 0, false)
-      const [tx, ty] = targets[me.pick(targets.length)]
+      // Good players target the closest live crab on the rim; slower players pick loosely.
+      targets.sort((a, b) => Math.hypot(a[0] - gx, a[1] - gy) - Math.hypot(b[0] - gx, b[1] - gy))
+      const [tx, ty] = me.typeName === 'good' ? targets[0] : targets[me.pick(targets.length)]
       const onHoriz = gy < 0 || gy > ROWS
       const dx = onHoriz ? tx - gx : 0
       const dy = onHoriz ? 0 : ty - gy
-      const lined = onHoriz ? Math.abs(tx - gx) < 1.2 : Math.abs(ty - gy) < 1.2
-      return aim(dx || 1, dy, ready && (lined || me.chance(0.25)))
+      const lined = onHoriz ? Math.abs(tx - gx) < 0.9 : Math.abs(ty - gy) < 0.9
+      const wild = { good: 0.05, normal: 0.2, slow: 0.35, little: 0.4 }[me.typeName] ?? 0.2
+      return aim(dx || 1, dy, ready && (lined || me.chance(wild)))
     }
 
     const cx = Math.max(0, Math.min(COLS - 1, Math.floor(gx)))
@@ -250,7 +253,7 @@ export default {
     }
 
     // Escape danger! Real players notice a bomb they just dropped or is about to pop.
-    const fleeProb = { good: 1, normal: 0.94, slow: 0.62, little: 0.65 }[me.typeName] ?? 0.92
+    const fleeProb = { good: 1, normal: 0.92, slow: 0.65, little: 0.65 }[me.typeName] ?? 0.92
     if (danger[myCell] && me.chance(fleeProb)) {
       let next = nearestSafe(me.tiles, danger, bombSet, cx, cy, 5)
       // If boxed into a 1-cell pocket behind our own freshly dropped coconut, step back through it during the 0.6 s grace window.
@@ -292,7 +295,7 @@ export default {
       for (const [bc, br] of wideBlast) hypo[cellOf(bc, br)] = 1
       const hypoBombs = new Set([...bombSet, myCell])
       const esc = nearestSafe(me.tiles, hypo, hypoBombs, cx, cy, maxEsc)
-      const dropRate = { good: 0.45, normal: 0.35, slow: 0.25, little: 0.2 }[me.typeName] ?? 0.35
+      const dropRate = { good: 0.55, normal: 0.34, slow: 0.22, little: 0.2 }[me.typeName] ?? 0.34
       if (esc !== -1 && me.chance(hitsRival ? Math.min(0.95, dropRate + 0.35) : dropRate)) {
         me.ownDrop = { c: cx, r: cy, at: me.turns }
         return aim((esc % COLS) + 0.5 - gx, Math.floor(esc / COLS) + 0.5 - gy, true)
@@ -305,13 +308,14 @@ export default {
       const br = cy + dy * 2
       return !(inBounds(bc, br) && me.tiles[cellOf(bc, br)] === TILE_OPEN && danger[cellOf(bc, br)])
     })
-    if (pickups.length > 0 && me.chance(0.7)) {
+    const pickupChance = { good: 0.95, normal: 0.68, slow: 0.35, little: 0.4 }[me.typeName] ?? 0.65
+    if (pickups.length > 0 && me.chance(pickupChance)) {
       const goals = new Set()
       for (let p = 0; p < pickups.length; p += 2) if (!danger[pickups[p]]) goals.add(pickups[p])
       const stepCell = safeStepToward(me.tiles, danger, bombSet, cx, cy, goals)
       if (stepCell !== -1) return aim((stepCell % COLS) + 0.5 - gx, Math.floor(stepCell / COLS) + 0.5 - gy, false)
     }
-    if (clock[1] <= 30) {
+    if (clock[1] <= 32) {
       const wantRing = Math.min(4, Math.max(2, clock[2] + 2))
       const curRing = Math.min(cx, COLS - 1 - cx, cy, ROWS - 1 - cy)
       if (curRing < wantRing) {
@@ -326,6 +330,29 @@ export default {
         if (inward !== -1) return aim((inward % COLS) + 0.5 - gx, Math.floor(inward / COLS) + 0.5 - gy, false)
       }
     }
+    // Good players actively navigate via BFS to safe attack cells near rivals or sandcastles (keeping an exit open).
+    if (me.typeName === 'good') {
+      const attackGoals = new Set()
+      for (let k = 0; k < crabs.length / 4; k++) {
+        if (k === i || (crabs[k * 4 + 3] & FLAG_GHOST)) continue
+        const rc = Math.floor((crabs[k * 4] - BOARD_X) / CELL_PX)
+        const rr = Math.floor((crabs[k * 4 + 1] - BOARD_Y) / CELL_PX)
+        for (const [dx, dy] of DIRS) {
+          for (let d = 1; d <= 2; d++) {
+            const tc = rc + dx * d
+            const tr = rr + dy * d
+            if (!inBounds(tc, tr)) break
+            const tidx = cellOf(tc, tr)
+            if (me.tiles[tidx] !== TILE_OPEN) break
+            if (!danger[tidx] && !bombSet.has(tidx)) attackGoals.add(tidx)
+          }
+        }
+      }
+      if (attackGoals.size > 0) {
+        const hunt = safeStepToward(me.tiles, danger, bombSet, cx, cy, attackGoals)
+        if (hunt !== -1) return aim((hunt % COLS) + 0.5 - gx, Math.floor(hunt / COLS) + 0.5 - gy, false)
+      }
+    }
     if (safeDirs.length > 0) {
       if (me.typeName === 'good' || (me.typeName === 'normal' && me.chance(0.65))) {
         let best = safeDirs[0]
@@ -334,14 +361,22 @@ export default {
           const nc = cx + dx
           const nr = cy + dy
           let s = me.pick(100) / 100
+          // Prefer open intersections with >= 2 exits so we don't walk into dead ends.
+          let exits = 0
           for (const [adx, ady] of DIRS) {
-            if (inBounds(nc + adx, nr + ady) && me.tiles[cellOf(nc + adx, nr + ady)] === TILE_CASTLE) s += 2
+            if (inBounds(nc + adx, nr + ady)) {
+              const t = me.tiles[cellOf(nc + adx, nr + ady)]
+              if (t === TILE_OPEN && !danger[cellOf(nc + adx, nr + ady)]) exits++
+              else if (t === TILE_CASTLE) s += 2
+            }
           }
+          s += exits * (me.typeName === 'good' ? 1.5 : 0.6)
           for (let k = 0; k < crabs.length / 4; k++) {
             if (k === i || (crabs[k * 4 + 3] & FLAG_GHOST)) continue
             const rc = Math.floor((crabs[k * 4] - BOARD_X) / CELL_PX)
             const rr = Math.floor((crabs[k * 4 + 1] - BOARD_Y) / CELL_PX)
-            s += Math.max(0, 8 - (Math.abs(rc - nc) + Math.abs(rr - nr))) * 0.6
+            const dist = Math.abs(rc - nc) + Math.abs(rr - nr)
+            s += Math.max(0, 8 - dist) * 0.45
           }
           if (s > bestScore) { bestScore = s; best = [dx, dy] }
         }
