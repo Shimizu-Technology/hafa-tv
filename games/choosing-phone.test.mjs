@@ -109,6 +109,21 @@ test('what the phone reads from the server: the chosen game, who has the crown, 
   assert.equal(first.title, 'You won!')
   assert.equal(first.reason, 'Fooled 4, found 3 real answers!')
 
+  // A team won, and nobody "tied". Someone who isn't in it reads which team that was.
+  const team = { title: 'Coral team wins!', text: '3 to 2!', ids: ['p1', 'p2'] }
+  const teams = ['p1', 'p2', 'p3', 'p4'].map((id, i) => ({ id, name: null, avatar: `avatar-0${i + 1}`, place: i < 2 ? 1 : 3, score: i < 2 ? 3 : 2 }))
+  const see = id => { const { title, reason, youWon } = resultsWinnerLine({ you: { id }, standings: teams, moment: team }); return [title, reason, youWon] }
+  assert.deepEqual(see('p2'), ['Coral team wins!', '3 to 2!', true])
+  assert.deepEqual(see('p3'), ['Coral team wins!', 'Coral team wins! 3 to 2!', false])
+
+  // Alone against the computer there's nobody to name.
+  const alone = resultsWinnerLine({
+    you: { id: 'p1' },
+    standings: [{ id: 'p1', name: null, avatar: 'avatar-01', place: null, score: 1 }],
+    moment: { text: 'The computer won 2 to 1.', ids: ['p1'] },
+  })
+  assert.deepEqual([alone.title, alone.reason], ['The computer won 2 to 1.', ''])
+
   // "tied" only when all named players really are in first place.
   const mixed = resultsWinnerLine({
     you: { id: 'p4', avatar: 'avatar-06' },

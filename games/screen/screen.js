@@ -395,10 +395,16 @@
     } else if (names.length > 2 && allFirst) {
       title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
     } else if (whoList) {
-      title = reason ? (whoList + ': ' + reason) : whoList
+      // Someone who played alone knows who that was.
+      title = !reason ? whoList : (standings.length === 1 ? reason : whoList + ': ' + reason)
       reason = ''
     } else {
       title = 'Game finished'
+    }
+    // The game says it better: a team won, and not everybody in it by themselves.
+    if (view && view.moment && typeof view.moment.title === 'string' && view.moment.title) {
+      title = view.moment.title
+      reason = view.moment.text
     }
     return { title: title, reason: reason, winners: winners }
   }
@@ -2879,7 +2885,7 @@
 
       var win = resultsWinnerLine(view)
       var winSigParts = []
-      var maxAvatars = Math.min(win.winners.length, 3)
+      var maxAvatars = Math.min(win.winners.length, 4) // A whole team
       for (var w = 0; w < maxAvatars; w++) {
         winSigParts.push(win.winners[w].id + ':' + win.winners[w].avatar)
       }

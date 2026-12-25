@@ -196,6 +196,27 @@ test('a press too quick for two inputs is felt once, and once only', () => {
   assert.deepEqual(read(), [true, true, false])
 })
 
+test('presses that come in one input are felt one after the other, with the button up in between, and old ones are dropped', () => {
+  const slots = createSlots()
+  const put = (n, button, at = 0) => slots.put('p1', 'a', { n, x: null, y: null, button }, at)
+  const read = (at = 1) => { const { pressed, button } = slots.read([{ id: 'p1', away: false }], at).p1; return `${pressed ? 'press' : '-'} ${button ? 'down' : 'up'}` }
+  const steps = n => Array.from({ length: n }, () => read())
+  put(1, 1)
+  assert.deepEqual(steps(2), ['press down', '- down'])
+  put(2, 3) // A second finger while the first one is still there.
+  assert.deepEqual(steps(3), ['- up', 'press down', '- down'])
+  put(3, 6) // Let go, and a whole tap.
+  assert.deepEqual(steps(3), ['- up', 'press up', '- up'])
+  put(4, 10)
+  assert.deepEqual(steps(3), ['press up', 'press up', '- up'])
+  put(5, 1_001)
+  assert.equal(steps(50).filter(step => step.startsWith('press')).length, 3)
+  put(6, 1_006)
+  assert.equal(read(5_000), '- up') // Nobody there: hands off.
+  put(7, 1_006, 5_000)
+  assert.equal(read(5_001), '- up') // And nothing left over for later.
+})
+
 test('after a stall of 2 s the world catches up 3 steps and lets the rest go', () => {
   const p = party()
   p.pass(100)

@@ -242,12 +242,12 @@ test('with too few players left, the game says itself how it ended so far', () =
     deadline: () => null,
     finished(state, { seats, early }) {
       asked.push([early, seats.map(({ id }) => id)])
-      return early ? { moment: { text: 'So far, so good' }, standings: [{ id: 'p2', place: 1, note: 'Quick' }, { id: 'p3', place: 1 }] } : null
+      return early ? { moment: { text: 'So far, so good', title: 'Left team wins!' }, standings: [{ id: 'p2', place: 1, note: 'Quick' }, { id: 'p3', place: 1 }] } : null
     },
   }
   const ending = t => {
     const { endReason, endMessage, moment, standings } = t.tv()
-    assert.deepEqual([endReason, endMessage, moment.text], ['too-few-players', 'Sides needs 2 players.', 'So far, so good'])
+    assert.deepEqual([endReason, endMessage, moment.text, moment.title], ['too-few-players', 'Sides needs 2 players.', 'So far, so good', 'Left team wins!'])
     return [moment.ids, standings.map(({ id, place, score, note }) => [id, place, score, note])]
   }
   const left = playing({ players: 2, min: 2, rules })
