@@ -3,8 +3,8 @@ import { test } from 'node:test'
 import { createGames } from '../registry.mjs'
 import { FAR_NAMES, MODULES, openHouse } from '../test-far.mjs'
 import {
-  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND,
-  MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening,
+  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_BACK_AT_ONCE, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND,
+  MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening, createLimit,
 } from './evening.mjs'
 import { GAMES } from './list.mjs'
 import { noteFrom } from './pictures.mjs'
@@ -143,6 +143,72 @@ test('a stranger who floods never holds up a guest who is in, also when their li
   assert.deepEqual([seat().id, seat().connected], [id, true])
   assert.ok(guest.say({ type: 'set-name', name: 'Aurelia' }).ok)
   assert.equal(seat().name, 'Aurelia')
+})
+
+test('a line that says it comes and goes all the time: a few times the house hears of it, and then the guest counts as away', async () => {
+  const { hub, evening, guests: [guest, other], tv, phones, wait, state } = await openHouse({ far: 2 })
+  const { id } = guest
+  const seat = () => state().players.find(player => player.id === id)
+  const count = () => [tv.bytes.length, phones[0].bytes.length]
+  guest.line(false)
+  guest.line(true)
+  const [tvOnce, phoneOnce] = count()
+  guest.line(false)
+  guest.line(true)
+  const once = count().map((bytes, n) => bytes - [tvOnce, phoneOnce][n])
+
+  // Again and again the same is nothing new.
+  let before = count()
+  for (let n = 0; n < 200; n++) guest.line(true)
+  guest.line(false)
+  const away = count()
+  const { dispatch } = hub
+  let asked = 0
+  hub.dispatch = command => { asked += 1; return dispatch(command) }
+  for (let n = 0; n < 200; n++) guest.line(false)
+  hub.dispatch = dispatch
+  assert.deepEqual(count(), away)
+  assert.equal(asked, 0, "the room isn't even asked")
+
+  before = count()
+  for (let n = 0; n < 200; n++) guest.line(n % 2 === 0)
+  const most = MAX_BACK_AT_ONCE + 1
+  for (const [n, bytes] of count().entries()) assert.ok(bytes - before[n] <= most * once[n], `${bytes - before[n]} bytes, and ${once[n]} for one time`)
+  guest.line(true)
+  assert.equal(seat().connected, false, 'away until it is calm')
+  assert.ok(!guest.isOut)
+  assert.equal(evening.state().guests.length, 2)
+  assert.ok(other.say({ type: 'set-name', name: 'Aurelia' }).ok)
+  assert.ok(phones[0].say({ type: 'set-name', name: 'At home' }).ok)
+  guest.got.length = 0
+  wait(4_000)
+  assert.equal(seat().connected, true, 'and back by itself, in the same seat')
+  assert.ok(guest.got.some(({ me }) => me))
+  assert.ok(hub.getRoom())
+})
+
+test('a bad line that drops every two seconds gets back in at once, all evening', async () => {
+  const { guests: [guest], wait, state } = await openHouse()
+  const seat = () => state().players.find(({ far }) => far)
+  for (let time = 0; time < 100; time++) {
+    guest.line(false)
+    assert.equal(seat().connected, false)
+    wait(500)
+    guest.line(true)
+    assert.equal(seat().connected, true, `the time number ${time}`)
+    wait(1_500)
+  }
+})
+
+test('a limit gives nothing for a clock that goes back', () => {
+  let time = 100_000
+  const limit = createLimit(3, 1, () => time)
+  const take = times => Array.from({ length: times }, () => limit.take()).filter(Boolean).length
+  assert.equal(take(5), 3)
+  time = 50_000
+  assert.equal(take(5), 0)
+  time += 2_000
+  assert.equal(take(5), 2, 'and it goes on from there')
 })
 
 test('a flood of new keys that knock and break off again: nothing stays, most of it is not looked at, and who is in plays on', async () => {
@@ -320,7 +386,10 @@ test('a line that drops: the seat stays, goes pale after 10 s, and the page gets
   assert.equal(seat().away, false)
   assert.deepEqual(guest.got.map(m => Object.keys(m)[0]), ['screen', 'me'])
   guest.got.length = 0
-  guest.line(true) // A new page took over from the old one.
+  guest.line(true)
+  assert.deepEqual(guest.got, [], 'they were there already')
+  guest.line(false) // A new page takes over from the old one.
+  guest.line(true)
   assert.deepEqual(guest.got.map(m => Object.keys(m)[0]).slice(-2), ['screen', 'me'])
   assert.equal(seat().connected, true)
 })

@@ -10,11 +10,16 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { StartupError } from '../../lan-tls.mjs'
 import { hasNoAcl, probeSocketLive, removeOwnStaleSocket, verifyControlDirectory } from '../control-link.mjs'
-import { createEvening } from './evening.mjs'
+import { createEvening, createLimit } from './evening.mjs'
 
 export const FAR_SOCKET_NAME = 'far.sock'
 export const MAX_LINE_BYTES = 5 * 1024
 export const MAX_UNSENT_BYTES = 1024 * 1024
+// Far more than four guests with a thumb down need, and little enough to cost the round at home nothing. The rest waits
+// its turn, unread.
+export const MAX_LINES_A_SECOND = 500
+export const MAX_LINES_AT_ONCE = 150
+const READ_ON_MS = 20
 const SOCKET_MODE = 0o660
 const SOCKET_UMASK = 0o117
 
@@ -70,19 +75,33 @@ export async function startFarLink({
     line = socket
     report('farLinkConnected')
     let rest = Buffer.alloc(0)
-    socket.on('data', chunk => {
-      rest = rest.length === 0 ? chunk : Buffer.concat([rest, chunk])
+    let waiting = null
+    const limit = createLimit(MAX_LINES_AT_ONCE, MAX_LINES_A_SECOND, () => performance.now())
+    function read() {
+      waiting = null
       for (let end = rest.indexOf(0x0a); end !== -1; end = rest.indexOf(0x0a)) {
+        if (!limit.take()) {
+          socket.pause()
+          waiting = setTimeout(read, READ_ON_MS)
+          return undefined
+        }
         const said = end < MAX_LINE_BYTES ? parse(rest.subarray(0, end)) : undefined
         rest = rest.subarray(end + 1)
         if (said === undefined || !evening.receive(said)) return hangUp(socket, 'farLinkBadLine')
         if (socket.destroyed) return undefined
       }
-      return rest.length >= MAX_LINE_BYTES ? hangUp(socket, 'farLinkBadLine') : undefined
+      if (rest.length >= MAX_LINE_BYTES) return hangUp(socket, 'farLinkBadLine')
+      socket.resume()
+      return undefined
+    }
+    socket.on('data', chunk => {
+      rest = rest.length === 0 ? chunk : Buffer.concat([rest, chunk])
+      if (waiting === null) read()
     })
     socket.on('end', () => socket.destroy())
     socket.on('error', () => socket.destroy())
     socket.on('close', () => {
+      clearTimeout(waiting)
       line = null
       evening.close()
       if (!closed) report('farLinkDisconnected')

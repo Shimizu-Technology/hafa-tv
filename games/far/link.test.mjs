@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { configFromEnv, startGames } from '../server.mjs'
 import { openHouse } from '../test-far.mjs'
-import { FAR_SOCKET_NAME, MAX_LINE_BYTES, startFarLink } from './link.mjs'
+import { FAR_SOCKET_NAME, MAX_LINES_AT_ONCE, MAX_LINES_A_SECOND, MAX_LINE_BYTES, startFarLink } from './link.mjs'
 
 const KEY = 'c'.repeat(32)
 const knock = { from: KEY, m: { knock: { name: 'Isaura', place: 'Mangotown', zone: null, avatar: null } } }
@@ -111,6 +111,28 @@ test('one connection at a time', async t => {
   await once(second.socket, 'close')
   assert.equal(evening.state().phase, 'open')
   assert.ok(!first.socket.destroyed)
+})
+
+test('thousands of lines at once are read a few at a time, so the game at home never waits, and none is lost', async t => {
+  const { evening, connect } = await start(t)
+  const { say, socket } = await connect()
+  await until(() => evening.open().ok, 'the line')
+  const { parse } = JSON
+  let read = 0
+  t.after(() => { JSON.parse = parse })
+  JSON.parse = text => { if (String(text).startsWith('{"from"')) read += 1; return parse(text) }
+  const many = 1_200
+  const from = performance.now()
+  say(`${JSON.stringify({ from: 'd'.repeat(32), line: true })}\n`.repeat(many))
+  say(knock)
+  while (read < many) {
+    await delay(5)
+    const most = MAX_LINES_AT_ONCE + (performance.now() - from) * MAX_LINES_A_SECOND / 1_000
+    assert.ok(read <= most + 1, `${read} lines after ${performance.now() - from} ms`)
+  }
+  await until(() => evening.state().knocks.length === 1, 'the knock that came last')
+  assert.ok(!socket.destroyed)
+  assert.ok(MAX_LINES_A_SECOND >= 4 * 25 * 2, 'four guests with a thumb down are never held up')
 })
 
 test('something that is no line ends the connection and the evening', async t => {

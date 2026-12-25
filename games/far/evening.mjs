@@ -8,7 +8,8 @@
 //   { from: KEY, m: { do: { n, type, ... } } }                        one of the commands in SAYS
 //   { from: KEY, m: { thumb: { round, n, x, y, button } } }           as in games/live/world.mjs
 //   { from: KEY, m: { wave: 'heart' } }                               one of WAVES
-//   { from: KEY, line: true } or { from: KEY, line: false }           their page is there, or isn't
+//   { from: KEY, line: true } or { from: KEY, line: false }           their page is there, or isn't. For a new page in the place of
+//                                                                   an old one that's still there: false, then true
 // A line to it:
 //   { open: { ms, names } } { closed: true }                          for the program itself
 //   { all: MESSAGE }                                                  for every guest who's in
@@ -42,6 +43,8 @@ export const MAX_SAID_AT_ONCE = 75 // A line that stops for a moment brings ever
 // From everybody together who isn't in: knocks, and whatever else. More than that isn't looked at and gets no answer.
 export const MAX_OUTSIDE_A_SECOND = 2
 export const MAX_OUTSIDE_AT_ONCE = 20
+export const MAX_BACK_A_SECOND = 0.5 // How often a guest who's in can come back. Everybody at home sees each time.
+export const MAX_BACK_AT_ONCE = 5
 export const WAVES = Object.freeze(['wave', 'heart', 'laugh', 'star'])
 export const WAVE_GAP_MS = 1_000
 export const WAVE_ON_TV_MS = 3_000
@@ -99,6 +102,23 @@ function readDo(said) {
   return { n, command }
 }
 
+// So many at once, and so many a second over time. A clock that goes back gives nothing and takes nothing.
+export function createLimit(atOnce, aSecond, now) {
+  let used = 0
+  let at = now()
+  return {
+    // Is there room for one more? Then it's counted.
+    take() {
+      const time = now()
+      used = Math.max(0, used - Math.max(0, time - at) * aSecond / 1_000)
+      at = time
+      if (used + 1 > atOnce) return false
+      used += 1
+      return true
+    },
+  }
+}
+
 // Without the times that only run down.
 const signature = view => JSON.stringify(view, (name, value) => (name === 'timeLeftMs' || name === 'drawTimeLeftMs' ? undefined : value))
 
@@ -120,7 +140,7 @@ export function createEvening({
   // The keys nobody wants to hear from again this evening. Only the owner's own yes or no brings one in here, so nobody
   // else can make it longer.
   const done = new Set()
-  const outside = { said: 0, at: 0 }
+  const outside = createLimit(MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND, now)
 
   const say = line => send(JSON.stringify(line))
   const tell = (guest, m) => say({ to: guest.key, m })
@@ -279,20 +299,9 @@ export function createEvening({
 
   function tooMuch(guest, m) {
     const time = now()
-    if (time - guest.since >= 1_000) Object.assign(guest, { since: time, commands: 0 })
-    guest.said = Math.max(0, guest.said - (time - guest.saidAt) * MAX_SAID_A_SECOND / 1_000) + 1
-    guest.saidAt = time
+    if (Math.abs(time - guest.since) >= 1_000) Object.assign(guest, { since: time, commands: 0 })
     const most = m?.do?.type === 'draw-batch' ? MAX_DRAWN_BYTES : MAX_SAID_BYTES
-    return guest.said > MAX_SAID_AT_ONCE || bytes(m) > most
-  }
-
-  function tooMuchOutside() {
-    const time = now()
-    outside.said = Math.max(0, outside.said - (time - outside.at) * MAX_OUTSIDE_A_SECOND / 1_000)
-    outside.at = time
-    if (outside.said + 1 > MAX_OUTSIDE_AT_ONCE) return true
-    outside.said += 1
-    return false
+    return !guest.said.take() || bytes(m) > most
   }
 
   function knock(key, said) {
@@ -300,8 +309,9 @@ export function createEvening({
     if (profile === null) return say({ to: key, m: { out: true } })
     if ([...guests.values()].filter(guest => !guest.isIn).length >= MAX_KNOCKS) return say({ to: key, m: { wait: 'busy' } })
     guests.set(key, {
-      key, id: `g${nextGuest++}`, ...profile, isIn: false, line: true, knockedAt: now(), playerId: null, connection: null, waits: null,
-      lastPhone: null, since: -Infinity, saidAt: now(), said: 0, commands: 0,
+      key, id: `g${nextGuest++}`, ...profile, isIn: false, there: true, line: true, knockedAt: now(), playerId: null, connection: null, waits: null,
+      lastPhone: null, since: -Infinity, commands: 0,
+      said: createLimit(MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, now), back: createLimit(MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, now),
     })
     return undefined
   }
@@ -352,7 +362,7 @@ export function createEvening({
     if (!isLine && !hasExactly(line, ['from', 'm'])) return false
     safely(() => {
       const guest = guests.get(key)
-      if (!isLine && !guest?.isIn && tooMuchOutside()) return
+      if (!isLine && !guest?.isIn && !outside.take()) return
       if (phase !== 'open' || done.has(key)) {
         if (!isLine) say({ to: key, m: { out: true } })
       } else if (isLine) {
@@ -370,10 +380,20 @@ export function createEvening({
       if (!there) guests.delete(guest.key)
       return
     }
-    getUp(guest) // Also when a new page took over from the old one.
-    guest.line = there
+    guest.there = there
+    if (there) return void comeBack(guest)
+    if (!guest.line) return
+    guest.line = false
     guest.waits = null
-    if (there) sitDown(guest)
+    getUp(guest)
+  }
+
+  // Who comes and goes too often counts as away until it's calmer. look() tries again.
+  function comeBack(guest) {
+    if (guest.line || !guest.back.take()) return
+    guest.line = true
+    guest.waits = null
+    sitDown(guest)
   }
 
   // Somebody waves, from far away or at home. Not while thumbs are steering.
@@ -490,6 +510,7 @@ export function createEvening({
       }
       for (const guest of [...guests.values()]) {
         if (!guest.isIn && time - guest.knockedAt >= KNOCK_MS) showOut(guest, { forGood: false })
+        else if (guest.isIn && guest.there && !guest.line) comeBack(guest)
         else if (needsSeat(guest)) sitDown(guest)
       }
     })
