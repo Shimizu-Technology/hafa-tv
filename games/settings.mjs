@@ -55,9 +55,14 @@ export function readSettings(games, { chosen, options = {} } = {}) {
   return settings
 }
 
-// The chosen game's rows as a page shows them. A row with only one choice isn't a choice.
+// A row can depend on another one of its game: `when: { play: 'solo' }`. Without that it's always there.
+const isWanted = (row, chosen) => Object.entries(row.when ?? {}).every(([key, value]) => chosen[key] === value)
+
+// The chosen game's rows as a page shows them. A row with only one choice isn't a choice, and one that does nothing
+// with what's chosen in another row isn't there. Its value stays for when it's back.
 export function shownOptions(games, settings) {
+  const chosen = settings.options[settings.chosen]
   return games.get(settings.chosen).options
-    .filter(row => row.values.length > 1)
-    .map(row => ({ ...row, value: settings.options[settings.chosen][row.key] }))
+    .filter(row => row.values.length > 1 && isWanted(row, chosen))
+    .map(({ when, ...row }) => ({ ...row, value: chosen[row.key] }))
 }

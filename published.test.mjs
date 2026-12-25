@@ -1232,7 +1232,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
   const navigation = []
   const elements = {
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
-    'rest-clock': {}, 'rest-date': {}, date: {}, greeting: {}, theme: {},
+    'rest-clock': {}, 'rest-date': {}, date: {}, greeting: {}, theme: { querySelectorAll: () => [] },
     taken: { children: [0, 1].map(() => ({ className: '', style: {}, children: [{ textContent: '' }, { textContent: '' }] })) },
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
     backdrop: backdropHost
@@ -3254,11 +3254,29 @@ test('whatever the clock does, nothing is counted upwards, greeted twice or stuc
   assert.ok(numbers.every((number, i) => !i || number <= numbers[i - 1]), numbers.join())
   assert.deepEqual([numbers.at(-1), page.said().at(-2), page.said().at(-1)], [1, GREETING, '12:01 AM'])
 
+  // Set back to before the count: it doesn't start from ten again.
+  page = await newYearPage('2026-12-31T23:59:49')
+  await page.next(7)
+  assert.equal(page.clock(), '5')
+  page.b.stepWall(-12000)
+  await page.next(100)
+  const after = page.said().slice(page.said().indexOf('5') + 1)
+  assert.deepEqual(after.filter(text => /^\d+$/.test(text)), ['5', '4', '3', '2', '1'])
+  assert.deepEqual(after.slice(-2), [GREETING, '12:01 AM'])
+
   // Set back over midnight during the minute: it goes on until the clock says 12:01, and never says 12:00.
   page = await newYearPage('2026-12-31T23:59:58')
   await page.next(10)
   page.b.stepWall(-20000)
   await page.next(150)
+  assert.deepEqual(page.said(), ['2', '1', GREETING, '12:01 AM'])
+  // Set back twice, so that it all takes longer than two minutes: 12:00 still never shows.
+  page = await newYearPage('2026-12-31T23:59:58')
+  await page.next(52)
+  page.b.stepWall(-45000)
+  await page.next(45)
+  page.b.stepWall(-45000)
+  await page.next(110)
   assert.deepEqual(page.said(), ['2', '1', GREETING, '12:01 AM'])
   // Set back further, a minute is enough, and the second midnight is like any other.
   page = await newYearPage('2026-12-31T23:59:58')
