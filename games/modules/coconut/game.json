@@ -27,6 +27,7 @@
     {
       "key": "rivals",
       "label": "Computer players",
+      "when": { "play": "solo" },
       "value": "alone",
       "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
     }

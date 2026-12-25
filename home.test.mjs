@@ -499,7 +499,7 @@ test('no firework comes near what is there to read, with the longest message too
   if (!browser) return t.skip('no Chrome here')
   const page = html.replace('<script src="home.cjs" defer></script>', '').replace('</nav>', '</nav><button id="games">Games</button>')
     .replace('<div id="theme" aria-hidden="true">', '<div id="theme" class="beside rich" aria-hidden="true">' + move.newYear())
-  for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+  for (const [width, height] of [[1920, 1080], [1280, 720], [1440, 900], [1440, 1080], [1024, 768]]) {
     const tab = await browser.page({ width, height, url: 'data:text/html;base64,' + Buffer.from(page).toString('base64') })
     await tab.until("document.readyState === 'complete' && document.querySelectorAll('.burst').length")
     const { bursts, read } = await tab.run(`(() => {
@@ -518,17 +518,57 @@ test('no firework comes near what is there to read, with the longest message too
     })()`)
     assert.equal(bursts.length, 11)
     for (const burst of bursts) {
-      assert.equal(burst.seen, !burst.under)
+      // The message of a 4:3 screen takes its whole width, so there they all wait for it.
+      const waits = burst.under || width / height <= 4 / 3
+      assert.equal(burst.seen, !waits)
       // The rays reach 88 % of the size, and at the end the sparks sink by 14 %. The rest is empty.
       const size = burst.right - burst.left
       const light = { left: burst.left + size * 0.04, right: burst.right - size * 0.04, top: burst.top + size * 0.04, bottom: burst.bottom + size * 0.1 }
       for (const [name, box] of Object.entries(read)) {
-        if (name === '#message' && burst.under) continue
+        if (name === '#message' && waits) continue
         assert.equal(rectsOverlap(light, box), false, `${width}: ${JSON.stringify(light)} ${name} ${JSON.stringify(box)}`)
       }
       assert.ok(light.left >= 0 && light.right <= width && light.top >= 0, `${width}: on the screen`)
     }
   }
+})
+
+test('a firework that waited for a message begins anew, in its turn, and is never seen from the middle', async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const page = html.replace('<script src="home.cjs" defer></script>', '') +
+    `<script>${readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')}</script>`
+  const tab = await browser.page({ width: 1280, height: 720, url: 'data:text/html;base64,' + Buffer.from(page).toString('base64') })
+  await tab.until("document.readyState === 'complete'")
+  await tab.run(`{
+    hafaBackdrop.theme('newyear')
+    window.say = text => {
+      const mono = performance.now(), wall = Date.now()
+      if (text) hafaBackdrop.message(text, { monoFrom: mono, monoUntil: mono + 60000, wallFrom: wall, wallUntil: wall + 60000 })
+      else hafaBackdrop.clearMessage()
+    }
+    // Puts every firework at this second since the theme began, and says which of the six may be seen.
+    window.at = async second => {
+      for (const a of document.getAnimations()) if (a.effect.target.closest('#theme')) a.currentTime = second * 1000
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+      return [...document.querySelectorAll('#theme>.burst')].map(node => getComputedStyle(node).visibility === 'visible' ? 1 : 0).join('')
+    }
+  }`)
+  // The first and the fifth are under a message. They start at 0 and 10 seconds, and every 15 from there.
+  assert.equal(await tab.run('at(16)'), '111111')
+  await tab.run("say('Dinner is ready')")
+  assert.equal(await tab.run('at(16.5)'), '011101')
+  assert.equal(await tab.run('at(26)'), '011101', 'a start during the message changes nothing')
+  await tab.run('say(null)')
+  assert.equal(await tab.run('at(27)'), '011101', 'the fifth is in the middle of it, and the first has not begun')
+  assert.equal(await tab.run('at(30.05)'), '111101', 'the first begins')
+  assert.equal(await tab.run('at(40.05)'), '111111', 'and the fifth')
+  // Where nothing moves, there is no start to wait for.
+  await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  await tab.run("say('Dinner is ready')")
+  assert.equal((await tab.run('at(0)'))[0], '0')
+  await tab.run('say(null)')
+  assert.equal((await tab.run('at(0)'))[0], '1')
 })
 
 test('how long ago a photo is from, by today in Guam, never more exactly than it is known', () => {

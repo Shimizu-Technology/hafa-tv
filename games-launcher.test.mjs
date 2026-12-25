@@ -788,6 +788,17 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
 
+  // The page gives its first tile the focus when it loads, and that tile takes a moment to grow. Measured during
+  // that, it's somewhere on the way. So wait until it has its full size and nothing is moving any more.
+  const settled = async () => {
+    for (const end = Date.now() + 30000; ;) {
+      const { size, moving } = await evalPage(`({ moving: document.getAnimations().length,
+        size: new DOMMatrix(getComputedStyle(document.querySelector('nav button')).transform).a })`)
+      if (size === 1.16 && !moving) return
+      assert.ok(Date.now() < end, `the first tile never came to rest: size ${size}, ${moving} moving`)
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+  }
   const measure = () => evalPage(`(() => {
     document.getElementById('clock').textContent = '10:30 AM';
     document.getElementById('date').textContent = 'Wednesday, December 24';
@@ -825,10 +836,12 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
   })()`)
 
   await navigate(`http://127.0.0.1:${port}/without`)
+  await settled()
   const without = await measure()
   assert.equal(without.games, null)
 
   await navigate(`http://127.0.0.1:${port}/with`)
+  await settled()
   const withGames = await measure()
   assert.ok(withGames.games && withGames.games.width > 0 && withGames.games.height > 0)
   assert.ok(withGames.gamesFont >= 24, `Games font size ${withGames.gamesFont}px should be >= 24px`)

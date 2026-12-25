@@ -10,7 +10,7 @@ import { createRoom } from '../room.mjs'
 import { createRoomHub } from '../stream.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
 import { playLiveRound } from './play.mjs'
-import { MAX_FRAME_BYTES, MAX_ROUND_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
+import { MAX_FRAME_BYTES, MAX_NOTE_NUMBER, MAX_ROUND_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
 
 const content = loadContent()
 const dots = await loadModule(`${SAMPLES_DIR}/dots`, 'dots')
@@ -50,7 +50,12 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
     nextConnectionId: () => `c${++connections}`,
   })
   const tokens = []
-  const openPhone = token => hub.openPlayerStream(token, ...Object.values(stream())).connectionId
+  const phones = new Map() // token -> what its newest page was sent
+  const openPhone = token => {
+    const { req, res } = stream()
+    phones.set(token, res)
+    return hub.openPlayerStream(token, req, res).connectionId
+  }
   for (let i = 0; i < players; i++) {
     const token = hashToken(`t${i}`)
     assert.ok(hub.join(token, room.getState().code, content.avatars[i]).ok)
@@ -64,6 +69,8 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
   const p = {
     hub, room, reports, tokens, openTv, openPhone,
     tv: screen ? openTv() : null,
+    phone: i => phones.get(tokens[i].token),
+    notes: i => phones.get(tokens[i].token).of('note').map(({ data }) => data),
     state: () => room.getState(),
     stage: () => room.getState().stageNumber,
     // Time goes by in small pieces, as the timer does it, and phones keep saying they're there.
@@ -187,6 +194,27 @@ test('a press too quick for two inputs is felt once, and once only', () => {
   assert.deepEqual(read(), [false, false, false])
   put(2, 1, 'b')
   assert.deepEqual(read(), [true, true, false])
+})
+
+test('presses that come in one input are felt one after the other, with the button up in between, and old ones are dropped', () => {
+  const slots = createSlots()
+  const put = (n, button, at = 0) => slots.put('p1', 'a', { n, x: null, y: null, button }, at)
+  const read = (at = 1) => { const { pressed, button } = slots.read([{ id: 'p1', away: false }], at).p1; return `${pressed ? 'press' : '-'} ${button ? 'down' : 'up'}` }
+  const steps = n => Array.from({ length: n }, () => read())
+  put(1, 1)
+  assert.deepEqual(steps(2), ['press down', '- down'])
+  put(2, 3) // A second finger while the first one is still there.
+  assert.deepEqual(steps(3), ['- up', 'press down', '- down'])
+  put(3, 6) // Let go, and a whole tap.
+  assert.deepEqual(steps(3), ['- up', 'press up', '- up'])
+  put(4, 10)
+  assert.deepEqual(steps(3), ['press up', 'press up', '- up'])
+  put(5, 1_001)
+  assert.equal(steps(50).filter(step => step.startsWith('press')).length, 3)
+  put(6, 1_006)
+  assert.equal(read(5_000), '- up') // Nobody there: hands off.
+  put(7, 1_006, 5_000)
+  assert.equal(read(5_001), '- up') // And nothing left over for later.
 })
 
 test('after a stall of 2 s the world catches up 3 steps and lets the rest go', () => {
@@ -578,4 +606,116 @@ test('in a builder\'s test a hand can press the button without a thumb on the pa
     playLiveRound({ room: party({ rules: { step } }).room }, (id, tick) => (tick < 4 ? thumb : null))
     assert.deepEqual([seen[0].held, seen[0].button, seen[0].pressed, seen[0].x], [false, true, true, 0])
   }
+})
+
+// --- A note for one phone ---
+
+// Dots, where what each phone is told is set from outside.
+const told = (says, more = {}) => party({ rules: { note: (world, id) => says[id] ?? null }, ...more })
+
+test('a note goes to the phone it is for and nowhere else, and only when it changed', () => {
+  const says = { p1: [2, 1] }
+  const p = told(says, { players: 3 })
+  const stage = p.stage()
+  assert.deepEqual(p.notes(0), [{ r: stage, n: [2, 1] }], 'with the first view of the round')
+  const order = p.phone(0).events.map(({ event }) => event)
+  assert.ok(order.lastIndexOf('state') < order.indexOf('note'), 'the view of its stage is there first')
+  p.pass(1_000)
+  assert.equal(p.notes(0).length, 1)
+  says.p2 = [3, 2]
+  p.pass(300)
+  says.p1 = null
+  p.pass(300)
+  assert.deepEqual(p.notes(0).at(-1), { r: stage, n: null })
+  assert.deepEqual(p.notes(1), [{ r: stage, n: [3, 2] }])
+  assert.deepEqual(p.notes(2), [], 'nothing to know, nothing sent')
+  assert.equal(p.tv.of('note').length, 0)
+})
+
+test('at most 5 notes a second for a phone, and the last of them is the newest', () => {
+  let n = 0
+  const p = party({ rules: { note: world => [n = world.step] } })
+  p.pass(2_000)
+  const { length } = p.notes(0)
+  assert.ok(length >= 9 && length <= 11, `${length} notes`)
+  assert.ok(n - p.notes(0).at(-1).n[0] <= 7)
+})
+
+test('a phone that comes back gets its note again, also when there is none any more', () => {
+  const says = { p1: [1] }
+  const p = told(says)
+  p.tokens[0].connection = p.openPhone(p.tokens[0].token)
+  p.pass(300)
+  assert.deepEqual(p.notes(0), [{ r: p.stage(), n: [1] }])
+  p.phone(0).destroy()
+  says.p1 = null
+  p.pass(100)
+  p.tokens[0].connection = p.openPhone(p.tokens[0].token)
+  p.pass(300)
+  assert.deepEqual(p.notes(0), [{ r: p.stage(), n: null }])
+})
+
+test('a phone that does not read gets only the newest note once it does', () => {
+  const says = {}
+  const p = told(says)
+  p.phone(0).stuck = true
+  p.phone(0).writableLength = 10
+  for (const n of [1, 2, 3]) {
+    says.p1 = [n]
+    p.pass(300)
+  }
+  assert.deepEqual(p.notes(0), [])
+  p.phone(0).read()
+  p.pass(300)
+  assert.deepEqual(p.notes(0).map(({ n }) => n), [[3]])
+})
+
+test('when the round ends there are no notes any more, and the next round starts with its own', () => {
+  const p = party({ rules: { note: () => [7], world: state => { const w = dots.rules.world(state); return w && { ...w, left: 30 } } } })
+  const first = p.stage()
+  p.pass(1_500)
+  assert.equal(p.state().status, 'results')
+  p.pass(1_000)
+  assert.deepEqual(p.notes(0), [{ r: first, n: [7] }])
+  assert.ok(p.startGame().ok)
+  p.jump(3_000)
+  assert.deepEqual(p.notes(0), [{ r: first, n: [7] }, { r: p.stage(), n: [7] }])
+})
+
+test('a note that throws or is none is left out and written down once, the round goes on, and in a test it stops', () => {
+  const wrong = {
+    throws: () => { throw new Error('oops') },
+    nothing: () => undefined, text: () => 'in', words: () => ['in'], half: () => [0.5], 'not a number': () => [NaN], empty: () => [],
+    seven: () => [1, 2, 3, 4, 5, 6, 7], 'too much': () => [MAX_NOTE_NUMBER + 1], hole: () => Array(2), thing: () => ({ n: 1 }),
+  }
+  for (const [what, note] of Object.entries(wrong)) {
+    const p = party({ rules: { note: (world, id) => (id === 'p1' ? note() : [5]) } })
+    p.pass(1_000)
+    assert.deepEqual(p.reports, ['liveNoteProblem:dots'], what)
+    assert.deepEqual([p.notes(0), p.notes(1).map(({ n }) => n)], [[], [[5]]], what)
+    assert.equal(p.state().status, 'playing', what)
+    assert.ok(p.tv.of('frame').length >= 19, what)
+    assert.throws(() => playLiveRound({ room: p.room }, () => null), what === 'throws' ? /oops/ : /a live note is/, what)
+  }
+  const most = party({ rules: { note: () => [MAX_NOTE_NUMBER, -MAX_NOTE_NUMBER, 0, 1, 2, 3] } })
+  assert.deepEqual([most.notes(0).length, most.reports], [1, []])
+})
+
+test('a game without note() sends none', () => {
+  const p = party({ rules: { note: undefined } })
+  p.pass(500)
+  assert.deepEqual([p.notes(0), p.reports], [[], []])
+})
+
+test('a phone whose stream breaks while it gets its note ends nothing for the others', () => {
+  const p = told({ p1: [1], p2: [2] }, { start: false })
+  p.phone(0).write = function write(chunk) {
+    if (chunk.startsWith('event: note')) throw new Error('gone')
+    return true
+  }
+  assert.ok(p.startGame().ok)
+  p.jump(3_000)
+  p.pass(300)
+  assert.deepEqual(p.notes(1).map(({ n }) => n), [[2]])
+  assert.equal(p.state().status, 'playing')
 })

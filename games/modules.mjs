@@ -74,7 +74,13 @@ export function validateManifest(manifest, folder) {
   check(thumb === undefined || (kind === 'live' && THUMBS.includes(thumb)), `thumb is for a live game, and one of ${THUMBS.join(', ')}`)
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
-  for (const row of options) {
+  for (const [i, all] of options.entries()) {
+    const { when, ...row } = isObject(all) ? all : {}
+    if (when !== undefined) {
+      const [[key, value] = []] = isObject(when) && Object.keys(when).length === 1 ? Object.entries(when) : []
+      check(options.slice(0, i).some(other => other.key === key && other.values.some(item => item.value === value)),
+        'when must name one row above it and one of its values, such as { "play": "solo" }')
+    }
     check(hasKeys(row, ['key', 'label', 'value', 'values']) && KEY_RE.test(row.key) && isText(row.label, 20) &&
       Array.isArray(row.values) && row.values.length >= 2 && row.values.length <= 4 &&
       row.values.every(item => hasKeys(item, ['value', 'label']) && KEY_RE.test(item.value) && isText(item.label, 20)) &&
@@ -172,6 +178,7 @@ export async function loadModule(dir, folder) {
     ...(manifest.needs.includes('photos') ? PHOTO_FUNCTIONS : []),
   ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
+  must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
   try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
 
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>

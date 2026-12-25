@@ -10,6 +10,14 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* A pad's button. Taps from two thumbs are never a pinch. */
+.live-button {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .live-ring,
 .live-knob {
   position: absolute;
