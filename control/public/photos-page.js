@@ -62,7 +62,7 @@ export function photosScreen({
   const seen = new Set() // Sent photos that have been in the list.
 
   const isCurrent = () => !stopped
-  const isOnTV = photo => Boolean(photo.onTV && !offline) // Without an answer nobody knows.
+  const isOnTV = photo => Boolean(photo.onTV && !offline && !list.isOld()) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const grid = photoGrid({
     node, button, look, onOpen: id => viewing.open(id), onChoosing: choosing, mayChoose: () => mayEdit() && filter !== 'skipped',
@@ -525,7 +525,7 @@ export function photosScreen({
       if (!wasEditing) {
         bar.setWorking(null)
         grid.stop()
-        viewing.hide()
+        viewing.onHide()
         endSkipped()
         if (isShown()) dropDialog()
         saveDraft(key + 'filter', null)
@@ -553,6 +553,7 @@ export function photosScreen({
       review?.onVisibilityChange()
     },
     onShow() {
+      viewing.onShow()
       if (location.hash === '#skipped') {
         history.replaceState(null, '', location.pathname)
         if (mayEdit()) filterPhotos('skipped')
@@ -571,6 +572,10 @@ export function photosScreen({
     },
     onHashChange() { if (!viewing.onHashChange() && list.data) viewing.follow() },
     onVisibilityChange() {
+      if (!awake()) {
+        list.growOld()
+        render()
+      }
       viewing.onVisibilityChange()
       if (!awake()) review?.onVisibilityChange() // Coming back is refresh().
     },

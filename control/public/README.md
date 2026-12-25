@@ -18,7 +18,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
-| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own` |
+| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet |
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
 | `games-page.js` | Games |
 | `people-page.js`, `people.js` | People and invites, one person's switches, the words for rights |
@@ -147,12 +147,14 @@ const viewer = photoViewer({
 - An action with `room` keeps the place of that text, so nothing moves when its own text changes. `lit` is for something
   that's on now. `wide` leaves it out on a phone: with **Show on TV** there, **Turn** is in More.
 - The buttons are made anew for every photo and have its id in `data-control`, so a double tap never changes two photos.
+  For the same photo they stay the same ones, so a new list never takes one away from under a finger.
 
 `photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
 `pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
 answer that got lost. `file(album, photos, removing, control)` puts photos in one album, or takes them out, without the sheet.
 One change at a time goes to the server. What's tapped meanwhile waits for its turn: `doing(id)` says what's on its way for
-a photo, for its button, and `inTurn({ text, photos, action }, ask, take)` lets a screen's own change wait too.
+a photo, for its button, and `inTurn({ text, photos, action, went }, ask, take)` lets a screen's own change wait too.
+`went(photo)` tells from a newer list whether the change went through, for when its answer got lost and others wait.
 
 When a photo is from is `taken` and `takenHow` in the list, and `takenText(photo)` in `dates.js` puts it in words. Only a
 date from when it was saved to a phone gets "Around". The open photo says it (`photoOrigin`), and who added it is in More
@@ -162,8 +164,12 @@ the server put the date back (`{ undo: true }`), because only the server knows w
 ## Show on TV (`show-now.js`)
 
 `photoViewerWithTv({ …, path, isOnTV, tv })` is the viewer above with this button first in its row, for Photos and for an album.
-The screen gives the other buttons and calls `update()`, `onHashChange()`, `onVisibilityChange()`, `onHide()` and `stop()`. `onHashChange()` says
-whether the address is the question's (`#confirm`). For that moment the screen keeps the photo, and the album, it had.
+The screen gives the other buttons and calls `update()`, `onHashChange()`, `onVisibilityChange()`, `onShow()`, `onHide()` and `stop()`.
+`onHashChange()` says whether the address is the question's (`#confirm`). For that moment the screen keeps the photo, and the
+album, it had. Forward to a question that's closed goes straight back.
+
+`isOnTV(photo)` comes from the list. When the phone sleeps, call the list's `growOld()`: until a list that was asked for
+afterwards is here, `isOld()` is true and nothing is said to be on the TV.
 
 `showNow({ …, photo, onChange, hear })` inside it gives the button of the open photo (`action(photo)`) to whoever has the right `tv`.
 What the server does is in `../README.md`, "Show on the TV now". The rules here:
