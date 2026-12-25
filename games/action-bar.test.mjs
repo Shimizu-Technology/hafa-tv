@@ -77,6 +77,18 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
     await check('action:start', `Press OK to start ${title}`)
     await check('game:charades', 'Press OK to choose')
   }
+  // Down and at once up again, before the wall has moved: it stays with the marked card.
+  if (await tv.run(`document.querySelector('.tv-wall-groups').classList.contains('is-many')`)) {
+    const first = await tv.run(`document.querySelector('.tv-wall-tile').getAttribute('data-game-id')`)
+    await moveTo(remote, `game:${first}`)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    await tv.run(`for (const [key, keyCode] of [...Array(3).fill(['ArrowDown', 40]), ...Array(3).fill(['ArrowUp', 38])]) {
+      for (const type of ['keydown', 'keyup']) document.dispatchEvent(new KeyboardEvent(type, { key, keyCode, bubbles: true, cancelable: true }))
+    }`)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    assert.equal((await tv.run(LOOK)).wrong, '')
+    assert.ok(await tv.run(`document.querySelector('.tv-wall-groups').scrollTop < 10`), 'back at the top')
+  }
   await choose('splash', 'Color Splash')
   await choose('likely', "Who's Most Likely To")
   assert.equal(await tv.run(`document.querySelector('.tv-action-title').textContent + document.querySelector('.tv-action-info').className`), 'Charadestv-action-info', 'one line says it, so the name is there too')

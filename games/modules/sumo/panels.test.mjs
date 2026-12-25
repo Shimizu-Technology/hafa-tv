@@ -162,6 +162,22 @@ test('alone: computer crabs have a name, a tag and an animal nobody has, and the
   assert.equal(page.root.querySelectorAll('.sumo-tag').length, 3)
 })
 
+test('the rounds won are only told for whoever played alone, not for a latecomer when that one has left', async () => {
+  const table = await startTable({ folder: new URL('.', import.meta.url), players: 1, options: { rounds: 'three' } })
+  const { panel, says } = await openTV()
+  table.waitForDeadline()
+  panel.update(view(table))
+  table.join()
+  const { stageNumber, lastNow } = table.room.getState()
+  assert.ok(table.room.dispatch({ type: 'world', stage: stageNumber, outcome: { last: [1], stayed: true, bumps: [0, 0, 0, 0] } }, lastNow).ok)
+  const see = () => { const made = view(table); made.players = made.players.map(player => ({ ...player, name: player.id })); panel.update(made) }
+  see()
+  assert.ok(says('p1 0 \u00b7 Computer 1'))
+  table.leave('p1')
+  see()
+  assert.ok(says('Salty stayed on!') && !says('Computer 1'))
+})
+
 test('the line is cut in the middle of a round: the TV goes on without starting its words again', async () => {
   for (const reducedMotion of [false, true]) {
     const table = await startTable({ folder: new URL('.', import.meta.url), players: 3 })

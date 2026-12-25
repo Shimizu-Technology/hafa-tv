@@ -323,7 +323,11 @@ test('weak, middling and strong thumbs against the computer', t => {
   inside(shares.middling, 0.4, 0.6)
   inside(shares.strong, 0.5, 0.75)
   inside(shares.little, 0.45, 0.75)
-  assert.ok(share({ strength: 0 }) > share({ strength: 1 }) + 0.05, 'and strength is worth something')
+  assert.ok(share({ strength: 0 }) > share({ strength: 1 }) + 0.25, 'and strength is worth something')
+  // The strength goes on from game to game, so its two ends must be out of reach of the strong and the weak.
+  const ends = [share({ type: 'slow', strength: 0 }), share({ type: 'good', strength: 1 })]
+  t.diagnostic(`at the ends: ${ends}`)
+  assert.ok(ends[0] > 0.5 && ends[1] < 0.72, `${ends}`)
   assert.ok(share({ type: 'untouched' }) < 0.1)
 })
 
