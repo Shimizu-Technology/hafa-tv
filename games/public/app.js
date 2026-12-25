@@ -1777,6 +1777,8 @@
       const box = stops.getBoundingClientRect()
       choose(Math.floor((ev.clientX - box.left) / box.width * FEELS.length))
     }
+    // The pointer events do it all. Without this, Chrome takes the finger for a swipe and may lose the next tap on Done.
+    stops.addEventListener('touchstart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
     let holder = null
     stops.addEventListener('pointerdown', ev => {
       holder = ev.pointerId
