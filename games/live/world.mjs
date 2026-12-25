@@ -164,11 +164,12 @@ const processorMs = () => {
 }
 
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
+// others: { here(), send(event, json) }   whoever watches besides the TV, all of them at once. No round waits for them
 // phones: { send(id, json) }   a note for one player's phone. False when it can't be written now
 // finish: takes the room's `world` command
 // noteProblem(game, error)     a game's note() threw or was no note: said once for each game, and the round goes on
 export function createLiveClock({
-  now, processorTime = processorMs, random, tv, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
+  now, processorTime = processorMs, random, tv, others = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
 }) {
   const slots = createSlots()
   let room = null
@@ -185,6 +186,7 @@ export function createLiveClock({
   let framesDue = 0
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
+  let othersShown = null // The same for the others.
   // seat id -> { text, at }: the last note its phone got, and when. No entry: it got none. A text of null: it was
   // away, and what it knows is old.
   const noted = new Map()
@@ -217,7 +219,18 @@ export function createLiveClock({
     }
   }
 
+  // What there is to see after step `since`, or everything for whoever has seen nothing yet.
+  const pictureAfter = since => (since === null || round.tick - since > MAX_FRAME_GAP_STEPS ? round.scene() : round.frame(since))
+
+  function showOthers() {
+    if (!others.here()) return
+    const { event, json } = pictureAfter(othersShown)
+    othersShown = round.tick
+    others.send(event, json)
+  }
+
   function show(time) {
+    showOthers()
     if (!tv.here()) {
       stuckSince = null
       return
@@ -231,7 +244,7 @@ export function createLiveClock({
       return
     }
     stuckSince = null
-    const { event, json } = shown === null || round.tick - shown > MAX_FRAME_GAP_STEPS ? round.scene() : round.frame(shown)
+    const { event, json } = pictureAfter(shown)
     shown = round.tick
     tv.send(event, json)
   }
@@ -287,6 +300,7 @@ export function createLiveClock({
       waited = 0
       framesDue = 0
       shown = null
+      othersShown = null
       stuckSince = null
       guard(() => show(time))
       tellPhones(time)
@@ -370,6 +384,11 @@ export function createLiveClock({
       if (round) guard(() => show(lived(now())))
       schedule()
     },
+    // Somebody new is among the others: the next picture is a whole one.
+    newOther() {
+      othersShown = null
+    },
+    isOn: () => round !== null,
     stop: () => sync(null),
   }
 }

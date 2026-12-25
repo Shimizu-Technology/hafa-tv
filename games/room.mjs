@@ -60,6 +60,8 @@
 //   - { type: 'world', stage, outcome } or { type: 'world', stage, error }
 //   Only server.mjs sends this one, when the list of family photos changed:
 //   - { type: 'photos', photos }
+//   Only games/far/ sends this one, and a `join` with `far: true`: somebody plays from far away:
+//   - { type: 'far', open }
 //   Operator commands (no tokenHash; created only by signed TV screen or control socket):
 //   - { type: 'choose', game }
 //   - { type: 'set-up', game, key, value }     (counts from that game's next start)
@@ -119,6 +121,7 @@ import {
   validateName,
   validatePacks,
 } from './packs.mjs'
+import { atHome, canSitDown, hasToWait, isFar, mayNot, openOrClose } from './far/seat.mjs'
 import { backToLobby, goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
@@ -132,10 +135,10 @@ export const AWAY_MS = 10_000
 export const HOST_HANDOVER_MS = 30_000
 export const ROOM_IDLE_MS = 15 * 60 * 1000
 
-const COMMAND_KEYS = {
+export const COMMAND_KEYS = {
   'tick': new Set(['type']),
   'room-info': new Set(['type', 'code']),
-  'join': new Set(['type', 'code', 'tokenHash', 'avatar', 'connectionId', 'little']),
+  'join': new Set(['type', 'code', 'tokenHash', 'avatar', 'connectionId', 'little', 'far']),
   'connect': new Set(['type', 'tokenHash', 'connectionId']),
   'disconnect': new Set(['type', 'tokenHash', 'connectionId']),
   'set-name': new Set(['type', 'tokenHash', 'name']),
@@ -163,6 +166,7 @@ const COMMAND_KEYS = {
   'set-up': new Set(['type', 'game', 'key', 'value']),
   'world': new Set(['type', 'stage', 'outcome', 'error']),
   'photos': new Set(['type', 'photos']),
+  'far': new Set(['type', 'open']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
   'operator-skip': new Set(['type', 'stage']),
@@ -225,8 +229,10 @@ function publicPlayers(state) {
   }))
 }
 
-// Who chooses next: a family phone that may run games if one is here, else whoever came first.
-function nextToChoose(players) {
+// Who chooses next: a family phone that may run games if one is here, else whoever came first. Never somebody who's
+// far away.
+function nextToChoose(everybody) {
+  const players = atHome(everybody)
   return longestJoinedConnected(players.filter(p => p.runs)) ?? longestJoinedConnected(players)
 }
 
@@ -235,6 +241,7 @@ function nextToChoose(players) {
 function crownBack(state, id, events) {
   const at = state.lent.indexOf(id)
   if (at < 0 && state.hostId !== null) return state
+  if (isFar(state.players.find(player => player.id === id))) return state
   events.push({ type: 'host-changed', hostId: id, reason: 'returned' })
   return { ...state, hostId: id, lent: at < 0 ? state.lent : state.lent.slice(0, at) }
 }
@@ -280,8 +287,9 @@ export function currentResultsStandings(state) {
 
 // What a game still needs before it can start: { why }, with null for nothing. When there are photos
 // but too few, `short` is { more, what }: how many more, and what for in words.
-function missingFor(game, { packs, players, photos }) {
+function missingFor(game, { packs, players, photos, far }) {
   const { min, needs = [] } = game
+  if (hasToWait(game, { players, far })) return { why: 'far' }
   if (needs.includes('photos')) {
     const missing = game.missingPhotos(photos)
     if (missing) return { why: 'photos', ...(missing.short ? { short: missing.short } : {}) }
@@ -291,10 +299,10 @@ function missingFor(game, { packs, players, photos }) {
 }
 
 // Every game with whether it can start now, and if not, what is missing. In the order every screen shows them.
-export function gameList({ games, packs, players, photos = [] }) {
+export function gameList({ games, packs, players, photos = [], far }) {
   return [...games.values()].sort(byPlace).map(game => {
     const { id, title, group, min } = game
-    const missing = missingFor(game, { packs, players, photos })
+    const missing = missingFor(game, { packs, players, photos, far })
     return { id, title, group, min, max: MAX_SEATS, ok: missing.why === null, ...missing }
   })
 }
@@ -656,6 +664,11 @@ export function stepRoom(state, command, now, random) {
     return { ok: true, status: 200, state: playing(told)?.photos?.(told, now, random, events) ?? told, events }
   }
 
+  if (command.type === 'far') {
+    const { refuse, state: next } = openOrClose(cur, command.open)
+    return refuse ? { ok: false, status: 409, code: refuse, state: cur, events } : { ok: true, status: 200, state: next, events }
+  }
+
   if (command.type === 'remote-key') {
     if (typeof command.key !== 'string' || command.key.trim() === '') {
       return { ok: false, status: 400, code: 'invalid-key', state: cur, events }
@@ -804,6 +817,9 @@ export function stepRoom(state, command, now, random) {
       }
     }
 
+    if (command.far !== undefined && (command.far !== true || !canSitDown(cur))) {
+      return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    }
     if (command.little !== undefined && typeof command.little !== 'boolean') {
       return { ok: false, status: 400, code: 'invalid-little', state: cur, events }
     }
@@ -853,9 +869,10 @@ export function stepRoom(state, command, now, random) {
       disconnectedAt: null,
       awayAt: null,
       connectionId,
+      ...(command.far ? { far: true } : {}),
     }
 
-    const becameHost = cur.hostId === null
+    const becameHost = cur.hostId === null && !isFar(newPlayer)
     const nextHostId = becameHost ? playerId : cur.hostId
     const lateJoiner = cur.status === 'playing'
 
@@ -906,8 +923,12 @@ export function stepRoom(state, command, now, random) {
   if (!player) {
     return { ok: false, status: 404, code: 'unknown-player', state: cur, events }
   }
+  if (mayNot(player, command.type)) {
+    return { ok: false, status: 403, code: 'not-from-afar', state: cur, events }
+  }
 
   if (command.type === 'connect') {
+    if (isFar(player) && !player.connected && !canSitDown(cur)) return { ok: false, status: 409, code: 'not-now', state: cur, events }
     const nextConnId = typeof command.connectionId === 'string' && command.connectionId !== ''
       ? command.connectionId
       : `c${cur.nextConnectionSeq}`
@@ -1058,6 +1079,7 @@ export function stepRoom(state, command, now, random) {
     }
     const target = cur.players.find(p => p.id === command.targetPlayerId)
     if (!target) return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
+    if (isFar(target)) return { ok: false, status: 409, code: 'not-from-afar', state: cur, events }
     if (!target.connected) return { ok: false, status: 409, code: 'player-away', state: cur, events }
     if (target.id !== player.id) events.push({ type: 'host-changed', hostId: target.id, reason: 'given' })
     return { ok: true, status: 200, reply: { hostId: target.id }, state: { ...cur, hostId: target.id, lent: [], lastActivityAt: now }, events }

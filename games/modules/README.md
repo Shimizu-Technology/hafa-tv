@@ -1,6 +1,6 @@
 # Writing a game
 
-A game is one folder, `games/modules/<id>/`, and nothing outside it. The room does the seats, the crown, scores, Skip, leaving, coming back and the results. You write the rules and two panels.
+A game is one folder, `games/modules/<id>/`, and one entry in `games/far/list.mjs` (see "Players far away"). Nothing else is outside it. The room does the seats, the crown, scores, Skip, leaving, coming back and the results. You write the rules and two panels.
 
 **Start by copying `games/samples/sample-secret/`**, a whole game in about 400 lines. The exact contract is the comment at the top of `games/module-game.mjs`.
 
@@ -106,6 +106,15 @@ A game that plays with the photos the family chose says `"needs": ["photos"]` in
 - **`phone` never returns `photoId`, or a name or year that's still to be guessed**, except as one of the choices. It may say how far the round is: Photo Reveal's phones get `photoStep` for the points. `tv` doesn't return the answer before it's shown either.
 - **A choice must be written the same way whether it's the answer or not.** Two photos may say "Uncle Bo" and "uncle bo". `gameNameKey` in `game-names.mjs` says whether two names are the same, and Photo Reveal uses one spelling for each.
 - `node games/try/play.mjs <id>` plays it in real pages with drawn pictures and made-up names. `--trouble photo-hidden` takes a photo away in the middle.
+
+## Players far away
+
+Somebody may one day play from another house. What such a player gets is copied by a list, `games/far/list.mjs`, and what isn't on it stays at home. So every game needs an entry there, and `games/far/list.test.mjs` fails until it has one:
+
+- `AT_HOME`: only the living room can play it. It doesn't start while such a guest is in. A game with family photos is always one of these.
+- Or `{ tv, phone, replies, scene, stays }`: every name in what `tv`, `phone`, `scene` and your replies return, with what kind of thing it is. `stays` has the names that aren't for them.
+- **A new field in a view needs a line in the list too.** The test names the ones that are missing, plays the game with guests who know nothing but what they were sent, and looks for names from home in it.
+- Never put a person's name in a view. You don't get any: the pages look them up by id.
 
 ## Live games
 

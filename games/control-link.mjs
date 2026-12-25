@@ -213,7 +213,7 @@ export function buildControlState({ games, settings, packs, room, photos }) {
     },
     chosen: settings.chosen,
     options: shownOptions(games, settings),
-    games: gameList({ games, packs, players: state?.players ?? [], photos }),
+    games: gameList({ games, packs, players: state?.players ?? [], photos, far: state?.far }),
   }
 }
 

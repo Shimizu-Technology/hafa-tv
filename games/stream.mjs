@@ -2,6 +2,7 @@
 // and the screen (party screen in part 1, TV screen in part 2).
 
 import { randomBytes } from 'node:crypto'
+import { isFar } from './far/seat.mjs'
 import { createLiveClock } from './live/world.mjs'
 import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
@@ -88,6 +89,8 @@ export function createRoomHub({
   let timer = null
   let timerDueAt = null
   let destroyed = false
+  // Who gets to know everything that happens, to pass on what may leave the house: games/far/evening.mjs. Mostly nobody.
+  let far = null
 
   // Live rounds run beside the room. Their frames go only to the TV, on the same stream as its views, and a note goes
   // only to the phone it's for.
@@ -107,10 +110,16 @@ export function createRoomHub({
         endStreamSafely(behind, true)
       },
     },
+    others: {
+      here: () => far?.watching() ?? false,
+      send: (event, json) => far.picture(event, json),
+    },
     // Only to that player's own phone, and never on top of something it hasn't read yet: then the next one is newer.
     phones: {
       send(id, json) {
-        const tokenHash = room?.getState().players.find(player => player.id === id)?.tokenHash
+        const seat = room?.getState().players.find(player => player.id === id)
+        if (isFar(seat)) return far?.note(id, json) ?? false
+        const tokenHash = seat?.tokenHash
         const stream = playerStreams.get(tokenHash)
         return Boolean(stream) && bufferedBytes(stream.res) === 0 && writeChunkToPlayer(tokenHash, stream, `event: note\ndata: ${json}\n\n`)
       },
@@ -350,6 +359,8 @@ export function createRoomHub({
       }
     }
 
+    far?.published(events, time)
+
     // 5. After the views, so the TV knows the round before its scene comes.
     live.sync(room)
   }
@@ -531,6 +542,7 @@ export function createRoomHub({
     }
     live.sync(room)
     schedule()
+    far?.newRoom()
   }
 
   function sessionView(tokenHash) {
@@ -805,6 +817,19 @@ export function createRoomHub({
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
 
+  // What games/far/evening.mjs may do besides dispatch(). Its players have no stream here.
+  const forFar = {
+    thumb: (id, connection, thumb) => live.input(id, connection, thumb, now()),
+    letGo: id => live.letGo(id),
+    newWatcher: () => live.newOther(),
+    isLive: () => live.isOn(),
+    toTv: (event, data) => screenStream !== null && writeScreenEvent(screenStream, event, data),
+  }
+  function letFarIn(evening) {
+    far = evening
+    return forFar
+  }
+
   function playerCommand(tokenHash, connection, command) {
     const time = now()
     processOverdue(time)
@@ -880,6 +905,7 @@ export function createRoomHub({
     here,
     input,
     playerCommand,
+    letFarIn,
     closeRoom,
     closeScreenStream,
     tick,
