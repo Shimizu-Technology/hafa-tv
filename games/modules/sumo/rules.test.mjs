@@ -4,6 +4,7 @@ import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { MAX_FRAME_BYTES, STEP_MS, createSlots } from '../../live/world.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
+import { REACT_STEPS, firstStrength, nextStrength } from '../../rivals.mjs'
 import bot, { person } from './bot.test.mjs'
 import {
   CREDIT_STEPS, DASH_STEPS, EVENTS, READY_STEPS, REST_STEPS, STATES, TIDE_STEPS, WAIT_STEPS, X, Y,
@@ -22,7 +23,7 @@ const PLAY_STEPS = playSteps(3)
 function open(crabs, { island = 'normal', seed = 1, wait = false } = {}) {
   const list = typeof crabs === 'number' ? Array.from({ length: crabs }, () => ({})) : crabs
   const made = world({
-    step: 'play', island, crabs: list.map((crab, i) => ({ id: names[i], slot: i, little: false, off: false, ...crab })),
+    step: 'play', island, against: { strength: 0.35 }, crabs: list.map((crab, i) => ({ id: names[i], slot: i, little: false, off: false, ...crab })),
   }, { random: mulberry32(seed) })
   const round = { world: made, crabs: made.crabs, events: [], run(steps, thumb = () => nobody) {
     for (let i = 0; i < steps; i++) {
@@ -58,6 +59,15 @@ const play = (t, seed, type) => {
   playLiveGame(t, steer, { seed, onStep })
 }
 
+const rivalsOf = t => t.tv().crabs.filter(({ id }) => id === null)
+
+// Everybody's phone is off, until the room ends the game.
+function everybodyGone(t) {
+  for (const id of t.players()) t.lock(id)
+  t.wait(11_000)
+  t.wait(30_000)
+}
+
 // Ends the round of a table with these people last and these bumps. `stayed`: not all in the water together.
 function endRound(t, last, bumps = [], stayed = true) {
   const crabs = t.state().crabs
@@ -74,7 +84,7 @@ test('five rounds: ready, play, the points, and at the end one line that says wh
     assert.deepEqual([t.tv().step, t.tv().pill], ['play', `Round ${round} of 5`])
     endRound(t, ['p1'], [1])
     assert.equal(t.tv().step, 'count')
-    assert.deepEqual([t.tv().last, t.tv().points.p1], [['p1'], 4])
+    assert.deepEqual([t.tv().last, t.tv().points.p1], [[0], 4])
     assert.equal(t.scores().p1, round * 4)
     t.waitForDeadline()
   }
@@ -186,6 +196,193 @@ test('a hit pushes by speed and by angle', () => {
   assert.ok(walked.far > 8 && dashed.far > walked.far * 2, `${walked.far} ${dashed.far}`)
   assert.ok(grazed.far < dashed.far * 0.8 && grazed.y > 5, `${grazed.far} ${grazed.y}`)
   assert.ok(Math.abs(dashed.y) < 1)
+})
+
+test('alone there are three computer crabs, they go when a second person plays, and come back when that one leaves', async () => {
+  const t = await table({ players: 1 })
+  assert.deepEqual(rivalsOf(t).map(({ slot, name }) => [slot, name]), [[1, 'Salty'], [2, 'Sandy'], [3, 'Shelly']])
+  t.waitForDeadline()
+  assert.equal(t.tv().step, 'play')
+  t.join()
+  assert.equal(rivalsOf(t).length, 3, 'not in the middle of a round')
+  endRound(t, ['p1'], [2, 1])
+  assert.deepEqual([t.scores(), t.tv().against], [{ p1: 5, p2: 0 }, [1, 0]], 'the computer gets no points')
+  t.waitForDeadline()
+  assert.equal(rivalsOf(t).length, 0)
+  assert.equal(new Set(t.tv().crabs.map(({ slot }) => slot)).size, 2)
+  t.leave('p2')
+  endRound(t, ['p1'])
+  t.waitForDeadline()
+  assert.equal(rivalsOf(t).length, 3)
+  const early = await table({ players: 1 })
+  early.join()
+  assert.equal(rivalsOf(early).length, 0, 'at once while the TV still explains')
+})
+
+test('with Always they fill up to four, and are in no extra round', async () => {
+  for (const [players, rivals] of [[1, 3], [2, 2], [3, 1], [4, 0], [8, 0]]) {
+    const t = await table({ players, options: { rivals: 'friends' } })
+    assert.equal(rivalsOf(t).length, rivals)
+    assert.equal(new Set(t.tv().crabs.map(({ slot }) => slot)).size, players + rivals)
+  }
+  const t = await table({ players: 2, options: { rivals: 'friends', rounds: 'three' } })
+  t.waitForDeadline()
+  for (const last of [['p1'], ['p2'], [null]]) {
+    endRound(t, last)
+    assert.equal(t.tv().against, null)
+    if (last[0] === null) assert.equal(t.tv().level, true)
+    t.waitForDeadline()
+  }
+  assert.deepEqual([t.tv().extra, rivalsOf(t).length], [true, 0])
+  endRound(t, ['p2'])
+  t.waitForDeadline()
+  assert.deepEqual(t.view().moment, { text: 'Won the extra round!', ids: ['p2'] })
+})
+
+test('alone: the end says who won, and nobody is first who lost', async () => {
+  const end = async winners => {
+    const t = await table({ players: 1, options: { rounds: 'three' } })
+    t.waitForDeadline()
+    for (const last of winners) {
+      endRound(t, last)
+      t.waitForDeadline()
+    }
+    return [t.view().moment.text, t.view().standings[0].place]
+  }
+  assert.deepEqual(await end([['p1'], [null], ['p1']]), ['You beat the computer 2 to 1.', 1])
+  assert.deepEqual(await end([['p1'], [null], [null]]), ['The computer won 2 to 1.', null])
+  assert.deepEqual(await end([['p1'], [null], ['p1', null]]), ['You and the computer won 1 each.', null])
+})
+
+test('they get stronger when you win and weaker when you lose, and stay gentle for a little player', async () => {
+  const after = async (winners, little = []) => {
+    const t = await table({ players: 1, options: { rounds: 'seven' }, little })
+    const all = [t.state().against.strength]
+    t.waitForDeadline()
+    for (const last of winners) {
+      endRound(t, last)
+      all.push(t.state().against.strength)
+      t.waitForDeadline()
+    }
+    return all
+  }
+  assert.deepEqual(await after([['p1'], [null], ['p1', null]]), [0.35, 0.47, 0.35, 0.35])
+  assert.deepEqual((await after(Array(6).fill(['p1']), ['p1'])).slice(0, 2), [0.15, 0.27])
+  assert.equal((await after(Array(6).fill(['p1']), ['p1'])).at(-1), 0.5)
+})
+
+// Somebody alone in a round, without a room. `strength` is the computer's.
+function duel(random, { type = 'normal', strength = 0.35, little = false, onStep = () => {} } = {}) {
+  const crabs = [{ id: 'a', slot: 0, little, off: false }, ...[1, 2, 3].map(slot => ({ id: null, slot, little: false, off: false }))]
+  const made = world({ step: 'play', island: 'normal', crabs, against: { strength } }, { random })
+  const me = person(random, type)
+  const seen = [frame(made, 0)]
+  let thumb = null
+  let down = false
+  while (made.ended === null) {
+    let pressed = false
+    if (made.step % 2 === 0) {
+      thumb = bot.steer({ frame: seen[0], state: { crabs }, id: 'a', me })
+      pressed = Boolean(thumb?.down) && !down
+      down = Boolean(thumb?.down)
+    }
+    step(made, { a: thumb ? { ...go(thumb.x, thumb.y, pressed) } : nobody }, random)
+    seen.push(frame(made, made.step))
+    if (seen.length > 4) seen.shift()
+    onStep(made)
+  }
+  return made
+}
+
+test('weak, middling and strong thumbs against the computer', t => {
+  const rounds = GAMES < 400 ? 100 : 2_000
+  const share = options => {
+    let won = 0
+    for (let seed = 1; seed <= rounds; seed++) won += String(duel(mulberry32(seed * 7919), options).last) === '0' ? 1 : 0
+    return won / rounds
+  }
+  const tenGames = (type, little = false) => { // Of five rounds each, and the strength follows.
+    let [won, all] = [0, 0]
+    for (let game = 1; game <= rounds / 10; game++) {
+      let strength = firstStrength(little)
+      for (let n = 0; n < 5; n++) {
+        const { last } = duel(mulberry32(game * 331 + n), { type, strength, little })
+        const result = String(last) === '0' ? true : last.includes(0) ? null : false
+        strength = nextStrength(strength, result, little)
+        won += result ? 1 : 0
+        all += 1
+      }
+    }
+    return won / all
+  }
+  const shares = { weak: tenGames('slow'), middling: tenGames('normal'), strong: tenGames('good'), little: tenGames('little', true) }
+  t.diagnostic(Object.entries(shares).map(([who, n]) => `${who}: ${Math.round(n * 100)}% of the rounds`).join(', '))
+  const slack = GAMES < 400 ? 0.12 : 0
+  const inside = (n, least, most) => assert.ok(n >= least - slack && n <= most + slack, `${JSON.stringify(shares)}`)
+  inside(shares.weak, 0.3, 0.55)
+  inside(shares.middling, 0.4, 0.6)
+  inside(shares.strong, 0.5, 0.75)
+  inside(shares.little, 0.45, 0.75)
+  assert.ok(share({ strength: 0 }) > share({ strength: 1 }) + 0.05, 'and strength is worth something')
+  assert.ok(share({ type: 'untouched' }) < 0.1)
+})
+
+test('computer crabs move by the same rules, react late, and are pushed off by a good dash', () => {
+  // The same thumb takes a person's crab to the same place, however strong the computer is.
+  let [pushed, falls, onEdge, steps] = [0, 0, 0, 0]
+  for (let seed = 1; seed <= 30; seed++) {
+    duel(mulberry32(seed), { type: 'good', strength: seed % 2, onStep(made) {
+      const { crabs, events, radius } = made
+      for (const crab of crabs.slice(1)) {
+        assert.ok(crab.dash > 0 || crab.slide > 0 || crab.touched > 0 || Math.hypot(crab.dx, crab.dy) <= 13.5 + 0.01)
+        assert.equal(crab.little, false)
+        if (crab.off || made.step < WAIT_STEPS) continue
+        steps += 1
+        if (out(crab) > radius - 15) onEdge += 1
+      }
+      for (const [at, kind, i, by] of events) if (at === made.step && kind === EVENTS.fall && i > 0) { falls += 1; pushed += by === 0 ? 1 : 0 }
+    } })
+  }
+  assert.ok(pushed > 20, `${pushed} of ${falls} pushed off by the person`)
+  assert.ok(onEdge / steps < 0.25, `at the edge ${onEdge} of ${steps} steps`)
+})
+
+test('a computer crab knows only what the TV showed a quarter of a second ago', () => {
+  // Two worlds that are the same but for the last steps, and for what no screen shows.
+  const start = () => {
+    const random = mulberry32(3)
+    const made = world({ step: 'play', island: 'normal', against: { strength: 1 },
+      crabs: [{ id: 'a', slot: 0 }, { id: null, slot: 1 }].map(crab => ({ little: false, off: false, ...crab })) }, { random })
+    for (let i = 0; i < WAIT_STEPS + 40; i++) step(made, { a: nobody }, random)
+    return made
+  }
+  const thumbs = change => {
+    const made = start()
+    const random = mulberry32(9)
+    made.crabs[1].mind.next = 0
+    change(made)
+    const seen = []
+    for (let i = 0; i < REACT_STEPS; i++) {
+      step(made, { a: nobody }, random)
+      made.crabs[1].mind.next = 0
+      seen.push(made.crabs[1].mind.thumb)
+    }
+    return seen
+  }
+  const same = thumbs(() => {})
+  assert.deepEqual(thumbs(({ crabs }) => { crabs[0].x += 40; crabs[0].rest = 50; crabs[0].wish = 3 }), same, 'a person jumps, and it has not seen that yet')
+  assert.notDeepEqual(thumbs(({ seen }) => { for (const picture of seen) picture[1][0] += 60 }), same)
+})
+
+test('nobody watches the computer play against itself: when the person is off, the tide comes', () => {
+  const random = mulberry32(5)
+  const made = world({ step: 'play', island: 'normal', against: { strength: 1 },
+    crabs: [{ id: 'a', slot: 0 }, ...[1, 2, 3].map(slot => ({ id: null, slot }))].map(crab => ({ little: false, off: false, ...crab })) }, { random })
+  for (let i = 0; i < WAIT_STEPS + 5; i++) step(made, { a: nobody }, random)
+  place(made.crabs[0], 900, 0)
+  step(made, { a: nobody }, random)
+  step(made, { a: nobody }, random)
+  assert.equal(made.left, TIDE_STEPS)
 })
 
 test('everyone starts in another place each round', () => {
@@ -436,8 +633,9 @@ test('someone leaves: that counts as off. The last one of two others wins', asyn
     if (tick === 120) t.leave('p2')
     if (tick === 200) t.leave('p3')
   } })
-  assert.equal(t.view().stage, 'results', 'and with one left in the room the game ends kindly')
-  assert.equal(t.view().endReason, 'too-few-players')
+  assert.deepEqual([t.tv().step, t.tv().last], ['count', [0]])
+  t.waitForDeadline()
+  assert.deepEqual([t.tv().step, rivalsOf(t).length], ['play', 3], 'and with one left the computer crabs come')
   const three = await table({ players: 3 })
   three.waitForDeadline()
   let shown
@@ -446,7 +644,7 @@ test('someone leaves: that counts as off. The last one of two others wins', asyn
     if (tick === 130) shown = JSON.parse(round.frame(tick).json).f[1][3]
   } })
   assert.equal(shown, STATES.off + STATES.gone)
-  assert.ok(!three.tv().last.includes('p1'))
+  assert.ok(!three.tv().last.includes(0))
 })
 
 test('away counts as off, and whoever comes back is on a float until the next round', async () => {
@@ -475,31 +673,60 @@ test('away counts as off, and whoever comes back is on a float until the next ro
   assert.deepEqual(t.tv().crabs.map(({ off }) => off), [false, false, false])
 })
 
-test('two players and one is away: the next round waits for them, and after 30 s the game ends kindly', async () => {
+test('two players and one is away: the other one plays on against the computer', async () => {
+  const t = await table({ players: 2 })
+  t.waitForDeadline()
+  t.lock('p2')
+  t.wait(11_000)
+  endRound(t, ['p1'])
+  t.waitForDeadline()
+  assert.deepEqual([t.tv().step, t.tv().pill, rivalsOf(t).length], ['play', 'Round 2 of 5', 3])
+  assert.deepEqual(t.tv().crabs.map(({ off }) => off), [false, true, false, false, false])
+  t.unlock('p2')
+  assert.equal(rivalsOf(t).length, 3, 'not in the middle of a round')
+  endRound(t, ['p1'])
+  t.waitForDeadline()
+  assert.deepEqual(t.tv().crabs, [{ id: 'p1', slot: 0, off: false }, { id: 'p2', slot: 1, off: false }])
+})
+
+test('nobody has a phone on: the next round waits, and after 30 s the game ends kindly', async () => {
   const lost = async () => {
     const t = await table({ players: 2 })
     t.waitForDeadline()
-    t.lock('p2')
-    t.wait(11_000)
     endRound(t, ['p1'])
+    t.lock('p1')
+    t.lock('p2')
     t.waitForDeadline()
-    assert.deepEqual([t.tv().step, t.tv().pill, t.phone('p1').step], ['wait', 'Round 1 of 5', 'wait'])
+    t.wait(11_000)
+    if (t.tv().step === 'play') endRound(t, ['p1'])
+    t.waitForDeadline()
+    assert.deepEqual([t.tv().step, rivalsOf(t).length, t.phone('p1').step], ['wait', 0, 'wait'])
     assert.equal(t.skip().ok, false)
     return t
   }
   const back = await lost()
   back.unlock('p2')
-  assert.deepEqual([back.tv().step, back.tv().pill], ['play', 'Round 2 of 5'])
-  assert.deepEqual(back.tv().crabs.map(({ off }) => off), [false, false])
+  assert.deepEqual([back.tv().step, rivalsOf(back).length], ['play', 3])
   const gone = await lost()
   gone.wait(30_000)
   assert.deepEqual([gone.view().stage, gone.view().endReason], ['results', 'too-few-players'])
-  assert.equal(gone.view().standings[0].score, 3)
-  assert.deepEqual(gone.view().moment, { text: 'Stayed on the island longest!', ids: ['p1'] })
+  assert.deepEqual(gone.view().moment.ids, ['p1'])
 })
 
-test('too few people left: the game says how things stood, and nothing that isn\'t so', async () => {
-  // Plays these rounds, starts another one, and everybody but these leaves a second into it.
+test('seven locked phones and one player: no colour is free, so it waits, and it never waits for ever', async () => {
+  const t = await table({ players: 8 })
+  t.waitForDeadline()
+  for (const id of t.players().slice(1)) t.lock(id)
+  t.wait(11_000)
+  endRound(t, ['p1'])
+  t.waitForDeadline()
+  assert.equal(t.tv().step, 'wait')
+  t.waitForDeadline()
+  assert.equal(t.view().stage, 'results')
+})
+
+test('nobody left: the game says how things stood, and nothing that isn\'t so', async () => {
+  // Plays these rounds, starts another one, and everybody but this one leaves a second into it, and their phone is off.
   const cut = async (players, rounds, stay) => {
     const t = await table({ players, options: { rounds: 'three' } })
     t.waitForDeadline()
@@ -510,7 +737,9 @@ test('too few people left: the game says how things stood, and nothing that isn\
     assert.equal(t.tv().step, 'play')
     playLiveRound(t, () => null, {
       onStep(tick) {
-        if (tick === 30) for (const id of t.players()) if (id !== stay) t.leave(id)
+        if (tick !== 30) return
+        for (const id of t.players()) if (id !== stay) t.leave(id)
+        everybodyGone(t)
       },
     })
     assert.deepEqual([t.view().stage, t.view().endReason], ['results', 'too-few-players'])
@@ -532,8 +761,9 @@ test('too few people left: the game says how things stood, and nothing that isn\
   t.waitForDeadline()
   endRound(t, ['p2'], [0, 1])
   t.leave('p1')
+  everybodyGone(t)
   assert.deepEqual(t.view().moment, { text: 'Bumped 1 crab off the island!', ids: ['p2'] })
-  const state = { step: 'wait', result: null, totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false }
+  const state = { step: 'wait', result: null, totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false, against: { alone: null } }
   const seats = [{ id: 'p1' }, { id: 'p2' }]
   assert.deepEqual(finished(state, { seats, early: true }), { moment: { text: 'Level when the game stopped!' } })
   assert.equal(finished(state, { seats, early: false }), null)
@@ -545,6 +775,7 @@ test('a skipped round was not played: no line at the end speaks of it', async ()
   early.skip()
   assert.deepEqual([early.tv().step, early.tv().pill], ['play', 'Round 2 of 5'])
   early.leave('p1')
+  everybodyGone(early)
   assert.deepEqual([early.view().endReason, early.view().moment ?? null], ['too-few-players', null])
 
   const three = async (...rounds) => {
@@ -716,7 +947,7 @@ test('a TV that starts in the busiest moment: the whole scene with its numbers i
 // A round without a room: quick enough for thousands. The first of `types` can be a little one.
 function quickRound(types, random, little = false) {
   const crabs = types.map((_, i) => ({ id: names[i], slot: i, little: little && i === 0, off: false }))
-  const made = world({ step: 'play', island: 'normal', crabs }, { random })
+  const made = world({ step: 'play', island: 'normal', crabs, against: { strength: 0.35 } }, { random })
   const start = made.crabs.map(({ turn }) => Math.round((turn / Math.PI / 2 + 0.25) * types.length - 0.5))
   const people = types.map(type => person(random, type))
   const seats = crabs.map(({ id }) => ({ id, away: false }))
@@ -798,7 +1029,7 @@ test('Little player helps a small child up to an equal chance, and nobody wins b
 })
 
 test(`${GAMES} games for each number of players end in time, with points that add up`, async t => {
-  for (let players = 2; players <= 8; players++) {
+  for (let players = 1; players <= 8; players++) {
     const lengths = { ordinary: [], 'with a little player': [] }
     for (let seed = 1; seed <= GAMES; seed++) {
       const calm = seed % 4 !== 0 // In every fourth game people lock their phones, leave, come and skip.
@@ -828,7 +1059,7 @@ test(`${GAMES} games for each number of players end in time, with points that ad
       if (calm) lengths[seed % 3 === 0 ? 'with a little player' : 'ordinary'].push((room.room.getState().lastNow - began + live * STEP_MS) / 1000)
     }
     // A small child who wanders about falls sooner, and with only one other that is the end of the round.
-    for (const [who, [shortest, longest]] of [['ordinary', bot.length], ['with a little player', [players === 2 ? 95 : 110, bot.length[1]]]]) {
+    for (const [who, [shortest, longest]] of [['ordinary', bot.length], ['with a little player', [players <= 2 ? 95 : 110, bot.length[1]]]]) {
       const all = lengths[who].sort((a, b) => a - b)
       const inside = all.filter(s => s >= shortest && s <= longest).length / all.length
       const at = share => Math.round(all[Math.floor(share * all.length)])
