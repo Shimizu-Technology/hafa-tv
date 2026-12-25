@@ -104,8 +104,9 @@ export function photoChanges({
   }
 
   // One change at a time goes to the server. What's tapped meanwhile waits for its turn, and its buttons say so at once.
+  // `went(photo)` says whether a newer list shows the change, for when its answer got lost.
   // `ask(photos)` sends it and `take(reply, photos)` puts the answer on the page, before the next one starts.
-  async function inTurn({ text, photos, action }, ask, take) {
+  async function inTurn({ text, photos, action, went }, ask, take) {
     const job = { text, ids: photos.map(({ id }) => id), action }
     const before = last
     let next
@@ -123,6 +124,9 @@ export function photoChanges({
           return own && photo.version >= own.from && photo.version < own.to ? { ...photo, version: own.to } : photo
         })
         reply = await ask(sent)
+      } catch (error) {
+        if (error.status === undefined && went && jobs.length > 1) await keepLost(sent, went)
+        throw error
       } finally {
         jobs.splice(jobs.indexOf(job), 1)
         onBusy(jobs.at(-1)?.text ?? null)
@@ -134,6 +138,15 @@ export function photoChanges({
       next()
     }
     return reply
+  }
+
+  // The answer got lost and others wait: what did go through is no surprise for them.
+  async function keepLost(sent, went) {
+    await reload()
+    keepVersions(sent, sent.map(({ id, version }) => {
+      const photo = find(id)
+      return photo?.version === version + 1 && went(photo) ? photo : { id }
+    }))
   }
 
   function keepVersions(sent, results) {
@@ -279,7 +292,7 @@ export function photoChanges({
   // Sends one request for all of them. Sending it again is safe: what's already done counts as done.
   async function send(action, photos, opener, { allowEmpty = false, undoing = false, close } = {}) {
     const words = PHOTO_CHANGES[action]
-    const reply = await inTurn({ text: words.busy + ' ' + photosText(photos.length) + '…', photos, action }, photos =>
+    const reply = await inTurn({ text: words.busy + ' ' + photosText(photos.length) + '…', photos, action, went: photo => !words.from.includes(photo.state) }, photos =>
       change('/api/photos/many/' + action, {
         photos: photos.map(({ id, version }) => ({ id, version })), ...(allowEmpty && { allowEmpty: true })
       }), ({ changed, already, failed }, sent) => {
@@ -519,11 +532,12 @@ export function photoChanges({
 
   async function turn(photo, to) {
     if (!last) say('Turning the photo…')
+    const turned = ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4
     try {
-      const done = await inTurn({ text: '', photos: [photo], action: 'turn' }, ([{ version }]) =>
+      const done = await inTurn({ text: '', photos: [photo], action: 'turn', went: now => (now.turned ?? 0) === turned }, ([{ version }]) =>
         change('/api/photos/' + photo.id + '/turn', { version, to }), (result, sent) => {
         keepVersions(sent, [result])
-        applied([{ ...result, turned: ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4 || undefined }])
+        applied([{ ...result, turned: turned || undefined }])
       })
       if (!done || !isCurrent()) return
       await reload()

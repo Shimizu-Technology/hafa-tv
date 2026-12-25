@@ -84,6 +84,7 @@ export function showNow({
   let timer = null
   let staleTimer = null
   let help = null // Going back to the photos
+  let onOtherTab = false // What's said about a photo isn't for there.
   let note = null
   forgetTvQuestion(path)
 
@@ -100,7 +101,7 @@ export function showNow({
 
   function say(text, options = {}) {
     note?.close()
-    note = text ? toast({ text, ...options }) : null
+    note = text && !onOtherTab ? toast({ text, ...options }) : null
   }
 
   function forget() {
@@ -306,6 +307,7 @@ export function showNow({
         }
         return
       }
+      if (awake()) onOtherTab = false
       const open = photo()
       if (show && open?.id === show.photo && !offered(open)) show = null // Hidden or deleted: it leaves the TV as well.
       if (!show) return follow()
@@ -334,6 +336,7 @@ export function showNow({
     onHide() {
       help?.end()
       say('') // Its button is about a photo nobody looks at any more.
+      onOtherTab = true
       clearTimeout(timer)
       timer = null
     },

@@ -235,8 +235,10 @@ export function photoViewer({
       clearTimeout(settling?.timer)
       settling = null
       moveTrack(0, false)
-      setAddress(id)
-      show(id)
+      const to = find(id) ? id : beside(step) // It may have gone while it slid in.
+      if (!to) return update()
+      setAddress(to)
+      show(to)
     }
     if (calm() || !slides[step + 1]) return done()
     settling = { done, timer: setTimeout(done, SLIDE_MS) }
@@ -380,7 +382,10 @@ export function photoViewer({
     behind = false
     if (id === current) return
     if (late && current !== null) return setAddress(current)
-    if (late && id && !find(id) && history.state?.photo) return history.back() // It closed, and this was its address.
+    if (late && id && !find(id) && history.state?.photo) { // It closed, and this was its address.
+      onClose(id) // The page has its own address again.
+      return history.back()
+    }
     if (!id) return lower()
     if (find(id)) return raise(id)
     history.replaceState(null, '', location.pathname + address(null))
