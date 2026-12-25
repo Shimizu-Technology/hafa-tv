@@ -46,7 +46,7 @@ test('manifest serialization and parsing validate schema, ignore unknown fields,
   const empty = serializeManifest({ revision: 0, photos: [] })
   const parsedEmpty = parseManifest(empty)
   assert.deepEqual(parsedEmpty, {
-    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null, theme: 'auto', show: null,
+    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null, theme: 'auto', show: null, taken: null,
     setId: manifestSetId(empty), photosId: manifestPhotosId([])
   })
 
@@ -1232,6 +1232,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
   const elements = {
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
     'rest-clock': {}, 'rest-date': {}, date: {},
+    taken: { children: [0, 1].map(() => ({ className: '', style: {}, children: [{ textContent: '' }, { textContent: '' }] })) },
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
     backdrop: backdropHost
   }
@@ -1372,6 +1373,13 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     sleep(ms) { wall += ms },
     until, emit,
     setPlan(fn) { responsePlan = fn },
+    // What the page says about when the photo is from, and how fast it changed to that.
+    date() {
+      const on = elements.taken.children.filter(slot => slot.className === 'on')
+      assert.ok(on.length <= 1, 'one date at a time')
+      return on.length ? on[0].children.map(line => line.textContent).join(' / ') : null
+    },
+    dateFade: () => elements.taken.children.map(slot => slot.style.transitionDuration),
     shown: () => layers.filter(n => n.className === 'on'),
     press(key) { emit('keydown', { key }); emit('keyup', { key }) },
     async heartbeat(ms = 2000, next = 2000) {
@@ -2548,7 +2556,7 @@ async function visit(h, ms, { loaded = [], session = 'sess-' + Math.random(), du
       image.onload()
     }
     const front = b.shown().at(-1)
-    if (front && front !== screen.last) { screen.last = front; screen.push(front.id) }
+    if (front && front !== screen.last) { screen.last = front; front.at = b.time; screen.push(front.id) }
   }
   await b.activate()
   await settle()
@@ -3487,7 +3495,7 @@ test('a fade that fails costs nothing else: the photos, the keys, the choice and
 test('the fade moves only opacity and brings no CSS filter with it', () => {
   const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
   assert.doesNotMatch(html, /backdrop-filter|blur\(/)
-  const rules = [...html.matchAll(/([^{}]*(?:\.resting|#rest)[^{}]*)\{([^{}]*)\}/g)]
+  const rules = [...html.matchAll(/([^{}]*(?:\.resting|#rest|#taken)[^{}]*)\{([^{}]*)\}/g)]
   assert.ok(rules.length >= 5)
   for (const [, , body] of rules) {
     assert.doesNotMatch(body, /filter|animation|will-change/)
@@ -3730,7 +3738,7 @@ test('the photo leaves as fast as any other when the request goes, and a missing
 })
 
 // The real page and host, with the photo order. Returns what reached the screen and when.
-async function showSession(h, ms, { during, ids = h.fx.photos, strip = false } = {}) {
+async function showSession(h, ms, { during, ids = h.fx.photos, strip = false, spoil, look } = {}) {
   const answers = []
   const b = browserHarness({
     rotate: 8050,
@@ -3753,12 +3761,14 @@ async function showSession(h, ms, { during, ids = h.fx.photos, strip = false } =
       if (!image.src) continue // Dropped before it got here.
       const reply = await h.get(image.src)
       if (reply.status !== 200) { image.onerror(); continue }
+      if (spoil?.()) { image.onerror(); continue }
       image.id = ids.find(id => reply.body.equals(syntheticJpeg(id)))
+      image.at = Infinity
       loaded.push(image.id)
       image.onload()
     }
     const front = b.shown().at(-1)
-    if (front && front !== screen.last) { screen.last = front; screen.push({ id: front.id, at: b.time }) }
+    if (front && front !== screen.last) { screen.last = front; front.at = b.time; screen.push({ id: front.id, at: b.time }) }
   }
   await b.activate()
   await settle()
@@ -3766,6 +3776,7 @@ async function showSession(h, ms, { during, ids = h.fx.photos, strip = false } =
     await during?.(at, b, screen, loaded)
     await b.heartbeat()
     await settle()
+    look?.(b)
   }
   return { screen: screen.map(({ id }) => id), times: [...screen], loaded, answers, b }
 }
@@ -4000,4 +4011,157 @@ test('once its time is over a photo asked for is no longer reported, also with o
   assert.deepEqual((await h.readNow()).photos, [ID3, ID1])
   for (let at = 0; at <= SHOW_MS + 5000; at += 2000) { h.now += 2000; h.wall += 2000; await h.event('pulse', key) }
   assert.deepEqual((await h.readNow()).photos, [ID1])
+})
+
+// --- When a photo is from. FakeDate starts on November 15, 2023 in Guam. ---
+
+test('the host tells the page only when the photos it was given are from, a day at most, and anew with every answer', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2, ID3], order: createPhotoOrder({ random: () => 0 }) })
+  const taken = new Map([[ID1, '2019-06-14'], [ID2, '2019-06'], [ID3, '1994']])
+  h.fx.publish([ID1, ID2, ID3], { taken })
+  const r1 = await h.event('pulse')
+  assert.equal(homeOf(r1).taken, undefined, 'nothing yet')
+  assert.equal((await h.photo(r1.key, 0)).status, 200)
+  const r2 = await h.event('pulse', r1.key)
+  assert.deepEqual(homeOf(r2).taken, { 0: '2019-06-14' })
+  await h.photo(r1.key, 1)
+  assert.deepEqual(homeOf(await h.event('pulse', r1.key)).taken, { 0: '2019-06-14', 1: '2019-06' })
+
+  // Somebody changes one and takes the other away: the same key, so no photo is loaded again.
+  h.fx.publish([ID1, ID2, ID3], { taken: new Map([[ID1, '2018']]) })
+  const r3 = await h.event('pulse', r1.key)
+  assert.equal(r3.key, r1.key)
+  assert.deepEqual(homeOf(r3).taken, { 0: '2018' })
+  h.fx.publish([ID1, ID2, ID3])
+  const r4 = await h.event('pulse', r1.key)
+  assert.deepEqual([r4.key, 'taken' in homeOf(r4)], [r1.key, false], 'as an older control server leaves it')
+
+  // One somebody asked for comes with its date, also from outside the set.
+  const X = syntheticPhotoId(900)
+  h.fx.publish([ID1, ID2, ID3], { show: { photo: X, request: ASK, at: h.wall }, extra: [X], taken: new Map([[X, '2001-02-03']]) })
+  assert.deepEqual(homeOf(await h.event('pulse', r1.key)).taken, { [ASK]: '2001-02-03' })
+})
+
+test('every photo is on the TV with its own date and never with another’s, through rounds, a photo asked for and broken files', async t => {
+  for (const [count, broken] of [[2, false], [3, false], [7, false], [3, true], [7, true]]) {
+    const ids = idsOf(count), X = syntheticPhotoId(900)
+    const taken = new Map([...ids, X].map((id, index) => [id, String(1950 + index)]))
+    taken.delete(ids[1])
+    const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+    h.fx.publish(ids, { taken })
+    let withDate = 0, checked = 0
+    const look = b => {
+      const front = b.shown().at(-1)
+      if (!front) return
+      checked++
+      const said = b.date()
+      if (said) withDate++
+      if (said !== null) assert.equal(said.split(' / ')[0], taken.get(front.id), `${count} photos`)
+      const since = b.time - front.at
+      if (since > 4500) assert.equal(said?.split(' / ')[0], taken.get(front.id), 'said within two heartbeats')
+    }
+    // Every photo's bytes arrive, but now and then the browser can't use them.
+    let served = 0
+    const run = await showSession(h, 8050 * 16, {
+      ids: [...ids, X],
+      spoil: () => broken && ++served % 3 === 0,
+      during: async (at, b) => {
+        look(b)
+        if (at === 30000) h.fx.publish(ids, { show: { photo: X, request: ASK, at: b.wall }, extra: [X], taken })
+      },
+      look
+    })
+    assert.ok(checked > 20 && withDate > 10, `${withDate} of ${checked}`)
+    assert.ok(run.screen.includes(X))
+  }
+})
+
+async function datedPage(taken = { 0: '2019-06-14', 1: '2019-06', 2: '1994' }, more) {
+  const page = { home: { taken }, key: '1'.repeat(32) }
+  const b = page.b = browserHarness({ ...more, onEvent: async () => ({ key: page.key, count: 3, home: { seconds: 8, message: null, ...page.home } }) })
+  page.beat = async at => { b.advance(at - b.time); await b.until(() => b.hasTimerAt(at + 2000)) }
+  await b.activate()
+  b.images[0].onload()
+  b.images[1].onload()
+  return page
+}
+
+test('the date fades with its photo, changes on its own when somebody corrects it, and goes when there is none', async () => {
+  const page = await datedPage()
+  const { b, beat } = page
+  assert.equal(b.date(), null, 'an answer from before the photo was here says nothing about it')
+  await beat(2500)
+  assert.equal(b.date(), 'June 14, 2019 / 4 years ago')
+  assert.deepEqual(b.dateFade(), ['1200ms', '1200ms'])
+  await beat(4500)
+  await beat(6500)
+  await beat(8500)
+  assert.deepEqual(b.shown(), [b.images[1]])
+  assert.equal(b.date(), 'June 2019 / 4 years ago', 'together with the photo')
+  const loaded = b.images.length
+  page.home = { taken: { 0: '2019-06-14', 1: '2023-11-15' } }
+  await beat(10500)
+  assert.equal(b.date(), 'November 15, 2023 / Today')
+  assert.deepEqual([b.shown()[0], b.images.length], [b.images[1], loaded + 1], 'the same photo, and only the next one is loaded')
+  page.home = {}
+  await beat(12500)
+  assert.equal(b.date(), null)
+
+  // A photo without a date takes the place of one with a date.
+  page.home = { taken: { 1: '1994' } }
+  await beat(14500)
+  await b.until(() => b.date() === '1994 / 29 years ago') // The next photo is due when the next heartbeat is.
+  b.images[2].onload()
+  await beat(16500)
+  b.advance(200)
+  assert.deepEqual(b.shown(), [b.images[2]])
+  assert.equal(b.date(), null)
+})
+
+test('no date outlives its photo, and a photo asked for comes in with its own', async () => {
+  const page = await datedPage()
+  const { b, beat } = page
+  await beat(2500)
+  page.home = { taken: { 0: '2019-06-14', [ASK]: '1994' }, show: { ticket: ASK, left: SHOW_MS } }
+  await beat(4500)
+  assert.equal(b.date(), 'June 14, 2019 / 4 years ago', 'until the other photo is there')
+  b.images[2].onload()
+  assert.equal(b.date(), '1994 / 29 years ago')
+  page.key = '2'.repeat(32)
+  page.home = { taken: { 0: '2019-06-14' } }
+  await beat(6500)
+  assert.deepEqual([b.shown(), b.date()], [[], null], 'new photos')
+  b.images.at(-1).onload()
+  assert.equal(b.date(), null)
+  await beat(8500)
+  assert.equal(b.date(), 'June 14, 2019 / 4 years ago')
+  b.document.hidden = true
+  b.emit('visibilitychange')
+  assert.equal(b.date(), null)
+})
+
+test('anything odd about the dates, or a fault in showing them, costs nothing else', async () => {
+  for (const odd of [null, 'x', [], 3, { 0: 5 }, { 0: '2019-13' }, { 0: '<b>' }, { 0: '2031-01-01' }, { 0: null }]) {
+    const { b, beat } = await datedPage(odd)
+    await beat(2500)
+    assert.equal(b.date(), null, JSON.stringify(odd))
+    assert.equal(b.shown().length, 1)
+  }
+  for (const spoil of [
+    b => { b.elements.taken.children = null },
+    b => { b.window.hafaBackdrop.dates = () => { throw Error('broken') } },
+    b => { delete b.window.hafaBackdrop.dates }
+  ]) {
+    const { b, beat } = await datedPage()
+    spoil(b)
+    for (const at of [2500, 4500, 6500, 8500]) await beat(at)
+    assert.deepEqual(b.shown(), [b.images[1]], 'the photos go on')
+  }
+})
+
+test('the date is there only while the page rests, and not while it reconnects or has ended', () => {
+  const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
+  assert.match(html, /\n#taken\{[^}]*opacity:0/)
+  assert.match(html, /\.resting #taken\{opacity:1;transition:opacity 1\.5s ease\}/)
+  assert.match(html, /\.ended \.resting #taken,\.reconnecting \.resting #taken,\.ended \.resting #rest,\.reconnecting \.resting #rest\{opacity:0;transition:none\}/)
 })

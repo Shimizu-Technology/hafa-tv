@@ -398,6 +398,13 @@ host itself, and not from a manifest written before the wall clock stepped back,
 so neither a restart nor a clock change brings an old one back. An answer without
 the request takes the photo off at once. Anything odd, and the slideshow goes on.
 
+The manifest may also say when the photos are from (`taken`). Each heartbeat answer
+tells the page the dates of only the last photos it was given, under the number or
+request it asked for them with. While the icons are away, the page shows the date in
+the bottom right corner, such as "June 14, 2019" over "7 years ago". It fades with
+its own photo. A photo without a date shows nothing there, and a damaged `taken`
+costs only the dates.
+
 ### Optional games
 
 Four more keys connect the TV service to the separate game server. Leave them

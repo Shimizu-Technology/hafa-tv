@@ -122,6 +122,45 @@ The server uses the configured converter for uploads and import. Set
 server still serves the existing photo library and reports that new photos
 cannot be prepared.
 
+### When a photo is from
+
+A photo can have a date: a day (`2019-06-14`), a month or only a year. It's the wall
+clock where the photo was taken, so there are no time zones. `how` says where it came from:
+
+| `how` | From | Kept |
+| --- | --- | --- |
+| `camera` | The file's own EXIF date, read by the converter before it leaves everything out of the prepared picture | The day and the time |
+| `saved` | When there's no camera date: Immich's date, or a list made by hand | Only the month |
+| `person` | Someone set it on the page | As exact as they said |
+
+A date in the future, before 1900 or from a clock that was never set counts as none. A date
+found later never takes the place of one that's there, nor of a person's "no date".
+
+The converter writes the date to a small file beside the prepared photo (`<photo>.taken`,
+mode `0600`), never into the picture. An older converter writes none and an older server
+ignores it, so either can be updated first.
+
+`GET /api/photos` gives `taken` and `takenHow`. `POST /api/photos/:id/taken` takes
+`{ version, taken }`, where `null` means no date, or `{ version, undo: true }`, which puts
+back once what a person's last change replaced. A photo changed in between is 409
+`photo-changed` with `current`. `POST /api/settings/dates` with `{ dates, version }` shows
+the dates on the TV or not. `version` is `datesVersion` from the settings.
+
+For photos added before this, run this as the control service account with the server up:
+
+```sh
+node control/cli.mjs photo-dates "$list"
+```
+
+The list is an absolute path to a file with one `{"hash", "taken", "how"}` per line. `hash`
+is the SHA-256 of an original or a prepared file, `how` is `camera` or `saved`. It prints
+only counts: `set`, `already`, `unknown` (no photo here has that hash) and `invalid`.
+Unknown lines are normal, and running it twice changes nothing more.
+
+The published manifest carries the dates as `taken`, a list in the order of `photos`: a day
+at most, never the time or `how`. It's left out when the setting is off or no photo has a
+date. An older TV host ignores it, and an older control server never writes it.
+
 ### Deleted photos
 
 Deleting a photo moves it to **Recently deleted**. It leaves the TV's folder

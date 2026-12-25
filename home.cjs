@@ -195,6 +195,8 @@
     // "Show on the TV now": the request being shown, the last one started (never twice), and whether
     // a photo loaded ahead was dropped for it, so the host keeps that one in the round.
     var showTicket = null, lastTicket = null, aheadDropped = false, dropping = null
+    // When the photo on screen is from. Two places take turns, so one date fades out while the next fades in.
+    var datesEl = document.getElementById('taken'), dates = {}, dateSlot = 0, dateText = ''
     // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
     // Only opacity changes, so focus and what a screen reader finds stay where they are.
     // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
@@ -213,6 +215,27 @@
         root.className = 'resting'
         resting = true
       } catch (_) {}
+    }
+    // Says when the photo in front is from, or nothing, in `ms` like the photo itself. Decoration only.
+    function sayDate(ms) {
+      try {
+        var lines = front && front._taken ? takenLines(front._taken, Date.now()) : null
+        var text = lines ? lines.join('\n') : ''
+        if (!datesEl || text === dateText) return
+        var before = datesEl.children[dateSlot], after = datesEl.children[1 - dateSlot]
+        dateText = text
+        dateSlot = 1 - dateSlot
+        before.style.transitionDuration = after.style.transitionDuration = ms + 'ms'
+        before.className = ''
+        if (lines) {
+          after.children[0].textContent = lines[0]
+          after.children[1].textContent = lines[1]
+        }
+        after.className = lines ? 'on' : ''
+      } catch (_) {}
+    }
+    function fadeTime() {
+      return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : PHOTO_TIMING.fade
     }
     function letGo() { wakingHeld = wakingClick = false }
     function endedBody() {
@@ -241,6 +264,7 @@
       ready = held = false
       showTicket = null
       aheadDropped = false
+      sayDate(0)
       awake() // Without a photo there is nothing to uncover.
     }
     function clearMessage() {
@@ -359,8 +383,7 @@
       if (!visible() || !ready || rotation !== null) return
       if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
       var shownKey = key
-      var fade = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ? 0 : PHOTO_TIMING.fade
+      var fade = fadeTime()
       // Only a photo asked for comes in while another still fades out. That one goes at once.
       if (retiring) {
         clearTimeout(cleanup)
@@ -373,6 +396,7 @@
       shownAt = monotonic()
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
+      sayDate(retiring ? fade : 0)
       if (!retiring) awake() // The first photo starts the countdown.
       if (count > 1 || front._show) scheduleRotation(shownKey)
       else if (!retiring) return
@@ -394,6 +418,11 @@
       var image = next = new Image()
       image._key = imageKey
       image._show = asked ? asked.ms : 0
+      // The name the host knows this photo by. A number comes back later for another photo, so only an
+      // answer to something sent after this photo was here counts for it.
+      image._name = asked ? asked.ticket : null
+      image._since = asked ? 0 : Infinity
+      image._taken = asked ? dates[asked.ticket] : null
       image.alt = ''
       image.decoding = 'async'
       function failed() {
@@ -446,6 +475,7 @@
         }
         // The host has it as shown now, and the photo dropped for it is back in the round.
         if (asked) aheadDropped = false
+        else image._since = monotonic()
         if (typeof image.decode !== 'function') return decoded()
         image.decode().then(decoded, failed)
       }
@@ -453,6 +483,9 @@
       if (asked) {
         image.src = '/photos/' + imageKey + '/show/' + asked.ticket + '/' + (aheadDropped ? 1 : 0)
       } else {
+        // The number of the photo on screen stays its own for as long as it's there.
+        if (publishedMode && count > 1 && front && front._name === String(order[index])) index = (index + 1) % count
+        image._name = String(order[index])
         image.src = '/photos/' + imageKey + '/' + order[index]
         index = (index + 1) % count
       }
@@ -518,6 +551,7 @@
         rotation = null
         discard(image)
         front = shownAt = null
+        sayDate(0)
         awake()
         preload()
       }, 2000)
@@ -665,6 +699,14 @@
         lastTicket = ticket
         if (!visible() || held) return
         startShow(ticket, ms)
+      },
+      // Each answered heartbeat says when the photos here are from, by the name each was asked for with.
+      dates: function (taken, sentAt) {
+        if (stopped || !publishedMode) return
+        dates = taken
+        var here = [front, next]
+        for (var i = 0; i < 2; i++) if (here[i] && sentAt >= here[i]._since) here[i]._taken = taken[here[i]._name]
+        sayDate(fadeTime())
       },
       keep: function (ms) {
         if (!stopped && ms > 0 && isFinite(ms)) keepFor = ms

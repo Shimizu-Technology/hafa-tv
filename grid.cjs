@@ -260,6 +260,13 @@
       else backdrop.show(null)
     } catch (_) {}
   }
+  // When the photos on this page are from. Every answer has it anew, so none means no dates. Decoration too.
+  function applyDates(reply, sentMono) {
+    var nowMono = performance.now(), taken = reply && reply.home && reply.home.taken
+    if (!backdrop || typeof backdrop.dates !== 'function' ||
+        !isFinite(sentMono) || !(nowMono >= sentMono && nowMono < sentMono + PHOTO_LEASE)) return
+    try { backdrop.dates(taken && typeof taken === 'object' ? taken : {}, sentMono) } catch (_) {}
+  }
   function request(path, body) {
     var options = {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -419,6 +426,7 @@
       if (reply.state === 'active' && (event === 'pulse' || event === 'move' || (gamesDestination && event === 'Games'))) {
         if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)
         applyPhotos(result.response, result.sentMono, result.sentWall)
+        if (publishedPhotos) applyDates(reply, result.sentMono)
         if (publishedPhotos) applyShow(reply, result.sentMono, result.sentWall)
       }
       if (gamesDestination && reply.state === 'active') {
