@@ -78,7 +78,8 @@ export function tvPower({ send, onAccessLost, onSent, say }) {
 
 const isVolumeKey = key => key === 'volumeUp' || key === 'volumeDown' || key === 'mute'
 
-export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
+// `onNote(there)` hears that there's something to say about a key, or no longer.
+export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   const buttons = new Map()
   const waiting = []
   let active = true
@@ -155,6 +156,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
     clearTimeout(noteTimer)
     note = text ? { text, tone } : null
     if (note) noteTimer = setTimeout(() => say(''), forMs)
+    onNote(Boolean(note))
     showFeedback()
   }
 

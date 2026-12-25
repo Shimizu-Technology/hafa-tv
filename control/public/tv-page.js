@@ -77,6 +77,8 @@ export function tvScreen({
   // --- The keys, for whoever has the whole TV switch ---
 
   let remote = null
+  let aboutKey = false // Whether a key was the last thing there was to say something about.
+  let saidText
 
   function renderRemote(live) {
     if (!can(viewer, 'tv')) {
@@ -84,6 +86,7 @@ export function tvScreen({
       const hadFocus = remote.element.contains(document.activeElement) || remote.top.contains(document.activeElement)
       remote.stop()
       remote = null
+      aboutKey = false
       if (hadFocus) heading.focus({ preventScroll: true })
       return
     }
@@ -92,7 +95,11 @@ export function tvScreen({
       remote = tvRemote({
         node, guard, onAccessLost,
         send: key => sendOnce('/api/tv/key', { key }),
-        onSent(key) { if (!['volumeUp', 'volumeDown', 'mute'].includes(key)) tv.pressed() }
+        onSent(key) { if (!['volumeUp', 'volumeDown', 'mute'].includes(key)) tv.pressed() },
+        onNote(there) {
+          aboutKey = there
+          renderSaid()
+        }
       })
       header.append(remote.top)
       said.append(remote.feedback)
@@ -150,10 +157,12 @@ export function tvScreen({
 
   function renderSaid() {
     const message = tv.said
+    if (message?.text !== saidText) aboutKey = false
+    saidText = message?.text
     setTextIfChanged(actionFeedback, message?.text ?? '')
     actionFeedback.classList.toggle('inline-error', message?.tone === 'error')
-    actionFeedback.hidden = !message?.text
-    if (remote) remote.feedback.hidden = Boolean(message?.text)
+    actionFeedback.hidden = !message?.text || aboutKey
+    if (remote) remote.feedback.hidden = Boolean(message?.text) && !aboutKey
   }
 
   main.classList.add('remote-screen')

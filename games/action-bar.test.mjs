@@ -1,0 +1,85 @@
+// The bar under the wall of games on the real, signed TV page: what OK does is always there to read in full.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { MODULES_DIR } from './modules.mjs'
+import { openBrowser } from './test-browser.mjs'
+import { mulberry32 } from './test-helpers.mjs'
+import { moveTo } from './try/choose.mjs'
+import { startRelay } from './try/relay.mjs'
+import { TV_ADDRESS, startServer } from './try/server.mjs'
+
+const KEYS = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Enter: 13 }
+
+// Whatever is wrong with the bar right now. The bar is as high as two lines, and any higher it's under the cards.
+const LOOK = `(() => {
+  const bar = document.querySelector('.tv-action-bar')
+  const says = bar.querySelector('.tv-action-reason')
+  const words = document.createRange()
+  words.selectNodeContents(says)
+  const [box, room] = [words.getBoundingClientRect(), bar.querySelector('.tv-action-info').getBoundingClientRect()]
+  const cards = [...document.querySelectorAll('.tv-wall-tile')].map(card => card.getBoundingClientRect().bottom)
+  const wrong = []
+  if (says.scrollWidth > says.clientWidth || box.right > room.right + 1) wrong.push('cut')
+  if (box.height > 2.3 * parseFloat(getComputedStyle(says).lineHeight) * (innerHeight / 720)) wrong.push('more than two lines')
+  if (Math.max(...cards) > bar.getBoundingClientRect().top + 1) wrong.push('under the cards')
+  for (const button of bar.querySelectorAll('button')) {
+    const { top, bottom, right } = button.getBoundingClientRect()
+    const edge = bar.getBoundingClientRect()
+    if (!button.hidden && (button.scrollWidth > button.clientWidth || top < edge.top || bottom > edge.bottom || right > edge.right)) wrong.push('button ' + button.textContent)
+  }
+  return { text: says.textContent, wrong: wrong.join(', ') }
+})()`
+
+test('the TV says in full what OK does, for a short and a long name, at 720 and 1080, also with "Back to results"', { timeout: 120_000 }, async t => {
+  const server = await startServer({ moduleDirs: [MODULES_DIR], random: mulberry32(4) })
+  t.after(() => server.close())
+  const relay = await startRelay({ name: 'TV', address: TV_ADDRESS, to: server.screenPort, random: Math.random })
+  t.after(() => relay.close())
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors', `--proxy-server=${relay.url}`, '--proxy-bypass-list=<-loopback>'] })
+  if (!browser) return t.skip('no Chrome here')
+  await server.openTv()
+  const tv = await browser.page({ width: 1280, height: 720, url: server.tvUrl })
+  await server.matchTv()
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length === 12`)
+  const room = () => server.room().getState()
+  for (const n of [1, 2, 3]) {
+    assert.ok(server.hub.dispatch({ type: 'join', code: room().code, avatar: `avatar-0${n}`, tokenHash: `t${n}`, connectionId: `c${n}` }).ok)
+  }
+  await tv.until(`!document.querySelector('[data-game-id="likely"]').classList.contains('is-disabled') && document.querySelectorAll('.tv-roster-chip').length === 3`)
+
+  const press = key => tv.run(`for (const type of ['keydown', 'keyup']) document.dispatchEvent(new KeyboardEvent(type, { key: '${key}', keyCode: ${KEYS[key]}, bubbles: true, cancelable: true }))`)
+  const remote = { page: { evaluate: (look, key) => tv.run(`(${look})(${JSON.stringify(key)})`), keyboard: { press } } }
+  const check = async (where, text) => {
+    for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+      await tv.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+      // The page measures when something changes, and a TV never changes its size.
+      await moveTo(remote, 'game:match')
+      await moveTo(remote, where)
+      assert.deepEqual(await tv.run(LOOK), { text, wrong: '' }, `${where} at ${height}`)
+    }
+  }
+  const choose = async (id, title) => {
+    await moveTo(remote, `game:${id}`)
+    await press('Enter')
+    await tv.until(`document.querySelector('[data-game-id="${id}"]').classList.contains('is-chosen')`)
+    await check(`game:${id}`, 'Chosen \u00b7 Press OK again to start')
+    await check('action:start', `Press OK to start ${title}`)
+    await check('game:charades', 'Press OK to choose')
+  }
+  await choose('splash', 'Color Splash')
+  await choose('likely', "Who's Most Likely To")
+  assert.equal(await tv.run(`document.querySelector('.tv-action-title').textContent + document.querySelector('.tv-action-info').className`), 'Charadestv-action-info', 'one line says it, so the name is there too')
+
+  // After a game there's a third button.
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'splash', stage: room().stageNumber }).ok)
+  assert.ok(server.hub.dispatch({ type: 'continue', tokenHash: 't1', stage: room().stageNumber }).ok)
+  for (let i = 0; i < 40 && room().status === 'playing'; i++) server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  assert.equal(room().status, 'results')
+  const another = `document.querySelector('[data-focus-key="results:another"]')`
+  await tv.until(`${another} && !${another}.disabled`)
+  await tv.run(`${another}.click()`)
+  await tv.until(`document.querySelector('[data-focus-key="action:back-results"]') && !document.querySelector('[data-focus-key="action:back-results"]').hidden`)
+  await choose('likely', "Who's Most Likely To")
+  await choose('splash', 'Color Splash')
+})
