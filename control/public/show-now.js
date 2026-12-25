@@ -42,6 +42,8 @@ export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClo
   const theTV = showNow({
     ...tv, node, path, photo: () => find(viewing.current()), onChange: viewing.update, hear: viewing.tell
   })
+  // An address of a question that nobody asks any more, such as after somebody leaves.
+  const forget = () => { if (location.pathname === path) forgetTvQuestion(path) }
   return {
     ...viewing,
     showable: photo => Boolean(theTV.action(photo)),
@@ -50,8 +52,15 @@ export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClo
       viewing.update()
       theTV.sync()
     },
-    // True while the address is the question's. The photo and the page under it stay as they are.
-    onHashChange: theTV.onHashChange,
+    // True while the address is the question's. The photo and the page under it stay as they are. Forward leads to one
+    // that was closed, too: back to where it was asked.
+    onHashChange() {
+      theTV.onHashChange()
+      if (location.hash !== TV_CONFIRM_HASH) return false
+      if (!theTV.asks()) history.back()
+      return true
+    },
+    onShow: forget,
     onVisibilityChange() {
       theTV.sync()
       viewing.update()
@@ -59,10 +68,12 @@ export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClo
     onHide() {
       viewing.hide()
       theTV.onHide()
+      forget()
     },
     stop() {
       viewing.hide()
       theTV.stop()
+      forget()
     }
   }
 }
@@ -328,11 +339,8 @@ export function showNow({
       }
       if (!timer) follow(!isFresh(show) && show.state === 'on' ? 0 : undefined)
     },
-    // True while the address is the question's, and not a photo's.
-    onHashChange() {
-      help?.tv.onHashChange()
-      return location.hash === TV_CONFIRM_HASH
-    },
+    asks: () => Boolean(help?.tv.asks),
+    onHashChange() { help?.tv.onHashChange() },
     onHide() {
       help?.end()
       say('') // Its button is about a photo nobody looks at any more.

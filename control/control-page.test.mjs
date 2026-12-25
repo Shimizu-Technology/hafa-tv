@@ -12441,6 +12441,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     item.version++
     return ['changed', answer()]
   }
+  const tools = { holdLists: null } // Lists wait there when it's an array.
   const numbers = []
   const answered = new Map() // Like the server: the same number gets the same answer.
   const line = { losesAnswers: false, losesLists: false }
@@ -12451,6 +12452,10 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     if (path === '/api/review/skipped') return { items: [], next: null }
     if (path === '/api/photos') {
       if (line.losesLists) throw new TypeError('offline')
+      if (tools.holdLists) return new Promise(resolve => tools.holdLists.push(resolve)).then(lists)
+      return lists()
+    }
+    function lists() {
       if (!can(role, 'photos')) return { shown: listOf('shown') }
       return Object.fromEntries([...['shown', 'hidden', 'waiting', 'skipped', 'deleted'].map(state => [state, listOf(state)]),
         ['albums', albumList()], ['choice', { mode, version: 4 }]])
@@ -12496,7 +12501,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     return list === 'changed' ? value : { status: 409, error: 'photo-changed', current: value }
   }
   const settle = async () => { for (let i = 0; i < 8; i++) await setImmediate() }
-  return {
+  return Object.assign(tools, {
     screen, library, answers, line, settle,
     changes: () => screen.calls.filter(call => call.data),
     sentNumbers: path => numbers.filter(([sent]) => sent === path).map(([, number]) => number),
@@ -12516,7 +12521,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
       await this.tap(this.key('select-photos'))
       for (const { id } of photos) await this.tap(this.key('pick:' + id))
     }
-  }
+  })
 }
 const several = (count, more) => Array.from({ length: count }, (_, index) => ({ ...photo(index + 1), ...more?.(index) }))
 
@@ -15925,8 +15930,7 @@ test('Cancel and Back leave the TV alone, and the photo open', async () => {
     await f.pass(9000)
     assert.deepEqual([f.asked('/api/tv/go'), f.asked('/api/tv')], [0, asked])
     // Forward leads to the question’s address once more. The question is gone, and the photo stays.
-    f.p.location.hash = '#confirm'
-    f.p.event('hashchange', {})
+    await forwardToQuestion(f)
     await settle()
     assert.ok(viewerOf(f.p))
   }
@@ -16155,8 +16159,7 @@ test('from an album, Cancel, Back and Forward leave the TV alone and the photo o
     assert.ok(f.place())
     await f.pass(9000)
     assert.equal(f.asked('/api/tv/go'), 0)
-    f.p.location.hash = '#confirm'
-    f.p.event('hashchange', {})
+    await forwardToQuestion(f)
     await f.pass(3100)
     assert.ok(viewerOf(f.p), 'the question is gone, and the photo stays')
     assert.equal(f.frame.heading(), 'Beach days')
@@ -16222,6 +16225,7 @@ test('whoever may no longer open an album leaves it, with its photo, the questio
   assert.equal(viewerOf(f.p), undefined)
   assert.equal(f.p.dialog.open, false)
   assert.match(f.p.main.textContent, /You can’t use this yet/)
+  assert.equal(f.p.location.hash, '')
   const asked = f.asked('/api/tv')
   await f.pass(9000)
   assert.equal(f.asked('/api/tv'), asked, 'nobody reads the TV for it any more')
@@ -16671,6 +16675,178 @@ test('the last photo of an album that somebody else takes out during the questio
   assert.equal(p.location.hash, '#album=' + f.album)
   assert.equal(p.buttonByKey('open-photo:' + photo(1).id), undefined)
   assert.match(p.main.textContent, /No photos in this album yet/)
+})
+
+// Forward in the browser, to the question that was closed.
+async function forwardToQuestion(f) {
+  f.p.history.pushState({ tvConfirm: true }, '', f.p.location.pathname + '#confirm')
+  f.p.event('hashchange', {})
+  await settle()
+}
+
+test('Forward to a question that’s closed leads nowhere, and the address and Back stay right', async () => {
+  for (const album of [false, true]) {
+    const f = album ? showInAlbum(otherOnTv, { env: { lateBack: true } }) : otherOnTv({ env: { lateBack: true } })
+    const { p } = f
+    await settle()
+    const list = p.location.pathname + p.location.hash
+    const newest = album ? f.photos[2] : f.photos[0]
+    await f.open(newest)
+    const [address, depth] = [p.location.hash, p.history.length]
+    await f.tap(f.button(newest))
+    await f.tap(p.button('Back to photos', p.notice))
+    p.event('hashchange', {}) // The browser may tell late.
+    await settle()
+    assert.deepEqual([p.dialog.open, p.location.hash], [true, '#confirm'])
+    await f.tap(p.button('Cancel', p.dialog))
+    await forwardToQuestion(f)
+    assert.deepEqual([p.location.hash, p.history.length, Boolean(viewerOf(p))], [address, depth, true])
+    p.buttonByKey('viewer-after').fire('click')
+    await settle()
+    assert.equal(p.location.hash, address.replace(newest.id, f.photos[1].id), 'it goes on with the photo')
+    p.buttonByKey('viewer-back').fire('click')
+    await settle()
+    assert.deepEqual([p.location.pathname + p.location.hash, viewerOf(p)], [list, undefined])
+    // From another tab straight to it.
+    await f.frame.tab('/')
+    p.history.pushState(null, '', list.split('#')[0] + '#confirm')
+    p.event('popstate', {})
+    await settle()
+    assert.equal(p.location.hash, '')
+    assert.equal(f.frame.heading(), album ? 'Albums' : 'Photos')
+    p.history.pushState(null, '', '/#confirm')
+    p.event('popstate', {})
+    await settle()
+    assert.deepEqual([p.location.pathname, f.frame.heading()], ['/', 'Home'], 'another page’s address is its own')
+  }
+})
+
+test('whoever may no longer change photos while the question is open is back at the photos, and can ask again', async () => {
+  const f = otherOnTv({ role: { id: 'kid', name: 'Kid', role: 'member', rights: ['tv', 'photos'], state: 'active' } })
+  const { p } = f
+  await f.open()
+  await f.tap(f.button())
+  await f.tap(p.button('Back to photos', p.notice))
+  assert.equal(p.dialog.open, true)
+  p.setAccess('member', 'tv')
+  await f.pass(3100)
+  assert.deepEqual([p.dialog.open, p.location.pathname + p.location.hash, viewerOf(p)], [false, '/photos', undefined])
+  await f.open()
+  assert.equal(p.location.hash, '#photo=' + f.photos[0].id)
+  await f.tap(f.button())
+  assert.match(toastWords(p), /Netflix is on/)
+  await f.tap(p.button('Back to photos', p.notice))
+  assert.equal(p.dialog.open, true)
+})
+
+test('a button of the open photo stays the same one under a finger while its photo changes', async () => {
+  const f = showPage()
+  await f.open()
+  const id = f.photos[0].id
+  const row = () => [...viewerOf(f.p).querySelector('.viewer-actions').children]
+  const before = row()
+  const pressed = f.button()
+  await f.tap(pressed)
+  assert.equal(pressed.textContent, 'Sending to the TV…')
+  await f.state('on')
+  f.photos[0].onTV = true
+  await f.pass(3100)
+  assert.ok(row().every((item, index) => item === before[index]))
+  assert.deepEqual([pressed.textContent, pressed.className.includes('viewer-lit'), pressed.getAttribute('aria-disabled')], ['On the TV now', true, null])
+  await f.state('over')
+  await f.tap(pressed)
+  assert.equal(f.sent.length, 2, 'and it works')
+  // What means something else is another button, also for the next photo.
+  f.p.buttonByKey('viewer-after').fire('click')
+  await settle()
+  assert.ok(row().every(item => !before.includes(item)))
+  const g = showInAlbum()
+  await g.open()
+  const [take, away] = ['take-out:', 'change:'].map(key => g.p.buttonByKey(key + id))
+  let out = 0
+  let parent = take.parentElement
+  Object.defineProperty(take, 'parentElement', { get: () => parent, set(next) { if (!next) out++; parent = next } })
+  Object.assign(g.photos[0], { state: 'hidden', version: 2 })
+  await g.pass(3100)
+  assert.equal(out, 0, 'not even for a moment')
+  assert.equal(g.p.buttonByKey('take-out:' + id), take)
+  assert.equal(g.p.buttonByKey('change:' + id).textContent, 'Bring back')
+  assert.notEqual(g.p.buttonByKey('change:' + id), away)
+  const h = showPage({ role: { id: 'kid', name: 'Kid', role: 'member', rights: ['tv'], state: 'active' } })
+  await h.open()
+  const download = h.p.buttonByKey('download:' + id)
+  await h.tap(h.button())
+  assert.equal(h.p.buttonByKey('download:' + id), download)
+  h.photos[0].turned = 1
+  await h.state('on')
+  await h.pass(3100)
+  assert.match(h.p.buttonByKey('download:' + id).href, /turned=1/)
+})
+
+test('after the phone wakes, nothing says “On the TV now” from the list before', async () => {
+  for (const [album, early] of [[false, false], [true, false], [false, true]]) {
+    const gates = []
+    let slow = false
+    const on = address => slow && address === '/api/photos' ? new Promise(resolve => gates.push(resolve)) : undefined
+    const items = [{ ...photo(1), state: 'shown', onTV: true, plays: true, inRotation: true, albums: [albumId(1)] }]
+    const f = album ? showInAlbum(showPage, { on, photos: items }) : showPage({ on, photos: items })
+    const title = () => viewerOf(f.p).querySelectorAll('strong')[0].textContent
+    await f.open()
+    assert.equal(title(), 'On the TV now')
+    slow = true
+    await f.pass(3100) // One look is on its way when it goes to sleep.
+    assert.equal(gates.length, 1)
+    f.p.document.visibilityState = 'hidden'
+    f.p.event('visibilitychange')
+    const answer = { shown: items, hidden: [], waiting: [], skipped: [], albums: album ? f.albums : [], choice: { mode: 'all', version: 1 } }
+    if (early) { // It still comes in before the phone is really asleep.
+      gates[0](structuredClone(answer))
+      await settle()
+    }
+    f.p.advance(600_000)
+    f.p.document.visibilityState = 'visible'
+    f.p.event('visibilitychange')
+    await settle()
+    assert.equal(title(), 'Plays on the TV')
+    assert.doesNotMatch(grid(f.p).textContent, /On the TV/)
+    assert.equal(gates.length, 2, 'it asks anew')
+    if (!early) gates[0](structuredClone(answer))
+    await settle()
+    assert.equal(title(), 'Plays on the TV', 'the look from before doesn’t count')
+    gates[1](structuredClone(answer))
+    await settle()
+    assert.equal(title(), 'On the TV now')
+    assert.match(grid(f.p).textContent, /On the TV/)
+  }
+})
+
+test('what’s said about an earlier change never takes the place of a newer one with its Undo', async () => {
+  for (const first of ['turn', 'undo']) {
+    const gates = []
+    const f = photoTools(several(3), { mode: 'albums' })
+    await f.settle()
+    const [, b, a] = [...f.library.values()]
+    openPhoto(f.screen, a)
+    if (first === 'undo') {
+      await f.tap(f.key('change:' + a.id))
+      a.plays = false
+    }
+    f.holdLists = gates
+    if (first === 'turn') await f.tap(f.key('turn:' + a.id))
+    else await f.tap(f.screen.button('Undo', f.screen.notice))
+    assert.equal(gates.length, 1, 'its list is on the way')
+    assert.equal(a.state, 'shown')
+    if (first === 'undo') { closePhoto(f.screen); openPhoto(f.screen, b) } else { f.key('viewer-after').fire('click'); await f.settle() }
+    await f.tap(f.key('change:' + b.id))
+    assert.equal(b.state, 'hidden')
+    assert.equal(toastWords(f.screen), 'Photo hidden.')
+    f.holdLists = null
+    for (const open of gates) open()
+    await f.settle()
+    assert.equal(toastWords(f.screen), 'Photo hidden.')
+    await f.tap(f.screen.button('Undo', f.screen.notice))
+    assert.equal(b.state, 'shown')
+  }
 })
 
 // --- When somebody may do less, or more, on an open page ---

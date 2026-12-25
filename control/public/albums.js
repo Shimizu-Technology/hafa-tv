@@ -48,7 +48,7 @@ export function albumsScreen({
   let filter = 'all'
 
   const isCurrent = () => !stopped
-  const isOnTV = photo => Boolean(photo.onTV && !offline) // Without an answer nobody knows.
+  const isOnTV = photo => Boolean(photo.onTV && !offline && !list.isOld()) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const albums = () => list.data?.albums ?? []
   const findAlbum = id => albums().find(album => album.id === id) ?? null
@@ -957,9 +957,16 @@ export function albumsScreen({
       viewing.onHashChange()
       render()
     },
-    onVisibilityChange: () => viewing.onVisibilityChange(),
+    onVisibilityChange() {
+      if (!awake()) {
+        list.growOld()
+        render()
+      }
+      viewing.onVisibilityChange()
+    },
     accessChanged: render, // The button goes with the right to control the TV.
     onShow() {
+      viewing.onShow()
       settle = true
       render()
     },

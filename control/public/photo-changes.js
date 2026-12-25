@@ -63,8 +63,10 @@ export function photoDownload(node, photo) {
 // `doing(id)` says what's on its way for one photo.
 export function photoChanges({
   node, button, status, box, api, run, notify, problem, changeNumber, now, isCurrent, mayEdit = isCurrent, mayRemoveForGood, openModal, closeModal,
-  confirmEmptyTv, applied, say, reload, onAccessLost, onBusy
+  confirmEmptyTv, applied, say: sayLine, reload, onAccessLost, onBusy
 }) {
+  let lines = 0 // How many were said. A late one never takes the place of a newer one, which may have an Undo.
+  const say = (text, action) => { lines++; sayLine(text, action) }
   const jobs = [] // What was tapped and isn't done yet, in that order: { text, ids, action }
   let last = null // Resolves when the last of them is done.
   const ownVersions = new Map() // Of a photo that was changed here: { from, to }. All between them are changes from here.
@@ -313,13 +315,14 @@ export function photoChanges({
     }
     const text = done ? photosDone(done) + ' ' + words.done + '.' : ''
     if (text) say(text, undo || null)
+    const mine = lines
     if (photos.length === 1 && failed.length) say('Couldn’t ' + words.verb + ' the photo. ' + reasonLeftOut(failed[0], action))
     else if (failed.length) showLeftOut(opener, action, failed, done)
     await reload()
     if (isCurrent() && done && ['restore', 'undelete'].includes(action)) {
       const more = whereRestored(changed)
       const [one] = changed.length === 1 && now().albums ? changed.map(({ id }) => find(id)) : []
-      if (more) {
+      if (more && lines === mine) {
         say(text + more, one?.state === 'shown' && one.plays === false
           ? { label: 'Add to album', onClick: opener => pickAlbum([find(one.id) ?? one], false, opener) } : undo || null)
       }
@@ -540,8 +543,8 @@ export function photoChanges({
         applied([{ ...result, turned: turned || undefined }])
       })
       if (!done || !isCurrent()) return
+      say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
       await reload()
-      if (isCurrent()) say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
     } catch (error) {
       if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()
