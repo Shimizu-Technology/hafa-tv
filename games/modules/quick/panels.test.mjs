@@ -468,3 +468,48 @@ test('TV panel runs in ES5 sandbox and renders ready, all 22 play visuals (witho
   assert.match(root.textContent, /DOUBLE POINTS/)
   assert.ok(sounds.includes('go') && sounds.includes('gold'))
 })
+
+test('Waiting for shows player names when offline/broken and keeps already-loaded avatars', t => {
+  const phone = openPhone(t)
+  const challenge = CHALLENGES[0].build(mulberry32(7)).normal
+  const baseView = {
+    stageNumber: 1,
+    phase: 'play',
+    round: 1,
+    total: 10,
+    double: false,
+    durationMs: 5000,
+    limitMs: 5000,
+    little: false,
+    streak: 0,
+    challenge,
+    mine: { ok: true, ms: 600 },
+    players: PLAYERS.slice(0, 3),
+    you: PLAYERS[0],
+  }
+
+  // Connection gone: waiting avatars have not loaded (naturalWidth = 0) and fire error -> show readable names!
+  phone.update({ ...baseView, waiting: ['p2', 'p3'] })
+  const items = phone.root.all('quick-waiting-who')
+  assert.equal(items.length, 2)
+  for (const item of items) {
+    assert.equal(item.classList.contains('is-fallback'), true, 'unloaded avatar shows fallback name')
+    const img = item.one(n => n.tag === 'img')
+    img.fire('error')
+    assert.equal(item.classList.contains('is-fallback'), true, 'errored avatar stays on fallback name')
+  }
+  assert.match(phone.root.one('quick-waiting').textContent, /Player 2/)
+  assert.match(phone.root.one('quick-waiting').textContent, /Player 3/)
+
+  // Once p2's avatar finishes loading, it drops fallback and stays cached on subsequent waiting updates.
+  const p2Img = items[0].one(n => n.tag === 'img')
+  p2Img.complete = true
+  p2Img.naturalWidth = 64
+  p2Img.fire('load')
+  assert.equal(items[0].classList.contains('is-fallback'), false, 'loaded avatar clears fallback')
+
+  phone.update({ ...baseView, waiting: ['p2'] })
+  const after = phone.root.all('quick-waiting-who')
+  assert.equal(after.length, 1)
+  assert.equal(after[0].classList.contains('is-fallback'), false, 'cached avatar stays loaded without re-fetching')
+})

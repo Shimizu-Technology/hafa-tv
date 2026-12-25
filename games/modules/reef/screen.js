@@ -989,15 +989,16 @@
   function wordsOf(text, high, width, height) {
     var canvas = newCanvas(width, height)
     var c = canvas.getContext('2d')
+    var maxW = width - 76
     c.font = '900 ' + high + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
     c.textAlign = 'center'
     c.textBaseline = 'middle'
     c.lineJoin = 'round'
     c.lineWidth = high < 50 ? 6 : 12
     c.strokeStyle = INK
-    c.strokeText(text, width / 2, height / 2)
+    c.strokeText(text, width / 2, height / 2, maxW)
     c.fillStyle = '#ffffff'
-    c.fillText(text, width / 2, height / 2)
+    c.fillText(text, width / 2, height / 2, maxW)
     return canvas
   }
 
