@@ -13893,6 +13893,71 @@ test('an open person page follows other owners, survives a reload, and closes wh
   assert.ok(f.p.buttonByKey('person:owner'))
 })
 
+test('after a person and back, coming back to People from another tab says People again', async () => {
+  const f = framePage('/devices', { devices: { devices: [owner, tablet] } })
+  const { p } = f
+  await settle()
+  p.buttonByKey('person:tablet').fire('click')
+  assert.equal(p.document.title, 'Test tablet · Hafa TV')
+  p.buttonByKey('person-back').fire('click')
+  assert.equal(p.document.title, 'People · Hafa TV')
+  assert.equal(p.document.activeElement, p.buttonByKey('person:tablet'), 'back where they were in the list')
+  await f.tab('/')
+  await f.tab('/devices')
+  assert.equal(p.document.title, 'People · Hafa TV')
+  assert.equal(p.document.activeElement.textContent, 'People')
+})
+
+test('an invite that ends tomorrow says today once it is tomorrow, and whoever is on it stays there', async () => {
+  let now = new Date(2030, 0, 10, 21, 0).getTime()
+  class Clock extends Date {
+    constructor(...time) { super(...time.length ? time : [now]) }
+    static now() { return now }
+  }
+  const expires = new Date(2030, 0, 11, 20, 0).getTime()
+  const f = peoplePage({ onRequest: path => path === '/api/devices' ? overview({ invites: [{ ...invitation, expires }] }) : undefined })
+  f.p.world.Date = Clock
+  await answered()
+  const row = openInvite(f.p)
+  assert.match(row.textContent, /Ends tomorrow at/)
+  await f.p.pass(3000)
+  assert.equal(openInvite(f.p), row, 'nothing new, so nothing is drawn again')
+  row.focus()
+  now = new Date(2030, 0, 11, 8, 0).getTime()
+  await f.p.pass(3000)
+  assert.match(openInvite(f.p).textContent, /Ends today at/)
+  assert.equal(f.p.document.activeElement, openInvite(f.p))
+})
+
+test('a page that is left says nothing more about a switch nobody looks up any longer', async () => {
+  for (const isAnswered of [true, false]) { // Before the page is left, or only after it.
+    const answer = Promise.withResolvers()
+    let cut = false
+    const f = peoplePage({ people: [owner, { ...tablet, rights: [] }], onRequest: path => {
+      if (path === '/api/devices/right') return answer.promise
+      if (cut && path === '/api/devices') throw new TypeError('offline')
+    } })
+    await answered()
+    f.p.buttonByKey('person:tablet').fire('click')
+    f.right('games').fire('click')
+    cut = true
+    const lose = async () => {
+      answer.reject(new TypeError('Load failed'))
+      await answered()
+    }
+    if (isAnswered) {
+      await lose()
+      assert.match(f.said(), /Checking whether that was saved/)
+    }
+    f.p.event('pagehide')
+    if (!isAnswered) await lose()
+    cut = false
+    f.p.event('pageshow', { persisted: true })
+    await f.p.pass(6000)
+    assert.doesNotMatch(f.said(), /Checking/)
+  }
+})
+
 test('an invite carries the switches that were chosen, and the next one starts with all of them', async () => {
   const invites = []
   const f = peoplePage({ onRequest: (path, data) => {
