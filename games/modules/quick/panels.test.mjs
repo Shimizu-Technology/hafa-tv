@@ -1,5 +1,6 @@
-// Unit tests for the Quick Hands phone and TV panels across all 24 challenges,
-// ready/play/reveal phases, dont-touch timing, reduced motion, and rival "Computer" tags.
+// Unit tests for the Quick Hands phone and TV panels across all 22 challenges,
+// per-finger pointerdown input, dont-touch guard, wave-ring start & server refusal recovery,
+// reload clock preservation, reduced motion, and rival "Computer" tags.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -53,13 +54,16 @@ const PLAYERS = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ id: `p${n}`, name: `Player 
 
 const phonePanel = (await import(`data:text/javascript,${encodeURIComponent(read('phone.js'))}`)).default
 
-function openPhone(t, { reducedMotion = false } = {}) {
+function openPhone(t, { reducedMotion = false, reply = { ok: true, reply: {} } } = {}) {
   const root = el('div', 'game-quick')
   const sent = []
   const buzzes = []
   phonePanel.mount(root, {
     el,
-    act: action => async fields => { sent.push([action, fields]); return { ok: true, reply: {} } },
+    act: action => async fields => {
+      sent.push([action, fields])
+      return typeof reply === 'function' ? reply(action, fields) : reply
+    },
     art: (key, alt = '') => Object.assign(el('img'), { src: key, alt }),
     name: p => p.name,
     buzz: ms => buzzes.push(ms),
@@ -70,7 +74,7 @@ function openPhone(t, { reducedMotion = false } = {}) {
   return { root, sent, buzzes, update: view => phonePanel.update(view) }
 }
 
-test('phone panel mounts and renders all 24 challenges (normal & little) without error', t => {
+test('phone panel mounts and renders all 22 challenges (normal & little) without error', t => {
   const phone = openPhone(t)
   const rand = mulberry32(99)
   let stage = 1
@@ -121,37 +125,112 @@ test('phone panel mounts and renders all 24 challenges (normal & little) without
   assert.match(phone.root.textContent, /DOUBLE points/)
 })
 
-test('phone panel sends done on tap challenges and fail on touching dont-touch', t => {
+test('per-finger pointerdown handles overlapping two-thumb taps, finger slides, and resting second fingers', async t => {
   const phone = openPhone(t)
   const rand = mulberry32(7)
 
-  // Odd-one: tapping right tile sends 'done' immediately
+  // 1. Two alternating thumbs with overlap (pointerId 1 & 2, zero click events!) on Tap fast!
+  const crack = CHALLENGES.find(c => c.id === 'crack-coconut').build(rand).normal
+  phone.update({
+    stageNumber: 10, phase: 'play', round: 1, total: 10, double: false, limitMs: 5000, minMs: 1,
+    little: false, streak: 0, challenge: crack, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const crackBtn = phone.root.one('quick-crack-btn')
+  assert.ok(crackBtn)
+  for (let i = 0; i < crack.taps; i++) {
+    crackBtn.fire('pointerdown', { pointerId: (i % 2) + 1, pointerType: 'touch', button: 0 })
+  }
+  assert.equal(phone.sent.length, 1, 'all overlapping two-thumb taps should count without click synthesis')
+  assert.equal(phone.sent[0][0], 'done')
+
+  // 2. Resting second finger on dark board + sliding finger on the right tile on Find it!
   const odd = CHALLENGES.find(c => c.id === 'odd-one').build(rand).normal
   phone.update({
-    stageNumber: 10, phase: 'play', round: 1, total: 10, double: false, limitMs: 5000,
+    stageNumber: 11, phase: 'play', round: 2, total: 10, double: false, limitMs: 5000, minMs: 1,
     little: false, streak: 0, challenge: odd, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
   })
+  phone.root.one('quick-board').fire('pointerdown', { pointerId: 9, pointerType: 'touch', clientX: 5, clientY: 5 })
   const rightBtn = phone.root.one(n => n.getAttribute('data-quick-right') === '1')
   assert.ok(rightBtn)
-  rightBtn.fire('click')
-  assert.equal(phone.sent.length, 1)
-  assert.equal(phone.sent[0][0], 'done')
-  assert.ok(phone.sent[0][1].ms >= 1 && phone.sent[0][1].ms <= 5000)
+  rightBtn.fire('pointerdown', { pointerId: 10, pointerType: 'touch', clientX: 140, clientY: 140 })
+  rightBtn.fire('pointermove', { pointerId: 10, pointerType: 'touch', clientX: 158, clientY: 140 })
+  rightBtn.fire('pointerup', { pointerId: 10, pointerType: 'touch', clientX: 158, clientY: 140 })
+  assert.equal(phone.sent.length, 2, 'sliding tap with resting second finger must still count')
+  assert.equal(phone.sent[1][0], 'done')
+})
 
-  // Don't touch: tapping the button sends 'fail'
-  const dt = CHALLENGES.find(c => c.id === 'dont-touch').build(rand).normal
+test('Hands off! ignores lingering thumb release / pointer click and only fails on fresh pointerdown', t => {
+  const phone = openPhone(t)
+  const dt = CHALLENGES.find(c => c.id === 'dont-touch').build(mulberry32(3)).normal
   phone.update({
-    stageNumber: 11, phase: 'play', round: 2, total: 10, double: false, limitMs: 4600,
+    stageNumber: 20, phase: 'play', round: 3, total: 10, double: false, limitMs: 4600, minMs: 180,
     little: false, streak: 1, challenge: dt, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
   })
   const stopBtn = phone.root.one('quick-dont-btn')
   assert.ok(stopBtn)
-  stopBtn.fire('click')
-  assert.equal(phone.sent.length, 2)
-  assert.equal(phone.sent[1][0], 'fail')
+  // A thumb already down from the previous screen fires pointerup / click(detail: 1) — must NOT fail!
+  stopBtn.fire('pointerup', { pointerId: 1, pointerType: 'touch' })
+  stopBtn.fire('click', { detail: 1 })
+  assert.equal(phone.sent.length, 0, 'thumb already down from previous screen must not fail Hands off!')
+
+  // A fresh touch starting on the button AFTER the job appeared DOES fail.
+  stopBtn.fire('pointerdown', { pointerId: 2, pointerType: 'touch', button: 0 })
+  assert.equal(phone.sent.length, 1)
+  assert.equal(phone.sent[0][0], 'fail')
 })
 
-test('TV panel runs in ES5 sandbox and renders ready, all 24 play visuals, and 8-player reveal with Computer tags', t => {
+test('Catch it! starts outside the ring and phone unlocks if server refuses an action', async t => {
+  let refuse = true
+  const phone = openPhone(t, {
+    reply: () => (refuse ? { ok: false, code: 'too-fast' } : { ok: true, reply: {} }),
+  })
+  const wave = CHALLENGES.find(c => c.id === 'wave-ring').build(mulberry32(5)).normal
+  for (const side of [0, 1]) {
+    phone.update({
+      stageNumber: 30 + side, phase: 'play', round: 1, total: 10, double: false, limitMs: 5000, minMs: 200,
+      little: false, streak: 0, challenge: { ...wave, side }, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+    })
+    const btn = phone.root.one('quick-timing-btn')
+    assert.equal(btn.getAttribute('data-in-zone'), '0', `wave-ring side=${side} must start outside the ring`)
+    btn.fire('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0 })
+    assert.equal(phone.sent.length, 0, 'early tap outside ring must not claim Caught it!')
+  }
+
+  // Server refusal recovery: if server rejects a done action, board unlocks so player isn't trapped.
+  const odd = CHALLENGES.find(c => c.id === 'odd-one').build(mulberry32(8)).normal
+  phone.update({
+    stageNumber: 35, phase: 'play', round: 2, total: 10, double: false, limitMs: 5000, minMs: 1,
+    little: false, streak: 0, challenge: odd, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const rightBtn = phone.root.one(n => n.getAttribute('data-quick-right') === '1')
+  rightBtn.fire('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0 })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(phone.root.one('quick-done').hidden, true, 'phone must unlock when server refuses done')
+  assert.equal(phone.root.one('quick-board').classList.contains('is-locked'), false)
+
+  // Retry succeeds when server accepts.
+  refuse = false
+  rightBtn.fire('pointerdown', { pointerId: 2, pointerType: 'touch', button: 0 })
+  await Promise.resolve()
+  assert.equal(phone.sent.length, 2)
+  assert.equal(phone.root.one('quick-done').hidden, false)
+})
+
+test('reloaded phone resumes remaining time instead of restarting the full clock', t => {
+  const phone = openPhone(t)
+  const odd = CHALLENGES.find(c => c.id === 'odd-one').build(mulberry32(11)).normal
+  // Server says only 2.6 s remain on the stage (with 1.0 s grace -> 1.6 s left for this player, 3.4 s elapsed).
+  phone.update({
+    stageNumber: 40, phase: 'play', round: 1, total: 10, double: false,
+    limitMs: 5000, timeLeftMs: 2600, roundGraceMs: 1000, minMs: 150,
+    little: false, streak: 0, challenge: odd, mine: null, waiting: ['p1'], players: PLAYERS.slice(0, 1), you: PLAYERS[0],
+  })
+  const shownSec = Number(phone.root.one('quick-clock').textContent)
+  assert.ok(shownSec >= 1.0 && shownSec <= 2.2, `reloaded clock should resume near 1.6 s, got ${shownSec}`)
+})
+
+test('TV panel runs in ES5 sandbox and renders ready, all 22 play visuals (without leaking clear-sand prize), and reveal', t => {
   let registered = null
   const sandbox = {
     HafaGames: { add: (id, panel) => { registered = { id, panel } } },
@@ -197,6 +276,13 @@ test('TV panel runs in ES5 sandbox and renders ready, all 24 play visuals, and 8
     assert.equal(root.one('quick-tv-shout').textContent, ch.shout)
     assert.equal(root.one('quick-tv-clock').textContent, '5', 'shows normal 5 s clock even when Little player has 8 s')
     assert.ok(root.one('quick-tv-visual').className.includes(`vis-${ch.id}`))
+    if (ch.id === 'clear-sand') {
+      assert.ok(root.one('quick-tv-mystery-prize'), 'TV clear-sand must show mystery ? instead of hidden prize')
+      assert.equal(root.one('quick-tv-visual').all(n => n.tag === 'img').length, 0)
+    }
+    if (ch.id === 'put-hat') {
+      assert.ok(root.one('quick-tv-mystery-head'), 'TV put-hat must show mystery ? head instead of an animal')
+    }
     assert.ok(root.one('mock-strip'))
     // When a player finishes during play, the live done row shows them and pops a sound!
     registered.panel.update({

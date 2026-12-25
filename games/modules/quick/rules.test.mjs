@@ -221,28 +221,29 @@ test('alone against computer players: 3 rivals appear, leave when a friend joins
   assert.ok(t2.phone(2) !== null, 'latecomer is now in')
 })
 
-test('computer player strength adapts across weak, middling, and strong solo players', async () => {
-  async function playSolo(profile, runs) {
+test('computer player balance: little player alone wins 40-55%, slow adult >= 30%, strong adult clearly wins', async () => {
+  async function playSoloGames({ little = [], rate, ms, failDontTouch = 0.25 }, runs) {
+    let wonGames = 0
     let wonRounds = 0
     let lostRounds = 0
     for (let seed = 1; seed <= runs; seed++) {
-      const rand = mulberry32(seed * 313 + profile.ms)
-      const t = await table({ players: 1, options: { challenges: 'ten', rivals: 'alone' }, seed })
+      const rand = mulberry32(seed * 313 + ms + little.length * 91)
+      const t = await table({ players: 1, little, options: { challenges: 'ten', rivals: 'alone' }, seed })
       t.startRound()
       for (let i = 0; i < 10; i++) {
         const ch = BY_ID[t.game().challengeId]
         const limit = t.phone(1).limitMs
         if (ch.dontTouch) {
-          if (rand() < profile.failDontTouch) {
+          if (rand() < failDontTouch) {
             t.wait(900)
             t.act(1, 'fail', { ms: 900 })
           } else {
             t.due()
           }
-        } else if (rand() < profile.rate) {
-          const ms = Math.min(limit - 100, Math.max(ch.minMs + 50, Math.round(profile.ms + (rand() - 0.5) * 600)))
-          t.wait(ms)
-          t.act(1, 'done', { ms })
+        } else if (rand() < rate) {
+          const solveMs = Math.min(limit - 100, Math.max(ch.minMs + 50, Math.round(ms + (rand() - 0.5) * 600)))
+          t.wait(solveMs)
+          t.act(1, 'done', { ms: solveMs })
         } else {
           t.due()
         }
@@ -251,20 +252,101 @@ test('computer player strength adapts across weak, middling, and strong solo pla
       const g = t.view()
       const m = g.moment.text.match(/(\d+) to (\d+)/)
       const eq = g.moment.text.match(/won (\d+) each/)
-      if (g.moment.text.startsWith('You beat')) { wonRounds += Number(m[1]); lostRounds += Number(m[2]) }
+      if (g.moment.text.startsWith('You beat')) { wonGames++; wonRounds += Number(m[1]); lostRounds += Number(m[2]) }
       else if (g.moment.text.startsWith('The computer')) { lostRounds += Number(m[1]); wonRounds += Number(m[2]) }
       else if (eq) { wonRounds += Number(eq[1]); lostRounds += Number(eq[1]) }
     }
-    return wonRounds / Math.max(1, wonRounds + lostRounds)
+    return { gameWinRate: wonGames / runs, roundWinRate: wonRounds / Math.max(1, wonRounds + lostRounds) }
   }
 
-  const weak = await playSolo({ rate: 0.45, ms: 3800, failDontTouch: 0.5 }, 18)
-  const mid = await playSolo({ rate: 0.80, ms: 2300, failDontTouch: 0.2 }, 18)
-  const strong = await playSolo({ rate: 0.96, ms: 1100, failDontTouch: 0.05 }, 18)
+  const little = await playSoloGames({ little: [1], rate: 0.75, ms: 4500, failDontTouch: 0.25 }, 60)
+  const slowAdult = await playSoloGames({ rate: 0.70, ms: 3900, failDontTouch: 0.25 }, 60)
+  const strongAdult = await playSoloGames({ rate: 0.95, ms: 1200, failDontTouch: 0.05 }, 20)
 
-  assert.ok(weak < mid && mid < strong, `expected weak (${weak.toFixed(2)}) < mid (${mid.toFixed(2)}) < strong (${strong.toFixed(2)})`)
-  assert.ok(mid >= 0.35 && mid <= 0.70, `average player should win around half of rounds, got ${mid.toFixed(2)}`)
-  assert.ok(strong >= 0.70, `strong player should clearly beat computer, got ${strong.toFixed(2)}`)
+  assert.ok(little.gameWinRate >= 0.40 && little.gameWinRate <= 0.55,
+    `little player alone should win 40-55% of games, got ${(little.gameWinRate * 100).toFixed(1)}%`)
+  assert.ok(slowAdult.gameWinRate >= 0.30,
+    `slow adult alone should win >= 30% of games, got ${(slowAdult.gameWinRate * 100).toFixed(1)}%`)
+  assert.ok(strongAdult.gameWinRate >= 0.85 && strongAdult.roundWinRate >= 0.65,
+    `strong adult should clearly beat computer, got ${(strongAdult.gameWinRate * 100).toFixed(1)}%`)
+})
+
+test('Hands off! failure never puts a green tick on the TV done strip', async () => {
+  // Find a seed whose first few rounds include dont-touch.
+  let checked = false
+  for (let seed = 1; seed <= 30 && !checked; seed++) {
+    const t = await table({ players: 2, options: { challenges: 'seven' }, seed })
+    t.startRound()
+    for (let i = 0; i < 7; i++) {
+      const ch = BY_ID[t.game().challengeId]
+      if (ch.dontTouch) {
+        t.wait(600)
+        assert.ok(t.act(1, 'fail', { ms: 600 }).ok)
+        assert.deepEqual(t.tv().done, [], 'player who touched in Hands off! must not get a green tick')
+        checked = true
+        break
+      }
+      t.due()
+      t.due()
+    }
+  }
+  assert.equal(checked, true, 'should have exercised a dont-touch round')
+})
+
+test('Fastest hands moment is never awarded to a slower player who only had more points', async () => {
+  const t = await table({ players: 2, options: { challenges: 'seven' }, seed: 4 })
+  t.startRound()
+  let timedSeen = 0
+  for (let i = 0; i < 7; i++) {
+    const ch = BY_ID[t.game().challengeId]
+    if (!ch.dontTouch) {
+      timedSeen += 1
+      // Player 2 is super fast on 4 rounds (misses the rest), Player 1 solves every round slowly and wins on points.
+      if (timedSeen <= 4) {
+        t.wait(900)
+        assert.ok(t.act(2, 'done', { ms: 850 }).ok)
+        t.wait(2900)
+        assert.ok(t.act(1, 'done', { ms: 3800 }).ok)
+      } else {
+        t.wait(3800)
+        assert.ok(t.act(1, 'done', { ms: 3800 }).ok)
+        t.due()
+      }
+    } else {
+      t.due()
+    }
+    t.due()
+  }
+  const end = t.view()
+  assert.equal(end.stage, 'results')
+  assert.equal(end.standings[0].id, 'p1')
+  assert.doesNotMatch(end.moment.text, /Fastest hands/, 'slower winner must not be praised for Fastest hands')
+})
+
+test('when a friend leaves mid-game, computer players join and are included at the end', async () => {
+  const t = await table({ players: 2, options: { challenges: 'seven', rivals: 'alone' }, seed: 8 })
+  t.startRound()
+  assert.equal(t.tv().rivals.length, 0, 'no computer players while 2 people play')
+  // Round 1 together, then player 2 leaves before round 2.
+  t.due()
+  t.leave('p2')
+  t.due()
+  assert.equal(t.tv().phase, 'play')
+  assert.equal(t.tv().rivals.length, 3, 'computer players join once player 1 is alone')
+  for (let i = 1; i < 7; i++) {
+    const ch = BY_ID[t.game().challengeId]
+    if (!ch.dontTouch) {
+      t.wait(1000)
+      t.act(1, 'done', { ms: 950 })
+    } else {
+      t.due()
+    }
+    assert.ok(t.tv().against, 'reveal shows running score against computer')
+    t.due()
+  }
+  const end = t.view()
+  assert.equal(end.stage, 'results')
+  assert.match(end.moment.text, /(You beat the computer|The computer|won \d+ each)/, 'ending includes the computer players')
 })
 
 test('leavers, away, skip, duplicate actions, and second game used tracking', async () => {

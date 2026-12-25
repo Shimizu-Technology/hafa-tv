@@ -1,7 +1,7 @@
-// The 24 five-second challenges of Quick Hands.
+// The 22 distinct five-second challenges of Quick Hands.
 // Every challenge is playable without reading, uses shapes/pictures rather than colour alone,
-// has multiple variants so rounds feel fresh, and gives a simpler variant to little players
-// from the same challenge everyone else plays.
+// has multiple variants so rounds feel fresh, gives a simpler variant to little players
+// from the same challenge, and never leaks the answer on the TV.
 
 import { shuffle } from '../../rounds.mjs'
 
@@ -14,19 +14,20 @@ const FRUIT_ART = ['coconut', 'mango', 'pineapple', 'banana', 'watermelon', 'gra
 const ANIMAL_ART = ['cat', 'dog', 'frog', 'duck', 'bunny', 'monkey', 'penguin', 'pig']
 const ISLAND_ART = ['crab', 'turtle', 'coconut', 'starfish', 'pineapple', 'fish', 'boat', 'umbrella', 'sun-hat', 'banana', 'star', 'flower']
 
-// All 24 challenge definitions. Every `build(random)` returns `{ tv, normal, little }`.
-// `tv` holds the compact callout for the big screen; `normal` and `little` hold the compact
-// phone specs (always plain JSON data, small enough to keep views well under 1 KiB).
+// All 22 distinct challenge definitions. Every `build(random)` returns `{ tv, normal, little }`.
+// Rival calibration (`weakChance`/`strongChance` per rival, `weakShare`/`strongShare` of limit)
+// is tuned so a Little player (~75% @ 4.5 s) wins 40-55% alone, a slow adult >= 30%,
+// an average adult ~50%, and a strong adult clearly beats the computer.
 export const CHALLENGES = Object.freeze([
   // 1. Tap the only crab among shells (or one odd creature among identical distractors)
   {
     id: 'odd-one',
     shout: 'Find it!',
-    minMs: 180,
-    weakChance: 0.52,
-    strongChance: 0.93,
-    weakShare: 0.80,
-    strongShare: 0.34,
+    minMs: 150,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.92,
+    strongShare: 0.36,
     build(random) {
       const pair = pick([
         { target: 'crab', other: 'starfish' },
@@ -47,11 +48,11 @@ export const CHALLENGES = Object.freeze([
   {
     id: 'swipe-fly',
     shout: 'Swat it!',
-    minMs: 220,
-    weakChance: 0.50,
-    strongChance: 0.92,
-    weakShare: 0.82,
-    strongShare: 0.36,
+    minMs: 180,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.92,
+    strongShare: 0.38,
     build(random) {
       const theme = pick([
         { bug: 'bee', food: 'mango' },
@@ -72,9 +73,9 @@ export const CHALLENGES = Object.freeze([
     id: 'fill-coconut',
     shout: 'Fill it!',
     minMs: 650,
-    weakChance: 0.44,
-    strongChance: 0.88,
-    weakShare: 0.78,
+    weakChance: 0.22,
+    strongChance: 0.74,
+    weakShare: 0.90,
     strongShare: 0.44,
     build(random) {
       const theme = pick([
@@ -97,11 +98,11 @@ export const CHALLENGES = Object.freeze([
   {
     id: 'pop-bubbles',
     shout: 'Pop!',
-    minMs: 420,
-    weakChance: 0.54,
-    strongChance: 0.94,
-    weakShare: 0.84,
-    strongShare: 0.38,
+    minMs: 360,
+    weakChance: 0.25,
+    strongChance: 0.80,
+    weakShare: 0.92,
+    strongShare: 0.40,
     build(random) {
       const theme = pick(['star', 'fish', 'jellyfish', 'balloons'], random)
       const spots = (n) => {
@@ -119,72 +120,79 @@ export const CHALLENGES = Object.freeze([
     },
   },
 
-  // 5. Connect two matching fish (or creatures/fruits)
+  // 5. Connect the two matching pictures (left column to right column; TV shows a neutral matching pair, never the secret)
   {
     id: 'connect-pair',
     shout: 'Match!',
-    minMs: 280,
-    weakChance: 0.50,
-    strongChance: 0.92,
-    weakShare: 0.80,
-    strongShare: 0.36,
+    minMs: 220,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.92,
+    strongShare: 0.38,
     build(random) {
       const pool = pick([SEA_ART, FRUIT_ART, ANIMAL_ART], random)
       const chosen = shuffle(pool, random)
-      const make = (total) => {
-        const pairArt = chosen[0]
-        const others = chosen.slice(1, total - 1)
-        const items = shuffle([pairArt, pairArt, ...others], random)
-        const pair = []
-        items.forEach((a, i) => { if (a === pairArt) pair.push(i) })
-        return { items, pair }
-      }
-      const n = make(6)
-      const l = make(4)
+      const pairArt = chosen[0]
+      // Two columns of 3 (2 for little): only `pairArt` appears on both sides.
+      const nLeft = shuffle([pairArt, chosen[1], chosen[2]], random)
+      const nRight = shuffle([pairArt, chosen[3], chosen[4]], random)
+      const lLeft = shuffle([pairArt, chosen[1]], random)
+      const lRight = shuffle([pairArt, chosen[2]], random)
+      // TV shows a neutral matching pair NOT equal to the phone's secret match!
+      const tvArt = chosen[5] ?? chosen[chosen.length - 1]
       return {
-        tv: { id: 'connect-pair', shout: 'Match!', art: chosen[0], other: chosen[1] },
-        normal: { id: 'connect-pair', shout: 'Match!', cols: 3, items: n.items, pair: n.pair },
-        little: { id: 'connect-pair', shout: 'Match!', cols: 2, items: l.items, pair: l.pair },
+        tv: { id: 'connect-pair', shout: 'Match!', art: tvArt },
+        normal: {
+          id: 'connect-pair', shout: 'Match!',
+          left: nLeft, right: nRight,
+          leftHit: nLeft.indexOf(pairArt), rightHit: nRight.indexOf(pairArt),
+        },
+        little: {
+          id: 'connect-pair', shout: 'Match!',
+          left: lLeft, right: lRight,
+          leftHit: lLeft.indexOf(pairArt), rightHit: lRight.indexOf(pairArt),
+        },
       }
     },
   },
 
-  // 6. Tap when the wave is in the ring
+  // 6. Tap when the wave/icon is inside the target ring (always starts OUTSIDE the ring)
   {
     id: 'wave-ring',
     shout: 'Catch it!',
-    minMs: 220,
-    weakChance: 0.45,
-    strongChance: 0.88,
-    weakShare: 0.76,
-    strongShare: 0.36,
+    minMs: 200,
+    weakChance: 0.22,
+    strongChance: 0.75,
+    weakShare: 0.90,
+    strongShare: 0.38,
     build(random) {
       const art = pick(['surfing', 'fish', 'star', 'boat'], random)
-      const phase = randInt(0, 1, random)
+      const side = randInt(0, 1, random) // 0: starts right edge, 1: starts left edge (both outside ring)
       return {
         tv: { id: 'wave-ring', shout: 'Catch it!', art },
-        normal: { id: 'wave-ring', shout: 'Catch it!', art, periodMs: 1450, zone: 28, phase },
-        little: { id: 'wave-ring', shout: 'Catch it!', art, periodMs: 1950, zone: 44, phase },
+        normal: { id: 'wave-ring', shout: 'Catch it!', art, periodMs: 1450, zone: 28, side },
+        little: { id: 'wave-ring', shout: 'Catch it!', art, periodMs: 1950, zone: 44, side },
       }
     },
   },
 
-  // 7. Put the hat on the right animal
+  // 7. Put the hat on the right animal (target shown in portrait dock, NO arrow over answer; TV shows hat + mystery '?')
   {
     id: 'put-hat',
     shout: 'Hat on!',
-    minMs: 240,
-    weakChance: 0.52,
-    strongChance: 0.92,
-    weakShare: 0.80,
-    strongShare: 0.35,
+    minMs: 220,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.92,
+    strongShare: 0.38,
     build(random) {
       const hat = pick(['sun-hat', 'sunglasses', 'umbrella', 'star'], random)
       const animals = shuffle(ANIMAL_ART, random)
       const normalList = animals.slice(0, 3)
       const littleList = animals.slice(0, 2)
       return {
-        tv: { id: 'put-hat', shout: 'Hat on!', art: hat, other: normalList[0] },
+        // TV shows the hat and a '?' silhouette — never leaks which animal is the target!
+        tv: { id: 'put-hat', shout: 'Hat on!', art: hat },
         normal: { id: 'put-hat', shout: 'Hat on!', hat, animals: normalList, target: randInt(0, 2, random) },
         little: { id: 'put-hat', shout: 'Hat on!', hat, animals: littleList, target: randInt(0, 1, random) },
       }
@@ -195,17 +203,17 @@ export const CHALLENGES = Object.freeze([
   {
     id: 'count-tap',
     shout: 'Count!',
-    minMs: 240,
-    weakChance: 0.50,
-    strongChance: 0.92,
-    weakShare: 0.80,
-    strongShare: 0.36,
+    minMs: 200,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.92,
+    strongShare: 0.38,
     build(random) {
       const art = pick(['coconut', 'starfish', 'turtle', 'pineapple', 'crab'], random)
       const nCount = randInt(2, 5, random)
       const lCount = randInt(1, 3, random)
       return {
-        tv: { id: 'count-tap', shout: 'Count!', art, count: nCount },
+        tv: { id: 'count-tap', shout: 'Count!', art },
         normal: { id: 'count-tap', shout: 'Count!', art, answer: nCount, choices: [2, 3, 4, 5] },
         little: { id: 'count-tap', shout: 'Count!', art, answer: lCount, choices: [1, 2, 3] },
       }
@@ -217,9 +225,9 @@ export const CHALLENGES = Object.freeze([
     id: 'follow-shell',
     shout: 'Track it!',
     minMs: 850,
-    weakChance: 0.48,
-    strongChance: 0.90,
-    weakShare: 0.84,
+    weakChance: 0.23,
+    strongChance: 0.76,
+    weakShare: 0.92,
     strongShare: 0.48,
     build(random) {
       const theme = pick([
@@ -245,11 +253,11 @@ export const CHALLENGES = Object.freeze([
   {
     id: 'drag-sea',
     shout: 'To the sea!',
-    minMs: 240,
-    weakChance: 0.54,
-    strongChance: 0.94,
-    weakShare: 0.78,
-    strongShare: 0.34,
+    minMs: 200,
+    weakChance: 0.25,
+    strongChance: 0.80,
+    weakShare: 0.90,
+    strongShare: 0.36,
     build(random) {
       const art = pick(['turtle', 'boat', 'fish', 'crab'], random)
       const seaSide = pick(['right', 'left'], random)
@@ -268,8 +276,8 @@ export const CHALLENGES = Object.freeze([
     dontTouch: true,
     minMs: 180,
     // Brief: Never on "Don't touch!" better than people.
-    weakChance: 0.35,
-    strongChance: 0.58,
+    weakChance: 0.22,
+    strongChance: 0.55,
     weakShare: 1,
     strongShare: 1,
     build(random) {
@@ -286,11 +294,11 @@ export const CHALLENGES = Object.freeze([
   {
     id: 'trace-path',
     shout: 'Trace!',
-    minMs: 320,
-    weakChance: 0.48,
-    strongChance: 0.90,
-    weakShare: 0.82,
-    strongShare: 0.40,
+    minMs: 280,
+    weakChance: 0.23,
+    strongChance: 0.76,
+    weakShare: 0.92,
+    strongShare: 0.42,
     build(random) {
       const art = pick(['boat', 'crab', 'turtle', 'star'], random)
       const paths = [
@@ -312,11 +320,11 @@ export const CHALLENGES = Object.freeze([
   {
     id: 'size-order',
     shout: 'Small to big!',
-    minMs: 360,
-    weakChance: 0.48,
-    strongChance: 0.90,
-    weakShare: 0.84,
-    strongShare: 0.40,
+    minMs: 320,
+    weakChance: 0.23,
+    strongChance: 0.76,
+    weakShare: 0.92,
+    strongShare: 0.42,
     build(random) {
       const art = pick(['crab', 'pineapple', 'turtle', 'star', 'fish'], random)
       return {
@@ -332,9 +340,9 @@ export const CHALLENGES = Object.freeze([
     id: 'spot-missing',
     shout: 'What’s gone?',
     minMs: 800,
-    weakChance: 0.46,
-    strongChance: 0.88,
-    weakShare: 0.85,
+    weakChance: 0.22,
+    strongChance: 0.75,
+    weakShare: 0.92,
     strongShare: 0.48,
     build(random) {
       const picked = shuffle(ISLAND_ART, random)
@@ -342,27 +350,27 @@ export const CHALLENGES = Object.freeze([
       const nGone = randInt(0, 3, random)
       const lItems = picked.slice(0, 3)
       const lGone = randInt(0, 2, random)
+      // TV shows two neutral icons from the rest of the pool so it never hints the missing one
       return {
-        tv: { id: 'spot-missing', shout: 'What’s gone?', art: nItems[0], other: nItems[1] },
+        tv: { id: 'spot-missing', shout: 'What’s gone?', art: picked[4], other: picked[5] },
         normal: { id: 'spot-missing', shout: 'What’s gone?', items: nItems, gone: nGone, choices: shuffle([...nItems], random), peekMs: 1000 },
         little: { id: 'spot-missing', shout: 'What’s gone?', items: lItems, gone: lGone, choices: shuffle([...lItems], random), peekMs: 1200 },
       }
     },
   },
 
-  // 15. Copy three taps of a rhythm (visual drum pads — zero hearing or color-only needed)
+  // 15. Copy three taps of a visual rhythm (distinct shapes ● ▲ ■ — no sound or colour-only needed)
   {
     id: 'rhythm-copy',
     shout: 'Copy it!',
     minMs: 750,
-    weakChance: 0.46,
-    strongChance: 0.88,
-    weakShare: 0.85,
-    strongShare: 0.46,
+    weakChance: 0.22,
+    strongChance: 0.75,
+    weakShare: 0.92,
+    strongShare: 0.48,
     build(random) {
       const art = pick(['drums', 'guitar', 'trumpet', 'piano'], random)
       const seq = [randInt(0, 2, random), randInt(0, 2, random), randInt(0, 2, random)]
-      // Avoid 3 identical taps on the same pad so the pattern feels playful.
       if (seq[0] === seq[1] && seq[1] === seq[2]) seq[2] = (seq[2] + 1) % 3
       const lSeq = [randInt(0, 1, random), randInt(0, 1, random)]
       return {
@@ -373,15 +381,15 @@ export const CHALLENGES = Object.freeze([
     },
   },
 
-  // 16. Tap fast to crack the coconut open
+  // 16. Tap fast to crack the coconut open (works with two alternating thumbs!)
   {
     id: 'crack-coconut',
     shout: 'Tap fast!',
-    minMs: 420,
-    weakChance: 0.58,
-    strongChance: 0.95,
-    weakShare: 0.80,
-    strongShare: 0.35,
+    minMs: 360,
+    weakChance: 0.26,
+    strongChance: 0.80,
+    weakShare: 0.90,
+    strongShare: 0.36,
     build(random) {
       const art = pick(['coconut', 'egg', 'pinata', 'presents'], random)
       return {
@@ -392,80 +400,36 @@ export const CHALLENGES = Object.freeze([
     },
   },
 
-  // 17. Turn the picture upright
+  // 17. Spin the tilted picture upright (always requires 2-3 taps, never a dull 1-tap!)
   {
     id: 'turn-upright',
     shout: 'Fix it!',
-    minMs: 200,
-    weakChance: 0.54,
-    strongChance: 0.93,
-    weakShare: 0.78,
-    strongShare: 0.34,
+    minMs: 240,
+    weakChance: 0.25,
+    strongChance: 0.78,
+    weakShare: 0.90,
+    strongShare: 0.38,
     build(random) {
       const art = pick(['pineapple', 'boat', 'house', 'umbrella', 'tree'], random)
-      const nTurns = pick([1, 2, 3], random) // 90, 180, or 270 deg off
-      const lTurns = pick([1, 2], random)
+      // Rotating +90 deg per tap: start at 90 (needs 3 taps) or 180 (needs 2 taps). Never 270 (1 tap)!
+      const nStart = pick([90, 180], random)
       return {
         tv: { id: 'turn-upright', shout: 'Fix it!', art },
-        normal: { id: 'turn-upright', shout: 'Fix it!', art, startAngle: nTurns * 90 },
-        little: { id: 'turn-upright', shout: 'Fix it!', art, startAngle: lTurns * 90 },
+        normal: { id: 'turn-upright', shout: 'Fix it!', art, startAngle: nStart },
+        little: { id: 'turn-upright', shout: 'Fix it!', art, startAngle: 180 },
       }
     },
   },
 
-  // 18. Tap the biggest one
-  {
-    id: 'pick-biggest',
-    shout: 'Tap biggest!',
-    minMs: 180,
-    weakChance: 0.56,
-    strongChance: 0.94,
-    weakShare: 0.76,
-    strongShare: 0.32,
-    build(random) {
-      const art = pick(['starfish', 'fish', 'crab', 'flower', 'turtle'], random)
-      const nSizes = shuffle([38, 46, 54, 62, 70, 92], random)
-      const lSizes = shuffle([44, 56, 66, 94], random)
-      return {
-        tv: { id: 'pick-biggest', shout: 'Tap biggest!', art },
-        normal: { id: 'pick-biggest', shout: 'Tap biggest!', art, cols: 3, sizes: nSizes, answer: nSizes.indexOf(92) },
-        little: { id: 'pick-biggest', shout: 'Tap biggest!', art, cols: 2, sizes: lSizes, answer: lSizes.indexOf(94) },
-      }
-    },
-  },
-
-  // 19. Tap both matching targets
-  {
-    id: 'two-taps',
-    shout: 'Both!',
-    minMs: 280,
-    weakChance: 0.52,
-    strongChance: 0.92,
-    weakShare: 0.80,
-    strongShare: 0.36,
-    build(random) {
-      const pool = shuffle(ISLAND_ART, random)
-      const target = pool[0]
-      const nItems = shuffle([target, target, pool[1], pool[2], pool[3], pool[4]], random)
-      const lItems = shuffle([target, target, pool[1], pool[2]], random)
-      const hits = list => list.map((a, i) => (a === target ? i : -1)).filter(i => i >= 0)
-      return {
-        tv: { id: 'two-taps', shout: 'Both!', art: target },
-        normal: { id: 'two-taps', shout: 'Both!', cols: 3, target, items: nItems, hits: hits(nItems) },
-        little: { id: 'two-taps', shout: 'Both!', cols: 2, target, items: lItems, hits: hits(lItems) },
-      }
-    },
-  },
-
-  // 20. Swipe the direction the arrow points
+  // 18. Swipe the direction the giant arrow points
   {
     id: 'swipe-direction',
     shout: 'Swipe!',
-    minMs: 240,
-    weakChance: 0.52,
-    strongChance: 0.92,
-    weakShare: 0.78,
-    strongShare: 0.35,
+    minMs: 220,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.90,
+    strongShare: 0.38,
     build(random) {
       const art = pick(['kite', 'airplane', 'surfing', 'boat'], random)
       const dirs = shuffle(['up', 'down', 'left', 'right'], random)
@@ -477,15 +441,15 @@ export const CHALLENGES = Object.freeze([
     },
   },
 
-  // 21. Uncover the hidden treasure (wipe or tap sand/cloud puffs)
+  // 19. Uncover the hidden treasure (dense overlapping blanket hides prize completely; TV never shows the prize!)
   {
     id: 'clear-sand',
     shout: 'Uncover it!',
     minMs: 320,
-    weakChance: 0.54,
-    strongChance: 0.94,
-    weakShare: 0.80,
-    strongShare: 0.36,
+    weakChance: 0.25,
+    strongChance: 0.80,
+    weakShare: 0.90,
+    strongShare: 0.38,
     build(random) {
       const theme = pick([
         { prize: 'starfish', cover: 'sand' },
@@ -494,22 +458,23 @@ export const CHALLENGES = Object.freeze([
         { prize: 'rainbow', cover: 'cloud' },
       ], random)
       return {
-        tv: { id: 'clear-sand', shout: 'Uncover it!', art: theme.prize, cover: theme.cover },
-        normal: { id: 'clear-sand', shout: 'Uncover it!', prize: theme.prize, cover: theme.cover, puffs: 4 },
-        little: { id: 'clear-sand', shout: 'Uncover it!', prize: theme.prize, cover: theme.cover, puffs: 3 },
+        // TV shows only parting sand/cloud puffs over a mystery '?' — never leaks the prize!
+        tv: { id: 'clear-sand', shout: 'Uncover it!', cover: theme.cover },
+        normal: { id: 'clear-sand', shout: 'Uncover it!', prize: theme.prize, cover: theme.cover, puffs: 5 },
+        little: { id: 'clear-sand', shout: 'Uncover it!', prize: theme.prize, cover: theme.cover, puffs: 4 },
       }
     },
   },
 
-  // 22. Match the dark silhouette
+  // 20. Match the dark silhouette (TV shows neutral '?' silhouette, never leaking the phone's answer!)
   {
     id: 'match-shadow',
     shout: 'Shadow!',
-    minMs: 200,
-    weakChance: 0.52,
-    strongChance: 0.92,
-    weakShare: 0.78,
-    strongShare: 0.34,
+    minMs: 180,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.90,
+    strongShare: 0.36,
     build(random) {
       const silhouettes = shuffle(['crab', 'pineapple', 'umbrella', 'airplane', 'guitar', 'turtle', 'bicycle', 'star'], random)
       const nChoices = silhouettes.slice(0, 4)
@@ -517,57 +482,52 @@ export const CHALLENGES = Object.freeze([
       const lChoices = silhouettes.slice(0, 3)
       const lAns = randInt(0, 2, random)
       return {
-        tv: { id: 'match-shadow', shout: 'Shadow!', art: nChoices[nAns] },
+        tv: { id: 'match-shadow', shout: 'Shadow!', art: silhouettes[5] },
         normal: { id: 'match-shadow', shout: 'Shadow!', choices: nChoices, answer: nAns },
         little: { id: 'match-shadow', shout: 'Shadow!', choices: lChoices, answer: lAns },
       }
     },
   },
 
-  // 23. Stop the sweeping needle in the center notch
+  // 21. Boop the peeking critter as it pops out of 4 sand holes (arcade whack-a-mole!)
   {
-    id: 'stop-meter',
-    shout: 'Center it!',
-    minMs: 220,
-    weakChance: 0.44,
-    strongChance: 0.88,
-    weakShare: 0.76,
-    strongShare: 0.36,
+    id: 'whack-crab',
+    shout: 'Boop it!',
+    minMs: 240,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.90,
+    strongShare: 0.40,
     build(random) {
-      const art = pick(['surfing', 'boat', 'coconut', 'star'], random)
-      const phase = randInt(0, 1, random)
+      const art = pick(['crab', 'frog', 'duck', 'octopus'], random)
+      const holes = shuffle([0, 1, 2, 3], random)
       return {
-        tv: { id: 'stop-meter', shout: 'Center it!', art },
-        normal: { id: 'stop-meter', shout: 'Center it!', art, periodMs: 1500, notch: 28, phase },
-        little: { id: 'stop-meter', shout: 'Center it!', art, periodMs: 2000, notch: 44, phase },
+        tv: { id: 'whack-crab', shout: 'Boop it!', art },
+        normal: { id: 'whack-crab', shout: 'Boop it!', art, holes: holes.slice(0, 3), hits: 2, stepMs: 1050 },
+        little: { id: 'whack-crab', shout: 'Boop it!', art, holes: holes.slice(0, 2), hits: 1, stepMs: 1450 },
       }
     },
   },
 
-  // 24. Feed the hungry animal
+  // 22. Flip all dark lanterns ON (don't tap the one already lit!)
   {
-    id: 'feed-animal',
-    shout: 'Feed it!',
-    minMs: 220,
-    weakChance: 0.54,
-    strongChance: 0.94,
-    weakShare: 0.78,
-    strongShare: 0.34,
+    id: 'switch-all',
+    shout: 'Lights on!',
+    minMs: 280,
+    weakChance: 0.24,
+    strongChance: 0.78,
+    weakShare: 0.90,
+    strongShare: 0.38,
     build(random) {
-      const theme = pick([
-        { animal: 'monkey', want: 'banana', wrong: ['shoe', 'guitar'] },
-        { animal: 'cat', want: 'fish', wrong: ['umbrella', 'bicycle'] },
-        { animal: 'crab', want: 'coconut', wrong: ['trumpet', 'shoe'] },
-        { animal: 'bee', want: 'flower', wrong: ['anchor', 'guitar'] },
-      ], random)
-      // Keep every wrong art key verified in games/art/
-      const wrong = theme.wrong.map(k => (k === 'anchor' ? 'boat' : k))
-      const nItems = shuffle([theme.want, ...wrong], random)
-      const lItems = shuffle([theme.want, wrong[0]], random)
+      const art = pick(['sun', 'star', 'lightning', 'flower'], random)
+      const litIndex = randInt(0, 3, random)
+      const nState = [0, 1, 2, 3].map(i => (i === litIndex ? 1 : 0))
+      const lLit = randInt(0, 2, random)
+      const lState = [0, 1, 2].map(i => (i === lLit ? 1 : 0))
       return {
-        tv: { id: 'feed-animal', shout: 'Feed it!', art: theme.animal, other: theme.want },
-        normal: { id: 'feed-animal', shout: 'Feed it!', animal: theme.animal, want: theme.want, items: nItems, answer: nItems.indexOf(theme.want) },
-        little: { id: 'feed-animal', shout: 'Feed it!', animal: theme.animal, want: theme.want, items: lItems, answer: lItems.indexOf(theme.want) },
+        tv: { id: 'switch-all', shout: 'Lights on!', art },
+        normal: { id: 'switch-all', shout: 'Lights on!', art, start: nState },
+        little: { id: 'switch-all', shout: 'Lights on!', art, start: lState },
       }
     },
   },

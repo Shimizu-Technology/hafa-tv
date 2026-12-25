@@ -1,14 +1,23 @@
 // Quick Hands: ten tiny challenges on the phone, five seconds each, called by the TV.
 //
 // Flow:
-//   ready (2.2s intro) -> [play -> reveal] x N -> over
+//   ready (up to 4.5s while phones preload upcoming pictures) -> [play -> reveal] x N -> over
 //
 // Time is measured on the phone from when it showed the challenge, then verified here
 // against sane limits (never before it was sent, never faster than a hand can be, and
-// within a fair network allowance so 300ms delay never penalises a player).
+// within a fair network allowance so 300 ms delay never penalises a player).
 
 import { allDone, littleOnes, whoPlays } from '../../rounds.mjs'
-import { RIVAL_NAMES, byStrength, computerPlayers, endAgainst, firstStrength, nextStrength } from '../../rivals.mjs'
+import {
+  RIVAL_NAMES,
+  aloneEnding,
+  byStrength,
+  computerPlayers,
+  endAgainst,
+  firstAgainst,
+  nextAgainst,
+  roundsAgainst,
+} from '../../rivals.mjs'
 import { BY_ID, artKeysOf, pickDeck } from './challenges.mjs'
 
 export const HOW_MANY = Object.freeze({ seven: 7, ten: 10, fifteen: 15 })
@@ -65,7 +74,6 @@ export function verifyTime({ ms, startedAt, now, minMs, limitMs, dontTouch = fal
   if (now < startedAt) return { ok: false, reason: 'before-sent' }
   const elapsed = now - startedAt
   if (dontTouch) {
-    // Surviving "Don't touch!" cannot finish early.
     if (elapsed < limitMs - 450) return { ok: false, reason: 'too-early' }
     return { ok: true, ms: limitMs }
   }
@@ -119,21 +127,33 @@ function syncRivals(prevRivals, seats, playingCount, rivalsMode) {
 }
 
 // Simulate each computer player's result for this challenge from current strength.
-function runRivals(rivals, ch, limitMs, strength, random) {
+// Since rounds compare against the median computer player, each rival's chance/speed curve
+// is calibrated directly so:
+//   - Little player alone (75% @ ~4.5 s): wins ~40-55% of games
+//   - Slow adult alone (~70% @ ~3.8 s):   wins >= 30% of games
+//   - Average adult alone (~80% @ ~2.4 s): wins ~50% of games
+//   - Strong adult alone (~95% @ ~1.2 s):  wins ~75-90% of games
+function runRivals(rivals, ch, limitMs, strength, random, gentleLittle = false) {
+  const s = clamp(strength, 0, 1)
+  const adultT = s <= 0.25 ? s * 0.65 : 0.1625 + ((s - 0.25) / 0.75) * 0.8375
   return rivals.map(rival => {
-    const chance = byStrength(strength, ch.weakChance, ch.strongChance)
+    const chance = ch.dontTouch
+      ? byStrength(s, ch.weakChance, ch.strongChance)
+      : gentleLittle
+        ? byStrength(s, 0.58, 0.88)
+        : byStrength(adultT, 0.31, 0.99)
     const ok = random() < chance
     if (!ok) return { name: rival.name, colorSlot: rival.colorSlot, ok: false, ms: null }
     if (ch.dontTouch) return { name: rival.name, colorSlot: rival.colorSlot, ok: true, ms: limitMs }
-    const meanShare = byStrength(strength, ch.weakShare, ch.strongShare)
-    const jitter = (random() * 2 - 1) * 0.16
+    const meanShare = gentleLittle
+      ? byStrength(s, 0.93, 0.61)
+      : byStrength(adultT, 0.94, 0.04)
+    const jitter = (random() * 2 - 1) * 0.14
     const rawMs = Math.round(limitMs * (meanShare + jitter))
-    const ms = clamp(rawMs, ch.minMs + 180, limitMs - 80)
+    const ms = clamp(rawMs, ch.minMs + 120, limitMs - 60)
     return { name: rival.name, colorSlot: rival.colorSlot, ok: true, ms }
   })
 }
-
-// ---- Lifecycle
 
 // Unique sorted art keys needed by the next `count` challenges starting at `fromIndex`.
 // Sorted alphabetically so it tells phones which pictures to fetch without revealing job order.
@@ -146,12 +166,13 @@ function upcomingArt(specs, fromIndex, count) {
   return [...keys].sort()
 }
 
+// ---- Lifecycle
+
 export function start({ seats, options, used, now, random }) {
   const total = HOW_MANY[options.challenges] ?? HOW_MANY.ten
   const timeMode = Object.hasOwn(TIME_MODES, options.time) ? options.time : 'normal'
   const rivalsMode = options.rivals === 'friends' ? 'friends' : 'alone'
   const deck = pickDeck(used ?? [], total, random).map(c => c.id)
-  // Pre-build the deck's specs at start so `ready` and `reveal` can preload the exact upcoming pictures.
   const specs = deck.map(id => BY_ID[id].build(random))
   const who = whoPlays(seats)
   const hasLittle = seats.some(s => s.little)
@@ -168,11 +189,8 @@ export function start({ seats, options, used, now, random }) {
       readyBy: [],
       timeMode,
       rivalsMode,
-      strength: firstStrength(hasLittle),
+      against: firstAgainst(hasLittle),
       rivals,
-      solo: seats.length === 1,
-      soloWon: 0,
-      soloLost: 0,
       playedRounds: 0,
       tally: {},
       streaks: {},
@@ -187,7 +205,6 @@ function nextChallenge(before, seats, now, _random) {
 
   const who = whoPlays(seats)
   const little = littleOnes(seats).filter(id => who.includes(id))
-  const solo = before.solo && seats.length === 1
   const rivals = syncRivals(before.rivals, seats, who.length, before.rivalsMode)
   const ch = BY_ID[before.deck[q]]
   const spec = before.specs[q]
@@ -208,7 +225,6 @@ function nextChallenge(before, seats, now, _random) {
       ...before,
       phase: 'play',
       q,
-      solo,
       who,
       little,
       rivals,
@@ -218,6 +234,7 @@ function nextChallenge(before, seats, now, _random) {
       normalLimit,
       tvLimit,
       maxLimit,
+      allLittle,
       startedAt: now,
       results: {},
       reveal: null,
@@ -233,11 +250,9 @@ function settleRound(state, seats, now, random) {
   const streaks = { ...state.streaks }
   const points = {}
   const rows = []
+  const roundPlayers = []
 
-  // Resolve human players still in the room.
   const activeWho = here(state.who, seats)
-  let bestHumanPts = -1
-  let bestHumanMs = Infinity
 
   for (const id of activeWho) {
     const seat = seats.find(s => s.id === id)
@@ -255,7 +270,7 @@ function settleRound(state, seats, now, random) {
       ok, ms, minMs: ch.minMs, limitMs, speedWindowMs: state.normalLimit,
       dontTouch: Boolean(ch.dontTouch), streakAfter: nextStreak, isLast,
     })
-    const prev = tally[id] ?? { done: 0, totalMs: 0, bestStreak: 0, points: 0 }
+    const prev = tally[id] ?? { done: 0, totalMs: 0, timedDone: 0, bestStreak: 0, points: 0 }
     tally[id] = {
       done: prev.done + (ok ? 1 : 0),
       totalMs: prev.totalMs + (ok && !ch.dontTouch ? ms : 0),
@@ -264,10 +279,7 @@ function settleRound(state, seats, now, random) {
       points: prev.points + scored.pts,
     }
     if (scored.pts > 0) points[id] = scored.pts
-    if (scored.pts > bestHumanPts || (scored.pts === bestHumanPts && ok && (ms ?? Infinity) < bestHumanMs)) {
-      bestHumanPts = scored.pts
-      bestHumanMs = ok ? (ms ?? Infinity) : Infinity
-    }
+    roundPlayers.push({ id, score: scored.pts, little: Boolean(seat.little) })
     rows.push({
       id,
       colorSlot: seat.colorSlot,
@@ -283,9 +295,8 @@ function settleRound(state, seats, now, random) {
   }
 
   // Resolve computer players for this round.
-  const rivalOutcomes = runRivals(state.rivals, ch, state.normalLimit, state.strength, random)
-  let bestRivalPts = -1
-  let bestRivalMs = Infinity
+  const rivalOutcomes = runRivals(state.rivals, ch, state.normalLimit, state.against.strength, random, Boolean(state.allLittle))
+  const rivalRoundScores = []
   const nextRivals = state.rivals.map((rival, i) => {
     const out = rivalOutcomes[i]
     const nextStreak = out.ok ? rival.streak + 1 : 0
@@ -293,11 +304,8 @@ function settleRound(state, seats, now, random) {
       ok: out.ok, ms: out.ms, minMs: ch.minMs, limitMs: state.normalLimit,
       dontTouch: Boolean(ch.dontTouch), streakAfter: nextStreak, isLast,
     })
-    if (scored.pts > bestRivalPts || (scored.pts === bestRivalPts && out.ok && (out.ms ?? Infinity) < bestRivalMs)) {
-      bestRivalPts = scored.pts
-      bestRivalMs = out.ok ? (out.ms ?? Infinity) : Infinity
-    }
     const nextScore = rival.score + scored.pts
+    rivalRoundScores.push(scored.pts)
     rows.push({
       id: null,
       name: rival.name,
@@ -315,6 +323,14 @@ function settleRound(state, seats, now, random) {
     return { ...rival, score: nextScore, streak: nextStreak }
   })
 
+  // Compare against the median computer player when there are 3 rivals so one person
+  // (especially a Little player or slow adult) isn't always beaten by the luckiest of 3.
+  if (rivalRoundScores.length > 0) {
+    const sortedRivalScores = [...rivalRoundScores].sort((a, b) => a - b)
+    const medianScore = sortedRivalScores[Math.floor(sortedRivalScores.length / 2)]
+    roundPlayers.push({ id: null, score: medianScore, little: false })
+  }
+
   // Sort fastest finishers first, then by points descending, then non-finishers.
   rows.sort((a, b) => {
     if (a.ok !== b.ok) return a.ok ? -1 : 1
@@ -325,21 +341,7 @@ function settleRound(state, seats, now, random) {
     return 0
   })
 
-  // Update computer player strength and solo win/loss counter.
-  let strength = state.strength
-  let soloWon = state.soloWon
-  let soloLost = state.soloLost
-  if (nextRivals.length > 0 && activeWho.length > 0) {
-    const hasLittle = seats.some(s => s.little)
-    const humanBeat = bestHumanPts > bestRivalPts || (bestHumanPts === bestRivalPts && bestHumanPts > 0 && bestHumanMs < bestRivalMs)
-    const rivalBeat = bestRivalPts > bestHumanPts || (bestRivalPts === bestHumanPts && bestRivalPts > 0 && bestRivalMs < bestHumanMs)
-    const won = humanBeat ? true : rivalBeat ? false : null
-    strength = nextStrength(strength, won, hasLittle)
-    if (state.solo) {
-      if (won === true) soloWon += 1
-      else if (won === false) soloLost += 1
-    }
-  }
+  const against = nextAgainst(state.against, roundPlayers)
 
   return {
     window: true,
@@ -348,9 +350,7 @@ function settleRound(state, seats, now, random) {
       ...state,
       phase: 'reveal',
       rivals: nextRivals,
-      strength,
-      soloWon,
-      soloLost,
+      against,
       playedRounds: state.playedRounds + 1,
       tally,
       streaks,
@@ -425,8 +425,7 @@ export function act(state, { seats, player, action, now, random }) {
 
 export function seat(state, { seats, player, change, now, random }) {
   if (change === 'joined' || change === 'back') {
-    const solo = state.solo && seats.length === 1
-    return { state: { ...state, solo } }
+    return { state }
   }
   if (change === 'left' || change === 'removed') {
     const { [player.id]: _gone, ...tally } = state.tally
@@ -460,7 +459,8 @@ export function tv(state, { seats }) {
   }
   const pill = `${state.q + 1} of ${state.total}`
   if (state.phase === 'play') {
-    const done = here(Object.keys(state.results), seats)
+    // Only players who SUCCEEDED get a green tick on the TV (never someone who touched in "Hands off!").
+    const done = here(Object.keys(state.results).filter(id => state.results[id].ok), seats)
     return {
       phase: 'play',
       pill,
@@ -484,6 +484,10 @@ export function tv(state, { seats }) {
     const gains = Object.fromEntries(
       Object.entries(state.reveal.gains).filter(([id, n]) => n > 0 && seats.some(s => s.id === id)),
     )
+    const against = roundsAgainst(state.against)
+      ?? (seats.length === 1 && (state.against.won > 0 || state.against.lost > 0)
+        ? [state.against.won, state.against.lost]
+        : null)
     return {
       phase: 'reveal',
       pill,
@@ -495,6 +499,7 @@ export function tv(state, { seats }) {
       challenge: state.spec.tv,
       results: rows,
       gains,
+      ...(against ? { against } : {}),
     }
   }
   return { phase: 'over', pill: `${state.total} of ${state.total}` }
@@ -518,6 +523,7 @@ export function phone(state, { seats, player }) {
   if (state.phase === 'play') {
     const isLittle = state.little.includes(id)
     const limitMs = state.limits[id] ?? state.normalLimit
+    const ch = BY_ID[state.challengeId]
     const waiting = state.who.filter(other => !Object.hasOwn(state.results, other) && seats.some(s => s.id === other && !s.away))
     const mine = state.results[id] ?? null
     return {
@@ -527,6 +533,8 @@ export function phone(state, { seats, player }) {
       total: state.total,
       double: isLast(state),
       limitMs,
+      minMs: ch.minMs,
+      roundGraceMs: (state.maxLimit - limitMs) + NET_GRACE_MS,
       little: isLittle,
       streak: state.streaks[id] ?? 0,
       challenge: isLittle ? state.spec.little : state.spec.normal,
@@ -547,7 +555,7 @@ export function phone(state, { seats, player }) {
       double: isLast(state),
       nextDouble: isNextLast(state),
       preload: upcomingArt(state.specs, state.q + 1, 3),
-      challenge: { id: state.spec.tv.id, shout: state.spec.tv.shout, art: state.spec.tv.art },
+      challenge: { id: state.spec.tv.id, shout: state.spec.tv.shout, art: state.spec.tv.art ?? null },
       mine: {
         ok: myRow.ok,
         ms: myRow.ms,
@@ -569,11 +577,18 @@ export function finished(state, { seats, early }) {
   if (state.phase !== 'over' && !early) return null
   if (early && state.playedRounds === 0) return null
 
-  if (state.solo && seats.length === 1) {
-    return endAgainst(seats[0].id, state.soloWon, state.soloLost)
+  const solo = aloneEnding(state.against, seats)
+  if (solo) return solo
+  // If a friend left mid-game and the remaining player finished against computer players,
+  // still report the head-to-head against the computer instead of handing out an empty solo win.
+  if (seats.length === 1 && (state.against.won > 0 || state.against.lost > 0)) {
+    return endAgainst(seats[0].id, state.against.won, state.against.lost)
   }
 
-  const entries = seats.map(({ id }) => ({ id, ...(state.tally[id] ?? { done: 0, totalMs: 0, timedDone: 0, bestStreak: 0, points: 0 }) }))
+  const entries = seats.map(({ id }) => ({
+    id,
+    ...(state.tally[id] ?? { done: 0, totalMs: 0, timedDone: 0, bestStreak: 0, points: 0 }),
+  }))
   const best = Math.max(0, ...entries.map(e => e.points))
   if (best === 0) {
     if (early) return null
@@ -590,7 +605,12 @@ export function finished(state, { seats, early }) {
   if (winner.bestStreak >= 5) {
     return { moment: { text: `${winner.bestStreak} challenges in a row!`, ids: [winner.id] } }
   }
-  if (winner.timedDone >= 3) {
+  // Only say "Fastest hands" when the winner ACTUALLY has the lowest average completion time!
+  const timedEntries = entries.filter(e => e.timedDone >= 3)
+  const lowestAvg = timedEntries.length > 0
+    ? Math.min(...timedEntries.map(e => e.totalMs / e.timedDone))
+    : Infinity
+  if (winner.timedDone >= 3 && (winner.totalMs / winner.timedDone) <= lowestAvg + 0.5) {
     const avg = (winner.totalMs / winner.timedDone / 1000).toFixed(1)
     return { moment: { text: `Fastest hands: ${avg} s average!`, ids: [winner.id] } }
   }

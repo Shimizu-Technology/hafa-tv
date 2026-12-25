@@ -1,8 +1,11 @@
-// Quick Hands on the phone: 24 tactile five-second challenges.
+// Quick Hands on the phone: 22 distinct tactile five-second challenges.
 //
-// Drawn once per stageNumber so timers, animations, and in-progress gestures never reset
-// when another player finishes. Measures completion time locally from the moment the
-// challenge appears so slow connections never lose speed points.
+// - Acts on per-finger `pointerdown` (with deduped keyboard/accessibility `click` fallback)
+//   so overlapping two-thumb taps, slightly sliding fingers, and resting second fingers all work.
+// - "Hands off!" only fails on a fresh touch that began on its button after the job appeared.
+// - Timing challenges start outside the target ring, and the phone never stays locked on an
+//   action the server refused.
+// - Reloading mid-round resumes the exact remaining time instead of restarting the full clock.
 
 let root, ctx, drawnStage, drawnPhase
 let cleanups = []
@@ -12,7 +15,89 @@ let activeDoneFn = null
 // Persistent in-memory image cache so preloaded SVGs stay decoded across stages.
 const artCache = new Map() // key -> { img, done, ok, promise }
 
+const add = (parent, ...kids) => { parent.append(...kids.filter(Boolean)); return parent }
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now())
 const prettyName = key => String(key || '').replace(/\.svg$/, '').replace(/-/g, ' ')
+
+function cleanup() {
+  for (const fn of cleanups) {
+    try { fn() } catch {}
+  }
+  cleanups = []
+  waitingRowRef = null
+  activeDoneFn = null
+}
+
+function trackTimer(id) {
+  cleanups.push(() => clearTimeout(id))
+  return id
+}
+
+function trackInterval(id) {
+  cleanups.push(() => clearInterval(id))
+  return id
+}
+
+function trackRaf(fn) {
+  let stopped = false
+  let rafId = 0
+  const hasRaf = typeof requestAnimationFrame === 'function'
+  const loop = () => {
+    if (stopped) return
+    fn()
+    if (!stopped) rafId = hasRaf ? requestAnimationFrame(loop) : setTimeout(loop, 33)
+  }
+  rafId = hasRaf ? requestAnimationFrame(loop) : setTimeout(loop, 33)
+  cleanups.push(() => {
+    stopped = true
+    if (hasRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+    else clearTimeout(rafId)
+  })
+}
+
+// Per-finger immediate tap handler: fires on each finger's `pointerdown` so multi-touch overlap,
+// slight finger slides, and a resting second thumb are never dropped by browser `click` synthesis.
+// Deduped `click` fallback keeps keyboard Enter/Space and VoiceOver working cleanly.
+function bindFastTap(btn, onTap) {
+  let lastPointerAt = -10_000
+  btn.addEventListener('pointerdown', e => {
+    if (btn.disabled) return
+    if (e && e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return
+    lastPointerAt = nowMs()
+    onTap(e)
+  })
+  btn.addEventListener('click', e => {
+    if (btn.disabled) return
+    if (nowMs() - lastPointerAt < 650) return
+    onTap(e)
+  })
+}
+
+function makeBtn(className, label, onTap) {
+  const btn = ctx.el('button', className)
+  btn.type = 'button'
+  if (label) btn.setAttribute('aria-label', label)
+  if (onTap) bindFastTap(btn, onTap)
+  return btn
+}
+
+function wrongShake(node) {
+  ctx.buzz(55)
+  if (ctx.reducedMotion || !node) return
+  node.classList.remove('is-wrong')
+  void node.offsetWidth
+  node.classList.add('is-wrong')
+}
+
+function fmtSec(ms) {
+  return ms === null || ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} s`
+}
+
+function findPlayer(view, id) {
+  return (view.players || []).find(p => p.id === id) || null
+}
+
+// ---- Priority art preloading & stand-ins
 
 function artSrc(key) {
   try {
@@ -54,13 +139,11 @@ function loadArtKey(key) {
   return promise
 }
 
-// Priority preload only the exact pictures the upcoming jobs need (never flood with 50 unrelated SVGs).
 function preloadKeys(keys) {
   if (!Array.isArray(keys) || keys.length === 0) return Promise.resolve()
   return Promise.all(keys.map(loadArtKey))
 }
 
-// Render an art picture with a clear stand-in if the image is still loading or fails.
 function makeArt(key, alt = '', extraClass = '', standIn = '') {
   const box = ctx.el('span', `quick-art-box${extraClass ? ` ${extraClass}` : ''}`)
   const fallback = ctx.el('span', 'quick-art-fallback', standIn || prettyName(key))
@@ -87,69 +170,6 @@ function makeArt(key, alt = '', extraClass = '', standIn = '') {
   return box
 }
 
-const add = (parent, ...kids) => { parent.append(...kids.filter(Boolean)); return parent }
-const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now())
-
-function cleanup() {
-  for (const fn of cleanups) {
-    try { fn() } catch {}
-  }
-  cleanups = []
-  waitingRowRef = null
-  activeDoneFn = null
-}
-
-function trackTimer(id) {
-  cleanups.push(() => clearTimeout(id))
-  return id
-}
-
-function trackInterval(id) {
-  cleanups.push(() => clearInterval(id))
-  return id
-}
-
-function trackRaf(fn) {
-  let stopped = false
-  let rafId = 0
-  const hasRaf = typeof requestAnimationFrame === 'function'
-  const loop = () => {
-    if (stopped) return
-    fn()
-    if (!stopped) rafId = hasRaf ? requestAnimationFrame(loop) : setTimeout(loop, 33)
-  }
-  rafId = hasRaf ? requestAnimationFrame(loop) : setTimeout(loop, 33)
-  cleanups.push(() => {
-    stopped = true
-    if (hasRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
-    else clearTimeout(rafId)
-  })
-}
-
-function makeBtn(className, label, onTap) {
-  const btn = ctx.el('button', className)
-  btn.type = 'button'
-  if (label) btn.setAttribute('aria-label', label)
-  if (onTap) btn.addEventListener('click', onTap)
-  return btn
-}
-
-function wrongShake(node) {
-  ctx.buzz(55)
-  if (ctx.reducedMotion || !node) return
-  node.classList.remove('is-wrong')
-  void node.offsetWidth
-  node.classList.add('is-wrong')
-}
-
-function fmtSec(ms) {
-  return ms === null || ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} s`
-}
-
-function findPlayer(view, id) {
-  return (view.players || []).find(p => p.id === id) || null
-}
-
 function makeWaitingRow() {
   const row = ctx.el('div', 'quick-waiting')
   let lastKey = ''
@@ -170,7 +190,36 @@ function makeWaitingRow() {
   }
 }
 
-// ---- Ready phase (waits for the first jobs' pictures to finish loading, up to READY_MS)
+// Preserve stage start across mid-round reloads so a reloaded phone never restarts the full clock.
+function readElapsedBeforeMount(view, limitMs) {
+  const key = `quick-stage-start:${view.stageNumber}`
+  const epochNow = Date.now()
+  let elapsed = 0
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const saved = sessionStorage.getItem(key)
+      if (saved) {
+        const started = Number(saved)
+        if (Number.isFinite(started) && started <= epochNow) {
+          elapsed = Math.max(0, epochNow - started)
+        }
+      } else {
+        sessionStorage.setItem(key, String(epochNow))
+      }
+    }
+  } catch {}
+  // Fallback when sessionStorage is empty (fresh tab / reloaded incognito): if the server's
+  // remaining time for this player is already well below `limitMs`, sync to server remaining time.
+  if (elapsed === 0 && typeof view.timeLeftMs === 'number') {
+    const grace = typeof view.roundGraceMs === 'number' ? view.roundGraceMs : 1000
+    const serverLeftForMe = view.timeLeftMs - grace
+    const serverElapsed = limitMs - serverLeftForMe
+    if (serverElapsed > 750) elapsed = Math.max(0, serverElapsed)
+  }
+  return Math.min(limitMs, Math.round(elapsed))
+}
+
+// ---- Ready phase (waits for the first jobs' pictures to load, up to READY_MS)
 
 function drawReady(view) {
   const sendReady = ctx.act('ready')
@@ -200,25 +249,29 @@ function drawReady(view) {
   })
 }
 
-// ---- Play phase (one of 24 challenges)
+// ---- Play phase (one of 22 challenges)
 
 function drawPlay(view) {
   const sendDone = ctx.act('done')
   const sendFail = ctx.act('fail')
   const ch = view.challenge
   const limitMs = view.limitMs || 5000
-  const shownAt = nowMs()
+  const minMs = view.minMs || 150
+  const priorElapsed = readElapsedBeforeMount(view, limitMs)
+  const shownAt = nowMs() - priorElapsed
   let settled = view.mine !== null
+  let cancelled = false
+  cleanups.push(() => { cancelled = true })
 
   const shell = ctx.el('div', `quick-shell is-${ch.id}`)
   if (view.double) shell.classList.add('is-double')
 
-  // Compact top bar: 1–2 word shout + local countdown bar + reserved status badge
   const head = ctx.el('div', 'quick-head')
   const titleRow = ctx.el('div', 'quick-title-row')
   const shoutEl = ctx.el('h1', 'quick-shout', ch.shout)
   const metaRight = ctx.el('div', 'quick-meta-right')
-  const clockEl = ctx.el('span', 'quick-clock', `${(limitMs / 1000).toFixed(1)}`)
+  const initialLeft = Math.max(0, limitMs - priorElapsed)
+  const clockEl = ctx.el('span', 'quick-clock', `${(initialLeft / 1000).toFixed(1)}`)
   clockEl.setAttribute('aria-hidden', 'true')
   add(metaRight,
     view.double ? ctx.el('span', 'quick-double-pill', '2× PTS') : null,
@@ -229,10 +282,10 @@ function drawPlay(view) {
 
   const track = ctx.el('div', 'quick-meter')
   const fill = ctx.el('div', 'quick-meter-fill')
+  fill.style.transform = `scaleX(${(initialLeft / limitMs).toFixed(4)})`
   track.appendChild(fill)
   add(head, titleRow, track)
 
-  // Main interactive stage + completion overlay (fixed footprint, zero layout shift)
   const stage = ctx.el('div', 'quick-stage')
   const board = ctx.el('div', 'quick-board')
   const doneCard = ctx.el('div', 'quick-done')
@@ -257,24 +310,53 @@ function drawPlay(view) {
     waiting.update(view)
   }
 
-  function finish(ok, customMsg) {
+  function unlockAfterRefusal() {
+    if (cancelled) return
+    settled = false
+    doneCard.hidden = true
+    board.classList.remove('is-locked')
+  }
+
+  function finish(ok, customMsg, fromServer = false) {
     if (settled) return
-    settled = true
     const elapsed = Math.max(1, Math.round(nowMs() - shownAt))
-    const ms = Math.min(limitMs, elapsed)
+    // Never say yes to what the server will refuse for arriving faster than `minMs`.
+    if (ok && !fromServer && ch.id !== 'dont-touch' && elapsed < minMs) {
+      settled = true
+      const waitMs = minMs - elapsed + 10
+      trackTimer(setTimeout(() => {
+        if (cancelled) return
+        settled = false
+        finish(true, customMsg)
+      }, waitMs))
+      return
+    }
+    settled = true
+    const ms = Math.min(limitMs, Math.max(ok && ch.id !== 'dont-touch' ? minMs : 1, elapsed))
     ctx.buzz(ok ? 28 : 70)
     showDoneCard(ok, ms, customMsg)
-    if (ok) void sendDone({ ms })
-    else void sendFail({ ms })
+    if (fromServer) return
+    const req = ok ? sendDone({ ms }) : sendFail({ ms })
+    void Promise.resolve(req).then(answer => {
+      if (cancelled || !answer || answer.ok) return
+      if (answer.code !== 'stale-stage' && answer.code !== 'already') {
+        unlockAfterRefusal()
+      }
+    })
   }
-  activeDoneFn = finish
+  activeDoneFn = (ok, msg) => finish(ok, msg, true)
 
   if (settled) {
     showDoneCard(view.mine.ok, view.mine.ms, view.mine.ok ? 'Done!' : 'Missed')
     return
   }
 
-  // Local stopwatch synced to when THIS phone displayed the challenge
+  if (initialLeft <= 0) {
+    if (ch.id === 'dont-touch') finish(true, 'Hands stayed off!')
+    else finish(false, 'Time’s up!')
+    return
+  }
+
   trackRaf(() => {
     if (settled) return
     const elapsed = nowMs() - shownAt
@@ -290,49 +372,48 @@ function drawPlay(view) {
     }
   })
 
-  // Build the specific challenge UI!
   const builder = BUILDERS[ch.id]
   if (builder) builder(board, ch, finish)
 }
 
-// ---- The 24 interactive challenge builders
+// ---- Shared gesture helper (tracks each pointer independently by pointerId)
 
 function bindSwipe(arena, onSwipe) {
-  let activeId = null
-  let startX = 0
-  let startY = 0
-  const down = e => {
-    if (activeId !== null) return
-    activeId = e.pointerId ?? 1
-    startX = e.clientX
-    startY = e.clientY
+  const starts = new Map()
+  arena.addEventListener('pointerdown', e => {
+    const id = e.pointerId ?? 1
+    starts.set(id, { x: e.clientX, y: e.clientY })
     if (arena.setPointerCapture && e.pointerId !== undefined) {
       try { arena.setPointerCapture(e.pointerId) } catch {}
     }
-  }
-  const move = e => {
-    if (activeId === null || (e.pointerId ?? 1) !== activeId) return
-    const dx = e.clientX - startX
-    const dy = e.clientY - startY
+  })
+  arena.addEventListener('pointermove', e => {
+    const id = e.pointerId ?? 1
+    const s = starts.get(id)
+    if (!s) return
+    const dx = e.clientX - s.x
+    const dy = e.clientY - s.y
     if (Math.hypot(dx, dy) >= 34) {
-      activeId = null
+      starts.delete(id)
       onSwipe(dx, dy)
     }
-  }
-  const up = e => {
-    if (activeId === null || (e.pointerId ?? 1) !== activeId) return
-    const dx = e.clientX - startX
-    const dy = e.clientY - startY
-    activeId = null
+  })
+  const end = e => {
+    const id = e.pointerId ?? 1
+    const s = starts.get(id)
+    if (!s) return
+    starts.delete(id)
+    const dx = e.clientX - s.x
+    const dy = e.clientY - s.y
     if (Math.hypot(dx, dy) >= 28) onSwipe(dx, dy)
   }
-  arena.addEventListener('pointerdown', down)
-  arena.addEventListener('pointermove', move)
-  arena.addEventListener('pointerup', up)
-  arena.addEventListener('pointercancel', () => { activeId = null })
+  arena.addEventListener('pointerup', end)
+  arena.addEventListener('pointercancel', e => { starts.delete(e.pointerId ?? 1) })
 }
 
 const ARROWS = { up: '↑', down: '↓', left: '←', right: '→' }
+
+// ---- The 22 distinct interactive challenge builders
 
 const BUILDERS = {
   // 1. Tap the only odd one among identical distractors
@@ -357,7 +438,10 @@ const BUILDERS = {
     let left = ch.swats
     const arena = ctx.el('div', 'quick-arena quick-swat-arena')
     const food = makeArt(ch.food, ch.food, 'quick-swat-food')
-    const bugBtn = makeBtn('quick-swat-bug', `Swat ${ch.bug}`, () => swat(60, -20))
+    const bugBtn = makeBtn('quick-swat-bug', `Swat ${ch.bug}`, e => {
+      if (e && e.stopPropagation) e.stopPropagation()
+      swat(60, -20)
+    })
     bugBtn.setAttribute('data-quick-right', '1')
     bugBtn.appendChild(makeArt(ch.bug, ch.bug, 'quick-swat-bug-art'))
     const cue = ctx.el('div', 'quick-swat-cue', '⇄')
@@ -403,7 +487,9 @@ const BUILDERS = {
     zone.appendChild(badge)
     add(meterBox, liquid, zone, icon)
 
-    const holdBtn = makeBtn('quick-hold-btn', 'Hold to fill, let go in the band')
+    const holdBtn = ctx.el('button', 'quick-hold-btn')
+    holdBtn.type = 'button'
+    holdBtn.setAttribute('aria-label', 'Hold to fill, let go in the band')
     holdBtn.appendChild(ctx.el('span', 'quick-hold-label', 'HOLD'))
     const hint = ctx.el('span', 'quick-hold-sub', 'Let go in ✓')
     holdBtn.appendChild(hint)
@@ -420,7 +506,6 @@ const BUILDERS = {
       if (holding) {
         level += (dt / ch.fillMs) * 100
         if (level >= 106) {
-          // Overflowed — splash reset so player can still recover
           holding = false
           activeId = null
           level = 0
@@ -491,36 +576,93 @@ const BUILDERS = {
     board.appendChild(arena)
   },
 
-  // 5. Connect / tap the two matching items
+  // 5. Connect the two matching pictures (left column to right column — tap both OR drag across!)
   'connect-pair'(board, ch, finish) {
-    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
-    let first = null
-    const picked = new Set()
-    const btns = ch.items.map((artKey, i) => {
-      const isRight = ch.pair.includes(i)
-      const btn = makeBtn('quick-tile', artKey, () => {
-        if (picked.has(i)) return
-        if (!isRight) { wrongShake(btn); return }
-        ctx.buzz(20)
-        picked.add(i)
-        btn.classList.add('is-hit')
-        btn.setAttribute('aria-pressed', 'true')
-        if (first === null) {
-          first = i
-        } else if (picked.size >= 2) {
-          finish(true, 'Matched!')
+    const wrap = ctx.el('div', 'quick-match-wrap')
+    const leftCol = ctx.el('div', 'quick-match-col')
+    const mid = ctx.el('div', 'quick-match-mid', '⇄')
+    mid.setAttribute('aria-hidden', 'true')
+    const rightCol = ctx.el('div', 'quick-match-col')
+
+    let gotLeft = false
+    let gotRight = false
+    const rightBtns = []
+    const leftBtns = []
+
+    const tryComplete = () => {
+      if (gotLeft && gotRight) finish(true, 'Matched!')
+    }
+
+    ch.left.forEach((artKey, i) => {
+      const isRight = i === ch.leftHit
+      const btn = makeBtn('quick-tile quick-match-tile', artKey, () => {
+        if (isRight) {
+          ctx.buzz(18)
+          gotLeft = true
+          btn.classList.add('is-hit')
+          tryComplete()
+        } else {
+          wrongShake(btn)
         }
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
       btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
-      grid.appendChild(btn)
-      return btn
+      leftCol.appendChild(btn)
+      leftBtns.push({ btn, isRight })
     })
-    void btns
-    board.appendChild(grid)
+
+    ch.right.forEach((artKey, i) => {
+      const isRight = i === ch.rightHit
+      const btn = makeBtn('quick-tile quick-match-tile', artKey, () => {
+        if (isRight) {
+          ctx.buzz(18)
+          gotRight = true
+          btn.classList.add('is-hit')
+          tryComplete()
+        } else {
+          wrongShake(btn)
+        }
+      })
+      if (isRight) btn.setAttribute('data-quick-right', '1')
+      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
+      rightCol.appendChild(btn)
+      rightBtns.push({ btn, isRight })
+    })
+
+    // Also allow dragging a finger straight from one matching tile across to the other!
+    let dragSide = null
+    wrap.addEventListener('pointerdown', e => {
+      const l = leftBtns.find(x => x.btn.contains(e.target))
+      const r = rightBtns.find(x => x.btn.contains(e.target))
+      if (l && l.isRight) dragSide = 'left'
+      else if (r && r.isRight) dragSide = 'right'
+    })
+    const checkDrag = e => {
+      if (!dragSide) return
+      const targets = dragSide === 'left' ? rightBtns : leftBtns
+      for (const item of targets) {
+        const rect = item.btn.getBoundingClientRect()
+        if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+          if (item.isRight) {
+            item.btn.classList.add('is-hit')
+            if (dragSide === 'left') gotRight = true
+            else gotLeft = true
+            dragSide = null
+            tryComplete()
+          }
+          return
+        }
+      }
+    }
+    wrap.addEventListener('pointermove', checkDrag)
+    wrap.addEventListener('pointerup', e => { checkDrag(e); dragSide = null })
+    wrap.addEventListener('pointercancel', () => { dragSide = null })
+
+    add(wrap, leftCol, mid, rightCol)
+    board.appendChild(wrap)
   },
 
-  // 6. Tap when the wave/icon is inside the target ring
+  // 6. Tap when the wave/icon is inside the target ring — ALWAYS starts OUTSIDE the ring!
   'wave-ring'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-timing-wrap')
     const track = ctx.el('div', 'quick-wave-track')
@@ -530,6 +672,7 @@ const BUILDERS = {
     mover.appendChild(makeArt(ch.art, ch.art, 'quick-wave-art'))
     add(track, ring, mover)
 
+    let inZone = false
     const tapBtn = makeBtn('quick-timing-btn', 'Tap when inside the ring', () => {
       if (inZone) {
         tapBtn.classList.add('is-hit')
@@ -538,38 +681,48 @@ const BUILDERS = {
         wrongShake(track)
       }
     })
+    tapBtn.setAttribute('data-in-zone', '0')
     tapBtn.appendChild(ctx.el('span', 'quick-timing-label', 'TAP!'))
 
     const t0 = nowMs()
-    let inZone = false
-    const halfZone = ch.zone / 2 + 5 // slight visual forgiveness so edge taps feel fair
-    trackRaf(() => {
-      const elapsed = nowMs() - t0
-      const angle = ((elapsed / ch.periodMs) * Math.PI * 2) + (ch.phase ? Math.PI : 0)
-      const pos = 50 + Math.sin(angle) * 38 // 12% to 88%
+    const halfZone = ch.zone / 2 + 4
+    // Math.cos(0) = +1 (88%) and Math.cos(PI) = -1 (12%): ALWAYS starts outside the ring!
+    const startPhase = ch.side ? Math.PI : 0
+    const paintPos = elapsed => {
+      const angle = ((elapsed / ch.periodMs) * Math.PI * 2) + startPhase
+      const pos = 50 + Math.cos(angle) * 38 // 12% to 88%, starting at edge!
       mover.style.left = `${pos.toFixed(1)}%`
       inZone = Math.abs(pos - 50) <= halfZone
       ring.classList.toggle('is-lit', inZone)
       tapBtn.classList.toggle('is-lit', inZone)
       tapBtn.setAttribute('data-in-zone', inZone ? '1' : '0')
-    })
+    }
+    paintPos(0)
+    trackRaf(() => paintPos(nowMs() - t0))
 
     add(wrap, track, tapBtn)
     board.appendChild(wrap)
   },
 
-  // 7. Put the hat on the right animal (drag hat onto animal OR tap the marked animal)
+  // 7. Put the hat on the right animal (portrait dock shows who wants the hat; NO arrow over answer!)
   'put-hat'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-hat-wrap')
     const dock = ctx.el('div', 'quick-hat-dock')
+    const wantedAnimal = ch.animals[ch.target]
+
+    const portrait = ctx.el('div', 'quick-hat-portrait')
+    portrait.setAttribute('aria-label', `Put ${ch.hat} on ${wantedAnimal}`)
+    portrait.appendChild(makeArt(wantedAnimal, wantedAnimal, 'quick-hat-portrait-art'))
+    const plus = ctx.el('span', 'quick-hat-plus', '+')
+    plus.setAttribute('aria-hidden', 'true')
     const hatEl = ctx.el('div', 'quick-hat-item')
     hatEl.appendChild(makeArt(ch.hat, ch.hat, 'quick-hat-art'))
-    dock.appendChild(hatEl)
+    add(dock, portrait, plus, hatEl)
 
     const row = ctx.el('div', 'quick-animal-row')
     const targets = ch.animals.map((animal, i) => {
       const isRight = i === ch.target
-      const btn = makeBtn(isRight ? 'quick-animal is-wanted' : 'quick-animal', `${animal}${isRight ? ' needs the hat' : ''}`, () => {
+      const btn = makeBtn('quick-animal', animal, () => {
         if (isRight) {
           btn.classList.add('is-hit')
           finish(true, 'Nice hat!')
@@ -578,14 +731,12 @@ const BUILDERS = {
         }
       })
       if (isRight) btn.setAttribute('data-quick-right', '1')
-      const crown = ctx.el('span', 'quick-hat-slot', isRight ? '↓' : '')
-      crown.setAttribute('aria-hidden', 'true')
-      add(btn, crown, makeArt(animal, animal, 'quick-animal-art'))
+      btn.appendChild(makeArt(animal, animal, 'quick-animal-art'))
       row.appendChild(btn)
       return { btn, isRight }
     })
 
-    // Drag the hat smoothly onto any animal
+    // Drag the hat onto any animal (tap on the matching animal also works!)
     let activeId = null
     let startX = 0
     let startY = 0
@@ -653,7 +804,8 @@ const BUILDERS = {
     arena.appendChild(status)
 
     const slotX = [18, 50, 82]
-    let order = [0, 1, 2] // slot index -> cup id
+    let order = [0, 1, 2]
+    let readyToPick = false
     const cups = [0, 1, 2].map(cupId => {
       const isRight = cupId === ch.start
       const btn = makeBtn('quick-cup', `Shell ${cupId + 1}`, () => {
@@ -678,8 +830,6 @@ const BUILDERS = {
       return btn
     })
 
-    let readyToPick = false
-    // Reveal prize briefly, then drop and swap cleanly.
     cups[ch.start].classList.add('is-open')
     trackTimer(setTimeout(() => {
       cups[ch.start].classList.remove('is-open')
@@ -725,7 +875,7 @@ const BUILDERS = {
     let curX = 0
     let curY = 0
 
-    const onDown = e => {
+    arena.addEventListener('pointerdown', e => {
       if (activeId !== null) return
       activeId = e.pointerId ?? 1
       originX = e.clientX - curX
@@ -734,8 +884,8 @@ const BUILDERS = {
       if (arena.setPointerCapture && e.pointerId !== undefined) {
         try { arena.setPointerCapture(e.pointerId) } catch {}
       }
-    }
-    const onMove = e => {
+    })
+    arena.addEventListener('pointermove', e => {
       if (activeId === null || (e.pointerId ?? 1) !== activeId) return
       const rect = arena.getBoundingClientRect()
       const maxDx = rect.width * 0.62
@@ -750,14 +900,12 @@ const BUILDERS = {
         activeId = null
         finish(true, 'Splash!')
       }
-    }
+    })
     const onUp = () => {
       if (activeId === null) return
       activeId = null
       critter.classList.remove('is-dragging')
     }
-    arena.addEventListener('pointerdown', onDown)
-    arena.addEventListener('pointermove', onMove)
     arena.addEventListener('pointerup', onUp)
     arena.addEventListener('pointercancel', onUp)
 
@@ -765,12 +913,24 @@ const BUILDERS = {
     board.appendChild(arena)
   },
 
-  // 11. Don't touch!
+  // 11. Don't touch! — ONLY a fresh touch that BEGAN on this button after the job appeared counts!
   'dont-touch'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-dont-wrap')
-    const btn = makeBtn('quick-dont-btn', 'Do not touch!', () => {
+    const btn = ctx.el('button', 'quick-dont-btn')
+    btn.type = 'button'
+    btn.setAttribute('aria-label', 'Do not touch!')
+    const trip = () => {
       btn.classList.add('is-tripped')
       finish(false, 'Oops! You touched it!')
+    }
+    // Strictly fresh pointerdown (never a lingering pointerup/click from the results screen before!)
+    btn.addEventListener('pointerdown', e => {
+      if (e && e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return
+      trip()
+    })
+    // Allow keyboard Enter/Space (detail === 0) without allowing pointer-release click synthesis.
+    btn.addEventListener('click', e => {
+      if (e && e.detail === 0) trip()
     })
     const art = makeArt(ch.art, ch.art, 'quick-dont-art')
     const stopRing = ctx.el('span', 'quick-dont-stop', 'NO!')
@@ -787,7 +947,6 @@ const BUILDERS = {
     const arena = ctx.el('div', 'quick-arena quick-trace-arena')
     let nextIdx = 0
 
-    // Dotted connector segments between consecutive points
     for (let i = 0; i < ch.points.length - 1; i++) {
       const [x1, y1] = ch.points[i]
       const [x2, y2] = ch.points[i + 1]
@@ -819,7 +978,7 @@ const BUILDERS = {
       else nodes[nextIdx].classList.add('is-next')
     }
 
-    let tracing = null
+    const activePointers = new Set()
     const checkPoint = (cx, cy) => {
       if (nextIdx >= nodes.length) return
       const rect = nodes[nextIdx].getBoundingClientRect()
@@ -828,19 +987,15 @@ const BUILDERS = {
       }
     }
     arena.addEventListener('pointerdown', e => {
-      if (tracing !== null) return
-      tracing = e.pointerId ?? 1
-      if (arena.setPointerCapture && e.pointerId !== undefined) {
-        try { arena.setPointerCapture(e.pointerId) } catch {}
-      }
+      activePointers.add(e.pointerId ?? 1)
       checkPoint(e.clientX, e.clientY)
     })
     arena.addEventListener('pointermove', e => {
-      if (tracing === null || (e.pointerId ?? 1) !== tracing) return
-      checkPoint(e.clientX, e.clientY)
+      if (activePointers.has(e.pointerId ?? 1)) checkPoint(e.clientX, e.clientY)
     })
-    arena.addEventListener('pointerup', () => { tracing = null })
-    arena.addEventListener('pointercancel', () => { tracing = null })
+    const clearP = e => { activePointers.delete(e.pointerId ?? 1) }
+    arena.addEventListener('pointerup', clearP)
+    arena.addEventListener('pointercancel', clearP)
 
     board.appendChild(arena)
   },
@@ -918,7 +1073,7 @@ const BUILDERS = {
     board.appendChild(wrap)
   },
 
-  // 15. Copy three taps of a visual rhythm (distinct shapes ● ▲ ■ — no sound or color-only needed)
+  // 15. Copy three taps of a visual rhythm (distinct shapes ● ▲ ■)
   'rhythm-copy'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-split')
     const status = ctx.el('div', 'quick-rhythm-dots')
@@ -956,7 +1111,6 @@ const BUILDERS = {
       return btn
     })
 
-    // Flash the sequence visually at 320ms steps
     ch.seq.forEach((padIdx, idx) => {
       trackTimer(setTimeout(() => {
         pads[padIdx].classList.add('is-flash')
@@ -976,7 +1130,7 @@ const BUILDERS = {
     board.appendChild(wrap)
   },
 
-  // 16. Tap fast to crack the coconut open
+  // 16. Tap fast to crack the coconut open (counts every independent finger tap!)
   'crack-coconut'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-crack-wrap')
     let hits = 0
@@ -1002,7 +1156,7 @@ const BUILDERS = {
     board.appendChild(wrap)
   },
 
-  // 17. Rotate the tilted picture upright
+  // 17. Rotate the tilted picture upright (always 2 or 3 taps)
   'turn-upright'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-crack-wrap')
     let angle = ch.startAngle
@@ -1021,53 +1175,7 @@ const BUILDERS = {
     board.appendChild(wrap)
   },
 
-  // 18. Tap the biggest one
-  'pick-biggest'(board, ch, finish) {
-    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
-    ch.sizes.forEach((pct, i) => {
-      const isRight = i === ch.answer
-      const btn = makeBtn('quick-tile', isRight ? `Biggest ${ch.art}` : ch.art, () => {
-        if (isRight) { btn.classList.add('is-hit'); finish(true) }
-        else wrongShake(btn)
-      })
-      if (isRight) btn.setAttribute('data-quick-right', '1')
-      const pic = makeArt(ch.art, ch.art, 'quick-tile-art')
-      pic.style.transform = `scale(${(pct / 100).toFixed(2)})`
-      btn.appendChild(pic)
-      grid.appendChild(btn)
-    })
-    board.appendChild(grid)
-  },
-
-  // 19. Tap both matching targets
-  'two-taps'(board, ch, finish) {
-    const wrap = ctx.el('div', 'quick-split')
-    const cue = ctx.el('div', 'quick-target-cue')
-    add(cue, makeArt(ch.target, ch.target, 'quick-target-art'), ctx.el('span', 'quick-target-x', '×2'))
-    const grid = ctx.el('div', `quick-grid cols-${ch.cols}`)
-    let found = 0
-    ch.items.forEach((artKey, i) => {
-      const isRight = ch.hits.includes(i)
-      const btn = makeBtn('quick-tile', artKey, () => {
-        if (btn.classList.contains('is-hit')) return
-        if (isRight) {
-          ctx.buzz(18)
-          btn.classList.add('is-hit')
-          found += 1
-          if (found >= ch.hits.length) finish(true, 'Got both!')
-        } else {
-          wrongShake(btn)
-        }
-      })
-      if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
-      grid.appendChild(btn)
-    })
-    add(wrap, cue, grid)
-    board.appendChild(wrap)
-  },
-
-  // 20. Swipe the direction the giant arrow points
+  // 18. Swipe the direction the giant arrow points
   'swipe-direction'(board, ch, finish) {
     const arena = ctx.el('div', 'quick-arena quick-dir-arena')
     let idx = 0
@@ -1096,20 +1204,22 @@ const BUILDERS = {
     board.appendChild(arena)
   },
 
-  // 21. Uncover the hidden treasure (swipe across OR tap puffs)
+  // 19. Uncover the hidden treasure (dense overlapping blanket completely hides prize in both orientations!)
   'clear-sand'(board, ch, finish) {
     const arena = ctx.el('div', 'quick-arena quick-sand-arena')
     const prize = makeArt(ch.prize, ch.prize, 'quick-sand-prize')
     arena.appendChild(prize)
 
-    const positions = ch.puffs === 4
-      ? [[32, 34], [66, 34], [34, 66], [66, 66]]
-      : [[32, 42], [68, 42], [50, 66]]
-    let left = positions.length
-    const puffs = positions.map(([x, y], i) => {
+    // Tightly overlapping puffs anchored in px around center (center puff LAST so it sits on top)
+    // so the prize is 100% covered on every screen size and orientation (portrait, landscape, tablet).
+    const offsets = ch.puffs === 5
+      ? [[-24, -18], [24, -18], [-24, 18], [24, 18], [0, 0]]
+      : [[-22, -16], [22, -16], [0, 20], [0, 0]]
+    let left = offsets.length
+    const puffs = offsets.map(([dx, dy], i) => {
       const btn = makeBtn(`quick-puff is-${ch.cover}`, `Clear ${ch.cover} ${i + 1}`, () => clearOne(btn))
-      btn.style.left = `${x}%`
-      btn.style.top = `${y}%`
+      btn.style.left = dx === 0 ? '50%' : `calc(50% + ${dx}px)`
+      btn.style.top = dy === 0 ? '50%' : `calc(50% + ${dy}px)`
       arena.appendChild(btn)
       return btn
     })
@@ -1120,10 +1230,13 @@ const BUILDERS = {
       btn.disabled = true
       ctx.buzz(15)
       left -= 1
-      if (left <= 0) finish(true, 'Found it!')
+      if (left <= 0) {
+        prize.classList.add('is-revealed')
+        finish(true, 'Found it!')
+      }
     }
 
-    let wiping = null
+    const wiping = new Set()
     const wipeAt = (cx, cy) => {
       for (const p of puffs) {
         if (p.classList.contains('is-gone')) continue
@@ -1131,15 +1244,16 @@ const BUILDERS = {
         if (cx >= r.left - 8 && cx <= r.right + 8 && cy >= r.top - 8 && cy <= r.bottom + 8) clearOne(p)
       }
     }
-    arena.addEventListener('pointerdown', e => { wiping = e.pointerId ?? 1; wipeAt(e.clientX, e.clientY) })
-    arena.addEventListener('pointermove', e => { if (wiping !== null) wipeAt(e.clientX, e.clientY) })
-    arena.addEventListener('pointerup', () => { wiping = null })
-    arena.addEventListener('pointercancel', () => { wiping = null })
+    arena.addEventListener('pointerdown', e => { wiping.add(e.pointerId ?? 1); wipeAt(e.clientX, e.clientY) })
+    arena.addEventListener('pointermove', e => { if (wiping.has(e.pointerId ?? 1)) wipeAt(e.clientX, e.clientY) })
+    const stopWipe = e => { wiping.delete(e.pointerId ?? 1) }
+    arena.addEventListener('pointerup', stopWipe)
+    arena.addEventListener('pointercancel', stopWipe)
 
     board.appendChild(arena)
   },
 
-  // 22. Match the dark silhouette
+  // 20. Match the dark silhouette
   'match-shadow'(board, ch, finish) {
     const wrap = ctx.el('div', 'quick-split')
     const shadowBox = ctx.el('div', 'quick-shadow-box')
@@ -1162,67 +1276,92 @@ const BUILDERS = {
     board.appendChild(wrap)
   },
 
-  // 23. Stop the sweeping needle in the center notch
-  'stop-meter'(board, ch, finish) {
-    const wrap = ctx.el('div', 'quick-timing-wrap')
-    const gauge = ctx.el('div', 'quick-gauge')
-    const notch = ctx.el('div', 'quick-gauge-notch')
-    notch.style.width = `${ch.notch}%`
-    const needle = ctx.el('div', 'quick-gauge-needle')
-    const icon = makeArt(ch.art, ch.art, 'quick-gauge-art')
-    add(gauge, notch, needle, icon)
+  // 21. Boop the peeking critter as it pops up from 4 sand holes!
+  'whack-crab'(board, ch, finish) {
+    const wrap = ctx.el('div', 'quick-split')
+    let hits = 0
+    const badge = ctx.el('span', 'quick-whack-badge', ch.hits > 1 ? `0 / ${ch.hits}` : 'Boop!')
+    const grid = ctx.el('div', 'quick-grid cols-2 quick-hole-grid')
 
-    const tapBtn = makeBtn('quick-timing-btn', 'Stop in the center notch', () => {
-      if (inZone) {
-        tapBtn.classList.add('is-hit')
-        finish(true, 'Bullseye!')
-      } else {
-        wrongShake(gauge)
-      }
+    let activeHole = ch.holes[0]
+    let stepIdx = 0
+
+    const holes = [0, 1, 2, 3].map(i => {
+      const btn = makeBtn('quick-hole', `Hole ${i + 1}`, () => {
+        if (i !== activeHole) {
+          wrongShake(btn)
+          return
+        }
+        ctx.buzz(22)
+        hits += 1
+        badge.textContent = ch.hits > 1 ? `${hits} / ${ch.hits}` : 'Booped!'
+        btn.classList.add('is-hit')
+        if (hits >= ch.hits) {
+          finish(true, 'Booped!')
+        } else {
+          // Immediately hop to a fresh hole for the next boop!
+          stepIdx = (stepIdx + 1) % ch.holes.length
+          setHole(ch.holes[stepIdx])
+        }
+      })
+      const critter = ctx.el('div', 'quick-hole-critter')
+      critter.appendChild(makeArt(ch.art, ch.art, 'quick-hole-art'))
+      const rim = ctx.el('span', 'quick-hole-rim')
+      rim.setAttribute('aria-hidden', 'true')
+      add(btn, critter, rim)
+      grid.appendChild(btn)
+      return btn
     })
-    tapBtn.appendChild(ctx.el('span', 'quick-timing-label', 'STOP!'))
 
-    const t0 = nowMs()
-    let inZone = false
-    const halfAngle = (ch.notch / 100) * 58 + 5
-    trackRaf(() => {
-      const elapsed = nowMs() - t0
-      const phase = ((elapsed / ch.periodMs) * Math.PI * 2) + (ch.phase ? Math.PI : 0)
-      const deg = Math.sin(phase) * 56
-      needle.style.transform = `rotate(${deg.toFixed(1)}deg)`
-      inZone = Math.abs(deg) <= halfAngle
-      notch.classList.toggle('is-lit', inZone)
-      tapBtn.classList.toggle('is-lit', inZone)
-      tapBtn.setAttribute('data-in-zone', inZone ? '1' : '0')
-    })
+    function setHole(idx) {
+      activeHole = idx
+      holes.forEach((h, i) => {
+        const up = i === idx
+        h.classList.toggle('is-up', up)
+        h.classList.remove('is-hit')
+        h.setAttribute('data-quick-right', up ? '1' : '0')
+      })
+    }
+    setHole(ch.holes[0])
 
-    add(wrap, gauge, tapBtn)
+    trackInterval(setInterval(() => {
+      stepIdx = (stepIdx + 1) % ch.holes.length
+      setHole(ch.holes[stepIdx])
+    }, ch.stepMs))
+
+    add(wrap, badge, grid)
     board.appendChild(wrap)
   },
 
-  // 24. Feed the hungry animal (tap or drag the wanted food)
-  'feed-animal'(board, ch, finish) {
-    const wrap = ctx.el('div', 'quick-split')
-    const petBox = ctx.el('div', 'quick-pet-box')
-    const animal = makeArt(ch.animal, ch.animal, 'quick-pet-art')
-    const bubble = ctx.el('div', 'quick-pet-bubble')
-    bubble.appendChild(makeArt(ch.want, `Wants ${ch.want}`, 'quick-pet-want-art'))
-    add(petBox, animal, bubble)
+  // 22. Flip all dark lanterns ON (don't turn off the ones already lit!)
+  'switch-all'(board, ch, finish) {
+    const state = [...ch.start]
+    const grid = ctx.el('div', state.length === 4 ? 'quick-grid cols-2 quick-switch-grid' : 'quick-choice-row')
 
-    const row = ctx.el('div', 'quick-choice-row')
-    ch.items.forEach((artKey, i) => {
-      const isRight = i === ch.answer
-      const btn = makeBtn('quick-tile', artKey, () => {
-        if (isRight) { btn.classList.add('is-hit'); finish(true, 'Yum!') }
-        else wrongShake(btn)
+    const btns = state.map((on, i) => {
+      const btn = makeBtn(on ? 'quick-switch is-on' : 'quick-switch', `Light ${i + 1}`, () => {
+        state[i] = state[i] ? 0 : 1
+        ctx.buzz(18)
+        sync(i)
+        if (state.every(v => v === 1)) finish(true, 'All lit!')
       })
-      if (isRight) btn.setAttribute('data-quick-right', '1')
-      btn.appendChild(makeArt(artKey, artKey, 'quick-tile-art'))
-      row.appendChild(btn)
+      const art = makeArt(ch.art, ch.art, 'quick-switch-art')
+      const tag = ctx.el('span', 'quick-switch-tag', on ? 'ON' : 'OFF')
+      add(btn, art, tag)
+      grid.appendChild(btn)
+      return { btn, tag }
     })
 
-    add(wrap, petBox, row)
-    board.appendChild(wrap)
+    function sync(i) {
+      const on = state[i] === 1
+      btns[i].btn.classList.toggle('is-on', on)
+      btns[i].btn.setAttribute('aria-pressed', String(on))
+      btns[i].btn.setAttribute('data-quick-right', on ? '0' : '1')
+      btns[i].tag.textContent = on ? 'ON' : 'OFF'
+    }
+    state.forEach((_, i) => sync(i))
+
+    board.appendChild(grid)
   },
 }
 
@@ -1282,7 +1421,6 @@ export default {
     } else if (view.phase === 'play') {
       if (waitingRowRef) waitingRowRef.update(view)
       if (view.mine && activeDoneFn) {
-        // Server confirmed from a reload/reconnect
         activeDoneFn(view.mine.ok, view.mine.ok ? 'Done!' : 'Missed')
       }
     }

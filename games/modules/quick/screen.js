@@ -1,7 +1,7 @@
 /* Quick Hands on the TV (old-browser-safe ES5: var, function, no arrow functions or template strings).
  *
  * - Preloads upcoming jobs' art in `ready` and `reveal`, with clear stand-ins if a picture isn't ready.
- * - Shows a looping transform-only moving illustration for every one of the 24 jobs (still under reduced motion).
+ * - Shows a looping transform-only moving illustration for every one of the 22 jobs (still under reduced motion).
  * - Counts down the normal time (e.g. 5 s) cleanly while any Little player's extra time runs on quietly.
  * - Shows live "done" badges next to the picture AND ticks on the strip as players finish. */
 (function () {
@@ -102,7 +102,7 @@
     return row
   }
 
-  // Bespoke looping transform-only moving illustration for each of the 24 challenges.
+  // Bespoke looping transform-only moving illustration for each of the 22 challenges.
   // Every animation freezes cleanly to a clear still pose under prefers-reduced-motion.
   function buildVisual(ch) {
     var id = ch.id
@@ -162,7 +162,9 @@
     }
 
     if (id === 'put-hat') {
-      stage.appendChild(makeArt(ch.other || 'cat', '', 'quick-tv-art-base'))
+      // Neutral mystery head silhouette + dropping hat so TV never shows the wrong animal or leaks the target.
+      var head = ctx.el('div', 'quick-tv-mystery-head', '?')
+      stage.appendChild(head)
       stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-drop'))
       return stage
     }
@@ -267,23 +269,6 @@
       return stage
     }
 
-    if (id === 'pick-biggest') {
-      var brow = ctx.el('div', 'quick-tv-size-row')
-      brow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-0'))
-      brow.appendChild(makeArt(ch.art, '', 'quick-tv-size-art z-big'))
-      stage.appendChild(brow)
-      return stage
-    }
-
-    if (id === 'two-taps') {
-      var trow = ctx.el('div', 'quick-tv-pair')
-      trow.appendChild(makeArt(ch.art, '', 'quick-tv-pair-pulse'))
-      trow.appendChild(makeArt(ch.art, '', 'quick-tv-pair-pulse is-late'))
-      stage.appendChild(trow)
-      stage.appendChild(ctx.el('span', 'quick-tv-two-badge', '×2'))
-      return stage
-    }
-
     if (id === 'swipe-direction') {
       var dir = ch.dir || 'right'
       stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-dir dir-' + dir))
@@ -292,7 +277,8 @@
     }
 
     if (id === 'clear-sand') {
-      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-still'))
+      // Never reveal the hidden prize on the TV: show parting puffs over a mystery '?'.
+      stage.appendChild(ctx.el('div', 'quick-tv-mystery-prize', '?'))
       stage.appendChild(ctx.el('span', 'quick-tv-puff-l' + (ch.cover === 'cloud' ? ' is-cloud' : '')))
       stage.appendChild(ctx.el('span', 'quick-tv-puff-r' + (ch.cover === 'cloud' ? ' is-cloud' : '')))
       return stage
@@ -304,18 +290,26 @@
       return stage
     }
 
-    if (id === 'stop-meter') {
-      var gauge = ctx.el('div', 'quick-tv-gauge')
-      gauge.appendChild(ctx.el('div', 'quick-tv-gauge-notch'))
-      gauge.appendChild(ctx.el('div', 'quick-tv-gauge-needle'))
-      gauge.appendChild(makeArt(ch.art, '', 'quick-tv-gauge-art'))
-      stage.appendChild(gauge)
+    if (id === 'whack-crab') {
+      var hrow = ctx.el('div', 'quick-tv-holes')
+      for (var h = 0; h < 2; h++) {
+        var burrow = ctx.el('div', 'quick-tv-hole')
+        burrow.appendChild(makeArt(ch.art, '', 'quick-tv-mole m-' + h))
+        burrow.appendChild(ctx.el('div', 'quick-tv-hole-lip'))
+        hrow.appendChild(burrow)
+      }
+      stage.appendChild(hrow)
       return stage
     }
 
-    if (id === 'feed-animal') {
-      stage.appendChild(makeArt(ch.art, ch.shout, 'quick-tv-art-top'))
-      stage.appendChild(makeArt(ch.other || 'banana', '', 'quick-tv-art-feed'))
+    if (id === 'switch-all') {
+      var brow = ctx.el('div', 'quick-tv-bulb-row')
+      for (var l = 0; l < 3; l++) {
+        var bulb = ctx.el('div', 'quick-tv-bulb l-' + l)
+        bulb.appendChild(makeArt(ch.art, '', 'quick-tv-bulb-art'))
+        brow.appendChild(bulb)
+      }
+      stage.appendChild(brow)
       return stage
     }
 
@@ -464,6 +458,9 @@
       }
       root.appendChild(board)
 
+      if (view.against && view.against.length === 2) {
+        root.appendChild(ctx.el('p', 'quick-tv-banner', 'Score: You ' + view.against[0] + ' · Computer ' + view.against[1]))
+      }
       if (view.nextDouble) {
         root.appendChild(ctx.el('p', 'quick-tv-banner is-gold', 'Next: the last challenge — DOUBLE POINTS!'))
       }

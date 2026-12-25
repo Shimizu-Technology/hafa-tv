@@ -39,22 +39,27 @@ export default {
       return
     }
 
-    // Play the real interactive controls on the phone page for each of the 24 challenges!
-    const tapAll = async selector => {
+    // Play the real interactive controls on the phone page for each of the 22 challenges!
+    const tapEach = async selector => {
       const loc = page.locator(selector)
       const count = await loc.count()
       for (let i = 0; i < count; i++) {
         await loc.nth(i).click({ timeout: 1200 }).catch(() => {})
       }
     }
+    const tapWhileAny = async (selector, max = 8) => {
+      const loc = page.locator(selector)
+      for (let i = 0; i < max; i++) {
+        if ((await loc.count()) === 0) break
+        await loc.first().click({ timeout: 1200 }).catch(() => {})
+      }
+    }
 
     switch (ch.id) {
       case 'odd-one':
       case 'count-tap':
-      case 'pick-biggest':
       case 'match-shadow':
       case 'put-hat':
-      case 'feed-animal':
         await page.locator('[data-quick-right="1"]').first().click({ timeout: 2500 }).catch(() => {})
         break
       case 'follow-shell':
@@ -62,15 +67,27 @@ export default {
         await page.locator('[data-quick-right="1"]:not([disabled])').first().click({ timeout: 3000 }).catch(() => {})
         break
       case 'connect-pair':
-      case 'two-taps':
-        await tapAll('[data-quick-right="1"]')
+        await tapEach('[data-quick-right="1"]')
+        break
+      case 'switch-all':
+        await tapWhileAny('[data-quick-right="1"]', 5)
+        break
+      case 'whack-crab':
+        for (let i = 0; i < ch.hits; i++) {
+          await page.locator('[data-quick-right="1"]').first().click({ timeout: 1500 }).catch(() => {})
+        }
         break
       case 'pop-bubbles':
-        await tapAll('.quick-bubble:not(.is-popped)')
+        await tapWhileAny('.quick-bubble:not(.is-popped)', 6)
         break
-      case 'clear-sand':
-        await tapAll('.quick-puff:not(.is-gone)')
+      case 'clear-sand': {
+        const loc = page.locator('.quick-puff:not(.is-gone)')
+        for (let i = 0; i < 6; i++) {
+          if ((await loc.count()) === 0) break
+          await loc.last().click({ timeout: 1200 }).catch(() => {})
+        }
         break
+      }
       case 'size-order':
         for (let rank = 0; rank < ch.order.length; rank++) {
           await page.locator(`[data-quick-rank="${rank}"]`).first().click({ timeout: 1200 }).catch(() => {})
@@ -127,7 +144,6 @@ export default {
         break
       }
       case 'wave-ring':
-      case 'stop-meter':
         await page.locator('.quick-timing-btn[data-in-zone="1"]').waitFor({ timeout: 2600 }).catch(() => {})
         await page.locator('.quick-timing-btn').click({ timeout: 1200 }).catch(() => {})
         break

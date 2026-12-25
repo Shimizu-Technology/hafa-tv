@@ -1,5 +1,5 @@
-// Tests for the 24 Quick Hands challenges: art keys, variants, little-player simplification,
-// compact payloads, and non-repeating deck selection across games.
+// Tests for the 22 distinct Quick Hands challenges: art keys, variants, little-player simplification,
+// TV spoiler safety, compact payloads, and non-repeating deck selection across games.
 
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
@@ -32,19 +32,25 @@ function collectArtKeys(obj, found = new Set()) {
   return found
 }
 
-test('at least 24 unique challenges exist, all with valid art and simpler little-player variants', () => {
-  assert.ok(CHALLENGES.length >= 24, `expected >= 24 challenges, got ${CHALLENGES.length}`)
+test('at least 20 unique challenges exist, all with valid art, distinct jobs, and simpler little-player variants', () => {
+  assert.ok(CHALLENGES.length >= 20, `expected >= 20 challenges, got ${CHALLENGES.length}`)
   assert.equal(new Set(CHALLENGES.map(c => c.id)).size, CHALLENGES.length)
+  // Removed duplicate/dull jobs must stay gone; upgraded arcade jobs present.
+  for (const removed of ['stop-meter', 'two-taps', 'pick-biggest', 'feed-animal']) {
+    assert.equal(BY_ID[removed], undefined, `${removed} should have been removed`)
+  }
+  assert.ok(BY_ID['whack-crab'] && BY_ID['switch-all'])
 
   for (const ch of CHALLENGES) {
     assert.ok(ch.shout.length >= 3 && ch.shout.length <= 16, `${ch.id} shout too long: ${ch.shout}`)
-    assert.ok(ch.minMs >= 180 && ch.minMs <= 1000, `${ch.id} minMs out of range: ${ch.minMs}`)
+    assert.ok(ch.minMs >= 150 && ch.minMs <= 1000, `${ch.id} minMs out of range: ${ch.minMs}`)
     assert.ok(ch.weakChance > 0 && ch.weakChance < ch.strongChance && ch.strongChance <= 0.96, `${ch.id} rival chances`)
 
     const seenVariants = new Set()
     for (let seed = 1; seed <= 30; seed++) {
       const built = ch.build(mulberry32(seed * 97 + ch.id.length))
       assert.equal(built.tv.id, ch.id)
+      assert.equal(built.tv.shout, ch.shout, `${ch.id} tv.shout matches shout`)
       assert.equal(built.normal.id, ch.id)
       assert.equal(built.little.id, ch.id)
 
@@ -61,6 +67,39 @@ test('at least 24 unique challenges exist, all with valid art and simpler little
       seenVariants.add(JSON.stringify(built.normal))
     }
     assert.ok(seenVariants.size >= 3, `${ch.id} should produce multiple distinct variants, got ${seenVariants.size}`)
+  }
+})
+
+test('TV pictures match the job without giving away or contradicting phone answers', () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    const r = mulberry32(seed * 53)
+    // Put hat: TV only sends the hat art, never an animal that could be wrong or leak the answer.
+    const hat = BY_ID['put-hat'].build(r)
+    assert.equal(hat.tv.other, undefined)
+    assert.equal(hat.tv.art, hat.normal.hat)
+
+    // Match: TV shows a neutral matching picture, NOT the phone's secret match.
+    const pair = BY_ID['connect-pair'].build(r)
+    assert.notEqual(pair.tv.art, pair.normal.left[pair.normal.leftHit])
+    assert.notEqual(pair.tv.art, pair.little.left[pair.little.leftHit])
+
+    // Uncover it: TV never receives the hidden prize.
+    const sand = BY_ID['clear-sand'].build(r)
+    assert.equal(sand.tv.art, undefined)
+    assert.equal(sand.tv.prize, undefined)
+    assert.ok(sand.tv.cover === 'sand' || sand.tv.cover === 'cloud')
+
+    // Fix it: always requires 2 or 3 taps (90 or 180 deg), never a dull 1-tap (270 deg).
+    const turn = BY_ID['turn-upright'].build(r)
+    assert.ok(turn.normal.startAngle === 90 || turn.normal.startAngle === 180)
+    assert.equal(turn.little.startAngle, 180)
+
+    // Spot missing & shadow: TV never leaks the phone's answer.
+    const miss = BY_ID['spot-missing'].build(r)
+    assert.notEqual(miss.tv.art, miss.normal.items[miss.normal.gone])
+    assert.notEqual(miss.tv.other, miss.normal.items[miss.normal.gone])
+    const shadow = BY_ID['match-shadow'].build(r)
+    assert.notEqual(shadow.tv.art, shadow.normal.choices[shadow.normal.answer])
   }
 })
 
