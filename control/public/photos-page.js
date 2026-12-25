@@ -107,6 +107,9 @@ export function photosScreen({
     refresh: () => list.refresh(), canEdit: mayEdit, onSendingChange: () => messages.render(),
     known: () => new Set(list.all().map(({ id }) => id)), albums: () => list.data?.albums ?? [],
     describe: describeSent,
+    onChosen(album) {
+      if (!album) showNewest()
+    },
     say: (text, action, tone) => say(text, { action, tone }),
     chooseAlbum(photos, opener) {
       const current = photos.map(({ id }) => list.find(id)).filter(Boolean)
@@ -343,8 +346,15 @@ export function photosScreen({
 
   function startOver() {
     settle = true
-    window.scrollTo(0, 0)
+    startAt = 0
     grid.clear()
+    render()
+  }
+
+  // What somebody is sending comes into the whole library, at its top.
+  function showNewest() {
+    if (filter !== 'all') return filterPhotos('all')
+    startAt = 0
     render()
   }
 

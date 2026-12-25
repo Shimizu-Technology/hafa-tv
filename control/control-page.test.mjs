@@ -178,14 +178,19 @@ function page(path, respond, storage = new Map(), env = {}) {
       location.href = new URL(path, location).href
       entries.push({ state, url: location.href })
     },
-    // As in a browser: popstate always, hashchange only when just the part after # differs.
+    // As in a browser: popstate always, hashchange only when just the part after # differs. With env.lateBack it takes
+    // a moment, as in a browser too: until then the address and the state are the old ones.
     back() {
-      const from = new URL(entries.pop().url)
-      location.href = entries.at(-1).url
-      for (const fn of windowEvents.get('popstate') ?? []) fn({ state: history.state })
-      if (from.pathname !== location.pathname || from.hash === location.hash) return
-      for (const fn of windowEvents.get('hashchange') ?? []) fn({ newURL: location.href })
+      if (env.lateBack) void setImmediate().then(goBack)
+      else goBack()
     }
+  }
+  function goBack() {
+    const from = new URL(entries.pop().url)
+    location.href = entries.at(-1).url
+    for (const fn of windowEvents.get('popstate') ?? []) fn({ state: history.state })
+    if (from.pathname !== location.pathname || from.hash === location.hash) return
+    for (const fn of windowEvents.get('hashchange') ?? []) fn({ newURL: location.href })
   }
   // Most tests need to know what happens when a change gets no answer at all. For them a lost change stays
   // lost, and its repeats take no time. With env.repeats the test sees each repeat itself.
@@ -12911,6 +12916,77 @@ test('a photo in the games whose file is missing can still be taken out of them'
   openMore(p, f.getPhotos()[0])
   assert.match(p.dialog.textContent, /Lantern Cove/)
   assert.ok(p.button('Take out of games', p.dialog))
+})
+
+test('the last deleted photo that’s brought back or removed closes, and the page stays Photos', async () => {
+  for (const [key, question] of [['change:'], ['remove:', true]]) {
+    const f = photoTools([photo(1, 'deleted'), photo(2)], { env: { lateBack: true } })
+    await f.settle()
+    f.screen.tab('/')
+    await f.settle()
+    f.screen.tab('/photos')
+    await f.settle()
+    await f.show('deleted')
+    openPhoto(f.screen, photo(1))
+    await f.tap(f.key(key + photo(1).id))
+    if (question) await f.deleteForGood()
+    await f.settle()
+    assert.equal(f.screen.location.pathname + f.screen.location.hash, '/photos', key)
+    assert.equal(viewerOf(f.screen), undefined)
+    // And the next photo closes as usual.
+    await f.show('all')
+    openPhoto(f.screen, photo(2))
+    closePhoto(f.screen)
+    closePhoto(f.screen)
+    await f.settle()
+    assert.equal(f.screen.location.pathname + f.screen.location.hash, '/photos')
+    assert.equal(viewerOf(f.screen), undefined)
+  }
+})
+
+test('sending photos from Home shows the whole library from its top, and choosing none leaves it as it was', async () => {
+  const f = photoTools([photo(1, 'hidden'), photo(2)])
+  const { screen } = f
+  await f.settle()
+  await f.show('hidden')
+  screen.scroll(740)
+  screen.tab('/')
+  await f.settle()
+  await f.tap(screen.button('Add photos', screen.main.querySelectorAll('.home-round')[0]))
+  assert.equal(screen.location.pathname, '/photos')
+  assert.equal(f.key('photo-filter').textContent, 'Hidden')
+  pickFiles(screen, [])
+  await f.settle()
+  assert.equal(f.key('photo-filter').textContent, 'Hidden', 'nothing was chosen')
+  assert.equal(screen.scrollY, 740)
+  pickFiles(screen, [synthFile('beach.jpg')])
+  await f.settle()
+  assert.equal(f.key('photo-filter').textContent, 'Filter')
+  assert.deepEqual(f.tiles(), [photo(2).id, photo(1).id])
+  assert.equal(screen.scrollY, 0)
+  screen.scroll(740)
+  pickFiles(screen, [synthFile('hill.jpg')])
+  await f.settle()
+  assert.equal(screen.scrollY, 0)
+})
+
+test('sending photos into an album leaves the library’s filter alone', async () => {
+  const beach = { id: 'a'.repeat(32), name: 'Beach' }
+  const f = photoTools([photo(1, 'hidden'), { ...photo(2), albums: [beach.id] }], { albums: [beach] })
+  await f.settle()
+  await f.show('hidden')
+  f.screen.tab('/albums')
+  await f.settle()
+  await f.tap(f.key('open:' + beach.id))
+  f.screen.scroll(200)
+  await f.tap(f.key('album-send-new'))
+  pickFiles(f.screen, [synthFile('beach.jpg')])
+  await f.settle()
+  assert.equal(f.screen.location.pathname, '/albums')
+  assert.equal(f.screen.scrollY, 200)
+  f.screen.tab('/photos')
+  await f.settle()
+  assert.equal(f.key('photo-filter').textContent, 'Hidden')
 })
 
 test('the button that deletes for good is never where the finger just was, and waits a second', async () => {

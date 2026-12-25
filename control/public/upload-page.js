@@ -130,7 +130,7 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
 //   chooseAlbum(photos, opener)  "Add to album" for what was just sent
 export function uploadPanel({
   node, button, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, describe, chooseAlbum, onSendingChange, openList, closeList, say, known, albums,
-  onAlbums, onAccessLost
+  onAlbums, onAccessLost, onChosen
 }) {
   let entries
   try { entries = JSON.parse(readDraft(key)) } catch { /* Start a new list. */ }
@@ -700,6 +700,7 @@ export function uploadPanel({
     if (files.length > limit) return say('Choose up to ' + MOST_AT_ONCE + ' photos at a time.')
     retryRow = undefined
     recentlyChosen = true
+    onChosen(into)
     const added = files.map(file => ({ id: crypto.randomUUID().replaceAll('-', ''), file, phase: 'queued', ...(into && { album: into }) }))
     announced.textContent = 'Sending ' + (files.length === 1 ? '1 photo' : files.length + ' photos') + '.'
     if (!busy) before = known()

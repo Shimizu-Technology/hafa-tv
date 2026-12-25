@@ -54,6 +54,7 @@ export function photoViewer({
   let swipe = null
   let settling = null
   let covered = []
+  let goingBack = false // Until the browser says so, the address is still this photo's.
   let neighboursTimer
 
   function iconButton(key, name, label, onTap, className = '') {
@@ -317,6 +318,7 @@ export function photoViewer({
   function raise(id) {
     const fresh = order()
     ids = fresh.includes(id) ? fresh : [id]
+    goingBack = false
     if (current === null) {
       document.body.append(element)
       covered = [document.querySelector('main'), document.querySelector('nav')].filter(Boolean)
@@ -353,8 +355,11 @@ export function photoViewer({
   }
 
   function close() {
-    if (current === null) return
-    if (history.state?.photo && addressed()) return history.back() // follow() does the rest.
+    if (current === null || goingBack) return
+    if (history.state?.photo && addressed()) {
+      goingBack = true
+      return history.back() // follow() does the rest.
+    }
     history.replaceState(null, '', location.pathname + address(null))
     lower()
   }
