@@ -1,11 +1,14 @@
 // Coconut Catch: everyone slides a basket along the sand under the palms. Together they fill one canoe, or
-// each plays for themselves.
+// each plays for themselves. For yourself, somebody alone plays against the computer, and each wave is won by one side.
 //
 // ready -> play, a live wave -> tally, the coconuts are counted -> count, the points -> play again.
 // After the last wave: together, titles (a kind one for everybody); for yourself, count. Then over.
 //
 // The points come after the tally, so no phone gives away who won before the TV does.
 
+import {
+  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate,
+} from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
@@ -22,19 +25,30 @@ export const actions = {}
 export const start = ({ seats, options, now }) => ({
   state: withPlayers({
     step: 'ready', wave: 0, levels: WAVES[options.waves],
-    together: options.play === 'together' || whoPlays(seats).length < 2, // Somebody alone fills the canoe.
+    together: options.play === 'together', // Never with the computer: somebody alone fills a smaller canoe.
+    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0), rivalTotals: {},
     slots: {}, baskets: [], caught: [], golden: [], load: 0, before: 0, needed: 0, stars: 0,
     totals: {}, stats: {}, earlier: null, titles: [], moment: null, dueAt: now + READY_MS,
   }, seats),
 })
 
-// Who's in the next wave, and in which colour.
+// Who's in the next wave, and in which colour. A basket whose id is null is the computer's.
 function withPlayers(state, seats) {
   const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
   for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
   const little = littleOnes(seats)
-  return { ...state, slots, baskets: whoPlays(seats).map(id => ({ id, slot: slots[id], little: little.includes(id) })) }
+  const baskets = whoPlays(seats).map(id => ({ id, slot: slots[id], little: little.includes(id) }))
+  const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
+  const rivals = state.together ? 0 : computerPlayers({ people: baskets.length, rivals: state.rivals, free: free.length })
+  for (const slot of free.slice(0, rivals)) baskets.push({ id: null, slot, little: false })
+  return { ...state, slots, baskets }
 }
+
+// Somebody alone against the computer wins or loses each wave, so every wave starts from nothing. Everybody else is in
+// front with the most of the whole game, and then the computer's baskets have a whole game too.
+const isAlone = ({ baskets }) => baskets.some(({ id }) => id === null) && baskets.filter(({ id }) => id !== null).length === 1
+const hadOf = (state, { id, slot }, totals = state.totals, rivalTotals = state.rivalTotals) =>
+  (isAlone(state) ? 0 : (id === null ? rivalTotals[slot] : totals[id]) ?? 0)
 
 const isLast = state => state.wave === state.levels.length
 const levelsAfter = state => state.levels.slice(state.wave)
@@ -59,6 +73,7 @@ const play = (state, seats) => ({
 function tally(state, { players, needed, stars }, now) {
   const stats = { ...state.stats }
   state.baskets.forEach(({ id }, i) => {
+    if (id === null) return
     const old = stats[id]
     const { caught, ...more } = players[i]
     stats[id] = Object.fromEntries(Object.entries(more).map(([key, n]) => [
@@ -81,13 +96,17 @@ function tally(state, { players, needed, stars }, now) {
   }
 }
 
-const pointsOf = state => Object.fromEntries(state.baskets.map(({ id }, i) => [id, state.caught[i]]))
+const pointsOf = state => Object.fromEntries(state.baskets.flatMap(({ id }, i) => (id === null ? [] : [[id, state.caught[i]]])))
 
 function count(state, seats, now) {
   const points = pointsOf(state)
   const totals = { ...state.totals }
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
-  const next = { ...state, step: 'count', totals, earlier: state.totals, dueAt: now + (isLast(state) ? WINNER_MS : COUNT_MS) }
+  const rivalTotals = { ...state.rivalTotals }
+  state.baskets.forEach(({ id, slot }, i) => { if (id === null) rivalTotals[slot] = (rivalTotals[slot] ?? 0) + state.caught[i] })
+  const against = state.together ? state.against
+    : nextAgainst(state.against, state.baskets.map(({ id, little }, i) => ({ id, little, score: state.caught[i] })))
+  const next = { ...state, step: 'count', totals, rivalTotals, against, earlier: state.totals, rivalsEarlier: state.rivalTotals, dueAt: now + (isLast(state) ? WINNER_MS : COUNT_MS) }
   if (isLast(state) && state.together) {
     Object.assign(next, { step: 'titles', titles: giveTitles(state.stats, seats), dueAt: now + TITLES_MS })
   }
@@ -178,6 +197,8 @@ const ending = (together, moment, titles) =>
 // `early`: everybody has left or put their phone away. Whoever comes back finds how it ended up to there, if the points
 // of a wave have been given.
 export function finished(state, { seats, early }) {
+  const alone = early || state.step === 'over' ? aloneEnding(state.against, seats) : null
+  if (alone) return alone
   if (state.step === 'over') return ending(state.together, state.moment, state.titles)
   if (!early) return null
   const moment = momentOf(state, seats, true)
@@ -195,16 +216,23 @@ function pill(state) {
 const goalOf = (state, seats) =>
   Math.max(1, Math.round(state.needed + needOfAll(state.baskets.filter(isHere(seats)), levelsLeft(state))))
 
+function named(baskets) {
+  const rivals = baskets.filter(({ id }) => id === null)
+  return baskets.map(basket => ({ id: basket.id, slot: basket.slot, ...(basket.id === null ? { name: RIVAL_NAMES[rivals.indexOf(basket)] } : {}) }))
+}
+
 export const tv = (state, { seats }) => ({
   step: state.step,
   half: halfOf(state.baskets.length, state.together),
   together: state.together,
-  baskets: state.baskets.map(({ id, slot }) => ({ id, slot })),
+  baskets: named(state.baskets),
+  alone: isAlone(state),
+  against: state.step === 'count' ? roundsAgainst(state.against) : null,
   wave: state.wave,
   last: isLast(state),
   fall: LEVELS[state.levels[Math.max(0, state.wave - 1)]].fall,
   caught: state.caught,
-  had: state.baskets.map(({ id }) => (state.step === 'count' ? state.earlier : state.totals)[id] ?? 0), // before this wave
+  had: state.baskets.map(basket => (state.step === 'count' ? hadOf(state, basket, state.earlier, state.rivalsEarlier) : hadOf(state, basket))), // before this wave
   before: state.before,
   load: state.load,
   goal: goalOf(state, seats),
@@ -220,7 +248,8 @@ export function phone(state, { seats, player }) {
   // Someone who wasn't there for the last wave still gets their title.
   if (me === -1 && !(state.step === 'titles' && mine)) return null
   const counted = state.step === 'count' || state.step === 'titles'
-  const most = Math.max(0, ...seats.map(({ id }) => state.totals[id] ?? 0))
+  const [mineNow, most] = isAlone(state) ? [state.caught[me], Math.max(0, ...state.caught)]
+    : [state.totals[player.id], Math.max(0, ...seats.map(({ id }) => state.totals[id] ?? 0), ...state.baskets.filter(({ id }) => id === null).map(basket => hadOf(state, basket)))]
   return {
     step: state.step,
     slot: state.slots[player.id],
@@ -228,7 +257,7 @@ export function phone(state, { seats, player }) {
     caught: counted ? state.caught[me] ?? 0 : null,
     golden: counted ? state.golden[me] ?? 0 : null,
     total: counted ? state.totals[player.id] : null,
-    first: counted && !state.together && most > 0 && state.totals[player.id] === most,
+    first: counted && !state.together && most > 0 && mineNow === most,
     title: state.step === 'titles' ? (mine ?? FRIEND).title : null,
     note: state.step === 'titles' ? (mine ?? FRIEND).note : null,
     pill: pill(state),
@@ -336,8 +365,10 @@ export function world(state, { random }) {
   const level = state.levels[state.wave - 1]
   // How many waves somebody touched their phone in, a part of one too, and what a player catches in a whole one.
   const wavesOf = ({ id }) => state.stats[id]?.played ?? 0
-  const most = Math.max(...state.baskets.map(wavesOf))
-  const usual = sum(state.baskets.map(({ id }) => state.totals[id] ?? 0)) / (sum(state.baskets.map(wavesOf)) || 1)
+  const people = state.baskets.filter(({ id }) => id !== null)
+  const alone = isAlone(state)
+  const most = Math.max(...people.map(wavesOf))
+  const usual = sum(people.map(({ id }) => state.totals[id] ?? 0)) / (sum(people.map(wavesOf)) || 1)
   const half = halfOf(state.baskets.length, state.together)
   return {
     step: 0,
@@ -351,10 +382,10 @@ export function world(state, { random }) {
     asked: 0, // in this wave
     stars: state.stars,
     endedAt: null,
-    baskets: state.baskets.map(({ id, little }, i) => ({
-      id, little, missed: MISSED * (most - wavesOf({ id })) * usual, half: Math.round(half * (!little ? 1 : state.together ? LITTLE : LITTLE_SOLO)),
+    baskets: state.baskets.map(({ id, slot, little }, i) => ({
+      id, little, missed: alone || id === null ? 0 : MISSED * (most - wavesOf({ id })) * usual, half: Math.round(half * (!little ? 1 : state.together ? LITTLE : LITTLE_SOLO)),
       x: Math.round(MIDDLE - REACH + (places[i] + 0.5) * REACH * 2 / state.baskets.length), dx: 0,
-      earlier: state.totals[id] ?? 0, held: false, movedAt: -HELP_STEPS, playing: false, playedFor: 0, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
+      earlier: hadOf(state, { id, slot }), held: false, movedAt: -HELP_STEPS, playing: false, playedFor: 0, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
       caught: 0, golden: 0, saves: 0, reach: 0, rain: 0, quick: 0, close: 0, crabs: 0,
     })),
     things: [], // { kind, x, way, age }. way is 0 when falling, and otherwise the pixels a step of a bounce.
@@ -365,6 +396,8 @@ export function world(state, { random }) {
     gold: random(), // At 1 the next one is golden.
     first: true,
     events: [], // [step, event, basket, x]
+    strength: state.against.strength,
+    seen: [], // The last frames, for the computer's baskets.
   }
 }
 
@@ -380,8 +413,9 @@ const sofar = (world, { caught, earlier }) => (world.together ? caught : caught 
 const note = (world, event, who, x) => world.events.push([world.step, event, who, Math.round(x)])
 
 export function step(world, inputs, random) {
+  const picture = world.baskets.some(({ id }) => id === null) ? seeLate(world.seen, frame(world, world.step)) : null
   world.step += 1
-  for (const basket of world.baskets) slide(basket, inputs[basket.id], world.step)
+  world.baskets.forEach((basket, i) => slide(basket, basket.id === null ? think(world, picture, i, random) : inputs[basket.id], world.step))
   const left = playLeft(world)
   if (left < PLAY_STEPS) {
     if (left >= 0) for (const basket of world.baskets) basket.playedFor += basket.playing ? 1 : 0
@@ -429,6 +463,40 @@ function slide(basket, thumb, step) {
   if (basket.from === null || Math.abs(basket.dx) < 2 || Math.sign(basket.dx) !== Math.sign(basket.x - basket.from || basket.dx)) basket.from = basket.x
   basket.x = Math.max(MIDDLE - REACH, Math.min(MIDDLE + REACH, basket.x + basket.dx))
   basket.steps += Math.abs(basket.dx)
+}
+
+// A computer basket: a thumb that looks up now and then, at the frame the TV had a moment ago. It runs to the coconut that's
+// worth it and that nobody else is under. `strength` is how far ahead it looks, how often, and how well it aims, never
+// how fast it is.
+function think(world, picture, i, random) {
+  const basket = world.baskets[i]
+  const { step, strength } = world
+  if (step >= (basket.thinkAt ?? 0)) {
+    basket.thinkAt = step + Math.round(byStrength(strength, 36, 20) * (1 + random()))
+    const [, baskets, list] = picture
+    const x = baskets[i * 3]
+    const all = []
+    for (let n = 0; n < list.length; n += 4) {
+      const [kind, at, way, age] = list.slice(n, n + 4)
+      const left = (way === 0 ? HANG + LEVELS[world.level].fall * KIND_FALL[kind] : BOUNCE - 3) - age - REACT_STEPS
+      if (left > -2) all.push({ kind, at: at + way * (left + REACT_STEPS), left })
+    }
+    const worth = ({ kind, at, left }) => {
+      const far = Math.abs(at - x)
+      if (kind === KINDS.giant) return 1000
+      if (kind === KINDS.crab || left > byStrength(strength, 34, 48) || far / SPEED > left + 6) return -1
+      const others = world.baskets.filter((_, n) => n !== i && !(baskets[n * 3 + 1] & 18) && Math.abs(baskets[n * 3] - at) < Math.min(far, 60)).length
+      return (kind === KINDS.golden ? 900 : 500) - far - others * 260 - left * 3
+    }
+    const best = all.map(thing => ({ at: thing.at, good: worth(thing) })).filter(({ good }) => good > 0).sort((a, b) => b.good - a.good)[0]
+    if (best) basket.goal = best.at + (random() * 2 - 1) * byStrength(strength, 104, 50)
+    // Out from under a crab, when it notices.
+    const goal = basket.goal ?? x
+    const crab = all.find(({ kind, at, left }) => kind === KINDS.crab && left < 26 && Math.abs(at - goal) < 66)
+    if (crab && random() < byStrength(strength, 0.3, 0.95)) basket.goal = crab.at + (goal >= crab.at ? 1 : -1) * 84
+  }
+  const goal = basket.goal ?? basket.x
+  return { x: Math.max(-1, Math.min(1, (goal - MIDDLE) / REACH)) * FULL_SLIDE, y: 0, held: true, away: false }
 }
 
 function dropCoconuts(world, random) {
