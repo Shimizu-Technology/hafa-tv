@@ -3,6 +3,9 @@
 //
 // It has a pad of its own, because the shared one says nothing about where a thumb was when it let go. Here the last
 // place goes out together with a press, and the thumb is lifted a little later.
+//
+// The five steps of "Your thumb" aren't for it ("thumb": "none"): they make the way short, up to 94 points at Calm, and
+// a putt wants it long. With the same shaking thumb a pull of 130 points aims twice as well as Normal does.
 
 import './screen.js' // For its pictures only.
 

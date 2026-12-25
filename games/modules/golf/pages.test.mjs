@@ -55,11 +55,27 @@ test('a hole on real pages: a pull, the putt where the thumb let go, a cancelled
   await phone.until(`posts.some(post => post.button === 2)`)
   const putt = await phone.run(`posts.find(post => post.button === 2)`)
   assert.ok(putt.x < 0 && Math.abs(putt.y / putt.x + 0.75) < 0.05, JSON.stringify(putt))
+  // What somebody set for their thumb in other games changes nothing here, and there's nothing to set.
+  assert.equal(await phone.run(`document.querySelectorAll('.thumb-more, .thumb-open').length`), 0)
+  const steered = []
+  for (const name of ['Calm', 'Normal', 'Quick']) {
+    await phone.run(`localStorage.setItem('hafa-thumb-steer', '${name}'); localStorage.setItem('hafa-thumb-slide', '${name}')`)
+    await phone.send('Page.reload')
+    await phone.until(`document.querySelector('.golf-pad') && document.body.innerText.includes('Pull back, let go!')`)
+    await touch('touchStart', 0, 0)
+    await touch('touchMove', -50, 20)
+    await phone.until(`posts.some(post => post.x < -20)`)
+    steered.push(await phone.run(`(({ x, y }) => [x, y])(posts.find(post => post.x < -20))`))
+    await touch('touchMove', -2, 0)
+    await touch('touchEnd')
+  }
+  assert.deepEqual(steered, [steered[0], steered[0], steered[0]])
   // A thumb that's lost is no putt.
   await touch('touchStart', 0, 0)
   await touch('touchMove', -50, 0)
   await touch('touchCancel')
-  assert.equal(await presses(), 1)
+  await phone.until(`posts.at(-1).x === null`)
+  assert.equal(await presses(), 0, 'none since the page was loaded again')
 
   if (room().game.state.step === 'play') {
     const { golfers } = room().game.state

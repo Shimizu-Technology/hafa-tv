@@ -34,6 +34,7 @@
   ],
   "needs": [],
   "kind": "live",
+  "thumb": "none",
   "phone": [
     "phone.js", "phone.css", "screen.js",
     "art/how-green.svg", "art/how-arrow.svg", "art/how-ball.svg", "art/how-thumb.svg"

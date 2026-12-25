@@ -6,14 +6,15 @@ import { HOLES } from './holes.mjs'
 import { NOTHING, groundOf, tryPutt, wayToCup } from './ground.mjs'
 
 const FIELDS = 6
-const PULL = 130 // Points on the phone for a full pull: phone.js has the same. The harness moves a thumb by 60.
+const PULL = 130 // Points on the phone for a full pull: phone.js has the same. In real pages the harness moves one by 72 at most.
+const REACH = 72 / PULL
 // How many putts they think of, how far off they aim (in radians), how wrong the strength is, seconds to think.
 const HANDS = {
   good: [160, 0.03, 0.06, 1], normal: [70, 0.11, 0.2, 1.4], slow: [50, 0.13, 0.22, 3], wanders: [50, 0.14, 0.25, 1.8], little: [22, 0.3, 0.45, 1.6],
 }
 
 export default {
-  length: [60, 330],
+  length: [45, 330],
 
   // `step` is only there in real pages, where a thumb is moved in points and lifted, which is the putt.
   steer({ frame, state, id, me, step }) {
@@ -38,7 +39,7 @@ export default {
       for (let n = 0; n < tries; n++) {
         const straight = Math.atan2(ground.hole.cup[1] - ball.y, ground.hole.cup[0] - ball.x)
         const turn = me.chance(0.4) ? straight + shake() * 0.35 : number() * Math.PI * 2
-        const power = 0.2 + number() * 0.8
+        const power = (0.2 + number() * 0.8) * (step === undefined ? 1 : REACH)
         const { ball: end } = tryPutt(ground, ball, turn, power, at)
         const worth = end.in ? 0 : 20 + wayToCup(ground, end.x, end.y) + (end.wet ? 260 : 0)
         if (!best || worth < best.worth) best = { worth, turn, power }
@@ -47,7 +48,9 @@ export default {
     }
     const { at, turn, power } = me.plan
     if (now < at - 15) return null
-    const far = step === undefined ? 1 : PULL / 60
+    // The harness turns a wish into points as the shared pad does at Normal: this is that the other way round.
+    const { pushOf, FEELS, NORMAL } = globalThis.HafaInput ?? {}
+    const far = step === undefined ? 1 : pushOf(Math.min(power, REACH) * PULL, FEELS[NORMAL]) / power
     const thumb = { x: -Math.cos(turn) * power * far, y: -Math.sin(turn) * power * far }
     if (now < at) return { ...thumb, down: false }
     me.plan.done = now
