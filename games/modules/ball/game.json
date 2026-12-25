@@ -1,0 +1,32 @@
+{
+  "id": "ball",
+  "title": "Beach Ball",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "time",
+      "label": "Minutes",
+      "value": "three",
+      "values": [{ "value": "two", "label": "2" }, { "value": "three", "label": "3" }, { "value": "five", "label": "5" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
+    },
+    {
+      "key": "ball",
+      "label": "Ball",
+      "value": "normal",
+      "values": [{ "value": "normal", "label": "Normal" }, { "value": "big", "label": "Big" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "screen.js", "art/crab.svg", "art/crab-lines.svg"],
+  "tv": ["screen.js", "screen.css", "art/crab.svg", "art/crab-lines.svg"],
+  "server": ["court.mjs", "computer.mjs"]
+}
