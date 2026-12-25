@@ -118,7 +118,7 @@ test('the TV through a whole game: every state is there, and never too much to d
         if (step === 'half') assert.ok(says('Half time!'))
         if (step === 'end') assert.ok(says('wins!') || says('Nobody could win it!'))
         assert.equal(page.frames.length, reducedMotion ? 0 : 1, 'without motion nothing moves')
-        for (let i = 0; i < 200 && page.frames.length; i++) page.frames.shift()(page.now += 16)
+        for (let i = 0; i < 200 && page.frames.length; i++) page.frames.shift()(i ? page.now += 16 : page.now - 5)
         table.waitForDeadline()
         continue
       }

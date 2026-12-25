@@ -269,6 +269,7 @@
   var GOAL = 'Push the ball into their goal!'
 
   var SPRITE = 98
+  var SMALLER = 88 // With seven or eight.
   var TOP = 66 // The score is above this, and the court below.
   var NAMES_MS = 1400
   var EFFECT_MS = 420
@@ -667,7 +668,7 @@
   function play(paint, best) {
     var began = performance.now()
     function run(at) {
-      paint(at - began)
+      paint(Math.max(0, at - began)) // The first time can be a little before `began`.
       moving = requestAnimationFrame(run)
     }
     if (still) (standing = function () { paint(best) })()
@@ -691,17 +692,12 @@
     var x = from[1][0] + (to[1][0] - from[1][0]) * mix
     var y = from[1][1] + (to[1][1] - from[1][1]) * mix
     var order = byHeight(to[2], clip.sprites.length)
-    var drawn = false
     for (i = 0; i < order.length; i++) {
       var k = order[i] * FIELDS
       if (to[2][k + 3] & 1) continue
-      if (!drawn && to[2][k + 1] > y) {
-        ballOn(c, x, y, ballR, turn)
-        drawn = true
-      }
       crabOn(c, clip.sprites[order[i]], from[2][k] + (to[2][k] - from[2][k]) * mix, from[2][k + 1] + (to[2][k + 1] - from[2][k + 1]) * mix, 0, 1)
     }
-    if (!drawn) ballOn(c, x, y, ballR, turn)
+    ballOn(c, x, y, ballR, turn)
     c.restore()
   }
 
@@ -904,17 +900,10 @@
     if (rolledTo) turned = roll(turned, x - rolledTo[0], y - rolledTo[1], ballR)
     rolledTo = [x, y]
     var order = byHeight(to[2], view.crabs.length)
-    var drawn = false
     tags = []
     for (i = 0; i < order.length; i++) drawRing(order[i], from[2], to[2], mix)
-    for (i = 0; i < order.length; i++) {
-      if (!drawn && to[2][order[i] * FIELDS + 1] > y) {
-        ballOn(g, x, y, ballR, turned)
-        drawn = true
-      }
-      drawPlayer(order[i], from[2], to[2], mix, now)
-    }
-    if (!drawn) ballOn(g, x, y, ballR, turned)
+    for (i = 0; i < order.length; i++) drawPlayer(order[i], from[2], to[2], mix, now)
+    ballOn(g, x, y, ballR, turned) // On top of everybody: nobody may lose sight of it.
     for (i = 0; i < tags.length; i += 3) g.drawImage(names[tags[i]], tags[i + 1] - 100, Math.min(484, tags[i + 2] + 24))
     drawEffects(to[2], now)
     if (goalAt && !still) drawConfetti(now)
@@ -950,8 +939,9 @@
   }
 
   function crabOn(c, sprite, x, y, up, squash) {
-    var high = SPRITE * squash
-    c.drawImage(sprite.small, x - SPRITE / 2, y + SPRITE * 0.3 - high - up, SPRITE, high)
+    var wide = view.crabs.length > 6 ? SMALLER : SPRITE
+    var high = wide * squash
+    c.drawImage(sprite.small, x - wide / 2, y + wide * 0.3 - high - up, wide, high)
   }
 
   function drawPlayer(i, from, to, mix, now) {
