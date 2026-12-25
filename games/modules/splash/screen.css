@@ -172,10 +172,19 @@
   overflow: hidden;
   padding: 0 0.3vw;
   font-size: 1.7vw;
-  line-height: 1.3;
+  line-height: 2.2vw;
   font-weight: 800;
   white-space: nowrap;
-  text-overflow: ellipsis;
+}
+
+/* Room for two lines under everyone, so the crabs and buckets stay next to each other. */
+.game-splash .has-two-lines .splash-name {
+  height: 4.4vw;
+}
+
+.game-splash .splash-name.is-two-lines {
+  white-space: normal;
+  word-wrap: break-word;
 }
 
 .game-splash .splash-buckets {
