@@ -195,9 +195,12 @@ private final class PhoneTestClock: @unchecked Sendable {
                 }) else { return nil }
                 guard entries[index].fireAt <= target else { return nil }
                 let due = entries.remove(at: index)
+                // After `shiftNow` a timer can be overdue. It fires late; the clock never runs back to it.
                 let delta = current.duration(to: due.fireAt)
-                current = due.fireAt
-                wall = wall.addingTimeInterval(Self.seconds(delta))
+                if delta > .zero {
+                    current = due.fireAt
+                    wall = wall.addingTimeInterval(Self.seconds(delta))
+                }
                 return due
             }
             guard let due = next else { break }
@@ -1187,7 +1190,7 @@ struct PhoneActionsTests {
         await h.tv.setScreen(app)
         h.host()?.emitState("pageEnded")
         for _ in 0..<8 {
-            for _ in 0..<30 { await clock.advance(by: .seconds(2)) }
+            for _ in 0..<5 { await clock.advance(by: .seconds(1)) }
             clock.shiftNow(by: .seconds(3600))
             clock.shiftWall(by: 3600)
         }
