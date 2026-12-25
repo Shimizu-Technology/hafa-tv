@@ -42,6 +42,7 @@ test('the thumb on the phone page moves the basket on the TV page, and the end s
   }
   await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, 'an animal to pick')
   await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await until(() => room().players.length === 1, 'player from the phone')
   server.addBotPlayer({ name: 'Two' })
   tell({ type: 'choose', game: 'coconut' })

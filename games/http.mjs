@@ -40,6 +40,9 @@ const ALLOWED_DO_TYPES = new Set([
   'act',
   'skip',
   'set-little',
+  'let-choose',
+  'stop-game',
+  'end-games',
 ])
 const DRAWING_COMMANDS = new Set(['draw-batch', 'draw-clear'])
 

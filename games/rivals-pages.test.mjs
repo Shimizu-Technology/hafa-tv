@@ -50,9 +50,10 @@ test('somebody comes in during the last round: whose rounds they were, and what 
     else {
       await phone.send('Page.navigate', { url: 'about:blank' })
       await phone.send('Page.navigate', { url: `${server.guestUrl}/#${server.getCode()}` })
-      await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, which)
-      await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
-      await phone.until(`!document.querySelector('.avatar-tile')`, which)
+      // An animal and who's playing, and from the second time on "Play as Bear".
+      await phone.until(`document.getElementById('app')?.dataset.screen === 'avatar-pick'`, which)
+      await phone.until(`(document.querySelector('.btn-who, .center-card .btn-primary, .avatar-tile:not([disabled])'))?.click() ||
+        document.getElementById('app').dataset.screen !== 'avatar-pick'`, which)
       bear = null
     }
     assert.ok(room().players.length === 2, which)

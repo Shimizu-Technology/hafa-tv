@@ -147,6 +147,58 @@ test('the crown goes back in the order it was lent, and not to somebody who left
   assert.equal(host(), 'p2')
 })
 
+test('whoever chooses can hand it on for good, stop a game, and close the games; nobody else can', () => {
+  const room = makeRoom(6)
+  const { code } = room.getState()
+  const now = () => room.getState()
+  const send = (n, command, at) => room.dispatch({ tokenHash: 't' + n, ...command }, at)
+  for (const n of [1, 2, 3]) send(n, { type: 'join', code, avatar: 'avatar-0' + n }, n)
+  for (const command of [{ type: 'let-choose', targetPlayerId: 'p2' }, { type: 'stop-game', game: 'match' }, { type: 'end-games' }]) {
+    assert.equal(send(2, command, 5).code, 'not-host')
+  }
+
+  // Handed on: it doesn't come back by itself, as it does after a locked phone.
+  send(3, { type: 'disconnect' }, 10)
+  assert.equal(send(1, { type: 'let-choose', targetPlayerId: 'p3' }, 20).code, 'player-away')
+  assert.equal(send(1, { type: 'let-choose', targetPlayerId: 'p9' }, 20).code, 'player-not-found')
+  assert.equal(send(1, { type: 'let-choose', targetPlayerId: 'p2' }, 20).ok, true)
+  send(1, { type: 'disconnect' }, 30)
+  send(1, { type: 'connect' }, 40)
+  assert.equal(now().hostId, 'p2')
+
+  // Stopped in the middle, whatever the round is by now, and only the game it names.
+  assert.equal(send(2, { type: 'stop-game', game: 'match' }, 50).code, 'not-now')
+  assert.equal(send(2, { type: 'start-game', game: 'match', stage: now().stageNumber }, 60).ok, true)
+  room.tick(60 + MATCH_GET_READY_MS)
+  assert.equal(send(2, { type: 'stop-game', game: 'draw' }, 5_000).code, 'not-now')
+  const { stageNumber } = now()
+  assert.equal(send(2, { type: 'stop-game', game: 'match' }, 5_000).ok, true)
+  assert.deepEqual([now().status, now().game, now().stageNumber > stageNumber, now().players.length], ['lobby', null, true, 3])
+
+  // Everybody says for themselves whether they're a Little player, and nobody for others.
+  assert.equal(send(1, { type: 'set-little', targetPlayerId: 'p1', little: true }, 5_100).ok, true)
+  assert.equal(send(1, { type: 'set-little', targetPlayerId: 'p2', little: true }, 5_100).code, 'not-host')
+
+  // The TV hears the same as when it closes them itself, so it goes back to the photos.
+  assert.equal(send(2, { type: 'end-games' }, 5_200).ok, true)
+  assert.deepEqual([now().status, now().closeReason], ['closed', 'tv-end-game'])
+})
+
+test('to hand the choosing to oneself changes nothing: whoever lent it by a locked phone gets it back', () => {
+  const room = makeRoom(6)
+  const { code } = room.getState()
+  const send = (n, command, at) => room.dispatch({ tokenHash: 't' + n, ...command }, at)
+  for (const n of [1, 2]) send(n, { type: 'join', code, avatar: 'avatar-0' + n }, n)
+  send(1, { type: 'disconnect' }, 10)
+  room.tick(10 + HOST_HANDOVER_MS)
+  assert.equal(room.getState().hostId, 'p2')
+  const before = room.getState()
+  assert.equal(send(2, { type: 'let-choose', targetPlayerId: 'p2' }, 11 + HOST_HANDOVER_MS).ok, true)
+  assert.deepEqual(room.getState().lent, before.lent)
+  send(1, { type: 'connect' }, 12 + HOST_HANDOVER_MS)
+  assert.equal(room.getState().hostId, 'p1')
+})
+
 test('a family phone that may run games chooses, also when a guest was first, and takes no crown out of another one’s game', () => {
   const room = makeRoom(5)
   const { code } = room.getState()

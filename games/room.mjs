@@ -50,6 +50,9 @@
 //   - { type: 'draw-clear', tokenHash, stage }
 //   - { type: 'skip-drawing', tokenHash, stage }
 //   - { type: 'remove-player', tokenHash, targetPlayerId, stage? }
+//   - { type: 'let-choose', tokenHash, targetPlayerId }          (crown only: hands the crown on, for good)
+//   - { type: 'stop-game', tokenHash, game }                      (crown only: that game stops, back to choosing)
+//   - { type: 'end-games', tokenHash }                            (crown only: closes the room, back to the photos)
 //   - { type: 'leave', tokenHash }
 //   - { type: 'remote-key', key }      ('end-game' closes room; others reset 15-min idle timer)
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
@@ -116,7 +119,7 @@ import {
   validateName,
   validatePacks,
 } from './packs.mjs'
-import { goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
+import { backToLobby, goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
 import { changeSettings, readSettings, shownOptions } from './settings.mjs'
@@ -139,6 +142,9 @@ const COMMAND_KEYS = {
   'set-avatar': new Set(['type', 'tokenHash', 'avatar']),
   'run-games': new Set(['type', 'tokenHash']),
   'set-little': new Set(['type', 'tokenHash', 'targetPlayerId', 'little']),
+  'let-choose': new Set(['type', 'tokenHash', 'targetPlayerId']),
+  'stop-game': new Set(['type', 'tokenHash', 'game']),
+  'end-games': new Set(['type', 'tokenHash']),
   'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
   'skip': new Set(['type', 'tokenHash', 'stage']),
   'choose-game': new Set(['type', 'tokenHash', 'game', 'stage']),
@@ -1029,14 +1035,34 @@ export function stepRoom(state, command, now, random) {
   }
 
   if (command.type === 'set-little') {
-    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
     const { targetPlayerId, little } = command
+    // Everybody says it about themselves, as when they joined.
+    if (player.id !== cur.hostId && player.id !== targetPlayerId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
     if (typeof little !== 'boolean') return { ok: false, status: 400, code: 'invalid-little', state: cur, events }
     if (!cur.players.some(p => p.id === targetPlayerId)) {
       return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
     }
     const players = cur.players.map(p => (p.id === targetPlayerId ? { ...p, little } : p))
     return { ok: true, status: 200, reply: { little }, state: { ...cur, players, lastActivityAt: now }, events }
+  }
+
+  if (command.type === 'let-choose' || command.type === 'stop-game' || command.type === 'end-games') {
+    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
+    if (command.type === 'end-games') {
+      return { ok: true, status: 200, reply: { closed: true }, state: closeState(cur, 'tv-end-game', events), events }
+    }
+    if (command.type === 'stop-game') {
+      // It names the game and not the stage: a round that goes on while somebody reads the question changes nothing.
+      if (cur.status !== 'playing' || cur.game.kind !== command.game) return { ok: false, status: 409, code: 'not-now', state: cur, events }
+      const players = cur.players.map(p => ({ ...p, score: 0 }))
+      return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby({ ...cur, players }, events), lastActivityAt: now }, events }
+    }
+    const target = cur.players.find(p => p.id === command.targetPlayerId)
+    if (!target) return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
+    if (!target.connected) return { ok: false, status: 409, code: 'player-away', state: cur, events }
+    if (target.id === player.id) return { ok: true, status: 200, reply: { hostId: player.id }, state: cur, events } // They choose already.
+    events.push({ type: 'host-changed', hostId: target.id, reason: 'given' })
+    return { ok: true, status: 200, reply: { hostId: target.id }, state: { ...cur, hostId: target.id, lent: [], lastActivityAt: now }, events }
   }
 
   if (command.type === 'leave') {
