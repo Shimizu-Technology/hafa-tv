@@ -1,12 +1,15 @@
 // The small pictures of photos that were just chosen, made on the phone from the photos themselves. There may be
 // hundreds of big ones, so only what somebody looks at is made, two at a time, and only the small result is kept.
-//   of(id, file)   an <img> for that photo. The same one each time, so moving it never makes it flicker.
+//   of(id, file)   an <img> for that photo, or null when it isn't a kind of photo we know. The same one each time, so
+//                  moving it never makes it flicker.
 //   forget(id)     lets go of it, and clear() of all
-// An image without a picture says so: `dataset.none` is there when the browser can't open the photo.
+// When the browser can't open the photo, `none(image)` puts something else in its place.
+// The file itself is never shown: opened on its own it would be a page of Hafa TV's, and a drawing (SVG) can hold a script.
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'])
 const SIDE = 240
 const MOST_AT_ONCE = 2
 
-export function chosenPictures({ node }) {
+export function chosenPictures({ node, none }) {
   const pictures = new Map() // By photo: { image, file, wanted, made, url }
   let working = 0
   const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver(changes => {
@@ -27,7 +30,10 @@ export function chosenPictures({ node }) {
         working--
         if (![...pictures.values()].includes(next)) return makeNext()
         if (blob) next.image.src = next.url = URL.createObjectURL(blob)
-        else next.image.dataset.none = ''
+        else {
+          next.none = true
+          none(next.image)
+        }
         next.file = null
         makeNext()
       })
@@ -57,6 +63,7 @@ export function chosenPictures({ node }) {
 
   return {
     of(id, file) {
+      if (!PHOTO_TYPES.has(file.type)) return null
       if (!pictures.has(id)) {
         const image = node('img')
         image.alt = ''
@@ -64,7 +71,8 @@ export function chosenPictures({ node }) {
         pictures.set(id, { image, file })
         seen?.observe(image)
       }
-      return pictures.get(id).image
+      const picture = pictures.get(id)
+      return picture.none ? null : picture.image
     },
     forget,
     clear() { for (const id of [...pictures.keys()]) forget(id) }

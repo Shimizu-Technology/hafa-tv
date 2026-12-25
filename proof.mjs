@@ -29,7 +29,7 @@ export function handler(host, tv, trial, report) {
 // Same restricted surface with the tile simulator. The operator stays outside HTTP.
 export function gridHandler(host, tv, page, report, {
   jellyfinLocal, combinedTrial = false, nativeTrial = false,
-  comesBack = false, photos, published, nowStatus, icons, clock, wallClock,
+  comesBack = false, photos, published, nowStatus, icons, cards, clock, wallClock,
   manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
   schedule = setTimeout, cancel = clearTimeout,
   gamesHost
@@ -70,6 +70,13 @@ export function gridHandler(host, tv, page, report, {
   grid.set('/', grid.get('/').replace('Navigation test only. Use the arrows to move and OK to check a tile.',
     'Checking the TV connection…'))
   grid.set('/proof.cjs', asset('grid.cjs'))
+  if (cards) {
+    const signed = page
+    page = { ...signed, begin() {
+      const start = signed.begin()
+      return start && { ...start, cards }
+    } }
+  }
   return serveProof(host, tv, page, report, grid, photos, clock, icons, {
     published, nowStatus, wallClock, manifestTimeoutMs, photoTimeoutMs, schedule, cancel,
     gamesEnabled: gamesHost !== undefined

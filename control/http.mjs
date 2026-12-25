@@ -13,11 +13,12 @@ import { accessLine, can, rightNames } from './public/rights.js'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { createGamesClient } from './games.mjs'
-import { createTvClient, tvShowRefusal } from './tv.mjs'
+import { createTvClient, tvShowRefusal, tvShowsPhotos } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
 
 const json = 'application/json'
+const LIST_WAITS_FOR_TV_MS = 500
 const cookieName = '__Host-hafa'
 // What an address can need from whoever asks. Every address below names one of these, or the
 // server doesn't start:
@@ -42,7 +43,8 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 // leaves it for a moment, to paste an invite into a message for example. 75 seconds covers that. Longer
 // would mostly keep connections of phones that have left.
 const restDeadline = 75_000
-const uploadsPerMinute = 240
+// Photos are prepared one at a time, so a batch of any size stays far below this.
+const uploadsPerMinute = 600
 const socketLimit = 128
 const peerLimit = 32
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
@@ -142,11 +144,9 @@ const reviewChange = method => ({
   photoState: true
 })
 
+const tvView = ({ available, stateAge, state }) => available ? { available, stateAge, state } : { available, state: null }
 const tvState = needs => ({
-  ...read(needs, ({ acted }) => ({
-    available: acted.available,
-    ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null })
-  })),
+  ...read(needs, ({ acted }) => tvView(acted)),
   act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
 })
 const tvReturn = needs => ({
@@ -257,9 +257,31 @@ export const controlRoutes = new Map(Object.entries({
   },
   '/api/join-preview': { ...write('joining', ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
   '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
-  '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true, mark: markPhotoList },
-  // Small enough to ask for every few seconds.
-  '/api/now': read('member', ({ identity, store }) => store.readNow(identity)),
+  // A TV that's off or shows something else can leave a new report behind. So a photo is only on the TV when the TV
+  // itself says the photos are on. The list doesn't wait long for that: until it's known, no photo is.
+  '/api/photos': {
+    ...read('member', ({ identity, store, acted }) => {
+      const list = store.listPhotos(identity)
+      if (tvShowsPhotos(acted) !== true) for (const photo of list.shown) photo.onTV = false
+      return list
+    }),
+    act: ({ tv, recheck }, signal) => {
+      const enough = new AbortController()
+      return Promise.race([
+        tv.readState({ signal, recheck }).finally(() => enough.abort()),
+        delay(LIST_WAITS_FOR_TV_MS, null, { signal: enough.signal }).catch(() => null)
+      ])
+    },
+    photoState: true, mark: markPhotoList
+  },
+  // Small enough to ask for every few seconds. Everybody hears whether the TV itself says the photos are on. Whoever may
+  // use the TV hears here what else is on, too, so an open page doesn't have to ask for that as well.
+  '/api/now': {
+    ...read('member', ({ identity, store, acted }) => ({
+      ...store.readNow(identity), showing: tvShowsPhotos(acted), ...(can(identity, 'tv-apps') && { tv: tvView(acted) })
+    })),
+    act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
+  },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
@@ -763,7 +785,11 @@ export function rateLimits(now) {
   }
   return {
     check(key, limit) {
-      if (recent(key).length >= limit) throw new ControlError(429, 'slow-down')
+      const hits = recent(key)
+      if (hits.length < limit) return
+      const error = new ControlError(429, 'slow-down')
+      error.retryAfter = Math.max(1, Math.ceil((hits.at(-limit) + minute - now()) / 1000)) // Seconds.
+      throw error
     },
     take(key) {
       counts.set(key, [...recent(key), now()])
@@ -922,14 +948,11 @@ export function controlHTTP({
       if (route.tvKey) {
         limits.check(`key:${identity.id}`, keysPerMinute)
         limits.take(`key:${identity.id}`)
-      } else if (identity.state === 'active') {
+      } else if (identity.state === 'active' && !uploadSender) { // A photo was counted before it was read.
         const bucket = `device:${identity.id}`
-        // Photos count on their own, so sending hundreds never holds up a tap.
-        const sent = `upload:${identity.id}`
-        if (uploadSender) limits.check(sent, uploadsPerMinute)
-        else limits.check(bucket, 120)
+        limits.check(bucket, 120)
         if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
-        limits.take(uploadSender ? sent : bucket)
+        limits.take(bucket)
         if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
       const context = {
@@ -988,6 +1011,13 @@ export function controlHTTP({
     try { return await change(...args, controller.signal) } finally { clearTimeout(deadline) }
   }
 
+  // Photos count on their own, so sending hundreds of them never holds up anything else. It's looked at before any work.
+  function takePhoto(chunks, onCleanup, signal, identity) {
+    limits.check(`upload:${identity.id}`, uploadsPerMinute)
+    limits.take(`upload:${identity.id}`)
+    return readUpload(chunks, onCleanup, signal, identity)
+  }
+
   async function handle(req, response, expect = false) {
     const socket = req.socket
     resting.delete(socket)
@@ -1013,7 +1043,7 @@ export function controlHTTP({
       const data = await budget.wait(readBody(req, route.body, job => {
         if (budget.signal.aborted) void dispose(job)
         else cleanup.push(job)
-      }, budget.signal, sender, readUpload))
+      }, budget.signal, sender, takePhoto))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       const photoRoute = route.photoState === true
@@ -1153,6 +1183,7 @@ export function controlHTTP({
       if (!known) report('controlRequestFailed')
       const status = known ? error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
+      if (error.retryAfter) response.setHeader('Retry-After', error.retryAfter)
       response.writeHead(status, { 'Content-Type': json })
       response.end(errorBody(error),
         status === 400 ? () => req.socket.destroy() : undefined)

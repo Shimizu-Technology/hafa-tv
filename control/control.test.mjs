@@ -18,6 +18,7 @@ import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { readGameIcons } from './game-icons.mjs'
+import { tvService } from './photo-library.fixture.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 import { createGamePhotosReader } from '../games-photos.mjs'
@@ -2784,6 +2785,7 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   for (const count of [149, 150, 151, 240]) {
     const config = photoConfiguration()
     const rows = await seedPhotos(config, { count, owner, now })
+    await tvService(t, config.statusDir)
     const control = await startControl(config, { now, maxPhotos: 150 })
     try {
       const f = client(control)
@@ -3521,11 +3523,22 @@ test('the list says which photos somebody sent themselves', async t => {
   assert.deepEqual(await mine(f.member), [[false, true], [true, false]])
 })
 
-test('sending many photos never uses up the changes somebody can make in a minute', async t => {
-  const f = await uploadFixture(t)
-  for (let i = 0; i < 125; i++) assert.equal((await send(f, f.owner, Buffer.of(1 + i % 3))).status, 200)
+test('photos count on their own: many of them never hold up another change, and too many are refused before any work', async t => {
+  let time = Date.now()
+  const f = await uploadFixture(t, { settings: { now: () => time } })
+  for (let i = 0; i < 130; i++) assert.equal((await send(f, f.owner, Buffer.of(1 + i % 3))).status, 200)
   const [photo] = (await listPhotos(f, f.owner)).shown
   assert.equal((await change(f, f.owner, photo, 'hide')).status, 200)
+  for (let i = 130; i < 600; i++) assert.equal((await send(f, f.owner, Buffer.alloc(0))).status, 422) // Counted too.
+  const prepared = f.tool.calls().length
+  const refused = await send(f, f.owner, Buffer.of(5))
+  assert.deepEqual([refused.status, refused.data], [429, { error: 'slow-down' }])
+  const wait = Number(refused.headers['retry-after'])
+  assert.ok(wait >= 1 && wait <= 60)
+  assert.equal(f.tool.calls().length, prepared, 'nothing was prepared')
+  assert.equal((await send(f, f.member, Buffer.of(6))).status, 200, 'only for who sent that many')
+  time += wait * 1000
+  assert.equal((await send(f, f.owner, Buffer.of(5))).status, 200, 'after that it goes')
 })
 
 test('the shared photo writer reattaches a deleted digest in every list position', async t => {

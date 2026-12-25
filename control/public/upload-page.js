@@ -22,7 +22,9 @@ const reasons = {
 const needsReplacement = new Set([
   'video', 'body-too-large', 'unsupported-photo', 'damaged-photo', 'photo-dimensions', 'prepared-photo-too-large'
 ])
-const NOT_IN_ALBUM = { waiting: 'It’s waiting to be checked.', skipped: 'It was skipped.' } // The server leaves these out.
+const NOT_IN_ALBUM = { waiting: 'It’s waiting to be checked.', skipped: 'It was skipped.', deleted: 'It was deleted.' } // The server leaves these out.
+const NO_ALBUM_RIGHT = 'You can’t change albums any more. Ask somebody who can to put it in.'
+const ALBUM_PART = 25 // An album gets its photos in parts along the way.
 const retryableBusy = new Set(['uploads-busy', 'slow-down'])
 const busyDelays = [2_000, 4_000, 8_000, 15_000]
 const maxBusyWait = 120_000
@@ -143,7 +145,8 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
       })
       xhr.addEventListener('load', () => finish({
         status: xhr.status,
-        data: xhr.response && typeof xhr.response === 'object' ? xhr.response : {}
+        data: xhr.response && typeof xhr.response === 'object' ? xhr.response : {},
+        retryAfter: Number(xhr.getResponseHeader('Retry-After')) || 0
       }))
       for (const event of ['abort', 'timeout', 'error']) {
         xhr.addEventListener(event, () => finish({ status: 0, data: {}, unanswered }))
@@ -173,7 +176,7 @@ export function uploadPanel({
   node, button, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, describe, chooseAlbum, onSendingChange, openList, closeList, isFree, seeThem, bringBack, say, known, albums,
   onAlbums, onAccessLost, onChosen
 }) {
-  // The list is kept with the tab, and once more for when the tab is gone. Only one tab at a time keeps that one.
+  // The list is kept with the tab, and once more for when the tab is gone. The tab that sent last keeps that one.
   const keptKey = 'hafa-control:' + key
   let keeps = false
   let letGo
@@ -186,12 +189,10 @@ export function uploadPanel({
     try { rows = JSON.parse(text) } catch { /* Start a new list. */ }
     rows = (Array.isArray(rows) ? rows : []).filter(row => /^[0-9a-f]{32}$/.test(row?.id))
     for (const row of rows) {
-      if (/^[0-9a-f]{32}$/.test(row.album)) {
-        row.album = { id: row.album }
-        delete row.receipt // Asked for again, and then it goes into its album.
-      } else delete row.album
+      if (/^[0-9a-f]{32}$/.test(row.album)) row.album = { id: row.album }
+      else delete row.album
       if (row.phase === 'sending' || !validPhases.has(row.phase)) row.phase = 'unknown'
-      row.told = row.phase === 'received'
+      row.told = row.unasked = row.phase === 'received' // Only Hafa TV knows what became of it since.
       row.restored = true
     }
     // One that went well was said already, and an older page kept them without what's needed to tell them again.
@@ -224,7 +225,7 @@ export function uploadPanel({
   let wake = null // Keeps the screen on.
   let asking = false
   const rowViews = new Map()
-  const pictures = chosenPictures({ node })
+  const pictures = chosenPictures({ node, none: image => image.remove() })
   const picker = node('input')
   picker.type = 'file'
   picker.multiple = true
@@ -271,6 +272,7 @@ export function uploadPanel({
     lost = false
     clearTimeout(goOnTimer)
     persist()
+    hold()
     render()
     closeList(wrapper)
   }
@@ -426,15 +428,19 @@ export function uploadPanel({
     const sending = !recovering && entries.some(row => row.phase === 'sending' || (isQueued(row) && !paused))
     const stoppedNow = !sending && entries.some(isQueued)
     const all = total === 1 ? 'Your photo is in' : total === 2 ? 'Both photos are in' : 'All ' + photosWord(total) + ' are in'
-    const count = arrived === total ? all : arrived.toLocaleString('en') + ' of ' + total.toLocaleString('en') + (total === 1 ? ' is in' : ' are in')
-    return { total, arrived, out, failed, notFiled, gone, sending, stoppedNow, count, finished: total > 0 && !sending && !busy && !looking }
+    const videos = entries.filter(row => row.error === 'video').length
+    const unasked = entries.some(row => row.unasked)
+    const toCheck = arrived === total && !gone && entries.some(row => row.receipt?.message === 'Sent to be checked')
+    const count = toCheck && total > 1 ? photosWord(total) + ' sent. Somebody checks them first' : arrived === total ? all : arrived.toLocaleString('en') + ' of ' + total.toLocaleString('en') + (total === 1 ? ' is in' : ' are in')
+    const failedWords = failed === videos ? (videos === 1 ? '1 video' : videos + ' videos') : photosWord(failed)
+    return { total, arrived, out, failed, failedWords, unasked, toCheck, notFiled, gone, sending, stoppedNow, count, finished: total > 0 && !sending && !busy && !looking }
   }
 
   function renderStrip() {
     const now = progress()
-    const { total, arrived, out, failed, notFiled, gone, sending, stoppedNow, count } = now
+    const { total, arrived, out, failed, failedWords, unasked, notFiled, gone, sending, stoppedNow, count } = now
     const active = entries.filter(row => row.phase === 'sending')
-    const allWell = total > 0 && arrived === total && !notFiled
+    const allWell = total > 0 && arrived === total && !notFiled && !unasked
     // One photo that went well has the toast, and needs nothing more.
     strip.hidden = !looking && (!total || (total === 1 && (allWell || out > 0)) || (busy && !recovering && !sending && total === 1))
     if (strip.hidden) return
@@ -444,12 +450,13 @@ export function uploadPanel({
       stripIcon.replaceChildren(tone === 'sending' ? photoIcon('send') : icon(tone === 'done' ? 'check' : 'alert'))
     }
     const text = looking ? 'Adding ' + photosWord(looking) + '…'
+      : unasked && !sending ? 'Checking what arrived…'
       : sending && active.length && active.every(row => row.waiting) ? 'Waiting for a turn · ' + count
         : sending && isJustBack() ? 'Going on · ' + count
         : (lost || entries.some(wasCut)) && !sending ? 'Trying again soon · ' + count
           : stoppedNow ? 'Stopped · ' + count
             : count + (gone && !sending ? ' · Choose them again'
-              : failed ? ' · ' + failed.toLocaleString('en') + ' couldn’t be sent'
+              : failed ? ' · ' + (failedWords.includes('video') ? failedWords : failed.toLocaleString('en')) + ' couldn’t be sent'
                 : notFiled ? ' · ' + notFiled.toLocaleString('en') + ' not in the album'
                   : out && !sending ? ' · ' + out.toLocaleString('en') + ' deleted before' : '')
     if (stripWords.textContent !== text) {
@@ -484,10 +491,10 @@ export function uploadPanel({
 
   function renderHead() {
     const now = progress()
-    const { total, arrived, out, failed, gone, sending, count, finished } = now
+    const { total, arrived, out, failed, failedWords, unasked, toCheck, notFiled, gone, sending, count, finished } = now
     const large = sending && !looking ? count : ''
     if (big.textContent !== large) big.textContent = large
-    const words = looking ? 'Adding ' + photosWord(looking) + '…' : sending ? 'Adding ' + photosWord(total) : count + '.'
+    const words = looking ? 'Adding ' + photosWord(looking) + '…' : unasked && !sending ? 'Checking what arrived…' : sending ? 'Adding ' + photosWord(total) : count + '.'
     if (title.textContent !== words) title.textContent = words
     const lines = []
     if (sending) {
@@ -499,8 +506,10 @@ export function uploadPanel({
       lines.push('Choose the same photos again, and we’ll skip the ones that are there.')
       if (gone < total - arrived - out) lines.push(photosWord(gone) + ' to choose again.')
     }
-    if (failed && !lost) lines.push(photosWord(failed) + ' couldn’t be sent.')
-    if (finished) lines.push(...endWords(entries.filter(row => row.phase === 'received' && !row.albumProblem && !isOut(row))))
+    if (failed && !lost) lines.push(failedWords + ' couldn’t be sent.')
+    if (finished && notFiled) lines.push((notFiled === 1 ? '1 photo isn’t' : photosWord(notFiled) + ' aren’t') + ' in the album.')
+    if (finished && !canEdit() && entries.some(row => row.albumProblem === NO_ALBUM_RIGHT)) lines.push('You can’t change albums any more. Ask somebody who can to put them in.')
+    if (finished && !toCheck) lines.push(...endWords(entries.filter(row => row.phase === 'received' && !row.albumProblem && !row.unasked && !isOut(row))))
     if (out && !sending) {
       lines.push((out === 1 ? '1 photo was deleted before, so it isn’t' : photosWord(out) + ' were deleted before, so they aren’t') + ' on Hafa TV.')
     }
@@ -549,6 +558,7 @@ export function uploadPanel({
     renderStrip()
     if (!wrapper.isConnected) {
       for (const id of [...rowViews.keys()]) forgetView(id)
+      pictures.clear()
       return
     }
     renderHead()
@@ -556,12 +566,15 @@ export function uploadPanel({
     // The ones with a problem come first.
     lines.sort(([, a], [, b]) => Number(hasProblem(b)) - Number(hasProblem(a)))
     const there = new Set(lines.map(([, row]) => row.id))
-    for (const id of [...rowViews.keys()]) if (!there.has(id)) forgetView(id)
+    for (const id of [...rowViews.keys()]) if (!there.has(id)) {
+      forgetView(id)
+      pictures.forget(id)
+    }
     for (const [place, [index, row]] of lines.entries()) {
       const photoInfo = row.phase === 'received' && row.receipt?.photo ? describe(row.receipt.photo) : null
       if (photoInfo) row.receipt.photo.state = photoInfo.state
       row.described = JSON.stringify(photoInfo)
-      const reads = JSON.stringify([index, row.phase, row.error, row.checking, row.waiting, row.already, row.filed, row.albumProblem,
+      const reads = JSON.stringify([index, row.phase, row.error, row.checking, row.waiting, row.already, row.filed, row.albumProblem, row.unasked,
         row.album && albumName(row.album), row.receipt, row.described, Boolean(row.file), canEdit(), busy, paused])
       if (rowViews.get(row.id)?.reads !== reads) {
         const active = document.activeElement?.dataset.uploadRow
@@ -582,11 +595,12 @@ export function uploadPanel({
     const line = node('p')
     const photo = row.receipt?.photo
     const out = isOut(row)
-    const state = out ? 'out' : row.phase === 'received' && !row.albumProblem ? 'done' : row.phase === 'sending' ? 'sending' : hasProblem(row) ? 'problem' : 'ready'
+    const state = out ? 'out' : row.phase === 'received' && !row.albumProblem && !row.unasked ? 'done' : row.phase === 'sending' ? 'sending' : hasProblem(row) ? 'problem' : 'ready'
     item.dataset.state = state
     const picture = node('span', '', 'upload-picture')
     const chosenFile = row.file ?? row.picture // It's still there while the page is, for its small picture.
-    if (chosenFile && row.error !== 'video') picture.append(pictures.of(row.id, chosenFile))
+    const drawn = chosenFile && row.error !== 'video' ? pictures.of(row.id, chosenFile) : null
+    if (drawn) picture.append(drawn)
     else if (photo && canEdit()) {
       const image = node('img')
       image.alt = ''
@@ -598,14 +612,14 @@ export function uploadPanel({
     sign.append(state === 'sending' ? photoIcon('send') : state === 'out' ? photoIcon('delete') : icon({ done: 'check', problem: 'alert', ready: 'clock' }[state]))
     picture.append(sign)
     item.append(picture)
-    const receivedMessage = row.receipt?.message ?? (row.receipt?.photo
+    const receivedMessage = row.unasked ? 'Checking what arrived…' : row.receipt?.message && row.albumProblem ? 'It’s in, but not in the album. ' + row.albumProblem : row.receipt?.message ?? (row.receipt?.photo
       ? (out ? 'Deleted before'
         : row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.'
         : photoInfo?.notPlaying
           ? 'Added. Not playing' + (photoInfo.showing ? ', because the TV is showing ' + photoInfo.showing + '.' : ', because no chosen album is playing.')
           : row.albumProblem ? (row.already ? 'Already there, but not in the album yet. ' : 'Added, but not to the album yet. ') + row.albumProblem
             : photo.state === 'shown' && row.already && !row.filed ? 'Already there'
-              : photo.state === 'shown' && row.album ? 'Added to ' + albumName(row.album)
+              : photo.state === 'shown' && row.filed ? 'Added to ' + albumName(row.album)
                 : (row.already ? 'Already there. ' : '') + receivedWords[photo.state])
       : 'Received')
     const message = {
@@ -677,6 +691,15 @@ export function uploadPanel({
       render()
       return true
     }
+    const { file } = row
+    // Its mark is there before it's in, so it's known again however this ends.
+    if (!row.mark) {
+      void fingerprint(file).then(mark => {
+        if (!mark || (row.file && row.file !== file)) return
+        row.mark = mark
+        if (!stopped && entries.includes(row)) persist()
+      })
+    }
     let busyStart
     let busyAttempt = 0
     let busyWaited = 0
@@ -710,7 +733,7 @@ export function uploadPanel({
         }
       })
       aborts.add(call.abort)
-      const { status, data, unanswered } = await call.result
+      const { status, data, unanswered, retryAfter } = await call.result
       aborts.delete(call.abort)
       clearSendingState()
       if (stopped) return false
@@ -719,8 +742,9 @@ export function uploadPanel({
         row.receipt = data
         row.already = before.has(data.photo?.id) || entries.some(other => other !== row && data.photo && other.receipt?.photo?.id === data.photo.id)
         goOnTries = troubles = 0
-        const { file } = row
         row.file = null
+        // The same photo from before a reload, which couldn't be told by its file.
+        if (data.photo) entries = entries.filter(other => other === row || !other.restored || other.receipt?.photo?.id !== data.photo.id)
         row.picture = file
         row.deletedBefore = data.photo?.state === 'deleted' || undefined
         backAt = null
@@ -728,10 +752,6 @@ export function uploadPanel({
           pace.bytes += row.size || 0
           pace.count++
         }
-        void fingerprint(file).then(mark => {
-          row.mark = mark ?? undefined
-          if (!stopped && mark && entries.includes(row)) persist()
-        })
         void refresh()
         persist()
         render()
@@ -745,7 +765,7 @@ export function uploadPanel({
       }
       if (retryableBusy.has(data.error)) {
         busyStart ??= performance.now()
-        const delayMs = busyDelays[Math.min(busyAttempt, busyDelays.length - 1)]
+        const delayMs = retryAfter ? retryAfter * 1000 : busyDelays[Math.min(busyAttempt, busyDelays.length - 1)]
         const elapsed = Math.max(performance.now() - busyStart, busyWaited)
         if (elapsed + delayMs > maxBusyWait) {
           row.phase = 'queued'
@@ -773,6 +793,10 @@ export function uploadPanel({
         row.tries = (row.tries ?? 0) + 1
         await check(row)
         return !stopped && row.phase !== 'unknown'
+      }
+      if (data.error === 'access-denied') {
+        await askAccess()
+        if (stopped) return false
       }
       if (reasons[data.error]) {
         row.phase = 'failed'
@@ -816,27 +840,32 @@ export function uploadPanel({
   }
 
   async function check(row, { keepMissing = false } = {}) {
-    const wasMissing = row.phase === 'missing'
-    row.phase = 'sending'
+    const was = row.phase
+    if (was !== 'received') row.phase = 'sending'
     row.checking = true
     render()
     try {
       const result = await api('/api/photos/receipt/' + row.id)
       if (stopped) return 'stopped'
+      row.unasked = false
       if (result.received === false) {
         row.phase = 'missing'
+        row.receipt = undefined
         return 'missing'
       }
       row.phase = 'received'
       row.receipt = result
-      row.already = false
-      row.deletedBefore = result.photo?.state === 'deleted' || undefined
-      row.picture = row.file
+      if (was !== 'received') {
+        row.already = false
+        row.deletedBefore = result.photo?.state === 'deleted' || undefined
+        row.picture = row.file
+      }
       row.file = null
       void refresh()
       return 'received'
-    } catch {
-      if (!stopped) row.phase = keepMissing && wasMissing ? 'missing' : 'unknown'
+    } catch (error) {
+      if (error.message === 'access-denied') await onAccessLost()
+      if (!stopped) row.phase = was === 'received' || (keepMissing && was === 'missing') ? was : 'unknown'
       return 'error'
     } finally {
       row.checking = false
@@ -850,7 +879,14 @@ export function uploadPanel({
   function recover(rows) {
     if (!rows.length) return
     return run(async () => {
-      for (const row of rows) {
+      // A few at a time, for these may be hundreds.
+      const asking = rows.filter(row => row.phase === 'received')
+      lost = false
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        for (let row = asking.shift(); row && !stopped && !lost; row = asking.shift()) if (await check(row) === 'error') lost = true
+      }))
+      if (lost) return
+      for (const row of rows.filter(row => row.phase !== 'received')) {
         // One failed check means the server can't be reached. Don't wait for each of the others too.
         if (stopped) break
         const outcome = await check(row, { keepMissing: true })
@@ -865,6 +901,7 @@ export function uploadPanel({
   function goAgain(which) {
     paused = lost = false
     clearTimeout(goOnTimer)
+    hold({ sends: true })
     return run(async () => {
       await sendQueued()
       for (const row of entries.filter(which)) if (stopped || paused || !(await attempt(row))) break
@@ -884,34 +921,62 @@ export function uploadPanel({
 
   function goOnLater() {
     clearTimeout(goOnTimer)
-    if (stopped || busy || !(lost || entries.some(wasCut))) return
+    if (stopped || busy || !(lost || entries.some(row => wasCut(row) || row.unasked))) return
+    // Nothing is left that goes by itself, so nobody should wait for it. Each has its own Try again.
+    if (!entries.some(row => isQueued(row) || wasCut(row)) && !unsettled().length) {
+      lost = false
+      return render()
+    }
     goOnTimer = setTimeout(() => void goOn(), goOnDelays[Math.min(goOnTries++, goOnDelays.length - 1)])
   }
 
   const albumName = ({ id, name }) => name ?? albums().find(other => other.id === id)?.name ?? 'the album'
 
-  // Photos that were sent straight into an album go into it together, once they're all here.
+  // Photos that were sent straight into an album. Only what Hafa TV says went in counts as in it.
   async function fileInAlbums() {
-    const rows = entries.filter(row => row.phase === 'received' && row.receipt?.photo && row.album && !row.filed && !isOut(row))
+    const rows = entries.filter(row => row.phase === 'received' && !row.unasked && row.album && !row.filed && !isOut(row))
     for (const id of new Set(rows.map(row => row.album.id))) {
-      if (stopped || !canEdit()) return
-      const group = rows.filter(row => row.album.id === id)
+      if (stopped) return
+      const all = rows.filter(row => row.album.id === id)
+      const group = canEdit() ? all.filter(row => row.receipt?.photo) : []
+      for (const row of all) if (!group.includes(row)) row.albumProblem = NO_ALBUM_RIGHT
+      if (!group.length) continue
       try {
-        const reply = await api('/api/albums/' + id + '/photos', { add: group.map(row => row.receipt.photo.id), remove: [] })
+        const reply = await putIn(id, group.map(row => row.receipt.photo.id))
         if (stopped) return
         for (const row of group) {
-          const { id: photo, state } = row.receipt.photo
-          row.filed = !reply.ignored || reply.changed.includes(photo) || state === 'shown' || state === 'hidden'
-          row.albumProblem = row.filed ? '' : NOT_IN_ALBUM[state] ?? ''
+          row.filed = !reply.ignored || reply.changed.includes(row.receipt.photo.id)
+          if (!row.filed && ['shown', 'hidden'].includes(row.receipt.photo.state)) {
+            // It was in the album already, or somebody took it away meanwhile.
+            const now = await api('/api/photos/receipt/' + row.id)
+            if (stopped) return
+            if (now.photo) row.receipt = now
+            row.filed = ['shown', 'hidden'].includes(now.photo?.state)
+          }
+          row.albumProblem = row.filed ? '' : NOT_IN_ALBUM[row.receipt.photo.state] ?? 'Try again.'
         }
         onAlbums(reply)
       } catch (error) {
         if (stopped) return
-        if (error.message === 'access-denied') return onAccessLost()
-        for (const row of group) row.albumProblem = error.message === 'not-found' ? 'That album is no longer there.' : 'Try again.'
+        if (error.message === 'access-denied' && canEdit()) return onAccessLost()
+        for (const row of group.filter(row => !row.filed)) row.albumProblem = error.message === 'access-denied' ? NO_ALBUM_RIGHT : error.message === 'not-found' ? 'That album is no longer there.' : 'Try again.'
       }
       persist()
     }
+  }
+
+  async function putIn(id, add) {
+    for (let left = 5; ; left--) {
+      try { return await api('/api/albums/' + id + '/photos', { add, remove: [] }) } catch (error) {
+        if (error.message !== 'slow-down' || !left || stopped || !(await waitTurn((error.retryAfter || 15) * 1000))) throw error
+      }
+    }
+  }
+
+  // Whether this person may still be here. If not, the page goes the way it always does then.
+  async function askAccess() {
+    try { await api('/api/session') } catch { return }
+    await onAccessLost()
   }
 
   // What there is to know about photos that arrived.
@@ -968,14 +1033,14 @@ export function uploadPanel({
 
   // A photo can still be saved after a check said it hadn't arrived, so those are asked about again.
   function unsettled() {
-    return entries.filter(row => row.phase === 'unknown' || row.phase === 'missing' ||
-      (row.phase === 'received' && row.album && !row.filed && !row.receipt))
+    return entries.filter(row => row.phase === 'unknown' || row.phase === 'missing' || row.unasked)
   }
 
   function retry(row) {
     recentlyChosen = true
     row.tries = 0
     lost = false
+    hold({ sends: true })
     return run(() => attempt(row))
   }
 
@@ -1003,6 +1068,7 @@ export function uploadPanel({
 
   function resume() {
     if (document.visibilityState !== 'visible') return
+    if (!entries.length) return adopt().catch(() => {})
     if (lost && !busy) return goOn()
     if (entries.some(isQueued)) return paused ? undefined : run(sendQueued)
     return recover(unsettled())
@@ -1012,11 +1078,17 @@ export function uploadPanel({
   async function sendQueued() {
     const next = () => entries.find(isQueued)
     let halted = false
+    let filing = false
     async function go(lane) {
       for (let row = next(); row && !halted && !stopped && lane < lanes; row = next()) { // More may be added meanwhile.
-        if (await send(row, lane)) continue
-        if (!halted) stopFor(row)
-        halted = true
+        if (!(await send(row, lane))) {
+          if (!halted) stopFor(row)
+          halted = true
+        } else if (!filing && entries.filter(row => row.phase === 'received' && row.album && !row.filed && !row.albumProblem).length >= ALBUM_PART) {
+          filing = true // The other one goes on sending meanwhile.
+          await fileInAlbums()
+          filing = false
+        }
       }
     }
     lanes = MOST_LANES
@@ -1033,7 +1105,8 @@ export function uploadPanel({
 
   // Photos that are chosen again after the page was gone: the ones that are in stay as they are, and the others take the
   // place of the lines that lost their file. What can't be recognised for certain is sent, and the server can tell.
-  async function withoutThoseThatAreIn(files) {
+  async function withoutThoseThatAreIn(files, marks) {
+    const sizes = new Set(entries.filter(row => row.mark).map(row => row.size))
     const arrived = new Map() // By size, so hardly any other photo has to be read.
     for (const row of entries) {
       if (row.phase !== 'received' || !row.mark) continue
@@ -1042,10 +1115,12 @@ export function uploadPanel({
     }
     const matches = new Map()
     for (const file of files) {
-      const rows = arrived.get(file.size)
-      if (!rows?.length) continue
+      if (!sizes.has(file.size)) continue
       const mark = await fingerprint(file)
       if (stopped) return []
+      if (mark) marks.set(file, mark)
+      const rows = arrived.get(file.size)
+      if (!mark || !rows?.length) continue
       const at = rows.findIndex(row => row.mark === mark)
       if (at === -1) continue
       const [row] = rows.splice(at, 1)
@@ -1059,7 +1134,11 @@ export function uploadPanel({
         const [file, row] = next
         try {
           const receipt = await api('/api/photos/receipt/' + row.id)
-          if (receipt.received !== false && receipt.photo?.state !== 'deleted') continue
+          row.unasked = false
+          if (receipt.received !== false && receipt.photo?.state !== 'deleted') {
+            row.receipt = receipt
+            continue
+          }
           row.restored = true
           matches.delete(file)
           row.phase = 'missing' // The file that was just chosen takes its place.
@@ -1070,16 +1149,21 @@ export function uploadPanel({
     return files.filter(file => !matches.has(file))
   }
 
-  function place(files, into) {
-    const open = entries.filter(row => isGone(row) || (row.restored && !row.file && ['received', 'failed'].includes(row.phase)))
-    const added = files.map(file => ({ id: crypto.randomUUID().replaceAll('-', ''), file, name: file.name, called: nameMark(file.name), size: file.size, phase: 'queued', ...(into && { album: into }) }))
-    for (const exactly of [true, false]) {
-      const byName = new Map()
-      for (const row of open) if (entries.includes(row)) byName.set(row.called, [...(byName.get(row.called) ?? []), row])
+  // The others take the place of the lines that lost their file: by what's in it, or else its name and size, or its size,
+  // for a phone may give it another name. Its name alone says little, so that comes last. What's in is never replaced.
+  function place(files, into, marks) {
+    const open = entries.filter(row => isGone(row) || (row.restored && !row.file && row.phase === 'failed'))
+    const added = files.map(file => ({ id: crypto.randomUUID().replaceAll('-', ''), file, name: file.name, called: nameMark(file.name), size: file.size, mark: marks.get(file), phase: 'queued', ...(into && { album: into }) }))
+    const differ = (a, b) => a.mark && b.mark && a.mark !== b.mark
+    for (const isSame of [
+      (a, b) => a.mark && a.mark === b.mark, (a, b) => a.called === b.called && a.size === b.size && !differ(a, b),
+      (a, b) => a.size === b.size && !differ(a, b), (a, b) => a.called === b.called
+    ]) {
       for (const row of added) {
         if (row.placed) continue
-        const same = byName.get(row.called)?.find(other => entries.includes(other) && (!exactly || other.size === row.size))
-        if (!same) continue
+        const at = open.findIndex(other => isSame(row, other))
+        if (at === -1) continue
+        const [same] = open.splice(at, 1)
         row.placed = true
         if (!row.album && same.album) row.album = same.album
         entries[entries.indexOf(same)] = row
@@ -1092,22 +1176,27 @@ export function uploadPanel({
     try {
       if (recovering) await activeWork
       if (stopped) return
-      if (!busy && entries.every(row => row.phase === 'received' && !row.albumProblem)) {
+      if (!busy && entries.every(row => row.phase === 'received' && !row.albumProblem && !row.unasked)) {
         entries = [] // The last ones went well.
         pictures.clear()
       }
       if (!busy) before = known()
-      const rest = await withoutThoseThatAreIn(files)
+      const marks = new Map()
+      const rest = await withoutThoseThatAreIn(files, marks)
       if (stopped) return
-      place(rest, into)
+      place(rest, into, marks)
       if (!rest.length) announced.textContent = progress().count + '.'
     } finally { looking -= files.length }
     paused = lost = false
     clearTimeout(goOnTimer)
+    hold({ sends: true })
     persist()
     if (busy) render()
     else if (entries.some(isQueued)) void run(sendQueued)
-    else render()
+    else {
+      render()
+      goOnLater()
+    }
   }
 
   // As many as somebody likes, also while others are being sent. The page holds on to the files and reads one at a time.
@@ -1142,26 +1231,39 @@ export function uploadPanel({
     void retry(row)
   })
 
-  function keep() {
-    keeps = true
-    if (!entries.length && !busy && !looking) {
-      const rows = readRows(readKept())
-      // With all of them in, whoever closed the page is done with them.
-      if (rows.some(row => row.phase !== 'received')) entries = rows
+  // This tab's list is the one to keep: when it sends, or else when no other tab has that.
+  function hold({ sends = false } = {}) {
+    if (keeps) return
+    if (!globalThis.navigator?.locks) {
+      keeps = true
+      return
     }
+    navigator.locks.request('hafa-' + key, sends ? { steal: true } : { ifAvailable: true }, lock => {
+      if (!lock || stopped || keeps) return
+      keeps = true
+      persist()
+      return new Promise(resolve => { letGo = resolve }).finally(() => { keeps = false })
+    }).catch(() => { if (sends) keeps = false }) // Another tab sends now.
+  }
+
+  // What a closed tab left. With all of it in, whoever closed the page is done with it.
+  async function adopt() {
+    if (navigator.locks && (await navigator.locks.query()).held.some(({ name }) => name === 'hafa-' + key)) return // Another tab is at it.
+    if (stopped || entries.length || busy || looking) return
+    const rows = readRows(readKept())
+    if (!rows.some(row => row.phase !== 'received')) return
+    entries = rows
+    hold()
     persist()
     render()
-    if (!busy) void recover(unsettled())
-  }
-  render()
-  if (globalThis.navigator?.locks) {
     void recover(unsettled())
-    navigator.locks.request('hafa-' + key, () => {
-      if (stopped) return
-      keep()
-      return new Promise(resolve => { letGo = resolve })
-    }).catch(() => {})
-  } else keep()
+  }
+
+  render()
+  if (entries.length) {
+    hold()
+    void recover(unsettled())
+  } else void adopt().catch(() => {})
   return {
     wrapper, resume, render, sendingSlow,
     // A newer list is here. Only what reads differently now is made again.
@@ -1175,8 +1277,14 @@ export function uploadPanel({
       album = into
       picker.click()
     },
+    // The sheet closed.
+    close() {
+      wrapper.remove()
+      render()
+    },
     stop() {
       stopped = true
+      pictures.clear()
       clearSendingState()
       persist()
       clearTimeout(goOnTimer)
