@@ -8,7 +8,7 @@ import { startTable } from '../../table.mjs'
 import bot, { openEyes, person, steer } from './bot.test.mjs'
 import { LAGOON, SPEED, bodyOf, rimAt, swim } from './lagoon.mjs'
 import {
-  BACK_STEPS, BITES, END_STEPS, EVENTS, GLOW_STEPS, LEAST_SIZE, RUSH_STEPS, START_SIZE, STATES, STEPS, WAIT_STEPS,
+  BACK_STEPS, BITES, END_STEPS, EVENTS, GLOW_STEPS, LEAST_SIZE, POINT, RUSH_STEPS, START_SIZE, STATES, STEPS, WAIT_STEPS,
   frame, longOf, over, scene, step, world,
 } from './rules.mjs'
 
@@ -189,10 +189,10 @@ test('eating makes it longer and thicker, by one for every few bites', () => {
   const round = open(1)
   const [a] = round.eels
   place(a, 200, 246, 0)
-  for (let i = 0; i < BITES * 2; i++) lay(round, 240 + i * 20, 246)
+  for (let i = 0; i < POINT; i++) lay(round, 240 + i * 20, 246, 2)
   round.run(100)
-  assert.equal(a.size, START_SIZE + BITES * 2)
-  assert.equal(over({ ...round.world, left: 0, endedAt: 0, step: 999 }).eels[0].points, 12)
+  assert.equal(a.size, START_SIZE + POINT * 2)
+  assert.equal(over({ ...round.world, left: 0, endedAt: 0, step: 999 }).eels[0].points, 8)
   assert.ok(a.long > longOf(START_SIZE) + 8 && bodyOf(a.size) > bodyOf(START_SIZE))
   assert.ok(longOf(200 * BITES, 8) < 620, 'and the longest still fits')
 })
@@ -268,14 +268,13 @@ test('a dash is faster, leaves food behind that adds up, and stops at the least 
 })
 
 test('what came from others counts half again, what came from yourself doesn\'t', () => {
-  for (const [owner, points] of [[1, 15], [0, 14], [-1, 14]]) {
+  for (const [owner, points] of [[1, 12], [0, 10], [-1, 10]]) {
     const round = open(2)
     place(round.eels[1], 480, 420, 0)
     place(round.eels[0], 200, 200, 0)
-    lay(round, 240, 200, BITES * 4, owner)
-    if (owner === 1) lay(round, 260, 200, 0, owner)
+    lay(round, 240, 200, POINT * 4, owner)
     round.run(20, () => go(0))
-    assert.equal(frame(round.world, 0)[1][5], owner === 1 ? 16 : points)
+    assert.equal(frame(round.world, 0)[1][5], points)
   }
 })
 
@@ -309,7 +308,7 @@ test('in the last 20 seconds there is much more food, and it falls in', () => {
 
 test('the round ends on time, with the longest each has been', () => {
   const round = open(1, { seconds: 60 })
-  place(round.eels[0], 480, 246, 0, 40 * BITES)
+  place(round.eels[0], 480, 246, 0, 40 * POINT)
   round.run(round.world.left)
   assert.equal(over(round.world), null)
   round.run(END_STEPS)
@@ -507,7 +506,7 @@ test('whole games for every number of people: they end, everybody gets points an
       const { steer: thumb, onStep } = family(table_, seed * 10 + players)
       playLiveGame(table_, thumb, { seed, onStep })
       const scores = Object.values(table_.scores())
-      assert.ok(scores.every(points => points >= 10 && points < 700), `${scores}`)
+      assert.ok(scores.every(points => points >= 6 && points < 400), `${scores}`)
       long = Math.max(long, ...scores)
     }
   }

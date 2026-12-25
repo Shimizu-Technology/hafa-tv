@@ -168,8 +168,10 @@ export const END_STEPS = 70 // Time to see who was longest.
 const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one second.
 export const RUSH_STEPS = 20 * STEPS // The last part, with much more food.
 
-// An eel grows by one for every BITES of plankton. In here `size` counts the bites, so growing goes smoothly.
+// `size` counts bites of plankton. The drawn body grows a little for every BITES of them, and everybody sees one
+// more for every POINT of them, which keeps a good round of two minutes near a hundred.
 export const BITES = 6
+export const POINT = 10
 export const START_SIZE = 10 * BITES
 export const LEAST_SIZE = 8 * BITES // No dash makes an eel shorter than this.
 const DASH_BITES = 2 // So much of its length stays behind as food
@@ -416,7 +418,7 @@ function eat(world) {
 
 // The longest it has been, and half of what it ate that came from others: that has made it longer already.
 function pointsOf({ longest, ate }) {
-  return { longest: Math.floor(longest / BITES), points: Math.floor(longest / BITES) + Math.floor(ate / BITES / 2) }
+  return { longest: Math.floor(longest / POINT), points: Math.floor(longest / POINT) + Math.floor(ate / POINT / 2) }
 }
 
 const heads = (a, b, more = 0) => Math.hypot(a.x - b.x, a.y - b.y) < (a.head + b.head) * SOFT_HEADS + more
