@@ -11,17 +11,23 @@ const LOOK = `(() => {
     label: document.getElementById('focused').textContent, status: document.getElementById('status').textContent,
     card: document.getElementById('card').innerText, title: document.querySelector('#card .title')?.textContent, more: document.querySelector('#card .more')?.textContent,
     cardBox: box('#card'), caption: box('.caption'), games: box('#games'), rest: box('#rest'), how: box('.rest-how'), taken: box('#taken > .on'), message: box('#message'),
-    captionSize: size('.caption'), howSize: size('.rest-how'), photo: !!document.querySelector('#backdrop > .on'), nav: seen('nav'),
+    captionSize: size('.caption'),
+    restSizes: ['.rest-how', '#rest-clock', '#rest-date', '#taken > div > div:first-child', '#taken > div > div:last-child'].map(size),
+    front: document.querySelector('#backdrop > .on')?.src,  photo: !!document.querySelector('#backdrop > .on'), nav: seen('nav'),
     all: document.body.innerText, moving: document.getAnimations().filter(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity).length }
 })()`
 const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 
-test('the photo screen by keys', { timeout: 600000 }, async t => {
+test('the photo screen by keys', { timeout: 150000 }, async t => {
   const tvRemote = await remote()
   if (!tvRemote) return t.skip('no browser')
-  t.after(() => tvRemote.close())
-  const screen = await homeScreen()
-  t.after(() => screen.close())
+  // The server first: left open it would keep this file from ever ending.
+  let screen
+  t.after(() => {
+    screen?.close()
+    return tvRemote.close()
+  })
+  screen = await homeScreen()
   const { tv, url } = screen
   const look = () => tvRemote.run(LOOK)
   const HOME = 'To come back to the photos, press Home on the remote.'
@@ -57,6 +63,29 @@ test('the photo screen by keys', { timeout: 600000 }, async t => {
     assert.match(now.more, /We can’t tell/)
     assert.equal(now.photo, true)
     tv.theme = 'none'
+  })
+
+  await t.test('while the answer takes its time, the photo stays and no other one loads', async () => {
+    tv.seconds = 5
+    await tvRemote.open(url)
+    await tvRemote.until("[...document.images].filter(i => /photos/.test(i.src) && i.complete).length === 2") // The next one is ready.
+    let answer
+    tv.answer = new Promise(resolve => { answer = resolve })
+    try {
+      await tvRemote.press('ArrowRight', 'Enter')
+      const before = await look(), loaded = tv.photos
+      assert.ok(before.front)
+      await new Promise(resolve => setTimeout(resolve, 6000))
+      assert.deepEqual([(await look()).front, tv.photos, (await look()).title], [before.front, loaded, 'Opening YouTube…'])
+      answer()
+      await tvRemote.until("!document.getElementById('backdrop').querySelector('img:not(.on)')")
+      await new Promise(resolve => setTimeout(resolve, 300))
+      assert.deepEqual([(await look()).front, tv.photos, (await look()).title], [before.front, loaded, 'Opening YouTube…'])
+    } finally {
+      answer()
+      tv.answer = null
+      tv.seconds = 60
+    }
   })
 
   await t.test('each answer in words, and never in those of a machine', async () => {
@@ -97,10 +126,13 @@ test('the photo screen by keys', { timeout: 600000 }, async t => {
       await tvRemote.press('Enter')
       const open = await look()
       assert.equal(open.title, 'Music plays from your phone')
+      assert.equal(await tvRemote.run("document.querySelector('[role=status]').textContent"),
+        'Music plays from your phone. 1. Open Spotify on your phone. 2. Tap the speaker sign. 3. Choose this TV. Press Back to close this.')
       assert.ok(open.cardBox.left > 0 && open.cardBox.right < 1920 && open.cardBox.top > 0 && open.cardBox.bottom < 1080)
       await tvRemote.press(key)
       const shut = await look()
       assert.deepEqual([shut.card, shut.nav, shut.focus], ['', true, focus], key)
+      assert.equal(shut.status, focus === 'Spotify' ? 'OK to see how' : 'OK to open')
       await new Promise(resolve => setTimeout(resolve, 200))
       assert.equal((await look()).focus, focus, 'the remote goes on from there')
     }
@@ -196,7 +228,8 @@ test('the photo screen by keys', { timeout: 600000 }, async t => {
     await tvRemote.open(url)
     await tvRemote.until("document.querySelector('main').className === 'resting' && getComputedStyle(document.querySelector('#rest')).opacity === '1'")
     const now = await look()
-    assert.ok(now.howSize >= 36)
+    assert.ok(now.restSizes.every(size => size >= 36), String(now.restSizes))
+    assert.ok(now.rest.top >= 950 && now.taken.top >= 950 && now.rest.right < now.taken.left)
     for (const other of [now.taken, now.message]) assert.equal(meets(now.rest, other), false)
     const before = tv.events.length
     await tvRemote.press('Enter')

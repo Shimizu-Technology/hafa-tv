@@ -60,10 +60,10 @@ text-align:center;font-size:2.1vw;line-height:1.35;word-wrap:break-word;overflow
 /* Nobody has used the remote for a while: only the photo, a message and a small clock. No transition on the way back. */
 .resting:before,.resting header,.resting .clock,.resting nav,.resting .caption{opacity:0;transition:opacity 1.5s ease}
 /* The tight shadow is drawn once and carries the text on a bright photo. The shade stays faint and below the faces. */
-#rest{display:flex;align-items:center;position:absolute;left:0;bottom:0;height:12vh;padding:0 6vw 2.4vh 3vw;opacity:0;font-size:1.55vw;white-space:nowrap;line-height:1.3;
+#rest{display:flex;align-items:center;position:absolute;left:0;bottom:0;height:12vh;padding:0 4vw 3vh 3vw;opacity:0;font-size:1.9vw;white-space:nowrap;line-height:1.2;
 text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
 background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
-#rest-clock{font-size:2.1vw;line-height:1.1}
+#rest-clock{font-size:2.4vw;line-height:1.1}
 /* The last ten seconds of the year and the minute after it stand where the clock is, and grow upwards from there. */
 #rest .counts{font-size:5vw;line-height:1;margin-top:-4.6vh}
 #rest .greets{font-size:3.2vw;margin-top:-1.4vh}
@@ -72,7 +72,7 @@ background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,
 .resting #rest,.resting #taken{opacity:1;transition:opacity 1.5s ease}
 /* When the photo is from. Each of the two belongs to one photo and fades with it. */
 #taken{position:absolute;right:0;bottom:0;opacity:0}
-#taken>div{position:absolute;right:0;bottom:0;height:12vh;padding:2vh 3vw 0 6vw;opacity:0;transition:opacity 0s ease;text-align:right;white-space:nowrap;font-size:1.55vw;line-height:1.3;
+#taken>div{position:absolute;right:0;bottom:0;height:12vh;padding:2vh 3vw 0 6vw;opacity:0;transition:opacity 0s ease;text-align:right;white-space:nowrap;font-size:1.9vw;line-height:1.2;
 text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
 background:radial-gradient(farthest-side at 100% 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
 #taken>.on{opacity:1}
@@ -146,8 +146,8 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
   nav{bottom:10vh}button{width:8.6vw;height:8.6vw;border-radius:1.9vw}button+button{margin-left:1.55vw}
   button:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
   .art{font-size:4.1vw}.disney .art:before,.hulu .art:before{font-size:2.8vw}.netflix .art:before{font-size:4.3vw}.paramount .art:before{font-size:3.4vw}.starz .art:before{font-size:1.95vw}
-  #rest{font-size:1.7vw}.rest-how{font-size:2vw}#rest-clock{font-size:2.9vw}
-  #taken>div{padding-top:1.4vh;font-size:1.7vw}#taken div div:first-child{font-size:2.1vw}
+  #rest{font-size:2vw}.rest-how{font-size:2vw}#rest-clock{font-size:2.9vw}
+  #taken>div{padding-top:1.4vh;font-size:2vw}#taken div div:first-child{font-size:2.1vw}
   .caption{top:92vh;font-size:3vw}.caption.aside{top:91vh;max-width:90vw}
   #focused:not(:empty){margin-right:2vw}
 }

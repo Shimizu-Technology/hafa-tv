@@ -134,6 +134,8 @@
     }
     card.appendChild(list)
     line('more', 'Press Back to close this.')
+    // The line under the tiles is hidden now, and tells a screen reader what is on the card.
+    say('', words.title + '. ' + words.steps.map(function (step, n) { return n + 1 + '. ' + step + '. ' }).join('') + 'Press Back to close this.')
     cardOpen = true
     bodyClass('showing', true)
     holdTiles(true)
@@ -146,7 +148,11 @@
     clearTimeout(cardTimer)
     card.textContent = ''
     bodyClass('showing', false)
-    if (!ended && !selected && !gamesOpening) holdTiles(false)
+    if (ended || selected || gamesOpening) return
+    holdTiles(false)
+    if (gamesBtn && document.activeElement === gamesBtn) return describeGames()
+    var index = Array.prototype.indexOf.call(buttons, document.activeElement)
+    if (index >= 0) describe(index)
   }
   // Only what is plain text of a sensible length, by the same rule as a message. Anything else, and that tile stays as it is without one.
   function readCards(given) {
@@ -633,7 +639,10 @@
     holdTiles(true)
     if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)
-    if (unattended) tell('Opening ' + selected + '…', HOME_WAY)
+    if (unattended) {
+      tell('Opening ' + selected + '…', HOME_WAY)
+      if (backdrop && typeof backdrop.freeze === 'function') backdrop.freeze()
+    }
     else say('', 'Checking ' + selected + '…')
     // A pending heartbeat owns the current challenge. Its reply sends the frozen choice.
     send(selected)
