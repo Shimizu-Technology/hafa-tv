@@ -11,6 +11,8 @@ const leaf = fits => (value => (value === null || fits(value) ? value : NOT_THIS
 export const number = leaf(value => typeof value === 'number' && Number.isFinite(value))
 export const flag = leaf(value => typeof value === 'boolean')
 export const text = leaf(value => typeof value === 'string')
+// Text somebody could have written, so never a long one.
+export const words = most => leaf(value => typeof value === 'string' && [...value].length <= most)
 export const player = leaf(value => typeof value === 'string' && /^p\d{1,9}$/.test(value))
 export const oneOf = (...words) => leaf(value => words.includes(value))
 export const playerOr = word => leaf(value => value === word || player(value) !== NOT_THIS)

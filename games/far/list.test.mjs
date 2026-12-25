@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ADDRESS, FAR_NAMES, HOME_NAMES, MODULES, PHOTOS, openHouse } from '../test-far.mjs'
 import { createGames } from '../registry.mjs'
+import { stepRoom } from '../room.mjs'
 import { AT_HOME, GAMES, STAYS, entryOf } from './list.mjs'
 import { drawingFrom, nameFor, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
 
@@ -95,6 +96,70 @@ for (const game of fromAfar) {
     assert.deepEqual([...forgotten].filter(path => !stays.has(path)), [], 'Put these into games/far/list.mjs: what may leave, or under `stays`')
   })
 }
+
+// Every answer to every field: all the words, all the numbers, and for text some players and something made up.
+function everyField(fields, players) {
+  let all = [{}]
+  for (const [name, { min, max, words, letters }] of Object.entries(fields)) {
+    const values = letters ? ['everyone', 'made up', ...players.map(({ id }) => id)].filter(text => text.length <= letters)
+      : words ?? Array.from({ length: max - min + 1 }, (_, n) => min + n)
+    all = all.flatMap(one => values.map(value => ({ ...one, [name]: value })))
+  }
+  return all
+}
+
+// The two older games have no `actions`. A guest says these.
+const OLDER = {
+  answer: () => [0, 1, 2, 3].map(choice => ({ type: 'answer', choice })),
+  'draw-batch': (state, id, view) => [{ type: 'draw-batch', seq: view.canvas?.expectedSeq ?? 1, ops: [{ op: 'start', color: 0, points: [[1, 1]] }] }],
+  'draw-clear': () => [{ type: 'draw-clear' }],
+}
+
+for (const game of fromAfar) {
+  test(`${game.id}: a guest gets every answer a phone at home would get, whatever they do`, async () => {
+    const module = MODULES.find(({ manifest }) => manifest.id === game.id)
+    const actions = module?.rules.actions ?? {}
+    const ways = module
+      ? Object.fromEntries(Object.entries(actions).map(([action, { fields }]) =>
+        [action, ({ players }) => everyField(fields, players).map(given => ({ type: 'act', action, fields: given }))]))
+      : Object.fromEntries(Object.entries(OLDER).filter(([type]) => type === 'answer' || game.id === 'draw'))
+    const worked = new Set()
+    const forgotten = new Set()
+    for (const seed of [1, 2]) {
+      const house = await openHouse({ ...enough(game), seed, howToMs: 0 })
+      const { state, now } = house
+      // Little ones have actions of their own.
+      if (seed === 2) assert.ok(house.phones[0].say({ type: 'set-little', targetPlayerId: house.guests[0].id, little: true }).ok)
+      let seen = null
+      await house.play(game.id, {
+        onStep() {
+          if (state() === seen || state().status !== 'playing') return
+          seen = state()
+          // Only to look at the answer: the room itself goes on from where it was.
+          for (const { id, tokenHash } of seen.players.filter(({ far }) => far)) {
+            const view = house.hub.getRoom().view({ role: 'player', playerId: id }, now())
+            for (const [name, commandsOf] of Object.entries(ways)) {
+              for (const command of commandsOf(seen, id, view)) {
+                const result = stepRoom(seen, { ...command, tokenHash, stage: seen.stageNumber }, now(), () => 0.5)
+                if (!result.ok) continue
+                worked.add(name)
+                const said = command.type === 'act' ? result.reply?.reply : result.reply
+                missing(asSent(said ?? {}), replyFrom(game, command.type, result).reply ?? {}, 'replies', forgotten)
+              }
+            }
+          }
+        },
+      })
+    }
+    assert.deepEqual([...forgotten].filter(path => !GAMES[game.id].stays.includes(path)), [], 'Put these into `replies` in games/far/list.mjs, as what they are')
+    // An action nobody got to would hide what it answers.
+    assert.deepEqual([...worked].sort(), Object.keys(ways).filter(name => actions[name]?.from !== 'crown').sort())
+  })
+}
+
+test('a live game that tells one phone alone something has that on the list, or stays at home', () => {
+  for (const { id, live } of fromAfar) assert.equal(GAMES[id].note === true, Boolean(live?.note), id)
+})
 
 // Words that stand for everything at home that has no business far away.
 const secretsOf = ({ state, phones }) => [

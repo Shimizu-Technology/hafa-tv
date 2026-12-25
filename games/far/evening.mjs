@@ -27,7 +27,7 @@ import { randomBytes } from 'node:crypto'
 import { COMMAND_PER_SEC_LIMIT } from '../http.mjs'
 import { MAX_SEATS } from '../room.mjs'
 import { cleanText, validateName } from '../packs.mjs'
-import { clearFrom, drawingFrom, isShown, lineFrom, nameFor, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
+import { clearFrom, drawingFrom, isShown, lineFrom, nameFor, noteFrom, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
 import { canSitDown } from './seat.mjs'
 
 export const EVENING_MS = 3 * 60 * 60_000
@@ -38,6 +38,9 @@ export const MAX_PLACE_LETTERS = 20
 export const MAX_SAID_BYTES = 1024
 export const MAX_DRAWN_BYTES = 4 * 1024
 export const MAX_SAID_A_SECOND = 25
+// From everybody together who isn't in: knocks, and whatever else. More than that isn't looked at and gets no answer.
+export const MAX_OUTSIDE_A_SECOND = 2
+export const MAX_OUTSIDE_AT_ONCE = 20
 export const WAVES = Object.freeze(['wave', 'heart', 'laugh', 'star'])
 export const WAVE_GAP_MS = 1_000
 export const WAVE_ON_TV_MS = 3_000
@@ -113,7 +116,10 @@ export function createEvening({
   let lastScreen = null
   let waves = [] // When the newest ones went up on the TV.
   const guests = new Map() // KEY -> guest
-  const done = new Set() // The keys nobody wants to hear from again this evening.
+  // The keys nobody wants to hear from again this evening. Only the owner's own yes or no brings one in here, so nobody
+  // else can make it longer.
+  const done = new Set()
+  const outside = { said: 0, at: 0 }
 
   const say = line => send(JSON.stringify(line))
   const tell = (guest, m) => say({ to: guest.key, m })
@@ -130,8 +136,9 @@ export function createEvening({
     }),
     note: (id, json) => safely(() => {
       const guest = listIn().find(({ playerId }) => playerId === id)
-      if (phase !== 'open' || !guest || !isWatching(guest) || !isShown(room().getState())) return false
-      send(`{"to":"${guest.key}","m":{"note":${json}}}`)
+      const note = phase === 'open' && guest && isWatching(guest) ? noteFrom(room().getState(), json) : null
+      if (note === null) return false
+      send(`{"to":"${guest.key}","m":{"note":${note}}}`)
       return true
     }) ?? false,
     published: (events, time) => safely(() => published(events, time)),
@@ -233,7 +240,8 @@ export function createEvening({
       const free = state.avatars.filter(id => !state.players.some(({ avatar }) => avatar === id))
       if (state.players.length >= MAX_SEATS) return keepWaiting(guest)
       const avatar = free.includes(guest.avatar) ? guest.avatar : free[Math.floor(random() * free.length)]
-      const { ok, reply } = hub.dispatch({ type: 'join', code: state.code, tokenHash: tokenOf(guest), avatar, connectionId, far: true })
+      const { ok, code, reply } = hub.dispatch({ type: 'join', code: state.code, tokenHash: tokenOf(guest), avatar, connectionId, far: true })
+      if (code === 'player-removed') return showOut(guest) // In this room's earlier evening. It never takes them back.
       if (!ok) return keepWaiting(guest)
       hub.dispatch({ type: 'set-name', tokenHash: tokenOf(guest), name: guest.name })
       guest.playerId = reply.playerId
@@ -255,7 +263,7 @@ export function createEvening({
   }
 
   // They're out, and don't hear why.
-  function showOut(guest, { forGood = true } = {}) {
+  function showOut(guest, { forGood = guest.isIn } = {}) {
     guests.delete(guest.key)
     if (forGood) done.add(guest.key)
     tell(guest, { out: true })
@@ -274,6 +282,15 @@ export function createEvening({
     guest.said += 1
     const most = m?.do?.type === 'draw-batch' ? MAX_DRAWN_BYTES : MAX_SAID_BYTES
     return guest.said > MAX_SAID_A_SECOND || bytes(m) > most
+  }
+
+  function tooMuchOutside() {
+    const time = now()
+    outside.said = Math.max(0, outside.said - (time - outside.at) * MAX_OUTSIDE_A_SECOND / 1_000)
+    outside.at = time
+    if (outside.said + 1 > MAX_OUTSIDE_AT_ONCE) return true
+    outside.said += 1
+    return false
   }
 
   function knock(key, said) {
@@ -320,7 +337,7 @@ export function createEvening({
     }
     const { game, games } = room().getState()
     const result = hub.dispatch({ ...command, tokenHash: tokenOf(guest) })
-    if (command.type === 'set-name' && result.ok && result.reply.name !== null) guest.name = result.reply.name
+    if (command.type === 'set-name' && result.ok) guest.name = result.reply.name
     tell(guest, { did: { n, ...replyFrom(games.get(game?.kind), command.type, result) } })
     return true
   }
@@ -333,6 +350,7 @@ export function createEvening({
     if (!isLine && !hasExactly(line, ['from', 'm'])) return false
     safely(() => {
       const guest = guests.get(key)
+      if (!isLine && !guest?.isIn && tooMuchOutside()) return
       if (phase !== 'open' || done.has(key)) {
         if (!isLine) say({ to: key, m: { out: true } })
       } else if (isLine) {
@@ -430,7 +448,7 @@ export function createEvening({
       const { playerId } = guest
       showOut(guest)
       hub.dispatch({ type: 'operator-remove', targetPlayerId: playerId })
-    } else showOut(guest)
+    } else showOut(guest, { forGood: true })
     return OK
   }
 

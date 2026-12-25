@@ -130,7 +130,7 @@ export async function openHouse({
       picture: () => guest,
     }
     guests.push(guest)
-    guest.tell({ knock: { name: FAR_NAMES[n], place: 'Seattle', zone: 'America/Los_Angeles', avatar: null } })
+    guest.tell({ knock: { name: FAR_NAMES[n], place: 'Mangotown', zone: 'Europe/Lisbon', avatar: null } })
     if (letIn) evening.letIn(evening.state().knocks.at(-1).id)
     return guest
   }

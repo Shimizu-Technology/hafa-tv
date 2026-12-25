@@ -12,7 +12,7 @@ import { openHouse } from '../test-far.mjs'
 import { FAR_SOCKET_NAME, MAX_LINE_BYTES, startFarLink } from './link.mjs'
 
 const KEY = 'c'.repeat(32)
-const knock = { from: KEY, m: { knock: { name: 'Isaura', place: 'Seattle', zone: null, avatar: null } } }
+const knock = { from: KEY, m: { knock: { name: 'Isaura', place: 'Mangotown', zone: null, avatar: null } } }
 
 function folder(t, mode = 0o750) {
   const top = mkdtempSync(join(tmpdir(), 'hafa-far-'))

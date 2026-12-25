@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createGames } from '../registry.mjs'
 import { FAR_NAMES, MODULES, openHouse } from '../test-far.mjs'
 import {
-  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_KNOCKS, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening,
+  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening,
 } from './evening.mjs'
+import { GAMES } from './list.mjs'
+import { noteFrom } from './pictures.mjs'
 
-const profile = { name: 'Isaura', place: 'Seattle', zone: 'America/Los_Angeles', avatar: null }
+const profile = { name: 'Isaura', place: 'Mangotown', zone: 'Europe/Lisbon', avatar: null }
 const key = n => String(n).padStart(32, 'b')
 const wavesOf = guest => guest.got.filter(({ wave }) => wave).length
 
@@ -24,7 +27,7 @@ test('a knock waits for the owner, who sees the name, the place and the time zon
   const { evening, addGuest, state } = await openHouse({ far: 0 })
   const guest = addGuest({ letIn: false })
   assert.deepEqual(evening.state().knocks.map(({ name, place, zone }) => ({ name, place, zone })), [
-    { name: FAR_NAMES[0], place: 'Seattle', zone: 'America/Los_Angeles' },
+    { name: FAR_NAMES[0], place: 'Mangotown', zone: 'Europe/Lisbon' },
   ])
   assert.deepEqual(guest.got, [])
   assert.equal(state().players.length, 3)
@@ -97,6 +100,100 @@ test('too many messages in a second: only that guest is out', async () => {
   for (let n = 0; n <= MAX_SAID_A_SECOND; n++) one.steer(thumb)
   assert.ok(one.isOut)
   assert.ok(!two.isOut)
+})
+
+test('a flood of new keys that knock and break off again: nothing stays, most of it is not looked at, and who is in plays on', async () => {
+  const { evening, lines, guests: [guest], phones, wait } = await openHouse()
+  const real = Intl.DateTimeFormat
+  let zones = 0
+  Intl.DateTimeFormat = function (...args) { zones += 1; return new real(...args) }
+  const before = lines.length
+  const keys = Array.from({ length: 5_000 }, (_, n) => key(n))
+  try {
+    for (const from of keys) {
+      evening.receive({ from, m: { knock: profile } })
+      evening.receive({ from, m: { nonsense: 1 } })
+    }
+  } finally {
+    Intl.DateTimeFormat = real
+  }
+  assert.ok(zones <= MAX_OUTSIDE_AT_ONCE, `${zones} time zones looked up`)
+  assert.ok(lines.length - before <= MAX_OUTSIDE_AT_ONCE, 'and as many answers')
+  assert.ok(guest.say({ type: 'set-name', name: 'Aurelia' }).ok)
+  assert.ok(phones[0].say({ type: 'set-name', name: 'At home' }).ok)
+  assert.equal(evening.state().phase, 'open')
+  for (const from of keys) evening.receive({ from, line: false }) // The last one may still wait.
+  assert.deepEqual(evening.state().knocks, [])
+
+  // Not even the ones that were looked at are kept: each can knock like anybody.
+  for (const from of keys.slice(0, MAX_OUTSIDE_AT_ONCE)) {
+    wait(1_000 / MAX_OUTSIDE_A_SECOND)
+    evening.receive({ from, m: { knock: profile } })
+    assert.equal(evening.state().knocks.length, 1, from)
+    evening.receive({ from, line: false })
+  }
+})
+
+test('nobody can knock a guest who was put out back in, however many others come', async () => {
+  const { evening, guests: [guest], addGuest, wait } = await openHouse()
+  const notLetIn = addGuest({ letIn: false })
+  evening.remove(evening.state().guests[0].id)
+  evening.remove(evening.state().knocks[0].id)
+  for (let n = 0; n < 200; n++) {
+    wait(1_000)
+    evening.receive({ from: key(n), m: { knock: profile } })
+    evening.receive({ from: key(n), m: 7 })
+  }
+  for (const one of [guest, notLetIn]) {
+    wait(1_000)
+    one.tell({ knock: profile })
+    assert.deepEqual(evening.state().knocks, [])
+    assert.deepEqual(one.got.at(-1), { out: true })
+  }
+})
+
+test('somebody removed in this room is out in its next evening too, and does not hang at the door', async () => {
+  const { evening, guests: [guest], wait } = await openHouse()
+  evening.remove(evening.state().guests[0].id)
+  evening.close()
+  evening.open()
+  guest.got.length = 0
+  guest.tell({ knock: profile })
+  evening.letIn(evening.state().knocks[0].id)
+  assert.deepEqual(guest.got, [{ in: true }, { out: true }])
+  assert.deepEqual(evening.state().guests, [])
+  wait(3_000)
+  assert.equal(guest.got.length, 2)
+})
+
+test('a name taken away stays away, also in the next room', async () => {
+  const { guests: [guest], hub, begin, state } = await openHouse()
+  assert.ok(guest.say({ type: 'set-name', name: null }).ok)
+  hub.closeRoom('tv-end-game')
+  begin()
+  assert.equal(state().players.find(({ far }) => far).name, null)
+})
+
+test('what a live round tells one phone alone leaves only when the list says so, and only as whole numbers', async () => {
+  const splash = MODULES.find(({ manifest }) => manifest.id === 'splash')
+  const modules = MODULES.map(module => (module === splash ? { ...splash, rules: { ...splash.rules, note: () => [7, 8] } } : module))
+  const notes = async () => {
+    const house = await openHouse({ modules, howToMs: 0 })
+    await house.play('splash')
+    assert.ok(house.phones[0].bytes.includes('"n":[7,8]}'), 'a phone at home has it')
+    return house.guests[0].got.filter(m => Object.hasOwn(m, 'note'))
+  }
+  assert.deepEqual(await notes(), [])
+  GAMES.splash.note = true
+  try {
+    assert.deepEqual((await notes())[0].note.n, [7, 8])
+    const state = { status: 'playing', game: { kind: 'splash', stage: 'playing' }, games: createGames({ modules }) }
+    const said = numbers => `{"r":3,"n":${numbers}}`
+    for (const numbers of ['null', '[1]', '[-1,20]']) assert.equal(noteFrom(state, said(numbers)), said(numbers))
+    for (const numbers of ['"Zuzanka"', '["x"]', '{"a":1}', '[1,"x"]', '[1.5]', '[]', '', '[1],"more":[1]']) assert.equal(noteFrom(state, said(numbers)), null, numbers)
+  } finally {
+    delete GAMES.splash.note
+  }
 })
 
 test('commands: as many a second as a phone at home, and more are only refused', async () => {

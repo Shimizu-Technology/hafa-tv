@@ -10,6 +10,7 @@
 //     phone     the panel on the guest's own phone, for nobody else
 //     replies   what only the one who tapped gets to hear
 //     scene     only for a live game: the whole picture. Its frames are nothing but numbers
+//     note      true: the numbers a live game tells one phone alone may go to theirs
 //     stays     names the game has that stay at home on purpose, as `tv.x`, `phone.x` or `replies.x`. Only the test
 //               reads them, so that a new name can't be forgotten
 //
@@ -19,7 +20,7 @@
 // `drawer`, all of them through person() in shapes.mjs.
 
 import { RIVAL_NAMES } from '../rivals.mjs'
-import { byPlayer, flag, list, number, numbers, oneOf, person, player, playerOr, text } from './shapes.mjs'
+import { byPlayer, flag, list, number, numbers, oneOf, person, player, playerOr, text, words } from './shapes.mjs'
 
 export const AT_HOME = null
 
@@ -146,7 +147,7 @@ export const GAMES = Object.freeze({
       phase: text, pill: text, double: flag, question: text, durationMs: number, waiting: list(player), mine: text, ready: list(text),
       cards: list({ text, hidden: flag }), own: number, choice: number, step: { ...STEP, mine: flag, gain: number }, gain: number, nextDouble: flag,
     },
-    replies: { idea: number, close: flag },
+    replies: { idea: words(30), close: flag },
     stays: ['phone.canHide'], // Only the one with the crown takes a card away.
   },
 

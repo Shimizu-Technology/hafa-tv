@@ -58,6 +58,10 @@ export function pictureFrom(state, event, json) {
   return FRAME.test(picture) ? `${picture.slice(0, -1)},"s":${JSON.stringify(copy(shape, s))}}` : null
 }
 
+// What a live round tells one phone alone, as JSON: the round, and whole numbers in a list or null. Only of a game whose entry says so.
+const NOTE = /^\{"r":\d+,"n":(null|\[-?\d+(,-?\d+)*\])\}$/
+export const noteFrom = (state, json) => (isShown(state) && entryOf(gameOf(state)).note === true && NOTE.test(json) ? json : null)
+
 // What only the one who tapped gets to hear. Of a refusal nothing but its short code.
 export function replyFrom(game, type, result) {
   if (!result.ok) return { ok: false, code: result.code }
