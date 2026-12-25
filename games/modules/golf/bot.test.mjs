@@ -13,7 +13,7 @@ const HANDS = {
 }
 
 export default {
-  length: [75, 330],
+  length: [60, 330],
 
   // `step` is only there in real pages, where a thumb is moved in points and lifted, which is the putt.
   steer({ frame, state, id, me, step }) {

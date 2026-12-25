@@ -9,7 +9,7 @@ import { think, thumbOf } from './golfer.mjs'
 import { NOTHING, STEPS, groundOf, newBall, putt, stepBall } from './ground.mjs'
 import { HOLES } from './holes.mjs'
 
-const READY_MS = 6_000
+const READY_MS = 5_000
 const COUNT_MS = 6_000
 const BEST_MS = 2_600 // and as long as the ball rolled
 const LEVELS = { three: [1, 2, 3], five: [1, 1, 2, 2, 3], nine: [1, 1, 1, 2, 2, 2, 2, 3, 3] }
