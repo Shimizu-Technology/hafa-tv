@@ -15,7 +15,7 @@ const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const isAt = what => `document.getElementById('far').dataset.is === '${what}'`
 const tap = text => `(() => { const node = [...document.querySelectorAll('button')].find(node => node.offsetParent && node.textContent.startsWith(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
 
-async function open(t, { width = 390, height = 844, mobile = true, text = null, url, ...rest } = {}) {
+async function open(t, { width, height, mobile, url, ...rest } = {}) {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const practice = await startPractice({ games: ['match'], home: 2, delay: 40, jitter: 20, knock: 0.2, pauseMs: 600, howToMs: 2_500, ...rest })
@@ -25,19 +25,22 @@ async function open(t, { width = 390, height = 844, mobile = true, text = null, 
     if (method === 'Runtime.exceptionThrown') wrong.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text)
     if (method === 'Log.entryAdded' && !/vibrate/.test(params.entry.text)) wrong.push(`${params.entry.text} ${params.entry.url ?? ''}`) // Also what the page's own rules refuse.
   })
-  const page = await browser.page({ width, height, mobile, url: 'about:blank' })
-  if (mobile) await page.send('Emulation.setTouchEmulationEnabled', { enabled: true })
-  await page.send('Runtime.enable')
-  await page.send('Log.enable')
-  if (text) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '${text}' })` })
-  await page.send('Page.navigate', { url: url ?? practice.url })
-  return {
-    practice, page, wrong,
-    async knock(name = 'Isa') {
-      await page.until(`document.querySelector('.far-knock')`)
-      await page.run(`document.getElementById('far-name').value = ${JSON.stringify(name)}; document.querySelector('.far-door').requestSubmit()`)
-    },
+  async function come({ width = 390, height = 844, mobile = true, text = null, url = practice.url } = {}) {
+    const page = await browser.page({ width, height, mobile, url: 'about:blank' })
+    if (mobile) await page.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await page.send('Runtime.enable')
+    await page.send('Log.enable')
+    if (text) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '${text}' })` })
+    await page.send('Page.navigate', { url })
+    return {
+      page,
+      async knock(name = 'Isa') {
+        await page.until(`document.querySelector('.far-knock')`)
+        await page.run(`document.getElementById('far-name').value = ${JSON.stringify(name)}; document.querySelector('.far-door').requestSubmit()`)
+      },
+    }
   }
+  return { practice, wrong, come, ...await come({ width, height, mobile, url }) }
 }
 
 // Whatever can be tapped is at least 44 points each way, nothing is wider than the screen, and no word is about a TV.
@@ -74,57 +77,65 @@ test('where a panel tells people at home to look at the TV, a guest reads someth
   }
 })
 
-for (const [width, height, text] of [[390, 844, null], [320, 568, '200%'], [844, 390, null]]) {
-  test(`the whole way at ${width} x ${height}${text ? `, text at ${text}` : ''}: the door, waiting, in, a game, the results, goodbye, and back`, { timeout: 240_000 }, async t => {
-    const guest = await open(t, { width, height, text })
-    if (!guest) return
-    const { page, practice, knock, wrong } = guest
-    const seen = []
-    const look = async where => { seen.push(where); assert.deepEqual(await page.run(LOOK), [], where) }
+test('the whole way, on a phone, a small one with its text at 200%, and one on its side', { timeout: 240_000 }, async t => {
+  const table = await open(t, { pauseMs: 8_000 })
+  if (!table) return
+  const { practice, wrong, come } = table
+  const state = () => practice.house.evening.state()
+  const guests = [
+    { name: 'Isa', ...table },
+    { name: 'Noa', ...await come({ width: 320, height: 568, text: '200%' }) },
+    { name: 'Lea', ...await come({ width: 844, height: 390 }) },
+  ]
+  const all = run => Promise.all(guests.map(run))
+  const look = (page, where) => page.run(LOOK).then(found => assert.deepEqual(found, [], where))
 
-    // Nothing is sent without a name, and it says why, there.
+  // Nothing is sent without a name, and it says why, there.
+  await all(async ({ page, knock }) => {
     await knock('')
     assert.equal(await page.run(`document.getElementById('far-name-say').textContent`), 'Write your name first')
     assert.equal(await page.run(`document.activeElement.id`), 'far-name')
     await knock('Bartholomew-James')
     assert.match(await page.run(`document.getElementById('far-name-say').textContent`), /12 letters/)
-    await look('the door')
-    assert.equal(practice.house.evening.state().knocks.length, 0)
-    await knock()
+    await look(page, 'the door')
+  })
+  assert.equal(state().knocks.length, 0)
+
+  await all(async ({ page, knock, name }) => {
+    await knock(name)
     await page.until(says('You knocked!'))
-    await look('waiting')
+    await look(page, 'waiting')
     await page.until(isAt('lobby'))
-    await look('the lobby')
+    await look(page, 'the lobby')
     const small = await page.run(`(() => { const node = document.createElement('button'); node.style.padding = '0'; document.getElementById('far-root').append(node); const { width, height } = node.getBoundingClientRect(); node.remove(); return [width, height] })()`)
     assert.ok(small.every(size => size >= 44), `a small button of a game grows: ${small}`)
     await page.until(says('How to play'))
-    await look('how to play')
+    await look(page, 'how to play')
     await page.until(`document.querySelector('.choice-card')`)
-    await look('a question')
+    await look(page, 'a question')
     // The answer is the picture that was asked.
-    await page.run(`setInterval(() => { const asked = document.querySelector('.far-prompt img'); if (asked) [...document.querySelectorAll('.choice-card')].find(card => !card.disabled && card.querySelector('img')?.src === asked.src)?.click() }, 200)`)
+    await page.run(`void setInterval(() => { const asked = document.querySelector('.far-prompt img'); if (asked) [...document.querySelectorAll('.choice-card')].find(card => !card.disabled && card.querySelector('img')?.src === asked.src)?.click() }, 200)`)
     await page.until(says('for you!'), 'points')
-    await look('points')
+    await look(page, 'points')
     await page.until(isAt('results'), 'the results', 150_000)
-    await look('the results')
+    await look(page, 'the results')
     assert.ok(await page.run(says('The family picks the next game.')))
-    assert.ok(practice.house.evening.state().guests[0].playerId)
 
     await page.run(`document.querySelector('.far-leave').click()`)
     await page.until(says('Stop playing?'))
-    await look('stop?')
+    await look(page, 'stop?')
     await page.run(tap('Stay'))
     await page.until(`!document.querySelector('.far-ask')`)
     await page.run(`document.querySelector('.far-leave').click()`)
     await page.run(tap('Yes, stop'))
     await page.until(says('See you soon!'))
-    await look('goodbye')
+    await look(page, 'goodbye')
     await page.run(tap('Knock again'))
     await page.until(`${isAt('lobby')} || ${isAt('play')}`, 'in again')
-    assert.deepEqual(wrong, [])
-    assert.equal(seen.length, 9)
   })
-}
+  assert.equal(state().guests.length, 3)
+  assert.deepEqual(wrong, [])
+})
 
 test('the family ends the evening, or takes somebody out: kind words, and no door that would not open', { timeout: 120_000 }, async t => {
   for (const [why, words] of [['over', 'That was it for now'], ['removed', 'Time for a break']]) {
