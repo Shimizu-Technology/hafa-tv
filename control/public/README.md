@@ -18,7 +18,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
-| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet |
+| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet. No tap is swallowed: a button that was only off for a moment counts at once, one that has to wait looks pale (always in a sheet and when it has just come up, with `showWaits` also when it changed on the page), one that came up through somebody's own tap on a tab is ready (`ownScreen`; the frame shows screens through `screenByTap`, so there `resetAll` does the same), and `onEarly` answers a tap that came just after the photo under it changed. The frame's guard against double taps (`control.js`) flashes a button whose tap it doesn't take |
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
 | `games-page.js` | Games. How far a player's thumb goes isn't here: everybody sets it on the phone they play with (`games/README.md`) |
 | `people-page.js`, `people.js` | People and invites, one person's switches, the words for rights |
@@ -80,12 +80,18 @@ What's in the context, besides the parts:
 `liveCard()` draws it, on Home and in the side column. `liveNews` at the top says which address it comes from and how to
 read the answer. To take it from somewhere else, change only that.
 
-`/api/now` is small, so it can be asked every 2.5 seconds: which photos the TV said it shows and how long ago, what plays,
-and the seconds per photo. Album names are in it only for people who may change photos. `liveState()` turns that, and what
+`/api/now` is small, so it can be asked every 2 seconds: which photos the TV said it shows and how long ago, whether
+the TV itself says the photos are on (`showing`: `null` while nobody can tell), what plays, and the seconds per photo. Album names are in it only for people who may change photos. `liveState()` turns that, and what
 Home and Remote hear from the TV service (`tell({ tv })`), into what the page may say. The rules:
 
 - A report older than 15 seconds is never "on now". It's "seen", with how long ago.
-- When the TV service is sure that something else is on, that wins over the last photo.
+- "On the TV now" takes both: a new report, and a TV that says the photos are on. A TV that was just turned off leaves a
+  new report behind.
+- What the TV itself says wins over the last photo. When it's off, can't be reached or its controls don't answer, Home,
+  Remote and the side column say the same. Home and Remote ask the TV themselves. For the other screens it comes along in
+  `/api/now` (`tv`, only for people who may use the TV), so the side column takes no request of its own.
+- After 8 seconds without a look, such as while a laptop slept, nothing is "on now" until the next answer.
+- Without a connection every screen says so at once, in the strip, and nothing is "on now". The next answer ends it.
 - While nothing is known, the picture says nothing. Its room is there already.
 - The old photo stays until the new one has loaded, and the buttons under it are about the photo that's there to see.
 
@@ -199,6 +205,7 @@ Of the answers about the family only `/api/photos` is packed, because it's large
 has a mark (`ETag`) for this person with these rights. `api('/api/photos')` sends the mark along, and an unchanged list
 costs a few hundred bytes. A screen notices nothing: it gets a list of its own each time, to change as it likes. What's
 on the TV isn't in the mark. It comes with every answer (`Hafa-On-TV`), and `api` puts it in the list as `onTV`.
+No photo has it while the TV itself doesn't say the photos are on, and a screen takes it off when nobody answers.
 
 ## Tests
 

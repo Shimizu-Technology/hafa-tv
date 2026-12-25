@@ -959,6 +959,8 @@ export function albumsScreen({
       viewing.onHashChange()
       render()
     },
+    // Nobody answers. It says so at once, before the next list fails.
+    onNews({ failed }) { if (failed?.reason && list.data && !offline) onFailed(failed) },
     onVisibilityChange() {
       if (!awake()) {
         list.growOld()
