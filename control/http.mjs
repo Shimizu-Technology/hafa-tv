@@ -197,6 +197,7 @@ export const controlRoutes = new Map(Object.entries({
   '/photo-icons.js': readCode('photo-icons.js', 'text/javascript; charset=utf-8'),
   '/photo-list.js': readCode('photo-list.js', 'text/javascript; charset=utf-8'),
   '/photo-viewer.js': readCode('photo-viewer.js', 'text/javascript; charset=utf-8'),
+  '/show-now.js': readCode('show-now.js', 'text/javascript; charset=utf-8'),
   '/check-page.js': readCode('check-page.js', 'text/javascript; charset=utf-8'),
   '/people.js': readCode('people.js', 'text/javascript; charset=utf-8'),
   '/rights.js': readCode('rights.js', 'text/javascript; charset=utf-8'),
