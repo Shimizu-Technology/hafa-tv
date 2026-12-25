@@ -22,6 +22,7 @@
   const OLDER_GAMES = ['match', 'draw'] // Drawn by this file. Every other game brings its own panel.
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
   const SAFE_ICON_RE = /^\/games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.svg$/
+  const SAFE_ART_RE = /^\/art\/[a-z0-9-]+\.svg$/
   const SVG_NS = 'http://www.w3.org/2000/svg'
 
   const GAME_GROUPS = Object.freeze([
@@ -29,27 +30,6 @@
     Object.freeze({ id: 'everyone', label: 'Everyone' }),
     Object.freeze({ id: 'grown', label: 'Teens and adults' }),
   ])
-
-  const CANONICAL_GROUP_ORDER = Object.freeze({
-    little: Object.freeze(['coconut', 'match', 'splash']),
-    everyone: Object.freeze(['canoe', 'sumo', 'draw', 'charades', 'photo']),
-    grown: Object.freeze(['fake', 'imposter', 'likely', 'year']),
-  })
-
-  const GAME_GOALS = Object.freeze({
-    match: 'Match the picture on the TV!',
-    draw: 'Draw it fast. Guess what it is!',
-    splash: 'Paint the most floor!',
-    coconut: 'Catch coconuts. Fill the canoe!',
-    canoe: 'Steer round the reef. Ride the waves!',
-    sumo: 'Bump them off the island!',
-    photo: 'Who is it? Tap when you know!',
-    year: 'What year was this? Closest wins!',
-    fake: 'Make up an answer. Fool everyone!',
-    imposter: "One of you doesn't know the word.",
-    charades: 'Act it out. No talking!',
-    likely: "Who's most likely to\u2026 Tap a name!",
-  })
 
   const PLAYER_COLORS = Object.freeze([
     Object.freeze({ slot: 0, id: 'coral', hex: '#C72646', light: '#FF8096' }),
@@ -127,9 +107,8 @@
     return src
   }
 
-  function gameGoalLine(gameId) {
-    return Object.prototype.hasOwnProperty.call(GAME_GOALS, gameId) ? GAME_GOALS[gameId] : 'Play together on the TV!'
-  }
+  // One of a game's own pictures, or one that all games share.
+  const safePictureSrc = src => safeIconSrc(src) || (typeof src === 'string' && SAFE_ART_RE.test(src) ? src : '')
 
   function whyNotText(game) {
     if (!game || game.ok) return ''
@@ -145,31 +124,12 @@
     return { chosen: { id: game, title, icon, ok, why, short, min: needed }, crown, games, options, little }
   }
 
+  // The server sends the games in the order of the shelf.
   function groupGames(games) {
-    const result = []
-    if (!Array.isArray(games) || games.length === 0) return result
-    for (const grp of GAME_GROUPS) {
-      const order = CANONICAL_GROUP_ORDER[grp.id] || []
-      const inGroup = games.filter(g => {
-        const gGroup = g.group === 'little' || g.group === 'everyone' || g.group === 'grown' ? g.group : 'everyone'
-        return gGroup === grp.id
-      })
-      if (inGroup.length === 0) continue
-      const ordered = []
-      const used = new Set()
-      for (const id of order) {
-        const match = inGroup.find(g => g.id === id && !used.has(g.id))
-        if (match) {
-          ordered.push(match)
-          used.add(match.id)
-        }
-      }
-      for (const g of inGroup) {
-        if (!used.has(g.id)) ordered.push(g)
-      }
-      result.push({ id: grp.id, label: grp.label, games: ordered })
-    }
-    return result
+    if (!Array.isArray(games)) return []
+    return GAME_GROUPS
+      .map(({ id, label }) => ({ id, label, games: games.filter(game => game.group === id) }))
+      .filter(group => group.games.length > 0)
   }
 
   function resultsWinnerLine(view) {
@@ -718,8 +678,6 @@
     REQUEST_TIMEOUT_MS,
     RECONNECT_DELAYS,
     GAME_GROUPS,
-    CANONICAL_GROUP_ORDER,
-    GAME_GOALS,
     PLAYER_COLORS,
     RESULTS_GUARD_MS,
     playerColorOf,
@@ -728,7 +686,6 @@
     artLabel,
     safeArtSrc,
     safeIconSrc,
-    gameGoalLine,
     whyNotText,
     readSetup,
     groupGames,
@@ -1915,11 +1872,11 @@
     return wrap
   }
 
-  function makeHowToDrawing(gameId, iconUrl) {
+  // The moving drawing: the pictures the server names, or for the two older games one drawn here.
+  function makeHowToDrawing(gameId, pictures) {
     const stage = el('div', 'howto-stage howto-svg')
     stage.setAttribute('aria-hidden', 'true')
     stage.setAttribute('data-howto-game', gameId || '')
-
     const spriteImg = (src, cls) => {
       const img = document.createElement('img')
       img.className = cls
@@ -1929,74 +1886,37 @@
       return img
     }
 
-    const mainIconNode = cls => {
-      let src = typeof iconUrl === 'string' && iconUrl ? safeIconSrc(iconUrl) : ''
-      if (!src && gameId && gameId !== 'match' && gameId !== 'draw' && SAFE_KEY_RE.test(gameId)) {
-        src = '/games/' + gameId + '/icon.svg'
-      }
-      if (!src) return makeFallbackGameSvg(gameId, cls)
-      const wrap = el('div', 'howto-main-icon-host')
-      const img = spriteImg(src, cls)
-      img.onerror = () => {
-        if (img.parentNode === wrap) wrap.replaceChild(makeFallbackGameSvg(gameId, cls), img)
-      }
-      wrap.appendChild(img)
-      return wrap
-    }
-
     if (gameId === 'match') {
-      const pair = el('div', 'howto-scene howto-scene-match')
-      const c1 = el('div', 'howto-match-card howto-anim-bob')
+      const pair = el('div', 'howto-scene')
+      const c1 = el('div', 'howto-match-card howto-move-bob')
       c1.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
-      const c2 = el('div', 'howto-match-card is-accent howto-anim-bob-delay')
+      const c2 = el('div', 'howto-match-card is-accent howto-move-bob is-later')
       c2.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
       c2.appendChild(el('span', 'howto-badge-check', '\u2713'))
       pair.append(c1, c2)
       stage.appendChild(pair)
     } else if (gameId === 'draw') {
-      const dScene = el('div', 'howto-scene howto-scene-draw')
+      const dScene = el('div', 'howto-scene')
       const pad = el('div', 'howto-draw-pad')
-      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-anim-bob'))
-      const chip = el('div', 'howto-prompt-chip howto-anim-bob-delay')
+      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-move-bob'))
+      const chip = el('div', 'howto-prompt-chip howto-move-bob is-later')
       chip.appendChild(spriteImg('/art/crab.svg', 'howto-sprite-sm'))
       dScene.append(pad, chip)
       stage.appendChild(dScene)
-    } else if (gameId === 'coconut') {
-      const coScene = el('div', 'howto-scene howto-scene-coconut')
-      const dropRow = el('div', 'howto-drop-row howto-anim-drop')
-      dropRow.append(spriteImg('/art/coconut.svg', 'howto-sprite-md'), spriteImg('/art/coconut.svg', 'howto-sprite-sm'))
-      const catchWrap = el('div', 'howto-anim-slide')
-      catchWrap.appendChild(mainIconNode('howto-hero-icon'))
-      coScene.append(dropRow, catchWrap)
-      stage.appendChild(coScene)
-    } else if (gameId === 'splash') {
-      const spScene = el('div', 'howto-scene howto-scene-splash')
-      spScene.append(
-        el('span', 'howto-splash-dot is-a howto-anim-pop'),
-        el('span', 'howto-splash-dot is-b howto-anim-pop-delay'),
-        el('span', 'howto-splash-dot is-c howto-anim-pop'),
-      )
-      const spIcon = el('div', 'howto-anim-glide')
-      spIcon.appendChild(mainIconNode('howto-hero-icon'))
-      spScene.appendChild(spIcon)
-      stage.appendChild(spScene)
-    } else if (gameId === 'imposter' || gameId === 'likely') {
-      const grScene = el('div', 'howto-scene howto-scene-group')
-      grScene.appendChild(mainIconNode('howto-hero-icon-sm howto-anim-bob'))
-      const row = el('div', 'howto-avatar-trio')
-      row.append(
-        spriteImg('/art/avatar-01.svg', 'howto-sprite-md'),
-        spriteImg('/art/avatar-05.svg', 'howto-sprite-md howto-anim-bob-delay'),
-        spriteImg('/art/avatar-08.svg', 'howto-sprite-md'),
-      )
-      grScene.appendChild(row)
-      stage.appendChild(grScene)
     } else {
-      const defScene = el('div', 'howto-scene')
-      const defIcon = el('div', 'howto-anim-bob')
-      defIcon.appendChild(mainIconNode('howto-hero-icon'))
-      defScene.appendChild(defIcon)
-      stage.appendChild(defScene)
+      const scene = el('div', 'howto-pictures')
+      for (const { src, size, x, y, move, later } of pictures || []) {
+        if (!safePictureSrc(src)) continue
+        const place = el('div', 'howto-picture')
+        place.style.width = place.style.height = size + '%'
+        place.style.left = (x - size / 2) + '%'
+        place.style.top = (y - size / 2) + '%'
+        const img = spriteImg(src, 'howto-move-' + move + (later ? ' is-later' : ''))
+        img.addEventListener('error', () => place.remove())
+        place.appendChild(img)
+        scene.appendChild(place)
+      }
+      stage.appendChild(scene)
     }
     return stage
   }
@@ -2262,6 +2182,7 @@
     if (wall.lastGamesSig !== gamesSig) {
       wall.lastGamesSig = gamesSig
       clearNode(wall.wallGroups)
+      wall.wallGroups.className = 'phone-wall-groups' + (setup.games.length > 12 ? ' is-many' : '')
       wall.tileNodes = {}
       for (const grp of groups) {
         const sec = el('section', 'phone-wall-group')
@@ -2712,9 +2633,7 @@
       shell.appendChild(buildTimerBar())
       const card = el('section', 'center-card howto-phone-card')
       const artWrap = el('div', 'howto-phone-art')
-      const iconUrl = view.icon || (view.setup && view.setup.icon) ||
-        (view.setup && Array.isArray(view.setup.games) && (view.setup.games.find(g => g.id === view.game) || {}).icon) || ''
-      artWrap.appendChild(makeHowToDrawing(view.game, iconUrl))
+      artWrap.appendChild(makeHowToDrawing(view.game, view.pictures))
       const okBtn = el('button', 'btn btn-primary howto-ok-btn')
       okBtn.type = 'button'
       okBtn.addEventListener('click', () => requestHowToContinue(mountedHowTo.stage))
@@ -2723,7 +2642,7 @@
         el('span', 'howto-phone-eyebrow', 'How to play'),
         artWrap,
         el('h1', 'screen-title', view.title),
-        el('p', 'howto-phone-goal', gameGoalLine(view.game)),
+        el('p', 'howto-phone-goal', view.goal),
         okBtn,
         statusEl,
       )

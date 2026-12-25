@@ -89,8 +89,9 @@
 //     and the chosen game's `options` in the lobby and the results.
 //   - Every player has a `colorSlot`, 0 to 7, in `players`, `you` and `standings`: theirs until they leave.
 //   - `icon` is the address of a game's picture, or null for the two older games, whose picture the pages draw.
-//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `timeLeftMs`, `durationMs`
-//     and `waiting`: its time is over, but a phone that only locked isn't back yet.
+//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `goal`, `timeLeftMs`, `durationMs`
+//     and `waiting`: its time is over, but a phone that only locked isn't back yet. `pictures` is the moving
+//     drawing, [{ src, size, x, y, move, later? }] in percent, and is missing for the two older games.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
@@ -115,6 +116,7 @@ import { goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
 import { changeSettings, readSettings, shownOptions } from './settings.mjs'
+import { byPlace } from './shelf.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 
 export const MAX_SEATS = 8
@@ -262,9 +264,9 @@ function missingFor(game, { packs, players, photos }) {
   return { why: players.filter(p => p.connected).length < min ? 'players' : null }
 }
 
-// Every game with whether it can start now, and if not, what is missing.
+// Every game with whether it can start now, and if not, what is missing. In the order every screen shows them.
 export function gameList({ games, packs, players, photos = [] }) {
-  return [...games.values()].map(game => {
+  return [...games.values()].sort(byPlace).map(game => {
     const { id, title, group, min } = game
     const missing = missingFor(game, { packs, players, photos })
     return { id, title, group, min, max: MAX_SEATS, ok: missing.why === null, ...missing }

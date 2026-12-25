@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
 import { hash, token } from './devices.mjs'
-import { readGameIcons } from './game-icons.mjs'
+import { GAMES_DIR, isPlainDrawing, readGameIcons } from './game-icons.mjs'
 import { createFakeGameServer, fakeGames, largestState, player, sendJson } from './games.fixture.mjs'
 import {
   createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES,
@@ -957,7 +957,7 @@ test("the games' pictures are served as they are in the repo, and only plain dra
   t.after(() => control.close())
   const f = client(control)
   const icons = readGameIcons()
-  assert.deepEqual([...icons.keys()], fakeGames().list.map(game => game.id).sort())
+  for (const { id } of fakeGames().list) assert.ok(icons.has(id), id)
   for (const [id, bytes] of icons) {
     const reply = await f.http(`/game-icons/${id}.svg`)
     assert.deepEqual([reply.status, reply.headers['content-type'], reply.text],
@@ -989,6 +989,22 @@ test("the games' pictures are served as they are in the repo, and only plain dra
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
   symlinkSync(join(dir, 'good.svg'), join(dir, 'linked.svg'))
   mkdirSync(join(dir, 'folder.svg'))
-  assert.deepEqual([...readGameIcons(dir).keys()], ['good'])
-  assert.equal(readGameIcons(join(dir, 'missing')).size, 0)
+  const none = join(dir, 'missing')
+  assert.deepEqual([...readGameIcons(dir, none).keys()], ['good'])
+  assert.equal(readGameIcons(none, none).size, 0)
+
+  // Every game in the repo has one that can be shown.
+  for (const id of readdirSync(GAMES_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)) {
+    assert.ok(isPlainDrawing(readFileSync(join(GAMES_DIR, id, 'icon.svg'))), id)
+  }
+
+  // A new game's picture is in its own folder. One drawn for the shelf goes before it.
+  const games = join(dir, 'games')
+  for (const [id, text] of [['reef', drawing], ['good', drawing.replace('#fff', '#000')], ['odd', files['script.svg']], ['Shout', drawing]]) {
+    mkdirSync(join(games, id), { recursive: true })
+    writeFileSync(join(games, id, 'icon.svg'), text)
+  }
+  const both = readGameIcons(dir, games)
+  assert.deepEqual([...both.keys()], ['good', 'reef'])
+  assert.equal(both.get('good').toString(), drawing)
 })

@@ -1948,12 +1948,72 @@ body {
   flex-direction: column;
 }
 
+.tv-wall-window {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .tv-wall-groups {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+}
+
+/* More than three lines of games: the wall moves under the remote, or a mouse wheel. The room around the
+ * tiles is for the ring of the chosen one, which would be cut off at the edge. */
+.tv-wall-groups.is-many {
+  position: relative;
+  display: block;
+  margin: -6px -6px 0;
+  padding: 6px 6px 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.tv-wall-groups.is-many::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-wall-groups.is-many .tv-wall-group {
+  margin-bottom: 10px;
+}
+
+
+.tv-wall-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-right: 4px;
+}
+
+.tv-wall-spacer:last-child {
+  margin-right: 0;
+}
+
+.tv-wall-more {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 62px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: linear-gradient(rgba(8, 19, 28, 0), rgba(8, 19, 28, 0.94) 72%);
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.tv-wall-more[hidden] {
+  display: none;
 }
 
 .tv-wall-groups.is-few {
@@ -1986,6 +2046,10 @@ body {
   display: flex;
   flex-wrap: nowrap;
   align-items: stretch;
+}
+
+.tv-wall-row + .tv-wall-row {
+  margin-top: 6px;
 }
 
 .tv-wall-tile {
@@ -2178,6 +2242,16 @@ body {
 .tv-wall-row.count-5 .tv-wall-tile {
   margin-right: 4px;
   padding: 3px 2px 5px 2px;
+}
+
+/* The wall moves, so a line may be as tall as its longest title needs. */
+.tv-wall-groups.is-many .tv-wall-tile {
+  height: auto;
+  min-height: 140px;
+}
+
+.tv-wall-groups.is-many .tv-wall-title {
+  -webkit-line-clamp: 3;
 }
 
 .tv-wall-row.count-5 .tv-wall-tile:last-child {
@@ -2506,15 +2580,22 @@ body {
   justify-content: center;
 }
 
-.howto-scene-coconut,
-.howto-scene-group {
-  flex-direction: column;
+/* A square that a game fills with pictures (howTo in its game.json). */
+.howto-pictures {
+  position: relative;
+  width: 430px;
+  height: 430px;
 }
 
-.howto-main-icon-host {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.howto-picture {
+  position: absolute;
+}
+
+.howto-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .howto-hero-icon {
@@ -2524,23 +2605,9 @@ body {
   display: block;
 }
 
-.howto-hero-icon-sm {
-  width: 176px;
-  height: 176px;
-  object-fit: contain;
-  display: block;
-}
-
 .howto-sprite-lg {
   width: 138px;
   height: 138px;
-  object-fit: contain;
-  display: block;
-}
-
-.howto-sprite-md {
-  width: 96px;
-  height: 96px;
   object-fit: contain;
   display: block;
 }
@@ -2591,7 +2658,13 @@ body {
   justify-content: center;
 }
 
+.howto-draw-pad .howto-hero-icon {
+  width: 300px;
+  height: 300px;
+}
+
 .howto-prompt-chip {
+  flex-shrink: 0;
   margin-left: 14px;
   width: 96px;
   height: 96px;
@@ -2601,59 +2674,6 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.howto-drop-row {
-  display: flex;
-  align-items: center;
-  margin-bottom: 8px;
-}
-
-.howto-drop-row img {
-  margin: 0 16px;
-}
-
-.howto-scene-splash {
-  background: #122c40;
-}
-
-.howto-splash-dot {
-  position: absolute;
-  border-radius: 50%;
-}
-
-.howto-splash-dot.is-a {
-  width: 148px;
-  height: 148px;
-  left: 8%;
-  top: 10%;
-  background: rgba(18, 148, 240, 0.72);
-}
-
-.howto-splash-dot.is-b {
-  width: 168px;
-  height: 168px;
-  right: 8%;
-  bottom: 8%;
-  background: rgba(199, 38, 70, 0.72);
-}
-
-.howto-splash-dot.is-c {
-  width: 118px;
-  height: 118px;
-  left: 20%;
-  bottom: 10%;
-  background: rgba(255, 209, 59, 0.65);
-}
-
-.howto-avatar-trio {
-  display: flex;
-  align-items: center;
-  margin-top: 16px;
-}
-
-.howto-avatar-trio img {
-  margin: 0 12px;
 }
 
 .howto-missing {
@@ -2709,67 +2729,69 @@ body {
   color: #c6d7e3;
 }
 
-/* Pure transform/opacity How-to drawing animations */
-.howto-anim-glide { animation: howto-glide 2.2s ease-in-out infinite; }
-.howto-anim-slide { animation: howto-slide 2s ease-in-out infinite; }
-.howto-anim-drop { animation: howto-drop 1.8s ease-in-out infinite; }
-.howto-anim-steer { animation: howto-steer 2.4s ease-in-out infinite; }
-.howto-anim-wave { animation: howto-wave 2.2s ease-in-out infinite; }
-.howto-anim-bump-l { animation: howto-bump-l 1.6s ease-in-out infinite; }
-.howto-anim-bump-r { animation: howto-bump-r 1.6s ease-in-out infinite; }
-.howto-anim-clear { animation: howto-clear 2.8s ease-in-out infinite; }
-.howto-anim-bob { animation: howto-bob 1.8s ease-in-out infinite; }
-.howto-anim-bob-delay { animation: howto-bob 1.8s ease-in-out 0.45s infinite; }
-.howto-anim-pop { animation: howto-pop 2.2s ease-in-out infinite; }
-.howto-anim-pop-delay { animation: howto-pop 2.2s ease-in-out 0.6s infinite; }
-.howto-anim-pulse { animation: howto-pulse 2.2s ease-in-out infinite; }
+/* How the pictures move: the names are HOW_TO_MOVES in games/shelf.mjs. In percent of the picture. */
+.howto-move-bob { animation: howto-bob 1.8s ease-in-out infinite; }
+.howto-move-sway { animation: howto-sway 2s ease-in-out infinite; }
+.howto-move-glide { animation: howto-glide 2.4s ease-in-out infinite; }
+.howto-move-cross { animation: howto-cross 4s ease-in-out infinite; }
+.howto-move-drop { animation: howto-drop 1.8s ease-in-out infinite; }
+.howto-move-hop { animation: howto-hop 1.3s ease-in-out infinite; }
+.howto-move-turn { animation: howto-turn 3s linear infinite; }
+.howto-move-grow { animation: howto-grow 2.2s ease-in-out infinite; }
+.howto-move-blink { animation: howto-blink 1.6s ease-in-out infinite; }
+.howto-move-bump-left { animation: howto-bump-left 1.6s ease-in-out infinite; }
+.howto-move-bump-right { animation: howto-bump-right 1.6s ease-in-out infinite; }
+.howto-move-bob.is-later { animation-delay: 0.45s; }
+.howto-pictures .is-later { animation-delay: 0.65s; }
 
-@keyframes howto-glide {
-  0%, 100% { transform: translate(-24px, -6px); }
-  50% { transform: translate(26px, 8px); }
-}
-@keyframes howto-slide {
-  0%, 100% { transform: translateX(-34px); }
-  50% { transform: translateX(34px); }
-}
-@keyframes howto-drop {
-  0% { transform: translateY(-10px); opacity: 0.4; }
-  70% { transform: translateY(58px); opacity: 1; }
-  100% { transform: translateY(64px); opacity: 0.15; }
-}
-@keyframes howto-steer {
-  0%, 100% { transform: translate(0, -14px); }
-  50% { transform: translate(26px, 14px); }
-}
-@keyframes howto-wave {
-  0%, 100% { transform: translateX(-8px); }
-  50% { transform: translateX(8px); }
-}
-@keyframes howto-bump-l {
-  0%, 100% { transform: translateX(0); }
-  45% { transform: translateX(14px); }
-  75% { transform: translateX(-10px); }
-}
-@keyframes howto-bump-r {
-  0%, 100% { transform: translateX(0); }
-  45% { transform: translateX(-14px); }
-  75% { transform: translateX(18px); }
-}
-@keyframes howto-clear {
-  0%, 20% { opacity: 0.85; }
-  75%, 100% { opacity: 0; }
-}
 @keyframes howto-bob {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-10px); }
+  50% { transform: translateY(-5%); }
 }
-@keyframes howto-pop {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 0.95; }
+@keyframes howto-sway {
+  0%, 100% { transform: translateX(-14%); }
+  50% { transform: translateX(14%); }
 }
-@keyframes howto-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.72; }
+@keyframes howto-glide {
+  0%, 100% { transform: translate(-14%, -5%) rotate(-3deg); }
+  50% { transform: translate(14%, 5%) rotate(3deg); }
+}
+@keyframes howto-cross {
+  0% { transform: translateX(-160%); opacity: 0; }
+  12%, 88% { opacity: 1; }
+  100% { transform: translateX(160%); opacity: 0; }
+}
+@keyframes howto-drop {
+  0% { transform: translateY(-20%); opacity: 0; }
+  20% { opacity: 1; }
+  75% { transform: translateY(95%); opacity: 1; }
+  100% { transform: translateY(110%); opacity: 0; }
+}
+@keyframes howto-hop {
+  0%, 60%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-26%); }
+}
+@keyframes howto-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes howto-grow {
+  0%, 100% { transform: scale(0.72); }
+  50% { transform: scale(1); }
+}
+@keyframes howto-blink {
+  0%, 55%, 100% { opacity: 1; }
+  75% { opacity: 0.25; }
+}
+@keyframes howto-bump-left {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(16%); }
+  70% { transform: translateX(-12%); }
+}
+@keyframes howto-bump-right {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(-16%); }
+  70% { transform: translateX(12%); }
 }
 
 /* ---------------------------------------------------------------------------
@@ -2949,19 +2971,7 @@ body {
   .draw-answer-box,
   .standing-row,
   .reconnect-dot,
-  .howto-anim-glide,
-  .howto-anim-slide,
-  .howto-anim-drop,
-  .howto-anim-steer,
-  .howto-anim-wave,
-  .howto-anim-bump-l,
-  .howto-anim-bump-r,
-  .howto-anim-clear,
-  .howto-anim-bob,
-  .howto-anim-bob-delay,
-  .howto-anim-pop,
-  .howto-anim-pop-delay,
-  .howto-anim-pulse {
+  .howto-stage [class*='howto-move-'] {
     animation: none !important;
   }
   .end-game-btn,
@@ -2974,9 +2984,6 @@ body {
   .prompt-card.is-reveal,
   .strip-player.is-done {
     transform: none !important;
-  }
-  .howto-anim-clear {
-    opacity: 0 !important;
   }
 }
 
