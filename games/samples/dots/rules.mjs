@@ -102,8 +102,15 @@ export const frame = (world, since) => [
 
 export const scene = world => ({ columns: COLUMNS, rows: ROWS, floor: world.floor.join('') })
 
+const cellsOf = (world, who) => world.floor.reduce((sum, cell) => sum + (cell === who ? 1 : 0), 0)
+
+// For one player's phone, and nobody else's: [how much of the floor is theirs, in %]. null for whoever isn't in it.
+export function note(world, id) {
+  const i = world.dots.findIndex(dot => dot.id === id)
+  return i === -1 ? null : [Math.round(cellsOf(world, i + 1) / world.floor.length * 100)]
+}
+
 export function over(world) {
   if (world.left > 0) return null
-  const cells = who => world.floor.reduce((sum, cell) => sum + (cell === who ? 1 : 0), 0)
-  return { points: Object.fromEntries(world.dots.map((dot, i) => [dot.id, cells(i + 1)])) }
+  return { points: Object.fromEntries(world.dots.map((dot, i) => [dot.id, cellsOf(world, i + 1)])) }
 }

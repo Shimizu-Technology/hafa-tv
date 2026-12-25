@@ -3,6 +3,7 @@ import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
+import { COLUMNS, ROWS, note } from './rules.mjs'
 
 const table = (more = {}) => startTable({ folder: new URL('.', import.meta.url), players: 4, ...more })
 const wander = seed => {
@@ -80,4 +81,13 @@ test('40 games for each number of players end, and every frame fits', async () =
       assert.equal(t.view().stage, 'results')
     }
   }
+})
+
+test("a phone hears how much of the floor is its own player's, and somebody who isn't in it hears nothing", async () => {
+  const t = await table({ players: 2 })
+  t.waitForDeadline()
+  let last
+  const { points } = playLiveRound(t, id => (id === 'p1' ? { x: 1, y: 0.2, down: false } : null), { onStep: (tick, round) => { last = round.note('p1') } })
+  assert.equal(last, `[${Math.round(points.p1 / (COLUMNS * ROWS) * 100)}]`)
+  assert.equal(note({ dots: [] }, 'p9'), null)
 })

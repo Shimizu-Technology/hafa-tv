@@ -88,7 +88,8 @@ export function createRoomHub({
   let timerDueAt = null
   let destroyed = false
 
-  // Live rounds run beside the room. Their frames go only to the TV, on the same stream as its views.
+  // Live rounds run beside the room. Their frames go only to the TV, on the same stream as its views, and a note goes
+  // only to the phone it's for.
   const live = createLiveClock({
     now,
     processorTime,
@@ -105,6 +106,15 @@ export function createRoomHub({
         endStreamSafely(behind, true)
       },
     },
+    // Only to that player's own phone, and never on top of something it hasn't read yet: then the next one is newer.
+    phones: {
+      send(id, json) {
+        const tokenHash = room?.getState().players.find(player => player.id === id)?.tokenHash
+        const stream = playerStreams.get(tokenHash)
+        return Boolean(stream) && bufferedBytes(stream.res) === 0 && writeChunkToPlayer(tokenHash, stream, `event: note\ndata: ${json}\n\n`)
+      },
+    },
+    noteProblem: game => report(`liveNoteProblem:${game}`),
     finish: command => dispatch(command),
   })
 
@@ -198,8 +208,9 @@ export function createRoomHub({
     return true
   }
 
-  function writePlayerEvent(tokenHash, stream, event, data) {
-    const chunk = formatSSE(event, data)
+  const writePlayerEvent = (tokenHash, stream, event, data) => writeChunkToPlayer(tokenHash, stream, formatSSE(event, data))
+
+  function writeChunkToPlayer(tokenHash, stream, chunk) {
     return writeToStream(stream, chunk, () => {
       const wasActive = playerStreams.get(tokenHash) === stream
       detachPlayerStream(tokenHash, stream)
