@@ -2734,6 +2734,57 @@ test('a second speed tapped while the first is being saved is saved right after 
   assert.doesNotMatch(note(), /Not saved|Saving/)
 })
 
+test('a speed that somebody else set while another one was on its way counts as the one tapped last', async () => {
+  for (const [last, theirs, open] of [['60s', 60, false], ['60s', 15, true], [null, 15, true]]) {
+    const answer = Promise.withResolvers()
+    const f = tvPage({}, { onPost: () => answer.promise })
+    await setImmediate()
+    f.screen.advance(600)
+    await f.open('speed')
+    for (const name of ['30s', last]) {
+      if (name) f.screen.button(name).fire('click')
+      f.screen.advance(600)
+    }
+    f.setState({ seconds: theirs, secondsVersion: 2 })
+    answer.resolve({ status: 409, error: 'settings-changed', current: f.getState() })
+    await settle()
+    assert.equal(f.screen.dialog.open, open)
+    assert.equal(f.screen.calls.filter(call => call.path === '/api/settings/speed').length, 1)
+    if (!open) assert.equal(toastWords(f.screen), 'Slideshow speed saved.')
+    else {
+      assert.match(f.screen.dialog.textContent, new RegExp('Tap Save speed to use ' + (last ? 60 : 30) + ' seconds per photo instead'))
+      assert.equal(f.screen.button('Save speed').disabled, false, 'it can be tapped')
+    }
+  }
+})
+
+test('the speed sheet never says “saved” about another speed, nor on opening what an earlier save said', async () => {
+  const answers = [Promise.withResolvers(), Promise.withResolvers()]
+  let count = 0
+  const f = tvPage({}, { onPost: () => answers[count++].promise })
+  await setImmediate()
+  f.screen.advance(600)
+  await f.open('speed')
+  f.screen.button('30s').fire('click')
+  slideTo(f, 40)
+  f.setState({ seconds: 30, secondsVersion: 2 })
+  answers[0].resolve(f.getState())
+  await settle()
+  assert.match(f.screen.dialog.textContent, /Not saved yet\./)
+  assert.doesNotMatch(f.screen.dialog.textContent, /Slideshow speed saved/)
+
+  f.screen.advance(600)
+  f.screen.button('Save speed').fire('click')
+  answers[1].resolve({ status: 503, error: 'try-again' })
+  await settle()
+  assert.match(f.screen.dialog.textContent, /Something went wrong/)
+  f.screen.dialog.fire('cancel')
+  f.screen.advance(600)
+  await f.open('speed')
+  assert.equal(f.screen.dialog.querySelector('input').value, '30')
+  assert.doesNotMatch(f.screen.dialog.textContent, /Something went wrong/)
+})
+
 test('a theme or a speed that somebody else chose at the same time is chosen, so its sheet closes', async () => {
   for (const [name, choice, theirs] of [['theme', 'tv-theme:none', { theme: 'none', themeVersion: 2 }], ['speed', 'tv-speed:30', { seconds: 30, secondsVersion: 2 }]]) {
     const f = tvPage({ theme: 'auto', themeVersion: 1 }, { onPost() {
@@ -16207,7 +16258,7 @@ test('after the switch it waits until the photos play and sends the photo once, 
     assert.deepEqual([f.says(), f.sent.length], ['Sending to the TV…', 1])
     ready(f)
     let said = ''
-    for (let second = 0; second < 25; second++) {
+    for (let second = 0; second < 40; second++) {
       await f.pass(1000)
       said ||= toastWords(p)
     }
@@ -16294,6 +16345,75 @@ test('a phone that was locked meanwhile sends nothing later on', async () => {
   f.p.event('visibilitychange')
   await f.pass(3000)
   assert.deepEqual([f.sent.length, f.says(), toastWords(f.p)], [1, 'Show on TV', 'That took too long. The photo wasn’t sent.'])
+})
+
+test('locked right after Switch, while the TV is still switching, the photo doesn’t go on the TV much later', async () => {
+  for (const [minutes, sent] of [[10, 1], [0, 2]]) {
+    const f = otherOnTv()
+    let clock = 1_000_000
+    f.p.world.Date = class extends Date { static now() { return clock } }
+    await f.open()
+    await f.tap(f.button())
+    await f.tap(f.p.button('Switch', f.p.dialog))
+    f.p.document.visibilityState = 'hidden'
+    f.p.event('visibilitychange')
+    clock += minutes * 60_000 + 5000
+    f.done()
+    f.refused = null
+    f.p.document.visibilityState = 'visible'
+    f.p.event('visibilitychange')
+    await f.pass(3000)
+    assert.equal(f.sent.length, sent)
+    if (minutes) assert.deepEqual([f.says(), toastWords(f.p)], ['Show on TV', 'That took too long. The photo wasn’t sent.'])
+  }
+})
+
+test('from the tap until the question is there the button is busy, so a second tap sends nothing', async () => {
+  let hold = false
+  const looks = []
+  const f = otherOnTv({ on(address, data, f) {
+    if (address === '/api/tv/return') return { ticket: { id: 'a'.repeat(32), what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
+    if (address === '/api/tv' && hold) return new Promise(resolve => looks.push(() => resolve({ available: true, stateAge: 0, state: structuredClone(f.tv) })))
+  } })
+  await f.open()
+  hold = true
+  await f.tap(f.button())
+  looks.shift()() // What's on. Then the page looks once more before it asks.
+  await settle()
+  assert.equal(toastWords(f.p), 'Checking the TV…')
+  assert.equal(f.says(), 'Sending to the TV…')
+  await f.tap(f.button())
+  assert.equal(f.sent.length, 1)
+  hold = false
+  looks.shift()()
+  await settle()
+  assert.match(f.p.dialog.textContent, /Switch the TV/)
+  assert.equal(f.says(), 'Show on TV')
+  await f.tap(f.p.button('Cancel', f.p.dialog))
+  assert.equal(f.says(), 'Show on TV')
+})
+
+test('while the page looks why the TV refused, closing the photo keeps it quiet, and a phone that was removed leaves', async () => {
+  const look = Promise.withResolvers()
+  const f = otherOnTv({ on: address => address === '/api/tv' ? look.promise : undefined })
+  f.tv.actions = []
+  await f.open()
+  await f.tap(f.button())
+  f.p.buttonByKey('viewer-back').fire('click')
+  look.resolve({ available: true, stateAge: 0, state: structuredClone(f.tv) })
+  await settle()
+  assert.equal(toastWords(f.p), '')
+
+  const g = otherOnTv({ on(address, data, g) {
+    if (address !== '/api/tv') return
+    g.frame.gone = true
+    return { status: 403, error: 'access-denied' }
+  } })
+  await g.open()
+  await g.tap(g.button())
+  await settle()
+  assert.equal(viewerOf(g.p), undefined)
+  assert.equal(toastWords(g.p), '')
 })
 
 // The page of Ana's phone with the real server behind it, limits and all, and a made-up TV. One clock for both.

@@ -513,7 +513,8 @@ export function screenSettings({
       view.pendingSpeed = null
     } else if (speed && data.published) {
       view.pendingSpeed = null
-      say(speedSheet, 'Slideshow speed saved.', 'good')
+      // With another one chosen in the open sheet, the line there says that one isn't saved.
+      if (!speedSheet.isOpen() || (view.speedDraft ?? data.seconds) === data.seconds) say(speedSheet, 'Slideshow speed saved.', 'good')
     }
   }
 
@@ -653,20 +654,23 @@ export function screenSettings({
       if (!view.active) return
       if (error.message === 'access-denied') return void await onAccessLost()
       const theirs = error.status === 409 && error.current
+      const last = view.speedDraft ?? chosen // What was tapped last, maybe since this one was sent.
       if (theirs) {
         view.busySpeed = null
         applySaved(error.current)
       }
-      if ((theirs || error.status === undefined) && view.data.seconds === chosen) {
+      if ((theirs || error.status === undefined) && [chosen, last].includes(view.data.seconds)) {
         saved = true // Only the answer got lost, or somebody else has just chosen the same.
-        finish(speedSheet, (view.speedDraft ?? chosen) === chosen)
+        const isLast = view.data.seconds === last
+        if (isLast) view.speedNext = false
+        finish(speedSheet, isLast)
         if (!view.speedNext) view.pendingSpeed = { version: view.data.secondsVersion }
         settlePending(view.data)
       } else if (theirs) {
         say(speedSheet, typeof theirs.seconds !== 'number'
           ? 'Speed changed on another device.'
           : 'Someone else set the speed to ' + speedLabel(theirs.seconds) + '.' +
-            (speedSheet.isOpen() ? ' Tap Save speed to use ' + speedLabel(view.speedDraft ?? chosen) + ' instead.' : ''), 'bad')
+            (speedSheet.isOpen() ? ' Tap Save speed to use ' + speedLabel(last) + ' instead.' : ''), 'bad')
       } else {
         say(speedSheet, speedErrorText(error), 'bad')
         checkWhenBack(speedSheet.error, error)
@@ -677,6 +681,10 @@ export function screenSettings({
       view.speedNext = false
       if (view.active) {
         settle(speedSheet)
+        if (next && view.speedDraft === null) { // Somebody else has set that one meanwhile.
+          view.pendingSpeed = { version: view.data.secondsVersion }
+          settlePending(view.data)
+        }
         if (next) void saveSpeed()
       }
     }
@@ -799,10 +807,17 @@ export function screenSettings({
 
   return {
     openMessage: messageSheet.open,
-    openTheme: themeSheet.open,
+    // What an earlier save said is over when the sheet opens again.
+    openTheme(opener) {
+      if (view.busyTheme === null) sayNothing(themeSheet)
+      themeSheet.open(opener)
+    },
     // It opens with the speed that's set, or with the one on its way.
     openSpeed(opener) {
-      if (view.busySpeed === null) view.speedDraft = null
+      if (view.busySpeed === null) {
+        view.speedDraft = null
+        sayNothing(speedSheet)
+      }
       speedSheet.open(opener)
     },
     refresh,
