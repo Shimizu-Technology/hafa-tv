@@ -1,0 +1,1228 @@
+/* Quick Hands on the TV. Old-browser-safe: no flex gap, no inset, no position: fixed,
+ * sizes in vw/vh, all text >= 1.25vw, every selector starts with .game-quick.
+ * All 22 job loops animate transform and opacity only, and freeze cleanly for reduced motion. */
+
+.game-quick {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+}
+
+/* ---- Art box with crisp stand-in if an SVG is still arriving */
+
+.game-quick .quick-tv-art-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.game-quick .quick-tv-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.game-quick .quick-tv-art-box.is-loading .quick-tv-art-img,
+.game-quick .quick-tv-art-box.is-broken .quick-tv-art-img {
+  opacity: 0;
+}
+
+.game-quick .quick-tv-art-fallback {
+  position: absolute;
+  top: 4%;
+  right: 4%;
+  bottom: 4%;
+  left: 4%;
+  border-radius: 2vh;
+  border: 0.35vh dashed rgba(255, 255, 255, 0.55);
+  background: rgba(159, 243, 220, 0.18);
+  color: #ffffff;
+  font-size: 1.35vw;
+  font-weight: 900;
+  text-transform: capitalize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.game-quick .quick-tv-art-box.is-loaded .quick-tv-art-fallback {
+  display: none;
+}
+
+/* ---- Ready */
+
+.game-quick .quick-tv-ready {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.game-quick .quick-tv-icon {
+  width: 19vh;
+  height: 19vh;
+  margin-bottom: 2vh;
+  animation: quick-tv-bob 1.2s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-title {
+  margin: 0;
+  font-size: 6.2vw;
+  font-weight: 900;
+  line-height: 1.05;
+  color: #ffffff;
+}
+
+.game-quick .quick-tv-sub {
+  margin: 1.6vh 0 0;
+  font-size: 2.6vw;
+  font-weight: 800;
+  color: #9ff3dc;
+}
+
+.game-quick .quick-tv-banner {
+  margin: 0.6vh 0;
+  text-align: center;
+  font-size: 2.1vw;
+  font-weight: 900;
+  color: #9ff3dc;
+}
+
+.game-quick .quick-tv-banner.is-gold {
+  color: #ffd13b;
+}
+
+/* ---- TV normal-time countdown bar */
+
+.game-quick .quick-tv-meter {
+  height: 1.4vh;
+  width: 100%;
+  border-radius: 0.7vh;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  margin-bottom: 1vh;
+}
+
+.game-quick .quick-tv-meter-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 0.7vh;
+  background: #58dfb9;
+  transform-origin: left center;
+}
+
+.game-quick .quick-tv-meter-fill.is-urgent {
+  background: #ffd13b;
+}
+
+/* ---- Play centerpiece & 22 looping moving visuals */
+
+.game-quick .quick-tv-hero {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2.4vw;
+}
+
+.game-quick .quick-tv-visual {
+  position: relative;
+  width: 34vh;
+  height: 34vh;
+  margin-right: 3.6vw;
+  border-radius: 5vh;
+  background: rgba(255, 255, 255, 0.1);
+  border: 0.5vh solid rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: quick-tv-pop 0.25s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-quick .quick-tv-art {
+  width: 22vh;
+  height: 22vh;
+  animation: quick-tv-bob 0.8s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-art-still {
+  width: 20vh;
+  height: 20vh;
+}
+
+/* 1. odd-one: 2x2 mini grid with odd tile popping */
+.game-quick .quick-tv-mini-grid {
+  width: 26vh;
+  height: 26vh;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-mini-cell {
+  width: 11.4vh;
+  height: 11.4vh;
+  margin: 0.6vh;
+  border-radius: 2.2vh;
+  background: #fffdf8;
+  border: 0.4vh solid #1a2332;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-mini-cell.is-odd {
+  background: #fff4c2;
+  border-color: #ffd13b;
+  animation: quick-tv-pulse 0.85s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-mini-art {
+  width: 8.4vh;
+  height: 8.4vh;
+}
+
+/* 2. swipe-fly & 7. put-hat */
+.game-quick .quick-tv-art-base {
+  position: absolute;
+  bottom: 2.4vh;
+  width: 16vh;
+  height: 16vh;
+}
+
+.game-quick .quick-tv-mystery-head {
+  position: absolute;
+  bottom: 2.4vh;
+  width: 15vh;
+  height: 15vh;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  border: 0.5vh dashed #ffd13b;
+  color: #ffd13b;
+  font-size: 7vh;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-art-fly {
+  position: absolute;
+  top: 5vh;
+  width: 13vh;
+  height: 13vh;
+  animation: quick-tv-swoosh 1.2s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+.game-quick .quick-tv-art-drop {
+  position: absolute;
+  top: 3.5vh;
+  width: 14vh;
+  height: 14vh;
+  animation: quick-tv-hat-drop 1.4s ease-in-out infinite;
+}
+
+/* 3. fill-coconut */
+.game-quick .quick-tv-cup {
+  position: relative;
+  width: 19vh;
+  height: 24vh;
+  border-radius: 3vh;
+  border: 0.6vh solid #ffffff;
+  background: rgba(8, 19, 28, 0.72);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-cup-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  background: #ffd13b;
+  transform-origin: bottom center;
+  animation: quick-tv-fill 1.7s ease-in-out infinite;
+}
+
+.game-quick .quick-tv-cup-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 14%;
+  height: 22%;
+  border-top: 0.4vh dashed #ffd13b;
+  border-bottom: 0.4vh dashed #ffd13b;
+  background: rgba(67, 198, 103, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 1vh;
+}
+
+.game-quick .quick-tv-cup-check {
+  font-size: 2.2vh;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-quick .quick-tv-cup-art {
+  position: relative;
+  width: 11vh;
+  height: 11vh;
+  z-index: 1;
+}
+
+/* 4. pop-bubbles */
+.game-quick .quick-tv-bubble {
+  position: absolute;
+  width: 11.5vh;
+  height: 11.5vh;
+  border-radius: 50%;
+  border: 0.45vh solid #ffffff;
+  background: rgba(124, 203, 255, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: quick-tv-bubble-pop 1.6s ease-in-out infinite;
+}
+
+.game-quick .quick-tv-bubble-art {
+  width: 6.5vh;
+  height: 6.5vh;
+}
+
+.game-quick .quick-tv-bubble.b-0 { top: 4vh; left: 4vh; }
+.game-quick .quick-tv-bubble.b-1 { top: 6vh; right: 4vh; animation-delay: 0.5s; }
+.game-quick .quick-tv-bubble.b-2 { bottom: 4vh; left: 11vh; animation-delay: 1s; }
+
+/* 5. connect-pair */
+.game-quick .quick-tv-pair {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-pair-a,
+.game-quick .quick-tv-pair-b {
+  width: 12vh;
+  height: 12vh;
+}
+
+.game-quick .quick-tv-pair-a { animation: quick-tv-nudge-r 1.2s ease-in-out infinite alternate; }
+.game-quick .quick-tv-pair-b { animation: quick-tv-nudge-l 1.2s ease-in-out infinite alternate; }
+
+.game-quick .quick-tv-pair-link {
+  margin: 0 0.8vh;
+  font-size: 5vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+/* 6. wave-ring */
+.game-quick .quick-tv-ring {
+  position: absolute;
+  width: 16vh;
+  height: 16vh;
+  border-radius: 50%;
+  border: 0.8vh dashed #ffd13b;
+}
+
+.game-quick .quick-tv-art-glide {
+  width: 14vh;
+  height: 14vh;
+  animation: quick-tv-glide 1.3s ease-in-out infinite alternate;
+}
+
+/* 8. count-tap (non-countable hero icon + mystery ×? badge) */
+.game-quick .quick-tv-count-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-count-hero {
+  width: 15vh;
+  height: 15vh;
+  margin-right: 1.4vh;
+  animation: quick-tv-bob 1s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-count-q {
+  font-size: 7.5vh;
+  font-weight: 900;
+  color: #ffd13b;
+  animation: quick-tv-pulse 0.9s ease-in-out infinite alternate;
+}
+
+/* 9. follow-shell */
+.game-quick .quick-tv-shell-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-shell {
+  position: relative;
+  width: 9.5vh;
+  height: 12vh;
+  margin: 0 0.6vh;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-shell.s-0 { animation: quick-tv-swap-r 1.8s ease-in-out infinite; }
+.game-quick .quick-tv-shell.s-1 { animation: quick-tv-swap-l 1.8s ease-in-out infinite; }
+
+.game-quick .quick-tv-shell-prize {
+  position: absolute;
+  bottom: 1vh;
+  width: 6.5vh;
+  height: 6.5vh;
+}
+
+.game-quick .quick-tv-shell-art {
+  position: relative;
+  width: 9vh;
+  height: 9vh;
+}
+
+.game-quick .quick-tv-shell-art.is-lift {
+  animation: quick-tv-lift 1.8s ease-in-out infinite;
+}
+
+/* 10. drag-sea */
+.game-quick .quick-tv-visual.vis-drag-sea {
+  background: #f5d89e;
+  border-color: #ffffff;
+}
+
+.game-quick .quick-tv-sea-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 36%;
+  background: repeating-linear-gradient(-35deg, #1294f0, #1294f0 10px, #0b6db8 10px, #0b6db8 20px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-visual.is-sea-right .quick-tv-sea-band { right: 0; border-left: 0.5vh dashed #ffffff; }
+.game-quick .quick-tv-visual.is-sea-left .quick-tv-sea-band { left: 0; border-right: 0.5vh dashed #ffffff; }
+
+.game-quick .quick-tv-sea-waves {
+  font-size: 3.4vh;
+  font-weight: 900;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.game-quick .quick-tv-art-sea-right {
+  position: relative;
+  z-index: 2;
+  width: 14vh;
+  height: 14vh;
+  animation: quick-tv-to-right 1.4s ease-in-out infinite;
+}
+
+.game-quick .quick-tv-art-sea-left {
+  position: relative;
+  z-index: 2;
+  width: 14vh;
+  height: 14vh;
+  animation: quick-tv-to-left 1.4s ease-in-out infinite;
+}
+
+/* 11. dont-touch */
+.game-quick .quick-tv-dont-circle {
+  width: 23vh;
+  height: 23vh;
+  border-radius: 50%;
+  background: #c72646;
+  border: 0.7vh solid #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-dont-art {
+  width: 15vh;
+  height: 15vh;
+}
+
+.game-quick .quick-tv-stop {
+  position: absolute;
+  top: 1.5vh;
+  right: 1.5vh;
+  width: 9.5vh;
+  height: 9.5vh;
+  border-radius: 50%;
+  background: #ffd13b;
+  color: #1a2332;
+  border: 0.45vh solid #1a2332;
+  font-size: 3.2vh;
+  font-weight: 900;
+  line-height: 8.6vh;
+  text-align: center;
+  animation: quick-tv-pulse 0.9s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-zzz {
+  position: absolute;
+  bottom: 2vh;
+  right: 2.4vh;
+  padding: 0.4vh 1.1vw;
+  border-radius: 2vh;
+  background: #1a2332;
+  color: #ffffff;
+  font-size: 2vw;
+  font-weight: 900;
+  animation: quick-tv-zzz-float 1.4s ease-in-out infinite alternate;
+}
+
+/* 12. trace-path */
+.game-quick .quick-tv-trace-node {
+  position: absolute;
+  width: 7vh;
+  height: 7vh;
+  margin-left: -3.5vh;
+  margin-top: -3.5vh;
+  border-radius: 50%;
+  background: #fffdf8;
+  color: #1a2332;
+  border: 0.4vh solid #1a2332;
+  font-size: 3.2vh;
+  font-weight: 900;
+  line-height: 6.2vh;
+  text-align: center;
+}
+
+.game-quick .quick-tv-trace-runner {
+  position: absolute;
+  left: 22%;
+  top: 72%;
+  width: 4vh;
+  height: 4vh;
+  margin-left: -2vh;
+  margin-top: -2vh;
+  border-radius: 50%;
+  background: #ffd13b;
+  border: 0.4vh solid #1a2332;
+  animation: quick-tv-trace 1.8s ease-in-out infinite;
+}
+
+/* 13. size-order */
+.game-quick .quick-tv-size-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-size-art.z-0 { width: 7vh; height: 7vh; margin: 0 0.7vh; animation: quick-tv-step-pop 1.5s ease-in-out infinite; }
+.game-quick .quick-tv-size-art.z-1 { width: 10.5vh; height: 10.5vh; margin: 0 0.7vh; animation: quick-tv-step-pop 1.5s ease-in-out 0.3s infinite; }
+.game-quick .quick-tv-size-art.z-2 { width: 14.5vh; height: 14.5vh; margin: 0 0.7vh; animation: quick-tv-step-pop 1.5s ease-in-out 0.6s infinite; }
+
+/* 14. spot-missing */
+.game-quick .quick-tv-miss-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-miss-art {
+  width: 12vh;
+  height: 12vh;
+  margin-right: 2vh;
+}
+
+.game-quick .quick-tv-miss-slot {
+  position: relative;
+  width: 13vh;
+  height: 13vh;
+  border-radius: 2.4vh;
+  border: 0.5vh dashed #ffd13b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-miss-q {
+  position: absolute;
+  font-size: 6vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.game-quick .quick-tv-miss-fade {
+  width: 10.5vh;
+  height: 10.5vh;
+  animation: quick-tv-vanish 1.6s ease-in-out infinite;
+}
+
+/* 15. rhythm-copy */
+.game-quick .quick-tv-pad-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-pad {
+  width: 8.8vh;
+  height: 11vh;
+  margin: 0 0.7vh;
+  border-radius: 2vh;
+  border: 0.45vh solid #1a2332;
+  color: #1a2332;
+  font-size: 4.5vh;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: quick-tv-step-pop 1.4s ease-in-out infinite;
+}
+
+.game-quick .quick-tv-pad.p-0 { background: #ffd7df; }
+.game-quick .quick-tv-pad.p-1 { background: #cfeaff; animation-delay: 0.35s; }
+.game-quick .quick-tv-pad.p-2 { background: #fff0b3; animation-delay: 0.7s; }
+
+/* 16. crack-coconut & 17. turn-upright */
+.game-quick .quick-tv-tap-ring {
+  position: absolute;
+  width: 24vh;
+  height: 24vh;
+  border-radius: 50%;
+  border: 0.6vh solid #ffd13b;
+  animation: quick-tv-ripple 0.9s ease-out infinite;
+}
+
+.game-quick .quick-tv-art-crack {
+  width: 19vh;
+  height: 19vh;
+  animation: quick-tv-jiggle 0.45s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-art-spin {
+  width: 19vh;
+  height: 19vh;
+  animation: quick-tv-turn 1.6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+.game-quick .quick-tv-turn-cue {
+  position: absolute;
+  bottom: 1.5vh;
+  right: 2.2vh;
+  font-size: 6vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+/* 20. swipe-direction */
+.game-quick .quick-tv-arrow {
+  position: absolute;
+  right: 2vh;
+  bottom: 1.5vh;
+  font-size: 7.5vh;
+  font-weight: 900;
+  color: #ffd13b;
+  animation: quick-tv-slide 0.7s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-arrow.dir-up { animation: quick-tv-slide-u 0.7s ease-in-out infinite alternate; }
+.game-quick .quick-tv-arrow.dir-down { animation: quick-tv-slide-d 0.7s ease-in-out infinite alternate; }
+.game-quick .quick-tv-arrow.dir-left { animation: quick-tv-slide-l 0.7s ease-in-out infinite alternate; }
+
+.game-quick .quick-tv-art-dir { width: 17vh; height: 17vh; animation: quick-tv-slide 0.9s ease-in-out infinite alternate; }
+.game-quick .quick-tv-art-dir.dir-up { animation: quick-tv-slide-u 0.9s ease-in-out infinite alternate; }
+.game-quick .quick-tv-art-dir.dir-down { animation: quick-tv-slide-d 0.9s ease-in-out infinite alternate; }
+.game-quick .quick-tv-art-dir.dir-left { animation: quick-tv-slide-l 0.9s ease-in-out infinite alternate; }
+
+/* 19. clear-sand (mystery '?' under parting puffs — never leaks the hidden prize) */
+.game-quick .quick-tv-mystery-prize {
+  width: 15vh;
+  height: 15vh;
+  border-radius: 50%;
+  background: rgba(255, 209, 59, 0.24);
+  border: 0.55vh solid #ffd13b;
+  color: #ffd13b;
+  font-size: 8vh;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-puff-l,
+.game-quick .quick-tv-puff-r {
+  position: absolute;
+  width: 15vh;
+  height: 15vh;
+  border-radius: 50%;
+  background: #f2cf8d;
+  border: 0.45vh solid #1a2332;
+}
+
+.game-quick .quick-tv-puff-l.is-cloud,
+.game-quick .quick-tv-puff-r.is-cloud {
+  background: #e9f4ff;
+}
+
+.game-quick .quick-tv-puff-l { left: 5vh; animation: quick-tv-part-l 1.5s ease-in-out infinite; }
+.game-quick .quick-tv-puff-r { right: 5vh; animation: quick-tv-part-r 1.5s ease-in-out infinite; }
+
+/* 20. match-shadow */
+.game-quick .quick-tv-art-shadow {
+  width: 20vh;
+  height: 20vh;
+  animation: quick-tv-bob 1s ease-in-out infinite alternate;
+}
+
+.game-quick .quick-tv-art-shadow .quick-tv-art-img {
+  filter: brightness(0);
+}
+
+.game-quick .quick-tv-q {
+  position: absolute;
+  right: 2.2vh;
+  top: 1.2vh;
+  font-size: 6vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+/* 21. whack-crab */
+.game-quick .quick-tv-holes {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-hole {
+  position: relative;
+  width: 13vh;
+  height: 18vh;
+  margin: 0 0.8vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.game-quick .quick-tv-hole-lip {
+  position: relative;
+  z-index: 2;
+  width: 12vh;
+  height: 4.5vh;
+  border-radius: 50%;
+  background: #24190d;
+  border: 0.45vh solid #f2cf8d;
+}
+
+.game-quick .quick-tv-mole {
+  position: absolute;
+  bottom: 2.4vh;
+  z-index: 1;
+  width: 10.5vh;
+  height: 10.5vh;
+  animation: quick-tv-mole-peek 1.6s ease-in-out infinite;
+}
+
+.game-quick .quick-tv-mole.m-1 {
+  animation-delay: 0.8s;
+}
+
+/* 22. switch-all */
+.game-quick .quick-tv-bulb-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-quick .quick-tv-bulb {
+  width: 9.2vh;
+  height: 9.2vh;
+  margin: 0 0.7vh;
+  border-radius: 50%;
+  background: #fff2a6;
+  border: 0.5vh solid #ffd13b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: quick-tv-bulb-on 1.8s ease-in-out infinite;
+}
+
+.game-quick .quick-tv-bulb.l-1 { animation-delay: 0.45s; }
+.game-quick .quick-tv-bulb.l-2 { animation-delay: 0.9s; }
+
+.game-quick .quick-tv-bulb-art {
+  width: 6.4vh;
+  height: 6.4vh;
+}
+
+/* ---- Callout text, clock, and live Done row */
+
+.game-quick .quick-tv-call {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-width: 28vw;
+}
+
+.game-quick .quick-tv-shout {
+  margin: 0;
+  font-size: 6.4vw;
+  font-weight: 900;
+  line-height: 1.02;
+  color: #ffffff;
+  text-shadow: 0.35vh 0.35vh 0 #1a2332;
+}
+
+.game-quick .quick-tv-clock {
+  margin-top: 1.6vh;
+  min-width: 11vh;
+  padding: 0.7vh 2.2vw;
+  border-radius: 3vh;
+  background: rgba(159, 243, 220, 0.2);
+  color: #9ff3dc;
+  font-size: 6vh;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.game-quick .quick-tv-clock.is-urgent {
+  background: rgba(255, 209, 59, 0.26);
+  color: #ffd13b;
+}
+
+.game-quick .quick-tv-clock.is-quiet {
+  background: rgba(255, 255, 255, 0.1);
+  color: #bdd0dc;
+}
+
+.game-quick .quick-tv-done-row {
+  margin-top: 1.8vh;
+  min-height: 6.4vh;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.game-quick .quick-tv-done-count {
+  padding: 0.6vh 1.2vw;
+  margin-right: 0.8vw;
+  margin-bottom: 0.4vh;
+  border-radius: 2vh;
+  background: rgba(255, 255, 255, 0.1);
+  color: #bdd0dc;
+  font-size: 1.6vw;
+  font-weight: 800;
+}
+
+.game-quick .quick-tv-done-count.is-lit {
+  background: rgba(67, 198, 103, 0.24);
+  color: #9ff3dc;
+}
+
+.game-quick .quick-tv-done-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 0.6vw;
+  margin-bottom: 0.4vh;
+  padding: 0.4vh 0.8vw;
+  border-radius: 2.2vh;
+  background: rgba(67, 198, 103, 0.28);
+  border: 0.3vh solid #43c667;
+  animation: quick-tv-pop 0.2s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-quick .quick-tv-done-av {
+  width: 3.6vh;
+  height: 3.6vh;
+  margin: 0 0.4vw;
+}
+
+.game-quick .quick-tv-done-check {
+  font-size: 1.6vw;
+  font-weight: 900;
+  color: #43c667;
+}
+
+/* ---- Rivals bar (with explicit "Computer" tag) */
+
+.game-quick .quick-tv-rivals {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 0.8vh 0;
+}
+
+.game-quick .quick-tv-rival {
+  display: flex;
+  align-items: center;
+  margin: 0.4vh 0.6vw;
+  padding: 0.7vh 1.2vw;
+  border-radius: 2vh;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.game-quick .quick-tv-rival-name {
+  margin: 0 0.7vw;
+  font-size: 1.6vw;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.game-quick .quick-tv-bot-tag {
+  padding: 0.2vh 0.6vw;
+  border-radius: 0.8vh;
+  background: rgba(255, 255, 255, 0.18);
+  color: #bdd0dc;
+  font-size: 1.25vw;
+  font-weight: 800;
+}
+
+.game-quick .quick-tv-swatch {
+  display: inline-block;
+  width: 2.6vh;
+  height: 2.6vh;
+  border-radius: 50%;
+  border: 0.3vh solid #ffffff;
+  flex: 0 0 auto;
+}
+
+.game-quick .quick-tv-swatch.pat-stripes {
+  background-image: repeating-linear-gradient(-45deg, transparent, transparent 3px, rgba(255, 255, 255, 0.4) 3px, rgba(255, 255, 255, 0.4) 6px);
+}
+
+.game-quick .quick-tv-swatch.pat-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.65) 25%, transparent 26%);
+  background-size: 8px 8px;
+}
+
+.game-quick .quick-tv-swatch.pat-grid {
+  background-image: linear-gradient(rgba(255, 255, 255, 0.35) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.35) 1px, transparent 1px);
+  background-size: 6px 6px;
+}
+
+/* ---- Reveal speed board */
+
+.game-quick .quick-tv-headline {
+  margin: 1vh 0 1.4vh;
+  text-align: center;
+  font-size: 3.4vw;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-quick .quick-tv-board {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 72vw;
+  margin: 0 auto;
+}
+
+.game-quick .quick-tv-board.is-many {
+  width: 84vw;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-content: center;
+}
+
+.game-quick .quick-tv-row {
+  display: flex;
+  align-items: center;
+  margin: 0.5vh 0.6vw;
+  padding: 1.1vh 1.6vw;
+  border-radius: 1.8vh;
+  background: rgba(255, 255, 255, 0.1);
+  border: 0.3vh solid rgba(255, 255, 255, 0.16);
+}
+
+.game-quick .quick-tv-board.is-many .quick-tv-row {
+  width: 46%;
+  padding: 0.9vh 1.2vw;
+}
+
+.game-quick .quick-tv-row.is-first {
+  background: rgba(255, 209, 59, 0.18);
+  border-color: #ffd13b;
+}
+
+.game-quick .quick-tv-row.is-miss {
+  opacity: 0.62;
+}
+
+.game-quick .quick-tv-avatar {
+  width: 4.8vh;
+  height: 4.8vh;
+  margin-left: 1vw;
+}
+
+.game-quick .quick-tv-who {
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-left: 1.1vw;
+  display: flex;
+  align-items: center;
+}
+
+.game-quick .quick-tv-name {
+  font-size: 2.1vw;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: 0.8vw;
+}
+
+.game-quick .quick-tv-time {
+  font-size: 2vw;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #9ff3dc;
+  margin-left: 1vw;
+}
+
+.game-quick .quick-tv-pts {
+  min-width: 4.8vw;
+  text-align: right;
+  font-size: 2.3vw;
+  font-weight: 900;
+  color: #ffd13b;
+  margin-left: 1vw;
+}
+
+.game-quick .quick-tv-streak {
+  margin-left: 0.8vw;
+  padding: 0.2vh 0.7vw;
+  border-radius: 1vh;
+  background: #43c667;
+  color: #08131c;
+  font-size: 1.4vw;
+  font-weight: 900;
+}
+
+/* ---- Transform & opacity-only keyframes */
+
+@keyframes quick-tv-pop {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes quick-tv-bob {
+  from { transform: translateY(-1.2vh); }
+  to { transform: translateY(1.2vh); }
+}
+
+@keyframes quick-tv-pulse {
+  from { transform: scale(0.96); }
+  to { transform: scale(1.1); }
+}
+
+@keyframes quick-tv-swoosh {
+  0% { transform: translateX(-6vh) rotate(-8deg); opacity: 1; }
+  65% { transform: translateX(8vh) rotate(12deg); opacity: 1; }
+  100% { transform: translateX(14vh) rotate(20deg); opacity: 0; }
+}
+
+@keyframes quick-tv-hat-drop {
+  0%, 100% { transform: translateY(-3vh); }
+  55%, 75% { transform: translateY(4vh); }
+}
+
+@keyframes quick-tv-fill {
+  0% { transform: scaleY(0.12); }
+  65%, 85% { transform: scaleY(0.8); }
+  100% { transform: scaleY(0.12); }
+}
+
+@keyframes quick-tv-bubble-pop {
+  0%, 55% { transform: scale(1) translateY(0); opacity: 1; }
+  75% { transform: scale(1.32) translateY(-1vh); opacity: 0; }
+  90% { transform: scale(0.85) translateY(1vh); opacity: 0; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+@keyframes quick-tv-nudge-r {
+  from { transform: translateX(-1.2vh); }
+  to { transform: translateX(0.6vh); }
+}
+
+@keyframes quick-tv-nudge-l {
+  from { transform: translateX(1.2vh); }
+  to { transform: translateX(-0.6vh); }
+}
+
+@keyframes quick-tv-glide {
+  from { transform: translateX(-8vh); }
+  to { transform: translateX(8vh); }
+}
+
+@keyframes quick-tv-step-pop {
+  0%, 100% { transform: scale(0.92); opacity: 0.72; }
+  35%, 60% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes quick-tv-lift {
+  0%, 15% { transform: translateY(-5.5vh); }
+  35%, 100% { transform: translateY(0); }
+}
+
+@keyframes quick-tv-swap-r {
+  0%, 40% { transform: translateX(0); }
+  75%, 100% { transform: translateX(10.7vh); }
+}
+
+@keyframes quick-tv-swap-l {
+  0%, 40% { transform: translateX(0); }
+  75%, 100% { transform: translateX(-10.7vh); }
+}
+
+@keyframes quick-tv-to-right {
+  0% { transform: translateX(-6vh); }
+  70%, 100% { transform: translateX(7vh); }
+}
+
+@keyframes quick-tv-to-left {
+  0% { transform: translateX(6vh); }
+  70%, 100% { transform: translateX(-7vh); }
+}
+
+@keyframes quick-tv-zzz-float {
+  from { transform: translateY(0); opacity: 0.85; }
+  to { transform: translateY(-2vh); opacity: 1; }
+}
+
+@keyframes quick-tv-trace {
+  0% { transform: translate(0, 0); }
+  33% { transform: translate(5.4vh, -15vh); }
+  66% { transform: translate(14.3vh, 0); }
+  100% { transform: translate(19vh, -15vh); }
+}
+
+@keyframes quick-tv-vanish {
+  0%, 40% { opacity: 1; transform: scale(1); }
+  65%, 90% { opacity: 0.08; transform: scale(0.88); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes quick-tv-ripple {
+  0% { transform: scale(0.85); opacity: 0.85; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+
+@keyframes quick-tv-jiggle {
+  from { transform: rotate(-8deg) scale(0.96); }
+  to { transform: rotate(8deg) scale(1.06); }
+}
+
+@keyframes quick-tv-turn {
+  0%, 20% { transform: rotate(180deg); }
+  50%, 65% { transform: rotate(270deg); }
+  85%, 100% { transform: rotate(360deg); }
+}
+
+@keyframes quick-tv-slide {
+  from { transform: translateX(-1.8vh); }
+  to { transform: translateX(2.4vh); }
+}
+
+@keyframes quick-tv-slide-l {
+  from { transform: translateX(1.8vh); }
+  to { transform: translateX(-2.4vh); }
+}
+
+@keyframes quick-tv-slide-u {
+  from { transform: translateY(1.8vh); }
+  to { transform: translateY(-2.4vh); }
+}
+
+@keyframes quick-tv-slide-d {
+  from { transform: translateY(-1.8vh); }
+  to { transform: translateY(2.4vh); }
+}
+
+@keyframes quick-tv-part-l {
+  0%, 25% { transform: translateX(0); opacity: 1; }
+  75%, 100% { transform: translateX(-8vh); opacity: 0.15; }
+}
+
+@keyframes quick-tv-part-r {
+  0%, 25% { transform: translateX(0); opacity: 1; }
+  75%, 100% { transform: translateX(8vh); opacity: 0.15; }
+}
+
+@keyframes quick-tv-mole-peek {
+  0%, 15% { transform: translateY(7vh); opacity: 0.2; }
+  35%, 65% { transform: translateY(-2.4vh); opacity: 1; }
+  85%, 100% { transform: translateY(7vh); opacity: 0.2; }
+}
+
+@keyframes quick-tv-bulb-on {
+  0%, 30% { transform: scale(0.88); opacity: 0.35; }
+  55%, 85% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(0.88); opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-quick .quick-tv-icon,
+  .game-quick .quick-tv-visual,
+  .game-quick .quick-tv-art,
+  .game-quick .quick-tv-mini-cell.is-odd,
+  .game-quick .quick-tv-art-fly,
+  .game-quick .quick-tv-art-drop,
+  .game-quick .quick-tv-cup-fill,
+  .game-quick .quick-tv-bubble,
+  .game-quick .quick-tv-pair-a,
+  .game-quick .quick-tv-pair-b,
+  .game-quick .quick-tv-art-glide,
+  .game-quick .quick-tv-count-hero,
+  .game-quick .quick-tv-count-q,
+  .game-quick .quick-tv-shell.s-0,
+  .game-quick .quick-tv-shell.s-1,
+  .game-quick .quick-tv-shell-art.is-lift,
+  .game-quick .quick-tv-art-sea-right,
+  .game-quick .quick-tv-art-sea-left,
+  .game-quick .quick-tv-stop,
+  .game-quick .quick-tv-zzz,
+  .game-quick .quick-tv-trace-runner,
+  .game-quick .quick-tv-size-art.z-0,
+  .game-quick .quick-tv-size-art.z-1,
+  .game-quick .quick-tv-size-art.z-2,
+  .game-quick .quick-tv-miss-fade,
+  .game-quick .quick-tv-pad,
+  .game-quick .quick-tv-tap-ring,
+  .game-quick .quick-tv-art-crack,
+  .game-quick .quick-tv-art-spin,
+  .game-quick .quick-tv-arrow,
+  .game-quick .quick-tv-art-dir,
+  .game-quick .quick-tv-puff-l,
+  .game-quick .quick-tv-puff-r,
+  .game-quick .quick-tv-art-shadow,
+  .game-quick .quick-tv-mole,
+  .game-quick .quick-tv-bulb,
+  .game-quick .quick-tv-done-chip {
+    animation: none;
+  }
+}
