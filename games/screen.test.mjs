@@ -1682,6 +1682,8 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
     ['lobby-away', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: mkPlayers(1, 0) })})`],
     ['lobby-leaving', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: [], leaving: true, leavingInMs: 20_000 })})`],
     ['lobby-5', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: mkPlayers(5, 4) })})`],
+    ['lobby-6', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p6 })})`],
+    ['lobby-4', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: mkPlayers(4, 3) })})`],
     ['lobby-7', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p7 })})`],
     ['lobby-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p8 })})`],
     ['match-countdown-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'get-ready', code: 'BCDF', seatsMax: 8, questionNumber: 1, totalQuestions: 8, timeLeftMs: 2600, durationMs: 3000, players: p8 })})`],
@@ -1729,6 +1731,10 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
         }
       }
       const root = document.getElementById('screen-root');
+      const roster = document.querySelector('.tv-lobby-roster');
+      if (roster) for (const chip of roster.querySelectorAll('.tv-roster-chip')) {
+        if (chip.getBoundingClientRect().bottom > roster.getBoundingClientRect().bottom - 2) outOfBounds.push({ cut: chip.textContent });
+      }
       const overflow = root.scrollWidth > root.clientWidth + 1 || root.scrollHeight > root.clientHeight + 1;
       return { smallFonts, outOfBounds, overflow };
     })()`)

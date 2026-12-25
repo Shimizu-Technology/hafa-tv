@@ -107,7 +107,7 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   table.join(1)
   await table.tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
   await pause(GUARD)
-  assert.equal(await table.text('.tv-chooser-text'), 'Lion chooses')
+  assert.equal(await table.tv.run(`document.querySelector('.tv-chooser-text').textContent`), 'Lion chooses')
   assert.equal(await table.text('.tv-roster-count'), '1')
   // Nobody has touched the remote, so nothing speaks of its buttons.
   assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')

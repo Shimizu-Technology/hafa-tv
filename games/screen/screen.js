@@ -2089,7 +2089,10 @@
       var chooserBanner = el('div', 'tv-chooser-banner')
       var chooserCrown = el('span', 'tv-chooser-crown')
       chooserCrown.appendChild(makeCrownSvg())
-      var chooserText = el('span', 'tv-chooser-text', '')
+      var chooserText = el('span', 'tv-chooser-text')
+      var chooserName = el('span', 'tv-chooser-name', '')
+      chooserText.appendChild(chooserName)
+      chooserText.appendChild(el('span', 'tv-chooser-verb', ' chooses'))
       chooserBanner.appendChild(chooserCrown)
       chooserBanner.appendChild(chooserText)
       chooserBanner.hidden = true
@@ -2193,7 +2196,7 @@
         rosterTitle: rosterTitle,
         rosterCount: rosterCount,
         chooserBanner: chooserBanner,
-        chooserText: chooserText,
+        chooserName: chooserName,
         photosBtn: photosBtn,
         rosterGrid: rosterGrid,
         playerNodes: {},
@@ -2226,7 +2229,7 @@
       var count = players.length
       var full = isRoomFull(view)
 
-      shell.layout.className = 'tv-lobby-layout' + (full ? ' is-full' : (count > 5 ? ' is-crowded' : ''))
+      shell.layout.className = 'tv-lobby-layout' + (full ? ' is-full' : (count > 5 ? ' is-many is-crowded' : (count > 4 ? ' is-many' : '')))
       shell.qrPanel.hidden = full
       if (!full) {
         updateQrPanel(shell.qrPanel, INVITE, view)
@@ -2237,10 +2240,9 @@
 
       var host = hostPlayerOf(view)
       if (isHere(host)) {
-        shell.chooserText.textContent = playerDisplayName(host) + ' chooses'
+        shell.chooserName.textContent = playerDisplayName(host)
         shell.chooserBanner.hidden = false
       } else {
-        shell.chooserText.textContent = ''
         shell.chooserBanner.hidden = true
       }
 

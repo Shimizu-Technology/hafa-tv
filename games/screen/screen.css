@@ -1779,14 +1779,18 @@ body {
 .tv-chooser-text {
   flex: 1;
   min-width: 0;
+  display: flex;
   font-size: 24px;
   font-weight: 800;
-  line-height: 1.08;
+  line-height: 1.12;
   color: #ffd13b;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: break-word;
+  white-space: pre;
+}
+
+.tv-chooser-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tv-roster-grid {
@@ -1893,12 +1897,17 @@ body {
   padding: 16px 12px;
 }
 
-/* Six or seven people and the code beside them. */
+/* Five to seven people and the code beside them: the crown on a name says who chooses, and with six the address
+ * makes room. */
+.tv-lobby-layout.is-many .tv-chooser-banner {
+  display: none;
+}
+
 .tv-lobby-layout.is-crowded .room-address {
   display: none;
 }
 
-.tv-lobby-layout.is-crowded .tv-roster-chip {
+.tv-lobby-layout.is-many .tv-roster-chip {
   margin: 1px 0;
   padding: 1px 8px;
 }
@@ -1929,6 +1938,9 @@ body {
   padding: 10px;
   border-radius: 22px;
   background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .tv-join-copy {

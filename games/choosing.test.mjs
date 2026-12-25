@@ -337,7 +337,7 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   const p1 = addPlayer('Guadalupe-12', 'avatar-01')
   const p2 = addPlayer('Kai', 'avatar-02')
   await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`, '12 real game tiles in signed TV lobby')
-  await page.until(`document.body.innerText.includes('Guadalupe-12 chooses')`)
+  await page.until(`document.querySelector('.tv-chooser-text')?.textContent === 'Guadalupe-12 chooses'`)
   await new Promise(resolve => setTimeout(resolve, 750)) // Right after somebody came in, OK was for the screen before.
 
   const pressKey = async (key, code, opts = {}) => {
