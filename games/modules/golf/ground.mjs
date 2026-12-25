@@ -8,8 +8,9 @@
 
 export const STEPS = 30
 export const BALL = 10
-export const CUP = 16
-export const LITTLE_CUP = 20
+// The cup, and the bigger ones for whoever needs some help: a ball's `wide` says which one is its own.
+export const CUPS = [16, 22, 29, 37]
+const CUP = CUPS[0]
 
 const FRICTION = 0.19 // lost in a step
 const SAND = 0.95
@@ -17,7 +18,7 @@ const BOUNCE = 0.78
 const SLOWEST = 2 // of a putt,
 const FASTEST = 19.5 // and the strongest rolls about 1,000 pixels.
 export const NOTHING = 0.14 // A thumb pulled less than this far is no putt.
-const FALLS_IN = 10.5 // The fastest a ball may be to drop in over the middle of the cup.
+const FALLS_IN = [10.5, 13, 16, 19] // The fastest a ball may be to drop in over the middle of each cup.
 const LIP = 0.6 // How far the lip turns one that's too fast, at most, in radians.
 const TIRED = 5.5 * STEPS // From here on a ball slows down more and more,
 const LONGEST = 7.6 * STEPS // and here it lies still, whatever happens.
@@ -108,7 +109,7 @@ const thickOf = mover => (mover.crab ? CRAB : MOVER) + BALL
 // --- A ball ---
 
 export const newBall = (x, y) => ({
-  x, y, dx: 0, dy: 0, rolling: false, in: false, wet: false, since: 0, air: 0, tunnel: null, through: 0, lipped: false,
+  x, y, dx: 0, dy: 0, rolling: false, in: false, wet: false, since: 0, air: 0, tunnel: null, through: 0, lipped: false, wide: 0,
 })
 
 export const speedOf = power => (power < NOTHING ? 0 : SLOWEST + (FASTEST - SLOWEST) * (power - NOTHING) / (1 - NOTHING))
@@ -204,14 +205,15 @@ function passes({ hole }, ball, x, y, tell) {
     tell('tunnel')
     return true
   }
-  const cup = ball.little ? LITTLE_CUP : CUP
+  const cup = CUPS[ball.wide]
+  const fallsIn = FALLS_IN[ball.wide]
   const off = nearest(hole.cup)
   if (off >= cup) {
     ball.lipped = false
     return false
   }
   const speed = Math.hypot(ball.dx, ball.dy)
-  const most = FALLS_IN * (ball.little ? 1.25 : 1) * Math.sqrt(1 - (off / cup) ** 2)
+  const most = fallsIn * Math.sqrt(1 - (off / cup) ** 2)
   if (speed <= Math.max(1.2, most)) {
     Object.assign(ball, { in: true, rolling: false, dx: 0, dy: 0, x: hole.cup[0], y: hole.cup[1] })
     tell('in')
@@ -221,7 +223,7 @@ function passes({ hole }, ball, x, y, tell) {
   if (!ball.lipped && off < cup * 0.92) {
     ball.lipped = true
     const side = Math.sign((hole.cup[0] - x) * ball.dy - (hole.cup[1] - y) * ball.dx) || 1
-    const turn = -side * LIP * (off / cup) * Math.min(1, FALLS_IN / speed)
+    const turn = -side * LIP * (off / cup) * Math.min(1, fallsIn / speed)
     const [c, s] = [Math.cos(turn), Math.sin(turn)]
     const { dx: vx, dy: vy } = ball
     ball.dx = (vx * c - vy * s) * 0.86
@@ -343,8 +345,8 @@ export function stepBall(ground, ball, step, tell = () => {}) {
 }
 
 // Where a putt ends: the ball afterwards, and how many steps it took. A crab that kicks it later isn't waited for.
-export function tryPutt(ground, { x, y, little = false }, turn, power, step, path = null) {
-  const ball = { ...newBall(x, y), little }
+export function tryPutt(ground, { x, y, wide = 0 }, turn, power, step, path = null) {
+  const ball = { ...newBall(x, y), wide }
   putt(ball, turn, power)
   let steps = 0
   while (ball.rolling || ball.tunnel) {

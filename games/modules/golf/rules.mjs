@@ -6,7 +6,7 @@
 import { RIVAL_NAMES, computerPlayers, endAgainst, firstStrength, nextStrength } from '../../rivals.mjs'
 import { littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 import { think, thumbOf } from './golfer.mjs'
-import { NOTHING, STEPS, groundOf, newBall, putt, stepBall } from './ground.mjs'
+import { NOTHING, STEPS, groundOf, newBall, putt, stepBall, tryPutt, wayToCup } from './ground.mjs'
 import { HOLES } from './holes.mjs'
 
 const READY_MS = 5_000
@@ -17,6 +17,7 @@ const POINTS = [0, 10, 7, 5, 3] // by strokes, and then
 const MORE = 2
 const FIRST = 1 // on top, for the first of those who needed as many
 const ALONE = 2 // computers. Against three, nobody comes before all of them half of the time.
+const BEHIND = [5, 10, 15] // points behind the first: the hole is one, two or three sizes bigger. A little one's is one more.
 const BEST_FROM = 260 // A putt shorter than this isn't shown again.
 
 export const actions = {}
@@ -47,11 +48,21 @@ export function start({ seats, options, used, now, random }) {
 function withGolfers(state, seats) {
   const playing = whoPlays(seats)
   const little = littleOnes(seats)
-  const people = seats.filter(({ id }) => playing.includes(id)).map(({ id, colorSlot }) => ({ id, slot: colorSlot, little: little.includes(id), computer: 0 }))
+  const people = seats.filter(({ id }) => playing.includes(id)).map(({ id, colorSlot }) => ({
+    id, slot: colorSlot, little: little.includes(id), computer: 0, wide: wideFor(state.totals, playing, id, little.includes(id)),
+  }))
   const free = [0, 1, 2, 3, 4, 5, 6, 7].filter(slot => !seats.some(({ colorSlot }) => colorSlot === slot))
   const many = computerPlayers({ people: people.length, rivals: state.rivals, free: free.length, alone: ALONE })
-  const computers = free.slice(0, many).map((slot, i) => ({ id: `computer-${i + 1}`, slot, little: false, computer: i + 1 }))
+  const computers = free.slice(0, many).map((slot, i) => ({ id: `computer-${i + 1}`, slot, little: false, computer: i + 1, wide: 0 }))
   return { ...state, golfers: [...people, ...computers] }
+}
+
+// Which cup somebody plays the next hole with: everybody sees it, and everybody still has a chance on the last hole.
+// Only people count. Against computers alone nobody is behind, because the computers wait for them.
+function wideFor(totals, playing, id, little) {
+  const most = Math.max(...playing.map(other => totals[other] ?? 0))
+  const behind = BEHIND.filter(points => most - (totals[id] ?? 0) >= points).length
+  return Math.min(BEHIND.length, behind + (little ? 1 : 0))
 }
 
 // While a hole is being played, or while waiting for people, there's no deadline.
@@ -256,9 +267,9 @@ export function world(state, { random }) {
     last: LAST_STEPS[state.time],
     ended: null, // The step it ended,
     show: END_STEPS, // and how long everybody still looks at it.
-    golfers: state.golfers.map(({ id, little, computer }, i) => ({
-      id, computer: computer > 0, strength: state.strength, gone: false,
-      ball: { ...newBall(...spots[i]), little },
+    golfers: state.golfers.map(({ id, little, computer, wide }, i) => ({
+      id, little, computer: computer > 0, strength: state.strength, gone: false,
+      ball: { ...newBall(...spots[i]), wide },
       from: spots[i], // Where the last putt was played,
       putt: null, // and that putt: { start, path }, the step and where the ball was in every second one.
       strokes: 0, in: null, wet: 0, aim: null, wish: null, fired: null, plan: null,
@@ -278,7 +289,7 @@ export function step(world, inputs, random) {
     pull(golfer, golfer.computer ? decide(world, golfer, ground, open, random) : inputs[golfer.id], tell)
     if (golfer.wish && open && canPutt(golfer)) {
       const { turn, power } = golfer.wish
-      const [to, strong] = golfer.ball.little ? helped(ground, golfer.ball, turn, power) : [turn, power]
+      const [to, strong] = golfer.little ? helped(ground, golfer.ball, turn, power, world.step) : [turn, power]
       golfer.from = [golfer.ball.x, golfer.ball.y]
       golfer.putt = { start: world.step, path: [Math.round(golfer.ball.x), Math.round(golfer.ball.y)] }
       golfer.wish = null
@@ -324,19 +335,27 @@ function decide(world, golfer, ground, open, random) {
   return thumbOf(golfer.plan, ground, golfer.ball, golfer.strength, world.step, random)
 }
 
-// A little one's putt that nearly goes to the cup goes there a bit more, when nothing is in between.
-function helped(ground, ball, turn, power) {
-  const { cup } = ground.hole
-  const straight = Math.atan2(cup[1] - ball.y, cup[0] - ball.x)
-  const off = Math.atan2(Math.sin(straight - turn), Math.cos(straight - turn))
-  return [Math.abs(off) < 0.2 ? turn + off * 0.6 : turn, power]
+// A little one's putt goes the best way there is near where they aimed, a little softer or harder too. Round a corner
+// as well: it's the end of the putt that counts. The one they aimed comes first, so a good one stays as it is.
+function helped(ground, ball, turn, power, step) {
+  let best = null
+  for (const strong of [0, -0.1, 0.1]) {
+    for (const off of [0, -0.05, 0.05, -0.1, 0.1, -0.15, 0.15]) {
+      const one = [turn + off, Math.max(NOTHING, Math.min(1, power * (1 + strong)))]
+      const { ball: end } = tryPutt(ground, ball, ...one, step)
+      if (end.in) return one
+      const far = end.wet ? 2_000 : wayToCup(ground, end.x, end.y)
+      if (!best || far < best.far - 1) best = { far, one }
+    }
+  }
+  return best.one
 }
 
 function move(world, golfer, i, ground, tell) {
   const { ball } = golfer
   if (golfer.wet > 0) {
     golfer.wet -= 1
-    if (golfer.wet === 0) Object.assign(ball, newBall(...golfer.from), { little: ball.little })
+    if (golfer.wet === 0) Object.assign(ball, newBall(...golfer.from), { wide: ball.wide })
     return
   }
   if (golfer.in !== null) return
