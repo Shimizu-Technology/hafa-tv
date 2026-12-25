@@ -2897,6 +2897,7 @@ test('TV drops “Cleared.” once someone else posts, and a message and its lin
   f.all.querySelector('form').fire('submit')
   await setImmediate()
   assert.match(f.all.textContent, /Message is on the TV\./)
+  await f.open('message') // It closed when it was saved.
   f.setGetError({ status: 503, error: 'try-again' }) // Even with no server to say so.
   f.screen.advance(3_600_001)
   f.screen.tick(3000)
@@ -3054,6 +3055,7 @@ test('a late theme reply never takes away a speed chosen since, whichever reply 
   g.screen.advance(600)
   g.screen.button('Save speed').fire('click')
   await setImmediate()
+  await g.open('speed') // It closed when it was saved.
   g.setState({ seconds: 15, secondsVersion: 3 })
   g.screen.tick(3000)
   await setImmediate()
@@ -10269,21 +10271,18 @@ test('TV rework 2 (#5): held press on moved button, held press across TV off+on,
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, 1)
 
-  // The same for the pause buttons in their sheet, which stay enabled while an app opens.
+  // 4. The pause sheet was opened to choose something, so a quick choice in it counts, also while an app opens.
+  // (The second tap of the double tap that opened it doesn't: see "a normal tap in a sheet counts".)
   f.setTv({ busy: true, last: { ...f.getState().last, id: '9'.repeat(32), outcome: 'working' } })
   f.screen.buttonByKey('open-pause').fire('click')
   await setImmediate()
   f.screen.advance(410)
-  f.screen.buttonByKey('tv-pause:15').fire('click')
-  await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/pause').length, 0, 'the sheet has just opened')
   f.setTv({ busy: false })
-
-  // 4. At 600 ms pause works, then a tap 400 ms after pause settles (:1545) and its sheet closed is blocked on an app button.
-  f.screen.advance(200)
   f.screen.buttonByKey('tv-pause:15').fire('click')
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/pause').length, 1)
+
+  // A tap 400 ms after pause settles (:1545) and its sheet closed is blocked on an app button.
   f.screen.dialog.fire('cancel')
   f.screen.advance(400)
   nf.fire('click')
@@ -15308,4 +15307,252 @@ test('the buttons in the title rows of Albums and People are made the same way',
   for (const key of ['album-create', 'invite-open']) assert.equal(f.p.buttonByKey(key).className, 'primary pill', key)
   assert.match(pageStyle('base'), /:is\(\.pill, \.photo-add\) \{[^}]*border-radius: var\(--r-pill\)/)
   assert.doesNotMatch(pageStyle('people') + pageStyle('albums'), /\.(?:pill|album-pill|people-heading button) \{[^}]*border-radius/)
+})
+
+// --- The first use ---
+
+// A tap as a phone sends it: through the page's own rule for double taps first, then to the button.
+function phoneTap(p, control, { x = 200, y = 600 } = {}) {
+  const at = { target: { closest: () => control }, clientX: x, clientY: y, isPrimary: true, pointerType: 'touch', detail: 1, timeStamp: p.world.performance.now() }
+  let stopped = false
+  const stop = () => { stopped = true }
+  p.event('pointerdown', at)
+  p.event('click', { ...at, preventDefault: stop, stopImmediatePropagation: stop })
+  if (!stopped) control.fire('click', at)
+  return !stopped
+}
+
+// What a button looks like while it waits. A fake page has no animations of its own.
+function watchLooks(p) {
+  Object.getPrototypeOf(p.main).animate = function (frames, { duration }) {
+    this.pale = { opacity: frames[0].opacity, until: p.world.performance.now() + duration }
+    return { cancel: () => { this.pale = null } }
+  }
+  return control => Boolean(control.pale && control.pale.opacity < 1 && control.pale.until > p.world.performance.now())
+}
+
+test('a normal tap in a sheet counts: a speed and Save right after it opened, a theme, a pause and how long a message stays', async () => {
+  const f = homePage({ on: (address, data, home) => {
+    if (address === '/api/settings/speed') return { ...settings, seconds: data.seconds, secondsVersion: 2 }
+    if (address === '/api/settings/theme') return { ...settings, theme: data.theme, themeVersion: 2 }
+    if (address === '/api/tv/pause') { home.tv.pause = { left: 60_000 }; return { pause: home.tv.pause } }
+  } })
+  const settings = { seconds: 8, secondsVersion: 1, theme: 'auto', themeVersion: 1, message: null, messageVersion: 1, published: true, serverTime: 0 }
+  const { p } = f
+  await f.start()
+  const sent = path => p.calls.filter(call => call.path === path).map(call => call.data)
+
+  p.advance(1000)
+  assert.equal(phoneTap(p, f.key('open-speed')), true)
+  p.advance(120)
+  assert.equal(phoneTap(p, f.key('tv-speed:15')), false, 'the second tap of the double tap that opened it')
+  p.advance(410)
+  assert.equal(phoneTap(p, f.key('tv-speed:15')), true, 'even where the row was')
+  assert.equal(p.dialog.querySelector('input').value, '15')
+  p.advance(120)
+  assert.equal(phoneTap(p, f.key('tv-save-speed'), { y: 630 }), true, 'Save is just under it')
+  await f.settle()
+  assert.deepEqual(sent('/api/settings/speed'), [{ seconds: 15, version: 1 }])
+
+  p.advance(1000)
+  phoneTap(p, f.key('open-theme'))
+  p.advance(410)
+  phoneTap(p, f.key('tv-theme:christmas'))
+  await f.settle()
+  assert.deepEqual(sent('/api/settings/theme'), [{ theme: 'christmas', version: 1 }])
+  p.dialog.fire('cancel')
+
+  p.advance(1000)
+  phoneTap(p, f.key('open-pause'))
+  p.advance(410)
+  phoneTap(p, f.key('tv-pause:15'))
+  await f.settle()
+  assert.deepEqual(sent('/api/tv/pause'), [{ minutes: 15 }])
+  p.dialog.fire('cancel')
+
+  p.advance(1000)
+  phoneTap(p, f.key('open-message'))
+  p.advance(410)
+  phoneTap(p, f.key('tv-expiry:7d'))
+  assert.equal(f.key('tv-expiry:7d').getAttribute('aria-pressed'), 'true')
+})
+
+test('Post and the apps wait a moment when their sheet comes up, and look it; what somebody chooses there starts no new wait', async () => {
+  const f = homePage()
+  const { p } = f
+  const looksPale = watchLooks(p)
+  await f.start()
+  const posts = () => p.calls.filter(call => call.path === '/api/settings/message').length
+  f.key('open-message').fire('click')
+  const post = f.key('tv-post')
+  const form = p.dialog.querySelector('form')
+  const preview = p.dialog.querySelector('.tv-expiry-preview')
+  post.getBoundingClientRect = () => ({ left: 0, top: preview.textContent.length > 20 ? 540 : 500, width: 300, height: 50 })
+  await f.settle()
+  assert.equal(looksPale(post), true)
+  const textarea = p.dialog.querySelector('textarea')
+  textarea.value = 'Dinner at 6'
+  textarea.fire('input')
+  p.advance(500)
+  form.fire('submit')
+  assert.equal(posts(), 0, 'it still waits')
+  p.advance(130)
+  const before = post.getBoundingClientRect().top
+  f.key('tv-expiry:3d').fire('click') // Longer words above Post, so it moves.
+  assert.notEqual(post.getBoundingClientRect().top, before)
+  assert.equal(looksPale(post), false)
+  form.fire('submit')
+  assert.equal(posts(), 1)
+
+  await f.settle()
+  p.advance(1000)
+  f.key('open-apps').fire('click')
+  const app = f.key('tv-app:YouTube')
+  assert.equal(looksPale(app), true)
+  p.advance(300)
+  app.fire('click')
+  assert.equal(p.dialog.open, true)
+  assert.equal(f.asked('/api/tv/open'), 0)
+  p.advance(500)
+  assert.equal(looksPale(app), false)
+  app.fire('click')
+  await f.settle()
+  assert.equal(f.asked('/api/tv/open'), 1)
+})
+
+test('a button of the question about the TV looks as if it waits while it does', async () => {
+  const f = homePage({ reading: readingOf('app', 'Netflix'), on(address) {
+    if (address === '/api/tv/open') return { ticket: { id: 'a'.repeat(32), what: 'YouTube', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
+  } })
+  const looksPale = watchLooks(f.p)
+  await f.start()
+  f.key('open-apps').fire('click')
+  await f.tap(f.key('tv-app:YouTube'))
+  const change = f.p.button('Switch', f.p.dialog)
+  assert.equal(looksPale(change), true)
+  f.p.advance(730)
+  assert.equal(looksPale(change), false)
+  assert.equal(looksPale(f.key('tv-power')), false, 'on the page nothing flickers')
+})
+
+test('a saved message or speed closes its sheet and says so below; a failed one stays, with the words and the reason', async () => {
+  for (const [name, save, said, value] of [['message', 'Post', 'Message is on the TV.', 'Dinner at 6'], ['speed', 'Save speed', 'Slideshow speed saved.', '30']]) {
+    let answer
+    const f = tvPage({}, { onPost: () => answer })
+    const { dialog } = f.screen
+    const field = () => dialog.querySelector(name === 'message' ? 'textarea' : 'input')
+    const send = async () => {
+      f.screen.advance(600)
+      if (name === 'message') dialog.querySelector('form').fire('submit')
+      else f.screen.button(save).fire('click')
+      await setImmediate()
+    }
+    await setImmediate()
+    await f.open(name)
+    if (name === 'message') type(f, value)
+    else f.screen.button('30s').fire('click')
+
+    answer = { status: 503, error: 'try-again' }
+    await send()
+    assert.equal(dialog.open, true, name)
+    assert.equal(field().value, value)
+    assert.match(dialog.textContent, /Something went wrong on Hafa TV\. Try again\./)
+    assert.equal(toastWords(f.screen), '')
+
+    answer = undefined
+    await send()
+    assert.equal(dialog.open, false, name)
+    assert.equal(toastWords(f.screen), said)
+    assert.equal(f.screen.document.activeElement.dataset.control, 'open-' + name)
+  }
+})
+
+test('a message that is saved but not on the TV yet closes its sheet too, and says it’s on the TV only when it is', async () => {
+  const f = tvPage({}, { onPost(path, data, state) {
+    f.setState({ message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: 2, published: false })
+    return f.getState()
+  } })
+  await setImmediate()
+  await f.open('message')
+  type(f, 'Dinner at 6')
+  f.screen.dialog.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(toastWords(f.screen), '')
+  assert.equal(f.screen.strip.textContent, 'Saved, but not on the TV yet. Still trying.')
+  f.setState({ published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.equal(toastWords(f.screen), 'Message is on the TV.')
+  assert.equal(f.screen.strip.textContent, '')
+})
+
+test('a sheet with something new in it stays open when what was sent before is saved', async () => {
+  const held = Promise.withResolvers()
+  const f = tvPage({}, { onPost(path, data, state) {
+    f.setState({ message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: 2 })
+    return held.promise
+  } })
+  await setImmediate()
+  await f.open('message')
+  type(f, 'Dinner at 6')
+  f.screen.dialog.querySelector('form').fire('submit')
+  const textarea = type(f, 'Dinner at 7')
+  held.resolve(f.getState())
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  assert.equal(textarea.value, 'Dinner at 7')
+  assert.match(f.screen.dialog.textContent, /Message is on the TV\./)
+})
+
+test('when a sheet closes by itself, a finger on its way doesn’t turn the TV off', async () => {
+  const f = homePage({ on: (address, data) => address === '/api/settings/message'
+    ? { seconds: 8, secondsVersion: 1, message: { text: data.text, until: 4e12 }, messageVersion: 2, published: true, serverTime: 0 } : undefined })
+  await f.start()
+  f.key('open-message').fire('click')
+  f.p.advance(600)
+  const textarea = f.p.dialog.querySelector('textarea')
+  textarea.value = 'Dinner at 6'
+  textarea.fire('input')
+  f.p.dialog.querySelector('form').fire('submit')
+  await f.settle()
+  assert.equal(f.p.dialog.open, false)
+  f.p.advance(300)
+  f.key('tv-power').fire('click')
+  await f.settle()
+  assert.equal(f.asked('/api/tv/key'), 0)
+})
+
+test('hiding is the slashed eye and showing again the open one, on Home and in Albums', async () => {
+  const drawn = control => control.querySelector('path').getAttribute('d')
+  const [slash, open] = ['hidden', 'eye'].map(name => pageFile('parts').match(new RegExp(' ' + name + ": '([^']+)'"))[1])
+  const f = homePage()
+  await f.start()
+  assert.equal(drawn(f.key('live-hide')), slash)
+  await f.tap(f.key('live-more'))
+  assert.equal(drawn(f.p.button('Hide it from the TV', f.p.dialog)), slash)
+  assert.match(pageFile('photo-icons'), /hide: ICONS\.hidden,.*\n\s*show: ICONS\.eye,/)
+  assert.doesNotMatch(pageFile('albums'), /'restore', 'restore'|icon: 'restore'/)
+  assert.ok(open !== slash)
+})
+
+test('Home on a phone leads an owner to People, also when nobody waits, and nobody else', async () => {
+  const f = homePage()
+  await f.start()
+  const row = () => f.p.main.querySelectorAll('a').find(link => link.textContent === 'People and invites')
+  assert.equal(row().href, '/devices')
+  assert.equal(row().parentElement.hidden, false)
+  const side = row().parentElement.parentElement.children
+  assert.equal(side.at(-1), row().parentElement, 'below everything about the screen')
+  assert.match(pageStyle('home'), /@media \(min-width: 52\.5em\) \{[^@]*\.home-people \{ display: none; \}/)
+  f.p.setAccess('member', 'tv-apps')
+  await f.p.pass(3000)
+  assert.equal(row().parentElement.hidden, true)
+})
+
+test('the words of the tabs keep room beside each other, however large the letters are', () => {
+  const css = pageStyle('base')
+  assert.match(css, /\.tab-links a \{ font-size: min\(var\(--small\), 5\.6vw\); \}/)
+  assert.match(css, /\.tab-links \.count \{[^}]*left: min\(calc\(50% \+ 6px\), calc\(100% - 2\.4em\)\)/)
+  assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
 })

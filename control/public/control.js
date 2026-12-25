@@ -1028,7 +1028,9 @@ document.addEventListener('click', event => {
   // Two keys of the remote, or two choices in a sheet, are never swapped under a finger, so quick taps on both count.
   const steady = control.dataset?.steady !== undefined && lastTap.control?.dataset?.steady !== undefined
   const repeatBlocked = sameControl(current, lastTap) ? control.dataset?.singleTap !== undefined : !steady
-  if (near && repeatBlocked && (time - lastTap.time < 700 || time - lastTap.recent < 400)) {
+  // A choice in a sheet is easily undone, so only a real double tap on what opened the sheet passes it by.
+  const wait = control.dataset?.quick !== undefined ? 400 : 700
+  if (near && repeatBlocked && (time - lastTap.time < wait || time - lastTap.recent < 400)) {
     lastTap.recent = time
     event.preventDefault()
     event.stopImmediatePropagation()

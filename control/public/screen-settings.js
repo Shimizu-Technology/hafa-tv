@@ -155,7 +155,7 @@ export function screenSettings({
   function choiceButton(text, key, onTap) {
     const control = button(text, onTap)
     control.dataset.control = key
-    control.dataset.steady = ''
+    control.dataset.steady = control.dataset.quick = ''
     return control
   }
 
@@ -316,6 +316,7 @@ export function screenSettings({
   const themeChoices = new Map(THEMES.map(([theme, title, details]) => {
     const control = listRow({ title, details, onTap() {}, arrow: false })
     control.dataset.control = 'tv-theme:' + theme
+    control.dataset.quick = ''
     guard.register(control, { key: control.dataset.control, onActivate: () => void saveTheme(theme) })
     control.append(icon('check'))
     themeGroup.append(control)

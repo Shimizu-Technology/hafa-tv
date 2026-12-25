@@ -39,6 +39,9 @@
 .live-main .live-badge { top: var(--s3); left: var(--s3); padding: 5px 11px; }
 .live-main .live-words { padding: var(--s3) var(--s3) var(--s3) var(--s4); }
 .live-main .live-title { font-size: var(--large); }
+/* Beside the words, or under them when a word wouldn't fit there. */
+.live-main .live-words { flex-wrap: wrap; }
+.live-main .live-lines { flex-basis: 5.5rem; }
 .live-open { position: absolute; inset: 0; }
 .live-open:focus-visible { outline-offset: -5px; }
 .live-over { position: absolute; inset: 0; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: var(--s2); padding: var(--s3); }

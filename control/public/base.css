@@ -105,8 +105,8 @@
   }
 }
 
-/* A phone on its side, or very large letters, leaves little height. The tabs take less of it there. */
-@media (max-width: 52.49em) and (max-height: 28.75em) {
+/* A phone on its side leaves little height. The tabs take less of it there, with the words beside the icons. */
+@media (min-width: 28em) and (max-width: 52.49em) and (max-height: 28.75em) {
   :root { --tabs: calc(2.75rem + var(--safe)); }
   .tabs .tab-links a { grid-auto-flow: column; gap: var(--s2); justify-content: center; align-items: center; }
   .tabs .tab-links .count { position: static; }
@@ -307,9 +307,14 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   color: var(--dim); font-size: var(--small); font-weight: 600; line-height: 1.2; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .tab-links a:focus-visible { outline-offset: -4px; border-radius: var(--r-control); }
+/* A quarter of a phone has room for a word this wide. Only much larger letters come to it, and then they stop there. */
+.tab-links a { font-size: min(var(--small), 5.6vw); }
 .tab-links .icon { width: 1.5rem; height: 1.5rem; }
 .tab-links a[aria-current] { color: var(--accent); }
-.tab-links .count { position: absolute; top: 4px; left: calc(50% + 6px); }
+.tab-links .count {
+  position: absolute; top: 4px; left: min(calc(50% + 6px), calc(100% - 2.4em)); font-size: min(var(--small), 4.4vw);
+  min-width: 1.54em; height: 1.54em; padding-inline: .46em;
+}
 .brand, .tabs .live, .side-me, .tab-links .tab-wide { display: none; }
 
 @media (min-width: 52.5em) {
