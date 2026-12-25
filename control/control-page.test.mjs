@@ -4482,6 +4482,51 @@ test('Undo of Put on the TV takes a sent photo off the TV again and says where i
   assert.equal(toastWords(f.screen), 'Off the TV again. You’ll find it under Hidden.')
 })
 
+test('Undo of the last photo that plays: thinking better of it or a failure keeps the Undo, and one more tap meanwhile takes back nothing else', async () => {
+  const [s1, s2] = [albumPhoto(21, 'waiting'), albumPhoto(22, 'waiting', { plays: true })]
+  let hide = () => ({ status: 500, error: 'photo-change-failed' })
+  const f = reviewHarness({ photos: [s1, s2, albumPhoto(23, 'waiting')], onRequest: (path, data) => path === '/api/photos/many/hide' ? hide(data) : undefined })
+  const { screen } = f
+  const undoes = () => screen.buttonByKey('check-undo').querySelectorAll('img').map(img => img.src).join()
+  const undo = async () => {
+    screen.buttonByKey('check-undo').fire('click')
+    await settled()
+  }
+  await settled()
+  await tapCheck(f, 'review-skip')
+  lookAt(f)
+  await tapCheck(f, 'review-approve')
+  assert.equal(undoes(), photoPath(s2, 'thumb'))
+
+  await undo()
+  assert.match(screen.dialog.textContent, /Hide this photo\?/)
+  screen.button('Cancel', screen.dialog).fire('click')
+  await settled()
+  assert.equal(undoes(), photoPath(s2, 'thumb'), 'it is still on the TV')
+
+  await undo()
+  screen.button('Hide', screen.dialog).fire('click')
+  await settled()
+  screen.button('Cancel', screen.dialog).fire('click')
+  await settled()
+  assert.equal(undoes(), photoPath(s2, 'thumb'), 'hiding it failed')
+
+  const answer = Promise.withResolvers()
+  hide = () => answer.promise
+  await undo()
+  screen.button('Hide', screen.dialog).fire('click')
+  await settled()
+  screen.button('Close', screen.dialog).fire('click')
+  assert.equal(screen.buttonByKey('check-undo').attributes.get('aria-disabled'), 'true')
+  await undo()
+  assert.equal(decisions(screen).some(path => path.endsWith('/reconsider')), false, 'the photo before it stays skipped')
+  assert.equal(screen.dialog.open, false, 'and it is not asked again')
+  answer.resolve({ changed: [{ id: s2.id, state: 'hidden', version: 3 }], already: [], failed: [] })
+  await settled()
+  assert.equal(undoes(), photoPath(s1, 'thumb'), 'now it is done, and the one before it is next')
+  assert.equal(screen.buttonByKey('check-undo').attributes.get('aria-disabled'), undefined)
+})
+
 test('Undo that’s tapped while the choice is on its way waits for it', async () => {
   const s1 = albumPhoto(21, 'waiting')
   const hold = Promise.withResolvers()
@@ -4535,6 +4580,34 @@ test('a sent photo comes back when the choice wasn’t saved, and nobody is told
       assert.equal(f.screen.buttonByKey('check-undo').hidden, false, 'it was saved, so it can be undone')
     }
   }
+})
+
+test('a choice whose answer got lost stays open until a new list says what became of it, also when somebody goes to "See all" meanwhile', async () => {
+  const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
+  const list = Promise.withResolvers()
+  let lost = false
+  const f = reviewHarness({ photos: [s1, s2, s3], onRequest(path) {
+    if (path === photoPath(s1, 'skip')) {
+      lost = true
+      return Promise.reject(new TypeError('cut'))
+    }
+    if (path === '/api/photos' && lost) return list.promise
+  } })
+  await settled()
+  await tapCheck(f, 'review-skip')
+  await f.screen.pass(12_000)
+  await settled()
+  assert.match(saidWords(f.screen), /may not have been saved\. Checking again/)
+  f.screen.buttonByKey('check-many').fire('click')
+  await settled()
+  assert.doesNotMatch(saidWords(f.screen), /wasn’t saved/, 'nobody knows that yet')
+  list.resolve({ shown: [], hidden: [], waiting: [s2, s3], skipped: [{ ...s1, state: 'skipped', version: 2 }], choice: { mode: 'all', version: 1 }, albums: [] })
+  await settled()
+  f.screen.buttonByKey('select-cancel').fire('click')
+  await settled()
+  assert.equal(saidWords(f.screen), '')
+  assert.equal(onStage(f.screen), photoPath(s2, 'full'))
+  assert.equal(f.screen.buttonByKey('check-undo').hidden, false, 'it was saved, so it can be undone')
 })
 
 test('two people checking what was sent: the other choice wins and is said, with the photo it’s about', async () => {
@@ -4632,6 +4705,26 @@ test('choosing many never counts to zero: when nothing was saved it says only wh
     for (let tries = 0; tries < 24 && !/\.$/.test(toastWords(f.screen)); tries++) await f.screen.pass(500)
     assert.equal(toastWords(f.screen), words)
     assert.equal(f.screen.notice.querySelectorAll('button').length, 0)
+  }
+})
+
+test('choosing many says a photo may have been saved when neither its answer nor a new list came', async () => {
+  const [s1, l1] = [albumPhoto(21, 'waiting'), reviewItem(1)]
+  for (const item of [s1, l1]) {
+    let cut = false
+    const f = reviewHarness({
+      photos: [s1], next: [l1], path: '/check#many',
+      onRequest(path) {
+        if (/\/(skip|approve|show)$/.test(path)) cut = true // Saved, and then the connection goes.
+        if (cut) return Promise.reject(new TypeError('cut'))
+      }
+    })
+    await settled()
+    f.screen.buttonByKey('pick:' + item.id).querySelectorAll('img')[0].fire('load')
+    f.screen.buttonByKey('pick:' + item.id).fire('click')
+    f.screen.buttonByKey('selected:skip').fire('click')
+    for (let tries = 0; tries < 60 && !/\.$/.test(toastWords(f.screen)); tries++) await f.screen.pass(500)
+    assert.equal(toastWords(f.screen), 'The connection was cut. One photo may have been saved anyway. Look again once you’re connected.')
   }
 })
 
@@ -6210,6 +6303,27 @@ test('rework 1 (#16): choosing photos for an album has the count, Cancel and Add
   assert.equal(f.screen.buttonByKey('selected:add').disabled, false)
   assert.match(pageStyle('photos'), /\.photo-select-bar \{\s*position: fixed[^}]*var\(--safe\)/)
   assert.match(pageStyle('base'), /--safe: env\(safe-area-inset-bottom[^]*--tabs: calc\([^;]*var\(--safe\)\);\s*--dock: var\(--tabs\)/, 'above the tabs, which are clear of the home bar')
+})
+
+test('an album that somebody else removes takes its open "…" along', async () => {
+  const a1 = albumId(1)
+  let gone = false
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Beach' }, { id: albumId(2), name: 'Travel' }], photos: [albumPhoto(1, 'shown', { albums: [a1] })],
+    onRequest: path => gone && path === '/api/photos'
+      ? { shown: [albumPhoto(1, 'shown')], hidden: [], waiting: [], skipped: [], choice: { mode: 'all', version: 2 }, albums: [{ id: albumId(2), name: 'Travel', version: 1, photos: 0, onTv: false, leaves: 0 }] } : undefined
+  })
+  const { screen } = f
+  await settled()
+  screen.buttonByKey('open:' + a1).fire('click')
+  screen.buttonByKey('album-more').fire('click')
+  const send = inSheet(screen, 'album-send-here')
+  gone = true
+  screen.tick(3000)
+  await settled()
+  assert.equal(toastWords(screen), 'That album is no longer there.')
+  assert.equal(screen.dialog.open, false)
+  assert.doesNotThrow(() => send.fire('click'))
 })
 
 test('new photos can be sent straight into the open album, from its top, its "…" and when it’s empty', async () => {
