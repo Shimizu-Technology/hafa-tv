@@ -627,6 +627,8 @@ let pulsing = false
 let pulseAgain = false
 
 function tell(more) {
+  // Home and Remote each ask about the TV. A late answer to the one doesn't take the place of what the other heard since.
+  if (more.tv?.heard < news.tv?.heard) more = { ...more, tv: news.tv }
   Object.assign(news, mayKnow(more))
   if (!following) return
   renderNav()

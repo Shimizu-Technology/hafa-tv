@@ -50,7 +50,8 @@ export function homeScreen({
   const gamesLink = node('a', 'Open Games', 'button-link')
   gamesLink.href = '/games'
   const overPicture = node('div', '', 'live-over')
-  overPicture.append(returnButton, gamesLink)
+  const reloadButton = button('Reload page', () => location.reload(), 'primary')
+  overPicture.append(returnButton, gamesLink, reloadButton)
   const photoButtons = node('div', '', 'live-buttons')
   const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto, overPicture], beside: [photoButtons], onShown: render })
   live.element.classList.toggle('live-main', true)
@@ -322,7 +323,8 @@ export function homeScreen({
     returnButton.hidden = !other || !tvLive?.state.actions.includes('return') || ['off', 'otherInput', 'needsPairing', 'unreachable'].includes(on)
     setAriaDisabled(returnButton, !tv.canAct())
     gamesLink.hidden = !other || on !== 'game' || !can(viewer, 'games')
-    overPicture.hidden = returnButton.hidden && gamesLink.hidden
+    reloadButton.hidden = !state.outdated
+    overPicture.hidden = returnButton.hidden && gamesLink.hidden && reloadButton.hidden
   }
 
   function renderPower(whole, tvLive) {
