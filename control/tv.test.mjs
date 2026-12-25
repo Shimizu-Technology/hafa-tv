@@ -292,12 +292,15 @@ test('wire parser validates exact schema and rejects every tampered shape', () =
   assert.ok(parseStateResponse({
     state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   }))
-  // Extra keys, missing keys, Spotify in actions, app set when on != app, float ms, wrong ID; game is allowed in actions and state.game.
+  // Extra keys, missing keys, Jellyfin in actions, app set when on != app, float ms, wrong ID; game is allowed in actions and state.game.
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: [], pause: null, last: null }, extra: 1 }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: 'YouTube', age: 0 }, live: true, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'app', app: null, age: 0 }, live: false, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 1.5 }, live: true, busy: false, actions: [], pause: null, last: null } }))
-  assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['Spotify'], pause: null, last: null } }))
+  assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['Jellyfin'], pause: null, last: null } }))
+  for (const app of ['Spotify', 'Paramount+', 'Starz']) {
+    assert.ok(parseStateResponse({ state: { reading: { on: 'app', app, age: 0 }, live: false, busy: false, actions: ['return', app], pause: null, last: null } }))
+  }
   assert.ok(parseStateResponse({ state: { reading: { on: 'game', app: null, age: 0 }, live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'on' } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'game', app: 'YouTube', age: 0 }, live: false, busy: false, actions: ['game'], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['game'], pause: null, last: null, game: 'invalid' } }))
@@ -557,8 +560,8 @@ test('member cannot pause or resume, invalid inputs refused, rate limit enforces
   )
   assert.equal(sock.calls.length, 0)
 
-  // Owner pause and resume work for valid durations; invalid durations, Spotify, Jellyfin, extra fields refused.
-  for (const badApp of ['Spotify', 'Jellyfin', 'return', 'game', '', 123]) {
+  // Owner pause and resume work for valid durations; invalid durations, Jellyfin, extra fields refused.
+  for (const badApp of ['Paramount', 'Jellyfin', 'return', 'game', '', 123]) {
     const r = await f.post('/api/tv/open', { app: badApp }, owner.browser)
     assert.deepEqual([r.status, r.data], [400, { error: 'invalid-app' }])
   }

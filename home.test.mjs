@@ -13,16 +13,16 @@ const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
 const names = [...html.matchAll(/<button [^>]*>([^<]+)<span class="art"/g)].map(m => m[1])
 const js = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 
-test('all seven favorites wrap in one row with each app within three presses', () => {
-  assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock'])
-  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key))), [
-    [6,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,0,6]
+test('all nine favorites wrap in one row with each app within four presses', () => {
+  assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock','Paramount+','Starz'])
+  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key,names.length))), [
+    [8,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,7,6],[6,7,8,7],[7,8,0,8]
   ])
   const seen = new Set([0])
-  for (let step = 0; step < 3; step++) {
-    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k))
+  for (let step = 0; step < 4; step++) {
+    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k,names.length))
   }
-  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6])
+  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6,7,8])
   assert.doesNotMatch(html, /position:\s*fixed|\binset:|\bgap:|What are we watching/)
   assert.match(html, /prefers-reduced-motion:reduce/)
 })
@@ -70,7 +70,7 @@ test('OK explains unavailability once, leaves focus usable, Home and Back pass t
   assert.equal(ui.active(),1)
   ui.key(37)
   ui.key(37)
-  assert.equal(ui.active(),6)
+  assert.equal(ui.active(),8)
 })
 
 test('static screen accepts only two file requests and has no command or account endpoint', () => {

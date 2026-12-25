@@ -247,15 +247,15 @@ struct ControlSocketTests {
         #expect(legacy.phoneActionsIgnored == false)
         #expect(legacy.controlSocketConfig == nil)
 
-        // All six allowed phone actions parse cleanly, and socket config appears with shared settings.
-        let allSeven = ["return", "YouTube", "Disney+", "Netflix", "Hulu", "Peacock", "game"]
+        // Every allowed phone action parses cleanly, and socket config appears with shared settings.
+        let everyAction = ["return", "YouTube", "Disney+", "Netflix", "Hulu", "Peacock", "game", "Spotify", "Paramount+", "Starz"]
         let shared = try Configuration(
-            try makeSettings(phoneActions: allSeven, shared: true),
+            try makeSettings(phoneActions: everyAction, shared: true),
             assets: assets,
             resolveUser: { _ in geteuid() },
             resolveGroup: { _ in getegid() }
         )
-        #expect(shared.phoneActions.map(\.rawValue) == allSeven)
+        #expect(shared.phoneActions.map(\.rawValue) == everyAction)
         #expect(shared.phoneActionsIgnored == false)
         #expect(shared.controlSocketConfig == ControlSocketConfig(
             statusDir: status.path, allowedUID: geteuid(), sharedGID: getegid()
@@ -264,7 +264,9 @@ struct ControlSocketTests {
         // Item 12: Wrong words, duplicates, and non-list values must NOT stop the service.
         // The whole list counts as empty and phoneActionsIgnored is flagged for log + status.
         let badLists: [Any] = [
-            ["Spotify"],
+            ["Paramount"],
+            ["paramount+"],
+            ["STARZ"],
             ["Game"],
             ["Jellyfin"],
             ["youtube"],
@@ -456,7 +458,7 @@ struct ControlSocketTests {
             Data("{\"command\":\"state\",\"extra\":1}\n".utf8),
             Data("{\"command\":\"state\",\"command\":\"resume\"}\n".utf8),
             Data("{\"command\":\"ask\"}\n".utf8),
-            Data("{\"command\":\"ask\",\"what\":\"Spotify\"}\n".utf8),
+            Data("{\"command\":\"ask\",\"what\":\"Paramount\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"Game\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"Jellyfin\"}\n".utf8),
             Data("{\"command\":\"ask\",\"what\":\"youtube\"}\n".utf8),

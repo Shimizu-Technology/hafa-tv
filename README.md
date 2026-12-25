@@ -26,7 +26,7 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 ## Home screen design and household photos
 
-Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of seven favorites. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
+Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of nine favorites: Jellyfin, YouTube, Disney+, Netflix, Hulu, Spotify, Peacock, Paramount+ and Starz. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
 After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
 
@@ -48,7 +48,7 @@ Only the signed HTTPS launchers serve photos, and only to the selected TV, behin
 
 Run `node --test` with Node 22. For a temporary, read-only screen, supply the Mac Wi-Fi address as LOCAL and the selected TV address as TV at runtime, then run `node screen.mjs`. Open the host root on port 8754 in the authorized TV display session. Ctrl-C closes the listener. It also stops automatically after 15 minutes. A loaded page can remain visible after shutdown. Use Home to leave it.
 
-Start at Jellyfin. Move left to Peacock and right to wrap back to Jellyfin. Three more Right presses reach Netflix. OK explains why an app is unavailable. Pressing OK again must never launch an app in this navigation test. Verify Home and record what Back does.
+Start at Jellyfin. Move left to Starz and right to wrap back to Jellyfin. Three more Right presses reach Netflix. OK explains why an app is unavailable. Pressing OK again must never launch an app in this navigation test. Verify Home and record what Back does.
 
 The browser check below the brand reports only whether the current page has a secure context and whether a browser key API is visible. An HTTP page cannot establish what a trusted HTTPS page would support. No key is generated and no result is sent anywhere. The screen has no TV control, pairing, sign-in, storage or reporting interface. A device address is only a static file filter. It cannot authorize a command.
 
@@ -56,13 +56,13 @@ The browser check below the brand reports only whether the current page has a se
 
 Run `node shortcut.mjs` with LOCAL, TV and JF set as described above. Use this command by itself. It starts both temporary listeners and exits if either port is busy. The navigation-only command stays unchanged.
 
-On a trusted home network, open the launcher at the Mac's port 8754. OK on Jellyfin replaces the page with the TV-layout client at the same host on port 8753. The other six tiles remain unavailable. This is ordinary browser navigation. It grants no TV command access and never accepts a destination from the viewer. A ten-second warning applies only while the launcher remains on screen. If the browser replaces it with an error, use Home. Confirm success by looking for the actual Jellyfin sign-in screen or library.
+On a trusted home network, open the launcher at the Mac's port 8754. OK on Jellyfin replaces the page with the TV-layout client at the same host on port 8753. The other tiles remain unavailable. This is ordinary browser navigation. It grants no TV command access and never accepts a destination from the viewer. A ten-second warning applies only while the launcher remains on screen. If the browser replaces it with an error, use Home. Confirm success by looking for the actual Jellyfin sign-in screen or library.
 
 Use a regular viewer profile. Both pages use unencrypted local HTTP. Jellyfin may keep the profile signed in. Sign out in Jellyfin before leaving. Home exits to Vizio and does not sign out. The 15-minute timer starts when the Mac process launches. Ctrl-C or timeout closes both listeners and may interrupt playback.
 
 ## Signed choice rehearsal · issue 3
 
-Run this separately from the navigation and Jellyfin shortcuts. It displays the seven tiles and verifies one simulated Jellyfin choice. No TV driver, account, pairing credential or navigation target is available to the page. The server has no route for operator actions. The trial never opens Jellyfin.
+Run this separately from the navigation and Jellyfin shortcuts. It displays the nine tiles and verifies one simulated Jellyfin choice. No TV driver, account, pairing credential or navigation target is available to the page. The server has no route for operator actions. The trial never opens Jellyfin.
 
 Press Home and confirm Vizio Home is visible before starting. A pairing PIN can appear over an old page. It only confirms pairing is underway. The Mac reports the first page request, signing script request and accepted enrollment separately. None proves that the page is visible. If the old screen remains, stop and return to Home before a new attempt.
 
@@ -93,14 +93,14 @@ Check the TV before acknowledging. Acknowledging never retries. A new launch
 always takes a separate action. Stop and Forget here only end session authority.
 Listener shutdown, pairing and credential removal belong to the future host.
 
-## Supervised seven-tile simulation
+## Supervised tile simulation
 
 Run `node --test` for the offline suite. It uses synthetic IDs and does not need a TV.
 For a separately authorized screen test, use the same HTTPS settings as the signed
 rehearsal and run `node rehearsal.mjs` in a local Mac terminal. Start at Vizio Home.
 Type `start` just before the separate display launch. Within ten seconds, compare the
 three groups and the focused Jellyfin tile. Type `match` only if they agree.
-Select one tile with OK. All seven tiles use simulated mappings. A signed selection
+Select one tile with OK. All nine tiles use simulated mappings. A signed selection
 does not launch an app or count as physical verification.
 
 Press Home, then type `relaunch` before opening a fresh screen. If the result is
@@ -167,20 +167,20 @@ The ordinary rehearsal uses no launcher callback. These tests use synthetic repl
 ### Offline native favorites trial
 
 Run `node --test integrated-host.test.mjs` with Node 22. The test supplies
-a simulated Mac selection and synthetic IDs for all six native favorites.
+a simulated Mac selection and synthetic IDs for all eight native favorites.
 Run `node --test native-bridge.test.mjs` to exercise the pipe protocol for
-all six services. The [Mac tests](MacPairing/README.md) also run a separate
+all eight services. The [Mac tests](MacPairing/README.md) also run a separate
 Node child against a synthetic paired TV. The separately signed Hafa TV app
 (below) packages this trial. Real app availability and transitions still need a TV check.
 
 Run `node --test combined-favorites.test.mjs combined-grid.test.mjs` for the
-seven-tile rehearsal. The served HTML and the enrollment reply must both opt
+nine-tile rehearsal. The served HTML and the enrollment reply must both opt
 in. The ordinary Jellyfin page refuses the combined reply. A native-only
 trial also requires explicit opt-in on both sides. A plain rehearsal page
 rejects native enrollment before signing any choice. The tests use an
 in-memory frontend, synthetic app IDs and a simulated operator. Jellyfin
 alone can navigate to the fixed local page and needs a separate confirmation.
-The other six tiles never redirect the browser.
+The other tiles never redirect the browser.
 
 For a native choice the trial reads the current app after recording the signed choice. It skips
 an already-open target and refuses an unreadable baseline. For a different
@@ -194,7 +194,7 @@ readback IDs separately for that TV and firmware. Test a transition from
 a different app and confirm the visible destination. Leave any unproven,
 ambiguous or stale mapping disabled.
 
-### Hafa TV app · seven favorites
+### Hafa TV app · favorites
 
 `MacPairing/build-operator.sh --favorites CERTIFICATE_SHA1` packages the signed **Hafa TV** app
 (`com.shimizutechnology.hafatv.favorites`). It needs the same six launch settings and the approved
@@ -203,11 +203,11 @@ build. The child is `favorites-operator.mjs`. One private pipe carries the nativ
 operator vocabulary. Run `node --test favorites-operator.test.mjs` for the Node host and
 `swift test --package-path MacPairing --filter packagedFavorites` (with `HAFATV_E2E_NODE`) for the packaged Swift path.
 
-Apps open only as recorded from the TV itself. After you check the TV, the window lists the six
+Apps open only as recorded from the TV itself. After you check the TV, the window lists the
 other favorites. On the TV, press Home, open one app with the remote and wait for it to finish
 opening. Choose it on the Mac and press **Record**. The Mac reads which app the TV reports and
-saves it in `~/Library/Application Support/Hafa TV/Apps.json` (owner-only). Nothing else is sent
-to the TV. Some Vizio apps open through a fixed web address that the TV reports with the app.
+saves it in `~/Library/Application Support/Hafa TV/Apps.json` (owner-only), or in `MoreApps.json`
+beside it for Paramount+ and Starz. Nothing else is sent to the TV. Some Vizio apps open through a fixed web address that the TV reports with the app.
 That exact address is kept and reused only for that app. No address is typed in, taken from the
 page or received from the child. The file is bound to this TV's identity, certificate and
 firmware. A different TV or a firmware update means recording again. An app whose identifier
@@ -232,16 +232,16 @@ Check reports the TV busy; try again in a moment.
 ### Offline supervised favorites
 
 Run `node --test supervised-favorites.test.mjs` to check the Mac operator
-protocol across all seven favorites. The host waits for a signed heartbeat
+protocol across all favorites. The host waits for a signed heartbeat
 after saving Match. It reports each native result only after the journal
-write finishes. The [Swift pipe test](MacPairing/README.md#offline-seven-favorite-operator)
+write finishes. The [Swift pipe test](MacPairing/README.md#offline-favorites-operator)
 uses the served grid, a synthetic TV and a simulated launcher. Both installed
 operators keep their existing launch controls.
 
 ## Always-on home on the Mac mini
 
 The mini runs `hafa-tv-home` as `agent` without a desktop session. It serves the
-same seven favorites, photos and Jellyfin Web client. Vizio still owns the Home
+same favorites, photos and Jellyfin Web client. Vizio still owns the Home
 button. **Home** leaves an app and returns to stock Home. The mini confirms
 the recorded Home screen and requests Hafa TV. **Back** on the launcher
 does nothing, so it never leaves Hafa TV. The remote's Input and Menu keys still
@@ -304,6 +304,12 @@ Optional keys for the control page's TV screen. List only what this TV does:
                  "up", "down", "left", "right", "ok", "input"]
 ```
 
+- `phoneActions` lists what a phone may open: `return` (back to Hafa TV) and any of
+  `YouTube`, `Disney+`, `Netflix`, `Hulu`, `Spotify`, `Peacock`, `Paramount+` and `Starz`.
+  The page shows them in this order, and only the ones recorded on this TV. One wrong or
+  repeated name turns the whole list off, and the status then says `phoneActions=ignored`.
+  A program or control page from before Spotify, Paramount+ and Starz doesn't know those
+  names. See [Add an app](#add-an-app-to-a-tv-thats-already-set-up).
 - `remoteKeys` puts a remote on that screen for whoever may control the TV. Each
   key is sent once over the paired connection. Try every key on your own TV and
   leave out the ones it doesn't take. Without the setting there is no remote.
@@ -448,7 +454,7 @@ To switch games off, take the four keys and `"game"` out and restart the service
 The built-in glyphs appear immediately. To replace them on the unattended
 launcher, put square JPEGs in `iconsDir` (defaults to `<stateDir>/icons`).
 Use `jellyfin.jpg`, `youtube.jpg`, `disney.jpg`, `netflix.jpg`, `hulu.jpg`,
-`spotify.jpg` and `peacock.jpg`. The directory must belong to `agent` with
+`spotify.jpg`, `peacock.jpg`, `paramount.jpg` and `starz.jpg`. The directory must belong to `agent` with
 mode 0700. Each file must belong to `agent` with mode 0600, have a single
 link and pass the same JPEG checks and 4 MiB limit as photos. Use real
 paths without symlinks. Keep the artwork outside Git.
@@ -491,11 +497,11 @@ When the PIN appears on the intended TV, send the four digits from a protected
 file in a second `agent` shell with `cat "$PIN_FILE" > "$HOME/.local/share/hafa-tv-home/pin.pipe"`.
 Remove the temporary PIN file afterward. Never put digits on the command line.
 
-1. Either copy the GUI's private `Apps.json` to `$state/Apps.json` with mode
-   0600, or open each app from stock Home and run `"$home" record YouTube`,
+1. Either copy the GUI's private `Apps.json` (and `MoreApps.json`, if there is one)
+   to `$state` with mode 0600, or open each app from stock Home and run `"$home" record YouTube`,
    `"$home" record 'Disney+'`, `"$home" record Netflix`, `"$home" record Hulu`
-   and `"$home" record Peacock` while each is visible. Leave Spotify unrecorded
-   to keep its tile disabled.
+   and `"$home" record Peacock` while each is visible. `Spotify`, `Paramount+` and
+   `Starz` work the same way. An app you leave out keeps a grey tile that says so.
 2. Press Home, wait for Vizio Home to settle, then run `"$home" record-home`.
    Two readings must agree. Home must have a distinct app identifier outside
    the launcher runtime and recorded favorites. If it is missing or ambiguous,
@@ -516,6 +522,50 @@ identifier and fixed-address checks. It requires the same stable TV identity,
 TLS leaf fingerprint and firmware. The IP is only a cache. Duplicate app slots
 and collisions with the launcher stay disabled. Move aside an incompatible
 file privately and record again. Home has its own binding in `Home.json`.
+
+### Add an app to a TV that's already set up
+
+An app has a grey tile until it's recorded, and phones don't offer it. Do this as `agent`,
+one app at a time, after both the TV service and the control page are updated. An older
+control page refuses the service's answers once a new name is in them.
+
+The recorder and the service can't run together, so the service is stopped for these steps.
+The apps you use now keep their recordings. Signing in to the app is done on the TV itself
+and never passes through Hafa TV.
+
+1. Stop the service as an administrator: `sudo launchctl bootout system/com.shimizu.hafa-tv-home`.
+2. On the TV, press Home, open the app with the remote and wait until it has fully opened.
+3. Run `"$home" record "Paramount+"` (or `record Starz`, `record Spotify`). It says
+   `Favorite recorded.` If it doesn't, nothing was saved: check what's on the TV and try again.
+   Repeat steps 2 and 3 for the next app.
+4. To offer it on phones too, add the same name to `phoneActions` in `$prefix/config.json`,
+   for example `"Paramount+"`. Keep the file's mode 0600.
+5. Check with `"$home" validate`, then `"$home" status`. The status must not say `phoneActions=ignored`.
+6. Start the service: `sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist`.
+   Press Home on the remote. The tile now has its colors, and OK opens the app.
+
+**Going back to an older version.** `Apps.json` never gets a name that an older program
+doesn't know, because that program refuses the whole file for one. Paramount+ and Starz are in
+`MoreApps.json`, which it never opens. So it starts with the recordings as they are. Leave
+both files in place. For the settings it depends on how you go back:
+
+- The control installer's `rollback` also puts back the `config.json` from before the update. Nothing is left to do.
+- If you put back only the old program, take `Spotify`, `Paramount+` and `Starz` out of `phoneActions` in
+  `$prefix/config.json` and restart. With them in it the old program runs, and the TV works, but it ignores the
+  whole list, so phones offer no apps and no way back to Hafa TV.
+- If you put back only the old control page (`rollback-page`), take them out too. With them in it that page
+  shows the TV service as not answering.
+- An old control page can also refuse the last thing a phone opened, if it was one of these three.
+  That ends an hour after it was opened.
+
+**If `MoreApps.json` is damaged** or from another TV or firmware, only Paramount+ and Starz go grey. The log
+says so. Move the file aside and record them again.
+If one of its apps has the same slot as Vizio Home or an app in `Apps.json`, only the app in `MoreApps.json` is off.
+Record it again while the right app is open.
+
+An open app is left alone however long nobody presses a key, for example while Spotify plays
+music. Hafa TV comes back when the TV shows its own Home. It doesn't matter whether that app is
+recorded. If the TV itself leaves the app for its Home screen, Hafa TV opens then too. A pause prevents that.
 
 ### Operation and recovery
 
@@ -631,7 +681,7 @@ recheck, TV response and signed focus. Only the viewer can confirm first
 paint. Confirm that the launcher reports its exact URL
 before activation. Check the recorded Home return,
 power-on timing, HDMI and native-app immunity, Back and pause expiry, private icons and glyph fallbacks,
-wide and portrait photos, shuffled rotation, live photo additions and removals (within 10 seconds without a restart), disabled Spotify, and a Jellyfin handoff and return. If the TV reports
+wide and portrait photos, shuffled rotation, live photo additions and removals (within 10 seconds without a restart), a grey tile for an app that isn't recorded, and a Jellyfin handoff and return. If the TV reports
 only a shared web runtime, status can say `web`. If it keeps reporting the
 launcher URL after navigation, Jellyfin stays unconfirmed.
 

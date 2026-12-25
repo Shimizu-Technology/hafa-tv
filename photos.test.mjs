@@ -534,14 +534,14 @@ test('the plain HTTP launchers never serve household photos', () => {
   }
 })
 
-test('the seven tiles ship synchronously while a photo scan is stuck, with no blocking external assets', () => {
+test('the nine tiles ship synchronously while a photo scan is stuck, with no blocking external assets', () => {
   const host = 'placeholder.shimizu-technology.com:8754', tv = '192.0.2.10'
   const source = { assets: new Map(), ready: new Promise(() => {}) }
   const serve = gridHandler(host, tv, {}, () => {}, { photos: source })
   let body
   serve({ url: '/', method: 'GET', headers: { host }, socket: { encrypted: true, remoteAddress: tv } },
     { setHeader() {}, writeHead() {}, end(data) { body = data } })
-  assert.equal(body.match(/<button /g).length, 7)
+  assert.equal(body.match(/<button /g).length, 9)
   assert.doesNotMatch(body, /data-photos|@font-face|@import|<link|<img|<script(?![^>]* defer)/)
   assert.ok(body.indexOf('</nav>') < body.indexOf('<script'))
 })

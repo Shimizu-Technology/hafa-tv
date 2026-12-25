@@ -1,10 +1,10 @@
 // The Vizio browser runs this file directly. No storage or TV controls. Only the opt-in trial can navigate.
 (function () {
   'use strict'
-  // Wrap the row so every favorite is at most three presses from Jellyfin.
-  function move(i, key) {
-    if (key === 37) return (i + 6) % 7
-    if (key === 39) return (i + 1) % 7
+  // Wrap the row so that no favorite is more than half of it away from Jellyfin.
+  function move(i, key, count) {
+    if (key === 37) return (i + count - 1) % count
+    if (key === 39) return (i + 1) % count
     return i
   }
   // Chamorro greeting for the hour in Guam.
@@ -838,7 +838,7 @@
         onGames = false
         tiles[current].focus()
       } else if (!onGames && (code === 37 || code === 39)) {
-        tiles[move(current, code)].focus()
+        tiles[move(current, code, tiles.length)].focus()
       }
     }
   })

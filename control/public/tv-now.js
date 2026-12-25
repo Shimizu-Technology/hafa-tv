@@ -12,7 +12,7 @@ const TV_MESSAGE_TTL_MS = 8_000
 const TV_BUSY_READ_MS = 4_000
 const TV_PAUSE_COOLDOWN_MS = 1_000
 
-export const TV_APPS = ['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock']
+export const TV_APPS = ['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock', 'Paramount+', 'Starz']
 const PAUSE_OPTIONS = [
   [15, '15 min'],
   [60, '1 hour'],
