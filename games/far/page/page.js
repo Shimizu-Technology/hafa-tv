@@ -17,6 +17,8 @@ const KEPT = 'hafa-far-me'
 const KEPT_LINK = 'hafa-far-link'
 const AGAIN_MS = { busy: 5_000, quiet: 10_000 } // When many people knock, the house doesn't even answer.
 const WIFI_MS = 10_000
+const SEAT_MS = 4 * 60_000 // The house keeps it a little longer.
+const BACK_MS = 2_000
 const TRAY_MS = 6_000
 const WAVE_GAP_MS = 1_100
 const WAVE_MS = 2_600
@@ -64,12 +66,13 @@ function ask({ title, yes, more = '', no = 'No', stage }) {
     const name = el('h2', 'far-title', title)
     name.id = 'far-ask-title'
     box.setAttribute('aria-labelledby', name.id)
-    const answer = value => () => { box.returnValue = value; box.close() }
+    // At once, not with the box's own event: somebody may close the page right after.
+    const answer = value => () => { resolve(value === 'yes'); box.close() }
     add(box, name, more && el('p', 'far-copy', more), add(el('div', 'far-two'), button('btn btn-secondary', no, answer('no')), button('btn btn-primary', yes, answer('yes'))))
     box.addEventListener('close', () => {
       box.remove()
       if (asking === mine) asking = null
-      resolve(box.returnValue === 'yes')
+      resolve(false) // Escape.
     })
     const mine = { stage, close: answer('no') }
     asking = mine
@@ -252,7 +255,7 @@ function waiting() {
   const face = add(el('div', 'far-hero is-knocking'), art(guest.avatar))
   card(face, el('h1', 'far-title', 'You knocked!'), again, el('p', 'far-tip', 'Not on a call with them yet? It’s more fun with one.'),
     button('btn btn-secondary', 'Change my name', () => {
-      talk.end({ forget: true }) // Another name is another visitor: the old knock goes.
+      talk.end() // Another name is another visitor: the old knock goes.
       start()
       is = 'door'
       render()
@@ -398,6 +401,16 @@ const knockNow = () => {
   talk.say({ knock: { name: guest.name, place: guest.place || null, zone, avatar: guest.avatar } })
 }
 
+// They were away for so long that the house gave their seat back.
+let lost = null
+function knockAnew() {
+  is = 'knocked'
+  wasIn = false
+  waits = screen = me = null
+  knockNow()
+  render()
+}
+
 function goodbye() {
   is = 'bye'
   ended = 'left'
@@ -405,11 +418,11 @@ function goodbye() {
 }
 
 function finish({ last = null } = {}) {
-  const isForGood = is === 'no-link' || ['over', 'removed'].includes(ended)
   clearTimeout(busy)
+  clearTimeout(lost)
   asking?.close()
-  talk.end({ last, forget: isForGood })
-  if (isForGood) keepLink(null)
+  talk.end({ last })
+  if (is === 'no-link' || ['over', 'removed'].includes(ended)) keepLink(null)
   awake(false)
   line('good')
   render()
@@ -420,12 +433,15 @@ function hear(m) {
   if (is === 'bye' || is === 'no-link') return
   if (m.ready) {
     isReady = true
+    clearTimeout(lost)
+    if (is === 'in') lost = setTimeout(knockAnew, BACK_MS)
     knockNow()
   } else if (m.out) {
     is = isReady ? 'bye' : 'no-link'
     ended = !wasIn ? 'unheard' : ['over', 'removed'].includes(m.out) ? m.out : 'stopped'
     finish()
   } else if (m.in) {
+    clearTimeout(lost)
     is = 'in'
     wasIn = true
     awake(true)
@@ -463,8 +479,12 @@ function line(how) {
   if (how === 'good') badSince = null
   if (how === 'good' || is === 'bye' || is === 'no-link') return say('')
   badSince ??= performance.now()
-  const isLong = performance.now() - badSince >= WIFI_MS
-  if (isLong) say(is === 'in' ? 'Check your Wi-Fi. Your seat stays yours.' : 'Check your Wi-Fi. It keeps trying.')
+  const bad = performance.now() - badSince
+  if (bad >= WIFI_MS) {
+    const isTheirs = is === 'in' && bad < SEAT_MS
+    say(isTheirs ? 'Check your Wi-Fi. Your seat stays yours.' : 'Check your Wi-Fi. It keeps trying.')
+    if (isTheirs) wifi = setTimeout(() => line(how), SEAT_MS - bad)
+  }
   else {
     say(how === 'slow' ? 'The connection is slow. Hold on.' : isReady ? 'The connection is gone. Hold on.' : 'Finding the house…')
     wifi = setTimeout(() => line(how), badSince + WIFI_MS - performance.now())
@@ -485,7 +505,6 @@ function readLink() {
 function start() {
   isReady = false
   waits = screen = me = animal = null
-  talk?.end()
   const link = readLink()
   if (!LINK.test(link)) {
     is = 'no-link'

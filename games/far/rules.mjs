@@ -5,6 +5,7 @@ export const EVENING_MS = 3 * 60 * 60_000
 export const MAX_GUESTS = 4
 export const MAX_KNOCKS = 3
 export const KNOCK_MS = 2 * 60_000
+export const GONE_MS = 5 * 60_000 // A guest whose line stays away for so long gives the seat back.
 export const MAX_PLACE_LETTERS = 20
 export const MAX_SAID_BYTES = 1024
 export const MAX_DRAWN_BYTES = 4 * 1024

@@ -134,6 +134,8 @@ test('the whole way, on a phone, a small one with its text at 200%, and one on i
     await page.run(tap('Knock again'))
     await page.until(`${isAt('lobby')} || ${isAt('play')}`, 'in again')
   })
+  // All three left, and are new guests now.
+  assert.deepEqual(state().guests.map(({ id }) => id).sort(), ['g4', 'g5', 'g6'])
   assert.equal(state().guests.length, 3)
   assert.deepEqual(wrong, [])
 })
@@ -184,21 +186,71 @@ test('a page that is loaded again, or opened a second time, is the same guest in
   assert.equal(await page.run('location.href'), new URL('/', practice.url).href, 'the link is not in the address any more')
 })
 
-test('somebody who stops and closes the page in the same moment, on a slow line, leaves their seat free', { timeout: 60_000 }, async t => {
-  const guest = await open(t, { play: false, delay: 1_500 })
+test('"Yes, stop" frees the seat: at once, on a slow line with the page closed right after, and without a line as soon as there is one', { timeout: 120_000 }, async t => {
+  const guest = await open(t, { play: false, delay: 1_000 })
   if (!guest) return
-  const { page, practice, knock } = guest
-  const guests = () => practice.house.evening.state().guests.length
+  const { page, practice, knock, wrong } = guest
+  const { house } = practice
+  const guests = () => house.evening.state().guests
+  const seats = () => house.state().players.filter(({ far }) => far).length
+  const isFree = async what => {
+    for (let tries = 0; tries < 150 && guests().length > 0; tries++) await pause(100)
+    assert.deepEqual([guests().length, seats()], [0, 0], what)
+  }
+  const stop = async () => {
+    await page.until(isAt('lobby'))
+    await page.run(`document.querySelector('.far-leave').click()`)
+    await page.until(says('Stop playing?'))
+    await page.run(tap('Yes, stop'))
+  }
+  await knock()
+  await stop()
+  await page.until(says('See you soon!'))
+  await isFree('at once')
+
+  // Knocking again is a real knock, by somebody new.
+  const { knocks: { length: before } } = house.evening.state()
+  assert.equal(before, 0)
+  await page.run(tap('Knock again'))
+  for (let tries = 0; tries < 100 && house.evening.state().knocks.length === 0 && guests().length === 0; tries++) await pause(20)
+  await page.until(isAt('lobby'))
+  assert.equal(guests().length, 1)
+  assert.notEqual(guests()[0].id, 'g1')
+
+  await stop()
+  await page.send('Page.navigate', { url: 'about:blank' })
+  await isFree('the page closed in the same moment')
+
+  await page.send('Page.navigate', { url: practice.url })
   await knock()
   await page.until(isAt('lobby'))
-  assert.equal(guests(), 1)
-  await page.run(`document.querySelector('.far-leave')?.click()`)
-  await page.run(tap('Stop playing'))
-  await page.until(says('Stop playing?'))
-  await page.run(tap('Yes, stop'))
-  await page.send('Page.navigate', { url: 'about:blank' })
-  for (let tries = 0; tries < 100 && guests() > 0; tries++) await pause(100)
-  assert.equal(guests(), 0)
+  practice.cut(9_000, { hangUp: true })
+  await page.until(`document.getElementById('far').dataset.line === 'lost'`)
+  await stop()
+  await page.until(says('See you soon!'))
+  assert.equal(guests().length, 1)
+  await isFree('when the line is back')
+  assert.deepEqual(wrong.filter(text => !/WebSocket/.test(text)), [])
+})
+
+test('"Not now" is only for now: knocking again is a real knock', { timeout: 60_000 }, async t => {
+  const guest = await open(t, { play: false, knock: 600 })
+  if (!guest) return
+  const { page, practice: { house: { evening } }, knock } = guest
+  const knocks = () => evening.state().knocks
+  const hasKnocked = async () => { for (let tries = 0; tries < 100 && knocks().length === 0; tries++) await pause(50) }
+  await knock()
+  for (const time of [1, 2]) {
+    await hasKnocked()
+    assert.equal(knocks().length, 1, `${time}`)
+    evening.remove(knocks()[0].id)
+    await page.until(says('Nobody could open right now'))
+    await page.run(tap('Knock again'))
+    await page.until(says('You knocked!'))
+  }
+  await hasKnocked()
+  evening.letIn(knocks()[0].id)
+  await page.until(isAt('lobby'))
 })
 
 test('a bad line: words in a place of their own, nothing moves, and the seat is still there after', { timeout: 120_000 }, async t => {

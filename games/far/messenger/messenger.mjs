@@ -13,13 +13,13 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import {
-  EVENING_MS, KEY, KNOCK_MS, MAX_KNOCKS, MAX_DRAWN_BYTES, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, createLimit, hasExactly, isObject, isSaid, isWhole,
+  EVENING_MS, GONE_MS, KEY, KNOCK_MS, MAX_KNOCKS, MAX_DRAWN_BYTES, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, createLimit, hasExactly, isObject, isSaid, isWhole,
 } from '../rules.mjs'
 
 export const HELLO_MS = 5_000 // To say who they are, and for the house to come back.
 export const SILENT_MS = 30_000 // A page says something every second, but one in the background may sleep.
 export const HOUSE_SILENT_MS = 8_000
-export const HOUSE_GONE_MS = 5 * 60_000 // Then the evening is over here.
+export const HOUSE_GONE_MS = GONE_MS // Then the evening is over here.
 export const LATE_MS = 5_000 // So that the house says goodbye first.
 export const LOOK_MS = 1_000
 // How far behind a page may be with reading. It says how far it has come, and a page that doesn't comes back anew.

@@ -19,7 +19,7 @@ const DEAD_MS = 7_000
 const FRESH_MS = 1_200 // A thumb goes only when something has just come.
 const ANSWER_MS = 5_000
 const MOST_UNSENT = 1_000
-const PART_MS = 20_000
+const PART_AGAIN_MS = 1_500
 const AGAIN_MS = [300, 1_000, 2_000, 4_000]
 const KEPT = 'hafa-far-seat'
 
@@ -34,6 +34,7 @@ export function createTalk({
   let isReady = false
   let isOver = false
   let parting = null // What the house still has to hear.
+  let stopParting = () => {}
   let tries = 0
   let how = null
   let heardAt = now()
@@ -60,14 +61,13 @@ export function createTalk({
     line(next)
   }
 
-  // The last word, and then the line ends. When it's gone just now, a new one is tried for a while.
-  function leave(message) {
-    if (isReady && send(message)) return true
-    if (seat === null) return true
-    parting = message
-    later(end, PART_MS)
-    if (socket === null) connect()
-    return false
+  // The last word is said until the house has heard it: then it answers with { out }. The line is never closed under a
+  // word that's still on its way, and when there's no line, a new one is made for it.
+  function part() {
+    if (isOver || !isReady) return
+    send(parting)
+    stopParting()
+    stopParting = later(part, PART_AGAIN_MS)
   }
 
   function send(message) {
@@ -96,13 +96,10 @@ export function createTalk({
       }
       if (typeof message.seat === 'string') {
         seat = message.seat
-        keepSeat()
-        if (parting) {
-          send(parting)
-          return void end()
-        }
+        if (!parting) keepSeat()
         isReady = true
         tries = 0
+        if (parting) return part()
         tell('good')
         hear({ ready: true })
       } else if (message.did) {
@@ -145,6 +142,7 @@ export function createTalk({
   function end() {
     if (isOver) return
     isOver = true
+    stopParting()
     stopLooking()
     stopWaiting()
     drop()
@@ -173,11 +171,13 @@ export function createTalk({
     trip: () => trip ?? 0,
     // A new line, which brings everything there is.
     again() { if (!isOver) drop() },
-    // Nothing more, after `last` if there is one. The seat's secret stays, so that knocking again is the same visitor,
-    // unless they want to be another.
-    end({ forget = false, last = null } = {}) {
-      if (forget) try { storage.removeItem(KEPT) } catch {}
-      if (last === null || leave(last)) end()
+    // Nothing more is heard, and this tab forgets the seat: whoever knocks after this is somebody new. With `last` it goes
+    // on by itself, as long as the page is open, until the house has heard that too.
+    end({ last = null } = {}) {
+      try { storage.removeItem(KEPT) } catch {}
+      if (last === null || seat === null) return end()
+      parting = last
+      return part()
     },
   }
 }

@@ -128,16 +128,14 @@ test('a thumb goes only while the line is good, and never waits in a queue', () 
   assert.deepEqual(a.socket().sent.filter(({ thumb }) => thumb), [{ thumb: { n: 1 } }])
 })
 
-test('after the end nothing opens again; the seat stays for knocking again, or is forgotten', () => {
-  for (const forget of [false, true]) {
-    const a = table()
-    a.ready()
-    a.talk.end({ forget })
-    a.wait(60_000)
-    assert.equal(a.lines.length, 1)
-    assert.equal(a.storage.size, forget ? 0 : 1)
-    assert.deepEqual(a.how, ['good'], 'nobody is told that the line is bad')
-  }
+test('after the end nothing opens again, and the seat is forgotten', () => {
+  const a = table()
+  a.ready()
+  a.talk.end()
+  a.wait(60_000)
+  assert.equal(a.lines.length, 1)
+  assert.equal(a.storage.size, 0)
+  assert.deepEqual(a.how, ['good'], 'nobody is told that the line is bad')
 })
 
 // ---- 60 pictures a second, or 30
@@ -184,31 +182,36 @@ test('what is no message changes nothing, and a mark is answered at once and goe
   assert.deepEqual([a.socket().sent, a.heard], [[{ read: 'one' }], []])
 })
 
-test('the last word gets there: at once, or on the next line when there is none just now, and then nothing more', () => {
+test('the last word is said until the house has heard it, on the next line when there is none just now, and then nothing more', () => {
   const LEAVE = { do: { n: 1, type: 'leave' } }
+  const leaves = one => one.lines.flatMap(({ sent }) => sent).filter(m => m.do?.type === 'leave').length
   const a = table()
   a.ready()
+  const heard = a.heard.length
   a.talk.end({ last: LEAVE })
-  assert.deepEqual(a.socket().sent.at(-1), LEAVE)
-  assert.equal(a.socket().readyState, 3)
+  assert.deepEqual([leaves(a), a.socket().readyState], [1, 1], 'the line stays open under it')
+  assert.equal(a.storage.size, 0, 'whoever knocks next is somebody new')
+  a.wait(1_600)
+  assert.equal(leaves(a), 2)
+  a.say({ screen: { status: 'lobby', stageNumber: 1, players: [] } })
+  a.say({ out: true })
+  assert.deepEqual([a.socket().readyState, a.heard.length], [3, heard], 'nobody hears of it')
+  a.wait(60_000)
+  assert.deepEqual([leaves(a), a.lines.length], [2, 1])
 
   const b = table()
   b.ready()
   b.socket().onclose()
-  const heard = b.heard.length
   b.talk.end({ last: LEAVE })
-  b.ready()
-  assert.deepEqual(b.socket().sent.map(m => Object.keys(m)[0]), ['hello', 'do'])
-  b.say({ screen: {} })
   b.wait(60_000)
-  assert.deepEqual([b.heard.length, b.lines.length], [heard, 2])
-
-  const c = table() // Nobody ever answers.
-  c.ready()
-  c.socket().onclose()
-  c.talk.end({ last: LEAVE })
-  c.wait(60_000)
-  const { length } = c.lines
-  c.wait(600_000)
-  assert.equal(c.lines.length, length)
+  const before = b.lines.length
+  assert.ok(before > 2, 'it goes on trying')
+  while (b.lines.length === before) b.wait(100)
+  const { length } = b.lines
+  b.ready('seat-one')
+  assert.equal(leaves(b), 1)
+  assert.equal(b.storage.size, 0)
+  b.say({ out: true })
+  b.wait(60_000)
+  assert.equal(b.lines.length, length)
 })

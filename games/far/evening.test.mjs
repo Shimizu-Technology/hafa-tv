@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createGames } from '../registry.mjs'
 import { FAR_NAMES, MODULES, openHouse } from '../test-far.mjs'
 import {
-  EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_BACK_AT_ONCE, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND,
+  EVENING_MS, GONE_MS, KNOCK_MS, MAX_GUESTS, MAX_BACK_AT_ONCE, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND,
   MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createLimit,
 } from './rules.mjs'
 import { createEvening } from './evening.mjs'
@@ -287,6 +287,23 @@ test('however somebody is taken out, the old link is worth nothing from then on,
     stays.say({ type: 'leave' })
     assert.equal(newLinks(), 1, way)
   }
+})
+
+test('a guest whose line stays away gives the seat back after five minutes, and can knock again', async () => {
+  const { evening, guests: [guest], state, wait } = await openHouse()
+  const seats = () => state().players.filter(({ far }) => far).length
+  guest.line(false)
+  wait(GONE_MS - 2_000)
+  assert.deepEqual([evening.state().guests.length, seats()], [1, 1])
+  guest.line(true)
+  assert.equal(evening.state().guests[0].line, true)
+  guest.line(false)
+  wait(GONE_MS - 2_000)
+  assert.equal(seats(), 1, 'each time from the start')
+  wait(3_000)
+  assert.deepEqual([evening.state().guests, seats()], [[], 0])
+  guest.tell({ knock: profile })
+  assert.equal(evening.state().knocks.length, 1)
 })
 
 test('the owner can see that the door is full, and a new link empties it', async () => {

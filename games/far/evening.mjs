@@ -34,7 +34,7 @@ import { cleanText, validateName } from '../packs.mjs'
 import { clearFrom, drawingFrom, isShown, lineFrom, nameFor, noteFrom, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
 import { canSitDown } from './seat.mjs'
 import {
-  EVENING_MS, KEY, KNOCK_MS, MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, MAX_DRAWN_BYTES, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE,
+  EVENING_MS, GONE_MS, KEY, KNOCK_MS, MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, MAX_DRAWN_BYTES, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE,
   MAX_OUTSIDE_A_SECOND, MAX_PLACE_LETTERS, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, MAX_SAID_BYTES, MAX_WAVES_ON_TV, WAVES, WAVE_GAP_MS,
   WAVE_ON_TV_MS, bytes, createLimit, hasExactly, isObject, readDo, readThumb,
 } from './rules.mjs'
@@ -253,7 +253,7 @@ export function createEvening({
     if (profile === null) return say({ to: key, m: { out: true } })
     if ([...guests.values()].filter(guest => !guest.isIn).length >= MAX_KNOCKS) return say({ to: key, m: { wait: 'busy' } })
     guests.set(key, {
-      key, id: `g${nextGuest++}`, ...profile, isIn: false, there: true, line: true, knockedAt: now(), playerId: null, connection: null, waits: null,
+      key, id: `g${nextGuest++}`, ...profile, isIn: false, there: true, line: true, goneAt: null, knockedAt: now(), playerId: null, connection: null, waits: null,
       lastPhone: null, since: -Infinity, commands: 0,
       said: createLimit(MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, now), back: createLimit(MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, now),
     })
@@ -330,6 +330,7 @@ export function createEvening({
       return
     }
     guest.there = there
+    guest.goneAt = there ? null : guest.goneAt ?? now()
     if (there) return void comeBack(guest)
     if (!guest.line) return
     guest.line = false
@@ -472,6 +473,7 @@ export function createEvening({
       }
       for (const guest of [...guests.values()]) {
         if (!guest.isIn && time - guest.knockedAt >= KNOCK_MS) showOut(guest, { forGood: false })
+        else if (guest.isIn && !guest.there && time - guest.goneAt >= GONE_MS) sendAway(guest, { forGood: false }) // They can knock again.
         else if (guest.isIn && guest.there && !guest.line) comeBack(guest)
         else if (needsSeat(guest)) sitDown(guest)
       }
