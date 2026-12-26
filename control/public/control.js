@@ -459,6 +459,8 @@ function context(slot, path) {
       if (isShown()) sheet.open(opener, content, options)
       else options.discard?.()
     },
+    // For what goes on whatever screen somebody is on.
+    openAnywhere: sheet.open,
     photoSections() {
       slot.sections = segments('Photos', [
         { key: '/photos', label: 'Library', href: '/photos' },
@@ -979,6 +981,15 @@ document.addEventListener('click', event => {
   if (address.origin !== location.origin || !places[address.pathname]) return
   event.preventDefault()
   visit(address.pathname + address.hash)
+})
+
+// On a laptop photos can be dropped on any screen. Without this the browser would leave Hafa TV and show the file.
+const carriesFiles = event => following && Boolean(event.dataTransfer?.types?.includes('Files'))
+document.addEventListener('dragover', event => { if (carriesFiles(event)) event.preventDefault() })
+document.addEventListener('drop', event => {
+  if (!carriesFiles(event)) return
+  event.preventDefault()
+  photosBehind().dropPhotos(event.dataTransfer)
 })
 
 // Back and Forward. Inside one screen the browser says so with hashchange.

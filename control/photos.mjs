@@ -96,6 +96,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   const noteDeleted = db.prepare('INSERT OR REPLACE INTO deleted_photos (photo, was, deleted_at, kept) VALUES (?, ?, ?, ?)')
   const forgetDeleted = db.prepare('DELETE FROM deleted_photos WHERE photo = ?')
   const noteSender = db.prepare('INSERT OR IGNORE INTO photo_senders (photo, device) VALUES (?, ?)')
+  const sentBy = db.prepare('SELECT photo FROM photo_senders WHERE device = ?')
   const origins = db.prepare(`
     SELECT photos.id, photos.source, devices.name FROM photos
     LEFT JOIN photo_senders ON photo_senders.photo = photos.id
@@ -151,7 +152,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 
   // The caller owns the transaction. The first two digests identify the
   // original and full JPEG, in that order. Later digests may be matching aliases.
-  function addPhoto({ state, source, actor, digests, photo, thumbnail, taken, savedAt }) {
+  function addPhoto({ state, source, actor, digests, photo, thumbnail, taken, savedAt, keepDeleted = false }) {
     const importing = source === 'import'
     const uploading = source === 'upload'
     const matchDigests = uploading ? digests.slice(0, 2) : digests
@@ -180,7 +181,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
           atomicPhotoFile(assets, fullName(id), photo, privateFile)
           atomicPhotoFile(assets, thumbName(id), thumbnail, privateFile)
         }
-        return bringBack(id, state, actor)
+        return keepDeleted ? { id, alreadyKnown: true } : bringBack(id, state, actor)
       }
 
       if (!existing && (importing || state === 'shown')) changed = true
@@ -530,6 +531,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return editor ? [{ ...photo, fileMissing: true }] : []
     })
     const resent = editor ? uploads.resends() : new Set()
+    const mine = new Set(sentBy.all(identity.id).map(row => row.photo))
     const from = new Map(editor ? origins.all().map(row => [row.id, row]) : [])
     const marked = photos => visible(photos).map(photo => {
       const { source, name } = from.get(photo.id) ?? {}
@@ -540,6 +542,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         ...dates.of(photo.id),
         ...(resent.has(photo.id) && { sentAgain: true }),
         ...(name && { addedBy: name }),
+        ...(mine.has(photo.id) && { mine: true }),
         ...(source === 'immich' && { fromLibrary: true })
       }
     })
@@ -723,9 +726,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     onTvNow,
     playingCount: () => manifest?.photos.length ?? 0,
     addPhoto,
-    uploadPhoto(id, identity, prepared) {
+    uploadPhoto(id, identity, prepared, options) {
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
-      return uploads.upload(id, identity, { ...prepared, preparedHash: digest(prepared.photo) })
+      return uploads.upload(id, identity, { ...prepared, preparedHash: digest(prepared.photo) }, options)
     },
     uploadReceipt(id, identity) {
       return uploads.receipt(id, identity) ?? { received: false }

@@ -418,8 +418,10 @@ test('a mark is only good for the person it was given to, with the rights they h
   await f.start()
   const people = [f.ana, f.ben, f.kiko, lu]
   const replies = await Promise.all(people.map(someone => askList(f, someone)))
-  assert.deepEqual(replies[0].data, replies[1].data, 'two owners have the same list')
-  assert.deepEqual(replies[2].data, replies[3].data, 'and so do two members')
+  // Everybody hears which photos they sent themselves. The rest is the same.
+  const others = ({ data }) => JSON.parse(JSON.stringify(data, (key, value) => key === 'mine' ? undefined : value))
+  assert.deepEqual(others(replies[0]), others(replies[1]), 'two owners have the same list')
+  assert.deepEqual(others(replies[2]), others(replies[3]), 'and so do two members')
   assert.equal(new Set(replies.map(reply => reply.headers.etag)).size, people.length, 'but never the same mark')
   for (const [asking, someone] of people.entries()) {
     for (const [given, { headers }] of replies.entries()) {

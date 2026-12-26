@@ -5,6 +5,8 @@ import { createConverter } from './convert.mjs'
 import { ControlError } from './devices.mjs'
 import { anonymousInput, directory, preparedJpeg, withQuarterTurns } from './photo-files.mjs'
 
+const MOST_AT_ONCE = 4
+const MOST_FROM_ONE = 2 // One is prepared while the next one arrives. The photos are still prepared one at a time.
 const minimumFreeBytes = 5 * 1024 ** 3
 
 function freeBytes(path) {
@@ -101,15 +103,16 @@ export function photoUploads({ state, publishedDir, converterPath }, {
 
   function read(chunks, onCleanup, signal, identity) {
     if (closing || !publishedDir || !convert) throw conversionError('closed')
-    if (active.size >= 3 || active.has(identity.id)) throw new ControlError(429, 'uploads-busy')
+    const mine = [...active.values()].filter(id => id === identity.id).length
+    if (active.size >= MOST_AT_ONCE || mine >= MOST_FROM_ONE) throw new ControlError(429, 'uploads-busy')
     if (!hasFreeSpace()) {
       throw new ControlError(507, 'photo-storage-full')
     }
     const task = prepare(chunks, signal)
-    active.set(identity.id, task)
+    active.set(task, identity.id)
     onCleanup(async () => {
       try { await task } catch { /* The request owns the error. */ }
-      active.delete(identity.id)
+      active.delete(task)
     })
     return task
   }
@@ -119,7 +122,7 @@ export function photoUploads({ state, publishedDir, converterPath }, {
     async close() {
       closing = true
       await converter?.close()
-      await Promise.allSettled(active.values())
+      await Promise.allSettled(active.keys())
     }
   }
 }
