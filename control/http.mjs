@@ -209,6 +209,7 @@ export const controlRoutes = new Map(Object.entries({
   '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/dropped-photos.js': readCode('dropped-photos.js', 'text/javascript; charset=utf-8'),
   '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
@@ -285,7 +286,7 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
-    ...write('member', ({ id, data, identity, store }) => store.uploadPhoto(id, identity, data)),
+    ...write('member', ({ id, data, identity, store, askDeleted }) => store.uploadPhoto(id, identity, data, { askDeleted })),
     param: PHOTO_ID,
     photoState: true,
     body: {
@@ -981,7 +982,10 @@ export function controlHTTP({
         limits.take(bucket)
         if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
-      const context = { identity, session, data, store, id, place, otherAddress, ...(route.first && { prepared }) }
+      const context = {
+        identity, session, data, store, id, place, otherAddress, ...(route.first && { prepared }),
+        askDeleted: req.headers['hafa-deleted'] === 'ask' // The page can say that a photo was deleted before, and ask.
+      }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)

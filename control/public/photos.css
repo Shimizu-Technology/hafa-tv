@@ -221,27 +221,62 @@ body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: cal
 body:has(> .sending:not([hidden])) { --sending: calc(var(--touch) + var(--s2)); }
 main:has(~ .sending:not([hidden])) .screen { padding-bottom: calc(var(--touch) + var(--s4)); }
 
-.upload-results { display: grid; margin: 0; padding: 0; list-style: none; }
-.upload-results:empty { display: none; }
-.upload-result { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 2px var(--s3); align-content: center; min-height: 64px; padding: var(--s2) 0; overflow-wrap: anywhere; }
-/* There may be hundreds. The phone lays out only what's looked at. */
-.upload-result { content-visibility: auto; contain-intrinsic-size: auto 64px; }
-.upload-about:empty { display: none; }
-.upload-result + .upload-result { border-top: 1px solid var(--hairline); }
-.upload-result > * { grid-column: 2; }
-.upload-result p { font-size: var(--small); }
-.upload-result[data-state="problem"] p { color: var(--bad); }
-.upload-result button { justify-self: start; margin-top: var(--s1); }
-.upload-result progress { width: 100%; height: 4px; margin-top: var(--s1); accent-color: var(--accent); }
-.upload-picture { grid-column: 1; grid-row: 1 / span 4; display: grid; place-items: center; align-self: start; width: 48px; height: 48px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); color: var(--dim); }
-.upload-picture img { width: 100%; height: 100%; object-fit: cover; }
-/* A photo that arrived has its one button beside it, so the ones with a problem stand out. */
-@media (min-width: 360px) {
-  .upload-result[data-state="done"]:not(:has(button ~ button)) { grid-template-columns: 48px minmax(0, 1fr) auto; }
-  .upload-result[data-state="done"]:not(:has(button ~ button)) button { grid-column: 3; grid-row: 1 / span 4; align-self: center; margin: 0; }
+.photo-latest {
+  display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; justify-content: stretch; gap: var(--s3); width: 100%; min-height: 68px; margin-bottom: var(--s3);
+  padding: var(--s2) var(--s3) var(--s2) var(--s2); border-radius: var(--r-card); background: var(--surface); color: var(--ink); text-align: left; font-weight: 400;
 }
-.upload-result[data-state="done"] .upload-picture { color: var(--good); }
-.upload-result[data-state="problem"] .upload-picture { color: var(--bad); }
+.photo-latest img { grid-column: 1; width: 52px; height: 52px; object-fit: cover; border-radius: var(--r-small); }
+.photo-latest-words { grid-column: 2; display: grid; min-width: 0; overflow-wrap: anywhere; }
+.photo-latest-words span { color: var(--dim); font-size: var(--small); }
+.photo-latest .icon { width: 18px; height: 18px; color: var(--dim); }
+
+/* The page of what somebody is adding: the whole screen on a phone. */
+dialog:has(> .upload-results-panel) { height: 100%; max-height: 100%; }
+@media (max-width: 52.49em) {
+  dialog:has(> .upload-results-panel) { border-radius: 0; }
+  dialog:has(> .upload-results-panel) > :first-child { padding-top: calc(var(--s5) + env(safe-area-inset-top, 0px)); }
+  dialog:has(> .upload-results-panel) .sheet-close { margin-top: env(safe-area-inset-top, 0px); }
+}
+@media (min-width: 52.5em) {
+  dialog:has(> .upload-results-panel) { width: min(100% - 32px, 860px); height: min(100% - 48px, 860px); }
+}
+.upload-results-panel { align-content: start; }
+.upload-results-panel > .upload-count { color: var(--ink); font-size: calc(var(--title) * 1.3); font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.upload-count:empty, .upload-about:empty, .upload-results:empty { display: none; }
+.upload-bar { display: block; height: 6px; overflow: hidden; border-radius: var(--r-pill); background: var(--sunken); }
+.upload-bar[hidden] { display: none; }
+.upload-bar span { display: block; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform var(--slide) linear; }
+.upload-about { color: var(--dim); }
+
+.upload-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
+/* There may be hundreds. The phone draws only what's looked at. */
+.upload-result { position: relative; content-visibility: auto; contain-intrinsic-size: auto 84px; }
+.upload-picture { position: relative; display: block; aspect-ratio: 1; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); }
+.upload-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.upload-picture img:not([src]) { visibility: hidden; }
+.upload-result[data-state="ready"] img, .upload-result[data-state="sending"] img, .upload-result[data-state="out"] img { opacity: .5; }
+/* The sign says how far it is, by its shape too. */
+.upload-sign {
+  position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+  background: var(--surface); color: var(--dim); box-shadow: 0 0 0 1px var(--hairline);
+}
+.upload-sign .icon, .upload-sign .photo-icon { width: 17px; height: 17px; }
+.upload-result[data-state="sending"] .upload-sign { background: var(--accent); color: var(--on-accent); }
+.upload-result[data-state="done"] .upload-sign { color: var(--good); }
+.upload-result[data-state="problem"] .upload-sign { color: var(--bad); }
+.upload-result:not([data-state="problem"]) :is(p, strong) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* As high as the picture, so it never lies over what's under that. */
+.upload-result .upload-view { position: absolute; inset: 0 0 auto; aspect-ratio: 1; width: 100%; min-height: 0; padding: 0; overflow: hidden; border-radius: var(--r-small); background: none; box-shadow: none; font-size: 0; }
+.upload-result .upload-view:focus-visible { outline-offset: -3px; }
+.upload-result[data-state="done"] button:not(.upload-view) { width: 100%; margin-top: var(--s1); padding: var(--s1); font-size: var(--small); overflow-wrap: anywhere; }
+/* One with a problem has a line of its own, with what to do. */
+.upload-result[data-state="problem"] {
+  grid-column: 1 / -1; display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--s1) var(--s3); align-content: start; padding: var(--s2) 0; overflow-wrap: anywhere;
+}
+.upload-result[data-state="problem"] .upload-picture { grid-row: 1 / span 4; align-self: start; }
+.upload-result[data-state="problem"] > :not(.upload-picture) { grid-column: 2; }
+.upload-result[data-state="problem"] p { align-self: center; color: var(--bad); font-weight: 500; }
+.upload-result[data-state="problem"] button { justify-self: start; }
 
 /* --- Photos for the games --- */
 

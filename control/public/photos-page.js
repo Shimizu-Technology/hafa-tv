@@ -14,6 +14,23 @@ const GUAM_MS = 10 * 3_600_000 // Always ten hours ahead, with no summer time.
 const PHOTO_DAY_MS = 86_400_000
 const photoDay = time => Math.floor((time + GUAM_MS) / PHOTO_DAY_MS)
 
+const SAME_GOING_MS = 30 * 60_000 // Sending many takes a while, and somebody may choose a few more.
+const NEW_FOR_MS = 7 * PHOTO_DAY_MS
+
+// What came in last: the newest photo somebody sent, and the ones they sent with it. Two people may send at once.
+export function lastAdded(photos, now) {
+  const sender = photo => photo.mine ? 'mine' : photo.addedBy ?? ''
+  const sent = photos.filter(photo => !photo.fromLibrary).sort((a, b) => b.added - a.added)
+  if (!sent.length || now - sent[0].added > NEW_FOR_MS) return null
+  const batch = []
+  for (const photo of sent) {
+    if (sender(photo) !== sender(sent[0])) continue
+    if (batch.length && batch.at(-1).added - photo.added > SAME_GOING_MS) break
+    batch.push(photo)
+  }
+  return { photos: batch, mine: Boolean(sent[0].mine), by: sent[0].addedBy }
+}
+
 // Photos under Today, Yesterday, This week, Last week, and then by month.
 export function photoGroups(photos, now) {
   const today = photoDay(now)
@@ -35,21 +52,21 @@ export function photoGroups(photos, now) {
 }
 
 const FILTERS = {
-  all: 'All photos', unassigned: 'Not in an album', hidden: 'Hidden', skipped: 'Skipped', deleted: 'Recently deleted'
+  all: 'All photos', added: 'Just added', unassigned: 'Not in an album', hidden: 'Hidden', skipped: 'Skipped', deleted: 'Recently deleted'
 }
 
 // The library: every photo on the TV and the hidden ones, one photo over the whole screen (photo-viewer.js), choosing
 // many (photo-select.js), and sending photos (upload-page.js), which goes on while another tab is open.
 export function photosScreen({
   main, viewer, isShown, awake, node, box, panel, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton,
-  readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, closeModal, dropDialog, leaveDialog, setDialogBusy, dismissDialog, dialog,
+  readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, openAnywhere, closeModal, dropDialog, leaveDialog, setDialogBusy, dismissDialog, dialog,
   confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit
 }) {
   const mayEdit = () => can(viewer, 'photos')
   const mayRemoveForGood = () => can(viewer, 'owner')
   const key = 'photos:' + viewer.id + ':'
   const savedFilter = readDraft(key + 'filter')
-  let filter = mayEdit() && Object.hasOwn(FILTERS, savedFilter ?? '') ? savedFilter : 'all'
+  let filter = mayEdit() && savedFilter !== 'added' && Object.hasOwn(FILTERS, savedFilter ?? '') ? savedFilter : 'all'
   let order = mayEdit() && readDraft(key + 'order') === 'oldest' ? 'oldest' : 'newest'
   let wasEditing = mayEdit()
   let stopped = false
@@ -60,12 +77,15 @@ export function photosScreen({
   let review = null
   let gamesFor = null // { section, id } in the "…" of a photo
   const seen = new Set() // Sent photos that have been in the list.
+  const heard = new Map() // What Hafa TV said about a sent photo itself, and the last list that was asked for by then.
+  let bringing = false
 
   const isCurrent = () => !stopped
   const isOnTV = photo => Boolean(photo.onTV && !offline && !list.isOld()) // Without an answer nobody knows.
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const grid = photoGrid({
     node, button, look, onOpen: id => viewing.open(id), onChoosing: choosing, mayChoose: () => mayEdit() && filter !== 'skipped',
+    mayPick: id => filter !== 'added' || list.find(id)?.state !== 'deleted', // Those are only there to see what went.
     covered: () => bar.bar.offsetHeight ?? 0
   })
   const messages = photoMessages({
@@ -94,32 +114,61 @@ export function photosScreen({
   })
   const uploads = uploadPanel({
     node, button, api, readDraft, saveDraft, key: key + 'uploads', onAccessLost,
-    refresh: () => list.refresh(), canEdit: mayEdit, onSendingChange: () => messages.render(),
-    known: () => new Set(list.all().map(({ id }) => id)), albums: () => list.data?.albums ?? [],
+    refresh: () => list.refresh('after'), canEdit: mayEdit, onSendingChange: () => messages.render(),
+    async known() {
+      // Dropped on another screen before there was a list. Without an answer it goes on all the same.
+      if (!list.data) await Promise.race([list.refresh('change'), new Promise(resolve => setTimeout(resolve, 5_000))])
+      return new Set(list.all().map(({ id }) => id))
+    },
+    albums: () => list.data?.albums ?? [],
     describe: describeSent,
+    onHeard: ({ id, state }) => heard.set(id, { state, asked: list.asked }),
     onChosen(album) {
       if (!album) showNewest()
     },
-    seeThem() {
+    async seeThem() {
       if (!isShown()) visit('/photos')
-      showNewest()
+      await list.refresh('change') // With the last one in it.
+      if (!stopped && !showAdded(photo => photo.mine)) showNewest()
+    },
+    async bringBack(photos, opener) {
+      if (bringing) return
+      bringing = true
+      try {
+        await newerList() // Somebody may have brought it back or deleted it for good since.
+        if (stopped || !mayEdit()) return
+        const current = theirs(photos).filter(photo => photo?.state === 'deleted')
+        if (current.length) {
+          if (!isShown()) visit('/photos') // There it can say what didn't work.
+          await many.start('undelete', current, opener)
+        } else if (offline) say(problem['try-again'])
+        else return 'nothing-to-do'
+      } finally { bringing = false }
     },
     say: (text, action, tone) => say(text, { action, tone }),
-    chooseAlbum(photos, opener) {
-      const current = photos.map(({ id }) => list.find(id)).filter(Boolean)
-      if (current.length && list.data.albums) many.pickAlbum(current, false, opener)
+    async chooseAlbum(photos, opener) {
+      if (!isShown()) visit('/photos')
+      if (theirs(photos).includes(undefined)) await newerList() // The last ones may not be in the list yet.
+      if (stopped || !mayEdit()) return
+      const all = theirs(photos)
+      const current = all.filter(Boolean)
+      const missing = all.length - current.length
+      if (missing && offline) return say(problem['try-again']) // Never some of them without a word.
+      if (current.length && list.data?.albums) many.pickAlbum(current, false, opener)
+      if (missing) say(number(missing) + (missing === 1 ? ' isn’t' : ' aren’t') + ' there any more.')
     },
     onAlbums({ choice, albums }) {
       if (list.data) Object.assign(list.data, { choice, albums })
       void list.refresh('change')
     },
+    isFree: () => !dialog.open && !viewing.isOpen(),
     openList(content, opener) {
-      if (!isShown()) visit('/photos')
-      openModal(opener, content, { needs: 'member', focus: () => content.firstChild.focus({ preventScroll: true }) })
+      openAnywhere(opener, content, { needs: 'member', focus: () => content.firstChild.focus({ preventScroll: true }) })
     },
     closeList: closeModal,
     async openPhoto({ id }) {
       dismissDialog()
+      if (!isShown()) visit('/photos')
       await list.refresh('change')
       if (stopped) return
       if (findForViewer(list.find(id)?.id)) viewing.open(id)
@@ -153,15 +202,27 @@ export function photosScreen({
   filterButton.setAttribute('aria-haspopup', 'dialog')
   filterButton.append(icon('filter'), filterWords)
   const tools = node('div', '', 'photo-tools')
-  tools.append(about, empties, filterButton)
+  const everything = rowButton('all-photos', 'All photos', () => filterPhotos('all'))
+  const takeOut = rowButton('delete-added', 'Delete all', opener => many.start('delete', listed().filter(({ state }) => state !== 'deleted'), opener), 'danger')
+  tools.append(about, empties, everything, takeOut, filterButton)
   tools.hidden = true
+  // The first thing in the library: what came in last, so anybody can look, and take some out again.
+  const latest = rowButton('just-added', '', () => showAdded(), 'photo-latest')
+  const latestPicture = node('img')
+  latestPicture.alt = ''
+  const latestWords = node('span', '', 'photo-latest-words')
+  const latestLine = node('span')
+  latestWords.append(node('strong', 'Just added'), latestLine)
+  latest.append(latestWords, icon('right'))
+  latest.hidden = true
+  let addedIds = [] // The ones that are being looked at. They stay, whatever comes in or goes meanwhile.
   const goesSoon = node('p', 'Each photo is deleted for good when its days run out.', 'photo-note details')
   goesSoon.hidden = true
   const loading = node('p', 'Loading photos…')
   loading.role = 'status'
   const recovery = node('div', '', 'photo-recovery stack')
   const nothing = node('div', '', 'photo-nothing')
-  main.replaceChildren(header, photoSections(), loading, recovery, tools, goesSoon, grid.element, nothing, bar.bar)
+  main.replaceChildren(header, photoSections(), loading, recovery, latest, tools, goesSoon, grid.element, nothing, bar.bar)
   enterScreen(heading)
   void list.refresh()
   const poll = setInterval(() => { if (awake()) void list.refresh() }, 3000)
@@ -197,6 +258,7 @@ export function photosScreen({
   function listed() {
     const { data } = list
     if (!data) return []
+    if (filter === 'added') return addedIds.map(id => list.find(id)).filter(photo => photo && ['shown', 'hidden', 'deleted'].includes(photo.state))
     const photos = filter === 'unassigned' ? data.shown.filter(photo => !inAlbum(photo))
       : filter !== 'all' ? data[filter] ?? []
         : data.hidden?.length ? [...data.shown, ...data.hidden].sort(newestFirst) : data.shown
@@ -240,14 +302,47 @@ export function photosScreen({
 
   const number = count => count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos'
 
+  const latestBatch = (which = () => true) => lastAdded([...list.data.shown, ...(list.data.hidden ?? [])].filter(which), Date.now())
+
+  function addedWords({ photos, mine, by }) {
+    const day = photoDay(photos[0].added)
+    const today = photoDay(Date.now())
+    const when = day === today ? 'Today' : day === today - 1 ? 'Yesterday' : shortDate.format(photos[0].added)
+    return when + ', ' + number(photos.length) + (mine ? ' from you' : by ? ' from ' + by : '')
+  }
+
+  function renderLatest() {
+    const batch = filter === 'all' && !grid.isChoosing() ? latestBatch() : null
+    latest.hidden = !batch
+    if (!batch) return
+    const text = addedWords(batch)
+    if (latestLine.textContent !== text) latestLine.textContent = text
+    const first = batch.photos.find(photo => !photo.fileMissing)
+    const src = first ? photoImagePath(first, 'thumb') : ''
+    if (!src) return latestPicture.remove()
+    if (latestPicture.dataset.src !== src) latestPicture.src = latestPicture.dataset.src = src
+    if (!latestPicture.isConnected) latest.insertBefore(latestPicture, latest.firstChild)
+  }
+
+  function showAdded(which) {
+    const batch = list.data && latestBatch(which)
+    if (!batch) return false
+    addedIds = batch.photos.map(({ id }) => id)
+    filterPhotos('added')
+    return true
+  }
+
   function renderTools(photos) {
+    renderLatest()
+    everything.hidden = filter !== 'added'
+    takeOut.hidden = filter !== 'added' || !mayEdit() || !photos.some(({ state }) => state !== 'deleted')
     const { shown, hidden, deleted } = list.data
     tools.hidden = false
-    select.hidden = !mayEdit() || filter === 'skipped' || !photos.length
+    select.hidden = !mayEdit() || filter === 'skipped' || !photos.some(({ state }) => filter !== 'added' || state !== 'deleted')
     select.classList.toggle('photo-away', grid.isChoosing())
     empties.hidden = filter !== 'deleted' || !mayRemoveForGood() || !deleted?.length
     goesSoon.hidden = filter !== 'deleted' || !photos.length
-    filterButton.hidden = !hidden // Without hidden photos in the list there's nothing to filter.
+    filterButton.hidden = filter === 'added' || !hidden // Without hidden photos in the list there's nothing to filter.
     filterWords.textContent = filter === 'all' ? 'Filter' : FILTERS[filter]
     filterButton.setAttribute('aria-pressed', String(filter !== 'all'))
     filterButton.setAttribute('aria-label', filter === 'all' ? 'Filter' : 'Filter: ' + FILTERS[filter])
@@ -266,6 +361,10 @@ export function photosScreen({
   // How many there are, and how many of them the TV plays.
   function countWords(photos, shown) {
     if (!photos.length) return ['']
+    if (filter === 'added') {
+      const there = photos.filter(({ state }) => state !== 'deleted')
+      return [there.length ? addedWords({ photos: there, mine: there[0].mine, by: there[0].addedBy }) : 'They’re in Recently deleted now.']
+    }
     if (filter !== 'all') return [number(photos.length)]
     const hidden = photos.length - shown.length
     const all = number(photos.length) + (hidden ? ', ' + hidden.toLocaleString('en') + ' hidden' : '')
@@ -285,6 +384,7 @@ export function photosScreen({
     nothing.dataset.filter = filter + mayEdit()
     nothing.replaceChildren({
       all: () => emptyState('photos', 'No photos yet', mayEdit() ? 'Photos you add here show on the TV.' : 'Photos you add show here once they’re on the TV.'),
+      added: () => emptyState('photos', 'Nothing here any more'),
       unassigned: () => emptyState('album', 'Every photo is in an album'),
       hidden: () => emptyState('hidden', 'No hidden photos', 'A photo you hide stays here and leaves the TV.'),
       skipped: () => emptyState('check', 'No skipped photos'),
@@ -304,7 +404,7 @@ export function photosScreen({
         all: data.shown.length + data.hidden.length, unassigned: data.shown.filter(photo => !inAlbum(photo)).length,
         hidden: data.hidden.length, skipped: data.skipped?.length, deleted: data.deleted?.length
       }
-      const offered = Object.keys(FILTERS).filter(name => (name !== 'unassigned' || Array.isArray(data.albums)) && (name !== 'deleted' || data.deleted))
+      const offered = Object.keys(FILTERS).filter(name => name !== 'added' && (name !== 'unassigned' || Array.isArray(data.albums)) && (name !== 'deleted' || data.deleted))
       content.append(listCard(...offered.map(name => {
         const row = listRow({
           title: FILTERS[name], value: counts[name] ? counts[name].toLocaleString('en') : '', arrow: false,
@@ -348,17 +448,19 @@ export function photosScreen({
   }
 
   // What somebody is sending comes into the whole library, at its top.
+  // Also for who has the oldest first, until the page opens again.
   function showNewest() {
+    order = 'newest'
     if (filter !== 'all') return filterPhotos('all')
     startAt = 0
     render()
   }
 
   function filterPhotos(name) {
-    if (name === filter) return
+    if (name === filter && name !== 'added') return
     grid.stop()
     filter = name
-    saveDraft(key + 'filter', filter === 'all' ? null : filter)
+    saveDraft(key + 'filter', filter === 'all' || filter === 'added' ? null : filter)
     say('')
     if (filter === 'skipped') openSkipped()
     else review?.setMode('hidden')
@@ -430,6 +532,7 @@ export function photosScreen({
   const LEAVES = ['hide', 'restore', 'delete', 'undelete', 'remove', 'reconsider']
   function applied(results, { settle: done = false, ids = [], albums, action, undoing } = {}) {
     list.update(results)
+    for (const { id, state } of results) if (heard.has(id)) heard.set(id, { state: state === 'gone' ? 'deleted' : state, gone: state === 'gone', asked: list.asked })
     if (albums) list.updateAlbums(albums)
     if (done && ids.some(id => grid.chosen().includes(id))) {
       settle = true
@@ -514,13 +617,28 @@ export function photosScreen({
   // --- Sending ---
 
   // What a photo that was sent is by now, also when somebody hid or deleted it since.
+  // The same photo may have been sent twice, under two names.
+  async function newerList() {
+    const { asked } = list
+    offline = false
+    for (let left = 3; left && !stopped && !offline && list.answered <= asked; left--) await list.refresh('change')
+  }
+
+  const theirs = photos => [...new Set(photos.map(({ id }) => id))].map(id => list.find(id))
+
   function describeSent({ id, state: was }) {
-    const live = list.find(id)
-    if (live) seen.add(id)
-    const state = live?.state ?? (seen.has(id) && list.data ? 'deleted' : was)
+    const listed = list.find(id)
+    if (listed) seen.add(id)
+    // A list that was asked for before Hafa TV said something about this photo doesn't know better.
+    const told = heard.get(id)
+    const isOlder = Boolean(told) && list.answered <= told.asked
+    const live = isOlder && listed?.state !== told.state ? undefined : listed
+    const isMissing = !live && !isOlder && Array.isArray(list.data?.deleted) // Not in Recently deleted either.
+    const state = live?.state ?? (isOlder ? told.state : (seen.has(id) && list.data) || (told && isMissing) ? 'deleted' : was)
+    const gone = state === 'deleted' && (isMissing || Boolean(isOlder && told.gone))
     const albums = state === 'shown' && mayEdit() && list.data?.choice?.mode === 'albums'
     const notPlaying = albums && (live ? live.plays === false : true)
-    return { state, notPlaying, showing: notPlaying ? showingAlbumsText(list.data) : null }
+    return { state, gone, notPlaying, albums: live?.albums, showing: notPlaying ? showingAlbumsText(list.data) : null }
   }
 
   // --- The frame ---
@@ -602,6 +720,7 @@ export function photosScreen({
     onBack: () => void uploads.resume(),
     accessChanged: followAccess,
     addPhotos: album => uploads.choose(album),
+    dropPhotos: data => void uploads.drop(data),
     // A photo that changed has other buttons now. Stay on it, or on Select after changing many.
     returnFocus(from) {
       if (viewing.isOpen()) return viewing.focus(from)
