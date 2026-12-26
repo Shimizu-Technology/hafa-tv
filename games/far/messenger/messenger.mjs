@@ -12,7 +12,9 @@
 // To the relay go { from: KEY, m } and { from: KEY, line }, also as in evening.mjs.
 
 import { createHash, randomBytes } from 'node:crypto'
-import { EVENING_MS, KEY, MAX_KNOCKS, MAX_DRAWN_BYTES, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, createLimit, hasExactly, isObject, isSaid, isWhole } from '../rules.mjs'
+import {
+  EVENING_MS, KEY, KNOCK_MS, MAX_KNOCKS, MAX_DRAWN_BYTES, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, createLimit, hasExactly, isObject, isSaid, isWhole,
+} from '../rules.mjs'
 
 export const HELLO_MS = 5_000 // To say who they are, and for the house to come back.
 export const SILENT_MS = 30_000 // A page says something every second, but one in the background may sleep.
@@ -20,6 +22,10 @@ export const HOUSE_SILENT_MS = 8_000
 export const HOUSE_GONE_MS = 5 * 60_000 // Then the evening is over here.
 export const LATE_MS = 5_000 // So that the house says goodbye first.
 export const LOOK_MS = 1_000
+// How far behind a page may be with reading. It says how far it has come, and a page that doesn't comes back anew.
+export const MARK_EVERY = 16 * 1024
+export const BEHIND_MS = 2_000 // From here on only the newest picture of a live round waits for it.
+export const UNREAD_MS = 10_000
 // One visitor is one address on the internet. A family behind one is several people, but never everybody at the door.
 export const MAX_LINES_OF_ONE = 8
 export const MAX_KNOCKS_OF_ONE = MAX_KNOCKS - 1
@@ -82,6 +88,33 @@ export function createMessenger({
 
   // ---- A guest's line
 
+  function toLine(line, text) {
+    line.send(text)
+    line.unmarked += text.length
+    if (line.mark !== null || line.unmarked < MARK_EVERY) return
+    line.mark = secret()
+    line.markedAt = now()
+    line.unmarked = 0
+    line.send(JSON.stringify({ mark: line.mark }))
+  }
+
+  // Every frame has the whole picture, so an old one that hasn't gone out is worth nothing.
+  function toLineOrLater(line, text, isFrame) {
+    const isBehind = line.mark !== null && now() - line.markedAt >= BEHIND_MS
+    line.frame = isFrame && isBehind ? text : null
+    if (line.frame === null) toLine(line, text)
+  }
+
+  // Only somebody who has read it knows it.
+  function hasRead(line, mark) {
+    if (line.mark === null || mark !== line.mark) return false
+    line.mark = null
+    const { frame } = line
+    line.frame = null
+    if (frame !== null) toLine(line, frame)
+    return true
+  }
+
   // The line is no more. The house hears it when it knew of it.
   function end(line, { last = null, tell = true } = {}) {
     if (!lines.delete(line)) return
@@ -99,30 +132,35 @@ export function createMessenger({
     end(line, { last: OUT, tell: !isIn(line) })
   }
 
+  // Tonight's link, or somebody who's been let in, whatever link they came with.
+  const isGood = ({ print, seat }) => evening !== null && (print === evening.print || (seat !== null && evening.in.has(keyOf(seat))))
+
   // Lets a page in as far as the door, or back to its seat, as soon as the house is there to hear of it.
   function settle(line) {
-    if (evening === null) return // The house may only just be calling. look() doesn't wait for long.
-    const { print, seat } = line.hello
+    // look() sends the others away, after as long as when nothing is open. So the answer gives nothing away, and a house
+    // that is only just calling isn't missed.
+    if (house === null || !isGood(line.hello)) return
+    const { seat } = line.hello
     const key = seat === null ? null : keyOf(seat)
     const wasIn = key !== null && evening.in.has(key)
-    if (!wasIn && print !== evening.print) return void end(line, { last: OUT })
-    if (house === null) return
     const mine = seat ?? secret()
     const old = key === null ? undefined : seats.get(key)
     if (old) end(old, { last: OUT })
     line.key = key ?? keyOf(mine)
     seats.set(line.key, line)
-    line.send(JSON.stringify({ seat: mine }))
+    toLine(line, JSON.stringify({ seat: mine }))
     if (!wasIn) return
     line.isKnown = true
-    line.send('{"in":true}')
+    toLine(line, '{"in":true}')
     toHouse({ from: line.key, line: true })
   }
 
   function knock(line, m) {
     if (!line.visitor.knocks.take()) return // The page asks again by itself.
     const others = [...lines].filter(one => one !== line && one.visitor === line.visitor && one.isKnown && !isIn(one))
-    if (others.length >= MAX_KNOCKS_OF_ONE) return void line.send('{"wait":"busy"}')
+    const isFull = !line.isKnown && [...lines].filter(one => one.isKnown && !isIn(one)).length >= MAX_KNOCKS
+    if (isFull || others.length >= MAX_KNOCKS_OF_ONE) return void toLine(line, '{"wait":"busy"}')
+    if (!line.isKnown) line.knockedAt = now()
     line.isKnown = true
     toHouse({ from: line.key, m })
   }
@@ -139,8 +177,9 @@ export function createMessenger({
     }
     if (line.key === null) return end(line, { last: OUT }) // Not a word before the answer.
     if (hasExactly(m, ['ping']) && isWhole(m.ping, 0, Infinity)) {
-      return line.pings.take() ? line.send(JSON.stringify({ pong: m.ping })) : throwOut(line)
+      return line.pings.take() ? toLine(line, JSON.stringify({ pong: m.ping })) : throwOut(line)
     }
+    if (hasExactly(m, ['read'])) return hasRead(line, m.read) ? undefined : throwOut(line)
     if (!line.said.take() || !isSaid(m)) return throwOut(line)
     if (isIn(line)) return toHouse({ from: line.key, m })
     return Object.hasOwn(m, 'knock') ? knock(line, m) : throwOut(line)
@@ -168,7 +207,8 @@ export function createMessenger({
     // The one that has been there longest without a knock goes. A real page comes back by itself.
     if (outside.length >= MAX_OUTSIDE_LINES) end(outside.find(line => !line.isKnown) ?? outside[0])
     const line = {
-      visitor, send, close, hello: null, key: null, isKnown: false, since: now(), heardAt: now(),
+      visitor, send, close, hello: null, key: null, isKnown: false, knockedAt: 0, since: now(), heardAt: now(),
+      mark: null, markedAt: 0, unmarked: 0, frame: null,
       said: createLimit(MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, now), pings: createLimit(10, 3, now),
     }
     visitor.lines += 1
@@ -220,7 +260,7 @@ export function createMessenger({
     if (m.in) line.isKnown = true
     if (m.wait && !isIn(line)) line.isKnown = false // The house was full, and doesn't remember them.
     if (m.out) end(line, { last: JSON.stringify(m), tell: false })
-    else line.send(JSON.stringify(m))
+    else toLineOrLater(line, JSON.stringify(m), false)
   }
 
   // False when it isn't a line from the list.
@@ -232,7 +272,7 @@ export function createMessenger({
     else if (hasExactly(said, ['closed'])) endEvening()
     else if (hasExactly(said, ['all']) && isObject(said.all)) {
       const all = JSON.stringify(said.all)
-      for (const line of lines) if (isIn(line)) line.send(all)
+      for (const line of lines) if (isIn(line)) toLineOrLater(line, all, Object.hasOwn(said.all, 'frame'))
     } else if (hasExactly(said, ['to', 'm']) && isObject(said.m)) toGuest(said.to, said.m)
     else return false
     return true
@@ -272,8 +312,10 @@ export function createMessenger({
     if (evening && (time >= evening.until || (house === null && time - goneAt >= HOUSE_GONE_MS))) endEvening()
     for (const line of [...lines]) {
       if (line.key !== null) {
-        if (time - line.heardAt >= SILENT_MS) end(line)
-      } else if (time - line.since >= HELLO_MS) end(line, { last: line.hello && !evening ? OUT : null }) // A slow line's hello may still be on its way.
+        // The house has said so by then, if it ever heard the knock.
+        if (line.isKnown && !isIn(line) && time - line.knockedAt >= KNOCK_MS + LATE_MS) end(line, { last: OUT })
+        else if (time - line.heardAt >= SILENT_MS || (line.mark !== null && time - line.markedAt >= UNREAD_MS)) end(line)
+      } else if (time - line.since >= HELLO_MS) end(line, { last: line.hello && !isGood(line.hello) ? OUT : null }) // A slow line's hello may still be on its way.
     }
     for (const [name, { lines: open, at }] of visitors) if (open === 0 && time - at >= VISITOR_KEPT_MS) visitors.delete(name)
     if (lines.size + visitors.size + calling.size > 0 || evening) return

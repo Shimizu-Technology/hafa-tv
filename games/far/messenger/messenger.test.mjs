@@ -4,8 +4,8 @@ import { EVENING_MS, KNOCK_MS, MAX_KNOCKS, MAX_SAID_AT_ONCE } from '../rules.mjs
 import { siteHeaders } from '../site.mjs'
 import { headersFile, SETTINGS } from './build.mjs'
 import {
-  HELLO_MS, HOUSE_GONE_MS, HOUSE_SILENT_MS, LATE_MS, MAX_COMES_AT_ONCE, MAX_KNOCKED_AT_ONCE, MAX_KNOCKS_OF_ONE, MAX_LINES_OF_ONE,
-  MAX_OUTSIDE_LINES, SILENT_MS, createMessenger, keyOf, printOf, visitorOf, whoComes,
+  BEHIND_MS, HELLO_MS, HOUSE_GONE_MS, HOUSE_SILENT_MS, LATE_MS, MARK_EVERY, MAX_COMES_AT_ONCE, MAX_KNOCKED_AT_ONCE, MAX_KNOCKS_OF_ONE, MAX_LINES_OF_ONE,
+  MAX_OUTSIDE_LINES, SILENT_MS, UNREAD_MS, createMessenger, keyOf, printOf, visitorOf, whoComes,
 } from './messenger.mjs'
 
 const LINK = 'mangotown-mangotown-1'
@@ -97,11 +97,17 @@ test('a wrong link, an old one and one to an evening that is over get the same a
   const isa = guest(house)
   const waiting = page('v2')
   waiting.say(KNOCK)
-  assert.deepEqual(page('v3', { link: OTHER }).got, [{ out: true }])
+  const wrong = page('v3', { link: OTHER })
+  alive(house, HELLO_MS - 1_000)
+  assert.deepEqual([wrong.got, wrong.isClosed], [[], false], 'not a moment earlier than when nothing is open')
+  alive(house, 1_000)
+  assert.deepEqual([wrong.got, wrong.isClosed], [[{ out: true }], true])
   house.open(OTHER, [isa.key])
   assert.deepEqual(waiting.got.at(-1), { out: true })
-  assert.deepEqual(house.got.at(-1), { from: keyOf(waiting.seat), line: false }, 'nobody stays at the door with the old link')
-  assert.deepEqual(page('v3').got, [{ out: true }])
+  assert.deepEqual(house.got.filter(({ pong }) => !pong).at(-1), { from: keyOf(waiting.seat), line: false }, 'nobody stays at the door with the old link')
+  const old = page('v3')
+  alive(house, HELLO_MS)
+  assert.deepEqual(old.got, [{ out: true }])
   assert.equal(isa.isClosed, false)
   isa.leave()
   assert.deepEqual(page('v1', { seat: isa.seat }).got, [{ seat: isa.seat }, { in: true }], 'who is in comes back with the link they have')
@@ -234,9 +240,10 @@ test('the house goes away for a moment: every page tries again and has its seat 
   assert.ok(!isa.got.some(({ out }) => out), 'nobody was sent away')
 
   const back = page('v1', { seat: isa.seat })
-  assert.deepEqual(page('v2', { link: OTHER }).got, [{ out: true }])
-  assert.deepEqual(back.got, [])
+  const wrong = page('v2', { link: OTHER })
+  assert.deepEqual([back.got, wrong.got], [[], []])
   wait(HELLO_MS)
+  assert.deepEqual(wrong.got, [{ out: true }])
   assert.deepEqual([back.got, back.isClosed], [[], true], 'it only tries again')
   const later = page('v1', { seat: isa.seat })
   const second = openHouse({ keys: [isa.key] })
@@ -283,6 +290,56 @@ test('it is over after its time even when the house never says so, and nothing i
   house.leave()
   alive(house, KNOCK_MS)
   assert.deepEqual(messenger.counts(), { lines: 0, seats: 0, visitors: 0, isOpen: false, hasHouse: false })
+})
+
+test('no more knock than the house has places for, and a knock it never heard does not keep the door', () => {
+  const { house: openHouse, page, alive } = table()
+  const house = openHouse()
+  const pages = Array.from({ length: MAX_KNOCKS + 2 }, (_, n) => page(`v${n}`))
+  for (const one of pages) one.say(KNOCK)
+  assert.equal(house.got.filter(({ m }) => m?.knock).length, MAX_KNOCKS)
+  assert.deepEqual(pages.at(-1).got.at(-1), { wait: 'busy' })
+  for (let i = 0; i <= (KNOCK_MS + LATE_MS) / 1_000; i++) {
+    alive(house, 1_000)
+    for (const one of pages) if (!one.isClosed) one.say({ ping: i })
+  }
+  assert.deepEqual(pages.map(({ isClosed }) => isClosed), [true, true, true, false, false])
+  pages.at(-1).say(KNOCK)
+  assert.equal(house.got.filter(({ m }) => m?.knock).length, MAX_KNOCKS + 1)
+})
+
+test('a page that says it is there and never reads is let go, and comes back. Only the newest picture waits for it', () => {
+  const { house: openHouse, guest, alive, page } = table()
+  const house = openHouse()
+  const [slow, good] = [guest(house), guest(house, 'v2')]
+  let n = 0
+  const frame = () => house.say({ all: { frame: { n: ++n, f: 'x'.repeat(500) } } })
+  const read = one => { for (const { mark } of one.got.splice(0)) if (mark) one.say({ read: mark }) }
+  while (!slow.got.some(({ mark }) => mark)) frame()
+  read(good)
+  assert.ok(n <= MARK_EVERY / 500 + 1)
+  alive(house, BEHIND_MS)
+  const before = slow.got.length
+  for (let i = 0; i < 500; i++) frame()
+  house.say({ all: { wave: { id: 'p1', what: 'star' } } })
+  house.say({ all: { frame: { n: ++n } } })
+  assert.deepEqual(slow.got.slice(before).map(m => Object.keys(m)[0]), ['wave'], 'what isn’t a picture still comes')
+  slow.say({ read: slow.got.find(({ mark }) => mark).mark })
+  assert.deepEqual(slow.got.at(-1), { frame: { n } }, 'the newest one')
+
+  for (let i = 0; i < 100; i++) house.say({ all: { screen: { n: ++n, f: 'x'.repeat(500) } } })
+  for (let i = 0; i < UNREAD_MS / 1_000; i++) {
+    read(good)
+    alive(house, 1_000)
+    if (!slow.isClosed) slow.say({ ping: i })
+  }
+  assert.deepEqual([slow.isClosed, slow.got.some(({ out }) => out), good.isClosed], [true, false, false])
+  assert.deepEqual(page('v1', { seat: slow.seat }).got, [{ seat: slow.seat }, { in: true }])
+
+  // A made-up answer is none.
+  const liar = guest(house, 'v3')
+  liar.say({ read: '1' })
+  assert.ok(liar.isClosed)
 })
 
 test('a page that has gone silent counts as gone', () => {
