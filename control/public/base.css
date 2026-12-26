@@ -161,7 +161,7 @@ button, .button-link {
   cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   transition: transform var(--press) var(--ease), background-color var(--quick) var(--ease);
 }
-button:active:not(:disabled, [aria-disabled="true"]), .button-link:active, .list-row[href]:active, .round:active { transform: scale(.97); }
+button:active:not(:disabled, [aria-disabled="true"]), .button-link:active, .list-row[href]:active { transform: scale(.97); }
 @media (hover: hover) {
   button:hover:not(:disabled, [aria-disabled="true"], .primary), .button-link:hover { background: color-mix(in srgb, var(--sunken), var(--ink) 6%); }
   button.primary:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--accent), var(--ink) 12%); }
@@ -214,7 +214,7 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 .heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-height: var(--action); }
 .screen > .heading { margin-bottom: var(--s5); }
 
-/* --- Icons and round things --- */
+/* --- Icons --- */
 
 .icon {
   flex: none; width: 1.375rem; height: 1.375rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
@@ -235,17 +235,6 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 .initial[data-tint="3"] { --tint: #8f62c9; }
 .initial[data-tint="4"] { --tint: #c04f78; }
 .initial[data-tint="5"] { --tint: #8b8a2b; }
-
-/* A round button. With words under it, it's one of a few on Home. */
-.round { display: inline-grid; justify-items: center; gap: var(--s2); min-width: var(--touch); padding: 0; border-radius: var(--r-control); background: none; color: var(--ink); text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.round-picture { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
-.round-picture .icon { width: 24px; height: 24px; }
-.round-main .round-picture { background: var(--accent); color: var(--on-accent); box-shadow: none; }
-.round-text { font-size: var(--small); font-weight: 600; line-height: 1.25; text-align: center; overflow-wrap: anywhere; }
-@media (hover: hover) {
-  .round:hover:not(:disabled, [aria-disabled="true"]) { background: none; }
-  .round:hover .round-picture { box-shadow: 0 0 0 1px var(--edge); }
-}
 
 /* --- Choices side by side --- */
 
@@ -320,15 +309,15 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   color: var(--dim); font-size: var(--small); font-weight: 600; line-height: 1.2; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .tab-links a:focus-visible { outline-offset: -4px; border-radius: var(--r-control); }
-/* A quarter of a phone has room for a word this wide. Only much larger letters come to it, and then they stop there. */
-.tab-links a { font-size: min(var(--small), 5.6vw); }
+/* A third of a phone has room for a word this wide. Only much larger letters come to it, and then they stop there. */
+.tab-links a { font-size: min(var(--body), 6.4vw); }
 .tab-links .icon { width: 1.5rem; height: 1.5rem; }
 .tab-links a[aria-current] { color: var(--accent); }
 .tab-links .count {
   position: absolute; top: 4px; left: min(calc(50% + 6px), calc(100% - 2.4em)); font-size: min(var(--small), 4.4vw);
   min-width: 1.54em; height: 1.54em; padding-inline: .46em;
 }
-.brand, .tabs .live, .side-me, .tab-links .tab-wide { display: none; }
+.brand, .tabs .live, .side-me { display: none; }
 
 @media (min-width: 52.5em) {
   .tabs {
@@ -339,7 +328,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   .brand strong { font-weight: 700; }
   .brand .icon { color: var(--accent); }
   .tab-links { display: grid; gap: 2px; height: auto; padding: 0; }
-  .tab-links a, .tab-links .tab-wide {
+  .tab-links a {
     display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s2) var(--s3); border-radius: var(--r-control); font-size: var(--body);
   }
   .tab-links a[aria-current] { background: var(--accent-soft); color: var(--accent); }
@@ -348,7 +337,6 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   .side-me { display: flex; justify-content: flex-start; flex: none; gap: var(--s3); margin-top: var(--s4); padding: var(--s1) var(--s2); background: none; text-align: left; }
   .side-me .initial { width: 2.25rem; height: 2.25rem; }
   .side-me-name { min-width: 0; overflow-wrap: anywhere; }
-  .home-me { display: none; } /* The same as the one above, for phones. */
   @media (hover: hover) {
     .tab-links a:hover:not([aria-current]) { background: var(--sunken); color: var(--ink); }
   }
@@ -426,5 +414,5 @@ dialog .sheet-close .icon { width: 20px; height: 20px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { transition-duration: .01ms !important; animation-duration: .01ms !important; }
-  button:active, .round:active, .button-link:active { transform: none !important; }
+  button:active, .tv-door:active, .button-link:active { transform: none !important; }
 }

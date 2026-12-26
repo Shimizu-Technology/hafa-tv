@@ -5,7 +5,6 @@
 .people-heading button { flex: none; margin-left: auto; }
 .people-heading .icon, .person-back .icon { width: 20px; height: 20px; }
 .people-back { display: grid; place-items: center; flex: none; width: var(--touch); height: var(--touch); margin-left: calc(-1 * var(--s2)); border-radius: 50%; color: var(--ink); touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-@media (min-width: 52.5em) { .people-back { display: none; } } /* There People is in the column at the side. */
 
 .people-lists { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
 .people-part, .people-other { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); min-width: 0; }

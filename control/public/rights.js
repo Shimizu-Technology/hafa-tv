@@ -9,7 +9,17 @@ export const switches = ['photos', 'uploads', 'tv', 'games']
 // owner changes it. Nobody new gets it.
 export const earlierTv = 'tv-apps'
 
-export const rightNames = [...switches, earlierTv]
+// The everyday part of the TV: volume and the other keys, turning it on and off, apps, a message, back to the photos,
+// and one photo now. How the TV looks (theme, speed, dates, staying in its own menu) takes the whole switch.
+export const familyTv = 'tv-remote'
+
+// Each of these holds the ones before it. Somebody has one of them at most.
+const tvParts = [earlierTv, familyTv, 'tv']
+
+// What Family starts with. Their photos are checked first, and they don't edit any.
+export const familyRights = [familyTv, 'games']
+
+export const rightNames = [...switches, familyTv, earlierTv]
 
 export function can(person, need) {
   if (person?.role === 'owner') return true
@@ -17,16 +27,14 @@ export function can(person, need) {
   if (need === 'member') return true
   if (!rightNames.includes(need)) return false // "owner", or a word nobody knows.
   const rights = person.rights ?? []
-  return rights.includes(need) || (need === earlierTv && rights.includes('tv'))
+  const part = tvParts.indexOf(need)
+  return rights.some(right => right === need || (part >= 0 && tvParts.indexOf(right) > part))
 }
 
 // A member's rights after one switch is turned on or off.
 export function withRight(rights, right, on) {
   const next = new Set(rights)
-  if (right === 'tv' || right === earlierTv) { // The older one is a part of the whole.
-    next.delete('tv')
-    next.delete(earlierTv)
-  }
+  if (tvParts.includes(right)) for (const part of tvParts) next.delete(part)
   if (on) next.add(right)
   else next.delete(right)
   return rightNames.filter(name => next.has(name))

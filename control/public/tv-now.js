@@ -3,10 +3,10 @@ import {
   readTvNow, setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
 } from '/tv-shared.js'
 import { CANT_SEE_TV } from './live.js'
-import { can } from './rights.js'
+import { can, familyTv } from './rights.js'
 
-// What Home and Remote know about the TV and do with it: read it, open an app, go back to the photos, and pause Hafa TV
-// coming back by itself. What it says about that is kept here too. The two screens only draw it.
+// What TV and Settings know about the TV and do with it: read it, open an app, go back to the photos, and pause Hafa TV
+// coming back by itself. What it says about that is kept here too. The screens only draw it.
 
 const TV_UNCONFIRMED_MS = 60 * 60 * 1000 // How long an unconfirmed switch is worth telling.
 const TV_MESSAGE_TTL_MS = 8_000
@@ -35,7 +35,7 @@ export function tvOnNowText(live, keys = []) {
   if (reading.on === 'hafaTV') return 'Hafa TV is on.'
   if (reading.on === 'app' && reading.app) return reading.app + ' is on.'
   if (reading.on === 'web') return "Hafa TV or Jellyfin is on. The TV can't say which."
-  if (reading.on === 'vizioHome') return 'The TV is on its own home screen.'
+  if (reading.on === 'vizioHome') return 'The TV is in its own menu.'
   return "The TV is on. We can't tell what's showing."
 }
 
@@ -896,7 +896,7 @@ export function tvNow({
     onNow() {
       const live = currentTvView()
       if (!live) return whyUnknown() || 'Checking the TV…'
-      return tvOnNowText(live, can(viewer, 'tv') ? live.state.keys : [])
+      return tvOnNowText(live, can(viewer, familyTv) ? live.state.keys : [])
     },
     // Whether an app can be opened now, or the photos brought back.
     canAct() {
@@ -988,7 +988,7 @@ export function appButtons({ node, guard, onApp }) {
   }
 }
 
-// How long Hafa TV doesn't come back by itself. Home and Remote open it as a sheet. Like every setting's sheet it saves with
+// How long Hafa TV doesn't come back by itself. Settings opens it as a sheet. Like every setting's sheet it saves with
 // a tap, closes, and says so below. When it didn't work, it stays and says why.
 export const STAY_IN_MENU = 'Stay in the TV’s own menu'
 export function pauseSheet({ node, box, guard, tv, closeModal, toast }) {
@@ -1071,7 +1071,7 @@ export function pauseValue(left) {
 // `down`: nobody can tell. `checking`: nobody knows yet.
 export const tvForPicture = (tv, viewer) => ({ at: performance.now(), heard: tv.heard, ...otherOnTv(tv.live(), tv.whyUnknown(), viewer) })
 
-// The same from one answer of /api/tv that was asked for at `heard`, for when neither Home nor Remote is up.
+// The same from one answer of /api/tv that was asked for at `heard`, for when TV isn't up.
 export function tvAnswerForPicture({ available, state, stateAge = 0 }, heard, viewer) {
   const at = performance.now()
   const live = available ? readTvNow(state, stateAge, at - heard) : null
@@ -1082,19 +1082,19 @@ function otherOnTv(live, whyUnknown, viewer) {
   if (!live) return whyUnknown ? { sure: true, down: true, title: CANT_SEE_TV, line: whyUnknown } : { checking: true }
   const { reading, game } = live.state
   const fresh = live.readingAge !== null && live.readingAge <= TV_READING_MAX_AGE_MS
-  if (reading.on === 'needsPairing') return { sure: true, on: reading.on, title: 'The TV needs pairing', line: 'That’s done on the Mac mini.' }
-  if (reading.on === 'unreachable') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'Trying again. It shows here by itself.' }
+  if (reading.on === 'needsPairing') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'It has to be connected to Hafa TV again. Tell somebody who can manage.' }
+  if (reading.on === 'unreachable') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'Look whether it’s plugged in. We keep trying.' }
   if (!fresh) return { sure: true, down: true, title: CANT_SEE_TV, line: 'Trying again. It shows here by itself.' }
   if (reading.on === 'off') {
-    return { sure: true, on: 'off', title: 'The TV is off', line: can(viewer, 'tv') && live.state.keys?.includes('powerOn') ? 'You can turn it on here.' : 'Turn it on with the TV remote.' }
+    return { sure: true, on: 'off', title: 'The TV is off', line: can(viewer, familyTv) && live.state.keys?.includes('powerOn') ? '' : 'Turn it on with the TV remote.' }
   }
-  if (reading.on === 'otherInput') return { sure: true, on: reading.on, title: 'Another input', line: 'The TV shows something that’s plugged into it.' }
-  if (reading.on === 'game' || game === 'on') return { sure: true, on: 'game', title: 'A game', line: 'On the TV now' }
-  if (reading.on === 'app' && reading.app) return { sure: true, on: 'app', title: reading.app, line: 'On the TV now' }
+  if (reading.on === 'otherInput') return { sure: true, on: reading.on, title: 'Something plugged in', line: 'The TV shows another input.' }
+  if (reading.on === 'game' || game === 'on') return { sure: true, on: 'game', title: 'A game', line: '' }
+  if (reading.on === 'app' && reading.app) return { sure: true, on: 'app', title: reading.app, line: '' }
   if (reading.on === 'vizioHome') {
-    return { sure: true, on: reading.on, title: 'The TV’s home screen', line: live.pauseLeft > 0 ? tvPauseText(live.pauseLeft) : 'Hafa TV comes back by itself.' }
+    return { sure: true, on: reading.on, title: 'The TV’s own menu', line: live.pauseLeft > 0 ? tvPauseText(live.pauseLeft) : 'The photos come back by themselves.' }
   }
-  if (reading.on === 'web') return { on: reading.on, title: 'Hafa TV or Jellyfin', line: 'The TV can’t say which.' }
+  if (reading.on === 'web') return { on: reading.on, title: 'The TV is on', line: 'It can’t say whether the photos are showing.' }
   if (reading.on === 'hafaTV') return { on: reading.on }
   return { on: reading.on, title: 'The TV is on', line: 'We can’t tell what’s showing.' }
 }

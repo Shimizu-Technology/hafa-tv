@@ -368,7 +368,7 @@ export function peopleScreen({
     const heading = node('h1', 'People')
     const back = node('a', '', 'people-back')
     back.href = '/'
-    back.setAttribute('aria-label', 'Back to Home')
+    back.setAttribute('aria-label', 'Back to TV')
     back.append(icon('left'))
     const invite = rowButton('invite-open', '', openInvite, 'primary pill')
     invite.append(icon('plus'), node('span', 'Invite'))

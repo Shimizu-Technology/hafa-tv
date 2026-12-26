@@ -191,7 +191,7 @@ export function entryScreens({
   // The page a member opens without the switch for it. It opens by itself once an owner turns that on.
   function showBlocked(title, right) {
     clearTimeout(poll)
-    const back = node('a', 'Back to Home', 'button-link')
+    const back = node('a', 'Back to TV', 'button-link')
     back.href = '/'
     show({ Remote: 'remote', Games: 'games', Albums: 'album' }[title] ?? 'info', title,
       node('p', 'You can’t use this yet. An owner can turn on “' + switchLabel(right) + '” for you under People. Then it opens here by itself.'), back)
