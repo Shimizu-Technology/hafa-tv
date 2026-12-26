@@ -3460,7 +3460,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   await upload()
   const [again] = (await listPhotos(f, f.owner)).waiting
   assert.equal(again.id, waiting.id, 'the recently deleted photo itself comes back, to be checked again')
-  assert.deepEqual(await listPhotos(f, second), { shown: [] })
+  assert.deepEqual(await listPhotos(f, second), { shown: [], albums: [] })
   assert.ok(timings.every(value => value >= 340), timings.join(', '))
   assert.deepEqual(readdirSync(f.work), [])
   await f.control.close()
