@@ -16,6 +16,8 @@ import { createConnection } from 'node:net'
 import { KEY, MAX_GUESTS, MAX_KNOCKS, createLimit, hasExactly, isSaid } from '../rules.mjs'
 import { printOf } from './messenger.mjs'
 
+// A host may turn away a program that gives only its library's name. It's the same for every house.
+const CALLER = 'hafa-far-relay/1.0'
 const PING_MS = 2_000
 const SILENT_MS = 8_000
 const LOOK_MS = 500
@@ -63,7 +65,7 @@ export function createRelay({
 
   function connect() {
     stop()
-    const mine = open(`${origin.replace(/^http/, 'ws')}/house`, { Authorization: `Bearer ${houseKey}` })
+    const mine = open(`${origin.replace(/^http/, 'ws')}/house`, { Authorization: `Bearer ${houseKey}`, 'User-Agent': CALLER })
     socket = mine
     heardAt = pingedAt = now()
     limit = createLimit(MAX_AT_ONCE, MAX_A_SECOND, now)
