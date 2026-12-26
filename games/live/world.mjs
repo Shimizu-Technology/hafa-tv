@@ -164,11 +164,12 @@ const processorMs = () => {
 }
 
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
+// others: { here(), send(event, json) }   whoever watches besides the TV, all of them at once. No round waits for them
 // phones: { send(id, json) }   a note for one player's phone. False when it can't be written now
 // finish: takes the room's `world` command
 // noteProblem(game, error)     a game's note() threw or was no note: said once for each game, and the round goes on
 export function createLiveClock({
-  now, processorTime = processorMs, random, tv, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
+  now, processorTime = processorMs, random, tv, others = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
 }) {
   const slots = createSlots()
   let room = null
@@ -185,10 +186,13 @@ export function createLiveClock({
   let framesDue = 0
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
+  let othersShown = null // The same for the others.
   // seat id -> { text, at }: the last note its phone got, and when. No entry: it got none. A text of null: it was
   // away, and what it knows is old.
   const noted = new Map()
   const noteProblems = new Set() // The games whose note() went wrong.
+  const known = new Set() // Every seat there has been in this round.
+  let arrivals = [] // Those that came since the last step, in their order, and some may have left again by now.
 
   // The time without the server's own standstills (a backup, a disk that wakes up, a computer far too busy): of any
   // gap only as much as the world catches up on. What was held before one is held after it, and nobody is late
@@ -217,7 +221,18 @@ export function createLiveClock({
     }
   }
 
+  // What there is to see after step `since`, or everything for whoever has seen nothing yet.
+  const pictureAfter = since => (since === null || round.tick - since > MAX_FRAME_GAP_STEPS ? round.scene() : round.frame(since))
+
+  function showOthers() {
+    if (!others.here()) return
+    const { event, json } = pictureAfter(othersShown)
+    othersShown = round.tick
+    others.send(event, json)
+  }
+
   function show(time) {
+    showOthers()
     if (!tv.here()) {
       stuckSince = null
       return
@@ -231,7 +246,7 @@ export function createLiveClock({
       return
     }
     stuckSince = null
-    const { event, json } = shown === null || round.tick - shown > MAX_FRAME_GAP_STEPS ? round.scene() : round.frame(shown)
+    const { event, json } = pictureAfter(shown)
     shown = round.tick
     tv.send(event, json)
   }
@@ -262,7 +277,11 @@ export function createLiveClock({
   function sync(nextRoom) {
     const state = nextRoom?.getState() ?? null
     const nextStage = state?.status === 'playing' ? state.stageNumber : null
-    if (nextRoom === room && nextStage === stage) return
+    if (nextRoom === room && nextStage === stage) {
+      if (round) for (const { id } of state.players) if (!known.has(id)) arrivals.push(id)
+      for (const id of arrivals) known.add(id)
+      return
+    }
     if (nextRoom !== room) noted.clear()
     for (const last of noted.values()) last.text = 'null' // With a new stage the phone forgets it by itself.
     room = nextRoom
@@ -270,6 +289,9 @@ export function createLiveClock({
     round = null
     broken = null
     slots.clear()
+    known.clear()
+    arrivals = []
+    for (const { id } of state?.players ?? []) known.add(id)
     if (liveGame(state)) {
       try {
         round = openRound(state, Math.floor(random() * 2 ** 32))
@@ -287,11 +309,22 @@ export function createLiveClock({
       waited = 0
       framesDue = 0
       shown = null
+      othersShown = null
       stuckSince = null
       guard(() => show(time))
       tellPhones(time)
     }
     schedule()
+  }
+
+  // Who the next step is for. Whoever came and left again since the last one is in it this once, as somebody away, so a
+  // world and the room's own list never disagree about who came in which place.
+  function seatsNow() {
+    const { players } = room.getState()
+    const came = arrivals.map(id => players.find(player => player.id === id) ?? { id, away: true })
+    const seats = [...players.filter(({ id }) => !arrivals.includes(id)), ...came]
+    arrivals = []
+    return seats
   }
 
   function step(time, livedAt) {
@@ -301,7 +334,7 @@ export function createLiveClock({
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
       const usedBefore = processorTime()
-      outcome = round.step(slots.read(room.getState().players, livedAt))
+      outcome = round.step(slots.read(seatsNow(), livedAt))
       const used = processorTime() - usedBefore
       heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
       if (heavySteps >= MAX_HEAVY_STEPS && outcome === null) {
@@ -370,6 +403,11 @@ export function createLiveClock({
       if (round) guard(() => show(lived(now())))
       schedule()
     },
+    // Somebody new is among the others: the next picture is a whole one.
+    newOther() {
+      othersShown = null
+    },
+    isOn: () => round !== null,
     stop: () => sync(null),
   }
 }

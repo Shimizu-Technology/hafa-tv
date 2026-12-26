@@ -352,11 +352,10 @@ test('everybody in the reveal fits beside each other, however many wrote or beli
   }
   const width = name => Number(rule(name).match(/ width: ([\d.]+)vw/)[1])
   const gap = 2 * Number(rule('.game-fake .fake-face').match(/margin: 0 ([\d.]+)vw/)[1])
-  const code = Number(readFileSync(new URL('../../screen/screen.css', import.meta.url), 'utf8').match(/\.panel-layout \{[^}]*padding-right: ([\d.]+)vw/)[1])
   const tv = openTv()
   let small = 0
   for (let players = 3; players <= 8; players++) {
-    const room = 100 - 2 * 5 - (players < 8 ? code : 0) // 5 % on each side is not safe on every TV.
+    const room = 100 - 2 * 5 // 5 % on each side is not safe on every TV.
     const ids = PLAYERS.slice(0, players).map(({ id }) => id)
     const views = [step({ fell: ids }), step({ beat: 'real', fell: ids }), step({ beat: 'writer', ours: true, fell: ids })]
     for (let writers = 1; writers <= players; writers++) {

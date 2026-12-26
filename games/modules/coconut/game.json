@@ -11,6 +11,9 @@
     { "picture": "coconut", "size": 26, "x": 34, "y": 20, "move": "drop" },
     { "picture": "coconut", "size": 19, "x": 68, "y": 18, "move": "drop", "later": true }
   ],
+  "doing": {
+    "play": "Everybody: slide your thumb"
+  },
   "options": [
     {
       "key": "waves",

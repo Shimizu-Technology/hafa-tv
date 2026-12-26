@@ -36,7 +36,7 @@ const PACKS = [makePack('pics', 'kids'), makePack('words', 'words')]
 function setUp(room, plan, now) {
   const { kind: game, pack, length, time } = plan
   const commands = [
-    { type: 'choose', game },
+    { type: 'choose', game, ahead: true }, // As it was then, also with too few people.
     ...Object.entries({ pack, length, time }).map(([key, value]) => ({ type: 'set-up', game, key, value })),
   ]
   for (const command of commands) {
@@ -60,9 +60,14 @@ function controlRoom(room) {
   return { ...rest, turnPlayerId: players.some(player => player.id === drawerId) ? drawerId : null, players: joined }
 }
 
-// The settings part of a view and the players' colours are left out: they aren't part of either game.
+// The settings part of a view, the players' colours, whose animals are taken and who is a little player are left
+// out: they aren't part of either game.
 function withoutSetup(view) {
-  const { setup, ...rest } = view
+  const { setup, takenAvatars, ...rest } = view
+  if (rest.you) {
+    const { little, ...you } = rest.you
+    rest.you = you
+  }
   return JSON.parse(JSON.stringify(rest, (key, value) => (key === 'colorSlot' ? undefined : value)))
 }
 
@@ -89,7 +94,7 @@ export function recordGame(kind, seed) {
       next: room.nextDeadline(),
       control: controlRoom(room),
       views: {
-        tv: withoutSetup(room.view({ role: 'tv' }, now)),
+        tv: withoutSetup({ ...room.view({ role: 'tv' }, now), canSkip: undefined }), // The TV learned that later.
         ...Object.fromEntries(tokens.map(tokenHash =>
           [tokenHash, withoutSetup(room.view({ role: 'player', tokenHash }, now))])),
       },

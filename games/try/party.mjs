@@ -2,7 +2,7 @@
 //
 //   const party = await openParty(options, closers, say)
 //   await party.play('fake', { seconds: 300 })     one whole game, up to the results. Returns what came of it
-//   await party.end()                              End game on the remote, as at the end of an evening
+//   await party.end()                              back to the photos with the remote, as at the end of an evening
 //
 // `closers` gets everything that must be stopped, in order.
 
@@ -172,8 +172,13 @@ export async function openParty(options, closers, say = () => {}) {
     closers.push(() => phone.context.close())
     phone.person = makePerson(options.types[i] ?? CAST[i], random)
     phone.hand = makeHand(phone, phone.person, pause)
-    await phone.page.getByRole('button', { name: `Join as ${name}` }).tap()
-    await until(async () => !['avatar-pick', 'loading', 'code-entry'].includes(await phone.showing()), `${name} to be let in`)
+    await phone.page.getByRole('button', { name, exact: true }).tap()
+    // "Who's playing?" A tap right after the animal's own isn't an answer yet.
+    await until(async () => {
+      if (!['avatar-pick', 'loading', 'code-entry'].includes(await phone.showing())) return true
+      await phone.page.evaluate(() => { document.querySelector('.btn-who')?.click() })
+      return false
+    }, `${name} to be let in`)
     const cookie = (await phone.context.cookies()).find(({ name: key }) => key.endsWith('hafagame'))
     phone.token = hashToken(cookie.value)
     phone.seat = () => room.getState().players.find(({ tokenHash }) => tokenHash === phone.token) ?? null
@@ -588,20 +593,22 @@ export async function openParty(options, closers, say = () => {}) {
     return numbers
   }
 
-  // --- End game with the remote, as somebody does at the end of the evening ---
+  // --- Back to the photos with the remote, as somebody does at the end of the evening ---
   async function end(check) {
-    // The first Back may only close the settings or the wall of games.
+    // Back is the way there. During a game it asks first, and it may only close the settings
+    // or lead from "Another game" to the results.
     const asked = () => tv.page.evaluate(() => document.getElementById('end-modal')?.hidden === false).catch(() => false)
-    for (let presses = 0; presses < 3 && !await asked(); presses++) {
+    const isOver = () => server.daemon.messages.some(({ type }) => type === 'finish')
+    for (let presses = 0; presses < 4 && !await asked() && !isOver(); presses++) {
       await tv.page.keyboard.press('Escape')
-      await pause(250)
+      await pause(700)
     }
-    for (const key of ['ArrowRight', 'Enter']) {
+    for (const key of await asked() ? ['ArrowRight', 'ArrowRight', 'Enter'] : []) {
       await tv.page.keyboard.press(key)
       await pause(250)
     }
-    const finished = await until(() => server.daemon.messages.some(({ type }) => type === 'finish'), 'End game', 5_000).then(() => true, () => false)
-    check('End game on the remote works', finished, 'the TV service never heard "finish"')
+    const finished = await until(isOver, 'the photos', 5_000).then(() => true, () => false)
+    check('Back on the remote goes to the photos', finished, 'the TV service never heard "finish"')
     await pause(300)
   }
 

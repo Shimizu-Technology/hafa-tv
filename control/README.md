@@ -39,7 +39,7 @@ at the member's next request. An open page follows within three seconds.
 | Edit photos and albums | `photos` | Hide, bring back and delete photos, see hidden ones, approve or skip new ones (Immich included), albums, what plays |
 | Add photos without a check | `uploads` | Photos this member sends go straight to the TV |
 | Control the TV | `tv` | Open apps, go back to Hafa TV, pause, speed, theme, message |
-| Start games | `games` | The Games page: start games on the TV, skip turns, remove players and end the game |
+| Start games | `games` | The Games page: open games on the TV, skip turns, remove players and go back to the photos. This phone chooses in the room. Without it a member can still join a room that's open |
 
 A new invite starts with all four on. Members from before these switches keep what they could do: everything
 under Control the TV except pause, speed and theme. That right is called `tv-apps` in the code and shows as **Partly**.
@@ -392,13 +392,16 @@ the game server and the control server together.
 | `POST /api/games/skip` | `{ room, stage }` |
 | `POST /api/games/remove` | `{ room, playerId }` |
 | `POST /api/games/end` | `{ room }` |
+| `GET /api/games/room` | |
+| `POST /api/games/pass` | `{ room, guest }` |
 | `GET /api/games/tv` | |
 | `POST /api/games/tv/return` | `{}` |
 | `POST /api/tv/game` | `{}` |
 | `POST /api/games/tv/go` | `{ ticket }` |
 
-They all need the switch **Start games**. The last four are for **Start on the
-TV**: what's on, asking to go back to Hafa TV, asking to open Games, and
+They need the switch **Start games**, except `room` and a pass for this phone
+itself, which every member may have. The last four are for **Play** with no
+room open: what's on, asking to go back to Hafa TV, asking to open Games, and
 confirming either. They work like the addresses of the TV page, which need
 **Control the TV**. An app's ticket is refused at `/api/games/tv/go`.
 
@@ -412,9 +415,24 @@ away name.
 Remove carry no stage because a game moves on by itself while someone reads the
 question. A refused write changes nothing and answers 409 with one word.
 
-The page offers every game the server lists, in three groups. **Start on the
-TV** needs the TV service to list `game` in `actions`. The pictures are in
-`games/look/icons/<game id>.svg`, and a game without one there shows its own
-`games/modules/<game id>/icon.svg`. The server reads them once at startup,
+**Play** takes the phone in hand into the room, in the same tab and without the
+four letters. With no room it first opens games on the TV, and waits for it.
+`POST /api/games/pass` gets a pass from the game server over the private socket:
+a secret for one phone, one room and one use, that soon runs out. The page goes to the play
+page with it behind the `#`, so it's never in a request's address or a log.
+This server doesn't keep it, also not for a repeat with the same number, which
+gets a new one. The game server keeps only a digest. If **Start games** is
+switched off while such a phone asks, it gets no pass. The game server hears a made-up word for the phone (from its
+device id), this server's own address for the way back, and whether it may run
+games. `guest: true`, which needs **Start games**, is for the code on the page,
+which brings a guest in the same way. `passes` in `GET /api/games` says that
+the game server knows passes, and `seat` which player this phone is. A game
+server from before them leaves `passes` false: then the page has its link to the
+play page and the letters, as before.
+
+The page offers every game the server lists, in three groups. Opening them
+needs the TV service to list `game` in `actions`. The pictures are the
+games' own `games/modules/<game id>/icon.svg`, the same as on the TV and the
+play page; the two older games' are in `games/look/icons/`. The server reads them once at startup,
 serves them at `/game-icons/`, and leaves out anything that isn't a plain
 drawing. A game without a picture shows its first letter.

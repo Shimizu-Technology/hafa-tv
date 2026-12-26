@@ -1,0 +1,406 @@
+// The play page around the games, in real pages: the way in, the way out, and who chooses.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { startFixtureServer } from './fixture-server.mjs'
+import { openBrowser } from './test-browser.mjs'
+
+const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
+const onScreen = screen => `(document.getElementById('app').dataset.screen === '${screen}')`
+const button = text => `[...document.querySelectorAll('button, a')].find(node => node.offsetParent && node.textContent.startsWith(${JSON.stringify(text)}))`
+const tap = (page, text) => page.until(`(() => { const node = ${button(text)}; node?.click(); return Boolean(node) })()`, `"${text}"`)
+const more = page => page.run(`document.getElementById('more-btn').click()`)
+// A tap on the red button that counts: not the second half of the tap that led to it.
+const confirm = page => page.until(`(document.getElementById('confirm-ok').offsetParent && document.getElementById('confirm-ok').click()) || document.getElementById('confirm-dialog').hidden`)
+// Two taps of one finger, where the thing is: the second lands on whatever has come there.
+const doubleTap = (page, text) => page.run(`(() => {
+  const node = ${button(text)}
+  node.scrollIntoView({ block: 'nearest' })
+  const { left, top, width, height } = node.getBoundingClientRect()
+  for (let i = 0; i < 2; i++) document.elementFromPoint(left + width * 0.7, top + height / 2)?.closest('button, a')?.click()
+})()`)
+const cancel = page => page.until(`(document.getElementById('confirm-cancel').offsetParent && document.getElementById('confirm-cancel').click()) || document.getElementById('confirm-dialog').hidden`)
+const WATCH = `window.sent = []; window.real ??= window.fetch; window.fetch = (url, options) => { if (url === '/api/do') sent.push(JSON.parse(options.body).type); return real(url, options) }`
+const player = (page, name) => page.until(`(() => { const row = [...document.querySelectorAll('.manage-row')].find(node => node.textContent.includes('${name}')); row?.click(); return Boolean(row) })()`)
+
+async function open(t) {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ restartDelayMs: 50, photos: [] })
+  t.after(() => server.close())
+  const come = (more = {}) => browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}`, ...more })
+  return { server, come, room: () => server.getRoom()?.getState() }
+}
+
+test('the way in: an animal, then who is playing; and the next time it is one tap', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come, room } = table
+  const phone = await come()
+  await phone.until(onScreen('avatar-pick'))
+  // The second half of a double tap on the animal answers nothing.
+  await phone.run(`document.querySelectorAll('.avatar-tile')[5].click(); document.querySelector('.btn-who').click()`)
+  await phone.run('new Promise(done => setTimeout(done, 500))')
+  assert.equal(room().players.length, 0)
+  await tap(phone, 'Kid')
+  await phone.until(onScreen('lobby'))
+  assert.deepEqual(room().players.map(({ avatar, little }) => [avatar, little]), [['avatar-06', true]])
+  assert.equal(await phone.run(`document.querySelector('.player-bar .little-star') !== null`), true)
+  server.hub.dispatch({ type: 'set-name', tokenHash: room().players[0].tokenHash, name: 'Tasi' })
+  await phone.until(says('Tasi'))
+
+  // The games are closed and opened again.
+  const again = async () => {
+    const before = server.getCode()
+    server.closeRoom('tv-end-game')
+    await phone.until(onScreen('closed'))
+    for (let i = 0; i < 200 && [null, undefined, before].includes(server.getCode()); i++) await new Promise(done => setTimeout(done, 20))
+    await phone.run(`location.hash = '${server.getCode()}'`)
+    await phone.until(onScreen('avatar-pick'))
+  }
+  await again()
+  await tap(phone, 'Play as Tasi')
+  await phone.until(onScreen('lobby'))
+  await phone.until(says('Tasi'))
+  assert.deepEqual(room().players.map(({ avatar, name, little }) => [avatar, name, little]), [['avatar-06', 'Tasi', true]])
+
+  // Their animal is gone: another one, and the page asks who it is.
+  await again()
+  await tap(phone, 'I’m somebody else')
+  await phone.until(says('Pick your animal'))
+  await phone.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+  await phone.until(says('Who’s playing?'))
+  await phone.run('new Promise(done => setTimeout(done, 500))')
+  await tap(phone, 'Grown-up')
+  await phone.until(onScreen('lobby'))
+  assert.deepEqual(room().players.map(({ avatar, name, little }) => [avatar, name, little]), [['avatar-01', null, false]])
+})
+
+test('the way out: the same corner on every screen, and only whoever chooses stops it for everybody', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come, room } = table
+  const join = async () => {
+    const page = await come()
+    await page.until(onScreen('avatar-pick'))
+    await page.run(`document.querySelector('.avatar-tile:not(:disabled)').click()`)
+    await page.until(`document.querySelector('.btn-who')?.click() || ${onScreen('lobby')}`)
+    return page
+  }
+  const [lion, bear] = [await join(), await join()]
+  // The clock goes on, and the phones are here all the while.
+  const pass = ms => {
+    const here = () => room().players.forEach(({ tokenHash, connectionId }) => server.hub.here(tokenHash, connectionId))
+    for (let left = ms; left > 0; left -= 2_500) {
+      here()
+      server.advanceTime(Math.min(left, 2_500))
+      here()
+    }
+  }
+  const offered = page => page.run(`[...document.querySelectorAll('.menu-item-text')].map(node => node.textContent)`)
+  // Nothing under it, and it is what a finger there finds.
+  const corner = page => page.run(`(() => {
+    const node = document.getElementById('more-btn'), box = node.getBoundingClientRect()
+    const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    const clash = [...document.querySelectorAll('.play-round-tag, .play-head button, .drawer-prompt-pill, .player-bar-name span, .choice-card, .timer-track')].filter(other => {
+      const { left, right, top, bottom } = other.getBoundingClientRect()
+      return right > left && left < box.right && right > box.left && top < box.bottom && bottom > box.top
+    }).map(other => other.className)
+    return { mine: node.contains(at), size: Math.min(box.width, box.height), right: Math.round(innerWidth - box.right), top: Math.round(box.top), clash }
+  })()`)
+  const start = game => server.hub.dispatch({ type: 'choose', game }).ok && server.hub.dispatch({ type: 'operator-start', game, stage: room().stageNumber }).ok
+  const seen = new Set()
+  for (const game of ['match', 'draw', 'quick', 'boom', 'eels']) {
+    assert.ok(start(game))
+    for (const page of [lion, bear]) await page.until(`!${onScreen('lobby')} && !${onScreen('results')}`)
+    for (let step = 0; step < 6 && room().status === 'playing'; step++) {
+      for (const page of [lion, bear]) {
+        for (const [width, height] of [[390, 844], [320, 568], [568, 320]]) {
+          await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+          await page.until(`innerWidth === ${width}`)
+          const { mine, size, right, top, clash } = await corner(page)
+          const at = `${game}, ${await page.run(`document.getElementById('app').dataset.screen`)}, ${width} x ${height}`
+          assert.deepEqual([mine, size >= 44, right <= 24, clash], [true, true, true, []], at)
+          assert.ok(top <= 12, at)
+        }
+        seen.add(await page.run(`document.getElementById('app').dataset.screen`))
+      }
+      pass(5_000)
+      for (const page of [lion, bear]) await page.run('new Promise(done => setTimeout(done, 80))')
+    }
+    if (room().status !== 'playing') continue
+    await more(bear)
+    const thumb = ['boom', 'eels'].includes(game) ? ['Your thumb'] : []
+    assert.deepEqual(await offered(bear), [...thumb, 'Leave'])
+    await tap(bear, 'Keep playing')
+    await more(lion)
+    assert.deepEqual(await offered(lion), [...thumb, 'Leave', 'Stop this game', 'Back to photos'])
+    await lion.run(WATCH)
+    await doubleTap(lion, 'Back to photos')
+    await lion.until(says('Back to photos?'))
+    assert.deepEqual([await lion.run('sent'), room().status], [[], 'playing'])
+    await cancel(lion)
+    await more(lion)
+    await doubleTap(lion, 'Stop this game')
+    await lion.until(says('Stop this game?'))
+    // The game goes on behind the question, and the question stays.
+    pass(2_500)
+    await lion.run('new Promise(done => setTimeout(done, 100))')
+    assert.equal(await lion.run(says('Stop this game?')), true)
+    assert.deepEqual([await lion.run('sent'), room().status], [[], 'playing'], 'it asks, and two quick taps are no answer')
+    await confirm(lion)
+    for (const page of [lion, bear]) await page.until(onScreen('lobby'))
+    assert.deepEqual(await lion.run('sent'), ['stop-game'])
+  }
+  for (const screen of ['match-question', 'draw-drawer-ready', 'draw-drawer-canvas', 'draw-guesser-watch', 'panel']) assert.ok(seen.has(screen), screen)
+
+  // Handed on with one tap on the player.
+  await tap(lion, 'Players')
+  await player(lion, 'Bear')
+  await tap(lion, 'Let Bear choose')
+  await lion.until(says('Bear chooses'))
+  await bear.until(says('You choose now.'))
+  // Leave is for this phone alone.
+  await more(lion)
+  await tap(lion, 'Leave')
+  await confirm(lion)
+  await lion.until(onScreen('code-entry'))
+  assert.equal(room().players.length, 1)
+  // Between games there is nothing to ask about.
+  await more(bear)
+  await bear.run(WATCH)
+  await doubleTap(bear, 'Back to photos')
+  await bear.until(onScreen('closed'))
+  assert.deepEqual((await bear.run('sent')).filter(type => type === 'end-games'), ['end-games'])
+})
+
+test('a game that can’t start says what it needs, and leads a family phone to the photos for games', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come, room } = table
+  const phone = await come()
+  await phone.until(onScreen('avatar-pick'))
+  await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || ${onScreen('lobby')}`)
+  const { chosen } = room().settings
+  await phone.run(`document.querySelector('[data-game-id="imposter"]').click()`)
+  await phone.until(says('Imposter: 2 more people needed'))
+  server.addBotPlayer({ name: 'Two' })
+  server.addBotPlayer({ name: 'Three' })
+  await phone.until(`!document.querySelector('.menu-card')`) // They're here: it closes by itself.
+  await phone.run(`document.querySelector('[data-game-id="year"]').click()`)
+  await phone.until(says('Somebody in the family does that'))
+  assert.equal(await phone.run(`document.querySelector('.menu-card a')`), null)
+  assert.equal(room().settings.chosen, chosen, 'it isn’t chosen')
+
+  // The same page, on a phone that came from Hafa TV.
+  await phone.run(`sessionStorage.setItem('hafa-home', JSON.stringify('https://house.example.test/games'))`)
+  await phone.send('Page.reload')
+  await phone.until(`document.querySelector('[data-game-id="year"]')`)
+  await phone.run(`document.querySelector('[data-game-id="year"]').click()`)
+  await phone.until(`document.querySelector('.menu-card a')?.href === 'https://house.example.test/photos#games'`)
+})
+
+test('with text at 200%: two animals beside each other, four letters in the box, and no word broken', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come } = table
+  server.addBotPlayer({ name: 'One' })
+  const large = page => page.run(`document.documentElement.style.fontSize = '200%'`)
+  const fits = async page => assert.equal(await page.run('document.documentElement.scrollWidth <= innerWidth'), true)
+  const phone = await come()
+  await phone.until(onScreen('avatar-pick'))
+  // The text alone, and the whole page enlarged, which leaves half as many pixels.
+  for (const [width, text] of [[390, '200%'], [195, '100%']]) {
+    await phone.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true })
+    await phone.run(`document.documentElement.style.fontSize = '${text}'`)
+    const tiles = await phone.run(`[...document.querySelectorAll('.avatar-tile')].map(node => { const { left, right, top } = node.getBoundingClientRect(); return [left, right, top] })`)
+    const free = tiles.slice(4, 6) // Away from the taken one, which is drawn smaller.
+    assert.equal(free[0][2], free[1][2], `${width}: beside each other`)
+    assert.ok(free[0][1] <= free[1][0], `${width}: not on top of each other`)
+    assert.ok(tiles[6][2] > free[1][2], `${width}: two in a row`)
+    await fits(phone)
+  }
+  await phone.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  await large(phone)
+  await phone.run(`document.querySelectorAll('.avatar-tile')[3].click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || ${onScreen('lobby')}`)
+  await phone.until(says('One chooses'))
+  await fits(phone)
+  // Every word is on one line: it has one box.
+  assert.deepEqual(await phone.run(`(() => {
+    const broken = []
+    for (const node of document.querySelectorAll('.guest-lobby-card *')) for (const child of node.childNodes) {
+      if (child.nodeType !== 3) continue
+      for (const { index, 0: word } of child.data.matchAll(/[^\\s-]+/g)) {
+        const range = document.createRange()
+        range.setStart(child, index)
+        range.setEnd(child, index + word.length)
+        if (range.getClientRects().length > 1) broken.push(word)
+      }
+    }
+    return broken
+  })()`), [])
+
+  const letters = await come({ url: server.guestUrl })
+  await letters.until(onScreen('code-entry'))
+  await large(letters)
+  assert.equal(await letters.run(`(() => {
+    const input = document.querySelector('.code-input')
+    input.value = 'WMQW'
+    return input.scrollWidth <= input.clientWidth
+  })()`), true)
+})
+
+// Someone in a game on their own, or with others: `[page, page]`.
+async function playing(table, game, count = 1, size) {
+  const pages = []
+  for (let n = 0; n < count; n++) {
+    const page = await table.come(size)
+    await page.until(onScreen('avatar-pick'))
+    await page.run(`document.querySelector('.avatar-tile:not(:disabled)').click()`)
+    await page.until(`document.querySelector('.btn-who')?.click() || ${onScreen('lobby')}`)
+    pages.push(page)
+  }
+  if (!game) return pages
+  const { hub } = table.server
+  assert.ok(hub.dispatch({ type: 'choose', game }).ok && hub.dispatch({ type: 'operator-start', game, stage: table.room().stageNumber }).ok)
+  for (const page of pages) await page.until(`document.querySelector('.howto-ok-btn')?.click() || (!${onScreen('lobby')} && !${onScreen('how-to')})`)
+  return pages
+}
+
+test('whatever a phone holds is let go at once when "…" or a question opens over it', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const [phone] = await playing(table, 'eels')
+  await phone.until(`document.querySelector('.live-pad') && document.querySelector('.live-button')`)
+  await phone.run(`window.thumbs = []; window.real ??= window.fetch; window.fetch = (url, options) => { if (url === '/api/input') thumbs.push(JSON.parse(options.body)); return real(url, options) }`)
+  const middle = find => phone.run(`(() => { const { left, top, width, height } = document.querySelector('${find}').getBoundingClientRect(); return { x: left + width / 2, y: top + height * .3 } })()`)
+  for (const opens of [() => more(phone), async () => { await more(phone); await tap(phone, 'Leave') }]) {
+    const thumb = { ...await middle('.live-pad'), id: 1 }, finger = { ...await middle('.live-button'), id: 2 }
+    const touch = (type, touchPoints) => phone.send('Input.dispatchTouchEvent', { type, touchPoints })
+    await touch('touchStart', [thumb])
+    await touch('touchMove', [{ ...thumb, x: thumb.x + 50 }])
+    await touch('touchStart', [{ ...thumb, x: thumb.x + 50 }, finger])
+    await phone.until(`thumbs.at(-1)?.x > 0 && thumbs.at(-1).button % 2 === 1`)
+    await opens()
+    await phone.until(`thumbs.at(-1).x === null && thumbs.at(-1).button % 2 === 0`)
+    const { length } = await phone.run('thumbs')
+    // The thumb is still down, and moves.
+    await touch('touchMove', [{ ...thumb, x: thumb.x - 40 }, finger])
+    await phone.run('new Promise(done => setTimeout(done, 500))')
+    assert.ok((await phone.run('thumbs')).slice(length).every(({ x, button }) => x === null && button % 2 === 0))
+    assert.equal(await phone.run(`document.querySelectorAll('.is-held, .is-down').length`), 0)
+    await touch('touchEnd', [])
+    await phone.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+    await phone.until(`!document.querySelector('.dialog-backdrop:not([hidden])')`)
+  }
+})
+
+test('a question fits every screen, keeps the keyboard, gives the focus back, and goes when it is no longer true', { timeout: 120_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, room } = table
+  const [lion, bear] = await playing(table, 'match', 2)
+  const asked = `!document.getElementById('confirm-dialog').hidden`
+  const focused = page => page.run('document.activeElement.id')
+  const key = async (page, name) => { for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: { Tab: 9, Escape: 27 }[name] }) }
+  const ask = async (page, text) => {
+    await page.run(`document.getElementById('more-btn').focus()`)
+    await more(page)
+    await tap(page, text)
+    await page.until(asked)
+  }
+
+  await ask(lion, 'Back to photos')
+  for (const next of ['confirm-ok', 'confirm-cancel', 'confirm-ok']) {
+    await key(lion, 'Tab')
+    assert.equal(await focused(lion), next)
+  }
+  await key(lion, 'Escape')
+  assert.deepEqual([await lion.run(asked), await focused(lion)], [false, 'more-btn'])
+  await ask(lion, 'Back to photos')
+  await cancel(lion)
+  assert.equal(await focused(lion), 'more-btn')
+
+  await ask(lion, 'Back to photos')
+  for (const [width, height, text] of [[320, 568, 200], [667, 375, 200], [390, 844, 200], [320, 568, 100]]) {
+    await lion.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+    await lion.run(`document.documentElement.style.fontSize = '${text}%'`)
+    await lion.until(`innerWidth === ${width}`)
+    const seen = await lion.run(`['confirm-title', 'confirm-cancel', 'confirm-ok'].map(id => {
+      const node = document.getElementById(id)
+      node.scrollIntoView({ block: 'nearest' })
+      const { left, right, top, bottom } = node.getBoundingClientRect()
+      return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
+    })`)
+    assert.deepEqual(seen, [true, true, true], `${width} x ${height}, ${text}%`)
+  }
+
+  // The game is over by itself, so there's nothing left to ask about.
+  const host = () => room().players.find(({ id }) => id === room().hostId)
+  assert.ok(server.hub.dispatch({ type: 'stop-game', tokenHash: host().tokenHash, game: 'match', stage: room().stageNumber }).ok)
+  await lion.until(`!(${asked})`)
+  await lion.until(onScreen('lobby'))
+  await lion.run(`document.documentElement.style.fontSize = ''`)
+
+  // Leaving without a connection: still in, and it says so.
+  await bear.run(`window.real ??= window.fetch; window.lost = true; window.fetch = (url, options) => lost && url === '/api/do' ? Promise.reject(new TypeError('no Wi-Fi')) : real(url, options)`)
+  await ask(bear, 'Leave')
+  await confirm(bear)
+  await bear.until(says('That didn’t work'))
+  assert.deepEqual([await bear.run(onScreen('lobby')), room().players.length], [true, 2])
+  await tap(bear, 'OK')
+
+  // Whoever it's about has left.
+  await tap(lion, 'Players')
+  await player(lion, 'Bear')
+  await tap(lion, 'Remove')
+  await lion.until(says('Remove Bear?'))
+  await bear.run('window.lost = false')
+  await ask(bear, 'Leave')
+  await confirm(bear)
+  await lion.until(`!(${asked})`)
+
+  // Somebody else chooses by now.
+  const [owl] = await playing(table, null)
+  await player(lion, 'Bear')
+  await tap(lion, 'Remove')
+  await lion.until(asked)
+  assert.ok(server.hub.dispatch({ type: 'let-choose', tokenHash: host().tokenHash, targetPlayerId: room().players[1].id }).ok)
+  await lion.until(`!(${asked})`)
+  await owl.until(says('You choose now.'))
+})
+
+test('a notch and the phone’s own line at the bottom count once', { timeout: 60_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const [phone] = await playing(table, null)
+  const box = find => phone.run(`(() => { const { left, right, top, bottom } = document.querySelector('${find}').getBoundingClientRect(); return { left, right, top, bottom } })()`)
+  const show = async (width, height, insets) => {
+    await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+    await phone.send('Emulation.setSafeAreaInsetsOverride', { insets })
+    await phone.until(`innerWidth === ${width}`)
+    await phone.run('scrollTo(0, 0); new Promise(done => setTimeout(done, 200))')
+  }
+  // The bar at the bottom: its button above the line and nothing under the bar, on the way and at the end of the page.
+  await show(390, 844, { top: 47, bottom: 34 })
+  for (const at of [0, 99_999]) {
+    await phone.run(`scrollTo(0, ${at})`)
+    const [bar, play] = [await box('.start-dock'), await box('.start-dock .kids-hero-btn')]
+    assert.ok(Math.abs(bar.bottom - 844) <= 1, JSON.stringify([at, bar]))
+    assert.ok(play.bottom <= 844 - 34 && play.bottom >= 844 - 34 - 24, JSON.stringify([at, play]))
+  }
+  // On its side the corner is the content's corner.
+  for (const width of [667, 932]) {
+    await show(width, 430, { left: 59, right: 59, bottom: 21 })
+    const [corner, bar] = [await box('#more-btn'), await box('.player-bar')]
+    assert.ok(corner.right <= bar.right && corner.right >= bar.right - 12, JSON.stringify([width, corner, bar]))
+  }
+  // A sheet on a low screen stays clear of both.
+  await show(568, 320, { left: 47, right: 47, bottom: 21 })
+  await phone.run(`document.documentElement.style.fontSize = '200%'`)
+  await more(phone)
+  const card = await box('.menu-card')
+  assert.ok(card.left >= 47 && card.right <= 568 - 47 && card.bottom <= 320 - 21, JSON.stringify(card))
+})

@@ -1,3 +1,4 @@
+import { askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { button, icon, initial, listCard, listRow } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
@@ -10,13 +11,14 @@ import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000
 const GAME_LOOK_MS = 4_000
+const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
 
 // TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
 // the volume with TV off. The row with the volume never moves: it's above the tabs, and what's said comes above it.
 export function tvScreen({
   main, path, viewer, node, box, api, sendOnce, awake, readDraft, saveDraft, problem, enterScreen, openModal, closeModal,
-  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, news, tell
+  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, visit, news, tell
 }) {
   const guard = createButtonGuard({ main, showWaits: true })
   const started = performance.now()
@@ -56,8 +58,7 @@ export function tvScreen({
   words.role = 'status'
   words.append(small, name, line)
   const returnButton = guarded(button('Back to photos', () => {}, 'primary tv-now-main'), 'tv-return', opener => void tv.start('return', opener))
-  const joinLink = node('a', 'Join', 'button-link tv-now-main')
-  joinLink.dataset.control = 'tv-join'
+  const joinButton = guarded(button('Join', () => {}, 'primary tv-now-main'), 'tv-join', () => void join())
   const reloadButton = button('Reload page', () => location.reload(), 'primary tv-now-main')
   const onNow = node('div', '', 'tv-now-actions')
   const other = node('div', '', 'tv-now-other')
@@ -125,7 +126,8 @@ export function tvScreen({
   // --- What it knows, and does ---
 
   let quickUntil = 0
-  let game = { heard: -Infinity }
+  let game = { asked: -Infinity }
+  let joining = null // { timer }
   const mayAsk = () => can(viewer, earlierTv)
   const tv = tvNow({
     path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, mayAsk,
@@ -220,18 +222,44 @@ export function tvScreen({
     }
   }
 
-  // Which game is on, and where a phone joins it. Only asked while one is on.
+  // Which game is on. Only asked while one is, and everybody who's signed in may know it and join.
   async function lookAtGame() {
-    if (performance.now() - (game.asked ?? -Infinity) < GAME_LOOK_MS || !awake()) return
+    if (performance.now() - game.asked < GAME_LOOK_MS || !awake()) return
     game.asked = performance.now()
     try {
-      const { state, guestUrl } = await api('/api/games')
+      const answer = await api('/api/games/room')
       if (!active) return
-      const { room, chosen, games = [] } = state ?? {}
-      game = { ...game, url: guestUrl, title: games.find(({ id }) => id === (room?.game ?? chosen))?.title }
+      game = { ...answer, asked: game.asked }
       render()
     } catch { /* Then it's "A game", and Join leads to Play. */ }
   }
+
+  // Straight into the game that's on, in this tab, as on Play. What can't go that way is said there.
+  async function join() {
+    if (joining) return
+    if (!game.room || !game.passes || !game.guestUrl || viewer.place === 'away') return visit('/games')
+    const mine = joining = {}
+    render()
+    try {
+      const { pass } = await askPass(api, game.room.id)
+      if (!active || joining !== mine) return
+      location.assign(game.guestUrl + '#pass=' + pass)
+      mine.timer = setTimeout(stopJoining, GAME_ENTER_MS)
+    } catch (error) {
+      if (!active || joining !== mine) return
+      stopJoining()
+      if (error.message === 'access-denied') return void await onAccessLost()
+      visit('/games')
+    }
+  }
+
+  function stopJoining() {
+    clearTimeout(joining?.timer)
+    joining = null
+    render()
+  }
+  const onPageShow = event => { if (event.persisted) stopJoining() }
+  window.addEventListener?.('pageshow', onPageShow)
 
   // --- Its sheets ---
 
@@ -315,7 +343,7 @@ export function tvScreen({
     remote?.render({ list: tvLive ? tvLive.state.keys ?? [] : null, busy: tvLive?.state.busy })
     renderNow(known, tvLive, mayOpen)
     renderApps(tvLive)
-    put(doors, [addDoor, viewer.games && can(viewer, 'games') && playDoor, mayOpen && appsDoor])
+    put(doors, [addDoor, viewer.games && playDoor, mayOpen && appsDoor])
     renderQuiet(known, tvLive)
     renderDock(tvLive)
     strip(settings.troubleSince(known.now?.heard))
@@ -338,21 +366,21 @@ export function tvScreen({
     card.dataset.state = state.kind
     live.element.hidden = !pictured
     other.hidden = pictured
-    if (on === 'game' && can(viewer, 'games')) void lookAtGame()
+    const joins = on === 'game' && Boolean(viewer.games)
+    if (joins) void lookAtGame()
     if (!pictured) {
       const isGame = on === 'game'
       setTextIfChanged(small, ['app', 'game'].includes(on) ? 'On the TV now' : '')
-      setTextIfChanged(name, isGame && game.title ? game.title : state.title ?? '')
-      setTextIfChanged(line, isGame && !can(viewer, 'games') ? 'To join, point this phone’s camera at the TV.' : state.line ?? '')
+      setTextIfChanged(name, isGame && game.room?.title && game.room.status !== 'lobby' ? game.room.title : isGame ? 'Games' : state.title ?? '')
+      setTextIfChanged(line, isGame ? '' : state.line ?? '')
       small.hidden = !small.textContent
       line.hidden = !line.textContent
     }
-    joinLink.href = game.url ?? '/games'
+    setTextIfChanged(joinButton, joining ? 'Joining…' : game.seat ? 'Back to the game' : 'Join')
+    setAriaDisabled(joinButton, Boolean(joining))
     const canReturn = state.kind === 'other' && tvLive?.state.actions.includes('return') && !['off', 'otherInput', 'needsPairing', 'unreachable'].includes(on)
-    const joins = on === 'game' && can(viewer, 'games')
     returnButton.classList.toggle('primary', !joins) // One main button at a time.
-    joinLink.classList.toggle('primary', joins)
-    put(onNow, pictured ? [] : [joins && joinLink, canReturn && returnButton,
+    put(onNow, pictured ? [] : [joins && joinButton, canReturn && returnButton,
       on === 'off' && remote?.offered.includes('powerOn') && remote.powerOn, state.outdated && reloadButton])
     setAriaDisabled(returnButton, !tv.canAct())
     addDoor.classList.toggle('tv-door-main', !['other', 'gone'].includes(state.kind))
@@ -449,6 +477,7 @@ export function tvScreen({
     onShow: () => guard.ownScreen(),
     // Nothing that was only asked goes on, and a held key lets go. What was sent stays sent.
     onHide() {
+      if (joining) stopJoining() // Whoever goes elsewhere isn't taken to the play page any more.
       remote?.release()
       tv.onHide()
     },
@@ -456,6 +485,8 @@ export function tvScreen({
     stop() {
       active = false
       clearTimeout(waitTimer)
+      clearTimeout(joining?.timer)
+      window.removeEventListener?.('pageshow', onPageShow)
       tv.stop()
       settings.stop()
       remote?.stop()

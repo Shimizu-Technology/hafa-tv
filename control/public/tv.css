@@ -60,6 +60,7 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: calc(clam
 .tv-now-pills button { flex: 1 1 auto; min-height: 46px; padding-inline: var(--s3); }
 .tv-now-pills .tv-now-hide { flex-grow: 1.35; }
 .tv-now-pills .icon { width: 20px; height: 20px; }
+@media (max-width: 23.5em) { .tv-now-pills .icon { display: none; } } /* Both words beside each other. */
 .tv-now-other { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--picture) + 66px); padding: var(--s4); text-align: center; }
 .tv-now-words { display: grid; gap: var(--s1); }
 .tv-now-small { font-weight: 600; }
@@ -69,7 +70,6 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: calc(clam
 .tv-now-actions { display: grid; gap: var(--s2); }
 .tv-now-actions > * { width: 100%; min-height: var(--action); font-size: var(--large); }
 .tv-now-actions > .primary { min-height: 60px; font-size: 1.1875rem; }
-.tv-now-actions > a.primary { background: var(--accent); color: var(--on-accent); }
 .tv-now-actions .remote-key { flex-direction: row; gap: var(--s2); box-shadow: none; }
 
 .tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }

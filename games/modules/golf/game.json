@@ -6,6 +6,9 @@
   "order": 60,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
+  "doing": {
+    "play": "Everybody: pull your thumb back and let go"
+  },
   "options": [
     {
       "key": "holes",

@@ -3,7 +3,7 @@ import { albumsScreen } from './albums.js'
 import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
-import { gamesScreen } from './games-page.js'
+import { gamesScreen, joinScreen } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
@@ -34,12 +34,13 @@ let answered = 0 // an answer that was overtaken by a later one doesn't bring ba
 
 // Every address, the tab it's under, and what it needs. A screen without the right for it says who can turn it on, and a
 // `quietly` one leads to TV. So does every address that isn't here, such as /tv, which was Remote.
+// `by` is a right that makes it another screen.
 const places = {
   '/': { make: tvScreen },
   '/photos': { make: photosScreen },
   '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
   '/albums': { make: albumsScreen, tab: '/photos', need: 'photos', title: 'Albums', right: 'photos' },
-  '/games': { make: gamesScreen, need: 'games', title: 'Play', right: 'games' },
+  '/games': { make: options => can(viewer, 'games') ? gamesScreen(options) : joinScreen(options), need: 'member', by: 'games' },
   '/devices': { make: peopleScreen, tab: '/', need: 'owner', quietly: true }, // These two are behind the initial.
   '/settings': { make: settingsScreen, tab: '/', need: 'tv', quietly: true }
 }
@@ -286,10 +287,11 @@ function followAccess(line) {
   clearDrafts(viewer)
   news = mayKnow(news)
   for (const [path, slot] of opened) {
-    if (allowed(path)) slot.screen.accessChanged?.()
+    const { by } = places[path]
+    if (allowed(path) && !(by && can(before, by) !== can(viewer, by))) slot.screen.accessChanged?.()
     else closeScreen(slot)
   }
-  if (allowed(location.pathname) === blocked) openPlace()
+  if (allowed(location.pathname) === blocked || (!current && !blocked)) openPlace()
   else renderNav()
   sheet.followAccess(need => can(viewer, need), ['owner', ...rightNames].some(need => can(before, need) && !can(viewer, need)))
   notify(text)

@@ -46,7 +46,13 @@ const turnIsOn = game => game.stage === 'ready' || drawing(game)
 export const drawGame = Object.freeze({
   id: 'draw',
   title: 'Draw and Guess',
-  goal: 'Draw it fast. Guess what it is!',
+  goal: 'One draws. The rest tap the answer!',
+  howTo: [
+    { picture: 'how-phone-draw', size: 64, x: 27, y: 50, move: 'still' },
+    { picture: 'how-phone-choices', size: 64, x: 73, y: 50, move: 'still' },
+    { picture: 'how-thumb', size: 28, x: 36, y: 56, move: 'sway' },
+    { picture: 'how-thumb', size: 28, x: 85, y: 73, move: 'bob', later: true },
+  ],
   group: 'everyone',
   order: 30,
   min: DRAW_MIN_PLAYERS,

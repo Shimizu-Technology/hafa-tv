@@ -251,7 +251,7 @@ test('drawing batcher handles real server {error,...} refusals, resends same bat
 // 2. Reconnect timing, refusal classification (not-connected vs replaced),
 //    hashchange restart rules, and party invite copy
 // ---------------------------------------------------------------------------
-test('reconnect timing, not-connected vs replaced classification, hashchange rules, and party copy', () => {
+test('reconnect timing, not-connected vs replaced classification, and hashchange rules', () => {
   const App = loadAppExports()
   const Screen = loadScreenExports()
 
@@ -286,13 +286,7 @@ test('reconnect timing, not-connected vs replaced classification, hashchange rul
   assert.equal(App.shouldRestartOnHashChange({ terminal: null, view: { status: 'playing' } }, 'BCDF'), false)
   assert.equal(App.shouldRestartOnHashChange({ terminal: 'closed', view: null }, 'AB'), false)
 
-  // Item 6 & 13: party feel copy ("Scan to play" on lobby, "Scan to join the next round" after) and results newcomers
-  assert.equal(Screen.partyInviteCopy({ status: 'lobby', seatsMax: 8, players: [{ id: 'p1' }] }), 'Scan to play')
-  assert.equal(Screen.partyInviteCopy({ status: 'results', seatsMax: 8, players: [{ id: 'p1' }, { id: 'p2' }] }), 'Scan to join the next round')
-  assert.equal(
-    Screen.partyInviteCopy({ status: 'lobby', seatsMax: 8, players: Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}` })) }),
-    '8 of 8 playing. Take turns!',
-  )
+  // Results newcomers
 
   // Item 10 & 11: rate limit copy and strict parseConnectionEvent format
   assert.equal(App.MESSAGES.rateLimited, 'Wait a moment, then try again.')
@@ -463,8 +457,8 @@ test('no HTML from names, every art key exists, VoiceOver/a11y/reduced motion/TV
   assert.match(appCssSource, /body\.playing-locked[\s\S]*touch-action:\s*pan-y/)
   assert.doesNotMatch(appHtmlSource, /maximum-scale|user-scalable\s*=\s*no/i)
   assert.match(appHtmlSource, /viewport-fit=cover/)
-  assert.match(appJsSource, /Join the next game/)
-  assert.match(screenHtmlSource, /Scan to join the next round/)
+  assert.match(appJsSource, /Type the four letters/)
+  assert.match(screenHtmlSource, /Join with these letters/)
   assert.match(screenJsSource, /This game is open in another window\./)
 
   // Item 9: every dvh/svh/lvh declaration in app.css must have a vh fallback immediately before it
@@ -810,25 +804,25 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await tv.goto(`${games.partyOrigin}/`)
   await tv.waitScreen('lobby')
   const code1 = games.hub.getRoom().getState().code
-  // Item 13: TV lobby says "Scan to play" once (not in both places, not "Scan to join the next round")
   const lobbyText = await tv.evalJs(`document.getElementById('screen-root').textContent`)
-  assert.equal((lobbyText.match(/Scan to play/g) || []).length, 1, 'Scan to play appears exactly once on TV lobby')
-  assert.doesNotMatch(lobbyText, /Scan to join the next round/)
+  assert.equal((lobbyText.match(/Point your phone’s camera here to play/g) || []).length, 1)
+  assert.equal(await tv.evalJs(`document.querySelectorAll('.tv-photos-btn:not([hidden])').length`), 0, 'only a TV goes back to photos')
 
   await p1.goto(`${games.origin}/#${code1}`)
   await p1.waitScreen('avatar-pick')
   await p1.evalJs(`document.querySelector('.avatar-tile').click()`)
+  await waitFor(() => p1.evalJs(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`), 'the lobby')
   await p1.waitScreen('lobby')
 
-  // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under it
+  // Item 12: Lobby hero button shows "Play Picture Match-Up", and the name sits right above it
   assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play Picture Match-Up/)
   const lobbyButtonGap = await p1.evalJs(`(() => {
     document.querySelector('.name-editor-slot').scrollIntoView({ block: 'end' })
     const start = document.querySelector('.start-dock').getBoundingClientRect()
     const name = document.querySelector('.name-editor-slot').getBoundingClientRect()
-    return name.top - start.bottom
+    return start.top - name.bottom
   })()`)
-  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected "Add a name" right under Start, got gap ${lobbyButtonGap}px`)
+  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected the name right above Start, got gap ${lobbyButtonGap}px`)
 
   // Item 4a: Phone 1 opens Name input, focuses, types, puts caret at index 2 while Phone 2 joins!
   await p1.evalJs(`(() => {
@@ -845,6 +839,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.goto(`${games.origin}/#${code1}`)
   await p2.waitScreen('avatar-pick')
   await p2.evalJs(`document.querySelectorAll('.avatar-tile:not(:disabled)')[0].click()`)
+  await waitFor(() => p2.evalJs(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`), 'the lobby')
   await p2.waitScreen('lobby')
   await waitFor(() => p1.evalJs(`window.__view.players.length === 2`), 'Phone 1 has heard of Phone 2')
 
@@ -959,7 +954,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play again/)
 
   // Item 3 + Item 6: a guest whose first /api/session failed still gets a cookie on code submit,
-  // and joining during results lists them under standings as "Joined for the next round".
+  // and joining during results lists them under standings as "In for the next game".
   const p3 = await openPage({ width: 390, height: 844, mobile: true })
   await send('Network.setBlockedURLs', { urls: ['*/api/session'] }, p3.sessionId)
   await p3.goto(`${games.origin}/`)
@@ -977,14 +972,17 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   })()`)
   await p3.waitScreen('avatar-pick')
   await p3.evalJs(`document.querySelector('.avatar-tile:not(:disabled)').click()`)
+  await waitFor(() => p3.evalJs(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`), 'the lobby')
   await p3.waitScreen('results')
   await waitFor(
-    async () => /Joined for the next round/.test(await tv.evalJs(`document.body.textContent`)),
+    async () => /In for the next game/.test(await tv.evalJs(`document.body.textContent`)),
     'TV results lists newcomer under standings',
   )
   assert.ok((await tv.evalJs(`document.querySelectorAll('.newcomer-chip').length`)) === 1, 'one newcomer chip shown')
   // Phone 3 leaves so Game 2 stays 2-player
-  await p3.evalJs(`document.querySelector('[aria-label="Leave game"]').click()`)
+  await p3.evalJs(`document.getElementById('more-btn').click()`)
+  await p3.evalJs(`[...document.querySelectorAll('.menu-item')].find(item => item.textContent.startsWith('Leave')).click()`)
+  await delay(500) // Past the time of a double tap.
   await p3.evalJs(`document.getElementById('confirm-ok').click()`)
   await p3.waitScreen('code-entry')
   await waitFor(() => games.hub.getRoom().getState().players.length === 2, 'Phone 3 to have left')
@@ -993,8 +991,8 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p1.evalJs(`document.querySelector('.results-another-btn').click()`)
   await waitFor(() => p1.evalJs(`Boolean(document.querySelector('.results-wall-slot [data-game-id="draw"]'))`), 'the choosing wall')
   await p1.evalJs(`document.querySelector('.results-wall-slot [data-game-id="draw"]').click()`)
-  await waitFor(() => p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-label')?.textContent === 'Play Draw and Guess'`), 'Draw and Guess chosen')
-  await p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-btn').click()`)
+  await waitFor(() => p1.evalJs(`document.querySelector('.dock-slot .kids-hero-btn:not(.kids-hero-btn-replay) .kids-hero-label')?.textContent === 'Play Draw and Guess'`), 'Draw and Guess chosen')
+  await p1.evalJs(`document.querySelector('.dock-slot .kids-hero-btn:not(.kids-hero-btn-replay)').click()`)
   await goOnFromHowTo()
   await tv.waitScreen('draw-ready')
   await p1.waitScreen('draw-drawer-ready')
@@ -1004,9 +1002,9 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await tv.waitScreen('draw-watch')
   await p1.waitScreen('draw-drawer-canvas')
 
-  // Item 10: corner QR (including caption) must never overlap any player row on Draw screen at 1280x720
+  // Item 10: the line with the letters must never overlap any player row on Draw screen at 1280x720
   const drawQrOverlap = await tv.evalJs(`(() => {
-    const qr = document.getElementById('corner-qr').getBoundingClientRect()
+    const qr = document.getElementById('join-line').getBoundingClientRect()
     const rows = Array.from(document.querySelectorAll('.draw-players-grid, .draw-player-row, .draw-sidebar-top'))
     for (const el of rows) {
       const r = el.getBoundingClientRect()
@@ -1134,14 +1132,14 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await delay(1500)
   assert.equal(await tv.evalJs(`document.getElementById('stage').getAttribute('data-screen')`), 'replaced')
 
-  // 5. End game via TV (the active second screen) -> "Game over" has "Join the next game", and hashchange with new code starts over!
+  // 5. End game via TV (the active second screen) -> the end offers the four letters, and hashchange with new code starts over!
   await tv2.evalJs(`(() => {
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 200 }))
     document.getElementById('end-game-btn').click()
     document.getElementById('modal-end-btn').click()
   })()`)
   await p1.waitScreen('closed')
-  assert.match(await p1.evalJs(`document.body.textContent`), /Join the next game/)
+  assert.match(await p1.evalJs(`document.body.textContent`), /Type the four letters/)
 
   // Wait for party server to open the next room (restartDelayMs: 250)
   await tv2.waitScreen('lobby')
@@ -1152,7 +1150,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p1.evalJs(`location.hash = '#' + ${JSON.stringify(code2)}`)
   await p1.waitScreen('avatar-pick')
 
-  // Also test "Join the next game" button on Phone 2's "Game over" screen!
+  // Phone 2 types them.
   await p2.waitScreen('closed')
   await p2.evalJs(`document.querySelector('.btn-primary').click()`)
   await p2.waitScreen('code-entry')

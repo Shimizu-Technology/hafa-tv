@@ -17,7 +17,7 @@ const COUNT_MS = 3_000
 const WINNER_MS = 5_000 // The last count for yourself says who won.
 const TITLES_MS = 8_500
 const WAVES = { one: ['only'], three: ['easy', 'middle', 'last'], five: ['easy', 'middle', 'middle', 'fast', 'last'] } // See LEVELS.
-const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
+const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // The colours. A person has the same one in every game.
 export const STAR_MARKS = [0.4, 0.7, 1] // Of a full canoe.
 
 export const actions = {}
@@ -34,8 +34,7 @@ export const start = ({ seats, options, kept, now }) => ({
 
 // Who's in the next wave, and in which colour. A basket whose id is null is the computer's.
 function withPlayers(state, seats) {
-  const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
-  for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
+  const slots = Object.fromEntries(seats.map(({ id, colorSlot }) => [id, colorSlot]))
   const little = littleOnes(seats)
   const baskets = whoPlays(seats).map(id => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))

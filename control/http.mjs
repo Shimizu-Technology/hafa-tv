@@ -35,7 +35,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn', 'also', 'secret'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -454,9 +454,10 @@ export const controlRoutes = new Map(Object.entries({
       available: acted.available,
       ...(acted.available ? { stateAge: acted.stateAge } : acted.outdated && { outdated: true }),
       state: acted.state,
-      guestUrl: acted.guestUrl
+      guestUrl: acted.guestUrl,
+      ...(acted.available ? { passes: acted.passes, seat: acted.seat } : {})
     })),
-    act: ({ games, recheck }, signal) => games.readState({ signal, recheck })
+    act: ({ identity, games, recheck }, signal) => games.readState({ signal, recheck }, identity.id)
   },
   '/api/games/choose': gamesCommand('choose'),
   '/api/games/set': gamesCommand('set'),
@@ -464,6 +465,34 @@ export const controlRoutes = new Map(Object.entries({
   '/api/games/skip': gamesCommand('skip'),
   '/api/games/remove': gamesCommand('remove'),
   '/api/games/end': gamesCommand('end'),
+  // For whoever may not run games: only whether there's a room to join.
+  '/api/games/room': {
+    ...read('member', ({ acted }) => {
+      const { configured, available, state, guestUrl, passes, seat } = acted
+      const room = state?.room
+      return {
+        configured, available,
+        room: room ? { id: room.id, status: room.status, game: room.game ?? state.chosen, title: state.games.find(game => game.id === (room.game ?? state.chosen))?.title ?? null } : null,
+        guestUrl, ...(available ? { passes, seat } : {})
+      }
+    }),
+    act: ({ identity, games, recheck }, signal) => games.readState({ signal, recheck }, identity.id)
+  },
+  // The way into the room for this phone, which everybody who's signed in may have, or for the one a guest points at
+  // the page of somebody who runs games. The games have only a home address, so away from home there's none.
+  '/api/games/pass': {
+    ...write('member', ({ data, identity, place, store }) => {
+      const prepared = store.prepareGamesPass(data)
+      const runs = can(identity, 'games')
+      if (prepared.guest && !runs) throw new ControlError(403, 'access-denied')
+      if (place !== 'home') throw new ControlError(409, 'home-only')
+      return { ...prepared, runs }
+    }),
+    // Such a pass chooses the game or lets a guest in, so the right has to be there until it's handed over.
+    also: ({ runs }) => runs ? 'games' : null,
+    secret: true,
+    act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
+  },
   // Starting games takes the TV from whatever is on, so whoever may do that sees what's on and confirms the
   // switch here, also without the switch for the TV itself.
   '/api/games/tv': tvState('games'),
@@ -547,6 +576,8 @@ function validateRoutes(routes) {
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
         ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
         ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
+        ('also' in route && (typeof route.also !== 'function' || !route.act || route.method === 'GET')) ||
+        ('secret' in route && (route.secret !== true || route.method === 'GET')) ||
         ('harmless' in route && (route.harmless !== true || route.method === 'GET')) ||
         ('mark' in route && (typeof route.mark !== 'function' || route.method !== 'GET' || route.type !== json || route.public === true)) ||
         ('photoState' in route && (route.photoState !== true || route.public === true))) {
@@ -642,8 +673,9 @@ function mayUse(route, identity) {
   return route.needs === 'joining' ? !signedIn : signedIn && can(identity, route.needs)
 }
 
-function authorize(route, identity) {
-  if (mayUse(route, identity)) return
+// `also` is a right this one request needs beside the route's own.
+function authorize(route, identity, also = null) {
+  if (mayUse(route, identity) && (also === null || can(identity, also))) return
   if (route.needs === 'joining') throw new ControlError(409, 'already-approved')
   throw new ControlError(403, 'access-denied')
 }
@@ -992,6 +1024,7 @@ export function controlHTTP({
       return {
         result,
         selfRemoval: route.allowSelfRemoval && identity.id === data?.id,
+        also: route.also?.(result) ?? null,
         actorId: identity.id
       }
     }, options)
@@ -1015,14 +1048,14 @@ export function controlHTTP({
     if (!route.act) return done
     const recheck = () => {
       const current = store.identity(session.hash)
-      authorize(route, current)
+      authorize(route, current, done.also)
       if (current.id !== done.actorId) throw new ControlError(403, 'access-denied')
     }
     signal.throwIfAborted()
     recheck()
     try {
       const result = await route.act({
-        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck, store
+        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck, store, home: getOrigin().origin + '/'
       }, signal)
       return { ...done, result }
     } catch (failure) {
@@ -1047,7 +1080,7 @@ export function controlHTTP({
     })
     pending.set(socket, (pending.get(socket) ?? 0) + 1)
     const cleanup = []
-    let budget, replyAt
+    let budget, replyAt, signedIn
     let number = null
     async function dispose(job) {
       try { await job() } catch { report('controlRequestCleanupFailed') }
@@ -1058,6 +1091,7 @@ export function controlHTTP({
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
       const { route, session, id, query, identity: sender } = gate(req, response)
+      if (!route.public) signedIn = session.hash
       // Photos count on their own, so sending hundreds of them never holds up anything else. One too many is refused
       // before any of it is read, and the connection closes.
       if (route.body.read === readPhotoUpload) {
@@ -1088,7 +1122,8 @@ export function controlHTTP({
         if (route.body.kind === 'json' && !route.harmless && session.hash) number = changeNumber(req)
         // A browser may send a request again by itself when the connection breaks. For a key that must show.
         if (route.tvKey && !number) throw new ControlError(400, 'invalid-change-number')
-        result = await budget.wait(number
+        // A secret is for this answer only. Nothing keeps it, and a repeat gets a new one.
+        result = await budget.wait(number && !route.secret
           ? (route.tvKey ? pressOnce : doOnce)(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
             () => changeForRepeats(req, route, details))
           : change(req, route, details, budget.signal))
@@ -1121,7 +1156,7 @@ export function controlHTTP({
         response.end()
         return
       }
-      authorize(route, identity)
+      authorize(route, identity, result?.also)
       if (uploadSender && identity.id !== uploadSender.id) throw new ControlError(403, 'access-denied')
       if (result && route.signsIn) {
         if (identity.state !== 'active' || identity.id !== result.result.device) throw new ControlError(403, 'access-denied')
@@ -1208,6 +1243,10 @@ export function controlHTTP({
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
       const status = known ? error.goTo ? 302 : error.status : 500
+      // What this device may do can have changed since the request came in, and that may be why it is refused.
+      if (status === 403 && signedIn) {
+        try { showAccess(response, store.identity(signedIn)) } catch { response.removeHeader('Hafa-Access') }
+      }
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       if (status === 302) {
         response.writeHead(status, { Location: error.goTo })
