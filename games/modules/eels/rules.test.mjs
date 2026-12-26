@@ -159,10 +159,10 @@ test('when a computer was the longest, the results say so and nobody comes first
   // Somebody who came in when it was over didn't play: no place for them, and it says the same about who did.
   const late = await end(await table({ players: 1 }), [[30], [40]])
   late.join()
-  assert.deepEqual(await seen(late), { ...won, ids: ['p1'], places: { p1: null, p2: null } })
+  assert.deepEqual(await seen(late), { text: 'The computer won 40 to 30.', ids: ['p1'], places: { p1: null, p2: null } })
   const beaten = await end(await table({ players: 1 }), [[50], [40]])
   beaten.join()
-  assert.deepEqual(await seen(beaten), { text: 'Beat the computer 50 to 40.', ids: ['p1'], places: { p1: 1, p2: null } })
+  assert.deepEqual(await seen(beaten), { text: 'You beat the computer 50 to 40.', ids: ['p1'], places: { p1: 1, p2: null } })
   // And when whoever played has left, it's still the computer that won, not the one who came.
   const left = await end(await table({ players: 1 }), [[50], [40]])
   left.join()

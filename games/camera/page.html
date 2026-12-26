@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#08131c">
+  <title>Hafa TV camera test</title>
+  <link rel="stylesheet" href="/camera/page.css">
+  <script src="/live/phone.js"></script>
+  <script type="module" src="/camera/page.js"></script>
+</head>
+<body>
+  <header id="on" hidden>
+    <span class="dot" aria-hidden="true"></span><span>Camera on</span>
+    <button type="button" id="stop">Stop</button>
+  </header>
+
+  <section id="stopped" role="alert" hidden>
+    <p id="stopped-why"></p>
+    <button type="button" id="restart">Start the camera again</button>
+  </section>
+
+  <main id="start">
+    <h1>Camera test</h1>
+    <p>This page looks for your shoulders, hips and feet, and presses Jump when you jump. No picture leaves this device, and nothing is recorded.</p>
+    <p id="note" role="status" hidden></p>
+
+    <form id="join" hidden>
+      <h2>Join the game on the TV</h2>
+      <label>The 4 letters on the TV
+        <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="4"></label>
+      <button type="submit">Next</button>
+    </form>
+    <form id="who" hidden>
+      <h2>Who’s playing?</h2>
+      <label>Name (you can leave it out)
+        <input id="name" autocomplete="off" maxlength="12"></label>
+      <div id="animals" role="group" aria-label="Pick an animal"></div>
+    </form>
+    <p id="me" hidden></p>
+
+    <form id="how">
+      <fieldset>
+        <legend>Which camera?</legend>
+        <label><input type="radio" name="facing" value="user" checked> Front: you see the signs</label>
+        <label><input type="radio" name="facing" value="environment"> Back: the screen faces away from you</label>
+      </fieldset>
+      <label><input type="checkbox" id="fast"> 60 pictures a second, if the camera can</label>
+      <p id="ipad" hidden>On an iPad, turn Center Stage off first: open Control Center, tap Video Effects (or the camera’s name), and turn off Center Stage. It moves the picture to follow you, and a jump then looks smaller. This page can’t see whether it’s on.</p>
+      <button type="submit" value="play" id="play" disabled>Play Reef Run</button>
+      <h2>Count without a game</h2>
+      <button type="submit" value="jumps">Jump 20 times</button>
+      <button type="submit" value="still">Walk and wave for one minute, don’t jump</button>
+    </form>
+  </main>
+
+  <main id="live" hidden>
+    <ol id="steps" aria-label="Set-up">
+      <li>Stand the phone up</li>
+      <li>Step back until the outline is green</li>
+      <li>Jump once to try</li>
+    </ol>
+    <p id="sign" role="status"></p>
+    <p id="count" hidden></p>
+    <p id="hint"></p>
+    <button type="button" id="go" hidden>Start Reef Run</button>
+    <div id="view"><video id="video" playsinline muted autoplay></video><canvas id="lines" aria-hidden="true"></canvas></div>
+  </main>
+
+  <main id="numbers" hidden>
+    <h1>Numbers</h1>
+    <p id="why"></p>
+    <dl id="rows"></dl>
+    <button type="button" id="copy">Copy as text</button>
+    <p id="copied">This copies the numbers above and nothing else: times, counts, which camera, and whether somebody was in the picture. No picture and no name.</p>
+    <button type="button" id="again">Back to the start</button>
+  </main>
+</body>
+</html>

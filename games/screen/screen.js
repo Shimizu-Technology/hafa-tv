@@ -118,6 +118,15 @@
     return safeIconSrc(src) || (typeof src === 'string' && SAFE_ART_RE.test(src) ? src : '')
   }
 
+  // "You beat the computer 3 to 1." is for whoever played alone. With somebody else here too it has the name.
+  function againstWords(view, standings) {
+    var text = view.moment.text
+    var played = (view.moment.ids || [])[0]
+    var others = (view.players || []).some(function (player) { return player.id !== played })
+    var who = standings.filter(function (entry) { return entry.id === played })[0]
+    return others && who ? text.replace(/^You\b/, function () { return playerDisplayName(who) }) : text
+  }
+
   function playerDisplayName(player) {
     if (player && typeof player.name === 'string' && player.name.length > 0) {
       return player.name
@@ -399,7 +408,7 @@
     // One line says how it went against the computer. Points beside it would only seem to disagree.
     if (view && view.againstComputer && view.moment) {
       return {
-        title: view.moment.text,
+        title: againstWords(view, standings),
         reason: '',
         winners: standings.filter(function (entry) { return entry.place === 1 }),
         hideList: true
@@ -525,6 +534,12 @@
       for (var i = 0; i < view.standings.length; i++) {
         inStandings[view.standings[i].id] = true
       }
+    }
+    // Against the computer it was one person's game. Whoever came in while it ended is in those numbers too.
+    var played = view.againstComputer && view.moment && (view.moment.ids || [])[0]
+    if (played) {
+      inStandings = {}
+      inStandings[played] = true
     }
     var list = []
     for (var j = 0; j < view.players.length; j++) {

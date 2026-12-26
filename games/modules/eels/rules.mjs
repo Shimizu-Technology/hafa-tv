@@ -95,7 +95,8 @@ function next(state, seats, now) {
 
 // One line that says why the winner won. The room's results know nothing of computers: when one was longer than
 // everybody, nobody gets a first place there. Whoever only came in after the last round didn't play, and has no place.
-// With more than one person here nothing in it says "you", because everybody reads it.
+// With more than one person in it nothing says "you", because everybody reads it. When only one person played, the screens
+// put the name in place of "You" for everybody else.
 function endOf({ totals, best, caught, eels }, seats) {
   const here = seats.map(({ id }) => id)
   const played = here.filter(id => best[id] > 0)
@@ -103,7 +104,7 @@ function endOf({ totals, best, caught, eels }, seats) {
   const rival = most(totals, eels.filter(eel => eel.id === null).map(eel => eel.key))
   if (top === 0 && rival === 0) return null
   const winners = played.filter(id => totals[id] === top)
-  const alone = here.length === 1
+  const alone = played.length === 1
   if (rival >= top) {
     const standings = [...here].sort((a, b) => (totals[b] ?? 0) - (totals[a] ?? 0)).map(id => ({ id, place: null }))
     if (played.length === 0) return { moment: { text: 'The computer won!', ids: [] }, standings }
@@ -111,10 +112,7 @@ function endOf({ totals, best, caught, eels }, seats) {
     const title = rival > top ? 'The computer won!' : 'A tie with the computer!'
     return { moment: { title, text: `${rival} to ${top}.`, ids: winners }, standings }
   }
-  if (rival > 0 && played.length === 1) {
-    if (alone) return { moment: { text: `You beat the computer ${top} to ${rival}.` } }
-    return { moment: { text: `Beat the computer ${top} to ${rival}.`, ids: winners }, standings: [{ id: winners[0], place: 1 }] }
-  }
+  if (rival > 0 && alone) return { moment: { text: `You beat the computer ${top} to ${rival}.`, ids: winners }, standings: [{ id: winners[0], place: 1 }] }
   if (winners.length > 1) return { moment: { text: 'They share it!' } }
   const [id] = winners
   const prey = `${caught[id]} ${caught[id] === 1 ? 'eel' : 'eels'}`

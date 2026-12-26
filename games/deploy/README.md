@@ -240,6 +240,25 @@ sudo find -x "/Library/Application Support/HafaTVShared/games-photos" -mindepth 
 
 If an installer says it couldn't empty the folder, do the same.
 
+## The camera page
+
+A test: a phone's camera sees somebody jump and presses Jump for them in Reef Run (`games/camera/README.md`). It's off, and without the setting below nothing of it is served. The body model it needs is 17 MB and isn't in Git, so it's fetched once and put into the release folder. Do this between "Prepare a release" and `code`, in the same clean checkout:
+
+```sh
+node games/camera/fetch-model.mjs "$HOME/hafa-camera-model"
+sudo /usr/bin/perl "$release/games/deploy/place-camera-model.pl" "$HOME/hafa-camera-model"
+```
+
+The first, as yourself, asks the npm registry and Google's model storage and keeps only files with the checksums in `games/camera/model.sha256`. Run again, it fetches nothing that's there already. The second, as root, fetches nothing. It takes only the names in the release's own `model.sha256`, follows no link, reads no more than the size given there, and writes the bytes it has checked into the release, `root:wheel` 0644. If one file is wrong it writes none. The installer checks them again and refuses a missing, changed or extra file. The server checks them once more when it starts, and leaves the page out if one is wrong. From then on nothing is fetched from outside, not by the server and not by the page.
+
+1. Add `GAMES_CAMERA=on` to `/private/var/db/hafa-games-install/config`.
+2. Run `code`, `start` and `verify`. `start` ends any game in progress.
+3. On a phone on the home Wi-Fi, open `https://games.example.test:8756/camera` (with the real name).
+
+To switch it off, take the line out and run `start`. The next `code` from a new release then leaves the model out as well. Every later release needs the two commands again for as long as the page is on: without them `code` stops and says so.
+
+An installer from before this section stops at the new setting with `unknown setting`. `rollback` with this one leaves the page out of a version that was installed without it.
+
 ## Update and go back
 
 Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked and its files are unchanged, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.

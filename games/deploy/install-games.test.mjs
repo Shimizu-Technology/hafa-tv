@@ -108,8 +108,8 @@ describe('the installer, end to end', base, () => {
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
-    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir']
-    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos and players far away, which are off')
+    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir']
+    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away and the camera page, which are off')
     assert.doesNotMatch(plist, /<key>HAFA_GAMES_FAR/, 'and nothing the installer does can turn players far away on')
   })
 
@@ -159,6 +159,81 @@ describe('the installer, end to end', base, () => {
     mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, text => text.replace(/^.*HAFA_GAMES_CONTROL.*\n/m, ''))
     await works(mac, 'code')
     assert.match((await works(mac, 'start')).text, /doesn't know HAFA_GAMES_CONTROL yet/)
+  })
+})
+
+describe('the camera page', base, () => {
+  const folder = 'games/camera/files'
+  const given = mac => mac.jobs[gamesJob].env.HAFA_GAMES_CAMERA
+  const installedFiles = mac => (existsSync(join(mac.gamesCode, folder)) ? readdirSync(join(mac.gamesCode, folder)).sort() : [])
+  async function withCamera(t) {
+    const mac = await GamesMac.create(t)
+    mac.configure({ GAMES_CAMERA: 'on' })
+    await does(mac, 'account', 'folders')
+    return mac
+  }
+
+  test('without the setting the model stays behind and the job says nothing about it', async t => {
+    const mac = await installed(t, 'account', 'folders')
+    mac.model()
+    await does(mac, 'code', 'start', 'verify')
+    assert.deepEqual(installedFiles(mac), [])
+    assert.equal(given(mac), undefined)
+    assert.doesNotMatch(readFileSync(mac.plist, 'utf8'), /<key>HAFA_GAMES_CAMERA/)
+  })
+
+  test('with it, exactly the four files are installed, the server finds them good, and taking the line out ends it', async t => {
+    const mac = await withCamera(t)
+    const names = mac.model()
+    assert.equal(names.length, 4)
+    await does(mac, 'code', 'start', 'verify')
+    assert.deepEqual(installedFiles(mac), names.sort())
+    for (const name of names) assert.equal(lstatSync(join(mac.gamesCode, folder, name)).mode & 0o777, 0o644)
+    assert.equal(given(mac), join(mac.gamesCode, folder))
+    const { loadCameraAssets } = await import(pathToFileURL(join(mac.gamesCode, 'games/camera/assets.mjs')))
+    assert.ok(loadCameraAssets(given(mac)).has('/camera'))
+    // An installed file that changes later is noticed.
+    writeFileSync(join(mac.gamesCode, folder, names[0]), 'changed')
+    await fails(mac, 'verify', /./)
+    await works(mac, 'code')
+    await works(mac, 'verify')
+    mac.configure()
+    await works(mac, 'start')
+    assert.equal(given(mac), undefined)
+  })
+
+  test('refuses a model that is missing, changed, not whole or with something beside it, before anything changes', async t => {
+    const mac = await withCamera(t)
+    const refuses = async reason => {
+      const before = mac.picture()
+      assert.match((await fails(mac, 'code', reason)).text, /Nothing was changed/)
+      same(mac.picture(), before, String(reason))
+    }
+    await refuses(/games\/camera\/files is missing/)
+    const [first, second] = mac.model()
+    const put = (name, text) => { mac.write(join(mac.source, folder, name), text); mac.sweep() }
+    put(first, 'something else')
+    await refuses(/isn't the file it should be/)
+    put(first, `// made up ${first}`)
+    unlinkSync(join(mac.source, folder, second))
+    await refuses(new RegExp(second.replaceAll('.', '\\.')))
+    put(second, `// made up ${second}`)
+    put('extra.js', 'extra')
+    await refuses(/extra\.js doesn't belong there/)
+    unlinkSync(join(mac.source, folder, 'extra.js'))
+    await works(mac, 'code')
+  })
+
+  test('is left out by a version installed without it, and refuses any other word than on', async t => {
+    const mac = await installed(t, ...running)
+    mac.model()
+    mac.configure({ GAMES_CAMERA: 'on' })
+    assert.match((await works(mac, 'start')).text, /without the camera page, so it's left out/)
+    assert.equal(given(mac), undefined)
+    await does(mac, 'code', 'start')
+    assert.equal(given(mac), join(mac.gamesCode, folder))
+    mac.configure({ GAMES_CAMERA: 'yes' })
+    await fails(mac, 'start', /GAMES_CAMERA is missing or wrong/)
   })
 })
 
