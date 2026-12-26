@@ -14,6 +14,7 @@ const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
 const MORE_BUTTON_PX = 44
+const BROWSER_BARS_PX = 130
 const LARGE_LETTER_PX = 20 // A quarter larger than usual.
 
 // TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
@@ -459,7 +460,10 @@ export function tvScreen({
 
   // The words are as large as somebody has set them, so with large ones the page is laid out differently: the doors and
   // the volume get more room, and the volume scrolls with the page, where it can't lie over anything.
-  // Counted from what doesn't depend on the TV, so that nothing jumps when that changes.
+  // At any size it's in the page as soon as it would cover the words of a door. How wide letters are differs from phone to
+  // phone, so that's measured. The card is as high in nearly every state of the TV, and once the row has had to go into
+  // the page it stays there, until the window or the letters change. So it doesn't jump when the TV does.
+  let covered = null // The window and the letters it was in the way with.
   function fitWords() {
     if (!awake()) return
     const letter = parseFloat(window.getComputedStyle?.(document.documentElement).fontSize) || 16
@@ -469,10 +473,25 @@ export function tvScreen({
     if (doorsWide) doors.classList.toggle('tv-doors-listed', doorsWide < 3 * (3.6 * letter + 8) + 20)
     const row = remote?.row
     if (!row?.offsetHeight) return
-    const wide = row.clientWidth < 4 * (3.55 * letter + 4) + 24
+    const longest = Math.max(3.55 * letter, ...[...row.children].map(key => key.lastChild.scrollWidth || 0))
+    const wide = row.clientWidth < 4 * (longest + 4) + 24
     for (const part of [row, remote.more]) part.classList.toggle('remote-large', wide)
     const tabs = document.querySelector('nav').offsetHeight ?? 0
-    dock.classList.toggle('tv-dock-flows', large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > window.innerHeight / 3)
+    const flows = large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > window.innerHeight / 3
+    // The bars of a phone's browser come and go with scrolling. That's no other window.
+    if (covered && (covered.letter !== letter || covered.width !== window.innerWidth || window.innerHeight > covered.height + BROWSER_BARS_PX)) covered = null
+    dock.classList.toggle('tv-dock-flows', flows || Boolean(covered))
+    if (!flows && !covered && coversDoors()) {
+      covered = { letter, width: window.innerWidth, height: window.innerHeight }
+      dock.classList.toggle('tv-dock-flows', true)
+    }
+  }
+
+  // Before anybody scrolls. On a laptop, and on a phone on its side, the row is in the page anyway.
+  function coversDoors() {
+    if (window.getComputedStyle?.(dock).position !== 'fixed') return false
+    const words = [...doors.children].map(door => door.lastChild.getBoundingClientRect().bottom + window.scrollY)
+    return Math.max(...words) > dock.getBoundingClientRect().top - 4
   }
 
   main.classList.add('tv-screen')
