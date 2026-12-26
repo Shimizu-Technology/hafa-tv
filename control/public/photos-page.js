@@ -114,7 +114,7 @@ export function photosScreen({
   })
   const uploads = uploadPanel({
     node, button, api, readDraft, saveDraft, key: key + 'uploads', onAccessLost,
-    refresh: () => list.refresh(), canEdit: mayEdit, onSendingChange: () => messages.render(),
+    refresh: () => list.refresh('after'), canEdit: mayEdit, onSendingChange: () => messages.render(),
     async known() {
       // Dropped on another screen before there was a list. Without an answer it goes on all the same.
       if (!list.data) await Promise.race([list.refresh('change'), new Promise(resolve => setTimeout(resolve, 5_000))])
@@ -134,23 +134,28 @@ export function photosScreen({
     async bringBack(photos, opener) {
       if (bringing) return
       bringing = true
-      const { asked } = list
-      offline = false
-      // Somebody may have brought it back or deleted it for good since, and the list may not know of it yet.
-      for (let left = 3; left && !stopped && !offline && list.answered <= asked; left--) await list.refresh('change')
-      bringing = false
-      if (stopped || !mayEdit()) return
-      const current = theirs(photos).filter(photo => photo?.state === 'deleted')
-      if (current.length) {
-        if (!isShown()) visit('/photos') // There it can say what didn't work.
-        many.start('undelete', current, opener)
-      } else if (offline) say(problem['try-again'])
+      try {
+        await newerList() // Somebody may have brought it back or deleted it for good since.
+        if (stopped || !mayEdit()) return
+        const current = theirs(photos).filter(photo => photo?.state === 'deleted')
+        if (current.length) {
+          if (!isShown()) visit('/photos') // There it can say what didn't work.
+          await many.start('undelete', current, opener)
+        } else if (offline) say(problem['try-again'])
+        else return 'nothing-to-do'
+      } finally { bringing = false }
     },
     say: (text, action, tone) => say(text, { action, tone }),
-    chooseAlbum(photos, opener) {
+    async chooseAlbum(photos, opener) {
       if (!isShown()) visit('/photos')
-      const current = theirs(photos).filter(Boolean)
-      if (current.length && list.data.albums) many.pickAlbum(current, false, opener)
+      if (theirs(photos).includes(undefined)) await newerList() // The last ones may not be in the list yet.
+      if (stopped || !mayEdit()) return
+      const all = theirs(photos)
+      const current = all.filter(Boolean)
+      const missing = all.length - current.length
+      if (missing && offline) return say(problem['try-again']) // Never some of them without a word.
+      if (current.length && list.data?.albums) many.pickAlbum(current, false, opener)
+      if (missing) say(number(missing) + (missing === 1 ? ' isn’t' : ' aren’t') + ' there any more.')
     },
     onAlbums({ choice, albums }) {
       if (list.data) Object.assign(list.data, { choice, albums })
@@ -527,7 +532,7 @@ export function photosScreen({
   const LEAVES = ['hide', 'restore', 'delete', 'undelete', 'remove', 'reconsider']
   function applied(results, { settle: done = false, ids = [], albums, action, undoing } = {}) {
     list.update(results)
-    for (const { id, state } of results) if (heard.has(id)) heard.set(id, { state: state === 'gone' ? 'deleted' : state, asked: list.asked })
+    for (const { id, state } of results) if (heard.has(id)) heard.set(id, { state: state === 'gone' ? 'deleted' : state, gone: state === 'gone', asked: list.asked })
     if (albums) list.updateAlbums(albums)
     if (done && ids.some(id => grid.chosen().includes(id))) {
       settle = true
@@ -613,6 +618,12 @@ export function photosScreen({
 
   // What a photo that was sent is by now, also when somebody hid or deleted it since.
   // The same photo may have been sent twice, under two names.
+  async function newerList() {
+    const { asked } = list
+    offline = false
+    for (let left = 3; left && !stopped && !offline && list.answered <= asked; left--) await list.refresh('change')
+  }
+
   const theirs = photos => [...new Set(photos.map(({ id }) => id))].map(id => list.find(id))
 
   function describeSent({ id, state: was }) {
@@ -622,8 +633,9 @@ export function photosScreen({
     const told = heard.get(id)
     const isOlder = Boolean(told) && list.answered <= told.asked
     const live = isOlder && listed?.state !== told.state ? undefined : listed
-    const state = live?.state ?? (isOlder ? told.state : seen.has(id) && list.data ? 'deleted' : was)
-    const gone = state === 'deleted' && !live && !isOlder && Array.isArray(list.data?.deleted) // Not in Recently deleted either.
+    const isMissing = !live && !isOlder && Array.isArray(list.data?.deleted) // Not in Recently deleted either.
+    const state = live?.state ?? (isOlder ? told.state : (seen.has(id) && list.data) || (told && isMissing) ? 'deleted' : was)
+    const gone = state === 'deleted' && (isMissing || Boolean(isOlder && told.gone))
     const albums = state === 'shown' && mayEdit() && list.data?.choice?.mode === 'albums'
     const notPlaying = albums && (live ? live.plays === false : true)
     return { state, gone, notPlaying, albums: live?.albums, showing: notPlaying ? showingAlbumsText(list.data) : null }

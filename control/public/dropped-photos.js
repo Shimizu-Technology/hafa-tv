@@ -4,7 +4,7 @@
 //   files      what can be sent
 //   unopened   how many folders or files couldn't be opened
 const LOOKS_LIKE_PHOTO = /\.(?:jpe?g|png|webp|hei[cf]|gif|avif|tiff?|bmp|dng|cr[23]|nef|arw|raf|mov|mp4|m4v|3gp)$/i
-const isWanted = file => !file.name.startsWith('.') && (/^(?:image|video)\//.test(file.type) || LOOKS_LIKE_PHOTO.test(file.name))
+const isWanted = file => (/^(?:image|video)\//.test(file.type) && file.type !== 'image/svg+xml') || LOOKS_LIKE_PHOTO.test(file.name)
 
 // A phone may let go of a chosen photo's file after a while, and a folder can't be read as a file.
 export async function canRead(file) {
@@ -33,6 +33,7 @@ export async function droppedPhotos(data) {
       }
       inside.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))
       for (const entry of inside) {
+        if (entry.name.startsWith('.')) continue // Hidden, such as an app's own small copies.
         if (entry.isDirectory) await open(entry)
         else {
           const file = await new Promise((resolve, reject) => entry.file(resolve, reject)).catch(() => null)

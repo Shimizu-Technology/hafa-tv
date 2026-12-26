@@ -2005,7 +2005,7 @@ test('photos chosen again are recognised: those that are in aren’t sent, and t
   received.set([...received.keys()][1], { photo: { ...photo(2), state: 'deleted' } })
   const { screen } = gallery([photo(1)], { storage, receipt, path: '/photos' })
   await settled()
-  assert.equal(sendingStrip(screen).textContent, '2 of 4 are in · Choose them again')
+  assert.equal(sendingStrip(screen).textContent, '1 of 4 are in · Choose them again')
   // Another photo with the same name and size as one that's in is another photo.
   pickFiles(screen, [...files(), file('a.jpg', 'AAAA')])
   await until(() => screen.uploads.length)
@@ -20124,6 +20124,7 @@ test('a photo that was deleted for good meanwhile can’t be brought back: it sa
   p.button('Send it again').fire('click')
   await settle()
   assert.equal(p.uploads.length, 5)
+  f.library.set(photo(32).id, { ...photo(32), albums: [], added: 2 })
   p.uploads[4].respond(200, { photo: photo(32) })
   await settle()
   assert.equal(sendingStrip(p).textContent, 'Both photos are in')
@@ -20261,4 +20262,285 @@ test('no space ends it for all, also when the other photo’s line was cut befor
     await settled()
     assert.equal(p.uploads.length, 4, 'until somebody says so')
   }
+})
+
+test('when Hafa TV keeps answering that it can’t say what arrived, that ends after a while and somebody hears what to do', async () => {
+  let asked = 0
+  let works = false
+  const receipt = () => { asked++; return works ? { received: false } : { status: 500, error: 'server-error' } }
+  const { screen: p } = gallery([], { receipt })
+  await settled()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settled()
+  p.uploads[0].respond(200, { photo: photo(1) })
+  await settled()
+  p.uploads[1].fail('error')
+  await settled()
+  assert.match(sendingStrip(p).textContent, /^Trying again soon/)
+  for (let second = 0; second < 600; second++) { await p.pass(1_000); await settled() }
+  const until = asked
+  assert.ok(asked >= 4 && asked < 12, String(asked))
+  assert.equal(sendingStrip(p).textContent, '1 of 2 are in · 1 couldn’t be sent')
+  assert.doesNotMatch(sendingList(p).textContent, /by itself|again soon/)
+  await p.pass(120_000)
+  assert.equal(asked, until, 'nobody is asked any more')
+  works = true
+  p.button('Try again').fire('click')
+  await settled()
+  assert.equal(p.uploads.length, 3)
+})
+
+test('after a reload too, when Hafa TV can’t say what became of the photos, they can be chosen again', async () => {
+  let asked = 0
+  const rows = ['a', 'b', 'c'].map((letter, index) => ({ id: letter.repeat(32), phase: index ? 'received' : 'sending', size: 1000 + index, called: letter, mark: letter, ...(index && { receipt: { photo: { id: photo(index).id, state: 'shown' } } }) }))
+  const { screen: p } = gallery([photo(1), photo(2)], { storage: new Map([['hafa-control:photos:owner:uploads', JSON.stringify(rows)]]),
+    receipt: () => { asked++; return { status: 500, error: 'server-error' } } })
+  await settled()
+  assert.equal(sendingStrip(p).textContent, 'Checking what arrived…')
+  for (let second = 0; second < 600; second++) { await p.pass(1_000); await settled() }
+  const until = asked
+  assert.match(sendingStrip(p).textContent, /Choose them again$/)
+  assert.ok(headButtons(p).includes('Choose the photos again'))
+  await p.pass(120_000)
+  assert.equal(asked, until)
+})
+
+test('no space also ends it for a photo that waits for its turn', async () => {
+  const { screen: p } = gallery([], { env: { twoAtOnce: true } })
+  await settled()
+  pickFiles(p, ['a', 'b', 'c', 'd'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  p.uploads[1].respond(429, { error: 'slow-down' }, { 'Retry-After': '30' })
+  await settled()
+  p.uploads[0].respond(507, { error: 'photo-storage-full' })
+  await settled()
+  assert.match(sendingStrip(p).textContent, /^Stopped/, 'at once')
+  await p.pass(60_000)
+  await settled()
+  assert.equal(p.uploads.length, 2)
+})
+
+test('Done with no space left counts every photo that isn’t in, and doesn’t say that anything is tried', async () => {
+  const { screen: p } = gallery([], { env: { twoAtOnce: true } })
+  await settled()
+  pickFiles(p, ['a', 'b', 'c', 'd'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  p.uploads[0].respond(507, { error: 'photo-storage-full' })
+  p.uploads[1].respond(507, { error: 'photo-storage-full' })
+  await settled()
+  sendingList(p)
+  p.button('Done').fire('click')
+  await settled()
+  assert.match(sendingList(p).textContent, /4 photos aren’t in\. If you’re done now, they won’t be added\./)
+  assert.deepEqual(headButtons(p), ['Not yet', 'Leave them out'])
+  p.button('Not yet').fire('click')
+  await p.pass(60_000)
+  assert.equal(p.uploads.length, 2)
+  p.button('Done').fire('click')
+  p.button('Leave them out').fire('click')
+  await settled()
+  assert.equal(sendingStrip(p).hidden, true)
+})
+
+test('the question after Done stays until it’s answered, and nothing is tried behind it', async () => {
+  const { screen: p } = gallery([])
+  await settled()
+  pickFiles(p, ['a', 'b'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  p.uploads[0].respond(200, { photo: photo(1) })
+  await settled()
+  p.uploads[1].respond(500, { error: 'server-error' })
+  await settled()
+  sendingList(p)
+  p.button('Done').fire('click')
+  await p.pass(60_000)
+  await settled()
+  assert.deepEqual(headButtons(p), ['Keep trying', 'Stop'])
+  assert.equal(p.uploads.length, 2)
+  p.dialog.fire('cancel') // Closing the page answers nothing, so it goes on.
+  p.dialog.fire('close')
+  await p.pass(3_000)
+  await settled()
+  assert.equal(p.uploads.length, 3)
+})
+
+test('one photo that was deleted before and that somebody else brings back is said to be back, whichever answer comes first', async () => {
+  for (const listFirst of [false, true]) {
+    const item = { ...photo(21, 'deleted'), added: 0, daysLeft: 20, was: 'shown' }
+    const f = photoTools([{ ...photo(1), added: 1 }, item])
+    const { screen: p } = f
+    await settle()
+    const back = async () => {
+      Object.assign(f.library.get(item.id), { state: 'shown', version: 9 })
+      await p.pass(3_000)
+      await settle()
+    }
+    pickFiles(p, [synthFile('a.jpg')])
+    await settle()
+    if (listFirst) {
+      await back()
+      f.holdLists = []
+    }
+    p.uploads[0].respond(200, { photo: photo(21, 'deleted') })
+    await settle()
+    assert.match(toastWords(p), /was deleted before/)
+    if (listFirst) {
+      const held = f.holdLists.splice(0)
+      f.holdLists = null
+      for (const go of held) go()
+      await settle()
+    } else await back()
+    assert.match(toastWords(p), /This photo was brought back\./)
+    assert.doesNotMatch(toastWords(p), /Bring it back/)
+  }
+})
+
+test('Bring it back right after somebody else did says that it’s back', async () => {
+  const item = { ...photo(21, 'deleted'), added: 0, daysLeft: 20, was: 'hidden' }
+  const f = photoTools([{ ...photo(1), added: 1 }, item])
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg')])
+  await settle()
+  p.uploads[0].respond(200, { photo: photo(21, 'deleted') })
+  await settle()
+  Object.assign(f.library.get(item.id), { state: 'hidden', version: 9 })
+  p.button('Bring it back').fire('click')
+  await settle()
+  assert.match(toastWords(p), /This photo was brought back\. It’s hidden from the TV\./)
+})
+
+test('one photo deleted for good in the very last moment can be sent again too', async () => {
+  const item = { ...photo(21, 'deleted'), added: 0, daysLeft: 20, was: 'shown' }
+  const f = photoTools([{ ...photo(1), added: 1 }, item])
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg')])
+  await settle()
+  p.uploads[0].respond(200, { photo: photo(21, 'deleted') })
+  await settle()
+  f.answers.push(() => { f.library.delete(item.id) })
+  p.button('Bring it back').fire('click')
+  await settle()
+  await settle()
+  assert.match(toastWords(p), /This photo was deleted for good\./)
+  p.button('Send it again').fire('click')
+  await settle()
+  assert.equal(p.uploads.length, 2)
+})
+
+test('a new photo that’s deleted for good before any list had it isn’t said to be in', async () => {
+  const f = photoTools([])
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  for (const index of [0, 1]) {
+    if (!index) f.library.set(photo(1).id, { ...photo(1), albums: [], added: 1 })
+    p.uploads[index].respond(200, { photo: photo(index + 1) })
+    await settle()
+  }
+  await p.pass(3_000)
+  await settle()
+  assert.equal(sendingStrip(p).textContent, '1 of 2 are in · 1 deleted since')
+  assert.match(sendingList(p).textContent, /^1 of 2 are in\./)
+  assert.match(sendingList(p).textContent, /1 has since been deleted\./)
+  assert.deepEqual(uploadRows(p).map(row => row.dataset.state), ['done', 'out'])
+})
+
+test('See them and Add more keep a photo that was deleted before, with its offer', async () => {
+  const f = photoTools([{ ...photo(21, 'deleted'), added: 0, daysLeft: 20, was: 'shown' }])
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  const arrives = async (index, item) => {
+    if (item.state === 'shown') f.library.set(item.id, { ...item, albums: [], added: Date.now(), mine: true })
+    p.uploads[index].respond(200, { photo: item })
+    await settle()
+  }
+  await arrives(0, photo(1))
+  await arrives(1, photo(21, 'deleted'))
+  sendingList(p)
+  p.button('See them').fire('click')
+  await settle()
+  assert.equal(sendingStrip(p).textContent, '1 of 2 are in · 1 deleted before')
+  sendingList(p)
+  p.button('Add more').fire('click')
+  pickFiles(p, [synthFile('c.jpg')])
+  await settle()
+  await arrives(2, photo(2))
+  assert.equal(sendingStrip(p).textContent, '2 of 3 are in · 1 deleted before')
+  sendingList(p)
+  p.button('Bring it back').fire('click')
+  await settle()
+  assert.equal(sendingStrip(p).textContent, 'All 3 photos are in')
+})
+
+test('Add to album takes every photo that was sent, also the last one that no list had yet', async () => {
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const arrived = []
+  const lists = []
+  let held = false
+  const added = []
+  const { p } = framePage('/tv', { on(address, data) {
+    if (address === '/api/albums/' + album.id + '/photos') {
+      added.push(...data.add)
+      return { albums: [{ ...album, version: 1, photos: 2, onTv: false }], choice: { mode: 'all', version: 1 }, ignored: 0, changed: data.add }
+    }
+    if (address !== '/api/photos') return
+    const answer = { shown: arrived.map(item => ({ ...item, albums: [] })), hidden: [], waiting: [], skipped: [], deleted: [], albums: [{ ...album, version: 1, photos: 0, onTv: false }], choice: { mode: 'all', version: 1 } }
+    return held ? new Promise(resolve => lists.push(() => resolve(answer))) : answer
+  } })
+  await settle()
+  p.event('drop', { dataTransfer: { types: ['Files'], files: [synthFile('a.jpg'), synthFile('b.jpg')] } })
+  await settle()
+  await settle()
+  held = true
+  for (const index of [0, 1]) {
+    arrived.push(photo(index + 1))
+    p.uploads[index].respond(200, { photo: photo(index + 1) }) // The list after the first one is still on its way.
+    await settle()
+  }
+  held = false
+  sendingList(p)
+  p.button('Add to album').fire('click')
+  await settle()
+  for (const go of lists.splice(0)) go()
+  await settle()
+  await settle()
+  p.dialog.querySelectorAll('button').find(item => item.textContent.startsWith('Lantern walk')).fire('click')
+  await settle()
+  await settle()
+  assert.deepEqual(added.sort(), [photo(1).id, photo(2).id])
+})
+
+test('a photo that arrives while a list is on its way gets a list of its own right after, without anybody waiting', async () => {
+  const f = photoTools([])
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  const asked = () => p.calls.filter(call => call.path === '/api/photos').length
+  f.holdLists = []
+  p.uploads[0].respond(200, { photo: photo(1) })
+  await settle()
+  p.uploads[1].respond(200, { photo: photo(2) })
+  await settle()
+  const before = asked()
+  const go = f.holdLists.splice(0)
+  f.holdLists = null
+  for (const list of go) list()
+  await settle()
+  assert.equal(asked(), before + 1)
+})
+
+test('from a dropped folder nothing hidden is sent, and no drawing', async () => {
+  const { p } = framePage('/photos')
+  await settle()
+  p.event('drop', { dataTransfer: dropOf([folderEntry('Trip', [
+    fileEntry(synthFile('logo.svg', 10, 'image/svg+xml')), folderEntry('.thumbnails', [fileEntry(synthFile('small.jpg'))]), fileEntry(synthFile('1.jpg')), fileEntry(synthFile('2.jpg'))
+  ])]) })
+  for (let turn = 0; turn < 4; turn++) await settle()
+  assert.equal(sendingStrip(p).textContent, '0 of 2 are in')
 })
