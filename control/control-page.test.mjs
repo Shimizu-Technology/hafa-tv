@@ -64,7 +64,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     }
     children = []
     dataset = {}
-    style = {}
+    style = { setProperty(name, value) { this[name] = value } }
     events = new Map()
     attributes = new Map()
     classes = new Set()

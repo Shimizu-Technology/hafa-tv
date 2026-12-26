@@ -146,7 +146,7 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 .remote-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); }
 .more-buttons .remote-key:not(.remote-pad-ok) { background-color: var(--sunken); box-shadow: none; }
 /* With large letters: the volume two and two, every key as high as its word needs, and the others one under the other. */
-.remote-row.remote-large { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(40%, 3.8rem)), 1fr)); height: auto; }
+.remote-row.remote-large { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(40%, var(--word, 3.8rem))), 1fr)); height: auto; }
 .remote-row.remote-large .remote-key { height: auto; min-height: var(--row); }
 .remote-large .remote-steps { grid-auto-flow: row; }
 .more-buttons:has(.remote-large) .more-end { position: static; } /* It would lie over the others. */

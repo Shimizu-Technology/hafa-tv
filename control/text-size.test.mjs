@@ -47,7 +47,7 @@ test('on TV every word grows with the person’s text size, and large text puts 
   const [name, value] = someone.cookie.split('=')
 
   // Letters are wider on one phone than on another.
-  for (const [width, height, wider] of [[320, 568, 0], [320, 568, .06], [320, 568, .12], [390, 664, 0], [390, 664, .1], [390, 844, 0]]) {
+  for (const [width, height, wider] of [[320, 568, 0], [320, 568, .06], [320, 568, .12], [320, 568, .25], [390, 664, 0], [390, 664, .1], [390, 844, 0]]) {
     const page = await browser.page({ width, height, mobile: true, url: 'about:blank' })
     await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
     await page.send('Page.navigate', { url: house.control.origin + '/' })
