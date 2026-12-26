@@ -582,6 +582,8 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await page.until(`document.querySelector('[data-game-id="draw"]') !== null`)
   await page.run(`document.querySelector('[data-game-id="draw"]').click()`)
   await waitUntil(() => roomState().settings.chosen === 'draw')
+  // The TV must have heard it too: news of another game opens the shelf again.
+  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`, 'the TV to show the new choice')
   await page.run(`document.querySelector('[data-focus-key="action:back-results"]').click()`)
   await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null && document.querySelector('[data-focus-key="results:again"]').getAttribute('aria-disabled') === 'false'`, 'Play again unlocks after 1.5 s results guard', 4_000)
   await page.run(`document.querySelector('[data-focus-key="results:again"]').click()`)
