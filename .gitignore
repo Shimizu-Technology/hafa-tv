@@ -9,3 +9,6 @@ spotify.jpg
 peacock.jpg
 paramount.jpg
 starz.jpg
+
+# The camera page's body model: games/camera/fetch-model.mjs gets it.
+games/camera/files/

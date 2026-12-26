@@ -171,7 +171,7 @@ closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
 
 # --- Settings ---------------------------------------------------------------
 
-GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS=''
+GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS='' GAMES_CAMERA=''
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -184,7 +184,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS) printf -v "$key" '%s' "$value" ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -197,6 +197,7 @@ load_config() {
   setting GAMES_CONTROL_GID '[2-4][0-9][0-9]'
   [ "$GAMES_CONTROL_GID" != "$GAMES_GID" ] || die "GAMES_GID and GAMES_CONTROL_GID must be different."
   [ -z "$GAMES_PHOTOS" ] || setting GAMES_PHOTOS 'on'
+  [ -z "$GAMES_CAMERA" ] || setting GAMES_CAMERA 'on'
   TV_UID=$(attribute "/Users/$TV_USER" UniqueID)
   [ -n "$TV_UID" ] || die "This Mac has no $TV_USER account."
   CONTROL_UID=$(attribute "/Users/$CONTROL_USER" UniqueID)
@@ -410,9 +411,30 @@ left_out() { # FILE
     games/far/page/*|games/far/messenger/*|games/far/site.mjs) ;; # A far player's page and what carries it. The game server is neither.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
     games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/pretend-tv.mjs|games/test-*.mjs) ;;
+    games/camera/fetch-model.mjs|games/camera/measure.mjs|games/camera/recorded.json) ;; # The camera page's tools and tests.
+    "$CAMERA_FILES"/*) ;; # camera_files has looked at these.
     games/live/measure.mjs|games/live/play.mjs|games/live/tv-server.mjs) ;;
     *) return 1 ;;
   esac
+}
+
+# The camera page's body model isn't in Git: games/camera/fetch-model.mjs puts it in this folder of the release.
+# With GAMES_CAMERA=on it's installed, exactly the files in model.sha256 with those checksums, and nothing else.
+CAMERA_FILES=games/camera/files
+CAMERA_SUMS=games/camera/model.sha256
+camera_files() {
+  local sum size name now
+  [ -n "$GAMES_CAMERA" ] || return 0
+  [ -f "$RELEASE/$CAMERA_SUMS" ] || { echo "This release has no camera page, so it's left out."; return; }
+  [ -d "$RELEASE/$CAMERA_FILES" ] || die "$RELEASE/$CAMERA_FILES is missing. See 'The camera page' in the runbook. Nothing was changed."
+  while read -r sum size name; do
+    add FILES "$CAMERA_FILES/$name"
+    now=$(shasum -a 256 < "$RELEASE/$CAMERA_FILES/$name")
+    [ "${now%% *}" = "$sum" ] || die "$RELEASE/$CAMERA_FILES/$name isn't the file it should be. Nothing was changed."
+  done < "$RELEASE/$CAMERA_SUMS"
+  while IFS= read -r name; do
+    [[ " ${FILES[*]} " == *" $name "* ]] || die "$RELEASE/$name doesn't belong there. Nothing was changed."
+  done <<< "$(cd "$RELEASE" && find "$CAMERA_FILES" ! -type d -print)"
 }
 
 # Adds a file or a folder of the release, once. The server's own code has a say in these names, and root
@@ -460,6 +482,7 @@ find_files() {
       esac
     done <<< "$found"
   done
+  camera_files
   all_covered
 }
 
@@ -652,8 +675,14 @@ make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing 
     echo "This version of the game server doesn't know HAFA_GAMES_PHOTOS yet, so it's left out of the job."
     leave_out+=(-e '/<key>HAFA_GAMES_PHOTOS/d')
   fi
+  if [ -z "$GAMES_CAMERA" ]; then
+    leave_out+=(-e '/<key>HAFA_GAMES_CAMERA<\/key>/d')
+  elif ! knows "$1" HAFA_GAMES_CAMERA || [ ! -d "$1/$CAMERA_FILES" ]; then
+    echo "This version of the game server was installed without the camera page, so it's left out of the job. 'code' and then 'start' add it."
+    leave_out+=(-e '/<key>HAFA_GAMES_CAMERA<\/key>/d')
+  fi
   JOB_FILE=$(sed ${leave_out[@]+"${leave_out[@]}"} \
-    -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
+    -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|g" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
     -e "s|@PHOTOS@|$PHOTOS|" -e "s|@CONTROL_UID@|$CONTROL_UID|" -e "s|@GAMES_CONTROL_GID@|$GAMES_CONTROL_GID|" \
     -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \

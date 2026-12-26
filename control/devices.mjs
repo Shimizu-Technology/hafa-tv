@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
-import { can, earlierTv, rightNames, switches, withRight } from './public/rights.js'
+import { can, earlierTv, familyRights, familyTv, rightNames, switches, withRight } from './public/rights.js'
 
 const day = 86_400_000
 export const token = () => randomBytes(32).toString('base64url')
@@ -43,14 +43,16 @@ function optionalName(value) {
 const parseRights = text => rightNames.filter(name => text.split(' ').includes(name))
 const formatRights = rights => rights.join(' ')
 const everySwitch = formatRights(switches)
+const mayInviteWith = [...switches, familyTv]
 
-// What an invite turns on. New members start with every switch on.
-function invitedRights(value) {
-  if (value === undefined) return everySwitch
-  if (!Array.isArray(value) || value.some((right, index) => !switches.includes(right) || value.indexOf(right) !== index)) {
+// What an invite turns on. Without a word about it, that's what Family has, or everything for somebody who can manage.
+function invitedRights(value, role) {
+  if (value === undefined) return role === 'owner' ? everySwitch : formatRights(familyRights)
+  if (!Array.isArray(value) || value.some((right, index) => !mayInviteWith.includes(right) || value.indexOf(right) !== index) ||
+      (value.includes('tv') && value.includes(familyTv))) {
     throw new ControlError(400, 'invalid-right')
   }
-  return formatRights(switches.filter(right => value.includes(right)))
+  return formatRights(mayInviteWith.filter(right => value.includes(right)))
 }
 
 export function deviceStore(db, now, nextCode = randomInt) {
@@ -96,8 +98,8 @@ export function deviceStore(db, now, nextCode = randomInt) {
   }
 
   // The default gives members from before the switches, and anyone an older version adds after
-  // a rollback, exactly what they could do then. An owner's rights only count once they become
-  // a member, who starts with every switch on.
+  // a rollback, exactly what they could do then. An owner's rights never count: whoever becomes
+  // a member starts with what Family has.
   for (const table of ['devices', 'invites']) {
     if (db.prepare(`PRAGMA table_info(${table})`).all().some(col => col.name === 'rights')) continue
     db.exec(`
@@ -385,7 +387,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
       return { state: 'waiting', code }
     },
     createInvite(role, actor, rawName, rights, place) {
-      return createInvite(role, 'normal', { inviter: actor, name: optionalName(rawName), rights: invitedRights(rights), place })
+      return createInvite(role, 'normal', { inviter: actor, name: optionalName(rawName), rights: invitedRights(rights, role), place })
     },
     cancelInvite(id) {
       const invite = byInviteId.get(id)
@@ -423,7 +425,10 @@ export function deviceStore(db, now, nextCode = randomInt) {
       if (device.role !== role) {
         requireAnotherOwner(device)
         db.prepare('UPDATE devices SET role = ? WHERE id = ?').run(role, id)
-        if (role === 'member') cancelInvitesFrom(id)
+        if (role === 'member') {
+          db.prepare('UPDATE devices SET rights = ? WHERE id = ?').run(formatRights(familyRights), id)
+          cancelInvitesFrom(id)
+        }
         cancelInvalidHostInvites()
         event(actor, 'device-made-' + role, id)
       }

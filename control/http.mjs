@@ -172,7 +172,8 @@ export const controlRoutes = new Map(Object.entries({
   '/': shell,
   '/photos': shell,
   '/check': shell,
-  '/tv': shell,
+  '/tv': shell, // Remote's old address. The page goes on to `/`.
+  '/settings': shell,
   '/games': shell,
   '/albums': shell,
   '/join': shell,
@@ -184,12 +185,13 @@ export const controlRoutes = new Map(Object.entries({
   '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
   '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
   '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
-  '/home-page.js': readCode('home-page.js', 'text/javascript; charset=utf-8'),
+  '/settings-page.js': readCode('settings-page.js', 'text/javascript; charset=utf-8'),
   '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
   '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),
   '/entry.js': readCode('entry.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
   '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),
@@ -212,9 +214,9 @@ export const controlRoutes = new Map(Object.entries({
   '/dropped-photos.js': readCode('dropped-photos.js', 'text/javascript; charset=utf-8'),
   '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
+  '/updates.js': readCode('updates.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
-  '/home.css': readCode('home.css', 'text/css; charset=utf-8'),
   '/photos.css': readCode('photos.css', 'text/css; charset=utf-8'),
   '/albums.css': readCode('albums.css', 'text/css; charset=utf-8'),
   '/check.css': readCode('check.css', 'text/css; charset=utf-8'),
@@ -418,7 +420,7 @@ export const controlRoutes = new Map(Object.entries({
     act: ({ identity, tv, recheck }, signal) => tv.ask('game', identity.id, { signal, recheck })
   },
   '/api/tv/key': {
-    ...write('tv', ({ data, identity, store }) => store.prepareTvKey(data, identity)),
+    ...write('tv-remote', ({ data, identity, store }) => store.prepareTvKey(data, identity)),
     tvKey: true,
     act: ({ prepared, tv, recheck }, signal) => tv.key(prepared.key, { signal, recheck })
   },
@@ -426,7 +428,7 @@ export const controlRoutes = new Map(Object.entries({
   // "Show on the TV now": the photo goes on the TV only when Hafa TV is on the screen. The answer is
   // { sent } or { refused }, and /api/tv/showing follows it until the TV's own report says it's on and over.
   '/api/tv/show': {
-    ...write('tv', ({ data, identity, store }) => store.prepareTvShow(data, identity)),
+    ...write('tv-remote', ({ data, identity, store }) => store.prepareTvShow(data, identity)),
     tvAction: true,
     photoState: true,
     async act({ prepared, identity, tv, store, recheck }, signal) {
@@ -437,7 +439,7 @@ export const controlRoutes = new Map(Object.entries({
       return store.showOnTv(prepared.photo, identity)
     }
   },
-  '/api/tv/showing': read('tv', ({ store }) => store.tvShowing()),
+  '/api/tv/showing': read('tv-remote', ({ store }) => store.tvShowing()),
   '/api/tv/pause': {
     ...write('tv', ({ data, identity, store }) => store.prepareTvPause(data, identity)),
     tvAction: true,
@@ -516,6 +518,15 @@ export const controlRoutes = new Map(Object.entries({
     allowSelfRemoval: true
   }
 }))
+
+// Which page this server has: it's another one as soon as any of its files is. index.html says which one a page is from,
+// and the answers say which one there is now (public/updates.js).
+export const versionOfPage = (html, routes) => createHash('sha256').update(JSON.stringify([
+  html, ...[...routes].filter(([, route]) => route.etag).map(([path, { etag }]) => [path, etag])
+])).digest('base64url').slice(0, 16)
+const html = shell.handler().toString()
+export const pageVersion = versionOfPage(html, controlRoutes)
+Object.assign(shell, publicAsset(Buffer.from(html.replace('name="hafa-page" content=""', `name="hafa-page" content="${pageVersion}"`)), shell.type))
 
 function validRouteType(type) {
   if (typeof type === 'string') return mediaType.test(type.split(';')[0]) && !/[^ -~]/.test(type)
@@ -649,8 +660,8 @@ function id(data) {
 }
 
 // Old addresses that people may still have saved, and the page that does their work now.
-const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/tv' }
-const pages = new Set(['/', '/photos', '/check', '/albums', '/tv', '/games', '/devices', '/across', '/join'])
+const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/', '/tv': '/' }
+const pages = new Set(['/', '/photos', '/check', '/albums', '/games', '/devices', '/settings', '/across', '/join'])
 
 // Somebody who opens an address that isn't there gets a page they can use, and Home when it's none we know.
 // Requests from the page itself and the API keep their 404.
@@ -680,10 +691,17 @@ function authorize(route, identity, also = null) {
   throw new ControlError(403, 'access-denied')
 }
 
-// Tells an open page what it may do now, so it follows a change without asking for it.
+// Tells an open page what it may do now, so it follows a change without asking for it, and which page there is by now.
 function showAccess(response, identity) {
-  if (identity.state === 'active') response.setHeader('Hafa-Access', accessLine(identity))
-  else response.removeHeader('Hafa-Access')
+  if (identity.state === 'active') {
+    response.setHeader('Hafa-Access', accessLine(identity))
+    response.setHeader('Hafa-Page', pageVersion)
+  } else hideAccess(response)
+}
+
+function hideAccess(response) {
+  response.removeHeader('Hafa-Access')
+  response.removeHeader('Hafa-Page')
 }
 
 function sessionCookie(req, place) {
@@ -1245,7 +1263,7 @@ export function controlHTTP({
       const status = known ? error.goTo ? 302 : error.status : 500
       // What this device may do can have changed since the request came in, and that may be why it is refused.
       if (status === 403 && signedIn) {
-        try { showAccess(response, store.identity(signedIn)) } catch { response.removeHeader('Hafa-Access') }
+        try { showAccess(response, store.identity(signedIn)) } catch { hideAccess(response) }
       }
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       if (status === 302) {

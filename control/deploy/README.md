@@ -195,6 +195,8 @@ The people already there keep their switches for the next update. Until then eve
 - After `update`, both services return to the version before it. The TV shows the published photos, without anything hidden since.
 - If the step was stopped before it replaced anything, the version in place starts again.
 
+Going back to a version from before the Family rights: Family has no TV there, neither its buttons nor the message, until somebody turns on Control the TV for them under People. After the next update they have what they had before.
+
 Rolling back to a version from before albums ignores any album choice and publishes every shown photo. Before rolling back past albums, hide anything that mustn't play.
 
 Photos for the games: when the version you go back to doesn't look after them, their folder is emptied before it starts. The choices stay in the database for the next update. Use this release's installer, because an older one doesn't do this (`games/deploy/README.md`, "Family photos in the games").

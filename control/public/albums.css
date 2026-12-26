@@ -56,6 +56,8 @@
 @media (hover: hover) { button.album-mark:hover:not(:disabled) { background: none; } }
 .album-plays-mark { padding: 3px var(--s3); border-radius: var(--r-pill); background: var(--photo-shade); color: var(--on-photo); font-size: var(--small); font-weight: 600; line-height: 1.5; transition: background-color var(--quick) var(--ease); }
 .album-mark[aria-pressed="true"] .album-plays-mark { background: var(--accent); color: var(--on-accent); }
+/* For whoever only looks: just the word, and only on what plays. */
+.album-is-playing { position: absolute; top: var(--s2); right: var(--s2); background: var(--accent); color: var(--on-accent); pointer-events: none; }
 .album-mark[aria-busy="true"] .album-plays-mark { opacity: .75; }
 
 /* --- One album, and choosing photos for it --- */

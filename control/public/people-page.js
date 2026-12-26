@@ -1,7 +1,7 @@
 import { icon, initial, listCard, listRow } from './parts.js'
-import { accessChooser, accessSummary, endsText, personScreen } from './people.js'
+import { aboutFamily, accessChooser, accessSummary, endsText, isUsual, personScreen, roleName } from './people.js'
 import { qrSvg } from './qr.js'
-import { switches, withRight } from './rights.js'
+import { familyRights, familyTv, switches, withRight } from './rights.js'
 
 // People, for owners: who waits for a yes, the family and what each may do, invites, and this page away from home.
 export function peopleScreen({
@@ -48,12 +48,12 @@ export function peopleScreen({
     nameInput.addEventListener('input', () => saveDraft(nameDraft, nameInput.value))
     nameWrapper.append(nameInput)
     const draft = ownerDraft('invite-access')
-    const starting = { role: 'member', rights: switches }
+    const starting = { role: 'member', rights: familyRights }
     let access = starting
     try {
       const { role, rights } = JSON.parse(readDraft(draft))
-      access = { role: role === 'owner' ? role : 'member', rights: switches.filter(right => rights.includes(right)) }
-    } catch { /* Start with a member who may do everything. */ }
+      access = { role: role === 'owner' ? role : 'member', rights: [...switches, familyTv].filter(right => rights.includes(right)) }
+    } catch { /* Start with Family. */ }
     const chooser = accessChooser({ node }, 'invite', {
       onRole: role => choose({ ...access, role }),
       onRight: (right, on) => choose({ ...access, rights: withRight(access.rights, right, on) })
@@ -194,7 +194,7 @@ export function peopleScreen({
     }, { danger: true })
   }
 
-  const inviteTitle = item => 'Invite for ' + (item.name || (item.role === 'owner' ? 'an owner' : 'a member'))
+  const inviteTitle = item => 'Invite for ' + (item.name || (item.role === 'owner' ? 'somebody who can manage' : 'Family'))
 
   function rename(opener, device) {
     const draft = ownerDraft('rename:' + device.id)
@@ -218,8 +218,8 @@ export function peopleScreen({
     const draft = ownerDraft('confirm:' + item.id)
     const field = inputWithDraft('Name', draft, item.name)
     showDialog(opener, 'Is this the code on that phone?', box(node('output', item.code, 'code'),
-      node('p', item.role === 'owner' ? 'They become an owner: they can do everything, and invite, change and remove people, including you.'
-        : 'They’ll be a member. ' + accessSummary(item) + '.', 'details'),
+      node('p', item.role === 'owner' ? 'They can manage then: everything, also inviting, changing and removing people, including you.'
+        : 'They’ll be Family. ' + (isUsual(item) ? aboutFamily : accessSummary(item) + '.'), 'details'),
       node('p', 'Another code there? Then it’s somebody else. Go back and cancel the invite.', 'details')),
     'Same code, let in', async () => {
       const name = checkedName(field)
@@ -258,15 +258,15 @@ export function peopleScreen({
     const self = device.id === viewer.id
     const owner = role === 'owner'
     const text = owner
-      ? 'Owners can do everything. They can also invite, change and remove people, including you.'
+      ? 'They can do everything then. They can also invite, change and remove people, including you.'
       : self
-        ? 'You won’t see People any more, and only another owner can change that back. Invites you made are cancelled.'
-        : device.name + ' won’t be able to invite, change or remove people any more. Invites they made are cancelled. You can choose what else they can do next.'
-    showDialog(opener, 'Make ' + (self ? 'yourself' : device.name) + (owner ? ' an owner?' : ' a member?'),
-      node('p', text), owner ? 'Make owner' : 'Make member', async () => {
+        ? 'You won’t see People any more, and only somebody else who can manage can change that back. Invites you made are cancelled.'
+        : device.name + ' won’t be able to change settings, check photos or invite people any more. Invites they made are cancelled. They keep the TV, sending photos and games.'
+    showDialog(opener, owner ? 'Let ' + device.name + ' manage?' : 'Make ' + (self ? 'yourself' : device.name) + ' Family?',
+      node('p', text), owner ? 'Let them manage' : 'Make Family', async () => {
         await api('/api/devices/role', { id: device.id, role })
         if (self) return // The page has just told them what they can do now.
-        return owner ? device.name + ' is an owner now.' : device.name + ' is a member now.'
+        return device.name + (owner ? ' can manage now.' : ' is Family now.')
       }, { explicit: owner })
   }
 
@@ -328,7 +328,7 @@ export function peopleScreen({
   function personRow(item) {
     const row = listRow({
       picture: initial(item.name), title: item.name,
-      details: (item.role === 'owner' ? 'Owner' : accessSummary(item)) + (item.id === viewer.id ? ' · You' : ''),
+      details: (item.role === 'owner' || isUsual(item) ? roleName(item.role) : 'Family · ' + accessSummary(item)) + (item.id === viewer.id ? ' · You' : ''),
       onTap: () => showPerson(devicesView, item)
     })
     row.dataset.control = 'person:' + item.id
@@ -341,7 +341,7 @@ export function peopleScreen({
     const question = node('p', 'Is the code on that phone ')
     question.append(node('strong', item.code, 'waiting-code'), node('span', '?'))
     words.append(node('strong', item.name + ' wants to join'), question)
-    if (item.role === 'owner') words.append(node('p', 'As an owner', 'details'))
+    if (item.role === 'owner') words.append(node('p', 'Can manage then', 'details'))
     card.append(initial(item.name), words, rowButton('review:' + item.id, 'Let in', opener => letIn(opener, item), 'primary'))
     return card
   }
@@ -349,7 +349,7 @@ export function peopleScreen({
   function inviteRow(item) {
     const row = listRow({
       title: inviteTitle(item),
-      details: (item.role === 'owner' ? 'Owner' : accessSummary(item)) + ' · Ends ' + endsText(item.expires) +
+      details: (item.role === 'owner' || isUsual(item) ? '' : accessSummary(item) + ' · ') + 'Ends ' + endsText(item.expires) +
         (viewer.place ? ' · ' + away.inviteKind(item.place) : ''),
       onTap: () => openOpenInvite(row, item)
     })
@@ -368,7 +368,7 @@ export function peopleScreen({
     const heading = node('h1', 'People')
     const back = node('a', '', 'people-back')
     back.href = '/'
-    back.setAttribute('aria-label', 'Back to Home')
+    back.setAttribute('aria-label', 'Back to TV')
     back.append(icon('left'))
     const invite = rowButton('invite-open', '', openInvite, 'primary pill')
     invite.append(icon('plus'), node('span', 'Invite'))
@@ -479,6 +479,8 @@ export function peopleScreen({
     // The list under the sheet says it too.
     onDialogChange() { if (!dialog.open) devicesView?.asking?.close() },
     returnFocus: key => restoreControl(devicesView, key),
+    // Only this page has the link.
+    wouldLose: () => inviteLink && 'The invite link you made can’t be shown again. You’d have to make a new one.',
     stop() {
       inviteGeneration++
       clearInterval(poll)

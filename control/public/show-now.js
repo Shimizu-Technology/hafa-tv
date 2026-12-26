@@ -2,7 +2,7 @@ import { TV_CONFIRM_HASH, forgetTvQuestion, readTvNow, tvRefusedText } from '/tv
 import { createButtonGuard } from '/tap-guard.js'
 import { photoImagePath, photoOrigin, photoState } from './photo-changes.js'
 import { photoViewer } from './photo-viewer.js'
-import { can } from './rights.js'
+import { can, familyTv } from './rights.js'
 import { tvPower } from './remote.js'
 import { TV_APPS, tvNow, tvOnNowText } from './tv-now.js'
 
@@ -105,7 +105,7 @@ export function showNow({
   forgetTvQuestion(path)
 
   const now = () => performance.now()
-  const may = () => can(viewer, 'tv')
+  const may = () => can(viewer, familyTv)
   const offered = item => may() && item.state === 'shown' && !item.fileMissing
   const isFresh = mine => now() - mine.heard < SHOW_FRESH_MS
 
@@ -286,7 +286,7 @@ export function showNow({
     }
     const tv = tvNow({
       path, node, box, api, guard, viewer, awake, closeModal, onAccessLost, mayAsk: may, questionTitle: 'Switch the TV and show this photo?',
-      openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: 'tv' }),
+      openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: familyTv }),
       onChange: () => queueMicrotask(step) // It opens its question right after it said that something changed.
     })
     const mine = help = {

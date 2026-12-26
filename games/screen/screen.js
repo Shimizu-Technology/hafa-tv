@@ -535,6 +535,12 @@
         inStandings[view.standings[i].id] = true
       }
     }
+    // Against the computer it was one person's game. Whoever came in while it ended is in those numbers too.
+    var played = view.againstComputer && view.moment && (view.moment.ids || [])[0]
+    if (played) {
+      inStandings = {}
+      inStandings[played] = true
+    }
     var list = []
     for (var j = 0; j < view.players.length; j++) {
       if (!inStandings[view.players[j].id]) {
@@ -1363,6 +1369,7 @@
 
     var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
       load: loadPanel,
+      stays: Boolean(options.panelStays),
       // Without a reload: a new page couldn't sign in again.
       again: function () {
         return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })

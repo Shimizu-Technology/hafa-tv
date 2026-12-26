@@ -132,6 +132,7 @@ test('alone against the computer: one line on the TV and on the phone, without p
   while (room().status !== 'results') goOn()
   await phone.until(`document.body.innerText.includes('You beat the computer 1 to 0.')`)
   await tv.until(`/^(?!You).+ beat the computer 1 to 0\\.$/.test(${title})`)
+  await tv.until(`/In for the next game\\W+Bear/i.test(document.body.innerText)`)
   assert.equal(await phone.run(list), 0)
   assert.doesNotMatch(await phone.run('document.body.innerText'), /You won/, 'one line, not two')
   for (const page of [phone, tv]) assert.doesNotMatch(await page.run('document.body.innerText'), /\d pts|You:|You won/)

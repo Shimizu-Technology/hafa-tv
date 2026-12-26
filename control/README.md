@@ -30,19 +30,28 @@ Run the control tests with `node --test control/control.test.mjs control/control
 
 ## Who may do what
 
-An owner may do everything, and only an owner invites, changes and removes people. A member may see photos and
-send new ones to be checked. An owner turns on the rest for each member under **People**, and it takes effect
-at the member's next request. An open page follows within three seconds.
+The page knows two kinds of people. **Can manage** (`owner` in the code) may do everything, and only they invite,
+change and remove people. **Family** (`member`) sees photos and sends new ones to be checked, and usually uses the TV
+and starts games. What's different for one person is under **People**, their name, **Special rights**. A change takes
+effect at that person's next request, and an open page follows within three seconds.
 
-| Switch | Name in the code | What it allows |
+| Right | Name in the code | What it allows |
 | --- | --- | --- |
+| Use the TV | `tv-remote` | The volume, on and off and the TV's other keys, open apps, back to the photos, the message, show a photo now |
+| Start games | `games` | Play: open games on the TV, skip turns, remove players and go back to the photos. This phone chooses in the room. Without it a member can still join a room that's open |
 | Edit photos and albums | `photos` | Hide, bring back and delete photos, see hidden ones, approve or skip new ones (Immich included), albums, what plays |
 | Add photos without a check | `uploads` | Photos this member sends go straight to the TV |
-| Control the TV | `tv` | Open apps, go back to Hafa TV, pause, speed, theme, message |
-| Start games | `games` | The Games page: open games on the TV, skip turns, remove players and go back to the photos. This phone chooses in the room. Without it a member can still join a room that's open |
+| Change how the TV looks | `tv` | All of Use the TV, and theme, speed, photo dates and staying in the TV's own menu |
 
-A new invite starts with all four on. Members from before these switches keep what they could do: everything
-under Control the TV except pause, speed and theme. That right is called `tv-apps` in the code and shows as **Partly**.
+Everybody may look at the albums, as far as they see the photos: an album is there with the photos that show, and one
+whose photos are all hidden isn't there at all, for whoever can't edit photos. `/api/photos` sends no more than that.
+
+A new Family invite starts with the first two on, and so does somebody who could manage and becomes Family. Nobody else's
+rights change by themselves. Who had the whole `tv` keeps it, and it shows as a special right. Members from before there
+were rights hold `tv-apps`: apps, the message and back to the photos, without the keys. Whoever misses one of the first
+two has one button under People, **Give the usual Family rights**. Somebody has one of the TV's three rights at most, and
+the stronger one holds the weaker ones. A version from before `tv-remote` doesn't know that right: after going back to
+one, turn on **Control the TV** there for Family.
 Before you go back to a version without the switches, cancel the open invites: see
 [Go back](deploy/README.md#go-back).
 
@@ -51,7 +60,8 @@ Before you go back to a version without the switches, cancel the open invites: s
 it) or `anyone`. Page files are `public` instead. The server doesn't start if a route has neither. To add an
 address, name what it needs there and add it to the test that asks for every address as every kind of person.
 The server looks the rights up again for every request, and every answer to a signed-in device carries them in
-the `Hafa-Access` header.
+the `Hafa-Access` header. `Hafa-Page` next to it says which page the server has now, so that one from before an update can
+load itself again (`public/updates.js`).
 
 ## Startup permissions
 
@@ -309,15 +319,15 @@ Run these commands as the control service account with `HAFA_CONTROL_STATE` set:
 
 When `HAFA_CONTROL_STATUS` and `HAFA_CONTROL_STATUS_UID` are configured and the
 TV service exposes `tv.sock` (mode `0660`, owned by `HAFA_CONTROL_STATUS_UID`,
-group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
+group `HAFA_CONTROL_SHARED_GID`) in that directory, the page's first screen displays what is
 currently on the TV, offers listed app buttons and **Back to photos**, and
-provides automatic-return pause and resume controls. Which of these a member gets
-depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
+provides automatic-return pause and resume controls (under Settings). Which of these a
+member gets depends on [their rights](#who-may-do-what). If the socket is absent or the TV service does not answer, it notes
 that the TV controls aren't working right now while home screen messages and slideshow
 speed keep working.
 
 When the TV service lists `remoteKeys` (see the main README), a device with
-**Control the TV** also gets the TV's own remote: power, volume, mute, Home, Back,
+**Use the TV** also gets the TV's own remote: power, volume, mute, Home, Back,
 arrows, OK and input. Only the listed keys show, and while the TV is off only
 **Turn on the TV**. Holding a volume key repeats it, and each step waits for the
 answer to the one before. A key is never sent again by itself. If an answer gets
@@ -328,7 +338,7 @@ only brings them back, as with the TV's remote.
 
 ### Show on the TV now
 
-Whoever has **Control the TV** can put one photo on the TV at once: `POST /api/tv/show`
+Whoever has **Use the TV** can put one photo on the TV at once: `POST /api/tv/show`
 with `{ photo }`. The photo fades in within about three seconds, stays 30 seconds
 (`SHOW_MS` in `published-manifest.mjs`), or as long as the other photos when they stay
 longer (a minute at most), and then the slideshow goes on where it was.
@@ -399,11 +409,11 @@ the game server and the control server together.
 | `POST /api/tv/game` | `{}` |
 | `POST /api/games/tv/go` | `{ ticket }` |
 
-They need the switch **Start games**, except `room` and a pass for this phone
+They need the right **Start games**, except `room` and a pass for this phone
 itself, which every member may have. The last four are for **Play** with no
 room open: what's on, asking to go back to Hafa TV, asking to open Games, and
 confirming either. They work like the addresses of the TV page, which need
-**Control the TV**. An app's ticket is refused at `/api/games/tv/go`.
+**Use the TV**. An app's ticket is refused at `/api/games/tv/go`.
 
 The page works the same at the second address, with one games client for both,
 so a game started away shows at home at once. The games themselves have no

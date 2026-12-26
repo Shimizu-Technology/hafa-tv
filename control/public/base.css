@@ -62,11 +62,12 @@
   --quick: 160ms;
   --slide: 240ms;
 
-  /* What the tabs take from the bottom of the screen. On a laptop they stand at the side. */
+  /* What the tabs take from the bottom of the screen. On a laptop they're a bar at the top. */
   --safe: env(safe-area-inset-bottom, 0px);
   --tabs: calc(3.5rem + var(--safe));
   --dock: var(--tabs);
-  --side: 0px;
+  --top: 0px;
+  --side: 0px; /* What the TV takes on the left of a laptop. */
   --raise: 0px; /* What a screen keeps for its own bar above that. */
   --sending: 0px; /* And the strip while photos are being sent (photos.css). */
 }
@@ -100,7 +101,7 @@
 @media (min-width: 52.5em) {
   :root {
     --dock: var(--safe);
-    --side: 248px;
+    --top: max(64px, 2.75rem);
     --gutter: 32px;
   }
 }
@@ -121,21 +122,23 @@ html {
   font: 100%/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--ink); background: var(--page);
   -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
-  scroll-padding: var(--s4) 0 calc(var(--dock) + 72px);
+  scroll-padding: calc(var(--top) + var(--s4)) 0 calc(var(--dock) + 72px);
 }
 /* On an iPhone the letters follow the size chosen in its settings. */
 @supports (-webkit-touch-callout: none) {
   html { font: -apple-system-body; }
 }
 
-body { margin: 0; min-height: 100vh; min-height: 100dvh; padding-left: var(--side); }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; padding: var(--top) 0 0 var(--side); }
 main {
   max-width: calc(1200px + 2 * var(--gutter)); margin-inline: auto;
   padding: calc(var(--s4) + env(safe-area-inset-top, 0px)) max(var(--gutter), env(safe-area-inset-right, 0px)) calc(var(--dock) + 72px) max(var(--gutter), env(safe-area-inset-left, 0px));
 }
 @media (min-width: 52.5em) {
-  main { padding-top: var(--s8); }
+  main { padding-top: var(--s6); }
 }
+/* Room for the TV beside every other screen (placeTv in control.js). */
+@media (min-width: 60em) and (min-height: 32em) { .has-tv-beside { --side: clamp(300px, 30vw, 400px); } }
 
 h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: var(--huge); font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
@@ -161,7 +164,7 @@ button, .button-link {
   cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   transition: transform var(--press) var(--ease), background-color var(--quick) var(--ease);
 }
-button:active:not(:disabled, [aria-disabled="true"]), .button-link:active, .list-row[href]:active, .round:active { transform: scale(.97); }
+button:active:not(:disabled, [aria-disabled="true"]), .button-link:active, .list-row[href]:active { transform: scale(.97); }
 @media (hover: hover) {
   button:hover:not(:disabled, [aria-disabled="true"], .primary), .button-link:hover { background: color-mix(in srgb, var(--sunken), var(--ink) 6%); }
   button.primary:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--accent), var(--ink) 12%); }
@@ -214,7 +217,7 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 .heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-height: var(--action); }
 .screen > .heading { margin-bottom: var(--s5); }
 
-/* --- Icons and round things --- */
+/* --- Icons --- */
 
 .icon {
   flex: none; width: 1.375rem; height: 1.375rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
@@ -235,17 +238,6 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 .initial[data-tint="3"] { --tint: #8f62c9; }
 .initial[data-tint="4"] { --tint: #c04f78; }
 .initial[data-tint="5"] { --tint: #8b8a2b; }
-
-/* A round button. With words under it, it's one of a few on Home. */
-.round { display: inline-grid; justify-items: center; gap: var(--s2); min-width: var(--touch); padding: 0; border-radius: var(--r-control); background: none; color: var(--ink); text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.round-picture { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
-.round-picture .icon { width: 24px; height: 24px; }
-.round-main .round-picture { background: var(--accent); color: var(--on-accent); box-shadow: none; }
-.round-text { font-size: var(--small); font-weight: 600; line-height: 1.25; text-align: center; overflow-wrap: anywhere; }
-@media (hover: hover) {
-  .round:hover:not(:disabled, [aria-disabled="true"]) { background: none; }
-  .round:hover .round-picture { box-shadow: 0 0 0 1px var(--edge); }
-}
 
 /* --- Choices side by side --- */
 
@@ -308,7 +300,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .empty-state .icon { width: 40px; height: 40px; color: var(--dim); }
 .empty-state strong { font-size: var(--large); }
 
-/* --- The frame: tabs at the bottom of a phone, a column at the side of a laptop --- */
+/* --- The frame: tabs at the bottom of a phone, a bar at the top of a laptop --- */
 
 .tabs {
   position: fixed; z-index: 3; inset: auto 0 0; display: block; height: var(--tabs); padding-bottom: var(--safe);
@@ -316,47 +308,43 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 }
 .tab-links { display: flex; height: 100%; padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }
 .tab-links a {
-  position: relative; display: grid; align-content: center; justify-items: center; gap: 2px; flex: 1 1 0; min-width: 0;
-  color: var(--dim); font-size: var(--small); font-weight: 600; line-height: 1.2; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  position: relative; display: grid; align-content: center; justify-items: center; gap: 2px; flex: 1 1 0; min-width: min-content;
+  color: var(--dim); font-size: var(--body); font-weight: 600; line-height: 1.2; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .tab-links a:focus-visible { outline-offset: -4px; border-radius: var(--r-control); }
-/* A quarter of a phone has room for a word this wide. Only much larger letters come to it, and then they stop there. */
-.tab-links a { font-size: min(var(--small), 5.6vw); }
 .tab-links .icon { width: 1.5rem; height: 1.5rem; }
 .tab-links a[aria-current] { color: var(--accent); }
 .tab-links .count {
-  position: absolute; top: 4px; left: min(calc(50% + 6px), calc(100% - 2.4em)); font-size: min(var(--small), 4.4vw);
+  position: absolute; top: 4px; left: min(calc(50% + 6px), calc(100% - 2.4em)); font-size: var(--small);
   min-width: 1.54em; height: 1.54em; padding-inline: .46em;
 }
-.brand, .tabs .live, .side-me, .tab-links .tab-wide { display: none; }
+.brand, .bar-me { display: none; }
 
 @media (min-width: 52.5em) {
   .tabs {
-    inset: 0 auto 0 0; display: flex; flex-direction: column; width: var(--side); height: auto;
-    padding: var(--s6) var(--s4) var(--s4); overflow-y: auto; box-shadow: 1px 0 0 var(--hairline);
+    inset: 0 0 auto; display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(3.5rem, 1fr); align-items: center; gap: var(--s4); height: var(--top); container: bar / inline-size; padding: 0 var(--s5); box-shadow: 0 1px 0 var(--hairline);
   }
-  .brand { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3) var(--s5); font-size: var(--large); }
+  .brand { display: flex; flex: none; align-items: center; gap: var(--s2); font-size: var(--large); }
   .brand strong { font-weight: 700; }
   .brand .icon { color: var(--accent); }
-  .tab-links { display: grid; gap: 2px; height: auto; padding: 0; }
-  .tab-links a, .tab-links .tab-wide {
-    display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s2) var(--s3); border-radius: var(--r-control); font-size: var(--body);
+  .tab-links { grid-column: 2; justify-content: center; gap: var(--s1); height: auto; padding: 0; }
+  .tab-links a {
+    display: flex; flex: 0 1 auto; align-items: center; gap: var(--s2); min-height: 48px; padding: var(--s2) var(--s5); border-radius: var(--r-control); font-size: var(--large);
   }
   .tab-links a[aria-current] { background: var(--accent-soft); color: var(--accent); }
-  .tab-links .count { position: static; margin-left: auto; }
-  .tabs .live { display: grid; margin: auto 0 0; padding-top: var(--s5); }
-  .side-me { display: flex; justify-content: flex-start; flex: none; gap: var(--s3); margin-top: var(--s4); padding: var(--s1) var(--s2); background: none; text-align: left; }
-  .side-me .initial { width: 2.25rem; height: 2.25rem; }
-  .side-me-name { min-width: 0; overflow-wrap: anywhere; }
-  .home-me { display: none; } /* The same as the one above, for phones. */
+  .tab-links .count { position: static; }
+  .bar-me { grid-column: 3; display: flex; justify-self: end; gap: var(--s2); min-width: var(--touch); max-width: min(15rem, 100%); padding: var(--s1) var(--s2); background: none; text-align: left; }
+  .bar-me .initial { flex: none; width: 2.25rem; height: 2.25rem; }
+  .bar-me-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Large letters on a phone on its side: the tabs and the initial need the room. */
+  @container bar (max-width: 45rem) { .brand, .bar-me-name { display: none; } }
+  @container bar (max-width: 32rem) {
+    .tab-links a { padding-inline: var(--s3); }
+    .tab-links .icon { display: none; }
+  }
   @media (hover: hover) {
     .tab-links a:hover:not([aria-current]) { background: var(--sunken); color: var(--ink); }
   }
-}
-/* A very short window (or very large letters) keeps the picture out of the way of the links. */
-@media (min-width: 52.5em) and (max-height: 32em) {
-  .tabs .live { display: none; }
-  .side-me { margin-top: auto; }
 }
 
 /* --- Messages: one toast above the tabs, and one quiet line for what stays wrong --- */
@@ -389,6 +377,12 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .strip:empty { display: none; }
 /* Sending again, while the line above says there's no connection. */
 .strip:not(:empty) ~ .trying { bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2) + 2.4rem); }
+/* This one is no problem, and it has a button. */
+.strip-offers { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s1) 0 var(--s4); border-radius: var(--r-control); background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline), var(--shadow); pointer-events: auto; }
+/* A low phone has no room for it above the volume without lying over the doors. */
+@media (max-height: 40em) { body:has(.tv-screen:not([hidden], .is-beside)) > .strip-offers { top: calc(var(--s2) + env(safe-area-inset-top, 0px)); bottom: auto; } }
+.strip-reload { min-height: var(--touch); padding-inline: var(--s3); background: none; color: var(--accent); }
+body:has(> .strip-offers) > #notice:not(:empty, .sr-only) { margin-bottom: 1.4rem; }
 /* A toast and a line that stays are never on top of each other. */
 body:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2) + 2.6rem); }
 
@@ -426,5 +420,5 @@ dialog .sheet-close .icon { width: 20px; height: 20px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { transition-duration: .01ms !important; animation-duration: .01ms !important; }
-  button:active, .round:active, .button-link:active { transform: none !important; }
+  button:active, .tv-door:active, .button-link:active { transform: none !important; }
 }

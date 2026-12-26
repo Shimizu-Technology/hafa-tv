@@ -15,9 +15,9 @@ const REMOTE_NOTE_MS = 8_000
 const POWER_NOTE_MS = 15_000
 
 const REMOTE_LABELS = {
-  powerOn: 'Turn on the TV', powerOff: 'Turn off', input: 'Input',
+  powerOn: 'Turn on', powerOff: 'TV off', input: 'Input',
   up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK',
-  back: 'Back', home: 'TV’s own menu', volumeDown: 'Volume down', mute: 'Mute', volumeUp: 'Volume up'
+  back: 'Back', home: 'TV menu', volumeDown: 'Quieter', mute: 'Mute', volumeUp: 'Louder'
 }
 
 export function remoteAnswerText(reply) {
@@ -43,7 +43,7 @@ export function remoteErrorText(error) {
 
 const powerNote = name => name === 'powerOn' ? 'Turning the TV on…' : 'Turning the TV off…'
 
-// Turning the TV on or off from Home. One tap is one key. `say(text, tone, forMs)` gets what to tell, or '' for nothing.
+// Turning the TV on while a photo is open (show-now.js). One tap is one key. `say(text, tone, forMs)` gets what to tell, or '' for nothing.
 export function tvPower({ send, onAccessLost, onSent, say }) {
   let active = true
   let sending = false
@@ -78,7 +78,7 @@ export function tvPower({ send, onAccessLost, onSent, say }) {
 
 const isVolumeKey = key => key === 'volumeUp' || key === 'volumeDown' || key === 'mute'
 
-// `onNote(there)` hears that there's something to say about a key, or no longer.
+// `onNote()` is called whenever `said` is something new.
 export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   const buttons = new Map()
   const waiting = []
@@ -88,11 +88,11 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   let skipClick = null
   let offered = []
   let blocked = { all: true, screen: true }
-  let whyBlocked = '' // Said while there's nothing about a key to say.
   let note = null
   let noteTimer = null
   let slowTimer = null
   let showsOff = null
+  let missing = [] // Keys this TV doesn't have.
 
   function key(name, picture, text, className = '') {
     const control = node('button', '', ('remote-key ' + className).trim())
@@ -109,13 +109,15 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   // Power is the one key that hurts by accident: it waits until the button stood still for a moment,
   // and a second tap never turns the TV straight back on.
   const powerOn = key('powerOn', 'power', REMOTE_LABELS.powerOn, 'primary remote-power-on')
-  const powerOff = key('powerOff', 'power', REMOTE_LABELS.powerOff, 'remote-named remote-power-off')
+  const powerOff = key('powerOff', 'power', REMOTE_LABELS.powerOff, 'remote-power-off')
   for (const control of [powerOn, powerOff]) {
     guard.register(control, { key: control.dataset.control, onActivate: () => press(control.dataset.key) })
   }
 
-  const top = node('div', '', 'remote-top') // For the title row of the page.
-  top.append(key('input', 'input', REMOTE_LABELS.input, 'remote-named'), powerOff)
+  const row = node('div', '', 'remote-row')
+  row.setAttribute('role', 'group')
+  row.setAttribute('aria-label', 'Volume and power')
+  row.append(key('volumeDown', 'quieter', REMOTE_LABELS.volumeDown), key('mute', 'mute', REMOTE_LABELS.mute), key('volumeUp', 'louder', REMOTE_LABELS.volumeUp), powerOff)
 
   const pad = node('div', '', 'remote-pad')
   pad.setAttribute('role', 'group')
@@ -123,47 +125,19 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   for (const name of ['up', 'left', 'ok', 'right', 'down']) {
     pad.append(key(name, name === 'ok' ? null : name, name === 'ok' ? 'OK' : '', 'remote-pad-' + name))
   }
-
   const steps = node('div', '', 'remote-steps')
-  steps.append(key('back', 'back', 'Back'), key('home', 'menu', 'TV’s own menu'))
-
-  const sound = node('div', '', 'remote-sound')
-  sound.setAttribute('role', 'group')
-  sound.setAttribute('aria-label', 'Volume')
-  sound.append(key('volumeDown', 'minus', 'Volume'), key('mute', 'mute', 'Mute'), key('volumeUp', 'plus', 'Volume'))
-
-  const side = node('div', '', 'remote-side')
-  side.append(steps, sound)
-  const keys = node('div', '', 'remote-keys')
-
-  const onHint = node('p', 'Hafa TV comes up by itself, unless the TV starts on another input or app.', 'details')
-  const wake = node('div', '', 'remote-wake')
-  wake.append(powerOn, onHint)
-
-  const homeHint = node('p', '', 'details remote-hint')
-  const feedback = node('p', '', 'remote-feedback')
-  feedback.role = 'status'
-  keys.append(pad, side)
-
-  const element = node('section', '', 'remote')
-  element.setAttribute('aria-label', 'Keys')
-  element.append(wake, keys)
-  element.hidden = top.hidden = homeHint.hidden = true
+  steps.append(key('back', 'back', REMOTE_LABELS.back), key('home', 'menu', REMOTE_LABELS.home), key('input', 'input', REMOTE_LABELS.input))
+  const more = node('div', '', 'remote-more')
+  more.append(pad, steps)
+  row.hidden = more.hidden = powerOn.hidden = true
 
   // --- Sending ---
 
   function say(text, tone = 'error', forMs = REMOTE_NOTE_MS) {
     clearTimeout(noteTimer)
-    note = text ? { text, tone } : null
+    note = text ? { text, tone, at: performance.now() } : null
     if (note) noteTimer = setTimeout(() => say(''), forMs)
-    onNote(Boolean(note))
-    showFeedback()
-  }
-
-  function showFeedback() {
-    const text = note?.text ?? whyBlocked
-    if (feedback.textContent !== text) feedback.textContent = text
-    feedback.classList.toggle('inline-error', note?.tone === 'error')
+    onNote()
   }
 
   function mayPress(name) {
@@ -300,12 +274,14 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   }
 
   return {
-    // Each has a place of its own on the page: the keys, the two for the title row, what Home does, how a key went.
-    element, top, homeHint, feedback,
+    // Each has a place of its own on the page: the row that's always there, turning on, and the rest in a sheet.
+    row, powerOn, more,
+    get said() { return note },
+    get turningOn() { return note?.text === powerNote('powerOn') },
+    get offered() { return offered },
     release: stopAll,
     // `list` is what the TV service offers now, or null while it doesn't answer.
-    // `sayBusy`: nothing else on the page says that the TV is busy.
-    render({ list, busy = false, sayBusy = busy, paused = false }) {
+    render({ list, busy = false }) {
       if (!list) {
         blocked = { all: true, screen: true }
       } else {
@@ -316,33 +292,22 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
           const off = list.includes('powerOn')
           if (showsOff !== off && note?.tone === 'status') say('') // It turned on, or off.
           showsOff = off
+          // While it's off it only offers to turn on, which says nothing about the others.
+          if (!off) missing = [...buttons.keys()].filter(name => name !== 'powerOn' && !list.includes(name))
         }
       }
-      whyBlocked = sayBusy && !blocked.all && !list.includes('powerOn') ? 'The TV is busy for a moment.' : ''
-      showFeedback()
       if (blocked.all || (held && !mayPress(held.name))) forget()
       const focused = [...buttons.values()].find(control => control === document.activeElement)
-      element.hidden = offered.length === 0
+      const shows = names => names.some(name => !missing.includes(name))
       for (const [name, control] of buttons) {
-        control.hidden = !offered.includes(name)
+        control.hidden = name === 'powerOn' ? !offered.includes(name) : missing.includes(name)
         setBlocked(control, !mayPress(name))
       }
-      const shows = names => names.some(name => offered.includes(name))
-      wake.hidden = !shows(['powerOn'])
-      top.hidden = !shows(['powerOff', 'input'])
+      row.hidden = !shows(['volumeUp', 'volumeDown', 'mute', 'powerOff'])
       pad.hidden = !shows(['up', 'down', 'left', 'right', 'ok'])
-      steps.hidden = !shows(['back', 'home'])
-      sound.hidden = !shows(['volumeUp', 'volumeDown', 'mute'])
-      side.hidden = steps.hidden && sound.hidden
-      homeHint.hidden = !shows(['home'])
-      const hint = paused
-        ? 'The TV stays in its own menu for now. Back to photos ends that.'
-        : 'The photos come back by themselves after the TV’s own menu. To stay there, choose how long here.'
-      if (homeHint.textContent !== hint) homeHint.textContent = hint
-      if (focused?.hidden) {
-        const next = [...buttons.values()].find(control => !control.hidden)
-        next?.focus({ preventScroll: true })
-      }
+      steps.hidden = !shows(['back', 'home', 'input'])
+      more.hidden = pad.hidden && steps.hidden
+      if (focused?.hidden) [...row.children].find(control => !control.hidden)?.focus({ preventScroll: true })
     },
     stop() {
       active = false
@@ -352,7 +317,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
       for (const control of [powerOn, powerOff]) guard.unregister(control)
       window.removeEventListener('blur', stopAll)
       document.removeEventListener('visibilitychange', stopAll)
-      for (const part of [element, top, homeHint, feedback]) part.remove()
+      for (const part of [row, powerOn, more]) part.remove()
     }
   }
 }

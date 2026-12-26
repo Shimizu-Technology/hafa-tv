@@ -1,19 +1,21 @@
 import { screenByTap } from '/tap-guard.js'
 import { albumsScreen } from './albums.js'
+import { albumsLookScreen } from './albums-look.js'
 import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen, joinScreen } from './games-page.js'
-import { homeScreen } from './home-page.js'
-import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
+import { liveNews } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
 import { formatAlbumNameList } from './photo-list.js'
 import { photosScreen } from './photos-page.js'
 import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
+import { settingsScreen } from './settings-page.js'
 import { tvAnswerForPicture } from './tv-now.js'
 import { tvScreen } from './tv-page.js'
+import { pageUpdates } from './updates.js'
 
 // The frame around every screen: who is signed in and what they may do, the tabs, talking to the server,
 // the sheet, the toast, and the guard against double taps. README.md says how a screen fits in.
@@ -32,23 +34,22 @@ let signedIn = false // What the last answer said about this device.
 let asked = 0 // Requests so far, so that
 let answered = 0 // an answer that was overtaken by a later one doesn't bring back old rights.
 
-// Every address, the tab it's under, and what it needs. A screen without the right for it says who can turn it on.
+// Every address, the tab it's under, and what it needs. A screen without the right for it says who can turn it on, and a
+// `quietly` one leads to TV. So does every address that isn't here, such as /tv, which was Remote.
 // `by` is a right that makes it another screen.
 const places = {
-  '/': { make: homeScreen },
+  '/': { make: tvScreen },
   '/photos': { make: photosScreen },
   '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
-  '/albums': { make: albumsScreen, tab: '/photos', need: 'photos', title: 'Albums', right: 'photos' },
-  '/tv': { make: tvScreen, need: 'tv-apps', title: 'Remote', right: 'tv' },
+  '/albums': { make: options => can(viewer, 'photos') ? albumsScreen(options) : albumsLookScreen(options), tab: '/photos', by: 'photos' },
   '/games': { make: options => can(viewer, 'games') ? gamesScreen(options) : joinScreen(options), need: 'member', by: 'games' },
-  '/devices': { make: peopleScreen, need: 'owner' }
+  '/devices': { make: peopleScreen, tab: '/', need: 'owner', quietly: true }, // These two are behind the initial.
+  '/settings': { make: settingsScreen, tab: '/', need: 'tv', quietly: true }
 }
 const tabs = [
-  { path: '/', name: 'Home', picture: 'home' },
+  { path: '/', name: 'TV', picture: 'tv' },
   { path: '/photos', name: 'Photos', picture: 'photos' },
-  { path: '/tv', name: 'Remote', picture: 'remote' },
-  { path: '/games', name: 'Games', picture: 'games' },
-  { path: '/devices', name: 'People', picture: 'people' } // On a phone it's behind the initial on Home.
+  { path: '/games', name: 'Play', picture: 'games' }
 ]
 const allowed = path => !places[path]?.need || can(viewer, places[path].need)
 
@@ -59,9 +60,9 @@ const problem = {
   used: 'Someone already used this invite. Ask for a new link for this device.',
   cancelled: 'This invite was cancelled. Ask for a new link.',
   declined: 'This request was declined. Ask for a new invite if you still need access.',
-  removed: 'This device’s access ended. Ask an owner for a new invite.',
-  'last-owner': 'This is the only owner. Make somebody else an owner first.',
-  'only-owner-here': 'This is the only phone or computer where an owner is signed in. If it switched, nobody could manage people any more. Make somebody else an owner first.',
+  removed: 'This device’s access ended. Ask somebody who can manage for a new invite.',
+  'last-owner': 'This is the only one who can manage. Let somebody else manage first.',
+  'only-owner-here': 'This is the only phone or computer that can manage. If it switched, nobody could manage people any more. Let somebody else manage first.',
   'code-mismatch': 'The codes don’t match. Check the code on the other device.',
   'already-approved': 'This device already has access.',
   'join-unavailable': 'This request has changed. The list shows who is waiting now.',
@@ -138,9 +139,20 @@ function whisper(message) { whispered.textContent = message }
 const strip = node('p', '', 'strip')
 strip.role = 'status'
 document.body.append(strip)
+const UPDATED = 'Hafa TV was updated.'
+const reloadNow = button('Reload', () => {
+  const lost = atStake()
+  if (!lost.length) return location.reload()
+  showDialog(reloadNow, 'Reload now?', node('p', lost.join(' ')), 'Reload', () => location.reload())
+}, 'strip-reload')
+reloadNow.dataset.control = 'strip-reload'
 function renderStrip() {
-  const text = noConnection && following ? problem[noConnection] : current?.strip ?? ''
-  if (strip.textContent !== text) strip.textContent = text
+  const problemNow = noConnection && following ? problem[noConnection] : current?.strip ?? ''
+  const offers = !problemNow && following && updates.isOther && !dialog.open // It waits for the sheet, which would lie over it.
+  strip.classList.toggle('strip-offers', offers)
+  if (offers) {
+    if (!strip.contains(reloadNow)) strip.replaceChildren(node('span', UPDATED), reloadNow)
+  } else if (strip.textContent !== problemNow) strip.textContent = problemNow
   const parent = noConnection ? sayingPlace() : document.body
   if (strip.parentElement !== parent) parent.append(strip)
 }
@@ -156,7 +168,31 @@ function connectionLost(code) {
 function checkOffline() {
   if (navigator.onLine !== false) return
   connectionLost('offline')
-  current?.screen.refresh?.() // So its own buttons know it too.
+  for (const { screen } of up()) screen.refresh?.() // So its own buttons know it too.
+}
+
+// The page itself is from another version than the server.
+const updates = pageUpdates({
+  mine: document.querySelector('meta[name="hafa-page"]')?.content,
+  recall: () => readDraft('reloads'), remember: text => saveDraft('reloads', text),
+  reload: () => location.reload(), onChange: () => renderStrip(), wouldLose
+})
+for (const name of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(name, () => updates.touch(), true)
+
+// What would be gone, in words for whoever taps Reload: what a screen keeps, such as photos on their way, chosen
+// photos, and words in a field.
+const isUp = part => !part.hidden
+function atStake() {
+  return [
+    changesTrying > 0 && 'Something is still being saved.',
+    ...[...opened.values()].map(({ screen }) => screen?.wouldLose?.()),
+    [...document.querySelectorAll('.photo-select-bar')].some(isUp) && 'The photos you selected won’t be selected any more.',
+    [...main.querySelectorAll('input, textarea')].some(field => /^(?:text|search)?$/.test(field.type) && field.value) && 'The words you typed will be gone.'
+  ].filter(Boolean)
+}
+// By itself the page also waits for a sheet, a photo that's open, and an Undo that's still there.
+function wouldLose() {
+  return dialog.open || toasts.isShowing() || [...document.querySelectorAll('.viewer')].some(isUp) || atStake().length > 0
 }
 
 const trying = node('p', '', 'strip trying')
@@ -187,6 +223,7 @@ async function ask(path, options, patience = 10_000, readReply = reply => reply.
   if (request > answered) {
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
+    if (following && reply.headers.get('Hafa-Access')) updates.hear(reply.headers.get('Hafa-Page'))
   }
   // Asked before somebody's rights changed, and answered after. What it says may not be for them any more.
   const madeFor = reply.headers.get('Hafa-Access')
@@ -231,14 +268,16 @@ const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
 // whether the change arrived. So each change has a number: the page sends it again with the same number,
 // and the server does it once and gives the same answer.
 async function api(path, data, number = changeNumber()) {
-  if (data === undefined) {
-    for (let left = 2; ; left--) {
-      try { return await (path === LIST ? askList() : ask(path)) } catch (error) {
-        if (!error.outdated || !left) throw error
-        keptList = null
-      }
+  if (data !== undefined) return updates.change(() => sendChange(path, data, number))
+  for (let left = 2; ; left--) {
+    try { return await (path === LIST ? askList() : ask(path)) } catch (error) {
+      if (!error.outdated || !left) throw error
+      keptList = null
     }
   }
+}
+
+async function sendChange(path, data, number) {
   const change = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
@@ -271,11 +310,11 @@ async function api(path, data, number = changeNumber()) {
 
 // For a key of the TV's remote: one request, and never again when its answer gets lost. The number still goes
 // along, because a browser may repeat a request by itself when an old connection turns out to be gone.
-const sendOnce = (path, data) => ask(path, {
+const sendOnce = (path, data) => updates.change(() => ask(path, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', 'Hafa-Change': changeNumber() },
   body: JSON.stringify(data)
-}, 8_000)
+}, 8_000))
 
 // Every answer says what this device may do now. When an owner changes that, the open page
 // follows: it keeps what was typed, shows only what's allowed, and says once what changed.
@@ -334,7 +373,7 @@ function connectionWorks() {
     noConnection = ''
     renderStrip()
   }
-  // Whoever comes to Home next doesn't read that nobody answers. What's on is asked for again.
+  // Whoever comes to TV next doesn't read that nobody answers. What's on is asked for again.
   if (following && news.failed?.reason) tell({ failed: null })
   for (const [line, text] of unanswered) {
     if (line.textContent !== text) continue // It says something else by now.
@@ -421,6 +460,8 @@ function clearDrafts(person = null) {
 // and what it was sending goes on.
 const opened = new Map() // By address: { root, screen, heading, scroll, strip }
 let current = null
+let beside = null // TV, while it stands beside another screen on a laptop.
+const up = () => [current, beside].filter(Boolean) // What somebody can see.
 let shownPath = null
 let movedTo = null // Where Back has just led to another screen. The hashchange that may follow says nothing new.
 
@@ -442,17 +483,18 @@ function focusHeading(heading) {
 
 // What every screen gets. README.md has the list.
 function context(slot, path) {
-  const isShown = () => current === slot
+  const isShown = () => up().includes(slot)
+  const isMain = () => current === slot
   return {
-    main: slot.root, path, viewer, isShown,
+    main: slot.root, path, viewer, isShown, isBeside: () => beside === slot,
     awake: () => isShown() && document.visibilityState === 'visible',
     enterScreen(heading) {
       slot.heading = heading
-      if (isShown()) enterScreen(heading)
+      if (isMain()) enterScreen(heading)
     },
     strip(text) {
       slot.strip = text
-      if (isShown()) renderStrip()
+      if (isMain()) renderStrip()
     },
     // A question about a screen nobody is looking at any more is answered with no.
     openModal(opener, content, options = {}) {
@@ -482,14 +524,16 @@ function context(slot, path) {
 // Shows what the address says.
 function openPlace() {
   if (location.pathname === '/' && location.hash.startsWith('#photo=')) history.replaceState(null, '', '/photos' + location.hash)
-  if (!places[location.pathname] || (location.pathname === '/devices' && !allowed('/devices'))) history.replaceState(null, '', '/')
+  if (!places[location.pathname] || (places[location.pathname].quietly && !allowed(location.pathname))) history.replaceState(null, '', '/')
   const path = location.pathname
   const place = places[path]
   const key = place.screen ?? path
+  if (path === '/') endBeside()
   blocked = !allowed(path)
   if (blocked || current !== opened.get(key)) leaveScreen()
   if (blocked) {
     entry.blocked(place.title, place.right)
+    placeTv()
     renderNav()
     renderStrip()
     return
@@ -513,8 +557,42 @@ function openPlace() {
     window.scrollTo(0, 0)
     slot.screen = places[key].make(context(slot, path))
   }
+  placeTv()
   renderNav()
   renderStrip()
+}
+
+// On a laptop with room for it the TV stands on the left of every other screen: the same screen as TV, not a second one.
+function placeTv() {
+  if (!following || !roomy?.matches || location.pathname === '/') return endBeside()
+  if (beside) return
+  const kept = opened.get('/')
+  const slot = beside = kept ?? { root: node('div', '', 'screen'), scroll: 0, strip: '' }
+  slot.root.classList.toggle('is-beside', true)
+  slot.root.setAttribute('role', 'complementary')
+  slot.root.setAttribute('aria-label', 'Living room TV')
+  document.body.classList.toggle('has-tv-beside', true)
+  if (kept) {
+    slot.root.hidden = false
+    slot.screen.refresh?.()
+    slot.screen.onNews?.(news)
+  } else {
+    main.append(slot.root)
+    opened.set('/', slot)
+    slot.screen = tvScreen(context(slot, '/'))
+  }
+}
+
+function endBeside() {
+  const slot = beside
+  if (!slot) return
+  slot.screen.onHide?.()
+  beside = null
+  slot.root.hidden = true
+  slot.root.classList.toggle('is-beside', false)
+  slot.root.removeAttribute('role')
+  slot.root.removeAttribute('aria-label')
+  document.body.classList.toggle('has-tv-beside', false)
 }
 
 function leaveScreen() {
@@ -528,6 +606,7 @@ function leaveScreen() {
 }
 
 function closeScreen(slot) {
+  if (slot === beside) endBeside()
   if (slot === current) sheet.drop()
   slot.screen.stop()
   if (slot === current) current = null
@@ -589,8 +668,12 @@ function keptPhotos() {
 
 // --- The tabs, and what they know ---
 
-const wide = window.matchMedia?.('(min-width: 52.5em)')
-wide?.addEventListener('change', () => { if (following) startPulse() })
+const roomy = window.matchMedia?.('(min-width: 60em) and (min-height: 32em)') // As in base.css.
+roomy?.addEventListener('change', () => {
+  if (!following) return
+  if (!dialog.open) placeTv() // What was asked there stays until it's answered.
+  startPulse()
+})
 const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 const tabLinks = new Map(tabs.map(({ path, name, picture }) => {
   const link = node('a')
@@ -598,17 +681,15 @@ const tabLinks = new Map(tabs.map(({ path, name, picture }) => {
   const count = node('span', '', 'count')
   count.hidden = true
   link.append(icon(picture), node('span', name, 'tab-name'), count)
-  if (path === '/devices') link.classList.add('tab-wide')
   return [path, { link, count, name }]
 }))
-const sideCard = liveCard({ node, small: true })
-const thisPhone = button('', () => openThisPhone(thisPhone), 'side-me')
+const thisPhone = button('', () => openThisPhone(thisPhone), 'bar-me')
 {
   const brand = node('div', '', 'brand')
   brand.append(icon('tv'), node('strong', 'Hafa TV'))
   const links = node('div', '', 'tab-links')
   links.append(...[...tabLinks.values()].map(({ link }) => link))
-  nav.append(brand, links, sideCard.element, thisPhone)
+  nav.append(brand, links, thisPhone)
 }
 
 function setCount({ link, count, name }, number, words) {
@@ -628,23 +709,19 @@ function renderNav() {
   }
   const editing = can(viewer, 'photos')
   const toCheck = photosToCheck() ?? 0
-  const joining = viewer.role === 'owner' ? news.joining ?? 0 : 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
-  setCount(tabLinks.get('/devices'), joining, 'waiting to join')
-  if (wide?.matches) sideCard.update(liveState(news, { expectsTv: can(viewer, earlierTv) && performance.now() - lookingSince < TV_WAIT_MS }))
   if (thisPhone.dataset.name !== viewer.name) {
     thisPhone.dataset.name = viewer.name
-    thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'side-me-name'))
+    thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'bar-me-name'))
     thisPhone.setAttribute('aria-label', 'This device, ' + viewer.name)
   }
   for (const { sections } of opened.values()) {
     if (!sections) continue
-    sections.element.hidden = !editing
-    sections.update({ '/check': toCheck }, path)
+    sections.update({ '/check': editing ? toCheck : null }, path)
   }
 }
 
-// What the frame knows about the rest, for the numbers on the tabs, the live picture and Home:
+// What the frame knows about the rest, for the numbers on the tabs, the live picture and TV:
 // `list` is the last answer of /api/photos, `review` how many photos from the library wait, `joining` how many people.
 // `failed` is why there's nothing newer for the live picture. The screens tell what they hear, and the frame asks for
 // what nobody else asks.
@@ -673,19 +750,18 @@ const SLOW_BEATS = 15 // Numbers matter less than the picture.
 const PULSE_PATIENCE_MS = 5000 // Away from the home Wi-Fi a request can hang. By then nobody can say what's on.
 const FORGET_MS = 8_000 // After such a gap without a look, such as while a laptop slept, nobody knows what's on.
 let pulseTimer
-let lookingSince = 0
 let lookedAt = 0 // By the clock on the wall, because the other one may stand still while a laptop sleeps.
 let beats = 0
 let pulsing = false
 let pulseAgain = false
 
 function tell(more) {
-  // Home and Remote each ask about the TV. A late answer to the one doesn't take the place of what the other heard since.
+  // TV and Settings each ask about the TV. A late answer to the one doesn't take the place of what the other heard since.
   if (more.tv?.heard < news.tv?.heard) more = { ...more, tv: news.tv }
   Object.assign(news, mayKnow(more))
   if (!following) return
   renderNav()
-  current?.screen?.onNews?.(news)
+  for (const { screen } of up()) screen?.onNews?.(news)
 }
 
 // What was known before a long gap is no longer said about now. The picture stays until the answer comes.
@@ -706,9 +782,9 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
+  const picture = (['/', '/settings'].includes(location.pathname) || beside) && (now || viewer.place !== 'away' || beats % 10 === 0)
   beats++
-  const showing = path => current && opened.get(path) === current
+  const showing = path => up().includes(opened.get(path))
   async function hear(path, wanted, learn) {
     const current = () => generation === screenGeneration && following
     if (!wanted || !current()) return
@@ -729,12 +805,15 @@ async function pulse(now = false) {
     const askedAt = performance.now()
     await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST), answer => {
       const { now } = liveNews.hear(answer, viewer.place)
-      // Home and Remote ask about the TV themselves, and know it better once they've heard.
-      const theirs = (showing('/') || showing('/tv')) && news.tv && !news.tv.checking
+      // TV and Settings ask about the TV themselves, and know it better once they've heard.
+      const theirs = (showing('/') || showing('/settings')) && news.tv && !news.tv.checking
       const tv = answer.tv && !theirs && { ...tvAnswerForPicture(answer.tv, askedAt, viewer), ...(viewer.place === 'away' && { holds: now.holds }) }
       return { now, failed: null, ...(tv && { tv }) }
     })
-    await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
+    // Whoever sent photos hears when somebody has checked them.
+    await hear(LIST, (numbers || (slow && news.sent?.length)) && !listShows && liveNews.path !== LIST, list => ({
+      list, ...(news.sent && { sent: news.sent.filter(id => !list.shown.some(photo => photo.id === id)) })
+    }))
     await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
     await hear('/api/devices', slow && viewer.role === 'owner' && !showing('/devices'), ({ waiting }) => ({ joining: waiting.length }))
@@ -750,13 +829,12 @@ async function pulse(now = false) {
 function startPulse() {
   clearInterval(pulseTimer)
   beats = 0
-  lookingSince = performance.now()
   pulseTimer = setInterval(() => void pulse(), PULSE_MS)
-  if (location.pathname === '/' || wide?.matches || can(viewer, 'photos')) void pulse(true)
+  if (location.pathname === '/' || beside || can(viewer, 'photos')) void pulse(true)
 }
 
-// Who this browser is for Hafa TV, what they may do, and the way to its other address. On a phone it's behind the
-// initial on Home and also leads to People. In the side column People is a link of its own.
+// Behind the initial: who this browser is for Hafa TV, what they may do, the way to its other address, and for whoever
+// can manage People and Settings.
 function openThisPhone(opener) {
   const title = node('h2', viewer.name ?? 'This phone')
   title.id = 'dialog-title'
@@ -764,18 +842,16 @@ function openThisPhone(opener) {
   function draw() {
     const joining = news.joining ?? 0
     content.replaceChildren(title, ...mayDo({ node }, viewer))
-    if (viewer.role === 'owner' && !wide?.matches) {
-      content.append(listCard(listRow({
-        picture: 'people', title: 'People and invites', value: joining ? joining + ' waiting' : '',
-        onTap() {
-          sheet.dismiss()
-          visit('/devices')
-        }
-      })))
-    }
+    const leads = (picture, title, address, value = '') => listRow({ picture, title, value, onTap() {
+      sheet.dismiss()
+      visit(address)
+    } })
+    const rows = [allowed('/devices') && leads('people', 'People and invites', '/devices', joining ? joining + ' waiting' : ''),
+      allowed('/settings') && leads('settings', 'Settings', '/settings')].filter(Boolean)
+    if (rows.length) content.append(listCard(...rows))
     const cross = away.button()
     if (cross) content.append(cross)
-    if (viewer.role !== 'owner') content.append(node('p', 'An owner can change this under People.', 'details'))
+    if (viewer.role !== 'owner') content.append(node('p', 'Somebody who can manage can change this under People.', 'details'))
   }
   draw()
   sheet.open(opener, content, {
@@ -795,11 +871,13 @@ const sheet = sheets({
   onChange() {
     toasts.place()
     renderStrip()
+    if (!dialog.open) placeTv() // The window changed its size meanwhile.
     placeTrying() // After the strip: the page gives it the line above.
-    current?.screen?.onDialogChange?.()
+    for (const { screen } of up()) screen?.onDialogChange?.()
   },
   // The button that opened it is gone. The screen knows what's nearest.
   returnFocus(key) {
+    if (beside && findControl(beside.root, key)) return void focusNearestControl(beside.root, key)
     const screen = current?.screen
     if (screen?.returnFocus) return screen.returnFocus(key)
     const root = current?.root ?? main
@@ -952,12 +1030,13 @@ async function load(message) {
       clearDrafts(viewer)
       if (location.pathname === '/join') {
         history.replaceState(null, '', '/')
-        message ??= viewer.role === 'owner' ? 'This device is already an owner.'
-          : 'This device is already a member. An owner can change that under People.'
+        message ??= viewer.role === 'owner' ? 'This device can already manage.'
+          : 'This device is already in. Somebody who can manage can change what it may do, under People.'
       }
       openPlace()
       if (keptPhotos()) photosBehind()
       following = true
+      placeTv()
       startPulse()
       if (message) notify(message)
       return
@@ -1025,7 +1104,8 @@ window.addEventListener('online', () => {
   current?.screen.onOnline?.()
 })
 function comeBack() {
-  current?.screen.refresh?.()
+  updates.comeBack()
+  for (const { screen } of up()) screen.refresh?.()
   for (const { screen } of opened.values()) screen.onBack?.()
   checkOffline() // A phone can lose it in somebody's pocket.
   void pulse(true)
@@ -1042,6 +1122,7 @@ window.addEventListener('pagehide', () => {
 })
 window.addEventListener('pageshow', event => {
   main.hidden = false
+  updates.comeBack()
   if (event.persisted) void load()
 })
 

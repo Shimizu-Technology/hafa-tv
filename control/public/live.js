@@ -81,25 +81,17 @@ export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   return { kind: 'gone', title: 'No photo from the TV yet', line: 'It shows here when Hafa TV is on.', photos: [] }
 }
 
-// The picture of the TV with two lines under it: big on Home, small at the foot of the side column. The room for all
-// of it is there from the start, so nothing moves when the answer comes.
-// `thumb()` says whether the small file is enough, such as over mobile data. `over` lies on the picture, `beside` next
-// to the words. `shown()` is what the picture really shows: a new photo counts once it has come.
-export function liveCard({ node, small = false, thumb = () => small, over = [], beside = [], onShown }) {
-  const element = node('figure', '', 'live' + (small ? ' live-small' : ''))
+// The picture of the TV. Its room is there from the start, so nothing moves when the answer comes.
+// `thumb()` says whether the small file is enough, such as over mobile data. `over` lies on the picture. `shown()` is what
+// the picture really shows: a new photo counts once it has come.
+export function liveCard({ node, thumb = () => false, over = [], onShown }) {
+  const element = node('figure', '', 'live')
   const picture = node('div', '', 'live-picture')
   const badge = node('span', '', 'live-badge')
-  const caption = node('figcaption', '', 'live-words')
-  const words = node('div', '', 'live-lines')
-  const title = node('strong', '', 'live-title')
-  const line = node('span', '', 'details live-line')
-  if (!small) line.role = 'status' // It also says how a tap went.
-  words.append(title, line)
-  caption.append(words, ...beside)
   const empty = node('span', '', 'live-empty')
   empty.append(icon('tv'))
   picture.append(empty, badge, ...over)
-  element.append(picture, caption)
+  element.append(picture)
   let wanted = ''
   let layer = null // The photos that are there to see.
   let coming = null
@@ -160,13 +152,8 @@ export function liveCard({ node, small = false, thumb = () => small, over = [], 
     update(known) {
       const state = known.kind ? known : liveState(known)
       element.dataset.state = state.kind
-      element.classList.toggle('live-quiet', !state.title)
       element.setAttribute('aria-busy', String(state.kind === 'waiting'))
       draw(state.photos)
-      write(title, state.title ?? '')
-      write(line, state.line ?? '')
-      line.classList.toggle('inline-error', Boolean(state.bad))
-      element.classList.toggle('live-told', Boolean(state.told))
       write(badge, state.kind === 'photo' ? 'On the TV now' : state.badge ?? '')
     }
   }

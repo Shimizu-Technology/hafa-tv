@@ -176,9 +176,10 @@ export function createTalk({
     // A new line, which brings everything there is.
     again() { if (!isOver) drop() },
     // Nothing more is heard, and this tab forgets the seat: whoever knocks after this is somebody new. With `last` it goes
-    // on by itself, as long as the page is open, until the house has heard that too.
-    end({ last = null } = {}) {
-      try { storage.removeItem(KEPT) } catch {}
+    // on by itself, as long as the page is open, until the house has heard that too. With `keep` the seat is still this
+    // tab's when its page is loaded again.
+    end({ last = null, keep = false } = {}) {
+      if (!keep) try { storage.removeItem(KEPT) } catch {}
       if (last === null || seat === null) return end()
       parting = last
       return part()

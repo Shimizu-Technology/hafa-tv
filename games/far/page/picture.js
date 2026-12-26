@@ -6,7 +6,7 @@
   const picture = root.HafaGameScreen.createScreenRenderer({
     stageEl: at('stage'), screenRoot: at('screen-root'), headerContext: at('header-context'), roundPill: at('round-pill'),
     cornerQrEl: at('corner-qr'), cornerQrCanvas: at('corner-qr-canvas'), cornerQrCode: at('corner-qr-code'),
-  }, { connectingTitle: '', connectingSub: '', onLiveBehind: () => root.HafaFarPicture.onBehind() })
+  }, { connectingTitle: '', connectingSub: '', panelStays: true, onLiveBehind: () => root.HafaFarPicture.onBehind() })
 
   const hands = {
     screen: picture.setView,

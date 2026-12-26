@@ -120,6 +120,30 @@ test('a wrong link, an old one and one to an evening that is over get the same a
   alive(house, 1_000)
 })
 
+test('whoever has a wrong link does not learn when the evening ends, and a page that was at the door does', () => {
+  for (const over of ['closed', 'its time is up', 'the house is gone']) {
+    const { house: openHouse, page, guest, wait, alive } = table()
+    const house = openHouse({ ms: over === 'its time is up' ? 20_000 : EVENING_MS })
+    const isa = guest(house)
+    const door = page('v2')
+    if (over === 'its time is up') alive(house, 23_000)
+    if (over === 'the house is gone') {
+      house.leave()
+      wait(HOUSE_GONE_MS - 2_000)
+    }
+    const wrong = page('v3', { link: OTHER })
+    const silent = page('v4', { hello: false })
+    if (over === 'closed') house.say({ closed: true })
+    else wait(3_000)
+    if (over !== 'the house is gone') assert.deepEqual([isa.got.at(-1), door.got.at(-1)], [{ out: true }, { out: true }], over)
+    assert.deepEqual([wrong.got, wrong.isClosed, silent.isClosed], [[], false, false], over)
+    wait(over === 'closed' ? HELLO_MS - 1_000 : HELLO_MS - 4_000)
+    assert.deepEqual([wrong.got, wrong.isClosed], [[], false], `${over}: as long as always`)
+    wait(1_000)
+    assert.deepEqual([wrong.got, wrong.isClosed, silent.isClosed], [[{ out: true }], true, true], over)
+  }
+})
+
 test('whatever is no hello, and nothing at all, ends the line', () => {
   const { house: openHouse, page, wait } = table()
   openHouse()

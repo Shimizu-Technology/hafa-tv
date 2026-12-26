@@ -268,6 +268,13 @@ test('the same seat in a second tab: the first one says so and never takes it ba
   await pause(6_000)
   assert.equal(await second.page.run(isAt('lobby')), true)
   assert.equal(practice.house.evening.state().guests.length, 1)
+  // Loading the first one again takes the seat over, once, and then the other one says so.
+  await page.run('location.reload()')
+  await page.until(isAt('lobby'))
+  await second.page.until(says('You’re playing in another tab'))
+  await pause(4_000)
+  assert.equal(await page.run(isAt('lobby')), true)
+  assert.deepEqual([practice.house.evening.state().guests.length, practice.house.evening.state().knocks.length], [1, 0])
   assert.deepEqual(wrong, [])
 })
 
@@ -328,6 +335,43 @@ test('a broken line changes nothing: the game that is on stays', { timeout: 90_0
   assert.deepEqual(wrong, [])
 })
 
+// Whole, and still nothing its game can draw: half of a panel, on their phone or on the TV, in a game of words and in a live one.
+for (const [game, width] of [['fake', 390], ['splash', 1280]]) {
+  test(`${game}: half a line that throws while it is drawn leaves what was on, and the next good one goes on`, { timeout: 120_000 }, async t => {
+    const HOOK = `{ const Real = WebSocket; window.WebSocket = class extends Real { constructor(...all) {
+      super(...all); window.theLine = this; window.last = {}
+      this.addEventListener('message', ({ data }) => { const m = JSON.parse(data); for (const kind of ['screen', 'me']) if (m[kind]) last[kind] = m[kind] })
+    } } }`
+    const guest = await open(t, { games: [game], before: HOOK, width, height: 800, mobile: width < 900 })
+    if (!guest) return
+    const { page, knock, wrong } = guest
+    await knock()
+    await page.until(`document.querySelector('.far-panel .${game === 'fake' ? 'fake-form' : 'splash-pad'}') && last.me?.panel && last.me.stageNumber === last.screen?.stageNumber`, 'the game', 60_000)
+    const kept = await page.run(`(() => {
+      const root = document.getElementById('far-root')
+      const now = () => [document.getElementById('far').dataset.is, root.innerText, root.querySelectorAll('*').length].join('|')
+      const before = now()
+      const { me, screen } = last
+      const seen = []
+      for (const line of [...(${game === 'fake'}
+        ? [{ me: { ...me, panel: { phase: 'show', step: {} } } }, { me: { ...me, panel: { phase: 'choose' } } }, { screen: { ...screen, panel: { phase: 'show', step: {} } } }]
+        : [{ me: { ...me, panel: { step: 'odd' } } }, { me: { ...me, panel: { ...me.panel, slot: 99 } } }, { screen: { ...screen, panel: { step: 'ready' } } }, { screen: { ...screen, panel: { ...screen.panel, crabs: 5 } } }]),
+        { me }, { screen }]) {
+        theLine.onmessage({ data: JSON.stringify(line) })
+        seen.push(now())
+      }
+      return { before, seen }
+    })()`)
+    assert.match(kept.before, /^play/)
+    for (const one of kept.seen) assert.equal(one, kept.before)
+    assert.equal(await page.run(says('had a problem')), false)
+    assert.equal(await page.run(`document.getElementById('far-frame').contentDocument.body.innerText.includes('had a problem')`), false)
+    await page.run(`theLine.onmessage({ data: JSON.stringify({ me: { ...last.me, panel: { ...last.me.panel, pill: 'It goes on' } } }) })`)
+    assert.equal(await page.run(`document.querySelector('.far-pill').textContent`), 'It goes on')
+    assert.deepEqual(wrong.filter(text => !/, a view|Error/.test(text)), [])
+  })
+}
+
 test('with a keyboard: words that fit, and Escape or a tap elsewhere closes the waves, which are under the top', { timeout: 90_000 }, async t => {
   const guest = await open(t, { width: 1280, height: 800, mobile: false, games: ['fake'] })
   if (!guest) return
@@ -351,6 +395,12 @@ test('with a keyboard: words that fit, and Escape or a tap elsewhere closes the 
   assert.equal(await page.run(isOpen), true)
   await tapAt(20, 780)
   assert.equal(await page.run(isOpen), false)
+  await page.until(`document.querySelector('.far.has-picture') && !${wave}.disabled`, 'the picture', 30_000)
+  await page.run(`${wave}.click()`)
+  assert.equal(await page.run(isOpen), true)
+  const [x, y] = await page.run(`(() => { const { left, top, width, height } = document.getElementById('far-frame').getBoundingClientRect(); return [left + width / 2, top + height / 2] })()`)
+  await tapAt(x, y)
+  assert.equal(await page.run(isOpen), false, 'on the picture, too')
   assert.deepEqual(wrong, [])
 })
 
@@ -409,6 +459,22 @@ test('a live game on a computer: the arrow keys and W A S D steer, and the pictu
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', code, key: code })
   }
   assert.doesNotMatch(practice.house.tv.bytes, /"you":/, 'a TV at home never hears whose picture it is')
+  assert.deepEqual(wrong, [])
+})
+
+test('Coconut Catch on a computer: the basket and its arrows are all there, and no phone to touch', { timeout: 120_000 }, async t => {
+  const guest = await open(t, { width: 1280, height: 800, mobile: false, games: ['coconut'] })
+  if (!guest) return
+  const { page, knock, wrong } = guest
+  await knock()
+  await page.until(`document.querySelector('.coconut-pad.is-waiting')`, 'the wave', 60_000)
+  assert.equal(await page.run(says('Press an arrow key!')), true)
+  assert.equal(await page.run(`document.querySelector('.coconut-touch').getBoundingClientRect().width`), 0)
+  await page.run(`document.getAnimations().forEach(one => one.finish?.call && one.effect.getTiming().iterations !== Infinity && one.finish())`)
+  assert.deepEqual(await page.run(`(() => {
+    const pad = document.querySelector('.coconut-pad').getBoundingClientRect()
+    return [...document.querySelectorAll('.coconut-basket, .coconut-way')].filter(node => { const { left, right } = node.getBoundingClientRect(); return left < pad.left || right > pad.right }).length
+  })()`), 0)
   assert.deepEqual(wrong, [])
 })
 

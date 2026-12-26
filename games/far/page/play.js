@@ -91,7 +91,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
     if (!its || picture) return
     picture = its
     picture.onBehind = () => talk().again()
-    for (const [what, data] of toPicture.splice(0)) picture.take(what, data)
+    for (const [what, data] of toPicture.splice(0)) try { picture.take(what, data) } catch (error) { console.warn(error) }
   }
   frame.addEventListener('load', found)
   found()
@@ -153,6 +153,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
   }
   const host = window.HafaPanels.createPanelHost({
     load: loadPanel,
+    stays: true,
     again: () => pause(1_500),
     makeCtx: (id, viewNow) => ({
       far: true, // There is no TV here.
