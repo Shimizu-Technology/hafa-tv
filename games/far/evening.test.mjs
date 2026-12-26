@@ -488,6 +488,7 @@ test('after three hours it is over, whatever is on: everybody is out, their seat
   assert.equal(evening.state().phase, 'open')
   wait(61_000)
   assert.equal(evening.state().phase, 'closed')
+  assert.equal(evening.state().ended, 'time')
   assert.ok(guests.every(({ isOut }) => isOut))
   assert.equal(state().players.length, 3)
   assert.equal(Object.hasOwn(state(), 'far'), false)
@@ -531,6 +532,29 @@ test('leaving is not for good: the same page can knock again', async () => {
   assert.equal(evening.state().knocks.length, 1)
 })
 
+test('the owner sees which link it is, and for how long there has been none', async () => {
+  const { evening, wait } = await openHouse({ far: 0 })
+  const look = () => { const { link, linkNo, noLinkMs } = evening.state(); return [link?.at(-1) ?? null, linkNo, noLinkMs] }
+  const say = end => assert.ok(evening.receive({ link: end && `https://messenger.example.test/#${String(end).repeat(32)}` }))
+  wait(2_000)
+  assert.deepEqual(look(), [null, 0, 2_000])
+  say(1)
+  assert.deepEqual(look(), ['1', 1, null])
+  say(null)
+  wait(3_000)
+  say(null)
+  wait(1_000)
+  assert.deepEqual(look(), [null, 1, 4_000])
+  say(1)
+  assert.deepEqual(look(), ['1', 1, null], 'the same one again')
+  evening.newLink()
+  assert.deepEqual(look(), [null, 1, 0])
+  say(2)
+  assert.deepEqual(look(), ['2', 2, null])
+  evening.close()
+  assert.deepEqual([look(), evening.state().ended], [[null, 2, null], 'owner'])
+})
+
 test('it only opens with somebody at the socket, and once', async () => {
   const { hub } = await openHouse({ evening: false })
   let there = false
@@ -563,6 +587,7 @@ test('when something here breaks, the evening is over and the game at home goes 
   assert.deepEqual(problems, ['no more'])
   evening.look()
   assert.equal(evening.state().phase, 'closed')
+  assert.equal(evening.state().ended, 'problem')
   assert.equal(lines.at(-1), '{"closed":true}')
   assert.equal(state().players.length, 3)
   wait(1_000)

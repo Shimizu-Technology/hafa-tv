@@ -1,6 +1,6 @@
 // An evening with people who are far away: who knocked, who's in, what they say and what they get to see.
 //
-// It's closed until somebody opens it with open(), and there is nothing at home that calls that yet. While it's closed
+// It's closed until an owner opens it (`owner` in link.mjs), and no page at home asks for that yet. While it's closed
 // it looks at nothing and sends nothing.
 //
 // The other side is one program on this computer, at the socket in link.mjs. A line from it:
@@ -66,15 +66,20 @@ const signature = view => JSON.stringify(view, (name, value) => (name === 'timeL
 
 // send(line)       one line as JSON for the program at the socket
 // isUp()           is it there?
+// onClosed()       it's over, whyever
 // onProblem(error) something here went wrong. The evening is over then, and the games at home go on
 export function createEvening({
-  hub, now = () => performance.now(), random = Math.random, send, isUp = () => true, onProblem = () => {}, autoTimer = true,
+  hub, now = () => performance.now(), random = Math.random, send, isUp = () => true, onClosed = () => {}, onProblem = () => {}, autoTimer = true,
   newConnection = () => randomBytes(16).toString('hex'),
 }) {
   let phase = 'closed' // 'waiting' until a game with family photos is over, 'open', or 'broken' until it's cleaned up
   let endsAt = null
   let names = false
   let link = null // Where a guest knocks, for the owner to share.
+  let lastLink = null // A line that was down for a moment brings the same one again.
+  let linkNo = 0 // Another number is another link.
+  let noLinkAt = null // Since when there has been none, while it's open.
+  let ended = null // Why the last evening was over: 'owner', 'time', 'no-line' or 'problem'.
   let nextGuest = 1
   let timer = null
   let lastScreen = null
@@ -302,7 +307,11 @@ export function createEvening({
   function receive(line) {
     if (hasExactly(line, ['link'])) {
       if (line.link !== null && !(typeof line.link === 'string' && LINK.test(line.link))) return false
-      if (phase === 'open') ({ link } = line)
+      if (phase !== 'open' || line.link === link) return true
+      if (line.link !== null && line.link !== lastLink) linkNo += 1
+      noLinkAt = line.link !== null ? null : noLinkAt ?? now()
+      link = line.link
+      lastLink = link ?? lastLink
       return true
     }
     if (!isObject(line) || typeof line.from !== 'string' || !KEY.test(line.from)) return false
@@ -370,7 +379,11 @@ export function createEvening({
   function open({ names: showNames = false } = {}) {
     if (phase !== 'closed') return no('already')
     if (typeof showNames !== 'boolean') return no('invalid')
-    if (!isUp()) return no('no-line')
+    if (!isUp()) {
+      ended = 'no-line'
+      return no('no-line')
+    }
+    ended = null
     names = showNames
     phase = 'waiting'
     look()
@@ -381,15 +394,17 @@ export function createEvening({
     if (room() && !hub.dispatch({ type: 'far', open: true }).ok) return
     phase = 'open'
     endsAt = now() + EVENING_MS
+    noLinkAt = now()
     say({ open: { ms: EVENING_MS, names } })
   }
 
-  function close() {
+  function close(why = 'owner') {
     if (phase === 'closed') return OK
+    ended = phase === 'broken' ? 'problem' : why
     phase = 'closed'
     endsAt = null
     names = false
-    link = null
+    link = lastLink = noLinkAt = null
     lastScreen = null
     waves = []
     clearTimeout(timer)
@@ -398,6 +413,7 @@ export function createEvening({
     done.clear()
     if (room()) hub.dispatch({ type: 'far', open: false })
     say({ closed: true })
+    onClosed()
     return OK
   }
 
@@ -430,6 +446,7 @@ export function createEvening({
     if (phase !== 'open') return no('not-now')
     for (const guest of [...guests.values()]) if (!guest.isIn) showOut(guest)
     link = null
+    noLinkAt ??= now()
     say({ newLink: true })
     return OK
   }
@@ -450,6 +467,9 @@ export function createEvening({
       msLeft: endsAt === null ? null : Math.max(0, endsAt - time),
       names,
       link,
+      linkNo,
+      noLinkMs: noLinkAt === null ? null : Math.max(0, time - noLinkAt),
+      ended,
       knocks: knocks.map(about),
       doorIsFull: knocks.length >= MAX_KNOCKS, // Nobody else can knock until one is let in or not, or there's a new link.
       guests: listIn().map(about),
@@ -468,7 +488,7 @@ export function createEvening({
       if (phase !== 'open') return
       const time = now()
       if (time >= endsAt) {
-        close()
+        close('time')
         return
       }
       for (const guest of [...guests.values()]) {

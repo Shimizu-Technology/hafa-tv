@@ -3,9 +3,12 @@
 //
 // The folder and the socket are checked and made as for the control server. One connection at a time. When it ends,
 // or says something that isn't a line from the list, the evening is over.
+//
+// That program needn't run while nobody plays from far away. owner.open() makes the file `open` beside the socket and waits
+// until it's there. The file goes when the evening is over. games/deploy/far-run.sh is what looks at it.
 
 import { once } from 'node:events'
-import { lstatSync, unlinkSync } from 'node:fs'
+import { lstatSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { StartupError } from '../../lan-tls.mjs'
@@ -14,6 +17,8 @@ import { createEvening } from './evening.mjs'
 import { createLimit } from './rules.mjs'
 
 export const FAR_SOCKET_NAME = 'far.sock'
+export const FAR_OPEN_NAME = 'open'
+export const OPEN_MS = 30_000 // launchd starts a program that has just ended only after ten seconds, and the firewall is tried first.
 export const MAX_LINE_BYTES = 5 * 1024
 export const MAX_UNSENT_BYTES = 1024 * 1024
 // Far more than four guests with a thumb down need, and little enough to cost the round at home nothing. The rest waits
@@ -45,19 +50,25 @@ async function checked(run) {
 
 export async function startFarLink({
   dir, hub, report = () => {}, expectedUid = process.geteuid(), statFn = lstatSync, unlinkFn = unlinkSync, checkNoAcl = hasNoAcl,
-  probeFn = probeSocketLive, ...options
+  probeFn = probeSocketLive, openMs = OPEN_MS, ...options
 }) {
   await checked(() => verifyControlDirectory(dir, { expectedUid, statFn, checkNoAcl }))
   const socketPath = join(dir, FAR_SOCKET_NAME)
   await checked(() => removeOwnStaleSocket(socketPath, { expectedUid, statFn, unlinkFn, probeFn }))
 
+  const openPath = join(dir, FAR_OPEN_NAME)
+  const notWanted = () => rmSync(openPath, { force: true })
+  notWanted() // From a server that was killed. No evening goes on after a restart.
+
   let line = null // The one connection.
   let closed = false
+  let cameTo = null // While owner.open() waits for it.
 
   const evening = createEvening({
     ...options,
     hub,
     isUp: () => line !== null,
+    onClosed: notWanted,
     send(text) {
       if (line === null || line.destroyed || !line.writable) return
       line.write(`${text}\n`)
@@ -75,6 +86,7 @@ export async function startFarLink({
     if (closed || line !== null) return void socket.destroy()
     line = socket
     report('farLinkConnected')
+    cameTo?.()
     let rest = Buffer.alloc(0)
     let waiting = null
     const limit = createLimit(MAX_LINES_AT_ONCE, MAX_LINES_A_SECOND, () => performance.now())
@@ -104,10 +116,52 @@ export async function startFarLink({
     socket.on('close', () => {
       clearTimeout(waiting)
       line = null
-      evening.close()
+      evening.close('no-line')
       if (!closed) report('farLinkDisconnected')
     })
     return undefined
+  }
+
+  // ---- For the owner: evening.mjs, and before it the time until the program is there
+
+  const no = code => ({ ok: false, code })
+  let isLeft = false // They closed it again before it was open.
+
+  function open(asked = {}) {
+    if (closed) return no('no-line')
+    if (cameTo !== null || evening.state().phase !== 'closed') return no('already')
+    if (typeof (asked.names ?? false) !== 'boolean') return no('invalid')
+    try {
+      writeFileSync(openPath, '', { flag: 'w', mode: 0o640 })
+    } catch {
+      return no('no-line')
+    }
+    isLeft = false
+    line?.destroy() // From the evening before, and about to end. Whoever comes now has seen the file.
+    const timer = setTimeout(() => cameTo(), openMs)
+    cameTo = () => {
+      clearTimeout(timer)
+      cameTo = null
+      if (closed || isLeft || !evening.open(asked).ok) notWanted()
+    }
+    return { ok: true }
+  }
+
+  const owner = {
+    open,
+    close() {
+      isLeft = true
+      cameTo?.()
+      return evening.close()
+    },
+    state() {
+      const state = evening.state()
+      return cameTo === null ? state : { ...state, phase: 'opening', ended: null }
+    },
+    letIn: evening.letIn,
+    remove: evening.remove,
+    newLink: evening.newLink,
+    showNames: evening.showNames,
   }
 
   const server = createServer(listen)
@@ -116,7 +170,9 @@ export async function startFarLink({
   function close() {
     closing ??= new Promise(resolve => {
       closed = true
+      cameTo?.()
       evening.close()
+      notWanted()
       line?.destroy()
       if (server.listening) server.close(() => resolve())
       else resolve()
@@ -141,5 +197,5 @@ export async function startFarLink({
     throw invalid()
   }
 
-  return { socketPath, evening, close }
+  return { socketPath, evening, owner, close }
 }
