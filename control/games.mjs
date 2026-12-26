@@ -7,11 +7,13 @@ import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-s
 export const GAMES_VERSION = 2
 export const ROOM_STATUSES = Object.freeze(['lobby', 'playing', 'results'])
 export const GAME_GROUPS = Object.freeze(['little', 'everyone', 'grown'])
-export const GAME_REASONS = Object.freeze(['players', 'photos', 'words'])
+export const GAME_REASONS = Object.freeze(['players', 'photos', 'words', 'far'])
 export const GAME_REFUSALS = Object.freeze([
   'no-room', 'stage-changed', 'game-changed', 'needs-players', 'needs-photos', 'needs-words', 'game-problem',
-  'not-now', 'unknown-setting', 'unknown-player'
+  'needs-far', 'not-now', 'unknown-setting', 'unknown-player'
 ])
+// What an evening with people far away can say no with.
+export const FAR_REFUSALS = Object.freeze(['not-set-up', 'already', 'no-line', 'unknown', 'full', 'not-now'])
 
 export const MAX_REQUEST_BYTES = 1024
 export const MAX_RESPONSE_BYTES = 8192
@@ -143,10 +145,48 @@ export function parseGameState(value) {
   }
 }
 
+// An evening with people far away. Names and places are a stranger's words. `off` is a house without it, and says no more.
+const FAR_PHASES = ['closed', 'opening', 'waiting', 'open']
+const FAR_ENDS = ['owner', 'time', 'no-line', 'problem']
+const FAR_ID = /^[a-z0-9]{1,16}$/
+const ZONE = /^[A-Za-z][\w+/-]{0,63}$/
+const MAX_AT_THE_DOOR = 16
+const isLeft = value => value === null || (Number.isFinite(value) && value >= 0)
+const farOff = Object.freeze({ phase: 'off', msLeft: null })
+
+function parseSomebody(item) {
+  must(hasExactKeys(item, ['id', 'name', 'place', 'zone', 'playerId', 'line']) && matches(item.id, FAR_ID), 'somebody')
+  const { id, name, place, zone, playerId, line } = item
+  must(playerId === null || matches(playerId, PLAYER_ID), 'somebody')
+  must(typeof line === 'boolean', 'somebody')
+  return {
+    id, name: cleanText(name, 'somebody'), place: place === null ? null : cleanText(place, 'somebody') || null,
+    zone: matches(zone, ZONE) ? zone : null, playerId, line
+  }
+}
+
+export function parseFar(value) {
+  if (value?.phase === 'off') return farOff
+  must(hasExactKeys(value, ['phase', 'msLeft', 'names', 'hasLink', 'linkNo', 'noLinkMs', 'doorIsFull', 'knocks', 'guests', 'ended']), 'far')
+  const { phase, msLeft, names, hasLink, linkNo, noLinkMs, doorIsFull, ended } = value
+  must(FAR_PHASES.includes(phase) && isLeft(msLeft) && isLeft(noLinkMs) && isWholeNonNeg(linkNo), 'far')
+  must([names, hasLink, doorIsFull].every(flag => typeof flag === 'boolean'), 'far')
+  must(ended === null || FAR_ENDS.includes(ended), 'far')
+  const somebody = list => parseList(list, MAX_AT_THE_DOOR, 'far', item => item.id, parseSomebody)
+  return { phase, msLeft, names, hasLink, linkNo, noLinkMs, doorIsFull, knocks: somebody(value.knocks), guests: somebody(value.guests), ended }
+}
+
+// Behind the # is what lets somebody knock. http only on this computer, for games/try/.
+const FAR_LINK = /^(?:https:\/\/[a-z0-9.-]{1,200}(?::\d{1,5})?|http:\/\/127\.0\.0\.1:\d{1,5})\/#[0-9a-f]{32}$/
+function parseFarLink(value) {
+  must(hasExactKeys(value, ['link']) && matches(value.link, FAR_LINK), 'far-link')
+  return { link: value.link }
+}
+
 // Every refusal means nothing changed. A word this page doesn't know still means that.
-export function parseGameRefusal(value) {
+export function parseGameRefusal(value, known = GAME_REFUSALS) {
   must(hasExactKeys(value, ['error']) && matches(value.error, REFUSAL), 'refusal')
-  return { error: GAME_REFUSALS.includes(value.error) ? value.error : 'not-now' }
+  return { error: known.includes(value.error) ? value.error : 'not-now' }
 }
 
 // Which seats the phones with a pass have. Asked apart from the state, and an older game server doesn't know it.
@@ -184,7 +224,10 @@ const fields = {
   room: value => matches(value, ROOM_ID),
   playerId: value => matches(value, PLAYER_ID),
   stage: isWholeNonNeg,
-  guest: value => typeof value === 'boolean'
+  guest: value => typeof value === 'boolean',
+  id: value => matches(value, FAR_ID),
+  names: value => typeof value === 'boolean',
+  show: value => typeof value === 'boolean'
 }
 const commands = {
   choose: ['game'],
@@ -194,6 +237,9 @@ const commands = {
   remove: ['room', 'playerId'],
   end: ['room'],
   pass: ['room', 'guest'] // guest: for whoever scans it, not for this phone
+}
+const farCommands = {
+  open: ['names'], close: [], 'new-link': [], names: ['show'], 'let-in': ['id'], remove: ['id'], link: []
 }
 
 export function createGamesClient(config = {}, {
@@ -240,7 +286,7 @@ export function createGamesClient(config = {}, {
   }
 
   // Plain HTTP/1.1, one request on each connection.
-  function callSocket(method, path, payload, { signal, recheck, lane = 'action', parse = parseGameState } = {}) {
+  function callSocket(method, path, payload, { signal, recheck, lane = 'action', parse = parseGameState, refusals } = {}) {
     const body = payload === undefined ? '' : JSON.stringify(payload)
     if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
       return Promise.reject(new ControlError(400, 'invalid-request'))
@@ -283,7 +329,7 @@ export function createGamesClient(config = {}, {
             try {
               must(res.complete, 'reply')
               const reply = JSON.parse(decoder.decode(Buffer.concat(chunks)))
-              if (status === 409) finish(new ControlError(409, parseGameRefusal(reply).error))
+              if (status === 409) finish(new ControlError(409, parseGameRefusal(reply, refusals).error))
               else finish(null, parse(reply))
             } catch (error) {
               finish(error instanceof ControlError ? error : unavailable())
@@ -333,29 +379,62 @@ export function createGamesClient(config = {}, {
     onDown: () => report(outdated ? 'controlGamesOutdated' : 'controlGamesUnavailable')
   })
 
+  // The evening with people far away. Nothing asks for it until a page does, and an older game server knows none.
+  let askFarAt = -Infinity
+  const evening = sharedState({
+    async read() {
+      if (clock() < askFarAt) return farOff
+      try {
+        return await callSocket('GET', '/far', undefined, { parse: parseFar })
+      } catch (error) {
+        if (!error.unknown) throw error
+        askFarAt = clock() + PASSES_RETRY_MS
+        return farOff
+      }
+    },
+    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS,
+    onDown: () => {} // The state says so already.
+  })
+
+  function prepared(data, keys) {
+    if (!keys || !hasExactKeys(data, keys) || !keys.every(key => fields[key](data[key]))) {
+      throw new ControlError(400, 'invalid-request')
+    }
+    return Object.fromEntries(keys.map(key => [key, data[key]]))
+  }
+
+  // An action whose answer is what there is now, for everybody who's watching.
+  async function sendFor(watched, path, payload, options) {
+    const started = watched.changed()
+    const startedAt = clock()
+    try {
+      const state = await callSocket('POST', path, payload, options)
+      // With another action under way at the same time, nobody can say whose answer is newer. The next look asks.
+      if (watched.changed() === started + 1) watched.keep(state, startedAt)
+      return state
+    } catch (error) {
+      watched.changed()
+      throw error
+    }
+  }
+
   return {
     configured,
     guestUrl,
     // Checks what a page sent before anything is opened, and returns only the fields it may hold.
-    prepare(command, data) {
-      const keys = commands[command]
-      if (!hasExactKeys(data, keys) || !keys.every(key => fields[key](data[key]))) {
-        throw new ControlError(400, 'invalid-request')
-      }
-      return Object.fromEntries(keys.map(key => [key, data[key]]))
-    },
-    async send(command, payload, options) {
-      const started = shared.changed()
-      const startedAt = clock()
-      try {
-        const state = await callSocket('POST', '/' + command, payload, options)
-        // With another action under way at the same time, nobody can say whose answer is newer. The next look asks.
-        if (shared.changed() === started + 1) shared.keep(state, startedAt)
-        return state
-      } catch (error) {
-        shared.changed()
-        throw error
-      }
+    prepare: (command, data) => prepared(data, commands[command]),
+    prepareFar: (command, data) => prepared(data, farCommands[command]),
+    send: (command, payload, options) => sendFor(shared, '/' + command, payload, options),
+    sendFar: (command, payload, options) =>
+      sendFor(evening, '/far/' + command, payload, { ...options, parse: parseFar, refusals: FAR_REFUSALS }),
+    // For this answer only, like a pass: nothing keeps it or writes it down.
+    farLink: (payload, options) => callSocket('POST', '/far/link', payload, { ...options, parse: parseFarLink, refusals: FAR_REFUSALS }),
+    // Everything about the evening. What somebody may see of it is up to the route.
+    async readFar(options) {
+      if (!configured) return farOff
+      const latest = closed ? null : await evening.latest(options)
+      if (!latest) throw unavailable()
+      return latest.state
     },
     // A secret for one phone to join with. It's for this answer only, and nothing keeps or writes it down.
     // `runs`: this device may run games, so it's the phone that chooses.
@@ -375,6 +454,7 @@ export function createGamesClient(config = {}, {
     async close() {
       closed = true
       shared.close()
+      evening.close()
       socket.close()
     }
   }

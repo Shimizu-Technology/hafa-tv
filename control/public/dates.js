@@ -14,6 +14,11 @@ export const shortDate = inGuam({ month: 'long', day: 'numeric' }) // December 2
 export const fullDateHere = new Intl.DateTimeFormat('en-US', dayFormat)
 export const timeHere = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
 
+// The clock where somebody else is ('America/New_York'), or '' for a place this browser doesn't know.
+export function timeThere(zone, time) {
+  try { return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: zone }).format(time) } catch { return '' }
+}
+
 // Without the year while it's this year's.
 export function shortDateSince(time, now) {
   return (guamDate.format(time).slice(0, 4) === guamDate.format(now).slice(0, 4) ? shortDate : fullDate).format(time)

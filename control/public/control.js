@@ -4,6 +4,7 @@ import { albumsLookScreen } from './albums-look.js'
 import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
+import { farEvening } from './far-evening.js'
 import { gamesScreen, joinScreen } from './games-page.js'
 import { liveNews } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
@@ -326,6 +327,7 @@ function followAccess(line) {
   const text = accessChange(before, viewer)
   clearDrafts(viewer)
   news = mayKnow(news)
+  evening.followAccess()
   for (const [path, slot] of opened) {
     const { by } = places[path]
     if (allowed(path) && !(by && can(before, by) !== can(viewer, by))) slot.screen.accessChanged?.()
@@ -517,6 +519,7 @@ function context(slot, path) {
     setDialogBusy: sheet.setBusy, dialog,
     confirmEmptyTv: (opener, options) => isShown() ? confirmEmptyTvAction(opener, options) : options.onCancel?.(), formatAlbumNames: formatAlbumNameList,
     findControl, focusNearestControl, isVisible, away, reload: load,
+    openEvening: opener => evening.open(opener),
     visit, renderNav, news: () => ({ ...news, toCheck: photosToCheck() }), tell, addPhotos, openThisPhone
   }
 }
@@ -560,6 +563,7 @@ function openPlace() {
   placeTv()
   renderNav()
   renderStrip()
+  evening.comeBack()
 }
 
 // On a laptop with room for it the TV stands on the left of every other screen: the same screen as TV, not a second one.
@@ -616,6 +620,7 @@ function closeScreen(slot) {
 }
 
 function closeScreens() {
+  evening.stop()
   for (const slot of [...opened.values()]) closeScreen(slot)
   sheet.drop()
   renderStrip()
@@ -710,6 +715,8 @@ function renderNav() {
   const editing = can(viewer, 'photos')
   const toCheck = photosToCheck() ?? 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
+  const knocks = news.far?.knocks?.length ?? 0
+  setCount(tabLinks.get('/games'), knocks, knocks === 1 ? 'wants to play' : 'want to play')
   if (thisPhone.dataset.name !== viewer.name) {
     thisPhone.dataset.name = viewer.name
     thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'bar-me-name'))
@@ -723,12 +730,13 @@ function renderNav() {
 
 // What the frame knows about the rest, for the numbers on the tabs, the live picture and TV:
 // `list` is the last answer of /api/photos, `review` how many photos from the library wait, `joining` how many people.
+// `far` is the evening with family off island (far-evening.js).
 // `failed` is why there's nothing newer for the live picture. The screens tell what they hear, and the frame asks for
 // what nobody else asks.
 let news = {}
 
 // What only some may know, and the right for it. It's left out of whatever a screen tells, and goes when the right goes.
-const newsNeeds = { list: 'photos', review: 'photos', joining: 'owner', tv: earlierTv }
+const newsNeeds = { list: 'photos', review: 'photos', joining: 'owner', tv: earlierTv, far: 'games' }
 
 function mayKnow(facts) {
   const known = Object.fromEntries(Object.entries(facts).filter(([name]) => !newsNeeds[name] || can(viewer, newsNeeds[name])))
@@ -736,8 +744,18 @@ function mayKnow(facts) {
     const { albums, ...plays } = known.now.plays
     known.now = { ...known.now, plays }
   }
+  // Who knocks and who's in off island is for whoever can manage.
+  if (known.far && !can(viewer, 'owner')) known.far = { phase: known.far.phase, endsAt: known.far.endsAt }
   return known
 }
+
+// Family off island: what's known about it, and its sheet, which opens over TV and Play.
+const evening = farEvening({
+  api, viewer: () => viewer, tell: far => tell({ far }), notify, onAccessLost: accessLost, dialog,
+  isUp: () => following && document.visibilityState === 'visible',
+  isNear: () => ['/', '/games'].includes(location.pathname) || Boolean(beside),
+  openSheet: (...options) => sheet.open(...options), closeSheet: content => sheet.close(content), setSheetBusy: (on, content) => sheet.setBusy(on, content)
+})
 
 // Sent photos and photos from the library together. Half of it would be a wrong number, so until both are known
 // there's none (undefined).
@@ -1038,6 +1056,7 @@ async function load(message) {
       following = true
       placeTv()
       startPulse()
+      evening.start()
       if (message) notify(message)
       return
     }
@@ -1109,6 +1128,7 @@ function comeBack() {
   for (const { screen } of opened.values()) screen.onBack?.()
   checkOffline() // A phone can lose it in somebody's pocket.
   void pulse(true)
+  evening.comeBack()
 }
 window.addEventListener('pagehide', () => {
   closeScreens()

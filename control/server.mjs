@@ -543,6 +543,9 @@ export async function startControl(config, {
       prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),
       prepareGames: (command, data, identity) =>
         loggedStep('games-' + command, value => games.prepare(command, value))(data, identity),
+      prepareFar: (command, data, identity) =>
+        loggedStep('games-far-' + command, value => games.prepareFar(command, value))(data, identity),
+      prepareFarLink: data => games.prepareFar('link', data), // Read again and again while it's open.
       prepareGamesPass: data => games.prepare('pass', data) // Not kept in the log: a guest's code asks for a new one all evening.
     })
     db.exec('COMMIT')

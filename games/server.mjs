@@ -428,6 +428,7 @@ export async function startGames(config, {
             settings = next
             return { ok: true }
           },
+          getFar: () => farLink?.owner ?? null,
           report,
           ...(controlOptions ?? {}),
         })

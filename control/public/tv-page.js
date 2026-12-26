@@ -1,3 +1,4 @@
+import { farKnock } from './far-evening.js'
 import { askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { button, icon, listCard, listRow, meButton } from './parts.js'
@@ -22,7 +23,7 @@ const LARGE_LETTER_PX = 20 // A quarter larger than usual.
 // On a laptop it also stands beside every other screen (`isBeside()`), without its title and the doors.
 export function tvScreen({
   main, path, viewer, node, box, api, sendOnce, awake, readDraft, saveDraft, problem, enterScreen, openModal, closeModal,
-  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, visit, news, tell, isBeside
+  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, visit, news, tell, isBeside, openEvening
 }) {
   const guard = createButtonGuard({ main, showWaits: true })
   const started = performance.now()
@@ -411,7 +412,7 @@ export function tvScreen({
   }
 
   // How the last tap went comes first, then what waits for somebody here.
-  function renderQuiet({ list, toCheck = 0, joining = 0, sent = [] }, tvLive) {
+  function renderQuiet({ list, toCheck = 0, joining = 0, sent = [], far }, tvLive) {
     const waiting = viewer.role === 'owner' ? joining : 0
     waitingCount.hidden = !waiting
     waitingCount.textContent = waiting ? String(waiting) : ''
@@ -423,7 +424,8 @@ export function tvScreen({
     moreSaid.classList.toggle('inline-error', said?.tone === 'error')
     const photos = can(viewer, 'photos') ? list?.waiting ?? [] : []
     const from = [...new Set(photos.map(photo => photo.addedBy).filter(Boolean))]
-    const wanted = said?.text ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
+    const knock = farKnock(far) // First, because whoever knocks waits two minutes at most.
+    const wanted = knock ? { ...knock, picture: 'away', knocks: true } : said?.text ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
       : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' }
         : isBeside() ? null : toCheck ? { // There the number on Photos is enough.
           picture: photos.length ? 'photo' : 'photos', photo: photos[0], title: toCheck === 1 ? '1 new photo to check' : toCheck.toLocaleString('en') + ' new photos to check',
@@ -445,10 +447,11 @@ export function tvScreen({
         picture.alt = ''
         picture.src = photoImagePath(wanted.photo, 'thumb')
       }
-      const row = listRow({ picture, title: wanted.title, details: wanted.details, href: wanted.href })
+      const row = listRow({ picture, title: wanted.title, details: wanted.details, href: wanted.href, onTap: wanted.knocks && (event => openEvening(event.currentTarget)) })
+      if (wanted.knocks) row.dataset.control = 'tv-knock'
       row.classList.toggle('tv-quiet-bad', Boolean(wanted.bad))
       quiet.replaceChildren(listCard(row))
-      if (hadFocus && wanted.href) return row.focus({ preventScroll: true })
+      if (hadFocus && (wanted.href || wanted.knocks)) return row.focus({ preventScroll: true })
     }
     if (hadFocus) focusHome()
   }

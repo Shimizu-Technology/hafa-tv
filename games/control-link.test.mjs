@@ -28,6 +28,7 @@ import {
   CONTROL_SOCKET_MODE,
   CONTROL_SOCKET_NAME,
   buildControlState,
+  farAnswer,
   hasNoAcl,
   startControlLink,
   verifyControlDirectory,
@@ -208,7 +209,7 @@ const change = hub => ({ game, key, value }) =>
   hub.dispatch(key === undefined ? { type: 'choose', game } : { type: 'set-up', game, key, value })
 
 // A room, its hub and a real control socket, on a clock the test holds.
-async function openLink(t, { players = 0, ...options } = {}) {
+async function openLink(t, { players = 0, getFar, ...options } = {}) {
   let now = 50_000
   const make = id => createRoom({
     now, id, random: mulberry32(314), packs: [makeKidsPack(), makeWordsPack()], ...options,
@@ -223,6 +224,7 @@ async function openLink(t, { players = 0, ...options } = {}) {
     packs: room.getState().packs,
     getSettings: () => room.getState().settings,
     changeSetting: change(hub),
+    ...(getFar && { getFar }),
   })
   t.after(() => link.close())
   const seat = i => hub.join(hashToken(`tok-${i}`), room.getState().code, `avatar-0${i}`)
@@ -1356,4 +1358,77 @@ test('control socket: a 400 never changes anything, only the first request on a 
 
   await raw(post('/set', { game: 'match', key: 'time', value: 'relaxed' }) + post('/choose', { game: 'draw' }))
   assert.equal(settings().chosen, 'match', 'a second request on the same connection never counts')
+})
+
+// ---- Family off island
+
+const farHouse = () => {
+  const asked = []
+  const at = { phase: 'closed', msLeft: null, names: false, link: null, linkNo: 0, noLinkMs: null, ended: null, knocks: [], doorIsFull: false, guests: [], secretField: 'x' }
+  const answers = {}
+  const say = (name, ...args) => {
+    asked.push([name, ...args])
+    return answers[name] ?? { ok: true }
+  }
+  return {
+    asked, at, answers,
+    state: () => at,
+    open: options => say('open', options), close: () => say('close'), letIn: id => say('letIn', id), remove: id => say('remove', id),
+    newLink: () => say('newLink'), showNames: show => say('showNames', show),
+  }
+}
+
+test('control socket: /far is off without a relay, and says no to everything', async t => {
+  const { call } = await openLink(t)
+  assert.deepEqual([(await call('/far')).status, (await call('/far')).data], [200, { phase: 'off' }])
+  for (const [path, body] of [['/far/open', { names: false }], ['/far/close', {}], ['/far/link', {}], ['/far/let-in', { id: 'g1' }]]) {
+    const { status, data: answer } = await call(path, body)
+    assert.deepEqual([status, answer], [409, { error: 'not-set-up' }], path)
+  }
+})
+
+test('control socket: /far tells everything but the link, which has a request of its own', async t => {
+  const far = farHouse()
+  const { call, state } = await openLink(t, { getFar: () => far })
+  const before = state()
+  const link = 'https://play.example.test/#' + 'a'.repeat(32)
+  const somebody = { id: 'g1', name: 'Isa', place: 'Seattle', zone: 'America/Los_Angeles', playerId: null, line: true }
+  Object.assign(far.at, { phase: 'open', msLeft: 5_000, link, linkNo: 2, knocks: [{ ...somebody, avatar: 'x', key: 'secret' }], guests: [{ ...somebody, id: 'g2', playerId: 'p4' }] })
+  const wanted = {
+    phase: 'open', msLeft: 5_000, names: false, hasLink: true, linkNo: 2, noLinkMs: null, doorIsFull: false,
+    knocks: [somebody], guests: [{ ...somebody, id: 'g2', playerId: 'p4' }], ended: null,
+  }
+  assert.deepEqual((await call('/far')).data, wanted)
+  assert.deepEqual((await call('/far/link', {})).data, { link })
+  const writes = [
+    ['/far/open', { names: true }, ['open', { names: true }]], ['/far/close', {}, ['close']], ['/far/new-link', {}, ['newLink']],
+    ['/far/names', { show: true }, ['showNames', true]], ['/far/let-in', { id: 'g1' }, ['letIn', 'g1']], ['/far/remove', { id: 'g1' }, ['remove', 'g1']],
+  ]
+  for (const [path, body, asked] of writes) {
+    assert.deepEqual((await call(path, body)).data, wanted, path)
+    assert.deepEqual(far.asked.pop(), asked)
+    for (const bad of [{ ...body, extra: 1 }, ...Object.keys(body).flatMap(key => [{}, { [key]: 1 }, { [key]: 'NOT ONE' }])]) {
+      assert.equal((await call(path, bad)).status, 400, path + JSON.stringify(bad))
+    }
+    assert.equal(far.asked.length, 0)
+  }
+  for (const [said, heard] of [['unknown', 'unknown'], ['full', 'full'], ['not-now', 'not-now'], ['already', 'already'], ['no-line', 'no-line'], ['invalid', 'not-now']]) {
+    far.answers.letIn = { ok: false, code: said }
+    const { status, data } = await call('/far/let-in', { id: 'g1' })
+    assert.deepEqual([status, data], [409, { error: heard }])
+  }
+  Object.assign(far.at, { link: null })
+  assert.deepEqual((await call('/far/link', {})).data, { error: 'not-now' })
+  assert.equal((await call('/far')).data.hasLink, false)
+  assert.deepEqual(state(), before, 'the state of the games is another answer')
+})
+
+test('control socket: the fullest evening there can be fits in an answer', () => {
+  const four = '𞤀'
+  const somebody = n => ({ id: 'g' + (99_990 + n), name: four.repeat(12), place: four.repeat(20), zone: 'A'.repeat(64), playerId: 'p' + n, line: false })
+  const far = { state: () => ({
+    phase: 'open', msLeft: 10_800_000.123, names: true, link: 'https://' + 'a'.repeat(200) + '/#' + 'a'.repeat(32), linkNo: 999_999, noLinkMs: null, ended: null,
+    knocks: [1, 2, 3].map(somebody), doorIsFull: true, guests: [4, 5, 6, 7].map(somebody),
+  }) }
+  assert.ok(Buffer.byteLength(JSON.stringify(farAnswer(far, '/far').body)) < CONTROL_MAX_RESPONSE_BYTES)
 })

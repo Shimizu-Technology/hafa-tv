@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { chmodSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { join } from 'node:path'
+import { farAnswer } from '../games/control-link.mjs'
 
 const choices = pairs => pairs.map(([value, label]) => ({ value, label }))
 const time = ['time', 'Time', choices([['normal', 'Normal'], ['relaxed', 'More time']])]
@@ -178,10 +179,77 @@ export const sendJson = (res, status, value) => {
   res.end(body)
 }
 
+// A stand-in for the evening with people far away, as `far` of games/server.mjs is. A test changes `at` to try a state.
+//   far.knock({ name }), far.gone(id), far.opens(), far.line(up), far.ends(why)
+export function fakeFar({ now = () => Date.now(), opensAtOnce = true } = {}) {
+  let people = 0
+  const nothing = { phase: 'closed', endsAt: null, names: false, link: null, noLinkAt: null, knocks: [], guests: [] }
+  const at = { ...nothing, linkNo: 0, ended: null }
+  const no = code => ({ ok: false, code })
+  const makeLink = () => Object.assign(at, { link: 'https://play.example.test/#' + randomBytes(16).toString('hex'), linkNo: at.linkNo + 1, noLinkAt: null })
+  const take = (list, id) => {
+    const index = at[list].findIndex(one => one.id === id)
+    return index < 0 ? null : at[list].splice(index, 1)[0]
+  }
+  const far = {
+    at,
+    knock(over = {}) {
+      const id = 'g' + ++people
+      at.knocks.push({ id, name: 'Guest ' + people, place: 'Seattle', zone: 'America/Los_Angeles', playerId: null, line: true, ...over })
+      return id
+    },
+    gone: id => Boolean(take('knocks', id) ?? take('guests', id)),
+    opens() {
+      Object.assign(at, { phase: 'open', endsAt: now() + 3 * 3_600_000 })
+      makeLink()
+    },
+    line(up, since = now()) { Object.assign(at, up ? { link: at.kept, noLinkAt: null } : { kept: at.link ?? at.kept, link: null, noLinkAt: since }) },
+    ends(ended) { Object.assign(at, nothing, { knocks: [], guests: [], ended }) },
+    state: () => structuredClone({
+      phase: at.phase, msLeft: at.endsAt === null ? null : Math.max(0, at.endsAt - now()), names: at.names, link: at.link, linkNo: at.linkNo,
+      noLinkMs: at.noLinkAt === null ? null : Math.max(0, now() - at.noLinkAt), ended: at.ended, knocks: at.knocks, doorIsFull: at.knocks.length >= 3, guests: at.guests
+    }),
+    open({ names }) {
+      if (at.phase !== 'closed') return no('already')
+      Object.assign(at, { names, phase: 'opening', ended: null })
+      if (opensAtOnce) far.opens()
+      return { ok: true }
+    },
+    close() {
+      if (at.phase !== 'closed') far.ends('owner')
+      return { ok: true }
+    },
+    letIn(id) {
+      if (at.phase !== 'open' || !at.knocks.some(one => one.id === id)) return no('unknown')
+      if (at.guests.length >= 4) return no('full')
+      at.guests.push({ ...take('knocks', id), playerId: 'p' + (4 + at.guests.length) })
+      return { ok: true }
+    },
+    remove(id) {
+      const out = take('guests', id)
+      if (!out && !take('knocks', id)) return no('unknown')
+      return out ? far.newLink() : { ok: true }
+    },
+    newLink() {
+      if (at.phase !== 'open') return no('not-now')
+      at.knocks = []
+      makeLink()
+      return { ok: true }
+    },
+    showNames(show) {
+      if (at.phase !== 'open') return no('not-now')
+      at.names = show
+      return { ok: true }
+    }
+  }
+  return far
+}
+
 // The made-up game server on a Unix socket. A handler may answer in its place, and returns true when it did.
 // With `passes` (a list its passes land in) it lets phones in without the letters, and `games.seats` says who sits
-// where. Without, it's one from before the passes, which doesn't know that question.
-export async function createFakeGameServer(gamesDir, { passes, ...options } = {}) {
+// where. Without, it's one from before the passes, which doesn't know that question. `far` is fakeFar(), or null for a
+// house that isn't set up for it. Without, it's a game server that doesn't know that question either.
+export async function createFakeGameServer(gamesDir, { passes, far, ...options } = {}) {
   const sockPath = join(gamesDir, 'control.sock')
   const games = fakeGames(options)
   const calls = []
@@ -192,6 +260,7 @@ export async function createFakeGameServer(gamesDir, { passes, ...options } = {}
     const text = Buffer.concat(chunks).toString()
     const entry = { method: req.method, path: req.url, body: text ? JSON.parse(text) : null }
     if (!passes && ['/seats', '/pass'].includes(req.url)) return sendJson(res, 400, { error: 'bad-request' })
+    if (far === undefined && req.url.startsWith('/far')) return sendJson(res, 400, { error: 'bad-request' })
     calls.push(entry)
     if (await handler?.(entry, res)) return
     if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
@@ -201,6 +270,10 @@ export async function createFakeGameServer(gamesDir, { passes, ...options } = {}
       if (room !== games.room?.id) return sendJson(res, 409, { error: games.room ? 'stage-changed' : 'no-room' })
       passes.push({ pass: randomBytes(24).toString('base64url'), holder, home, runs })
       return sendJson(res, 200, { pass: passes.at(-1).pass })
+    }
+    if (/^\/far(\/|$)/.test(req.url)) {
+      const { status, body } = farAnswer(far, req.url, entry.body)
+      return sendJson(res, status, body)
     }
     const { status, body } = games.handle(req.url.slice(1), entry.body)
     sendJson(res, status, body)

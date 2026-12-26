@@ -164,6 +164,12 @@ const gamesCommand = command => ({
   act: ({ prepared, games, recheck }, signal) => games.send(command, prepared, { signal, recheck })
 })
 
+// An evening with people far away is for whoever can manage: who knocks, who's in, and the link are for nobody else.
+const farCommand = command => ({
+  ...write('owner', ({ data, identity, store }) => store.prepareFar(command, data, identity)),
+  act: ({ prepared, games, recheck }, signal) => games.sendFar(command, prepared, { signal, recheck })
+})
+
 const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
   readUpload(chunks, onCleanup, signal, identity)
 
@@ -192,6 +198,7 @@ export const controlRoutes = new Map(Object.entries({
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
+  '/far-evening.js': readCode('far-evening.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
   '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),
@@ -494,6 +501,22 @@ export const controlRoutes = new Map(Object.entries({
     also: ({ runs }) => runs ? 'games' : null,
     secret: true,
     act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
+  },
+  // Whoever may start games hears that an evening is open and until when. The rest never leaves here for them.
+  '/api/games/far': {
+    ...read('games', ({ acted, identity }) => can(identity, 'owner') ? acted : { phase: acted.phase, msLeft: acted.msLeft }),
+    act: ({ games, recheck }, signal) => games.readFar({ signal, recheck })
+  },
+  '/api/games/far/open': farCommand('open'),
+  '/api/games/far/close': farCommand('close'),
+  '/api/games/far/new-link': farCommand('new-link'),
+  '/api/games/far/names': farCommand('names'),
+  '/api/games/far/let-in': farCommand('let-in'),
+  '/api/games/far/remove': farCommand('remove'),
+  '/api/games/far/link': {
+    ...write('owner', ({ data, store }) => store.prepareFarLink(data)),
+    secret: true,
+    act: ({ prepared, games, recheck }, signal) => games.farLink(prepared, { signal, recheck })
   },
   // Starting games takes the TV from whatever is on, so whoever may do that sees what's on and confirms the
   // switch here, also without the switch for the TV itself.
