@@ -28,6 +28,7 @@ const ALLOWED_DO_TYPES = new Set([
   'set-name',
   'set-avatar',
   'choose-game',
+  'another-game',
   'set-option',
   'continue',
   'start-game',

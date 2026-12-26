@@ -17,6 +17,7 @@ export function showingAlbumsText(data) {
 
 const photoStates = ['shown', 'hidden', 'waiting', 'skipped', 'deleted']
 
+// refresh('after') is for when something has just changed: a list that's on its way doesn't have it yet, so one more follows.
 //   isCurrent()         whether the screen is still there
 //   onData(mode)        a new list is in `data`. `mode` is what refresh() was asked for.
 //   onFailed(error)     it couldn't be read. `data` is what it was.
@@ -24,7 +25,9 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
   let data = null
   let index = new Map()
   let sequence = 0
+  let answered = 0 // Which request the list in `data` is the answer to.
   let refreshing = false
+  let again = false
   let oldUntil = 0 // Answers that were asked for up to this one don't say what's on the TV now.
   let old = false
 
@@ -32,7 +35,12 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
   function reindex() { index = new Map(all().map(photo => [photo.id, photo])) }
 
   async function refresh(mode = 'background') {
-    if (!isCurrent() || (mode === 'background' && refreshing && sequence > oldUntil)) return
+    if (!isCurrent()) return
+    if (refreshing && sequence > oldUntil && (mode === 'background' || mode === 'after')) {
+      if (mode === 'after') again = true
+      return
+    }
+    again = false
     const turn = ++sequence
     const latest = () => isCurrent() && sequence === turn
     refreshing = true
@@ -40,6 +48,7 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
       const answer = await read('/api/photos', latest)
       if (!latest()) return
       data = answer
+      answered = turn
       if (turn > oldUntil) old = false
       reindex()
       tell({ list: data, failed: null })
@@ -50,7 +59,10 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
       if (error.message === 'access-denied') await onAccessLost()
       else onFailed(error)
     } finally {
-      if (latest()) refreshing = false
+      if (latest()) {
+        refreshing = false
+        if (again) void refresh()
+      }
     }
   }
 
@@ -104,6 +116,10 @@ export function photoList({ read, isCurrent, tell, onData, onFailed, onAccessLos
   return {
     refresh, update, updateAlbums, all,
     get data() { return data },
+    // The last request that went out, and the one the list came with. A list is newer than something that was heard when
+    // it was asked for after that.
+    get asked() { return sequence },
+    get answered() { return answered },
     find: id => index.get(id),
     // The screen went off. What's on the TV counts again with an answer that was asked for afterwards.
     growOld() {

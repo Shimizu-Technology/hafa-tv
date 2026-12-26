@@ -129,6 +129,47 @@ test('against the computer: who really won, and it gets better or worse for the 
   assert.deepEqual(Object.keys(t.scores()), ['p1'])
 })
 
+test('when a computer was the longest, the results say so and nobody comes first, whoever else is there', async () => {
+  const end = async (t, points, before = () => {}) => {
+    t.waitForDeadline()
+    before()
+    endRound(t, points)
+    return t
+  }
+  const seen = async t => {
+    if (t.view().stage !== 'results') t.waitForDeadline()
+    const { moment, standings } = t.view()
+    return { ...moment, places: Object.fromEntries(standings.map(({ id, place }) => [id, place])) }
+  }
+  const won = { title: 'The computer won!', text: '40 to 30.' }
+
+  // Somebody came in during the round, so there are two people in it and three computers.
+  const joined = await table({ players: 1 })
+  await end(joined, [[30], [40], [12], [10], [9]], () => joined.join())
+  assert.deepEqual(await seen(joined), { ...won, ids: ['p1'], places: { p1: null, p2: null } })
+  // Everybody plays against them.
+  const always = await table({ players: 2, options: { rivals: 'friends' } })
+  assert.deepEqual(await seen(await end(always, [[20], [30], [40]])), { ...won, ids: ['p2'], places: { p1: null, p2: null } })
+  const level = await table({ players: 2, options: { rivals: 'friends' } })
+  assert.deepEqual(await seen(await end(level, [[40], [30], [40]])),
+    { title: 'A tie with the computer!', text: '40 to 40.', ids: ['p1'], places: { p1: null, p2: null } })
+  const people = await table({ players: 2, options: { rivals: 'friends' } })
+  assert.deepEqual(await seen(await end(people, [[50], [30], [40]])), { text: 'Grew to 50!', ids: ['p1'], places: { p1: 1, p2: 2 } })
+
+  // Somebody who came in when it was over didn't play: no place for them, and it says the same about who did.
+  const late = await end(await table({ players: 1 }), [[30], [40]])
+  late.join()
+  assert.deepEqual(await seen(late), { ...won, ids: ['p1'], places: { p1: null, p2: null } })
+  const beaten = await end(await table({ players: 1 }), [[50], [40]])
+  beaten.join()
+  assert.deepEqual(await seen(beaten), { text: 'Beat the computer, 50 to 40!', ids: ['p1'], places: { p1: 1, p2: null } })
+  // And when whoever played has left, it's still the computer that won, not the one who came.
+  const left = await end(await table({ players: 1 }), [[50], [40]])
+  left.join()
+  left.leave('p1')
+  assert.deepEqual(await seen(left), { text: 'The computer won!', ids: [], places: { p2: null } })
+})
+
 test('a little player starts against a weaker computer, and it never gets better than half', async () => {
   const t = await table({ players: 1, little: ['p1'] })
   assert.equal(t.state().strength['little-'], 0.1)

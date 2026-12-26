@@ -12,7 +12,7 @@ const READY_MS = 6_500
 const COUNT_MS = 3_500
 const NOBODY_MS = 30_000
 const ROUNDS = { three: 3, five: 5, seven: 7 }
-const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
+const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // The colours. A person has the same one in every game.
 const WIN = 3
 
 export const actions = {}
@@ -29,8 +29,7 @@ export const start = ({ seats, options, kept, now }) => ({
 // the computer's: there are none in the extra round.
 function withPlayers(state, seats, level = null) {
   const playing = level ?? whoPlays(seats)
-  const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
-  for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
+  const slots = Object.fromEntries(seats.map(({ id, colorSlot }) => [id, colorSlot]))
   const little = littleOnes(seats)
   const crabs = seats.map(({ id }) => ({ id, slot: slots[id], little: little.includes(id), off: !playing.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))

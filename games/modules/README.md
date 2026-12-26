@@ -33,13 +33,14 @@ Both come from `game.json`. No page has a line for your game.
 
 - **`"goal"`**: what to do, in at most 40 letters and better 8 words: "Bump them off the island!" Every screen shows it before the game.
 - **`"group"`** is `little`, `everyone` or `grown`, and **`"order"`** the place in it, 1 to 999, the smallest first. The games there are count in tens (`grep '"order"' games/modules/*/game.json`; Picture Match-Up is 20 in `little`, Draw and Guess 30 in `everyone`), so there's room between them. With the same number the title decides.
-- **`"howTo"`** is optional: the small moving drawing beside the goal. Without it that's your icon with three players hopping below, which is fine. With it, show the one thing your players do:
+- **`"doing"`** is optional: who does what, and with what, for each `phase` or `step` of your `tv` view, in at most 60 letters. The TV shows it at the top left for as long as the game is on: `"doing": { "write": "Everybody: type a fake answer on your phone" }`. `{actorId}` in it becomes the name of the player whose id your view has in that field. A step it doesn't name says "Everybody: watch the TV". Without `doing` the line comes from `kind` and `thumb`.
+- **A live game has no how-to in front of it.** Start with `step: 'ready'` and show the goal, a thumb on a phone with what it does, and everybody in their colour. The first time the room keeps that screen for at least 10 seconds, and OK goes on (it asks your `skip`).
+- **`"howTo"`** is optional, for a game with turns: the small moving drawing beside the goal. Without it that's your icon on a phone with a thumb on the button. With it, show the phone and what's tapped on it. `games/art/how-phone-….svg` has a card, choices, a dial, a drawing, people, a button and a text, and `how-thumb` is the thumb:
 
 ```json
 "howTo": [
-  { "picture": "wave.svg", "size": 90, "x": 50, "y": 80, "move": "sway" },
-  { "picture": "icon.svg", "size": 60, "x": 50, "y": 45, "move": "bob" },
-  { "picture": "coconut", "size": 20, "x": 80, "y": 20, "move": "drop", "later": true }
+  { "picture": "how-phone-choices", "size": 92, "x": 50, "y": 50, "move": "still" },
+  { "picture": "how-thumb", "size": 36, "x": 66, "y": 80, "move": "bob" }
 ]
 ```
 
@@ -131,7 +132,7 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 | `over(world)` | `null`, or the outcome as plain data |
 | `note(world, id)` | Only if you need it. What this one player's phone may know right now: `null`, or 1 to 6 whole numbers. More below |
 
-- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Two thumbs on the button are two presses, also when one is still there: between two presses there's always a step with `button` false. Half a second of silence is hands off.
+- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. Somebody who came and left between two steps is in one step all the same, `away`: so a world that adds people as they come has them in the same order as your `seat`. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Two thumbs on the button are two presses, also when one is still there: between two presses there's always a step with `button` false. Half a second of silence is hands off.
 - **A power during a live round is the pad's button**, `inputs[id].pressed`. `act` works on the state, which a running world never sees: keep it for taps outside live rounds, such as "I'm ready".
 - **When a world is over, the room calls `advance` with its `outcome`.** Give the points there. Return `null` from `deadline` while a round is live. A round over 150 s is ended as an error, and so are a world that throws and three steps in a row that each use the processor for over 500 ms. A step has 33 ms; slower ones slow the round down.
 - **`step` has no clock and no chance of its own:** count your steps, and use the `random` it gets. The same seed and thumbs then play the same round again.

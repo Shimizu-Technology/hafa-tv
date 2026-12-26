@@ -12,15 +12,15 @@
   var INK = '#1a2332'
   var FLOOR = '#f7ebd2'
   // Told apart by everybody: the closest two are 9 apart (CIEDE2000) for any kind of colour blindness, 24 without,
-  // and each has a pattern of its own.
+  // and each has a pattern of its own. In the order of games/look/palette.mjs, so a person keeps their colour.
   var PAINTS = [
     { name: 'red with dots', colour: '#ee2f48', mark: 'rgba(255,255,255,0.42)', deep: '#5c0f1d', shape: 'dots' },
     { name: 'blue with waves', colour: '#14a3f4', mark: 'rgba(255,255,255,0.5)', deep: '#06385a', shape: 'waves' },
-    { name: 'lime with checks', colour: '#a2ee4a', mark: 'rgba(26,35,50,0.24)', deep: '#2c4a0c', shape: 'grid' },
-    { name: 'purple with diamonds', colour: '#5b2dee', mark: 'rgba(255,255,255,0.36)', deep: '#22105c', shape: 'diamonds' },
     { name: 'orange with stripes', colour: '#e89c00', mark: 'rgba(255,255,255,0.5)', deep: '#4f3500', shape: 'stripes' },
+    { name: 'purple with diamonds', colour: '#5b2dee', mark: 'rgba(255,255,255,0.36)', deep: '#22105c', shape: 'diamonds' },
     { name: 'teal with zigzags', colour: '#00857c', mark: 'rgba(255,255,255,0.36)', deep: '#003a36', shape: 'zigzags' },
     { name: 'pink with rings', colour: '#ff6fbe', mark: 'rgba(110,10,70,0.36)', deep: '#5e1440', shape: 'rings' },
+    { name: 'lime with checks', colour: '#a2ee4a', mark: 'rgba(26,35,50,0.24)', deep: '#2c4a0c', shape: 'grid' },
     { name: 'brown with bars', colour: '#7a3014', mark: 'rgba(255,255,255,0.3)', deep: '#3a1608', shape: 'bars' }
   ]
   var TILE = 32

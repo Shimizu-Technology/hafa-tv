@@ -178,14 +178,24 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
       el('p', 'far-copy', 'Stay here. You’re in the next one.')),
   })
 
+  // Once, in the place for words about the line, and only before anything moves. Not on a computer, and not when it's on its side already.
+  let saidTurn = false
+  function turnHint() {
+    if (saidTurn || !me.thumb || isWide() || hasKeys() || !matchMedia('(orientation: portrait)').matches) return null
+    saidTurn = true
+    return el('p', 'far-turn', 'Turn your phone. The picture gets bigger!')
+  }
+
   function mountPanel() {
     const box = el('div', 'far-panel')
     const told = el('div', 'far-told')
     const slot = el('div', 'panel-slot')
     const waiting = add(el('section', 'far-card'), el('h1', 'far-title', 'You’re in next!'), el('p', 'far-copy', 'It goes on in a moment.'))
     const keys = me.thumb && el('p', 'far-keys', me.thumb === 'slide' ? 'Move with the arrow keys, or with A and D.' : 'Steer with the arrow keys, or with W A S D.')
+    const turn = me.panel?.step === 'ready' && turnHint()
     add(box, keys, told, slot, waiting)
     root.replaceChildren(box)
+    if (turn) root.parentElement.append(turn)
     let shown = null
     let timer = null
     const id = me.game
@@ -211,6 +221,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
     }
     return {
       update() {
+        if (turn && me.panel?.step !== 'ready') turn.remove()
         if (me.panel) {
           host.show(slot, id, window.HafaPanels.panelView({ ...me, players: screen.players }))
           input.refresh()
@@ -221,6 +232,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
       },
       stop() {
         clearTimeout(timer)
+        if (turn) turn.remove()
         host.hide()
       },
     }
@@ -228,43 +240,22 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
 
   // ---- Before a game
 
-  // Once, and only before anything moves. Not on a computer, and not when it's on its side already.
-  let saidTurn = false
-  function turnHint() {
-    if (saidTurn || !me.thumb || isWide() || hasKeys() || !matchMedia('(orientation: portrait)').matches) return null
-    saidTurn = true
-    const phone = el('span', 'far-turn')
-    phone.setAttribute('aria-hidden', 'true')
-    return add(el('p', 'far-tip'), phone, 'Turn your phone on its side for a bigger picture.')
-  }
-
   function mountHowTo() {
     const card = el('section', 'far-card is-howto')
     const drawing = el('div', 'howto-stage')
     drawing.setAttribute('aria-hidden', 'true')
-    if (me.pictures ?? screen.pictures) {
-      const scene = el('div', 'howto-pictures')
-      for (const { src, size, x, y, move, later } of screen.pictures) {
-        const place = el('div', 'howto-picture')
-        Object.assign(place.style, { width: `${size}%`, height: `${size}%`, left: `${x - size / 2}%`, top: `${y - size / 2}%` })
-        const img = el('img', `howto-move-${move}${later ? ' is-later' : ''}`)
-        if (!App.safeIconSrc(src) && !/^\/art\/[a-z0-9-]+\.svg$/.test(src)) continue
-        img.src = src
-        img.alt = ''
-        scene.append(add(place, img))
-      }
-      drawing.append(scene)
-    } else {
-      const pair = el('div', 'howto-scene')
-      for (const late of [false, true]) {
-        const one = el('div', `howto-match-card howto-move-bob${late ? ' is-accent is-later' : ''}`)
-        const img = art(me.game === 'draw' ? ['pencil', 'crab'][Number(late)] : 'chicken')
-        img.className = 'howto-sprite-lg'
-        pair.append(add(one, img))
-      }
-      drawing.append(pair)
+    const scene = el('div', 'howto-pictures')
+    for (const { src, size, x, y, move, later } of screen.pictures) {
+      const place = el('div', 'howto-picture')
+      Object.assign(place.style, { width: `${size}%`, height: `${size}%`, left: `${x - size / 2}%`, top: `${y - size / 2}%` })
+      const img = el('img', `howto-move-${move}${later ? ' is-later' : ''}`)
+      if (!App.safeIconSrc(src) && !/^\/art\/[a-z0-9-]+\.svg$/.test(src)) continue
+      img.src = src
+      img.alt = ''
+      scene.append(add(place, img))
     }
-    root.replaceChildren(add(card, drawing, el('h1', 'far-title', me.title), el('p', 'far-goal', GOALS[me.game] ?? screen.goal), turnHint() ?? el('p', 'far-copy', 'Starting soon!')))
+    drawing.append(scene)
+    root.replaceChildren(add(card, drawing, el('h1', 'far-title', me.title), el('p', 'far-goal', GOALS[me.game] ?? screen.goal), el('p', 'far-copy', 'Starting soon!')))
     if (!OLDER.includes(me.game)) loadPanel(me.game).catch(() => {})
     return {
       update() {

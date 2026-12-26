@@ -16,7 +16,7 @@ export function photoSelectBar({ node, button, grid, chosen, actions, start }) {
   const count = node('p', '', 'photo-select-count')
   count.role = 'status'
   const all = button('Select all', () => {
-    const ids = grid.ids()
+    const ids = grid.pickable()
     grid.choose(ids, grid.chosen().length < ids.length)
   }, 'photo-select-all')
   all.dataset.control = 'select-all'
@@ -34,7 +34,7 @@ export function photoSelectBar({ node, button, grid, chosen, actions, start }) {
     const photos = chosen()
     const text = working || (photos.length ? photos.length.toLocaleString('en') + ' selected' : 'Tap photos to select them')
     if (count.textContent !== text) count.textContent = text
-    const listed = grid.ids().length
+    const listed = grid.pickable().length
     all.textContent = listed > 0 && photos.length === listed ? 'Select none' : 'Select all'
     all.disabled = working !== null || !listed
     cancel.disabled = working !== null

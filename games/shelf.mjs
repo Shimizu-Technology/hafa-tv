@@ -12,13 +12,17 @@ export const HOW_TO_MOVES = Object.freeze([
   'still', 'bob', 'sway', 'glide', 'cross', 'drop', 'hop', 'turn', 'grow', 'blink', 'bump-left', 'bump-right',
 ])
 
-// A game that brings no drawing gets its icon, with three players looking forward to it.
-const plainHowTo = icon => [
-  { picture: icon, size: 70, x: 50, y: 38, move: 'bob' },
-  { picture: 'avatar-01', size: 22, x: 22, y: 86, move: 'hop' },
-  { picture: 'avatar-05', size: 22, x: 50, y: 86, move: 'hop', later: true },
-  { picture: 'avatar-08', size: 22, x: 78, y: 86, move: 'hop' },
+// A phone and the thumb that taps on it. `how-phone-…` in games/art says what's on the phone.
+export const phoneHowTo = (shows, x, y) => [
+  { picture: `how-phone-${shows}`, size: 92, x: 50, y: 50, move: 'still' },
+  { picture: 'how-thumb', size: 36, x, y, move: 'bob' },
 ]
+
+// A game that brings no drawing gets its icon on a phone, and a thumb on the button.
+function plainHowTo(icon) {
+  const [phone, thumb] = phoneHowTo('tap', 64, 82)
+  return [phone, { picture: icon, size: 32, x: 50, y: 34, move: 'grow' }, thumb]
+}
 
 // The moving drawing with the addresses of its pictures. A name without an ending is one from games/art.
 export function howToPictures({ id, icon, howTo = plainHowTo(icon) }) {
