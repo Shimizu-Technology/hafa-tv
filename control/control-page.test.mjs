@@ -20,7 +20,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -992,7 +992,7 @@ test('every request of the page goes through one place, so every change can be r
     [...readFileSync(new URL('./public/' + name, import.meta.url), 'utf8').matchAll(pattern)].map(() => name))
   assert.deepEqual(uses(/\bfetch\s*\(/g), ['control.js'], 'send changes with api(path, data)')
   assert.deepEqual(uses(/\bask\(path/g), Array(5).fill('control.js'), 'only api() and sendOnce() may use ask(), and read(), which changes nothing')
-  assert.deepEqual(uses(/\bsendOnce\(/g), ['home-page.js', 'show-now.js', 'tv-page.js'], 'only for the keys of the TV remote')
+  assert.deepEqual(uses(/\bsendOnce\(/g), ['show-now.js', 'tv-page.js'], 'only for the keys of the TV remote')
   assert.deepEqual(uses(/\bXMLHttpRequest\b/g), ['upload-page.js'], 'only for sending photos, which have receipts')
   assert.deepEqual(uses(/\b(?:sendBeacon|WebSocket|EventSource)\b|<form[^>]+action/g), [])
   assert.doesNotMatch(files.map(name => readFileSync(new URL('./public/' + name, import.meta.url), 'utf8')).join(''), /Couldn’t connect/)

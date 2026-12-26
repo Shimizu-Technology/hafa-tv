@@ -14,7 +14,7 @@ export const earlierTv = 'tv-apps'
 export const familyTv = 'tv-remote'
 
 // Each of these holds the ones before it. Somebody has one of them at most.
-const tvParts = [earlierTv, familyTv, 'tv']
+export const tvParts = [earlierTv, familyTv, 'tv']
 
 // What Family starts with. Their photos are checked first, and they don't edit any.
 export const familyRights = [familyTv, 'games']

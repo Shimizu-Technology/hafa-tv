@@ -43,3 +43,10 @@
 
 /* A switch that's between on and off. */
 [aria-checked="mixed"] > .switch::after { transform: translateX(10px); }
+
+/* What's different for one person, folded up under them. */
+.special, .special-rights { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.special [aria-expanded] .list-row-arrow { transition: transform var(--quick) var(--ease); }
+.special [aria-expanded="true"] .list-row-arrow { transform: rotate(90deg); }
+.special-away { visibility: hidden; }
+.person-usual { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }

@@ -139,7 +139,7 @@ export function entryScreens({
     used: ['This invite was already used', 'Each link lets one person in. ' + newLink],
     cancelled: ['This invite was cancelled', newLink],
     declined: ['You weren’t let in', 'Somebody else may have joined with this link. If you still want to come in, ask for a new one.'],
-    removed: ['Your access ended', 'This phone can’t open Hafa TV any more. To come back, ask an owner for a new invite.'],
+    removed: ['Your access ended', 'This phone can’t open Hafa TV any more. To come back, ask somebody who can manage for a new invite.'],
     'invalid-invite': ['This link doesn’t work', 'Part of it may be missing. Open it again from the message, or ask for a new link.']
   }
 
@@ -194,7 +194,7 @@ export function entryScreens({
     const back = node('a', 'Back to TV', 'button-link')
     back.href = '/'
     show({ Remote: 'remote', Games: 'games', Albums: 'album' }[title] ?? 'info', title,
-      node('p', 'You can’t use this yet. An owner can turn on “' + switchLabel(right) + '” for you under People. Then it opens here by itself.'), back)
+      node('p', 'You can’t use this yet. Somebody who can manage can turn on “' + switchLabel(right) + '” for you under People. Then it opens here by itself.'), back)
     poll = setInterval(async () => {
       if (document.visibilityState !== 'visible') return
       try {

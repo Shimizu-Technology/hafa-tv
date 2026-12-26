@@ -1083,7 +1083,7 @@ function otherOnTv(live, whyUnknown, viewer) {
   const { reading, game } = live.state
   const fresh = live.readingAge !== null && live.readingAge <= TV_READING_MAX_AGE_MS
   if (reading.on === 'needsPairing') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'It has to be connected to Hafa TV again. Tell somebody who can manage.' }
-  if (reading.on === 'unreachable') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'Look whether it’s plugged in. We keep trying.' }
+  if (reading.on === 'unreachable') return { sure: true, on: reading.on, title: 'Can’t reach the TV', line: 'Check that the TV is plugged in. This page keeps trying.' }
   if (!fresh) return { sure: true, down: true, title: CANT_SEE_TV, line: 'Trying again. It shows here by itself.' }
   if (reading.on === 'off') {
     return { sure: true, on: 'off', title: 'The TV is off', line: can(viewer, familyTv) && live.state.keys?.includes('powerOn') ? '' : 'Turn it on with the TV remote.' }

@@ -13,6 +13,7 @@ const TV_LOOK_MS = 2_000
 const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
+const MORE_BUTTON_PX = 44
 
 // TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
 // the volume with TV off. The row with the volume never moves: it's above the tabs, and what's said comes above it.
@@ -260,6 +261,7 @@ export function tvScreen({
   }
   const onPageShow = event => { if (event.persisted) stopJoining() }
   window.addEventListener?.('pageshow', onPageShow)
+  window.addEventListener?.('resize', render)
 
   // --- Its sheets ---
 
@@ -448,6 +450,11 @@ export function tvScreen({
     dock.hidden = !remote || remote.row.hidden || none
     moreButton.hidden = !remote || remote.more.hidden
     placeRow()
+    // With large letters on a small phone it would take too much of the screen. Then it scrolls with the page.
+    // Counted from what never changes its height, so that it's the same whatever is on.
+    const row = remote?.row.offsetHeight
+    const tabs = document.querySelector('nav').offsetHeight ?? 0
+    if (awake() && row) dock.classList.toggle('tv-dock-flows', row + MORE_BUTTON_PX + tabs > window.innerHeight / 3)
   }
 
   main.classList.add('tv-screen')
@@ -487,6 +494,7 @@ export function tvScreen({
       clearTimeout(waitTimer)
       clearTimeout(joining?.timer)
       window.removeEventListener?.('pageshow', onPageShow)
+      window.removeEventListener?.('resize', render)
       tv.stop()
       settings.stop()
       remote?.stop()

@@ -37,9 +37,16 @@
 /* --- TV, the first screen --- */
 
 /* What the row with the volume takes above the tabs, with More buttons over it. Everything else at the bottom goes above. */
+/* The picture gets its whole 16:9 as soon as there's room, and what's left then goes to the three doors. `--rest` is what
+   everything else takes, with the room of the quiet line, so nothing changes its size when that comes. */
+.tv-screen {
+  --rest: calc(var(--dock) + var(--raise) + env(safe-area-inset-top, 0px) + 16.4rem);
+  --picture: clamp(118px, 100svh - var(--rest) - 6.5rem, min(56.25vw - 20px, 273px));
+  --door: clamp(6.5rem, 100svh - var(--rest) - var(--picture), 12.5rem);
+}
 .tv-screen, .more-buttons { --row: clamp(3.75rem, 4.125rem, 84px); }
-body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: calc(clamp(3.75rem, 4.125rem, 84px) + var(--touch) + var(--s3)); }
-.tv-screen { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s3); max-width: 520px; margin-inline: auto; padding-bottom: calc(var(--raise) - 52px); }
+body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: calc(clamp(3.75rem, 4.125rem, 84px) + var(--touch) + var(--s3)); }
+.tv-screen { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s3); max-width: 520px; margin-inline: auto; padding-bottom: calc(var(--raise) + var(--s2) - 72px); }
 .tv-screen > .heading { flex-wrap: nowrap; min-height: var(--touch); margin-bottom: 0; }
 .tv-screen > .heading h1 { min-width: 0; }
 .home-me { position: relative; flex: none; min-width: var(--touch); padding: 2px; border-radius: 50%; background: none; }
@@ -47,7 +54,6 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: calc(clam
 
 /* The card is as high with words as with a picture, so nothing under it moves when the TV changes. */
 .tv-now {
-  --picture: clamp(118px, 100svh - var(--dock) - 27.5rem, 60vw - 20px);
   display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: calc(var(--picture) + 66px); overflow: hidden;
   border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
 }
@@ -74,12 +80,12 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: calc(clam
 
 .tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 .tv-door {
-  display: grid; align-content: center; justify-items: center; gap: var(--s2); min-height: 6.5rem; padding: var(--s2) var(--s1); border-radius: var(--r-card);
-  background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); color: var(--ink); font-size: min(var(--body), 5.2vw); font-weight: 600; line-height: 1.2; text-align: center;
+  display: grid; align-content: center; justify-items: center; gap: var(--s2); min-height: var(--door); padding: var(--s2) var(--s1); border-radius: var(--r-card);
+  background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); color: var(--ink); font-size: min(var(--large), 4.8vw); font-weight: 600; line-height: 1.2; text-align: center;
   text-decoration: none; overflow-wrap: break-word; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: transform var(--press) var(--ease);
 }
 .tv-door span { min-width: 0; max-width: 100%; }
-.tv-door .icon { width: 30px; height: 30px; }
+.tv-door .icon { width: clamp(30px, var(--door) * .24, 46px); height: auto; aspect-ratio: 1; stroke-width: 1.6; }
 .tv-door:active:not([aria-disabled="true"]) { transform: scale(.97); }
 .tv-door:not(.tv-door-main) .icon { color: var(--accent); }
 .tv-door-main { background: var(--accent); color: var(--on-accent); box-shadow: none; }
@@ -99,8 +105,12 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: calc(clam
 
 .tv-dock {
   position: fixed; z-index: 2; bottom: var(--dock); left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; max-width: calc(520px + 2 * var(--gutter)); margin-inline: auto;
-  padding: 0 max(var(--gutter), env(safe-area-inset-right, 0px)) var(--s2) max(var(--gutter), env(safe-area-inset-left, 0px)); background: linear-gradient(transparent, var(--page) 24px);
+  padding: 0 max(var(--gutter), env(safe-area-inset-right, 0px)) var(--s2) max(var(--gutter), env(safe-area-inset-left, 0px)); background: var(--page);
 }
+.tv-dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 14px; background: linear-gradient(transparent, var(--page)); pointer-events: none; }
+/* Large letters on a small phone: it would take more than a third of the screen, so it scrolls with the page. */
+.tv-dock-flows { position: static; padding: 0; }
+.tv-dock-flows::before { content: none; }
 .tv-more-button { justify-self: center; background: none; color: var(--dim); font-size: min(var(--body), 5vw); }
 .tv-more-button .icon { width: 18px; height: 18px; }
 .remote-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); height: var(--row); }
@@ -142,19 +152,22 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 .more-end .more-done { height: calc(var(--dock) - var(--safe)); min-height: 0; margin-bottom: var(--safe); background: none; color: var(--accent); font-size: var(--large); }
 
 @media (min-width: 40em) and (max-height: 30em), (max-width: 52.49em) and (max-height: 26em) { /* A phone on its side: the row is part of the page. */
-  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: 0px; }
+  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
   .tv-screen { max-width: 640px; padding-bottom: 0; }
   .tv-dock { position: static; padding: 0; }
+  .tv-dock::before { content: none; }
   .remote-more { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
   .remote-pad { --pad: 172px; }
 }
 /* On a laptop the picture stands beside what somebody does. */
 @media (min-width: 52.5em) {
-  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden])) { --raise: 0px; }
+  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
   .tv-screen { grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0; }
   .tv-screen > .heading { grid-column: 1 / -1; }
   .tv-screen > .heading .home-me { display: none; }
-  .tv-now { --picture: clamp(240px, 32vw, 460px); grid-row: 2 / span 3; align-self: start; }
+  .tv-screen { --picture: clamp(240px, 32vw, 460px); --door: 6.5rem; }
+  .tv-dock::before { content: none; }
+  .tv-now { grid-row: 2 / span 3; align-self: start; }
   .tv-dock { position: static; grid-column: 2; grid-row: 3; padding: 0; background: none; }
   .tv-doors, .tv-quiet { grid-column: 2; }
   .tv-more-button { grid-row: 2; }
