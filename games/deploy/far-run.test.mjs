@@ -29,7 +29,7 @@ const FAKES = {
       if [ -e "$S/main" ]; then cat "$S/main"; else printf 'scrub-anchor "com.apple/*" all fragment reassemble\\nanchor "com.apple/*" all\\n'; fi ;;
     '-v -s Interfaces') if [ -e "$S/interfaces" ]; then cat "$S/interfaces"; else printf 'ap1\\nen0\\nlo\\nlo0\\n'; fi ;;
     '-a com.apple -s Anchors') [ ! -e "$S/no-corners" ] || exit 1; [ ! -e "$S/early" ] || echo '  com.apple/000.a'
-      [ ! -e "$S/rules" ] || [ -e "$S/hides-ours" ] || echo '  com.apple/000.hafa-far'; printf '  com.apple/000.hafa-far-trial\\n  com.apple/200.AirDrop\\n' ;;
+      [ ! -e "$S/table" ] || [ -e "$S/hides-ours" ] || echo '  com.apple/000.hafa-far'; printf '  com.apple/000.hafa-far-trial\\n  com.apple/200.AirDrop\\n' ;;
     '-a com.apple/000.a -sr') printf 'No ALTQ support in kernel\\nALTQ related functions disabled\\n' >&2; grep -v '^empty$' "$S/early" ;;
     *' -sr') [ ! -e "$S/rules" ] || cat "$S/rules" ;;
     *' -s Tables') [ ! -e "$S/table" ] || echo hafa_far_cloudflare ;;
@@ -179,7 +179,7 @@ test('whatever takes the wall away, the relay is killed at the next look and say
     ['there is a rule more', a => writeFileSync(a.now('rules'), 'pass out quick all\n' + readFileSync(a.now('rules'), 'utf8')), /isn't the one that was loaded/, 1],
     ['an address is gone', change('table'), /addresses aren't the ones/, 1],
     ['there is an address more', a => appendFileSync(a.now('table'), '192.168.0.0/16\n'), /addresses aren't the ones/, 1],
-    ['pfctl says nothing any more', a => a.set('mute'), /The firewall is off/, 1],
+    ['pfctl says nothing any more', a => a.set('mute'), /Stopped: The firewall/, 1],
     ['all of it is there and holds nobody', a => a.set('leaks'), /doesn't hold the relay's account/, 6],
     ['it holds only the old addresses', a => a.set('leaks-v6'), /doesn't hold the relay's account/, 6],
   ]) {
