@@ -66,6 +66,10 @@ Not in use yet: there is no page or button for it, and without `HAFA_GAMES_FAR` 
 - `games/far/seat.mjs` is what the room knows about such a player: `far: true` on the seat, the commands they have, and that they never get the crown.
 - While an evening is open, a game that can't be played from far away has `ok: false` with `why: 'far'` in the list of games, and Start answers `needs-far`.
 
+### The camera page
+
+A test, and off: without `HAFA_GAMES_CAMERA=<absolute-path-to-folder>`, the folder with the body model, `/camera` answers like any unknown address. With it, a phone in front of the TV sees somebody jump and presses Jump for them in Reef Run. [What it is and how to measure it](camera/README.md).
+
 ### Choosing and starting a game
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.

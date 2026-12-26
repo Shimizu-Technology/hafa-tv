@@ -54,6 +54,8 @@ export const GAME_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin',
+  // Only the camera page (camera/assets.mjs) may ask for a camera.
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=()',
 })
 
 export class HttpError extends Error {
@@ -416,7 +418,7 @@ export function createGuestHandler({
       if (asset) {
         if (req.method !== 'GET') throw new HttpError(405, 'method-denied')
         checkNoBody(req)
-        res.writeHead(200, { 'Content-Type': asset.type, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}) })
+        res.writeHead(200, { 'Content-Type': asset.type, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}), ...asset.headers })
         res.end(asset.bytes)
         return { isStream: false }
       }
