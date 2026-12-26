@@ -13,7 +13,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { createConnection } from 'node:net'
-import { KEY, createLimit, hasExactly, isSaid } from '../rules.mjs'
+import { KEY, MAX_GUESTS, MAX_KNOCKS, createLimit, hasExactly, isSaid } from '../rules.mjs'
 import { printOf } from './messenger.mjs'
 
 const PING_MS = 2_000
@@ -24,6 +24,10 @@ const HOUSE_AGAIN_MS = 3_000
 const MAX_TEXT = 6 * 1024
 const MAX_LINE_BYTES = 1024 * 1024
 const MAX_UNSENT_BYTES = 1024 * 1024
+const MAX_UNSENT_HOME_BYTES = 512 * 1024
+// Who's in, who's at the door, and a few that the house and the messenger don't agree about yet. The messenger never
+// lets more knock.
+export const MAX_THERE = MAX_GUESTS + MAX_KNOCKS + 8
 // All guests together. A line that stood still brings a few seconds at once.
 const MAX_AT_ONCE = 1_200
 const MAX_A_SECOND = 200
@@ -123,9 +127,14 @@ export function createRelay({
     if (!isReady) return wrong()
     if (hasExactly(said, ['pong'])) return undefined
     if (typeof said?.from !== 'string' || !KEY.test(said.from)) return wrong()
-    if (hasExactly(said, ['from', 'line']) && typeof said.line === 'boolean') there[said.line ? 'add' : 'delete'](said.from)
-    else if (hasExactly(said, ['from', 'm']) && isSaid(said.m)) there.add(said.from)
-    else return wrong()
+    if (hasExactly(said, ['from', 'line']) && typeof said.line === 'boolean') {
+      if (!said.line) there.delete(said.from)
+      else if (evening.in.has(said.from)) there.add(said.from)
+      else return undefined // Taken out a moment ago.
+    } else if (hasExactly(said, ['from', 'm']) && isSaid(said.m)) {
+      if (Object.hasOwn(said.m, 'knock')) there.add(said.from)
+    } else return wrong()
+    if (there.size > MAX_THERE) return wrong()
     return tell(said)
   }
 
@@ -157,6 +166,7 @@ export function createRelay({
       evening.in.delete(line.to)
       there.delete(line.to)
     }
+    if (line.m?.wait === 'busy') there.delete(line.to) // Not even at the door.
     if (isReady) say(line)
     return undefined
   }
@@ -171,7 +181,13 @@ export function startRelay({ socketPath, report = () => {}, houseAgainMs = HOUSE
   const relay = createRelay({
     ...options,
     report,
-    tell: line => { if (house?.writable) house.write(`${JSON.stringify(line)}\n`) },
+    tell(line) {
+      if (!house?.writable) return
+      house.write(`${JSON.stringify(line)}\n`)
+      if (house.writableLength <= MAX_UNSENT_HOME_BYTES) return
+      report('houseBehind') // It isn't listening any more. The evening is over.
+      house.destroy()
+    },
     giveUp: () => house?.destroy(),
   })
 

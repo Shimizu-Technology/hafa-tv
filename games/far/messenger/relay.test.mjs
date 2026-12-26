@@ -1,7 +1,9 @@
 // The whole way without a browser: the game server's private socket, the relay, the messenger and a guest's own talk.js.
 
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,7 +14,7 @@ import { startFarLink } from '../link.mjs'
 import { createTalk } from '../page/talk.js'
 import { EVENING_MS } from '../rules.mjs'
 import { printOf } from './messenger.mjs'
-import { addressOf, createRelay, startRelay } from './relay.mjs'
+import { MAX_THERE, addressOf, createRelay, startRelay } from './relay.mjs'
 
 const KEY = 'c'.repeat(32)
 const HOUSE_KEY = 'k'.repeat(43)
@@ -241,6 +243,60 @@ test('a messenger that floods or falls silent is hung up on. The house hears who
   const { length } = one.sockets
   one.wait(600_000)
   assert.equal(one.sockets.length, length, 'after closing it never calls again')
+})
+
+test('a messenger that names more people than there can be ends the evening, and the honest one can go on for ever', () => {
+  const keyOf = n => n.toString(16).padStart(32, '0')
+  const flood = alone()
+  flood.begin()
+  for (let n = 0; n <= MAX_THERE && flood.gaveUp() === 0; n++) flood.say({ from: keyOf(n), m: KNOCK })
+  assert.deepEqual([flood.gaveUp(), flood.relay.state().isOpen], [1, false])
+  assert.ok(flood.told.length <= MAX_THERE + 1)
+
+  const one = alone()
+  one.begin()
+  for (let n = 0; n < 300; n++) {
+    one.say({ from: keyOf(n), m: KNOCK })
+    if (n % 3 === 0) one.relay.hear({ to: keyOf(n), m: { wait: 'busy' } })
+    else if (n % 3 === 1) one.say({ from: keyOf(n), line: false })
+    else {
+      one.relay.hear({ to: keyOf(n), m: { in: true } })
+      one.relay.hear({ to: keyOf(n), m: { out: true } })
+      one.say({ from: keyOf(n), m: { wave: 'heart' } }) // On its way when they were taken out.
+      one.say({ from: keyOf(n), line: true })
+    }
+    one.wait(1_000)
+    one.say({ pong: 1 })
+    assert.equal(one.relay.state().there, 0, `${n}`)
+  }
+  assert.equal(one.gaveUp(), 0)
+})
+
+test('a game server that has stopped listening ends the evening, and nothing piles up', async t => {
+  const top = mkdtempSync(join(tmpdir(), 'hafa-relay-'))
+  t.after(() => rmSync(top, { recursive: true, force: true }))
+  const socketPath = join(top, 'far.sock')
+  let house = null
+  const server = createServer(socket => { house = socket.on('error', () => {}).pause() }).listen(socketPath)
+  t.after(() => { house?.destroy(); server.close() })
+  await once(server, 'listening')
+  const sockets = []
+  const reports = []
+  const relay = startRelay({
+    socketPath, messenger: 'https://post.example.test', houseKey: HOUSE_KEY, houseAgainMs: 60_000, report: event => reports.push(event),
+    open() { sockets.push({ send() {}, close() {}, bufferedAmount: 0 }); return sockets.at(-1) },
+    now: (() => { let time = 0; return () => { time += 10; return time } })(),
+  })
+  t.after(() => relay.close())
+  await until(() => house, 'the relay')
+  house.write(`${JSON.stringify({ open: { ms: EVENING_MS, names: false } })}\n`)
+  await until(() => sockets.length, 'the call')
+  const say = line => sockets[0].onmessage({ data: JSON.stringify(line) })
+  say({ ready: true })
+  const long = { from: KEY, m: { do: { n: 1, type: 'set-name', name: 'a'.repeat(900) } } }
+  for (let n = 0; n < 5_000 && !reports.includes('houseBehind'); n++) say(long)
+  assert.ok(reports.includes('houseBehind'))
+  await until(() => !relay.state().isOpen, 'the end')
 })
 
 test('it only calls an encrypted address, or this computer', () => {
