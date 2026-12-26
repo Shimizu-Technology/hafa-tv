@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { createServer as createWeb } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -194,13 +195,27 @@ test('only the fingerprint of the link leaves the house, and the key goes in a h
   one.begin()
   const [{ url, headers, sent }] = one.sockets
   assert.equal(url, 'wss://post.example.test/house')
-  assert.deepEqual(headers, { Authorization: `Bearer ${HOUSE_KEY}` })
+  assert.deepEqual(headers, { Authorization: `Bearer ${HOUSE_KEY}`, 'User-Agent': 'hafa-far-relay/1.0' })
   const [{ link }] = one.told
   const secret = link.split('#')[1]
   assert.deepEqual(sent, [{ evening: { print: printOf(secret), ms: EVENING_MS, in: [] } }])
   one.relay.hear({ newLink: true })
   assert.notEqual(sent[1].evening.print, sent[0].evening.print)
   assert.ok(!JSON.stringify(sent).includes(secret))
+})
+
+test('on the wire it gives its own name, once, and not the library’s', async t => {
+  const web = createWeb().listen(0, '127.0.0.1')
+  t.after(() => web.close())
+  await once(web, 'listening')
+  const relay = createRelay({ messenger: `http://127.0.0.1:${web.address().port}`, houseKey: HOUSE_KEY, tell() {} })
+  t.after(() => relay.houseGone())
+  const called = once(web, 'upgrade', { signal: AbortSignal.timeout(5_000) })
+  relay.hear({ open: { ms: EVENING_MS, names: false } })
+  const [request, socket] = await called
+  socket.destroy()
+  assert.equal(request.url, '/house')
+  assert.deepEqual(request.headersDistinct['user-agent'], ['hafa-far-relay/1.0'])
 })
 
 test('one thing from the messenger that is not in the list ends the evening', () => {
