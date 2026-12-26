@@ -857,7 +857,7 @@ far_try() {
     HAFA_FAR_KEY=$FAR_KEY /bin/bash "$CODE/games/deploy/far-run.sh" try
 }
 far_on() {
-  [ -z "$FAR_STUCK" ] || die "The games run. Players far away stay off, because what the relay left in the firewall couldn't be taken out. Run '$STEP' again. A restart of this Mac clears it too."
+  [ -z "$FAR_STUCK" ] || die "The games run. Players far away stay off, because what the relay left in the firewall couldn't be taken out. The lines from far-run.sh above say what. Run '$STEP' again. If it says the same, restart this Mac: that clears it."
   [ -n "$FAR_JOB_FILE" ] || return 0
   run far_try || die "The games run. Players far away stay off, because the firewall rule for them couldn't be shown to hold."
   run write_plist "$FAR_PLIST" "$FAR_JOB_FILE"

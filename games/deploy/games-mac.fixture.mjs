@@ -217,6 +217,8 @@ export class GamesMac extends FakeMac {
   pfctl(args) {
     const wall = this.firewall
     const said = 'block drop quick proto tcp all user = 373\nblock drop quick proto udp all user = 373\n'
+    if (args.join(' ') === '-a com.apple -s Anchors') return { text: `${wall.rules ? '  com.apple/000.hafa-far\n' : ''}  com.apple/200.AirDrop\n  com.apple/250.ApplicationFirewall\n` }
+    if (args.join(' ') === '-v -s Interfaces') return { text: `ap1\nen0${wall.skips ? ' (skip)' : ''}\nlo\nlo0\n` }
     const ours = args.includes('-a') && args[args.indexOf('-a') + 1] === 'com.apple/000.hafa-far'
     if (args.includes('-a') && !ours) this.problems.push('Another corner of the firewall: ' + args.join(' '))
     if (args.includes('-F')) { if (!wall.keeps) wall.rules = '' }
