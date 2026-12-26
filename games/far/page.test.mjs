@@ -253,6 +253,24 @@ test('"Not now" is only for now: knocking again is a real knock', { timeout: 60_
   await page.until(isAt('lobby'))
 })
 
+test('the same seat in a second tab: the first one says so and never takes it back', { timeout: 60_000 }, async t => {
+  const guest = await open(t, { play: false })
+  if (!guest) return
+  const { page, practice, knock, come, wrong } = guest
+  await knock()
+  await page.until(isAt('lobby'))
+  const kept = await page.run(`JSON.stringify({ ...sessionStorage })`)
+  const second = await come({ before: `for (const [key, value] of Object.entries(${kept})) sessionStorage.setItem(key, value)` })
+  await second.page.until(isAt('lobby'))
+  await page.until(says('You’re playing in another tab'))
+  assert.ok(await page.run(says('You can close this one.')))
+  assert.equal(await page.run(`[...document.querySelectorAll('button')].some(node => node.offsetParent)`), false)
+  await pause(6_000)
+  assert.equal(await second.page.run(isAt('lobby')), true)
+  assert.equal(practice.house.evening.state().guests.length, 1)
+  assert.deepEqual(wrong, [])
+})
+
 test('a broken line changes nothing: the game that is on stays', { timeout: 90_000 }, async t => {
   const HOOK = `{ const Real = WebSocket; window.WebSocket = class extends Real { constructor(...all) { super(...all); window.theLine = this } } }`
   const guest = await open(t, { games: ['fake'], before: HOOK })

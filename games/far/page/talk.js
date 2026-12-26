@@ -9,7 +9,8 @@
 //
 // Between this page and the messenger there are five lines that never get to the house:
 //   { hello: { link, seat } }   first on every line. `seat` is null, or what the messenger gave this page before
-//   { seat: '…' }               the answer: this page's own secret, to come back with. Any other link gets { out: true }
+//   { seat: '…' }               the answer: this page's own secret, to come back with. Any other link gets { out: true }.
+//                               { out: 'elsewhere' }: a newer page has this seat
 //   { ping: n } { pong: n }     is the line good?
 //   { mark: '…' } { read: '…' } every so often from the messenger, and at once back: this page has read as far as that
 

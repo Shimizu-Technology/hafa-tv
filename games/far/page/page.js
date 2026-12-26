@@ -329,6 +329,7 @@ const ENDS = {
   over: () => ['That was it for now', `The family is done playing. Thanks for coming, ${guest.name}!`, false],
   removed: () => ['Time for a break', `The family goes on without you for now. Thanks for playing, ${guest.name}!`, false],
   unheard: () => ['Nobody could open right now', 'Give them a call, and then knock again.', true],
+  elsewhere: () => ['You’re playing in another tab', 'You can close this one.', false],
   stopped: () => ['Something went wrong', 'The game stopped on this page. Call the family if you want to play on.', false],
 }
 
@@ -438,7 +439,7 @@ function hear(m) {
     knockNow()
   } else if (m.out) {
     is = isReady ? 'bye' : 'no-link'
-    ended = !wasIn ? 'unheard' : ['over', 'removed'].includes(m.out) ? m.out : 'stopped'
+    ended = m.out === 'elsewhere' ? m.out : !wasIn ? 'unheard' : ['over', 'removed'].includes(m.out) ? m.out : 'stopped'
     finish()
   } else if (m.in) {
     clearTimeout(lost)

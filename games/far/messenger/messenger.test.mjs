@@ -142,7 +142,7 @@ test('a new page in the place of an old one: false, then true, and the old one s
   const before = house.got.length
   const again = page('v9', { seat: isa.seat })
   assert.deepEqual(house.got.slice(before), [{ from: isa.key, line: false }, { from: isa.key, line: true }])
-  assert.deepEqual([isa.got.at(-1), isa.isClosed], [{ out: true }, true])
+  assert.deepEqual([isa.got.at(-1), isa.isClosed], [{ out: 'elsewhere' }, true])
   assert.deepEqual(again.got, [{ seat: isa.seat }, { in: true }])
   isa.say(WAVE)
   isa.leave()

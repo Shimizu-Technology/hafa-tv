@@ -145,7 +145,7 @@ export function createMessenger({
     const wasIn = key !== null && evening.in.has(key)
     const mine = seat ?? secret()
     const old = key === null ? undefined : seats.get(key)
-    if (old) end(old, { last: OUT })
+    if (old) end(old, { last: '{"out":"elsewhere"}' })
     line.key = key ?? keyOf(mine)
     seats.set(line.key, line)
     toLine(line, JSON.stringify({ seat: mine }))
