@@ -193,6 +193,9 @@ const WATCH = `(() => {
   window.askedFor = []
   const { mediaDevices } = navigator
   const real = mediaDevices.getUserMedia.bind(mediaDevices)
+  window.streams = []
+  const RealSource = EventSource
+  window.EventSource = class extends RealSource { constructor(...all) { super(...all); streams.push(this) } }
   mediaDevices.getUserMedia = async wish => { askedFor.push(wish); const media = await real(wish); tracks.push(...media.getTracks()); return media }
 })()`
 const cameras = `tracks.map(track => track.kind + ' ' + track.readyState).join()`
@@ -341,4 +344,61 @@ test('the numbers go when the page that shows them is left, and the marks when t
   assert.equal(await page.run(marks), 0, 'after the page was left')
   assert.equal(await page.run(`document.getElementById('rows').textContent + document.getElementById('why').textContent`), '')
   assert.equal(await page.run(numbers), false)
+})
+
+test('without the TV: a second or two changes nothing, then the page says so, and after 10 s the camera stops', { timeout: 300_000 }, async t => {
+  const opened = await openCameraPage(t)
+  if (!opened) return t.skip('no Chrome here')
+  const { page, click, cameraOn } = opened
+  const sign = `document.getElementById('sign').textContent`
+  const state = `tracks.at(-1).readyState`
+  const stopped = `!document.getElementById('stopped').hidden`
+  const cut = `streams.at(-1).close(); streams.at(-1).dispatchEvent(new Event('error'))`
+  await click('button[value=play]')
+  await page.until(`!document.getElementById('go').hidden`, 'Start', 90_000)
+
+  await t.test('a short drop', async () => {
+    const [before, signs] = [await page.run('streams.length'), new Set()]
+    await page.run(cut)
+    for (const end = Date.now() + 5_000; Date.now() < end; await new Promise(done => setTimeout(done, 100))) signs.add(await page.run(sign))
+    assert.ok(await page.run('streams.length') > before, 'it is back')
+    assert.ok(!signs.has('No TV'), [...signs].join())
+    assert.equal(await page.run(state), 'live')
+  })
+
+  await t.test('gone for good, and started again with the big button', async () => {
+    await page.block(['*/api/*'])
+    const since = Date.now()
+    await page.run(cut)
+    await page.until(`${sign} === 'No TV'`, 'the page to say so')
+    assert.equal(await page.run(state), 'live', 'not yet')
+    assert.match(await page.run(`document.getElementById('hint').textContent`), /Can’t reach the TV. The camera stops in \d+ s/)
+    await page.until(`${state} === 'ended'`, 'the camera to stop')
+    const took = Date.now() - since
+    assert.ok(took > 9_000 && took < 16_000, `${took} ms`)
+    assert.equal(await page.run(`${stopped} && !(${cameraOn})`), true)
+    assert.match(await page.run(`document.getElementById('stopped').innerText`), /couldn’t be reached for 10 seconds[^]*Start the camera again/)
+    await page.block([])
+    await click('#restart')
+    await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera again')
+    assert.equal(await page.run(stopped), false)
+    await page.until(`!document.getElementById('go').hidden`, 'Start again', 90_000)
+  })
+
+  await t.test('a line that goes quiet without an error', async () => {
+    await page.run(`window.quiet = streams.at(-1); quiet.onerror = null`) // Nobody tells the page that it's gone.
+    await page.block(['*/api/*'])
+    await page.until(`${state} === 'ended'`, 'the camera to stop')
+    assert.equal(await page.run(stopped), true)
+    await page.block([])
+  })
+
+  await t.test('no seat any more: at once', async () => {
+    await click('#restart')
+    await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera again')
+    await page.run(`streams.at(-1).dispatchEvent(new MessageEvent('state', { data: '{"status":"unjoined"}' }))`)
+    assert.equal(await page.run(state), 'ended')
+    assert.equal(await page.run(cameraOn), false)
+    assert.equal(await page.run(`document.getElementById('join').hidden`), false, 'and the letters can be typed again')
+  })
 })

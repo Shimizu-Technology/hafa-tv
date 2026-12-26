@@ -18,6 +18,8 @@ const HELLO_MS = 1_000
 const FLASH_MS = 450
 const WALK_MS = 60_000
 const HERE_MS = 3_000
+const AWAY_SAY_MS = 2_000 // Without the TV for so long, and the page says so.
+const AWAY_STOP_MS = 10_000 // And for so long, and the camera stops.
 const ANIMALS = ['Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 'Penguin', 'Panda', 'Giraffe', 'Tiger', 'Whale']
 const BONES = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]]
 
@@ -37,6 +39,21 @@ let stream = null
 let retry = null
 let over = '' // Why this phone has no seat any more.
 let wasPlaying = false
+let heardAt = clock() // The last time the TV's server surely had this page.
+let awaySince = null // Since when it hasn't, or null.
+
+const hasTv = at => { heardAt = Math.max(heardAt, at); awaySince = null }
+const isAway = ms => camera?.what === 'play' && awaySince !== null && clock() - awaySince >= ms
+
+// A dropped line says so itself. Wi-Fi that just goes quiet doesn't, and then this is how the page notices.
+async function sayHere() {
+  const at = clock()
+  const mine = connection
+  const { ok } = await post('/api/here', { connection })
+  if (connection !== mine) return // Another one has taken its place.
+  if (ok) hasTv(at)
+  else if (at >= heardAt) awaySince ??= heardAt
+}
 
 async function post(path, body, { timeoutMs = 5_000, ...more } = {}) {
   try {
@@ -72,6 +89,7 @@ function take(next) {
     stream?.close()
     stream = null
     connection = null
+    if (camera?.what === 'play') finish('This phone has no place in the game any more, so the camera stopped.')
     return showStart()
   }
   over = ''
@@ -92,7 +110,8 @@ function listen() {
   const on = (type, run) => mine.addEventListener(type, ev => { if (stream === mine) run(ev) })
   on('connection', ev => {
     connection = JSON.parse(ev.data).connection
-    void post('/api/here', { connection })
+    hasTv(clock())
+    void sayHere()
   })
   on('state', ev => take(JSON.parse(ev.data)))
   on('replaced', () => lost('Playing in another tab. Reload this page to play here.'))
@@ -101,6 +120,7 @@ function listen() {
     mine.close()
     stream = null
     connection = null
+    awaySince ??= clock()
     retry = setTimeout(async () => {
       const { data } = await post('/api/session', {})
       if (data && (data.open === false || !data.you)) take(data)
@@ -108,7 +128,11 @@ function listen() {
     }, 1_000)
   }
 }
-setInterval(() => { if (connection && !document.hidden) void post('/api/here', { connection }) }, HERE_MS)
+setInterval(() => { if (connection && !document.hidden) void sayHere() }, HERE_MS)
+setInterval(() => {
+  if (isAway(AWAY_STOP_MS)) finish('The TV couldn’t be reached for 10 seconds, so the camera stopped.', { again: true })
+  else if (isAway(AWAY_SAY_MS)) showLive()
+}, 250)
 
 const thumb = createThumb({
   now: clock,
@@ -186,6 +210,7 @@ $('go').addEventListener('click', () => {
 // --- The camera. All that belongs to it is in `camera`, and goes with it ---
 
 let camera = null
+let last = null // What it was opened for.
 let best = null // Which of the two was faster here, while this page is open.
 
 async function open(what) {
@@ -195,6 +220,10 @@ async function open(what) {
     what, facing, media: null, worker: null, busy: false, next: null, step: 'load', clock: 'camera',
     sign: createSign(), jumps: createJumps(), numbers: createNumbers(clock()), goodSince: null, flashUntil: 0, began: null, tries: null,
   }
+  last = what
+  forgetNumbers()
+  $('stopped').hidden = true
+  if (awaySince !== null) awaySince = clock() // Its own 10 seconds.
   only('live')
   showLive()
   try {
@@ -385,9 +414,15 @@ function stop() {
   return mine
 }
 
-function finish(why) {
+// With `again`, it stopped by itself and somebody may want it back: a big button for that.
+function finish(why, { again = false } = {}) {
   const mine = stop()
   if (!mine) return
+  if (again) {
+    $('stopped').hidden = false
+    $('stopped-why').textContent = why
+    why = ''
+  }
   if (!best || !mine.settings) { // It never got as far as counting.
     only('start')
     return note(why)
@@ -444,7 +479,12 @@ function showLive(now = clock()) {
     }
   }
   if (flash) { text = 'Jump!'; good = true }
-  $('live').className = flash ? 'is-good is-jump' : good ? 'is-good' : ''
+  if (isAway(AWAY_SAY_MS)) {
+    text = 'No TV'
+    good = false
+    hint = `Can’t reach the TV. The camera stops in ${Math.max(0, Math.ceil((awaySince + AWAY_STOP_MS - now) / 1000))} s.`
+  }
+  $('live').className = flash && good ? 'is-good is-jump' : good ? 'is-good' : ''
   if ($('sign').textContent !== text) $('sign').textContent = text
   $('sign').className = text.length > 9 ? 'is-long' : ''
   $('hint').textContent = hint
@@ -492,7 +532,17 @@ $('how').addEventListener('submit', ev => {
   if (!camera) void open(ev.submitter?.value ?? 'jumps')
 })
 $('stop').addEventListener('click', () => finish('You pressed Stop.'))
-$('again').addEventListener('click', () => { forgetNumbers(); only('start'); note('') })
+$('again').addEventListener('click', () => {
+  $('stopped').hidden = true
+  forgetNumbers()
+  only('start')
+  note('')
+})
+$('restart').addEventListener('click', () => {
+  if (camera) return
+  if (last !== 'play' || view?.you) return void open(last)
+  $('again').click()
+})
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) finish('The page was hidden, so the camera stopped.')
   else if (view?.you && !stream) listen()
@@ -500,6 +550,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => { // The browser may keep the page and show it again.
   stop()
   forgetNumbers()
+  $('stopped').hidden = true
   best = null
   only('start')
 })
