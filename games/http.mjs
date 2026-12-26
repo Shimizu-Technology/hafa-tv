@@ -416,7 +416,7 @@ export function createGuestHandler({
       if (asset) {
         if (req.method !== 'GET') throw new HttpError(405, 'method-denied')
         checkNoBody(req)
-        res.writeHead(200, { 'Content-Type': asset.type, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}) })
+        res.writeHead(200, { 'Content-Type': asset.type, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}), ...asset.headers })
         res.end(asset.bytes)
         return { isStream: false }
       }

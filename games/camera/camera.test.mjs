@@ -1,0 +1,278 @@
+// The page's numbers, what the server answers, and the whole page in Chrome with Chrome's own pretend camera. The body
+// model isn't in Git, so a stand-in takes its place: it sees a made-up person who jumps every two seconds.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadContent } from '../content.mjs'
+import { GAME_SECURITY_HEADERS, loadGuestAssets } from '../http.mjs'
+import { HOST, call, startTvServer, until } from '../live/tv-server.mjs'
+import { MODULES_DIR, loadModules } from '../modules.mjs'
+import { configFromEnv } from '../server.mjs'
+import { openBrowser } from '../test-browser.mjs'
+import { MODEL_FILES, loadCameraAssets } from './assets.mjs'
+import { createNumbers, rowsOf, textOf } from './numbers.mjs'
+
+test('the numbers of a round, and the same as text', () => {
+  const numbers = createNumbers(1_000)
+  // Two whole minutes, 30 pictures a second and then 20.
+  for (let i = 0; i < 1_800; i++) numbers.look({ at: 1_000 + i * 1_000 / 30, model: 20 })
+  for (let i = 0; i < 1_200; i++) numbers.look({ at: 61_000 + i * 50, model: 30 })
+  for (const [sent, answer, ok] of [[40, 5, true], [50, 7, true], [90, 20, false]]) {
+    const jump = { takenAt: 5_000, foundAt: 5_030, sentAt: null }
+    const n = numbers.jump(jump)
+    jump.sentAt = 5_000 + sent
+    numbers.answered(n, answer, ok)
+  }
+  numbers.end(121_000)
+  numbers.end(999_000)
+  const summary = numbers.summary(500_000)
+  assert.equal(summary.ran, 120_000)
+  assert.deepEqual([summary.jumps, summary.sent, summary.taken], [3, 3, 2])
+  const rows = Object.fromEntries(rowsOf(summary, {
+    what: 'Reef Run', speeds: { CPU: { half: 20.4, bodies: true }, GPU: { error: 'too slow' } }, used: 'CPU', sends: true, clock: 'camera', camera: 'front',
+  }))
+  assert.equal(rows['Pictures a second'], '25.0')
+  assert.equal(rows['Model, half within'], '20 ms')
+  assert.equal(rows['Model, 95% within'], '30 ms')
+  assert.equal(rows['Processor'], '20 ms')
+  assert.match(rows['Graphics chip'], /didn't work: too slow/)
+  assert.equal(rows['Picture to press sent, half within'], '50 ms')
+  assert.equal(rows['Picture to press sent, 95% within'], '90 ms')
+  assert.equal(rows['Press to answer, half within'], '7 ms')
+  assert.equal(rows['Presses the game took'], '2 of 3')
+  assert.equal(rows['Ran for'], '2 min 0 s')
+  assert.equal(rows['Slower with time?'], 'Minute 1: 30.0 pictures a second, 20 ms. Minute 2: 20.0, 30 ms')
+  assert.match(textOf(Object.entries(rows)), /^Hafa TV camera test\nWhat: Reef Run\n/)
+})
+
+test('a round with nothing in it has rows too, and none of them is a made-up number', () => {
+  const rows = rowsOf(createNumbers(0).summary(100), {
+    what: 'Jump 20 times', speeds: { CPU: { half: 9, bodies: false }, GPU: { half: 8, bodies: false } }, used: 'GPU', sends: false, clock: 'page', camera: 'back',
+  })
+  assert.equal(Object.fromEntries(rows)['Model, half within'], 'no number')
+  assert.doesNotMatch(textOf(rows), /NaN|undefined|null|Infinity/)
+})
+
+// The model's four files, with this instead of what's in them.
+const STAND_IN = `
+const G = 9.81, SPEED = 2, AIR = 2 * SPEED / G
+function high(ms) { // How far up the body is, in metres: a dip, a push, 0.2 m of flight, every two seconds.
+  const t = ms / 1000 % 2
+  if (t < 0.2) return -0.15 * Math.sin(Math.PI / 2 * t / 0.2)
+  if (t < 0.35) return -0.15 + 0.15 * ((t - 0.2) / 0.15) ** 2
+  const s = t - 0.35
+  return s < AIR ? SPEED * s - G * s * s / 2 : 0
+}
+export class PoseLandmarker {
+  static async createFromOptions(files, { baseOptions }) {
+    if (baseOptions.delegate === 'GPU') throw new Error('no chip here')
+    return new PoseLandmarker()
+  }
+  close() {}
+  detectForVideo(picture, at, done) {
+    const up = high(at)
+    const feet = Math.max(0, up)
+    const put = (x, metres) => ({ x, y: 0.9 - metres * 0.4, visibility: 0.98 })
+    const body = Array.from({ length: 33 }, () => put(0.5, 1.6 + up))
+    body[11] = put(0.55, 1.4 + up); body[12] = put(0.45, 1.4 + up)
+    body[23] = put(0.53, 0.9 + up); body[24] = put(0.47, 0.9 + up)
+    body[25] = put(0.53, 0.5 + up); body[26] = put(0.47, 0.5 + up)
+    for (const n of [27, 29, 31]) body[n] = put(0.53, 0.08 + feet)
+    for (const n of [28, 30, 32]) body[n] = put(0.47, 0.08 + feet)
+    done({ landmarks: [body] })
+  }
+}`
+
+function standIn(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'hafa-camera-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sums = new Map()
+  for (const name of MODEL_FILES.keys()) {
+    const text = name === 'vision_bundle.mjs' ? STAND_IN : name.endsWith('.js') ? 'export default () => {}' : 'made up'
+    writeFileSync(join(dir, name), text)
+    sums.set(name, createHash('sha256').update(text).digest('hex'))
+  }
+  return { dir, sums }
+}
+
+const PAGES = ['/camera', '/camera/page.js', '/camera/page.css', '/camera/worker.js', '/camera/jump.mjs', '/camera/signs.mjs', '/camera/numbers.mjs']
+const get = (server, path, method = 'GET') => call(server.games.origin, path, { method })
+
+test('off, and with files that are wrong, every address of it answers like any unknown one', async t => {
+  assert.equal(configFromEnv({}).cameraDir, undefined)
+  assert.equal(configFromEnv({ HAFA_GAMES_CAMERA: '/somewhere' }).cameraDir, '/somewhere')
+  const { dir } = standIn(t) // Good names, and not the bytes in model.sha256.
+  const empty = join(dir, 'empty')
+  mkdirSync(empty)
+  for (const [cameraDir, says] of [[undefined, []], [dir, ['gamesCameraFilesWrong']], [empty, ['gamesCameraFilesWrong']], ['games/camera/files', ['gamesCameraFilesWrong']]]) {
+    const reports = []
+    const server = await startTvServer({ config: { cameraDir }, report: event => reports.push(event) })
+    try {
+      assert.deepEqual(reports.filter(event => /camera/i.test(event)), says)
+      const plain = ({ status, headers: { date, ...headers }, bytes }) => ({ status, headers, text: String(bytes) })
+      const unknown = plain(await get(server, '/nothing-here'))
+      assert.equal(unknown.status, 404)
+      for (const path of [...PAGES, ...[...MODEL_FILES.keys()].map(name => `/camera/model/${name}`)]) {
+        assert.deepEqual(plain(await get(server, path)), unknown, path)
+      }
+      assert.equal((await get(server, '/')).status, 200, 'and the games go on')
+    } finally { await server.close() }
+  }
+})
+
+// The real server with the camera page on, and the stand-in for the model.
+async function serverWithCamera(t) {
+  const { dir, sums } = standIn(t)
+  const { modules } = await loadModules([MODULES_DIR])
+  const guestAssets = loadGuestAssets({ publicDir: fileURLToPath(new URL('../public', import.meta.url)), art: loadContent().art, modules })
+  for (const [route, asset] of loadCameraAssets(dir, sums)) guestAssets.set(route, asset)
+  const server = await startTvServer({ moduleDirs: [MODULES_DIR], options: { guestAssets } })
+  t.after(() => server.close())
+  return server
+}
+
+test('on: only its own files may use WebAssembly and the camera, nothing outside this server, and no menu knows it', async t => {
+  const server = await serverWithCamera(t)
+  for (const path of [...PAGES, ...[...MODEL_FILES.keys()].map(name => `/camera/model/${name}`)]) {
+    const { status, headers } = await get(server, path)
+    assert.equal(status, 200, path)
+    const rule = headers['content-security-policy']
+    assert.match(rule, /default-src 'none'; connect-src 'self';.* script-src 'self' 'wasm-unsafe-eval'; worker-src 'self';/, path)
+    assert.doesNotMatch(rule, /https?:|\*|data:|blob:|'unsafe-/, path)
+    assert.match(headers['permissions-policy'], /camera=\(self\), microphone=\(\)/, path)
+    assert.equal(headers['x-content-type-options'], 'nosniff')
+    assert.equal(headers['cache-control'], path.startsWith('/camera/model/') ? 'private, max-age=14400' : 'no-store', path)
+  }
+  for (const path of ['/', '/app.js', '/live/phone.js', '/nothing-here']) {
+    const { headers, bytes } = await get(server, path)
+    assert.equal(headers['content-security-policy'], GAME_SECURITY_HEADERS['Content-Security-Policy'], path)
+    assert.equal(headers['permissions-policy'], undefined, path)
+    assert.doesNotMatch(String(bytes), /["'`/]camera\b/, `${path} says nothing about the page`)
+  }
+  assert.equal((await get(server, '/camera', 'POST')).status, 405)
+  for (const path of ['/camera/', '/camera/model/', '/camera/measure.mjs', '/camera/model.sha256', '/camera/model/../assets.mjs']) assert.equal((await get(server, path)).status, 404, path)
+})
+
+const WATCH = `(() => {
+  window.tracks = []
+  window.askedFor = []
+  const { mediaDevices } = navigator
+  const real = mediaDevices.getUserMedia.bind(mediaDevices)
+  mediaDevices.getUserMedia = async wish => { askedFor.push(wish); const media = await real(wish); tracks.push(...media.getTracks()); return media }
+})()`
+const cameras = `tracks.map(track => track.kind + ' ' + track.readyState).join()`
+
+test('the page in Chrome: a jump is a press in Reef Run, only the press leaves, and the camera stops', { timeout: 240_000 }, async t => {
+  const server = await serverWithCamera(t)
+  const { hub, origin } = server.games
+  const browser = await openBrowser(t, { args: [
+    `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+  ] })
+  if (!browser) return t.skip('no Chrome here')
+
+  await server.sign('focus')
+  server.matched()
+  await until(() => hub.getRoom(), 'the room')
+  const { stream } = (await server.sign('pulse')).data
+  const tv = await call(server.games.screenOrigin, `/stream/${stream}`, { method: 'GET' })
+  tv.resume()
+  t.after(() => tv.destroy())
+  const beat = setInterval(() => void server.sign('pulse').catch(() => {}), 2_000)
+  t.after(() => clearInterval(beat))
+  const { code } = hub.getRoom().getState()
+
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: 'about:blank' })
+  const asked = []
+  browser.on(({ method, params }) => {
+    if (method === 'Network.requestWillBeSent') asked.push(params.request)
+    if (method === 'Network.webSocketCreated' || method === 'Network.webTransportCreated') asked.push({ url: params.url })
+  })
+  await page.send('Network.enable')
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH })
+  await page.send('Page.navigate', { url: `${origin}/camera#${code}` })
+  const click = name => page.run(`document.querySelector(${JSON.stringify(name)}).click()`)
+  const cameraOn = `!document.getElementById('on').hidden`
+  const numbers = `!document.getElementById('numbers').hidden`
+
+  await page.until(`!document.getElementById('join').hidden && document.getElementById('code').value.length === 4`, 'the letters')
+  assert.equal(await page.run(cameraOn), false)
+  await click('#join button')
+  await page.until(`document.querySelector('#animals button:not(:disabled)')`, 'the animals')
+  await page.run(`document.getElementById('name').value = 'Mo'`)
+  await click('#animals button:not(:disabled)')
+  await page.until(`!document.getElementById('play').disabled`, 'a seat')
+  assert.equal(await page.run('askedFor.length'), 0, 'the camera waits for the button')
+
+  await t.test('counting without a game sends nothing about a jump', async () => {
+    await click('button[value=jumps]')
+    await page.until(cameraOn, 'the camera')
+    assert.match(await page.run(`document.getElementById('on').innerText`), /Camera on/)
+    await page.until(`!document.getElementById('count').hidden && Number(document.getElementById('count').textContent) >= 3`, 'three jumps', 90_000)
+    assert.equal(asked.filter(({ url }) => url.endsWith('/api/input')).length, 0)
+    await click('#stop')
+    await page.until(numbers, 'the numbers')
+    assert.equal(await page.run(cameras), 'video ended')
+    assert.equal(await page.run(cameraOn), false)
+    const text = await page.run(`document.getElementById('rows').innerText`)
+    assert.match(text, /Graphics chip\s+didn't work: no chip here/)
+    assert.match(text, /Jumps counted\s+[3-9]/)
+  })
+
+  await t.test('in Reef Run the server gets one press for each jump', async () => {
+    const presses = []
+    const { input } = hub
+    hub.input = (token, connection, thumb) => {
+      const answer = input(token, connection, thumb)
+      if (thumb.button % 2 === 1 && thumb.button !== presses.at(-1)?.button) presses.push({ button: thumb.button, ok: answer.ok })
+      return answer
+    }
+    await click('#again')
+    await click('button[value=play]')
+    await page.until(`!document.getElementById('go').hidden`, 'Start', 90_000)
+    await click('#go')
+    await until(() => presses.filter(({ ok }) => ok).length >= 3, 'three presses', 90_000)
+    hub.input = input
+    // Somebody else's app comes to the front.
+    await page.run(`Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))`)
+    assert.equal(await page.run(cameras), 'video ended,video ended', 'at once')
+    assert.equal(await page.run(cameraOn), false)
+    assert.match(await page.run(`document.getElementById('why').textContent`), /hidden, so the camera stopped/)
+    assert.match(await page.run(`document.getElementById('rows').innerText`), /Presses the game took\s+[3-9]/)
+    await page.run(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))`)
+    assert.equal(await page.run('tracks.length'), 2, 'and it does not come back by itself')
+  })
+
+  await t.test('when the games are closed on the TV, the camera stops', async () => {
+    await click('#again')
+    await click('button[value=play]')
+    await page.until(`tracks.length === 3 && ${cameraOn}`, 'the camera')
+    assert.equal((await server.sign('End game')).status, 200)
+    await page.until(`!(${cameraOn})`, 'the end')
+    assert.equal(await page.run(cameras), 'video ended,video ended,video ended')
+  })
+
+  await t.test('nothing but the press left the device, and nothing is kept', async () => {
+    const away = asked.filter(({ url }) => !url.startsWith(`${origin}/`) && url !== 'about:blank')
+    assert.deepEqual(away.map(({ url }) => url), [], 'every request went to our own server')
+    const sent = asked.filter(({ method }) => method === 'POST')
+    const fields = {}
+    for (const { url, postData } of sent) for (const key of Object.keys(JSON.parse(postData))) (fields[new URL(url).pathname] ??= new Set()).add(key)
+    assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([path, keys]) => [path, [...keys].sort()]).sort()), {
+      '/api/do': ['connection', 'game', 'name', 'stage', 'type'],
+      '/api/here': ['connection'],
+      '/api/input': ['button', 'connection', 'n', 'round', 'x', 'y'],
+      '/api/join': ['avatar', 'code', 'little'],
+      '/api/room': ['code'],
+    })
+    for (const { url, postData } of sent.filter(({ url }) => url.endsWith('/api/input'))) {
+      const { x, y } = JSON.parse(postData)
+      assert.deepEqual([x, y], [null, null], 'no thumb on the stick, ever')
+    }
+    assert.deepEqual(await page.run(`Promise.all([localStorage.length, sessionStorage.length, caches.keys().then(all => all.length), indexedDB.databases().then(all => all.length), document.cookie])`), [0, 0, 0, 0, ''])
+    assert.deepEqual(await page.run('askedFor.map(({ audio }) => audio)'), [false, false, false])
+  })
+})
