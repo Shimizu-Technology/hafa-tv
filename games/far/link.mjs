@@ -10,7 +10,8 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { StartupError } from '../../lan-tls.mjs'
 import { hasNoAcl, probeSocketLive, removeOwnStaleSocket, verifyControlDirectory } from '../control-link.mjs'
-import { createEvening, createLimit } from './evening.mjs'
+import { createEvening } from './evening.mjs'
+import { createLimit } from './rules.mjs'
 
 export const FAR_SOCKET_NAME = 'far.sock'
 export const MAX_LINE_BYTES = 5 * 1024

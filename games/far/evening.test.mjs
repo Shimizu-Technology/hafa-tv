@@ -4,8 +4,9 @@ import { createGames } from '../registry.mjs'
 import { FAR_NAMES, MODULES, openHouse } from '../test-far.mjs'
 import {
   EVENING_MS, KNOCK_MS, MAX_GUESTS, MAX_BACK_AT_ONCE, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE, MAX_OUTSIDE_A_SECOND,
-  MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createEvening, createLimit,
-} from './evening.mjs'
+  MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, WAVES, WAVE_GAP_MS, WAVE_ON_TV_MS, createLimit,
+} from './rules.mjs'
+import { createEvening } from './evening.mjs'
 import { GAMES } from './list.mjs'
 import { noteFrom } from './pictures.mjs'
 

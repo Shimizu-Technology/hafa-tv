@@ -29,7 +29,7 @@ npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
 node games/try/far.mjs --game splash,fake
 ```
 
-It prints the address of the page of somebody who plays from another house, with made-up people at home and a slow line. It's a practice stand-in: everything stays on this computer, and nothing is opened. `--delay`, `--jitter` and the others are at the top of `far.mjs`.
+It prints the address of the page of somebody who plays from another house, with made-up people at home and a slow line. The messenger and the relay are the real ones, on this computer alone: nothing is opened. `--delay`, `--jitter` and the others are at the top of `far.mjs`.
 
 ## A whole evening
 

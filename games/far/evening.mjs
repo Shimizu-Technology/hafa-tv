@@ -10,8 +10,10 @@
 //   { from: KEY, m: { wave: 'heart' } }                               one of WAVES
 //   { from: KEY, line: true } or { from: KEY, line: false }           their page is there, or isn't. For a new page in the place of
 //                                                                   an old one that's still there: false, then true
+//   { link: 'https://…/#…' }                                        the address to share now, or null while the line is down
 // A line to it:
 //   { open: { ms, names } } { closed: true }                          for the program itself
+//   { newLink: true }                                                 the old address is worth nothing from now on
 //   { all: MESSAGE }                                                  for every guest who's in
 //   { to: KEY, m: MESSAGE }                                           for one of them, and nobody else
 // A MESSAGE is one of:
@@ -31,44 +33,14 @@ import { MAX_SEATS } from '../room.mjs'
 import { cleanText, validateName } from '../packs.mjs'
 import { clearFrom, drawingFrom, isShown, lineFrom, nameFor, noteFrom, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
 import { canSitDown } from './seat.mjs'
+import {
+  EVENING_MS, KEY, KNOCK_MS, MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, MAX_DRAWN_BYTES, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE,
+  MAX_OUTSIDE_A_SECOND, MAX_PLACE_LETTERS, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, MAX_SAID_BYTES, MAX_WAVES_ON_TV, WAVES, WAVE_GAP_MS,
+  WAVE_ON_TV_MS, bytes, createLimit, hasExactly, isObject, readDo, readThumb,
+} from './rules.mjs'
 
-export const EVENING_MS = 3 * 60 * 60_000
-export const MAX_GUESTS = 4
-export const MAX_KNOCKS = 3
-export const KNOCK_MS = 2 * 60_000
-export const MAX_PLACE_LETTERS = 20
-export const MAX_SAID_BYTES = 1024
-export const MAX_DRAWN_BYTES = 4 * 1024
-export const MAX_SAID_A_SECOND = 25
-export const MAX_SAID_AT_ONCE = 75 // A line that stops for a moment brings everything together. Over time it's never more.
-// From everybody together who isn't in: knocks, and whatever else. More than that isn't looked at and gets no answer.
-export const MAX_OUTSIDE_A_SECOND = 2
-export const MAX_OUTSIDE_AT_ONCE = 20
-export const MAX_BACK_A_SECOND = 0.5 // How often a guest who's in can come back. Everybody at home sees each time.
-export const MAX_BACK_AT_ONCE = 5
-export const WAVES = Object.freeze(['wave', 'heart', 'laugh', 'star'])
-export const WAVE_GAP_MS = 1_000
-export const WAVE_ON_TV_MS = 3_000
-export const MAX_WAVES_ON_TV = 3
 const LOOK_AGAIN_MS = 1_000
-
-const KEY = /^[0-9a-f]{32}$/
-
-// What a guest can say to the room, with exactly these fields. The room looks at what's in them.
-export const SAYS = Object.freeze({
-  'set-name': ['name'],
-  answer: ['stage', 'choice'],
-  'draw-batch': ['stage', 'seq', 'ops'],
-  'draw-clear': ['stage'],
-  act: ['stage', 'action', 'fields'],
-  leave: [],
-})
-
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
-const hasExactly = (value, names) =>
-  isObject(value) && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name))
-const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8')
+const LINK = /^https?:\/\/[a-z0-9.:-]{1,200}\/#[0-9a-f]{32}$/
 
 function isZone(value) {
   if (typeof value !== 'string' || !/^[A-Za-z][\w+/-]{0,63}$/.test(value)) return false
@@ -89,37 +61,6 @@ function readKnock(said) {
   return { name, place, zone: said.zone, avatar: said.avatar }
 }
 
-function readThumb(said) {
-  if (!hasExactly(said, ['round', 'n', 'x', 'y', 'button'])) return null
-  const { round, n, x, y, button } = said
-  const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
-  return thumb && isWhole(round, 1, Infinity) && isWhole(n, 1, Infinity) && isWhole(button, 0, Infinity) ? { round, n, x, y, button } : null
-}
-
-function readDo(said) {
-  if (!isObject(said) || typeof said.type !== 'string' || !Object.hasOwn(SAYS, said.type)) return null
-  if (!hasExactly(said, ['n', 'type', ...SAYS[said.type]]) || !isWhole(said.n, 0, Infinity)) return null
-  const { n, ...command } = said
-  return { n, command }
-}
-
-// So many at once, and so many a second over time. A clock that goes back gives nothing and takes nothing.
-export function createLimit(atOnce, aSecond, now) {
-  let used = 0
-  let at = now()
-  return {
-    // Is there room for one more? Then it's counted.
-    take() {
-      const time = now()
-      used = Math.max(0, used - Math.max(0, time - at) * aSecond / 1_000)
-      at = time
-      if (used + 1 > atOnce) return false
-      used += 1
-      return true
-    },
-  }
-}
-
 // Without the times that only run down.
 const signature = view => JSON.stringify(view, (name, value) => (name === 'timeLeftMs' || name === 'drawTimeLeftMs' ? undefined : value))
 
@@ -133,6 +74,7 @@ export function createEvening({
   let phase = 'closed' // 'waiting' until a game with family photos is over, 'open', or 'broken' until it's cleaned up
   let endsAt = null
   let names = false
+  let link = null // Where a guest knocks, for the owner to share.
   let nextGuest = 1
   let timer = null
   let lastScreen = null
@@ -357,6 +299,11 @@ export function createEvening({
 
   // One line from the program at the socket. False when it isn't one at all.
   function receive(line) {
+    if (hasExactly(line, ['link'])) {
+      if (line.link !== null && !(typeof line.link === 'string' && LINK.test(line.link))) return false
+      if (phase === 'open') ({ link } = line)
+      return true
+    }
     if (!isObject(line) || typeof line.from !== 'string' || !KEY.test(line.from)) return false
     const { from: key } = line
     const isLine = hasExactly(line, ['from', 'line']) && typeof line.line === 'boolean'
@@ -440,6 +387,7 @@ export function createEvening({
     phase = 'closed'
     endsAt = null
     names = false
+    link = null
     lastScreen = null
     waves = []
     clearTimeout(timer)
@@ -472,6 +420,15 @@ export function createEvening({
       showOut(guest, { why: 'removed' })
       hub.dispatch({ type: 'operator-remove', targetPlayerId: playerId })
     } else showOut(guest, { forGood: true, why: 'removed' })
+    if (guest.isIn) newLink() // They know the old one.
+    return OK
+  }
+
+  // Whoever is in stays in. Everybody else needs the new one.
+  function newLink() {
+    if (phase !== 'open') return no('not-now')
+    link = null
+    say({ newLink: true })
     return OK
   }
 
@@ -489,6 +446,7 @@ export function createEvening({
       phase,
       msLeft: endsAt === null ? null : Math.max(0, endsAt - time),
       names,
+      link,
       knocks: [...guests.values()].filter(guest => !guest.isIn).map(about),
       guests: listIn().map(about),
     }
@@ -522,5 +480,5 @@ export function createEvening({
     return undefined
   }
 
-  return { open, close, letIn, remove, showNames, state, wave, receive, look }
+  return { open, close, letIn, remove, newLink, showNames, state, wave, receive, look }
 }

@@ -8,7 +8,7 @@ import { loadContent } from '../content.mjs'
 import { MODULES, PHOTOS, openHouse } from '../test-far.mjs'
 import { createGames } from '../registry.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
-import { SAYS } from './evening.mjs'
+import { SAYS } from './rules.mjs'
 import { GAMES, entryOf } from './list.mjs'
 import { FAR_COMMANDS } from './seat.mjs'
 
