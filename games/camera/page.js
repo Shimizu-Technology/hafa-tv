@@ -15,6 +15,7 @@ const TRY_ALONE_MS = 8_000 // Or this long with nobody.
 const WARM_UP = 5 // The first pictures are slow for everybody.
 const GIVE_UP_TRY_MS = 15_000 // Each, so 30 s when neither works. A graphics chip can hang. Then its worker goes, and the other one is taken.
 const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
+const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to be tried on the way.
 const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
 const HELLO_MS = 1_000
 const FLASH_MS = 450
@@ -44,17 +45,30 @@ let wasPlaying = false
 let heardAt = clock() // The last time the TV's server surely had this page.
 let awaySince = null // Since when it hasn't, or null.
 
-const hasTv = at => { heardAt = Math.max(heardAt, at); awaySince = null }
+// Only an answer to a question asked since the TV was lost brings it back. A line that opens and drops again doesn't.
+function hasTv(at) {
+  heardAt = Math.max(heardAt, at)
+  if (awaySince !== null && at >= awaySince) awaySince = null
+}
 const isAway = ms => camera?.what === 'play' && awaySince !== null && clock() - awaySince >= ms
 
 // A dropped line says so itself. Wi-Fi that just goes quiet doesn't, and then this is how the page notices.
 async function sayHere() {
   const at = clock()
   const mine = connection
-  const { ok } = await post('/api/here', { connection })
+  const { ok, status } = await post('/api/here', { connection })
   if (connection !== mine) return // Another one has taken its place.
-  if (ok) hasTv(at)
-  else if (at >= heardAt) awaySince ??= heardAt
+  if (ok) return hasTv(at)
+  if (at >= heardAt) awaySince ??= heardAt
+  if (status >= 400 && status < 500 && status !== 429) await askSeat() // The TV is there and says no.
+}
+
+// False when this phone has no seat any more. Then the camera has stopped already.
+async function askSeat() {
+  const { data } = await post('/api/session', {})
+  if (!data || (data.open !== false && data.you)) return true
+  take(data)
+  return false
 }
 
 async function post(path, body, { timeoutMs = 5_000, ...more } = {}) {
@@ -112,7 +126,6 @@ function listen() {
   const on = (type, run) => mine.addEventListener(type, ev => { if (stream === mine) run(ev) })
   on('connection', ev => {
     connection = JSON.parse(ev.data).connection
-    hasTv(clock())
     void sayHere()
   })
   on('state', ev => take(JSON.parse(ev.data)))
@@ -124,9 +137,7 @@ function listen() {
     connection = null
     awaySince ??= clock()
     retry = setTimeout(async () => {
-      const { data } = await post('/api/session', {})
-      if (data && (data.open === false || !data.you)) take(data)
-      else listen()
+      if (await askSeat()) listen()
     }, 1_000)
   }
 }
@@ -243,6 +254,7 @@ async function open(what) {
     mine.settings = media.getVideoTracks()[0].getSettings()
     $('on').hidden = false
     media.getVideoTracks()[0].addEventListener('ended', () => { if (camera === mine) finish('The camera stopped by itself.') })
+    mine.startBy = clock() + GIVE_UP_ALL_MS
     waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
     const video = $('video')
     video.srcObject = media
@@ -284,9 +296,10 @@ function waitForAnswer(mine) {
 }
 
 function startModel(mine, delegate) {
-  if (mine.tries.speeds[delegate]) waitFor(mine, GIVE_UP_START_MS, () => giveUp('The body model did not start, so the camera stopped.'))
+  const atMost = ms => Math.min(ms, Math.max(0, mine.startBy - clock()))
+  if (mine.tries.speeds[delegate]) waitFor(mine, atMost(GIVE_UP_START_MS), () => giveUp('The body model did not start, so the camera stopped.'))
   else {
-    waitFor(mine, GIVE_UP_TRY_MS, () => {
+    waitFor(mine, atMost(GIVE_UP_TRY_MS), () => {
       mine.tries.speeds[delegate] = { error: 'too slow' }
       newWorker(mine)
       nextTry(mine)

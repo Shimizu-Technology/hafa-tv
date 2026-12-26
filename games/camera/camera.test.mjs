@@ -399,8 +399,40 @@ test('without the TV: a second or two changes nothing, then the page says so, an
     await page.block([])
   })
 
-  await t.test('no seat any more: at once', async () => {
+  await t.test('a line that opens and drops again, while the TV answers nothing else', async () => {
+    await page.run(`window.quiet = null`)
     await click('#restart')
+    await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera again')
+    await page.block(['*/api/here'])
+    const since = Date.now()
+    const drops = setInterval(() => void page.run(cut).catch(() => {}), 2_500)
+    await page.until(`${state} === 'ended'`, 'the camera to stop', 30_000).finally(() => clearInterval(drops))
+    assert.ok(Date.now() - since < 20_000)
+    await page.block([])
+  })
+
+  await t.test('the TV says that the seat is gone, and the line does not: at once', async () => {
+    await click('#restart')
+    await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera again')
+    await page.run(`(() => {
+      const { fetch } = window
+      window.fetch = (path, options) => {
+        if (path === '/api/here') return Promise.resolve(new Response('{"error":"not-joined"}', { status: 409 }))
+        if (path === '/api/session') return Promise.resolve(new Response('{"status":"unjoined"}', { status: 200 }))
+        return fetch(path, options)
+      }
+      window.back = () => { window.fetch = fetch }
+    })()`)
+    const since = Date.now()
+    await page.until(`${state} === 'ended'`, 'the camera to stop', 30_000)
+    assert.ok(Date.now() - since < 8_000, 'with the next question, and not after 10 s')
+    await page.run('back()')
+    await page.run(`location.reload()`)
+    await page.until(`!document.getElementById('play').disabled`, 'the seat, which was there all the time')
+    await click('button[value=play]')
+  })
+
+  await t.test('no seat any more: at once', async () => {
     await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera again')
     await page.run(`streams.at(-1).dispatchEvent(new MessageEvent('state', { data: '{"status":"unjoined"}' }))`)
     assert.equal(await page.run(state), 'ended')
