@@ -158,7 +158,7 @@
 
   var ctx, still, view, g, stage, cover, coverKey, shoutEl, loop
   var ground, groundOf, cards, cardsKey, crab, faces, avatars, balls, pins, pinKey, made
-  var hole, clock, spins, places, effects, aces, holed, bounced, animals, digits, digitsKey, rings, ringsKey, putted
+  var hole, clock, spins, places, effects, aces, holed, bounced, animals, digits, digitsKey, rings, ringsKey
 
   function mount(to, tools) {
     ctx = tools
@@ -190,6 +190,7 @@
 
   function unmount() {
     closeCover()
+    view = null // A picture that arrives now draws nothing.
   }
 
   function load(path) {
@@ -221,7 +222,6 @@
     bounced = 0
     digitsKey = null
     ringsKey = null
-    putted = []
   }
 
   function playerOf(golfer) {
@@ -638,7 +638,7 @@
 
   function drawCards(numbers) {
     var key = [made]
-    for (var i = 0; i < view.golfers.length; i++) key.push(nameOf(view.golfers[i]), numbers[i * FIELDS + 2] === IN ? 'in' : numbers[i * FIELDS + 2] === GONE ? 'gone' : '', numbers[i * FIELDS + 3], putted[i] || 0)
+    for (var i = 0; i < view.golfers.length; i++) key.push(nameOf(view.golfers[i]), numbers[i * FIELDS + 2] === IN ? 'in' : numbers[i * FIELDS + 2] === GONE ? 'gone' : '', numbers[i * FIELDS + 3])
     key = key.join('|')
     if (key === cardsKey) return
     cardsKey = key
@@ -669,7 +669,7 @@
       c.fillStyle = state === IN ? '#ffd13b' : '#ffffff'
       c.textAlign = 'center'
       var strokes = numbers[i * FIELDS + 3]
-      var free = golfer.free > (putted[i] || 0) && strokes === 0 && state !== IN
+      var free = strokes === -1
       if (free) c.fillStyle = '#ffd13b'
       c.font = '900 ' + (free ? 17 : strokes > 9 ? 27 : 36) + FONT
       c.fillText(free ? 'FREE' : String(strokes), middle + (strokes > 9 ? 25 : 30), golfer.name ? 34 : 38)
@@ -930,7 +930,7 @@
     if (!openCover('count', view.stageNumber + people())) return
     var head = ctx.el('div', 'golf-title')
     head.appendChild(ctx.el('span', '', view.name))
-    head.appendChild(ctx.el('span', 'golf-par', view.double ? 'Double points' : 'Par ' + view.par))
+    head.appendChild(ctx.el('span', 'golf-par', view.double ? 'Double points' : 'Good players need ' + view.par))
     cover.appendChild(head)
     var list = view.golfers.slice()
     // The computers come after everybody: they have no points.
@@ -950,7 +950,7 @@
       words.appendChild(ctx.el('div', 'golf-name', nameOf(golfer)))
       var help = view.help[golfer.id]
       if (golfer.name) words.appendChild(ctx.el('div', 'golf-tag', 'Computer'))
-      else if (help) words.appendChild(ctx.el('div', 'golf-tag', 'Next: ' + (help[0] ? 'bigger hole' : '') + (help[0] && help[1] ? ', ' : '') + (help[1] ? help[1] > 1 ? '2 free putts' : 'free putt' : '')))
+      else if (help) words.appendChild(ctx.el('div', 'golf-tag', 'Next: ' + (help[0] ? 'bigger hole' : '') + (help[0] && help[1] ? ', ' : '') + (help[1] ? help[1] > 1 ? '2 more tries' : '1 more try' : '')))
       who.appendChild(words)
       row.appendChild(who)
       each(view.card[golfer.id], function (strokes, at) {
@@ -973,7 +973,8 @@
   // The holes each side has won.
   function tally() {
     var me = view.golfers.filter(function (golfer) { return !golfer.name })[0]
-    return (me && nameOf(me) || 'You') + ' ' + view.versus[0] + ' \u00b7 Computer ' + view.versus[1]
+    var name = me && nameOf(me) // Nobody's, when they have left.
+    return !name ? ' ' : name + ' ' + view.versus[0] + ' \u00b7 Computer ' + view.versus[1]
   }
 
   // The putt of the game, once more.
@@ -1058,7 +1059,6 @@
       var who = events[i + 1]
       if (kind !== 1 || (events[i + 2] > 3 && now - bounced > 120)) ctx.sound(SOUNDS[kind])
       if (kind === 1) bounced = now
-      if (kind === 0) putted[who] = (putted[who] || 0) + 1
       if (kind === 5 || kind === 6) holed[who] = { at: now, from: places[who] || hole.cup }
       if (kind === 6) {
         aces = { who: who, at: now }
@@ -1073,7 +1073,7 @@
     var before = clock
     clock = next
     if (before && before[1] === next[1] && before[2] === next[2]) return
-    if (next[1] === 0 && !before) shout(view.name, 'is-hole', view.double ? 'Double points!' : 'Par ' + view.par)
+    if (next[1] === 0 && !before) shout(view.name, 'is-hole', view.double ? 'Double points!' : 'Good players need ' + view.par)
     else if (next[1] === 1 && (!before || before[1] === 0)) {
       if (before) ctx.sound('go')
       shout('')

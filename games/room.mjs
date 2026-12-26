@@ -298,6 +298,9 @@ export function currentResultsStandings(state) {
   return computeStandings(remaining, state.hostId)
 }
 
+// Somebody played alone against the computer: one line says how it went, and no screen has points beside it.
+const againstComputer = state => (isAgainstWords(state.lastResult.moment?.text) ? { againstComputer: true } : {})
+
 // What a game still needs before it can start: { why }, with null for nothing. When there are photos
 // but too few, `short` is { more, what }: how many more, and what for in words.
 function missingFor(game, { packs, players, photos, far }) {
@@ -1318,7 +1321,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         endReason: state.lastResult.endReason,
         endMessage: state.lastResult.endMessage,
         ...(state.lastResult.choosing ? { choosing: true } : {}),
-        ...(isAgainstWords(state.lastResult.moment?.text) ? { againstComputer: true } : {}),
+        ...againstComputer(state),
         standings: currentResultsStandings(state),
         ...resultsMoment(state),
       }
@@ -1418,6 +1421,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         endMessage: state.lastResult.endMessage,
         ownPlace: ownStanding ? ownStanding.place : null,
         score: shownScore(state, player),
+        ...againstComputer(state),
         standings,
         ...resultsMoment(state),
         ...(isHost

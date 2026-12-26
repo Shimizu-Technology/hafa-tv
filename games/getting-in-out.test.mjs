@@ -164,7 +164,7 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   await table.press('Enter')
   await pause(300)
   assert.equal(table.state().settings.chosen, 'match', 'it never takes the place of what somebody chose')
-  assert.match(await table.text('.tv-action-info'), /1 more person needed. They point their camera at the code./)
+  assert.match(await table.text('.tv-action-info'), /1 more person needed. They point their camera at the TV./)
   await walkTo(table, 'sumo')
   assert.match(await table.text('.tv-action-info'), /Press OK to choose/)
   // The room says no as well, to the remote and to a phone.
@@ -458,7 +458,7 @@ test('the last one leaves in the middle of a game: the TV says so and one press 
   table.run({ type: 'leave', tokenHash: 't1' })
   await table.at('results')
   const words = await table.text('#screen-root')
-  assert.match(words, /Everybody left\s*Point your phone’s camera at the code to play again/)
+  assert.match(words, /Everybody left\s*Point your phone’s camera at the TV to play again/)
   assert.doesNotMatch(words, /Game finished/)
   assert.deepEqual([await buttons(), await table.ring()], [['Back to photos'], 'results:photos'])
 

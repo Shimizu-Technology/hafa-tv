@@ -1536,7 +1536,7 @@ export function step(w, inputs, random) {
       if (awayNow && !crab.gone) {
         crab.gone = true
         if (!crab.ghost && playing) turnIntoGhost(w, crab, i, -1)
-        else { crab.ghost = true; crab.outAt ??= w.step }
+        else if (w.ended === null) { crab.ghost = true; crab.outAt ??= w.step }
       } else if (!awayNow && crab.gone) {
         crab.gone = false
       }
@@ -1725,7 +1725,7 @@ const SURVIVED_SENTINEL = 1_000_000
 export const over = w => {
   if (w.ended === null || w.step < w.ended + END_STEPS) return null
   return {
-    order: w.crabs.map(c => (c.off ? -1 : !c.ghost && !c.gone ? SURVIVED_SENTINEL : (c.outAt ?? 0))),
+    order: w.crabs.map(c => (c.off ? -1 : !c.ghost ? SURVIVED_SENTINEL : (c.outAt ?? 0))),
     hits: w.crabs.map(c => c.hits),
     castles: w.crabs.map(c => c.castles),
     comebacks: w.crabs.map(c => c.comebacks),
