@@ -175,6 +175,15 @@ export function emptyState(name, title, text, ...actions) {
   return element
 }
 
+// The way to this phone, People and Settings, in the title row of TV and Play. A laptop has it in the bar.
+export function meButton(viewer, onTap) {
+  const me = button('', event => onTap(event.currentTarget), 'home-me')
+  me.dataset.control = 'this-phone'
+  me.setAttribute('aria-label', 'This phone' + (viewer.role === 'owner' ? ', people and settings' : ''))
+  me.append(initial(viewer.name ?? 'Me'))
+  return me
+}
+
 // Somebody's round initial. The colour comes from the name, so it stays the same everywhere.
 export function initial(name) {
   const letters = [...name.trim()]

@@ -79,7 +79,7 @@ test('a deleted photo leaves the TV, members and albums at once, and restoring p
   assert.ok(f.onTv().every(id => !gone.has(id)))
   assert.ok(f.copies().every(id => !gone.has(id)))
   assert.notDeepEqual(during.albums.map(({ name, photos }) => [name, photos]), albumsBefore)
-  assert.deepEqual(Object.keys(await f.list(f.kiko)), ['shown'])
+  assert.deepEqual(Object.keys(await f.list(f.kiko)), ['shown', 'albums'])
   for (const id of gone) {
     for (const kind of ['thumb', 'full']) {
       assert.equal((await f.ask(f.kiko, `/api/photos/${id}/${kind}`)).status, 404, 'a member never gets the file')
@@ -208,7 +208,7 @@ test('a member who may edit photos deletes and restores like an owner, but remov
   assert.equal((await f.ask(f.kiko, `/api/photos/${changed[1].id}/undelete`, { version: changed[1].version })).status, 200)
 
   await f.right(f.kiko, false)
-  assert.deepEqual(Object.keys(await f.list(f.kiko)), ['shown'])
+  assert.deepEqual(Object.keys(await f.list(f.kiko)), ['shown', 'albums'])
   assert.equal((await f.ask(f.kiko, `/api/photos/${changed[2].id}/full`)).status, 404)
   assert.equal((await f.many(f.kiko, 'undelete', changed.slice(2))).status, 403)
 })
@@ -440,7 +440,7 @@ test('a mark is only good for the person it was given to, with the rights they h
   await f.right(f.kiko, false)
   const fewer = await askList(f, f.kiko, more.headers.etag)
   assert.equal(fewer.status, 200)
-  assert.deepEqual(Object.keys(fewer.data), ['shown'])
+  assert.deepEqual(Object.keys(fewer.data), ['shown', 'albums'])
   // Another right changes nothing in the list, and still gives a new mark.
   assert.equal((await f.ask(f.ana, '/api/devices/right', { id: f.kiko.id, right: 'games', on: true })).status, 200)
   assert.equal((await askList(f, f.kiko, fewer.headers.etag)).status, 200)
@@ -534,7 +534,7 @@ test('owners see who added a photo and which came from the photo library; member
     assert.equal(seen.get(id).fromLibrary, source === 'immich' ? true : undefined)
   }
   for (const photo of (await f.list(f.kiko)).shown) {
-    assert.deepEqual(Object.keys(photo).sort(), ['added', 'id', 'inRotation', 'onTV', 'state', 'version'])
+    assert.deepEqual(Object.keys(photo).sort(), ['added', 'albums', 'id', 'inRotation', 'onTV', 'state', 'version'])
   }
 })
 

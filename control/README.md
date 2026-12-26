@@ -38,10 +38,13 @@ effect at that person's next request, and an open page follows within three seco
 | Right | Name in the code | What it allows |
 | --- | --- | --- |
 | Use the TV | `tv-remote` | The volume, on and off and the TV's other keys, open apps, back to the photos, the message, show a photo now |
-| Start games | `games` | The Games page: open games on the TV, skip turns, remove players and go back to the photos. This phone chooses in the room. Without it a member can still join a room that's open |
+| Start games | `games` | Play: open games on the TV, skip turns, remove players and go back to the photos. This phone chooses in the room. Without it a member can still join a room that's open |
 | Edit photos and albums | `photos` | Hide, bring back and delete photos, see hidden ones, approve or skip new ones (Immich included), albums, what plays |
 | Add photos without a check | `uploads` | Photos this member sends go straight to the TV |
 | Change how the TV looks | `tv` | All of Use the TV, and theme, speed, photo dates and staying in the TV's own menu |
+
+Everybody may look at the albums, as far as they see the photos: an album is there with the photos that show, and one
+whose photos are all hidden isn't there at all, for whoever can't edit photos. `/api/photos` sends no more than that.
 
 A new Family invite starts with the first two on, and so does somebody who could manage and becomes Family. Nobody else's
 rights change by themselves. Who had the whole `tv` keeps it, and it shows as a special right. Members from before there
@@ -57,7 +60,8 @@ Before you go back to a version without the switches, cancel the open invites: s
 it) or `anyone`. Page files are `public` instead. The server doesn't start if a route has neither. To add an
 address, name what it needs there and add it to the test that asks for every address as every kind of person.
 The server looks the rights up again for every request, and every answer to a signed-in device carries them in
-the `Hafa-Access` header.
+the `Hafa-Access` header. `Hafa-Page` next to it says which page the server has now, so that one from before an update can
+load itself again (`public/updates.js`).
 
 ## Startup permissions
 

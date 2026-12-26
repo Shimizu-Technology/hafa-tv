@@ -1,6 +1,6 @@
 import { askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
-import { button, icon, initial, listCard, listRow } from './parts.js'
+import { button, icon, listCard, listRow, meButton } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
@@ -19,9 +19,10 @@ const LARGE_LETTER_PX = 20 // A quarter larger than usual.
 
 // TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
 // the volume with TV off. The row with the volume never moves: it's above the tabs, and what's said comes above it.
+// On a laptop it also stands beside every other screen (`isBeside()`), without its title and the doors.
 export function tvScreen({
   main, path, viewer, node, box, api, sendOnce, awake, readDraft, saveDraft, problem, enterScreen, openModal, closeModal,
-  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, visit, news, tell
+  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, visit, news, tell, isBeside
 }) {
   const guard = createButtonGuard({ main, showWaits: true })
   const started = performance.now()
@@ -42,9 +43,8 @@ export function tvScreen({
 
   const heading = node('h1', 'Living room TV')
   const waitingCount = node('span', '', 'count')
-  const me = button('', event => openThisPhone(event.currentTarget), 'home-me')
-  me.dataset.control = 'this-phone'
-  me.append(initial(viewer.name ?? 'Me'), waitingCount)
+  const me = meButton(viewer, openThisPhone)
+  me.append(waitingCount)
   const header = node('div', '', 'heading')
   header.append(heading, me)
 
@@ -52,7 +52,7 @@ export function tvScreen({
 
   const openPhoto = node('a', '', 'live-open')
   openPhoto.setAttribute('aria-label', 'Open this photo')
-  const live = liveCard({ node, bare: true, thumb: () => viewer.place === 'away', over: [openPhoto], onShown })
+  const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto], onShown })
 
   const small = node('p', '', 'tv-now-small')
   const name = node('h2', '', 'tv-now-name')
@@ -93,6 +93,8 @@ export function tvScreen({
 
   const card = node('section', '', 'tv-now')
   card.setAttribute('aria-label', 'On the TV')
+  card.tabIndex = -1
+  const focusHome = () => (isBeside() ? card : heading).focus({ preventScroll: true }) // Beside another screen it has no title.
   card.append(live.element, other, pills)
 
   // --- The three doors ---
@@ -133,7 +135,7 @@ export function tvScreen({
   let joining = null // { timer }
   const mayAsk = () => can(viewer, earlierTv)
   const tv = tvNow({
-    path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, mayAsk,
+    path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, mayAsk, hasAddress: () => !isBeside(),
     onChange() {
       if (mayAsk()) tell({ tv: tvForPicture(tv, viewer) })
       render()
@@ -151,7 +153,7 @@ export function tvScreen({
       const hadFocus = remote.row.contains(document.activeElement)
       remote.stop()
       remote = null
-      if (hadFocus) heading.focus({ preventScroll: true })
+      if (hadFocus) focusHome()
       return
     }
     if (remote) return
@@ -335,7 +337,9 @@ export function tvScreen({
     const focused = parent.contains(document.activeElement) ? document.activeElement : null
     parent.replaceChildren(...wanted)
     parent.hidden = !wanted.length
-    if (focused) (wanted.includes(focused) ? focused : heading).focus({ preventScroll: true })
+    if (!focused) return
+    if (wanted.includes(focused)) focused.focus({ preventScroll: true })
+    else focusHome()
   }
 
   function render() {
@@ -421,7 +425,7 @@ export function tvScreen({
     const from = [...new Set(photos.map(photo => photo.addedBy).filter(Boolean))]
     const wanted = said?.text ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
       : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' }
-        : toCheck ? {
+        : isBeside() ? null : toCheck ? { // There the number on Photos is enough.
           picture: photos.length ? 'photo' : 'photos', photo: photos[0], title: toCheck === 1 ? '1 new photo to check' : toCheck.toLocaleString('en') + ' new photos to check',
           details: from.length && photos.length === toCheck ? 'From ' + (from.length > 2 ? from.length + ' people' : from.join(' and ')) : '', href: '/check'
         }
@@ -446,7 +450,7 @@ export function tvScreen({
       quiet.replaceChildren(listCard(row))
       if (hadFocus && wanted.href) return row.focus({ preventScroll: true })
     }
-    if (hadFocus) heading.focus({ preventScroll: true })
+    if (hadFocus) focusHome()
   }
 
   function renderDock(tvLive) {
@@ -504,8 +508,8 @@ export function tvScreen({
   return {
     onNews: render,
     refresh() {
-      tv.changed() // What's known has grown old meanwhile.
-      void tv.refresh('background')
+      tv.changed() // What's known has grown old meanwhile, and so has a look that's still on its way.
+      void tv.refresh('manual')
       void settings.refresh('background')
     },
     accessChanged() {
@@ -526,7 +530,7 @@ export function tvScreen({
       remote?.release()
       tv.onHide()
     },
-    fallbackFocus: () => heading,
+    fallbackFocus: () => isBeside() ? card : heading,
     stop() {
       active = false
       clearTimeout(waitTimer)
