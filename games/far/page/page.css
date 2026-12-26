@@ -704,7 +704,7 @@
 
 @media (min-width: 900px) and (min-height: 501px) {
   #far-root .splash-words,
-  #far-root .coconut-words {
+  #far-root .coconut-say {
     font-size: 22px;
   }
 }
@@ -713,7 +713,7 @@
   display: none;
   margin: 0 0 8px;
   color: var(--ink-muted);
-  font-size: 1rem;
+  font-size: min(1rem, 5vw);
   font-weight: 700;
   text-align: center;
 }
