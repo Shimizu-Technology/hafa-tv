@@ -1,0 +1,11 @@
+; A second wall around the relay, from macOS's own sandbox. The first is far-wall.rules. This one belongs to the program
+; and not to the account, and it covers what a firewall rule for an account can't, such as ping.
+(version 1)
+(allow default)
+(deny network*)
+(allow network-outbound (remote tcp "*:443"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder")) ; looking up the messenger's name
+(allow network-outbound (literal (param "SOCKET")))                 ; the game server's private socket
+(deny process-fork)
+(deny file-write*)
+(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/Library/Application Support"))

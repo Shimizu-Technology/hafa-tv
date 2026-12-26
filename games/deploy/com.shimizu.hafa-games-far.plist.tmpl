@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- install-games.sh fills in the names between at signs, and installs this only
+     with the GAMES_FAR settings. It runs while the game server's file "open" is
+     there, and at no other time. It's root's job because it puts the firewall
+     rule in. The relay itself runs as its own account. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.shimizu.hafa-games-far</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@CODE@/games/deploy/far-run.sh</string>
+    <string>evening</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HAFA_FAR_ACCOUNT</key><string>@ACCOUNT@</string>
+    <key>HAFA_FAR_UID</key><string>@ACCOUNT_UID@</string>
+    <key>HAFA_FAR_NODE</key><string>@NODE@</string>
+    <key>HAFA_FAR_SOCKETS</key><string>@SOCKETS@</string>
+    <key>HAFA_FAR_MESSENGER</key><string>@MESSENGER@</string>
+    <key>HAFA_FAR_KEY</key><string>@KEY@</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>PathState</key>
+    <dict>
+      <key>@SOCKETS@/open</key><true/>
+    </dict>
+  </dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ExitTimeOut</key><integer>20</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>@LOG@</string>
+</dict>
+</plist>
