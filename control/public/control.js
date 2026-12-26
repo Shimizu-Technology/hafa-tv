@@ -1,5 +1,6 @@
 import { screenByTap } from '/tap-guard.js'
 import { albumsScreen } from './albums.js'
+import { albumsLookScreen } from './albums-look.js'
 import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
@@ -39,7 +40,7 @@ const places = {
   '/': { make: tvScreen },
   '/photos': { make: photosScreen },
   '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
-  '/albums': { make: albumsScreen, tab: '/photos', need: 'photos', title: 'Albums', right: 'photos' },
+  '/albums': { make: options => can(viewer, 'photos') ? albumsScreen(options) : albumsLookScreen(options), tab: '/photos', by: 'photos' },
   '/games': { make: options => can(viewer, 'games') ? gamesScreen(options) : joinScreen(options), need: 'member', by: 'games' },
   '/devices': { make: peopleScreen, tab: '/', need: 'owner', quietly: true }, // These two are behind the initial.
   '/settings': { make: settingsScreen, tab: '/', need: 'tv', quietly: true }
@@ -635,8 +636,7 @@ function renderNav() {
   }
   for (const { sections } of opened.values()) {
     if (!sections) continue
-    sections.element.hidden = !editing
-    sections.update({ '/check': toCheck }, path)
+    sections.update({ '/check': editing ? toCheck : null }, path)
   }
 }
 

@@ -20,7 +20,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -3368,9 +3368,12 @@ function albumsHarness({
     recompute()
     const byState = s => currentPhotos.filter(p => p.state === s)
     if (sessionState.role !== 'owner') {
+      const shown = byState('shown').filter(p => !p.fileMissing).map(({ id, state, version, added, inRotation, onTV = false, albums = [] }) =>
+        ({ id, state, version, added, inRotation, onTV, albums }))
       return {
-        shown: byState('shown').filter(p => !p.fileMissing).map(({ id, state, version, added, inRotation, onTV = false }) =>
-          ({ id, state, version, added, inRotation, onTV }))
+        shown,
+        albums: currentAlbums.map(({ id, name, onTv }) => ({ id, name, onTv: onTv && currentChoice.mode === 'albums', photos: shown.filter(p => p.albums.includes(id)).length }))
+          .filter(album => album.photos)
       }
     }
     return {
@@ -4022,15 +4025,8 @@ test('Photos says what the TV plays, filters by album, shows a photo’s albums,
   assert.ok(screen.button('Add to album', row()))
 })
 
-test('members see no Albums tab, /albums tells them what can be turned on, and downgrade/removal clear owner controls', async () => {
+test('whoever stops or starts editing photos on /albums gets the other Albums at once, and removal clears it', async () => {
   const member = { ...tablet, state: 'active' }
-  const memberAlbums = albumsHarness({ path: '/albums', role: member })
-  await setImmediate()
-  assert.deepEqual(memberAlbums.screen.links, ['/', '/photos'])
-  assert.match(memberAlbums.screen.main.textContent, /Somebody who can manage can turn on “Edit photos and albums”/)
-  assert.deepEqual(memberAlbums.screen.calls.map(c => c.path), ['/api/session'])
-
-  // Owner downgraded to member on background poll while on /albums.
   const a1 = albumId(1)
   const downgraded = albumsHarness({
     path: '/albums',
@@ -4038,12 +4034,21 @@ test('members see no Albums tab, /albums tells them what can be turned on, and d
     photos: [albumPhoto(1, 'shown', { albums: [a1] })]
   })
   await setImmediate()
+  assert.ok(downgraded.screen.buttonByKey('album-create'))
   downgraded.setSession(member)
   downgraded.screen.setAccess('member', 'tv-apps')
   downgraded.screen.tick(3000)
   await setImmediate()
-  assert.match(downgraded.screen.main.textContent, /Somebody who can manage can turn on “Edit photos and albums”/)
+  await setImmediate()
+  assert.ok(downgraded.screen.buttonByKey('open:' + a1), 'they may still look')
+  for (const key of ['album-create', 'play-everything', 'tick:' + a1]) assert.equal(downgraded.screen.buttonByKey(key), undefined, key)
   assert.deepEqual(downgraded.screen.links, ['/', '/photos'])
+  downgraded.setSession(owner)
+  downgraded.screen.setAccess('owner')
+  downgraded.screen.tick(3000)
+  await setImmediate()
+  await setImmediate()
+  assert.ok(downgraded.screen.buttonByKey('album-create'))
 
   // Device removed mid-way during Apply -> transitions to Device removed.
   const removed = albumsHarness({
@@ -14556,7 +14561,7 @@ test('an open page follows a changed right at the next answer, says it once, and
 
 test('somebody who is removed while a page tells them to ask for more is told that instead', async () => {
   let me = { ...tablet, state: 'active', rights: [] }
-  const p = page('/albums', path => path === '/api/session' ? me : { status: 503, error: 'try-again' })
+  const p = page('/check', path => path === '/api/session' ? me : { status: 503, error: 'try-again' })
   await answered()
   assert.match(p.main.textContent, /Somebody who can manage can turn on “Edit photos and albums” for you under People/)
   me = { state: 'removed' }
@@ -17289,7 +17294,7 @@ test('in an album the button and its question go with the right to the TV, and w
   assert.equal(h.p.dialog.open, false, 'it’s about a photo nobody sees any more')
 })
 
-test('whoever may no longer open an album leaves it, with its photo, the question and the asking', async () => {
+test('whoever may no longer change albums is back at all of them, only to look, without its photo, the question and the asking', async () => {
   const f = showInAlbum(otherOnTv, { role: { id: 'kid', name: 'Kid', role: 'member', rights: ['tv', 'photos'], state: 'active' } })
   await f.open()
   await f.tap(f.button())
@@ -17298,7 +17303,8 @@ test('whoever may no longer open an album leaves it, with its photo, the questio
   await f.pass(3100)
   assert.equal(viewerOf(f.p), undefined)
   assert.equal(f.p.dialog.open, false)
-  assert.match(f.p.main.textContent, /You can’t use this yet/)
+  assert.ok(f.p.buttonByKey('open:' + albumId(1)))
+  assert.equal(f.p.buttonByKey('album-create'), undefined)
   assert.equal(f.p.location.hash, '')
   const asked = f.asked('/api/tv')
   await f.pass(9000)
@@ -21149,4 +21155,72 @@ test('what was said last is what counts, also when the other thing only comes in
   f.tv = { ...f.tv, last: { id: 'b'.repeat(32), what: 'Netflix', outcome: 'notConfirmed', age: 60_000 } }
   await f.p.pass(1500)
   assert.equal(f.said(), 'Turning the TV off…')
+})
+
+// --- Look A: Photos for the family ---
+
+// What the server sends somebody who may look at the albums and not change them.
+function lookAtAlbums({ rights = ['games', 'tv-remote'], hash = '', albums, ...extra } = {}) {
+  const [beach, garden] = [albumId(1), albumId(2)]
+  const f = showPage({
+    role: { id: 'someone', name: 'Kiko', role: 'member', rights, state: 'active' }, path: '/albums' + hash,
+    albums: albums ?? [{ id: beach, name: 'Beach days', photos: 2, onTv: false }, { id: garden, name: 'Garden', photos: 1, onTv: true }], choice: undefined,
+    photos: [1, 2, 3].map(number => ({ ...photo(number), state: 'shown', albums: number === 3 ? [garden] : [beach] })), ...extra
+  })
+  return Object.assign(f, { beach, garden, keys: () => f.p.main.querySelectorAll('button').filter(item => !item.hidden && item.dataset.control).map(item => item.dataset.control) })
+}
+
+test('the family looks at albums: what’s in them and which one plays, and nothing there changes anything', async () => {
+  const f = lookAtAlbums()
+  await settle()
+  const text = () => f.p.main.textContent
+  assert.match(text(), /Beach days2 photos/)
+  const covers = f.p.main.querySelectorAll('li')
+  assert.deepEqual(covers.map(item => item.querySelectorAll('button').length), [1, 1], 'one thing to tap on each')
+  assert.deepEqual(covers.map(item => !item.children[1].hidden), [false, true], 'Playing is on the one that plays')
+  assert.equal(f.p.buttonByKey('open:' + f.garden).getAttribute('aria-label'), 'Open Garden, 1 photo, plays on the TV')
+  const never = /album-(?:create|select|add|more|send)|tick:|play-everything/
+  assert.doesNotMatch(f.keys().join(), never)
+
+  f.p.buttonByKey('open:' + f.beach).fire('click')
+  await settle()
+  assert.equal(f.p.location.hash, '#album=' + f.beach)
+  assert.deepEqual(f.keys().filter(key => key.startsWith('open-photo:')).length, 2)
+  assert.doesNotMatch(f.keys().join(), never)
+  f.p.buttonByKey('open-photo:' + f.photos[0].id).fire('click')
+  await settle()
+  assert.equal(viewerOf(f.p).querySelector('.viewer-actions').children.map(item => item.textContent).join(), 'Show on TV,Download')
+  assert.ok(f.p.calls.every(({ data }) => data === undefined), 'nothing was changed')
+})
+
+test('sections of Photos: the family has Library and Albums, and whoever edits photos also To check', async () => {
+  for (const [rights, expected] of [[['games', 'tv-remote'], ['Library', 'Albums']], [['photos'], ['Library', 'Albums', 'To check']]]) {
+    const f = framePage('/photos', { role: { id: 'someone', name: 'Kiko', role: 'member', rights, state: 'active' } })
+    await settle()
+    const sections = f.p.main.querySelectorAll('nav').find(item => item.getAttribute('aria-label') === 'Photos')
+    assert.ok(!sections.hidden)
+    assert.deepEqual(sections.children.filter(item => !item.hidden).map(item => item.children[0].textContent), expected)
+  }
+})
+
+test('an address for choosing photos opens the album for whoever only looks, and one that’s gone says so', async () => {
+  const f = lookAtAlbums({ hash: '#album=' + albumId(1) + '&pick=1' })
+  await settle()
+  assert.equal(f.p.main.querySelectorAll('h1')[0].textContent, 'Beach days')
+  assert.doesNotMatch(f.keys().join(), /pick:|selected:/)
+  const gone = lookAtAlbums({ hash: '#album=' + albumId(9) })
+  await settle()
+  assert.equal(gone.p.location.hash, '')
+  assert.match(gone.p.document.body.textContent, /That album is no longer there/)
+  assert.equal(gone.p.main.querySelectorAll('h1')[0].textContent, 'Albums')
+})
+
+test('without albums it says who makes them, and with an older server that sends none it says that Library works', async () => {
+  const none = lookAtAlbums({ albums: [] })
+  await settle()
+  assert.match(none.p.main.textContent, /No albums yetSomebody who can edit photos/)
+  const older = framePage('/albums', { role: { id: 'someone', name: 'Kiko', role: 'member', rights: ['games', 'tv-remote'], state: 'active' }, on: address => address === '/api/photos' ? { shown: [photo(1)] } : undefined })
+  await settle()
+  assert.match(older.p.main.textContent, /Albums aren’t working right nowEvery photo is still in Library/)
+  assert.equal(older.p.calls.filter(({ path }) => path === '/api/session').length, 1, 'it doesn’t ask who this is again and again')
 })

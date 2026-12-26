@@ -191,6 +191,7 @@ export const controlRoutes = new Map(Object.entries({
   '/entry.js': readCode('entry.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
   '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),

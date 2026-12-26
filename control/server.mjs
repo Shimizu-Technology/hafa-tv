@@ -454,7 +454,7 @@ export async function startControl(config, {
     }
     function listPhotos(identity) {
       const result = photos.listPhotos(identity)
-      if (!can(identity, 'photos')) return result
+      if (!can(identity, 'photos')) return withAlbumsToSee(result)
       const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
       const { choice, albums: albumList } = albums.list(playable)
       const states = albums.photoStates(playable)
@@ -474,6 +474,19 @@ export async function startControl(config, {
         choice,
         albums: albumList,
         ...(gamePhotos.behind() && { gamesBehind: true })
+      }
+    }
+    // Whoever doesn't change photos may look at the albums, as far as they see their photos: an album is there with the
+    // photos in this list, and one without any isn't there at all. So nobody hears that something is hidden.
+    function withAlbumsToSee(result) {
+      const { choice, albums: all } = albums.list()
+      const states = albums.photoStates()
+      const shown = result.shown.map(photo => ({ ...photo, albums: states.get(photo.id)?.albums ?? [] }))
+      const count = id => shown.filter(photo => photo.albums.includes(id)).length
+      return {
+        ...result, shown,
+        albums: all.map(({ id, name, onTv }) => ({ id, name, photos: count(id), onTv: onTv && choice.mode === 'albums' }))
+          .filter(album => album.photos)
       }
     }
     // What's on the TV now, what plays and how fast. Which albums play is for whoever may see the albums.
