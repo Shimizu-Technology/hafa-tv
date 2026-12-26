@@ -74,11 +74,11 @@ test('somebody comes in during the last round: whose rounds they were, and what 
     goOn()
     assert.equal(room().status, 'results', which)
     await tv.until(`document.querySelector('.results-winner-title')`, which)
-    const said = `[document.querySelector('.results-winner-title').textContent, document.querySelector('.results-winner-reason').textContent]`
-    assert.deepEqual(await tv.run(said), outcome === won ? ['Lion won!', 'Beat the computer 1 to 0.'] : ['The computer won!', '1 to 0.'], which)
-    const callout = outcome === won ? 'Lion won: Beat the computer 1 to 0.' : 'The computer won! 1 to 0.'
-    await phone.until(`document.querySelector('.results-winner-callout-text')?.textContent === '${callout}'`, which)
-    assert.doesNotMatch(await phone.run(text), /You beat|You won/, which)
+    const said = outcome === won ? 'Lion beat the computer 1 to 0.' : 'The computer won 1 to 0.'
+    await tv.until(`document.querySelector('.results-winner-title')?.textContent === '${said}'`, which)
+    await phone.until(`${text}.includes('${said}')`, which)
+    await phone.until(`document.body.innerText.includes('You’re in for the next game.')`, which)
+    assert.doesNotMatch(await phone.run(text), /You beat|You won|You:|\d pts/, which)
   }
   assert.ok(bear)
 })
@@ -118,5 +118,23 @@ test('alone against the computer: one line on the TV and on the phone, without p
   // Whoever comes in now didn't play it.
   const late = await join()
   await late.until(`document.body.innerText.includes('The computer won 1 to 0.')`)
+  await late.until(`document.body.innerText.includes('You’re in for the next game.')`)
   assert.doesNotMatch(await late.run('document.body.innerText'), /\d pts|You:|You won/)
+
+  // Won, and somebody comes in while the last round is being counted.
+  for (const { tokenHash } of room().players.slice(1)) server.hub.dispatch({ type: 'leave', tokenHash })
+  await late.send('Page.navigate', { url: 'about:blank' })
+  start('splash')
+  assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: GAMES.splash.won }).ok)
+  while (room().game?.state?.step === 'play') goOn()
+  assert.equal(room().status, 'playing')
+  const bear = server.addBotPlayer({ name: 'Bear' })
+  while (room().status !== 'results') goOn()
+  await phone.until(`document.body.innerText.includes('You beat the computer 1 to 0.')`)
+  await tv.until(`/^(?!You).+ beat the computer 1 to 0\\.$/.test(${title})`)
+  assert.equal(await phone.run(list), 0)
+  assert.doesNotMatch(await phone.run('document.body.innerText'), /You won/, 'one line, not two')
+  for (const page of [phone, tv]) assert.doesNotMatch(await page.run('document.body.innerText'), /\d pts|You:|You won/)
+  server.hub.dispatch({ type: 'leave', tokenHash: bear.tokenHash })
+  await tv.until(`${title} === 'You beat the computer 1 to 0.'`)
 })

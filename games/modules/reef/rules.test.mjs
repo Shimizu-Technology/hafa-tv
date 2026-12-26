@@ -785,7 +785,7 @@ test('a friend joining at the very end does not turn a 0-5 solo loss into "Faste
   }
   assert.equal(t.view().stage, 'results')
   // The words fit both of them: the friend never lost to anybody.
-  assert.deepEqual([t.view().moment?.title, t.view().moment?.text], ['The computer won!', '5 to 0.'])
+  assert.deepEqual([t.view().moment?.title, t.view().moment?.text], [undefined, 'The computer won 5 to 0.'])
 })
 
 test('a runner who locks or leaves mid-jump falls cleanly to the ground instead of hanging in the air', () => {
