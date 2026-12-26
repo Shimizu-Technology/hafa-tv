@@ -251,7 +251,7 @@ test('drawing batcher handles real server {error,...} refusals, resends same bat
 // 2. Reconnect timing, refusal classification (not-connected vs replaced),
 //    hashchange restart rules, and party invite copy
 // ---------------------------------------------------------------------------
-test('reconnect timing, not-connected vs replaced classification, hashchange rules, and party copy', () => {
+test('reconnect timing, not-connected vs replaced classification, and hashchange rules', () => {
   const App = loadAppExports()
   const Screen = loadScreenExports()
 
@@ -286,13 +286,7 @@ test('reconnect timing, not-connected vs replaced classification, hashchange rul
   assert.equal(App.shouldRestartOnHashChange({ terminal: null, view: { status: 'playing' } }, 'BCDF'), false)
   assert.equal(App.shouldRestartOnHashChange({ terminal: 'closed', view: null }, 'AB'), false)
 
-  // Item 6 & 13: party feel copy ("Scan to play" on lobby, "Scan to join the next round" after) and results newcomers
-  assert.equal(Screen.partyInviteCopy({ status: 'lobby', seatsMax: 8, players: [{ id: 'p1' }] }), 'Scan to play')
-  assert.equal(Screen.partyInviteCopy({ status: 'results', seatsMax: 8, players: [{ id: 'p1' }, { id: 'p2' }] }), 'Scan to join the next round')
-  assert.equal(
-    Screen.partyInviteCopy({ status: 'lobby', seatsMax: 8, players: Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}` })) }),
-    '8 of 8 playing. Take turns!',
-  )
+  // Results newcomers
 
   // Item 10 & 11: rate limit copy and strict parseConnectionEvent format
   assert.equal(App.MESSAGES.rateLimited, 'Wait a moment, then try again.')
@@ -464,7 +458,7 @@ test('no HTML from names, every art key exists, VoiceOver/a11y/reduced motion/TV
   assert.doesNotMatch(appHtmlSource, /maximum-scale|user-scalable\s*=\s*no/i)
   assert.match(appHtmlSource, /viewport-fit=cover/)
   assert.match(appJsSource, /Type the four letters/)
-  assert.match(screenHtmlSource, /Scan to join the next round/)
+  assert.match(screenHtmlSource, /Join with these letters/)
   assert.match(screenJsSource, /This game is open in another window\./)
 
   // Item 9: every dvh/svh/lvh declaration in app.css must have a vh fallback immediately before it
@@ -810,10 +804,9 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await tv.goto(`${games.partyOrigin}/`)
   await tv.waitScreen('lobby')
   const code1 = games.hub.getRoom().getState().code
-  // Item 13: TV lobby says "Scan to play" once (not in both places, not "Scan to join the next round")
   const lobbyText = await tv.evalJs(`document.getElementById('screen-root').textContent`)
-  assert.equal((lobbyText.match(/Scan to play/g) || []).length, 1, 'Scan to play appears exactly once on TV lobby')
-  assert.doesNotMatch(lobbyText, /Scan to join the next round/)
+  assert.equal((lobbyText.match(/Point your phone’s camera here to play/g) || []).length, 1)
+  assert.equal(await tv.evalJs(`document.querySelectorAll('.tv-photos-btn:not([hidden])').length`), 0, 'only a TV goes back to photos')
 
   await p1.goto(`${games.origin}/#${code1}`)
   await p1.waitScreen('avatar-pick')
@@ -961,7 +954,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play again/)
 
   // Item 3 + Item 6: a guest whose first /api/session failed still gets a cookie on code submit,
-  // and joining during results lists them under standings as "Joined for the next round".
+  // and joining during results lists them under standings as "In for the next game".
   const p3 = await openPage({ width: 390, height: 844, mobile: true })
   await send('Network.setBlockedURLs', { urls: ['*/api/session'] }, p3.sessionId)
   await p3.goto(`${games.origin}/`)
@@ -982,7 +975,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await waitFor(() => p3.evalJs(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`), 'the lobby')
   await p3.waitScreen('results')
   await waitFor(
-    async () => /Joined for the next round/.test(await tv.evalJs(`document.body.textContent`)),
+    async () => /In for the next game/.test(await tv.evalJs(`document.body.textContent`)),
     'TV results lists newcomer under standings',
   )
   assert.ok((await tv.evalJs(`document.querySelectorAll('.newcomer-chip').length`)) === 1, 'one newcomer chip shown')
@@ -1009,9 +1002,9 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await tv.waitScreen('draw-watch')
   await p1.waitScreen('draw-drawer-canvas')
 
-  // Item 10: corner QR (including caption) must never overlap any player row on Draw screen at 1280x720
+  // Item 10: the line with the letters must never overlap any player row on Draw screen at 1280x720
   const drawQrOverlap = await tv.evalJs(`(() => {
-    const qr = document.getElementById('corner-qr').getBoundingClientRect()
+    const qr = document.getElementById('join-line').getBoundingClientRect()
     const rows = Array.from(document.querySelectorAll('.draw-players-grid, .draw-player-row, .draw-sidebar-top'))
     for (const el of rows) {
       const r = el.getBoundingClientRect()

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HOW_TO_MS } from './how-to.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
-import { createRoom } from './room.mjs'
+import { LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
 import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
 // The smallest new game: it lasts until someone taps.
@@ -78,7 +78,7 @@ test('the crown phone chooses a game and its settings, by the same rules as ever
 
 test('every phone knows the chosen game, whether it can start, and who has the crown', () => {
   const t = table()
-  t.run({ type: 'choose', game: 'trio' })
+  t.run({ type: 'choose', game: 'trio', ahead: true })
   const setup = { game: 'trio', title: 'The trio', icon: '/games/trio/art/me.svg', ok: false, why: 'players', packKind: null, needed: 3 }
   assert.deepEqual(t.phone(2).setup, { ...setup, crown: { id: 'p1', name: null, avatar: 'avatar-01' } })
   t.run({ type: 'set-name', tokenHash: 't1', name: 'Tasi' })
@@ -230,4 +230,102 @@ test('without a time for it there is no how-to', () => {
   const t = table({ howToMs: 0 })
   t.start('tap')
   assert.equal(t.at(), 'playing')
+})
+
+test('a game that needs more people never takes the place of the chosen one, from the remote or a phone', () => {
+  const t = table({ players: 2 })
+  assert.ok(t.send(1, 'choose-game', { game: 'tap' }).ok)
+  refused(t.run({ type: 'choose', game: 'trio' }), 'needs-players')
+  refused(t.send(1, 'choose-game', { game: 'trio' }), 'needs-players')
+  assert.equal(t.tv().setup.chosen, 'tap')
+  t.join(3)
+  t.lock(3) // A phone that isn't here doesn't count.
+  refused(t.run({ type: 'choose', game: 'trio' }), 'needs-players')
+  t.unlock(3)
+  assert.ok(t.run({ type: 'choose', game: 'trio' }).ok)
+  // Somebody left: it stays chosen, choosing it again is no change, and it can't start.
+  t.leave(3)
+  assert.ok(t.run({ type: 'choose', game: 'trio' }).ok)
+  refused(t.run({ type: 'operator-start', game: 'trio', stage: t.state().stageNumber }), 'needs-players')
+})
+
+test('the remote stops the game for everybody and they choose again, without results', () => {
+  const t = table()
+  const stop = (game, stage = t.state().stageNumber) => t.run({ type: 'operator-stop', game, stage })
+  refused(stop('tap'), 'not-now') // No game is on.
+  t.start('tap')
+  refused(stop('match'), 'not-now') // Another one than on the screen.
+  const first = t.state().stageNumber
+  assert.ok(stop('tap').ok)
+  assert.deepEqual([t.at(), t.phone(2).status, t.tv().setup.chosen], ['lobby', 'lobby', 'tap'])
+  t.start('tap')
+  refused(stop('tap', first), 'stage-changed') // That one was for the game before.
+  const asked = t.state().stageNumber
+  t.send(1, 'continue')
+  const stage = t.state().stageNumber
+  assert.ok(stop('tap', asked).ok) // The question was there while the game went on.
+  assert.equal(t.at(), 'lobby')
+  refused(t.send(2, 'act', { stage, action: 'tap' }), 'stale-stage') // A tap from before.
+  assert.ok(t.start('tap').ok)
+})
+
+test('stopping a game leaves the same room behind from the TV as from the phone that chooses: everybody at 0', () => {
+  const left = by => {
+    const t = table({ modules: [tapGame('tap', 2, {
+      act: state => ({ state, points: { [state.first]: 5 } }),
+      start: ({ seats }) => ({ state: { over: false, first: seats[0].id } }),
+    })] })
+    t.start('tap')
+    t.send(1, 'continue')
+    assert.ok(t.send(1, 'act', { action: 'tap' }).ok)
+    assert.ok(t.state().players.some(({ score }) => score > 0))
+    assert.ok(by(t).ok)
+    const { status, game, lastResult, settings, hostId, players } = t.state()
+    return { status, game, lastResult, settings, hostId, scores: players.map(({ score }) => score) }
+  }
+  const fromTv = left(t => t.run({ type: 'operator-stop', game: 'tap', stage: t.state().stageNumber }))
+  assert.deepEqual(fromTv, left(t => t.run({ type: 'stop-game', tokenHash: 't1', game: 'tap' })))
+  assert.deepEqual([fromTv.status, fromTv.scores], ['lobby', [0, 0]])
+})
+
+const MINUTE = 60_000
+test('with nobody here and no game on, the TV says it goes back to the photos, and does', () => {
+  const t = table({ players: 1, nobodyMs: NOBODY_MS })
+  t.wait(NOBODY_MS)
+  assert.equal(t.tv().leaving, undefined) // A phone is here.
+  t.lock(1)
+  t.wait(NOBODY_MS - LEAVING_MS - 1)
+  assert.equal(t.tv().leaving, undefined)
+  t.wait(1)
+  assert.deepEqual([t.tv().leaving, t.tv().leavingInMs], [true, LEAVING_MS])
+  t.unlock(1) // Somebody picked their phone up.
+  assert.equal(t.tv().leaving, undefined)
+  t.lock(1)
+  t.wait(NOBODY_MS - 1_000)
+  assert.equal(t.tv().leavingInMs, 1_000)
+  t.run({ type: 'remote-key', key: 'move' }) // Or pressed something on the remote.
+  assert.equal(t.tv().leaving, undefined)
+  t.wait(NOBODY_MS - LEAVING_MS)
+  t.wait(LEAVING_MS)
+  assert.deepEqual([t.at(), t.state().closeReason], ['closed', 'idle-timeout'])
+})
+
+test('a game that is on goes on, and its results stay long enough to be read', () => {
+  const t = table({ players: 1, nobodyMs: NOBODY_MS })
+  t.start('tap')
+  t.send(1, 'continue')
+  t.lock(1)
+  t.wait(MINUTE) // The game ends because nobody plays it any more.
+  assert.equal(t.at(), 'results')
+  assert.equal(t.tv().leaving, undefined)
+  t.wait(NOBODY_MS - MINUTE - 1_000)
+  assert.equal(t.tv().leaving, true)
+  t.wait(LEAVING_MS)
+  assert.equal(t.at(), 'closed')
+})
+
+test('without `nobodyMs` only the 15 minutes count', () => {
+  const t = table({ players: 0 })
+  t.wait(10 * MINUTE)
+  assert.deepEqual([t.at(), t.tv().leaving], ['lobby', undefined])
 })

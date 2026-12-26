@@ -235,7 +235,7 @@ test('without a panel the list is emptied and nobody asks for a fresh start, unt
 
 test('the label beside the round is right after any key wakes the sound', async () => {
   const listeners = {}
-  const node = () => ({ style: {}, appendChild() {}, setAttribute(name, value) { this[name] = value }, getAttribute: () => 'tv', addEventListener() {}, blur() {} })
+  const node = () => ({ style: {}, appendChild() {}, setAttribute(name, value) { this[name] = value }, getAttribute: () => null, addEventListener() {}, blur() {} })
   const made = []
   const all = { stage: node(), 'round-pill': Object.assign(node(), { parentNode: { insertBefore: el => made.push(el) } }) }
   globalThis.document = {
@@ -370,7 +370,7 @@ test('the real TV page of a party that nobody looks at lets go of a live round, 
   const view = JSON.stringify(server.getRoom().view({ role: 'tv' }, 0))
   await tv.run(`(() => {
     const node = () => document.createElement('div')
-    window.other = HafaGameScreen.createScreenRenderer({ stageEl: node(), screenRoot: node(), headerContext: node(), roundPill: node(), cornerQrEl: node(), cornerQrCanvas: document.createElement('canvas'), cornerQrCode: node() })
+    window.other = HafaGameScreen.createScreenRenderer({ stageEl: node(), screenRoot: node(), headerContext: node(), roundPill: node(), joinLine: node(), joinLetters: node() })
     other.setView(${view})
   })()`)
   await delay(500) // Its panel is loaded already, and attached a moment later.
@@ -427,19 +427,22 @@ test('the real TV page plays a live game, keeps signing while painting is slow, 
     }
   })()`)
 
-  assert.equal(await tv.run(`document.getElementById('sound-btn').hidden`), false)
   const ok = async () => {
     const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
     await tv.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
     await tv.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
   }
-  const says = words => tv.until(`document.getElementById('sound-btn').getAttribute('aria-label') === 'Turn sound ${words}'`)
-  // The page may have been allowed to play at once. Then the first press turns it off, and otherwise it wakes it.
-  const next = await tv.run(`document.getElementById('sound-btn').getAttribute('aria-label')`) === 'Turn sound off' ? 'on' : 'off'
+  const says = words => tv.until(`document.getElementById('bar-sound-btn').textContent === 'Turn sound ${words}'`)
+  // The first OK opens the bar, where the sound is marked. That key woke the sound.
   await ok()
-  await says(next)
+  await tv.until(`!document.getElementById('round-bar').hidden && document.querySelector('.round-bar .is-focused').id === 'bar-sound-btn'`)
+  await says('off')
   await ok()
-  await says(next === 'on' ? 'off' : 'on')
+  await says('on')
+  assert.equal(await tv.run(`document.getElementById('sound-btn').hidden`), false, 'the TV shows that it is off')
+  await ok()
+  await says('off')
+  assert.equal(await tv.run(`document.getElementById('sound-btn').hidden`), true)
 
   await delay(10_000) // Longer than the server waits for a TV that stops signing.
   assert.equal(screenController.getAttempt()?.matched, true)

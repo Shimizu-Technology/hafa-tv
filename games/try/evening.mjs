@@ -70,6 +70,7 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
   }
   if (server.room() === room && room.getState().status === 'results' && options.another && options.by !== 'control') {
     const checks = games.at(-1).checks
+    await pause(1_600) // Right after the end the TV takes no OK.
     await party.tv.page.keyboard.press('ArrowRight')
     await pause(300)
     await party.tv.page.keyboard.press('Enter')

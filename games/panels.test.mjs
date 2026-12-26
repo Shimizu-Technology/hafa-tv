@@ -311,7 +311,7 @@ test('a game without points shows notes instead of points and places, on the pho
   for (const page of [tv, phone]) assert.doesNotMatch(await page.run('document.body.innerText'), /#\d|\bpts\b/)
 })
 
-test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {
+test('a panel that breaks says so, on the phone and on the TV, and the way out still works', { timeout: 90_000 }, async t => {
   const oops = marker => source => source.replace(marker, `${marker} if (view.step === 'vote') throw new Error('oops');`)
   const root = copySample(t, {
     'phone.js': oops('function refresh(view) {'),
@@ -331,7 +331,7 @@ test('a panel that breaks says so, on the phone and on the TV, and End game stil
   await press('Skip')
   await phone.until(says('Skip this round?'))
   await tv.run(`document.getElementById('end-game-btn').click(); document.getElementById('modal-end-btn').click()`)
-  await tv.until(says('Game over'))
+  await tv.until(says('The games are over'))
   await phone.until(says('The games are over'))
   assert.equal(server.getRoom(), null)
 })

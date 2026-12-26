@@ -164,7 +164,7 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   await until(() => room().players.length === 1, 'host joined')
 
   // Choose and start through the server so this test does not depend on shared lobby wording.
-  assert.equal(server.hub.dispatch({ type: 'choose', game: 'likely' }).ok, true)
+  assert.equal(server.hub.dispatch({ type: 'choose', game: 'likely', ahead: true }).ok, true)
 
   // With only 2 players, Who's Most Likely To is refused ("needs 3").
   const bots = [server.addBotPlayer({ name: 'GRANDMA MARY' })]

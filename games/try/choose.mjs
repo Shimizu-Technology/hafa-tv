@@ -94,6 +94,7 @@ export async function startWith({ by, again, server, room, tv, crown, gameId, ti
     const how = by === 'control' ? 'the control page' : 'the remote'
     if (!again) {
       if (by !== 'control' && await tv.showing() === 'results') {
+        await pause(1_600) // Right after the end the TV takes no OK.
         await press(tv, 'results:another')
         check('"Another game" shows the games', await works(async () => await tv.page.locator('[data-game-id]').count() > 0, 3_000, 'the games'), 'the TV shows no games')
       }

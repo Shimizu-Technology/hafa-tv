@@ -36,7 +36,7 @@ const PACKS = [makePack('pics', 'kids'), makePack('words', 'words')]
 function setUp(room, plan, now) {
   const { kind: game, pack, length, time } = plan
   const commands = [
-    { type: 'choose', game },
+    { type: 'choose', game, ahead: true }, // As it was then, also with too few people.
     ...Object.entries({ pack, length, time }).map(([key, value]) => ({ type: 'set-up', game, key, value })),
   ]
   for (const command of commands) {
@@ -94,7 +94,7 @@ export function recordGame(kind, seed) {
       next: room.nextDeadline(),
       control: controlRoom(room),
       views: {
-        tv: withoutSetup(room.view({ role: 'tv' }, now)),
+        tv: withoutSetup({ ...room.view({ role: 'tv' }, now), canSkip: undefined }), // The TV learned that later.
         ...Object.fromEntries(tokens.map(tokenHash =>
           [tokenHash, withoutSetup(room.view({ role: 'player', tokenHash }, now))])),
       },
