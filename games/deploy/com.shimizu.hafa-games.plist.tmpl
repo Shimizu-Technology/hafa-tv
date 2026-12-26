@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- install-games.sh fills in the names between at signs, and leaves out the
      control socket line when the installed server doesn't read it yet, and the
-     lines about photos also without GAMES_PHOTOS=on. HAFA_GAMES_FAR, for
+     lines about photos and the camera page also without GAMES_PHOTOS=on and
+     GAMES_CAMERA=on. HAFA_GAMES_FAR, for
      players far away, isn't here on purpose: nothing installs it yet. -->
 <plist version="1.0">
 <dict>
@@ -24,6 +25,7 @@
     <key>HAFA_GAMES_TLS_GID</key><string>@GAMES_GID@</string>
     <key>HAFA_GAMES_SOCKET</key><string>@LINK@/games.sock</string>
     <key>HAFA_GAMES_CONTROL</key><string>@CONTROL@</string>
+    <key>HAFA_GAMES_CAMERA</key><string>@CODE@/games/camera/files</string>
     <key>HAFA_GAMES_PHOTOS</key><string>@PHOTOS@</string>
     <key>HAFA_GAMES_PHOTOS_UID</key><string>@CONTROL_UID@</string>
     <key>HAFA_GAMES_PHOTOS_GID</key><string>@GAMES_CONTROL_GID@</string>

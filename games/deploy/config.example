@@ -15,3 +15,6 @@ GAMES_CONTROL_GID=000
 # Family photos in Photo Reveal and Guess the Year. Leave this out until the control page may choose them.
 # See "Family photos in the games".
 #GAMES_PHOTOS=on
+
+# The camera page, a test. Leave this out unless you're trying it. See "The camera page".
+#GAMES_CAMERA=on

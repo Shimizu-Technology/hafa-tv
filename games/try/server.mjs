@@ -100,7 +100,7 @@ async function startDaemon(dir) {
   }
 }
 
-export async function startServer({ moduleDirs, random, photosDir, nobodyMs, onChange = () => {} } = {}) {
+export async function startServer({ moduleDirs, random, photosDir, cameraDir, nobodyMs, onChange = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hafa-try-'))
   const reports = []
   let daemon = null
@@ -128,6 +128,7 @@ export async function startServer({ moduleDirs, random, photosDir, nobodyMs, onC
       socketPath: daemon.path,
       controlDir,
       ...(photosDir ? { photosDir, photosUid: process.geteuid(), photosGid: process.getegid() } : {}),
+      ...(cameraDir ? { cameraDir } : {}),
       guestPort: 0,
       screenPort: 0,
     }, {

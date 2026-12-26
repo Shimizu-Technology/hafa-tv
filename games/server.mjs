@@ -106,6 +106,7 @@ export function configFromEnv(env = process.env) {
     photosDir: env.HAFA_GAMES_PHOTOS,
     photosUid: env.HAFA_GAMES_PHOTOS_UID,
     photosGid: env.HAFA_GAMES_PHOTOS_GID,
+    cameraDir: env.HAFA_GAMES_CAMERA,
     samples: env.HAFA_GAMES_SAMPLES === '1',
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
@@ -211,6 +212,17 @@ export async function startGames(config, {
   const farLinkModule = hasFarDir ? await import('./far/link.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art, modules }))
+  // The camera page, a test: off without its folder. What's wrong with that folder never keeps the games from starting.
+  if (config.cameraDir) {
+    try {
+      const { loadCameraAssets } = await import('./camera/assets.mjs')
+      if (!isAbsolute(config.cameraDir)) throw new Error('not an absolute path')
+      for (const [route, asset] of loadCameraAssets(config.cameraDir)) resolvedGuestAssets.set(route, asset)
+      report('gamesCameraOn')
+    } catch {
+      report('gamesCameraFilesWrong')
+    }
+  }
   const resolvedPartyAssets = !isTv
     ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art, modules })))
     : null
