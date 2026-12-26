@@ -2,7 +2,8 @@
 // model isn't in Git, so a stand-in takes its place: it sees a made-up person who jumps every two seconds.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -94,7 +95,7 @@ function standIn(t) {
   for (const name of MODEL_FILES.keys()) {
     const text = name === 'vision_bundle.mjs' ? STAND_IN : name.endsWith('.js') ? 'export default () => {}' : 'made up'
     writeFileSync(join(dir, name), text)
-    sums.set(name, createHash('sha256').update(text).digest('hex'))
+    sums.set(name, { sum: createHash('sha256').update(text).digest('hex'), size: Buffer.byteLength(text) })
   }
   return { dir, sums }
 }
@@ -122,6 +123,36 @@ test('off, and with files that are wrong, every address of it answers like any u
       assert.equal((await get(server, '/')).status, 200, 'and the games go on')
     } finally { await server.close() }
   }
+})
+
+// Each in a program of its own, so that one that never comes back is a failure and not a test that hangs.
+test('the folder with the model: only the exact files, no link, no pipe, nothing extra, and nothing is waited for', t => {
+  const load = ({ dir, sums }) => {
+    const program = `const { loadCameraAssets } = await import(${JSON.stringify(new URL('./assets.mjs', import.meta.url))})
+      try { console.log(loadCameraAssets(process.argv[1], new Map(JSON.parse(process.argv[2]))).size) } catch { console.log('refused') }`
+    return execFileSync(process.execPath, ['--input-type=module', '-e', program, dir, JSON.stringify([...sums])], { encoding: 'utf8', timeout: 20_000 }).trim()
+  }
+  assert.equal(load(standIn(t)), String(PAGES.length + MODEL_FILES.size))
+  const spoil = {
+    'a link to the right file': path => { const real = join(mkdtempSync(join(tmpdir(), 'hafa-camera-')), 'real'); t.after(() => rmSync(join(real, '..'), { recursive: true })); renameSync(path, real); symlinkSync(real, path) },
+    'a pipe': path => { rmSync(path); execFileSync('mkfifo', [path]) },
+    'a file without an end': path => { rmSync(path); symlinkSync('/dev/zero', path) },
+    'far too big': path => truncateSync(path, 2 ** 40),
+    'one byte short': path => truncateSync(path, 6),
+    'other bytes of the same length': path => writeFileSync(path, 'mode up'),
+    'a folder': path => { rmSync(path); mkdirSync(path) },
+    'missing': path => rmSync(path),
+    'something extra': path => writeFileSync(`${path}.txt`, 'extra'),
+  }
+  for (const [what, change] of Object.entries(spoil)) {
+    const made = standIn(t)
+    change(join(made.dir, 'pose_landmarker_lite.task'))
+    assert.equal(load(made), 'refused', what)
+  }
+  const { dir, sums } = standIn(t)
+  symlinkSync(dir, `${dir}-link`)
+  t.after(() => rmSync(`${dir}-link`, { force: true }))
+  assert.equal(load({ dir: `${dir}-link`, sums }), 'refused', 'the folder itself is a link')
 })
 
 // The real server with the camera page on, and the stand-in for the model.

@@ -2,7 +2,7 @@
 // HAFA_GAMES_CAMERA set. README.md beside this file says what the page is.
 
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -20,10 +20,10 @@ const PAGE = Object.freeze({
   '/camera/numbers.mjs': ['text/javascript', own('numbers.mjs')],
 })
 
-// The body model isn't in Git. These are the only files of it that are ever served, with these bytes.
+// The body model isn't in Git. These are the only files of it that are ever served, with this checksum and size.
 export const MODEL_FILES = Object.freeze(new Map(own('model.sha256').toString('utf8').trim().split('\n').map(line => {
-  const [sum, name] = line.split(/\s+/)
-  return [name, sum]
+  const [sum, size, name] = line.split(/\s+/)
+  return [name, { sum, size: Number(size) }]
 })))
 
 const TYPES = { mjs: 'text/javascript; charset=utf-8', js: 'text/javascript; charset=utf-8', wasm: 'application/wasm', task: 'application/octet-stream' }
@@ -36,19 +36,44 @@ export const CAMERA_HEADERS = Object.freeze({
 })
 
 export function checkModelFile(name, bytes, sums = MODEL_FILES) {
-  const sum = createHash('sha256').update(bytes).digest('hex')
-  if (!sums.has(name) || sum !== sums.get(name)) throw new Error(`${name} is not the file it should be`)
+  const { sum, size } = sums.get(name) ?? {}
+  if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sum) throw new Error(`${name} is not the file it should be`)
   return bytes
 }
 
-// Throws when a file is missing or has other bytes. Only the tests give other `sums`: they have a stand-in for the model.
+// Looks before it opens, and opens nothing that isn't a file of the right size. So a link, a pipe or a file without an
+// end is refused and holds nothing up.
+function readModelFile(path, name, sums) {
+  const { size } = sums.get(name)
+  const isRight = info => info.isFile() && info.size === size
+  const wrong = () => new Error(`${name} is not the file it should be`)
+  if (!isRight(lstatSync(path))) throw wrong()
+  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!isRight(fstatSync(file))) throw wrong() // It may have changed since the first look.
+    const bytes = Buffer.alloc(size)
+    for (let at = 0; at < size;) {
+      const read = readSync(file, bytes, at, size - at, at)
+      if (read === 0) throw wrong()
+      at += read
+    }
+    return checkModelFile(name, bytes, sums)
+  } finally {
+    closeSync(file)
+  }
+}
+
+// Throws when a file is missing or wrong, or when there's anything else in the folder. Only the tests give other `sums`: they have a stand-in for the model.
 export function loadCameraAssets(modelDir, sums = MODEL_FILES) {
+  if (!lstatSync(modelDir).isDirectory()) throw new Error('not a folder')
+  const extra = readdirSync(modelDir).filter(name => !sums.has(name))
+  if (extra.length > 0) throw new Error('something else is in the folder')
   const assets = new Map()
   for (const [route, [type, bytes]] of Object.entries(PAGE)) {
     assets.set(route, { type: `${type}; charset=utf-8`, bytes, headers: CAMERA_HEADERS })
   }
   for (const name of MODEL_FILES.keys()) {
-    const bytes = checkModelFile(name, readFileSync(join(modelDir, name)), sums)
+    const bytes = readModelFile(join(modelDir, name), name, sums)
     // 17 MB, the same for everybody, so a phone may keep them for an evening like the drawings.
     assets.set(`/camera/model/${name}`, { type: TYPES[name.split('.').pop()], bytes, headers: CAMERA_HEADERS, cache: 'private, max-age=14400' })
   }

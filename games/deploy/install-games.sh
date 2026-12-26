@@ -422,11 +422,11 @@ left_out() { # FILE
 CAMERA_FILES=games/camera/files
 CAMERA_SUMS=games/camera/model.sha256
 camera_files() {
-  local sum name now
+  local sum size name now
   [ -n "$GAMES_CAMERA" ] || return 0
   [ -f "$RELEASE/$CAMERA_SUMS" ] || { echo "This release has no camera page, so it's left out."; return; }
   [ -d "$RELEASE/$CAMERA_FILES" ] || die "$RELEASE/$CAMERA_FILES is missing. See 'The camera page' in the runbook. Nothing was changed."
-  while read -r sum name; do
+  while read -r sum size name; do
     add FILES "$CAMERA_FILES/$name"
     now=$(shasum -a 256 < "$RELEASE/$CAMERA_FILES/$name")
     [ "${now%% *}" = "$sum" ] || die "$RELEASE/$CAMERA_FILES/$name isn't the file it should be. Nothing was changed."

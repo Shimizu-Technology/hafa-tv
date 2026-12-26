@@ -127,10 +127,10 @@ export class GamesMac extends FakeMac {
 
   // Stand-ins for the camera page's body model, which isn't in Git, and their checksums in this release.
   model() {
-    const names = readFileSync(join(this.source, 'games/camera/model.sha256'), 'utf8').trim().split('\n').map(line => line.split(/\s+/)[1])
+    const names = readFileSync(join(this.source, 'games/camera/model.sha256'), 'utf8').trim().split('\n').map(line => line.split(/\s+/)[2])
     const sums = names.map(name => {
       this.write(join(this.source, 'games/camera/files', name), `// made up ${name}`)
-      return `${createHash('sha256').update(`// made up ${name}`).digest('hex')}  ${name}\n`
+      return `${createHash('sha256').update(`// made up ${name}`).digest('hex')}  ${`// made up ${name}`.length}  ${name}\n`
     })
     chmodSync(join(this.source, 'games/camera/files'), 0o755)
     this.edit('games/camera/model.sha256', () => sums.join(''))
