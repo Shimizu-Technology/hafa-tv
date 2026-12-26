@@ -50,7 +50,7 @@ export function photosScreen({
   const key = 'photos:' + viewer.id + ':'
   const savedFilter = readDraft(key + 'filter')
   let filter = mayEdit() && Object.hasOwn(FILTERS, savedFilter ?? '') ? savedFilter : 'all'
-  let order = readDraft(key + 'order') === 'oldest' ? 'oldest' : 'newest'
+  let order = mayEdit() && readDraft(key + 'order') === 'oldest' ? 'oldest' : 'newest'
   let wasEditing = mayEdit()
   let stopped = false
   let offline = false
@@ -100,6 +100,10 @@ export function photosScreen({
     onChosen(album) {
       if (!album) showNewest()
     },
+    seeThem() {
+      if (!isShown()) visit('/photos')
+      showNewest()
+    },
     say: (text, action, tone) => say(text, { action, tone }),
     chooseAlbum(photos, opener) {
       const current = photos.map(({ id }) => list.find(id)).filter(Boolean)
@@ -123,6 +127,10 @@ export function photosScreen({
     }
   })
 
+  // The list's lines and pictures go when the sheet does: there may be hundreds.
+  const sheetClosed = () => { if (!dialog.open) uploads.close() }
+  dialog.addEventListener('close', sheetClosed)
+
   // --- The page ---
 
   const heading = node('h1', 'Photos')
@@ -139,8 +147,7 @@ export function photosScreen({
   const header = node('div', '', 'heading photo-header')
   header.append(heading, headerActions)
   const about = node('p', '', 'photo-count')
-  const empties = rowButton('empty-deleted', 'Empty', opener => many.start('remove', list.data.deleted, opener), 'danger')
-  empties.setAttribute('aria-label', 'Empty Recently deleted')
+  const empties = rowButton('empty-deleted', 'Delete all for good', opener => many.start('remove', list.data.deleted, opener), 'danger')
   const filterWords = node('span')
   const filterButton = rowButton('photo-filter', '', openFilter, 'photo-filter')
   filterButton.setAttribute('aria-haspopup', 'dialog')
@@ -241,7 +248,7 @@ export function photosScreen({
     select.classList.toggle('photo-away', grid.isChoosing())
     empties.hidden = filter !== 'deleted' || !mayRemoveForGood() || !deleted?.length
     goesSoon.hidden = filter !== 'deleted' || !photos.length
-    filterButton.hidden = !hidden && !photos.length
+    filterButton.hidden = !hidden // Without hidden photos in the list there's nothing to filter.
     filterWords.textContent = filter === 'all' ? 'Filter' : FILTERS[filter]
     filterButton.setAttribute('aria-pressed', String(filter !== 'all'))
     filterButton.setAttribute('aria-label', filter === 'all' ? 'Filter' : 'Filter: ' + FILTERS[filter])
@@ -531,6 +538,7 @@ export function photosScreen({
         if (isShown()) dropDialog()
         saveDraft(key + 'filter', null)
         filter = 'all'
+        order = 'newest'
         list.forgetPrivate()
         say('')
         settle = true
@@ -583,6 +591,14 @@ export function photosScreen({
       grid.stop()
       viewing.onHide()
       review?.onVisibilityChange()
+      if (filter === 'all') return
+      // Whoever comes back later looks for their photos, not for the hidden ones.
+      filter = 'all'
+      saveDraft(key + 'filter', null)
+      review?.setMode('hidden')
+      settle = true
+      startAt = 0
+      grid.clear()
     },
     onHashChange() {
       followGames()
@@ -614,6 +630,7 @@ export function photosScreen({
       clearInterval(poll)
       messages.stop()
       uploads.stop()
+      dialog.removeEventListener('close', sheetClosed)
       review?.stop()
       viewing.stop()
       grid.remove()

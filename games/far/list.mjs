@@ -64,7 +64,8 @@ export const PHONE_RESULTS = { ownPlace: number, score: number }
 
 // What stays at home of the views in room.mjs, on purpose.
 export const STAYS = Object.freeze([
-  'tv.viewer', 'tv.code', 'tv.setup', 'tv.packs', 'tv.packId', 'tv.canSkip', 'tv.leaving', 'tv.leavingInMs',
+  'tv.viewer', 'tv.code', 'tv.setup', 'tv.packs', 'tv.packId',
+  'tv.canSkip', 'tv.leaving', 'tv.leavingInMs', // What the remote can do, and what the TV says when nobody is here.
   'phone.viewer', 'phone.setup', 'phone.packs', 'phone.packId', 'phone.you.little', 'phone.little', 'phone.takenAvatars',
   'phone.players', 'phone.canStartMatch', 'phone.canStartDraw', 'phone.waitingForHost', 'phone.message', 'phone.canSkip',
   'phone.standings', 'phone.moment', 'phone.endReason', 'phone.endMessage', 'phone.packKind', // The TV's has them.

@@ -233,15 +233,14 @@ test('a new game nobody put on the list stays at home and waits until the guests
   const unknown = { ...known, manifest: { ...known.manifest, id: 'brandnew', title: 'Brand New' } }
   const house = await openHouse({ modules: [...MODULES, unknown] })
   const choose = () => house.hub.dispatch({ type: 'choose', game: 'brandnew' })
-  const start = () => house.hub.dispatch({ type: 'operator-start', stage: house.state().stageNumber })
+  const start = () => house.hub.dispatch({ type: 'operator-start', game: 'brandnew', stage: house.state().stageNumber })
   assert.equal(choose().code, 'needs-far')
-  const [first] = house.evening.state().guests
-  house.evening.remove(first.id)
-  // Chosen before the guest came in, it waits too.
+  house.evening.remove(house.evening.state().guests[0].id)
   assert.ok(choose().ok)
+  // It was chosen before the next guest came in.
   house.addGuest()
   assert.equal(start().code, 'needs-far')
-  house.evening.remove(house.evening.state().guests.find(({ id }) => id !== first.id).id)
+  house.evening.remove(house.evening.state().guests[0].id)
   assert.ok(start().ok)
   assert.ok(!house.lines.join().includes('Brand New'))
 })
@@ -253,7 +252,7 @@ for (const game of onlyAtHome) {
     const starts = [
       () => {
         const chosen = hub.dispatch({ type: 'choose', game: game.id })
-        return chosen.ok ? hub.dispatch({ type: 'operator-start', stage: state().stageNumber }) : chosen
+        return chosen.ok ? hub.dispatch({ type: 'operator-start', game: game.id, stage: state().stageNumber }) : chosen
       },
       () => phones[0].say({ type: 'start-game', game: game.id, stage: state().stageNumber }),
       () => phones[0].say({ type: 'start-game', game: game.id, stage: state().stageNumber, known: true }),

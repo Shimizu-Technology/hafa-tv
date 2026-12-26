@@ -5,7 +5,7 @@ import { tvPower } from './remote.js'
 import { can, earlierTv } from './rights.js'
 import { screenSettings } from './screen-settings.js'
 import { createButtonGuard } from '/tap-guard.js'
-import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, pauseSheet, pauseValue, tvForPicture, tvNow } from './tv-now.js'
+import { STAY_IN_MENU, TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, pauseSheet, pauseValue, tvForPicture, tvNow } from './tv-now.js'
 import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000 // Somebody pressing keys is on Remote, which looks more often.
@@ -57,7 +57,7 @@ export function homeScreen({
   live.element.classList.toggle('live-main', true)
   // What these two are about is the photo that's there to see. When it changed a moment ago nobody can tell which one a tap
   // was for, so it asks.
-  const photoButton = (picture, label, key, act) => guarded(roundButton(picture, { label, onTap() {} }), key, act,
+  const photoButton = (picture, label, key, act, text) => guarded(roundButton(picture, { label, text, onTap() {} }), key, act,
     () => key + ':' + live.shown().map(({ id }) => id), opener => openMore(opener, performance.now() - shownAt < JUST_CHANGED_MS ? before : []))
   let shownNow = []
   let before = []
@@ -75,8 +75,8 @@ export function homeScreen({
     const photos = live.shown()
     if (photos.length > 1) openMore(opener) // Which of the two?
     else if (photos.length) void changePhoto('hide', photos[0], opener)
-  })
-  photoButtons.append(hideButton, photoButton('more', 'More about this photo', 'live-more', opener => openMore(opener)))
+  }, 'Hide')
+  photoButtons.append(hideButton, photoButton('more', 'More about this photo', 'live-more', opener => openMore(opener), 'More'))
 
   // --- The round buttons ---
 
@@ -125,8 +125,7 @@ export function homeScreen({
   datesSwitch.element.dataset.control = 'photo-dates'
   datesSwitch.element.dataset.singleTap = ''
   const datesRow = { row: datesSwitch.element }
-  const messageRow = settingRow('message', 'Message', 'open-message-row', opener => settings.openMessage(opener))
-  const stayRow = settingRow('tv', 'Stay on other things', 'open-pause', opener => stay.open(opener, openModal))
+  const stayRow = settingRow('tv', STAY_IN_MENU, 'open-pause', opener => stay.open(opener, openModal))
 
   // --- What it knows, and does ---
 
@@ -140,7 +139,7 @@ export function homeScreen({
     },
     pollMs: isActing => isActing || dialog.open || performance.now() < quickUntil ? 1_000 : TV_LOOK_MS
   })
-  const stay = pauseSheet({ node, box, guard, tv })
+  const stay = pauseSheet({ node, box, guard, tv, closeModal, toast })
   const settings = screenSettings({
     viewer, node, box, button, api, guard, awake, readDraft, saveDraft, openModal, closeModal, dialog, notify, toast,
     untilBack, onAccessLost, onChange: render
@@ -237,8 +236,7 @@ export function homeScreen({
   } })
   const appsReason = node('p', '', 'apps-reason')
   appsReason.role = 'status'
-  const appsNote = node('p', 'Open Jellyfin with the TV remote.', 'details')
-  const appsSheet = box(sheetTitle('Apps'), appsReason, appList.element, appsNote)
+  const appsSheet = box(sheetTitle('Apps'), appsReason, appList.element)
 
   // The photo, or both when two upright ones share the TV, and what to do with it. It stays about these when the TV goes on.
   // `earlier` are the ones that were there until a moment ago.
@@ -265,14 +263,11 @@ export function homeScreen({
   function openPlays(opener) {
     const { now } = news()
     const rows = [listRow({ picture: 'album', title: 'Choose albums', href: '/albums' })]
-    if (can(viewer, 'tv')) {
-      rows.push(listRow({ picture: 'clock', title: 'New photo every', value: now ? now.seconds + ' seconds' : '', onTap: () => settings.openSpeed(opener) }))
-    }
     const count = now?.plays.count ?? 0
     const content = box(sheetTitle('What plays'),
       node('p', !now ? 'Hafa TV hasn’t said yet.' : now.plays.albums?.length ? now.plays.albums.join(', ') : whatPlays(now.plays), 'plays-now'),
       node('p', !now ? '' : !count ? 'No photos play right now. The TV shows a plain background.'
-        : (count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos') + ', a new one ' + howFast(now.seconds) + '.'),
+        : (count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos') + ' take turns.'),
       listCard(...rows))
     openModal(opener, content, focusTitle(content, 'photos'))
   }
@@ -301,14 +296,13 @@ export function homeScreen({
     renderApps(tvLive)
     renderNeeds(known, edits)
 
-    const rows = [edits && playsRow, settings.has('theme') && themeRow, settings.has('seconds') && speedRow, settings.has('dates') && datesRow, mayOpen && messageRow, whole && stayRow]
+    const rows = [edits && playsRow, settings.has('theme') && themeRow, settings.has('seconds') && speedRow, settings.has('dates') && datesRow, whole && stayRow]
     put(screen.rows, rows.filter(Boolean).map(({ row }) => row))
     playsRow.set(known.now && whatPlays(known.now.plays))
     themeRow.set(settings.theme)
     const seconds = settings.seconds ?? known.now?.seconds
     speedRow.set(seconds && seconds + ' seconds')
     datesSwitch.update(settings.dates ?? null, settings.dates === undefined ? !settings.failed : settings.datesBusy)
-    messageRow.set(settings.message === null ? 'None' : settings.message)
     stayRow.set(tvLive ? pauseValue(tvLive.pauseLeft) : tv.loaded ? '' : undefined)
     stay.render()
     strip(settings.troubleSince(known.now?.heard))
@@ -367,7 +361,6 @@ export function homeScreen({
     const said = tv.said?.text
     setTextIfChanged(appsReason, !tv.loaded || !tvLive || !tv.canAct() ? said || tv.onNow()
       : listed.length ? 'Opens on the TV, whatever is on now.' : TV_NO_ACTIONS_TEXT)
-    appsNote.hidden = Boolean(listed && !listed.length)
   }
 
   function renderNeeds({ list, toCheck = 0, joining = 0, ...known }, edits) {
@@ -381,7 +374,7 @@ export function homeScreen({
       numbersKnown = Boolean(known.failed) || performance.now() - started >= NUMBERS_WAIT_MS ||
         ((!edits || checked !== undefined) && (viewer.role !== 'owner' || joined !== undefined))
     }
-    screen.element.hidden = !numbersKnown || !(edits || mayAsk())
+    screen.element.hidden = !numbersKnown || !screen.rows.childElementCount
     people.hidden = !numbersKnown || viewer.role !== 'owner'
     const photos = edits ? (list?.waiting ?? []).slice(0, 3) : []
     const key = [numbersKnown, toCheck, waiting, ...photos.map(({ id }) => id)].join()
