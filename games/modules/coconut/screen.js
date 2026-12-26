@@ -401,6 +401,12 @@
     return view.baskets[i].id === null
   }
 
+  // The name beside the waves won, or nothing: whoever played alone against the computer can have left since.
+  function soloName() {
+    for (var n = 0; n < view.players.length; n++) if (view.players[n].id === view.solo) return ctx.name(view.players[n])
+    return ''
+  }
+
   function keyOf(i) {
     return isRival(i) ? 'rival' + view.baskets[i].slot : view.baskets[i].id
   }
@@ -1082,7 +1088,7 @@
     for (n = 0; n < here.length; n++) row.appendChild(countOf(here[n], most, grow, go))
     cover.appendChild(row)
     // Its place is kept while the coconuts are counted, so nothing moves when it comes.
-    if (view.alone) cover.appendChild(ctx.el('div', 'coconut-rounds', view.against ? nameOf(0) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1] : '\u00a0'))
+    if (view.alone) cover.appendChild(ctx.el('div', 'coconut-rounds', view.against && soloName() ? soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1] : '\u00a0'))
     if (view.step === 'count') ctx.sound(view.together && view.stars === 0 ? 'good' : 'win')
   }
 

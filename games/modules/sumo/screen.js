@@ -250,6 +250,12 @@
     return player ? ctx.name(player) : ''
   }
 
+  // The name beside the rounds won, or nothing: whoever played alone against the computer can have left since.
+  function soloName() {
+    for (var n = 0; n < view.players.length; n++) if (view.players[n].id === view.solo) return ctx.name(view.players[n])
+    return ''
+  }
+
   function keyOf(i) {
     return isRival(i) ? 'rival' + view.crabs[i].slot : view.crabs[i].id
   }
@@ -573,7 +579,7 @@
       card.appendChild(ctx.el('div', 'sumo-total', totalOf(playerOf(here[i]).score)))
     }
     cover.appendChild(row)
-    cover.appendChild(ctx.el('div', 'sumo-next', view.level ? 'Level! One extra round.' : view.against ? tally(here[0]) : ' '))
+    cover.appendChild(ctx.el('div', 'sumo-next', view.level ? 'Level! One extra round.' : view.against && soloName() ? tally() : ' '))
     ctx.sound('win')
   }
 
@@ -588,8 +594,8 @@
   }
 
   // The rounds each side has won.
-  function tally(me) {
-    return nameOf(me) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
+  function tally() {
+    return soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
   }
 
   // How to play in one moving picture: walk, press, and the other one is in the water.

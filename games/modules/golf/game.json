@@ -1,0 +1,47 @@
+{
+  "id": "golf",
+  "title": "Island Mini Golf",
+  "goal": "Pull back, let go, into the hole!",
+  "group": "everyone",
+  "order": 60,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "holes",
+      "label": "Holes",
+      "value": "five",
+      "values": [{ "value": "three", "label": "3" }, { "value": "five", "label": "5" }, { "value": "nine", "label": "9" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
+    },
+    {
+      "key": "time",
+      "label": "Time",
+      "value": "normal",
+      "values": [{ "value": "normal", "label": "Normal" }, { "value": "relaxed", "label": "Relaxed" }]
+    }
+  ],
+  "howTo": [
+    { "picture": "art/how-green.svg", "size": 100, "x": 50, "y": 50, "move": "still" },
+    { "picture": "art/how-arrow.svg", "size": 17, "x": 72, "y": 62, "move": "grow" },
+    { "picture": "art/how-ball.svg", "size": 100, "x": 72, "y": 42, "move": "hop" },
+    { "picture": "art/how-thumb.svg", "size": 27, "x": 23, "y": 48, "move": "drop" }
+  ],
+  "needs": [],
+  "kind": "live",
+  "thumb": "none",
+  "phone": [
+    "phone.js", "phone.css", "screen.js",
+    "art/how-green.svg", "art/how-arrow.svg", "art/how-ball.svg", "art/how-thumb.svg"
+  ],
+  "tv": [
+    "screen.js", "screen.css", "art/crab.svg",
+    "art/how-green.svg", "art/how-arrow.svg", "art/how-ball.svg", "art/how-thumb.svg"
+  ],
+  "server": ["ground.mjs", "golfer.mjs", "holes.mjs"]
+}
