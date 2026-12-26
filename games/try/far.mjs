@@ -8,11 +8,13 @@
 //     --jitter 60           up to so much more each way, in the order it was sent
 //     --knock 3             seconds until a guest is let in
 //     --port 0
+//     --messenger http://127.0.0.1:8787 --key-file FILE     through one that runs already (README.md). Then --delay does nothing
 //
 //   const practice = await startPractice({ ... })       the same for a test
 //   practice.url, practice.house (test-far.mjs), practice.cut(ms), practice.close()
 
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { loadContent } from '../content.mjs'
 import { createRelay } from '../far/messenger/relay.mjs'
@@ -22,7 +24,7 @@ import { startMessenger } from './messenger.mjs'
 
 export async function startPractice({
   games = ['splash'], home = 3, delay = 0, jitter = 0, knock = 0, port = 0, seed = 1, play = true, names = false, howToMs = 6_000, pauseMs = 8_000,
-  report = () => {},
+  messenger = null, houseKey = randomBytes(32).toString('base64url'), report = () => {},
 } = {}) {
   let cutUntil = 0
   let closed = false
@@ -44,9 +46,10 @@ export async function startPractice({
     }
   }
 
-  const houseKey = randomBytes(32).toString('base64url')
   let visitors = 0 // Everybody here has the same address, and isn't one person.
-  const post = await startMessenger({ houseKey, port, lane, visitorOf: () => `visitor ${++visitors}`, site: siteFiles({ art: loadContent().art, modules: MODULES }) })
+  const post = messenger ? { origin: messenger, hangUp() {}, close() {} } : await startMessenger({
+    houseKey, port, lane, visitorOf: () => `visitor ${++visitors}`, site: siteFiles({ art: loadContent().art, modules: MODULES }),
+  })
   const relay = createRelay({ messenger: post.origin, houseKey, report, tell: line => house.evening.receive(line) })
 
   let from = null // When the house's clock was at `atHome`.
@@ -119,11 +122,13 @@ export async function startPractice({
 if (import.meta.main ?? process.argv[1] === new URL(import.meta.url).pathname) {
   const { values } = parseArgs({
     options: Object.fromEntries(Object.entries({ game: 'splash', home: '3', delay: '220', jitter: '60', knock: '3', port: '0' })
-      .map(([name, value]) => [name, { type: 'string', default: value }])),
+      .map(([name, value]) => [name, { type: 'string', default: value }]).concat([['messenger', { type: 'string' }], ['key-file', { type: 'string' }]])),
   })
+  if (values.messenger && new URL(values.messenger).hostname !== '127.0.0.1') throw new Error('Only one on this computer.')
   const practice = await startPractice({
     games: values.game.split(','), home: Number(values.home), delay: Number(values.delay), jitter: Number(values.jitter), knock: Number(values.knock),
     port: Number(values.port), report: text => console.log(text),
+    ...(values.messenger ? { messenger: values.messenger, houseKey: readFileSync(values['key-file'], 'utf8').trim() } : {}),
   })
   console.log(`The guest's page, on this computer only:\n${practice.url}`)
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => practice.close().then(() => process.exit(0)))
