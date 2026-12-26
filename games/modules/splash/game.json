@@ -12,6 +12,9 @@
     { "picture": "dab-yellow.svg", "size": 36, "x": 24, "y": 78, "move": "grow" },
     { "picture": "icon.svg", "size": 62, "x": 50, "y": 48, "move": "glide" }
   ],
+  "doing": {
+    "play": "Everybody: steer with your thumb"
+  },
   "options": [
     {
       "key": "rounds",

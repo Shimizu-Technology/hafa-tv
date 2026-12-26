@@ -126,11 +126,11 @@ export function gamesScreen({
 
   const guard = createButtonGuard({ main, showWaits: true })
 
-  function guardedButton(text, key, onActivate, className, { getMeaning, pinned, stillMs } = {}) {
+  function guardedButton(text, key, onActivate, className, { getMeaning, pinned, stillMs, onEarly } = {}) {
     const control = node('button', text, className)
     control.type = 'button'
     control.dataset.control = key
-    guard.register(control, { key, getMeaning, onActivate, pinned, stillMs })
+    guard.register(control, { key, getMeaning, onActivate, pinned, stillMs, onEarly })
     return control
   }
 
@@ -898,19 +898,28 @@ export function gamesScreen({
   const isPlay = state => !state?.room || canEnter()
   const startMeaning = () => isPlay(drawn) ? 'play' : startOthersMeaning()
   const startOthersMeaning = () => 'start:' + [drawn?.chosen, drawn?.room?.id, drawn?.room?.status, drawn?.room?.stage].join(':')
+  // A pick that came too soon after the page changed didn't count, and the page said so. Whoever goes on to Play means
+  // the game they picked, so that tap only says which game it is.
+  let missed = null
+  function pickMissed() {
+    const waits = missed !== null && view.feedback === missed
+    missed = null
+    if (waits) setFeedback('Tap again to play ' + gameTitle(drawn, chosenNow(drawn)) + '.')
+    return waits
+  }
   function startForOthers() {
     const { room, chosen } = drawn ?? {}
     if (!room || room.status === 'playing') return
     void act('start', { game: chosen, room: room.id, stage: room.stage }, gameTitle(drawn, chosen) + ' started.')
   }
   const startButton = guardedButton('Play', 'games-start', opener => {
-    if (!drawn || view.entering) return
+    if (!drawn || view.entering || pickMissed()) return
     if (!drawn.room) beginStartOnTv(opener)
     else if (canEnter()) goIn()
     else startForOthers()
   }, 'primary games-start', { getMeaning: startMeaning, pinned: true, stillMs: () => isPlay(drawn) ? QUICK_STILL_MS : BUTTON_STILL_MS })
   // For whoever looks after the TV and doesn't play along. A phone that's in begins the game in there.
-  const othersButton = guardedButton('Play without me', 'games-start-others', startForOthers, 'games-start-others',
+  const othersButton = guardedButton('Play without me', 'games-start-others', () => { if (!pickMissed()) startForOthers() }, 'games-start-others',
     { getMeaning: startOthersMeaning, pinned: true })
   othersButton.hidden = true
   const startButtons = node('div', '', 'games-start-buttons')
@@ -984,7 +993,14 @@ export function gamesScreen({
     const card = guardedButton('', 'games-choose:' + id, () => {
       const game = gameById(drawn, id)
       if (game && canChoose(game)) void change('choose', { game: id }, 'choose')
-    }, 'games-card')
+    }, 'games-card', {
+      stillMs: () => QUICK_STILL_MS, // Not later than Play, or the game from before would start.
+      onEarly() {
+        if (chosenNow(drawn) === id) return
+        setFeedback(['Too quick. Tap ' + title + ' again.'])
+        missed = view.feedback
+      }
+    })
     card.append(picture, node('span', title, 'games-card-title'), details, tick)
     return { card, details }
   }

@@ -6,10 +6,10 @@
     </g>
     <path d="M150 94 L201 94 M150 162 L201 162" fill="none" stroke-width="17"/>
     <path d="M150 94 L201 94 M150 162 L201 162" fill="none" stroke="#F2C58D" stroke-width="7"/>
-    <path d="M201 54 C211 72 214 98 214 128 C214 158 211 184 201 202 C191 184 188 158 188 128 C188 98 191 72 201 54 Z" fill="#A2EE4A"/>
-    <path d="M128 10 C160 40 174 84 174 128 C174 172 160 216 128 246 C96 216 82 172 82 128 C82 84 96 40 128 10 Z" fill="#A2EE4A"/>
-    <g transform="translate(128 60)"><rect x="-22" y="-21" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="0" y="-21" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="-11" y="-7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="11" y="-7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="-22" y="7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="0" y="7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/></g>
-    <g transform="translate(128 198)"><rect x="-22" y="-21" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="0" y="-21" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="-11" y="-7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="11" y="-7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="-22" y="7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/><rect x="0" y="7" width="11" height="14" fill="#1A2332" opacity="0.3" stroke="none"/></g>
+    <path d="M201 54 C211 72 214 98 214 128 C214 158 211 184 201 202 C191 184 188 158 188 128 C188 98 191 72 201 54 Z" fill="#E89C00"/>
+    <path d="M128 10 C160 40 174 84 174 128 C174 172 160 216 128 246 C96 216 82 172 82 128 C82 84 96 40 128 10 Z" fill="#E89C00"/>
+    <g transform="translate(128 60)"><line x1="-24" y1="6" x2="2" y2="-20" fill="none" opacity="0.6" stroke="#FFFFFF" stroke-width="8"/><line x1="-18" y1="24" x2="24" y2="-18" fill="none" opacity="0.6" stroke="#FFFFFF" stroke-width="8"/><line x1="2" y1="26" x2="26" y2="4" fill="none" opacity="0.6" stroke="#FFFFFF" stroke-width="8"/></g>
+    <g transform="translate(128 198)"><line x1="-24" y1="6" x2="2" y2="-20" fill="none" opacity="0.6" stroke="#FFFFFF" stroke-width="8"/><line x1="-18" y1="24" x2="24" y2="-18" fill="none" opacity="0.6" stroke="#FFFFFF" stroke-width="8"/><line x1="2" y1="26" x2="26" y2="4" fill="none" opacity="0.6" stroke="#FFFFFF" stroke-width="8"/></g>
     <path d="M128 10 C160 40 174 84 174 128 C174 172 160 216 128 246 C96 216 82 172 82 128 C82 84 96 40 128 10 Z" fill="none"/>
     <ellipse cx="128" cy="129" rx="35" ry="38" fill="#8F4E24" stroke-width="8"/>
     <path d="M97 122 L159 122" fill="none" stroke="#F2C58D" stroke-width="9"/>

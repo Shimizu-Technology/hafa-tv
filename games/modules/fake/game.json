@@ -1,11 +1,19 @@
 {
   "id": "fake",
   "title": "Fake Answer",
-  "goal": "Make up an answer. Fool everyone!",
+  "goal": "Fake an answer. Then find the real one!",
   "group": "grown",
   "order": 10,
   "players": { "min": 3, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "how-phone-write", "size": 92, "x": 50, "y": 50, "move": "still" },
+    { "picture": "how-thumb", "size": 36, "x": 61, "y": 82, "move": "bob" }
+  ],
+  "doing": {
+    "write": "Everybody: type a fake answer on your phone",
+    "choose": "Everybody: tap the real answer on your phone"
+  },
   "options": [
     {
       "key": "questions",

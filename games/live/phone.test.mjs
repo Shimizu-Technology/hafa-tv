@@ -151,6 +151,51 @@ test('nothing goes on after the round: no timer is left, and an idle phone says 
   assert.equal(idle.sent.length, 0)
 })
 
+test('fire: where the thumb was goes out with it, also when it is somewhere else by the time it is sent', async () => {
+  const h = hand({ answer: 120 })
+  const shots = () => h.sent.filter(({ button }, i) => button > (h.sent[i - 1]?.button ?? 0)).map(({ x, y, button }) => [x, y, button])
+  h.thumb.steer(-0.5, 0)
+  await h.passSlowly(10)
+  h.thumb.steer(-0.8, 0.2)
+  h.thumb.fire() // The first request is still on its way,
+  h.thumb.steer(0.1, 0) // and a new pull has begun.
+  h.thumb.steer(0.6, 0)
+  await h.passSlowly(400)
+  assert.deepEqual(shots(), [[-80, 20, 2]])
+  assert.deepEqual([h.sent.at(-1).x, h.sent.at(-1).button], [60, 2], 'then the new pull')
+  const [shot, next] = h.sent.slice(h.sent.findIndex(({ button }) => button === 2))
+  assert.ok(next.at - (shot.at + 120) >= 34, `the world had a step to see it: ${next.at - shot.at}`)
+
+  // Two of them, and the first gets lost: each arrives with its own place, once, in order.
+  h.reply = { ok: false, status: 0 }
+  h.thumb.fire()
+  h.thumb.steer(0, 1)
+  h.thumb.fire()
+  h.thumb.lift()
+  await h.passSlowly(300)
+  h.reply = { ok: true, status: 200 }
+  await h.passSlowly(1_500)
+  assert.deepEqual(shots().slice(1), [[60, 0, 4], [0, 100, 6]])
+  assert.deepEqual([h.sent.at(-1).x, h.sent.at(-1).button], [null, 6])
+  assert.equal(h.waiting(), 0)
+
+  // What wasn't said by the end of the round is nothing in the next one.
+  h.reply = { ok: false, status: 0 }
+  h.thumb.steer(1, 0)
+  h.thumb.fire()
+  await h.passSlowly(100)
+  h.reply = { ok: true, status: 200 }
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  await h.passSlowly(600)
+  assert.deepEqual([h.sent.at(-1).round, h.sent.at(-1).button], [2, 0])
+  h.target = null
+  h.thumb.fire()
+  h.thumb.lift()
+  await h.passSlowly(500)
+  assert.equal(h.waiting(), 0)
+})
+
 test('an input the server refuses is not sent again', async () => {
   const h = hand()
   h.reply = { ok: false, status: 409 }
@@ -599,7 +644,7 @@ test('the real phone page, with real touches: every finger on the button is a pr
   assert.deepEqual([heldWhenTurned, steps.at(-1).button, count()], [true, false, 2])
 })
 
-test('the real phone page: everybody sets their own thumb before a live game and during it, and the server never hears of it', { timeout: 120_000 }, async t => {
+test('the real phone page: everybody sets their own thumb on the first screen of a live game and during it, and the server never hears of it', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null, howToMs: 600_000 })
@@ -612,7 +657,7 @@ test('the real phone page: everybody sets their own thumb before a live game and
   assert.ok(server.hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok)
   assert.ok(server.hub.dispatch({ type: 'choose', game: 'dots' }).ok)
   assert.ok(server.hub.dispatch({ type: 'operator-start', game: 'dots', stage: server.getRoom().getState().stageNumber }).ok)
-  await page.until(`document.querySelector('.thumb-open')`)
+  await page.until(`document.querySelector('.dots-pad') || document.querySelector('.more-btn')`)
   await page.run(`(() => {
     const real = fetch
     window.sent = []
@@ -632,7 +677,8 @@ test('the real phone page: everybody sets their own thumb before a live game and
   }
   const word = () => page.run(`document.querySelector('.thumb-stop[aria-checked="true"]').textContent`)
 
-  await tap('.thumb-open')
+  await tap('.more-btn')
+  await tap('.menu-item') // Your thumb
   await page.until(`document.querySelector('.thumb-field')`)
   assert.equal(await word(), 'Normal')
   const field = await middle('.thumb-field')
@@ -649,12 +695,11 @@ test('the real phone page: everybody sets their own thumb before a live game and
   assert.equal(await word(), 'Calm')
   await tap('.thumb-card .btn')
   await page.until(`!document.querySelector('.thumb-card')`)
-  assert.equal(await page.run(`document.querySelector('.thumb-open').textContent`), 'Your thumb: Calm')
   assert.deepEqual(await page.run('sent.filter(one => !one.startsWith("/api/here"))'), [])
   assert.deepEqual(await page.run('localStorage.getItem("hafa-thumb-steer")'), 'Calm')
 
   // The same phone in the round, after its page was loaded again.
-  assert.ok(server.hub.dispatch({ type: 'operator-continue', game: 'dots' }).ok)
+  server.hub.dispatch({ type: 'operator-continue', game: 'dots' }) // It may have gone on by itself.
   await page.send('Page.reload')
   await page.until(`document.querySelector('.dots-pad')`)
   await until(() => server.getRoom().getState().game.state.step === 'play', 'the round')

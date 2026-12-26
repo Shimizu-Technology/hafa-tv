@@ -14,6 +14,7 @@ import {
   submitMatchAnswer,
 } from './match.mjs'
 import { packRow, timeRow } from './settings.mjs'
+import { phoneHowTo } from './shelf.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 
 const packOf = state => state.packs.get(state.game.packId)
@@ -26,6 +27,7 @@ export const matchGame = Object.freeze({
   id: 'match',
   title: 'Picture Match-Up',
   goal: 'Match the picture on the TV!',
+  howTo: phoneHowTo('choices', 66, 80),
   group: 'little',
   order: 20,
   min: MATCH_MIN_PLAYERS,

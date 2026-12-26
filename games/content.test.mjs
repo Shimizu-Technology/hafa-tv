@@ -75,13 +75,14 @@ test('real repo art and kids pack pass startup validation with exact 1-to-1 key 
     assert.equal(avatarSet.has(key), false, `Pack key "${key}" overlaps player avatars`)
   }
 
-  // Exact bijection: every SVG file is an avatar, in kids.json, or used by imposter/charades words.
+  // Exact bijection: every SVG file is an avatar, in kids.json, shows how to play, or is used by imposter/charades words.
   const words = loadWords()
   const wordKeys = [
     ...Object.values(words.imposter.pictures),
     ...words.charades.pictures,
   ]
-  const expectedAllKeys = new Set([...kidsKeys, ...wordKeys, ...DEFAULT_AVATARS])
+  const howToKeys = ['thumb', ...['card', 'choices', 'dial', 'draw', 'people', 'tap', 'write'].map(shows => `phone-${shows}`)].map(name => `how-${name}`)
+  const expectedAllKeys = new Set([...kidsKeys, ...wordKeys, ...howToKeys, ...DEFAULT_AVATARS])
   const diskSvgKeys = new Set(
     fs.readdirSync(DEFAULT_ART_DIR)
       .filter(f => f.endsWith('.svg'))

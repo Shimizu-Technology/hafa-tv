@@ -1,11 +1,20 @@
 {
   "id": "charades",
   "title": "Charades",
-  "goal": "Act it out. No talking!",
+  "goal": "Act the word on your phone. No talking!",
   "group": "everyone",
   "order": 40,
   "players": { "min": 2, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "how-phone-card", "size": 92, "x": 50, "y": 50, "move": "still" },
+    { "picture": "how-thumb", "size": 36, "x": 64, "y": 82, "move": "bob" }
+  ],
+  "doing": {
+    "ready": "{actorId} acts out the word on their phone",
+    "acting": "{actorId} acts and taps GOT IT. The rest guess out loud",
+    "pick": "{actorId}: tap who guessed it on your phone"
+  },
   "options": [
     {
       "key": "words",

@@ -2007,10 +2007,10 @@
   }
 
   function askStop() {
-    const { game } = state.view
+    const { game, stageNumber: stage } = state.view // As it was asked about, so a late answer stops no game that began since.
     const still = view => Boolean(view && view.you && view.you.isHost && view.status === 'playing' && view.game === game)
     openConfirm('Stop this game?', 'It stops for everybody. Then you choose again.', 'Stop this game', async () => {
-      const res = await sendDo({ type: 'stop-game', game })
+      const res = await sendDo({ type: 'stop-game', game, stage })
       if (!res.ok && still(state.view)) tellTrouble()
     }, null, still)
   }
@@ -3805,6 +3805,7 @@
     const anotherBtn = el('button', 'btn btn-secondary results-another-btn', 'Another game')
     anotherBtn.type = 'button'
     anotherBtn.addEventListener('click', () => {
+      sendSetup({ type: 'another-game', stage: state.view.stageNumber }) // The TV shows the games as well.
       state.resultsChoosingOpen = true
       syncPhoneResults(state.view)
       mountedCrownWall.wallGroups.scrollIntoView({ block: 'start' }) // It opens below the screen.
