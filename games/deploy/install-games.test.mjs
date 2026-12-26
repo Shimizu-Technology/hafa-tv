@@ -719,9 +719,10 @@ describe('versions', base, () => {
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
       assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
     }
-    assert.deepEqual(inside('games/deploy'), [gamesJob + '.plist.tmpl'])
+    const relay = [farJob + '.plist.tmpl', 'far-run.sh', 'far-wall.rules', 'far-wall.sb'] // The game server reads none of these.
+    assert.deepEqual(inside('games/deploy'), [...relay, gamesJob + '.plist.tmpl'].sort())
     assert.ok(files.includes('games/later-part.mjs'))
-    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), [])
+    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), ['games/deploy/far-run.sh'])
   })
 
   // Made-up games that read their files in every way the real ones do. No import names any of these files.
