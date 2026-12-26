@@ -16616,6 +16616,19 @@ test('with something else on, one question switches the TV and shows this photo'
   assert.equal(f.asked('/api/tv/return'), 1, 'and there was one question')
 })
 
+test('for Family the question about the switch stays when another right of theirs changes', async () => {
+  const f = otherOnTv({ role: { ...tablet, state: 'active', rights: ['tv-remote', 'games'] } })
+  await f.open()
+  await f.tap(f.button())
+  assert.match(f.p.dialog.textContent, /Switch the TV and show this photo/)
+  f.p.setAccess('member', 'tv-remote')
+  await f.pass(3000)
+  assert.equal(f.p.dialog.open, true)
+  f.p.setAccess('member', 'games')
+  await f.pass(3000)
+  assert.equal(f.p.dialog.open, false, 'and goes with the right itself')
+})
+
 test('after the switch it waits until the photos play and sends the photo once, or gives up in words', async () => {
   for (const [ready, words] of [
     [f => { f.report = 0 }], [() => {}, /^Hafa TV isn't showing photos right now\. The photo wasn’t sent\.$/],
@@ -21016,7 +21029,7 @@ test('Family sees what’s on, three doors and the volume, and nothing that’s 
 test('somebody without the TV or games gets one line and one button, which gives both and nothing else', async () => {
   const usual = f => f.p.main.querySelector('.person-usual')
   for (const [rights, line, asked, after] of [
-    [['tv-apps'], /change the volume or turn the TV off or /, ['tv-remote', 'games'], ['games', 'tv-remote']],
+    [['tv-apps'], /They can’t change the volume, turn the TV off or start games yet\./, ['tv-remote', 'games'], ['games', 'tv-remote']],
     [['photos'], / or /, ['tv-remote', 'games'], ['photos', 'games', 'tv-remote']],
     [['tv'], /They can’t /, ['games'], ['tv', 'games']]
   ]) {

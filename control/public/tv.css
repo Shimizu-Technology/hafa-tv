@@ -68,6 +68,8 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 .tv-now-pills .icon { width: 20px; height: 20px; }
 @media (max-width: 23.5em) { .tv-now-pills .icon { display: none; } } /* Both words beside each other. */
 .tv-now-other { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--picture) + 66px); padding: var(--s4); text-align: center; }
+/* With a button under the words the card is still as high as with a picture. */
+.tv-now:has(> .tv-now-pills:not([hidden])) .tv-now-other { min-height: var(--picture); padding-bottom: var(--s2); }
 .tv-now-words { display: grid; gap: var(--s1); }
 .tv-now-small { font-weight: 600; }
 .tv-now-name { font-size: 1.875rem; letter-spacing: -.02em; line-height: 1.15; text-wrap: balance; }
@@ -77,6 +79,12 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 .tv-now-actions > * { width: 100%; min-height: var(--action); font-size: var(--large); }
 .tv-now-actions > .primary { min-height: 60px; font-size: 1.1875rem; }
 .tv-now-actions .remote-key { flex-direction: row; gap: var(--s2); box-shadow: none; }
+
+/* A phone with its browser's bars: the words, their buttons and the quiet line all fit without scrolling. */
+@media (max-height: 44em) {
+  .tv-now-other.tv-now-other { gap: 10px; padding-block: var(--s2); }
+  .tv-now-name { font-size: 1.625rem; }
+}
 
 .tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 .tv-door {

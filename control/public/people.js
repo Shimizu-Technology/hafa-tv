@@ -245,7 +245,7 @@ export function personScreen({ node, box, button, api, toast, isViewer, onBack, 
       : owner ? aboutManaging : isUsual(person) ? aboutFamily : accessSummary(person) + '.'
     const misses = missesUsual(person)
     usual.hidden = !misses.length
-    usualLine.textContent = 'They can’t ' + list(misses.map(right => right === familyTv && isPartly(person.rights) ? 'change the volume or turn the TV off' : words[right].does), ' or ') + ' yet.'
+    usualLine.textContent = 'They can’t ' + list(misses.flatMap(right => right === familyTv && isPartly(person.rights) ? ['change the volume', 'turn the TV off'] : [words[right].does]), ' or ') + ' yet.'
     giveUsual.disabled = giving
     rows.element.hidden = owner
     makeOwner.hidden = owner

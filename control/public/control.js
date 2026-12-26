@@ -768,7 +768,7 @@ function openThisPhone(opener) {
       visit(address)
     } })
     const rows = [allowed('/devices') && leads('people', 'People and invites', '/devices', joining ? joining + ' waiting' : ''),
-      allowed('/settings') && leads('clock', 'Settings', '/settings')].filter(Boolean)
+      allowed('/settings') && leads('settings', 'Settings', '/settings')].filter(Boolean)
     if (rows.length) content.append(listCard(...rows))
     const cross = away.button()
     if (cross) content.append(cross)

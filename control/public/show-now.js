@@ -286,7 +286,7 @@ export function showNow({
     }
     const tv = tvNow({
       path, node, box, api, guard, viewer, awake, closeModal, onAccessLost, mayAsk: may, questionTitle: 'Switch the TV and show this photo?',
-      openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: 'tv' }),
+      openModal: (opener, content, options) => openModal(opener, content, { ...options, needs: familyTv }),
       onChange: () => queueMicrotask(step) // It opens its question right after it said that something changed.
     })
     const mine = help = {
