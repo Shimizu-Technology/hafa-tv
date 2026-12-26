@@ -20029,6 +20029,39 @@ test('one button may count sooner than the others, and only its second tap waits
   guard.stop()
 })
 
+test('a slow press counts: the button is drawn smaller under the finger, and that is no move', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const guard = p.world.createButtonGuard({ main: p.main })
+  let tapped = 0
+  const control = p.document.createElement('button')
+  let place = { left: 20, top: 400, width: 350, height: 56 }
+  control.getBoundingClientRect = () => ({ ...place })
+  p.main.append(control)
+  guard.register(control, { key: 'wide', onActivate: () => { tapped += 1 } })
+  const press = during => {
+    guard.syncAll()
+    p.advance(1000)
+    p.document.body.fire('pointerdown', { target: { closest: () => control } })
+    const before = place
+    place = during(place)
+    p.advance(700)
+    control.fire('click')
+    p.document.body.fire('pointerup', {})
+    place = before
+  }
+  press(at => ({ left: at.left + 5.25, top: at.top + 0.84, width: at.width * 0.97, height: at.height * 0.97 }))
+  assert.equal(tapped, 1)
+  place = { left: 20, top: 100, width: 350, height: 200 }
+  press(at => ({ left: at.left + 5.25, top: at.top + 3, width: at.width * 0.97, height: at.height * 0.97 }))
+  assert.equal(tapped, 2, 'a high one too')
+  press(at => ({ ...at, left: at.left + 50, width: at.width - 100 }))
+  assert.equal(tapped, 2, 'one that gets much narrower around its middle has changed for another reason, so it waits')
+  press(at => ({ ...at, top: at.top + 60 }))
+  assert.equal(tapped, 2, 'one that really moved away still waits')
+  guard.stop()
+})
+
 test('the app that’s on is marked, and one that left this TV keeps its place and says so', async () => {
   const f = homePage({ reading: readingOf('app', 'Netflix'), actions: ['return', 'YouTube', 'Netflix'], keys: ['powerOff', 'home', 'back', 'input'] })
   await f.start()

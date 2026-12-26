@@ -73,6 +73,8 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
     return {
       left: Math.round(rect.left + sx),
       top: Math.round(rect.top - slide + sy),
+      width: rect.width ?? 0,
+      height: rect.height ?? 0,
       fromBottom: Math.round((window.innerHeight ?? 0) - rect.top + slide)
     }
   }
@@ -81,10 +83,16 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   // while it stays under the finger, so it has moved only when it left its place on the screen as well.
   // `withKeyboard`: the button is in a sheet with a text field. A phone's keyboard moves that whole sheet while somebody
   // types, and as they tap. That's no reason to ignore the tap.
+  // A button under a finger is drawn a little smaller, around its middle. That's no move either: otherwise a slow press
+  // would do nothing.
   function posMoved(a, b, { pinned, withKeyboard }) {
     if (!a || !b || withKeyboard) return false
-    if (Math.abs(a.left - b.left) > 1) return true
-    return Math.abs(a.top - b.top) > 1 && !(pinned && Math.abs(a.fromBottom - b.fromBottom) <= 1)
+    if (Math.abs(a.left - b.left) > 1 && !isPressed(a.left, a.width, b.left, b.width)) return true
+    return Math.abs(a.top - b.top) > 1 && !isPressed(a.top, a.height, b.top, b.height) && !(pinned && Math.abs(a.fromBottom - b.fromBottom) <= 1)
+  }
+  // The same middle, and nearly the same size: the style takes off 3%.
+  function isPressed(start, size, otherStart, otherSize) {
+    return Math.abs(start + size / 2 - otherStart - otherSize / 2) <= 1 && Math.abs(size - otherSize) <= 0.04 * Math.max(size, otherSize)
   }
 
   function syncRecord(el, rec, now) {
@@ -254,13 +262,13 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   }
 
   const onBodyPointerDown = event => {
-    const targetBtn = event?.target?.closest?.('button') ?? null
+    const targetBtn = event?.target?.closest?.('button, a') ?? null
     startPointerPress(records.has(targetBtn) ? targetBtn : null, event)
   }
   const onBodyPointerUp = event => endPointerPress(event)
   const onBodyPointerCancel = () => cancelPress()
   const onBodyKeyDown = event => {
-    const targetBtn = event?.target?.closest?.('button') ?? null
+    const targetBtn = event?.target?.closest?.('button, a') ?? null
     if (targetBtn && records.has(targetBtn)) {
       startKeyPress(targetBtn, event)
     } else if (event?.repeat && event.key === 'Enter') {
@@ -290,6 +298,7 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   }
 
   return {
+    // A link may be registered too. A tap that doesn't count then leads nowhere.
     // `onEarly` answers a tap that came too soon after a change, for a button that changes too often to look pale each time.
     register(el, { key, getMeaning, onActivate, onEarly, pinned = false, withKeyboard = false, stillMs = () => BUTTON_STILL_MS }) {
       const now = performance.now()
