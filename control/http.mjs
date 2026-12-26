@@ -616,6 +616,25 @@ function id(data) {
   return data.id
 }
 
+// Old addresses that people may still have saved, and the page that does their work now.
+const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/tv' }
+const pages = new Set(['/', '/photos', '/check', '/albums', '/tv', '/games', '/devices', '/across', '/join'])
+
+// Somebody who opens an address that isn't there gets a page they can use, and Home when it's none we know.
+// Requests from the page itself and the API keep their 404.
+function pageInstead(req) {
+  if (req.method !== 'GET') return null
+  const wanted = req.headers['sec-fetch-dest']
+  if (wanted === undefined ? !/\btext\/html\b/.test(req.headers.accept ?? '') : wanted !== 'document') return null
+  let path = req.url.split('?', 1)[0].toLowerCase()
+  if (path === '/api' || path.startsWith('/api/')) return null
+  let end = path.length
+  while (end > 1 && path[end - 1] === '/') end--
+  path = path.slice(0, end)
+  const page = Object.hasOwn(movedPages, path) ? movedPages[path] : pages.has(path) ? path : '/'
+  return page === req.url ? null : page
+}
+
 function mayUse(route, identity) {
   if (route.public === true || route.needs === 'anyone') return true
   const signedIn = identity.state === 'active'
@@ -887,7 +906,14 @@ export function controlHTTP({
     const origin = getOrigin()
     if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
-    const { route, id, query } = matchRoute(req.url)
+    let found
+    try {
+      found = matchRoute(req.url)
+    } catch (error) {
+      if (error instanceof ControlError && error.status === 404) error.goTo = pageInstead(req)
+      throw error
+    }
+    const { route, id, query } = found
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
     const session = sessionCookie(req, place)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
@@ -1177,8 +1203,13 @@ export function controlHTTP({
       if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
-      const status = known ? error.status : 500
+      const status = known ? error.goTo ? 302 : error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
+      if (status === 302) {
+        response.writeHead(status, { Location: error.goTo })
+        response.end()
+        return
+      }
       if (error.retryAfter) response.setHeader('Retry-After', error.retryAfter)
       response.writeHead(status, { 'Content-Type': json })
       response.end(errorBody(error),

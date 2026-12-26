@@ -42,13 +42,13 @@ export function tvOnNowText(live, keys = []) {
 function tvRefusalText(why, what, state) {
   const shared = tvRefusedText(why)
   if (shared) return shared
-  if (why === 'alreadyOpen') return what === 'return' ? 'Hafa TV is on.' : what === 'game' ? 'A game is already on the TV.' : 'Already open.'
+  if (why === 'alreadyOpen') return what === 'return' ? 'Hafa TV is on.' : what === 'game' ? 'A game is already on the TV.' : what + ' is on already.'
   if (why === 'notListed') return state?.actions?.length ? "That action isn't ready yet. Use the TV remote." : TV_NO_ACTIONS_TEXT
   return TV_NOT_SENT_TEXT
 }
 
 function tvWorkingText(what) {
-  if (what === 'return') return 'Returning to Hafa TV…'
+  if (what === 'return') return 'Going back to the photos…'
   if (what === 'game') return 'Opening games on the TV…'
   return 'Opening ' + what + '…'
 }
@@ -152,7 +152,7 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
 // `onChange` is called whenever there may be something new to draw, `mayAsk()` says whether this person may know about the
 // TV, and `pollMs(isActing)` how soon to look again.
 export function tvNow({
-  path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange, mayAsk = () => true, pollMs = () => 1_000
+  path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange, mayAsk = () => true, pollMs = () => 1_000, questionTitle
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
   forgetTvQuestion(path)
@@ -179,6 +179,7 @@ export function tvNow({
     pauseCooldownTimer: null,
     question: null,
     tracked: null,
+    ended: null, // How the last action from here ended: { id, outcome, at }, with when it was sent.
     message: null,
     pauseMessage: null,
     messageTimer: null,
@@ -408,7 +409,7 @@ export function tvNow({
   function openQuestion(ticket, opener, epoch, askSentAt = performance.now()) {
     discardQuestion()
     tv.question = openTvQuestion({
-      ticket, askSentAt, opener, path, keyPrefix: 'tv-confirm', node, box, guard, openModal, closeModal,
+      ticket, askSentAt, opener, path, keyPrefix: 'tv-confirm', titleText: questionTitle, node, box, guard, openModal, closeModal,
       onSwitch() {
         const question = tv.question
         if (!active || !question) return
@@ -461,6 +462,7 @@ export function tvNow({
         goSentAt: tv.tracked?.goSentAt ?? performance.now(),
         prevLastId: tv.tracked?.prevLastId ?? (tv.state?.last?.id ?? null)
       }
+      tv.ended = { id: result.id, outcome: result.outcome, at: tv.tracked.goSentAt }
       setSelfMessage({
         text,
         tone,
@@ -591,7 +593,7 @@ export function tvNow({
     const askSentAt = performance.now()
     const epoch = ++tv.epoch
     tv.asking = true
-    tv.tracked = null
+    tv.tracked = tv.ended = null
     setSelfMessage({ text: 'Checking the TV…', tone: 'status', claim: { kind: 'progress' }, inProgress: true })
     changed()
     try {
@@ -603,9 +605,10 @@ export function tvNow({
       tv.serverDown = false
       tv.serverAnswerSeq = ++tv.eventSeq
       if ('refused' in reply) {
+        if (reply.refused === 'alreadyOpen') tv.ended = { id: null, outcome: 'alreadyLive', at: askSentAt }
         setSelfMessage({
           text: tvRefusalText(reply.refused, what, tv.state),
-          tone: 'error',
+          tone: reply.refused === 'alreadyOpen' ? 'status' : 'error', // That's what they wanted.
           claim: tvRefusalClaim(reply.refused, what)
         })
         invalidateTvPolls()
@@ -639,6 +642,7 @@ export function tvNow({
     }
   }
 
+  // Both say whether it's saved, or nothing when nothing was sent.
   async function requestPause(minutes) {
     if (!active || isPauseButtonsDisabled() || !can(viewer, 'tv')) return
     const sentAt = performance.now()
@@ -653,7 +657,7 @@ export function tvNow({
       tv.serverAnswerSeq = ++tv.eventSeq
       invalidateTvPolls()
       if ('refused' in reply) {
-        setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
+        setPauseMessage("That didn’t save. Try again.", { kind: 'transient' })
       } else if (tv.state) {
         const pauseElapsed = Math.max(0, Math.round(performance.now() - sentAt))
         const left = Math.max(0, reply.pause.left - pauseElapsed)
@@ -664,6 +668,7 @@ export function tvNow({
         }
       }
       void refreshTv('background')
+      return !('refused' in reply)
     } catch (error) {
       if (!active) return
       if (error.message === 'access-denied') {
@@ -682,13 +687,14 @@ export function tvNow({
           ? 'Wait a minute and try again.'
           : error.message === 'tv-unavailable'
             ? TV_UNAVAILABLE_TEXT
-            : "Couldn't update the pause. Try again."
+            : "That didn’t save. Try again."
       const claim = error.status === undefined
         ? { kind: 'server-down' }
         : error.message === 'tv-unavailable'
           ? { kind: 'tv-unavailable' }
           : { kind: 'transient' }
       setPauseMessage(text, claim)
+      return false
     } finally {
       tv.busyPause = false
       if (active) {
@@ -711,11 +717,12 @@ export function tvNow({
       tv.serverAnswerSeq = ++tv.eventSeq
       invalidateTvPolls()
       if ('refused' in reply) {
-        setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
+        setPauseMessage("That didn’t save. Try again.", { kind: 'transient' })
       } else if (tv.state) {
         tv.state = { ...tv.state, pause: null }
       }
       void refreshTv('background')
+      return !('refused' in reply)
     } catch (error) {
       if (!active) return
       if (error.message === 'access-denied') {
@@ -734,13 +741,14 @@ export function tvNow({
           ? 'Wait a minute and try again.'
           : error.message === 'tv-unavailable'
             ? TV_UNAVAILABLE_TEXT
-            : "Couldn't update the pause. Try again."
+            : "That didn’t save. Try again."
       const claim = error.status === undefined
         ? { kind: 'server-down' }
         : error.message === 'tv-unavailable'
           ? { kind: 'tv-unavailable' }
           : { kind: 'transient' }
       setPauseMessage(text, claim)
+      return false
     } finally {
       tv.busyPause = false
       if (active) {
@@ -880,6 +888,7 @@ export function tvNow({
     get heard() { return tv.heard },
     get everHadActions() { return tv.everHadActions },
     get said() { return tv.message },
+    get ended() { return tv.ended }, // What happened. The words above are only to read.
     whyUnknown,
     get pauseSaid() { return tv.pauseMessage?.text ?? '' },
     get asks() { return Boolean(tv.question) },
@@ -937,23 +946,28 @@ export function tvNow({
 }
 
 // One button per app the TV service lists. They stay in place while it doesn't answer.
-//   list(names, heading)    which ones there are. When one with the focus goes, the next one gets it, or the heading.
+//   list(names, heading)    which ones there are. One that was there and isn't any more stays, and says so. When one with the
+//                           focus goes, the next one gets it, or the heading.
 //   render({ enabled, on }) whether they work now, and which one is on
 export function appButtons({ node, guard, onApp }) {
   const element = node('div', '', 'tv-app-grid')
   element.setAttribute('role', 'group')
   element.setAttribute('aria-label', 'Open an app on the TV')
   const buttons = new Map(TV_APPS.map(app => {
-    const control = node('button', app, 'tv-app-button')
+    const control = node('button', '', 'tv-app-button')
     control.type = 'button'
+    control.append(node('span', app), node('span', '', 'tv-app-note'))
     control.dataset.control = 'tv-app:' + app
-    guard.register(control, { key: control.dataset.control, onActivate: opener => onApp(app, opener) })
+    guard.register(control, { key: control.dataset.control, getMeaning: () => app, onActivate: opener => onApp(app, opener) })
     return [app, control]
   }))
   let listed = ''
+  let offered = []
   return {
     element,
     list(names, heading) {
+      offered = names
+      names = TV_APPS.filter(app => names.includes(app) || (names.length > 0 && buttons.get(app).isConnected && element.contains(buttons.get(app))))
       if (names.join() === listed) return
       listed = names.join()
       const focused = element.contains(document.activeElement) ? document.activeElement : null
@@ -964,7 +978,9 @@ export function appButtons({ node, guard, onApp }) {
     },
     render({ enabled, on }) {
       for (const [app, control] of buttons) {
-        setAriaDisabled(control, !enabled)
+        const gone = !offered.includes(app)
+        setAriaDisabled(control, !enabled || gone)
+        setTextIfChanged(control.lastChild, gone ? 'Not on this TV now' : app === on ? 'On now' : '')
         if (app === on) control.setAttribute('aria-current', 'true')
         else control.removeAttribute('aria-current')
       }
@@ -972,9 +988,11 @@ export function appButtons({ node, guard, onApp }) {
   }
 }
 
-// "Stay on other things": how long Hafa TV doesn't come back by itself. Home and Remote open it as a sheet.
-export function pauseSheet({ node, box, guard, tv }) {
-  const title = node('h2', 'Stay on other things')
+// How long Hafa TV doesn't come back by itself. Home and Remote open it as a sheet. Like every setting's sheet it saves with
+// a tap, closes, and says so below. When it didn't work, it stays and says why.
+export const STAY_IN_MENU = 'Stay in the TV’s own menu'
+export function pauseSheet({ node, box, guard, tv, closeModal, toast }) {
+  const title = node('h2', STAY_IN_MENU)
   title.id = 'dialog-title'
   title.tabIndex = -1
   const status = node('p', '', 'tv-pause-status')
@@ -982,7 +1000,7 @@ export function pauseSheet({ node, box, guard, tv }) {
   const current = node('div', '', 'tv-current')
   const row = node('div', '', 'even-choices tv-choices')
   row.setAttribute('role', 'group')
-  row.setAttribute('aria-label', 'Pause automatic return')
+  row.setAttribute('aria-label', 'How long')
   function guarded(text, key, onActivate, className) {
     const control = node('button', text, className)
     control.type = 'button'
@@ -990,23 +1008,35 @@ export function pauseSheet({ node, box, guard, tv }) {
     guard.register(control, { key, onActivate })
     return control
   }
-  const choices = PAUSE_OPTIONS.map(([minutes, label]) => guarded(label, 'tv-pause:' + minutes, () => void tv.pause(minutes)))
+  async function save(change, text) {
+    const saved = await change
+    if (saved === undefined) return
+    const isOpen = Boolean(content.parentElement?.open) // Somebody may have closed it meanwhile. Then it's said above the tabs.
+    if (!saved) return isOpen || !tv.pauseSaid ? undefined : void toast({ text: tv.pauseSaid, tone: 'bad' })
+    if (isOpen) {
+      closeModal(content)
+      guard.resetAll() // It closed by itself. What was behind it may be under a finger.
+    }
+    toast({ text, tone: 'good' })
+  }
+  const choices = PAUSE_OPTIONS.map(([minutes, label]) => guarded(label, 'tv-pause:' + minutes,
+    () => void save(tv.pause(minutes), 'The TV can stay in its own menu for ' + label.replace('min', 'minutes') + '.')))
   for (const choice of choices) choice.dataset.quick = ''
   row.append(...choices)
-  const resume = guarded('Let it come back', 'tv-resume', () => void tv.resume())
+  const resume = guarded('Let it come back', 'tv-resume', () => void save(tv.resume(), 'The photos come back by themselves again.'))
   resume.hidden = true
   current.append(status, resume)
   const error = node('p', '', 'inline-error sheet-said tv-pause-error')
   error.role = 'status'
   const content = box(title,
-    node('p', 'When the TV is on its own home screen, Hafa TV comes back by itself. Pause that to stay there longer.'),
+    node('p', 'When somebody opens the TV’s own menu, the photos come back by themselves after a moment. Here you can keep them away longer. Apps such as Netflix are never closed.'),
     current, row, error)
 
   function render() {
     const live = tv.live()
     const paused = live?.pauseLeft > 0
     current.classList.toggle('tv-empty', !paused)
-    setTextIfChanged(status, !live ? tv.onNow() : paused ? tvPauseText(live.pauseLeft) : 'Not paused now.')
+    setTextIfChanged(status, !live ? tv.onNow() : paused ? tvPauseText(live.pauseLeft) : 'The photos come back by themselves.')
     for (const control of [...choices, resume]) setAriaDisabled(control, !live || tv.pauseWaits())
     if (live && !paused && document.activeElement === resume) choices[0].focus({ preventScroll: true })
     if (live) resume.hidden = !paused

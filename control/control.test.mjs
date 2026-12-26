@@ -369,6 +369,45 @@ test('preview leaves invite untouched; 24-hour expiry, cancellation and reuse ar
   assert.equal((await f.post('/api/join', { secret: last.secret, name: 'Test' }, winner.browser)).data.error, 'already-approved')
 })
 
+test('an old or unknown address opens a page, and everything else keeps its 404', async t => {
+  const f = await fixture(t)
+  const opened = { 'Sec-Fetch-Dest': 'document' }
+  for (const [path, page] of [
+    ['/review', '/check'], ['/settings', '/'], ['/people', '/devices'], ['/nothing/here', '/'], ['//evil.example', '/'],
+    ['/photos/', '/photos'], ['/Albums', '/albums'], ['/photos?from=mail', '/photos'], ['/?x=1', '/'], ['/__proto__', '/']
+  ]) {
+    const reply = await f.http(path, { headers: opened })
+    assert.deepEqual([reply.status, reply.headers.location, reply.text], [302, page, ''], path)
+    assert.match(reply.headers['cache-control'], /no-store/)
+    assert.equal((await f.http(page, { headers: opened })).status, 200, page)
+  }
+  assert.equal((await f.http('/review', { headers: { Accept: 'text/html,application/xhtml+xml' } })).status, 302, 'an older phone doesn’t say what it’s for')
+  for (const [path, options] of [
+    ['/review', {}], ['/gone.js', { headers: { 'Sec-Fetch-Dest': 'script' } }], ['/pic/none', { headers: { 'Sec-Fetch-Dest': 'image' } }],
+    ['/api/nothing', { headers: opened }], ['/api', { headers: opened }], ['/review', { method: 'POST', body: {}, headers: opened }]
+  ]) {
+    const reply = await f.http(path, options)
+    assert.deepEqual([reply.status, reply.data], [404, { error: 'not-found' }], path)
+  }
+  assert.equal((await f.http('/review', { headers: { ...opened, Host: 'elsewhere.example' } })).status, 421)
+  for (const path of ['/API', '/Api/photos', '/API/nothing/']) assert.equal((await f.http(path, { headers: opened })).status, 404, path)
+
+  // Many slashes cost nothing, not even for somebody who isn't signed in.
+  for (const [path, page] of [['/' + 'photos' + '/'.repeat(15_000), '/photos'], ['/'.repeat(15_000) + 'x', '/']]) {
+    const began = process.cpuUsage()
+    assert.equal((await f.http(path, { headers: opened })).headers.location, page)
+    const { user, system } = process.cpuUsage(began)
+    assert.ok(user + system < 150_000, 'it took ' + (user + system) / 1000 + ' ms of work')
+  }
+
+  // As with any other answer, nothing that's left of the request is read as the next one.
+  assert.notEqual((await f.http('/review', { headers: opened })).headers.connection, 'close')
+  const unread = await f.http('/review', { headers: { ...opened, 'Content-Length': '5' } })
+  assert.deepEqual([unread.status, unread.headers.connection], [302, 'close'])
+  const expecting = await f.http('/review', { headers: { ...opened, Expect: '100-continue' } })
+  assert.deepEqual([expecting.status, expecting.headers.connection], [302, 'close'])
+})
+
 test('one approval wins when two active owners confirm an invite together', async t => {
   const f = await fixture(t)
   const first = await f.firstOwner()
