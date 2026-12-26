@@ -20,7 +20,7 @@ button { display: block; width: 100%; min-height: 52px; margin: 12px 0; padding:
 button:disabled { background: #39505f; color: #dbe6ec; }
 button:focus-visible, input:focus-visible { outline: 3px solid #ffd13b; outline-offset: 2px; }
 #note { padding: 12px 14px; border-radius: 14px; background: #4b3200; }
-#ipad { color: var(--muted); }
+#ipad, #copied { color: var(--muted); }
 #animals { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 10px; }
 #animals button { margin: 0; padding: 8px; background: var(--card); color: var(--ink); font-size: 14px; }
 #animals img { display: block; width: 100%; height: 56px; object-fit: contain; }

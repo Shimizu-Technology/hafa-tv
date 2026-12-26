@@ -67,6 +67,8 @@ const WATCH_TV = me => `(() => {
 })()`
 const WATCH_CAMERA = `(() => {
   window.seen = []
+  window.jumpsAt = [] // The page clears its marks when it stops.
+  new PerformanceObserver(list => { for (const { name, startTime } of list.getEntries()) if (name === 'hafa-jump') jumpsAt.push(performance.timeOrigin + startTime) }).observe({ type: 'mark' })
   const Real = Worker
   window.Worker = class extends Real {
     constructor(...all) {
@@ -152,7 +154,7 @@ try {
   console.log(await camera.run(`[...document.querySelectorAll('#rows div')].map(row => row.children[0].textContent + ': ' + row.children[1].textContent).join('\\n')`))
 
   if (what === 'play') {
-    const jumps = await camera.run(`performance.getEntriesByName('hafa-jump').map(({ startTime }) => performance.timeOrigin + startTime)`)
+    const jumps = await camera.run('jumpsAt')
     const air = await tv.run('air')
     const next = (list, from) => list.find(at => at > from && at < from + 1_500)
     const pairs = jumps.map(at => [at, next(heard.map(press => press.at), at), next(air, at)])

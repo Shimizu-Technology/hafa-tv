@@ -197,13 +197,14 @@ const WATCH = `(() => {
 })()`
 const cameras = `tracks.map(track => track.kind + ' ' + track.readyState).join()`
 
-test('the page in Chrome: a jump is a press in Reef Run, only the press leaves, and the camera stops', { timeout: 240_000 }, async t => {
+// The page with a seat in a real room. null when there's no Chrome.
+async function openCameraPage(t) {
   const server = await serverWithCamera(t)
   const { hub, origin } = server.games
   const browser = await openBrowser(t, { args: [
     `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
   ] })
-  if (!browser) return t.skip('no Chrome here')
+  if (!browser) return null
 
   await server.sign('focus')
   server.matched()
@@ -237,6 +238,13 @@ test('the page in Chrome: a jump is a press in Reef Run, only the press leaves, 
   await click('#animals button:not(:disabled)')
   await page.until(`!document.getElementById('play').disabled`, 'a seat')
   assert.equal(await page.run('askedFor.length'), 0, 'the camera waits for the button')
+  return { server, hub, origin, page, asked, click, cameraOn, numbers }
+}
+
+test('the page in Chrome: a jump is a press in Reef Run, only the press leaves, and the camera stops', { timeout: 240_000 }, async t => {
+  const opened = await openCameraPage(t)
+  if (!opened) return t.skip('no Chrome here')
+  const { server, hub, origin, page, asked, click, cameraOn, numbers } = opened
 
   await t.test('counting without a game sends nothing about a jump', async () => {
     await click('button[value=jumps]')
@@ -306,4 +314,31 @@ test('the page in Chrome: a jump is a press in Reef Run, only the press leaves, 
     assert.deepEqual(await page.run(`Promise.all([localStorage.length, sessionStorage.length, caches.keys().then(all => all.length), indexedDB.databases().then(all => all.length), document.cookie])`), [0, 0, 0, 0, ''])
     assert.deepEqual(await page.run('askedFor.map(({ audio }) => audio)'), [false, false, false])
   })
+})
+
+const marks = `performance.getEntriesByName('hafa-jump').length`
+
+test('the numbers go when the page that shows them is left, and the marks when the camera stops', { timeout: 240_000 }, async t => {
+  const opened = await openCameraPage(t)
+  if (!opened) return t.skip('no Chrome here')
+  const { page, click, cameraOn, numbers } = opened
+  const shown = `document.getElementById('rows').innerText + document.getElementById('why').innerText`
+  await click('button[value=play]')
+  await page.until(`!document.getElementById('go').hidden`, 'Start', 90_000)
+  await click('#go')
+  await page.until(`${marks} >= 1`, 'a jump in the game', 90_000)
+  await click('#stop')
+  await page.until(numbers, 'the numbers')
+  assert.equal(await page.run(marks), 0, 'after Stop')
+  assert.match(await page.run(shown), /Jumps counted/)
+  assert.match(await page.run(`document.querySelector('#copy + p').innerText`), /numbers above and nothing else/)
+  await click('#again')
+  assert.equal(await page.run(`document.getElementById('rows').textContent + document.getElementById('why').textContent`), '', 'after the numbers page')
+  await click('button[value=jumps]')
+  await page.until(`${cameraOn} && !document.getElementById('count').hidden`, 'the camera', 90_000)
+  await page.run(`performance.mark('hafa-jump'); window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))`)
+  assert.equal(await page.run(cameras), 'video ended,video ended')
+  assert.equal(await page.run(marks), 0, 'after the page was left')
+  assert.equal(await page.run(`document.getElementById('rows').textContent + document.getElementById('why').textContent`), '')
+  assert.equal(await page.run(numbers), false)
 })

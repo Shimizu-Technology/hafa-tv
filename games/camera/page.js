@@ -357,11 +357,20 @@ function jumped(mine, takenAt, foundAt) {
   letGo = setTimeout(() => thumb.press(false), HOLD_MS)
 }
 
+// The numbers are there to be read and copied, and then they're gone.
+function forgetNumbers() {
+  performance.clearMarks('hafa-jump')
+  $('rows').replaceChildren()
+  $('why').textContent = ''
+  $('copy').onclick = null
+}
+
 function stop() {
   const mine = camera
   if (!mine) return null
   camera = null
   mine.numbers.end(clock())
+  performance.clearMarks('hafa-jump')
   for (const track of mine.media?.getTracks() ?? []) track.stop()
   clearTimeout(mine.late)
   mine.worker?.terminate() // And with it the last picture and joints.
@@ -483,12 +492,17 @@ $('how').addEventListener('submit', ev => {
   if (!camera) void open(ev.submitter?.value ?? 'jumps')
 })
 $('stop').addEventListener('click', () => finish('You pressed Stop.'))
-$('again').addEventListener('click', () => { only('start'); note('') })
+$('again').addEventListener('click', () => { forgetNumbers(); only('start'); note('') })
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) finish('The page was hidden, so the camera stopped.')
   else if (view?.you && !stream) listen()
 })
-window.addEventListener('pagehide', () => finish('The page was closed.'))
+window.addEventListener('pagehide', () => { // The browser may keep the page and show it again.
+  stop()
+  forgetNumbers()
+  best = null
+  only('start')
+})
 // An iPad says it's a Mac, and no Mac has a touch screen.
 $('ipad').hidden = !(/iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
 
