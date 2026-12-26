@@ -4,26 +4,28 @@ import { photoImagePath } from './photo-changes.js'
 import { canRead, droppedPhotos } from './dropped-photos.js'
 import { chosenPictures } from './upload-pictures.js'
 
+const CANT_TELL = 'Hafa TV couldn’t tell if this photo arrived. Look in Photos, or add it again.'
 const reasons = {
   'body-too-large': 'This photo is too big to send. Try a smaller copy.',
-  'unsupported-photo': 'Hafa TV can’t show this kind of file. JPEG, HEIC, PNG and WebP photos work.',
+  'unsupported-photo': 'Hafa TV can’t show this kind of file. Regular phone photos work. JPEG, HEIC, PNG and WebP photos work.',
   'damaged-photo': 'This photo couldn’t be opened. Try a different copy.',
   'photo-dimensions': 'This photo is too large to open. Try a smaller copy.',
   'prepared-photo-too-large': 'This photo is too large to save. Try a smaller copy.',
   'converter-unavailable': 'Photos can’t be prepared right now. Try again later.',
   'photos-unavailable': 'Photos can’t be prepared right now. Try again later.',
-  'photo-storage-full': 'Hafa TV is low on space. Try again later.',
+  'photo-storage-full': 'Hafa TV is full. Somebody has to make room first.',
   'uploads-busy': 'Other photos are being sent. Try again in a moment.',
   'slow-down': 'Wait a minute and try again.',
   'access-denied': 'You can’t add photos any more. Reload the page to check.',
-  'upload-request-used': 'Another photo was sent in its place. Check if it arrived.',
+  'upload-request-used': CANT_TELL,
   'server-error': 'Hafa TV had a problem. Try again.',
   video: 'That’s a video. Hafa TV shows photos only.'
 }
 const needsReplacement = new Set([
   'video', 'body-too-large', 'unsupported-photo', 'damaged-photo', 'photo-dimensions', 'prepared-photo-too-large'
 ])
-const NOT_IN_ALBUM = { waiting: 'It’s waiting to be checked.', skipped: 'It was skipped.' } // The server leaves these out.
+const NOT_IN_ALBUM = { waiting: 'Somebody checks it first, so it isn’t in the album yet.', skipped: 'It was skipped.' } // The server leaves these out.
+const NOTHING_TO_PLAY = 'the chosen albums have nothing to play right now.'
 const TRY_AGAIN = 'Try again.'
 const NO_ALBUM_RIGHT = 'You can’t change albums any more. Ask somebody who can to put it in.'
 const ALBUM_PART = 25 // An album gets its photos in parts along the way.
@@ -41,6 +43,7 @@ const endsHere = new Set(['photo-storage-full', 'access-denied']) // The next ph
 const passing = new Set(['converter-unavailable', 'photos-unavailable', 'server-error'])
 const MOST_TROUBLE = 3
 const goOnDelays = [3_000, 6_000, 12_000, 30_000] // Then it goes on by itself, and after a cut connection too.
+const MOST_BYTES = 40 * 1024 * 1024 // Hafa TV takes no larger file.
 const MOST_LANES = 2 // One is on its way while the one before is being prepared.
 const PACE_FROM_MS = 8_000 // Before that nobody can say how long it takes.
 const JUST_BACK_MS = 10_000
@@ -51,7 +54,7 @@ const MIN_TRYING_MS = 120_000
 const validPhases = new Set(['queued', 'unknown', 'missing', 'failed', 'received'])
 const videoExtension = /\.(?:mov|mp4|m4v|webm|avi|mkv|3gp|3g2|mts|m2ts|wmv|flv|ogv)$/i
 const receivedWords = {
-  shown: 'Added', hidden: 'Hidden from the TV', waiting: 'Waiting to be checked', skipped: 'Skipped', deleted: 'Received. This photo has since been deleted.'
+  shown: 'Added', hidden: 'Hidden from the TV', waiting: 'Waiting to be checked', skipped: 'Skipped', deleted: 'This photo was added, then deleted.'
 }
 
 function isVideo(file) {
@@ -284,7 +287,7 @@ export function uploadPanel({
     closeList(wrapper)
   }
   const doneButton = button('Done', () => {
-    if (!entries.some(stillGoes)) return finishList()
+    if (!entries.some(wouldMiss)) return finishList()
     leaving = true
     render()
     keepButton.focus({ preventScroll: true })
@@ -456,7 +459,7 @@ export function uploadPanel({
     const videos = entries.filter(row => row.error === 'video').length
     const unasked = entries.some(row => row.unasked)
     const toCheck = arrived === total && !gone && entries.some(row => row.receipt?.message === 'Sent to be checked')
-    const count = toCheck && total > 1 ? photosWord(total) + ' sent. Somebody checks them first' : arrived === total ? all : arrived.toLocaleString('en') + ' of ' + total.toLocaleString('en') + (total === 1 ? ' is in' : ' are in')
+    const count = toCheck && total > 1 ? photosWord(total) + ' sent. Somebody checks them before they show on the TV' : arrived === total ? all : arrived.toLocaleString('en') + ' of ' + total.toLocaleString('en') + (total === 1 ? ' is in' : ' are in')
     const failedWords = failed === videos ? (videos === 1 ? '1 video' : videos + ' videos') : photosWord(failed)
     return { total, arrived, out, since, forGood, failed, failedWords, unasked, toCheck, notFiled, gone, sending, stoppedNow, count, finished: total > 0 && !sending && !busy && !looking }
   }
@@ -476,8 +479,8 @@ export function uploadPanel({
     }
     const text = looking ? 'Adding ' + photosWord(looking) + '…'
       : unasked && !sending ? 'Checking what arrived…'
-      : sending && active.length && active.every(row => row.waiting) ? 'Waiting for a turn · ' + count
-        : sending && isJustBack() ? 'Going on · ' + count
+      : sending && active.length && active.every(row => row.waiting) ? 'Waiting to send · ' + count
+        : sending && isJustBack() ? 'Continuing · ' + count
         : (lost || entries.some(wasCut)) && !sending ? 'Trying again soon · ' + count
           : stoppedNow ? 'Stopped · ' + count
             : count + (gone && !sending ? ' · Choose them again'
@@ -525,10 +528,10 @@ export function uploadPanel({
     if (title.textContent !== words) title.textContent = words
     const lines = []
     if (sending) {
-      if (isJustBack()) lines.push('Going on where it stopped.')
+      if (isJustBack()) lines.push('Continuing where it stopped.')
       lines.push(timeLeft(), 'Keep Hafa TV open until ' + (total === 1 ? 'it’s in.' : 'they’re all in.'))
     }
-    else if (lost) lines.push('Hafa TV can’t take photos right now. It goes on by itself.')
+    else if (lost) lines.push('Hafa TV can’t take photos right now. It will keep trying by itself.')
     if (!sending && gone) {
       lines.push('Choose the same photos again, and we’ll skip the ones that are there.')
       if (gone < total - arrived - out - since) lines.push(photosWord(gone) + ' to choose again.')
@@ -548,10 +551,10 @@ export function uploadPanel({
       lines.push((forGood === 1 ? '1 photo was' : photosWord(forGood) + ' were') + ' deleted for good.')
       if (here < forGood) lines.push('To have ' + (forGood === 1 ? 'it' : 'them') + ' back, choose ' + (forGood === 1 ? 'it' : 'them') + ' again.')
     }
-    if (looking || !entries.some(stillGoes)) leaving = false
+    if (looking || !entries.some(wouldMiss)) leaving = false
     if (leaving) {
       const tries = lost || soon > 0
-      const left = entries.filter(row => row.phase !== 'received').length
+      const left = entries.filter(row => row.phase !== 'received' && !neverGoes(row)).length
       lines.splice(0, lines.length, (left === 1 ? '1 photo isn’t' : photosWord(left) + ' aren’t') + (tries ? ' in yet. If you stop now, ' : ' in. If you’re done now, ') +
         (left === 1 ? 'it' : 'they') + ' won’t be added.')
       keepButton.textContent = tries ? 'Keep trying' : 'Not yet'
@@ -565,7 +568,10 @@ export function uploadPanel({
     continueButton.hidden = !idle || !entries.some(isQueued) || !againButton.hidden // That one goes on with the rest too.
     chooseAgain.hidden = !idle || !gone || !againButton.hidden || !continueButton.hidden
     const ended = finished && !entries.some(isQueued) && !gone
-    seeButton.hidden = !ended || !entries.some(row => row.receipt?.photo?.state === 'shown' || row.receipt?.message?.startsWith('Received.'))
+    const toSee = new Set(shownRows().map(row => row.receipt.photo.id)).size + entries.filter(row => row.receipt?.message?.startsWith('Received.')).length
+    seeButton.hidden = !ended || !toSee
+    const seeWords = toSee === 1 ? 'See it' : 'See them'
+    if (seeButton.textContent !== seeWords) seeButton.textContent = seeWords
     againButton.classList.toggle('primary', seeButton.hidden) // One main button at a time.
     albumButton.hidden = !ended || !canEdit() || !shownRows().length || entries.some(row => row.album)
     moreButton.hidden = !ended
@@ -585,7 +591,7 @@ export function uploadPanel({
 
   function sendingStatus(row) {
     if (row.checking) return 'Checking what arrived…'
-    if (row.waiting) return 'Waiting for a turn…'
+    if (row.waiting) return 'Waiting to send…'
     if (row.total && row.loaded < row.total) return 'Sending ' + Math.floor(100 * row.loaded / row.total) + '%'
     return 'Preparing…'
   }
@@ -638,6 +644,9 @@ export function uploadPanel({
 
   const hasProblem = row => needsHelp(row) && !(isQueued(row) && !row.error)
 
+  // The one that waits to be checked says all of it already.
+  const albumWords = (row, start) => (row.albumProblem === NOT_IN_ALBUM.waiting ? (row.already ? 'Already there. ' : '') : start) + row.albumProblem
+
   // A photo is a small picture with a sign on it. One with a problem has a line of its own, with what to do about it.
   function drawRow(row, index, photoInfo, active) {
     const title = 'Photo ' + (index + 1)
@@ -662,12 +671,12 @@ export function uploadPanel({
     sign.append(state === 'sending' ? photoIcon('send') : state === 'out' ? photoIcon('delete') : icon({ done: 'check', problem: 'alert', ready: 'clock' }[state]))
     picture.append(sign)
     item.append(picture)
-    const receivedMessage = row.unasked ? 'Checking what arrived…' : row.receipt?.message && row.albumProblem ? 'It’s in, but not in the album. ' + row.albumProblem : row.receipt?.message ?? (row.receipt?.photo
+    const receivedMessage = row.unasked ? 'Checking what arrived…' : row.receipt?.message && row.albumProblem ? albumWords(row, 'It’s in, but not in the album. ') : row.receipt?.message ?? (row.receipt?.photo
       ? (out ? (photoInfo?.gone ? 'Deleted for good' : 'Deleted before')
-        : row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.'
+        : row.receipt.photo.state === 'deleted' ? receivedWords.deleted
         : photoInfo?.notPlaying
-          ? 'Added. Not playing' + (photoInfo.showing ? ', because the TV is showing ' + photoInfo.showing + '.' : ', because no chosen album is playing.')
-          : row.albumProblem ? (row.already ? 'Already there, but not in the album yet. ' : 'Added, but not to the album yet. ') + row.albumProblem
+          ? (photoInfo.showing ? 'Added. Not playing, because the TV is showing ' + photoInfo.showing + '.' : 'Added, but ' + NOTHING_TO_PLAY)
+          : row.albumProblem ? albumWords(row, row.already ? 'Already there, but not in the album yet. ' : 'Added, but not to the album yet. ')
             : photo.state === 'shown' && row.already && !isFiled(row) ? 'Already there'
               : photo.state === 'shown' && isFiled(row) ? 'Added to ' + albumName(row.album)
                 : (row.already ? 'Already there. ' : '') + receivedWords[photo.state])
@@ -675,7 +684,7 @@ export function uploadPanel({
     const message = {
       queued: reasons[row.error] ?? (paused && !busy ? 'Not sent yet' : 'Next in line'),
       sending: sendingStatus(row),
-      unknown: 'Connection lost. Hafa TV couldn’t confirm this photo.',
+      unknown: CANT_TELL,
       missing: 'This photo didn’t arrive. Try again.',
       failed: reasons[row.error] ?? 'Hafa TV had a problem. Try again.',
       received: receivedMessage
@@ -741,7 +750,7 @@ export function uploadPanel({
       render()
       return true
     }
-    if (row.file.size > 40 * 1024 * 1024) {
+    if (row.file.size > MOST_BYTES) {
       row.phase = 'failed'
       row.error = 'body-too-large'
       persist()
@@ -756,6 +765,13 @@ export function uploadPanel({
         row.mark = mark
         if (!stopped && entries.includes(row)) persist()
       })
+    }
+    // It never had its turn, so it stays in line.
+    function endTurn() {
+      row.phase = 'queued'
+      persist()
+      render()
+      return false
     }
     let busyStart
     let busyAttempt = 0
@@ -822,6 +838,7 @@ export function uploadPanel({
         return true
       }
       if (retryableBusy.has(data.error)) {
+        if (over) return endTurn() // Nothing can go, so there's nothing to wait for.
         busyStart ??= performance.now()
         const delayMs = retryAfter ? retryAfter * 1000 : busyDelays[Math.min(busyAttempt, busyDelays.length - 1)]
         const elapsed = Math.max(performance.now() - busyStart, busyWaited)
@@ -840,12 +857,7 @@ export function uploadPanel({
         busyWaited += delayMs
         row.waiting = false
         if (stopped) return false
-        if (over) { // The other one found out meanwhile that nothing can go.
-          row.phase = 'queued'
-          persist()
-          render()
-          return false
-        }
+        if (over) return endTurn() // The other one found out meanwhile.
         continue
       }
       if (data.error === 'upload-request-used') {
@@ -996,6 +1008,10 @@ export function uploadPanel({
   // It's still to go, by itself or once somebody says so.
   const stillGoes = row => isQueued(row) || wasCut(row)
 
+  // Such as a video, also one that hasn't had its turn. Waiting doesn't bring it in, so being done loses nothing.
+  const neverGoes = row => needsReplacement.has(row.error) || (Boolean(row.file) && (isVideo(row.file) || row.file.size > MOST_BYTES))
+  const wouldMiss = row => stillGoes(row) && !neverGoes(row)
+
   function goOn() {
     clearTimeout(goOnTimer)
     if (stopped || busy || leaving || document.visibilityState !== 'visible') return
@@ -1112,7 +1128,7 @@ export function uploadPanel({
     if (deleted) parts.push(alone ? 'It has since been deleted.' : count(deleted, '1 has', ' have') + ' since been deleted.')
     if (out.length && !filed.length) {
       parts.push((alone ? 'It isn’t' : out.length === entries.length ? 'They aren’t' : count(out.length, '1 isn’t', ' aren’t')) + ' playing, because ' +
-        (out[0].showing ? 'the TV is showing ' + out[0].showing + '.' : 'no chosen album is playing.'))
+        (out[0].showing ? 'the TV is showing ' + out[0].showing + '.' : NOTHING_TO_PLAY))
     }
     return parts
   }

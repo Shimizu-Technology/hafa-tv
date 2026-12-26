@@ -122,15 +122,16 @@ test('what the phone reads from the server: the chosen game, who has the crown, 
   assert.deepEqual([alone.title, alone.reason], ['The computer won 2 to 1.', ''])
 
   // Somebody came in during the last round: nothing on their phone says that they beat or lost to it.
-  const late = (you, place, moment) => {
-    const { title, reason, youWon } = resultsWinnerLine({ you: { id: you }, moment: { ...moment, ids: ['p1'] }, standings: [
+  const late = (you, place, moment, againstComputer) => {
+    const { title, reason, youWon } = resultsWinnerLine({ againstComputer, you: { id: you }, moment: { ...moment, ids: ['p1'] }, standings: [
       { id: 'p1', name: 'Lion', avatar: 'avatar-01', place, score: 5 }, { id: 'p2', name: 'Bear', avatar: 'avatar-02', place: null, score: 0 },
     ] })
     return [title, reason, youWon]
   }
   assert.deepEqual(late('p2', null, { title: 'The computer won!', text: '1 to 0.' }), ['The computer won!', 'The computer won! 1 to 0.', false])
-  assert.deepEqual(late('p2', 1, { text: 'Beat the computer 1 to 0.' }), ['Lion won!', 'Lion won: Beat the computer 1 to 0.', false])
-  assert.deepEqual(late('p1', 1, { text: 'Beat the computer 1 to 0.' }), ['You won!', 'Beat the computer 1 to 0.', true])
+  const against = { text: 'You beat the computer 1 to 0.' }
+  assert.deepEqual(late('p2', 1, against, true), ['Lion beat the computer 1 to 0.', '', false])
+  assert.deepEqual(late('p1', 1, against, true), ['You beat the computer 1 to 0.', '', true])
 
   // A game without points can have a title too.
   const noPoints = moment => resultsWinnerLine({ you: { id: 'p2' }, moment, standings: [{ id: 'p1', name: 'Lion', avatar: 'avatar-01', place: null, score: null }] })
@@ -260,6 +261,9 @@ test('Start takes the settings from any screen with it, also one tapped just bef
   await guest.until(onScreen('how-to'))
   for (const page of [crown, guest]) assert.ok(await page.run(`${says('Match the picture on the TV!')} && document.querySelector('.howto-svg') !== null`))
   assert.deepEqual([await crown.run(`document.querySelector('.howto-ok-btn').hidden`), await guest.run(`document.querySelector('.howto-ok-btn').hidden`)], [false, true])
+  // The TV says that it starts by itself, and so do the phones.
+  const status = page => page.run(`document.querySelector('.howto-phone-status').textContent`)
+  assert.deepEqual([await status(crown), await status(guest)], ['Starts by itself. Ready now? Tap the button.', 'Starts by itself. Watch the TV.'])
   await toGame()
   await crown.until(onScreen('match-get-ready'))
   assert.deepEqual([room().game.packId, room().game.totalQuestions, room().settings.options.match.pack], ['test-words', 5, 'test-words'])

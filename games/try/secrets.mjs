@@ -58,6 +58,7 @@ const pieceForms = keep(text => {
 
 const fits = (text, lower) => ({ test, exact, alone }) => (alone ? alone.test(text) : exact ? text.includes(exact) : test.test(lower))
 const look = (forms, text, lower) => forms.find(fits(text, lower))?.how ?? null
+const isOneWord = text => /^(a|an|the)\s+[\p{L}\p{N}]+$/iu.test(text.trim()) // "A ghost"
 const isPhrase = text => /[\p{L}\p{N}][^\p{L}\p{N}]+[\p{L}\p{N}]/u.test(text)
 
 // What the room itself says around any game, name by name. Everything else in a message is the game's own part, so
@@ -221,7 +222,7 @@ export function takeOutFiles(chunks, known = new Map()) {
 }
 
 // Does one of these files have the answers in it? One ordinary word proves nothing: "map" and "dog" are in many
-// scripts. A whole phrase does, or a word packed up, or half of the answers there were, when that's three or more, or
+// scripts, and "a ghost" too. A whole phrase does, or a word packed up, or half of the answers there were, when that's three or more, or
 // all of them. `words` are the others, to look at.
 export function findInFile(texts, path, bytes) {
   if (PUBLIC.test(path)) return { found: [], words: [] }
@@ -231,7 +232,7 @@ export function findInFile(texts, path, bytes) {
     .map(secret => ({ secret, how: look(wholeForms(secret), text, lower) }))
   const hits = there.filter(({ how }) => how !== null)
   const many = (hits.length > 1 && hits.length === there.length) || (hits.length >= 3 && hits.length >= there.length / 2)
-  const proof = ({ secret, how }) => many || how !== 'whole' || isPhrase(secret)
+  const proof = ({ secret, how }) => many || how !== 'whole' || (isPhrase(secret) && !isOneWord(secret))
   return { found: hits.filter(proof).map(({ secret }) => secret), words: hits.filter(hit => !proof(hit)).map(({ secret }) => secret) }
 }
 

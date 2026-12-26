@@ -353,6 +353,8 @@ test("a game's own files are looked at once by themselves, not with the messages
   }
   assert.deepEqual(findInFile(['mango', 'tiger'], path, known.get(path)), { found: [], words: ['mango'] })
 
+  assert.deepEqual(findInFile(['A ghost', 'tiger'], path, Buffer.from("'You’re a ghost!'")), { found: [], words: ['A ghost'] }, 'one word with an article is one word')
+
   // A script that has the answers in it is still caught, whoever loads it and whenever.
   const caught = (texts, body) => findInFile(texts, path, Buffer.from(body)).found
   assert.deepEqual(caught(['coconut crab', 'zebra'], '// the coconut crab'), ['coconut crab'])

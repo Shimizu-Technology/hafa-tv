@@ -1764,10 +1764,10 @@ test('receipt checks distinguish confirmed missing from unreachable, and the kep
   await setImmediate()
   screen.uploads[0].fail('error')
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.match(uploadRows(screen)[0].textContent, /Hafa TV couldn’t tell if this photo arrived\. Look in Photos, or add it again\./)
   screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.match(uploadRows(screen)[0].textContent, /Hafa TV couldn’t tell if this photo arrived\. Look in Photos, or add it again\./)
   assert.ok(screen.button('Try again', uploadRows(screen)[0]))
   failChecks = false
   screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
@@ -1857,7 +1857,7 @@ test('an upload that keeps moving is never cut, and one that stops is given up a
   assert.equal(upload.aborted, false)
   await screen.pass(1_000)
   assert.equal(upload.aborted, true)
-  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.match(uploadRows(screen)[0].textContent, /Hafa TV couldn’t tell if this photo arrived\. Look in Photos, or add it again\./)
   assert.ok(screen.button('Try again', uploadRows(screen)[0]))
 })
 
@@ -1932,7 +1932,7 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   screen.tick(90_000)
   await setImmediate()
   assert.equal(screen.uploads[0].aborted, true)
-  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.match(uploadRows(screen)[0].textContent, /Hafa TV couldn’t tell if this photo arrived\. Look in Photos, or add it again\./)
 
   const savedFirst = photo(1)
   saved.push(savedFirst)
@@ -2145,7 +2145,7 @@ test('one unreachable receipt check stops the rest', async () => {
   assert.equal(sendingStrip(screen).textContent, 'Trying again soon · 0 of 3 are in')
 })
 
-test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue sending', async () => {
+test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting to send, then pause behind Continue sending', async () => {
   const f = gallery([])
   const { screen } = f
   await setImmediate()
@@ -2156,7 +2156,7 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
 
   screen.uploads[0].respond(429, { error: 'uploads-busy' })
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Waiting for a turn…/)
+  assert.match(uploadRows(screen)[0].textContent, /Waiting to send…/)
   assert.equal(screen.uploads.length, 1)
 
   screen.advance(2000)
@@ -2167,7 +2167,7 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
 
   screen.uploads[1].respond(429, { error: 'slow-down' })
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Waiting for a turn…/)
+  assert.match(uploadRows(screen)[0].textContent, /Waiting to send…/)
 
   screen.advance(4000)
   screen.tick(4000)
@@ -2186,7 +2186,7 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
   for (const waitMs of schedule) {
     screen.uploads.at(-1).respond(429, { error: 'uploads-busy' })
     await setImmediate()
-    assert.match(uploadRows(screen)[1].textContent, /Waiting for a turn…/)
+    assert.match(uploadRows(screen)[1].textContent, /Waiting to send…/)
     screen.advance(waitMs)
     screen.tick(waitMs)
     await setImmediate()
@@ -2226,7 +2226,7 @@ test('Sent again shows beside the photo state and clears when an owner acts', as
   assert.match(viewer.textContent, /Plays on the TV/)
 })
 
-test('500, 408 and unlisted 503 say Hafa TV had a problem while lost connections keep Connection lost', async () => {
+test('500, 408 and unlisted 503 say Hafa TV had a problem while a lost connection says it couldn’t tell', async () => {
   const f = gallery([])
   const { screen } = f
   await setImmediate()
@@ -2248,9 +2248,9 @@ test('500, 408 and unlisted 503 say Hafa TV had a problem while lost connections
   const rows = uploadRows(screen)
   for (const index of [0, 1, 2]) {
     assert.match(rows[index].textContent, /Hafa TV had a problem\. Try again\./)
-    assert.doesNotMatch(rows[index].textContent, /Connection lost/)
+    assert.doesNotMatch(rows[index].textContent, /couldn’t tell if this photo arrived/)
   }
-  assert.match(rows[3].textContent, /Connection lost/)
+  assert.match(rows[3].textContent, /couldn’t tell if this photo arrived/)
 })
 
 test('adding photos during a paused batch keeps unsent photos and adds the new ones', async () => {
@@ -15623,8 +15623,8 @@ test('a member hears that somebody checks the photos first', async () => {
     p.uploads[index].respond(202, { message: 'Sent to be checked' })
     await settle()
   }
-  assert.equal(sendingStrip(p).textContent, '2 photos sent. Somebody checks them first')
-  assert.match(sendingList(p).textContent, /^2 photos sent\. Somebody checks them first\./)
+  assert.equal(sendingStrip(p).textContent, '2 photos sent. Somebody checks them before they show on the TV')
+  assert.match(sendingList(p).textContent, /^2 photos sent\. Somebody checks them before they show on the TV\./)
   assert.equal(p.button('See them').hidden, true, 'there is nothing to see yet')
   p.button('Done').fire('click')
   assert.equal(sendingStrip(p).hidden, true)
@@ -15706,7 +15706,7 @@ test('with no space left it stops at once, says why, and one tap goes on', async
   await settled()
   assert.equal(screen.uploads.length, 1)
   assert.equal(sendingStrip(screen).textContent, 'Stopped · 0 of 2 are in')
-  assert.match(uploadRows(screen)[0].textContent, /low on space/)
+  assert.match(uploadRows(screen)[0].textContent, /Hafa TV is full\. Somebody has to make room first\./)
   screen.button('Try all again').fire('click')
   await settled()
   assert.equal(screen.uploads.length, 2)
@@ -17700,7 +17700,7 @@ test('a photo that can’t go into the album yet isn’t said to be in it', asyn
   assert.equal(sendingStrip(p).textContent, 'All 3 photos are in · 2 not in the album')
   const rows = () => uploadRows(p).map(row => row.textContent)
   assert.match(rows()[2], /Added to Lantern walk/)
-  assert.match(rows()[0], /Already there, but not in the album yet\. It’s waiting to be checked/)
+  assert.match(rows()[0], /Already there\. Somebody checks it first, so it isn’t in the album yet\./)
   assert.match(rows()[1], /not in the album yet\. It was skipped/)
   for (const row of [0, 1]) assert.doesNotMatch(rows()[row], /Added to/)
 })
@@ -18472,7 +18472,7 @@ test('a quick choice in the settings of a game counts too', async () => {
 
 test('the words of the tabs keep room beside each other, however large the letters are', () => {
   const css = pageStyle('base')
-  assert.match(css, /\.tab-links a \{ font-size: min\(var\(--body\), 6\.4vw\); \}/)
+  assert.match(css, /\.tab-links a \{[^}]*min-width: min-content;[^}]*font-size: var\(--body\)/, 'how it looks: text-size.test.mjs')
   assert.match(css, /\.tab-links \.count \{[^}]*left: min\(calc\(50% \+ 6px\), calc\(100% - 2\.4em\)\)/)
   assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
 })
@@ -19310,8 +19310,8 @@ test('after the phone was locked it goes on by itself, and says so for a moment'
   p.event('visibilitychange')
   await settle()
   assert.equal(p.uploads.length, 2)
-  assert.equal(sendingStrip(p).textContent, 'Going on · 0 of 3 are in')
-  assert.match(sendingList(p).textContent, /Going on where it stopped\. Keep Hafa TV open until they’re all in\./)
+  assert.equal(sendingStrip(p).textContent, 'Continuing · 0 of 3 are in')
+  assert.match(sendingList(p).textContent, /Continuing where it stopped\. Keep Hafa TV open until they’re all in\./)
   p.advance(10_000)
   p.tick(10_000)
   assert.equal(sendingStrip(p).textContent, '0 of 3 are in')
@@ -19516,7 +19516,7 @@ test('a batch that is told to slow down waits as long as Hafa TV says, and the p
   await settled()
   screen.uploads[0].respond(429, { error: 'slow-down' }, { 'Retry-After': '37' })
   await settled()
-  assert.equal(sendingStrip(screen).textContent, 'Waiting for a turn · 0 of 2 are in')
+  assert.equal(sendingStrip(screen).textContent, 'Waiting to send · 0 of 2 are in')
   screen.tick(2000)
   await settled()
   assert.equal(screen.uploads.length, 1)
@@ -19677,7 +19677,7 @@ test('when nothing goes by itself any more it says so, with a way to try again',
   }
   assert.equal(screen.uploads.length, 12)
   assert.equal(sendingStrip(screen).textContent, '0 of 3 are in · 3 couldn’t be sent')
-  assert.doesNotMatch(sendingList(screen).textContent, /goes on by itself/)
+  assert.doesNotMatch(sendingList(screen).textContent, /by itself/)
   screen.button('Try all again').fire('click')
   await settled()
   assert.equal(screen.uploads.length, 13)
@@ -20239,8 +20239,8 @@ test('See them is the main button also when a few couldn’t be sent, and those 
   await send(6, 422, { error: 'damaged-photo' })
   const list = sendingList(p)
   const shown = list.querySelectorAll('button').filter(control => !control.hidden)
-  assert.equal(shown[0].textContent, 'See them')
-  assert.deepEqual(shown.filter(control => control.className?.includes('primary') || control.classes.has('primary')).map(control => control.textContent), ['See them'])
+  assert.equal(shown[0].textContent, 'See it')
+  assert.deepEqual(shown.filter(control => control.className?.includes('primary') || control.classes.has('primary')).map(control => control.textContent), ['See it'])
   shown[0].fire('click')
   await settled()
   assert.equal(p.dialog.open, false)
@@ -20346,7 +20346,7 @@ test('the words count what is in the album now, not what was deleted meanwhile',
   assert.match(text, /2 have since been deleted\./)
   const rows = uploadRows(p)
   for (const index of [1, 3]) {
-    assert.match(rows[index].textContent, /Received\. This photo has since been deleted\./)
+    assert.match(rows[index].textContent, /This photo was added, then deleted\./)
     assert.doesNotMatch(rows[index].textContent, /album|Try again/)
     assert.notEqual(rows[index].dataset.state, 'done')
   }
@@ -20367,7 +20367,7 @@ test('after the last round on a dropped line it no longer says that it goes on b
     }
     if (/couldn’t be sent$/.test(sendingStrip(screen).textContent)) {
       assert.equal(second, last, 'at once, and not a while later')
-      assert.doesNotMatch(sendingList(screen).textContent, /goes on by itself/)
+      assert.doesNotMatch(sendingList(screen).textContent, /by itself/)
       const sent = screen.uploads.length
       await screen.pass(120_000)
       assert.equal(screen.uploads.length, sent, 'nothing goes by itself after that')
@@ -20929,7 +20929,7 @@ test('See them and Add more keep a photo that was deleted before, with its offer
   await arrives(0, photo(1))
   await arrives(1, photo(21, 'deleted'))
   sendingList(p)
-  p.button('See them').fire('click')
+  p.button('See it').fire('click')
   await settle()
   assert.equal(sendingStrip(p).textContent, '1 of 2 are in · 1 deleted before')
   sendingList(p)
@@ -21012,6 +21012,85 @@ test('from a dropped folder nothing hidden is sent, and no drawing', async () =>
   assert.equal(sendingStrip(p).textContent, '0 of 2 are in')
 })
 
+test('See them goes away when somebody else deletes all of them, and is there again once they’re back', async () => {
+  const f = photoTools([])
+  const { screen: p } = f
+  await settle()
+  pickFiles(p, [synthFile('a.jpg'), synthFile('b.jpg')])
+  await settle()
+  for (const index of [0, 1]) {
+    f.library.set(photo(index + 1).id, { ...photo(index + 1), albums: [], added: Date.now(), mine: true })
+    p.uploads[index].respond(200, { photo: photo(index + 1) })
+    await settle()
+  }
+  sendingList(p)
+  assert.ok(headButtons(p).includes('See them'))
+  const now = async changes => {
+    for (const [index, change] of changes.entries()) Object.assign(f.library.get(photo(index + 1).id), change)
+    await p.pass(3_000)
+    await settle()
+  }
+  await now([{ state: 'deleted', was: 'shown', daysLeft: 30, version: 8 }, { state: 'deleted', was: 'shown', daysLeft: 30, version: 8 }])
+  assert.equal(sendingStrip(p).textContent, '0 of 2 are in · 2 deleted since')
+  assert.deepEqual(headButtons(p).filter(words => words.startsWith('See')), [])
+  await now([{ state: 'shown', version: 9 }])
+  assert.deepEqual(headButtons(p).filter(words => words.startsWith('See')), ['See it'], 'one is back')
+  await now([{}, { state: 'shown', version: 9 }])
+  assert.deepEqual(headButtons(p).filter(words => words.startsWith('See')), ['See them'])
+})
+
+test('told to wait after there’s no space left, it says Stopped at once', async () => {
+  const { screen: p } = gallery([], { env: { twoAtOnce: true } })
+  await settled()
+  pickFiles(p, ['a', 'b', 'c'].map(name => synthFile(name + '.jpg')))
+  await settled()
+  p.uploads[0].respond(507, { error: 'photo-storage-full' })
+  await settled()
+  p.uploads[1].respond(429, { error: 'slow-down' }, { 'Retry-After': '30' })
+  await settled()
+  assert.equal(sendingStrip(p).textContent, 'Stopped · 0 of 3 are in')
+  sendingList(p)
+  assert.ok(headButtons(p).includes('Try all again'), 'and somebody can go on')
+  await p.pass(60_000)
+  await settled()
+  assert.equal(p.uploads.length, 2)
+  p.button('Try all again').fire('click')
+  await settled()
+  assert.equal(p.uploads.length, 4)
+})
+
+test('Done doesn’t count a file that can never go in', async () => {
+  const video = synthFile('clip.mov', 1000, 'video/quicktime')
+  const { screen: p } = gallery([])
+  await settled()
+  pickFiles(p, [video, synthFile('a.jpg'), synthFile('b.jpg'), synthFile('c.jpg'), video, synthFile('huge.jpg', 41 * 1024 * 1024)])
+  await settled()
+  p.uploads[0].respond(422, { error: 'damaged-photo' })
+  await settled()
+  p.uploads[1].respond(507, { error: 'photo-storage-full' })
+  await settled()
+  sendingList(p)
+  p.button('Done').fire('click')
+  await settled()
+  assert.match(sendingList(p).textContent, /2 photos aren’t in\. If you’re done now, they won’t be added\./, 'b and c, not the damaged one, the videos or the huge one')
+
+  // With only such files left there's nothing to ask.
+  const { screen: q } = gallery([])
+  await settled()
+  pickFiles(q, [synthFile('a.jpg'), video])
+  await settled()
+  q.uploads[0].respond(507, { error: 'photo-storage-full' })
+  await settled()
+  q.button('Try again', uploadRows(q)[0]).fire('click')
+  await settled()
+  q.uploads[1].respond(422, { error: 'damaged-photo' })
+  await settled()
+  sendingList(q)
+  q.button('Done').fire('click')
+  await settled()
+  assert.equal(sendingStrip(q).hidden, true)
+})
+
 // --- Look A: TV, Family and Can manage ---
 
 const familyRole = { ...tablet, state: 'active', rights: familyRights }
@@ -21086,6 +21165,10 @@ test('the row with the volume is one and the same on TV and under More buttons, 
   await f.tap(f.p.button('Done', f.p.dialog))
   assert.equal(f.p.dialog.open, false)
   assert.ok(isIn(louder, f.p.main.querySelector('.tv-dock')))
+})
+
+test('no word on TV or in the tabs is kept small by the width of the phone', () => {
+  for (const sheet of ['base', 'tv']) assert.doesNotMatch(pageStyle(sheet), /font-size: [^;]*vw/, sheet)
 })
 
 test('with letters so large that the volume would take a third of the phone, it scrolls with the page', async () => {

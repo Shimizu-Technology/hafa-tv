@@ -118,6 +118,15 @@
     return safeIconSrc(src) || (typeof src === 'string' && SAFE_ART_RE.test(src) ? src : '')
   }
 
+  // "You beat the computer 3 to 1." is for whoever played alone. With somebody else here too it has the name.
+  function againstWords(view, standings) {
+    var text = view.moment.text
+    var played = (view.moment.ids || [])[0]
+    var others = (view.players || []).some(function (player) { return player.id !== played })
+    var who = standings.filter(function (entry) { return entry.id === played })[0]
+    return others && who ? text.replace(/^You\b/, function () { return playerDisplayName(who) }) : text
+  }
+
   function playerDisplayName(player) {
     if (player && typeof player.name === 'string' && player.name.length > 0) {
       return player.name
@@ -151,8 +160,8 @@
     if (game.why === 'words') return 'There are no words for it on this TV yet.'
     var missing = peopleMissing(game, connectedCount)
     return missing === 1
-      ? '1 more person needed. They point their camera at the code.'
-      : missing + ' more people needed. They point their camera at the code.'
+      ? '1 more person needed. They point their camera at the TV.'
+      : missing + ' more people needed. They point their camera at the TV.'
   }
 
   // The address as somebody types it.
@@ -394,12 +403,12 @@
       }
     }
     if (isNobodyIn(view) && view && (view.endReason === 'everyone-left' || view.endReason === 'too-few-players' || !standings.length)) {
-      return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the code to play again', winners: [], hideList: true }
+      return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the TV to play again', winners: [], hideList: true }
     }
     // One line says how it went against the computer. Points beside it would only seem to disagree.
     if (view && view.againstComputer && view.moment) {
       return {
-        title: view.moment.text,
+        title: againstWords(view, standings),
         reason: '',
         winners: standings.filter(function (entry) { return entry.place === 1 }),
         hideList: true

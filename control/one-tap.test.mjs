@@ -98,7 +98,7 @@ test('a family phone taps a game and Play, is in it on the TV, looks at Hafa TV 
   await phone.run('history.back()')
   await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Back to the game'`)
   await pause(11_000)
-  await phone.until(says('This phone'))
+  await phone.until(says('Chooses · This phone'))
   assert.equal(await phone.run(says('Everyone is away')), false)
   assert.equal(await phone.run(`document.querySelector('${CANOE}').classList.contains('games-grey')`), false)
   await phone.tap(PLAY)
@@ -133,6 +133,8 @@ test('two family phones at once, a guest by the code on a phone, a pass used twi
     await phone.until(inRoom)
   }
   assert.equal(seat().players.length, 2)
+  // This screen is Games already, so the way back isn't called that.
+  assert.equal(await one.run(`document.querySelector('#home-link').textContent.trim()`), '‹ Back')
   const { id: room, hostId: first } = seat()
 
   // A guest scans the code that a family phone shows, and starts at the animals with a seat already.

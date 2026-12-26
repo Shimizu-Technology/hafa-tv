@@ -1214,7 +1214,7 @@ export function gamesScreen({
       }
       const details = [
         player.name && gamesAnimal(player.avatar),
-        player.isHost && 'Crown',
+        player.isHost && 'Chooses',
         room.turnPlayerId === id && (room.game === 'draw' ? 'Drawing' : 'Their turn'),
         id === view.seat ? 'This phone' : (player.away || !player.connected) && 'Away'
       ].filter(Boolean).join(' · ')
