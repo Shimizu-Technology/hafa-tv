@@ -156,7 +156,8 @@ export async function startFarLink({
     },
     state() {
       const state = evening.state()
-      return cameTo === null ? state : { ...state, phase: 'opening', ended: null }
+      if (cameTo !== null) return { ...state, phase: 'opening', ended: null }
+      return state.phase === 'broken' ? { ...state, phase: 'closed', ended: 'problem' } : state // It's over within a second.
     },
     letIn: evening.letIn,
     remove: evening.remove,
