@@ -702,7 +702,7 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
+  const picture = (['/', '/settings'].includes(location.pathname) || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
   beats++
   const showing = path => current && opened.get(path) === current
   async function hear(path, wanted, learn) {

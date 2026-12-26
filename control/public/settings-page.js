@@ -3,7 +3,7 @@ import { icon, listCard, listRow, switchRow } from './parts.js'
 import { can } from './rights.js'
 import { screenSettings } from './screen-settings.js'
 import { createButtonGuard } from '/tap-guard.js'
-import { STAY_IN_MENU, pauseSheet, pauseValue, tvNow } from './tv-now.js'
+import { STAY_IN_MENU, pauseSheet, pauseValue, tvForPicture, tvNow } from './tv-now.js'
 import { setTextIfChanged } from '/tv-shared.js'
 
 const SETTINGS_LOOK_MS = 3_000
@@ -11,7 +11,7 @@ const SETTINGS_LOOK_MS = 3_000
 // Settings, behind the initial: how the photos look on the TV. For whoever can manage.
 export function settingsScreen({
   main, path, viewer, node, box, button, api, awake, readDraft, saveDraft, enterScreen, openModal, closeModal,
-  dialog, notify, toast, strip, untilBack, onAccessLost, news
+  dialog, notify, toast, strip, untilBack, onAccessLost, news, tell
 }) {
   const guard = createButtonGuard({ main, showWaits: true })
   const heading = node('h1', 'Settings')
@@ -31,7 +31,11 @@ export function settingsScreen({
   }
 
   const tv = tvNow({
-    path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange: () => render(), pollMs: () => SETTINGS_LOOK_MS
+    path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange() {
+      tell({ tv: tvForPicture(tv, viewer) })
+      render()
+    },
+    pollMs: () => SETTINGS_LOOK_MS
   })
   const stay = pauseSheet({ node, box, guard, tv, closeModal, toast })
   const settings = screenSettings({
@@ -52,7 +56,9 @@ export function settingsScreen({
     const live = tv.live()
     plays.row.hidden = !can(viewer, 'photos')
     plays.set(now && whatPlays(now.plays))
+    theme.row.hidden = !settings.has('theme')
     theme.set(settings.theme)
+    speed.row.hidden = !settings.has('seconds')
     const seconds = settings.seconds ?? now?.seconds
     speed.set(seconds && seconds + ' seconds')
     dates.element.hidden = !settings.has('dates')

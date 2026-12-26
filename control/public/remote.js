@@ -277,6 +277,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
     // Each has a place of its own on the page: the row that's always there, turning on, and the rest in a sheet.
     row, powerOn, more,
     get said() { return note },
+    get turningOn() { return note?.text === powerNote('powerOn') },
     get offered() { return offered },
     release: stopAll,
     // `list` is what the TV service offers now, or null while it doesn't answer.

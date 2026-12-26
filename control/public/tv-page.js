@@ -19,7 +19,7 @@ const MORE_BUTTON_PX = 44
 // the volume with TV off. The row with the volume never moves: it's above the tabs, and what's said comes above it.
 export function tvScreen({
   main, path, viewer, node, box, api, sendOnce, awake, readDraft, saveDraft, problem, enterScreen, openModal, closeModal,
-  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, visit, news, tell
+  dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, visit, news, tell
 }) {
   const guard = createButtonGuard({ main, showWaits: true })
   const started = performance.now()
@@ -55,15 +55,15 @@ export function tvScreen({
   const small = node('p', '', 'tv-now-small')
   const name = node('h2', '', 'tv-now-name')
   const line = node('p', '', 'tv-now-line')
-  const words = node('div', '', 'tv-now-words')
-  words.role = 'status'
-  words.append(small, name, line)
+  const nowWords = node('div', '', 'tv-now-words')
+  nowWords.role = 'status'
+  nowWords.append(small, name, line)
   const returnButton = guarded(button('Back to photos', () => {}, 'primary tv-now-main'), 'tv-return', opener => void tv.start('return', opener))
   const joinButton = guarded(button('Join', () => {}, 'primary tv-now-main'), 'tv-join', () => void join())
   const reloadButton = button('Reload page', () => location.reload(), 'primary tv-now-main')
   const onNow = node('div', '', 'tv-now-actions')
   const other = node('div', '', 'tv-now-other')
-  other.append(words, onNow)
+  other.append(nowWords, onNow)
 
   // What these two are about is the photo that's there to see. When it changed a moment ago nobody can tell which one a
   // tap was for, so it asks.
@@ -370,14 +370,14 @@ export function tvScreen({
     other.hidden = pictured
     const joins = on === 'game' && Boolean(viewer.games)
     if (joins) void lookAtGame()
-    if (!pictured) {
-      const isGame = on === 'game'
-      setTextIfChanged(small, ['app', 'game'].includes(on) ? 'On the TV now' : '')
-      setTextIfChanged(name, isGame && game.room?.title && game.room.status !== 'lobby' ? game.room.title : isGame ? 'Games' : state.title ?? '')
-      setTextIfChanged(line, isGame ? '' : state.line ?? '')
-      small.hidden = !small.textContent
-      line.hidden = !line.textContent
-    }
+    // Behind a picture there are no old words either.
+    const isGame = on === 'game'
+    const starts = on === 'unreachable' && remote?.turningOn // It can't be reached while it starts.
+    const words = pictured ? ['', '', ''] : starts ? ['', 'Turning the TV on…', ''] : [['app', 'game'].includes(on) ? 'On the TV now' : '',
+      isGame ? game.room?.title && game.room.status !== 'lobby' ? game.room.title : 'Games' : state.title, isGame ? '' : state.line]
+    for (const [index, element] of [small, name, line].entries()) setTextIfChanged(element, words[index] ?? '')
+    small.hidden = !small.textContent
+    line.hidden = !line.textContent
     setTextIfChanged(joinButton, joining ? 'Joining…' : game.seat ? 'Back to the game' : 'Join')
     setAriaDisabled(joinButton, Boolean(joining))
     const canReturn = state.kind === 'other' && tvLive?.state.actions.includes('return') && !['off', 'otherInput', 'needsPairing', 'unreachable'].includes(on)
@@ -387,7 +387,9 @@ export function tvScreen({
     setAriaDisabled(returnButton, !tv.canAct())
     addDoor.classList.toggle('tv-door-main', !['other', 'gone'].includes(state.kind))
 
-    put(pills, [about && can(viewer, 'photos') && hideButton, (pictured || state.kind === 'none') && mayOpen && messageButton])
+    // A message is for the photos. When nobody can tell what's on it can still be written, as the line there says.
+    const forPhotos = pictured || state.kind === 'none' || (state.kind === 'gone' && !state.outdated && known.tv?.on !== 'unreachable' && known.tv?.on !== 'needsPairing')
+    put(pills, [about && can(viewer, 'photos') && hideButton, forPhotos && mayOpen && messageButton])
     setAriaDisabled(hideButton, !shown.length || changing || leaving)
   }
 
@@ -409,7 +411,8 @@ export function tvScreen({
     waitingCount.textContent = waiting ? String(waiting) : ''
     me.setAttribute('aria-label', 'This phone' + (viewer.role === 'owner' ? ', people and settings' : '') + (waiting ? ', ' + waiting + ' waiting to join' : ''))
 
-    const said = [mayAsk() && tv.said, remote?.said].filter(Boolean).sort((a, b) => b.at - a.at)[0]
+    const happened = ({ at, originAgeMs = 0 }) => at - originAgeMs
+    const said = [mayAsk() && tv.said, remote?.said].filter(Boolean).sort((a, b) => happened(b) - happened(a))[0]
     setTextIfChanged(moreSaid, said?.text ?? (tvLive?.state.busy ? 'The TV is busy for a moment.' : ''))
     moreSaid.classList.toggle('inline-error', said?.tone === 'error')
     const photos = can(viewer, 'photos') ? list?.waiting ?? [] : []
@@ -458,7 +461,7 @@ export function tvScreen({
   }
 
   main.classList.add('tv-screen')
-  main.replaceChildren(header, card, doors, quiet, dock)
+  main.replaceChildren(header, ...away.cards(), card, doors, quiet, dock)
   enterScreen(heading)
   render()
   const waitTimer = setTimeout(render, TV_WAIT_MS)
