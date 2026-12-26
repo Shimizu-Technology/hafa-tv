@@ -340,6 +340,10 @@ test('a page that says it is there and never reads is let go, and comes back. On
   const liar = guest(house, 'v3')
   liar.say({ read: '1' })
   assert.ok(liar.isClosed)
+  const other = guest(house, 'v4')
+  while (!other.got.some(({ mark }) => mark)) frame()
+  other.say({ read: '1' })
+  assert.ok(other.isClosed, 'also while one is waited for')
 })
 
 test('a page that has gone silent counts as gone', () => {
