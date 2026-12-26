@@ -243,7 +243,7 @@ If an installer says it couldn't empty the folder, do the same.
 
 ## Players far away
 
-Somebody in another house can play along through a messenger of your own (`games/far/messenger`). At home one small program, the relay, calls that messenger. This section installs the relay. It doesn't put a messenger on the internet, and no page at home opens an evening yet, so with these settings alone nothing goes out.
+Somebody in another house can play along through a messenger of your own (`games/far/messenger`). At home one small program, the relay, calls that messenger. This section installs the relay. It doesn't put a messenger on the internet, and with these settings alone nothing goes out: that starts when somebody who can manage opens an evening on Play.
 
 - The relay runs only while an evening is open. The game server makes the file `open` in `games-far`, launchd sees it and starts `far-run.sh`, and that ends when the file is gone. At all other times no process of it is there.
 - It has an account of its own, `_hafafar`, with no shell, password or home folder. The account can reach the games' socket for it and nothing else in `HafaTVShared`.
