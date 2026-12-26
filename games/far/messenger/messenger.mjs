@@ -228,7 +228,8 @@ export function createMessenger({
 
   function endEvening() {
     evening = null
-    for (const line of [...lines]) end(line, { last: OUT, tell: false })
+    // Who only has a link that's wrong hears it no earlier than ever, from look(): when an evening ends is nobody's business.
+    for (const line of [...lines]) if (line.key !== null) end(line, { last: OUT, tell: false })
     const old = house
     house = null
     old?.close()
