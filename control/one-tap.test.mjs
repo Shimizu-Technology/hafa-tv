@@ -251,17 +251,22 @@ test('with letters twice as large on a small phone Play is whole and the bar doe
   // Every line of the hint counts, and a third of the page is the most the bar may lie over.
   for (const lines of [0, 1, 3, 5]) {
     await size(390, 1100, 200) // High enough for a short hint, with both buttons.
-    const { fixed, height } = await phone.run(`(async () => {
+    // The page may write its own hint at any moment. Then this look says nothing, so it looks again.
+    let found = null
+    for (let tries = 0; !found && tries < 10; tries++) found = await phone.run(`(async () => {
       const hint = document.querySelector('.games-start-hint'), bar = document.querySelector('.games-bar')
       const { hidden, textContent } = hint
       hint.hidden = ${lines === 0}
       hint.replaceChildren(...Array.from({ length: ${lines} }, () => Object.assign(document.createElement('span'), { textContent: 'Hint', style: 'display: block' })))
       for (let n = 0; n < 4; n++) await new Promise(requestAnimationFrame)
-      const found = { fixed: getComputedStyle(bar).position === 'fixed', height: bar.offsetHeight }
+      const mine = ${lines === 0} ? hint.hidden : !hint.hidden && hint.childElementCount === ${lines}
+      const found = mine && { fixed: getComputedStyle(bar).position === 'fixed', height: bar.offsetHeight }
       hint.hidden = hidden
       hint.textContent = textContent
       return found
     })()`)
+    assert.ok(found, `${lines} lines: the page kept writing its own hint`)
+    const { fixed, height } = found
     assert.equal(fixed, lines <= 1, `${lines} lines: ${height}`)
     assert.ok(!fixed || height <= 1100 / 3, `${lines} lines: ${height}`)
   }

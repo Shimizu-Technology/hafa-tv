@@ -3,8 +3,8 @@ import { icon, listRow } from './parts.js'
 import { can, earlierTv } from './rights.js'
 
 // What the TV shows beside the photos: the message, the theme, their dates and how long each photo stays. TV opens the
-// message and Settings the rest, each
-// as a sheet of its own, but the dates are a switch. What somebody typed or chose stays in its sheet until it's saved.
+// message and Settings the rest, each as a sheet of its own, but the dates are a switch. What somebody typed or chose
+// stays in its sheet until it's saved.
 
 const MAX_MESSAGE = 120
 const MIN_SECONDS = 5

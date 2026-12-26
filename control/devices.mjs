@@ -45,9 +45,9 @@ const formatRights = rights => rights.join(' ')
 const everySwitch = formatRights(switches)
 const mayInviteWith = [...switches, familyTv]
 
-// What an invite turns on. Without a word about it, that's what Family has.
-function invitedRights(value) {
-  if (value === undefined) return formatRights(familyRights)
+// What an invite turns on. Without a word about it, that's what Family has, or everything for somebody who can manage.
+function invitedRights(value, role) {
+  if (value === undefined) return role === 'owner' ? everySwitch : formatRights(familyRights)
   if (!Array.isArray(value) || value.some((right, index) => !mayInviteWith.includes(right) || value.indexOf(right) !== index) ||
       (value.includes('tv') && value.includes(familyTv))) {
     throw new ControlError(400, 'invalid-right')
@@ -387,7 +387,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
       return { state: 'waiting', code }
     },
     createInvite(role, actor, rawName, rights, place) {
-      return createInvite(role, 'normal', { inviter: actor, name: optionalName(rawName), rights: invitedRights(rights), place })
+      return createInvite(role, 'normal', { inviter: actor, name: optionalName(rawName), rights: invitedRights(rights, role), place })
     },
     cancelInvite(id) {
       const invite = byInviteId.get(id)
