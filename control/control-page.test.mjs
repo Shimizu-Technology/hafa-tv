@@ -2757,6 +2757,67 @@ test('a speed that somebody else set while another one was on its way counts as 
   }
 })
 
+test('a queued speed never replaces one that somebody else has set in between', async () => {
+  const answers = []
+  const f = tvPage({}, { onPost: (path, data) => new Promise(resolve => answers.push({ data, resolve })) })
+  await setImmediate()
+  f.screen.advance(600)
+  await f.open('speed')
+  for (const name of ['30s', '60s']) {
+    f.screen.button(name).fire('click')
+    f.screen.advance(600)
+  }
+  f.setState({ seconds: 30, secondsVersion: 2 })
+  const ours = f.getState()
+  f.setState({ seconds: 15, secondsVersion: 3 })
+  f.screen.tick(3000) // The page hears of the 15 before the answer about its 30.
+  await settle()
+  answers[0].resolve(ours)
+  await settle()
+  assert.deepEqual(answers[1].data, { seconds: 60, version: 2 }, 'the server sees that it doesn’t know the 15')
+  answers[1].resolve({ status: 409, error: 'settings-changed', current: f.getState() })
+  await settle()
+  assert.match(f.screen.dialog.textContent, /Someone else set the speed to 15 seconds per photo\. Tap Save speed to use 60 seconds per photo instead\./)
+  assert.equal(f.screen.button('Save speed').disabled, false)
+})
+
+test('a sheet that was opened again during a save stays open when that save is done', async () => {
+  const save = { speed: 'tv-speed:30', theme: 'tv-theme:none', message: null }
+  for (const name of Object.keys(save)) {
+    const answer = Promise.withResolvers()
+    const f = tvPage({ theme: 'auto', themeVersion: 1 }, { onPost: () => answer.promise })
+    await setImmediate()
+    f.screen.advance(600)
+    await f.open(name)
+    if (name === 'message') {
+      type(f, 'Dinner at 6')
+      f.screen.dialog.querySelector('form').fire('submit')
+    } else f.screen.buttonByKey(save[name]).fire('click')
+    f.screen.dialog.fire('cancel')
+    assert.equal(f.screen.dialog.open, false)
+    f.screen.advance(600)
+    await f.open(name)
+    f.setState(name === 'speed' ? { seconds: 30, secondsVersion: 2 } : name === 'theme' ? { theme: 'none', themeVersion: 2 }
+      : { message: { text: 'Dinner at 6', until: f.getState().serverTime + 3_600_000 }, messageVersion: 2 })
+    answer.resolve(f.getState())
+    await settle()
+    assert.equal(f.screen.dialog.open, true, name)
+    assert.match(f.screen.dialog.textContent, /saved\.|on the TV\./)
+  }
+
+  const answer = Promise.withResolvers()
+  const f = homePage({ on: address => address === '/api/tv/pause' ? answer.promise : undefined })
+  await f.start()
+  await f.tap(f.key('open-pause'))
+  await f.tap(f.key('tv-pause:15'))
+  f.p.dialog.fire('cancel')
+  await f.tap(f.key('open-pause'))
+  answer.resolve({ pause: { left: 900_000 } })
+  await settle()
+  assert.equal(f.p.dialog.open, true, 'pause')
+  assert.equal(toastWords(f.p), 'The TV can stay in its own menu for 15 minutes.')
+})
+
 test('the speed sheet never says “saved” about another speed, nor on opening what an earlier save said', async () => {
   const answers = [Promise.withResolvers(), Promise.withResolvers()]
   let count = 0
@@ -3499,6 +3560,11 @@ test('one tap changes what the TV plays, one more undoes it, and a look from bef
   await setImmediate()
   assert.deepEqual([f.getChoice().mode, f.getAlbums().map(album => album.onTv)], ['albums', [true, false]])
   assert.deepEqual([everythingIsOn(screen), isTicked(screen, a1), isTicked(screen, a2)], [false, true, false])
+  for (const [id, label] of [[a1, 'Playing Family on the TV'], [a2, 'Play Travel on the TV']]) {
+    const tick = screen.buttonByKey('tick:' + id)
+    assert.equal(tick.getAttribute('aria-label'), label)
+    assert.ok(label.startsWith(tick.textContent + ' '), 'whoever says what they read there taps it')
+  }
   assert.equal(playsLine(screen), 'Only these albums play: 1 photo')
   assert.equal(toastWords(screen), 'The TV plays only Family.')
 
@@ -9290,6 +9356,7 @@ test('TV page renders every refusal word and every outcome word including pauseE
   }
 
   const outcomes = [
+    ['return', 'changed', true, 'The TV changed first. Nothing was sent. The photos come back from the TV’s own menu by themselves again.', { reading: { on: 'app', app: 'YouTube', age: 10 }, live: false, busy: false, last: null }],
     ['YouTube', 'opened', false, 'YouTube is open.', { reading: { on: 'app', app: 'YouTube', age: 10 }, live: false, busy: false }],
     ['return', 'alreadyLive', false, 'Hafa TV is on.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false }],
     ['return', 'throughHome', false, 'Going through Vizio Home. Hafa TV opens next.', { reading: { on: 'vizioHome', app: null, age: 10 }, live: false, busy: false }],
@@ -9300,8 +9367,8 @@ test('TV page renders every refusal word and every outcome word including pauseE
     ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: true, last: null }],
     ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
     ['YouTube', 'mayHaveSent', false, 'This may have been sent. Look at the TV before trying again.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
-    ['return', 'changed', true, 'The TV changed first. Nothing was sent. The photos come back by themselves again.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
-    ['return', 'notSent', true, "Couldn't send it. Nothing was sent. The photos come back by themselves again.", { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }]
+    ['return', 'changed', true, 'The TV changed first. Nothing was sent. The photos come back from the TV’s own menu by themselves again.', { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }],
+    ['return', 'notSent', true, "Couldn't send it. Nothing was sent. The photos come back from the TV’s own menu by themselves again.", { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, last: null }]
   ]
   for (let i = 0; i < outcomes.length; i++) {
     const [what, outcome, pauseEnded, expected, afterState] = outcomes[i]
@@ -9591,7 +9658,7 @@ test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly,
   await setImmediate()
   assert.equal(ownerPage.screen.calls.filter(c => c.path === '/api/tv/resume').length, 1)
   assert.equal(ownerPage.screen.dialog.open, false, 'it closes, as every sheet that saved')
-  assert.equal(toastWords(ownerPage.screen), 'The photos come back by themselves again.')
+  assert.equal(toastWords(ownerPage.screen), 'The photos come back from the TV’s own menu by themselves again.')
   assert.doesNotMatch(ownerPage.screen.document.body.textContent, /won't come back/)
 
   // Pause for 15 min sets pause after server confirms (after 1 s pause cooldown + 600 ms stability).
@@ -16199,9 +16266,12 @@ test('a photo that’s refused leaves the one that is on as it was', async () =>
   assert.equal(f.says(a), 'Show on TV')
 })
 
-function otherOnTv(extra = {}) {
+// `first` may answer before the made-up TV does.
+function otherOnTv({ first, ...extra } = {}) {
   let result = null
   const f = showPage({ refused: 'notLive', on(address, data, f) {
+    const special = first?.(address, data, f)
+    if (special !== undefined) return special
     if (address === '/api/tv/return') return { ticket: { id: 'a'.repeat(32), what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
     if (address !== '/api/tv/go') return
     result = { id: data.ticket, what: 'return', outcome: 'working', pauseEnded: false, age: 0 }
@@ -16288,6 +16358,48 @@ test('a report from before the switch says nothing about now, nor does an app th
   f.report = 100
   await f.pass(1100)
   assert.equal(f.sent.length, 2)
+})
+
+test('a look that gets no answer doesn’t make the wait longer', async () => {
+  let hang = false
+  const f = otherOnTv({ first: address => hang && address === '/api/now' ? new Promise(() => {}) : undefined })
+  await f.open()
+  await f.tap(f.button())
+  await f.tap(f.p.button('Switch', f.p.dialog))
+  f.done()
+  f.report = null
+  await f.pass(35_000)
+  assert.equal(f.says(), 'Sending to the TV…')
+  hang = true
+  await f.pass(5000)
+  assert.deepEqual([f.says(), f.sent.length, toastWords(f.p)], ['Show on TV', 1, 'No answer from Hafa TV. The photo wasn’t sent.'])
+})
+
+test('an answer that took long doesn’t make what it says newer', async () => {
+  // Each says something from a moment before Switch, and comes three seconds after it was asked for.
+  for (const late of ['report', 'photo', 'app']) {
+    const f = otherOnTv({ first(address, data, f) {
+      if (!f.slow || address !== (late === 'photo' ? '/api/tv/showing' : '/api/now') || f.slow++ > 1) return
+      const state = { ...f.tv, ...(late === 'app' && { last: { id: 'b'.repeat(32), what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 2000 } }) }
+      const answer = late === 'photo' ? { show: { request: 'theirs', photo: f.photos[1].id, state: 'on', age: 2000 } }
+        : { ...nowOnTv({ age: late === 'report' ? 2000 : null }), showing: true, tv: { available: true, stateAge: 0, state: structuredClone(state) } }
+      return new Promise(resolve => f.p.world.setTimeout(() => resolve(answer), 3000))
+    } })
+    await f.open()
+    await f.tap(f.button())
+    await f.tap(f.p.button('Switch', f.p.dialog))
+    f.done()
+    f.refused = null
+    if (late === 'report') f.report = null
+    f.slow = 1
+    for (let step = 0; step < 100 && f.slow < 2; step++) await f.pass(50)
+    assert.equal(f.slow, 2, 'it asked')
+    await f.pass(3050)
+    assert.deepEqual([toastWords(f.p), f.sent.length], ['', late === 'photo' ? 2 : 1], late)
+    f.report = 0
+    await f.pass(2000)
+    assert.equal(f.sent.length, 2, late)
+  }
 })
 
 test('how the switch went decides, and not the sentence about it', async () => {
@@ -16630,7 +16742,7 @@ test('a pause that was or wasn’t saved is said above the tabs once its sheet i
   for (const [on, reply, said] of [
     [false, { pause: { left: 900_000 } }, 'The TV can stay in its own menu for 15 minutes.'], [false, { refused: 'failed' }, 'That didn’t save. Try again.'],
     [false, { status: 503, error: 'tv-unavailable' }, 'The TV controls aren’t working right now. Photos and messages still work.'],
-    [true, { pause: null }, 'The photos come back by themselves again.'], [true, { status: 429, error: 'slow-down' }, 'Wait a minute and try again.']
+    [true, { pause: null }, 'The photos come back from the TV’s own menu by themselves again.'], [true, { status: 429, error: 'slow-down' }, 'Wait a minute and try again.']
   ]) {
     const answer = Promise.withResolvers()
     const f = homePage({ on: address => ['/api/tv/pause', '/api/tv/resume'].includes(address) ? answer.promise : undefined })

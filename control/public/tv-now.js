@@ -1,5 +1,5 @@
 import {
-  TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_NOT_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion,
+  TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_NOT_SENT_TEXT, TV_PAUSE_OVER_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion,
   readTvNow, setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
 } from '/tv-shared.js'
 import { CANT_SEE_TV } from './live.js'
@@ -1008,12 +1008,14 @@ export function pauseSheet({ node, box, guard, tv, closeModal, toast }) {
     guard.register(control, { key, onActivate })
     return control
   }
+  let openings = 0
   async function save(change, text) {
+    const opening = openings
     const saved = await change
     if (saved === undefined) return
     const isOpen = Boolean(content.parentElement?.open) // Somebody may have closed it meanwhile. Then it's said above the tabs.
     if (!saved) return isOpen || !tv.pauseSaid ? undefined : void toast({ text: tv.pauseSaid, tone: 'bad' })
-    if (isOpen) {
+    if (isOpen && opening === openings) { // One that was opened again since then stays.
       closeModal(content)
       guard.resetAll() // It closed by itself. What was behind it may be under a finger.
     }
@@ -1023,7 +1025,7 @@ export function pauseSheet({ node, box, guard, tv, closeModal, toast }) {
     () => void save(tv.pause(minutes), 'The TV can stay in its own menu for ' + label.replace('min', 'minutes') + '.')))
   for (const choice of choices) choice.dataset.quick = ''
   row.append(...choices)
-  const resume = guarded('Let it come back', 'tv-resume', () => void save(tv.resume(), 'The photos come back by themselves again.'))
+  const resume = guarded('Let it come back', 'tv-resume', () => void save(tv.resume(), TV_PAUSE_OVER_TEXT))
   resume.hidden = true
   current.append(status, resume)
   const error = node('p', '', 'inline-error sheet-said tv-pause-error')
@@ -1047,6 +1049,7 @@ export function pauseSheet({ node, box, guard, tv, closeModal, toast }) {
     content,
     // It's opened to choose, and a choice is easily undone, so a quick one counts.
     open(opener, openModal) {
+      openings++
       guard.own(() => {
         render()
         openModal(opener, content, { needs: 'tv', focus: () => title.focus({ preventScroll: true }) })

@@ -64,9 +64,12 @@ export function tvOutcomeText(outcome) {
   return TV_MAYBE_SENT_TEXT
 }
 
+// It's true whatever is on now: apps are never closed by themselves.
+export const TV_PAUSE_OVER_TEXT = 'The photos come back from the TV’s own menu by themselves again.'
+
 export function tvPauseOverText(result) {
   const said = ['changed', 'expired', 'notSent', 'busy', 'alreadyLive'].includes(result.outcome)
-  return result.pauseEnded && said ? ' The photos come back by themselves again.' : ''
+  return result.pauseEnded && said ? ' ' + TV_PAUSE_OVER_TEXT : ''
 }
 
 // Asking the TV service only asks, so whatever went wrong, nothing was sent.
