@@ -231,6 +231,7 @@ export function createEvening({
     guests.delete(guest.key)
     if (forGood) done.add(guest.key)
     tell(guest, { out: guest.isIn ? why : true })
+    if (guest.isIn && why === 'removed') newLink() // They know the old one, whoever took them out and wherever.
   }
 
   function sendAway(guest, options) {
@@ -420,13 +421,13 @@ export function createEvening({
       showOut(guest, { why: 'removed' })
       hub.dispatch({ type: 'operator-remove', targetPlayerId: playerId })
     } else showOut(guest, { forGood: true, why: 'removed' })
-    if (guest.isIn) newLink() // They know the old one.
     return OK
   }
 
-  // Whoever is in stays in. Everybody else needs the new one.
+  // Whoever is in stays in. Everybody else needs the new one, also who is at the door now.
   function newLink() {
     if (phase !== 'open') return no('not-now')
+    for (const guest of [...guests.values()]) if (!guest.isIn) showOut(guest)
     link = null
     say({ newLink: true })
     return OK
@@ -441,13 +442,15 @@ export function createEvening({
 
   function state() {
     const time = now()
+    const knocks = [...guests.values()].filter(guest => !guest.isIn)
     const about = ({ id, name, place, zone, playerId, line }) => ({ id, name, place, zone, playerId, line })
     return {
       phase,
       msLeft: endsAt === null ? null : Math.max(0, endsAt - time),
       names,
       link,
-      knocks: [...guests.values()].filter(guest => !guest.isIn).map(about),
+      knocks: knocks.map(about),
+      doorIsFull: knocks.length >= MAX_KNOCKS, // Nobody else can knock until one is let in or not, or there's a new link.
       guests: listIn().map(about),
     }
   }

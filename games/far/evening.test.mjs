@@ -247,8 +247,8 @@ test('a flood of new keys that knock and break off again: nothing stays, most of
 test('nobody can knock a guest who was put out back in, however many others come', async () => {
   const { evening, guests: [guest], addGuest, wait } = await openHouse()
   const notLetIn = addGuest({ letIn: false })
-  evening.remove(evening.state().guests[0].id)
   evening.remove(evening.state().knocks[0].id)
+  evening.remove(evening.state().guests[0].id)
   for (let n = 0; n < 200; n++) {
     wait(1_000)
     evening.receive({ from: key(n), m: { knock: profile } })
@@ -260,6 +260,45 @@ test('nobody can knock a guest who was put out back in, however many others come
     assert.deepEqual(evening.state().knocks, [])
     assert.deepEqual(one.got.at(-1), { out: true })
   }
+})
+
+test('however somebody is taken out, the old link is worth nothing from then on, once, and nobody is left at the door', async () => {
+  const ways = {
+    'by the owner': house => house.evening.remove(house.evening.state().guests[0].id),
+    'by the phone that chooses': house => house.phones[0].say({ type: 'remove-player', targetPlayerId: house.guests[0].id }),
+    'from the control page': house => house.hub.dispatch({ type: 'operator-remove', targetPlayerId: house.guests[0].id }),
+  }
+  for (const [way, remove] of Object.entries(ways)) {
+    const house = await openHouse({ far: 2 })
+    const [out, stays] = house.guests
+    const waiting = house.addGuest({ letIn: false })
+    house.evening.receive({ link: `https://post.example.test/#${'1'.repeat(32)}` })
+    const newLinks = () => house.lines.filter(line => line === '{"newLink":true}').length
+    assert.ok(remove(house).ok, way)
+    house.wait(3_000)
+    assert.equal(out.got.at(-1).out, 'removed', way)
+    assert.deepEqual([newLinks(), house.evening.state().link], [1, null], way)
+    assert.deepEqual([waiting.got.at(-1), house.evening.state().knocks], [{ out: true }, []], way)
+    assert.equal(stays.isIn, true, way)
+    // Who isn't let in never had anything, and who leaves by themselves may come back.
+    const next = house.addGuest({ letIn: false })
+    house.evening.remove(house.evening.state().knocks[0].id)
+    assert.equal(next.isOut, true)
+    stays.say({ type: 'leave' })
+    assert.equal(newLinks(), 1, way)
+  }
+})
+
+test('the owner can see that the door is full, and a new link empties it', async () => {
+  const { evening, lines } = await openHouse({ far: 0 })
+  for (let n = 0; n < MAX_KNOCKS; n++) {
+    assert.equal(evening.state().doorIsFull, false)
+    evening.receive({ from: key(n), m: { knock: profile } })
+  }
+  assert.equal(evening.state().doorIsFull, true)
+  assert.ok(evening.newLink().ok)
+  assert.deepEqual([evening.state().doorIsFull, evening.state().knocks], [false, []])
+  assert.equal(lines.at(-1), '{"newLink":true}')
 })
 
 test('somebody removed in this room is out in its next evening too, and does not hang at the door', async () => {
