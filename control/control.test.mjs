@@ -2343,7 +2343,7 @@ test('member lists and image responses conceal every off-limits photo state', as
   const cookie = member.browser
   assert.equal((await change(f, owner, removed, 'delete')).status, 200)
   assert.deepEqual((await f.http('/api/photos', { cookie })).data, {
-    shown: [{ ...kept, inRotation: true, onTV: false }]
+    shown: [{ ...kept, inRotation: true, onTV: false, albums: [] }], albums: []
   })
   const unknown = syntheticPhotoId(0)
   for (const kind of ['thumb', 'full']) {
@@ -3424,7 +3424,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   assert.ok(waiting)
   assert.equal(waiting.state, 'waiting')
   assert.deepEqual(published(f.configs).photos, [])
-  assert.deepEqual(await listPhotos(f, second), { shown: [] })
+  assert.deepEqual(await listPhotos(f, second), { shown: [], albums: [] })
   for (const kind of ['thumb', 'full']) {
     assert.equal((await f.http(photoURL(waiting.id, kind), { cookie: second.browser })).status, 404)
   }
