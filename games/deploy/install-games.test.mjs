@@ -1295,13 +1295,23 @@ describe('players far away', base, () => {
 
   // A run that was killed left its rule and its number. Nobody restarted the Mac.
   test('what a killed evening left in the firewall is taken out by start and by rollback, and it is said when that fails', async t => {
-    const mac = await withFar(t, 'account', 'folders', 'code', 'start')
+    const mac = await withFar(t, 'account', 'folders')
+    // The first version is from before the relay: neither it nor its installer has the relay's files.
+    mac.release('old')
+    mac.edit('games/server.mjs', text => text.replace(/^.*env\.HAFA_GAMES_FAR.*\n/m, ''))
+    mac.edit('games/deploy/install-games.sh', text => text.replace(/^  for file in "\$\{FAR_FILES\[@\]\}".*\n/m, ''))
+    await does(mac, 'code', 'start')
+    assert.ok(!existsSync(join(mac.gamesCode, 'games/deploy/far-run.sh')))
     mac.release('new')
     await does(mac, 'code', 'start')
+    const beforeIsOld = mac.save()
+    t.after(beforeIsOld.remove)
+    mac.release('newer')
+    await does(mac, 'code', 'start')
+    const beforeHasRelay = mac.save()
+    t.after(beforeHasRelay.remove)
     const token = mac.path('private/var/run/hafa-far.token')
-    const good = mac.save()
-    t.after(good.remove)
-    const leave = () => {
+    const leave = (good = beforeHasRelay) => {
       good.restore()
       mac.firewall = { on: true, rules: 'block drop quick proto tcp all user = 373\n', held: ['88', '77'] }
       mac.write('private/var/run/hafa-far.token', 'pf enabled\nToken : 77\n', 0o600)
@@ -1309,13 +1319,12 @@ describe('players far away', base, () => {
     const isOut = () => [mac.firewall.on, mac.firewall.rules, mac.firewall.held, existsSync(token)]
     leave()
     await fails(mac, 'verify', /the relay's firewall rule is still there\. 'start' takes it out/)
-    for (const [step, change, isOnAfter] of [
-      ['start', () => {}, true], ['rollback', () => {}, true],
+    for (const [step, good, change, isOnAfter] of [
+      ['start', beforeHasRelay, () => {}, true], ['rollback', beforeHasRelay, () => {}, true],
       // The settings are gone, or the version that comes back has no relay.
-      ['start', () => mac.configure(), false],
-      ['rollback', () => rmSync(join(mac.gamesCode + '.previous/games/deploy/far-run.sh')) || rmSync(join(mac.gamesCode + `.previous/games/deploy/${farJob}.plist.tmpl`)), false],
+      ['start', beforeHasRelay, () => mac.configure(), false], ['rollback', beforeIsOld, () => {}, false],
     ]) {
-      leave()
+      leave(good)
       change()
       mac.firewall.keeps = true
       await fails(mac, step, /couldn't be given back[^]*The games run\. Players far away stay off[^]*Run '(start|rollback)' again/)
