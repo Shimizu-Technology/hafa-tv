@@ -15,6 +15,7 @@ const FILES = {
   '/far/page.css': 'far/page/page.css',
   '/far/page.js': 'far/page/page.js',
   '/far/talk.js': 'far/page/talk.js',
+  '/far/heard.js': 'far/page/heard.js',
   '/far/play.js': 'far/page/play.js',
   '/far/names.js': 'far/page/names.js',
   '/far/hands.js': 'far/page/hands.js',

@@ -253,6 +253,26 @@ test('"Not now" is only for now: knocking again is a real knock', { timeout: 60_
   await page.until(isAt('lobby'))
 })
 
+test('a broken line changes nothing: the game that is on stays', { timeout: 90_000 }, async t => {
+  const HOOK = `{ const Real = WebSocket; window.WebSocket = class extends Real { constructor(...all) { super(...all); window.theLine = this } } }`
+  const guest = await open(t, { games: ['fake'], before: HOOK })
+  if (!guest) return
+  const { page, knock, wrong } = guest
+  await knock()
+  await page.until(`document.querySelector('.far-panel .game-fake, .far-panel .panel-slot *')`, 'the game', 60_000)
+  const now = `document.getElementById('far').dataset.is + ' ' + document.querySelectorAll('.far-panel .panel-slot *').length`
+  const kept = await page.run(`(() => {
+    const now = () => ${now}
+    const before = now()
+    for (const data of ['null', '42', 'true', '"hello"', '[]', '{}', '{"me":42}', '{"me":{}}', '{"me":{"you":{"id":"p1","avatar":"avatar-01"}}}', '{"screen":{}}',
+      '{"screen":{"players":5}}', '{"scene":1}', '{"frame":{}}', '{"note":7}', '{"wave":null}', '{"did":3}', '{"seat":4}', '{"x":"' + 'x'.repeat(2e6) + '"}']) theLine.onmessage({ data })
+    return [before, now()]
+  })()`)
+  assert.equal(kept[0], kept[1])
+  assert.match(kept[0], /^play/)
+  assert.deepEqual(wrong, [])
+})
+
 test('a bad line: words in a place of their own, nothing moves, and the seat is still there after', { timeout: 120_000 }, async t => {
   const guest = await open(t, { play: false })
   if (!guest) return

@@ -13,6 +13,8 @@
 //   { ping: n } { pong: n }     is the line good?
 //   { mark: '…' } { read: '…' } every so often from the messenger, and at once back: this page has read as far as that
 
+import { MOST_LETTERS, isHeard, isPlain } from './heard.js'
+
 const PING_MS = 1_000
 const SLOW_MS = 2_200 // Nothing for so long, or an answer that took so long.
 const DEAD_MS = 7_000
@@ -85,9 +87,10 @@ export function createTalk({
     mine.onopen = () => { if (mine === socket) send({ hello: { link, seat } }) }
     mine.onmessage = ({ data }) => {
       if (mine !== socket) return
+      if (typeof data !== 'string' || data.length > MOST_LETTERS) return
       let message
       try { message = JSON.parse(data) } catch { return }
-      if (message === null || typeof message !== 'object') return
+      if (!isPlain(message)) return
       heardAt = now()
       if (typeof message.mark === 'string') return void send({ read: message.mark })
       if (message.pong === pinged.n) {
@@ -102,12 +105,12 @@ export function createTalk({
         if (parting) return part()
         tell('good')
         hear({ ready: true })
-      } else if (message.did) {
+      } else if (isPlain(message.did)) {
         const { n, ...answer } = message.did
         asked.get(n)?.(answer)
       } else if (parting) {
         if (message.out) end()
-      } else if (message.pong === undefined) hear(message)
+      } else if (isHeard(message)) hear(message)
     }
     mine.onclose = () => { if (mine === socket) drop() }
     mine.onerror = () => {}
