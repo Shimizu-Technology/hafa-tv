@@ -5,6 +5,7 @@
 //   house.play('fake', { seed: 1, onStep })                a whole game, everybody plays as in games/try
 //   house.lines                                            everything that left for the program at the socket, as text
 //   house.guests[0].me, .screen, .got                      what a guest's page has now, and all it ever got
+//   openHouse({ pace, onLine })                            games/try/far.mjs: real guests, and `await pace(time)` after every step
 
 import { EventEmitter } from 'node:events'
 import { createEvening } from './far/evening.mjs'
@@ -41,6 +42,7 @@ async function botOf(id) {
 
 export async function openHouse({
   home = 3, far = 1, seed = 1, evening: withEvening = true, open = withEvening, names = false, modules = MODULES, photos = [], howToMs = 15_000,
+  onLine = () => {}, pace = null,
 } = {}) {
   let time = 10_000
   let connections = 0
@@ -60,7 +62,8 @@ export async function openHouse({
   const evening = !withEvening ? null : createEvening({
     hub, now: () => time, random: people, autoTimer: false, onProblem: error => { throw error }, newConnection: () => `far${++connections}`,
     send(text) {
-      lines.push(text)
+      if (!pace) lines.push(text)
+      onLine(text)
       const { all, to, m = all } = JSON.parse(text)
       if (m) for (const guest of guests) if (all ? guest.isIn : guest.key === to) guest.hear(m)
     },
@@ -206,9 +209,10 @@ export async function openHouse({
           decide(one)
         }
         if (state()?.status !== 'playing') break
-        wait(Math.max(1, Math.min(400, hub.getRoom().nextDeadline() - time)))
+        wait(Math.max(1, Math.min(pace ? 50 : 400, hub.getRoom().nextDeadline() - time)))
       }
       onStep()
+      if (pace) await pace(time)
     }
     onStep()
   }

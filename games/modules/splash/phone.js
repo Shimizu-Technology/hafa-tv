@@ -122,8 +122,8 @@ const held = () => parts.pad.classList.contains('is-held')
 function say() {
   const words = {
     ready: 'This is your crab!',
-    play: held() ? '' : 'Slide your thumb!',
-    fill: 'Look at the TV!',
+    play: held() ? '' : ctx.keys ? 'Press an arrow key!' : 'Slide your thumb!',
+    fill: ctx.far ? 'Look at the picture!' : 'Look at the TV!',
     count: view.first ? 'You painted the most!' : 'You painted',
   }[view.step]
   if (parts.words.textContent !== words) parts.words.textContent = words
@@ -150,7 +150,7 @@ export default {
     if (!parts || slot !== view.slot) build()
     if (!face) {
       face = ctx.art(view.you.avatar)
-      face.onload = drawMe
+      face.onload = () => { if (parts) drawMe() }
     }
     const { pad, card, share, points } = parts
     pad.classList.remove('is-ready', 'is-play', 'is-fill', 'is-count')

@@ -780,7 +780,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
     'table.mjs', 'pretend-tv.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
-    'look/sprites/crab.svg', 'look/gallery/tv.html'
+    'look/sprites/crab.svg', 'look/gallery/tv.html', 'far/site.mjs', 'far/page/index.html', 'far/page/page.js', 'far/messenger/relay.mjs',
   ].map(name => [name, 'never installed']))
   const installedFiles = mac => {
     const files = []
@@ -1038,7 +1038,7 @@ console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${l
     await works(mac, 'code')
     assert.ok(existsSync(join(mac.gamesCode, 'games/control-link.mjs')))
     const far = readdirSync(join(mac.gamesCode, 'games/far')).sort()
-    assert.deepEqual(far, ['evening.mjs', 'link.mjs', 'list.mjs', 'pictures.mjs', 'seat.mjs', 'shapes.mjs'])
+    assert.deepEqual(far, ['evening.mjs', 'link.mjs', 'list.mjs', 'pictures.mjs', 'rules.mjs', 'seat.mjs', 'shapes.mjs'])
   })
 
   test('installs only from a complete release that root alone can change', async t => {

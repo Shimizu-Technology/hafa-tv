@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The game</title>
+  <link rel="stylesheet" href="/screen/screen.css">
+  <link rel="stylesheet" href="/far/picture.css">
+</head>
+<body>
+  <div id="stage" class="stage tv-mode" data-mode="tv" data-screen="connecting">
+    <header class="topbar"><span id="header-context"></span><span id="round-pill" hidden></span></header>
+    <main id="screen-root" class="screen-root"></main>
+    <aside id="corner-qr" class="corner-qr" hidden>
+      <canvas id="corner-qr-canvas"></canvas><div id="corner-qr-code"></div><div id="corner-qr-hint"></div>
+    </aside>
+  </div>
+  <script src="/far/slow.js" defer></script>
+  <script src="/panel-host.js" defer></script>
+  <script src="/screen/live.js" defer></script>
+  <script src="/screen/screen.js" defer></script>
+  <script src="/far/picture.js" defer></script>
+</body>
+</html>

@@ -1369,6 +1369,7 @@
 
     var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
       load: loadPanel,
+      stays: Boolean(options.panelStays),
       // Without a reload: a new page couldn't sign in again.
       again: function () {
         return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })

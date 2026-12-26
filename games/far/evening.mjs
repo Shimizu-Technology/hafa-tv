@@ -10,12 +10,15 @@
 //   { from: KEY, m: { wave: 'heart' } }                               one of WAVES
 //   { from: KEY, line: true } or { from: KEY, line: false }           their page is there, or isn't. For a new page in the place of
 //                                                                   an old one that's still there: false, then true
+//   { link: 'https://…/#…' }                                        the address to share now, or null while the line is down
 // A line to it:
 //   { open: { ms, names } } { closed: true }                          for the program itself
+//   { newLink: true }                                                 the old address is worth nothing from now on
 //   { all: MESSAGE }                                                  for every guest who's in
 //   { to: KEY, m: MESSAGE }                                           for one of them, and nobody else
 // A MESSAGE is one of:
-//   in: true          let in                          out: true         not let in, removed, or it's over for them
+//   in: true          let in                          out: why          'over' (the evening), 'removed', or true: not let in,
+//                                                                       they left, or no reason is given
 //   wait: why         no seat now: 'full', 'home' (a game for the living room), 'over' (no game on the TV), 'busy'
 //   screen: {...}     what the TV shows               me: {...}         what their own phone shows
 //   scene, frame      a live round's picture          note: {...}       for one phone, as in games/live/world.mjs
@@ -30,44 +33,14 @@ import { MAX_SEATS } from '../room.mjs'
 import { cleanText, validateName } from '../packs.mjs'
 import { clearFrom, drawingFrom, isShown, lineFrom, nameFor, noteFrom, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
 import { canSitDown } from './seat.mjs'
+import {
+  EVENING_MS, GONE_MS, KEY, KNOCK_MS, MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, MAX_DRAWN_BYTES, MAX_GUESTS, MAX_KNOCKS, MAX_OUTSIDE_AT_ONCE,
+  MAX_OUTSIDE_A_SECOND, MAX_PLACE_LETTERS, MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, MAX_SAID_BYTES, MAX_WAVES_ON_TV, WAVES, WAVE_GAP_MS,
+  WAVE_ON_TV_MS, bytes, createLimit, hasExactly, isObject, readDo, readThumb,
+} from './rules.mjs'
 
-export const EVENING_MS = 3 * 60 * 60_000
-export const MAX_GUESTS = 4
-export const MAX_KNOCKS = 3
-export const KNOCK_MS = 2 * 60_000
-export const MAX_PLACE_LETTERS = 20
-export const MAX_SAID_BYTES = 1024
-export const MAX_DRAWN_BYTES = 4 * 1024
-export const MAX_SAID_A_SECOND = 25
-export const MAX_SAID_AT_ONCE = 75 // A line that stops for a moment brings everything together. Over time it's never more.
-// From everybody together who isn't in: knocks, and whatever else. More than that isn't looked at and gets no answer.
-export const MAX_OUTSIDE_A_SECOND = 2
-export const MAX_OUTSIDE_AT_ONCE = 20
-export const MAX_BACK_A_SECOND = 0.5 // How often a guest who's in can come back. Everybody at home sees each time.
-export const MAX_BACK_AT_ONCE = 5
-export const WAVES = Object.freeze(['wave', 'heart', 'laugh', 'star'])
-export const WAVE_GAP_MS = 1_000
-export const WAVE_ON_TV_MS = 3_000
-export const MAX_WAVES_ON_TV = 3
 const LOOK_AGAIN_MS = 1_000
-
-const KEY = /^[0-9a-f]{32}$/
-
-// What a guest can say to the room, with exactly these fields. The room looks at what's in them.
-export const SAYS = Object.freeze({
-  'set-name': ['name'],
-  answer: ['stage', 'choice'],
-  'draw-batch': ['stage', 'seq', 'ops'],
-  'draw-clear': ['stage'],
-  act: ['stage', 'action', 'fields'],
-  leave: [],
-})
-
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
-const hasExactly = (value, names) =>
-  isObject(value) && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name))
-const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8')
+const LINK = /^https?:\/\/[a-z0-9.:-]{1,200}\/#[0-9a-f]{32}$/
 
 function isZone(value) {
   if (typeof value !== 'string' || !/^[A-Za-z][\w+/-]{0,63}$/.test(value)) return false
@@ -88,37 +61,6 @@ function readKnock(said) {
   return { name, place, zone: said.zone, avatar: said.avatar }
 }
 
-function readThumb(said) {
-  if (!hasExactly(said, ['round', 'n', 'x', 'y', 'button'])) return null
-  const { round, n, x, y, button } = said
-  const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
-  return thumb && isWhole(round, 1, Infinity) && isWhole(n, 1, Infinity) && isWhole(button, 0, Infinity) ? { round, n, x, y, button } : null
-}
-
-function readDo(said) {
-  if (!isObject(said) || typeof said.type !== 'string' || !Object.hasOwn(SAYS, said.type)) return null
-  if (!hasExactly(said, ['n', 'type', ...SAYS[said.type]]) || !isWhole(said.n, 0, Infinity)) return null
-  const { n, ...command } = said
-  return { n, command }
-}
-
-// So many at once, and so many a second over time. A clock that goes back gives nothing and takes nothing.
-export function createLimit(atOnce, aSecond, now) {
-  let used = 0
-  let at = now()
-  return {
-    // Is there room for one more? Then it's counted.
-    take() {
-      const time = now()
-      used = Math.max(0, used - Math.max(0, time - at) * aSecond / 1_000)
-      at = time
-      if (used + 1 > atOnce) return false
-      used += 1
-      return true
-    },
-  }
-}
-
 // Without the times that only run down.
 const signature = view => JSON.stringify(view, (name, value) => (name === 'timeLeftMs' || name === 'drawTimeLeftMs' ? undefined : value))
 
@@ -132,6 +74,7 @@ export function createEvening({
   let phase = 'closed' // 'waiting' until a game with family photos is over, 'open', or 'broken' until it's cleaned up
   let endsAt = null
   let names = false
+  let link = null // Where a guest knocks, for the owner to share.
   let nextGuest = 1
   let timer = null
   let lastScreen = null
@@ -191,7 +134,7 @@ export function createEvening({
     }
     for (const { type, playerId } of events) {
       const guest = type === 'player-removed' && listIn().find(one => one.playerId === playerId)
-      if (guest) showOut(guest)
+      if (guest) showOut(guest, { why: 'removed' })
     }
     const watching = listIn().filter(isWatching)
     if (watching.length === 0) {
@@ -262,7 +205,7 @@ export function createEvening({
       if (state.players.length >= MAX_SEATS) return keepWaiting(guest)
       const avatar = free.includes(guest.avatar) ? guest.avatar : free[Math.floor(random() * free.length)]
       const { ok, code, reply } = hub.dispatch({ type: 'join', code: state.code, tokenHash: tokenOf(guest), avatar, connectionId, far: true })
-      if (code === 'player-removed') return showOut(guest) // In this room's earlier evening. It never takes them back.
+      if (code === 'player-removed') return showOut(guest, { why: 'removed' }) // In this room's earlier evening. It never takes them back.
       if (!ok) return keepWaiting(guest)
       hub.dispatch({ type: 'set-name', tokenHash: tokenOf(guest), name: guest.name })
       guest.playerId = reply.playerId
@@ -283,11 +226,12 @@ export function createEvening({
     hub.dispatch({ type: 'disconnect', tokenHash: tokenOf(guest) })
   }
 
-  // They're out, and don't hear why.
-  function showOut(guest, { forGood = guest.isIn } = {}) {
+  // They're out. Only somebody who was in hears why, and only when it was the family's doing.
+  function showOut(guest, { forGood = guest.isIn, why = true } = {}) {
     guests.delete(guest.key)
     if (forGood) done.add(guest.key)
-    tell(guest, { out: true })
+    tell(guest, { out: guest.isIn ? why : true })
+    if (guest.isIn && why === 'removed') newLink() // They know the old one, whoever took them out and wherever.
   }
 
   function sendAway(guest, options) {
@@ -309,7 +253,7 @@ export function createEvening({
     if (profile === null) return say({ to: key, m: { out: true } })
     if ([...guests.values()].filter(guest => !guest.isIn).length >= MAX_KNOCKS) return say({ to: key, m: { wait: 'busy' } })
     guests.set(key, {
-      key, id: `g${nextGuest++}`, ...profile, isIn: false, there: true, line: true, knockedAt: now(), playerId: null, connection: null, waits: null,
+      key, id: `g${nextGuest++}`, ...profile, isIn: false, there: true, line: true, goneAt: null, knockedAt: now(), playerId: null, connection: null, waits: null,
       lastPhone: null, since: -Infinity, commands: 0,
       said: createLimit(MAX_SAID_AT_ONCE, MAX_SAID_A_SECOND, now), back: createLimit(MAX_BACK_AT_ONCE, MAX_BACK_A_SECOND, now),
     })
@@ -356,6 +300,11 @@ export function createEvening({
 
   // One line from the program at the socket. False when it isn't one at all.
   function receive(line) {
+    if (hasExactly(line, ['link'])) {
+      if (line.link !== null && !(typeof line.link === 'string' && LINK.test(line.link))) return false
+      if (phase === 'open') ({ link } = line)
+      return true
+    }
     if (!isObject(line) || typeof line.from !== 'string' || !KEY.test(line.from)) return false
     const { from: key } = line
     const isLine = hasExactly(line, ['from', 'line']) && typeof line.line === 'boolean'
@@ -381,6 +330,7 @@ export function createEvening({
       return
     }
     guest.there = there
+    guest.goneAt = there ? null : guest.goneAt ?? now()
     if (there) return void comeBack(guest)
     if (!guest.line) return
     guest.line = false
@@ -439,11 +389,12 @@ export function createEvening({
     phase = 'closed'
     endsAt = null
     names = false
+    link = null
     lastScreen = null
     waves = []
     clearTimeout(timer)
     timer = null
-    for (const guest of [...guests.values()]) sendAway(guest)
+    for (const guest of [...guests.values()]) sendAway(guest, { why: 'over' })
     done.clear()
     if (room()) hub.dispatch({ type: 'far', open: false })
     say({ closed: true })
@@ -468,9 +419,18 @@ export function createEvening({
     if (!guest) return no('unknown')
     if (guest.playerId !== null && room()) {
       const { playerId } = guest
-      showOut(guest)
+      showOut(guest, { why: 'removed' })
       hub.dispatch({ type: 'operator-remove', targetPlayerId: playerId })
-    } else showOut(guest, { forGood: true })
+    } else showOut(guest, { forGood: true, why: 'removed' })
+    return OK
+  }
+
+  // Whoever is in stays in. Everybody else needs the new one, also who is at the door now.
+  function newLink() {
+    if (phase !== 'open') return no('not-now')
+    for (const guest of [...guests.values()]) if (!guest.isIn) showOut(guest)
+    link = null
+    say({ newLink: true })
     return OK
   }
 
@@ -483,12 +443,15 @@ export function createEvening({
 
   function state() {
     const time = now()
+    const knocks = [...guests.values()].filter(guest => !guest.isIn)
     const about = ({ id, name, place, zone, playerId, line }) => ({ id, name, place, zone, playerId, line })
     return {
       phase,
       msLeft: endsAt === null ? null : Math.max(0, endsAt - time),
       names,
-      knocks: [...guests.values()].filter(guest => !guest.isIn).map(about),
+      link,
+      knocks: knocks.map(about),
+      doorIsFull: knocks.length >= MAX_KNOCKS, // Nobody else can knock until one is let in or not, or there's a new link.
       guests: listIn().map(about),
     }
   }
@@ -510,6 +473,7 @@ export function createEvening({
       }
       for (const guest of [...guests.values()]) {
         if (!guest.isIn && time - guest.knockedAt >= KNOCK_MS) showOut(guest, { forGood: false })
+        else if (guest.isIn && !guest.there && time - guest.goneAt >= GONE_MS) sendAway(guest, { forGood: false }) // They can knock again.
         else if (guest.isIn && guest.there && !guest.line) comeBack(guest)
         else if (needsSeat(guest)) sitDown(guest)
       }
@@ -521,5 +485,5 @@ export function createEvening({
     return undefined
   }
 
-  return { open, close, letIn, remove, showNames, state, wave, receive, look }
+  return { open, close, letIn, remove, newLink, showNames, state, wave, receive, look }
 }

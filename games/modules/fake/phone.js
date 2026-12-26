@@ -341,13 +341,13 @@ function drawShow(view) {
   if (beat === 'fell') {
     news = mine ? { art: face(me), title: `${people(all)} chose yours!`, more: 'Keep a straight face…', look: 'is-good' }
       : fooled ? { title: 'You chose this one…', more: text }
-      : { art: face(me), title: 'Look at the TV!' }
+      : { art: face(me), title: ctx.far ? 'Who fell for it?' : 'Look at the TV!' }
   } else if (beat === 'writer') {
     const writer = by.map(id => find(view, id)).filter(Boolean)
     news = mine && all > 0 ? { art: face(me), title: `You fooled ${people(all)}!`, points: times(view, all), look: 'is-good' }
       : mine ? { art: face(me), title: 'Nobody fell for yours', more: 'Next time!' }
       : fooled ? { art: writer[0] && face(writer[0].id), title: ours ? 'We fooled you!' : writer[0] ? `${writer.map(ctx.name).join(' and ')} fooled you!` : 'It was a fake!', more: text, look: 'is-bad' }
-      : { art: face(me), title: 'Look at the TV!' }
+      : { art: face(me), title: ctx.far ? 'Who fell for it?' : 'Look at the TV!' }
   } else if (beat === 'drum') {
     news = { title: 'And the real answer is…' }
   } else {

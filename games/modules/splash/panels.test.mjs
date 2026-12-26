@@ -150,3 +150,26 @@ test('eight names of twelve letters are there in full, under the crabs and under
     await check('the buckets')
   }
 })
+
+test('an animal whose picture comes after the panel has gone disturbs nobody', { timeout: 60_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) {
+    t.skip('no Chrome here')
+    return
+  }
+  const server = await startFixtureServer({ random: mulberry32(5), restartDelayMs: null })
+  t.after(() => server.close())
+  const page = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/` })
+  await page.until(`document.body?.innerText`)
+  const told = await page.run(`import('/games/splash/phone.js').then(({ default: panel }) => {
+    const root = document.body.appendChild(document.createElement('div'))
+    const face = {}
+    const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
+    panel.mount(root, { el, art: () => face, input: { pad() {} }, buzz() {} })
+    panel.update({ slot: 0, step: 'ready', you: { avatar: 'fox' }, best: null, points: 0 })
+    face.onload()
+    panel.unmount()
+    try { face.onload(); return 'fine' } catch (error) { return String(error) }
+  }, String)`)
+  assert.equal(told, 'fine')
+})
