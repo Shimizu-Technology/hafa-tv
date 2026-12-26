@@ -1,17 +1,22 @@
 {
   "id": "imposter",
   "title": "Imposter",
-  "goal": "One of you doesn't know the word.",
+  "goal": "Give clues. Who doesn't know the word?",
   "group": "grown",
   "order": 20,
   "players": { "min": 3, "max": 8 },
   "icon": "icon.svg",
   "howTo": [
-    { "picture": "icon.svg", "size": 50, "x": 50, "y": 27, "move": "bob" },
-    { "picture": "avatar-01", "size": 28, "x": 18, "y": 77, "move": "still" },
-    { "picture": "avatar-05", "size": 28, "x": 50, "y": 77, "move": "hop", "later": true },
-    { "picture": "avatar-08", "size": 28, "x": 82, "y": 77, "move": "still" }
+    { "picture": "how-phone-card", "size": 92, "x": 50, "y": 50, "move": "still" },
+    { "picture": "how-thumb", "size": 36, "x": 64, "y": 82, "move": "bob" }
   ],
+  "doing": {
+    "look": "Everybody: hold your card on your phone to read it",
+    "clue": "One by one: say a clue out loud. Not the word!",
+    "talk": "Everybody: talk, then tap Ready to vote on your phone",
+    "vote": "Everybody: tap who you think it is on your phone",
+    "guess": "The imposter: tap the word on your phone"
+  },
   "options": [
     { "key": "words", "label": "Words", "value": "three", "values": [
       { "value": "two", "label": "2" }, { "value": "three", "label": "3" }, { "value": "five", "label": "5" }

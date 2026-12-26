@@ -18,6 +18,14 @@
   var JOIN_GUARD_MS = 700
   var TASTE_GAMES = 18
   var INVITE = 'Point your phone\u2019s camera here to join'
+  // The two games without a game.json. What's in braces is a field of the view with somebody's id.
+  var DOING = {
+    'match-countdown': 'Everybody: tap the same picture on your phone',
+    'match-question': 'Everybody: tap the same picture on your phone',
+    'draw-ready': '{drawerId} draws on their phone. The rest guess',
+    'draw-watch': '{drawerId} draws on their phone. The rest guess',
+    'draw-guess': 'Everybody else: tap what it is on your phone'
+  }
   var HOWTO_HINT = 'Starts by itself. Ready now? Press OK.'
   var PENDING_SIGNAL_TIMEOUT_MS = 3500
   var SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
@@ -139,8 +147,8 @@
   // What's missing, and what to do about it.
   function whyNotFullText(game, connectedCount) {
     if (!game || game.ok) return ''
-    if (game.why === 'photos') return 'Needs ' + (game.short ? game.short.what : 'family photos from the control page')
-    if (game.why === 'words') return 'Needs a word pack first.'
+    if (game.why === 'photos') return game.short ? 'Needs ' + game.short.what : 'Needs family photos. Choose them on a phone, under Photos.'
+    if (game.why === 'words') return 'There are no words for it on this TV yet.'
     var missing = peopleMissing(game, connectedCount)
     return missing === 1
       ? '1 more person needed. They point their camera at the code.'
@@ -160,6 +168,11 @@
   function isNobodyIn(view) {
     var players = (view && Array.isArray(view.players)) ? view.players : []
     return !players.some(function (player) { return player && !player.away })
+  }
+
+  // Whoever comes in after everybody left has no scores to go back to.
+  function hasScores(view) {
+    return Boolean(view && view.standings && view.standings.length > 0)
   }
 
   // A game is on: how to play, or a round.
@@ -379,6 +392,22 @@
           if (standings[i].id === view.moment.ids[m]) winners.push(standings[i])
         }
       }
+    }
+    if (isNobodyIn(view) && view && (view.endReason === 'everyone-left' || view.endReason === 'too-few-players' || !standings.length)) {
+      return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the code to play again', winners: [], hideList: true }
+    }
+    // One line says how it went against the computer. Points beside it would only seem to disagree.
+    if (view && view.againstComputer && view.moment) {
+      return {
+        title: view.moment.text,
+        reason: '',
+        winners: standings.filter(function (entry) { return entry.place === 1 }),
+        hideList: true
+      }
+    }
+    var titled = Boolean(view && view.moment && view.moment.title)
+    if (hasPoints && !titled && standings.length > 0 && standings.every(function (entry) { return !entry.score })) {
+      return { title: 'No points this time', reason: standings.length > 1 ? 'So nobody won.' : '', winners: [], noPlaces: true }
     }
     if (!hasPoints) {
       var noPointsReason = ''
@@ -745,33 +774,6 @@
     stage.setAttribute('aria-hidden', 'true')
     stage.setAttribute('data-howto-game', gameId || '')
 
-    if (gameId === 'match') {
-      var pair = box('howto-scene')
-      var c1 = box('howto-match-card howto-move-bob')
-      c1.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
-      var c2 = box('howto-match-card is-accent howto-move-bob is-later')
-      c2.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
-      var chk = document.createElement('span')
-      chk.className = 'howto-badge-check'
-      chk.textContent = '\u2713'
-      c2.appendChild(chk)
-      pair.appendChild(c1)
-      pair.appendChild(c2)
-      stage.appendChild(pair)
-      return stage
-    }
-    if (gameId === 'draw') {
-      var dScene = box('howto-scene')
-      var pad = box('howto-draw-pad')
-      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-move-bob'))
-      var promptBadge = box('howto-prompt-chip howto-move-bob is-later')
-      promptBadge.appendChild(spriteImg('/art/crab.svg', 'howto-sprite-sm'))
-      dScene.appendChild(pad)
-      dScene.appendChild(promptBadge)
-      stage.appendChild(dScene)
-      return stage
-    }
-
     var scene = box('howto-pictures')
     function add(item) {
       if (!safePictureSrc(item.src)) return
@@ -847,6 +849,7 @@
     var settingsOpen = false
     var settingsReturnKey = 'action:settings'
     var resultsChoosing = false
+    var continuedAt = -Infinity
     var backToResultsAt = -Infinity
     var pendingChoose = null // { id, sentAt }
     var pendingOption = null // { game, key, value, sentAt }
@@ -1106,7 +1109,7 @@
       var showActions = isTvMode || Boolean(onSignal)
       shell.startBtn.hidden = !showActions
       shell.settingsBtn.hidden = !showActions || setup.options.length === 0
-      shell.backResultsBtn.hidden = !resultsChoosing
+      shell.backResultsBtn.hidden = !resultsChoosing || !hasScores(currentView)
 
       shell.startBtn._boundStage = view.stageNumber
       shell.startBtn._boundGameId = activeGame ? activeGame.id : null
@@ -1504,7 +1507,25 @@
       if (backHint) backHint.hidden = !inGame
     }
 
+    // Who does what, and with what: always at the top left while a game is on.
+    function doingLine(screen, view) {
+      if (!isRoundScreen(screen) || !view) return ''
+      if (view.ready) return HOWTO_HINT
+      var line = screen === 'panel' ? view.doing || '' : DOING[screen] || 'Everybody: watch the TV'
+      return String(line).replace(/\{(\w+)\}/g, function (_, field) {
+        var player = findPlayerById(view, (view.panel && view.panel[field]) || view[field])
+        return player ? playerDisplayName(player) : 'Somebody'
+      })
+    }
+
     function updateHeader(screen, view) {
+      writeHeader(screen, view)
+      var line = doingLine(screen, view)
+      headerContext.className = line ? 'header-context is-doing' : 'header-context'
+      if (line) headerContext.textContent = line
+    }
+
+    function writeHeader(screen, view) {
       if (screen === 'lobby' || (screen === 'results' && resultsChoosing)) {
         headerContext.textContent = 'Games'
         roundPill.hidden = true
@@ -2546,6 +2567,10 @@
           if (sRowFocus.length > 0) settingsFocusRows.push(sRowFocus)
         }
         settingsFocusRows.push([{ key: 'settings:done', el: shell.settingsDoneBtn }])
+        // The ring is on what's in front. What's behind has none.
+        for (var bi = 0; bi < wallFocusRows.length; bi++) {
+          for (var bj = 0; bj < wallFocusRows[bi].length; bj++) wallFocusRows[bi][bj].el.classList.remove('is-focused')
+        }
         focusRows = settingsFocusRows
         ensureValidFocus('settings:done', false)
       } else {
@@ -2563,8 +2588,13 @@
     }
 
     // --- Before each game (How-to screen, <= 15 s, goal line + 1 moving drawing) ---
+    // A moving game shows how to play on its own first screen.
+    function isReadyScreen() {
+      return Boolean(currentScreen === 'panel' && currentView && currentView.ready)
+    }
+
     function triggerContinueActivate(capturedStage) {
-      if (!currentView || currentScreen !== 'how-to') return
+      if (!currentView || (currentScreen !== 'how-to' && !isReadyScreen())) return
       var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
       // Protection 2: never fire on stale stage
       if (currentView.stageNumber !== stage) return
@@ -2575,6 +2605,7 @@
       if (pendingContinue && pendingContinue.stage === stage) return
       clearPendingContinue(false)
       pendingContinue = { stage: stage, sentAt: nowMono() }
+      continuedAt = nowMono()
       pendingContinueTimer = setTimeout(function () {
         clearPendingContinue(true)
       }, PENDING_SIGNAL_TIMEOUT_MS)
@@ -2585,7 +2616,7 @@
         kind: 'continue',
         game: currentView.game,
         stage: stage,
-        screen: 'how-to'
+        screen: currentScreen
       })
       if (mountedHowTo && mountedHowTo.okBtn) {
         mountedHowTo.okBtn.setAttribute('aria-disabled', 'true')
@@ -2982,7 +3013,7 @@
         noteEl: noteEl,
         list: list,
         standingNodes: {},
-        emptyNode: null,
+        nobody: null,
         newcomersBox: newcomersBox,
         newcomersRow: newcomersRow,
         lastNewcomersSig: '',
@@ -3016,13 +3047,14 @@
       }
 
       shell.main.setAttribute('aria-label', hasPoints ? 'Final scores' : 'Results')
-      shell.layout.className = full ? 'results-layout is-full' : 'results-layout'
       shell.qrPanel.hidden = full
       if (!full) {
         updateQrPanel(shell.qrPanel, INVITE, view)
       }
 
       var win = resultsWinnerLine(view)
+      // Yellow is for whoever won.
+      shell.layout.className = 'results-layout' + (full ? ' is-full' : '') + (win.winners.length === 0 ? ' is-unwon' : '') + (win.hideList ? ' is-one-line' : '')
       var winSigParts = []
       var maxAvatars = Math.min(win.winners.length, 4) // A whole team
       for (var w = 0; w < maxAvatars; w++) {
@@ -3047,9 +3079,10 @@
       if (shell.partySub.textContent !== fullText) shell.partySub.textContent = fullText
       shell.partySub.hidden = !full
 
-      var endMsg = view.endMessage || ''
+      var endMsg = win.hideList ? '' : view.endMessage || ''
       if (shell.noteEl.textContent !== endMsg) shell.noteEl.textContent = endMsg
       shell.noteEl.hidden = !endMsg
+      shell.list.hidden = Boolean(win.hideList)
 
       var twoCol = standings.length > 4
       var listCls = 'standings-list' + (twoCol ? ' is-two-col' : '') + (!hasPoints ? ' is-no-points' : '')
@@ -3064,17 +3097,7 @@
             delete shell.standingNodes[deadKey]
           }
         }
-        if (!shell.emptyNode) {
-          var empty = el('div', 'lobby-empty')
-          empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
-          empty.appendChild(el('p', 'lobby-empty-sub', 'Point your phone\u2019s camera at the code to play'))
-          shell.emptyNode = empty
-        }
-        if (shell.emptyNode.parentNode !== shell.list) shell.list.appendChild(shell.emptyNode)
       } else {
-        if (shell.emptyNode && shell.emptyNode.parentNode) {
-          shell.emptyNode.parentNode.removeChild(shell.emptyNode)
-        }
         var keepStandingIds = {}
         for (var sIdx = 0; sIdx < standings.length; sIdx++) {
           if (standings[sIdx] && standings[sIdx].id) {
@@ -3117,7 +3140,7 @@
           }
 
           var cls = 'standing-row'
-          if (hasPoints && entry.place === 1) cls += ' is-first'
+          if (hasPoints && !win.noPlaces && entry.place === 1) cls += ' is-first'
           if (twoCol) cls += ' is-compact'
           if (ref.row.className !== cls) ref.row.className = cls
           ref.row.setAttribute('data-player-id', entry.id)
@@ -3125,7 +3148,7 @@
           ref.colorBar.style.backgroundColor = entryColor.hex
 
           if (hasPoints) {
-            var placeText = entry.place ? '#' + entry.place : ''
+            var placeText = entry.place && !win.noPlaces ? '#' + entry.place : ''
             if (!ref.placeEl) {
               ref.placeEl = el('div', 'standing-place', placeText)
               ref.row.insertBefore(ref.placeEl, ref.avatarImg)
@@ -3211,9 +3234,21 @@
       shell.againBtn.setAttribute('aria-disabled', !canAgain || startingNow ? 'true' : 'false')
       shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
 
+      // With nobody here there's nothing to play: the photos are one press away, and the code is there to come back.
+      var nobody = Boolean(onPhotos) && isNobodyIn(view)
+      if (shell.nobody !== nobody) {
+        if (shell.nobody !== null) {
+          screenEnteredAt = nowMono() // OK was for the buttons before.
+          focusKey = null
+        }
+        shell.nobody = nobody
+      }
+      shell.againBtn.hidden = nobody
+      shell.anotherBtn.hidden = nobody
+
       focusRows = []
       if (showActions) {
-        var resultsRow = [
+        var resultsRow = nobody ? [] : [
           { key: 'results:again', el: shell.againBtn },
           { key: 'results:another', el: shell.anotherBtn }
         ]
@@ -3221,8 +3256,8 @@
         focusRows.push(resultsRow)
       }
       // Nobody pressed anything yet, and it can't be played again any more.
-      if (focusKey === 'results:again' && !canAgain && !remoteUsed) focusKey = 'results:another'
-      var expectedFocus = canAgain ? 'results:again' : 'results:another'
+      if (focusKey === 'results:again' && !nobody && !canAgain && !remoteUsed) focusKey = 'results:another'
+      var expectedFocus = nobody ? 'results:photos' : canAgain ? 'results:again' : 'results:another'
       ensureValidFocus(expectedFocus, false)
       refreshNoticeNodes()
     }
@@ -3240,17 +3275,31 @@
       syncMountedResults()
     }
 
-    function chooseAnother() {
-      if (isResultsSettling()) return
+    // After a game: somebody's phone went to the games, or has already chosen another one.
+    function phoneIsChoosing(before, now) {
+      if (!now || now.status !== 'results' || pendingPlayAgain || pendingStart) return false
+      var isSame = Boolean(before && before.status === 'results' && before.stageNumber === now.stageNumber)
+      if (now.choosing && !(isSame && before.choosing)) return true
+      var chosen = normalizeTvSetup(now).chosen
+      return isSame && chosen !== now.game && chosen !== normalizeTvSetup(before).chosen
+    }
+
+    function showShelf() {
       clearPendingPlayAgain(false)
       resultsChoosing = true
       mountedResults = null
       focusKey = 'game:' + normalizeTvSetup(currentView).chosen
-      playSound('pop')
       render()
       applyFocusVisuals(true)
     }
 
+    function chooseAnother() {
+      if (isResultsSettling()) return
+      playSound('pop')
+      showShelf()
+    }
+
+    // It changes nothing: a phone may have chosen another game meanwhile. Play again names the game it's for.
     function exitResultsChoosing() {
       backToResultsAt = nowMono()
       resultsChoosing = false
@@ -3258,17 +3307,6 @@
       mountedJoin = null
       mountedLobby = null
       focusKey = 'results:another'
-      if (currentView && currentView.game) {
-        var backSetup = normalizeTvSetup(currentView)
-        if (backSetup.chosen !== currentView.game) {
-          emitSignal(signalForChoose(backSetup, currentView.game), {
-            kind: 'choose',
-            game: currentView.game,
-            stage: currentView.stageNumber,
-            screen: 'results'
-          })
-        }
-      }
       playSound('tick')
       render()
       applyFocusVisuals(true)
@@ -3278,7 +3316,7 @@
     // it's the way to the photos: 'photos'. False: ask first.
     function handleBack() {
       if (settingsOpen) return closeSettingsOverlay()
-      if (currentScreen === 'results' && resultsChoosing) {
+      if (currentScreen === 'results' && resultsChoosing && hasScores(currentView) && !isNobodyIn(currentView)) {
         exitResultsChoosing()
         return true
       }
@@ -3303,6 +3341,13 @@
       if (k === 'AudioVolumeMute' || c === 173 || k === 'm' || k === 'M') {
         if (!e.repeat && root.HafaSound) root.HafaSound.press()
         return true
+      }
+      if (currentScreen === 'panel' && (c === 13 || k === 'Enter')) {
+        if (isReadyScreen()) {
+          if (!e.repeat) triggerContinueActivate(currentView.stageNumber)
+          return true
+        }
+        if (nowMono() - continuedAt < DOUBLE_TAP_GUARD_MS) return true // The same press, twice.
       }
       var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to'
       if (!interactiveScreen) return false
@@ -3545,8 +3590,13 @@
         render()
       },
       setView: function (data) {
+        var goesToShelf = phoneIsChoosing(currentView, data)
         currentView = data
         render()
+        if (currentScreen !== 'results' || resultsChoosing) return
+        var cameAfter = !hasScores(data) && !isNobodyIn(data)
+        if (cameAfter) joinChangedAt = nowMono() // OK was for the screen without them.
+        if (goesToShelf || cameAfter) showShelf()
       },
       liveScene: function (data) { if (live) live.scene(data) },
       liveFrame: function (data) { if (live) live.frame(data) },

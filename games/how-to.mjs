@@ -61,13 +61,13 @@ export const howTo = Object.freeze({
 
 function view(state, now) {
   const { kind, durationMs, endsAt } = state.game
-  const { title, goal, manifest } = gameOf(state)
+  const { title, goal, manifest, howTo } = gameOf(state)
   return {
     stage: 'how-to',
     game: kind,
     title,
     goal,
-    ...(manifest ? { pictures: howToPictures(manifest) } : {}),
+    pictures: howToPictures(manifest ?? { howTo }),
     durationMs,
     waiting: endsAt === null, // For a phone that only locked: it goes on as soon as that's back.
     timeLeftMs: endsAt === null ? 0 : Math.max(0, endsAt - now),

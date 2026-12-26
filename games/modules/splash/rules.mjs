@@ -11,7 +11,7 @@ const READY_MS = 6_500
 const FILL_MS = 3_800 // screen.js fills the fullest bucket in FILL_MS less 800.
 const COUNT_MS = 3_600
 const ROUNDS = { one: 1, three: 3, five: 5 }
-const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
+const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // The colours. A person has the same one in every game.
 
 export const actions = {}
 
@@ -25,8 +25,7 @@ export const start = ({ seats, options, kept, now }) => ({
 // Who's in the next round, and in which colour. Also whoever is away right now: their crab waits for them. A crab whose id
 // is null is the computer's.
 function withPlayers(state, seats) {
-  const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
-  for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
+  const slots = Object.fromEntries(seats.map(({ id, colorSlot }) => [id, colorSlot]))
   const little = littleOnes(seats)
   const crabs = seats.map(({ id }) => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
