@@ -3,12 +3,15 @@
 # is there, and nothing of it runs at any other time. install-games.sh puts it in place.
 #
 # The relay runs only behind two walls: the firewall rule in far-wall.rules, and the sandbox in far-wall.sb. The rule is
-# tried each time: the account can call itself before it's in, and no longer after. Then again every half minute. When
-# anything isn't as it should be, the relay is stopped and the evening is over.
+# tried each time: the account can call itself before it's in, and no longer after. Then again every half minute, and
+# every five seconds everything that makes it work is looked at. When anything isn't as it should be, the relay is killed
+# and the evening is over.
 #
-#   far-run.sh evening     until `open` is gone
+#   far-run.sh evening     until `open` is gone, or too old
 #   far-run.sh try         puts the rule in, tries it, takes it out again. The relay isn't started
+#   far-run.sh clear       takes out what a run that was killed left in the firewall. It needs no settings
 #
+# Only one of them runs at a time.
 # It needs HAFA_FAR_ACCOUNT and its number HAFA_FAR_UID, HAFA_FAR_NODE, HAFA_FAR_SOCKETS (a folder), HAFA_FAR_MESSENGER and HAFA_FAR_KEY (a file).
 set -uo pipefail
 umask 077
@@ -26,17 +29,31 @@ CODE=${HERE%/games/deploy}
 cd /
 
 ANCHOR=com.apple/000.hafa-far # /etc/pf.conf already looks into com.apple/*, so no file of the system changes.
+TABLE=hafa_far_cloudflare
 TOKEN=$ROOT/private/var/run/hafa-far.token # What gives the firewall back: it goes off again if nobody else wants it.
-OPEN=$HAFA_FAR_SOCKETS/open
-CHECK_EVERY=30
+LOCK=$ROOT/private/var/run/hafa-far.lock
+OPEN=${HAFA_FAR_SOCKETS:-}/open
+LOOK_EVERY=5
+TRY_EVERY=30
+LONGEST=11400 # The longest evening in seconds (EVENING_MS in games/far/rules.mjs) and ten minutes.
+ulimit -c 0 # The relay has the key in its memory, so it never leaves a core file.
 
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 die() { say "Stopped: $*"; exit 1; }
 
-FAR_UID=$HAFA_FAR_UID
-[[ $FAR_UID =~ ^[2-4][0-9][0-9]$ ]] || die 'HAFA_FAR_UID is wrong.'
+case ${1:-} in
+  evening|try|clear) ;;
+  *) echo 'far-run.sh evening | try | clear' >&2; exit 2 ;;
+esac
+FAR_UID=${HAFA_FAR_UID:-}
+[ "$1$FAR_UID" = clear ] || [[ $FAR_UID =~ ^[2-4][0-9][0-9]$ ]] || die 'HAFA_FAR_UID is wrong.'
 
-as_far() { sudo -n -H -u "$HAFA_FAR_ACCOUNT" -- "$@"; }
+# The system lets go of the lock when the last program that has it open is gone, however that ended. So it's kept from the
+# account's programs: one that survives must not hold up the run that ends it.
+{ exec 9>>"$LOCK"; } 2>/dev/null && [ -O "$LOCK" ] || die "$LOCK isn't root's."
+lockf -s -t 5 9 || die 'Another far-run.sh is at work. This one changed nothing.'
+
+as_far() { sudo -n -H -u "$HAFA_FAR_ACCOUNT" -- "$@" 9>&-; }
 is_running() { # 1 means none. Anything else is a match or an error.
   local found=0
   pgrep -u "$FAR_UID" >/dev/null || found=$?
@@ -56,67 +73,147 @@ end_all() { # Everything that belongs to the account. The relay gets a moment to
 
 rules() { sed "s/@ACCOUNT@/$FAR_UID/g" "$HERE/far-wall.rules"; }
 probe() { as_far "$HAFA_FAR_NODE" "$CODE/games/far/messenger/wall.mjs"; }
-# Collected first and then looked at: a reader that stops early would turn a yes into a no.
-is_loaded() {
-  local info ours
+# What pf will say about our rules and their addresses once they're loaded, in its own words.
+read_rules() {
+  local said
+  said=$(pfctl -a "$ANCHOR" -nvf - <<< "$(rules)" 2>/dev/null) || return 1
+  WANT_RULES=$(sed -n -e '/^pass /p' -e '/^block /p' <<< "$said")
+  WANT_TABLE=$(sed -n "s/^table <$TABLE>.*{ *\(.*[^ ]\) *}.*/\1/p" <<< "$said" | in_order)
+  [ -n "$WANT_RULES" ] && [ -n "$WANT_TABLE" ]
+}
+in_order() { tr -s ' \t' '\n\n' | sed '/^$/d' | LC_ALL=C sort; }
+# Everything the wall needs. Collected first and then looked at: a reader that stops early would turn a yes into a no.
+is_whole() {
+  local info main ours addresses
   info=$(pfctl -s info 2>/dev/null)
+  [[ $info == *'Status: Enabled'* ]] || { WHY='The firewall is off.'; return 1; }
+  main=$(pfctl -sr 2>/dev/null)
+  [[ $'\n'$main$'\n' == *$'\n''anchor "com.apple/*" all'$'\n'* ]] || { WHY="The firewall's main rules don't look into com.apple/*."; return 1; }
   ours=$(pfctl -a "$ANCHOR" -sr 2>/dev/null)
-  [[ $info == *'Status: Enabled'* && $ours == *"block drop quick proto tcp all user = $FAR_UID"* && $ours == *"block drop quick proto udp all user = $FAR_UID"* ]]
+  [ "$ours" = "$WANT_RULES" ] || { WHY="The firewall rule isn't the one that was loaded."; return 1; }
+  addresses=$(pfctl -a "$ANCHOR" -t "$TABLE" -T show 2>/dev/null | in_order)
+  [ "$addresses" = "$WANT_TABLE" ] || { WHY="The firewall rule's addresses aren't the ones that were loaded."; return 1; }
 }
-wall_out() {
-  pfctl -a "$ANCHOR" -F rules >/dev/null 2>&1
-  pfctl -a "$ANCHOR" -F Tables >/dev/null 2>&1
-  if [ -s "$TOKEN" ]; then pfctl -X "$(cat "$TOKEN")" >/dev/null 2>&1; fi
-  rm -f "$TOKEN"
-}
+is_shut() { [ "$(probe)" = 'shut shut shut shut' ] || { WHY="The firewall rule doesn't hold the relay's account."; return 1; }; }
+
 wall_in() {
   local main
   main=$(pfctl -sr 2>/dev/null)
-  [[ $'\n'$main == *$'\n''anchor "com.apple/*" all'* ]] || die "The firewall's main rules don't look into com.apple/*."
+  [[ $'\n'$main$'\n' == *$'\n''anchor "com.apple/*" all'$'\n'* ]] || die "The firewall's main rules don't look into com.apple/*."
   # Without this, a check that can't work at all would look like a wall that holds.
-  [ "$(probe)" = 'open open' ] || die "There's no telling whether the firewall rule would hold."
+  [ "$(probe)" = 'open open open open' ] || die "There's no telling whether the firewall rule would hold."
+  read_rules || die "The firewall rule couldn't be read."
   pfctl -a "$ANCHOR" -f - <<< "$(rules)" 2>/dev/null || die "The firewall rule couldn't be loaded."
-  pfctl -E 2>&1 | sed -n 's/^Token : *//p' > "$TOKEN"
-  [ -s "$TOKEN" ] || die "The firewall couldn't be switched on."
-  holds || die "The firewall rule doesn't hold the relay's account. Nothing was started."
+  # Straight into the file: from here on it's written down what has to be given back.
+  pfctl -E > "$TOKEN" 2>&1
+  [ -n "$(token)" ] || die "The firewall couldn't be switched on."
+  is_whole && is_shut || die "$WHY Nothing was started."
 }
-holds() { is_loaded && [ "$(probe)" = 'shut shut' ]; }
+
+token() { sed -n 's/^Token : *\([0-9][0-9]*\)$/\1/p' "$TOKEN"; }
+is_held() { # NUMBER. Also when there's no telling.
+  local list
+  list=$(pfctl -s References 2>&1)
+  case $list in
+    *'No pf starter references held'*) return 1 ;;
+    *TOKENS*) ;;
+    *) return 0 ;;
+  esac
+  [[ " ${list//$'\n'/ } " == *" $1 "* ]]
+}
+is_empty() { # Our corner. A pfctl that says nothing at all isn't believed.
+  [[ $(pfctl -s info 2>/dev/null) == *'Status: '* ]] && [ -z "$(pfctl -a "$ANCHOR" -sr 2>/dev/null)" ] && [ -z "$(pfctl -a "$ANCHOR" -s Tables 2>/dev/null)" ]
+}
+wall_out() { # Judged by what's left, because pf also calls it an error when there was nothing. What didn't work is tried again by the next run.
+  local number made boot failed=0
+  pfctl -a "$ANCHOR" -F rules >/dev/null 2>&1
+  pfctl -a "$ANCHOR" -F Tables >/dev/null 2>&1
+  is_empty || { say "The firewall rule couldn't be taken out."; failed=1; }
+  [ -e "$TOKEN" ] || return "$failed"
+  number=$(token)
+  made=$(changed "$TOKEN")
+  boot=$(booted)
+  # A restart forgets every number, and may give the same one to somebody else.
+  if [ -n "$number" ] && ! [ "${made:-$boot}" -lt "${boot:-0}" ]; then
+    pfctl -X "$number" >/dev/null 2>&1
+    if is_held "$number"; then say "The firewall couldn't be given back. What it takes is still in $TOKEN."; return 1; fi
+  fi
+  rm -f "$TOKEN"
+  return "$failed"
+}
+
+# --- How long ---------------------------------------------------------------
+
+changed() { stat -f %m "$1" 2>/dev/null; }
+booted() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9][0-9]*\),.*/\1/p'; } # When this Mac started.
+# `open` stays behind when the game server never comes back. So it only counts for as long as an evening can last, and
+# not after a restart. And one run never goes on for longer, even if somebody keeps making it new.
+is_fresh() {
+  local made now boot
+  made=$(changed "$OPEN")
+  now=$(date +%s)
+  boot=$(booted)
+  [ -n "$made" ] && [ -n "$boot" ] && [ "$made" -ge "$boot" ] && [ "$made" -le $((now + 60)) ] && [ $((now - made)) -le "$LONGEST" ] && [ $((now - BEGAN)) -le "$LONGEST" ]
+}
+drop_open() { # Otherwise launchd would start this again every ten seconds.
+  say "The file 'open' is from an evening that's over. It's taken away."
+  rm -f "$OPEN"
+}
 
 finish() {
   local code=$?
-  trap - EXIT INT TERM HUP
-  if end_all; then wall_out; else say "Something of $HAFA_FAR_ACCOUNT is still running, so the firewall rule stays in."; code=1; fi
+  trap - EXIT
+  trap '' INT TERM HUP
+  if end_all; then wall_out || code=1; else say "Something of $HAFA_FAR_ACCOUNT is still running, so the firewall rule stays in."; code=1; fi
   exit "$code"
 }
 
 # --- One evening ------------------------------------------------------------
 
+lost() { # At once: without its wall the relay gets no time to say goodbye.
+  pkill -KILL -u "$FAR_UID"
+  die "$WHY The relay was killed."
+}
 evening() {
   local relay seconds=0
   [ -e "$OPEN" ] || return 0
+  is_fresh || { drop_open; return 0; }
   wall_in
-  as_far /usr/bin/env HAFA_FAR_SOCKET="$HAFA_FAR_SOCKETS/far.sock" HAFA_FAR_MESSENGER="$HAFA_FAR_MESSENGER" HAFA_FAR_KEY="$HAFA_FAR_KEY" \
-    sandbox-exec -f "$HERE/far-wall.sb" -D "SOCKET=$HAFA_FAR_SOCKETS/far.sock" "$HAFA_FAR_NODE" "$CODE/games/far/messenger/service.mjs" </dev/null &
+  ( exec 9>&-
+    as_far /usr/bin/env HAFA_FAR_SOCKET="$HAFA_FAR_SOCKETS/far.sock" HAFA_FAR_MESSENGER="$HAFA_FAR_MESSENGER" HAFA_FAR_KEY="$HAFA_FAR_KEY" \
+      sandbox-exec -f "$HERE/far-wall.sb" -D "SOCKET=$HAFA_FAR_SOCKETS/far.sock" "$HAFA_FAR_NODE" "$CODE/games/far/messenger/service.mjs" </dev/null
+  ) &
   relay=$!
   say 'relayStarted'
   while [ -e "$OPEN" ]; do
     sleep 1
-    kill -0 "$relay" 2>/dev/null || die 'The relay has ended by itself.'
     seconds=$((seconds + 1))
-    [ $((seconds % CHECK_EVERY)) != 0 ] || holds || die "The firewall rule doesn't hold any more."
+    if [ $((seconds % LOOK_EVERY)) = 0 ]; then
+      is_whole || lost
+      [ ! -e "$OPEN" ] || is_fresh || { drop_open; break; }
+    fi
+    kill -0 "$relay" 2>/dev/null || die 'The relay has ended by itself.'
+    [ $((seconds % TRY_EVERY)) != 0 ] || is_shut || lost
   done
   say 'relayStopping'
 }
 
-case ${1:-} in
-  evening|try) ;;
-  *) echo 'far-run.sh evening | try' >&2; exit 2 ;;
-esac
-if [ "$1" = try ] && [ -e "$OPEN" ]; then die 'An evening is open. Close it first.'; fi
+BEGAN=$(date +%s)
+WHY=
+if [ "$1" = clear ]; then
+  FAR_UID=${FAR_UID:-$(id -u _hafafar 2>/dev/null)} # By hand, nobody says which account.
+  [ -z "$FAR_UID" ] || ! is_running || die 'The relay is still running, so the firewall rule stays in.'
+  wall_out
+  exit
+fi
+if [ "$1" = try ] && [ -e "$OPEN" ]; then
+  ! is_fresh || die 'An evening is open. Close it first.'
+  drop_open
+fi
 trap finish EXIT
 trap 'exit 143' INT TERM HUP
 end_all || die "Something of $HAFA_FAR_ACCOUNT is still running."
-wall_out # What a run that was killed left behind.
+wall_out || die "What an earlier run left in the firewall is still there, so nothing was started."
 case $1 in
   evening) evening ;;
   try) wall_in; echo 'The firewall rule holds.' ;;

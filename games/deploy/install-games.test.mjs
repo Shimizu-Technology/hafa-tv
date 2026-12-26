@@ -1239,7 +1239,7 @@ describe('players far away', base, () => {
     assert.ok(plist.includes(`<key>PathState</key>\n    <dict>\n      <key>${mac.farLink}/open</key><true/>`))
     assert.match(plist, new RegExp(`<string>${mac.gamesCode}/games/deploy/far-run.sh</string>`))
     // The rule was tried and is out again.
-    assert.deepEqual(mac.firewall, { on: false, rules: '', given: 0 })
+    assert.deepEqual(mac.firewall, { on: false, rules: '', held: [] })
     assert.ok(!existsSync(mac.path('private/var/run/hafa-far.token')))
 
     const { _hafafar: user } = { _hafafar: mac.records['/Users/_hafafar'] }
@@ -1290,6 +1290,43 @@ describe('players far away', base, () => {
     Object.assign(mac.firewall, { broken: false })
     await works(mac, 'start')
     assert.deepEqual(isOn(mac), [true, true, mac.farLink])
+  })
+
+  // A run that was killed left its rule and its number. Nobody restarted the Mac.
+  test('what a killed evening left in the firewall is taken out by start and by rollback, and it is said when that fails', async t => {
+    const mac = await withFar(t, 'account', 'folders', 'code', 'start')
+    mac.release('new')
+    await does(mac, 'code', 'start')
+    const token = mac.path('private/var/run/hafa-far.token')
+    const good = mac.save()
+    t.after(good.remove)
+    const leave = () => {
+      good.restore()
+      mac.firewall = { on: true, rules: 'block drop quick proto tcp all user = 373\n', held: ['88', '77'] }
+      mac.write('private/var/run/hafa-far.token', 'pf enabled\nToken : 77\n', 0o600)
+    }
+    const isOut = () => [mac.firewall.on, mac.firewall.rules, mac.firewall.held, existsSync(token)]
+    leave()
+    await fails(mac, 'verify', /the relay's firewall rule is still there\. 'start' takes it out/)
+    for (const [step, change, isOnAfter] of [
+      ['start', () => {}, true], ['rollback', () => {}, true],
+      // The settings are gone, or the version that comes back has no relay.
+      ['start', () => mac.configure(), false],
+      ['rollback', () => rmSync(join(mac.gamesCode + '.previous/games/deploy/far-run.sh')) || rmSync(join(mac.gamesCode + `.previous/games/deploy/${farJob}.plist.tmpl`)), false],
+    ]) {
+      leave()
+      change()
+      mac.firewall.keeps = true
+      await fails(mac, step, /couldn't be given back[^]*The games run\. Players far away stay off[^]*Run '(start|rollback)' again/)
+      mac.settle()
+      assert.ok(mac.playing(), 'the games go on')
+      assert.deepEqual(isOut(), [true, 'block drop quick proto tcp all user = 373\n', ['88', '77'], true])
+      assert.deepEqual(isOn(mac).slice(0, 2), [false, false])
+      mac.firewall.keeps = false
+      await works(mac, step === 'rollback' ? 'start' : step)
+      assert.deepEqual(isOut(), [true, '', ['88'], false], 'and somebody else keeps the firewall on')
+      assert.equal(isOn(mac)[0], isOnAfter)
+    }
   })
 
   test('taking the settings out switches it off, and a version from before knows nothing of it', async t => {
