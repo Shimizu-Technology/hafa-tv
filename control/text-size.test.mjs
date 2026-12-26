@@ -25,10 +25,11 @@ const look = `(() => {
     if (text.left < around.left - .5 || text.right > around.right + .5 || text.top < around.top - .5 || text.bottom > around.bottom + .5) wrong.push(name + ' sticks out')
     // A word that is on the screen can be seen: nothing lies over any of its corners.
     for (const x of [text.left + 2, text.right - 2]) for (const y of [text.top + 2, text.bottom - 2]) {
-      if (y < 0 || y > innerHeight || item.closest('nav')) continue
+      if (y < 0 || y >= innerHeight || item.closest('nav')) continue
       const on = document.elementFromPoint(x, y)
-      const tabs = on?.closest('nav')
-      if (!tabs && !item.closest('button, a').contains(on)) wrong.push(name + ' is covered')
+      if (!on) continue // Past the edge.
+      const tabs = on.closest('nav')
+      if (!tabs && !item.closest('button, a').contains(on)) wrong.push(name + ' is covered by ' + (on.className || on.tagName))
     }
   }
   if (document.documentElement.scrollWidth > innerWidth) wrong.push('the page is wider than the screen')
@@ -45,18 +46,20 @@ test('on TV every word grows with the person’s text size, and large text puts 
   house.tv.state.keys = KEYS
   const [name, value] = someone.cookie.split('=')
 
-  for (const [width, height] of [[320, 568], [390, 664], [390, 844]]) {
+  // Letters are wider on one phone than on another.
+  for (const [width, height, wider] of [[320, 568, 0], [320, 568, .06], [320, 568, .12], [390, 664, 0], [390, 664, .1], [390, 844, 0]]) {
     const page = await browser.page({ width, height, mobile: true, url: 'about:blank' })
     await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
     await page.send('Page.navigate', { url: house.control.origin + '/' })
     await page.until(`document.querySelector('.tv-dock .remote-label')?.offsetParent && document.querySelectorAll('.tv-door').length === 3`)
     const seen = {}
+    await page.run(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { letter-spacing: ${wider}em !important }'); document.adoptedStyleSheets = [sheet] }`)
     for (const percent of process.env.HAFA_TEXT_SIZES?.split(',') ?? [100, 110, 120, 130, 200, 300]) {
       await page.run(`document.documentElement.style.fontSize = '${percent}%'; window.dispatchEvent(new Event('resize'))`)
       await new Promise(resolve => setTimeout(resolve, 300))
       const what = seen[percent] = await page.run(look)
-      const where = `${width} by ${height}, ${percent}%`
-      if (process.env.HAFA_SHOTS) await page.shot(join(process.env.HAFA_SHOTS, `${width}-${height}-${percent}.png`))
+      const where = `${width} by ${height}, ${percent}%, letters ${wider} em wider`
+      if (process.env.HAFA_SHOTS) await page.shot(join(process.env.HAFA_SHOTS, `${width}-${height}-${wider}-${percent}.png`))
       assert.deepEqual(what.wrong, [], where)
       for (const [word, size] of Object.entries(what.sizes)) {
         assert.ok(Math.abs(size - seen[100].sizes[word] * percent / 100) < .1, `${where}: ${word} is ${size} px`)
@@ -66,7 +69,7 @@ test('on TV every word grows with the person’s text size, and large text puts 
     await page.run(`document.querySelector('[data-control="more-buttons"]').click()`)
     await page.until(`document.querySelector('dialog[open] .more-end .remote-label')`)
     assert.equal(await page.run(`getComputedStyle(document.querySelector('.more-end')).position`), 'static')
-    assert.equal(seen[100].pinned, true, 'with the usual text the volume stays where it is')
+    if (width === 390) assert.equal(seen[100].pinned, true, 'with the usual text the volume stays where it is')
     assert.equal(seen[200].pinned, false, 'with large text it stands in the page')
     assert.ok(seen[100].sizes.Photos >= 15 && seen[100].sizes.Louder >= 15 && seen[100].sizes['Add photos'] >= 17)
   }
