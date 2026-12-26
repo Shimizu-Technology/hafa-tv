@@ -201,7 +201,7 @@ export async function startHouse({ people, showTv = async () => {}, tvTimes = {}
     // The game server's own address in the pages has whatever port was free, so the client is told it here.
     let gamesUrl = null
     control = await startControl({
-      ...config, gamesHost: name, gamesDir: controlDir, gamesUid: process.geteuid(), gamesGid: config.sharedGid
+      ...config, gamesHost: name, gamesMessenger: 'https://play.example.test', gamesDir: controlDir, gamesUid: process.geteuid(), gamesGid: config.sharedGid
     }, {
       createGames: (...all) => {
         const client = createGamesClient(...all)

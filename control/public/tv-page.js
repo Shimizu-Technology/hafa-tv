@@ -11,6 +11,7 @@ import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, tvForPicture, tvNow } from './
 import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000
+const FAILED_FIRST_MS = 8_000 // How long a tap that failed goes before a knock.
 const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
@@ -119,6 +120,8 @@ export function tvScreen({
   const quiet = node('div', '', 'tv-quiet')
   quiet.role = 'status'
   let quietKey = ''
+  let quietRow = null // Only one that can be tapped.
+  let failed = { key: null, until: 0, timer: null }
 
   // --- The row that never moves ---
 
@@ -411,7 +414,19 @@ export function tvScreen({
       : listed.length ? 'Opens on the TV, whatever is on now.' : TV_NO_ACTIONS_TEXT)
   }
 
-  // How the last tap went comes first, then what waits for somebody here.
+  // A tap of this phone that failed is worth reading before anything else. Some of that is told for an hour, so it's
+  // counted from when it first showed.
+  function justFailed(said) {
+    if (said?.tone !== 'error' || said.owner === 'other') return false
+    const key = said.resultId ?? said.at
+    if (failed.key !== key) {
+      clearTimeout(failed.timer)
+      failed = { key, until: performance.now() + FAILED_FIRST_MS, timer: setTimeout(render, FAILED_FIRST_MS) }
+    }
+    return performance.now() < failed.until
+  }
+
+  // A tap that failed comes first, then somebody who knocks, how any other tap went, and what waits for somebody here.
   function renderQuiet({ list, toCheck = 0, joining = 0, sent = [], far }, tvLive) {
     const waiting = viewer.role === 'owner' ? joining : 0
     waitingCount.hidden = !waiting
@@ -424,7 +439,7 @@ export function tvScreen({
     moreSaid.classList.toggle('inline-error', said?.tone === 'error')
     const photos = can(viewer, 'photos') ? list?.waiting ?? [] : []
     const from = [...new Set(photos.map(photo => photo.addedBy).filter(Boolean))]
-    const knock = farKnock(far) // First, because whoever knocks waits two minutes at most.
+    const knock = !justFailed(said) && farKnock(far) // Whoever knocks waits two minutes at most.
     const wanted = knock ? { ...knock, picture: 'away', knocks: true } : said?.text ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
       : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' }
         : isBeside() ? null : toCheck ? { // There the number on Photos is enough.
@@ -439,6 +454,8 @@ export function tvScreen({
     if (key === quietKey) return
     quietKey = key
     const hadFocus = quiet.contains(document.activeElement)
+    guard.unregister(quietRow)
+    quietRow = null
     if (!wanted) quiet.replaceChildren()
     else {
       let { picture } = wanted
@@ -447,10 +464,12 @@ export function tvScreen({
         picture.alt = ''
         picture.src = photoImagePath(wanted.photo, 'thumb')
       }
-      const row = listRow({ picture, title: wanted.title, details: wanted.details, href: wanted.href, onTap: wanted.knocks && (event => openEvening(event.currentTarget)) })
+      const row = listRow({ picture, title: wanted.title, details: wanted.details, href: wanted.href, onTap: wanted.knocks && (() => {}) })
       if (wanted.knocks) row.dataset.control = 'tv-knock'
       row.classList.toggle('tv-quiet-bad', Boolean(wanted.bad))
       quiet.replaceChildren(listCard(row))
+      // It comes, goes and becomes another one by itself, so each has to stand still before a tap counts.
+      if (wanted.href || wanted.knocks) guard.register(quietRow = row, { key: 'quiet:' + key, onActivate: wanted.knocks && openEvening })
       if (hadFocus && (wanted.href || wanted.knocks)) return row.focus({ preventScroll: true })
     }
     if (hadFocus) focusHome()
@@ -537,6 +556,7 @@ export function tvScreen({
     stop() {
       active = false
       clearTimeout(waitTimer)
+      clearTimeout(failed.timer)
       clearTimeout(joining?.timer)
       window.removeEventListener?.('pageshow', onPageShow)
       window.removeEventListener?.('resize', render)

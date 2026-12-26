@@ -272,7 +272,14 @@ The rule is about addresses, not names: it can't tell your messenger from anothe
    sudo chmod 440 /private/var/db/hafa-far/key
    ```
 
-4. Run `code`, `start` and `verify`. `start` ends any game in progress. It also puts the firewall rule in, tries it and takes it out again. If it doesn't hold, the games run, players far away stay off, and it says so.
+4. Tell the control service the same address, so the links the family shares can lead nowhere else, whatever the game server says. It needs a control server from this version or later, and the games lines from "Tell the control service". Add this to `/private/var/db/hafa-control-install/config`, run the control installer's `network` step as described there, and then its `verify`, which compares the line with the running job:
+
+   ```text
+   HAFA_CONTROL_MESSENGER=https://messenger.example.test
+   ```
+
+   Without this line the page has nothing about playing off island. When it isn't the address in step 1, an evening opens but the page shows no link, and `/private/var/log/hafa-control.log` says `controlWrongMessenger`.
+5. Run `code`, `start` and `verify`. `start` ends any game in progress. It also puts the firewall rule in, tries it and takes it out again. If it doesn't hold, the games run, players far away stay off, and it says so.
 
 `start` and `verify` stop when the key is missing, has another owner or mode, or isn't one key. They never print it. A key that's changed counts from the next evening.
 
@@ -280,9 +287,9 @@ The rule is about addresses, not names: it can't tell your messenger from anothe
 
 ### Switch it off
 
-Take the three lines out of the settings file and run `start`. The job is gone and the game server no longer has the socket. The account, the folder and the key stay for the next time. `rollback` to a version from before this section switches it off as well, and `start` from a newer one brings it back.
+Close an open evening on the page first. Take `HAFA_CONTROL_MESSENGER` out of the control installer's settings file and run its `network`. Then take the three lines out of the games' settings file and run `start`. The job is gone and the game server no longer has the socket. The account, the folder and the key stay for the next time. `rollback` to a version from before this section switches it off as well, and `start` from a newer one brings it back.
 
-An installer from before this section stops at the new settings with `unknown setting`.
+An installer of either service from before this section stops at the new settings with `unknown setting`.
 
 ## The camera page
 
@@ -326,7 +333,7 @@ To stop the games for now: `sudo launchctl bootout system/com.shimizu.hafa-games
 There's no script for this. In order:
 
 1. Take the four settings out of the TV service, as described above, when nobody is using the TV.
-2. Take the four `HAFA_CONTROL_GAMES` lines and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
+2. Take the four `HAFA_CONTROL_GAMES` lines, and the `HAFA_CONTROL_MESSENGER` line and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
 4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
 5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.

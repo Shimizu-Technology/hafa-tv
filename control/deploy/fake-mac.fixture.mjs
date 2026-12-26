@@ -628,6 +628,7 @@ export class FakeMac {
     // Like the real server, it doesn't start with only some of the games settings.
     const games = Object.keys(job.env).filter(name => name.startsWith('HAFA_CONTROL_GAMES')).length
     if (games !== 0 && games !== 4) return
+    if (job.env.HAFA_CONTROL_MESSENGER !== undefined && !games) return
     job.groups = this.groups('_hafacontrol') // A process keeps the groups it started with.
     job.version = readFileSync(join(this.code, 'control/cli.mjs'), 'utf8').split(' ')[1]
     job.running = true

@@ -169,6 +169,7 @@ function connectionLost(code) {
 function checkOffline() {
   if (navigator.onLine !== false) return
   connectionLost('offline')
+  evening.offline()
   for (const { screen } of up()) screen.refresh?.() // So its own buttons know it too.
 }
 
@@ -311,11 +312,13 @@ async function sendChange(path, data, number) {
 
 // For a key of the TV's remote: one request, and never again when its answer gets lost. The number still goes
 // along, because a browser may repeat a request by itself when an old connection turns out to be gone.
-const sendOnce = (path, data) => updates.change(() => ask(path, {
+// It also asks for the link to an evening off island. That changes nothing, so it's no reason to wait with a Reload.
+const askOnce = (path, data) => ask(path, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', 'Hafa-Change': changeNumber() },
   body: JSON.stringify(data)
-}, 8_000))
+}, 8_000)
+const sendOnce = (path, data) => updates.change(() => askOnce(path, data))
 
 // Every answer says what this device may do now. When an owner changes that, the open page
 // follows: it keeps what was typed, shows only what's allowed, and says once what changed.
@@ -751,7 +754,7 @@ function mayKnow(facts) {
 
 // Family off island: what's known about it, and its sheet, which opens over TV and Play.
 const evening = farEvening({
-  api, viewer: () => viewer, tell: far => tell({ far }), notify, onAccessLost: accessLost, dialog,
+  api, askOnce, viewer: () => viewer, tell: far => tell({ far }), notify, onAccessLost: accessLost, dialog,
   isUp: () => following && document.visibilityState === 'visible',
   isNear: () => ['/', '/games'].includes(location.pathname) || Boolean(beside),
   openSheet: (...options) => sheet.open(...options), closeSheet: content => sheet.close(content), setSheetBusy: (on, content) => sheet.setBusy(on, content)
@@ -787,6 +790,7 @@ function forgetOld() {
   const gap = Date.now() - lookedAt
   lookedAt = Date.now()
   if (gap >= 0 && gap < FORGET_MS) return
+  evening.comeBack()
   if (news.now) tell({ now: { ...news.now, heard: -Infinity }, tv: { checking: true } })
 }
 

@@ -22,6 +22,7 @@ const FAR_OLD_MS = 6_000 // After so long without an answer nobody can say what'
 const FAR_NO_LINK_MS = 10_000 // Longer than it takes to get one, so the line is gone.
 const FAR_SAME_END_MS = 10_000 // An answer takes a moment, and that must not make the closing time jump.
 const FAR_LINK_AGAIN_MS = 3_000
+const FAR_LOOK_AGAIN_MS = 1_000 // Several things say at once that somebody is back.
 const FAR_TITLE = 'Play with someone off island'
 
 // A name inside a longer line. Its direction stays its own.
@@ -49,11 +50,14 @@ export function farRow(far, viewer) {
   const knock = farKnock(far)
   if (knock) return { ...knock, opens: true, calls: true }
   if (far.phase === 'closed') return { title: FAR_TITLE, details: farEndedText(far) || 'Family far away plays along with a link.', opens: true }
+  if (far.lost && far.phase !== 'closed') return { title: 'Off island', details: farLostText(far), opens: true }
   if (far.phase === 'opening') return { title: 'Off island: opening…', details: 'This can take half a minute.', opens: true }
   if (far.phase === 'waiting') return { title: 'Off island: not open yet', details: 'It opens when the game with family photos is over.', opens: true }
   const inside = far.guests.length ? farNames(far.guests) + (far.guests.length === 1 ? ' is in.' : ' are in.') : 'Nobody is in yet.'
   return { title: 'Off island: ' + farUntil(far), details: far.link === 'lost' ? 'Can’t reach your guests just now.' : inside, opens: true }
 }
+
+const farLostText = ({ lost }) => lost === 'checking' ? 'Checking if it’s still open…' : 'Hafa TV isn’t answering right now. It keeps trying.'
 
 // Why the last one is over. `wasOpen`: this page saw it open, or saw that it never was. Otherwise it can't tell which.
 function farEndedText({ ended, wasOpen }) {
@@ -66,15 +70,18 @@ function farEndedText({ ended, wasOpen }) {
 
 // tell(far)     something changed. `null` while nothing is known
 // isNear()      somebody looks at a screen that shows it
-export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSheet, setSheetBusy, dialog, notify, onAccessLost }) {
+// askOnce()     one try, for the link. Nobody has to hear that it didn't work, because the next look asks again
+export function farEvening({ api, askOnce, viewer, isUp, isNear, tell, openSheet, closeSheet, setSheetBusy, dialog, notify, onAccessLost }) {
   let far = null
-  let heardAt = -Infinity
+  let heardAt = 0 // By the clock on the wall, because the other one stands still while a phone sleeps.
   let timer = null
   let turn = 0 // An answer from before a later one, or from before a change, says nothing any more.
   let looking = false
+  let lookedAt = 0
   let running = false
   let link = null // { no, url }: only here, and only while it's good.
-  let linkAsked = { no: null, at: -Infinity }
+  let linkAsked = null // { no, at, out }: the last time it was asked for. `out`: there's no answer yet.
+  let wrongLink = null // Number of one that doesn't lead to the family's own messenger. The server keeps it.
   let sheet = null
 
   const mayManage = () => can(viewer(), 'owner')
@@ -92,7 +99,7 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
   }
 
   function hear(answer) {
-    heardAt = performance.now()
+    heardAt = Date.now()
     const { phase, msLeft } = answer
     let endsAt = msLeft === null || msLeft === undefined ? null : Date.now() + msLeft
     if (endsAt !== null && Math.abs(endsAt - far?.endsAt) < FAR_SAME_END_MS) ({ endsAt } = far)
@@ -112,13 +119,15 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
     clearTimeout(timer)
     const mine = ++turn
     looking = true
+    lookedAt = Date.now()
     try {
       const answer = await api('/api/games/far')
       if (mine === turn && running) hear(answer)
     } catch (error) {
       if (mine !== turn || !running) return
       if (error.message === 'access-denied') return void await onAccessLost()
-      forgetOld()
+      if (!far) tell(null)
+      else if (isOld()) lose('silent')
     } finally {
       if (mine === turn) {
         looking = false
@@ -127,11 +136,18 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
     }
   }
 
-  // Nobody has answered for a while. Whoever knocked may be gone, so nothing here can be pressed until there's an answer.
-  function forgetOld() {
-    if (!far) return tell(null)
-    if (far.phase === 'off' || performance.now() - heardAt < FAR_OLD_MS) return
-    keep(mayManage() ? { ...far, lost: true, knocks: [], link: null } : null)
+  // Whether what's known may have changed long ago.
+  function isOld() {
+    const gap = Date.now() - heardAt
+    return navigator.onLine === false || gap < 0 || gap >= FAR_OLD_MS || (far.endsAt !== null && Date.now() >= far.endsAt)
+  }
+
+  // Nobody can say what's true now. The evening may be over and whoever knocked gone, so until there's an answer there's
+  // no link, no names, no time, and nothing to press. `how`: 'checking' or 'silent'.
+  function lose(how) {
+    if (!far || far.phase === 'off') return
+    linkAsked = null
+    keep(mayManage() ? { ...far, lost: how, doorIsFull: false, knocks: [], guests: [], link: null } : null)
   }
 
   function pause() {
@@ -155,15 +171,23 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
   async function getLink() {
     if (!isOpen() || far?.link !== 'ready' || link) return
     const no = far.linkNo
-    if (linkAsked.no === no && performance.now() - linkAsked.at < FAR_LINK_AGAIN_MS) return
-    linkAsked = { no, at: performance.now() }
+    if (linkAsked?.no === no && (linkAsked.out || performance.now() - linkAsked.at < FAR_LINK_AGAIN_MS)) return
+    const mine = linkAsked = { no, at: performance.now(), out: true }
     try {
-      const { link: url } = await api('/api/games/far/link', {})
-      if (!running || !mayManage() || far?.phase !== 'open' || far.linkNo !== no) return
+      const { link: url } = await askOnce('/api/games/far/link', {})
+      if (!running || !mayManage() || far?.link !== 'ready' || far.linkNo !== no) return
       link = { no, url }
+      wrongLink = null
       sheet?.draw()
     } catch (error) {
-      if (running && error.message === 'access-denied') await onAccessLost() // Anything else: the next look asks again.
+      if (!running) return
+      if (error.message === 'access-denied') return void await onAccessLost()
+      if (error.message === 'wrong-messenger') {
+        wrongLink = no
+        sheet?.draw()
+      } else if (linkAsked === mine) linkAsked = null // The next look asks again.
+    } finally {
+      mine.out = false
     }
   }
 
@@ -440,7 +464,7 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
           : somebody.playerId === null ? 'In, and waits for the next game.'
             : [somebody.place && '\u2068' + somebody.place + '\u2069', clockOf(somebody)].filter(Boolean).join(' · ') || 'Playing along.')
         out.setAttribute('aria-label', 'Take out ' + farName(somebody))
-        setOff(out, sending.has('far-out:' + id) || far.lost)
+        setOff(out, sending.has('far-out:' + id))
       } }
     }
 
@@ -450,8 +474,8 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
       const { phase, knocks, guests, lost } = far
       const isOn = phase === 'open'
       if (phase !== 'closed') namesChosen = false // The next evening starts with animals again.
-      // What was asked about is gone.
-      if (asking && !asking.sent && (!isOn || (asking.id && !guests.some(({ id }) => id === asking.id)))) {
+      // What was asked about is gone, or nobody knows.
+      if (asking && !asking.sent && (!isOn || lost || (asking.id && !guests.some(({ id }) => id === asking.id)))) {
         asking = null
         title.focus({ preventScroll: true })
       }
@@ -466,16 +490,17 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
         for (const element of [askCancel, askConfirm]) setOff(element, Boolean(asking.sent))
       }
 
-      setText(line, lost ? 'Hafa TV isn’t answering right now. It keeps trying.'
+      setText(line, lost ? farLostText(far)
         : phase === 'closed' ? farEndedText(far) || 'Family far away opens a link and plays along. You let each one in.'
           : phase === 'opening' ? 'This can take half a minute.'
             : phase === 'waiting' ? 'Opens when the game with family photos is over.'
               : 'Open until ' + timeHere.format(far.endsAt) + '.')
-      line.classList.toggle('far-calm', !lost)
+      line.classList.toggle('far-calm', lost !== 'silent')
       full.hidden = lost || !isOn || !far.doorIsFull
       keepList('knock:', isOn ? knocks : [], door, makeKnock)
       door.hidden = !isOn || !knocks.length
-      const word = far.link === 'coming' || (far.link === 'ready' && !link) ? 'Getting the link…'
+      const word = far.link === 'ready' && wrongLink === far.linkNo ? 'The link doesn’t lead to your own messenger, so it isn’t shown. The settings on the Hafa TV computer need a look.'
+        : far.link === 'coming' || (far.link === 'ready' && !link) ? 'Getting the link…'
         : far.link === 'lost' ? 'Can’t reach your guests just now. It keeps trying.' : ''
       setText(more, word)
       more.hidden = !isOn || !word
@@ -499,15 +524,16 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
       const names = isOn ? far.names : namesChosen
       namesBox.hidden = goesOut.hidden = !isOn && phase !== 'closed'
       namesSwitch.update(names, sending.has('far-names'))
+      setOff(namesSwitch.element, Boolean(lost))
       setText(namesSwitch.element.querySelector('.details'), names ? 'Guests see the names on your phones.' : 'Off: guests see only animals.')
       openButton.hidden = !['closed', 'opening'].includes(phase)
       const isOpening = phase === 'opening' || sending.has('far-open')
       setText(openButton, isOpening ? 'Opening…' : 'Open for 3 hours')
-      setOff(openButton, isOpening || lost)
+      setOff(openButton, isOpening || Boolean(lost))
       cancelButton.hidden = phase !== 'waiting'
-      setOff(cancelButton, sending.has('far-cancel') || lost)
+      setOff(cancelButton, sending.has('far-cancel') || Boolean(lost))
       ending.hidden = !isOn
-      for (const element of [newLinkButton, closeButton]) setOff(element, sending.has(element.dataset.control) || lost)
+      for (const element of [newLinkButton, closeButton]) setOff(element, sending.has(element.dataset.control) || Boolean(lost))
 
       const newOnes = knocks.filter(({ id }) => !atTheDoor.has(id))
       atTheDoor = new Set(knocks.map(({ id }) => id))
@@ -550,9 +576,19 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
   function forget() {
     turn += 1
     looking = false
-    far = link = null
-    linkAsked = { no: null, at: -Infinity }
-    heardAt = -Infinity
+    far = link = linkAsked = null
+    heardAt = 0
+  }
+
+  // Nothing of it stays in the page, also not in a sheet that's shut.
+  function dropSheet() {
+    if (!sheet) return
+    const { content, guard } = sheet
+    if (isOpen()) closeSheet(content)
+    guard.stop()
+    content.replaceChildren()
+    content.remove()
+    sheet = null
   }
 
   return {
@@ -564,22 +600,26 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
     // Somebody came back to the page, or to another screen.
     comeBack() {
       if (!running) return
-      if (far?.phase === 'off' && performance.now() - heardAt < FAR_CLOSED_MS) return plan()
-      void look()
+      if (far?.phase === 'off' && Math.abs(Date.now() - heardAt) < FAR_CLOSED_MS) return plan()
+      if (far && far.phase !== 'closed' && !far.lost && isOld()) lose('checking')
+      // One from before a phone slept may never be answered.
+      if (!looking || Math.abs(Date.now() - lookedAt) >= FAR_LOOK_AGAIN_MS) void look(true)
+    },
+    offline() {
+      if (running) lose('silent')
     },
     // Somebody may do more or less here now. What they may not know any more goes at once.
     followAccess() {
       if (!running) return
       forget()
+      if (!mayManage()) dropSheet()
       tell(null)
       void look(true)
     },
     stop() {
       running = false
       clearTimeout(timer)
-      if (isOpen()) closeSheet(sheet.content)
-      sheet?.guard.stop()
-      sheet = null
+      dropSheet()
       forget()
     }
   }

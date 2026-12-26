@@ -82,7 +82,7 @@ control first-owner     # open the link on the owner's device and tap "Ask to jo
 control confirm CODE    # after comparing the code on that device
 ```
 
-**The phone games.** Four optional lines in the settings file put the Games page in touch with the game server. When to add them, and how to take them out, is in `games/deploy/README.md`, under "Tell the control service". Two more lines let the games use photos that the family chose for them. See "Family photos in the games" there.
+**The phone games.** Four optional lines in the settings file put the Games page in touch with the game server. When to add them, and how to take them out, is in `games/deploy/README.md`, under "Tell the control service". One more, `HAFA_CONTROL_MESSENGER`, is for family off island ("Players far away" there). Two more lines let the games use photos that the family chose for them. See "Family photos in the games" there.
 
 ## Update both services
 

@@ -114,7 +114,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.parentElement = null
     }
     contains(element) { return element === this || this.children.some(child => child.contains(element)) }
-    closest(tag) { return this.tag === tag ? this : this.parentElement?.closest(tag) ?? null }
+    closest(tag) { return tag.split(', ').includes(this.tag) ? this : this.parentElement?.closest(tag) ?? null }
     querySelectorAll(selector) {
       const match = element => selector === element.tag || (selector === '[data-control]' && element.dataset.control) ||
         (selector[0] === '.' && element.className?.split(' ').includes(selector.slice(1)))
@@ -21670,10 +21670,12 @@ test('what somebody may do with the TV follows on the left too', async () => {
 // Play (or another screen) in a house with it. `f.far` is the stand-in, `f.sheet(key)` a button in the sheet.
 function farHouse({ role = 'owner', path = '/games', far = fakeFar(), env, ...options } = {}) {
   const f = { far, silent: false, refuse: null }
-  const answer = (address, data) => {
-    if (f.silent) throw new TypeError('no answer')
+  const answer = (address, data) => f.answerWith(address, data)
+  f.answerWith = (address, data) => {
+    if (f.silent || (f.dropLink && address.endsWith('/link'))) throw new TypeError('no answer')
     if (f.refuse) return f.refuse
-    const { status, body } = farAnswer(far, address.slice('/api/games'.length), data)
+    if (f.wrong && address.endsWith('/link')) return { status: 503, error: 'wrong-messenger' }
+    const { status, body } = farAnswer(f.far, address.slice('/api/games'.length), data)
     if (status !== 200) return { status, ...body }
     if (address !== '/api/games/far') return body
     const { phase, msLeft = null } = body
@@ -21687,11 +21689,20 @@ function farHouse({ role = 'owner', path = '/games', far = fakeFar(), env, ...op
   else f.home = homePage({ role: { ...owner, role, ...(role === 'member' && { rights: ['games', 'tv-remote'] }), }, path, env: more, on: address => address === '/api/session'
     ? { id: 'x1', name: 'Test', role, rights: role === 'member' ? ['games', 'tv-remote'] : [], state: 'active', games: true } : undefined, ...options })
   Object.defineProperty(f, 'p', { get: () => f.games?.screen ?? f.home.p })
+  // The clock on the wall goes on while the phone sleeps (`f.asleep`). The page's own stands still.
+  f.asleep = 0
+  const began = Date.now()
+  f.clock = () => began + f.p.now + f.asleep
+  f.p.world.Date = class extends Date {
+    constructor(...given) { super(...(given.length ? given : [f.clock()])) }
+    static now() { return f.clock() }
+  }
   return Object.assign(f, {
     row: () => f.p.main.querySelectorAll('.games-far')[0],
     rowText: () => shown(f.row()).replace(/[\u2068\u2069]/g, '').trim(),
     sheet: key => inSheet(f.p, key),
     sheetText: () => f.p.dialog.open ? shown(f.p.dialog).replace(/[\u2068\u2069]/g, '') : '',
+    asks: () => f.p.calls.filter(call => call.path === '/api/games/far').length,
     posts: () => f.p.calls.filter(call => call.path.startsWith('/api/games/far/')).map(({ path, data }) => [path.slice(15), data]),
     async tap(control, wait = 700) {
       assert.ok(control, 'nothing to tap')
@@ -21918,6 +21929,191 @@ test('off island: a knock shows on TV too, and one tap there leads to the answer
   family.far.knock({ name: 'Isa' })
   await family.p.pass(6_000)
   assert.equal(family.p.buttonByKey('tv-knock'), undefined)
+})
+
+test('off island: on TV a tap that just failed is told first, and the knock after a few seconds', async () => {
+  const id = 'f'.repeat(32)
+  const unconfirmed = age => ({ id, what: 'YouTube', outcome: 'unconfirmed', pauseEnded: false, age })
+  const house = (last = null) => {
+    const f = farHouse({ path: '/', keys: ['volumeUp', 'volumeDown', 'mute', 'powerOff'], on(address, _data, home) {
+      home.tv.last ??= last
+      if (address === '/api/session') return { id: 'x1', name: 'Test', role: 'owner', rights: [], state: 'active', games: true }
+      if (address === '/api/tv/key') return { status: 503, error: 'tv-unavailable' }
+      if (address === '/api/tv/open') return { ticket: { id } }
+      if (address !== '/api/tv/go') return
+      home.tv.last = unconfirmed(0)
+      return { result: unconfirmed(0) }
+    } })
+    f.far.opens()
+    f.far.knock({ name: 'Isa' })
+    f.says = () => f.home.said().replace(/[\u2068\u2069]/g, '')
+    return f
+  }
+  for (const [key, words] of [['tv-key:volumeUp', /aren’t working right now/], ['tv-app:YouTube', /not confirmed/]]) { // The second is told for an hour.
+    const f = house()
+    await settle()
+    await f.p.pass(1100)
+    assert.equal(f.says(), 'Isa wants to play')
+    if (key.startsWith('tv-app')) await f.tap(f.p.buttonByKey('open-apps'))
+    await f.tap(f.p.buttonByKey(key) ?? f.sheet(key))
+    assert.match(f.says(), words)
+    await f.p.pass(6_000)
+    assert.match(f.says(), words, 'time to read it')
+    await f.p.pass(3_000)
+    assert.equal(f.says(), 'Isa wants to play', key)
+    await f.p.pass(5_000)
+    assert.equal(f.says(), 'Isa wants to play', 'and it stays')
+  }
+  const other = house(unconfirmed(60_000)) // Somebody else's tap, a while ago.
+  await settle()
+  await other.p.pass(1100)
+  assert.equal(other.says(), 'Isa wants to play')
+})
+
+test('off island: on TV a line that has just come, or taken another one’s place, takes no tap yet', async () => {
+  const waiting = [{ id: 'w1', code: '123 456', name: 'Somebody', role: 'member', created: 0 }]
+  let joins = waiting
+  const f = farHouse({ path: '/', on(address) {
+    if (address === '/api/session') return { id: 'x1', name: 'Test', role: 'owner', rights: [], state: 'active', games: true }
+    if (address === '/api/devices') return overview({ waiting: joins })
+  } })
+  f.far.opens()
+  await settle()
+  await f.p.pass(2_000)
+  const row = () => f.p.main.querySelector('.tv-quiet').querySelector('.list-row')
+  assert.equal(row().href, '/devices')
+  assert.equal(row().fire('click'), false, 'the way to People works')
+  const id = f.far.knock({ name: 'Isa' })
+  while (f.p.buttonByKey('tv-knock') === undefined) await f.p.pass(50)
+  await f.tap(row(), 0)
+  assert.ok(!f.p.dialog.open, 'the knock came up under the finger')
+  await f.p.pass(700)
+  // Another phone answers, so what was there before is back in its place.
+  f.far.gone(id)
+  while (f.p.buttonByKey('tv-knock')) await f.p.pass(50)
+  assert.equal(row().href, '/devices')
+  assert.equal(row().fire('click'), true, 'and so does the line after it')
+  await f.p.pass(700)
+  assert.equal(row().fire('click'), false)
+  f.far.knock({ name: 'Bea' })
+  await f.p.pass(3_000)
+  await f.tap(row())
+  assert.match(f.sheetText(), /Bea wants to play/)
+})
+
+test('off island: after sleep and without a connection nothing old is there until the first answer', async () => {
+  for (const how of ['slept', 'slept past the end', 'offline']) {
+    const navigator = { onLine: true }
+    let held = null
+    const f = farHouse({ far: fakeFar({ now: () => f.clock() }), env: { navigator } })
+    const answer = f.answerWith
+    f.answerWith = (...asked) => held ?? answer(...asked)
+    f.far.opens()
+    f.far.letIn(f.far.knock({ name: 'Bea' }))
+    f.far.knock({ name: 'Isa' })
+    await f.open()
+    assert.match(f.sheetText(), /Open until .*Isa wants to play.*Copy the link/, how)
+    held = new Promise(() => {})
+    await f.p.pass(1_100) // One is on its way, and will never be answered.
+    const before = f.asks()
+    if (how === 'offline') {
+      navigator.onLine = false
+      f.p.event('offline')
+    } else {
+      f.asleep = how === 'slept' ? 60_000 : 4 * 3_600_000
+      if (how !== 'slept') f.far.ends('time')
+      f.p.event('visibilitychange')
+    }
+    await settle()
+    const nothingOld = () => {
+      assert.doesNotMatch(f.sheetText() + f.rowText(), /Open until|open until|Isa|Bea|Copy the link|Share the link|point a camera/, how)
+      assert.equal(f.sheet('far-names').getAttribute('aria-disabled'), 'true', how)
+      assert.equal(f.sheet('far-close').getAttribute('aria-disabled'), 'true', how)
+    }
+    nothingOld()
+    assert.match(f.sheetText(), how === 'offline' ? /isn’t answering right now/ : /Checking if it’s still open…/)
+    if (how !== 'offline') assert.equal(f.asks(), before + 1, 'it asks at once, also with an old question on its way')
+    await f.tap(f.sheet('far-names'))
+    assert.deepEqual(f.posts().filter(([command]) => command === 'names'), [], 'the switch does nothing meanwhile')
+    await f.p.pass(3_000)
+    nothingOld()
+    held = null
+    navigator.onLine = true
+    f.p.event('online')
+    await settle()
+    await f.p.pass(1_100)
+    if (how === 'slept past the end') assert.match(f.sheetText(), /Closed after 3 hours/)
+    else assert.match(f.sheetText(), /Open until .*Isa wants to play.*Copy the link/, how)
+  }
+})
+
+test('off island: a laptop that slept with the page open asks again by itself', async () => {
+  const f = farHouse()
+  f.far.opens()
+  f.far.knock({ name: 'Isa' })
+  await f.open()
+  f.silent = true
+  f.asleep = 600_000
+  await f.p.pass(2_100)
+  assert.doesNotMatch(f.sheetText(), /Open until|Isa|Copy the link/)
+})
+
+test('off island: the link is asked for once, without a word, and the next look asks again', async () => {
+  const f = farHouse({ env: { repeats: true } })
+  f.far.opens()
+  f.dropLink = true
+  await f.open()
+  const tries = () => f.posts().filter(([command]) => command === 'link').length
+  const [before, looks] = [tries(), f.asks()]
+  assert.ok(before >= 1 && before <= 2)
+  for (let n = 0; n < 5; n++) {
+    await f.p.pass(100)
+    assert.doesNotMatch(shown(f.p.document.body), /Trying again/)
+  }
+  assert.match(f.sheetText(), /Getting the link…/)
+  assert.deepEqual([tries(), f.asks()], [before, looks], 'nothing is tried in between')
+  f.dropLink = false
+  await f.p.pass(1_100)
+  assert.match(f.sheetText(), /Copy the link/)
+  assert.equal(tries(), before + 1)
+})
+
+test('off island: when managing goes, the link, the code and the names go from the page, not only out of sight', async () => {
+  const f = farHouse()
+  f.far.opens()
+  f.far.letIn(f.far.knock({ name: 'Bea' }))
+  f.far.knock({ name: 'Isa' })
+  await f.open()
+  const field = f.p.dialog.querySelectorAll('input').find(item => item.value)
+  assert.ok(field.value.includes('#') && f.p.dialog.querySelectorAll('svg').length)
+  f.become('member')
+  f.p.setAccess('member', 'games')
+  await f.p.pass(1100)
+  assert.equal(f.p.dialog.querySelectorAll('input').length, 0)
+  assert.equal(f.p.dialog.querySelectorAll('.far-sheet').length, 0)
+  assert.doesNotMatch(f.p.document.body.textContent, /Isa|Bea|play\.example/)
+  // Managing again brings a new one.
+  f.become('owner')
+  f.p.setAccess('owner')
+  await f.p.pass(6_000)
+  await f.open()
+  assert.match(f.sheetText(), /Isa wants to play.*Copy the link/)
+})
+
+test('off island: a link that leads elsewhere isn’t shown, and the page says so', async () => {
+  const f = farHouse()
+  f.far.opens()
+  await f.open()
+  assert.ok(f.sheet('far-copy'))
+  f.wrong = true
+  f.far.newLink()
+  await f.p.pass(1100)
+  assert.match(f.sheetText(), /doesn’t lead to your own messenger, so it isn’t shown.*settings on the Hafa TV computer/)
+  assert.doesNotMatch(f.sheetText(), /Copy the link|point a camera/)
+  f.wrong = false
+  await f.p.pass(4_100)
+  assert.match(f.sheetText(), /Copy the link/)
+  assert.doesNotMatch(f.sheetText(), /own messenger/)
 })
 
 test('off island: whoever stops managing knows no names from that moment, and the sheet goes', async () => {

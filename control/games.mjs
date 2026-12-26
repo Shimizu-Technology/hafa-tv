@@ -176,11 +176,19 @@ export function parseFar(value) {
   return { phase, msLeft, names, hasLink, linkNo, noLinkMs, doorIsFull, knocks: somebody(value.knocks), guests: somebody(value.guests), ended }
 }
 
-// Behind the # is what lets somebody knock. http only on this computer, for games/try/.
-const FAR_LINK = /^(?:https:\/\/[a-z0-9.-]{1,200}(?::\d{1,5})?|http:\/\/127\.0\.0\.1:\d{1,5})\/#[0-9a-f]{32}$/
-function parseFarLink(value) {
-  must(hasExactKeys(value, ['link']) && matches(value.link, FAR_LINK), 'far-link')
-  return { link: value.link }
+// Where guests go is a setting of this server's own, so a game server that's been taken over can't send the family
+// elsewhere. https and a name, the same rule as in both installers. http only on this computer, for games/try/.
+const MESSENGER = /^(?:https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+|http:\/\/127\.0\.0\.1:\d{1,5})$/
+export function messengerOrigin(value) {
+  return matches(value, MESSENGER) && URL.canParse(value) && new URL(value).origin === value ? value : null
+}
+
+// Only the signs behind the # are taken from the game server. They're what lets somebody knock.
+function parseFarLink(value, messenger) {
+  must(hasExactKeys(value, ['link']) && typeof value.link === 'string', 'far-link')
+  const link = `${messenger}/#${/[0-9a-f]{32}$/.exec(value.link)?.[0] ?? ''}`
+  if (value.link !== link || link.endsWith('#')) throw new ControlError(503, 'wrong-messenger')
+  return { link }
 }
 
 // Every refusal means nothing changed. A word this page doesn't know still means that.
@@ -254,6 +262,7 @@ export function createGamesClient(config = {}, {
 } = {}) {
   const { gamesHost, gamesDir, gamesUid, gamesGid } = config
   const guestUrl = buildGuestUrl(gamesHost)
+  const messenger = messengerOrigin(config.gamesMessenger) // Without it there's no evening with people far away.
   const configured = Boolean(
     guestUrl &&
     typeof gamesDir === 'string' && isAbsolute(gamesDir) &&
@@ -396,6 +405,26 @@ export function createGamesClient(config = {}, {
     onDown: () => {} // The state says so already.
   })
 
+  async function callFar(run) {
+    if (!messenger) throw new ControlError(409, 'not-set-up')
+    return run()
+  }
+
+  let saidWrong = false // Once is enough: a page asks again and again.
+  async function farLink(payload, options) {
+    try {
+      const answer = await callSocket('POST', '/far/link', payload, { ...options, parse: value => parseFarLink(value, messenger), refusals: FAR_REFUSALS })
+      saidWrong = false
+      return answer
+    } catch (error) {
+      if (error.message === 'wrong-messenger' && !saidWrong) {
+        saidWrong = true
+        report('controlWrongMessenger')
+      }
+      throw error
+    }
+  }
+
   function prepared(data, keys) {
     if (!keys || !hasExactKeys(data, keys) || !keys.every(key => fields[key](data[key]))) {
       throw new ControlError(400, 'invalid-request')
@@ -426,12 +455,12 @@ export function createGamesClient(config = {}, {
     prepareFar: (command, data) => prepared(data, farCommands[command]),
     send: (command, payload, options) => sendFor(shared, '/' + command, payload, options),
     sendFar: (command, payload, options) =>
-      sendFor(evening, '/far/' + command, payload, { ...options, parse: parseFar, refusals: FAR_REFUSALS }),
+      callFar(() => sendFor(evening, '/far/' + command, payload, { ...options, parse: parseFar, refusals: FAR_REFUSALS })),
     // For this answer only, like a pass: nothing keeps it or writes it down.
-    farLink: (payload, options) => callSocket('POST', '/far/link', payload, { ...options, parse: parseFarLink, refusals: FAR_REFUSALS }),
+    farLink: (payload, options) => callFar(() => farLink(payload, options)),
     // Everything about the evening. What somebody may see of it is up to the route.
     async readFar(options) {
-      if (!configured) return farOff
+      if (!configured || !messenger) return farOff
       const latest = closed ? null : await evening.latest(options)
       if (!latest) throw unavailable()
       return latest.state

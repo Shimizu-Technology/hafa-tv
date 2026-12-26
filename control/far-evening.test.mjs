@@ -2,6 +2,7 @@
 // size, and a button that moves under a finger does nothing. What it says and asks is tested in control-page.test.mjs.
 
 import assert from 'node:assert/strict'
+import { request } from 'node:https'
 import { test } from 'node:test'
 import { openBrowser } from '../games/test-browser.mjs'
 import { fakeFar } from './games.fixture.mjs'
@@ -27,6 +28,21 @@ const look = `(() => {
   }
   return wrong
 })()`
+
+// Somebody else's phone, which asks to join with an invite.
+async function askToJoin(origin, secret) {
+  let cookie
+  for (const [path, body] of [['/api/join-cookie', {}], ['/api/join', { secret, name: 'Somebody' }]]) {
+    const reply = await new Promise((resolve, reject) => {
+      const req = request(origin + path, { method: 'POST', rejectUnauthorized: false, headers: { Origin: origin, 'Content-Type': 'application/json', ...(cookie && { Cookie: cookie }) } }, resolve)
+      req.on('error', reject)
+      req.end(JSON.stringify(body))
+    })
+    reply.resume()
+    assert.equal(reply.statusCode, 200, path)
+    cookie ??= reply.headers['set-cookie'][0].split(';')[0]
+  }
+}
 
 test('the sheet for family off island holds any name at any size, and a button that moves under a finger does nothing', { timeout: 180_000 }, async t => {
   const someone = person('Someone')
@@ -59,6 +75,34 @@ test('the sheet for family off island holds any name at any size, and a button t
     assert.equal(await page.run(`document.querySelectorAll('dialog img, dialog b').length`), 0)
   }
 
+  // The line on TV that leads to another screen is a link, and a tap on it goes through the same guard.
+  const tvPage = await browser.page({ width: 1280, height: 800, mobile: false, url: 'about:blank' })
+  await tvPage.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+  await tvPage.send('Page.navigate', { url: house.control.origin + '/' })
+  const knocks = far.at.knocks.splice(0)
+  await tvPage.until(`document.querySelector('.tv-quiet')`)
+  await askToJoin(house.control.origin, await tvPage.run(`fetch('/api/invites', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Hafa-Change': '${'a'.repeat(32)}' }, body: '{"role":"member"}' }).then(reply => reply.json()).then(invite => invite.secret)`))
+  await tvPage.send('Page.navigate', { url: house.control.origin + '/' })
+  const line = `document.querySelector('.tv-quiet a.list-row')`
+  await tvPage.until(line)
+  await wait(900)
+  const middle = `(() => { const { left, top, width, height } = document.querySelector('.tv-quiet .list-row').getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 } })()`
+  const tapLine = async () => {
+    const at = await tvPage.run(middle)
+    for (const type of ['mousePressed', 'mouseReleased']) await tvPage.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+  }
+  far.at.knocks.push(...knocks)
+  await tvPage.until(`document.querySelector('[data-control="tv-knock"]')`)
+  await wait(900)
+  far.at.knocks.length = 0
+  await tvPage.until(line)
+  await tapLine()
+  await wait(200)
+  assert.equal(await tvPage.run('location.pathname'), '/', 'it had only just come back')
+  await wait(900)
+  await tapLine()
+  await tvPage.until(`location.pathname === '/devices'`)
+
   // Two are at the door. The first goes, so the second's Let in stands where the first one's was.
   far.ends('owner')
   far.opens()
@@ -78,7 +122,11 @@ test('the sheet for family off island holds any name at any size, and a button t
   assert.equal(far.at.guests.length, 0, 'it came up under the finger')
   assert.deepEqual([stands, await page.run('window.heardClicks')], [true, 1], 'the tap did land on it')
   await wait(900)
-  await page.run(`${button('far-yes:' + second)}.click()`)
+  // Slowly, as some people press: the button is drawn a little smaller under the finger, and that's no move.
+  const still = await page.run(`(() => { const { left, top, width, height } = ${button('far-yes:' + second)}.getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 } })()`)
+  await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...still, button: 'left', clickCount: 1 })
+  await wait(500)
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...still, button: 'left', clickCount: 1 })
   await page.until(button('far-out:' + second))
   assert.equal(far.at.guests.length, 1)
 })

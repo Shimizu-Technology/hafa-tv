@@ -11,7 +11,7 @@ import { albumStore } from './albums.mjs'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
-import { buildGuestUrl, createGamesClient } from './games.mjs'
+import { buildGuestUrl, createGamesClient, messengerOrigin } from './games.mjs'
 import { controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { readDateList } from './photo-dates.mjs'
@@ -81,6 +81,8 @@ function validateImmichConfig(config) {
 function validateGamesConfig(config) {
   const any = config.gamesHost !== undefined || config.gamesDir !== undefined ||
     config.gamesUid !== undefined || config.gamesGid !== undefined
+  const { gamesMessenger } = config // Optional, and nothing without the games.
+  if (gamesMessenger !== undefined && (!any || !messengerOrigin(gamesMessenger))) throw new StartupError('invalid-messenger')
   if (!any) return null
   // Phones join at this name, so it can't be the one for away from home.
   if (!buildGuestUrl(config.gamesHost) || config.gamesHost === config.awayName) throw new StartupError('invalid-games-host')
@@ -95,6 +97,7 @@ function validateGamesConfig(config) {
   }
   return {
     gamesHost: config.gamesHost,
+    gamesMessenger,
     gamesDir: config.gamesDir,
     gamesUid: config.gamesUid,
     ...(config.gamesGid !== undefined && { gamesGid: config.gamesGid })

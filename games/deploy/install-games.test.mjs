@@ -454,9 +454,10 @@ describe('settings and accounts', base, () => {
     assert.ok(!mac.records['/Groups/_hafagamectl'])
   })
 
-  test('both installers have the same rule for the host name', () => {
+  test('both installers have the same rule for the host name and the messenger', () => {
     const rule = (file, name) => readFileSync(new URL(file, import.meta.url), 'utf8').match(new RegExp(`^ +setting ${name} '(.*)'$`, 'm'))[1]
     assert.equal(rule('./install-games.sh', 'GAMES_HOST'), rule('../../control/deploy/install-control.sh', 'HAFA_CONTROL_GAMES'))
+    assert.equal(rule('./install-games.sh', 'GAMES_FAR_MESSENGER'), rule('../../control/deploy/install-control.sh', 'HAFA_CONTROL_MESSENGER'))
   })
 
   test('makes a hidden account and two groups of exactly two', async t => {

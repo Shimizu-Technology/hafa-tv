@@ -15,7 +15,7 @@ import { GAMES_DIR, isPlainDrawing, readGameIcons } from './game-icons.mjs'
 import { createFakeGameServer, fakeFar, fakeGames, largestState, player, sendJson } from './games.fixture.mjs'
 import {
   createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES,
-  parseFar, parseGameRefusal, parseGameState
+  messengerOrigin, parseFar, parseGameRefusal, parseGameState
 } from './games.mjs'
 import { startControl, StartupError } from './server.mjs'
 import { TV_APPS } from './tv.mjs'
@@ -64,6 +64,7 @@ function gamesConfiguration(overrides = {}) {
     gamesDir,
     gamesUid: process.geteuid(),
     gamesGid: process.getegid(),
+    gamesMessenger: 'https://play.example.test',
     ...overrides
   }
 }
@@ -399,7 +400,7 @@ test('a refusal is one word, and a word this page does not know still means noth
 test('startup config requires both games host and socket directory or neither', async t => {
   const base = gamesConfiguration()
   // Neither configured -> starts cleanly, /api/session omits games, /api/games reports configured: false.
-  const withoutGames = { ...base, gamesHost: undefined, gamesDir: undefined, gamesUid: undefined, gamesGid: undefined }
+  const withoutGames = { ...base, gamesHost: undefined, gamesDir: undefined, gamesUid: undefined, gamesGid: undefined, gamesMessenger: undefined }
   const owner = actor()
   await seed(withoutGames, { owner })
   const control = await startControl(withoutGames)
@@ -416,6 +417,9 @@ test('startup config requires both games host and socket directory or neither', 
   for (const bad of [
     { gamesDir: undefined, gamesUid: undefined, gamesGid: undefined },
     { gamesHost: undefined },
+    { gamesHost: undefined, gamesDir: undefined, gamesUid: undefined, gamesGid: undefined }, // Only the messenger.
+    { gamesMessenger: 'http://play.example.test' },
+    { gamesMessenger: '' },
     { gamesUid: undefined },
     { gamesHost: 'bad host!' },
     { gamesHost: 'away.example.test', awayName: 'away.example.test' }, // Phones join at home only.
@@ -1143,8 +1147,8 @@ test("the games' pictures are served as they are in the repo, and only plain dra
 // ---- Family off island
 
 async function farHouse(t, options = {}) {
-  const { far = fakeFar(), ...more } = options
-  const config = gamesConfiguration()
+  const { far = fakeFar(), settings, ...more } = options
+  const config = gamesConfiguration(settings)
   const [owner, second, member] = [actor(), actor(), actor()]
   const other = { ...actor(), rights: 'photos' }
   await seed(config, { owner, secondOwner: second, member, member2: other })
@@ -1291,10 +1295,8 @@ test('off island: a house without it is off, also with an older game server, and
 
   const { srv, far, look, post, owner } = await farHouse(t)
   far.opens()
-  for (const link of ['javascript:alert(1)//#' + 'a'.repeat(32), 'http://play.example.test/#' + 'a'.repeat(32), 'https://x@evil.test/#' + 'a'.repeat(32), 'https://play.example.test/', 7]) {
-    srv.setHandler(({ path }, res) => path === '/far/link' && (sendJson(res, 200, { link }), true))
-    assert.deepEqual([(await post('link', {}, owner)).status, (await look(owner)).status], [503, 200], String(link))
-  }
+  srv.setHandler(({ path }, res) => path === '/far/link' && (sendJson(res, 200, { link: 7 }), true))
+  assert.equal((await post('link', {}, owner)).status, 503)
   srv.setHandler(({ path }, res) => path === '/far' && (sendJson(res, 200, { phase: 'open' }), true))
   await delay(10)
   assert.equal((await look(owner)).data.phase, 'open', 'what was heard last stays for a few seconds')
@@ -1306,4 +1308,42 @@ test('off island: with an evening open the games answer as ever, with a reason f
   assert.equal(parseGameState(state).games.find(game => game.id === 'photo').why, 'far')
   assert.deepEqual(parseGameRefusal({ error: 'needs-far' }), { error: 'needs-far' })
   assert.deepEqual(parseGameRefusal({ error: 'full' }), { error: 'not-now' })
+})
+
+test('off island: a link leads to the messenger of this server\'s own settings, and nowhere else', async t => {
+  for (const good of ['https://play.example.test', 'https://a-b.c1.test', 'http://127.0.0.1:8787']) assert.equal(messengerOrigin(good), good)
+  for (const bad of [undefined, null, 7, '', 'play.example.test', 'http://play.example.test', 'http://localhost:8787', 'http://127.0.0.1', 'http://127.0.0.1:80', 'http://127.0.0.1:99999',
+    'https://play.example.test/', 'https://play.example.test:444', 'https://Play.example.test', 'https://me@play.example.test', 'https://localhost', 'https://play..test', 'https://play.example.test#x',
+    'https://play.example.test\n']) assert.equal(messengerOrigin(bad), null, String(bad))
+
+  const { srv, far, look, post, owner, member, lines } = await farHouse(t)
+  far.opens()
+  const signs = '#' + 'a'.repeat(32)
+  const says = link => srv.setHandler(({ path }, res) => path === '/far/link' && (sendJson(res, 200, { link }), true))
+  const word = () => lines.filter(line => line === 'controlWrongMessenger').length
+  for (const link of ['https://evil.test/' + signs, 'https://play.example.test.evil.test/' + signs, 'https://x@play.example.test/' + signs, 'https://play.example.test:444/' + signs,
+    'http://play.example.test/' + signs, 'http://127.0.0.1:8787/' + signs, 'https://play.example.test/x' + signs, 'https://play.example.test/?x' + signs, 'javascript:alert(1)//' + signs,
+    'https://play.example.test/', 'https://play.example.test/#', 'https://play.example.test/#undefined', 'https://play.example.test/#a' + 'a'.repeat(32)]) {
+    says(link)
+    const { status, data } = await post('link', {}, owner)
+    assert.deepEqual([status, data, (await look(owner)).status], [503, { error: 'wrong-messenger' }, 200], link)
+  }
+  assert.equal(word(), 1, 'one word, however often a page asks')
+  assert.doesNotMatch(lines.join(), /evil/)
+  says('https://play.example.test/' + signs)
+  assert.equal((await post('link', {}, owner)).data.link, 'https://play.example.test/' + signs)
+  says('https://evil.test/' + signs)
+  await post('link', {}, owner)
+  assert.equal(word(), 2, 'and again when it goes wrong again')
+
+  // Without the setting there's no evening, whatever the game server says, and it isn't even asked.
+  const none = await farHouse(t, { settings: { gamesMessenger: undefined } })
+  none.far.opens()
+  for (const who of [none.owner, none.member]) assert.deepEqual((await none.look(who)).data, { phase: 'off', msLeft: null })
+  for (const [command, body] of farPosts) {
+    const { status, data } = await none.post(command, body, none.owner)
+    assert.deepEqual([status, data], [409, { error: 'not-set-up' }], command)
+  }
+  assert.equal(none.srv.calls.filter(({ path }) => path.startsWith('/far')).length, 0)
+  assert.equal((await look(member)).data.phase, 'open')
 })
