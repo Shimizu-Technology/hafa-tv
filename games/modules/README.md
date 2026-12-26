@@ -136,7 +136,7 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 - Changes such as paint: keep them in the world with their step for 31 steps, and let `frame` send those after `since`. Send shapes, not cells, such as a circle, and test the busiest moment: everyone at once. Round your numbers.
 - A new stage throws the world away. In `seat`, don't return `window: true` during a live round unless the round should end.
 
-**Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
+**Phone:** `ctx.input.pad(surface, { button, slide, below })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours. `below` is the last line of words on the surface: at rest the ring stands under it, and `rest()` of what you get back puts it right when the words grow.
 
 Everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it (`FEELS` in `games/live/phone.js`). So:
 
@@ -175,4 +175,5 @@ In a live game, somebody alone plays against the computer, and the computer play
 
 - `node games/fixture-server.mjs --samples` prints the addresses of a TV page and a phone page. Without `--samples` only the real games are there.
 - `games/table.mjs` plays your rules in the real room with made-up players: `rules.test.mjs` in the sample shows how. Have at least a whole game, a test that no secret is in anybody's view too early, someone leaving in the middle, a second game (`t.again()`) if you use `used`, and 40 random games for each number of players.
+- `games/pretend-tv.mjs` runs your `screen.js` on a pretend page without a browser: what it says after somebody left, or after the TV was switched on in the middle. Mini Golf's `panels.test.mjs` shows how.
 - `node --test games/modules/<id>/rules.test.mjs games/sample-secret.test.mjs` runs your tests and checks every game's files.
