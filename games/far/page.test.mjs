@@ -181,6 +181,24 @@ test('a page that is loaded again, or opened a second time, is the same guest in
   await pause(500)
   assert.deepEqual(practice.house.evening.state().guests.map(({ id, playerId }) => [id, playerId]), [[before.id, before.playerId]])
   assert.equal(practice.house.evening.state().knocks.length, 0)
+  assert.equal(await page.run('location.href'), new URL('/', practice.url).href, 'the link is not in the address any more')
+})
+
+test('somebody who stops and closes the page in the same moment, on a slow line, leaves their seat free', { timeout: 60_000 }, async t => {
+  const guest = await open(t, { play: false, delay: 1_500 })
+  if (!guest) return
+  const { page, practice, knock } = guest
+  const guests = () => practice.house.evening.state().guests.length
+  await knock()
+  await page.until(isAt('lobby'))
+  assert.equal(guests(), 1)
+  await page.run(`document.querySelector('.far-leave')?.click()`)
+  await page.run(tap('Stop playing'))
+  await page.until(says('Stop playing?'))
+  await page.run(tap('Yes, stop'))
+  await page.send('Page.navigate', { url: 'about:blank' })
+  for (let tries = 0; tries < 100 && guests() > 0; tries++) await pause(100)
+  assert.equal(guests(), 0)
 })
 
 test('a bad line: words in a place of their own, nothing moves, and the seat is still there after', { timeout: 120_000 }, async t => {

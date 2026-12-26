@@ -77,7 +77,7 @@ export async function startMessenger({ houseKey, site = new Map(), port = 0, lan
     const slow = who === 'guest' ? lane : deliver => deliver
     let line = null
     const down = slow(what => (what === null ? ends.end() : ends.send(what)))
-    const up = slow(text => line.hear(text))
+    const up = slow(text => (text === null ? line.gone() : line.hear(text)))
     line = messenger[who]({ send: down, close: () => down(null), ...(who === 'guest' ? { visitor: visitorOf(req) } : {}) })
     if (line === null) return void socket.destroy()
     const ends = takeOver(req, socket, {
@@ -85,7 +85,7 @@ export async function startMessenger({ houseKey, site = new Map(), port = 0, lan
       onText: up,
       onEnd() {
         open.delete(ends)
-        line.gone()
+        up(null) // After what was said before it.
       },
     })
     if (who === 'guest') open.add(ends)

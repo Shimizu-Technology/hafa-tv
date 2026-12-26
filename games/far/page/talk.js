@@ -7,10 +7,11 @@
 //   talk.ask(command)  one of the commands. Resolves to { ok, code?, reply? }, with 'no-answer' when none came
 //   talk.steer(thumb)  false when it couldn't go: an old thumb is worth nothing, so nothing waits in a queue
 //
-// Between this page and the messenger there are four lines that never get to the house:
+// Between this page and the messenger there are five lines that never get to the house:
 //   { hello: { link, seat } }   first on every line. `seat` is null, or what the messenger gave this page before
 //   { seat: '…' }               the answer: this page's own secret, to come back with. Any other link gets { out: true }
 //   { ping: n } { pong: n }     is the line good?
+//   { mark: '…' } { read: '…' } every so often from the messenger, and at once back: this page has read as far as that
 
 const PING_MS = 1_000
 const SLOW_MS = 2_200 // Nothing for so long, or an answer that took so long.
@@ -18,6 +19,7 @@ const DEAD_MS = 7_000
 const FRESH_MS = 1_200 // A thumb goes only when something has just come.
 const ANSWER_MS = 5_000
 const MOST_UNSENT = 1_000
+const PART_MS = 20_000
 const AGAIN_MS = [300, 1_000, 2_000, 4_000]
 const KEPT = 'hafa-far-seat'
 
@@ -31,6 +33,7 @@ export function createTalk({
   let seat = readSeat()
   let isReady = false
   let isOver = false
+  let parting = null // What the house still has to hear.
   let tries = 0
   let how = null
   let heardAt = now()
@@ -57,6 +60,16 @@ export function createTalk({
     line(next)
   }
 
+  // The last word, and then the line ends. When it's gone just now, a new one is tried for a while.
+  function leave(message) {
+    if (isReady && send(message)) return true
+    if (seat === null) return true
+    parting = message
+    later(end, PART_MS)
+    if (socket === null) connect()
+    return false
+  }
+
   function send(message) {
     if (!socket || socket.readyState !== 1) return false
     socket.send(JSON.stringify(message))
@@ -74,7 +87,9 @@ export function createTalk({
       if (mine !== socket) return
       let message
       try { message = JSON.parse(data) } catch { return }
+      if (message === null || typeof message !== 'object') return
       heardAt = now()
+      if (typeof message.mark === 'string') return void send({ read: message.mark })
       if (message.pong === pinged.n) {
         trip = trip === null ? heardAt - pinged.at : trip * 0.7 + (heardAt - pinged.at) * 0.3
         pinged.answered = true
@@ -82,6 +97,10 @@ export function createTalk({
       if (typeof message.seat === 'string') {
         seat = message.seat
         keepSeat()
+        if (parting) {
+          send(parting)
+          return void end()
+        }
         isReady = true
         tries = 0
         tell('good')
@@ -89,6 +108,8 @@ export function createTalk({
       } else if (message.did) {
         const { n, ...answer } = message.did
         asked.get(n)?.(answer)
+      } else if (parting) {
+        if (message.out) end()
       } else if (message.pong === undefined) hear(message)
     }
     mine.onclose = () => { if (mine === socket) drop() }
@@ -102,7 +123,7 @@ export function createTalk({
     try { old?.close() } catch {}
     for (const done of [...asked.values()]) done({ ok: false, code: 'no-answer' })
     if (isOver) return
-    tell('lost')
+    if (!parting) tell('lost')
     stopWaiting()
     stopWaiting = later(connect, AGAIN_MS[Math.min(tries++, AGAIN_MS.length - 1)])
   }
@@ -117,7 +138,16 @@ export function createTalk({
       pinged = { n: pinged.n + 1, at: time, answered: false }
       send({ ping: pinged.n })
     }
+    if (parting) return
     tell(silent > SLOW_MS || (!pinged.answered && time - pinged.at > SLOW_MS) ? 'slow' : 'good')
+  }
+
+  function end() {
+    if (isOver) return
+    isOver = true
+    stopLooking()
+    stopWaiting()
+    drop()
   }
 
   const stopLooking = every(look, 250)
@@ -143,13 +173,11 @@ export function createTalk({
     trip: () => trip ?? 0,
     // A new line, which brings everything there is.
     again() { if (!isOver) drop() },
-    // Nothing more. The seat's secret stays, so that knocking again is the same visitor, unless they want to be another.
-    end({ forget = false } = {}) {
-      isOver = true
-      stopLooking()
-      stopWaiting()
-      drop()
-      try { if (forget) storage.removeItem(KEPT) } catch {}
+    // Nothing more, after `last` if there is one. The seat's secret stays, so that knocking again is the same visitor,
+    // unless they want to be another.
+    end({ forget = false, last = null } = {}) {
+      if (forget) try { storage.removeItem(KEPT) } catch {}
+      if (last === null || leave(last)) end()
     },
   }
 }

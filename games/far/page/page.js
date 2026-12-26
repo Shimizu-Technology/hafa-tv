@@ -14,6 +14,7 @@ const ANIMALS = Array.from({ length: 12 }, (_, n) => `avatar-${String(n + 1).pad
 const WAVES = [['wave', 'Wave'], ['heart', 'Heart'], ['laugh', 'Laugh'], ['star', 'Star']]
 const LINK = /^[\w-]{16,64}$/
 const KEPT = 'hafa-far-me'
+const KEPT_LINK = 'hafa-far-link'
 const AGAIN_MS = { busy: 5_000, quiet: 10_000 } // When many people knock, the house doesn't even answer.
 const WIFI_MS = 10_000
 const TRAY_MS = 6_000
@@ -333,7 +334,7 @@ function bye() {
   card(add(el('div', 'far-hero'), art(animal ?? guest.avatar)), el('h1', 'far-title', title), el('p', 'far-copy', more),
     canKnock && button('btn btn-primary', 'Knock again', () => {
       wasIn = false
-      is = 'door'
+      is = 'knocked' // The house knows their name. The knock goes out with the new line.
       start()
       render()
     }))
@@ -398,16 +399,17 @@ const knockNow = () => {
 }
 
 function goodbye() {
-  talk.say({ do: { n: 1e9, type: 'leave' } })
   is = 'bye'
   ended = 'left'
-  finish()
+  finish({ last: { do: { n: 1e9, type: 'leave' } } })
 }
 
-function finish() {
+function finish({ last = null } = {}) {
+  const isForGood = is === 'no-link' || ['over', 'removed'].includes(ended)
   clearTimeout(busy)
   asking?.close()
-  talk.end()
+  talk.end({ last, forget: isForGood })
+  if (isForGood) keepLink(null)
   awake(false)
   line('good')
   render()
@@ -470,10 +472,21 @@ function line(how) {
   return undefined
 }
 
+// It goes out of the address at once, so that it's in no bookmark, no shared page and on nobody's screen. This tab keeps
+// it, to be loaded again. Where a tab can't keep anything, it stays where it is.
+const keepLink = link => { try { link ? forTab.setItem(KEPT_LINK, link) : forTab.removeItem(KEPT_LINK); return true } catch { return false } }
+function readLink() {
+  const given = location.hash.slice(1)
+  if (!given) try { return forTab.getItem(KEPT_LINK) ?? '' } catch { return '' }
+  if (LINK.test(given) && keepLink(given)) history.replaceState(null, '', location.pathname)
+  return given
+}
+
 function start() {
   isReady = false
   waits = screen = me = animal = null
-  const link = location.hash.slice(1)
+  talk?.end()
+  const link = readLink()
   if (!LINK.test(link)) {
     is = 'no-link'
     return

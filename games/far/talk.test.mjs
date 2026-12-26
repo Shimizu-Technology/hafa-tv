@@ -173,3 +173,42 @@ test('a page that was away for a while is not a slow one', () => {
   const { turns } = drawFor(20_000, time => (Math.floor(time) % 1_000 < 20 ? 900 : 1_000 / 60))
   assert.equal(turns.isSlow(), false)
 })
+
+test('what is no message changes nothing, and a mark is answered at once and goes nowhere else', () => {
+  const a = table()
+  a.ready()
+  for (const data of ['null', '5', '"x"', 'no', '']) assert.doesNotThrow(() => a.socket().onmessage({ data }), data)
+  a.heard.length = 0
+  a.socket().sent.length = 0
+  a.say({ mark: 'one' })
+  assert.deepEqual([a.socket().sent, a.heard], [[{ read: 'one' }], []])
+})
+
+test('the last word gets there: at once, or on the next line when there is none just now, and then nothing more', () => {
+  const LEAVE = { do: { n: 1, type: 'leave' } }
+  const a = table()
+  a.ready()
+  a.talk.end({ last: LEAVE })
+  assert.deepEqual(a.socket().sent.at(-1), LEAVE)
+  assert.equal(a.socket().readyState, 3)
+
+  const b = table()
+  b.ready()
+  b.socket().onclose()
+  const heard = b.heard.length
+  b.talk.end({ last: LEAVE })
+  b.ready()
+  assert.deepEqual(b.socket().sent.map(m => Object.keys(m)[0]), ['hello', 'do'])
+  b.say({ screen: {} })
+  b.wait(60_000)
+  assert.deepEqual([b.heard.length, b.lines.length], [heard, 2])
+
+  const c = table() // Nobody ever answers.
+  c.ready()
+  c.socket().onclose()
+  c.talk.end({ last: LEAVE })
+  c.wait(60_000)
+  const { length } = c.lines
+  c.wait(600_000)
+  assert.equal(c.lines.length, length)
+})
