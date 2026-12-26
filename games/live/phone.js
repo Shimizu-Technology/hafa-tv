@@ -96,6 +96,7 @@
     let timer = null
     let reply = null
     let shots = [] // What `fire` said and the server hasn't: { x, y, button }. They go first, in their order.
+    let onItsWay = null // The one the running request has.
     let shownUntil = -Infinity // The server's next steps still have to see the last one.
 
     const held = () => x !== null || button % 2 === 1
@@ -107,6 +108,7 @@
         target = next
         button = 0
         shots = []
+        onItsWay = null
         if (x !== null) changed = true
       }
       return next
@@ -143,6 +145,7 @@
       sending = number
       const to = target
       const shot = shots.shift()
+      onItsWay = shot ?? null
       const thumb = shot ?? { x, y, button }
       changed = Boolean(shot) && (shots.length > 0 || x !== shot.x || y !== shot.y || button !== shot.button)
       urgent = urgent && changed
@@ -150,6 +153,7 @@
       post({ connection: to.connection, round: to.round, n, x: thumb.x, y: thumb.y, button: thumb.button }, { keepalive: Boolean(shot) || !held() }).then(res => {
         if (sending !== number) return // `release` went after it, and the server keeps the higher number.
         sending = 0
+        onItsWay = null
         failed = !res.ok && (res.status === 0 || res.status === 429 || res.status >= 500)
         if (shot) shownUntil = now() + SEND_GAP_MS
         if (shot && failed && to === target) shots.unshift(shot)
@@ -191,7 +195,10 @@
       },
       // Everything at once, now: the page may not get another turn.
       release() {
-        shots = [] // Their presses are in the count.
+        // A press by `fire` whose place the game may never see is no press: it would go where the thumb was before.
+        button -= 2 * (shots.length + (onItsWay ? 1 : 0))
+        shots = []
+        onItsWay = null
         down = false // Also when the count began again under a held button, and there's nothing to tell.
         if (!held() && !changed) return
         x = null
