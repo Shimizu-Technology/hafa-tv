@@ -56,6 +56,7 @@ function makePage() {
           for (const arg of args) assert.ok(typeof arg !== 'number' || Number.isFinite(arg), `${String(name)}(${args})`)
           if (name === 'drawImage') assert.ok(args[0], 'a picture that is there')
           if (this.onStage) count(name)
+          else if (this.width === 960 && this.height === 540) page.ground = (page.ground ?? 0) + 1
           return name === 'createPattern' ? {} : undefined
         }),
       })
@@ -191,7 +192,7 @@ test('the phone: crab with helmet for Little player, thumb lean, Drop press, pad
 
   panel.mount(page.root, page.ctx)
   show()
-  assert.ok(says('This is your crab!') && says('Helmet saves 4 of your own, or 1 rival hit') && says('Drop!'))
+  assert.ok(says('This is your crab!') && says('Your own coconuts can’t get you 4 times. Watch out for the others!') && says('Drop!'))
   assert.match(page.root.querySelectorAll('.boom-me')[0].getAttribute('aria-label'), /coconut helmet/)
 
   table.waitForDeadline()
@@ -204,7 +205,7 @@ test('the phone: crab with helmet for Little player, thumb lean, Drop press, pad
   panel.note([0, 0, 0, 0])
   assert.ok(says('Helmet gone, careful!') && says('Drop!'))
   panel.note([1, 0, 0, 0])
-  assert.ok(says('Throw!') && says('Ghost! Glide the rim!'))
+  assert.ok(says('Throw!') && says('You’re a ghost!') && says('Move along the edge. Hit someone to come back!'))
   panel.note([0, 1, 0, 0])
   assert.ok(says('Drop!') && says("You're back in!"))
   panel.note(null)
@@ -256,10 +257,13 @@ test('TV render budget & accessibility: clock ticks do not redraw ground, fonts 
   const f2 = [[1, 59, -1, -1], [200, 120, 0, 0, 400, 200, 0, 0], [], [], [], [], [], []]
   panel.frame(f1)
   panel.draw(f1, f1, 0)
+  assert.ok(page.ground > 100, `the ground was drawn once: ${page.ground}`)
   page.drawn = {}
+  page.ground = 0
   panel.frame(f2)
   panel.draw(f2, f2, 0)
-  assert.ok((page.drawn.fillRect ?? 0) < 20, `ground was redrawn on clock tick (fillRect=${page.drawn.fillRect})`)
+  assert.equal(page.ground, 0, `the ground was drawn again on a clock tick: ${page.ground}`)
+  assert.ok((page.drawn.fillRect ?? 0) < 20)
   // m2: whole coconut draws the crab's colour + pattern on cached per-slot canvases.
   assert.match(js, /props\.coconuts/, 'coconuts should stamp full patterned per-slot coconut canvases')
   panel.unmount()

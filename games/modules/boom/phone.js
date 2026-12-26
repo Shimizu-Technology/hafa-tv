@@ -40,7 +40,7 @@ function build() {
 
   root.replaceChildren(pad, button)
   parts = { pad, crab, words, sub, points, button, refill, label, fills: [] }
-  ctx.input.pad(pad, { button })
+  parts.live = ctx.input.pad(pad, { button, below: sub })
   lean(pad, crab)
   button.addEventListener('pointerdown', dropped)
   button.addEventListener('click', ev => { if (ev.detail === 0) dropped() })
@@ -120,20 +120,23 @@ function say() {
   const words = {
     ready: 'This is your crab!',
     wait: 'Waiting for the others',
-    play: ghost ? 'Ghost! Glide the rim!' : comeback ? "You're back in!" : helmetLost ? 'Helmet gone, careful!' : savedNotice || (held() ? 'Drop a coconut, then run!' : 'Slide your thumb!'),
+    play: ghost ? 'You’re a ghost!' : comeback ? "You're back in!" : helmetLost ? 'Helmet gone, careful!' : savedNotice || (held() ? 'Drop a coconut, then run!' : 'Slide your thumb!'),
     count: countHeadline(),
   }[view.step] ?? ''
   const sub = {
-    ready: view.little ? 'Helmet saves 4 of your own, or 1 rival hit' : 'Drop a coconut, then run!',
+    ready: view.little ? 'Your own coconuts can’t get you 4 times. Watch out for the others!' : 'Drop a coconut, then run!',
     wait: '',
-    play: ghost ? 'Hit someone to jump back in!' : 'Hit? Throw from the rim!',
+    play: ghost ? 'Move along the edge. Hit someone to come back!' : 'Out? Throw coconuts from the edge!',
     count: view.hits > 0 ? `${view.hits} ${view.hits === 1 ? 'hit' : 'hits'} this round` : '',
   }[view.step] ?? ''
   const btnText = ghost ? 'Throw!' : 'Drop!'
   root.classList.toggle('is-ghost', ghost)
   if (parts.label.textContent !== btnText) parts.label.textContent = btnText
   if (parts.words.textContent !== words) parts.words.textContent = words
-  if (parts.sub.textContent !== sub) parts.sub.textContent = sub
+  if (parts.sub.textContent !== sub) {
+    parts.sub.textContent = sub
+    parts.live?.rest?.()
+  }
 }
 
 export default {

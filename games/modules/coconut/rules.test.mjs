@@ -615,6 +615,31 @@ test('for yourself, one player gets three baskets to play against, and the end s
   assert.deepEqual(await end([[90, 20, 20, 10], [20, 30, 20, 10], [20, 20, 25, 10]]), ['The computer won 2 to 1.', null])
 })
 
+test('after a game together with more people, somebody alone starts as if for the first time', async () => {
+  const play = async together => {
+    const t = await table({ players: 1, options: { play: 'solo', waves: 'three' } })
+    const set = value => assert.ok(t.room.dispatch({ type: 'set-up', game: 'coconut', key: 'play', value }, t.room.getState().lastNow).ok)
+    const all = caught => {
+      while (t.view().stage !== 'results') {
+        if (t.tv().step === 'play') endWave(t, caught)
+        else t.waitForDeadline()
+      }
+    }
+    all([90, 1, 1, 1])
+    if (together) {
+      set('together')
+      t.join()
+      t.again()
+      all([10, 10])
+      t.leave('p2')
+      set('solo')
+    }
+    t.again()
+    return t.state().against.strength
+  }
+  assert.deepEqual([await play(false), await play(true)], [0.71, 0.35])
+})
+
 test('they go when a second person plays, come back when that one leaves, and with Always fill up to four', async () => {
   const t = await table({ players: 1, options: { play: 'solo' } })
   t.waitForDeadline()

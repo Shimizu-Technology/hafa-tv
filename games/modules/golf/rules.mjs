@@ -3,7 +3,7 @@
 // ready -> play, a live round for each hole -> count, the card -> play again, or best (the putt of the game) -> over.
 // wait: nobody is here for a hole, because every phone is locked. The room ends the game after a while.
 
-import { RIVAL_NAMES, aloneEnding, computerPlayers, firstAgainst, nextAgainst, roundsAgainst } from '../../rivals.mjs'
+import { RIVAL_NAMES, aloneEnding, computerPlayers, firstAgainst, keepAgainst, nextAgainst, roundsAgainst } from '../../rivals.mjs'
 import { littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 import { think, thumbOf } from './golfer.mjs'
 import { NOTHING, STEPS, groundOf, newBall, putt, stepBall, tryPutt, wayToCup } from './ground.mjs'
@@ -41,12 +41,12 @@ export function pickHoles(levels, used, random) {
 
 const holeOf = state => HOLES.find(({ id }) => id === state.holes[Math.max(0, state.at)])
 
-export function start({ seats, options, used, now, random }) {
+export function start({ seats, options, used, kept, now, random }) {
   return {
     state: withGolfers({
       step: 'ready', at: -1, holes: pickHoles(LEVELS[options.holes], used, random), rivals: options.rivals, time: options.time,
       golfers: [], totals: {}, before: {}, card: {}, last: null, best: null, moment: null, dueAt: now + READY_MS,
-      against: firstAgainst(littleOnes(seats).length > 0),
+      against: firstAgainst(littleOnes(seats).length > 0, seats, kept),
     }, seats),
   }
 }
@@ -119,13 +119,15 @@ function count(state, { putts, best }, now) {
   const card = { ...state.card }
   for (const { id } of state.golfers) card[id] = { ...card[id], [state.at]: strokes[id] }
   const found = best && { ...best, by: state.golfers[best.by].id, slot: state.golfers[best.by].slot, computer: state.golfers[best.by].computer, at: state.at }
+  const against = nextAgainst(state.against, state.golfers.map(({ id, computer, little }) => ({ id: computer ? null : id, little, score: points[id] })))
   return {
     state: {
       ...state, step: 'count', before: state.totals, totals, card, last: { points, strokes, extra },
-      against: nextAgainst(state.against, state.golfers.map(({ id, computer, little }) => ({ id: computer ? null : id, little, score: points[id] }))),
+      against,
       best: better(state.best, found) ? found : state.best, dueAt: now + COUNT_MS,
     },
     points: Object.fromEntries(people.map(({ id }) => [id, points[id]])),
+    keep: keepAgainst(against),
     window: true,
   }
 }
@@ -291,6 +293,8 @@ export function world(state, { random }) {
       from: spots[i], // Where the last putt was played,
       putt: null, // and that putt: { start, path }, the step and where the ball was in every second one.
       free, putts: 0, strokes: 0, ace: false, in: null, wet: 0, aim: null, wish: null, fired: null, plan: null, wave: 0,
+      climbed: null, // The slope this putt went up,
+      rolledBack: false, // and it came down again on the same side.
     })),
     best: null,
     looks: [], // The helped putts being worked out.
@@ -318,6 +322,8 @@ export function step(world, inputs, random) {
       golfer.wish = null
       golfer.plan = null
       golfer.putts += 1
+      golfer.climbed = null
+      golfer.rolledBack = false
       if (golfer.putts > golfer.free) golfer.strokes += 1
       putt(golfer.ball, to, power)
       tell('putt', power * 100)
@@ -395,6 +401,9 @@ function tryPart(ground, look) {
   look.done = end.in ? PARTS.length : look.done + 1
 }
 
+const isOn = ({ box: [x, y, wide, high] }, ball) => ball.x >= x && ball.x <= x + wide && ball.y >= y && ball.y <= y + high
+const along = ({ push }, x, y) => push[0] * x + push[1] * y
+
 function move(world, golfer, i, ground, tell) {
   const { ball } = golfer
   if (golfer.wet > 0) {
@@ -403,6 +412,7 @@ function move(world, golfer, i, ground, tell) {
     return
   }
   if (golfer.in !== null) return
+  if (ball.rolling && !ball.air) golfer.climbed ??= ground.hole.slopes?.find(slope => slope.box && isOn(slope, ball) && along(slope, ball.dx, ball.dy) < 0) ?? null
   const flat = Math.hypot(ball.dx, ball.dy) // What it had before a step that ends it.
   stepBall(ground, ball, world.step, (what, hard) => {
     if (what === 'in' && golfer.putts === 1) tell('ace')
@@ -410,6 +420,10 @@ function move(world, golfer, i, ground, tell) {
     else tell('in', flat)
   })
   if (golfer.putt && ball.rolling && world.step % 2 === 0) golfer.putt.path.push(Math.round(ball.x), Math.round(ball.y))
+  if (golfer.climbed && !ball.rolling) {
+    const { box: [x, y, wide, high] } = golfer.climbed
+    golfer.rolledBack = along(golfer.climbed, ball.x - x - wide / 2, ball.y - y - high / 2) > 0
+  }
   if (ball.wet) {
     golfer.strokes += 1
     golfer.wet = WET_STEPS
@@ -444,7 +458,7 @@ function tellTime(world) {
 }
 
 // [[the step, what's on: 0 the name, 1 play, 2 the end, and its seconds left],
-//  [x and y times 2, state, strokes, which way its arrow points in degrees or -1,
+//  [x and y times 2, state, strokes or -1 while the next putt is free, which way its arrow points in degrees or -1,
 //   how strong in % or how high it flies in %, for each golfer],
 //  [event, golfer, how hard, for each new one]]
 export function frame(world, since) {
@@ -452,11 +466,11 @@ export function frame(world, since) {
   const phase = ended !== null ? 2 : step <= INTRO_STEPS ? 0 : 1
   return [
     [step, phase, Math.ceil(left / STEPS)],
-    golfers.flatMap(({ ball, strokes, in: done, wet, gone, aim }) => [
+    golfers.flatMap(({ ball, putts, free, strokes, in: done, wet, gone, aim }) => [
       Math.round(ball.x * 2), Math.round(ball.y * 2),
       done !== null ? STATES.in : gone ? STATES.gone : wet > 0 ? STATES.wet : ball.tunnel ? STATES.tunnel
         : (ball.rolling ? STATES.rolling : STATES.still) + (ball.air > 0 ? STATES.air : 0),
-      strokes, aim ? (Math.round(aim.turn * 180 / Math.PI) + 360) % 360 : -1,
+      done === null && strokes === 0 && putts < free ? -1 : strokes, aim ? (Math.round(aim.turn * 180 / Math.PI) + 360) % 360 : -1,
       aim ? Math.round(aim.power * 100) : ball.air > 0 ? Math.round(Math.sin(ball.air / ball.fly * Math.PI) * 100) : 0,
     ]),
     events.filter(([at]) => at > since).flatMap(([, event, golfer, hard]) => [event, golfer, hard]),
@@ -464,9 +478,11 @@ export function frame(world, since) {
 }
 
 // For the phone of whoever is in: [strokes, place so far, 1 for a hole in one]. Fewer strokes are better, and then whoever was in first.
+// Before that, once they putted: [0, 1 when the ball rolled back down, how many of the next putts are free].
 export function note({ golfers }, id) {
   const me = golfers.find(golfer => golfer.id === id)
-  if (!me || me.in === null) return null
+  if (!me || (me.in === null && me.putts === 0)) return null
+  if (me.in === null) return [0, Number(me.rolledBack), Math.max(0, me.free - me.putts)]
   const before = golfers.filter(other => other.in !== null && (other.strokes < me.strokes || (other.strokes === me.strokes && other.in < me.in)))
   return [me.strokes, before.length + 1, Number(me.ace)]
 }

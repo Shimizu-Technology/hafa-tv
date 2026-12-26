@@ -1,6 +1,8 @@
 /* A thumb on a phone, on its way to the TV. The shell gives a live game's panel this as `ctx.input`:
  *
- *   pad(surface, { slide?, button?, look? })   steer anywhere on `surface`. The centre is where the thumb lands
+ *   pad(surface, { slide?, button?, look?, below? })   steer anywhere on `surface`. The centre is where the thumb lands.
+ *                                              With no thumb the ring waits in the middle, or in the middle of what's
+ *                                              left under the element `below`
  *   steer(x, y), lift(), press(down, again?)   the same from anything else. -1 to 1, y down. `again` is one more
  *                                              press while it's down: another finger
  *   fire()                                     a press and letting go, with the thumb where it is now: that place goes
@@ -94,6 +96,7 @@
     let timer = null
     let reply = null
     let shots = [] // What `fire` said and the server hasn't: { x, y, button }. They go first, in their order.
+    let onItsWay = null // The one the running request has.
     let shownUntil = -Infinity // The server's next steps still have to see the last one.
 
     const held = () => x !== null || button % 2 === 1
@@ -105,6 +108,7 @@
         target = next
         button = 0
         shots = []
+        onItsWay = null
         if (x !== null) changed = true
       }
       return next
@@ -141,6 +145,7 @@
       sending = number
       const to = target
       const shot = shots.shift()
+      onItsWay = shot ?? null
       const thumb = shot ?? { x, y, button }
       changed = Boolean(shot) && (shots.length > 0 || x !== shot.x || y !== shot.y || button !== shot.button)
       urgent = urgent && changed
@@ -148,6 +153,7 @@
       post({ connection: to.connection, round: to.round, n, x: thumb.x, y: thumb.y, button: thumb.button }, { keepalive: Boolean(shot) || !held() }).then(res => {
         if (sending !== number) return // `release` went after it, and the server keeps the higher number.
         sending = 0
+        onItsWay = null
         failed = !res.ok && (res.status === 0 || res.status === 429 || res.status >= 500)
         if (shot) shownUntil = now() + SEND_GAP_MS
         if (shot && failed && to === target) shots.unshift(shot)
@@ -189,7 +195,10 @@
       },
       // Everything at once, now: the page may not get another turn.
       release() {
-        shots = [] // Their presses are in the count.
+        // A press by `fire` whose place the game may never see is no press: it would go where the thumb was before.
+        button -= 2 * (shots.length + (onItsWay ? 1 : 0))
+        shots = []
+        onItsWay = null
         down = false // Also when the count began again under a held button, and there's nothing to tell.
         if (!held() && !changed) return
         x = null
@@ -215,7 +224,7 @@
   }
 
   // Every way a finger can go missing ends in letting go: lifted, cancelled, a call, another app, a lost touch end.
-  function createPad(surface, thumb, { slide = false, button = null, look = true, buzz = () => {}, feel = createFeel() } = {}) {
+  function createPad(surface, thumb, { slide = false, button = null, look = true, below = null, buzz = () => {}, feel = createFeel() } = {}) {
     const stops = []
     const on = (target, types, handler, options) => {
       for (const type of types.split(' ')) {
@@ -241,7 +250,7 @@
         ringFor = feel.of('steer')
         ring.style.setProperty('--live-most', `${ringFor.most}px`)
       }
-      const at = centre ?? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      const at = centre ?? { x: box.left + box.width / 2, y: (Math.max(box.top, below ? below.getBoundingClientRect().bottom : box.top) + box.top + box.height) / 2 }
       const move = (x, y) => `translate(${(x - box.left).toFixed(1)}px, ${(y - box.top).toFixed(1)}px)`
       ring.style.transform = move(at.x, at.y)
       knob.style.transform = move(at.x + dx, at.y + dy)
@@ -379,6 +388,7 @@
       button?.classList.remove('live-button')
     }
     stop.letGo = everything
+    stop.rest = () => { if (fingers.size === 0) rest() } // After the words above the ring changed.
     return stop
   }
 

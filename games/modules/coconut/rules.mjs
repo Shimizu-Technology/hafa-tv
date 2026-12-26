@@ -103,8 +103,10 @@ function count(state, seats, now) {
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
   const rivalTotals = { ...state.rivalTotals }
   state.baskets.forEach(({ id, slot }, i) => { if (id === null) rivalTotals[slot] = (rivalTotals[slot] ?? 0) + state.caught[i] })
-  const against = state.together ? state.against
-    : nextAgainst(state.against, state.baskets.map(({ id, little }, i) => ({ id, little, score: state.caught[i] })))
+  const baskets = state.baskets.map(({ id, little }, i) => ({ id, little, score: state.caught[i] }))
+  const people = baskets.filter(({ id }) => id !== null)
+  // Together nobody plays against the computer. With more people the strength from somebody alone is forgotten, as always.
+  const against = !state.together ? nextAgainst(state.against, baskets) : people.length > 1 ? nextAgainst(state.against, people) : state.against
   const next = { ...state, step: 'count', totals, rivalTotals, against, earlier: state.totals, rivalsEarlier: state.rivalTotals, dueAt: now + (isLast(state) ? WINNER_MS : COUNT_MS) }
   if (isLast(state) && state.together) {
     Object.assign(next, { step: 'titles', titles: giveTitles(state.stats, seats), dueAt: now + TITLES_MS })
