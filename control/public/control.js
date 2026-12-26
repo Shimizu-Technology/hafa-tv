@@ -15,6 +15,7 @@ import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights
 import { settingsScreen } from './settings-page.js'
 import { tvAnswerForPicture } from './tv-now.js'
 import { tvScreen } from './tv-page.js'
+import { pageUpdates } from './updates.js'
 
 // The frame around every screen: who is signed in and what they may do, the tabs, talking to the server,
 // the sheet, the toast, and the guard against double taps. README.md says how a screen fits in.
@@ -138,9 +139,15 @@ function whisper(message) { whispered.textContent = message }
 const strip = node('p', '', 'strip')
 strip.role = 'status'
 document.body.append(strip)
+const UPDATED = 'Hafa TV was updated.'
+const reloadNow = button('Reload', () => location.reload(), 'strip-reload')
 function renderStrip() {
-  const text = noConnection && following ? problem[noConnection] : current?.strip ?? ''
-  if (strip.textContent !== text) strip.textContent = text
+  const problemNow = noConnection && following ? problem[noConnection] : current?.strip ?? ''
+  const offers = !problemNow && following && updates.isOther
+  strip.classList.toggle('strip-offers', offers)
+  if (offers) {
+    if (!strip.contains(reloadNow)) strip.replaceChildren(node('span', UPDATED), reloadNow)
+  } else if (strip.textContent !== problemNow) strip.textContent = problemNow
   const parent = noConnection ? sayingPlace() : document.body
   if (strip.parentElement !== parent) parent.append(strip)
 }
@@ -157,6 +164,23 @@ function checkOffline() {
   if (navigator.onLine !== false) return
   connectionLost('offline')
   for (const { screen } of up()) screen.refresh?.() // So its own buttons know it too.
+}
+
+// The page itself is from another version than the server.
+const updates = pageUpdates({
+  mine: document.querySelector('meta[name="hafa-page"]')?.content,
+  recall: () => readDraft('reloads'), remember: text => saveDraft('reloads', text),
+  reload: () => location.reload(), onChange: () => renderStrip(), wouldLose
+})
+for (const name of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(name, () => updates.touch(), true)
+
+// A sheet, a photo that's open, chosen photos, words in a field, an Undo that's still there, and what a screen keeps:
+// photos on their way, or the choices in To check that can still be undone.
+function wouldLose() {
+  return dialog.open || changesTrying > 0 || toasts.isShowing() ||
+    [...document.querySelectorAll('.viewer, .photo-select-bar')].some(part => !part.hidden) ||
+    [...main.querySelectorAll('input, textarea')].some(field => /^(?:text|search)?$/.test(field.type) && field.value) ||
+    [...opened.values()].some(({ screen }) => screen?.wouldLose?.())
 }
 
 const trying = node('p', '', 'strip trying')
@@ -187,6 +211,7 @@ async function ask(path, options, patience = 10_000, readReply = reply => reply.
   if (request > answered) {
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
+    if (following && reply.headers.get('Hafa-Access')) updates.hear(reply.headers.get('Hafa-Page'))
   }
   // Asked before somebody's rights changed, and answered after. What it says may not be for them any more.
   const madeFor = reply.headers.get('Hafa-Access')
@@ -231,14 +256,16 @@ const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
 // whether the change arrived. So each change has a number: the page sends it again with the same number,
 // and the server does it once and gives the same answer.
 async function api(path, data, number = changeNumber()) {
-  if (data === undefined) {
-    for (let left = 2; ; left--) {
-      try { return await (path === LIST ? askList() : ask(path)) } catch (error) {
-        if (!error.outdated || !left) throw error
-        keptList = null
-      }
+  if (data !== undefined) return updates.change(() => sendChange(path, data, number))
+  for (let left = 2; ; left--) {
+    try { return await (path === LIST ? askList() : ask(path)) } catch (error) {
+      if (!error.outdated || !left) throw error
+      keptList = null
     }
   }
+}
+
+async function sendChange(path, data, number) {
   const change = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
@@ -271,11 +298,11 @@ async function api(path, data, number = changeNumber()) {
 
 // For a key of the TV's remote: one request, and never again when its answer gets lost. The number still goes
 // along, because a browser may repeat a request by itself when an old connection turns out to be gone.
-const sendOnce = (path, data) => ask(path, {
+const sendOnce = (path, data) => updates.change(() => ask(path, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', 'Hafa-Change': changeNumber() },
   body: JSON.stringify(data)
-}, 8_000)
+}, 8_000))
 
 // Every answer says what this device may do now. When an owner changes that, the open page
 // follows: it keeps what was typed, shows only what's allowed, and says once what changed.
@@ -1065,6 +1092,7 @@ window.addEventListener('online', () => {
   current?.screen.onOnline?.()
 })
 function comeBack() {
+  updates.comeBack()
   for (const { screen } of up()) screen.refresh?.()
   for (const { screen } of opened.values()) screen.onBack?.()
   checkOffline() // A phone can lose it in somebody's pocket.
@@ -1082,6 +1110,7 @@ window.addEventListener('pagehide', () => {
 })
 window.addEventListener('pageshow', event => {
   main.hidden = false
+  updates.comeBack()
   if (event.persisted) void load()
 })
 

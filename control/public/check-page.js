@@ -437,6 +437,7 @@ export function checkScreen({
     },
     onVisibilityChange: () => { if (!awake()) review.onVisibilityChange() }, // Coming back is refresh().
     onDialogChange: () => review.onDialogChange?.(),
+    wouldLose: () => review.canUndo(),
     onOnline: () => review.onOnline(),
     returnFocus(key) { if (!focusNearestControl(main, key)) heading.focus({ preventScroll: true }) },
     stop() {

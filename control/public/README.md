@@ -24,6 +24,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and how long the TV may stay in its own menu (the pause). TV and Settings each have one |
 | `games-page.js` | Play. A game that misses photos or words says so in a sheet, with the way to `/photos#games` for whoever edits photos. How far a player's thumb goes isn't here: everybody sets it on the phone they play with (`games/README.md`) |
 | `people-page.js`, `people.js` | People and invites, one person's special rights, the words for rights |
+| `updates.js` | A page from before an update loads itself again when nobody loses anything by it, once for each version, and offers it in one line until then. A screen says with `wouldLose()` that it keeps something |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
 | `rights.js` | Who may do what. The server uses the same file |
 | `base.css` | Every colour, size and distance, the shared parts, the frame |
@@ -55,7 +56,7 @@ What the frame calls (only `stop` is a must):
 - `onHashChange()`: another place on the same screen, such as one photo.
 - `accessChanged()`: `viewer` has other rights now, and the screen is still allowed.
 - `returnFocus(key)` or `fallbackFocus(key)`: where the focus goes when the button that opened a sheet is gone.
-- `onNews(news)`, `onDialogChange()`, `onVisibilityChange()`, `onOnline()`, `onBack()`, for the few that need them.
+- `onNews(news)`, `onDialogChange()`, `onVisibilityChange()`, `onOnline()`, `onBack()`, `wouldLose()`, for the few that need them.
 
 What's in the context, besides the parts:
 

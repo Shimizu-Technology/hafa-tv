@@ -16,7 +16,7 @@ import { test, before, after } from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
-import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
+import { controlHTTP, controlRoutes, pageVersion, uploadDeadlines, versionOfPage } from './http.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { tvService } from './photo-library.fixture.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
@@ -207,6 +207,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/settings': { method: 'GET', who: 'public', status: [200] },
     '/across': { method: 'GET', who: 'public', status: [200] },
     '/away.js': { method: 'GET', who: 'public', status: [200] },
+    '/updates.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
@@ -321,6 +322,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
       if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       else {
         assert.equal(reply.headers['hafa-access'], person.role && [person.role, ...(person.rights ?? [])].join(' '), label)
+        assert.equal(reply.headers['hafa-page'], person.role && pageVersion, label)
       }
       if (path === '/api/session') {
         assert.equal(reply.data.state, person.state)
@@ -2252,6 +2254,18 @@ test('hide publishes immediately, stale changes return current state, and a dele
   assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
   await later.close()
   assert.deepEqual(readRows(config), [])
+})
+
+test('the page says which version it is, and it’s another one when any of its files is', async t => {
+  const f = await fixture(t)
+  for (const path of ['/', '/photos', '/join']) {
+    assert.equal((await f.http(path)).text.match(/<meta name="hafa-page" content="([\w-]+)">/)?.[1], pageVersion, path)
+  }
+  const routes = change => new Map([...controlRoutes].map(([path, route]) => [path, { ...route, ...change[path] }]))
+  assert.equal(versionOfPage('the page', routes({})), versionOfPage('the page', controlRoutes))
+  const versions = [versionOfPage('the page', controlRoutes), versionOfPage('another page', controlRoutes), versionOfPage('the page', routes({ '/tv.css': { etag: '"x"' } })),
+    versionOfPage('the page', routes({ '/updates.js': { etag: '"x"' } }))]
+  assert.equal(new Set(versions).size, 4)
 })
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {

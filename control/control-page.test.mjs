@@ -20,7 +20,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -168,7 +168,8 @@ function page(path, respond, storage = new Map(), env = {}) {
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent,
     get activeElement() { return focused?.isConnected ? focused : body },
-    querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload })[selector],
+    querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload, 'meta[name="hafa-page"]': env.page && { content: env.page } })[selector],
+    querySelectorAll: selector => body.querySelectorAll(selector),
     createElement: tag => new Element(tag),
     createElementNS: (_ns, tag) => new Element(tag)
   }
@@ -311,7 +312,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
       const status = result.status ?? (result.error ? 500 : 200)
-      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : name === 'Retry-After' ? result.retryAfter ?? null : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : name === 'Hafa-Page' ? line && (env.serverPage ?? null) : name === 'Retry-After' ? result.retryAfter ?? null : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
       if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
       // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
       const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
@@ -15854,10 +15855,10 @@ test('all screens share the kept list, and it goes when somebody’s rights chan
 // --- Home ---
 
 // Home with a TV behind it. `f.now` is what the TV told the page, `f.tv` what Hafa TV reads from the TV itself.
-function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], age = 0, reading = readingOf('hafaTV'), actions = ['return', 'YouTube', 'Netflix'], keys = ['powerOff'], on, env, path = '/' } = {}) {
+function homePage({ role = owner, photos = [{ ...photo(1), state: 'shown' }], age = 0, reading = readingOf('hafaTV'), actions = ['return', 'YouTube', 'Netflix'], keys = ['powerOff'], on, env, storage, path = '/' } = {}) {
   const f = { now: { photos: photos.map(({ id, version, state }) => ({ id, version, state })), age }, tv: { reading, live: reading.on === 'hafaTV', busy: false, actions, keys, pause: null, last: null } }
   const frame = framePage(path, {
-    role, env,
+    role, env, storage,
     on(address, data) {
       const special = on?.(address, data, f)
       if (special !== undefined) return special
@@ -21089,6 +21090,131 @@ test('Done doesn’t count a file that can never go in', async () => {
   q.button('Done').fire('click')
   await settled()
   assert.equal(sendingStrip(q).hidden, true)
+})
+
+// --- A page from before an update ---
+
+// The page in the browser is `page`, and the server has `serverPage` by now.
+function agingPage({ storage, serverPage = 'one', ...options } = {}) {
+  const env = { page: 'one', serverPage }
+  const f = homePage({ ...options, env, storage })
+  const reloads = []
+  f.p.location.reload = () => reloads.push(f.p.now)
+  return Object.assign(f, {
+    env, reloads,
+    offer: () => f.p.strip.querySelectorAll('button').find(item => item.textContent === 'Reload'),
+    async comeBack() {
+      f.p.document.visibilityState = 'hidden'
+      f.p.event('visibilitychange')
+      await f.p.pass(1000)
+      f.p.document.visibilityState = 'visible'
+      f.p.event('visibilitychange')
+      await f.p.pass(500)
+    }
+  })
+}
+
+test('after an update a page loads itself again when somebody comes back to it, once, and says nothing before', async () => {
+  const f = agingPage()
+  await f.start()
+  await f.p.pass(60_000)
+  await f.comeBack()
+  assert.deepEqual([f.reloads.length, f.p.strip.textContent], [0, ''], 'nothing changed')
+  f.p.event('pointerdown', {})
+  f.env.serverPage = 'two'
+  await f.comeBack()
+  assert.equal(f.reloads.length, 1)
+  await f.p.pass(60_000)
+  assert.equal(f.reloads.length, 1)
+})
+
+test('a page nobody touches loads itself again after a while, and one that is in use offers it in one line', async () => {
+  const f = agingPage()
+  await f.start()
+  f.p.event('pointerdown', {})
+  f.env.serverPage = 'two'
+  await f.p.pass(10_000)
+  assert.equal(f.reloads.length, 0)
+  assert.equal(f.p.strip.textContent, 'Hafa TV was updated.Reload')
+  f.p.event('pointerdown', {})
+  await f.p.pass(15_000)
+  assert.equal(f.reloads.length, 0)
+  await f.p.pass(10_000)
+  assert.equal(f.reloads.length, 1)
+})
+
+test('a page never goes round in circles: each version is loaded once by itself, and then only offered', async () => {
+  const storage = new Map()
+  const f = agingPage({ storage })
+  await f.start()
+  f.env.serverPage = 'two'
+  await f.p.pass(30_000)
+  assert.equal(f.reloads.length, 1)
+  // The same old page again, whatever the reason.
+  const g = agingPage({ storage: f.p.storage, serverPage: 'two' })
+  await g.start()
+  await g.p.pass(120_000)
+  await g.comeBack()
+  assert.equal(g.reloads.length, 0)
+  await g.tap(g.offer())
+  assert.equal(g.reloads.length, 1, 'whoever taps gets it')
+  // Hafa TV went back to the version of this page.
+  g.env.serverPage = 'one'
+  await g.p.pass(5000)
+  assert.equal(g.p.strip.textContent, '')
+  // And without a place to keep that, it never does it by itself.
+  const h = agingPage({ serverPage: 'two' })
+  h.p.storage.set = () => { throw Error('no storage') }
+  await h.start()
+  await h.p.pass(60_000)
+  assert.equal(h.reloads.length, 0)
+  assert.ok(h.offer())
+})
+
+test('after Hafa TV went back to a version that says nothing about its page, the page loads itself again too', async () => {
+  const f = agingPage({ serverPage: null })
+  await f.start()
+  await f.comeBack()
+  assert.equal(f.reloads.length, 1)
+})
+
+test('nothing is lost by loading again: not a sheet, not an Undo, not a change on its way, not photos on theirs', async () => {
+  const f = agingPage({ keys: allKeys })
+  await f.start()
+  await f.tap(f.key('this-phone') ?? f.p.nav.querySelectorAll('button')[0])
+  assert.equal(f.p.dialog.open, true)
+  f.env.serverPage = 'two'
+  await f.p.pass(60_000)
+  await f.comeBack()
+  assert.equal(f.reloads.length, 0, 'a sheet is open')
+  f.p.event('pointerdown', {})
+  f.p.dialog.close()
+  await f.p.pass(3000)
+  // Hiding a photo, with its Undo.
+  await f.tap(f.key('live-hide'))
+  await f.p.pass(3000)
+  await f.comeBack()
+  assert.equal(f.reloads.length, 0, 'an Undo is there, and the change was just now')
+  await f.p.pass(90_000)
+  assert.equal(f.reloads.length, 1)
+
+  const env = { page: 'one', serverPage: 'two' }
+  const { screen } = gallery([], { env })
+  let count = 0
+  screen.location.reload = () => { count++ }
+  await setImmediate()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  screen.dialog.close()
+  await screen.pass(120_000)
+  assert.equal(count, 0, 'photos are on their way')
+  assert.ok(screen.uploads.length)
+})
+
+test('a page from before this, or a server that doesn’t say, never offers anything', async () => {
+  const f = homePage({ env: { serverPage: 'two' } })
+  await f.start()
+  await f.p.pass(60_000)
+  assert.equal(f.p.strip.textContent, '')
 })
 
 // --- Look A: TV, Family and Can manage ---
