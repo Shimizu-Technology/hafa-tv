@@ -60,7 +60,8 @@ Before you go back to a version without the switches, cancel the open invites: s
 it) or `anyone`. Page files are `public` instead. The server doesn't start if a route has neither. To add an
 address, name what it needs there and add it to the test that asks for every address as every kind of person.
 The server looks the rights up again for every request, and every answer to a signed-in device carries them in
-the `Hafa-Access` header.
+the `Hafa-Access` header. `Hafa-Page` next to it says which page the server has now, so that one from before an update can
+load itself again (`public/updates.js`).
 
 ## Startup permissions
 

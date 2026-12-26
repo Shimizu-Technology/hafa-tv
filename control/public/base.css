@@ -373,6 +373,8 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .strip:not(:empty) ~ .trying { bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2) + 2.4rem); }
 /* This one is no problem, and it has a button. */
 .strip-offers { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s1) 0 var(--s4); border-radius: var(--r-control); background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline), var(--shadow); pointer-events: auto; }
+/* A low phone has no room for it above the volume without lying over the doors. */
+@media (max-height: 40em) { body:has(.tv-screen:not([hidden], .is-beside)) > .strip-offers { top: calc(var(--s2) + env(safe-area-inset-top, 0px)); bottom: auto; } }
 .strip-reload { min-height: var(--touch); padding-inline: var(--s3); background: none; color: var(--accent); }
 body:has(> .strip-offers) > #notice:not(:empty, .sr-only) { margin-bottom: 1.4rem; }
 /* A toast and a line that stays are never on top of each other. */

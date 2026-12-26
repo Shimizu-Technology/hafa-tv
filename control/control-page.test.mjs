@@ -21110,6 +21110,7 @@ function agingPage({ storage, serverPage = 'one', ...options } = {}) {
       f.p.document.visibilityState = 'visible'
       f.p.event('visibilitychange')
       await f.p.pass(500)
+      await settle()
     }
   })
 }
