@@ -5,7 +5,7 @@
 // wait: nobody's phone is on, so there's nobody to play. The room ends the game after a while.
 // When people are level after the last round there is one extra round between them, once.
 
-import { REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, firstStrength, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
+import { REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, keepAgainst, firstStrength, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
@@ -17,11 +17,11 @@ const WIN = 3
 
 export const actions = {}
 
-export const start = ({ seats, options, now }) => ({
+export const start = ({ seats, options, kept, now }) => ({
   state: withPlayers({
     step: 'ready', round: 0, rounds: ROUNDS[options.rounds], extra: false, island: options.island, slots: {}, crabs: [],
     totals: {}, before: {}, wins: {}, bumps: {}, result: null, moment: null, playedAt: null, dueAt: now + READY_MS,
-    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0),
+    rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0, seats, kept),
   }, seats),
 })
 
@@ -71,13 +71,14 @@ function count(state, { last, stayed, bumps }, now) {
     result.points[id] = bumps[i] + (last.includes(i) ? share(last.length) : 0)
   })
   const wins = last.length === 1 && state.crabs[last[0]].id !== null ? { [state.crabs[last[0]].id]: 1 } : {}
+  const against = nextAgainst(state.against, state.crabs.flatMap(({ id, little, off }, i) => (off ? [] : [{ id, little, score: last.includes(i) ? 1 : 0 }])))
   return {
     state: {
       ...state, step: 'count', result, before: state.totals, totals: add(state.totals, result.points),
-      wins: add(state.wins, wins), bumps: add(state.bumps, result.bumps), dueAt: now + COUNT_MS,
-      against: nextAgainst(state.against, state.crabs.flatMap(({ id, little, off }, i) => (off ? [] : [{ id, little, score: last.includes(i) ? 1 : 0 }]))),
+      wins: add(state.wins, wins), bumps: add(state.bumps, result.bumps), dueAt: now + COUNT_MS, against,
     },
     points: result.points,
+    keep: keepAgainst(against),
     window: true,
   }
 }
@@ -162,6 +163,7 @@ export const tv = (state, { seats }) => ({
   last: state.result?.last ?? [],
   points: state.result?.points ?? {},
   against: state.step === 'count' ? roundsAgainst(state.against) : null,
+  solo: state.against.alone || null, // Whose rounds those are.
   level: state.step === 'count' && level(state, seats).length > 0,
   pill: pill(state),
 })
@@ -522,15 +524,15 @@ function think(world, picture, i, random) {
   const out = Math.hypot(mine.x, mine.y)
   const far = other => Math.hypot(other.x - mine.x, other.y - mine.y)
   const near = others.reduce((best, other) => (far(other) < far(best) ? other : best))
+  // Below the first strength it soon does little but run around, and forgets the edge. So somebody on a slow line can win too.
+  const lazy = Math.max(0, FIRST - strength)
   const inside = far(near) < 120 && near.out < out // Somebody between it and the middle, who can push it out.
-  if (out > radius - byStrength(strength, 22, 48) && chance(0.55, 0.97)) {
+  if (out > radius - byStrength(strength, 22, 48) && chance(0.55, 0.97) && random() > lazy * 2) {
     // Back in, and past whoever is in the way.
     const side = inside ? Math.sign(mine.x * near.y - mine.y * near.x) || 1 : 0
     return go(-mine.x + side * mine.y * 0.9, -mine.y - side * mine.x * 0.9)
   }
-  // A weak one often runs somewhere, for no reason. Below the first strength it soon does little else, so somebody on
-  // a slow line can win too.
-  const lazy = Math.max(0, FIRST - strength)
+  // A weak one often runs somewhere, for no reason.
   if (random() < 0.45 - strength * 0.7 + lazy * 1.2) return go(random() - 0.5, random() - 0.5, rest === 0 && random() < 0.15)
   // It stays with one for a while: whoever is close and near the edge.
   const good = other => far(other) - other.out * byStrength(strength, 0.2, 0.9) + (mind.goal === other.n ? -40 : 0) + random() * 50

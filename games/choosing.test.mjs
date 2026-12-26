@@ -194,6 +194,8 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
     moment: { text: 'Most likely to bring snacks', ids: ['p1'] },
   })
   assert.equal(noPts.title, 'Results')
+  const titled = Screen.resultsWinnerLine({ standings: [{ id: 'p1', name: 'Tala', avatar: 'avatar-01', place: null, score: null }], moment: { title: 'All home!', text: 'In 3 minutes' } })
+  assert.deepEqual([titled.title, titled.reason], ['All home!', 'In 3 minutes'])
   assert.doesNotMatch(`${noPts.title} ${noPts.reason}`, /#\d|\bpts\b|points/)
 
   // tv.js queued-signal guard: refuses wrong screen, stale stage, and Start when chosen game changed

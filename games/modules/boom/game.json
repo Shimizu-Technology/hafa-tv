@@ -1,0 +1,47 @@
+{
+  "id": "boom",
+  "title": "Coconut Boom",
+  "goal": "Drop a coconut, then run!",
+  "group": "everyone",
+  "order": 25,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "howTo": [
+    { "picture": "art/castle.svg", "size": 34, "x": 82, "y": 54, "move": "bob" },
+    { "picture": "art/splash.svg", "size": 44, "x": 54, "y": 56, "move": "blink", "later": true },
+    { "picture": "art/coconut.svg", "size": 28, "x": 54, "y": 58, "move": "grow" },
+    { "picture": "crab", "size": 38, "x": 20, "y": 54, "move": "glide" }
+  ],
+  "options": [
+    {
+      "key": "rounds",
+      "label": "Rounds",
+      "value": "three",
+      "values": [{ "value": "three", "label": "3" }, { "value": "five", "label": "5" }]
+    },
+    {
+      "key": "rivals",
+      "label": "Computer players",
+      "value": "alone",
+      "values": [{ "value": "alone", "label": "When alone" }, { "value": "friends", "label": "Always" }]
+    },
+    {
+      "key": "speed",
+      "label": "Speed",
+      "value": "normal",
+      "values": [{ "value": "gentle", "label": "Gentle" }, { "value": "normal", "label": "Normal" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": [
+    "phone.js", "phone.css", "screen.js",
+    "art/idle.svg", "art/idle-lines.svg", "art/castle.svg", "art/coconut.svg", "art/splash.svg"
+  ],
+  "tv": [
+    "screen.js", "screen.css",
+    "art/idle.svg", "art/idle-lines.svg", "art/dizzy.svg", "art/dizzy-lines.svg",
+    "art/castle.svg", "art/rock.svg", "art/coconut.svg", "art/splash.svg"
+  ],
+  "server": []
+}

@@ -169,8 +169,8 @@ function say() {
     count: view.turtle ? 'Turtle rider!' : view.place === 1 ? 'You won the run!' : 'Nice run!',
   }[view.step] ?? ''
   const hint = {
-    ready: 'Hold higher · Tap in air to flutter',
-    play: 'Hold higher · Tap in air to flutter',
+    ready: 'Hold = jump higher. Tap again in the air = little extra jump.',
+    play: 'Hold = jump higher. Tap again in the air = little extra jump.',
     count: '',
   }[view.step] ?? ''
   if (parts.words.textContent !== words) parts.words.textContent = words

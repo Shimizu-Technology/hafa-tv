@@ -314,6 +314,12 @@
     return player ? ctx.name(player) : '' // They left. Their paint stays.
   }
 
+  // The name beside the rounds won, or nothing: whoever played alone against the computer can have left since.
+  function soloName() {
+    for (var n = 0; n < view.players.length; n++) if (view.players[n].id === view.solo) return ctx.name(view.players[n])
+    return ''
+  }
+
   function keyOf(i) {
     return isRival(i) ? 'rival' + view.crabs[i].slot : view.crabs[i].id
   }
@@ -594,12 +600,12 @@
       for (i = 0; i < here.length; i++) row.appendChild(bucket(here[i], Math.max(1, most)))
       cover.appendChild(row)
       // Its place is kept while the buckets fill, so nothing moves when it comes.
-      if (view.players.length === 1 && view.crabs.length > 1) cover.appendChild(ctx.el('div', 'splash-rounds', ' '))
+      if (view.solo) cover.appendChild(ctx.el('div', 'splash-rounds', ' '))
       fitNames(row)
     }
     if (view.step !== 'count') return
     var rounds = cover.querySelector('.splash-rounds')
-    if (rounds && view.against) rounds.textContent = nameOf(0) + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
+    if (rounds && view.against && soloName()) rounds.textContent = soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
     var all = cover.querySelectorAll('.splash-bucket')
     var top = 0
     for (i = 0; i < view.players.length; i++) top = Math.max(top, view.players[i].score)

@@ -1,0 +1,225 @@
+.game-boom .boom-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-boom .boom-shout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 900;
+  text-align: center;
+  pointer-events: none;
+  text-shadow: 0.35vh 0.35vh 0 #1a2332, -0.35vh 0.35vh 0 #1a2332, 0.35vh -0.35vh 0 #1a2332, -0.35vh -0.35vh 0 #1a2332,
+    0.5vh 0 0 #1a2332, -0.5vh 0 0 #1a2332, 0 0.5vh 0 #1a2332, 0 -0.5vh 0 #1a2332;
+}
+
+.game-boom .boom-shout.is-count {
+  font-size: 16vh;
+  animation: boom-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-boom .boom-shout.is-word {
+  font-size: 10.5vh;
+  animation: boom-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-boom .boom-shout.is-short {
+  animation: boom-pop-away 1.25s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-boom .boom-shout.is-high {
+  align-items: flex-start;
+  padding-top: 0.5vh;
+  font-size: 6.4vh;
+}
+
+.game-boom .boom-shout.is-go {
+  font-size: 11vh;
+}
+
+@keyframes boom-pop {
+  0% { opacity: 0; transform: scale(1.38); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes boom-pop-away {
+  0% { opacity: 0; transform: scale(1.35); }
+  22% { opacity: 1; transform: scale(1); }
+  76% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.96); }
+}
+
+.game-boom .boom-cover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 2vh 1.5vw;
+  border-radius: 1.6vw;
+  background: #0b2a3d;
+  animation: boom-in 0.25s ease-out both;
+}
+
+.game-boom .boom-cover[hidden] {
+  display: none;
+}
+
+.game-boom .boom-cover.is-wait {
+  justify-content: center;
+}
+
+@keyframes boom-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.game-boom .boom-goal {
+  font-size: 4.8vw;
+  line-height: 1.15;
+  font-weight: 900;
+  text-align: center;
+  color: #ffffff;
+}
+
+.game-boom .boom-against {
+  font-size: 2.3vw;
+  line-height: 1.2;
+  font-weight: 800;
+  text-align: center;
+  color: #9ff3dc;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-boom .boom-demo {
+  width: 108vh;
+  height: 36vh;
+  margin: 0.8vh 0;
+}
+
+.game-boom .boom-row {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.game-boom .boom-who {
+  flex: 0 1 12vw;
+  min-width: 0;
+  text-align: center;
+}
+
+.game-boom .boom-crab {
+  width: 9vw;
+  height: 9vw;
+  max-width: 100%;
+}
+
+.game-boom .is-count .boom-who .boom-crab {
+  width: 6.8vw;
+  height: 6.8vw;
+}
+
+.game-boom .boom-name {
+  overflow: hidden;
+  padding: 0 0.3vw;
+  font-size: 1.7vw;
+  line-height: 1.25;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #ffffff;
+}
+
+.game-boom .boom-tag {
+  display: inline-block;
+  margin-top: 0.3vh;
+  padding: 0.15vh 0.6vw;
+  border-radius: 99px;
+  background: rgba(159, 243, 220, 0.22);
+  color: #9ff3dc;
+  font-size: 1.4vw;
+  line-height: 1.3;
+  font-weight: 800;
+}
+
+.game-boom .is-many .boom-name {
+  padding: 0;
+  font-size: 1.5vw;
+}
+
+.game-boom .boom-top {
+  display: flex;
+  justify-content: center;
+  height: 25vh;
+}
+
+.game-boom .boom-top .boom-crab {
+  width: 25vh;
+  height: 25vh;
+  animation: boom-hop 0.5s cubic-bezier(0.23, 1, 0.32, 1) 4;
+}
+
+@keyframes boom-hop {
+  0%, 100% { transform: translateY(0); }
+  45% { transform: translateY(-2.2vh); }
+}
+
+.game-boom .boom-points {
+  height: 4.8vh;
+  font-size: 2.5vw;
+  line-height: 4.8vh;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.game-boom .boom-total {
+  height: 4.6vh;
+  font-size: 2.1vw;
+  line-height: 4.6vh;
+  font-weight: 800;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-boom .is-count .is-few .boom-who .boom-crab {
+  width: 8.8vw;
+  height: 8.8vw;
+}
+
+.game-boom .is-few .boom-name {
+  font-size: 1.95vw;
+}
+
+.game-boom .is-few .boom-points,
+.game-boom .is-few .boom-total {
+  height: 5.6vh;
+  font-size: 3vw;
+  line-height: 5.6vh;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-boom .boom-shout,
+  .game-boom .boom-shout.is-count,
+  .game-boom .boom-shout.is-word,
+  .game-boom .boom-shout.is-short,
+  .game-boom .boom-cover,
+  .game-boom .boom-top .boom-crab {
+    animation: none;
+  }
+}
