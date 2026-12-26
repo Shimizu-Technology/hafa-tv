@@ -122,7 +122,7 @@ test('the strength goes on in the next game for the same one alone, and for nobo
 })
 
 // With the lowest strength a game of theirs starts at. Quick Hands is fair with one that starts again in every game.
-const KEEPING = { boom: 0.35, canoe: 0, coconut: 0, reef: 0.22, splash: 0, sumo: 0 }
+const KEEPING = { boom: 0.2, canoe: 0, coconut: 0, reef: 0.22, splash: 0, sumo: 0 }
 
 test('the strength is kept in the room, and forgotten when somebody else plays', async () => {
   const { modules } = await loadModules()

@@ -33,13 +33,14 @@ Both come from `game.json`. No page has a line for your game.
 
 - **`"goal"`**: what to do, in at most 40 letters and better 8 words: "Bump them off the island!" Every screen shows it before the game.
 - **`"group"`** is `little`, `everyone` or `grown`, and **`"order"`** the place in it, 1 to 999, the smallest first. The games there are count in tens (`grep '"order"' games/modules/*/game.json`; Picture Match-Up is 20 in `little`, Draw and Guess 30 in `everyone`), so there's room between them. With the same number the title decides.
-- **`"howTo"`** is optional: the small moving drawing beside the goal. Without it that's your icon with three players hopping below, which is fine. With it, show the one thing your players do:
+- **`"doing"`** is optional: who does what, and with what, for each `phase` or `step` of your `tv` view, in at most 60 letters. The TV shows it at the top left for as long as the game is on: `"doing": { "write": "Everybody: type a fake answer on your phone" }`. `{actorId}` in it becomes the name of the player whose id your view has in that field. A step it doesn't name says "Everybody: watch the TV". Without `doing` the line comes from `kind` and `thumb`.
+- **A live game has no how-to in front of it.** Start with `step: 'ready'` and show the goal, a thumb on a phone with what it does, and everybody in their colour. The first time the room keeps that screen for at least 10 seconds, and OK goes on (it asks your `skip`).
+- **`"howTo"`** is optional, for a game with turns: the small moving drawing beside the goal. Without it that's your icon on a phone with a thumb on the button. With it, show the phone and what's tapped on it. `games/art/how-phone-….svg` has a card, choices, a dial, a drawing, people, a button and a text, and `how-thumb` is the thumb:
 
 ```json
 "howTo": [
-  { "picture": "wave.svg", "size": 90, "x": 50, "y": 80, "move": "sway" },
-  { "picture": "icon.svg", "size": 60, "x": 50, "y": 45, "move": "bob" },
-  { "picture": "coconut", "size": 20, "x": 80, "y": 20, "move": "drop", "later": true }
+  { "picture": "how-phone-choices", "size": 92, "x": 50, "y": 50, "move": "still" },
+  { "picture": "how-thumb", "size": 36, "x": 66, "y": 80, "move": "bob" }
 ]
 ```
 

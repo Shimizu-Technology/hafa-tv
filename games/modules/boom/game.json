@@ -12,6 +12,9 @@
     { "picture": "art/coconut.svg", "size": 28, "x": 54, "y": 58, "move": "grow" },
     { "picture": "crab", "size": 38, "x": 20, "y": 54, "move": "glide" }
   ],
+  "doing": {
+    "play": "Everybody: steer with your thumb, press Drop"
+  },
   "options": [
     {
       "key": "rounds",

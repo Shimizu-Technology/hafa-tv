@@ -1,11 +1,18 @@
 {
   "id": "year",
   "title": "Guess the Year",
-  "goal": "What year was this? Closest wins!",
+  "goal": "Turn the dial. Lock in the year!",
   "group": "grown",
   "order": 40,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
+  "howTo": [
+    { "picture": "how-phone-dial", "size": 92, "x": 50, "y": 50, "move": "still" },
+    { "picture": "how-thumb", "size": 36, "x": 64, "y": 82, "move": "bob" }
+  ],
+  "doing": {
+    "guess": "Everybody: turn the dial on your phone, then lock in"
+  },
   "options": [
     {
       "key": "photos",

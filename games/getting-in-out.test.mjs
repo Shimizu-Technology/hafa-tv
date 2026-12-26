@@ -406,3 +406,90 @@ test('a phone and the remote choose at once: the ring is where the last choice i
   await isChosen('sumo')
   assert.equal(await table.ring(), 'game:sumo')
 })
+
+test('OK goes on from the first screen of a live game, once', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'sumo', 2)
+  if (!table) return t.skip('no Chrome here')
+  table.send(1, 'start-game', { game: 'sumo' })
+  await table.at('panel')
+  const step = () => table.state().game.state.step
+  assert.equal(step(), 'ready')
+  await pause(GUARD)
+  await table.press('Enter', 'Enter')
+  await pause(1_500) // It would go on by itself, but much later.
+  assert.notEqual(step(), 'ready')
+  assert.deepEqual([await isOpen(table), table.state().status], [false, 'playing'])
+})
+
+test('Back from "Another game" leaves alone what a phone has chosen meanwhile', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'draw', 2)
+  if (!table) return t.skip('no Chrome here')
+  table.send(1, 'start-game', { game: 'draw', known: true })
+  await table.at('draw-ready')
+  for (let i = 0; i < 400 && table.state().status === 'playing'; i++) {
+    table.run({ type: 'operator-skip', stage: table.state().stageNumber })
+    await pause(100)
+  }
+  await table.at('results')
+  await pause(1_600)
+  await table.press('ArrowRight', 'Enter')
+  table.send(1, 'choose-game', { game: 'sumo' })
+  await table.tv.until(`document.querySelector('[data-game-id="sumo"]').classList.contains('is-chosen')`)
+  await table.press('Backspace')
+  assert.equal(await table.ring(), 'results:another')
+  await pause(700)
+  assert.equal(table.state().settings.chosen, 'sumo')
+  // Play again is still the game these results are of.
+  await table.press('ArrowLeft', 'Enter')
+  await table.until(() => table.state().status === 'playing', 'the game')
+  assert.equal(table.state().game.kind, 'draw')
+})
+
+test('the last one leaves in the middle of a game: the TV says so and one press leads to the photos', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'sumo', 1)
+  if (!table) return t.skip('no Chrome here')
+  const start = async () => {
+    table.run({ type: 'choose', game: 'sumo' })
+    table.send(1, 'start-game', { game: 'sumo' })
+    await table.at('panel')
+  }
+  const buttons = () => table.tv.run(`[...document.querySelectorAll('#screen-root button')].filter(node => node.offsetParent).map(node => node.innerText)`)
+  await start()
+  table.run({ type: 'leave', tokenHash: 't1' })
+  await table.at('results')
+  const words = await table.text('#screen-root')
+  assert.match(words, /Everybody left\s*Point your phone’s camera at the code to play again/)
+  assert.doesNotMatch(words, /Game finished/)
+  assert.deepEqual([await buttons(), await table.ring()], [['Back to photos'], 'results:photos'])
+
+  // Somebody comes in. There are no scores of theirs, so it's the games, and an OK from a moment ago does nothing.
+  await pause(1_600)
+  table.join(1)
+  await table.tv.until(`document.querySelector('.tv-wall-tile')`)
+  await table.press('Enter')
+  assert.equal((await buttons()).includes('Scores'), false)
+  assert.equal(await table.ring(), 'game:sumo')
+  await pause(GUARD)
+  assert.equal(table.state().status, 'results')
+
+  await start()
+  table.run({ type: 'leave', tokenHash: 't1' })
+  await table.at('results')
+  await pause(1_600)
+  await table.press('Enter')
+  await table.isGone()
+})
+
+test('a phone changes the game while the settings are open: still one ring', { timeout: 120_000 }, async t => {
+  const table = await openGame(t, 'sumo', 2)
+  if (!table) return t.skip('no Chrome here')
+  for (let i = 0; i < 9 && await table.ring() !== 'action:start'; i++) await table.press('ArrowDown')
+  await table.press('ArrowRight', 'Enter')
+  await table.tv.until(`!document.querySelector('.tv-settings-backdrop').hidden`)
+  assert.match(await table.ring(), /^opt:/)
+  table.send(1, 'choose-game', { game: 'draw' })
+  await table.tv.until(`document.querySelector('.tv-settings-title').innerText.startsWith('Draw')`)
+  assert.match(await table.ring(), /^(opt:|settings:done)/)
+  await table.press('Backspace')
+  assert.equal(await table.ring(), 'game:draw')
+})

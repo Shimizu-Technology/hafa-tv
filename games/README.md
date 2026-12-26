@@ -76,6 +76,7 @@ Three screens can choose a game, change its settings and start it. They follow t
 | Change a setting | `set-option`: `game`, `key`, `value` | `Set <game> <key> <value>` | `/set` |
 | Start | `start-game`: `game` | `Start <game>` | `/start` |
 | Go on from the how-to | `continue` | `Continue <game>` | |
+| After a game: show the games on the TV too | `another-game` | | |
 | Skip the round | `skip` | `Skip <game> <stage>` | `/skip` |
 | Stop the game, back to choosing with no points | `stop-game`: `game`, and any `stage` since that game began | `Stop <game> <stage>` | |
 | Close the games, back to the photos | `end-games`, without `stage` | End game | `/end` |
@@ -94,7 +95,7 @@ In a live game everybody sets for themselves how far their thumb goes, in five s
 
 On the TV, Back closes the settings, and in "Another game" it goes one step back, to the results. Otherwise it leads to the photos: at once while no game is on, and after "Stop playing?" during one. OK in a round opens a small bar with the sound, Skip and the way back. When nobody has been here for 5 minutes, on a phone or with the remote, and no game is on, the TV says it goes back to the photos and the room closes 20 s later (`NOBODY_MS` and `LEAVING_MS` in `room.mjs`, TV mode only).
 
-The how-to comes before every game, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it, and so does a phone that sends `known: true` with `start-game` because somebody has tapped "Got it" for that game on it before. The game's own rules only start after it, so a game has nothing to do for it.
+The how-to comes before every game but the live ones, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. A live game explains itself on its own first screen, where everybody is in their colour. That one stays at least 10 s (`READ_MS`) where another game would have its how-to, and the TV's view of it has `ready: true`. OK sends `Continue <game>` there too. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it, and so does a phone that sends `known: true` with `start-game` because somebody has tapped "Got it" for that game on it before. The game's own rules only start after it, so a game has nothing to do for it.
 
 ## Games
 

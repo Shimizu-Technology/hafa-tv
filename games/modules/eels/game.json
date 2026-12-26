@@ -13,6 +13,9 @@
     { "picture": "howto-eel.svg", "size": 46, "x": 28, "y": 72, "move": "bump-left" },
     { "picture": "howto-burst.svg", "size": 24, "x": 57, "y": 68, "move": "grow" }
   ],
+  "doing": {
+    "play": "Everybody: your thumb points where you swim"
+  },
   "options": [
     {
       "key": "length",

@@ -371,7 +371,7 @@ export function photoChanges({
       }
     }
     const question = questions[action]
-    if (!question) return void changeMany(action, photos, opener)
+    if (!question) return changeMany(action, photos, opener) // Done when this is.
     ask(opener, {
       ...question, busyLabel: PHOTO_CHANGES[action].busy + '…',
       async act(close) {

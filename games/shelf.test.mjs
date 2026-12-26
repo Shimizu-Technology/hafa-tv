@@ -62,7 +62,7 @@ test('game.json says the goal, the place on the shelf and the moving drawing', a
     { src: '/games/dots/art/me.svg', size: 50, x: 50, y: 50, move: 'bob' },
     { src: '/art/coconut.svg', size: 50, x: 50, y: 50, move: 'bob', later: true },
   ])
-  assert.equal(howToPictures({ id: 'dots', icon: 'icon.svg' })[0].src, '/games/dots/icon.svg')
+  assert.deepEqual(howToPictures({ id: 'dots', icon: 'icon.svg' }).map(({ src }) => src), ['/art/how-phone-tap.svg', '/games/dots/icon.svg', '/art/how-thumb.svg'], 'a phone, with a thumb on it')
   for (const file of ['./public/app.css', './screen/screen.css']) {
     const css = readFileSync(new URL(file, import.meta.url), 'utf8')
     for (const move of HOW_TO_MOVES) if (move !== 'still') assert.match(css, new RegExp(`\\.howto-move-${move} \\{ animation`), `${file} ${move}`)
@@ -151,7 +151,7 @@ test('eighteen games on a phone: three beside each other, nothing cut, and big e
   server.hub.dispatch({ type: 'choose', game: 'kites' })
   server.hub.dispatch({ type: 'operator-start', game: 'kites', stage: server.getRoom().getState().stageNumber })
   await page.until(`document.querySelector('.howto-pictures')`)
-  await page.until(`[...document.querySelectorAll('.howto-pictures img')].filter(img => img.naturalWidth > 0).length === 4`)
+  await page.until(`[...document.querySelectorAll('.howto-pictures img')].filter(img => img.naturalWidth > 0).length === 3`)
   assert.equal(await page.run(`document.querySelector('.howto-phone-goal').textContent`), 'Kite Tangle: try it!')
-  assert.equal(await page.run(`document.querySelector('.howto-pictures img').getAttribute('src')`), '/games/kites/icon.svg')
+  assert.equal(await page.run(`document.querySelectorAll('.howto-pictures img')[1].getAttribute('src')`), '/games/kites/icon.svg')
 })
