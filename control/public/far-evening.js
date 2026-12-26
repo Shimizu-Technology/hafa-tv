@@ -439,7 +439,7 @@ export function farEvening({ api, viewer, isUp, isNear, tell, openSheet, closeSh
       return { element, controls: [out], update(somebody) {
         setText(name, somebody.name || 'Somebody')
         setText(where, !somebody.line ? 'Lost the connection. Their seat is kept for 5 minutes.'
-          : somebody.playerId === null ? 'Waits for a seat in the game.'
+          : somebody.playerId === null ? 'In, and waits for the next game.'
             : [somebody.place && '\u2068' + somebody.place + '\u2069', clockOf(somebody)].filter(Boolean).join(' · ') || 'Playing along.')
         out.setAttribute('aria-label', 'Take out ' + farName(somebody))
         setOff(out, sending.has('far-out:' + id) || far.lost)

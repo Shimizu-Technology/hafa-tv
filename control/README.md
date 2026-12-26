@@ -440,6 +440,18 @@ the game server knows passes, and `seat` which player this phone is. A game
 server from before them leaves `passes` false: then the page has its link to the
 play page and the letters, as before.
 
+**Family off island** plays along over the internet, for an evening that somebody
+who can manage opens on **Play**. `GET /api/games/far` says how it stands. Whoever
+has **Start games** hears only `{ phase, msLeft }`: that it's open, and until when.
+Who knocks, who's in and everything that does something is for people who can
+manage: `open` (`names`), `close`, `new-link`, `names` (`show`), `let-in` (`id`)
+and `remove` (`id`), all under `/api/games/far/`. Each answers with how it stands
+then, or 409 with one word, and works at the second address too. The link lets
+a stranger knock, so it's never in that answer: `POST /api/games/far/link` gives
+it, like a pass, and nothing keeps it. The log says what was done and by whom,
+never a guest's name. A house without the program for it, and an older game
+server, are `phase: 'off'`, and then the page shows nothing of it.
+
 The page offers every game the server lists, in three groups. Opening them
 needs the TV service to list `game` in `actions`. The pictures are the
 games' own `games/modules/<game id>/icon.svg`, the same as on the TV and the
