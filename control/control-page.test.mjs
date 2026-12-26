@@ -20991,3 +20991,149 @@ test('from a dropped folder nothing hidden is sent, and no drawing', async () =>
   for (let turn = 0; turn < 4; turn++) await settle()
   assert.equal(sendingStrip(p).textContent, '0 of 2 are in')
 })
+
+// --- Look A: TV, Family and Can manage ---
+
+const familyRole = { ...tablet, state: 'active', rights: familyRights }
+
+test('Family sees what’s on, three doors and the volume, and nothing that’s for somebody who can manage', async () => {
+  const f = homePage({ role: { ...familyRole, games: true }, keys: allKeys })
+  await f.start()
+  assert.deepEqual(f.doors(), ['Add photos', 'Play a game', 'Apps'])
+  assert.equal(f.over(), 'Message')
+  for (const name of ['powerOff', 'volumeUp', 'volumeDown', 'mute']) assert.ok(f.key('tv-key:' + name), name)
+  assert.equal(f.key('live-hide'), undefined)
+  assert.deepEqual(f.p.nav.querySelectorAll('a').map(link => link.href), ['/', '/photos', '/games'])
+  await f.tap(f.key('this-phone'))
+  assert.equal(f.p.dialog.querySelectorAll('a').some(link => ['/settings', '/devices'].includes(link.href)), false)
+
+  const alone = homePage({ role: { ...familyRole, rights: [], games: true } })
+  await alone.start()
+  assert.deepEqual(alone.doors(), ['Add photos', 'Play a game'], 'without the TV’s right there’s no door that does nothing')
+  assert.equal(alone.key('tv-key:volumeUp'), undefined)
+})
+
+test('somebody without the TV or games gets one line and one button, which gives both and nothing else', async () => {
+  const usual = f => f.p.main.querySelector('.person-usual')
+  for (const [rights, line, asked, after] of [
+    [['tv-apps'], /change the volume or turn the TV off or /, ['tv-remote', 'games'], ['games', 'tv-remote']],
+    [['photos'], / or /, ['tv-remote', 'games'], ['photos', 'games', 'tv-remote']],
+    [['tv'], /They can’t /, ['games'], ['tv', 'games']]
+  ]) {
+    const f = peoplePage({ people: [owner, { ...tablet, rights }], path: '/devices#device=tablet' })
+    await answered()
+    assert.equal(usual(f).hidden, false)
+    assert.match(usual(f).textContent, line)
+    f.p.advance(600)
+    f.p.buttonByKey('person:usual').fire('click')
+    await answered()
+    assert.deepEqual(f.sent('/api/devices/right'), asked.map(right => ({ id: 'tablet', right, on: true })))
+    assert.deepEqual(f.devices[1].rights, after)
+    assert.equal(f.said(), 'Saved. Test tablet has the usual Family rights now.')
+    assert.equal(usual(f).hidden, true)
+  }
+  const f = peoplePage({ people: [owner, { ...tablet, rights: familyRights }], path: '/devices#device=tablet' })
+  await answered()
+  assert.equal(usual(f).hidden, true)
+})
+
+test('a server from before Family refuses the new right, and the page says so and shows what is true', async () => {
+  const f = peoplePage({
+    people: [owner, { ...tablet, rights: ['tv-apps'] }], path: '/devices#device=tablet',
+    onRequest: (path, data) => path === '/api/devices/right' && data.right === 'tv-remote' ? { status: 400, error: 'invalid-right' } : undefined
+  })
+  await answered()
+  f.p.advance(600)
+  f.p.buttonByKey('person:usual').fire('click')
+  await answered()
+  assert.doesNotMatch(f.said(), /^Saved/)
+  assert.ok(f.said())
+  assert.deepEqual(f.devices[1].rights, ['tv-apps'])
+  assert.equal(f.p.main.querySelector('.person-usual').hidden, false)
+  assert.equal(f.p.buttonByKey('person:usual').disabled, false, 'it can be tried again')
+})
+
+test('the row with the volume is one and the same on TV and under More buttons, and comes back', async () => {
+  const f = homePage({ keys: allKeys })
+  await f.start()
+  const louder = f.key('tv-key:volumeUp')
+  const isIn = (element, place) => { for (let el = element; el; el = el.parentElement) if (el === place) return true; return false }
+  assert.ok(isIn(louder, f.p.main.querySelector('.tv-dock')))
+  await f.tap(f.key('more-buttons'))
+  assert.ok(isIn(louder, f.p.dialog.querySelector('.more-end')))
+  await f.tap(louder)
+  assert.equal(f.asked('/api/tv/key'), 1)
+  await f.tap(f.p.button('Done', f.p.dialog))
+  assert.equal(f.p.dialog.open, false)
+  assert.ok(isIn(louder, f.p.main.querySelector('.tv-dock')))
+})
+
+test('with letters so large that the volume would take a third of the phone, it scrolls with the page', async () => {
+  for (const [height, row, flows] of [[844, 72, false], [844, 180, false], [844, 200, true], [568, 90, false], [568, 120, true]]) {
+    const env = { viewport: { width: 390, height } }
+    const f = homePage({ keys: allKeys, env })
+    await f.start()
+    f.p.nav.offsetHeight = 50
+    f.p.main.querySelector('.tv-dock').querySelector('.tv-row').children[0].offsetHeight = row
+    // Whatever is on, so that it never jumps.
+    for (const reading of [readingOf('hafaTV'), readingOf('app', 'Netflix')]) {
+      f.tv = { ...f.tv, reading, live: reading.on === 'hafaTV' }
+      await f.p.pass(3000)
+      assert.equal(f.p.main.querySelector('.tv-dock').classes.has('tv-dock-flows'), flows, height + ' ' + row + ' ' + reading.on)
+    }
+  }
+})
+
+test('Join on TV goes straight into the game that’s on, once, and back into the seat', async () => {
+  const went = []
+  const room = { id: 'r1', status: 'lobby', game: 'canoe', title: 'Canoe Race' }
+  const answer = { passes: true, room, seat: null, configured: true, available: true, guestUrl: 'https://games.example.test:8756/' }
+  let gate = Promise.withResolvers()
+  const f = homePage({
+    role: { ...familyRole, games: true }, reading: readingOf('game'), age: 60_000,
+    on: path => path === '/api/games/room' ? { ...answer } : path === '/api/games/pass' ? gate.promise : undefined
+  })
+  f.p.location.assign = address => went.push(address)
+  await f.start()
+  assert.equal(f.title(), 'Games', 'people are still choosing')
+  await f.tap(f.key('tv-join'))
+  assert.equal(f.key('tv-join').textContent, 'Joining…')
+  await f.tap(f.key('tv-join'))
+  gate.resolve({ pass: 'y'.repeat(32) })
+  await f.settle()
+  assert.deepEqual(f.p.calls.filter(call => call.path === '/api/games/pass').map(call => call.data), [{ room: 'r1', guest: false }])
+  assert.deepEqual(went, ['https://games.example.test:8756/#pass=' + 'y'.repeat(32)])
+
+  // Back on this page while the game is on.
+  await f.p.pass(13_000)
+  Object.assign(answer, { seat: 'p1', room: { ...room, status: 'playing' } })
+  await f.p.pass(5000)
+  assert.deepEqual([f.title(), f.over()], ['Canoe Race', 'Back to the game,Back to photos'])
+
+  // The games don't let anybody in: Play says why.
+  gate = Promise.resolve({ status: 403, error: 'games-refused' })
+  await f.tap(f.key('tv-join'))
+  assert.equal(f.p.location.pathname, '/games')
+  assert.equal(went.length, 1)
+})
+
+test('a message can be written while nobody can tell what’s on, but not while something else is', async () => {
+  const f = homePage({ age: 180_000, on: address => address === '/api/tv' ? { available: false, state: null } : undefined })
+  await f.settle()
+  await f.p.pass(2000)
+  assert.deepEqual([f.title(), f.over()], ['Can’t see the TV right now', 'Message'])
+  const g = homePage({ reading: readingOf('app', 'Netflix'), age: 60_000 })
+  await g.start()
+  assert.equal(g.key('open-message'), undefined)
+})
+
+test('what was said last is what counts, also when the other thing only comes in later', async () => {
+  const f = homePage({ keys: allKeys })
+  await f.start()
+  await f.tap(f.key('tv-key:powerOff'))
+  assert.equal(f.said(), 'Turning the TV off…')
+  // Somebody else's app from a minute ago, heard of only now.
+  f.tv = { ...f.tv, last: { id: 'b'.repeat(32), what: 'Netflix', outcome: 'notConfirmed', age: 60_000 } }
+  await f.p.pass(1500)
+  assert.equal(f.said(), 'Turning the TV off…')
+})
