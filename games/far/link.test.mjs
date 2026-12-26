@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { configFromEnv, startGames } from '../server.mjs'
 import { openHouse } from '../test-far.mjs'
-import { FAR_SOCKET_NAME, MAX_LINES_AT_ONCE, MAX_LINES_A_SECOND, MAX_LINE_BYTES, startFarLink } from './link.mjs'
+import { FAR_OPEN_NAME, FAR_SOCKET_NAME, MAX_LINES_AT_ONCE, MAX_LINES_A_SECOND, MAX_LINE_BYTES, startFarLink } from './link.mjs'
 
 const KEY = 'c'.repeat(32)
 const knock = { from: KEY, m: { knock: { name: 'Isaura', place: 'Mangotown', zone: null, avatar: null } } }
@@ -31,10 +31,10 @@ async function until(done, what) {
   throw new Error(`waited too long for ${what}`)
 }
 
-async function start(t, dir = folder(t)) {
+async function start(t, dir = folder(t), options = {}) {
   const house = await openHouse({ evening: false })
   const reports = []
-  const link = await startFarLink({ dir, hub: house.hub, now: house.now, autoTimer: false, report: event => reports.push(event) })
+  const link = await startFarLink({ dir, hub: house.hub, now: house.now, autoTimer: false, report: event => reports.push(event), ...options })
   t.after(() => link.close())
   async function connect() {
     const socket = createConnection(link.socketPath)
@@ -101,6 +101,58 @@ test('an evening over the socket: open, knock, in, play, out', async t => {
   assert.equal(state().players.length, 3, 'without its line the evening is over')
   assert.equal(state().status, 'playing', 'and the game at home goes on')
   assert.equal(Object.hasOwn(state(), 'far'), false)
+})
+
+test('opening calls the program and waits for it, and the file that calls it goes with the evening', async t => {
+  const dir = folder(t)
+  const file = join(dir, FAR_OPEN_NAME)
+  writeFileSync(file, '') // From a server that was killed.
+  const { owner, evening, connect, close } = await start(t, dir, { openMs: 300 })
+  const phase = () => owner.state().phase
+  assert.ok(!existsSync(file))
+  assert.deepEqual(owner.open(), { ok: true })
+  assert.deepEqual([phase(), owner.state().ended], ['opening', null])
+  await until(() => phase() === 'closed', 'the end of waiting')
+  assert.equal(owner.state().ended, 'no-line')
+  assert.ok(!existsSync(file), 'nobody came')
+
+  assert.ok(owner.open({ names: true }).ok)
+  assert.ok(existsSync(file))
+  assert.equal(lstatSync(file).mode & 0o027, 0)
+  assert.equal(owner.open().code, 'already')
+  const first = await connect()
+  await until(() => phase() === 'open', 'the evening')
+  assert.equal(owner.state().names, true)
+  assert.equal(owner.open().code, 'already')
+  assert.ok(existsSync(file))
+  owner.close()
+  assert.deepEqual([phase(), owner.state().ended], ['closed', 'owner'])
+  assert.ok(!existsSync(file), 'closed')
+
+  // The program from before may still be there for a moment. It isn't the one that's meant.
+  owner.open()
+  assert.equal(owner.state().ended, null)
+  await once(first.socket, 'close')
+  assert.equal(phase(), 'opening')
+  const second = await connect()
+  await until(() => phase() === 'open', 'the next evening')
+  second.socket.destroy()
+  await until(() => !existsSync(file), 'the end of the line')
+  assert.deepEqual([phase(), owner.state().ended], ['closed', 'no-line'])
+
+  assert.equal(owner.open({ names: 'yes' }).code, 'invalid')
+  assert.ok(!existsSync(file))
+  owner.open()
+  owner.close()
+  assert.deepEqual([phase(), existsSync(file)], ['closed', false], 'closed again before it was open')
+  await connect()
+  await delay(50)
+  assert.equal(phase(), 'closed')
+  owner.open()
+  await close()
+  assert.ok(!existsSync(file))
+  assert.equal(owner.open().code, 'no-line')
+  assert.equal(evening.state().phase, 'closed')
 })
 
 test('one connection at a time', async t => {
@@ -181,6 +233,7 @@ test('the real server: with the folder it has the socket and an evening that is 
   const socket = createConnection(join(farDir, FAR_SOCKET_NAME))
   t.after(() => socket.destroy())
   await until(() => games.evening.open().ok, 'the line')
+  assert.equal(games.far.open().code, 'already')
   await games.close()
   assert.equal(games.evening.state().phase, 'closed')
   assert.ok(!existsSync(join(farDir, FAR_SOCKET_NAME)))

@@ -278,9 +278,46 @@ test('the same seat in a second tab: the first one says so and never takes it ba
   assert.deepEqual(wrong, [])
 })
 
+// So that a test can say something in the house's place.
+const THE_LINE = `{ const Real = WebSocket; window.WebSocket = class extends Real { constructor(...all) { super(...all); window.theLine = this } } }`
+
+test('the end of a game against the computer is one line without points, with the name of whoever played', { timeout: 60_000 }, async t => {
+  const guest = await open(t, { play: false, before: THE_LINE })
+  if (!guest) return
+  const { page, knock, wrong } = guest
+  await knock()
+  await page.until(isAt('lobby'))
+  const [lion, isa] = [{ id: 'p1', avatar: 'avatar-01', score: 5 }, { id: 'p9', avatar: 'avatar-05', score: 0 }]
+  const end = async (you, { place = 1, note, ...screen }) => {
+    const around = { status: 'results', stageNumber: 9, title: 'Color Splash' }
+    const standings = [{ ...lion, place, note }, ...(screen.againstComputer ? [] : [{ ...isa, place: 2, note }])]
+    const said = [{ screen: { ...around, players: [lion, isa], standings, ...screen } }, { me: { ...around, you } }]
+    await page.run(`for (const m of ${JSON.stringify(said)}) theLine.onmessage({ data: JSON.stringify(m) })`)
+    await page.until(isAt('results'))
+    return page.run(`document.getElementById('far-root').innerText`)
+  }
+  const won = { againstComputer: true, moment: { text: 'You beat the computer 3 to 1.', ids: ['p1'] } }
+  const late = await end(isa, won)
+  assert.match(late, /^Lion beat the computer 3 to 1\./)
+  assert.match(late, /You’re in for the next game\./)
+  assert.doesNotMatch(late, /You beat|won:|\d pts/)
+  assert.equal(await page.run(`document.querySelectorAll('.far-line-of').length`), 0)
+  assert.deepEqual(await page.run(LOOK), [])
+  // The one who played it, from far away.
+  const own = await end(lion, won)
+  assert.match(own, /^You beat the computer 3 to 1\./)
+  assert.doesNotMatch(own, /You’re in for/)
+  const lost = await end(isa, { place: null, againstComputer: true, moment: { text: 'The computer won 3 to 0.', ids: ['p1'] } })
+  assert.match(lost, /^The computer won 3 to 0\./)
+  // Any other game has its list.
+  await end(isa, {})
+  assert.equal(await page.run(`document.querySelectorAll('.far-line-of').length`), 2)
+  assert.equal(await page.run(says('You’re in for the next game.')), false)
+  assert.deepEqual(wrong, [])
+})
+
 test('a broken line changes nothing: the game that is on stays', { timeout: 90_000 }, async t => {
-  const HOOK = `{ const Real = WebSocket; window.WebSocket = class extends Real { constructor(...all) { super(...all); window.theLine = this } } }`
-  const guest = await open(t, { games: ['fake'], before: HOOK })
+  const guest = await open(t, { games: ['fake'], before: THE_LINE })
   if (!guest) return
   const { page, knock, wrong } = guest
   await knock()

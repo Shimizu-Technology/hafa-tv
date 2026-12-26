@@ -62,7 +62,7 @@ Optional, in TV mode only: `HAFA_GAMES_PHOTOS=<absolute-path-to-folder>`, with `
 
 ### Players far away
 
-The control page opens an evening (`/far` on the control socket). Without `HAFA_GAMES_FAR` nothing of it runs, and the page shows nothing of it. With `HAFA_GAMES_FAR=<absolute-path-to-folder>` (TV mode only, a folder like the control socket's) the server makes `far.sock` for one other program on this computer. The game server itself never talks to anybody outside.
+The control page opens an evening (`/far` on the control socket). Without `HAFA_GAMES_FAR` nothing of it runs, and the page shows nothing of it. "Players far away" in `games/deploy/README.md` installs the other program. With `HAFA_GAMES_FAR=<absolute-path-to-folder>` (TV mode only, a folder like the control socket's) the server makes `far.sock` for one other program on this computer. The game server itself never talks to anybody outside. `startGames()` gives back `far`, with what an owner can do: `state()`, `open()`, `close()`, `letIn()`, `remove()`, `newLink()` and `showNames()`.
 
 - `games/far/evening.mjs` holds an evening: closed until it's opened, who knocked, who's in. The lines both sides say are at the top of it.
 - `games/far/list.mjs` is the one list of what may leave, and `pictures.mjs` copies by it. People at home are animals there unless their names are shown for that evening.

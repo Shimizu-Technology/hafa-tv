@@ -24,7 +24,6 @@ const FAR_SAME_END_MS = 10_000 // An answer takes a moment, and that must not ma
 const FAR_LINK_AGAIN_MS = 3_000
 const FAR_TITLE = 'Play with someone off island'
 
-
 // A name inside a longer line. Its direction stays its own.
 export const farName = ({ name }) => '\u2068' + (name || 'Somebody') + '\u2069'
 const farNames = list => {

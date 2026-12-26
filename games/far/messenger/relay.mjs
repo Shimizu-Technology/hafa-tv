@@ -9,7 +9,7 @@
 // It makes the link, and only its fingerprint leaves the house. Everything from the messenger is looked at again here.
 // One thing that isn't in the list ends the evening: our own messenger never sends it.
 //
-// This isn't a service yet. Nothing installs or starts it but tests and games/try.
+// service.mjs is this as a program of its own, which runs only while an evening is open (games/deploy/far-run.sh).
 
 import { randomBytes } from 'node:crypto'
 import { createConnection } from 'node:net'
