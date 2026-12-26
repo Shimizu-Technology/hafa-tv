@@ -153,7 +153,7 @@ test('whoever chooses can hand it on for good, stop a game, and close the games;
   const now = () => room.getState()
   const send = (n, command, at) => room.dispatch({ tokenHash: 't' + n, ...command }, at)
   for (const n of [1, 2, 3]) send(n, { type: 'join', code, avatar: 'avatar-0' + n }, n)
-  for (const command of [{ type: 'let-choose', targetPlayerId: 'p2' }, { type: 'stop-game', game: 'match' }, { type: 'end-games' }]) {
+  for (const command of [{ type: 'let-choose', targetPlayerId: 'p2' }, { type: 'stop-game', game: 'match', stage: 1 }, { type: 'end-games' }]) {
     assert.equal(send(2, command, 5).code, 'not-host')
   }
 
@@ -167,13 +167,22 @@ test('whoever chooses can hand it on for good, stop a game, and close the games;
   assert.equal(now().hostId, 'p2')
 
   // Stopped in the middle, whatever the round is by now, and only the game it names.
-  assert.equal(send(2, { type: 'stop-game', game: 'match' }, 50).code, 'not-now')
+  assert.equal(send(2, { type: 'stop-game', game: 'match', stage: now().stageNumber }, 50).code, 'not-now')
   assert.equal(send(2, { type: 'start-game', game: 'match', stage: now().stageNumber }, 60).ok, true)
+  const asked = now().stageNumber
   room.tick(60 + MATCH_GET_READY_MS)
-  assert.equal(send(2, { type: 'stop-game', game: 'draw' }, 5_000).code, 'not-now')
   const { stageNumber } = now()
-  assert.equal(send(2, { type: 'stop-game', game: 'match' }, 5_000).ok, true)
+  assert.ok(stageNumber > asked)
+  assert.equal(send(2, { type: 'stop-game', game: 'draw', stage: asked }, 5_000).code, 'not-now')
+  assert.equal(send(2, { type: 'stop-game', game: 'match' }, 5_000).code, 'invalid-stage')
+  const stop = { type: 'stop-game', game: 'match', stage: asked }
+  assert.equal(send(2, stop, 5_000).ok, true)
   assert.deepEqual([now().status, now().game, now().stageNumber > stageNumber, now().players.length], ['lobby', null, true, 3])
+  // The same word once more, late, when the game was started again: that one goes on.
+  assert.equal(send(2, { type: 'start-game', game: 'match', stage: now().stageNumber }, 5_010).ok, true)
+  assert.equal(send(2, stop, 5_020).code, 'stage-changed')
+  assert.equal(now().status, 'playing')
+  assert.equal(send(2, { ...stop, stage: now().stageNumber }, 5_030).ok, true)
 
   // Everybody says for themselves whether they're a Little player, and nobody for others.
   assert.equal(send(1, { type: 'set-little', targetPlayerId: 'p1', little: true }, 5_100).ok, true)

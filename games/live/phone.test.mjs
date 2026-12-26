@@ -151,6 +151,51 @@ test('nothing goes on after the round: no timer is left, and an idle phone says 
   assert.equal(idle.sent.length, 0)
 })
 
+test('fire: where the thumb was goes out with it, also when it is somewhere else by the time it is sent', async () => {
+  const h = hand({ answer: 120 })
+  const shots = () => h.sent.filter(({ button }, i) => button > (h.sent[i - 1]?.button ?? 0)).map(({ x, y, button }) => [x, y, button])
+  h.thumb.steer(-0.5, 0)
+  await h.passSlowly(10)
+  h.thumb.steer(-0.8, 0.2)
+  h.thumb.fire() // The first request is still on its way,
+  h.thumb.steer(0.1, 0) // and a new pull has begun.
+  h.thumb.steer(0.6, 0)
+  await h.passSlowly(400)
+  assert.deepEqual(shots(), [[-80, 20, 2]])
+  assert.deepEqual([h.sent.at(-1).x, h.sent.at(-1).button], [60, 2], 'then the new pull')
+  const [shot, next] = h.sent.slice(h.sent.findIndex(({ button }) => button === 2))
+  assert.ok(next.at - (shot.at + 120) >= 34, `the world had a step to see it: ${next.at - shot.at}`)
+
+  // Two of them, and the first gets lost: each arrives with its own place, once, in order.
+  h.reply = { ok: false, status: 0 }
+  h.thumb.fire()
+  h.thumb.steer(0, 1)
+  h.thumb.fire()
+  h.thumb.lift()
+  await h.passSlowly(300)
+  h.reply = { ok: true, status: 200 }
+  await h.passSlowly(1_500)
+  assert.deepEqual(shots().slice(1), [[60, 0, 4], [0, 100, 6]])
+  assert.deepEqual([h.sent.at(-1).x, h.sent.at(-1).button], [null, 6])
+  assert.equal(h.waiting(), 0)
+
+  // What wasn't said by the end of the round is nothing in the next one.
+  h.reply = { ok: false, status: 0 }
+  h.thumb.steer(1, 0)
+  h.thumb.fire()
+  await h.passSlowly(100)
+  h.reply = { ok: true, status: 200 }
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  await h.passSlowly(600)
+  assert.deepEqual([h.sent.at(-1).round, h.sent.at(-1).button], [2, 0])
+  h.target = null
+  h.thumb.fire()
+  h.thumb.lift()
+  await h.passSlowly(500)
+  assert.equal(h.waiting(), 0)
+})
+
 test('an input the server refuses is not sent again', async () => {
   const h = hand()
   h.reply = { ok: false, status: 409 }

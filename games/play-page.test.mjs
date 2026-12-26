@@ -339,7 +339,7 @@ test('a question fits every screen, keeps the keyboard, gives the focus back, an
 
   // The game is over by itself, so there's nothing left to ask about.
   const host = () => room().players.find(({ id }) => id === room().hostId)
-  assert.ok(server.hub.dispatch({ type: 'stop-game', tokenHash: host().tokenHash, game: 'match' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'stop-game', tokenHash: host().tokenHash, game: 'match', stage: room().stageNumber }).ok)
   await lion.until(`!(${asked})`)
   await lion.until(onScreen('lobby'))
   await lion.run(`document.documentElement.style.fontSize = ''`)

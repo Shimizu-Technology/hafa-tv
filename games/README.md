@@ -77,7 +77,7 @@ Three screens can choose a game, change its settings and start it. They follow t
 | Start | `start-game`: `game` | `Start <game>` | `/start` |
 | Go on from the how-to | `continue` | `Continue <game>` | |
 | Skip the round | `skip` | `Skip <game> <stage>` | `/skip` |
-| Stop the game, back to choosing with no points | `stop-game`: `game`, without `stage` | `Stop <game> <stage>` | |
+| Stop the game, back to choosing with no points | `stop-game`: `game`, and any `stage` since that game began | `Stop <game> <stage>` | |
 | Close the games, back to the photos | `end-games`, without `stage` | End game | `/end` |
 
 One phone chooses: the first one in, or a family phone that may run games as soon as it comes in. When it's away too long somebody else does, and it gets the choice back when it returns. With `let-choose` (`targetPlayerId`) it hands the choice on for good.

@@ -18731,6 +18731,31 @@ test('a tap right after going back to Games counts, and a button that has just c
   assert.equal(f.writes().length, 1)
 })
 
+test('Games: a game picked in a hurry counts before Play does, and Play never starts another one than was picked', async () => {
+  const quick = async wait => {
+    const f = await openGames() // The cards have just come up.
+    f.screen.advance(wait)
+    press(f.get('games-choose:draw'))
+    await settle()
+    return f
+  }
+  for (const wait of [260, 350, 590]) {
+    const f = await quick(wait)
+    assert.deepEqual([chosenCard(f), f.said()], [['draw'], ''], `${wait} ms`)
+  }
+
+  // Sooner than that it may be a finger that was on its way to something else. The page says so, and Play says what it plays.
+  const f = await quick(200)
+  await inRoom(f, 3)
+  assert.deepEqual([chosenCard(f), f.said()], [['match'], 'Too quick. Tap Draw and Guess again.'])
+  const started = () => f.games.room.status === 'playing'
+  await f.tap(f.get('games-start'))
+  assert.deepEqual([started(), f.said()], [false, 'Tap again to play Picture Match-Up.'])
+  await f.tap(f.get('games-choose:draw'))
+  await f.tap(f.get('games-start'))
+  assert.deepEqual([started(), f.games.chosen], [true, 'draw'])
+})
+
 test('one button may count sooner than the others, and only its second tap waits', async () => {
   const p = page('/devices', path => path === '/api/session' ? owner : overview())
   await setImmediate()

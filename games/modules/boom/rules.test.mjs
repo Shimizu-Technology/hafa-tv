@@ -489,6 +489,40 @@ test('last 25 s: tide announces each outer ring 4 s before flooding and washes a
   assert.equal(b.ghost, false)
 })
 
+test('no computer is caught by the tide: it counts with the time that is left, not with a splash that is there soon', () => {
+  let caught = 0
+  for (let seed = 1; seed <= 40; seed++) {
+    const round = openWorld([{ id: 'p1' }, { id: null }, { id: null }, { id: null }], { seed })
+    while (!over(round.world)) {
+      const [before, ring] = [round.crabs.map(({ ghost }) => ghost), round.world.tideRing]
+      round.run(1)
+      if (round.world.tideRing !== ring) caught += round.crabs.filter(({ id, ghost }, i) => id === null && ghost && !before[i]).length
+    }
+  }
+  assert.equal(caught, 0, `${caught} of 120 were caught`)
+})
+
+test('a weak computer often leaves for the tide too late, but not for somebody who only walks around', () => {
+  const late = (strength, drops) => {
+    const round = openWorld([{ id: 'p1' }, { id: null }])
+    clearBoard(round.world)
+    round.world.left = TIDE_START_LEFT + 2
+    if (drops) round.run(1, () => press)
+    round.run(REACT_STEPS + 4)
+    const seen = round.world.seen[0]
+    assert.equal(seen.tideWarnRing, 0)
+    let n = 0
+    for (let seed = 1; seed <= 200; seed++) {
+      const mem = { dropped: drops ? { 0: seen.step } : {} }
+      think(seen, 1, strength, mem, mulberry32(seed))
+      if (mem.tideFrom < TIDE_WARN_STEPS) n += 1
+    }
+    return n / 200
+  }
+  assert.ok(late(0.2, true) > 0.7 && late(0.2, true) < 0.9, `${late(0.2, true)}`)
+  assert.deepEqual([late(1, true), late(0, false)], [0, 0])
+})
+
 test('m4: a shimmering (invulnerable) crab in a flooding tide ring is immediately nudged inward onto dry sand', () => {
   const round = openWorld(3)
   clearBoard(round.world)
@@ -768,6 +802,18 @@ test('alone against 3 computer players: strength adapts, bots get no room points
   assert.equal(t.view().standings[0].place, null, 'lost to computer so no 1st place trophy')
 })
 
+test('a round that ends level makes the computers weaker too, and is nobody\'s', async () => {
+  const t = await table({ players: 1 })
+  t.waitForDeadline()
+  endRound(t, [1_000_000, 1_000_000, 400, 300])
+  assert.deepEqual([t.state().against.strength, t.tv().against], [0.23, [0, 0]])
+  const two = await table({ players: 2 })
+  two.waitForDeadline()
+  const { strength } = two.state().against
+  endRound(two, [1_000_000, 1_000_000])
+  assert.equal(two.state().against.strength, strength, 'no computer in it, so nothing changes')
+})
+
 test('computer players leave when a second person joins (When alone), or fill to 4 with Always', async () => {
   const t1 = await table({ players: 1, options: { rivals: 'alone' } })
   t1.waitForDeadline()
@@ -978,7 +1024,7 @@ test('seeded live games finish cleanly for 1, 2, 5, and 8 players with frames <=
   }
 })
 
-test('the strength goes on in the next game of somebody alone, and never starts below the first one', async () => {
+test('the strength goes on in the next game of somebody alone, and starts no lower than 0.2', async () => {
   const t = await table({ players: 1 })
   t.waitForDeadline()
   for (let n = 0; n < 3; n++) {
@@ -995,10 +1041,12 @@ test('the strength goes on in the next game of somebody alone, and never starts 
   t.again()
   assert.equal(t.state().against.strength, 0.35)
   t.waitForDeadline()
-  endRound(t, [300, 1_000_000, 500, 400])
-  assert.equal(t.state().against.strength, 0.23, 'in the middle of a game it does go lower')
-  t.skip()
+  for (let n = 0; n < 2; n++) {
+    endRound(t, [300, 1_000_000, 500, 400])
+    t.waitForDeadline()
+  }
+  assert.equal(t.state().against.strength, 0.11, 'in the middle of a game it does go lower')
   while (t.view().stage !== 'results') t.skip()
   t.again()
-  assert.equal(t.state().against.strength, 0.35)
+  assert.equal(t.state().against.strength, 0.2, 'somebody who lost starts the next one against weaker ones')
 })

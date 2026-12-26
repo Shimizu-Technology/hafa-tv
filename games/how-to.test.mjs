@@ -284,7 +284,7 @@ test('stopping a game leaves the same room behind from the TV as from the phone 
     return { status, game, lastResult, settings, hostId, scores: players.map(({ score }) => score) }
   }
   const fromTv = left(t => t.run({ type: 'operator-stop', game: 'tap', stage: t.state().stageNumber }))
-  assert.deepEqual(fromTv, left(t => t.run({ type: 'stop-game', tokenHash: 't1', game: 'tap' })))
+  assert.deepEqual(fromTv, left(t => t.run({ type: 'stop-game', tokenHash: 't1', game: 'tap', stage: t.state().stageNumber })))
   assert.deepEqual([fromTv.status, fromTv.scores], ['lobby', [0, 0]])
 })
 

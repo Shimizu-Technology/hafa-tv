@@ -6,7 +6,7 @@
 // Alone: you play against 3 computer crabs. With 2+ people they go away unless Computer players is Always.
 
 import {
-  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, firstStrength, keepAgainst, nextAgainst, roundsAgainst, seeLate,
+  REACT_STEPS, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, keepAgainst, nextAgainst, nextStrength, roundsAgainst, seeLate,
 } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
@@ -21,9 +21,16 @@ const CASTLE_POINTS = 1
 
 export const actions = {}
 
-// Somebody alone goes on with the strength of their last game, but never starts lower than the first one: below it,
-// somebody who only walks and never drops a coconut would win too often.
-const KEPT = { least: firstStrength(false) }
+// Somebody alone goes on with the strength of their last game, and starts no lower than this. Even against these,
+// somebody who only walks around and never drops a coconut hardly ever wins.
+const KEPT = { least: 0.2 }
+
+// A quarter of the rounds against the computer end level, both still there or both out at once. For whoever is weak that
+// feels like another one not won, so here the computers get weaker after it as well.
+function afterLevel(before, against, crabs) {
+  if (!crabs.some(({ id }) => id === null) || against === before || against.won > before.won || against.lost > before.lost) return against
+  return { ...against, strength: nextStrength(before.strength, false, crabs.some(({ little }) => little)) }
+}
 
 export const start = ({ seats, options, kept, now }) => {
   const anyLittle = littleOnes(seats).length > 0
@@ -155,10 +162,10 @@ function count(state, seats, outcome, now) {
     return total
   })
 
-  const against = nextAgainst(
+  const against = afterLevel(state.against, nextAgainst(
     state.against,
     state.crabs.flatMap(({ id, little, off }, i) => (off ? [] : [{ id, little, score: order[i] }])),
-  )
+  ), state.crabs)
 
   const result = {
     winners: winnerIndices,
@@ -549,7 +556,7 @@ function makePicture(w) {
     splashes: w.splashes.filter(s => s.left > SPLASH_STEPS - SPLASH_CONFIRM_STEPS).map(s => ({ cells: s.cells })),
     pickups: w.pickups.map(p => ({ c: p.c, r: p.r, kind: p.kind })),
     crabs: w.crabs.map(c => ({
-      x: c.x, y: c.y, rimPos: c.rimPos, ghost: c.ghost, gone: c.gone, off: c.off,
+      x: c.x, y: c.y, rimPos: c.rimPos, ghost: c.ghost, gone: c.gone, off: c.off, person: c.id !== null,
       helmet: c.helmet, range: c.range, maxBombs: c.maxBombs, ghostRest: c.ghostRest,
     })),
   }
@@ -1083,6 +1090,13 @@ function updateTide(w) {
 
 // --- Computer Player Brain (operates strictly on `lateView` from 250 ms ago) ---
 
+// Steps until the ring that was announced is under water. 2 at least: 1 is a splash that's there now.
+// A weak computer often starts on its way this late. Not when nobody has dropped a coconut for so long: then somebody
+// who only walks around would be the last one left.
+const LATE_STEPS = 24
+const PEACE_STEPS = 12 * STEPS
+const tideTime = left => Math.max(2, TIDE_WARN_STEPS - (TIDE_START_LEFT - left) % TIDE_RING_INTERVAL)
+
 function computeDanger(view) {
   // Returns Uint16Array of length CELLS: 0 = safe, otherwise urgency (1 = active splash, 2..100 = fuse ticks left).
   const danger = new Uint16Array(CELLS)
@@ -1090,11 +1104,12 @@ function computeDanger(view) {
     for (const [c, r] of s.cells) danger[cellOf(c, r)] = 1
   }
   if (view.tideWarnRing >= 0) {
+    const tideIn = tideTime(view.left)
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
         if (ringOf(c, r) <= view.tideWarnRing && view.tiles[cellOf(c, r)] !== TILE_TIDE) {
           const idx = cellOf(c, r)
-          if (danger[idx] === 0 || danger[idx] > 20) danger[idx] = 20
+          if (danger[idx] === 0 || danger[idx] > tideIn) danger[idx] = tideIn
         }
       }
     }
@@ -1260,12 +1275,20 @@ export function think(view, myIndex, strength, mem, random) {
   for (const s of view.splashes) {
     for (const [c, r] of s.cells) noticedDanger[cellOf(c, r)] = 1
   }
-  if (view.tideWarnRing >= 0) {
+  mem.dropped ??= {}
+  for (const b of view.bombs) mem.dropped[b.owner] = view.step
+  if (view.tideWarnRing >= 0 && mem.tideRing !== view.tideWarnRing) {
+    const peace = !view.crabs.some((c, i) => c.person && !c.ghost && !c.gone && view.step - (mem.dropped[i] ?? -Infinity) < PEACE_STEPS)
+    mem.tideRing = view.tideWarnRing
+    mem.tideFrom = peace || random() < strength ? TIDE_WARN_STEPS : LATE_STEPS
+  }
+  if (view.tideWarnRing >= 0 && tideTime(view.left) <= mem.tideFrom) {
+    const tideIn = tideTime(view.left)
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
         if (ringOf(c, r) <= view.tideWarnRing && view.tiles[cellOf(c, r)] !== TILE_TIDE) {
           const idx = cellOf(c, r)
-          if (noticedDanger[idx] === 0 || noticedDanger[idx] > 20) noticedDanger[idx] = 20
+          if (noticedDanger[idx] === 0 || noticedDanger[idx] > tideIn) noticedDanger[idx] = tideIn
         }
       }
     }
@@ -1278,8 +1301,8 @@ export function think(view, myIndex, strength, mem, random) {
     let spotted = isOwn
     if (!isOwn) {
       // Bots don't blindly wander into another crab's flashing bomb from far across the room,
-      // while drops within blast distance (dist <= 3) are spotted according to strength!
-      if (bDist >= 4 && b.fuse <= 35) {
+      // while a person's coconut, and any within blast distance (dist <= 3), is spotted according to strength!
+      if (bDist >= 4 && b.fuse <= 35 && !view.crabs[b.owner]?.person) {
         spotted = true
       } else {
         const key = `${b.c},${b.r},${b.owner}`
@@ -1436,11 +1459,13 @@ export function think(view, myIndex, strength, mem, random) {
             break
           }
         }
-        // Always roam toward live crabs so bots engage instead of hiding in corners!
+        // Always roam toward live crabs so bots engage instead of hiding in corners! The weaker, the more toward people:
+        // so a beginner has somebody to hit, and somebody who only walks around gets no peace.
         for (const rival of liveRivals) {
           const rd = Math.abs(Math.floor(rival.x) - cc) + Math.abs(Math.floor(rival.y) - cr)
           if (rd <= me.range + 1) score += byStrength(eff, 3.5, 10)
           else score += Math.max(0, 8 - rd) * byStrength(eff, 0.45, 1.1)
+          if (rival.person) score += Math.max(0, 10 - rd) * byStrength(eff, 1.5, 0)
         }
         if (score > bestScore) { bestScore = score; bestCell = cur }
       }
