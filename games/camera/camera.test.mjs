@@ -193,6 +193,11 @@ const WATCH = `(() => {
   window.askedFor = []
   const { mediaDevices } = navigator
   const real = mediaDevices.getUserMedia.bind(mediaDevices)
+  // With window.hangs, the worker is one that never says that again: 'started' or 'joints'.
+  const RealWorker = Worker
+  window.Worker = class extends RealWorker {
+    set onmessage(hear) { super.onmessage = ev => { if (!(window.hangs in ev.data)) hear(ev) } }
+  }
   window.streams = []
   const RealSource = EventSource
   window.EventSource = class extends RealSource { constructor(...all) { super(...all); streams.push(this) } }
@@ -400,5 +405,39 @@ test('without the TV: a second or two changes nothing, then the page says so, an
     assert.equal(await page.run(state), 'ended')
     assert.equal(await page.run(cameraOn), false)
     assert.equal(await page.run(`document.getElementById('join').hidden`), false, 'and the letters can be typed again')
+  })
+})
+
+test('a body model that hangs: the camera stops, the page says so, and the big button tries again', { timeout: 300_000 }, async t => {
+  const opened = await openCameraPage(t)
+  if (!opened) return t.skip('no Chrome here')
+  const { page, click, cameraOn } = opened
+  const state = `tracks.at(-1).readyState`
+  const counting = `!document.getElementById('count').hidden`
+  const ends = async (since, least, most, says) => {
+    await page.until(`${state} === 'ended'`, 'the camera to stop', 60_000)
+    const took = Date.now() - since
+    assert.ok(took > least && took < most, `${took} ms`)
+    assert.equal(await page.run(cameraOn), false)
+    assert.match(await page.run(`document.getElementById('stopped').innerText`), says)
+  }
+  await click('button[value=jumps]')
+  await page.until(counting, 'the count', 90_000)
+
+  await t.test('while it runs: 5 s', async () => {
+    await page.run(`window.hangs = 'joints'`)
+    await ends(Date.now(), 4_000, 12_000, /model stopped answering[^]*Start the camera again/)
+    await page.run(`window.hangs = null`)
+    await click('#restart')
+    await page.until(counting, 'the count again', 90_000)
+    await click('#stop')
+  })
+
+  await t.test('while it starts, also the one that was chosen before: 30 s', async () => {
+    await click('#again')
+    await page.run(`window.hangs = 'started'`)
+    await click('button[value=jumps]')
+    await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera')
+    await ends(Date.now(), 25_000, 40_000, /model did not start[^]*Start the camera again/)
   })
 })

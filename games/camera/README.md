@@ -11,15 +11,16 @@ node games/camera/fetch-model.mjs                     # once: 17 MB into games/c
 node games/camera/measure.mjs video.mjpeg             # see "Measuring"
 ```
 
-The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Landmarker lite, both Apache-2.0. `model.sha256` has the checksums of the four files. Don't update the library without reading what the new one sends: later versions report how they're used to their maker.
+The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Landmarker lite, both Apache-2.0. `model.sha256` has the checksum and size of the four files. The folder may hold nothing else, and no links. Don't update the library without reading what the new one sends: later versions report how they're used to their maker.
 
 ## What happens to the pictures
 
 - `worker.js` gets a picture, runs the model on it on this device and closes it. Joints go back to the page, and `jump.mjs` turns them into "now they took off".
 - A jump is one press through the ordinary thumb line (`/api/input`), the same as a tap. No picture, joint or number is sent. Nothing is recorded or stored, and there's no microphone.
 - The page's own rule (`CAMERA_HEADERS` in `assets.mjs`) lets it and its worker talk to this server only. WebAssembly is allowed on these files and on no other page.
-- The camera stops when the page is hidden, when somebody presses Stop, when the game or the room is over, and when the seat is lost. "Camera on" is at the top the whole time.
-- The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that takes more than 25 s to get going is given up.
+- The camera stops when the page is hidden, when somebody presses Stop, when the game or the room is over, when the seat is lost, and when the TV couldn't be reached for 10 s. It also stops when the body model or the camera gives nothing for 5 s, or doesn't start within 30 s. After those the page has a big button to start again. "Camera on" is at the top the whole time.
+- The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up.
+- The numbers and the browser's time marks are gone when the page that shows them is left. "Copy as text" copies those numbers and nothing else, and only when somebody presses it.
 
 ## What counts as a jump
 

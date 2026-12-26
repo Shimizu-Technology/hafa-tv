@@ -13,7 +13,9 @@ const HOLD_MS = 350 // A held press is Reef Run's high jump.
 const TRY_MS = 3_000 // For the processor and for the graphics chip, with somebody in the picture.
 const TRY_ALONE_MS = 8_000 // Or this long with nobody.
 const WARM_UP = 5 // The first pictures are slow for everybody.
-const GIVE_UP_TRY_MS = 25_000 // A graphics chip can hang. Then its worker goes, and the other one is taken.
+const GIVE_UP_TRY_MS = 15_000 // Each, so 30 s when neither works. A graphics chip can hang. Then its worker goes, and the other one is taken.
+const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
+const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
 const HELLO_MS = 1_000
 const FLASH_MS = 450
 const WALK_MS = 60_000
@@ -241,6 +243,7 @@ async function open(what) {
     mine.settings = media.getVideoTracks()[0].getSettings()
     $('on').hidden = false
     media.getVideoTracks()[0].addEventListener('ended', () => { if (camera === mine) finish('The camera stopped by itself.') })
+    waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
     const video = $('video')
     video.srcObject = media
     $('view').classList.toggle('is-mirror', facing === 'user')
@@ -264,15 +267,30 @@ function newWorker(mine) {
   worker.onmessage = ({ data }) => { if (camera === mine && mine.worker === worker) heard(mine, data) }
 }
 
-function startModel(mine, delegate) {
+// One thing at a time is waited for, and this is what happens when it doesn't come.
+function waitFor(mine, ms, late) {
   clearTimeout(mine.late)
-  if (!mine.tries.speeds[delegate]) {
-    mine.late = setTimeout(() => {
-      if (camera !== mine) return
+  mine.late = setTimeout(() => { if (camera === mine) late() }, ms)
+}
+
+function giveUp(why) {
+  finish(why, { again: true })
+  best = null // The next start tries both again: it may be the chip that hangs.
+}
+
+function waitForAnswer(mine) {
+  waitFor(mine, GIVE_UP_MODEL_MS, () => giveUp(mine.busy
+    ? 'The body model stopped answering, so the camera stopped.' : 'The camera sent no more pictures, so it stopped.'))
+}
+
+function startModel(mine, delegate) {
+  if (mine.tries.speeds[delegate]) waitFor(mine, GIVE_UP_START_MS, () => giveUp('The body model did not start, so the camera stopped.'))
+  else {
+    waitFor(mine, GIVE_UP_TRY_MS, () => {
       mine.tries.speeds[delegate] = { error: 'too slow' }
       newWorker(mine)
       nextTry(mine)
-    }, GIVE_UP_TRY_MS)
+    })
   }
   Object.assign(mine, { step: 'load', trying: delegate, seen: 0, times: [], withBody: [], tryUntil: null, busy: false, next: null })
   mine.worker.postMessage({ start: delegate })
@@ -322,6 +340,7 @@ function heard(mine, { started, error, at, joints, width, model }) {
   const now = clock()
   if (mine.step === 'try') tryOut(mine, now, model, joints)
   else {
+    waitForAnswer(mine)
     mine.numbers.look({ at: now, model })
     const place = mine.sign.see(whereTheyStand(joints, width), at)
     if (mine.jumps.see({ at, joints })) jumped(mine, at, now)
@@ -362,6 +381,7 @@ function nextTry(mine) {
   mine.numbers = createNumbers(clock()) // The trying-out isn't part of the numbers.
   if (mine.trying === best.used) {
     mine.step = 'stand'
+    waitForAnswer(mine)
     showLive()
   } else startModel(mine, best.used)
 }
