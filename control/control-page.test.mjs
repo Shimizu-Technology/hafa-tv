@@ -20040,6 +20040,7 @@ test('a slow press counts: the button is drawn smaller under the finger, and tha
   p.main.append(control)
   guard.register(control, { key: 'wide', onActivate: () => { tapped += 1 } })
   const press = during => {
+    guard.syncAll()
     p.advance(1000)
     p.document.body.fire('pointerdown', { target: { closest: () => control } })
     const before = place
@@ -20051,8 +20052,11 @@ test('a slow press counts: the button is drawn smaller under the finger, and tha
   }
   press(at => ({ left: at.left + 5.25, top: at.top + 0.84, width: at.width * 0.97, height: at.height * 0.97 }))
   assert.equal(tapped, 1)
-  press(at => ({ left: at.left + 8, top: at.top + 8, width: at.width - 16, height: at.height - 16 }))
-  assert.equal(tapped, 2, 'also when it gets lower at the top')
+  place = { left: 20, top: 100, width: 350, height: 200 }
+  press(at => ({ left: at.left + 5.25, top: at.top + 3, width: at.width * 0.97, height: at.height * 0.97 }))
+  assert.equal(tapped, 2, 'a high one too')
+  press(at => ({ ...at, left: at.left + 50, width: at.width - 100 }))
+  assert.equal(tapped, 2, 'one that gets much narrower around its middle has changed for another reason, so it waits')
   press(at => ({ ...at, top: at.top + 60 }))
   assert.equal(tapped, 2, 'one that really moved away still waits')
   guard.stop()
