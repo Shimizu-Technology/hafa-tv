@@ -11,21 +11,22 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `control.js` | The frame: session, rights, the addresses and tabs, talking to the server, the sheet and the toast in use, the guard against double taps |
 | `parts.js` | The parts all screens share |
 | `dates.js` | How a day and a time are written, on every screen: "December 25, 2026", "October 24, 5:32 AM". No other file has a date format of its own |
-| `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause). **Photo dates** is a switch in the card itself, also from `screen-settings.js` |
+| `tv-page.js`, `live.js` | TV, the first screen: what's on, the three doors, one quiet line, and the row with the volume, which never moves. With large text the doors stand under each other and that row is part of the page (`text-size.test.mjs` looks at it in a real browser). No size of a word depends on the width of the screen. `live.js` is the picture, also in the side column. **More buttons** is a sheet that borrows the same row |
+| `settings-page.js`, `screen-settings.js` | Settings, behind the initial, for people who can manage: theme, speed, photo dates, what plays, and staying in the TV's own menu. `screen-settings.js` has their sheets, and the message, which TV opens |
 | `photos-page.js` | The library, with Just added on top. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip) with its page of small pictures (`upload-pictures.js`), which opens over any screen, `dropped-photos.js` (what was dropped, folders too), `game-photos.js` |
 | `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
-| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet. No tap is swallowed: a button that was only off for a moment counts at once, one that has to wait looks pale (always in a sheet and when it has just come up, with `showWaits` also when it changed on the page), one that came up through somebody's own tap on a tab is ready (`ownScreen`; the frame shows screens through `screenByTap`, so there `resetAll` does the same), and `onEarly` answers a tap that came just after the photo under it changed. The frame's guard against double taps (`control.js`) flashes a button whose tap it doesn't take |
-| `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and how long the TV may stay in its own menu (the pause). Home and Remote each have one |
+| `remote.js`, `tv-shared.js`, `tap-guard.js` | The TV's keys; what TV and Games share; the wait before a button counts, for TV and Games. The wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet. No tap is swallowed: a button that was only off for a moment counts at once, one that has to wait looks pale (always in a sheet and when it has just come up, with `showWaits` also when it changed on the page), one that came up through somebody's own tap on a tab is ready (`ownScreen`; the frame shows screens through `screenByTap`, so there `resetAll` does the same), and `onEarly` answers a tap that came just after the photo under it changed. The frame's guard against double taps (`control.js`) flashes a button whose tap it doesn't take |
+| `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and how long the TV may stay in its own menu (the pause). TV and Settings each have one |
 | `games-page.js` | Games. How far a player's thumb goes isn't here: everybody sets it on the phone they play with (`games/README.md`) |
-| `people-page.js`, `people.js` | People and invites, one person's switches, the words for rights |
+| `people-page.js`, `people.js` | People and invites, one person's special rights, the words for rights |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
 | `rights.js` | Who may do what. The server uses the same file |
 | `base.css` | Every colour, size and distance, the shared parts, the frame |
-| `entry.css`, `home.css`, `photos.css`, `albums.css`, `check.css`, `tv.css`, `games.css`, `people.css` | One area each. They use the names from `base.css` and no values of their own |
+| `entry.css`, `photos.css`, `albums.css`, `check.css`, `tv.css`, `games.css`, `people.css` | One area each. They use the names from `base.css` and no values of their own |
 
 ## A screen
 
@@ -69,7 +70,7 @@ What's in the context, besides the parts:
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
 - `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos. `addPhotos({ album: { id, name } })`
   sends them straight into that album, and nobody leaves the page.
-- `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and Home.
+- `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and TV.
   What takes a right to know is in `newsNeeds` in `control.js`: it's never kept for anybody without that right.
   `news().toCheck` is the number of photos to check, and `undefined` until it's known whole. Use it, and add up nothing.
 - `openThisPhone(opener)`: the sheet with who this is and what they may do. On a laptop the side column opens it.
@@ -77,18 +78,18 @@ What's in the context, besides the parts:
 
 ## The live picture (`live.js`)
 
-`liveCard()` draws it, on Home and in the side column. `liveNews` at the top says which address it comes from and how to
+`liveCard()` draws it, on TV and in the side column. `liveNews` at the top says which address it comes from and how to
 read the answer. To take it from somewhere else, change only that.
 
 `/api/now` is small, so it can be asked every 2 seconds: which photos the TV said it shows and how long ago, whether
 the TV itself says the photos are on (`showing`: `null` while nobody can tell), what plays, and the seconds per photo. Album names are in it only for people who may change photos. `liveState()` turns that, and what
-Home and Remote hear from the TV service (`tell({ tv })`), into what the page may say. The rules:
+TV hears from the TV service (`tell({ tv })`), into what the page may say. The rules:
 
 - A report older than 15 seconds is never "on now". It's "seen", with how long ago.
 - "On the TV now" takes both: a new report, and a TV that says the photos are on. A TV that was just turned off leaves a
   new report behind.
-- What the TV itself says wins over the last photo. When it's off, can't be reached or its controls don't answer, Home,
-  Remote and the side column say the same. Home and Remote ask the TV themselves. For the other screens it comes along in
+- What the TV itself says wins over the last photo. When it's off, can't be reached or its controls don't answer, TV
+  and the side column say the same. TV asks for itself. For the other screens it comes along in
   `/api/now` (`tv`, only for people who may use the TV), so the side column takes no request of its own.
 - After 8 seconds without a look, such as while a laptop slept, nothing is "on now" until the next answer.
 - Without a connection every screen says so at once, in the strip, and nothing is "on now". The next answer ends it.
@@ -183,7 +184,7 @@ album, it had. Forward to a question that's closed goes straight back.
 `isOnTV(photo)` comes from the list. When the phone sleeps, call the list's `growOld()`: until a list that was asked for
 afterwards is here, `isOld()` is true and nothing is said to be on the TV.
 
-`showNow({ …, photo, onChange, hear })` inside it gives the button of the open photo (`action(photo)`) to whoever has the right `tv`.
+`showNow({ …, photo, onChange, hear })` inside it gives the button of the open photo (`action(photo)`) to whoever has the right `tv-remote`.
 What the server does is in `../README.md`, "Show on the TV now". The rules here:
 
 - "On the TV now" is only said after `/api/tv/showing` said `on`, and for 8 seconds at most without a new answer. The
@@ -193,13 +194,13 @@ What the server does is in `../README.md`, "Show on the TV now". The rules here:
   answer nothing from before counts as "on".
 - Photos go one after the other. A tap on another photo waits for the answer to the one before, so an answer that got lost
   never puts the earlier photo back.
-- When something else is on, it says what, with **Back to photos**: `tvNow` from Home, for as long as that takes. A TV
+- When something else is on, it says what, with **Back to photos**: `tvNow` from TV, for as long as that takes. A TV
   that's off gets **Turn on** when the TV service lists that key. The photo never goes by itself afterwards.
 
 ## How they travel
 
 An address nobody knows opens a page all the same: the server sends an old one, such as `/review`, to the page that does its
-work now (`movedPages` in `../http.mjs`), and any other one to Home. Only for pages, so a file or the API still gets its 404.
+work now (`movedPages` in `../http.mjs`), and any other one to TV. Only for pages, so a file or the API still gets its 404.
 
 Every file here has its line in `controlRoutes` (`../http.mjs`). The server packs them once at the start (Brotli or
 gzip, about a quarter of the size), and the browser keeps them but asks each time whether they changed.

@@ -1,4 +1,209 @@
-/* Remote (tv-page.js, remote.js), and the sheets for the screen's settings (screen-settings.js, tv-now.js). */
+/* TV (tv-page.js, remote.js) with the picture of the TV (live.js), and the sheets for the screen's settings
+   (settings-page.js, screen-settings.js, tv-now.js). */
+
+/* The picture and its words. All the room is there from the start, so nothing moves when the TV answers. */
+.live { display: grid; margin: 0; min-width: 0; }
+.live-picture {
+  position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--r-control); background: var(--sunken-solid);
+  color: var(--dim);
+}
+.live-empty .icon { display: block; width: 44px; height: 44px; opacity: .5; }
+.live-layer { position: absolute; inset: 0; display: flex; gap: 2px; background: var(--shade); opacity: 0; transition: opacity var(--slide) var(--ease), filter var(--slide) var(--ease); }
+.live-layer.is-here { opacity: 1; }
+.live-layer img { flex: 1 1 0; display: block; width: 100%; min-width: 0; height: 100%; object-fit: cover; }
+/* The last photo, while something else is on. */
+.live[data-state="other"] .live-layer.is-here, .live[data-state="gone"] .live-layer.is-here { opacity: .22; filter: grayscale(1); }
+.live[data-state="seen"] .live-layer.is-here { opacity: .55; }
+.live[data-state="seen"]:has(.is-here) .live-empty { visibility: hidden; }
+.live-badge {
+  position: absolute; top: var(--s2); left: var(--s2); display: inline-flex; align-items: center; gap: 6px; max-width: calc(100% - 2 * var(--s2)); padding: 3px var(--s2);
+  border-radius: var(--r-pill); background: var(--photo-shade); color: var(--on-photo); font-size: var(--small); font-weight: 600; line-height: 1.4;
+}
+.live-badge:empty { display: none; }
+.live[data-state="photo"] .live-badge::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--on-photo-good); }
+.live-words { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) 2px 0; }
+.live-lines { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.live-title { min-height: 1.45em; font-size: var(--body); overflow-wrap: anywhere; }
+.live-line { min-height: 2.9em; overflow-wrap: anywhere; }
+/* What plays can have long names. How a tap went is always said in full. */
+.live:not(.live-told) .live-line { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.live-quiet :is(.live-title, .live-line) { position: relative; }
+.live-quiet :is(.live-title, .live-line)::before {
+  content: ''; position: absolute; top: .3em; left: 0; width: 9em; max-width: 60%; height: .8em; border-radius: var(--r-pill); background: var(--sunken);
+}
+.live-quiet .live-line::before { width: 13em; max-width: 80%; }
+
+
+/* --- TV, the first screen --- */
+
+/* What the row with the volume takes above the tabs, with More buttons over it. Everything else at the bottom goes above. */
+/* The picture gets its whole 16:9 as soon as there's room, and what's left then goes to the three doors. `--rest` is what
+   everything else takes, with the room of the quiet line, so nothing changes its size when that comes. */
+.tv-screen {
+  --rest: calc(var(--dock) + var(--raise) + env(safe-area-inset-top, 0px) + 16.4rem);
+  --picture: clamp(118px, 100svh - var(--rest) - 6.5rem, min(56.25vw - 20px, 273px));
+  --door: clamp(6.5rem, 100svh - var(--rest) - var(--picture), 12.5rem);
+}
+.tv-screen, .more-buttons { --row: clamp(3.75rem, 4.125rem, 84px); }
+body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: calc(clamp(3.75rem, 4.125rem, 84px) + var(--touch) + var(--s3)); }
+.tv-screen { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s3); max-width: 520px; margin-inline: auto; padding-bottom: calc(var(--raise) + var(--s2) - 72px); }
+.tv-screen > .heading { flex-wrap: nowrap; min-height: var(--touch); margin-bottom: 0; }
+.tv-screen > .heading h1 { min-width: 0; }
+.home-me { position: relative; flex: none; min-width: var(--touch); padding: 2px; border-radius: 50%; background: none; }
+.home-me .count { position: absolute; top: -2px; right: -4px; }
+
+/* The card is as high with words as with a picture, so nothing under it moves when the TV changes. */
+.tv-now {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: calc(var(--picture) + 66px); overflow: hidden;
+  border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
+}
+.tv-now .live-picture { aspect-ratio: auto; height: var(--picture); border-radius: 0; }
+.tv-now .live-empty .icon { width: 64px; height: 64px; }
+.tv-now .live-badge { top: var(--s3); left: var(--s3); padding: 6px 12px; font-size: var(--body); }
+.live-open { position: absolute; inset: 0; }
+.live-open:focus-visible { outline-offset: -5px; }
+.tv-now-pills { display: flex; flex-wrap: wrap; gap: var(--s2); align-self: end; padding: 10px; }
+.tv-now-pills button { flex: 1 1 auto; min-height: 46px; padding-inline: var(--s3); }
+.tv-now-pills .tv-now-hide { flex-grow: 1.35; }
+.tv-now-pills .icon { width: 20px; height: 20px; }
+@media (max-width: 23.5em) { .tv-now-pills .icon { display: none; } } /* Both words beside each other. */
+.tv-now-other { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--picture) + 66px); padding: var(--s4); text-align: center; }
+/* With a button under the words the card is still as high as with a picture. */
+.tv-now:has(> .tv-now-pills:not([hidden])) .tv-now-other { min-height: var(--picture); padding-bottom: var(--s2); }
+.tv-now-words { display: grid; gap: var(--s1); }
+.tv-now-small { font-weight: 600; }
+.tv-now-name { font-size: 1.875rem; letter-spacing: -.02em; line-height: 1.15; text-wrap: balance; }
+.tv-now-name:lang(en) { overflow-wrap: break-word; }
+.tv-now-line { font-size: var(--large); line-height: 1.4; text-wrap: balance; }
+.tv-now-actions { display: grid; gap: var(--s2); }
+.tv-now-actions > * { width: 100%; min-height: var(--action); font-size: var(--large); }
+.tv-now-actions > .primary { min-height: 60px; font-size: 1.1875rem; }
+.tv-now-actions .remote-key { flex-direction: row; gap: var(--s2); box-shadow: none; }
+
+/* A phone with its browser's bars: the words, their buttons and the quiet line all fit without scrolling. */
+@media (max-height: 44em) {
+  .tv-now-other.tv-now-other { gap: 10px; padding-block: var(--s2); }
+  .tv-now-name { font-size: 1.625rem; }
+}
+
+.tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+.tv-door {
+  display: grid; align-content: center; justify-items: center; gap: var(--s2); min-height: var(--door); padding: var(--s2) var(--s1); border-radius: var(--r-card);
+  background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); color: var(--ink); font-size: var(--large); font-weight: 600; line-height: 1.2; text-align: center;
+  text-decoration: none; overflow-wrap: break-word; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: transform var(--press) var(--ease);
+}
+.tv-door span { min-width: 0; max-width: 100%; }
+.tv-door .icon { width: clamp(30px, var(--door) * .24, 46px); height: auto; aspect-ratio: 1; stroke-width: 1.6; }
+.tv-door:active:not([aria-disabled="true"]) { transform: scale(.97); }
+.tv-door:not(.tv-door-main) .icon { color: var(--accent); }
+.tv-door-main { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.tv-door[aria-disabled="true"] { cursor: default; background: var(--sunken); box-shadow: none; color: var(--dim); }
+.tv-door[aria-disabled="true"] .icon { color: inherit; opacity: .6; }
+/* Three words of this size don't fit beside each other: one under the other, with the picture beside the word. */
+.tv-doors-listed { grid-auto-flow: row; }
+.tv-doors-listed .tv-door { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; gap: var(--s3); min-height: 4rem; padding: var(--s3) var(--s4); text-align: left; }
+.tv-door:only-child { display: flex; justify-content: center; min-height: 60px; font-size: var(--large); }
+@media (hover: hover) {
+  .tv-door:hover:not([aria-disabled="true"], .tv-door-main) { background: color-mix(in srgb, var(--surface), var(--ink) 4%); }
+  .tv-door-main:hover { background: color-mix(in srgb, var(--accent), var(--ink) 12%); }
+}
+
+.tv-quiet .list-row { min-height: 60px; }
+.tv-quiet .list-row-words strong { font-weight: 600; font-size: var(--body); }
+.tv-quiet .list-row-picture { color: var(--accent); }
+.tv-quiet .tv-quiet-bad .list-row-picture { color: var(--bad); }
+.tv-quiet-photo { display: block; width: 44px; height: 44px; margin-left: calc(-1 * var(--s1)); border-radius: var(--r-small); object-fit: cover; }
+
+.tv-dock {
+  position: fixed; z-index: 2; bottom: var(--dock); left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; max-width: calc(520px + 2 * var(--gutter)); margin-inline: auto;
+  padding: 0 max(var(--gutter), env(safe-area-inset-right, 0px)) var(--s2) max(var(--gutter), env(safe-area-inset-left, 0px)); background: var(--page);
+}
+.tv-dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 14px; background: linear-gradient(transparent, var(--page)); pointer-events: none; }
+/* With large letters it scrolls with the page, so that it never lies over the doors (tv-page.js). */
+.tv-dock-flows { position: static; padding: 0; }
+.tv-dock-flows::before { content: none; }
+.tv-more-button { justify-self: center; background: none; color: var(--dim); font-size: var(--body); }
+.tv-more-button .icon { width: 18px; height: 18px; }
+.remote-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); height: var(--row); }
+.remote-key {
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 56px; padding: var(--s1) 2px;
+  border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--body);
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.remote-row .remote-key { height: var(--row); min-height: 0; border-radius: var(--r-card); }
+.remote-key .icon { width: 1.5rem; height: 1.5rem; max-width: 30px; max-height: 30px; }
+.remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.97); background: color-mix(in srgb, var(--surface), var(--ink) 12%); }
+.remote-key[aria-disabled="true"] { cursor: not-allowed; color: color-mix(in srgb, var(--dim), transparent 35%); }
+.remote-label { min-width: 0; max-width: 100%; white-space: nowrap; }
+.remote-power-off { color: var(--bad); }
+.remote-key.remote-power-on { background: var(--accent); color: var(--on-accent); }
+
+/* More buttons. Its last two rows lie exactly where the page has the volume and the tabs. */
+.more-buttons { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+dialog > .more-buttons:first-child { padding-bottom: 0; }
+.more-said { min-height: 1.45em; font-weight: 600; }
+.remote-more { display: grid; gap: var(--s4); }
+.remote-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); }
+.more-buttons .remote-key:not(.remote-pad-ok) { background-color: var(--sunken); box-shadow: none; }
+/* With large letters: the volume two and two, every key as high as its word needs, and the others one under the other. */
+.remote-row.remote-large { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(40%, var(--word, 3.8rem))), 1fr)); height: auto; }
+.remote-row.remote-large .remote-key { height: auto; min-height: var(--row); }
+.remote-large .remote-steps { grid-auto-flow: row; }
+.more-buttons:has(.remote-large) .more-end { position: static; } /* It would lie over the others. */
+.remote-large .remote-steps .remote-key { flex-direction: row; gap: var(--s3); }
+.remote-pad {
+  --pad: clamp(172px, 100svh - var(--dock) - 24rem, 264px);
+  display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 1fr 1.15fr 1fr; grid-template-columns: 1fr 1.15fr 1fr;
+  width: var(--pad); height: var(--pad); margin-inline: auto; border-radius: 50%; background: var(--sunken);
+}
+.remote-pad .remote-key:not(.remote-pad-ok) { min-height: 0; background: none; border-radius: 40%; }
+.remote-pad .remote-key .icon { width: 28px; height: 28px; }
+.remote-pad .remote-key:not(.remote-pad-ok):active:not([aria-disabled="true"]) { background: var(--sunken); }
+.remote-pad-up { grid-area: up; }
+.remote-pad-left { grid-area: left; }
+.remote-pad .remote-pad-ok { grid-area: ok; min-height: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: var(--large); font-weight: 700; }
+.remote-pad .remote-pad-ok[aria-disabled="true"] { opacity: .55; }
+.remote-pad-right { grid-area: right; }
+.remote-pad-down { grid-area: down; }
+.more-end { position: sticky; bottom: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); background: var(--surface); }
+.more-end .more-done { height: calc(var(--dock) - var(--safe)); min-height: 0; margin-bottom: var(--safe); background: none; color: var(--accent); font-size: var(--large); }
+
+@media (min-width: 40em) and (max-height: 30em), (max-width: 52.49em) and (max-height: 26em) { /* A phone on its side: the row is part of the page. */
+  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
+  .tv-screen { max-width: 640px; padding-bottom: 0; }
+  .tv-dock { position: static; padding: 0; }
+  .tv-dock::before { content: none; }
+  .remote-more { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+  .remote-pad { --pad: 172px; }
+}
+/* On a laptop the picture stands beside what somebody does. */
+@media (min-width: 52.5em) {
+  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
+  .tv-screen { grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0; }
+  .tv-screen > .heading { grid-column: 1 / -1; }
+  .tv-screen > .heading .home-me { display: none; }
+  .tv-screen { --picture: clamp(240px, 32vw, 460px); --door: 6.5rem; }
+  .tv-dock::before { content: none; }
+  .tv-now { grid-row: 2 / span 3; align-self: start; }
+  .tv-dock { position: static; grid-column: 2; grid-row: 3; padding: 0; background: none; }
+  .tv-doors, .tv-quiet { grid-column: 2; }
+  .tv-more-button { grid-row: 2; }
+  .more-end .more-done { height: 56px; margin-bottom: var(--s2); }
+}
+/* While TV is up on a laptop, the small picture would show the same twice. Its place stays. */
+body:has(.tv-screen:not([hidden])) .tabs .live { visibility: hidden; }
+
+/* --- Settings, and the sheets --- */
+
+.settings-screen { max-width: 640px; }
+.sheet-photo { display: block; width: 100%; height: min(200px, 30vh); border-radius: var(--r-control); object-fit: cover; background: var(--shade); }
+.apps-reason { min-height: 3em; }
+/* What a setting is set to has two lines at most. The whole of it is in its sheet. When it's tight, the name wraps first. */
+.setting-row .list-row-words { flex: 1 10000 auto; min-width: min-content; overflow-wrap: break-word; }
+.setting-row .list-row-value {
+  display: -webkit-box; flex: 0 1 auto; max-width: 46%; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; overflow-wrap: break-word;
+}
+
 
 .sheet-body { gap: var(--s4); }
 /* What a sheet says about the last tap has its room at the end, so its buttons stay where they are. */
@@ -37,9 +242,8 @@
 .theme-choices .icon { visibility: hidden; color: var(--accent); }
 .theme-choices [aria-pressed="true"] .icon { visibility: visible; }
 
-.tv-pause-status { color: var(--ink); font-weight: 600; }
 dialog .tv-pause-status { display: grid; align-content: center; flex: 1 1 auto; min-width: 0; min-height: 4.5em; }
-:is(.tv-app-button, .tv-return-button, .live-over button, .tv-choices button, .tv-current button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+:is(.tv-app-button, .tv-now button, .tv-choices button, .tv-current button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
 .tv-app-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: var(--s2); }
 .tv-app-button { display: grid; align-content: center; justify-items: center; min-height: var(--action); min-width: 0; width: 100%; overflow-wrap: break-word; }
@@ -50,94 +254,4 @@ dialog .tv-pause-status { display: grid; align-content: center; flex: 1 1 auto; 
 .tv-question-on-now { color: var(--ink); font-weight: 600; }
 .tv-question-expired { min-height: 1.5em; }
 
-/* --- Remote --- */
-
-.remote-screen { --key: 56px; max-width: 520px; margin-inline: auto; }
-.remote-screen > .heading { margin-bottom: var(--s3); }
-.remote-screen > .heading h1 { flex: 1 1 auto; min-width: min-content; overflow-wrap: normal; }
-.tv-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
-
-.tv-strip {
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-height: 74px; padding: var(--s2) var(--s2) var(--s2) var(--s3);
-  border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
-}
-.tv-strip-picture { display: grid; flex: none; color: var(--dim); }
-.tv-strip-words { display: grid; gap: 1px; flex: 1 1 7em; min-width: 0; } /* With very large letters the button goes under it. */
-.tv-on-now { color: var(--ink); font-weight: 600; line-height: 1.35; }
-.tv-strip .tv-pause-status { font-weight: 400; color: var(--dim); }
-.tv-on-now span { display: block; }
-.tv-on-now .details { font-weight: 400; }
-button.tv-return-button { flex: none; min-height: var(--touch); padding-inline: var(--s3); font-size: var(--body); }
-
-/* How the last tap went. Its two lines are always free. */
-.tv-said { display: grid; align-content: center; min-height: 2.7em; font-size: var(--small); line-height: 1.35; text-align: center; }
-.tv-said p { font-size: inherit; line-height: inherit; font-weight: 600; color: var(--ink); }
-.tv-said p.inline-error { color: var(--bad); }
-
-.remote, .remote-keys, .remote-side { display: grid; gap: var(--s3); }
-.remote-top { display: flex; gap: var(--s2); }
-.remote-key {
-  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: var(--key); padding: var(--s1);
-  border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--small);
-  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-}
-.remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.97); background: color-mix(in srgb, var(--surface), var(--ink) 12%); }
-.remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
-.remote-label { overflow-wrap: break-word; min-width: 0; max-width: 100%; }
-.remote-sound .remote-key { font-size: min(var(--small), 5.6vw); }
-.remote-named { min-width: var(--action); min-height: var(--action); padding: var(--s1) var(--s2); }
-.remote-power-off { color: var(--bad); }
-.remote-steps, .remote-sound { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); }
-
-/* The round pad. It takes what the rest leaves of the screen, so the volume stays in view with it. */
-.remote-pad {
-  --pad: clamp(172px, 100svh - var(--dock) - 27rem, 264px);
-  display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 1fr 1.15fr 1fr; grid-template-columns: 1fr 1.15fr 1fr;
-  width: var(--pad); height: var(--pad); margin-inline: auto; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
-}
-.remote-pad .remote-key { min-height: 0; background: none; box-shadow: none; border-radius: 40%; }
-.remote-pad .remote-key .icon { width: 28px; height: 28px; }
-.remote-pad .remote-key:active:not([aria-disabled="true"]) { background: var(--sunken); }
-.remote-pad-up { grid-area: up; }
-.remote-pad-left { grid-area: left; }
-.remote-pad .remote-pad-ok { grid-area: ok; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: var(--large); font-weight: 700; }
-.remote-pad .remote-pad-ok:active:not([aria-disabled="true"]) { background: var(--accent); }
-.remote-pad-right { grid-area: right; }
-.remote-pad-down { grid-area: down; }
-
-.remote-wake { display: grid; justify-items: center; gap: var(--s3); padding: var(--s6) var(--s4); text-align: center; }
-.remote-power-on { flex-direction: row; gap: var(--s2); width: 100%; min-height: 72px; background: var(--accent); font-size: var(--large); }
-.remote-power-on:active:not([aria-disabled="true"]) { background: var(--accent); }
-.remote-hint { padding-inline: var(--s4); }
-
-.tv-apps, .tv-more { display: grid; gap: var(--s2); min-width: 0; }
-.tv-more { margin-top: var(--s2); }
-/* Beside the keys the apps are one row that slides. Alone they have the whole width. */
-.remote:not([hidden]) ~ .tv-apps .tv-app-grid {
-  display: flex; margin-inline: calc(-1 * var(--gutter)); padding: 2px var(--gutter); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-padding-inline: var(--gutter);
-}
-.remote:not([hidden]) ~ .tv-apps .tv-app-button { flex: none; width: auto; }
-@media (hover: hover) and (pointer: fine) { /* A mouse can't slide the row, so nothing may hide at its end. */
-  .remote:not([hidden]) ~ .tv-apps .tv-app-grid { display: grid; margin-inline: 0; padding: 0; overflow: visible; }
-  .remote:not([hidden]) ~ .tv-apps .tv-app-button { width: 100%; }
-}
-.remote-screen .tv-app-button:not([aria-current]) { background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
-
-@media (max-width: 52.49em) and (max-height: 40em) { /* A small phone. */
-  .remote-screen { --key: 46px; }
-  .remote-screen > .heading { margin-bottom: var(--s1); }
-  .tv-page, .remote, .remote-keys, .remote-side { gap: var(--s2); }
-}
-@media (min-width: 40em) and (max-height: 30em) { /* A phone on its side: the pad, and the rest beside it. */
-  .remote-screen { max-width: 640px; }
-  .remote-screen > .heading { margin-bottom: var(--s1); }
-  .tv-page { gap: var(--s1); }
-  .tv-strip { min-height: 60px; }
-  .remote-pad { --pad: 172px; }
-  .remote-keys { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--s5); }
-}
-@media (max-width: 24em) {
-  .tv-strip-picture { display: none; }
-  .tv-strip { min-height: 84px; padding-block: var(--s1); padding-left: var(--s4); } /* The longest words fit, so the keys stay. */
-  .tv-on-now { font-size: .94rem; line-height: 1.3; }
-}
+@media (prefers-reduced-motion: reduce) { .live-layer { transition: none; } }

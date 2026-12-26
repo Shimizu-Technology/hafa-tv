@@ -126,7 +126,7 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
       if (link.here) {
         showEntry('Switch to ' + link.name + '?',
           node('p', 'On this page, this phone is ' + link.here + ' now. If you switch, it becomes ' + link.name + ' here.'),
-          node('p', link.here + ' stays under People until an owner removes it.'),
+          node('p', link.here + ' stays under People until somebody removes it.'),
           go, problem, button('Stay ' + link.here, () => {
             leaveLink()
             reload()

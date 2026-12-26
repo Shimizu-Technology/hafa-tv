@@ -172,7 +172,8 @@ export const controlRoutes = new Map(Object.entries({
   '/': shell,
   '/photos': shell,
   '/check': shell,
-  '/tv': shell,
+  '/tv': shell, // Remote's old address. The page goes on to `/`.
+  '/settings': shell,
   '/games': shell,
   '/albums': shell,
   '/join': shell,
@@ -184,7 +185,7 @@ export const controlRoutes = new Map(Object.entries({
   '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
   '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
   '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
-  '/home-page.js': readCode('home-page.js', 'text/javascript; charset=utf-8'),
+  '/settings-page.js': readCode('settings-page.js', 'text/javascript; charset=utf-8'),
   '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
   '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),
   '/entry.js': readCode('entry.js', 'text/javascript; charset=utf-8'),
@@ -214,7 +215,6 @@ export const controlRoutes = new Map(Object.entries({
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
-  '/home.css': readCode('home.css', 'text/css; charset=utf-8'),
   '/photos.css': readCode('photos.css', 'text/css; charset=utf-8'),
   '/albums.css': readCode('albums.css', 'text/css; charset=utf-8'),
   '/check.css': readCode('check.css', 'text/css; charset=utf-8'),
@@ -418,7 +418,7 @@ export const controlRoutes = new Map(Object.entries({
     act: ({ identity, tv, recheck }, signal) => tv.ask('game', identity.id, { signal, recheck })
   },
   '/api/tv/key': {
-    ...write('tv', ({ data, identity, store }) => store.prepareTvKey(data, identity)),
+    ...write('tv-remote', ({ data, identity, store }) => store.prepareTvKey(data, identity)),
     tvKey: true,
     act: ({ prepared, tv, recheck }, signal) => tv.key(prepared.key, { signal, recheck })
   },
@@ -426,7 +426,7 @@ export const controlRoutes = new Map(Object.entries({
   // "Show on the TV now": the photo goes on the TV only when Hafa TV is on the screen. The answer is
   // { sent } or { refused }, and /api/tv/showing follows it until the TV's own report says it's on and over.
   '/api/tv/show': {
-    ...write('tv', ({ data, identity, store }) => store.prepareTvShow(data, identity)),
+    ...write('tv-remote', ({ data, identity, store }) => store.prepareTvShow(data, identity)),
     tvAction: true,
     photoState: true,
     async act({ prepared, identity, tv, store, recheck }, signal) {
@@ -437,7 +437,7 @@ export const controlRoutes = new Map(Object.entries({
       return store.showOnTv(prepared.photo, identity)
     }
   },
-  '/api/tv/showing': read('tv', ({ store }) => store.tvShowing()),
+  '/api/tv/showing': read('tv-remote', ({ store }) => store.tvShowing()),
   '/api/tv/pause': {
     ...write('tv', ({ data, identity, store }) => store.prepareTvPause(data, identity)),
     tvAction: true,
@@ -649,8 +649,8 @@ function id(data) {
 }
 
 // Old addresses that people may still have saved, and the page that does their work now.
-const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/tv' }
-const pages = new Set(['/', '/photos', '/check', '/albums', '/tv', '/games', '/devices', '/across', '/join'])
+const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/', '/tv': '/' }
+const pages = new Set(['/', '/photos', '/check', '/albums', '/games', '/devices', '/settings', '/across', '/join'])
 
 // Somebody who opens an address that isn't there gets a page they can use, and Home when it's none we know.
 // Requests from the page itself and the API keep their 404.

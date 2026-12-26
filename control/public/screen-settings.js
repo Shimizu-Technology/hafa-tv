@@ -2,8 +2,9 @@ import { guamDate, guamTime, guamWeekday } from './dates.js'
 import { icon, listRow } from './parts.js'
 import { can, earlierTv } from './rights.js'
 
-// What the TV shows beside the photos: the message, the theme, their dates and how long each photo stays. Home opens each
-// as a sheet of its own, but the dates are a switch. What somebody typed or chose stays in its sheet until it's saved.
+// What the TV shows beside the photos: the message, the theme, their dates and how long each photo stays. TV opens the
+// message and Settings the rest, each as a sheet of its own, but the dates are a switch. What somebody typed or chose
+// stays in its sheet until it's saved.
 
 const MAX_MESSAGE = 120
 const MIN_SECONDS = 5
@@ -731,7 +732,7 @@ export function screenSettings({
     }
   }
 
-  // The switch on Home for the dates of the photos. It moves when it's saved.
+  // The switch in Settings for the dates of the photos. It moves when it's saved.
   async function setDates(dates) {
     if (view.busyDates || !view.data || !can(viewer, 'tv') || dates === view.data.dates) return
     view.busyDates = true

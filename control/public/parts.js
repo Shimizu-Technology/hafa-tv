@@ -32,11 +32,12 @@ export function button(text, action, className) {
 // --- icon(name): one of our own strokes, as big as the words around it ask for (CSS: .icon) ---
 
 export const ICONS = {
-  home: 'M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19zM9.5 20.5V14h5v6.5',
   photos: 'M6.5 4.5h11a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-11a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3zM9 8.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4 17l4.8-4.2 3.7 3.2 3-2.6 4.5 3.9',
   remote: 'M11 2.5h2a4 4 0 0 1 4 4v11a4 4 0 0 1-4 4h-2a4 4 0 0 1-4-4v-11a4 4 0 0 1 4-4zM12 6a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM10.5 14.5h.01M13.5 14.5h.01M10.5 17.5h.01M13.5 17.5h.01',
   games: 'M7.5 7h9a5 5 0 0 1 4.9 4l.9 4.6a2.5 2.5 0 0 1-4.4 2L16 15.5H8l-1.9 2.1a2.5 2.5 0 0 1-4.4-2L2.6 11a5 5 0 0 1 4.9-4zM8 9.5v3M6.5 11h3M15.5 10h.01M17.5 12h.01',
   people: 'M9 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5a6.5 6.5 0 0 1 3.5 5.5',
+  quieter: 'M4 9.5h3.5L12 6v12l-4.5-3.5H4zM16 12h5',
+  louder: 'M4 9.5h3.5L12 6v12l-4.5-3.5H4zM16 12h5M18.5 9.5v5',
   tv: 'M5.5 4h13A2.5 2.5 0 0 1 21 6.5V14a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 14V6.5A2.5 2.5 0 0 1 5.5 4zM8 20.5h8',
   album: 'M6 7.5h12a2.5 2.5 0 0 1 2.5 2.5v7.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V10A2.5 2.5 0 0 1 6 7.5zM6 4.5h12',
   apps: 'M5.8 4h2.9a1.8 1.8 0 0 1 1.8 1.8v2.9a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 8.7V5.8A1.8 1.8 0 0 1 5.8 4zM15.3 4h2.9A1.8 1.8 0 0 1 20 5.8v2.9a1.8 1.8 0 0 1-1.8 1.8h-2.9a1.8 1.8 0 0 1-1.8-1.8V5.8A1.8 1.8 0 0 1 15.3 4zM5.8 13.5h2.9a1.8 1.8 0 0 1 1.8 1.8v2.9A1.8 1.8 0 0 1 8.7 20H5.8A1.8 1.8 0 0 1 4 18.2v-2.9a1.8 1.8 0 0 1 1.8-1.8zM15.3 13.5h2.9a1.8 1.8 0 0 1 1.8 1.8v2.9a1.8 1.8 0 0 1-1.8 1.8h-2.9a1.8 1.8 0 0 1-1.8-1.8v-2.9a1.8 1.8 0 0 1 1.8-1.8z',
@@ -44,7 +45,7 @@ export const ICONS = {
   power: 'M12 3.5V12M7 6.3a8 8 0 1 0 10 0',
   menu: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',
   input: 'M10 4h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8M3 12h11M10.5 8.5 14 12l-3.5 3.5',
-  mute: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 10l4.5 4.5M20.5 10 16 14.5',
+  mute: 'M4 9.5h3.5L12 6v12l-4.5-3.5H4zM16.5 10l4 4M20.5 10l-4 4',
   back: 'M9 7 4.5 11.5 9 16M5 11.5h9.5a5 5 0 0 1 0 10H12',
   plus: 'M12 5v14M5 12h14',
   minus: 'M5 12h14',
@@ -59,6 +60,7 @@ export const ICONS = {
   hidden: 'M4 4l16 16M9.5 5.8A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.7M6.3 7.5A15.5 15.5 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-.9M10 10a2.8 2.8 0 0 0 4 4',
   calendar: 'M6.5 5.5h11a2.5 2.5 0 0 1 2.5 2.5v9.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5V8a2.5 2.5 0 0 1 2.5-2.5zM4 10.5h16M8.5 3.5v4M15.5 3.5v4',
   clock: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7v5l3.5 2',
+  settings: 'M16 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4 7h9.5M18.5 7H20M4 17h1.5M10.5 17H20',
   theme: 'M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9',
   search: 'M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5',
   filter: 'M4 7h16M7 12h10M10 17h4',
@@ -79,20 +81,6 @@ export function icon(name) {
 }
 
 // --- Small parts ---
-
-// A round button with a picture. With `text` the word stands under it (Home), without it `label` says it.
-// With `href` it's a link.
-export function roundButton(name, { text, label, href, onTap, main = false }) {
-  const control = href ? node('a') : button('', onTap)
-  if (href) control.href = href
-  control.className = 'round' + (main ? ' round-main' : '') + (text ? ' round-word' : '')
-  const picture = node('span', '', 'round-picture')
-  picture.append(icon(name))
-  control.append(picture)
-  if (text) control.append(node('span', text, 'round-text'))
-  if (label) control.setAttribute('aria-label', label)
-  return control
-}
 
 // Two to four choices side by side. An item is { key, label, href } or, without an address, onPick(key) is called.
 // update({ key: count }, current) sets the numbers and which one is on. A choice with `null` as its number is gone.

@@ -73,7 +73,7 @@ function refusalText(error, what, state) {
 
 // A way into the room for this phone. Several phones may come at once, and the games take only a few questions at a
 // time. So once more.
-async function askPass(api, room) {
+export async function askPass(api, room) {
   const ask = () => api('/api/games/pass', { room, guest: false })
   try { return await ask() } catch (error) {
     if (error.message !== 'games-unavailable') throw error
@@ -475,7 +475,7 @@ export function gamesScreen({
     if (why === 'alreadyOpen') return 'A game is already on the TV.'
     if (why === 'notListed') {
       return what === 'return' ? tvRefusedText('notLive')
-        : 'Phones can’t open games on this TV yet. An owner can turn that on.'
+        : 'Phones can’t open games on this TV yet. Somebody who can manage can turn that on.'
     }
     return tvRefusedText(why) || (what === 'game' ? 'Games didn’t open. Try again in a few seconds.' : tvOutcomeText('notSent'))
   }
@@ -1569,7 +1569,7 @@ export function joinScreen({ main, node, panel, button, api, enterScreen, viewer
       setTextIfChanged(noteTitle, !known && !failed ? 'Checking games…'
         : none ? 'No game is open on the TV right now.'
           : known && !known.configured ? 'Games aren’t set up on this Hafa TV yet.' : 'The games aren’t answering. Trying again.')
-      setTextIfChanged(noteText, none ? 'When somebody opens one, you can join it here. An owner can let this device open games too, under People.' : '')
+      setTextIfChanged(noteText, none ? 'When somebody opens one, you can join it here. Somebody who can manage can let you start games too, under People.' : '')
       return
     }
     const away = viewer.place === 'away'

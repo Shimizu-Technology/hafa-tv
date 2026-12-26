@@ -20,7 +20,7 @@ const REVIEW_DAY_MS = 24 * 60 * 60 * 1000
 
 const REVIEW_IMMICH_TROUBLE = {
   unreachable: 'Can’t reach the photo library. Your choices are saved.',
-  'key-refused': 'The photo library refused the key. An owner needs to set it again. Your choices are saved.',
+  'key-refused': 'The photo library refused the key. Somebody has to set it again on the Mac mini. Your choices are saved.',
   'sharing-off': 'The photo library isn’t sharing photos any more. Your choices are saved.',
   unexpected: 'The photo library answered in a way Hafa TV doesn’t know. Your choices are saved.'
 }

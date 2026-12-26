@@ -112,6 +112,7 @@ export function photosScreen({
     isCurrent: () => isCurrent() && isShown(), // An answer that comes late opens nothing on another tab.
     photos: () => list.all(), find: id => list.find(id), refresh: () => list.refresh('change'), onBehind: () => messages.render()
   })
+  const sentIds = new Set() // Waiting for somebody's check.
   const uploads = uploadPanel({
     node, button, api, readDraft, saveDraft, key: key + 'uploads', onAccessLost,
     refresh: () => list.refresh('after'), canEdit: mayEdit, onSendingChange: () => messages.render(),
@@ -122,7 +123,12 @@ export function photosScreen({
     },
     albums: () => list.data?.albums ?? [],
     describe: describeSent,
-    onHeard: ({ id, state }) => heard.set(id, { state, asked: list.asked }),
+    onHeard({ id, state }) {
+      heard.set(id, { state, asked: list.asked })
+      if (state === 'waiting') sentIds.add(id)
+      else sentIds.delete(id)
+      if (!mayEdit()) tell({ sent: [...sentIds] }) // TV says that it was sent.
+    },
     onChosen(album) {
       if (!album) showNewest()
     },

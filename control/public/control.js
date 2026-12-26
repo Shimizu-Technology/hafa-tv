@@ -4,7 +4,6 @@ import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen, joinScreen } from './games-page.js'
-import { homeScreen } from './home-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
@@ -12,6 +11,7 @@ import { accessChange, mayDo } from './people.js'
 import { formatAlbumNameList } from './photo-list.js'
 import { photosScreen } from './photos-page.js'
 import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
+import { settingsScreen } from './settings-page.js'
 import { tvAnswerForPicture } from './tv-now.js'
 import { tvScreen } from './tv-page.js'
 
@@ -32,23 +32,22 @@ let signedIn = false // What the last answer said about this device.
 let asked = 0 // Requests so far, so that
 let answered = 0 // an answer that was overtaken by a later one doesn't bring back old rights.
 
-// Every address, the tab it's under, and what it needs. A screen without the right for it says who can turn it on.
+// Every address, the tab it's under, and what it needs. A screen without the right for it says who can turn it on, and a
+// `quietly` one leads to TV. So does every address that isn't here, such as /tv, which was Remote.
 // `by` is a right that makes it another screen.
 const places = {
-  '/': { make: homeScreen },
+  '/': { make: tvScreen },
   '/photos': { make: photosScreen },
   '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
   '/albums': { make: albumsScreen, tab: '/photos', need: 'photos', title: 'Albums', right: 'photos' },
-  '/tv': { make: tvScreen, need: 'tv-apps', title: 'Remote', right: 'tv' },
   '/games': { make: options => can(viewer, 'games') ? gamesScreen(options) : joinScreen(options), need: 'member', by: 'games' },
-  '/devices': { make: peopleScreen, need: 'owner' }
+  '/devices': { make: peopleScreen, tab: '/', need: 'owner', quietly: true }, // These two are behind the initial.
+  '/settings': { make: settingsScreen, tab: '/', need: 'tv', quietly: true }
 }
 const tabs = [
-  { path: '/', name: 'Home', picture: 'home' },
+  { path: '/', name: 'TV', picture: 'tv' },
   { path: '/photos', name: 'Photos', picture: 'photos' },
-  { path: '/tv', name: 'Remote', picture: 'remote' },
-  { path: '/games', name: 'Games', picture: 'games' },
-  { path: '/devices', name: 'People', picture: 'people' } // On a phone it's behind the initial on Home.
+  { path: '/games', name: 'Play', picture: 'games' }
 ]
 const allowed = path => !places[path]?.need || can(viewer, places[path].need)
 
@@ -59,9 +58,9 @@ const problem = {
   used: 'Someone already used this invite. Ask for a new link for this device.',
   cancelled: 'This invite was cancelled. Ask for a new link.',
   declined: 'This request was declined. Ask for a new invite if you still need access.',
-  removed: 'This device’s access ended. Ask an owner for a new invite.',
-  'last-owner': 'This is the only owner. Make somebody else an owner first.',
-  'only-owner-here': 'This is the only phone or computer where an owner is signed in. If it switched, nobody could manage people any more. Make somebody else an owner first.',
+  removed: 'This device’s access ended. Ask somebody who can manage for a new invite.',
+  'last-owner': 'This is the only one who can manage. Let somebody else manage first.',
+  'only-owner-here': 'This is the only phone or computer that can manage. If it switched, nobody could manage people any more. Let somebody else manage first.',
   'code-mismatch': 'The codes don’t match. Check the code on the other device.',
   'already-approved': 'This device already has access.',
   'join-unavailable': 'This request has changed. The list shows who is waiting now.',
@@ -334,7 +333,7 @@ function connectionWorks() {
     noConnection = ''
     renderStrip()
   }
-  // Whoever comes to Home next doesn't read that nobody answers. What's on is asked for again.
+  // Whoever comes to TV next doesn't read that nobody answers. What's on is asked for again.
   if (following && news.failed?.reason) tell({ failed: null })
   for (const [line, text] of unanswered) {
     if (line.textContent !== text) continue // It says something else by now.
@@ -482,7 +481,7 @@ function context(slot, path) {
 // Shows what the address says.
 function openPlace() {
   if (location.pathname === '/' && location.hash.startsWith('#photo=')) history.replaceState(null, '', '/photos' + location.hash)
-  if (!places[location.pathname] || (location.pathname === '/devices' && !allowed('/devices'))) history.replaceState(null, '', '/')
+  if (!places[location.pathname] || (places[location.pathname].quietly && !allowed(location.pathname))) history.replaceState(null, '', '/')
   const path = location.pathname
   const place = places[path]
   const key = place.screen ?? path
@@ -598,7 +597,6 @@ const tabLinks = new Map(tabs.map(({ path, name, picture }) => {
   const count = node('span', '', 'count')
   count.hidden = true
   link.append(icon(picture), node('span', name, 'tab-name'), count)
-  if (path === '/devices') link.classList.add('tab-wide')
   return [path, { link, count, name }]
 }))
 const sideCard = liveCard({ node, small: true })
@@ -628,9 +626,7 @@ function renderNav() {
   }
   const editing = can(viewer, 'photos')
   const toCheck = photosToCheck() ?? 0
-  const joining = viewer.role === 'owner' ? news.joining ?? 0 : 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
-  setCount(tabLinks.get('/devices'), joining, 'waiting to join')
   if (wide?.matches) sideCard.update(liveState(news, { expectsTv: can(viewer, earlierTv) && performance.now() - lookingSince < TV_WAIT_MS }))
   if (thisPhone.dataset.name !== viewer.name) {
     thisPhone.dataset.name = viewer.name
@@ -644,7 +640,7 @@ function renderNav() {
   }
 }
 
-// What the frame knows about the rest, for the numbers on the tabs, the live picture and Home:
+// What the frame knows about the rest, for the numbers on the tabs, the live picture and TV:
 // `list` is the last answer of /api/photos, `review` how many photos from the library wait, `joining` how many people.
 // `failed` is why there's nothing newer for the live picture. The screens tell what they hear, and the frame asks for
 // what nobody else asks.
@@ -680,7 +676,7 @@ let pulsing = false
 let pulseAgain = false
 
 function tell(more) {
-  // Home and Remote each ask about the TV. A late answer to the one doesn't take the place of what the other heard since.
+  // TV and Settings each ask about the TV. A late answer to the one doesn't take the place of what the other heard since.
   if (more.tv?.heard < news.tv?.heard) more = { ...more, tv: news.tv }
   Object.assign(news, mayKnow(more))
   if (!following) return
@@ -706,7 +702,7 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
+  const picture = (['/', '/settings'].includes(location.pathname) || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
   beats++
   const showing = path => current && opened.get(path) === current
   async function hear(path, wanted, learn) {
@@ -729,12 +725,15 @@ async function pulse(now = false) {
     const askedAt = performance.now()
     await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST), answer => {
       const { now } = liveNews.hear(answer, viewer.place)
-      // Home and Remote ask about the TV themselves, and know it better once they've heard.
-      const theirs = (showing('/') || showing('/tv')) && news.tv && !news.tv.checking
+      // TV and Settings ask about the TV themselves, and know it better once they've heard.
+      const theirs = (showing('/') || showing('/settings')) && news.tv && !news.tv.checking
       const tv = answer.tv && !theirs && { ...tvAnswerForPicture(answer.tv, askedAt, viewer), ...(viewer.place === 'away' && { holds: now.holds }) }
       return { now, failed: null, ...(tv && { tv }) }
     })
-    await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
+    // Whoever sent photos hears when somebody has checked them.
+    await hear(LIST, (numbers || (slow && news.sent?.length)) && !listShows && liveNews.path !== LIST, list => ({
+      list, ...(news.sent && { sent: news.sent.filter(id => !list.shown.some(photo => photo.id === id)) })
+    }))
     await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
     await hear('/api/devices', slow && viewer.role === 'owner' && !showing('/devices'), ({ waiting }) => ({ joining: waiting.length }))
@@ -755,8 +754,8 @@ function startPulse() {
   if (location.pathname === '/' || wide?.matches || can(viewer, 'photos')) void pulse(true)
 }
 
-// Who this browser is for Hafa TV, what they may do, and the way to its other address. On a phone it's behind the
-// initial on Home and also leads to People. In the side column People is a link of its own.
+// Behind the initial: who this browser is for Hafa TV, what they may do, the way to its other address, and for whoever
+// can manage People and Settings.
 function openThisPhone(opener) {
   const title = node('h2', viewer.name ?? 'This phone')
   title.id = 'dialog-title'
@@ -764,18 +763,16 @@ function openThisPhone(opener) {
   function draw() {
     const joining = news.joining ?? 0
     content.replaceChildren(title, ...mayDo({ node }, viewer))
-    if (viewer.role === 'owner' && !wide?.matches) {
-      content.append(listCard(listRow({
-        picture: 'people', title: 'People and invites', value: joining ? joining + ' waiting' : '',
-        onTap() {
-          sheet.dismiss()
-          visit('/devices')
-        }
-      })))
-    }
+    const leads = (picture, title, address, value = '') => listRow({ picture, title, value, onTap() {
+      sheet.dismiss()
+      visit(address)
+    } })
+    const rows = [allowed('/devices') && leads('people', 'People and invites', '/devices', joining ? joining + ' waiting' : ''),
+      allowed('/settings') && leads('settings', 'Settings', '/settings')].filter(Boolean)
+    if (rows.length) content.append(listCard(...rows))
     const cross = away.button()
     if (cross) content.append(cross)
-    if (viewer.role !== 'owner') content.append(node('p', 'An owner can change this under People.', 'details'))
+    if (viewer.role !== 'owner') content.append(node('p', 'Somebody who can manage can change this under People.', 'details'))
   }
   draw()
   sheet.open(opener, content, {
@@ -952,8 +949,8 @@ async function load(message) {
       clearDrafts(viewer)
       if (location.pathname === '/join') {
         history.replaceState(null, '', '/')
-        message ??= viewer.role === 'owner' ? 'This device is already an owner.'
-          : 'This device is already a member. An owner can change that under People.'
+        message ??= viewer.role === 'owner' ? 'This device can already manage.'
+          : 'This device is already in. Somebody who can manage can change what it may do, under People.'
       }
       openPlace()
       if (keptPhotos()) photosBehind()
