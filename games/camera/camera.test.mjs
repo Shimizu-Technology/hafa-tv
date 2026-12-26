@@ -283,6 +283,7 @@ test('the page in Chrome: a jump is a press in Reef Run, only the press leaves, 
     await click('#go')
     await until(() => presses.filter(({ ok }) => ok).length >= 3, 'three presses', 90_000)
     hub.input = input
+    await page.run('new Promise(done => setTimeout(done, 500))') // The page hears about the third one a moment later.
     // Somebody else's app comes to the front.
     await page.run(`Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))`)
     assert.equal(await page.run(cameras), 'video ended,video ended', 'at once')
