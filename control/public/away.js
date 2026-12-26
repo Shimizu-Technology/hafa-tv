@@ -19,7 +19,7 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
       ask: 'Are you at home?',
       explain: 'The home page only opens on home Wi-Fi. If it doesn’t open, come back here.',
       open: 'Open the home page',
-      arrived: 'Bookmark this page. With Tailscale on, it works at home and away.',
+      arrived: 'Save this page on your phone. With Tailscale on, it works at home and away.',
       invite: 'Works with Tailscale'
     }
   }
@@ -34,7 +34,6 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
       either: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi, or that Tailscale is on.'
     }
   }
-  const hintDone = 'away-hint-done'
   const awayPage = 'away-page'
   let justArrived = false
 
@@ -42,7 +41,6 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
     const here = words[place()]
     showDialog(opener, here.ask, node('p', here.explain), here.open, async () => {
       const { link } = await api('/api/crossing', {})
-      remember(hintDone)
       location.assign(link)
       return 'Opening…'
     })
@@ -54,29 +52,27 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
     return listCard(row)
   }
 
-  function card(title, text, ...buttons) {
+  function card(title, text) {
     const element = node('section', '', 'panel away-card')
     const heading = node('h2', title)
     const actions = node('div', '', 'actions')
-    const close = button(buttons.length ? 'Not now' : 'OK', () => {
+    const close = button('OK', () => {
       justArrived = false
-      remember(hintDone)
       element.remove()
       document.querySelector('main h1')?.focus({ preventScroll: true })
     })
-    actions.append(...buttons, close)
+    actions.append(close)
     element.append(box(heading, node('p', text)), actions)
     return element
   }
 
   return {
     inviteKind: where => words[where].invite,
-    // Above the photos: once at the home address, and right after arriving at either one.
+    // Above the photos, right after arriving at either address.
     cards() {
       if (!place()) return []
       if (justArrived) return [card('You’re signed in here too', words[place()].arrived)]
-      if (place() === 'away' || recall(hintDone)) return []
-      return [card(words.home.action, 'With Tailscale on, this device can open Hafa TV from anywhere.', button(words.home.open, event => cross(event.currentTarget)))]
+      return [] // The way to the other address is under "This phone" and under People.
     },
     // Under People, for good.
     panels() {
@@ -129,7 +125,7 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
       go.dataset.singleTap = ''
       if (link.here) {
         showEntry('Switch to ' + link.name + '?',
-          node('p', 'On this page, this browser is ' + link.here + ' now. If you switch, it becomes ' + link.name + ' here.'),
+          node('p', 'On this page, this phone is ' + link.here + ' now. If you switch, it becomes ' + link.name + ' here.'),
           node('p', link.here + ' stays under People until an owner removes it.'),
           go, problem, button('Stay ' + link.here, () => {
             leaveLink()
@@ -137,7 +133,7 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
           }))
       } else {
         showEntry('Use this as ' + link.name + '?',
-          node('p', 'This browser signs in as ' + link.name + ' on this page too.'),
+          node('p', 'This phone signs in as ' + link.name + ' on this page too.'),
           node('p', 'Did somebody else send you this link? Then close this page.'), go, problem)
       }
       return false

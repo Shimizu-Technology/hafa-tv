@@ -221,6 +221,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/remote.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-page.js': { method: 'GET', who: 'public', status: [200] },
     '/upload-page.js': { method: 'GET', who: 'public', status: [200] },
+    '/upload-pictures.js': { method: 'GET', who: 'public', status: [200] },
     ...Object.fromEntries(['parts.js', 'dates.js', 'photo-date.js', 'live.js', 'tv-now.js', 'screen-settings.js', 'home-page.js', 'photos-page.js', 'photo-grid.js', 'photo-icons.js', 'photo-list.js', 'photo-viewer.js', 'show-now.js', 'check-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css', 'home.css',
       'photos.css', 'albums.css', 'check.css', 'tv.css', 'games.css', 'people.css'].map(file => ['/' + file, { method: 'GET', who: 'public', status: [200] }])),
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
@@ -366,6 +367,45 @@ test('preview leaves invite untouched; 24-hour expiry, cancellation and reuse ar
   assert.equal((await f.http('/api/session', { cookie: loser.browser })).data.state, 'declined')
   assert.equal((await f.http('/api/session', { cookie: winner.browser })).data.role, 'member')
   assert.equal((await f.post('/api/join', { secret: last.secret, name: 'Test' }, winner.browser)).data.error, 'already-approved')
+})
+
+test('an old or unknown address opens a page, and everything else keeps its 404', async t => {
+  const f = await fixture(t)
+  const opened = { 'Sec-Fetch-Dest': 'document' }
+  for (const [path, page] of [
+    ['/review', '/check'], ['/settings', '/'], ['/people', '/devices'], ['/nothing/here', '/'], ['//evil.example', '/'],
+    ['/photos/', '/photos'], ['/Albums', '/albums'], ['/photos?from=mail', '/photos'], ['/?x=1', '/'], ['/__proto__', '/']
+  ]) {
+    const reply = await f.http(path, { headers: opened })
+    assert.deepEqual([reply.status, reply.headers.location, reply.text], [302, page, ''], path)
+    assert.match(reply.headers['cache-control'], /no-store/)
+    assert.equal((await f.http(page, { headers: opened })).status, 200, page)
+  }
+  assert.equal((await f.http('/review', { headers: { Accept: 'text/html,application/xhtml+xml' } })).status, 302, 'an older phone doesn’t say what it’s for')
+  for (const [path, options] of [
+    ['/review', {}], ['/gone.js', { headers: { 'Sec-Fetch-Dest': 'script' } }], ['/pic/none', { headers: { 'Sec-Fetch-Dest': 'image' } }],
+    ['/api/nothing', { headers: opened }], ['/api', { headers: opened }], ['/review', { method: 'POST', body: {}, headers: opened }]
+  ]) {
+    const reply = await f.http(path, options)
+    assert.deepEqual([reply.status, reply.data], [404, { error: 'not-found' }], path)
+  }
+  assert.equal((await f.http('/review', { headers: { ...opened, Host: 'elsewhere.example' } })).status, 421)
+  for (const path of ['/API', '/Api/photos', '/API/nothing/']) assert.equal((await f.http(path, { headers: opened })).status, 404, path)
+
+  // Many slashes cost nothing, not even for somebody who isn't signed in.
+  for (const [path, page] of [['/' + 'photos' + '/'.repeat(15_000), '/photos'], ['/'.repeat(15_000) + 'x', '/']]) {
+    const began = process.cpuUsage()
+    assert.equal((await f.http(path, { headers: opened })).headers.location, page)
+    const { user, system } = process.cpuUsage(began)
+    assert.ok(user + system < 150_000, 'it took ' + (user + system) / 1000 + ' ms of work')
+  }
+
+  // As with any other answer, nothing that's left of the request is read as the next one.
+  assert.notEqual((await f.http('/review', { headers: opened })).headers.connection, 'close')
+  const unread = await f.http('/review', { headers: { ...opened, 'Content-Length': '5' } })
+  assert.deepEqual([unread.status, unread.headers.connection], [302, 'close'])
+  const expecting = await f.http('/review', { headers: { ...opened, Expect: '100-continue' } })
+  assert.deepEqual([expecting.status, expecting.headers.connection], [302, 'close'])
 })
 
 test('one approval wins when two active owners confirm an invite together', async t => {
@@ -2206,7 +2246,7 @@ test('hide publishes immediately, stale changes return current state, and a dele
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/base.css',
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/home-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/home.css', '/photos.css',
     '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
     '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js']
@@ -3478,6 +3518,44 @@ test('the upload pool admits one upload per device and three total; conversion s
   assert.equal(library.waiting[0].sentAgain, true)
   assert.deepEqual(published(f.configs).photos, [c.data.photo.id])
   assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('photos count on their own: many of them never hold up another change, and too many are refused before any work', async t => {
+  let time = Date.now()
+  const f = await uploadFixture(t, { settings: { now: () => time } })
+  for (let i = 0; i < 130; i++) assert.equal((await send(f, f.owner, Buffer.of(1 + i % 3))).status, 200)
+  const [photo] = (await listPhotos(f, f.owner)).shown
+  assert.equal((await change(f, f.owner, photo, 'hide')).status, 200)
+  for (let i = 130; i < 600; i++) assert.equal((await send(f, f.owner, Buffer.alloc(0))).status, 422) // Counted too.
+  const prepared = f.tool.calls().length
+  const refused = await send(f, f.owner, Buffer.of(5))
+  assert.deepEqual([refused.status, refused.data], [429, { error: 'slow-down' }])
+  const wait = Number(refused.headers['retry-after'])
+  assert.ok(wait >= 1 && wait <= 60)
+  assert.equal(f.tool.calls().length, prepared, 'nothing was prepared')
+  assert.equal((await send(f, f.member, Buffer.of(6))).status, 200, 'only for who sent that many')
+  time += wait * 1000
+  assert.equal((await send(f, f.owner, Buffer.of(5))).status, 200, 'after that it goes')
+})
+
+test('one photo too many is refused before its body: at once, without 100 Continue, and the connection closes', async t => {
+  const f = await uploadFixture(t)
+  for (let i = 0; i < 600; i++) await send(f, f.owner, Buffer.alloc(0))
+  for (const expects of [false, true]) {
+    const upload = openPhotoUpload(f, f.owner, undefined, expects ? { Expect: '100-continue' } : {})
+    let went = false
+    upload.req.on('continue', () => { went = true })
+    upload.req.flushHeaders()
+    if (!expects) upload.req.write(Buffer.alloc(1000)) // And then nothing more, and no end.
+    const began = performance.now()
+    const refused = await upload.result
+    assert.ok(performance.now() - began < 5_000)
+    assert.deepEqual([refused.status, refused.data, went], [429, { error: 'slow-down' }, false])
+    assert.ok(Number(refused.headers['retry-after']) >= 1)
+    assert.equal(refused.headers.connection, 'close')
+    if (!upload.req.socket.destroyed) await once(upload.req.socket, 'close', { signal: AbortSignal.timeout(5_000) })
+  }
+  assert.deepEqual(f.tool.calls(), [])
 })
 
 test('the shared photo writer reattaches a deleted digest in every list position', async t => {

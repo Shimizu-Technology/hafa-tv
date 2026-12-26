@@ -41,7 +41,7 @@ export function entryScreens({
     showEntry('Hafa TV',
       node('p', 'The family’s photos on the TV at home. To come in, ask somebody who’s already here for an invite, and open the link they send you.'),
       ...(place() === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
-      box(node('p', 'Been here before with this browser?'), again, line))
+      box(node('p', 'Been here before on this phone?'), again, line))
     let checking = null
     let tapped = false
     function check(byHand = false) {
@@ -57,7 +57,7 @@ export function entryScreens({
         const current = await api('/api/session')
         if (!wanted()) return
         if (current.state !== 'signed-out') await load()
-        else if (tapped) line.textContent = 'This browser isn’t signed in here. Use the browser you joined with, in a normal tab, not a private one.'
+        else if (tapped) line.textContent = 'This phone isn’t signed in here. Open Hafa TV the same way as when you joined, such as in Safari or Chrome.'
       } catch (error) {
         if (tapped && wanted()) setStatus(line, error)
       } finally {
@@ -116,7 +116,7 @@ export function entryScreens({
     showEntry('Join Hafa TV',
       node('p', 'You’re invited to the family’s photos on the TV at home. See them here, and send your own.'),
       form,
-      node('p', 'You join with this browser only. Keep using it for Hafa TV.', 'details'))
+      node('p', 'You join with this phone only. Keep using it for Hafa TV.', 'details'))
     // Someone with a finished link should hear that now, not after naming the device.
     function unusable(state) {
       if (!wanted() || !form.isConnected) return
@@ -139,7 +139,7 @@ export function entryScreens({
     used: ['This invite was already used', 'Each link lets one person in. ' + newLink],
     cancelled: ['This invite was cancelled', newLink],
     declined: ['You weren’t let in', 'Somebody else may have joined with this link. If you still want to come in, ask for a new one.'],
-    removed: ['Your access ended', 'This browser can’t open Hafa TV any more. To come back, ask an owner for a new invite.'],
+    removed: ['Your access ended', 'This phone can’t open Hafa TV any more. To come back, ask an owner for a new invite.'],
     'invalid-invite': ['This link doesn’t work', 'Part of it may be missing. Open it again from the message, or ask for a new link.']
   }
 
@@ -168,7 +168,7 @@ export function entryScreens({
         const current = await api('/api/session')
         if (!wanted()) return
         if (current.state === 'active') {
-          await load('You’re in. Bookmark this page, so you find it again.')
+          await load('You’re in. Save this page on your phone, so you find it again.')
           return
         }
         if (current.state !== 'waiting') {

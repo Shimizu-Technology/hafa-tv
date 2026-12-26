@@ -148,19 +148,34 @@ export function oldLibrary({ state }, { count, people = [], albums = 4, now = Da
 export const hafaTv = { on: 'hafaTV', app: null, live: true, busy: false }
 
 // The TV service's socket, answering what's on. `tv.reading` can change at any time, and
-// `tv.down` makes it refuse to answer.
+// `tv.down` makes it refuse to answer. It takes one action at a time, which is on its way until `tv.arrive()`.
 export async function tvService(t, statusDir) {
-  const tv = { reading: { ...hafaTv }, down: false, asked: 0 }
+  const tv = {
+    reading: { ...hafaTv }, down: false, asked: 0, last: null,
+    arrive(reading = hafaTv, result = {}) {
+      Object.assign(tv.reading, reading, { busy: false })
+      Object.assign(tv.last, { outcome: 'opened' }, result)
+    }
+  }
   const server = createServer(socket => {
     socket.on('error', () => {}).setEncoding('utf8').once('data', async line => {
-      const { command } = JSON.parse(line)
+      const { command, what, ticket } = JSON.parse(line)
       tv.asked++
       await tv.waits?.()
-      if (tv.down || command !== 'state') return socket.destroy()
+      if (tv.down || !['state', 'ask', 'go'].includes(command)) return socket.destroy()
       const { on, app, live, busy, age = 0, game } = tv.reading
+      if (command === 'ask') {
+        tv.wanted = what
+        return socket.end(JSON.stringify({ ticket: { id: randomBytes(16).toString('hex'), what, question: true, on, app, left: 15_000 } }) + '\n')
+      }
+      if (command === 'go') {
+        tv.last = { id: ticket, what: tv.wanted, outcome: 'working', pauseEnded: false, age: 0 }
+        tv.reading.busy = true
+        return socket.end(JSON.stringify({ result: tv.last }) + '\n')
+      }
       socket.end(JSON.stringify({
         state: {
-          reading: { on, app, age }, live, busy, actions: ['return'], pause: null, last: null,
+          reading: { on, app, age }, live, busy, actions: ['return', 'YouTube', 'Netflix'], pause: null, last: tv.last,
           ...(game ? { game } : {})
         }
       }) + '\n')
