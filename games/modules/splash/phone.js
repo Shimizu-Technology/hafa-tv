@@ -150,7 +150,7 @@ export default {
     if (!parts || slot !== view.slot) build()
     if (!face) {
       face = ctx.art(view.you.avatar)
-      face.onload = drawMe
+      face.onload = () => { if (parts) drawMe() }
     }
     const { pad, card, share, points } = parts
     pad.classList.remove('is-ready', 'is-play', 'is-fill', 'is-count')
