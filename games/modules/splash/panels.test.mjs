@@ -20,6 +20,7 @@ test('steering, the TV drawing the round again after its line was cut, and the b
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
   await phone.until(says('Pick your animal'))
   await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await phone.until(says('Play Picture Match-Up'))
   const other = server.addBotPlayer({ name: 'Ben' })
   const room = () => server.getRoom().getState()

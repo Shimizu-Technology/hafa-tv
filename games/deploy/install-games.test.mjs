@@ -108,7 +108,9 @@ describe('the installer, end to end', base, () => {
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
-    assert.deepEqual(missing, ['photosDir', 'photosUid', 'photosGid'], 'every setting of the server is given, but the photos, which are off')
+    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir']
+    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos and players far away, which are off')
+    assert.doesNotMatch(plist, /<key>HAFA_GAMES_FAR/, 'and nothing the installer does can turn players far away on')
   })
 
   test("leaves HAFA_GAMES_CONTROL out with a clear line when the server doesn't know it", async t => {
@@ -702,7 +704,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     'modules/README.md', 'modules/boat/rules.test.mjs', 'modules/boat/data/words.test.mjs', 'modules/boat/.DS_Store', 'riddles/README.md',
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
-    'table.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
+    'table.mjs', 'pretend-tv.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
     'look/sprites/crab.svg', 'look/gallery/tv.html'
   ].map(name => [name, 'never installed']))
   const installedFiles = mac => {
@@ -950,12 +952,18 @@ console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${l
     }
     await refused(late('export const listen ='), /SyntaxError[^]*doesn't load/)
     await refused(late("import { nothing } from './room.mjs'"), /nothing[^]*doesn't load/)
+    // And this one only with HAFA_GAMES_FAR. A folder of the server's own, not of a game.
+    await refused(at => mac.write(at('far/link.mjs'), 'export const startFarLink ='), /SyntaxError[^]*doesn't load/)
+    await refused(at => unlinkSync(at('far/list.mjs')), /list\.mjs[^]*missing/)
     assert.equal(mac.playing(), 'one')
     mac.release('two')
-    late('export const listen = 1')(name => join(mac.source, 'games', name))
+    // far/link.mjs takes these from it.
+    late('export const [hasNoAcl, probeSocketLive, removeOwnStaleSocket, verifyControlDirectory] = []')(name => join(mac.source, 'games', name))
     mac.sweep()
     await works(mac, 'code')
     assert.ok(existsSync(join(mac.gamesCode, 'games/control-link.mjs')))
+    const far = readdirSync(join(mac.gamesCode, 'games/far')).sort()
+    assert.deepEqual(far, ['evening.mjs', 'link.mjs', 'list.mjs', 'pictures.mjs', 'seat.mjs', 'shapes.mjs'])
   })
 
   test('installs only from a complete release that root alone can change', async t => {

@@ -38,6 +38,15 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 | `POST /remove` | `room`, `playerId` |
 | `POST /end` | `room` |
 
+Two more, apart from the state, so a control server from before them never meets a field it doesn't know:
+
+| | |
+|---|---|
+| `POST /pass`: `room`, `holder`, `home`, `runs` | `{ pass }`: a way into this room for one phone, once and not for long (`passes.mjs`). `holder` is the control server's word for that phone, or `null` for a guest. `home` is where its way back goes. `runs`: it may run games, so it's the one that chooses |
+| `GET /seats` | `{ room, seats: { holder: playerId } }`: who the phones with a pass are in the room |
+
+A phone sends its pass to `/api/join` as `{ pass, avatar?, name?, little? }` in place of the letters, under the same limits. It gets the animal it had last time if that's free, or another one.
+
 `room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
 
 ### Family photos
@@ -47,6 +56,15 @@ Optional, in TV mode only: `HAFA_GAMES_PHOTOS=<absolute-path-to-folder>`, with `
 - The server looks at the list every few seconds and gives a changed one to the running game, so a hidden photo is gone from it within 10 seconds.
 - Only the TV gets pictures, over the signed screen, for the one photo and step on the screen now. Each address is random, new for every round and step, and says nothing about the photo. A phone gets no picture, address or ID.
 - Names, years and IDs of photos aren't logged.
+
+### Players far away
+
+Not in use yet: there is no page or button for it, and without `HAFA_GAMES_FAR` nothing of it runs. With `HAFA_GAMES_FAR=<absolute-path-to-folder>` (TV mode only, a folder like the control socket's) the server makes `far.sock` for one other program on this computer. The game server itself never talks to anybody outside.
+
+- `games/far/evening.mjs` holds an evening: closed until it's opened, who knocked, who's in. The lines both sides say are at the top of it.
+- `games/far/list.mjs` is the one list of what may leave, and `pictures.mjs` copies by it. People at home are animals there unless their names are shown for that evening.
+- `games/far/seat.mjs` is what the room knows about such a player: `far: true` on the seat, the commands they have, and that they never get the crown.
+- While an evening is open, a game that can't be played from far away has `ok: false` with `why: 'far'` in the list of games, and Start answers `needs-far`.
 
 ### Choosing and starting a game
 
@@ -58,12 +76,26 @@ Three screens can choose a game, change its settings and start it. They follow t
 | Change a setting | `set-option`: `game`, `key`, `value` | `Set <game> <key> <value>` | `/set` |
 | Start | `start-game`: `game` | `Start <game>` | `/start` |
 | Go on from the how-to | `continue` | `Continue <game>` | |
+| After a game: show the games on the TV too | `another-game` | | |
+| Skip the round | `skip` | `Skip <game> <stage>` | `/skip` |
+| Stop the game, back to choosing with no points | `stop-game`: `game`, and any `stage` since that game began | `Stop <game> <stage>` | |
+| Close the games, back to the photos | `end-games`, without `stage` | End game | `/end` |
+
+One phone chooses: the first one in, or a family phone that may run games as soon as it comes in. When it's away too long somebody else does, and it gets the choice back when it returns. With `let-choose` (`targetPlayerId`) it hands the choice on for good.
+
+The play page remembers who a phone was (`localStorage`, `hafa-me`: animal, name, Little player), so with the letters or the TV's code it's one tap to be back in. Everybody can set `set-little` for themselves, and whoever chooses for everybody.
+
+Choosing a game that can't be played now is refused with `needs-players`, `needs-photos` or `needs-words`, and the chosen one stays. Only phones that are here count. `/choose` may choose one that needs more people, because the family's page chooses before the phone it's on is in.
+
+In `Skip` and `Stop`, `<stage>` is the stage somebody pressed them in, modulo `STAGE_MARKS` (`screen.mjs`), because the list of what the TV may sign is fixed. Skip is refused once that stage is over, and Stop once that game is. A game that has only gone on to its next round still stops.
 
 Start names the game that was on the screen when somebody pressed it. From the TV and the control page it's refused if another one has been chosen since. From the phone it starts the game it names, which everybody then sees as the chosen one.
 
 In a live game everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it. It stays on that phone (`localStorage`: `hafa-thumb-steer` and `hafa-thumb-slide`) and never reaches the server. Top speed is the same in every step. The steps are `FEELS` in `games/live/phone.js`.
 
-The how-to comes before every game, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it. The game's own rules only start after it, so a game has nothing to do for it.
+On the TV, Back closes the settings, and in "Another game" it goes one step back, to the results. Otherwise it leads to the photos: at once while no game is on, and after "Stop playing?" during one. OK in a round opens a small bar with the sound, Skip and the way back. When nobody has been here for 5 minutes, on a phone or with the remote, and no game is on, the TV says it goes back to the photos and the room closes 20 s later (`NOBODY_MS` and `LEAVING_MS` in `room.mjs`, TV mode only).
+
+The how-to comes before every game but the live ones, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. A live game explains itself on its own first screen, where everybody is in their colour. That one stays at least 10 s (`READ_MS`) where another game would have its how-to, and the TV's view of it has `ready: true`. OK sends `Continue <game>` there too. Its goal and moving drawing, and the order of the games on every screen, come from each game's `game.json` (`shelf.mjs`). Playing the game that just ended again goes past it, and so does a phone that sends `known: true` with `start-game` because somebody has tapped "Got it" for that game on it before. The game's own rules only start after it, so a game has nothing to do for it.
 
 ## Games
 

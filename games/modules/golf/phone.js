@@ -2,7 +2,7 @@
 // other way, and letting go is the putt. Back near where it began, letting go does nothing.
 //
 // It has a pad of its own, because the shared one says nothing about where a thumb was when it let go. Here the last
-// place goes out together with a press, and the thumb is lifted a little later.
+// place goes out together with a press (`fire`), and the thumb is lifted a little later. A new pull changes nothing about it.
 //
 // The five steps of "Your thumb" aren't for it ("thumb": "none"): they make the way short, up to 94 points at Calm, and
 // a putt wants it long. With the same shaking thumb a pull of 130 points aims twice as well as Normal does.
@@ -19,6 +19,7 @@ const LIFT_MS = 450
 const WATCH_MS = 2_500
 
 let result // [strokes, place, 1 for a hole in one], once the ball is in.
+let told // Before that, once this ball was putted: [0, 1 when it rolled back down, how many of the next putts are free].
 let root, ctx, view, slot, parts, face, ball, flying
 let finger, pull, putts, liftAt, watching, painting, stops
 
@@ -126,8 +127,7 @@ function letGo() {
   finger = null
   if (!real) return cancel()
   putts += 1
-  ctx.input.press(true)
-  ctx.input.press(false)
+  ctx.input.fire()
   liftAt = setTimeout(() => {
     liftAt = null
     ctx.input.lift()
@@ -135,6 +135,7 @@ function letGo() {
   ctx.buzz(18)
   const { x, y, power } = pull
   pull = null
+  if (told) told = [0, 0, told[2]]
   watching = setTimeout(() => {
     watching = null
     show()
@@ -245,12 +246,16 @@ function say() {
   const words = {
     ready: 'This is your ball!',
     wait: 'Waiting for the others',
-    play: result ? result[2] ? 'Hole in one!' : `In! ${result[0]} ${result[0] === 1 ? 'stroke' : 'strokes'}` : finger ? (real ? 'Let go!' : 'Pull back!') : watching ? 'Look at the TV!' : 'Pull back, let go!',
+    play: result ? result[2] ? 'Hole in one!' : `In! ${result[0]} ${result[0] === 1 ? 'stroke' : 'strokes'}` : finger ? (real ? 'Let go!' : 'Pull back!') : told?.[1] ? 'Pull farther!' : watching ? 'Look at the TV!' : 'Pull back, let go!',
     count: view.points === null ? 'Look at the TV!' : view.holed ? strokes(view.strokes, view.ace) : 'Not in this time!',
   }[view.step] ?? 'Look at the TV!'
   if (parts.words.textContent !== words) parts.words.textContent = words
-  const help = [view.wide && 'a bigger hole', view.free > 0 && (view.free > 1 ? '2 free putts' : 'a free putt')].filter(Boolean).join(' and ')
-  const more = !playing() ? '' : result ? 'Tap to wave!' : help && putts < Math.max(1, view.free) && !finger ? `You get ${help}!${['', ' We help that putt a little.', ' We help these a little.'][view.free]}` : ''
+  const free = told ? told[2] : Math.max(0, view.free - putts)
+  const help = [
+    view.wide && !told && putts === 0 && 'You get a bigger hole!',
+    free > 1 ? 'The first 2 tries don’t count, and we help a little.' : free > 0 && `${view.free > 1 ? 'This try doesn’t count either' : 'The first try doesn’t count'}, and we help a little.`,
+  ].filter(Boolean).join(' ')
+  const more = !playing() ? '' : result ? 'Tap to wave!' : finger ? '' : help
   if (parts.cheer.textContent !== more) parts.cheer.textContent = more
   const counted = view.step === 'count' && view.points > 0
   const points = playing() && result ? PLACES[result[1] - 1] ?? '' : counted ? `+${view.points} points${view.first ? `, first with ${view.strokes}!` : ''}` : ''
@@ -262,7 +267,7 @@ export default {
   mount(to, tools) {
     root = to
     ctx = tools
-    result = view = parts = face = flying = finger = pull = liftAt = watching = painting = null
+    result = told = view = parts = face = flying = finger = pull = liftAt = watching = painting = null
     stops = []
   },
   update(next) {
@@ -280,20 +285,21 @@ export default {
       // The thumb lets go with the hole: what it still pulls is nothing on the next one.
       clearTimeout(watching)
       clearTimeout(liftAt)
-      watching = liftAt = result = null
+      watching = liftAt = result = told = null
       putts = 0
       cancel()
     }
     root.classList.remove('is-ready', 'is-wait', 'is-play', 'is-count', 'is-best', 'is-over')
     root.classList.add(`is-${view.step}`)
-    parts.top.textContent = view.step === 'play' ? `${view.name} · ${view.double ? 'double points' : `par ${view.par}`}` : ''
+    parts.top.textContent = view.step === 'play' ? view.double ? `${view.name} · double points` : `Good players need ${view.par}` : ''
     if (view.step === 'count' && view.points > 0 && before?.step === 'play') ctx.buzz(view.ace ? 60 : 30)
     show()
   },
-  // From note() in rules.mjs: how many strokes, and the place so far. It changes when somebody better comes in.
+  // From note() in rules.mjs. The place changes when somebody better comes in.
   note(numbers) {
-    const fresh = numbers && !result
-    result = numbers
+    told = numbers && numbers[0] === 0 ? numbers : null
+    const fresh = numbers && !told && !result
+    result = told ? null : numbers
     if (fresh) {
       cancel()
       ctx.buzz(result[2] ? 60 : 30)

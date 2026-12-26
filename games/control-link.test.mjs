@@ -1183,8 +1183,8 @@ test('control socket: says what a game needs, and answers when a game is broken'
     ['match', true, null], ['draw', true, null], ['needs-photos', false, 'photos'], ['needs-words', false, 'words'], ['broken', true, null],
   ])
   for (const id of ['needs-photos', 'needs-words']) {
-    await call('/choose', { game: id })
-    assert.deepEqual((await call('/start', { game: id, room: 'room-1', stage: 1 })).data, { error: id })
+    assert.deepEqual((await call('/choose', { game: id })).data, { error: id }) // It stays what somebody else chose.
+    assert.equal(state().settings.chosen, 'match')
   }
   assert.equal(state().status, 'lobby')
 

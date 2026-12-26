@@ -124,7 +124,8 @@ try {
     const phone = await phoneBrowser.page({ width: 390, height: 844, mobile: true, url: `${server.guest}/#${server.code()}` })
     await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, 'a face to choose', 30_000)
     await phone.run(`document.querySelectorAll('.avatar-tile')[${i}].click()`)
-    await phone.until(`document.body.innerText.includes('Leave')`, 'the lobby', 30_000)
+    await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
+    await phone.until(`!document.getElementById('more-btn').hidden`, 'the lobby', 30_000)
     phones.push(phone)
     if (isTv) await delay(6_000) // All from one address: the last page's spare connections have to close first.
   }

@@ -50,9 +50,10 @@ test('somebody comes in during the last round: whose rounds they were, and what 
     else {
       await phone.send('Page.navigate', { url: 'about:blank' })
       await phone.send('Page.navigate', { url: `${server.guestUrl}/#${server.getCode()}` })
-      await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, which)
-      await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
-      await phone.until(`!document.querySelector('.avatar-tile')`, which)
+      // An animal and who's playing, and from the second time on "Play as Bear".
+      await phone.until(`document.getElementById('app')?.dataset.screen === 'avatar-pick'`, which)
+      await phone.until(`(document.querySelector('.btn-who, .center-card .btn-primary, .avatar-tile:not([disabled])'))?.click() ||
+        document.getElementById('app').dataset.screen !== 'avatar-pick'`, which)
       bear = null
     }
     assert.ok(room().players.length === 2, which)
@@ -73,11 +74,67 @@ test('somebody comes in during the last round: whose rounds they were, and what 
     goOn()
     assert.equal(room().status, 'results', which)
     await tv.until(`document.querySelector('.results-winner-title')`, which)
-    const said = `[document.querySelector('.results-winner-title').textContent, document.querySelector('.results-winner-reason').textContent]`
-    assert.deepEqual(await tv.run(said), outcome === won ? ['Lion won!', 'Beat the computer 1 to 0.'] : ['The computer won!', '1 to 0.'], which)
-    const callout = outcome === won ? 'Lion won: Beat the computer 1 to 0.' : 'The computer won! 1 to 0.'
-    await phone.until(`document.querySelector('.results-winner-callout-text')?.textContent === '${callout}'`, which)
-    assert.doesNotMatch(await phone.run(text), /You beat|You won/, which)
+    const said = outcome === won ? 'Lion beat the computer 1 to 0.' : 'The computer won 1 to 0.'
+    await tv.until(`document.querySelector('.results-winner-title')?.textContent === '${said}'`, which)
+    await phone.until(`${text}.includes('${said}')`, which)
+    await phone.until(`document.body.innerText.includes('You’re in for the next game.')`, which)
+    assert.doesNotMatch(await phone.run(text), /You beat|You won|You:|\d pts/, which)
   }
   assert.ok(bear)
+})
+
+test('alone against the computer: one line on the TV and on the phone, without points beside it', { timeout: 240_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ random: mulberry32(5), restartDelayMs: null, manualClock: true })
+  t.after(() => server.close())
+  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  const join = async () => {
+    const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+    await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`)
+    await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
+    await phone.until(`(document.querySelector('.btn-who')?.click(), document.getElementById('app').dataset.screen !== 'avatar-pick')`)
+    return phone
+  }
+  const phone = await join()
+  const room = () => server.getRoom().getState()
+  const [{ tokenHash }] = room().players
+  const goOn = () => server.advanceTime(Math.max(0, server.getRoom().nextDeadline() - server.now()))
+  const start = game => {
+    assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game, stage: room().stageNumber }).ok, game)
+    while (room().game.state?.step !== 'play') goOn()
+  }
+  const list = `[...document.querySelectorAll('.mini-standing-row')].length`
+  const title = `document.querySelector('.results-winner-title')?.textContent`
+
+  assert.ok(server.hub.dispatch({ type: 'set-option', tokenHash, game: 'splash', key: 'rounds', value: 'one', stage: room().stageNumber }).ok)
+  start('splash')
+  assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: GAMES.splash.lost }).ok)
+  while (room().status !== 'results') goOn()
+  await tv.until(`${title} === 'The computer won 1 to 0.'`)
+  await phone.until(`document.body.innerText.includes('The computer won 1 to 0.')`)
+  assert.equal(await phone.run(list), 0)
+  assert.doesNotMatch(await phone.run('document.body.innerText'), /\d pts|You:/)
+  // Whoever comes in now didn't play it.
+  const late = await join()
+  await late.until(`document.body.innerText.includes('The computer won 1 to 0.')`)
+  await late.until(`document.body.innerText.includes('You’re in for the next game.')`)
+  assert.doesNotMatch(await late.run('document.body.innerText'), /\d pts|You:|You won/)
+
+  // Won, and somebody comes in while the last round is being counted.
+  for (const { tokenHash } of room().players.slice(1)) server.hub.dispatch({ type: 'leave', tokenHash })
+  await late.send('Page.navigate', { url: 'about:blank' })
+  start('splash')
+  assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: GAMES.splash.won }).ok)
+  while (room().game?.state?.step === 'play') goOn()
+  assert.equal(room().status, 'playing')
+  const bear = server.addBotPlayer({ name: 'Bear' })
+  while (room().status !== 'results') goOn()
+  await phone.until(`document.body.innerText.includes('You beat the computer 1 to 0.')`)
+  await tv.until(`/^(?!You).+ beat the computer 1 to 0\\.$/.test(${title})`)
+  assert.equal(await phone.run(list), 0)
+  assert.doesNotMatch(await phone.run('document.body.innerText'), /You won/, 'one line, not two')
+  for (const page of [phone, tv]) assert.doesNotMatch(await page.run('document.body.innerText'), /\d pts|You:|You won/)
+  server.hub.dispatch({ type: 'leave', tokenHash: bear.tokenHash })
+  await tv.until(`${title} === 'You beat the computer 1 to 0.'`)
 })

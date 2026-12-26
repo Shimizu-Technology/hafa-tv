@@ -529,7 +529,8 @@ export async function startControl(config, {
       tvShowing: () => photos.showing(),
       prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),
       prepareGames: (command, data, identity) =>
-        loggedStep('games-' + command, value => games.prepare(command, value))(data, identity)
+        loggedStep('games-' + command, value => games.prepare(command, value))(data, identity),
+      prepareGamesPass: data => games.prepare('pass', data) // Not kept in the log: a guest's code asks for a new one all evening.
     })
     db.exec('COMMIT')
     try {

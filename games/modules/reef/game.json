@@ -12,6 +12,9 @@
     { "picture": "avatar-07", "size": 22, "x": 74, "y": 65, "move": "hop", "later": true },
     { "picture": "crab", "size": 19, "x": 50, "y": 89, "move": "cross" }
   ],
+  "doing": {
+    "play": "Everybody: tap your phone to jump"
+  },
   "options": [
     {
       "key": "runs",

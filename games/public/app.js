@@ -19,6 +19,7 @@
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const ACT_TRIES = 3
   const DOUBLE_TAP_GUARD_MS = 450
+  const JUST_IN_MS = 3000
   const OLDER_GAMES = ['match', 'draw'] // Drawn by this file. Every other game brings its own panel.
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
   const SAFE_ICON_RE = /^\/games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.svg$/
@@ -48,18 +49,25 @@
   }
 
   const RESULTS_GUARD_MS = 1500
+  const OVER_MS = 1800 // how long a family phone says that the games are over
 
   const MESSAGES = Object.freeze({
     full: 'This game is full. 8 can play.',
-    wrongCode: "That code isn't right. Check the TV.",
+    wrongCode: "Those letters aren't right. Check the TV.",
     avatarTaken: 'Someone just took that one. Pick another.',
     rateLimited: 'Wait a moment, then try again.',
     pageFull: 'The page is full. Clear it to keep drawing.',
     removed: "You're out of this game.",
-    closed: 'Game over. Scan the TV to play again.',
+    closed: 'The games are over. Point your camera at the TV to play again.',
+    nothingOpen: 'No game is open on the TV right now.',
     replaced: 'Playing in another tab.',
+    entering: 'Getting you in…',
+    oneMoment: 'One moment…',
+    justIn: 'You’re in!',
+    oldPass: 'That code is too old. Scan the new one on the phone or the TV.',
+    slowPass: 'That took too long. Go back to Games and tap Play again.',
+    brokenPass: 'That code didn’t work. Scan it again, or type the four letters from the TV.',
     stillOnTv: 'Your drawing is still on the TV. Keep going, or tap Clear.',
-    waitingForHost: 'Waiting for the crown player',
     lateJoiner: "You're in next",
     watchTv: 'Watch the TV',
   })
@@ -110,11 +118,14 @@
   // One of a game's own pictures, or one that all games share.
   const safePictureSrc = src => safeIconSrc(src) || (typeof src === 'string' && SAFE_ART_RE.test(src) ? src : '')
 
-  function whyNotText(game) {
+  // What a game still needs. `here` is how many players' phones are here, for a phone that knows.
+  function whyNotText(game, here) {
     if (!game || game.ok) return ''
     if (game.why === 'photos') return 'Needs ' + (game.short ? game.short.what : 'photos')
     if (game.why === 'words') return 'Needs words'
-    return game.min === 1 ? 'Needs 1 player' : 'Needs ' + game.min + ' players'
+    if (typeof here !== 'number') return 'More people needed'
+    const more = Math.max(1, game.min - here)
+    return more + (more === 1 ? ' more person needed' : ' more people needed')
   }
 
   // What the server says about choosing. Every phone gets the chosen game and who has the crown. The crown
@@ -136,6 +147,13 @@
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
     const hasPoints = !standings.some(entry => entry.score === null)
     const youId = view && view.you ? view.you.id : null
+    // One line says how it went against the computer, for whoever came in later with the name of the one who played.
+    if (view && view.againstComputer && view.moment) {
+      const who = standings.find(entry => entry.id === (view.moment.ids || [])[0])
+      const title = who && who.id !== youId ? view.moment.text.replace(/^You\b/, () => who.name || avatarLabel(who.avatar)) : view.moment.text
+      const first = standings.filter(entry => entry.place === 1)
+      return { title, reason: '', winners: first, youWon: first.some(entry => entry.id === youId) }
+    }
     const winners = []
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
       for (const id of view.moment.ids) {
@@ -216,12 +234,28 @@
   }
 
   function crownLine(crown) {
-    return crown ? (crown.name || avatarLabel(crown.avatar)) + ' is choosing' : ''
+    return crown ? (crown.name || avatarLabel(crown.avatar)) + ' chooses' : ''
   }
 
   function normalizeCodeInput(value) {
     if (typeof value !== 'string') return ''
     return value.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 4)
+  }
+
+  // A way in without the letters: it comes after the #, from the control page or from a code on its screen.
+  function passInHash(hash) {
+    const found = /^#pass=([A-Za-z0-9_-]{22,64})$/.exec(hash || '')
+    return found ? found[1] : null
+  }
+
+  // Where Hafa TV's own page is, as the server has it in its settings.
+  function safeHome(address) {
+    try {
+      const url = new URL(address)
+      return url.protocol === 'https:' ? url.origin + '/games' : null
+    } catch {
+      return null
+    }
   }
 
   function reconnectDelay(attempt) {
@@ -245,6 +279,7 @@
   function phoneScreenForState(ctx) {
     if (!ctx || typeof ctx !== 'object') return 'loading'
     if (ctx.terminal === 'closed') return 'closed'
+    if (ctx.terminal === 'nothing-open') return 'nothing-open'
     if (ctx.terminal === 'removed') return 'removed'
     if (ctx.terminal === 'replaced') return 'replaced'
     if (ctx.terminal === 'full') return 'full'
@@ -697,6 +732,8 @@
     resultsWinnerLine,
     crownLine,
     normalizeCodeInput,
+    passInHash,
+    safeHome,
     reconnectDelay,
     parseConnectionEvent,
     errorCode,
@@ -719,6 +756,8 @@
   // --- Phone DOM controller ---
   const appEl = document.getElementById('app')
   const rootEl = document.getElementById('phone-root')
+  const homeLink = document.getElementById('home-link')
+  const moreBtn = document.getElementById('more-btn')
   const reconnectBar = document.getElementById('reconnect-bar')
   const confirmDialog = document.getElementById('confirm-dialog')
   const confirmTitle = document.getElementById('confirm-title')
@@ -728,20 +767,35 @@
 
   if (!appEl || !rootEl) return
 
+  // Taken out of the address before anything else, so nobody finds it there or sends it on. One that's cut off or
+  // broken goes too, and is never read as the four letters.
+  function takePass() {
+    const { hash } = location
+    if (!/^#pass=/i.test(hash)) return null
+    history.replaceState(null, '', location.pathname)
+    return { pass: passInHash(hash) }
+  }
+  const cameWith = takePass()
+
   const state = {
+    pass: cameWith && cameWith.pass,
+    brokenPass: Boolean(cameWith && !cameWith.pass),
+    home: null, // Hafa TV's own page, when this phone came from there
+    justIn: false,
+    wasIn: false, // This page has been in a room, so a closed one is a game that's over
     checkedSession: false,
     sessionEstablished: false,
     view: null,
     roomInfo: null,
     code: normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : ''),
     banner: null, // { text, isError }
-    terminal: null, // 'closed' | 'removed' | 'replaced' | 'full' | null
+    terminal: null, // 'closed' | 'nothing-open' | 'removed' | 'replaced' | 'full' | null
     connectionId: null,
-    moreOpen: false,
-    settingsOpen: false,
     playersOpen: false,
     resultsChoosingOpen: false,
-    joinLittle: false,
+    pickedAvatar: null, // Tapped on the way in, before "Who's playing?"
+    somebodyElse: false, // Not who this phone was last time
+    nameToSend: '', // From last time. The seat gets it once it's there.
     pendingChooseGame: null,
     pendingOption: null,
     pendingStartStage: null,
@@ -768,7 +822,7 @@
   let hereTimer = null
   let drawFlushTimer = null
   let wakeLock = null
-  let confirmState = null // { onOk, stage }
+  let confirmState = null // { openedAt, onOk, onNo, stage, close }
   let lastStartAt = -Infinity
   let screenEnteredAt = 0
 
@@ -840,6 +894,14 @@
     return svg
   }
 
+  // Beside the name of a child who gets a little help.
+  function makeLittleStar() {
+    const star = el('span', 'little-star', '\u2605')
+    star.setAttribute('role', 'img')
+    star.setAttribute('aria-label', 'Little player')
+    return star
+  }
+
   function makePlayTriangleSvg() {
     return makeSvg('0 0 32 32', 'M9 6 L26 16 L9 26 Z', { fill: 'currentColor' })
   }
@@ -899,34 +961,40 @@
     return img
   }
 
-  function openConfirm(title, body, okLabel, onOk, onNo) {
-    closeConfirm()
+  // A question, in a sheet like the others. It goes away with the stage it was asked in, or, for one about more than
+  // that, when `still` says no.
+  function openConfirm(title, body, okLabel, onOk, onNo, still = null) {
     confirmTitle.textContent = title
     confirmBody.textContent = body
     confirmOk.textContent = okLabel
-    confirmState = {
-      onOk,
-      onNo,
-      stage: state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null,
-    }
-    confirmDialog.hidden = false
-    confirmCancel.focus()
+    const stage = !still && state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null
+    const mine = { openedAt: nowMono(), onOk, onNo, stage }
+    const opener = document.activeElement === document.body ? null : document.activeElement
+    mine.close = openSheet(opener, confirmDialog.firstElementChild, {
+      back: confirmDialog,
+      stops: () => [confirmCancel, confirmOk],
+      focus: confirmCancel,
+      still: () => (still ? still(state.view) : !shouldCloseConfirmForStage(stage, state.view)),
+      onClose() {
+        confirmState = null
+        if (mine.onNo) mine.onNo()
+      },
+    })
+    confirmState = mine
   }
 
-  function closeConfirm() {
-    const saved = confirmState
-    confirmState = null
-    confirmDialog.hidden = true
-    if (saved && saved.onNo) saved.onNo()
-  }
+  const closeConfirm = () => confirmState && confirmState.close()
 
-  confirmCancel.addEventListener('click', closeConfirm)
+  // The second half of a double tap on what led here isn't an answer.
+  const answers = () => confirmState && nowMono() - confirmState.openedAt >= DOUBLE_TAP_GUARD_MS
+  confirmCancel.addEventListener('click', () => { if (answers()) closeConfirm() })
   confirmOk.addEventListener('click', () => {
+    if (!answers()) return
     const saved = confirmState
-    const late = saved && saved.stage !== null && state.view && state.view.stageNumber !== saved.stage
-    if (saved && !late) saved.onNo = null
+    const late = saved.stage !== null && state.view && state.view.stageNumber !== saved.stage
+    if (!late) saved.onNo = null
     closeConfirm()
-    if (saved && saved.onOk && !late) saved.onOk(saved.stage)
+    if (saved.onOk && !late) saved.onOk(saved.stage)
   })
 
   // Prevent context menu / save-image sheet on game surfaces
@@ -1292,7 +1360,16 @@
     }, HERE_INTERVAL_MS)
   }
 
+  // Whether what's on the page is the server's word over the line that's open now. Until it is, usually for well
+  // under a second, the start buttons say "One moment…" and no choice is sent or kept.
+  let fresh = false
+  function syncStartButtons() {
+    syncActiveWall()
+    if (mountedPhoneResults) syncPhoneResults(state.view)
+  }
+
   function closeStream() {
+    fresh = false
     state.connectionId = null
     if (silenceTimer) {
       clearTimeout(silenceTimer)
@@ -1312,7 +1389,42 @@
     }
   }
 
+  // --- What this phone remembers: who it was, which games it knows, and, for this tab, the way back ---
+  function remembered(storage, key) {
+    try { return JSON.parse(root[storage].getItem(key)) } catch { return null }
+  }
+  function remember(storage, key, value) {
+    try { root[storage].setItem(key, JSON.stringify(value)) } catch {} // Some browsers keep nothing.
+  }
+
+  const knownGames = () => {
+    const list = remembered('localStorage', 'hafa-knows')
+    return Array.isArray(list) ? list : []
+  }
+  const knowsGame = id => knownGames().includes(id)
+
+  function rememberMe({ avatar, name, little = false }) {
+    const before = remembered('localStorage', 'hafa-me') || {}
+    if (before.avatar !== avatar || before.name !== name || Boolean(before.little) !== little) remember('localStorage', 'hafa-me', { avatar, name, little })
+  }
+
+  let sendingName = false
+  async function sendName() {
+    if (!state.nameToSend || sendingName || !state.connectionId) return
+    sendingName = true
+    const res = await sendDo({ type: 'set-name', name: state.nameToSend })
+    sendingName = false
+    if (res.status === 400) state.nameToSend = ''
+  }
+
+  function setHome(address) {
+    state.home = safeHome(address)
+    if (state.home) remember('sessionStorage', 'hafa-home', state.home)
+  }
+  state.home = safeHome(remembered('sessionStorage', 'hafa-home'))
+
   function enterTerminal(kind) {
+    if (kind === 'closed' && !state.wasIn) kind = 'nothing-open'
     closeConfirm()
     state.terminal = kind
     state.connectionId = null
@@ -1322,6 +1434,14 @@
     stopDrawLoop()
     releaseWakeLock()
     render()
+    goHomeSoon()
+  }
+
+  // The games are over, so a family phone goes back to where the next one is opened. In place of this page, or the
+  // browser's Back would come here and be sent on again.
+  function goHomeSoon() {
+    const isOver = () => state.home && !document.hidden && ['closed', 'nothing-open'].includes(state.terminal)
+    if (isOver()) setTimeout(() => { if (isOver()) location.replace(state.home) }, OVER_MS)
   }
 
   function resetSilenceWatchdog() {
@@ -1335,6 +1455,7 @@
   async function handleStreamInterrupted() {
     if (state.terminal) return
     closeStream()
+    syncStartButtons()
     setReconnecting(true)
 
     // Probe session so closed, removed, or seat-gone stops reconnecting immediately.
@@ -1412,6 +1533,8 @@
       heard()
       try {
         const nextView = JSON.parse(ev.data)
+        fresh = true
+        if (state.startFeedback === MESSAGES.oneMoment) state.startFeedback = ''
         applyView(nextView)
       } catch {}
     })
@@ -1440,12 +1563,12 @@
       if (stream !== es) return
       handleStreamInterrupted()
     }
+
+    syncStartButtons()
   }
 
   function applyView(nextView) {
-    if (confirmState && shouldCloseConfirmForStage(confirmState.stage, nextView)) {
-      closeConfirm()
-    }
+    const before = state.view && state.view.you
     state.view = nextView
     if (!nextView) return render()
     if (nextView.open === false || nextView.status === 'closed') {
@@ -1464,6 +1587,15 @@
     }
 
     state.terminal = null
+    if (nextView.you) {
+      state.wasIn = true
+      const { avatar, name, little, isHost } = nextView.you
+      if (name) state.nameToSend = ''
+      rememberMe({ avatar, name: name || state.nameToSend || null, little })
+      sendName()
+      if (before && !before.isHost && isHost) state.startFeedback = 'You choose now.'
+    }
+    if (nextView.status === 'playing' && state.newHere) state.nameOpen = state.newHere = false
     if (nextView.status === 'playing' && nextView.game === 'draw' && nextView.role === 'drawer' &&
         (nextView.stage === 'draw-watch' || nextView.stage === 'draw-guess')) {
       const turnKey = String(nextView.turnNumber || 1) + ':' + String((nextView.prompt && nextView.prompt.key) || '')
@@ -1541,6 +1673,12 @@
       state.sessionEstablished = false
     }
     if (res.ok && res.data) {
+      // The files of the games it played before may be older than the games now. A new page asks for them again.
+      if (panels.size > 0) {
+        history.replaceState(null, '', location.pathname + '#' + code)
+        location.reload()
+        return
+      }
       state.banner = null
       state.fromClosed = false
       state.roomInfo = res.data
@@ -1576,18 +1714,21 @@
     render()
   }
 
-  async function joinWithAvatar(avatar) {
+  async function joinWithAvatar(avatar, little, name = '') {
     if (state.joining) return
     state.joining = true
     state.banner = null
-    if (mountedAvatarPick) syncAvatarPick()
-    const res = await postJson('/api/join', { code: state.code, avatar, little: Boolean(state.joinLittle) })
+    render()
+    const res = await postJson('/api/join', { code: state.code, avatar, little })
     state.joining = false
     if (res.ok && res.data) {
       state.roomInfo = null
       state.banner = null
       state.terminal = null
       state.fromClosed = false
+      state.pickedAvatar = null
+      state.somebodyElse = false
+      state.nameToSend = name
       openStream()
       return
     }
@@ -1598,6 +1739,7 @@
       return
     }
     if (res.status === 409 && err === 'avatar-taken') {
+      state.pickedAvatar = null
       state.banner = { text: MESSAGES.avatarTaken, isError: false }
       if (state.roomInfo && res.data && Array.isArray(res.data.takenAvatars)) {
         state.roomInfo = { ...state.roomInfo, takenAvatars: res.data.takenAvatars }
@@ -1628,6 +1770,46 @@
     render()
   }
 
+  // Straight in, as whoever this phone was last time. Everything about it can be changed inside.
+  async function joinWithPass() {
+    const { pass } = state
+    const me = remembered('localStorage', 'hafa-me') || {}
+    const body = { pass }
+    if (typeof me.avatar === 'string') body.avatar = me.avatar
+    if (typeof me.name === 'string' && me.name) body.name = me.name
+    if (me.little === true) body.little = true
+    let res = await postJson('/api/join', body)
+    if (res.status === 0) res = await postJson('/api/join', body) // The Wi-Fi blinked. A pass that got through has done its work.
+    state.pass = null
+    if (res.ok && res.data) {
+      if (res.data.home) setHome(res.data.home)
+      if (!res.data.rejoined) {
+        state.justIn = true
+        // A guest who has never played starts at the animals. The seat is theirs already.
+        if (!res.data.home && !body.avatar) state.nameOpen = state.newHere = true
+        setTimeout(() => { state.justIn = false; render() }, JUST_IN_MS)
+      }
+      openStream()
+      return
+    }
+    const err = errorCode(res)
+    if (res.status === 410 || err === 'room-closed') return enterTerminal('closed')
+    if (err === 'player-removed') return enterTerminal('removed')
+    if (err === 'room-full') state.terminal = 'full'
+    // Maybe it's in already, from before or by the try whose answer got lost.
+    const { data } = await postJson('/api/session', {})
+    if (data && data.you) {
+      state.terminal = null
+      applyView(data)
+      openStream()
+      return
+    }
+    state.view = data && data.status === 'unjoined' ? data : state.view
+    state.banner = err === 'wrong-pass' ? { text: state.home ? MESSAGES.slowPass : MESSAGES.oldPass, isError: false }
+      : { text: res.status === 429 ? MESSAGES.rateLimited : 'Could not join right now. Try again.', isError: true }
+    render()
+  }
+
   async function bootstrap() {
     state.terminal = null
     state.banner = null
@@ -1648,8 +1830,11 @@
       enterTerminal('removed')
       return
     }
+    if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
       state.view = data
+      if (state.brokenPass) state.banner = { text: MESSAGES.brokenPass, isError: true }
+      state.brokenPass = false
       if (data.full) {
         state.terminal = 'full'
         render()
@@ -1668,7 +1853,7 @@
   }
 
   // --- Shared UI fragments ---
-  function buildPlayerBar(view, allowLeave) {
+  function buildPlayerBar(view) {
     const bar = el('header', 'player-bar')
     const me = el('div', 'player-bar-me')
     const you = view.you || {}
@@ -1691,40 +1876,174 @@
     const nameRow = el('div', 'player-bar-name')
     if (you.isHost) nameRow.appendChild(makeCrownSvg())
     nameRow.appendChild(el('span', '', you.name || avatarLabel(you.avatar)))
+    if (you.little) nameRow.appendChild(makeLittleStar())
     txt.appendChild(nameRow)
-    if (you.score > 0 || (view.status === 'results' && you.score !== null)) {
+    const isScored = view.status === 'results' ? you.score !== null && playedFor(view) === 'points' : you.score > 0
+    if (isScored) {
       txt.appendChild(el('div', 'player-bar-sub', String(you.score || 0) + ' pts'))
     }
     me.appendChild(txt)
     bar.appendChild(me)
 
-    if (allowLeave) {
-      const actions = el('div', 'player-bar-actions')
-      const leaveBtn = el('button', 'chip-btn', 'Leave')
-      leaveBtn.type = 'button'
-      leaveBtn.setAttribute('aria-label', 'Leave game')
-      leaveBtn.addEventListener('click', () => {
-        openConfirm('Leave game?', 'You can join again with the TV code.', 'Leave', async () => {
-          await sendDo({ type: 'leave' })
-          closeStream()
-          state.view = null
-          state.roomInfo = null
-          state.code = ''
-          state.connectionId = null
-          state.terminal = null
-          render()
-          bootstrap()
-        })
-      })
-      actions.appendChild(leaveBtn)
-      bar.appendChild(actions)
-    }
     return bar
+  }
+
+  // Who this phone is, on the play screens that have nothing else at the top. The "…" stands to the right of it.
+  function buildPlayHead(view) {
+    const head = el('div', 'play-head')
+    const me = el('div', 'play-me')
+    const you = view.you || {}
+    me.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
+    if (you.score > 0) me.appendChild(el('span', 'play-me-score', String(you.score) + ' pts'))
+    head.appendChild(me)
+    return head
+  }
+
+  // --- Sheets over the page ---
+
+  let sheet = null // { close, still }
+
+  // `stops` are the buttons Tab goes round. The sheet closes by itself once `still` says no. `back` is one that's in the
+  // page already.
+  function openSheet(opener, card, { stops, still = () => true, className = '', focus, onClose = () => {}, back = null }) {
+    if (sheet) sheet.close()
+    input.letGo() // Whatever is held stops here: nobody sees any more where it goes.
+    const kept = Boolean(back)
+    back ??= el('div', 'dialog-backdrop ' + className)
+    card.setAttribute('role', 'dialog')
+    card.setAttribute('aria-modal', 'true')
+    if (kept) back.hidden = false
+    else back.append(card)
+    const mine = { close, still }
+    function close() {
+      if (sheet !== mine) return
+      sheet = null
+      if (kept) back.hidden = true
+      else back.remove()
+      document.removeEventListener('keydown', onKey)
+      back.removeEventListener('click', onBack)
+      onClose()
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true })
+    }
+    const onKey = ev => {
+      if (ev.key === 'Escape') close()
+      if (ev.key !== 'Tab') return
+      ev.preventDefault()
+      const all = stops()
+      all[(all.indexOf(document.activeElement) + (ev.shiftKey ? all.length - 1 : 1)) % all.length].focus()
+    }
+    document.addEventListener('keydown', onKey)
+    const openedAt = nowMono() // The second half of a double tap on what opened it doesn't close it.
+    const onBack = ev => { if (ev.target === back && nowMono() - openedAt >= DOUBLE_TAP_GUARD_MS) close() }
+    back.addEventListener('click', onBack)
+    sheet = mine
+    if (!kept) appEl.appendChild(back)
+    ;(focus || stops()[0]).focus({ preventScroll: true })
+    return close
+  }
+
+  let sheetSeq = 0
+  // A sheet with a title, some words, things to tap, and a way to close it.
+  function openMenu(opener, { title, body = '', items = [], closeText, still }) {
+    const card = el('div', 'dialog-card menu-card')
+    const titleEl = el('h2', 'dialog-title', title)
+    titleEl.id = 'sheet-title-' + (sheetSeq += 1)
+    card.setAttribute('aria-labelledby', titleEl.id)
+    card.appendChild(titleEl)
+    if (body) card.appendChild(el('p', 'menu-body', body))
+    const buttons = items.map(({ text, more, red, next, href, onTap }) => {
+      const item = el(href ? 'a' : 'button', 'menu-item' + (red ? ' is-red' : next ? ' is-next' : ''))
+      if (href) item.href = href
+      else {
+        item.type = 'button'
+        item.addEventListener('click', () => {
+          close()
+          onTap()
+        })
+      }
+      item.appendChild(el('span', 'menu-item-text', text))
+      if (more) item.appendChild(el('span', 'menu-item-more', more))
+      return item
+    })
+    const done = el('button', items.some(item => item.next) ? 'btn btn-secondary' : 'btn btn-primary', closeText)
+    done.type = 'button'
+    done.addEventListener('click', () => close())
+    card.append(...buttons, done)
+    const all = [...buttons, done]
+    const close = openSheet(opener, card, { stops: () => all, still, focus: done })
+  }
+
+  const tellTrouble = () => openMenu(moreBtn, { title: 'That didn’t work', body: 'Try it again.', closeText: 'OK' })
+
+  // --- The "…": the way out, in the same corner on every screen of somebody who's in ---
+
+  function openMore() {
+    const { view } = state
+    if (!view || !view.you) return
+    const playing = view.status === 'playing'
+    const { isHost } = view.you
+    const kind = thumbKind(view)
+    const items = []
+    if (kind) items.push({ text: 'Your thumb', more: 'How far it goes: ' + feel.of(kind).name, onTap: () => openThumbSheet(moreBtn) })
+    items.push({ text: 'Leave', more: 'Only you stop.', onTap: askLeave })
+    if (isHost && playing) items.push({ text: 'Stop this game', more: 'For everybody. Then you choose again.', red: true, onTap: askStop })
+    if (isHost) items.push({ text: 'Back to photos', more: 'Closes the games on the TV for everybody.', red: true, onTap: askPhotos })
+    openMenu(moreBtn, {
+      title: view.you.name || avatarLabel(view.you.avatar),
+      items,
+      closeText: playing ? 'Keep playing' : 'Close',
+      still: () => {
+        const now = state.view
+        return Boolean(now && now.you && now.you.isHost === isHost && now.status === view.status && now.game === view.game)
+      },
+    })
+  }
+  moreBtn.addEventListener('click', openMore)
+
+  const stillIn = view => Boolean(view && view.you)
+
+  function askLeave() {
+    const back = state.home ? 'You can come back in from Games.' : 'To come back, point your camera at the TV.'
+    openConfirm('Leave?', back, 'Leave', async () => {
+      const res = await sendDo({ type: 'leave' })
+      // Without a connection it would be back in the game with the Wi-Fi.
+      if (!res.ok) return void (stillIn(state.view) && !state.terminal && tellTrouble())
+      closeStream()
+      if (state.home) return location.replace(state.home)
+      state.view = null
+      state.roomInfo = null
+      state.code = ''
+      state.connectionId = null
+      state.terminal = null
+      render()
+      bootstrap()
+    }, null, stillIn)
+  }
+
+  function askStop() {
+    const { game, stageNumber: stage } = state.view // As it was asked about, so a late answer stops no game that began since.
+    const still = view => Boolean(view && view.you && view.you.isHost && view.status === 'playing' && view.game === game)
+    openConfirm('Stop this game?', 'It stops for everybody. Then you choose again.', 'Stop this game', async () => {
+      const res = await sendDo({ type: 'stop-game', game, stage })
+      // The game it was about is over, and the one that began since goes on: nothing to tell.
+      if (!res.ok && errorCode(res) !== 'stage-changed' && still(state.view)) tellTrouble()
+    }, null, still)
+  }
+
+  // Only a game that's on is worth a question.
+  function askPhotos() {
+    const { game } = state.view
+    const go = async () => {
+      const res = await sendDo({ type: 'end-games' })
+      if (!res.ok && state.view && state.view.you) tellTrouble()
+    }
+    if (state.view.status !== 'playing') return go()
+    openConfirm('Back to photos?', 'This stops the game and closes the games on the TV for everybody.', 'Back to photos', go, null,
+      view => Boolean(view && view.you && view.you.isHost && view.status === 'playing' && view.game === game))
   }
 
   // --- Your thumb: how far it goes, for this phone only ---
 
-  let thumbSheet = null // { kind, close }
   const thumbKind = view => (view && view.status === 'playing' && !state.terminal && view.thumb) || null
 
   function makeThumbButton(className, label) {
@@ -1737,12 +2056,9 @@
 
   function openThumbSheet(opener) {
     const kind = thumbKind(state.view)
-    if (!kind || thumbSheet) return
+    if (!kind) return
     const { FEELS } = root.HafaInput
-    const back = el('div', 'dialog-backdrop thumb-backdrop')
     const card = el('div', 'dialog-card thumb-card')
-    card.setAttribute('role', 'dialog')
-    card.setAttribute('aria-modal', 'true')
     card.setAttribute('aria-labelledby', 'thumb-title')
     const title = el('h2', 'dialog-title', 'Your thumb')
     title.id = 'thumb-title'
@@ -1771,7 +2087,6 @@
       el('p', 'thumb-note', 'Only on this phone. Same top speed.'),
     )
     card.append(field.node, side)
-    back.append(card)
 
     function show() {
       buttons.forEach((button, i) => {
@@ -1811,30 +2126,19 @@
       buttons[feel.step(kind)].focus()
     })
 
-    function close() {
-      if (!thumbSheet) return
-      thumbSheet = null
-      field.stop()
-      back.remove()
-      document.removeEventListener('keydown', onKey)
-      syncThumbWord()
-      if (opener.isConnected) opener.focus({ preventScroll: true })
-    }
-    const onKey = ev => {
-      if (ev.key === 'Escape') close()
-      if (ev.key !== 'Tab') return
-      const stopsAndDone = [buttons[feel.step(kind)], done]
-      ev.preventDefault()
-      stopsAndDone[document.activeElement === done ? 0 : 1].focus()
-    }
-    document.addEventListener('keydown', onKey)
-    done.addEventListener('click', close)
-    back.addEventListener('click', ev => { if (ev.target === back) close() })
-    thumbSheet = { kind, close }
+    done.addEventListener('click', () => close())
     show()
-    appEl.appendChild(back)
+    const close = openSheet(opener, card, {
+      className: 'thumb-backdrop',
+      stops: () => [buttons[feel.step(kind)], done],
+      still: () => thumbKind(state.view) === kind,
+      focus: done,
+      onClose() {
+        field.stop()
+        syncThumbWord()
+      },
+    })
     field.start()
-    done.focus({ preventScroll: true })
   }
 
   // A small field with your own animal on it, and a star to fetch. It moves as the games do: the numbers are from
@@ -1964,7 +2268,7 @@
     input.type = 'text'
     input.className = 'name-input'
     input.maxLength = 12
-    input.placeholder = 'Optional (up to 12)'
+    input.placeholder = 'Your name'
     input.setAttribute('aria-label', 'Your name')
     input.addEventListener('input', () => {
       state.nameDraft = input.value
@@ -1973,11 +2277,53 @@
     saveBtn.type = 'submit'
     form.appendChild(input)
     form.appendChild(saveBtn)
-    panel.appendChild(form)
-
     const errorEl = el('div', 'alert-pill is-error', '')
     errorEl.hidden = true
+
+    const animals = el('div', 'avatar-grid')
+    animals.setAttribute('role', 'group')
+    animals.setAttribute('aria-label', 'Your animal')
+    const tiles = {}
+    for (const key of Object.keys(AVATAR_NAMES)) {
+      const tile = el('button', 'avatar-tile')
+      tile.type = 'button'
+      tile.appendChild(makeArtImg(key, ''))
+      tile.addEventListener('click', async () => {
+        if (tile.getAttribute('aria-disabled') === 'true') return
+        state.nameError = null
+        const res = await sendDo({ type: 'set-avatar', avatar: key })
+        if (!res || !res.ok) {
+          state.nameError = res && errorCode(res) === 'avatar-taken' ? MESSAGES.avatarTaken : 'Could not change your animal. Try again.'
+        }
+        syncNameEditor(state.view)
+      })
+      animals.appendChild(tile)
+      tiles[key] = tile
+    }
+    panel.appendChild(el('p', 'animal-label', 'Pick your animal'))
+    panel.appendChild(animals)
+    panel.appendChild(el('p', 'animal-label', 'Who’s playing?'))
+    const who = el('div', 'setting-seg')
+    who.setAttribute('role', 'group')
+    who.setAttribute('aria-label', 'Who’s playing?')
+    const whoButtons = [false, true].map(little => {
+      const button = el('button', 'setting-seg-btn', little ? 'Kid \u2605' : 'Grown-up')
+      button.type = 'button'
+      button.setAttribute('aria-label', little ? 'Kid' : 'Grown-up')
+      button.addEventListener('click', async () => {
+        const { you } = state.view
+        if (you.little === little) return
+        state.nameError = null
+        const res = await sendDo({ type: 'set-little', targetPlayerId: you.id, little })
+        if (!res.ok) state.nameError = 'Could not change it. Try again.'
+        syncNameEditor(state.view)
+      })
+      who.appendChild(button)
+      return button
+    })
+    panel.appendChild(who)
     panel.appendChild(errorEl)
+    panel.appendChild(form)
 
     toggle.addEventListener('click', () => {
       state.nameOpen = !state.nameOpen
@@ -1995,7 +2341,8 @@
       ev.preventDefault()
       state.nameError = null
       const val = input.value.trim()
-      const res = await sendDo({ type: 'set-name', name: val === '' ? '' : val })
+      state.nameToSend = ''
+      const res = await sendDo({ type: 'set-name', name: val })
       if (res && res.ok) {
         state.nameOpen = false
         state.nameDraft = null
@@ -2011,20 +2358,33 @@
 
     wrap.appendChild(toggle)
     wrap.appendChild(panel)
-    mountedNameEditor = { wrap, toggle, toggleLabel, toggleIcon, panel, input, errorEl }
+    mountedNameEditor = { wrap, toggle, toggleLabel, toggleIcon, panel, input, errorEl, tiles, whoButtons }
     return mountedNameEditor
   }
 
   function syncNameEditor(view) {
     const ed = ensureNameEditor()
-    const hasName = Boolean(view && view.you && view.you.name)
     ed.toggle.setAttribute('aria-expanded', state.nameOpen ? 'true' : 'false')
-    ed.toggleLabel.textContent = hasName ? 'Name: ' + view.you.name : 'Add a name'
+    ed.toggleLabel.textContent = 'Your name and animal'
     ed.toggleIcon.textContent = state.nameOpen ? '−' : '+'
     ed.panel.hidden = !state.nameOpen
     if (!state.nameOpen) {
       ed.input.value = (view && view.you && view.you.name) || ''
     }
+    const mine = view && view.you && view.you.avatar
+    const taken = (view && view.takenAvatars) || []
+    for (const [key, tile] of Object.entries(ed.tiles)) {
+      const gone = key !== mine && taken.includes(key)
+      tile.className = 'avatar-tile' + (gone ? ' is-taken' : '') + (key === mine ? ' is-mine' : '')
+      tile.setAttribute('aria-pressed', String(key === mine))
+      tile.setAttribute('aria-disabled', String(gone))
+      tile.setAttribute('aria-label', avatarLabel(key) + (gone ? ', already taken' : ''))
+    }
+    ed.whoButtons.forEach((button, i) => {
+      const on = Boolean(view && view.you && view.you.little) === Boolean(i)
+      button.className = 'setting-seg-btn' + (on ? ' is-on' : '')
+      button.setAttribute('aria-pressed', String(on))
+    })
     ed.errorEl.textContent = state.nameError || ''
     ed.errorEl.hidden = !state.nameError
     return ed.wrap
@@ -2039,7 +2399,9 @@
     const nameSlot = el('div', 'secondary-stack name-editor-slot')
     rootEl.appendChild(dynamicSlot)
     rootEl.appendChild(nameSlot)
-    mountedShell = { screen: screenName, dynamicSlot, nameSlot }
+    const dockSlot = el('div', 'dock-slot') // Last on the page, so the whole list ends above it.
+    rootEl.appendChild(dockSlot)
+    mountedShell = { screen: screenName, dynamicSlot, nameSlot, dockSlot }
     return mountedShell
   }
 
@@ -2156,59 +2518,29 @@
     return stage
   }
 
-  let switchSubSeq = 0
-  function makeSwitchRow({ label, sub, checked, pending, ariaLabel, onToggle }) {
-    const btn = el('button', 'little-switch' + (checked ? ' is-on' : '') + (pending ? ' is-pending' : ''))
-    btn.type = 'button'
-    btn.setAttribute('role', 'switch')
-    btn.setAttribute('aria-checked', checked ? 'true' : 'false')
-    btn.setAttribute('aria-label', ariaLabel || label)
-    btn.disabled = Boolean(pending)
-
-    const textCol = el('span', 'little-switch-text')
-    const titleEl = el('span', 'little-switch-label', label)
-    textCol.appendChild(titleEl)
-    const subEl = el('span', 'little-switch-sub', sub || '')
-    subEl.hidden = !sub
-    if (sub) {
-      switchSubSeq += 1
-      const subId = 'little-switch-sub-' + switchSubSeq
-      subEl.id = subId
-      btn.setAttribute('aria-describedby', subId)
-    }
-    textCol.appendChild(subEl)
-
-    const track = el('span', 'switch-track')
-    track.setAttribute('aria-hidden', 'true')
-    track.appendChild(el('span', 'switch-thumb'))
-
-    btn.appendChild(textCol)
-    btn.appendChild(track)
-    btn.addEventListener('click', () => {
-      if (btn.disabled) return
-      onToggle(btn)
-    })
-    return { btn, titleEl, subEl }
-  }
-
   // Choosing, settings and Start go to the server one after the other, so they count in the order of the taps.
+  // A tap belongs to the line it was made on. If its turn comes after that line is gone (the phone was locked, the
+  // room closed, this phone is in another room), it is forgotten.
   let lastSetup = Promise.resolve()
   function sendSetup(payload) {
-    lastSetup = lastSetup.then(() => sendDo(payload))
+    const line = state.connectionId
+    lastSetup = lastSetup.then(() => (
+      fresh && !document.hidden && state.connectionId === line ? sendDo(payload) : { ok: true, forgotten: true }
+    ))
     return lastSetup
   }
 
   function setFeedback(text, isError) {
     state.startFeedback = text
     state.startFeedbackError = Boolean(isError)
-    syncActiveWall()
-    if (mountedPhoneResults) syncPhoneResults(state.view)
+    syncStartButtons()
   }
 
   const refusedText = (res, text) => (res.status === 429 ? MESSAGES.rateLimited : text)
 
   // A tap only shows that it was felt. What is chosen is what the server's next view says.
   async function requestChooseGame(gameId, stage) {
+    if (!fresh) return setFeedback(MESSAGES.oneMoment)
     state.pendingChooseGame = gameId
     setFeedback('')
     const res = await sendSetup({ type: 'choose-game', game: gameId, stage })
@@ -2217,6 +2549,7 @@
   }
 
   async function requestSetOption(gameId, key, value, stage) {
+    if (!fresh) return setFeedback(MESSAGES.oneMoment)
     const mine = { game: gameId, key, value }
     state.pendingOption = mine
     setFeedback('')
@@ -2228,15 +2561,17 @@
   // Starts the game that was on the button, with the settings the server has for it. No pack goes with it:
   // that would throw away the one chosen on another screen.
   async function requestStart(game, stage) {
+    if (!fresh) return setFeedback(MESSAGES.oneMoment)
     if (state.pendingChooseGame && state.pendingChooseGame !== game.id) return // The button is about to change.
     if (!game.ok) return setFeedback(whyNotText(game))
     state.pendingStartStage = stage
     lastStartAt = nowMono()
     setFeedback('')
-    const res = await sendSetup({ type: 'start-game', game: game.id, stage })
-    if (res.ok) return // Still "Starting…" until the next screen comes.
+    const res = await sendSetup({ type: 'start-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
+    if (res.ok && !res.forgotten) return // Still "Starting…" until the next screen comes.
     if (state.pendingStartStage === stage) state.pendingStartStage = null
-    const text = errorCode(res) === 'too-few-players' ? 'Needs more players.' : 'Could not start right now. Try again.'
+    if (res.forgotten) return setFeedback('')
+    const text = errorCode(res) === 'too-few-players' ? 'More people are needed.' : 'Could not start right now. Try again.'
     setFeedback(refusedText(res, text), true)
   }
 
@@ -2265,25 +2600,10 @@
 
     const secondary = el('div', 'secondary-stack')
 
-    // Change settings disclosure (<= 3 rows)
-    const settingsWrap = el('div', 'disclosure-group')
-    const settingsToggle = el('button', 'disclosure-btn')
-    settingsToggle.type = 'button'
-    const settingsToggleLabel = el('span', '', 'Change settings')
-    const settingsToggleIcon = el('span', '', '+')
-    settingsToggle.appendChild(settingsToggleLabel)
-    settingsToggle.appendChild(settingsToggleIcon)
-    const settingsPanel = el('div', 'disclosure-panel')
-    settingsPanel.hidden = true
-    settingsToggle.addEventListener('click', () => {
-      state.settingsOpen = !state.settingsOpen
-      syncActiveWall()
-    })
-    settingsWrap.appendChild(settingsToggle)
-    settingsWrap.appendChild(settingsPanel)
-    secondary.appendChild(settingsWrap)
+    // The settings live in a sheet, opened from the bar.
+    const settingsPanel = el('div', 'settings-panel')
 
-    // Players disclosure (Little player switch for everyone + Remove for others)
+    // Players disclosure (a tap on one: let them choose, Little player, Remove)
     const playersWrap = el('div', 'disclosure-group')
     const playersToggle = el('button', 'disclosure-btn')
     playersToggle.type = 'button'
@@ -2319,28 +2639,13 @@
 
     const settingsDockBtn = el('button', 'dock-settings-btn')
     settingsDockBtn.type = 'button'
-    settingsDockBtn.setAttribute('aria-label', 'Change settings')
-    settingsDockBtn.setAttribute('aria-expanded', 'false')
-    settingsDockBtn.title = 'Change settings'
+    settingsDockBtn.setAttribute('aria-haspopup', 'dialog')
     settingsDockBtn.hidden = true
-    settingsDockBtn.appendChild(makeSettingsSvg())
-    settingsDockBtn.addEventListener('click', () => {
-      const rect = settingsPanel.getBoundingClientRect()
-      const dockRect = dock.getBoundingClientRect()
-      const panelVisible = !settingsPanel.hidden && rect.height > 0 && rect.top < dockRect.top && rect.bottom > 0
-      if (state.settingsOpen && panelVisible) {
-        state.settingsOpen = false
-        syncActiveWall()
-      } else {
-        state.settingsOpen = true
-        syncActiveWall()
-        settingsWrap.scrollIntoView({ block: 'center' })
-      }
-    })
+    settingsDockBtn.append(makeSettingsSvg(), el('span', 'dock-settings-word', 'Settings'))
+    settingsDockBtn.addEventListener('click', () => openSettings(settingsDockBtn))
 
     dockRow.append(heroBtn, settingsDockBtn)
     dock.append(statusLine, dockRow)
-    wrap.appendChild(dock)
 
     mountedCrownWall = {
       wrap,
@@ -2355,10 +2660,9 @@
       tileNodes: {},
       lastGamesSig: '',
       secondary,
-      settingsWrap,
-      settingsToggle,
-      settingsToggleIcon,
       settingsPanel,
+      settingsTitle: null,
+      settingsStatus: null,
       settingNodes: {},
       lastOptionsSig: '',
       playersWrap,
@@ -2381,12 +2685,15 @@
     const chosenGame = setup.chosen
     if (setup.games.length === 0) return // A game is on.
 
+    const players = view.players || []
+    const here = playersHere(view)
+
     // What the button says is what it starts.
     wall.stage = view.stageNumber
     wall.game = chosenGame
     const startingNow = state.pendingStartStage === view.stageNumber
-    wall.heroBtn.disabled = !chosenGame.ok || startingNow
-    const heroText = startingNow ? 'Starting\u2026' : ('Play ' + chosenGame.title)
+    wall.heroBtn.disabled = !chosenGame.ok || startingNow || !fresh
+    const heroText = startingNow ? 'Starting\u2026' : fresh ? 'Play ' + chosenGame.title : MESSAGES.oneMoment
     if (wall.heroLabel.textContent !== heroText) wall.heroLabel.textContent = heroText
     wall.heroBtn.setAttribute('aria-label', heroText)
 
@@ -2404,11 +2711,14 @@
       statusText = state.startFeedback
       isErr = state.startFeedbackError
     } else if (!chosenGame.ok) {
-      statusText = whyNotText(chosenGame)
+      statusText = (state.justIn ? MESSAGES.justIn + ' ' : '') + howToFix(chosenGame, here)
+    } else if (state.justIn) {
+      statusText = MESSAGES.justIn
     } else if (state.pendingChooseGame && state.pendingChooseGame !== chosenGame.id) {
       statusText = 'Updating choice\u2026'
     }
     wall.statusLine.textContent = statusText
+    if (wall.settingsStatus) wall.settingsStatus.textContent = isErr ? statusText : ''
     wall.statusLine.className = 'start-status' + (isErr ? ' is-error' : '') + (statusText ? ' has-text' : '')
 
     // 3-Group Picture Wall — build once per game list, update IN PLACE on every view!
@@ -2442,6 +2752,8 @@
           tile.appendChild(reasonEl)
 
           tile.addEventListener('click', () => {
+            const game = readSetup(state.view).games.find(one => one.id === gm.id)
+            if (game && !game.ok) return openWhyNot(tile, game)
             requestChooseGame(gm.id, wall.stage)
           })
 
@@ -2464,24 +2776,19 @@
         (isPending ? ' is-pending' : '')
       if (ref.btn.className !== cls) ref.btn.className = cls
       ref.btn.setAttribute('aria-pressed', isChosen ? 'true' : 'false')
-      ref.btn.setAttribute('aria-disabled', gm.ok ? 'false' : 'true')
       ref.badge.hidden = !isChosen
       if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
-      const reason = whyNotText(gm)
+      const reason = whyNotText(gm, here)
       ref.reasonEl.textContent = reason
       ref.reasonEl.hidden = gm.ok || !reason
       ref.btn.setAttribute('aria-label', gm.title + (isChosen ? ', chosen' : '') + (reason ? ', ' + reason : ''))
     }
 
-    // Settings disclosure (at most 3 rows; hidden when 0 rows)
+    // Settings (at most 3 rows; the button is hidden when there are none)
     const hasOptions = setup.options.length > 0
-    wall.settingsWrap.hidden = !hasOptions
     wall.settingsDockBtn.hidden = !hasOptions
-    wall.settingsDockBtn.setAttribute('aria-expanded', hasOptions && state.settingsOpen ? 'true' : 'false')
     if (hasOptions) {
-      wall.settingsToggle.setAttribute('aria-expanded', state.settingsOpen ? 'true' : 'false')
-      wall.settingsToggleIcon.textContent = state.settingsOpen ? '\u2212' : '+'
-      wall.settingsPanel.hidden = !state.settingsOpen
+      if (wall.settingsTitle) wall.settingsTitle.textContent = chosenGame.title
       const optSig = chosenGame.id + '|' + setup.options.map(r => r.key + ':' + r.values.map(v => v.value).join(',')).join('|')
       if (wall.lastOptionsSig !== optSig) {
         wall.lastOptionsSig = optSig
@@ -2524,12 +2831,11 @@
       }
     }
 
-    // Players disclosure (Little player switch for EVERY player + Remove for others) — updated IN PLACE!
-    const players = view.players || []
+    // Players — updated IN PLACE!
     wall.playersWrap.hidden = players.length === 0
     wall.playersToggle.setAttribute('aria-expanded', state.playersOpen ? 'true' : 'false')
     wall.playersToggleIcon.textContent = state.playersOpen ? '\u2212' : '+'
-    wall.playersToggleLabel.textContent = 'Players (' + players.length + ') \u00b7 Little player'
+    wall.playersToggleLabel.textContent = 'Players (' + players.filter(p => !p.away).length + ')'
     wall.playersPanel.hidden = !state.playersOpen
 
     const keepIds = new Set()
@@ -2538,70 +2844,34 @@
       const isMe = Boolean(you && p.id === you.id)
       const label = p.name || avatarLabel(p.avatar)
       const isLittle = setup.little.includes(p.id)
-      const isPendingLittle = state.pendingLittleIds.has(p.id)
 
       let rowRef = wall.playerRowNodes[p.id]
       if (!rowRef) {
-        const row = el('div', 'manage-row')
-        const left = el('div', 'manage-row-left')
+        const row = el('button', 'manage-row')
+        row.type = 'button'
+        row.setAttribute('aria-haspopup', 'dialog')
         const colorBar = el('span', 'manage-row-color')
         colorBar.setAttribute('aria-hidden', 'true')
-        const avatarImg = makeArtImg(p.avatar, avatarLabel(p.avatar))
         const nameEl = el('span', 'manage-row-name', '')
-        left.append(colorBar, avatarImg, nameEl)
-
-        const controls = el('div', 'manage-row-controls')
-        const sw = el('button', 'little-pill-switch')
-        sw.type = 'button'
-        sw.setAttribute('role', 'switch')
-        sw.appendChild(el('span', 'little-pill-label', 'Little'))
-        const tr = el('span', 'switch-track switch-track-sm')
-        tr.setAttribute('aria-hidden', 'true')
-        tr.appendChild(el('span', 'switch-thumb'))
-        sw.appendChild(tr)
-        sw.addEventListener('click', () => {
-          if (sw.disabled) return
-          const curLittle = sw.getAttribute('aria-checked') === 'true'
-          requestToggleLittle(p.id, !curLittle)
-        })
-        controls.appendChild(sw)
-
-        let rmBtn = null
-        if (!isMe) {
-          rmBtn = el('button', 'chip-btn chip-btn-compact', 'Remove')
-          rmBtn.type = 'button'
-          rmBtn.addEventListener('click', () => {
-            const curLabel = nameEl._baseName || label
-            openConfirm('Remove ' + curLabel + '?', 'They will be removed from this game.', 'Remove', stage => {
-              const payload = { type: 'remove-player', targetPlayerId: p.id }
-              if (typeof stage === 'number') payload.stage = stage
-              sendDo(payload)
-            })
-          })
-          controls.appendChild(rmBtn)
-        }
-
-        row.appendChild(left)
-        row.appendChild(controls)
-        rowRef = { row, colorBar, nameEl, sw, rmBtn }
+        const star = makeLittleStar()
+        const arrow = el('span', 'manage-row-arrow', '\u203a')
+        arrow.setAttribute('aria-hidden', 'true')
+        const avatarImg = makeArtImg(p.avatar, '')
+        row.append(colorBar, avatarImg, nameEl, star, arrow)
+        row.addEventListener('click', () => openPlayer(row, p.id))
+        rowRef = { row, colorBar, avatarImg, nameEl, star }
         wall.playerRowNodes[p.id] = rowRef
       }
       const pColor = playerColorOf(p)
       rowRef.row.setAttribute('data-color-slot', String(pColor.slot))
       rowRef.colorBar.style.backgroundColor = pColor.hex
 
-      rowRef.nameEl._baseName = label
+      const art = safeArtSrc(p.avatar)
+      if (rowRef.avatarImg.getAttribute('src') !== art) rowRef.avatarImg.src = art
       const displayLabel = isMe ? (label + ' (You)') : (p.away ? label + ' (Away)' : label)
       if (rowRef.nameEl.textContent !== displayLabel) rowRef.nameEl.textContent = displayLabel
 
-      rowRef.sw.className = 'little-pill-switch' + (isLittle ? ' is-on' : '') + (isPendingLittle ? ' is-pending' : '')
-      rowRef.sw.setAttribute('aria-checked', isLittle ? 'true' : 'false')
-      rowRef.sw.setAttribute('aria-label', 'Little player for ' + label)
-      rowRef.sw.disabled = isPendingLittle
-
-      if (rowRef.rmBtn) {
-        rowRef.rmBtn.setAttribute('aria-label', 'Remove ' + label)
-      }
+      rowRef.star.hidden = !isLittle
       if (rowRef.row.parentNode !== wall.playersPanel) {
         wall.playersPanel.appendChild(rowRef.row)
       }
@@ -2614,12 +2884,104 @@
     }
   }
 
+  const playersHere = view => (view.players || []).filter(p => p.connected !== false).length
+
+  // What is missing, and what to do about it, for the line above Play.
+  function howToFix(game, here) {
+    const why = whyNotText(game, here)
+    return game.why === 'players' ? why + '. They point their camera at the TV.' : why
+  }
+
+  // A game that can't be played yet: a tap says what it needs.
+  function openWhyNot(opener, game) {
+    const here = playersHere(state.view)
+    const photos = game.why === 'photos'
+    const words = {
+      photos: 'Games only use the photos you choose for them.' + (state.home ? '' : ' Somebody in the family does that in Hafa TV, under Photos.'),
+      players: 'They point their camera at the TV, and they’re in.',
+      words: 'There are no words for it on this TV yet.',
+    }
+    openMenu(opener, {
+      title: game.title + ': ' + whyNotText(game, here).replace(/^Needs/, 'needs'),
+      body: words[game.why],
+      items: photos && state.home
+        ? [{ text: 'Choose photos for games', more: 'In Photos. Your seat here stays yours.', href: new URL('/photos#games', state.home).href, next: true }] : [],
+      closeText: photos && state.home ? 'Not now' : 'OK',
+      still: () => choosingNow() && readSetup(state.view).games.some(one => one.id === game.id && !one.ok), // They came in: nothing to say any more.
+    })
+  }
+
+  const choosingNow = () => Boolean(state.view && state.view.you && state.view.you.isHost && state.view.status !== 'playing')
+
+  function openSettings(opener) {
+    const wall = mountedCrownWall
+    const card = el('div', 'dialog-card menu-card')
+    const title = el('h2', 'dialog-title', 'Settings')
+    title.id = 'settings-title'
+    card.setAttribute('aria-labelledby', title.id)
+    wall.settingsTitle = el('p', 'menu-body', '')
+    wall.settingsStatus = el('div', 'start-status is-error', '')
+    wall.settingsStatus.setAttribute('role', 'status')
+    const done = el('button', 'btn btn-primary', 'Done')
+    done.type = 'button'
+    card.append(title, wall.settingsTitle, wall.settingsPanel, wall.settingsStatus, done)
+    syncActiveWall()
+    done.addEventListener('click', () => close())
+    const close = openSheet(opener, card, {
+      stops: () => [...wall.settingsPanel.querySelectorAll('button'), done],
+      still: () => choosingNow() && mountedCrownWall === wall && !wall.settingsDockBtn.hidden,
+      focus: done,
+      onClose() { wall.settingsTitle = wall.settingsStatus = null },
+    })
+  }
+
+  function openPlayer(opener, id) {
+    const find = () => ((state.view && state.view.players) || []).find(p => p.id === id)
+    const player = find()
+    if (!player) return
+    const label = player.name || avatarLabel(player.avatar)
+    const isMe = state.view.you.id === id
+    const little = readSetup(state.view).little.includes(id)
+    const items = []
+    if (!isMe && player.connected) {
+      items.push({
+        text: 'Let ' + label + ' choose',
+        more: label + ' picks the games, not you.',
+        async onTap() {
+          const res = await sendDo({ type: 'let-choose', targetPlayerId: id })
+          if (!res.ok) setFeedback('Could not do that. Try again.', true)
+        },
+      })
+    }
+    items.push({
+      text: little ? 'Not a Little player' : 'Little player \u2605',
+      more: little ? 'No more help from the games.' : 'A child. The games help a little.',
+      onTap: () => requestToggleLittle(id, !little),
+    })
+    if (!isMe) {
+      items.push({
+        text: 'Remove',
+        more: 'Out of the games.',
+        red: true,
+        onTap: () => openConfirm('Remove ' + label + '?', 'They can’t come back in until the games are opened again.', 'Remove', () => {
+          sendDo({ type: 'remove-player', targetPlayerId: id })
+        }, null, () => choosingNow() && Boolean(find())),
+      })
+    }
+    openMenu(opener, {
+      title: label + (isMe ? ' (You)' : player.connected ? '' : ' is away'),
+      items,
+      closeText: 'Close',
+      still: () => choosingNow() && Boolean(find()),
+    })
+  }
+
   // --- Screen renderers ---
   function renderLoading() {
     clearNode(rootEl)
     const card = el('section', 'center-card')
     card.appendChild(makeBrandMark())
-    card.appendChild(el('h1', 'screen-title', 'Connecting\u2026'))
+    card.appendChild(el('h1', 'screen-title', state.pass ? MESSAGES.entering : 'Connecting\u2026'))
     card.appendChild(el('p', 'screen-copy', 'Finding the game on the TV'))
     rootEl.appendChild(card)
   }
@@ -2628,8 +2990,8 @@
     clearNode(rootEl)
     const card = el('section', 'center-card')
     card.appendChild(makeBrandMark())
-    card.appendChild(el('h1', 'screen-title', 'Enter the 4 letters'))
-    card.appendChild(el('p', 'screen-copy', 'Check the TV screen for the room code.'))
+    card.appendChild(el('h1', 'screen-title', 'Type the four letters'))
+    card.appendChild(el('p', 'screen-copy', 'They’re on the TV. Or point your phone’s camera at it.'))
     if (state.banner) {
       card.appendChild(el('div', state.banner.isError ? 'alert-pill is-error' : 'alert-pill', state.banner.text))
     }
@@ -2643,7 +3005,7 @@
     input.spellcheck = false
     input.placeholder = 'ABCD'
     input.value = state.code
-    input.setAttribute('aria-label', '4-letter room code')
+    input.setAttribute('aria-label', 'The four letters on the TV')
     input.addEventListener('input', () => {
       input.value = normalizeCodeInput(input.value)
       state.code = input.value
@@ -2671,18 +3033,82 @@
       ui.alertEl.hidden = true
     }
 
-    ui.littleSwitch.btn.className = 'little-switch' + (state.joinLittle ? ' is-on' : '')
-    ui.littleSwitch.btn.setAttribute('aria-checked', state.joinLittle ? 'true' : 'false')
-
     const taken = new Set((state.roomInfo && state.roomInfo.takenAvatars) || [])
     for (const [key, item] of Object.entries(ui.tiles)) {
       const isTaken = taken.has(key)
       const name = avatarLabel(key)
       item.btn.className = isTaken ? 'avatar-tile is-taken' : 'avatar-tile'
       item.btn.disabled = isTaken || state.joining
-      item.btn.setAttribute('aria-label', isTaken ? name + ', already taken' : 'Join as ' + name)
+      item.btn.setAttribute('aria-label', isTaken ? name + ', already taken' : name)
       item.badge.hidden = !isTaken
     }
+  }
+
+  // Who this phone was last time, if that animal is still free here.
+  function whoFromLastTime() {
+    const me = remembered('localStorage', 'hafa-me')
+    const { avatars = [], takenAvatars = [] } = state.roomInfo || {}
+    if (state.somebodyElse || !me || !avatars.includes(me.avatar) || takenAvatars.includes(me.avatar)) return null
+    return { avatar: me.avatar, name: typeof me.name === 'string' ? me.name : '', little: me.little === true }
+  }
+
+  // One person, big, with what to tap under them.
+  function renderJoinCard(title, avatar, buttons) {
+    clearNode(rootEl)
+    const card = el('section', 'center-card join-card')
+    const wrap = el('div', 'hero-animal-wrap')
+    wrap.appendChild(makeArtImg(avatar, avatarLabel(avatar)))
+    card.append(el('h1', 'screen-title', title), wrap)
+    if (state.banner) card.appendChild(el('div', 'alert-pill' + (state.banner.isError ? ' is-error' : ''), state.banner.text))
+    for (const { text, more, className, onTap } of buttons) {
+      const button = el('button', 'btn ' + className)
+      button.type = 'button'
+      button.disabled = state.joining
+      button.appendChild(el('span', '', text))
+      if (more) button.appendChild(el('span', 'btn-more', more))
+      button.addEventListener('click', () => onTap())
+      card.appendChild(button)
+    }
+    rootEl.appendChild(card)
+  }
+
+  let pickedAt = 0
+  // The second half of a double tap on an animal would answer for them.
+  const answer = (avatar, little) => () => { if (nowMono() - pickedAt >= DOUBLE_TAP_GUARD_MS) joinWithAvatar(avatar, little) }
+
+  function renderJoin() {
+    const me = whoFromLastTime()
+    if (me) {
+      return renderJoinCard('Welcome back!', me.avatar, [
+        { text: state.joining ? MESSAGES.entering : 'Play as ' + (me.name || avatarLabel(me.avatar)) + (me.little ? ' \u2605' : ''), className: 'btn-primary', onTap: () => joinWithAvatar(me.avatar, me.little, me.name) },
+        {
+          text: 'I’m somebody else',
+          className: 'btn-secondary',
+          onTap() {
+            state.somebodyElse = true
+            state.banner = null
+            render()
+          },
+        },
+      ])
+    }
+    const avatar = state.pickedAvatar
+    if (avatar) {
+      return renderJoinCard('Who’s playing?', avatar, [
+        { text: 'Grown-up', className: 'btn-secondary btn-who', onTap: answer(avatar, false) },
+        { text: 'Kid \u2605', more: 'The games help a little.', className: 'btn-secondary btn-who', onTap: answer(avatar, true) },
+        {
+          text: 'Another animal',
+          className: 'btn-quiet',
+          onTap() {
+            state.pickedAvatar = null
+            state.banner = null
+            render()
+          },
+        },
+      ])
+    }
+    renderAvatarPick()
   }
 
   function renderAvatarPick() {
@@ -2702,21 +3128,6 @@
       shell.appendChild(alertEl)
 
       const joinBody = el('div', 'avatar-join-layout')
-      const littleCard = el('div', 'little-join-card')
-      const littleSwitch = makeSwitchRow({
-        label: 'Little player',
-        sub: 'Gentle help for young kids',
-        checked: state.joinLittle,
-        pending: false,
-        ariaLabel: 'Little player',
-        onToggle: () => {
-          state.joinLittle = !state.joinLittle
-          syncAvatarPick()
-        },
-      })
-      littleCard.appendChild(littleSwitch.btn)
-      joinBody.appendChild(littleCard)
-
       const grid = el('div', 'avatar-grid')
       grid.setAttribute('role', 'group')
       grid.setAttribute('aria-label', 'Choose your animal')
@@ -2730,7 +3141,10 @@
         btn.appendChild(badge)
         btn.addEventListener('click', () => {
           if (btn.disabled) return
-          joinWithAvatar(key)
+          state.pickedAvatar = key
+          pickedAt = nowMono()
+          state.banner = null
+          render()
         })
         grid.appendChild(btn)
         tiles[key] = { btn, badge }
@@ -2738,7 +3152,7 @@
       joinBody.appendChild(grid)
       shell.appendChild(joinBody)
       rootEl.appendChild(shell)
-      mountedAvatarPick = { sig, shell, alertEl, littleSwitch, tiles }
+      mountedAvatarPick = { sig, shell, alertEl, tiles }
     }
     syncAvatarPick()
   }
@@ -2786,11 +3200,11 @@
       shell.roleMode = roleMode
       shell.lastBarSig = ''
     }
-    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.score || 0].join('|')
+    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.little ? '1' : '0', you.score || 0].join('|')
     if (shell.lastBarSig !== barSig) {
       shell.lastBarSig = barSig
       clearNode(shell.barWrap)
-      shell.barWrap.appendChild(buildPlayerBar(view, true))
+      shell.barWrap.appendChild(buildPlayerBar(view))
     }
 
     if (you.isHost) {
@@ -2799,8 +3213,10 @@
         clearNode(shell.bodyWrap)
         shell.bodyWrap.appendChild(wall.wrap)
       }
+      if (wall.dock.parentNode !== shell.dockSlot) shell.dockSlot.appendChild(wall.dock)
       syncActiveWall()
     } else {
+      clearNode(shell.dockSlot)
       const guest = ensureGuestLobby()
       if (guest.card.parentNode !== shell.bodyWrap) {
         clearNode(shell.bodyWrap)
@@ -2815,7 +3231,7 @@
       }
       guest.chosenTitle.textContent = chosenGame.title
       const why = whyNotText(chosenGame)
-      guest.chosenStatus.textContent = why || 'Watch the TV when the game starts.'
+      guest.chosenStatus.textContent = (state.justIn ? MESSAGES.justIn + ' ' : '') + (why ? why + '.' : 'Watch the TV when the game starts.')
       guest.whoEl.textContent = crownLine(crown)
       guest.animalImg.src = safeArtSrc(you.avatar)
       guest.animalImg.alt = avatarLabel(you.avatar)
@@ -2831,9 +3247,15 @@
   async function requestHowToContinue(stage) {
     // The second half of a double tap on Start lands here.
     if (nowMono() - lastStartAt < DOUBLE_TAP_GUARD_MS || nowMono() - screenEnteredAt < 180) return
+    await goPastHowTo(stage)
+  }
+
+  async function goPastHowTo(stage) {
     if (state.pendingContinueStage === stage) return
     state.pendingContinueStage = stage
     syncHowTo()
+    const { game } = state.view
+    if (!knowsGame(game)) remember('localStorage', 'hafa-knows', [...knownGames(), game].slice(-50))
     const res = await sendDo({ type: 'continue', stage })
     // The next screen is on its way, unless the server still waits for a phone that is away.
     if (res.ok && res.data.stageNumber !== stage) return
@@ -2846,6 +3268,11 @@
     if (!mountedHowTo || !view.you) return
     const { okBtn, statusEl } = mountedHowTo
     const isHost = Boolean(view.you.isHost)
+    // Started from the TV or the control page, and this phone went past it before: nobody taps "Got it" twice.
+    if (isHost && knowsGame(view.game) && !mountedHowTo.wentPast) {
+      mountedHowTo.wentPast = true
+      goPastHowTo(view.stageNumber)
+    }
     const busy = state.pendingContinueStage === view.stageNumber
     mountedHowTo.stage = view.stageNumber
     okBtn.hidden = !isHost
@@ -2858,13 +3285,14 @@
       statusEl.textContent = missing.length > 0
         ? 'Waiting for everyone to come back. (' + missing.join(', ') + ')'
         : 'Waiting for everyone to come back.'
-    } else statusEl.textContent = isHost ? 'Tap when everyone is ready.' : 'Watch the TV \u2014 starting soon!'
+    } else statusEl.textContent = isHost ? 'Starts by itself. Ready now? Tap the button.' : 'Starts by itself. Watch the TV.'
   }
 
   function renderHowTo(view) {
     if (!mountedHowTo || mountedHowTo.gameId !== view.game) {
       clearNode(rootEl)
       const shell = el('div', 'play-shell howto-phone-shell')
+      shell.appendChild(buildPlayHead(view))
       shell.appendChild(buildTimerBar())
       const card = el('section', 'center-card howto-phone-card')
       const artWrap = el('div', 'howto-phone-art')
@@ -2895,6 +3323,7 @@
 
   function renderLateJoiner(view) {
     clearNode(rootEl)
+    rootEl.appendChild(buildPlayHead(view))
     rootEl.appendChild(buildTimerBar())
     const card = el('section', 'center-card')
     const wrap = el('div', 'hero-animal-wrap')
@@ -2909,7 +3338,7 @@
       card.appendChild(el('div', 'points-pill', view.word))
     }
     if (view.canSkipDrawing) {
-      const skipBtn = el('button', 'btn btn-danger', 'Skip this drawing')
+      const skipBtn = el('button', 'btn btn-danger', 'Skip')
       skipBtn.type = 'button'
       skipBtn.addEventListener('click', () => {
         openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', stage => {
@@ -2924,6 +3353,7 @@
 
   function renderMatchGetReady(view) {
     clearNode(rootEl)
+    rootEl.appendChild(buildPlayHead(view))
     const card = el('section', 'center-card')
     card.appendChild(el('p', 'play-round-tag', 'Picture ' + view.questionNumber + ' of ' + view.totalQuestions))
     const secs = Math.max(1, Math.ceil((view.timeLeftMs || 3000) / 1000))
@@ -3054,7 +3484,7 @@
           mountedChoices.footer.appendChild(el('span', 'points-pill', '+' + view.ownPoints))
         }
       } else if (view.canSkipDrawing) {
-        const skipBtn = el('button', 'chip-btn', 'Skip drawing')
+        const skipBtn = el('button', 'chip-btn', 'Skip')
         skipBtn.type = 'button'
         skipBtn.addEventListener('click', () => {
           openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', stage => {
@@ -3070,6 +3500,7 @@
 
   function renderDrawDrawerReady(view) {
     clearNode(rootEl)
+    rootEl.appendChild(buildPlayHead(view))
     rootEl.appendChild(buildTimerBar())
     const card = el('section', 'center-card')
     card.appendChild(el('p', 'play-round-tag', 'Your turn to draw!'))
@@ -3228,6 +3659,7 @@
 
   function renderDrawDrawerReveal(view) {
     clearNode(rootEl)
+    rootEl.appendChild(buildPlayHead(view))
     rootEl.appendChild(buildTimerBar())
     const card = el('section', 'center-card')
     if (view.skipped) {
@@ -3249,6 +3681,7 @@
 
   function renderDrawGuesserWatch(view) {
     clearNode(rootEl)
+    rootEl.appendChild(buildPlayHead(view))
     rootEl.appendChild(buildTimerBar())
     const card = el('section', 'center-card')
     if (view.drawer && view.drawer.avatar) {
@@ -3260,7 +3693,7 @@
     const dName = view.drawer ? (view.drawer.name || avatarLabel(view.drawer.avatar)) : 'Next player'
     card.appendChild(el('p', 'screen-copy', view.stage === 'ready' ? dName + ' is drawing next' : dName + ' is drawing…'))
     if (view.canSkipDrawing) {
-      const skipBtn = el('button', 'btn btn-danger', 'Skip this drawing')
+      const skipBtn = el('button', 'btn btn-danger', 'Skip')
       skipBtn.type = 'button'
       skipBtn.addEventListener('click', () => {
         openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', stage => {
@@ -3293,11 +3726,6 @@
       })
       const buttons = el('div', 'play-head-buttons')
       buttons.appendChild(skipBtn)
-      if (view.thumb) {
-        const more = makeThumbButton('chip-btn thumb-more', '\u2026')
-        more.setAttribute('aria-label', 'Your thumb')
-        buttons.appendChild(more)
-      }
       head.appendChild(buttons)
       shell.appendChild(head)
       const track = buildTimerBar()
@@ -3392,6 +3820,7 @@
     const anotherBtn = el('button', 'btn btn-secondary results-another-btn', 'Another game')
     anotherBtn.type = 'button'
     anotherBtn.addEventListener('click', () => {
+      sendSetup({ type: 'another-game', stage: state.view.stageNumber }) // The TV shows the games as well.
       state.resultsChoosingOpen = true
       syncPhoneResults(state.view)
       mountedCrownWall.wallGroups.scrollIntoView({ block: 'start' }) // It opens below the screen.
@@ -3400,7 +3829,8 @@
     const row = el('div', 'results-dock-row')
     row.append(replayBtn, anotherBtn)
     crownDock.append(replayStatus, row)
-    wrap.appendChild(crownDock)
+    clearNode(shell.dockSlot)
+    shell.dockSlot.appendChild(crownDock)
 
     shell.dynamicSlot.appendChild(wrap)
     mountedPhoneResults = {
@@ -3428,17 +3858,24 @@
     return mountedPhoneResults
   }
 
+  // What the results on this phone are about. Against the computer it's rounds, and points beside them would only seem to
+  // disagree. Whoever came in after the last round has none.
+  function playedFor(view) {
+    if (view.againstComputer) return ((view.moment && view.moment.ids) || [])[0] === view.you.id ? 'rounds' : 'nothing'
+    return (view.standings || []).some(entry => entry.id === view.you.id) ? 'points' : 'nothing'
+  }
+
   function syncPhoneResults(view) {
     if (!mountedPhoneResults || !view) return
     const ui = mountedPhoneResults
     const you = view.you || {}
     const setup = readSetup(view)
 
-    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.score === null ? 'null' : String(you.score || 0), view.status].join('|')
+    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.little ? '1' : '0', you.score === null ? 'null' : String(you.score || 0), view.status].join('|')
     if (ui.lastBarSig !== barSig) {
       ui.lastBarSig = barSig
       clearNode(ui.barWrap)
-      ui.barWrap.appendChild(buildPlayerBar(view, true))
+      ui.barWrap.appendChild(buildPlayerBar(view))
     }
 
     const win = resultsWinnerLine(view)
@@ -3486,7 +3923,12 @@
     // A game without points sends null for every score. Then this player's note stands here.
     const own = (view.standings || []).find(entry => entry.id === you.id)
     clearNode(ui.ownLine)
-    if (view.score === null) {
+    const about = playedFor(view)
+    if (about === 'rounds') ui.ownLine.hidden = true
+    else if (about === 'nothing') {
+      ui.ownLine.appendChild(el('span', '', 'You’re in for the next game.'))
+      ui.ownLine.hidden = false
+    } else if (view.score === null) {
       if (own && own.note) {
         ui.ownLine.appendChild(el('span', 'hero-score', own.note))
         ui.ownLine.hidden = false
@@ -3507,7 +3949,7 @@
     ui.endBanner.hidden = !view.endMessage
 
     clearNode(ui.standingsList)
-    if (Array.isArray(view.standings) && view.standings.length > 0) {
+    if (!view.againstComputer && Array.isArray(view.standings)) {
       for (const entry of view.standings) {
         const entryColor = playerColorOf(entry)
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
@@ -3540,15 +3982,15 @@
       const settling = (nowMono() - screenEnteredAt) < RESULTS_GUARD_MS
       ui.stage = view.stageNumber
       ui.game = playedGame
-      ui.replayBtn.disabled = !playedGame || !playedGame.ok || startingNow || settling
-      ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : 'Play again'
+      ui.replayBtn.disabled = !playedGame || !playedGame.ok || startingNow || settling || !fresh
+      ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : fresh ? 'Play again' : MESSAGES.oneMoment
       let rStatus = ''
       let rErr = false
       if (state.startFeedback) {
         rStatus = state.startFeedback
         rErr = state.startFeedbackError
       } else if (playedGame && !playedGame.ok) {
-        rStatus = whyNotText(playedGame)
+        rStatus = howToFix(playedGame, playersHere(view))
       }
       ui.replayStatus.textContent = rStatus
       ui.replayStatus.className = 'start-status' + (rErr ? ' is-error' : '') + (rStatus ? ' has-text' : '')
@@ -3560,10 +4002,12 @@
           clearNode(ui.wallSlot)
           ui.wallSlot.appendChild(wall.wrap)
         }
+        if (wall.dock.parentNode !== mountedShell.dockSlot) mountedShell.dockSlot.appendChild(wall.dock)
         syncActiveWall()
       }
     } else {
       ui.wallSlot.hidden = true
+      if (mountedCrownWall) mountedCrownWall.dock.remove()
       ui.guestNextEl.textContent = 'Next game: ' + setup.chosen.title
       ui.guestWhoEl.textContent = crownLine(setup.crown)
     }
@@ -3597,7 +4041,7 @@
       card.appendChild(retry)
     } else if (kind === 'removed') {
       card.appendChild(el('h1', 'screen-title', MESSAGES.removed))
-      card.appendChild(el('p', 'screen-copy', 'You can join again when a new room starts on the TV.'))
+      card.appendChild(el('p', 'screen-copy', 'You can join again the next time the games are opened.'))
     } else if (kind === 'replaced') {
       card.appendChild(el('h1', 'screen-title', MESSAGES.replaced))
       const playHere = el('button', 'btn btn-primary', 'Play here')
@@ -3609,9 +4053,27 @@
         render()
       })
       card.appendChild(playHere)
+    } else if (kind === 'nothing-open') {
+      card.appendChild(el('h1', 'screen-title', MESSAGES.nothingOpen))
+      card.appendChild(el('p', 'screen-copy', 'To open one, somebody in the family taps Games in Hafa TV, then Play.'))
+      const again = el('button', 'btn btn-primary', 'Check again')
+      again.type = 'button'
+      again.addEventListener('click', () => {
+        if (again.disabled) return
+        again.disabled = true
+        again.textContent = 'Checking…'
+        state.roomInfo = null
+        bootstrap()
+      })
+      card.appendChild(again)
     } else {
-      card.appendChild(el('h1', 'screen-title', MESSAGES.closed))
-      const nextBtn = el('button', 'btn btn-primary', 'Join the next game')
+      card.appendChild(el('h1', 'screen-title', state.home ? 'The games are over.' : MESSAGES.closed))
+      if (state.home) {
+        const back = el('a', 'btn btn-primary', 'Back to Games')
+        back.href = state.home
+        card.appendChild(back)
+      }
+      const nextBtn = el('button', state.home ? 'btn btn-secondary' : 'btn btn-primary', 'Type the four letters')
       nextBtn.type = 'button'
       nextBtn.addEventListener('click', () => {
         state.terminal = null
@@ -3661,7 +4123,7 @@
       }
       state.pendingStartStage = null
       state.pendingContinueStage = null
-      state.startFeedback = (prevScreen === 'how-to' && screen === 'lobby') ? 'Not enough players \u2014 back in the lobby.' : ''
+      state.startFeedback = (prevScreen === 'how-to' && screen === 'lobby' && !readSetup(state.view).chosen.ok) ? 'Too few people were left for that game.' : ''
       state.startFeedbackError = false
       if (screen !== 'results') state.resultsChoosingOpen = false
       if (screen === 'results') {
@@ -3675,9 +4137,13 @@
       window.scrollTo(0, 0)
     }
     appEl.setAttribute('data-screen', screen)
+    // Not while a game or its how-to is on: a thumb would find it. The browser's own Back works there.
+    if (state.home) homeLink.href = state.home
+    homeLink.hidden = !state.home || screen === 'loading' || screen === 'how-to' || screen === 'closed' || isLockedPlayScreen(screen)
+    moreBtn.hidden = !(screen === 'lobby' || screen === 'results' || screen === 'how-to' || isLockedPlayScreen(screen))
     document.body.classList.toggle('playing-locked', isLockedPlayScreen(screen))
 
-    if (thumbSheet && thumbSheet.kind !== thumbKind(state.view)) thumbSheet.close()
+    if (sheet && (state.terminal || !sheet.still())) sheet.close()
     if (screen !== 'avatar-pick') {
       mountedAvatarPick = null
     }
@@ -3717,7 +4183,7 @@
       renderCodeEntry()
     } else if (screen === 'avatar-pick') {
       timerSync = null
-      renderAvatarPick()
+      renderJoin()
     } else if (screen === 'lobby') {
       timerSync = null
       renderLobby(state.view)
@@ -3757,6 +4223,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
+    goHomeSoon()
     if (document.hidden) {
       stopHereTimer()
       stopReconnectTimer()
@@ -3781,9 +4248,29 @@
     }
   })
 
+  // Back on this page with the browser's own buttons, just as it was left: its line to the TV was cut.
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && !state.terminal && state.view && state.view.status !== 'unjoined') openStream()
+  })
+
   window.addEventListener('hashchange', () => {
+    const taken = takePass()
+    if (taken) {
+      if (!state.terminal && state.view && state.view.you) return // In already.
+      state.pass = taken.pass
+      state.brokenPass = !taken.pass
+      state.code = ''
+      state.view = null
+      state.roomInfo = null
+      state.checkedSession = false
+      state.terminal = null
+      render()
+      bootstrap()
+      return
+    }
     const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
     if (!shouldRestartOnHashChange(state, hashCode)) return
+    if (panels.size > 0) return location.reload() // As in checkRoom.
     closeStream()
     stopReconnectTimer()
     stopDrawLoop()
@@ -3793,7 +4280,6 @@
     state.view = null
     state.banner = null
     state.code = hashCode
-    state.moreOpen = false
     state.nameOpen = false
     state.nameDraft = null
     state.nameError = null

@@ -2,7 +2,9 @@
 // and the screen (party screen in part 1, TV screen in part 2).
 
 import { randomBytes } from 'node:crypto'
+import { isFar } from './far/seat.mjs'
 import { createLiveClock } from './live/world.mjs'
+import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
@@ -42,12 +44,13 @@ function stripDrawing(tvView) {
 }
 
 // Stable signature for change detection: ignores countdown fields (`timeLeftMs`,
-// `drawTimeLeftMs`) that tick continuously without any room state change.
+// `drawTimeLeftMs`, `leavingInMs`) that tick continuously without any room state change.
 function viewSignature(view) {
   if (!view || typeof view !== 'object') return ''
   const copy = { ...view }
   delete copy.timeLeftMs
   delete copy.drawTimeLeftMs
+  delete copy.leavingInMs
   return JSON.stringify(copy)
 }
 
@@ -87,6 +90,8 @@ export function createRoomHub({
   let timer = null
   let timerDueAt = null
   let destroyed = false
+  // Who gets to know everything that happens, to pass on what may leave the house: games/far/evening.mjs. Mostly nobody.
+  let far = null
 
   // Live rounds run beside the room. Their frames go only to the TV, on the same stream as its views, and a note goes
   // only to the phone it's for.
@@ -106,10 +111,16 @@ export function createRoomHub({
         endStreamSafely(behind, true)
       },
     },
+    others: {
+      here: () => far?.watching() ?? false,
+      send: (event, json) => far.picture(event, json),
+    },
     // Only to that player's own phone, and never on top of something it hasn't read yet: then the next one is newer.
     phones: {
       send(id, json) {
-        const tokenHash = room?.getState().players.find(player => player.id === id)?.tokenHash
+        const seat = room?.getState().players.find(player => player.id === id)
+        if (isFar(seat)) return far?.note(id, json) ?? false
+        const tokenHash = seat?.tokenHash
         const stream = playerStreams.get(tokenHash)
         return Boolean(stream) && bufferedBytes(stream.res) === 0 && writeChunkToPlayer(tokenHash, stream, `event: note\ndata: ${json}\n\n`)
       },
@@ -120,6 +131,7 @@ export function createRoomHub({
 
   // The TV's view as it leaves here: a family photo in it gets a made-up name and address.
   const photoNames = createPhotoNames()
+  const passes = createPasses({ now })
   function screenView(time) {
     const view = room.view({ role: 'tv' }, time)
     const { games, game } = room.getState()
@@ -348,6 +360,8 @@ export function createRoomHub({
       }
     }
 
+    far?.published(events, time)
+
     // 5. After the views, so the TV knows the round before its scene comes.
     live.sync(room)
   }
@@ -529,6 +543,7 @@ export function createRoomHub({
     }
     live.sync(room)
     schedule()
+    far?.newRoom()
   }
 
   function sessionView(tokenHash) {
@@ -578,6 +593,43 @@ export function createRoomHub({
     publish(result, stepTime)
     schedule()
     return result
+  }
+
+  const openRoom = () => (room && room.getState().status !== 'closed' ? room.getState() : null)
+
+  function givePass(roomId, holder, home, runs) {
+    const state = openRoom()
+    if (!state) return { ok: false, code: 'room-closed' }
+    if (state.id !== roomId) return { ok: false, code: 'stage-changed' }
+    return { ok: true, pass: passes.give(state.id, holder, home, runs) }
+  }
+
+  // Straight into a seat: no letters and nothing to fill in first. The animal is the one this phone had last time if
+  // it's free, or else any that is.
+  function joinWithPass(tokenHash, pass, { avatar, name, little } = {}) {
+    processOverdue(now())
+    const state = openRoom()
+    if (!state) return { ok: false, status: 410, code: 'room-closed' }
+    const found = passes.look(pass, state.id)
+    if (!found) return { ok: false, status: 404, code: 'wrong-pass' }
+    const free = state.avatars.filter(id => !state.players.some(player => player.avatar === id))
+    const animal = free.includes(avatar) ? avatar : free[Math.floor((random ?? Math.random)() * free.length)]
+    const result = join(tokenHash, state.code, animal, little)
+    if (!result.ok) return result
+    passes.use(pass, tokenHash)
+    // A name that isn't allowed any more is no reason to keep anybody out.
+    if (name && !result.reply.rejoined) dispatch({ type: 'set-name', tokenHash, name })
+    const isHost = found.runs ? dispatch({ type: 'run-games', tokenHash }).reply?.isHost : result.reply.isHost
+    return { ...result, reply: { ...result.reply, isHost, home: found.holder ? found.home : null } }
+  }
+
+  // Which player each phone with a pass has become: { holder: playerId }. Someone who left has no seat.
+  function seatsOfHolders() {
+    const state = openRoom()
+    if (!state) return {}
+    return Object.fromEntries([...passes.holders(state.id)]
+      .map(([holder, tokenHash]) => [holder, state.players.find(player => player.tokenHash === tokenHash)?.id])
+      .filter(([, id]) => id))
   }
 
   function openPlayerStream(tokenHash, req, res, { onOpen = null } = {}) {
@@ -766,6 +818,19 @@ export function createRoomHub({
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
 
+  // What games/far/evening.mjs may do besides dispatch(). Its players have no stream here.
+  const forFar = {
+    thumb: (id, connection, thumb) => live.input(id, connection, thumb, now()),
+    letGo: id => live.letGo(id),
+    newWatcher: () => live.newOther(),
+    isLive: () => live.isOn(),
+    toTv: (event, data) => screenStream !== null && writeScreenEvent(screenStream, event, data),
+  }
+  function letFarIn(evening) {
+    far = evening
+    return forFar
+  }
+
   function playerCommand(tokenHash, connection, command) {
     const time = now()
     processOverdue(time)
@@ -832,12 +897,16 @@ export function createRoomHub({
     sessionView,
     dispatch,
     join,
+    givePass,
+    joinWithPass,
+    seatsOfHolders,
     openPlayerStream,
     openScreenStream,
     screenPhoto,
     here,
     input,
     playerCommand,
+    letFarIn,
     closeRoom,
     closeScreenStream,
     tick,

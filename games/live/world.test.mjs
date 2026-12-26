@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { loadContent } from '../content.mjs'
 import { hashToken } from '../http.mjs'
-import { SAMPLES_DIR, loadModule } from '../modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModule } from '../modules.mjs'
 import { createRoom } from '../room.mjs'
 import { createRoomHub } from '../stream.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
@@ -36,14 +36,14 @@ function stream() {
   return { req, res }
 }
 
-function party({ players = 2, rules = {}, screen = true, onProblem, start = true, autoTimer = false } = {}) {
+function party({ players = 2, rules = {}, screen = true, onProblem, start = true, autoTimer = false, module = dots } = {}) {
   let time = 10_000
   let worked = 0
   let connections = 0
   const reports = []
   const room = createRoom({
     now: time, random: mulberry32(4), packs: content.packs, onProblem,
-    modules: [{ ...dots, rules: { ...dots.rules, ...rules } }],
+    modules: [{ ...module, rules: { ...module.rules, ...rules } }],
   })
   const hub = createRoomHub({
     room, now: () => time, processorTime: () => worked, random: mulberry32(5), autoTimer, report: code => reports.push(code),
@@ -89,7 +89,7 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
         round: more.round ?? p.stage(), n: more.n ?? ++who.n, x: 100, y: 0, button: 0, ...thumb,
       })
     },
-    startGame: () => hub.dispatch({ type: 'start-game', tokenHash: tokens[0].token, game: 'dots', stage: p.stage() }),
+    startGame: () => hub.dispatch({ type: 'start-game', tokenHash: tokens[0].token, game: module.manifest.id, stage: p.stage() }),
     // Where the TV was last told dot i is.
     x: i => p.tv.of('frame', 'scene').at(-1).data.f[1][i * 3],
   }
@@ -505,6 +505,30 @@ test('Skip, End, too few players and a late outcome', () => {
   q.pass(1_000)
   assert.equal(q.tv.of('frame', 'scene').length + q.tv.of('state', 'beat').length, q.tv.events.length)
   assert.equal(q.tv.events.slice(length).some(({ event }) => event === 'frame'), false)
+})
+
+test('whoever comes and is gone again between two steps is there for one step, so everybody after them keeps their own place', async () => {
+  const eels = await loadModule(`${MODULES_DIR}/eels`, 'eels')
+  let world = null
+  const p = party({ module: eels, start: false, rules: { over: now => { world = now; return eels.rules.over(now) } } })
+  assert.ok(p.startGame().ok)
+  p.jump(7_000)
+  p.pass(500)
+  const come = n => assert.ok(p.hub.join(hashToken(`new${n}`), p.state().code, content.avatars[n]).ok)
+  const go = n => assert.ok(p.hub.dispatch({ type: 'leave', tokenHash: hashToken(`new${n}`) }).ok)
+  come(3)
+  come(4)
+  go(3)
+  come(5)
+  come(6)
+  go(6)
+  p.pass(100)
+  come(7)
+  p.pass(100)
+  const ids = list => list.map(({ id }) => id)
+  assert.equal(p.state().game.state.eels.length, 7)
+  assert.deepEqual(ids(world.eels), ids(p.state().game.state.eels))
+  assert.deepEqual(world.eels.map(({ gone }) => gone), [false, false, true, false, false, true, false])
 })
 
 test('someone leaves in the very step that ends the round: the points are given once, to those who are there', () => {

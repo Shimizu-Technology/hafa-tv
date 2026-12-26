@@ -1,31 +1,86 @@
 import { icon, initial, segments } from './parts.js'
 import { qrSvg } from '/qr.js'
-import { createButtonGuard } from '/tap-guard.js'
+import { BUTTON_STILL_MS, QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
 import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion, readTvNow,
   setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
 } from '/tv-shared.js'
 
 const GAMES_POLL_MS = 1_000
+const GAMES_JOIN_POLL_MS = 2_000
 const GAMES_STATE_MAX_AGE_MS = 5_000
 const GAMES_FEEDBACK_TTL_MS = 8_000
 const GAMES_RETURN_WAIT_MS = 45_000
 const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the page says so
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
 const GAMES_CLOSING_MS = 20_000 // from a room ending to the TV having left the game
+const GAMES_TV_WAIT_MS = 25_000 // how long a tap on Play waits for a TV that isn't ready yet
+const GAMES_ASK_AGAIN_MS = 1_100 // a little more than the server wants between two asks
+const GAMES_ASKS = 4 // how often one tap on Play asks the TV
+const GAMES_ENTER_MS = 10_000 // from having a way in to the play page having taken over
+const GAMES_CODE_MS = 40_000 // how long a guest's code stays up. It works for a while longer.
 const GAMES_OPENED_TEXT = 'Games are on the TV now.'
-const GAMES_OPENING_TEXT = 'Opening games on the TV…'
+const GAMES_OPENING_TEXT = 'Opening on the TV…'
+const GAMES_ENTERING_TEXT = 'Getting you in…'
+const GAMES_AT_HOME_TEXT = 'Games are played on the home Wi-Fi.'
+const LEFT_BEHIND = ['game', 'vizioHome']
 const GAMES_BACK_TEXT = 'Hafa TV is back. Check the game, then try again.'
 const GAMES_CHECKING_TEXT = 'Checking what happened…'
 const GAMES_ENDED_TEXT = 'That game already ended.'
 const GAMES_PLAYER_LEFT_TEXT = 'That player already left.'
 const GAMES_OUTDATED_TEXT = 'Update Hafa TV to use games.'
-const GAMES_GROUPS = [['little', 'Little kids'], ['everyone', 'Everyone'], ['grown', 'Grown-ups']]
+const GAMES_GROUPS = [['little', 'Little kids'], ['everyone', 'Everyone'], ['grown', 'Teens and adults']]
 const GAMES_ANIMALS = [
   'Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 'Penguin', 'Panda', 'Giraffe', 'Tiger', 'Whale'
 ]
 
 const gamesAnimal = avatar => GAMES_ANIMALS[Number(avatar?.slice('avatar-'.length)) - 1] ?? 'Player'
+
+const gameById = (state, id) => state?.games.find(game => game.id === id)
+const gameTitle = (state, id) => gameById(state, id)?.title ?? 'A game'
+
+const players = count => count + (count === 1 ? ' player' : ' players')
+
+function shortReason(game) {
+  if (game.why === 'players') return 'Needs ' + players(game.min)
+  if (game.why === 'words') return 'Needs words'
+  return 'Needs ' + (game.short?.what ?? 'photos')
+}
+
+function refusalText(error, what, state) {
+  const chosen = gameById(state, state?.chosen)
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + ' This may not have gone through.'
+  switch (error.message) {
+    case 'no-room': return GAMES_ENDED_TEXT
+    // Another room's id gets the same word as an old stage. Remove and End name only the room.
+    case 'stage-changed': return what === 'enter' ? 'A new game just began. Tap again.' : what === 'remove' || what === 'end' ? GAMES_ENDED_TEXT : 'The game moved on before that tap arrived.'
+    case 'game-changed': return what === 'start'
+      ? 'Someone chose another game first. Check the game, then start.'
+      : 'Someone chose another game first. That setting wasn’t changed.'
+    case 'needs-players': return chosen ? chosen.title + ' needs ' + players(chosen.min) + '.' : 'More players need to join first.'
+    case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs ' + (chosen?.short?.what ?? 'photos') + '.'
+    case 'needs-words': return (chosen?.title ?? 'This game') + ' needs words.'
+    case 'game-problem': return 'That game had a problem. Choose another one.'
+    case 'not-now': return 'That can’t be done right now.'
+    case 'unknown-setting': return 'That option isn’t available.'
+    case 'unknown-player': return GAMES_PLAYER_LEFT_TEXT
+    case 'slow-down': return 'Wait a minute and try again.'
+    case 'games-unavailable': return 'The games service isn’t answering. Try again in a moment.'
+    case 'games-outdated': return GAMES_OUTDATED_TEXT
+    default: return what === 'enter' ? 'This phone didn’t get in. Try again.' : 'Couldn’t update the game. Try again.'
+  }
+}
+
+// A way into the room for this phone. Several phones may come at once, and the games take only a few questions at a
+// time. So once more.
+async function askPass(api, room) {
+  const ask = () => api('/api/games/pass', { room, guest: false })
+  try { return await ask() } catch (error) {
+    if (error.message !== 'games-unavailable') throw error
+    await new Promise(resolve => setTimeout(resolve, 500))
+    return ask()
+  }
+}
 
 export function gamesScreen({
   main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost, toast, isShown, awake
@@ -43,6 +98,10 @@ export function gamesScreen({
     failed: false, // the last look at the games got no answer about them
     serverDown: false,
     guestUrl: null,
+    passes: false, // whether the game server lets this phone in without the letters
+    seat: null, // the player this phone is in the room
+    entering: null, // this phone is on its way into the room: { sent, timer }
+    guestCode: { key: '', at: -Infinity, pass: null, asking: false },
     state: null,
     stateAge: 0,
     fetchedAt: 0,
@@ -65,13 +124,13 @@ export function gamesScreen({
   // What's on the page now. A tap acts on this, never on something newer that nobody has seen yet.
   let drawn = null
 
-  const guard = createButtonGuard({ main })
+  const guard = createButtonGuard({ main, showWaits: true })
 
-  function guardedButton(text, key, onActivate, className, { getMeaning, pinned } = {}) {
+  function guardedButton(text, key, onActivate, className, { getMeaning, pinned, stillMs, onEarly } = {}) {
     const control = node('button', text, className)
     control.type = 'button'
     control.dataset.control = key
-    guard.register(control, { key, getMeaning, onActivate, pinned })
+    guard.register(control, { key, getMeaning, onActivate, pinned, stillMs, onEarly })
     return control
   }
 
@@ -87,41 +146,6 @@ export function gamesScreen({
     if (element.textContent === plain(parts)) return element
     element.replaceChildren(...parts.map(part => part.name === undefined ? node('span', part) : node('bdi', part.name)))
     return element
-  }
-
-  const gameById = (state, id) => state?.games.find(game => game.id === id)
-  const gameTitle = (state, id) => gameById(state, id)?.title ?? 'A game'
-
-  const players = count => count + (count === 1 ? ' player' : ' players')
-
-  function shortReason(game) {
-    if (game.why === 'players') return 'Needs ' + players(game.min)
-    if (game.why === 'words') return 'Needs words'
-    return 'Needs ' + (game.short?.what ?? 'photos')
-  }
-
-  function refusalText(error, what, state) {
-    const chosen = gameById(state, state?.chosen)
-    if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + ' This may not have gone through.'
-    switch (error.message) {
-      case 'no-room': return GAMES_ENDED_TEXT
-      // Another room's id gets the same word as an old stage. Remove and End name only the room.
-      case 'stage-changed': return what === 'remove' || what === 'end' ? GAMES_ENDED_TEXT : 'The game moved on before that tap arrived.'
-      case 'game-changed': return what === 'start'
-        ? 'Someone chose another game first. Check the game, then start.'
-        : 'Someone chose another game first. That setting wasn’t changed.'
-      case 'needs-players': return chosen ? chosen.title + ' needs ' + players(chosen.min) + '.' : 'More players need to join first.'
-      case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs ' + (chosen?.short?.what ?? 'photos') + '.'
-      case 'needs-words': return (chosen?.title ?? 'This game') + ' needs words.'
-      case 'game-problem': return 'That game had a problem. Choose another one.'
-      case 'not-now': return 'That can’t be done right now.'
-      case 'unknown-setting': return 'That option isn’t available.'
-      case 'unknown-player': return GAMES_PLAYER_LEFT_TEXT
-      case 'slow-down': return 'Wait a minute and try again.'
-      case 'games-unavailable': return 'The games service isn’t answering. Try again in a moment.'
-      case 'games-outdated': return GAMES_OUTDATED_TEXT
-      default: return 'Couldn’t update the game. Try again.'
-    }
   }
 
   let said = null // The toast that says `view.feedback`.
@@ -187,6 +211,7 @@ export function gamesScreen({
     endOldError(state, fetchedAt)
     if (state.room) {
       view.endedAt = -Infinity
+      if (view.entering) void enterRoom()
     } else if (before) {
       forgetOpened()
       // The page stopped looking at the TV while the game was on, so look before saying anything about it.
@@ -206,7 +231,14 @@ export function gamesScreen({
 
   const idle = {
     active: false,
-    phase: 'idle', // asking-return, confirm-return, return-go, waiting-live, asking-game, game-go
+    phase: 'idle', // waiting-tv, asking-return, confirm-return, return-go, waiting-live, asking-game, game-go
+    opener: null,
+    until: 0, // how long it may wait for the TV
+    notBefore: 0,
+    readAfter: -Infinity, // a look at the TV from before this says nothing any more
+    leftGame: false, // whether the TV has been seen away from the game page it showed at first
+    asks: 0,
+    retried: false,
     returnTicketId: null,
     ticketId: null,
     waitTimer: null,
@@ -243,10 +275,65 @@ export function gamesScreen({
   function finishStart(runId, message, tone = 'error', options) {
     if (!isRun(runId)) return
     cancelStart()
-    if (message === GAMES_OPENED_TEXT) view.openedUntil = performance.now() + GAMES_OPENED_MS
+    const opened = message === GAMES_OPENED_TEXT
+    if (opened) view.openedUntil = performance.now() + GAMES_OPENED_MS
+    if (opened && canEnter()) return goIn()
     setFeedback(message, tone, options)
     render()
-    if (message === GAMES_OPENED_TEXT && isShown()) window.scrollTo(0, 0) // To the way in.
+    if (opened && isShown()) window.scrollTo(0, 0) // To the way in.
+  }
+
+  // --- This phone into the room, as a controller ---
+
+  // The games have only a home address. A game server from before the passes wants the four letters.
+  const canEnter = () => view.passes && Boolean(view.guestUrl) && viewer.place !== 'away'
+
+  function stopEntering() {
+    clearTimeout(view.entering?.timer)
+    view.entering = null
+  }
+
+  // Goes in now, or as soon as the room is there.
+  function goIn() {
+    stopEntering()
+    view.entering = { sent: false }
+    waitToEnter()
+    setFeedback('')
+    render()
+    void enterRoom()
+  }
+
+  // The play page takes over long before this. If not, the button works again.
+  function waitToEnter() {
+    clearTimeout(view.entering.timer)
+    view.entering.timer = setTimeout(() => {
+      stopEntering()
+      setFeedback('This phone didn’t get in. Tap Play again.', 'error')
+      render()
+    }, GAMES_ENTER_MS)
+  }
+
+  async function enterRoom() {
+    const { entering } = view
+    if (!entering || entering.sent || !view.state?.room) return
+    entering.sent = true
+    const { room } = view.state
+    render()
+    while (view.changing) await new Promise(resolve => setTimeout(resolve, 20)) // The game somebody just tapped comes first.
+    if (view.entering !== entering) return
+    try {
+      const { pass } = await askPass(api, room.id)
+      if (view.entering !== entering || !view.active) return
+      waitToEnter()
+      // Behind the #, so it's never in a request or a log. The play page takes it out of its address at once.
+      location.assign(view.guestUrl + '#pass=' + pass)
+    } catch (error) {
+      if (view.entering !== entering || !view.active) return
+      stopEntering()
+      if (error.message === 'access-denied') await onAccessLost()
+      else showRefusal(error, 'enter')
+      render()
+    }
   }
 
   function showOpening(text = GAMES_OPENING_TEXT) {
@@ -274,23 +361,52 @@ export function gamesScreen({
     }
   }
 
-  async function beginStartOnTv(opener) {
-    const tv = currentTv()
-    if (!view.active || flow.active || view.actionBusy || drawn?.room !== null || !tv || startOnTvBlock()) return
-    const runId = ++flow.runId
-    Object.assign(flow, idle, { active: true, prevLastId: tv.state.last?.id ?? null })
-    if (isHafaLive(tv)) await askGameAndGo(runId, { mayReturn: true, opener })
-    else await askReturnForGame(runId, opener)
+  // A tap on Play always counts. What the TV is still busy with, it waits for.
+  function beginStartOnTv(opener) {
+    if (!view.active || flow.active || view.actionBusy || drawn?.room !== null) return
+    Object.assign(flow, idle, { active: true, opener, until: performance.now() + GAMES_TV_WAIT_MS })
+    waitForTv(++flow.runId)
   }
 
-  async function askReturnForGame(runId, opener) {
+  // After a refusal the next ask is with a later look at the TV, not at once: it would only be refused again.
+  function waitForTv(runId, { refused = false } = {}) {
+    if (!isRun(runId)) return
+    if (refused) flow.notBefore = performance.now() + GAMES_ASK_AGAIN_MS
+    clearTimeout(flow.waitTimer)
+    flow.phase = 'waiting-tv'
+    flow.waitTimer = setTimeout(() => finishStart(runId, startBlock()?.text ?? tvRefusedText('busy')), flow.until - performance.now())
+    showOpening()
+    whenTvReady(runId)
+  }
+
+  function whenTvReady(runId) {
+    if (performance.now() < flow.notBefore) return
+    if (flow.readAfter > -Infinity) {
+      const age = view.tv.loaded ? currentTv()?.readingAge ?? null : null
+      if (age === null || performance.now() - age < flow.readAfter) return
+    }
+    const block = startBlock()
+    if (block?.lasts) finishStart(runId, block.text)
+    else if (block) showOpening(block.waiting ?? GAMES_OPENING_TEXT)
+    else if (isHafaLive(currentTv())) void askGameAndGo(runId, { mayReturn: true })
+    else void askReturnForGame(runId)
+  }
+
+  // Somebody else was a moment earlier, or the TV hadn't finished. Only as often as the server lets a phone ask.
+  function mayWaitFor(why) {
+    return ['busy', 'alreadyOpen', 'tooSoon', 'gamesDown'].includes(why) && flow.asks < GAMES_ASKS && performance.now() < flow.until
+  }
+
+  async function askReturnForGame(runId) {
     if (!isRun(runId)) return
     flow.phase = 'asking-return'
+    flow.asks += 1
     const askSentAt = performance.now()
-    showOpening('Checking the TV…')
+    showOpening()
     const reply = await askTv(runId, '/api/games/tv/return')
     if (!reply) return
     if (reply.refused && reply.refused !== 'alreadyOpen') {
+      if (mayWaitFor(reply.refused)) return waitForTv(runId, { refused: true })
       finishStart(runId, startRefusedText(reply.refused, 'return'))
       void refreshTv()
       return
@@ -300,12 +416,17 @@ export function gamesScreen({
       await askGameAndGo(runId)
       return
     }
+    const { ticket } = reply
+    // A game's page that nobody is behind any more, or Vizio's own Home: nothing is on that anybody could lose.
+    if (LEFT_BEHIND.includes(ticket.on)) {
+      await sendStartGo(ticket, runId, 'return')
+      return
+    }
     setFeedback('')
     flow.phase = 'confirm-return'
     render()
-    const { ticket } = reply
     flow.question = openTvQuestion({
-      ticket, askSentAt, opener, target: 'game', path: '/games', keyPrefix: 'games-confirm',
+      ticket, askSentAt, opener: flow.opener, target: 'game', path: '/games', keyPrefix: 'games-confirm',
       node, box, guard, openModal, closeModal,
       onSwitch() {
         if (!isRun(runId) || !flow.question) return
@@ -318,17 +439,22 @@ export function gamesScreen({
     guard.resetAll()
   }
 
-  async function askGameAndGo(runId, { mayReturn = false, opener = null } = {}) {
+  async function askGameAndGo(runId, { mayReturn = false } = {}) {
     if (!isRun(runId)) return
     clearTimeout(flow.waitTimer)
     flow.phase = 'asking-game'
+    flow.asks += 1
     showOpening()
     const reply = await askTv(runId, '/api/tv/game', 'Games didn’t open. Try again in a few seconds.')
     if (!reply) return
     if (reply.refused) {
       if (reply.refused === 'notLive' && mayReturn && view.tv.state?.actions.includes('return')) {
-        await askReturnForGame(runId, opener)
+        await askReturnForGame(runId)
         return
+      }
+      if (mayWaitFor(reply.refused)) {
+        void refreshTv()
+        return waitForTv(runId, { refused: true })
       }
       finishStart(runId, reply.refused === 'notLive' && !mayReturn
         ? 'Hafa TV didn’t stay open. Try again once Hafa TV is on.'
@@ -349,7 +475,7 @@ export function gamesScreen({
     if (why === 'alreadyOpen') return 'A game is already on the TV.'
     if (why === 'notListed') {
       return what === 'return' ? tvRefusedText('notLive')
-        : 'Starting games from a phone isn’t ready yet. Open Games on the TV with the remote.'
+        : 'Phones can’t open games on this TV yet. An owner can turn that on.'
     }
     return tvRefusedText(why) || (what === 'game' ? 'Games didn’t open. Try again in a few seconds.' : tvOutcomeText('notSent'))
   }
@@ -416,6 +542,11 @@ export function gamesScreen({
       finishStart(runId, GAMES_OPENED_TEXT, 'status')
       void refreshGames()
       void refreshTv()
+    } else if (what === 'game' && (outcome === 'unconfirmed' || outcome === 'busy') && !flow.retried && flow.asks < GAMES_ASKS) {
+      // The TV was slow to show its page, or somebody else's turn came first. Once more, without anybody tapping again.
+      Object.assign(flow, { retried: true, until: performance.now() + GAMES_TV_WAIT_MS, readAfter: performance.now() })
+      void refreshTv()
+      waitForTv(runId)
     } else {
       const text = what === 'game' && outcome === 'notSent'
         ? 'Games didn’t open. Try again in a few seconds.'
@@ -426,7 +557,7 @@ export function gamesScreen({
 
   function waitForHafaLive(runId) {
     clearTimeout(flow.waitTimer)
-    flow.phase = 'waiting-live'
+    Object.assign(flow, { phase: 'waiting-live', leftGame: false })
     flow.waitTimer = setTimeout(() => {
       finishStart(runId, 'Hafa TV didn’t come back in time. Try again once Hafa TV is on.')
     }, GAMES_RETURN_WAIT_MS)
@@ -438,6 +569,7 @@ export function gamesScreen({
   function stepStart(state, readAt) {
     if (!flow.active) return
     const { runId } = flow
+    if (!state && flow.phase === 'waiting-tv') return whenTvReady(runId)
     const going = flow.phase === 'return-go' ? 'return' : flow.phase === 'game-go' ? 'game' : null
     if (!state) {
       if (!going) return
@@ -459,9 +591,14 @@ export function gamesScreen({
       }
       return
     }
+    if (flow.phase === 'waiting-tv') return whenTvReady(runId)
     if (flow.phase !== 'waiting-live') return
     const fresh = reading.age !== null && reading.age <= TV_READING_MAX_AGE_MS
-    if (reading.on === 'game' || state.game === 'on') {
+    // Right after Return the TV may still report the page it's leaving. A room that opens is seen by itself.
+    const onGame = reading.on === 'game' || state.game === 'on'
+    if (onGame && !flow.leftGame) return
+    if (!['unknown', 'unreachable'].includes(reading.on)) flow.leftGame = true
+    if (onGame) {
       finishStart(runId, GAMES_OPENED_TEXT, 'status')
       void refreshGames()
     } else if (reading.on === 'needsPairing') {
@@ -621,9 +758,9 @@ export function gamesScreen({
     if (!drawn?.room) return
     askFirst({
       opener, room: drawn.room.id,
-      title: ['End game?'], text: ['This closes the game on the TV for everyone.'],
-      label: 'End game', sending: 'Ending…', key: 'games-end-game',
-      command: 'end', payload: { room: drawn.room.id }, done: 'Game ended.'
+      title: ['Back to photos?'], text: ['This closes the games on the TV for everyone.'],
+      label: 'Back to photos', sending: 'Closing…', key: 'games-end-game',
+      command: 'end', payload: { room: drawn.room.id }, done: 'The TV goes back to the photos.'
     })
   }
 
@@ -654,20 +791,21 @@ export function gamesScreen({
   const roomStatus = node('p', '', 'games-room-status')
   const roomWords = node('div', '', 'games-room-words')
   roomWords.append(roomTitle, roomStatus)
-  const endButton = guardedButton('End game', 'games-end', askEnd, 'danger games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
+  const endButton = guardedButton('Back to photos', 'games-end', askEnd, 'games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
   const roomHead = node('div', '', 'games-room-head')
   roomHead.append(roomPicture, roomWords, endButton)
 
   const turnLine = node('p', '', 'games-turn')
-  const skipButton = guardedButton('Skip turn', 'games-skip', () => {
+  const skipButton = guardedButton('Skip', 'games-skip', () => {
     const room = drawn?.room
     if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
   }, 'games-skip', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
 
-  // The code on the TV holds the room's four letters. This page never learns those, so its own code only has the address.
+  // The code on the TV holds the room's four letters. This page never learns those. Its own code holds a pass for one
+  // guest, and a new one comes up when it's used or old. With a game server from before the passes it's only the address.
   const joinCode = node('div', '', 'games-join-code')
-  let joinCodeUrl = null
-  const joinHint = node('p', 'Too far from the TV? Point the other phone here, then type the four letters from the TV.', 'details')
+  let joinCodeText = ''
+  const joinHint = node('p', '', 'details')
   // A plain link, there before it's tapped: iPhones block one opened after a wait.
   const guestLink = node('a', 'Play on this phone', 'button-link games-play-link')
   guestLink.target = '_blank'
@@ -756,21 +894,42 @@ export function gamesScreen({
   whoIsIn.append(whoPictures, whoCount)
   let whoKey = ''
   const startHint = node('p', '', 'details games-start-hint')
-  const startMeaning = () => 'start:' + [drawn?.chosen, drawn?.room?.id, drawn?.room?.status, drawn?.room?.stage].join(':')
-  const startButton = guardedButton('Start on the TV', 'games-start', opener => {
-    if (!drawn) return
-    const { room, chosen } = drawn
-    if (!room) void beginStartOnTv(opener)
-    else if (room.status !== 'playing') {
-      void act('start', { game: chosen, room: room.id, stage: room.stage }, gameTitle(drawn, chosen) + ' started.')
-    }
-  }, 'primary games-start', { getMeaning: startMeaning, pinned: true })
+  // Play is always the same tap: this phone goes into the game that's on the bar. So it counts however soon it comes.
+  const isPlay = state => !state?.room || canEnter()
+  const startMeaning = () => isPlay(drawn) ? 'play' : startOthersMeaning()
+  const startOthersMeaning = () => 'start:' + [drawn?.chosen, drawn?.room?.id, drawn?.room?.status, drawn?.room?.stage].join(':')
+  // A pick that came too soon after the page changed didn't count, and the page said so. Whoever goes on to Play means
+  // the game they picked, so that tap only says which game it is.
+  let missed = null
+  function pickMissed() {
+    const waits = missed !== null && view.feedback === missed
+    missed = null
+    if (waits) setFeedback('Tap again to play ' + gameTitle(drawn, chosenNow(drawn)) + '.')
+    return waits
+  }
+  function startForOthers() {
+    const { room, chosen } = drawn ?? {}
+    if (!room || room.status === 'playing') return
+    void act('start', { game: chosen, room: room.id, stage: room.stage }, gameTitle(drawn, chosen) + ' started.')
+  }
+  const startButton = guardedButton('Play', 'games-start', opener => {
+    if (!drawn || view.entering || pickMissed()) return
+    if (!drawn.room) beginStartOnTv(opener)
+    else if (canEnter()) goIn()
+    else startForOthers()
+  }, 'primary games-start', { getMeaning: startMeaning, pinned: true, stillMs: () => isPlay(drawn) ? QUICK_STILL_MS : BUTTON_STILL_MS })
+  // For whoever looks after the TV and doesn't play along. A phone that's in begins the game in there.
+  const othersButton = guardedButton('Play without me', 'games-start-others', () => { if (!pickMissed()) startForOthers() }, 'games-start-others',
+    { getMeaning: startOthersMeaning, pinned: true })
+  othersButton.hidden = true
+  const startButtons = node('div', '', 'games-start-buttons')
+  startButtons.append(startButton, othersButton)
   const startWords = node('div', '', 'games-start-words')
   startWords.append(startTitle, settingsButton)
   const startLine = node('div', '', 'games-start-line')
   startLine.append(startWords, whoIsIn)
   const startBar = node('div', '', 'games-bar')
-  startBar.append(startLine, startButton, startHint) // On a phone the hint shows on top, so it pushes nothing away.
+  startBar.append(startLine, startButtons, startHint) // On a phone the hint shows on top, so it pushes nothing away.
 
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
@@ -778,6 +937,21 @@ export function gamesScreen({
   setup.append(setupNote, groups.element, wall)
   const content = node('div', '', 'games-content')
   content.append(roomPanel, setup, side)
+
+  // On a phone the bar lies over the page. With large letters or a low screen it would cover too much, so it ends the
+  // page instead. At least one line of hint counts, so a short one that comes later moves nothing.
+  function fitBar() {
+    if (!startBar.offsetHeight) return
+    const px = value => parseFloat(value) || 0
+    const line = px(getComputedStyle(startHint).lineHeight)
+    const missing = startHint.hidden ? px(getComputedStyle(startBar).rowGap) + line : Math.max(0, line - startHint.offsetHeight)
+    const height = startBar.offsetHeight + missing
+    content.classList.toggle('games-bar-still', height > document.documentElement.clientHeight / 3)
+  }
+  const barSize = window.ResizeObserver && new window.ResizeObserver(fitBar)
+  barSize?.observe(startBar)
+  barSize?.observe(document.documentElement)
+  window.addEventListener?.('resize', fitBar)
   notice.hidden = content.hidden = true
 
   // --- Drawing ---
@@ -819,7 +993,14 @@ export function gamesScreen({
     const card = guardedButton('', 'games-choose:' + id, () => {
       const game = gameById(drawn, id)
       if (game && canChoose(game)) void change('choose', { game: id }, 'choose')
-    }, 'games-card')
+    }, 'games-card', {
+      stillMs: () => QUICK_STILL_MS, // Not later than Play, or the game from before would start.
+      onEarly() {
+        if (chosenNow(drawn) === id) return
+        setFeedback(['Too quick. Tap ' + title + ' again.'])
+        missed = view.feedback
+      }
+    })
     card.append(picture, node('span', title, 'games-card-title'), details, tick)
     return { card, details }
   }
@@ -835,6 +1016,16 @@ export function gamesScreen({
 
   // Too few players is no reason to stop someone choosing: the rest may be about to join.
   const canChoose = game => game.why !== 'photos' && game.why !== 'words'
+
+  // The game on the bar: the one tapped last, also while the server hasn't answered yet.
+  const chosenNow = state => view.changes.findLast(item => item.command === 'choose')?.payload.game ?? state.chosen
+
+  // Everybody who can play: who's there, and this phone, which Play brings in. Whoever reads this page is no reason
+  // to say that nobody is there.
+  function countWithMe(room) {
+    const others = room.players.filter(player => player.connected && player.id !== view.seat).length
+    return others + (canEnter() ? 1 : 0)
+  }
 
   function renderWall(state) {
     const key = JSON.stringify(state.games.map(({ id, title, group }) => [id, title, group]))
@@ -868,7 +1059,8 @@ export function gamesScreen({
     for (const game of state.games) {
       const { card, details } = cards.get(game.id)
       // Before anybody is in, too few players says nothing about a game.
-      const grey = !game.ok && !(game.why === 'players' && !state.room?.players.length)
+      const enough = !state.room?.players.length || (view.passes && countWithMe(state.room) >= game.min)
+      const grey = !game.ok && !(game.why === 'players' && enough)
       setTextIfChanged(details, grey ? shortReason(game)
         : game.min === game.max ? players(game.min) : game.min + '–' + players(game.max))
       setPressed(card, game.id === state.chosen)
@@ -984,9 +1176,9 @@ export function gamesScreen({
       }
       const details = [
         player.name && gamesAnimal(player.avatar),
-        player.isHost && 'Crown',
+        player.isHost && 'Chooses',
         room.turnPlayerId === id && (room.game === 'draw' ? 'Drawing' : 'Their turn'),
-        player.away ? 'Away' : !player.connected && 'Reconnecting'
+        id === view.seat ? 'This phone' : (player.away || !player.connected) && 'Away'
       ].filter(Boolean).join(' · ')
       setTextIfChanged(row.details, details)
       row.details.hidden = !details
@@ -1011,45 +1203,75 @@ export function gamesScreen({
     const player = playing && room.players.find(item => item.id === room.turnPlayerId)
     turnLine.hidden = !view.kept.turn
     endButton.hidden = !room
+    endButton.classList.toggle('danger', playing) // Before a game there's nothing to lose.
     fill(turnLine, !player ? ['Next turn soon.']
       : room.game === 'draw' ? ['Drawing now: ', nameOf(player)] : [nameOf(player), "'s turn"])
 
     skipButton.hidden = !view.kept.skip
-    setTextIfChanged(skipButton, view.kept.turn ? 'Skip turn' : 'Skip this one')
+    setTextIfChanged(skipButton, 'Skip')
     setAriaDisabled(skipButton, view.actionBusy || !room?.canSkip)
     setAriaDisabled(endButton, view.actionBusy)
   }
 
-  // Why the TV can't be asked to open games right now, or ''.
-  function startOnTvBlock() {
-    if (!view.tv.loaded) return 'Checking the TV…'
-    const tv = currentTv()
-    if (!tv) {
-      return view.tv.failed ? 'The TV service isn’t answering. Use the TV remote to open Games.' : 'Checking the TV…'
-    }
-    if (!tv.state.actions.includes('game')) return startRefusedText('notListed', 'game')
-    if (tv.state.game === 'down') return tvRefusedText('gamesDown')
+  // Why the TV can't be asked to open games right now, or null. `lasts`: it won't pass by waiting. `waiting`: what to
+  // say meanwhile, if it isn't what always happens.
+  function startBlock() {
+    const passing = (text, waiting) => ({ text, waiting })
+    const lasting = text => ({ text, lasts: true })
+    const tv = view.tv.loaded ? currentTv() : null
+    if (!tv) return passing('The TV controls aren’t working right now. Try again in a minute.', view.tv.failed ? 'Waiting for the TV…' : undefined)
+    const { reading, actions, game } = tv.state
+    if (!actions.includes('game')) return lasting(startRefusedText('notListed', 'game'))
+    if (game === 'down') return passing(tvRefusedText('gamesDown'), 'Getting the games ready…')
+    const mayReturn = actions.includes('return')
     if (isGameOnTv(tv)) {
-      if (performance.now() < view.openedUntil) return GAMES_OPENING_TEXT
-      return since(view.endedAt) < GAMES_CLOSING_MS
-        ? 'The game is closing on the TV. Try again in a few seconds.'
-        : 'The TV is opening or closing a game. If it stays like this, press Home on the TV remote.'
+      const closing = since(view.endedAt) < GAMES_CLOSING_MS
+      if (game === 'on' || closing || tv.state.busy) {
+        return passing('The TV is opening or closing a game. Try again in a few seconds.', closing ? 'The last game is closing on the TV…' : undefined)
+      }
+      // The page of a game nobody is behind any more: Return takes it away.
+      return mayReturn ? null : lasting(tvRefusedText('notLive'))
     }
-    const blocked = tvBlockedText(tv)
-    if (blocked) return blocked
-    return isHafaLive(tv) || tv.state.actions.includes('return') ? '' : tvRefusedText('notLive')
+    const text = tvBlockedText(tv)
+    if (text) return ['off', 'otherInput', 'needsPairing'].includes(reading.on) ? lasting(text) : passing(text)
+    return isHafaLive(tv) || mayReturn ? null : lasting(tvRefusedText('notLive'))
   }
 
   // What the big button says, and why it can't be pressed.
-  function startState({ room, chosen, games }) {
-    if (!room) return flow.active ? { text: GAMES_OPENING_TEXT, off: true } : { text: 'Start on the TV', hint: startOnTvBlock() }
-    const text = room.status === 'results' && room.game === chosen ? 'Play again' : 'Start game'
+  function startState(state) {
+    const { room, chosen, games } = state
+    if (isPlay(state) || view.entering) return playState(state)
+    const text = room.status === 'results' && room.game === chosen ? 'Play again' : 'Play'
     const game = games.find(item => item.id === chosen)
     const here = room.players.filter(player => player.connected).length
-    if (!canChoose(game)) return { text, hint: game.title + ' needs ' + shortReason(game).slice('Needs '.length) + '.' }
+    if (!canChoose(game)) return { text, hint: needsText(game) }
+    if (viewer.place === 'away' && !here) return { text: 'Play at home', hint: GAMES_AT_HOME_TEXT }
     if (!here) return { text, hint: room.players.length ? 'Everyone is away. Open the game on a phone again.' : 'Somebody needs to join first.' }
     if (here < room.needed) return { text, hint: game.title + ' needs ' + players(room.needed) + '.' }
     return { text, off: view.actionBusy }
+  }
+
+  const needsText = game => game.title + ' needs ' + shortReason(game).slice('Needs '.length) + '.'
+
+  // `note` is a hint that turns nothing off.
+  function playState(state) {
+    const { room } = state
+    const playing = room?.status === 'playing'
+    if (view.entering) return { text: GAMES_ENTERING_TEXT, off: true }
+    if (flow.active) return { text: GAMES_OPENING_TEXT, off: true }
+    const game = gameById(state, chosenNow(state))
+    if (room && view.seat) return { text: 'Back to the game', off: view.actionBusy, note: playing || canChoose(game) ? stillNeeded(room, game) : needsText(game) }
+    const text = !room && viewer.place === 'away' ? 'Open on the TV' : playing ? 'Join the game' : 'Play'
+    if (!playing && !canChoose(game)) return { text, hint: needsText(game) }
+    const block = room ? null : startBlock()
+    if (block?.lasts) return { text, hint: block.text }
+    if (!room && viewer.place === 'away') return { text, note: GAMES_AT_HOME_TEXT }
+    return { text, off: view.actionBusy, note: stillNeeded(room, game) }
+  }
+
+  function stillNeeded(room, game) {
+    const more = !room || room.status === 'playing' ? 0 : game.min - countWithMe(room)
+    return more > 0 ? more + (more === 1 ? ' more person' : ' more people') + ' needed: they point their camera at the TV.' : ''
   }
 
   // Who's in, beside Start: a few initials and the number, for when the list itself is out of sight.
@@ -1078,26 +1300,58 @@ export function gamesScreen({
     }
     setTextIfChanged(roomTitle, inLobby ? 'Who’s playing?' : gameTitle(state, room.game))
     setTextIfChanged(roomStatus, !room ? GAMES_OPENING_TEXT
-      : inLobby ? 'Scan the code on the TV to join.' : room.status === 'results' ? 'Results' : 'Playing now')
+      : inLobby ? view.seat ? 'You’re in. Others point their camera at the TV.' : canEnter() ? 'Tap Play. Others point their camera at the TV.' : 'Point your phone’s camera at the TV to join.' : room.status === 'results' ? 'Results' : 'Playing now')
     roomPanel.classList.toggle('games-on', !inLobby)
     joinCode.hidden = joinHint.hidden = !inLobby || !room || viewer.place === 'away'
+    guestLinkWrap.hidden ||= view.passes // Play does it.
+    join.hidden ||= guestLinkWrap.hidden && joinCode.hidden
     if (!view.guestUrl) return
     if (guestLink.href !== view.guestUrl) guestLink.href = view.guestUrl
-    if (joinCodeUrl === view.guestUrl) return
-    joinCodeUrl = view.guestUrl
-    try { joinCode.replaceChildren(qrSvg(view.guestUrl, { label: 'Code for the address of the games' })) } catch { /* The link is still there. */ }
+    if (joinCode.hidden) return
+    const { pass } = askGuestCode(room)
+    const text = pass ? view.guestUrl + '#pass=' + pass : view.passes ? '' : view.guestUrl
+    setTextIfChanged(joinHint, 'Too far from the TV? Point the other phone here' + (view.passes ? ' to join.' : ', then type the four letters from the TV.'))
+    if (joinCodeText === text) return
+    joinCodeText = text
+    try {
+      joinCode.replaceChildren(text ? qrSvg(text, { label: pass ? 'Code to join the game' : 'Code for the address of the games' }) : node('span'))
+    } catch { /* The code on the TV is still there. */ }
+  }
+
+  // Somebody coming in probably used the code, and it works once.
+  function askGuestCode(room) {
+    const { guestCode } = view
+    const key = room.id + ':' + room.players.map(player => player.id).join()
+    if (!view.passes || guestCode.asking || view.entering || !awake()) return guestCode
+    if (guestCode.key === key && since(guestCode.at) < GAMES_CODE_MS) return guestCode
+    if (!guestCode.key.startsWith(room.id + ':')) guestCode.pass = null
+    guestCode.asking = true
+    api('/api/games/pass', { room: room.id, guest: true }).then(
+      ({ pass }) => Object.assign(guestCode, { key, pass, at: performance.now() }),
+      () => Object.assign(guestCode, { key, pass: null, at: performance.now() - GAMES_CODE_MS + 5_000 }) // Soon again.
+    ).finally(() => {
+      guestCode.asking = false
+      if (view.active) render()
+    })
+    return guestCode
   }
 
   function renderStart(state) {
-    startBar.hidden = state.room?.status === 'playing'
+    const { room } = state
+    const playing = room?.status === 'playing'
+    startBar.hidden = playing && !canEnter()
     if (startBar.hidden) return
-    const { text, hint = '', off = false } = startState(state)
-    setTextIfChanged(startTitle, gameTitle(state, state.chosen))
-    renderWho(state.room)
+    const { text, hint = '', note = '', off = false } = startState(state)
+    setTextIfChanged(startTitle, gameTitle(state, playing ? room.game : chosenNow(state)))
+    settingsButton.hidden ||= playing // The settings are for the next game.
+    renderWho(room)
     setTextIfChanged(startButton, text)
-    setTextIfChanged(startHint, hint)
-    startHint.hidden = !hint
-    setAriaDisabled(startButton, off || Boolean(hint) || view.changes.length > 0)
+    setTextIfChanged(startHint, hint || note)
+    startHint.hidden = !hint && !note
+    setAriaDisabled(startButton, off || Boolean(hint) || (!isPlay(state) && view.changes.length > 0))
+    const others = room?.players.filter(player => player.connected).length ?? 0
+    othersButton.hidden = !room || Boolean(view.seat) || playing || !isPlay(state) || others < room.needed || !canChoose(gameById(state, state.chosen))
+    setAriaDisabled(othersButton, view.actionBusy || Boolean(view.entering) || view.changes.length > 0)
   }
 
   function renderContent(state) {
@@ -1168,6 +1422,7 @@ export function gamesScreen({
     else {
       view.configured = Boolean(data.configured)
       view.guestUrl = data.guestUrl ?? null
+      if (data.available) Object.assign(view, { passes: Boolean(data.passes), seat: data.seat ?? null })
       if (!data.configured) cancelStart()
       else if (data.available && data.state) {
         keepState(data.state, sentAt, data.stateAge ?? 0)
@@ -1221,6 +1476,16 @@ export function gamesScreen({
     }, GAMES_POLL_MS)
   }
 
+  // Back from the play page with the browser's own button, the page may be just as it was left.
+  function onPageShow(event) {
+    if (!event.persisted) return
+    stopEntering()
+    render()
+    void refreshGames('now')
+    if (needsTv()) void refreshTv('now')
+  }
+  window.addEventListener?.('pageshow', onPageShow)
+
   main.replaceChildren(header, checking, notice, content)
   enterScreen(heading)
   render()
@@ -1237,21 +1502,169 @@ export function gamesScreen({
     onHashChange() {
       if (flow.question && location.hash !== TV_CONFIRM_HASH) cancelStart({ fromHistory: true, clearMessage: true })
     },
-    onShow: () => guard.resetAll(), // Buttons that have just come up count as new.
+    onShow: () => guard.ownScreen(),
     // Like leaving the page always did: a start that waits for something isn't followed any further.
     onHide() {
+      stopEntering()
       cancelStart({ closeDialog: false, fromHistory: true, clearMessage: true })
       closeAction(view.dialog, { closeDialog: false })
     },
     fallbackFocus: () => heading,
     stop() {
       view.active = false
+      stopEntering()
+      window.removeEventListener?.('pageshow', onPageShow)
       small?.removeEventListener('change', onSize)
+      window.removeEventListener?.('resize', fitBar)
+      barSize?.disconnect()
       clearTimeout(view.timer)
       clearTimeout(view.feedbackTimer)
       cancelStart({ closeDialog: false, fromHistory: true })
       closeAction(view.dialog, { closeDialog: false })
       guard.stop()
+    }
+  }
+}
+
+// Games for somebody who may join but not run them: whether there's a room, and the way in.
+export function joinScreen({ main, node, panel, button, api, enterScreen, viewer, toast, awake, onAccessLost }) {
+  let active = true
+  let timer = null
+  let asking = false
+  let entering = null // { timer }
+  let known = null
+  let failed = false
+
+  const heading = node('h1', 'Games')
+  const header = node('div', '', 'heading')
+  header.append(heading)
+  const picture = node('span', '', 'games-picture games-room-picture')
+  const title = node('h2')
+  const status = node('p', '', 'games-room-status')
+  status.role = 'status'
+  const words = node('div', '', 'games-room-words')
+  words.append(title, status)
+  const head = node('div', '', 'games-room-head')
+  head.append(picture, words)
+  const joinButton = button('Join the game', () => void join(), 'primary games-start')
+  joinButton.dataset.control = 'games-join'
+  // A game server from before the passes wants the four letters.
+  const link = node('a', 'Play on this phone', 'button-link games-play-link')
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  const room = panel(head, joinButton, link)
+  room.classList.add('games-room')
+  const note = node('div', '', 'empty-state games-unavailable')
+  const noteTitle = node('p')
+  const noteText = node('p', '', 'details')
+  note.append(icon('games'), noteTitle, noteText)
+
+  function draw() {
+    const open = !failed && known?.available ? known.room : null
+    const usable = Boolean(open && known.guestUrl)
+    room.hidden = !usable
+    note.hidden = usable
+    if (!usable) {
+      const none = !failed && known?.available
+      setTextIfChanged(noteTitle, !known && !failed ? 'Checking games…'
+        : none ? 'No game is open on the TV right now.'
+          : known && !known.configured ? 'Games aren’t set up on this Hafa TV yet.' : 'The games aren’t answering. Trying again.')
+      setTextIfChanged(noteText, none ? 'When somebody opens one, you can join it here. An owner can let this device open games too, under People.' : '')
+      return
+    }
+    const away = viewer.place === 'away'
+    if (picture.dataset.game !== open.game) {
+      picture.dataset.game = open.game
+      const image = node('img')
+      image.alt = ''
+      image.width = image.height = 96
+      image.addEventListener('error', () => { picture.textContent = (open.title ?? 'G').slice(0, 1) })
+      image.src = '/game-icons/' + open.game + '.svg'
+      picture.replaceChildren(image)
+    }
+    setTextIfChanged(title, open.status === 'lobby' ? 'Games are open on the TV' : open.title ?? 'A game is on the TV')
+    setTextIfChanged(status, away ? GAMES_AT_HOME_TEXT
+      : !known.passes ? 'You need the four letters from the TV.'
+        : known.seat ? 'You’re in.' : open.status === 'playing' ? 'Playing now. You can still join.' : 'Tap to join with this phone.')
+    joinButton.hidden = away || !known.passes
+    setTextIfChanged(joinButton, entering ? GAMES_ENTERING_TEXT : known.seat ? 'Back to the game' : 'Join the game')
+    joinButton.disabled = entering
+    link.hidden = away || known.passes
+    if (link.href !== known.guestUrl) link.href = known.guestUrl
+  }
+
+  async function join() {
+    if (entering || !known?.room) return
+    const mine = entering = {}
+    waitToEnter()
+    draw()
+    try {
+      const { pass } = await askPass(api, known.room.id)
+      if (entering !== mine) return
+      waitToEnter()
+      location.assign(known.guestUrl + '#pass=' + pass)
+    } catch (error) {
+      if (entering !== mine) return
+      stopEntering()
+      if (error.message === 'access-denied') return void await onAccessLost()
+      toast({ text: refusalText(error, 'enter'), tone: 'bad' })
+      void look()
+    }
+  }
+
+  // The play page takes over long before this. If not, the button works again.
+  function waitToEnter() {
+    clearTimeout(entering.timer)
+    entering.timer = setTimeout(() => {
+      stopEntering()
+      toast({ text: 'This phone didn’t get in. Try again.', tone: 'bad' })
+    }, GAMES_ENTER_MS)
+  }
+
+  function stopEntering() {
+    clearTimeout(entering?.timer)
+    entering = null
+    if (active) draw()
+  }
+
+  async function look() {
+    if (asking) return
+    asking = true
+    try {
+      known = await api('/api/games/room')
+      failed = false
+    } catch (error) {
+      if (active && error.message === 'access-denied') return void await onAccessLost()
+      failed = true
+    } finally {
+      asking = false
+      if (active) draw()
+    }
+  }
+
+  function onPageShow(event) {
+    if (!event.persisted) return
+    stopEntering()
+    void look()
+  }
+  window.addEventListener?.('pageshow', onPageShow)
+
+  main.replaceChildren(header, note, room)
+  enterScreen(heading)
+  draw()
+  void look()
+  timer = setInterval(() => { if (awake()) void look() }, GAMES_JOIN_POLL_MS)
+
+  return {
+    refresh: () => void look(),
+    fallbackFocus: () => heading,
+    // Whoever goes to another tab isn't taken to the play page any more.
+    onHide: stopEntering,
+    stop() {
+      active = false
+      stopEntering()
+      clearInterval(timer)
+      window.removeEventListener?.('pageshow', onPageShow)
     }
   }
 }

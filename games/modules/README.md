@@ -1,6 +1,6 @@
 # Writing a game
 
-A game is one folder, `games/modules/<id>/`, and nothing outside it. The room does the seats, the crown, scores, Skip, leaving, coming back and the results. You write the rules and two panels.
+A game is one folder, `games/modules/<id>/`, and one entry in `games/far/list.mjs` (see "Players far away"). Nothing else is outside it. The room does the seats, the crown, scores, Skip, leaving, coming back and the results. You write the rules and two panels.
 
 **Start by copying `games/samples/sample-secret/`**, a whole game in about 400 lines. The exact contract is the comment at the top of `games/module-game.mjs`.
 
@@ -33,13 +33,14 @@ Both come from `game.json`. No page has a line for your game.
 
 - **`"goal"`**: what to do, in at most 40 letters and better 8 words: "Bump them off the island!" Every screen shows it before the game.
 - **`"group"`** is `little`, `everyone` or `grown`, and **`"order"`** the place in it, 1 to 999, the smallest first. The games there are count in tens (`grep '"order"' games/modules/*/game.json`; Picture Match-Up is 20 in `little`, Draw and Guess 30 in `everyone`), so there's room between them. With the same number the title decides.
-- **`"howTo"`** is optional: the small moving drawing beside the goal. Without it that's your icon with three players hopping below, which is fine. With it, show the one thing your players do:
+- **`"doing"`** is optional: who does what, and with what, for each `phase` or `step` of your `tv` view, in at most 60 letters. The TV shows it at the top left for as long as the game is on: `"doing": { "write": "Everybody: type a fake answer on your phone" }`. `{actorId}` in it becomes the name of the player whose id your view has in that field. A step it doesn't name says "Everybody: watch the TV". Without `doing` the line comes from `kind` and `thumb`.
+- **A live game has no how-to in front of it.** Start with `step: 'ready'` and show the goal, a thumb on a phone with what it does, and everybody in their colour. The first time the room keeps that screen for at least 10 seconds, and OK goes on (it asks your `skip`).
+- **`"howTo"`** is optional, for a game with turns: the small moving drawing beside the goal. Without it that's your icon on a phone with a thumb on the button. With it, show the phone and what's tapped on it. `games/art/how-phone-….svg` has a card, choices, a dial, a drawing, people, a button and a text, and `how-thumb` is the thumb:
 
 ```json
 "howTo": [
-  { "picture": "wave.svg", "size": 90, "x": 50, "y": 80, "move": "sway" },
-  { "picture": "icon.svg", "size": 60, "x": 50, "y": 45, "move": "bob" },
-  { "picture": "coconut", "size": 20, "x": 80, "y": 20, "move": "drop", "later": true }
+  { "picture": "how-phone-choices", "size": 92, "x": 50, "y": 50, "move": "still" },
+  { "picture": "how-thumb", "size": 36, "x": 66, "y": 80, "move": "bob" }
 ]
 ```
 
@@ -107,6 +108,15 @@ A game that plays with the photos the family chose says `"needs": ["photos"]` in
 - **A choice must be written the same way whether it's the answer or not.** Two photos may say "Uncle Bo" and "uncle bo". `gameNameKey` in `game-names.mjs` says whether two names are the same, and Photo Reveal uses one spelling for each.
 - `node games/try/play.mjs <id>` plays it in real pages with drawn pictures and made-up names. `--trouble photo-hidden` takes a photo away in the middle.
 
+## Players far away
+
+Somebody may one day play from another house. What such a player gets is copied by a list, `games/far/list.mjs`, and what isn't on it stays at home. So every game needs an entry there, and `games/far/list.test.mjs` fails until it has one:
+
+- `AT_HOME`: only the living room can play it. It doesn't start while such a guest is in. A game with family photos is always one of these.
+- Or `{ tv, phone, replies, scene, stays }`: every name in what `tv`, `phone`, `scene` and your replies return, with what kind of thing it is. `stays` has the names that aren't for them.
+- **A new field in a view needs a line in the list too.** The test names the ones that are missing, plays the game with guests who know nothing but what they were sent, and looks for names from home in it.
+- Never put a person's name in a view. You don't get any: the pages look them up by id.
+
 ## Live games
 
 A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samples/dots/`. Everything above holds, and `rules.mjs` exports five more functions. A live round is a **world** that runs beside the room, 30 steps a second:
@@ -120,14 +130,14 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 | `over(world)` | `null`, or the outcome as plain data |
 | `note(world, id)` | Only if you need it. What this one player's phone may know right now: `null`, or 1 to 6 whole numbers. More below |
 
-- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Two thumbs on the button are two presses, also when one is still there: between two presses there's always a step with `button` false. Half a second of silence is hands off.
+- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. Somebody who came and left between two steps is in one step all the same, `away`: so a world that adds people as they come has them in the same order as your `seat`. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Two thumbs on the button are two presses, also when one is still there: between two presses there's always a step with `button` false. Half a second of silence is hands off.
 - **A power during a live round is the pad's button**, `inputs[id].pressed`. `act` works on the state, which a running world never sees: keep it for taps outside live rounds, such as "I'm ready".
 - **When a world is over, the room calls `advance` with its `outcome`.** Give the points there. Return `null` from `deadline` while a round is live. A round over 150 s is ended as an error, and so are a world that throws and three steps in a row that each use the processor for over 500 ms. A step has 33 ms; slower ones slow the round down.
 - **`step` has no clock and no chance of its own:** count your steps, and use the `random` it gets. The same seed and thumbs then play the same round again.
 - Changes such as paint: keep them in the world with their step for 31 steps, and let `frame` send those after `since`. Send shapes, not cells, such as a circle, and test the busiest moment: everyone at once. Round your numbers.
 - A new stage throws the world away. In `seat`, don't return `window: true` during a live round unless the round should end.
 
-**Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
+**Phone:** `ctx.input.pad(surface, { button, slide, below })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours. `below` is the last line of words on the surface: at rest the ring stands under it, and `rest()` of what you get back puts it right when the words grow.
 
 Everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it (`FEELS` in `games/live/phone.js`). So:
 
@@ -166,4 +176,5 @@ In a live game, somebody alone plays against the computer, and the computer play
 
 - `node games/fixture-server.mjs --samples` prints the addresses of a TV page and a phone page. Without `--samples` only the real games are there.
 - `games/table.mjs` plays your rules in the real room with made-up players: `rules.test.mjs` in the sample shows how. Have at least a whole game, a test that no secret is in anybody's view too early, someone leaving in the middle, a second game (`t.again()`) if you use `used`, and 40 random games for each number of players.
+- `games/pretend-tv.mjs` runs your `screen.js` on a pretend page without a browser: what it says after somebody left, or after the TV was switched on in the middle. Mini Golf's `panels.test.mjs` shows how.
 - `node --test games/modules/<id>/rules.test.mjs games/sample-secret.test.mjs` runs your tests and checks every game's files.

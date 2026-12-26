@@ -26,7 +26,9 @@ export const MAX_INPUT_BYTES = 256
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
   'set-name',
+  'set-avatar',
   'choose-game',
+  'another-game',
   'set-option',
   'continue',
   'start-game',
@@ -39,6 +41,9 @@ const ALLOWED_DO_TYPES = new Set([
   'act',
   'skip',
   'set-little',
+  'let-choose',
+  'stop-game',
+  'end-games',
 ])
 const DRAWING_COMMANDS = new Set(['draw-batch', 'draw-clear'])
 
@@ -348,6 +353,7 @@ const API_METHODS = new Map([
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
+const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
 const HERE_KEYS = new Set(['connection'])
 const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button'])
 
@@ -507,12 +513,15 @@ export function createGuestHandler({
       }
 
       if (path === '/api/join') {
-        assertOnlyKeys(data, JOIN_KEYS)
+        const withPass = Object.hasOwn(data, 'pass')
+        assertOnlyKeys(data, withPass ? PASS_KEYS : JOIN_KEYS)
         minuteLimits.check(`join:${peer}`, JOIN_PEER_LIMIT)
         minuteLimits.check('join-all', JOIN_GLOBAL_LIMIT)
         minuteLimits.take(`join:${peer}`)
         minuteLimits.take('join-all')
-        const result = hub.join(cookie.hash, data.code, data.avatar, data.little)
+        const result = withPass
+          ? hub.joinWithPass(cookie.hash, data.pass, data)
+          : hub.join(cookie.hash, data.code, data.avatar, data.little)
         sendRoomResult(res, result)
         return { isStream: false }
       }
@@ -628,6 +637,7 @@ export function createGuestServer({
   sockets = new Set(),
   headerTimeout = HEADER_TIMEOUT_MS,
   socketIdle = HEADER_TIMEOUT_MS,
+  peerLimit = PEER_SOCKET_LIMIT,
   ...options
 }) {
   const handler = createGuestHandler(options)
@@ -662,6 +672,7 @@ export function createGuestServer({
     allowedPeer: options.allowedPeer ?? (() => true),
     sockets,
     socketIdle,
+    peerLimit,
     streamSockets,
     pending,
   })

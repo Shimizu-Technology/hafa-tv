@@ -3,8 +3,8 @@
 //
 // The pad stays from the first screen to the last, so nobody has to let go between races.
 
-const PAINTS = ['red with dots', 'blue with waves', 'lime with checks', 'purple with diamonds', 'orange with stripes',
-  'teal with zigzags', 'pink with rings', 'brown with bars']
+const PAINTS = ['red with dots', 'blue with waves', 'orange with stripes', 'purple with diamonds',
+  'teal with zigzags', 'pink with rings', 'lime with checks', 'brown with bars']
 const PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
 // A thumb this far from the middle has its canoe at the beach: rules.mjs reaches it at 0.7, and everybody sets for
 // themselves what the pad makes of the way to its edge.

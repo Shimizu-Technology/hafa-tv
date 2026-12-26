@@ -22,6 +22,7 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
   await phone.until(says('Pick your animal'))
   await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await phone.until(says('Play Picture Match-Up'))
   const room = () => server.getRoom().getState()
   const crown = room().players[0]
@@ -34,7 +35,7 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   await phone.until(says('Tap anywhere to jump!'))
   await phone.until(says('Hold = jump higher. Tap again in the air = little extra jump.'))
   await tv.until(says('Tap to jump! Last one running wins.'))
-  await tv.until(says('Still running at the finish? More hearts, then shells, wins.'))
+  await tv.until(says('Most hearts wins. Same hearts? Most shells wins.'))
   await tv.until(`document.querySelectorAll('.reef-who').length === 4`)
   assert.equal(await tv.run(`document.querySelectorAll('.reef-bot-tag').length`), 3, 'three Computer tags on ready screen')
   assert.deepEqual(

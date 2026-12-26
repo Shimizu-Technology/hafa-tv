@@ -22,7 +22,8 @@ test('a round on real pages: the explaining, a thumb and the button, the points,
   }
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(`document.body.innerText.includes('Leave')`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
+  await phone.until(`!document.getElementById('more-btn').hidden`)
   const [{ id, tokenHash }] = server.getRoom().getState().players
   server.addBotPlayer({ name: 'Two' })
   const room = () => server.getRoom().getState()

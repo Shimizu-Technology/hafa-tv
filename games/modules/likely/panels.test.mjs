@@ -160,10 +160,11 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
 
   await phone.until(`document.querySelector('.avatar-tile') !== null`, 'avatar picker')
   await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await until(() => room().players.length === 1, 'host joined')
 
   // Choose and start through the server so this test does not depend on shared lobby wording.
-  assert.equal(server.hub.dispatch({ type: 'choose', game: 'likely' }).ok, true)
+  assert.equal(server.hub.dispatch({ type: 'choose', game: 'likely', ahead: true }).ok, true)
 
   // With only 2 players, Who's Most Likely To is refused ("needs 3").
   const bots = [server.addBotPlayer({ name: 'GRANDMA MARY' })]
@@ -213,6 +214,7 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   const late = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   await late.until(`document.querySelectorAll('.avatar-tile:not(:disabled)').length > 0`, 'latecomer avatar picker')
   await late.run(`document.querySelectorAll('.avatar-tile:not(:disabled)')[0].click()`)
+  await late.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await late.until(says("You're in next"))
 
   // Finish Q1

@@ -41,7 +41,7 @@ const LOOK = `(() => {
 
 const GAMES = 2 + readdirSync(MODULES_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory()).length // Two games have no folder.
 
-for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a short and a long name, at 720 and 1080, also with "Back to results" and ${more.length} more games`, { timeout: 120_000 }, async t => {
+for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a short and a long name, at 720 and 1080, also with "Scores" and ${more.length} more games`, { timeout: 120_000 }, async t => {
   const server = await startServer({ moduleDirs: [MODULES_DIR, writeTestGames(t, { games: more })], random: mulberry32(4) })
   t.after(() => server.close())
   const relay = await startRelay({ name: 'TV', address: TV_ADDRESS, to: server.screenPort, random: Math.random })
@@ -52,12 +52,13 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
   const tv = await browser.page({ width: 1280, height: 720, url: server.tvUrl })
   await server.matchTv()
   const room = () => server.room().getState()
-  await tv.until(`document.querySelectorAll('.tv-wall-tile').length === ${GAMES + more.length}`)
+  await tv.until(`document.querySelector('.tv-join-title') !== null`)
   for (const n of [1, 2, 3]) {
     assert.ok(server.hub.dispatch({ type: 'join', code: room().code, avatar: `avatar-0${n}`, tokenHash: `t${n}`, connectionId: `c${n}` }).ok)
   }
-  await tv.until(`!document.querySelector('[data-game-id="likely"]').classList.contains('is-disabled') && document.querySelectorAll('.tv-roster-chip').length === 3`)
+  await tv.until(`document.querySelectorAll('.tv-roster-chip').length === 3 && document.querySelectorAll('.tv-wall-tile').length === ${GAMES + more.length}`)
 
+  await new Promise(resolve => setTimeout(resolve, 750)) // Right after somebody came in, OK was for the screen before.
   const press = key => tv.run(`for (const type of ['keydown', 'keyup']) document.dispatchEvent(new KeyboardEvent(type, { key: '${key}', keyCode: ${KEYS[key]}, bubbles: true, cancelable: true }))`)
   const remote = { page: { evaluate: (look, key) => tv.run(`(${look})(${JSON.stringify(key)})`), keyboard: { press } } }
   const check = async (where, text) => {
@@ -69,13 +70,15 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
       assert.deepEqual(await tv.run(LOOK), { text, wrong: '' }, `${where} at ${height}`)
     }
   }
-  const choose = async (id, title) => {
+  const choose = async id => {
     await moveTo(remote, `game:${id}`)
     await press('Enter')
     await tv.until(`document.querySelector('[data-game-id="${id}"]').classList.contains('is-chosen')`)
-    await check(`game:${id}`, 'Chosen \u00b7 Press OK again to start')
-    await check('action:start', `Press OK to start ${title}`)
+    await check(`game:${id}`, 'Press OK to play')
+    await check('action:start', 'Press OK to play')
     await check('game:charades', 'Press OK to choose')
+    await check('action:photos', 'Press OK to go back to the photos')
+    await moveTo(remote, 'game:charades')
   }
   // Down and at once up again, before the wall has moved: it stays with the marked card.
   if (await tv.run(`document.querySelector('.tv-wall-groups').classList.contains('is-many')`)) {
@@ -89,19 +92,19 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
     assert.equal((await tv.run(LOOK)).wrong, '')
     assert.ok(await tv.run(`document.querySelector('.tv-wall-groups').scrollTop < 10`), 'back at the top')
   }
-  await choose('splash', 'Color Splash')
-  await choose('likely', "Who's Most Likely To")
+  await choose('splash')
+  await choose('likely')
   assert.equal(await tv.run(`document.querySelector('.tv-action-title').textContent + document.querySelector('.tv-action-info').className`), 'Charadestv-action-info', 'one line says it, so the name is there too')
 
   // After a game there's a third button.
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'splash', stage: room().stageNumber }).ok)
-  assert.ok(server.hub.dispatch({ type: 'continue', tokenHash: 't1', stage: room().stageNumber }).ok)
   for (let i = 0; i < 40 && room().status === 'playing'; i++) server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
   assert.equal(room().status, 'results')
   const another = `document.querySelector('[data-focus-key="results:another"]')`
-  await tv.until(`${another} && !${another}.disabled`)
+  await tv.until(another)
+  await new Promise(resolve => setTimeout(resolve, 1_600)) // Right after the end a press was for the game.
   await tv.run(`${another}.click()`)
   await tv.until(`document.querySelector('[data-focus-key="action:back-results"]') && !document.querySelector('[data-focus-key="action:back-results"]').hidden`)
-  await choose('likely', "Who's Most Likely To")
-  await choose('splash', 'Color Splash')
+  await choose('likely')
+  await choose('splash')
 })

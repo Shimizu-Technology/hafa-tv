@@ -28,8 +28,8 @@ const PATTERNS = {
 // The same eight as in Color Splash, so somebody is red there and here. The closest two are 9 apart (CIEDE2000) for any
 // kind of colour blindness and 24 without, and each has a pattern of its own.
 const PAINTS = [
-  ['#EE2F48', 'dots', light], ['#14A3F4', 'waves', light], ['#A2EE4A', 'checks', dark], ['#5B2DEE', 'diamonds', light],
-  ['#E89C00', 'stripes', light], ['#00857C', 'zigzags', light], ['#FF6FBE', 'rings', dark], ['#7A3014', 'bars', light],
+  ['#EE2F48', 'dots', light], ['#14A3F4', 'waves', light], ['#E89C00', 'stripes', light], ['#5B2DEE', 'diamonds', light],
+  ['#00857C', 'zigzags', light], ['#FF6FBE', 'rings', dark], ['#A2EE4A', 'checks', dark], ['#7A3014', 'bars', light],
 ]
 
 const canoe = ([colour, pattern, mark]) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">

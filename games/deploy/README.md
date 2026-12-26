@@ -11,6 +11,7 @@ The control service has to be installed first (see `control/deploy/README.md`), 
 - Every step can be run again after a failure, a power cut included. It ends in the same place.
 - No step of this installer stops, restarts or changes the TV service or the control service. They're told about the games at the end: the TV service by hand, the control service by its own installer.
 - `start` and `rollback` restart the game server, which ends any game in progress.
+- Players far away stay off: the installer copies `games/far` with the rest of the server, and gives the server no `HAFA_GAMES_FAR`. Without that setting nothing of it runs.
 
 ## Check by hand first
 
