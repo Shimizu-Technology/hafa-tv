@@ -254,5 +254,8 @@ test('the phone: its eel, the words for each state, and the button', async t => 
   show()
   assert.ok(says('You ate the most!') && says('+52 points') && says('+12 from others, 2 caught'))
   assert.equal(page.pad, pad, 'the pad stays, so a thumb can too')
+  panel.update({ ...view(table, 'p1'), against: 3, shared: true })
+  assert.ok(says('You share first place!') && !says('You beat them all!'))
+  assert.ok(says('Hold to go fast. You get shorter.'))
   panel.unmount()
 })

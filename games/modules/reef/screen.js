@@ -298,7 +298,7 @@
   var SPRITE = 112
   var RUNNER_FIELDS = 5
   var GOAL = 'Tap to jump! Last one running wins.'
-  var FINISH_RULE = 'Still running at the finish? More hearts, then shells, wins.'
+  var FINISH_RULE = 'Most hearts wins. Same hearts? Most shells wins.'
   var BOT_NAMES = ['Salty', 'Sandy', 'Shelly', 'Pebble', 'Breezy', 'Coral', 'Misty']
   var BOT_AVATARS = ['avatar-12', 'avatar-06', 'avatar-07', 'avatar-05', 'avatar-09', 'avatar-10', 'avatar-11', 'avatar-04']
   var NAMES_MS = 3200

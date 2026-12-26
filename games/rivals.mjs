@@ -59,7 +59,7 @@ export function endWords(won, lost) {
 }
 
 // So the results know such an ending by its words, whichever game it comes from.
-export const isAgainstWords = text => /^(You beat the computer|The computer won|You and the computer won) \d+/.test(text) || text === endWords(0, 0)
+export const isAgainstWords = text => /^((You beat the computer|The computer won|You and the computer won) \d+|Level with the computer\b)/.test(text) || text === endWords(0, 0)
 
 // What `finished` returns when `id` played alone against the computer. Somebody alone in the room always has the most
 // points, and the results would say they won. So they only get the first place when they did.

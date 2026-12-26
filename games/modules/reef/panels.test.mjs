@@ -35,7 +35,7 @@ test('whole-phone jump button, TV reconnect, computer tags, and run results', { 
   await phone.until(says('Tap anywhere to jump!'))
   await phone.until(says('Hold = jump higher. Tap again in the air = little extra jump.'))
   await tv.until(says('Tap to jump! Last one running wins.'))
-  await tv.until(says('Still running at the finish? More hearts, then shells, wins.'))
+  await tv.until(says('Most hearts wins. Same hearts? Most shells wins.'))
   await tv.until(`document.querySelectorAll('.reef-who').length === 4`)
   assert.equal(await tv.run(`document.querySelectorAll('.reef-bot-tag').length`), 3, 'three Computer tags on ready screen')
   assert.deepEqual(

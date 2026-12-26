@@ -130,7 +130,7 @@ export const tv = state => ({
   shares: state.shares,
   points: state.step === 'count' ? pointsOf(state) : {},
   against: state.step === 'count' ? roundsAgainst(state.against) : null,
-  solo: state.against.alone === false ? null : state.alone, // Whose rounds those are, before they're counted too.
+  solo: state.against.alone === null ? state.alone : state.against.alone || null, // Whose rounds those are, before they're counted too.
   pill: pill(state),
 })
 

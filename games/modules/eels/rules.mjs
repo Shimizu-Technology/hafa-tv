@@ -21,21 +21,17 @@ const MOST = 8 // eels at a time
 
 export const actions = {}
 
-// How good the computer is goes along from game to game of an evening, in the room's list of what was used: a game
-// is only one or two rounds. Little players have a number of their own.
+// How good the computer is goes along from game to game, as long as the same people play: a game is only one or two
+// rounds. Little players have a number of their own.
 const LITTLE = 'little-'
 const BIG = 'big-'
 const FIRST = { [BIG]: 0.22, [LITTLE]: 0.1 } // Weaker than in other games: a slow thumb should win about one first game in three.
+const idsOf = list => list.map(({ id }) => id).sort().join()
 
-function strengthOf(who, used) {
-  const last = used.filter(id => id.startsWith(who)).at(-1)
-  return last ? Number(last.slice(who.length)) / 100 : FIRST[who]
-}
-
-export function start({ seats, options, used, now }) {
+export function start({ seats, options, kept, now }) {
   const state = {
     step: 'ready', round: 0, lengths: LENGTHS[options.length], speed: options.speed, rivals: options.rivals, eels: [],
-    strength: { [BIG]: strengthOf(BIG, used), [LITTLE]: strengthOf(LITTLE, used) },
+    strength: kept?.ids === idsOf(seats) ? kept.strength : FIRST,
     totals: {}, best: {}, caught: {}, result: null, dueAt: now + READY_MS,
   }
   return { state: withEels(state, seats) }
@@ -88,11 +84,8 @@ function count(state, eels, now) {
   if (computers(state).length === 0) return { state: after, points, window: true }
   const lead = Math.max(...Object.values(points)) - Math.max(...computers(state).map(key => result[key].points))
   const { against } = state
-  const strength = nextStrength(state.strength[against], lead === 0 ? null : lead > 0, against === LITTLE)
-  return {
-    state: { ...after, strength: { ...state.strength, [against]: strength } },
-    points, window: true, used: [`${against}${Math.round(strength * 100)}`],
-  }
+  const strength = { ...state.strength, [against]: nextStrength(state.strength[against], lead === 0 ? null : lead > 0, against === LITTLE) }
+  return { state: { ...after, strength }, points, window: true, keep: { ids: people(state).sort().join(), strength } }
 }
 
 function next(state, seats, now) {
@@ -114,13 +107,13 @@ function endOf({ totals, best, caught, eels }, seats) {
   if (rival >= top) {
     const standings = [...here].sort((a, b) => (totals[b] ?? 0) - (totals[a] ?? 0)).map(id => ({ id, place: null }))
     if (played.length === 0) return { moment: { text: 'The computer won!', ids: [] }, standings }
-    if (alone) return { moment: { text: rival > top ? `The computer won, ${rival} to ${top}.` : `Level with the computer at ${top}!`, ids: winners }, standings }
+    if (alone) return { moment: { text: rival > top ? `The computer won ${rival} to ${top}.` : `Level with the computer at ${top}!`, ids: winners }, standings }
     const title = rival > top ? 'The computer won!' : 'A tie with the computer!'
     return { moment: { title, text: `${rival} to ${top}.`, ids: winners }, standings }
   }
   if (rival > 0 && played.length === 1) {
-    if (alone) return { moment: { text: `You beat the computer, ${top} to ${rival}!` } }
-    return { moment: { text: `Beat the computer, ${top} to ${rival}!`, ids: winners }, standings: [{ id: winners[0], place: 1 }] }
+    if (alone) return { moment: { text: `You beat the computer ${top} to ${rival}.` } }
+    return { moment: { text: `Beat the computer ${top} to ${rival}.`, ids: winners }, standings: [{ id: winners[0], place: 1 }] }
   }
   if (winners.length > 1) return { moment: { text: 'They share it!' } }
   const [id] = winners
@@ -168,6 +161,7 @@ export function phone(state, { player }) {
     longest: mine?.longest ?? 0,
     caught: mine?.caught ?? 0,
     first: Boolean(mine) && mine.points > 0 && mine.points === Math.max(...all),
+    shared: all.filter(points => points === mine?.points).length > 1,
     against: computers(state).length,
     pill: pill(state),
   }
@@ -371,13 +365,18 @@ function plankton({ food }) {
   return n
 }
 
-// Somebody the round didn't start with. Never more than eight at a time: then a computer makes room.
+// Somebody the round didn't start with. There are eight colours, and somebody with a locked phone keeps theirs: when
+// people and computers together are more than that, a computer makes room.
 function newcomers(world, inputs) {
+  const seats = Object.keys(inputs).length
   for (const id of Object.keys(inputs)) {
     if (world.eels.some(eel => eel.id === id)) continue
     world.eels.push(newEel({ id, little: false, computer: false, mind: null, before: 0, out: PLACE_STEPS + 1 }))
-    const extra = swimming(world).length > MOST && world.eels.findLast(eel => eel.computer && !eel.gone)
-    if (extra) leave(world, extra, world.eels.indexOf(extra), () => 0.5)
+  }
+  for (;;) {
+    const computers = world.eels.filter(eel => eel.computer && !eel.gone)
+    if (computers.length === 0 || seats + computers.length <= MOST) return
+    leave(world, computers.at(-1), world.eels.indexOf(computers.at(-1)), () => 0.5)
   }
 }
 

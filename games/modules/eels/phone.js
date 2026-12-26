@@ -35,7 +35,7 @@ function build() {
   const button = ctx.el('button', 'eels-dash')
   button.type = 'button'
   button.setAttribute('aria-label', 'Dash. Hold it to swim faster. It makes your eel shorter.')
-  button.append(ctx.el('span', 'eels-label', 'Dash!'), ctx.el('span', 'eels-hold', 'Hold it. It costs length.'))
+  button.append(ctx.el('span', 'eels-label', 'Dash!'), ctx.el('span', 'eels-hold', 'Hold to go fast. You get shorter.'))
   root.replaceChildren(pad, button)
   parts = { pad, eel, words, points, more, button }
   ctx.input.pad(pad, { button })
@@ -117,12 +117,12 @@ function paint(now = 0) {
 }
 
 function say() {
-  const { step, first, longest, against } = view
+  const { step, first, shared, longest, against } = view
   const words = {
     ready: 'This is your eel!',
     wait: 'Waiting for the others',
     play: held() ? '' : 'Point with your thumb!',
-    count: first ? (against ? 'You beat them all!' : 'You ate the most!') : `You grew to ${longest}!`,
+    count: first && shared ? 'You share first place!' : first ? (against ? 'You beat them all!' : 'You ate the most!') : `You grew to ${longest}!`,
   }[step]
   if (parts.words.textContent !== words) parts.words.textContent = words
 }

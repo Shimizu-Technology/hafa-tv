@@ -116,11 +116,12 @@ test('the end is true: nobody left, no points, and the computer', () => {
   const here = [{ id: 'p1', connected: true, away: false }]
   assert.deepEqual(line({ players: here, standings: people(0, 0) }), ['No points this time', 'So nobody won.', 0, false])
   assert.deepEqual(line({ players: [{ id: 'p1', connected: false, away: true }], endReason: 'too-few-players', endMessage: 'Canoe Race needs 1 player.', standings: people(0) }),
-    ['Everybody left', 'Point your phone\u2019s camera at the code to play again', 0, true])
+    ['Everybody left', 'Point your phone\u2019s camera at the TV to play again', 0, true])
   assert.deepEqual(line({ players: here, standings: people(7), moment: { text: 'The computer won 3 to 0.', ids: ['p1'] }, againstComputer: true }).slice(0, 2), ['The computer won 3 to 0.', ''])
   assert.deepEqual(line({ players: here, standings: people(3, 0) }).slice(0, 2), ['Lion & Bear tied for 1st!', '3 points'], 'points, and the places the room gave')
 
   for (const [won, lost] of [[3, 0], [0, 3], [1, 1], [0, 0]]) assert.ok(isAgainstWords(endWords(won, lost)), 'the room knows an ending against the computer')
+  for (const text of ['Level with the computer at 40!', 'Level with the computer, 5 each!']) assert.ok(isAgainstWords(text), text)
   assert.equal(isAgainstWords('Coral team won 3 to 0.'), false)
 })
 

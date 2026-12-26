@@ -209,6 +209,46 @@ test('an input the server refuses is not sent again', async () => {
   assert.equal(h.sent.length, length)
 })
 
+test('a page that closes right after `fire`: the game sees the place it was let go at, or no press at all', async () => {
+  // What the world sees of each press, when a step comes right after the requests with these numbers.
+  const presses = (sent, lost = []) => {
+    const slots = createSlots()
+    const seen = []
+    for (const { n, x, y, button } of sent) {
+      if (!lost.includes(n)) slots.put('a', 'a', { n, x, y, button }, 0)
+      const { a } = slots.read([{ id: 'a', away: false }], 0)
+      if (a.pressed) seen.push([a.held, Math.round(a.x * 100)])
+    }
+    return seen
+  }
+  // Still waiting behind the steering that is on its way.
+  const waits = hand({ answer: 300 })
+  waits.thumb.steer(-0.5, 0)
+  await waits.passSlowly(10)
+  waits.thumb.steer(-0.8, 0)
+  waits.thumb.fire()
+  waits.released = true
+  waits.thumb.release()
+  assert.deepEqual(presses(waits.sent), [])
+  // On its way: it counts when it gets there, and is nothing when it doesn't.
+  const goes = hand({ answer: 300 })
+  goes.thumb.steer(-0.5, 0)
+  await goes.passSlowly(400)
+  goes.thumb.steer(-0.8, 0)
+  goes.thumb.fire()
+  await goes.passSlowly(300)
+  goes.released = true
+  goes.thumb.release()
+  const shot = goes.sent.find(({ button }) => button === 2)
+  assert.deepEqual(presses(goes.sent), [[true, -80]])
+  assert.deepEqual(presses(goes.sent, [shot.n]), [])
+  // Back again: the next one counts.
+  goes.thumb.steer(-0.3, 0)
+  goes.thumb.fire()
+  await goes.passSlowly(1_000)
+  assert.deepEqual(presses(goes.sent), [[true, -80], [true, -30]])
+})
+
 test('letting go of everything is one request, at once, even while another is running, and the page may close', async () => {
   const h = hand({ answer: 300 })
   h.reply = { ok: false, status: 0 }
@@ -311,6 +351,24 @@ for (const [what, tell] of [
   fire(surface, 'pointerup')
   await delay(500)
   assert.equal(sent.length, length + 1)
+})
+
+test('at rest the ring stands in the middle of what is left under the words, and moves when they grow', t => {
+  const { node } = fakePage(t)
+  const drawn = []
+  const { createElement } = document
+  document.createElement = (...args) => { const made = createElement(...args); drawn.push(made); return made }
+  const [surface, words] = [node(), node()]
+  let bottom = 100
+  words.getBoundingClientRect = () => ({ left: 0, top: 0, bottom })
+  const input = globalThis.HafaInput.createInput({ now: () => 0, aim: () => ({ connection: 'a', round: 1 }), post: async () => ({ ok: true, status: 200 }) })
+  t.after(() => input.stop())
+  const { rest } = input.pad(surface, { below: words })
+  const places = () => [...new Set(drawn.map(({ style }) => style.transform).filter(Boolean))]
+  assert.deepEqual(places(), ['translate(150.0px, 200.0px)'])
+  bottom = 160
+  rest()
+  assert.deepEqual(places(), ['translate(150.0px, 230.0px)'])
 })
 
 test('a slide pad that has no size yet sends nothing wrong', async t => {

@@ -117,11 +117,11 @@ test('against the computer: who really won, and it gets better or worse for the 
   }
   assert.equal(strength(), 0.22)
   assert.equal(play([[50, 60], [40]]), 0.34)
-  assert.deepEqual(t.view().moment, { text: 'You beat the computer, 60 to 40!', ids: ['p1'] })
+  assert.deepEqual(t.view().moment, { text: 'You beat the computer 60 to 40.', ids: ['p1'] })
   t.again()
   assert.equal(strength(), 0.34)
   assert.equal(play([[30], [40]]), 0.22)
-  assert.equal(t.view().moment.text, 'The computer won, 40 to 30.')
+  assert.equal(t.view().moment.text, 'The computer won 40 to 30.')
   assert.equal(t.view().standings[0].place, null, 'nobody is told they won')
   t.again()
   assert.equal(play([[40], [40]]), 0.22, 'a tie changes nothing')
@@ -162,12 +162,51 @@ test('when a computer was the longest, the results say so and nobody comes first
   assert.deepEqual(await seen(late), { ...won, ids: ['p1'], places: { p1: null, p2: null } })
   const beaten = await end(await table({ players: 1 }), [[50], [40]])
   beaten.join()
-  assert.deepEqual(await seen(beaten), { text: 'Beat the computer, 50 to 40!', ids: ['p1'], places: { p1: 1, p2: null } })
+  assert.deepEqual(await seen(beaten), { text: 'Beat the computer 50 to 40.', ids: ['p1'], places: { p1: 1, p2: null } })
   // And when whoever played has left, it's still the computer that won, not the one who came.
   const left = await end(await table({ players: 1 }), [[50], [40]])
   left.join()
   left.leave('p1')
   assert.deepEqual(await seen(left), { text: 'The computer won!', ids: [], places: { p2: null } })
+})
+
+test('how strong the computer is belongs to whoever played, not to the next person', async () => {
+  const t = await table({ players: 1 })
+  const strength = () => t.state().strength['big-']
+  t.waitForDeadline()
+  endRound(t, [[50], [10]])
+  t.waitForDeadline()
+  t.again()
+  assert.equal(strength(), 0.34)
+  t.waitForDeadline()
+  endRound(t, [[50], [10]])
+  t.waitForDeadline()
+  const next = t.join()
+  t.leave('p1')
+  t.again()
+  assert.deepEqual([t.tv().eels[0].id, strength()], [next, 0.22])
+})
+
+test('a locked phone keeps its colour: a computer makes room for somebody new when the colours run out', () => {
+  const round = open(3, { computers: 4 })
+  const computers = () => round.eels.filter(({ computer, gone }) => computer && !gone).length
+  const come = ids => step(round.world, Object.fromEntries([...ids].map(id => [id, id === 'c' ? { ...nobody, away: true } : go(0)])), () => 0.5)
+  come('abc')
+  come('abcd')
+  assert.equal(computers(), 4, 'eight colours for eight')
+  come('abcde')
+  assert.equal(computers(), 3, 'c is away, and has a colour all the same')
+})
+
+test('a tie at the top is a tie on the phone', async () => {
+  const t = await table({ players: 1 })
+  t.waitForDeadline()
+  endRound(t, [[40], [40], [20], [10]])
+  assert.deepEqual([t.phone('p1').first, t.phone('p1').shared], [true, true])
+  const alone = await table({ players: 1 })
+  alone.waitForDeadline()
+  endRound(alone, [[40], [30], [30], [10]])
+  assert.deepEqual([alone.phone('p1').first, alone.phone('p1').shared], [true, false])
 })
 
 test('a little player starts against a weaker computer, and it never gets better than half', async () => {
