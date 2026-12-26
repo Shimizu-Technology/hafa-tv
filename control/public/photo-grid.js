@@ -343,6 +343,7 @@ export function photoGrid({ node, button, look, onOpen, onChoosing = () => {}, m
       const count = listed.length === 1 ? '1 photo' : listed.length.toLocaleString('en') + ' photos'
       if (group.count.textContent !== count) group.count.textContent = count
       group.count.hidden = on
+      group.line.classList.toggle('photo-group-gone', !listed.length) // Its photos stay in place until somebody comes back.
       group.all.hidden = !on || !listed.length
       group.all.disabled = still
       const words = listed.every(id => chosen.has(id)) ? 'Select none' : 'Select all'

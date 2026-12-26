@@ -117,6 +117,9 @@ It skips dot files and lists the names and reasons for refused entries. Any
 hidden-side failure or unaccepted missing file blocks the entire shown side.
 Any failure exits with status 1.
 
+A photo that's sent again is recognised by its file or by the picture made from it. Known limit: when a phone saves the
+same photo again with other pixels (another quality, or edited), it comes in as another photo.
+
 The server uses the configured converter for uploads and import. Set
 `HAFA_CONTROL_CONVERTER` before starting the daemon. With no converter, the
 server still serves the existing photo library and reports that new photos
@@ -307,7 +310,7 @@ Run these commands as the control service account with `HAFA_CONTROL_STATE` set:
 When `HAFA_CONTROL_STATUS` and `HAFA_CONTROL_STATUS_UID` are configured and the
 TV service exposes `tv.sock` (mode `0660`, owned by `HAFA_CONTROL_STATUS_UID`,
 group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
-currently on the TV, offers listed app buttons and **Back to Hafa TV**, and
+currently on the TV, offers listed app buttons and **Back to photos**, and
 provides automatic-return pause and resume controls. Which of these a member gets
 depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
 that the TV controls aren't working right now while home screen messages and slideshow
@@ -337,7 +340,7 @@ waits for later:
 | `refused` | Why |
 | --- | --- |
 | `off`, `otherInput`, `unreachable`, `needsPairing`, `busy` | What the TV service says |
-| `notLive` | Something else is on the TV. The page can offer **Back to Hafa TV** |
+| `notLive` | Something else is on the TV. The page asks once whether to switch, and then sends the photo again |
 | `notShowing` | Hafa TV is on, but its photos aren't playing (no recent `now.json`) |
 | `photoHidden`, `photoDeleted`, `photoWaiting`, `photoMissing` | The photo may not be on the TV now |
 

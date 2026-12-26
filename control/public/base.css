@@ -251,12 +251,10 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 
 .segments { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--r-control); background: var(--sunken); }
 .segments > * {
-  display: flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto; min-width: 0; min-height: 40px; padding: var(--s1) var(--s2);
+  display: flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto; min-width: 0; min-height: var(--touch); padding: var(--s1) var(--s2);
   border-radius: 11px; background: none; color: var(--dim); font-size: var(--body); font-weight: 600; text-align: center; text-decoration: none; overflow-wrap: break-word;
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
-/* The row is as high as a finger needs, though the choices in it are a little lower. */
-.segments > *::after { content: ''; position: absolute; inset: -3px 0; }
 .segments > * { position: relative; }
 .segments > :is([aria-current], [aria-pressed="true"]) { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline), 0 1px 3px #0a15121f; }
 @media (forced-colors: active) {
@@ -280,10 +278,19 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 .list-row-picture { display: grid; place-items: center; flex: none; color: var(--dim); }
 .list-row-words { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .list-row-words strong { font-weight: 500; }
-.list-row-value { flex: 0 1 auto; color: var(--dim); font-size: var(--body); text-align: right; overflow-wrap: anywhere; }
+.list-row-value { flex: 0 1 auto; color: var(--dim); font-size: var(--body); text-align: right; overflow-wrap: break-word; }
 .list-row-arrow { width: 1.125rem; height: 1.125rem; color: var(--dim); }
 .list-row.danger, .list-row.danger .list-row-picture { color: var(--bad); }
 dialog .list-card { background: var(--sunken); box-shadow: none; }
+/* Very large text on a small phone: the words get the line, and the value goes under them, so no word breaks. */
+.list-card { container-type: inline-size; }
+@container (max-width: 10.5rem) {
+  .list-row-picture { display: none; }
+  .list-row { flex-wrap: wrap; }
+  .list-row-words { flex-basis: 60%; }
+  .list-row:has(.list-row-value) .list-row-words { flex-basis: 100%; }
+  .list-row-value { flex: 1 1 0; text-align: left; }
+}
 
 .switch { position: relative; flex: none; width: 50px; height: 30px; border-radius: var(--r-pill); background: none; box-shadow: inset 0 0 0 2px var(--edge); transition: background-color var(--quick) var(--ease); }
 .switch::after { content: ''; position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; border-radius: 50%; background: var(--edge); transition: transform var(--quick) var(--ease); }
@@ -293,6 +300,9 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 /* Nobody knows yet whether it's on. */
 .list-row:not([role="switch"]) > .switch { opacity: .6; }
 .list-row:not([role="switch"]) > .switch::after { visibility: hidden; }
+/* Partly on: the knob stands in the middle. */
+.list-row[aria-checked="mixed"] > .switch { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); opacity: 1; }
+.list-row[aria-checked="mixed"] > .switch::after { visibility: visible; background: var(--accent); transform: translateX(10px); }
 
 .empty-state { display: grid; justify-items: center; gap: var(--s2); padding: var(--s8) var(--s4); text-align: center; }
 .empty-state .icon { width: 40px; height: 40px; color: var(--dim); }
