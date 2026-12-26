@@ -408,7 +408,7 @@ left_out() { # FILE
     games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
     games/look/*) ;; # Shared drawings and styles. Each game has its own copy of what it needs. all_covered counts these.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
-    games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/test-*.mjs) ;;
+    games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/pretend-tv.mjs|games/test-*.mjs) ;;
     games/live/measure.mjs|games/live/play.mjs|games/live/tv-server.mjs) ;;
     *) return 1 ;;
   esac
