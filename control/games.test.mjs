@@ -1296,7 +1296,7 @@ test('off island: a house without it is off, also with an older game server, and
   const { srv, far, look, post, owner } = await farHouse(t)
   far.opens()
   srv.setHandler(({ path }, res) => path === '/far/link' && (sendJson(res, 200, { link: 7 }), true))
-  assert.equal((await post('link', {}, owner)).status, 503)
+  assert.deepEqual([(await post('link', {}, owner)).status, (await look(owner)).status], [503, 200])
   srv.setHandler(({ path }, res) => path === '/far' && (sendJson(res, 200, { phase: 'open' }), true))
   await delay(10)
   assert.equal((await look(owner)).data.phase, 'open', 'what was heard last stays for a few seconds')
