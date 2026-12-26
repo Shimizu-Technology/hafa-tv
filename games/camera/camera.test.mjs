@@ -392,7 +392,7 @@ test('without the TV: a second or two changes nothing, then the page says so, an
   })
 
   await t.test('a line that goes quiet without an error', async () => {
-    await page.run(`window.quiet = streams.at(-1); quiet.onerror = null`) // Nobody tells the page that it's gone.
+    await page.run(`window.quiet = streams.at(-1); window.tell = quiet.onerror; quiet.onerror = null`) // Nobody tells the page that it's gone.
     await page.block(['*/api/*'])
     await page.until(`${state} === 'ended'`, 'the camera to stop')
     assert.equal(await page.run(stopped), true)
@@ -400,7 +400,7 @@ test('without the TV: a second or two changes nothing, then the page says so, an
   })
 
   await t.test('a line that opens and drops again, while the TV answers nothing else', async () => {
-    await page.run(`window.quiet = null`)
+    await page.run(`quiet.onerror = tell`)
     await click('#restart')
     await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera again')
     await page.block(['*/api/here'])
