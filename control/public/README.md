@@ -11,17 +11,18 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `control.js` | The frame: session, rights, the addresses and tabs, talking to the server, the sheet and the toast in use, the guard against double taps |
 | `parts.js` | The parts all screens share |
 | `dates.js` | How a day and a time are written, on every screen: "December 25, 2026", "October 24, 5:32 AM". No other file has a date format of its own |
-| `tv-page.js`, `live.js` | TV, the first screen: what's on, the three doors, one quiet line, and the row with the volume, which never moves. `live.js` is the picture, also in the side column. **More buttons** is a sheet that borrows the same row |
+| `tv-page.js`, `live.js` | TV, the first screen: what's on, the three doors, one quiet line, and the row with the volume, which never moves. `live.js` is the picture. On a laptop this screen also stands on the left of every other one. **More buttons** is a sheet that borrows the same row |
 | `settings-page.js`, `screen-settings.js` | Settings, behind the initial, for people who can manage: theme, speed, photo dates, what plays, and staying in the TV's own menu. `screen-settings.js` has their sheets, and the message, which TV opens |
 | `photos-page.js` | The library, with Just added on top. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip) with its page of small pictures (`upload-pictures.js`), which opens over any screen, `dropped-photos.js` (what was dropped, folders too), `game-photos.js` |
 | `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
+| `albums-look.js` | Albums for whoever doesn't edit photos: looking at them, and Show on TV. Nothing in it changes anything |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
 | `remote.js`, `tv-shared.js`, `tap-guard.js` | The TV's keys; what TV and Games share; the wait before a button counts, for TV and Games. The wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet. No tap is swallowed: a button that was only off for a moment counts at once, one that has to wait looks pale (always in a sheet and when it has just come up, with `showWaits` also when it changed on the page), one that came up through somebody's own tap on a tab is ready (`ownScreen`; the frame shows screens through `screenByTap`, so there `resetAll` does the same), and `onEarly` answers a tap that came just after the photo under it changed. The frame's guard against double taps (`control.js`) flashes a button whose tap it doesn't take |
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and how long the TV may stay in its own menu (the pause). TV and Settings each have one |
-| `games-page.js` | Games. How far a player's thumb goes isn't here: everybody sets it on the phone they play with (`games/README.md`) |
+| `games-page.js` | Play. A game that misses photos or words says so in a sheet, with the way to `/photos#games` for whoever edits photos. How far a player's thumb goes isn't here: everybody sets it on the phone they play with (`games/README.md`) |
 | `people-page.js`, `people.js` | People and invites, one person's special rights, the words for rights |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
 | `rights.js` | Who may do what. The server uses the same file |
@@ -58,7 +59,8 @@ What the frame calls (only `stop` is a must):
 
 What's in the context, besides the parts:
 
-- `awake()`: this screen shows and the phone is on. Ask it before every poll. `isShown()`: this screen shows. After an
+- `awake()`: this screen shows and the phone is on. Ask it before every poll. `isShown()`: this screen shows, also when
+  it's the TV on the left of another one on a laptop (`isBeside()`). After an
   `await`, check it before touching the address, the scroll position or the focus.
 - `api(path, data?)`: with data it's a change, which is sent again by itself until it's answered. `read` is for a first
   load. On the error `access-denied` call `onAccessLost()`.
@@ -73,12 +75,12 @@ What's in the context, besides the parts:
 - `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and TV.
   What takes a right to know is in `newsNeeds` in `control.js`: it's never kept for anybody without that right.
   `news().toCheck` is the number of photos to check, and `undefined` until it's known whole. Use it, and add up nothing.
-- `openThisPhone(opener)`: the sheet with who this is and what they may do. On a laptop the side column opens it.
+- `openThisPhone(opener)`: the sheet with who this is and what they may do. On a laptop the bar at the top opens it.
 - `readDraft`, `saveDraft`: text that survives a reload.
 
 ## The live picture (`live.js`)
 
-`liveCard()` draws it, on TV and in the side column. `liveNews` at the top says which address it comes from and how to
+`liveCard()` draws it, on TV. `liveNews` at the top says which address it comes from and how to
 read the answer. To take it from somewhere else, change only that.
 
 `/api/now` is small, so it can be asked every 2 seconds: which photos the TV said it shows and how long ago, whether
@@ -89,8 +91,8 @@ TV hears from the TV service (`tell({ tv })`), into what the page may say. The r
 - "On the TV now" takes both: a new report, and a TV that says the photos are on. A TV that was just turned off leaves a
   new report behind.
 - What the TV itself says wins over the last photo. When it's off, can't be reached or its controls don't answer, TV
-  and the side column say the same. TV asks for itself. For the other screens it comes along in
-  `/api/now` (`tv`, only for people who may use the TV), so the side column takes no request of its own.
+  says that. TV asks for itself, and until it has heard, it uses what comes along in `/api/now` (`tv`, only for people
+  who may use the TV).
 - After 8 seconds without a look, such as while a laptop slept, nothing is "on now" until the next answer.
 - Without a connection every screen says so at once, in the strip, and nothing is "on now". The next answer ends it.
 - While nothing is known, the picture says nothing. Its room is there already.
@@ -104,6 +106,11 @@ from the context. A button in a screen's title row has the class `pill`.
 
 A switch says neither on nor off until that's known: `update(null, true)` while it's on its way, `update(null)` when it
 didn't come, and then a tap calls `onSwitch(null)`, to ask again. Its place is there from the start.
+
+On a laptop the tabs are a bar at the top (`--top`), and the TV takes the left of every screen but its own (`--side`, set
+by `placeTv()` in `control.js`). It's the same TV screen, moved by its class `is-beside`, so what it asks and what it says are
+never written twice. Its question before switching has no address there, because the address is the other screen's. A
+window less than 60em wide or 32em high has no room for it.
 
 Three things in `base.css` for anything fixed to the bottom: `--dock` is what the tabs take there (nearly nothing on a
 laptop), a screen with its own bar sets `--raise`, so messages show above it, and `--sending` is the strip while photos are
