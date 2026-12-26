@@ -11,6 +11,7 @@ import { EVENING_MS } from '../far/rules.mjs'
 
 const script = fileURLToPath(new URL('far-run.sh', import.meta.url))
 const skip = process.getuid() === 0 ? 'as root it only does the real thing' : false
+const timeout = 600_000
 
 // Every one writes down what it was asked. `$S` is the folder with what is so now. pfctl keeps count as the real one does:
 // everybody who switches it on gets a number, in `held`, and it's off once the last one is given back.
@@ -111,7 +112,7 @@ function table(t) {
   return self
 }
 
-test('an evening: the rule, the check, the relay behind both walls, and nothing left when it is over', { skip }, async t => {
+test('an evening: the rule, the check, the relay behind both walls, and nothing left when it is over', { skip, timeout }, async t => {
   const a = table(t)
   a.openEvening()
   const run = a.run()
@@ -133,7 +134,7 @@ test('an evening: the rule, the check, the relay behind both walls, and nothing 
   assert.equal(a.started().length, 1)
 })
 
-test('the relay is never started behind a rule that does not hold, or when nobody can tell', { skip }, async t => {
+test('the relay is never started behind a rule that does not hold, or when nobody can tell', { skip, timeout }, async t => {
   for (const [what, reason] of [['leaks', /doesn't hold/], ['broken', /no telling/], ['no-anchor', /main rules/], ['leaks-v6', /doesn't hold/]]) {
     for (const how of ['evening', 'try']) {
       const a = table(t)
@@ -148,7 +149,7 @@ test('the relay is never started behind a rule that does not hold, or when nobod
   }
 })
 
-test('whatever takes the wall away, the relay is killed at the next look and says no goodbye', { skip }, async t => {
+test('whatever takes the wall away, the relay is killed at the next look and says no goodbye', { skip, timeout }, async t => {
   const change = name => a => writeFileSync(a.now(name), readFileSync(a.now(name), 'utf8').split('\n').slice(1).join('\n'))
   for (const [what, spoil, reason, looks] of [
     ['the firewall is off', a => rmSync(a.now('on')), /The firewall is off/, 1],
@@ -189,7 +190,7 @@ test('whatever takes the wall away, the relay is killed at the next look and say
   assert.ok(a.isClean())
 })
 
-test('launchd ends it: the relay goes first, then the rule', { skip }, async t => {
+test('launchd ends it: the relay goes first, then the rule', { skip, timeout }, async t => {
   const a = table(t)
   a.openEvening()
   const run = a.run()
@@ -201,7 +202,7 @@ test('launchd ends it: the relay goes first, then the rule', { skip }, async t =
   assert.ok(calls.lastIndexOf('pkill -TERM -u 373') < calls.lastIndexOf('pfctl -a com.apple/000.hafa-far -F rules'))
 })
 
-test('what a run that was killed left behind is cleaned up first, and while something is left the rule stays', { skip }, async t => {
+test('what a run that was killed left behind is cleaned up first, and while something is left the rule stays', { skip, timeout }, async t => {
   const a = table(t)
   a.leave()
   const tried = a.run('try')
@@ -227,7 +228,7 @@ test('what a run that was killed left behind is cleaned up first, and while some
   assert.equal(a.started().length, 1)
 })
 
-test('it takes no number that could be somebody else', { skip }, async t => {
+test('it takes no number that could be somebody else', { skip, timeout }, async t => {
   for (const uid of ['0', '501', '', '373 0']) {
     const a = table(t)
     a.openEvening()
@@ -236,7 +237,7 @@ test('it takes no number that could be somebody else', { skip }, async t => {
   }
 })
 
-test('killed right after it got the firewall, and started again: only its own number is given back', { skip }, async t => {
+test('killed right after it got the firewall, and started again: only its own number is given back', { skip, timeout }, async t => {
   for (const next of ['evening', 'try', 'clear']) {
     const a = table(t)
     writeFileSync(a.now('held'), '88\n') // Somebody else's.
@@ -260,7 +261,7 @@ test('killed right after it got the firewall, and started again: only its own nu
   }
 })
 
-test('a firewall that is not given back, or a rule that stays, is said, written down and tried again', { skip }, async t => {
+test('a firewall that is not given back, or a rule that stays, is said, written down and tried again', { skip, timeout }, async t => {
   for (const [stuck, reason] of [['keeps-number', /couldn't be given back/], ['keeps-rules', /couldn't be taken out/]]) {
     const a = table(t)
     a.openEvening()
@@ -292,7 +293,7 @@ test('a firewall that is not given back, or a rule that stays, is said, written 
   assert.ok(!existsSync(a.token))
 })
 
-test('a number from before a restart is never given back: it may be somebody else\'s now', { skip }, async t => {
+test('a number from before a restart is never given back: it may be somebody else\'s now', { skip, timeout }, async t => {
   const a = table(t)
   a.leave('4711')
   a.age(a.token, 600)
@@ -302,7 +303,7 @@ test('a number from before a restart is never given back: it may be somebody els
   assert.ok(!a.calls().some(call => call.startsWith('pfctl -X')))
 })
 
-test('one at a time: a second run touches nothing, and a killed one holds nobody up', { skip }, async t => {
+test('one at a time: a second run touches nothing, and a killed one holds nobody up', { skip, timeout }, async t => {
   const a = table(t)
   a.openEvening()
   const run = a.run()
@@ -333,7 +334,7 @@ test('one at a time: a second run touches nothing, and a killed one holds nobody
   assert.ok(a.isClean())
 })
 
-test('an `open` that nobody took away counts for one evening, and never after a restart', { skip }, async t => {
+test('an `open` that nobody took away counts for one evening, and never after a restart', { skip, timeout }, async t => {
   const longest = Number(readFileSync(script, 'utf8').match(/^LONGEST=(\d+)/m)[1])
   assert.ok(longest >= EVENING_MS / 1000 + 120 && longest <= EVENING_MS / 1000 + 900)
   const seconds = Math.floor(Date.now() / 1000)
