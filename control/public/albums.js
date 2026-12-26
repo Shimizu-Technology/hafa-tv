@@ -14,19 +14,51 @@ const ALBUM_VISIBLE_NAME = /[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{
 const ALBUM_FORBIDDEN_NAME = /[\p{Cc}\p{Bidi_Control}]/u
 const PICK_FILTERS = { all: 'All', shown: 'Shown', hidden: 'Hidden', chosen: 'Chosen' }
 
-const albumCountText = count => count === 0 ? 'No photos' : count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos'
+export const albumCountText = count => count === 0 ? 'No photos' : count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos'
 const albumNameIsFine = name => ALBUM_VISIBLE_NAME.test(name) && name.length <= ALBUM_MAX_NAME && !ALBUM_FORBIDDEN_NAME.test(name)
 
 const sameAlbumChoice = (a, b) => a.mode === b.mode && (a.mode === 'all' ||
   (a.albums.length === b.albums.length && b.albums.every(id => a.albums.includes(id))))
 
 // What the address says: all albums, one of them, choosing photos for it, or one photo of it (photo-viewer.js).
-function albumAddress() {
+export function albumAddress() {
   const [, album = null, pick, photo = null] = /^#album=([0-9a-f]{32})(?:&(pick)=1|&photo=([0-9a-f]{32}))?$/.exec(location.hash) ?? []
   return { album, picking: Boolean(pick), photo }
 }
 
-// Albums. "Play everything" and the tick on a cover change what the TV plays: one tap is one change, with Undo.
+// An album among the others: up to three of its photos, its name, and how many it has.
+export function albumCover({ node, rowButton }, id, onOpen) {
+  const item = node('li', '', 'album-cover')
+  const open = rowButton('open:' + id, '', onOpen, 'album-open-cover')
+  const picture = node('span', '', 'album-picture')
+  const name = node('strong')
+  const count = node('span', '', 'details')
+  open.append(picture, name, count)
+  item.append(open)
+  let drawn = null
+  return {
+    item, open,
+    draw(title, words, photos) {
+      const pictures = photos.filter(photo => !photo.fileMissing).slice(0, 3).map(photo => photoImagePath(photo, 'thumb'))
+      if (drawn !== pictures.join()) {
+        drawn = pictures.join()
+        picture.dataset.count = String(pictures.length)
+        picture.replaceChildren(...(pictures.length ? pictures.map(src => {
+          const image = node('img')
+          image.alt = ''
+          image.loading = 'lazy'
+          image.decoding = 'async'
+          image.src = src
+          return image
+        }) : [icon('album')]))
+      }
+      setTextIfChanged(name, title)
+      setTextIfChanged(count, words)
+    }
+  }
+}
+
+// Albums, for whoever may change them. Whoever may only look has albums-look.js. "Play everything" and the tick on a cover change what the TV plays: one tap is one change, with Undo.
 // Opening one shows its photos. Adding is choosing them from the library, in the same grid.
 export function albumsScreen({
   main, node, box, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton, notify, toast, strip, enterScreen, readDraft, saveDraft,
@@ -437,21 +469,16 @@ export function albumsScreen({
 
   // --- All the albums ---
 
-  const covered = new Map() // By album: { item, open, picture, name, count, tick, drawn }
+  const covered = new Map() // By album: { item, open, draw, tick }
 
   function makeCover(id) {
-    const item = node('li', '', 'album-cover')
-    const open = rowButton('open:' + id, '', () => openAlbum(id), 'album-open-cover')
-    const picture = node('span', '', 'album-picture')
-    const name = node('strong')
-    const count = node('span', '', 'details')
-    open.append(picture, name, count)
+    const cover = albumCover({ node, rowButton }, id, () => openAlbum(id))
     const mark = rowButton('tick:' + id, '', () => tick(id), 'album-mark')
     mark.dataset.singleTap = ''
     const pill = node('span', 'Play', 'album-plays-mark')
     mark.append(pill)
-    item.append(open, mark)
-    const cover = { item, open, picture, name, count, tick: mark, drawn: null }
+    cover.item.append(mark)
+    cover.tick = mark
     covered.set(id, cover)
     return cover
   }
@@ -472,23 +499,9 @@ export function albumsScreen({
     albums().forEach(({ id, name, photos: count }, index) => {
       const cover = covered.get(id) ?? makeCover(id)
       const inside = photos.filter(inThis(id))
-      const pictures = inside.filter(photo => !photo.fileMissing).slice(0, 3).map(photo => photoImagePath(photo, 'thumb'))
-      if (cover.drawn !== pictures.join()) {
-        cover.drawn = pictures.join()
-        cover.picture.dataset.count = String(pictures.length)
-        cover.picture.replaceChildren(...(pictures.length ? pictures.map(src => {
-          const image = node('img')
-          image.alt = ''
-          image.loading = 'lazy'
-          image.decoding = 'async'
-          image.src = src
-          return image
-        }) : [icon('album')]))
-      }
       const on = wantedIds.has(id)
-      if (cover.name.textContent !== name) cover.name.textContent = name
       const words = albumCountText(count) + (inside.length && !inside.some(playable) ? inside.every(({ state }) => state === 'hidden') ? ', all hidden' : ', none can play' : '')
-      if (cover.count.textContent !== words) cover.count.textContent = words
+      cover.draw(name, words, inside)
       cover.open.setAttribute('aria-label', 'Open ' + name + ', ' + words + (mode === 'albums' && on ? ', plays on the TV' : ''))
       cover.tick.setAttribute('aria-label', (on ? 'Playing ' : mode === 'all' ? 'Play only ' : 'Play ') + name + ' on the TV')
       setTextIfChanged(cover.tick.firstChild, on ? 'Playing' : 'Play')

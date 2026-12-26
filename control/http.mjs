@@ -191,6 +191,7 @@ export const controlRoutes = new Map(Object.entries({
   '/entry.js': readCode('entry.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
   '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),
@@ -213,6 +214,7 @@ export const controlRoutes = new Map(Object.entries({
   '/dropped-photos.js': readCode('dropped-photos.js', 'text/javascript; charset=utf-8'),
   '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
+  '/updates.js': readCode('updates.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
   '/photos.css': readCode('photos.css', 'text/css; charset=utf-8'),
@@ -517,6 +519,15 @@ export const controlRoutes = new Map(Object.entries({
   }
 }))
 
+// Which page this server has: it's another one as soon as any of its files is. index.html says which one a page is from,
+// and the answers say which one there is now (public/updates.js).
+export const versionOfPage = (html, routes) => createHash('sha256').update(JSON.stringify([
+  html, ...[...routes].filter(([, route]) => route.etag).map(([path, { etag }]) => [path, etag])
+])).digest('base64url').slice(0, 16)
+const html = shell.handler().toString()
+export const pageVersion = versionOfPage(html, controlRoutes)
+Object.assign(shell, publicAsset(Buffer.from(html.replace('name="hafa-page" content=""', `name="hafa-page" content="${pageVersion}"`)), shell.type))
+
 function validRouteType(type) {
   if (typeof type === 'string') return mediaType.test(type.split(';')[0]) && !/[^ -~]/.test(type)
   if (!Array.isArray(type) || !type.length) return false
@@ -680,10 +691,17 @@ function authorize(route, identity, also = null) {
   throw new ControlError(403, 'access-denied')
 }
 
-// Tells an open page what it may do now, so it follows a change without asking for it.
+// Tells an open page what it may do now, so it follows a change without asking for it, and which page there is by now.
 function showAccess(response, identity) {
-  if (identity.state === 'active') response.setHeader('Hafa-Access', accessLine(identity))
-  else response.removeHeader('Hafa-Access')
+  if (identity.state === 'active') {
+    response.setHeader('Hafa-Access', accessLine(identity))
+    response.setHeader('Hafa-Page', pageVersion)
+  } else hideAccess(response)
+}
+
+function hideAccess(response) {
+  response.removeHeader('Hafa-Access')
+  response.removeHeader('Hafa-Page')
 }
 
 function sessionCookie(req, place) {
@@ -1245,7 +1263,7 @@ export function controlHTTP({
       const status = known ? error.goTo ? 302 : error.status : 500
       // What this device may do can have changed since the request came in, and that may be why it is refused.
       if (status === 403 && signedIn) {
-        try { showAccess(response, store.identity(signedIn)) } catch { response.removeHeader('Hafa-Access') }
+        try { showAccess(response, store.identity(signedIn)) } catch { hideAccess(response) }
       }
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       if (status === 302) {

@@ -216,6 +216,7 @@ export function uploadPanel({
   let activeWork
   let recovering = false
   let looking = 0 // Photos that were just chosen, and aren't in the list yet.
+  let opening = 0 // Folders and files that were dropped, and are still being read.
   let choosing = Promise.resolve()
   let lost = false // Hafa TV can't be reached, or can't take photos right now. It goes on by itself.
   let over = false // What ended it would end every other photo too, such as no space. Nothing goes by itself after that.
@@ -1435,6 +1436,9 @@ export function uploadPanel({
   } else void adopt().catch(() => {})
   return {
     wrapper, resume, render, sendingSlow,
+    // Only this page has the photos themselves. Without them they'd have to be chosen again.
+    wouldLose: () => (busy || looking > 0 || opening > 0 || entries.some(row => row.phase !== 'received' && row.file)) &&
+      'Some photos aren’t in yet. You’d have to choose them again.',
     // A newer list is here. Only what reads differently now is made again.
     sync() {
       if (offer && !isOut(offer.row)) {
@@ -1451,7 +1455,8 @@ export function uploadPanel({
       picker.click()
     },
     async drop(data) {
-      const { files, unopened } = await droppedPhotos(data)
+      opening++
+      const { files, unopened } = await droppedPhotos(data).finally(() => { opening-- })
       if (stopped) return
       chosen(files, null)
       if (unopened) say('Couldn’t open ' + (unopened === 1 ? 'one of the files or folders' : unopened + ' of the files or folders') + ' you dropped.' + (files.length ? ' The photos in the others are being added.' : ' Try “Add photos” instead.'))

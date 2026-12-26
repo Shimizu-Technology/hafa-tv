@@ -74,3 +74,35 @@ test('on TV every word grows with the person’s text size, and large text puts 
     assert.ok(seen[100].sizes.Photos >= 15 && seen[100].sizes.Louder >= 15 && seen[100].sizes['Add photos'] >= 17)
   }
 })
+
+test('on a phone on its side the tabs and the initial stay apart with every text size, and each does what it says', { timeout: 120_000 }, async t => {
+  const someone = person('Someone with a long name')
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people: [someone] })
+  t.after(() => house.close())
+  house.tv.state.keys = KEYS
+  const [name, value] = someone.cookie.split('=')
+  for (const [width, height] of [[844, 390], [932, 430], [1280, 800]]) {
+    const page = await browser.page({ width, height, mobile: true, url: 'about:blank' })
+    await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+    await page.send('Page.navigate', { url: house.control.origin + '/' })
+    await page.until(`document.querySelector('.bar-me .initial') && document.querySelectorAll('.tab-links a').length === 3`)
+    for (const percent of [100, 125, 150, 200, 300]) {
+      await page.run(`document.documentElement.style.fontSize = '${percent}%'; window.dispatchEvent(new Event('resize'))`)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      if (process.env.HAFA_SHOTS) await page.shot(join(process.env.HAFA_SHOTS, `side-${width}-${height}-${percent}.png`))
+      assert.deepEqual(await page.run(`(() => {
+        const wrong = []
+        const bar = document.querySelector('.tabs').getBoundingClientRect()
+        for (const item of [...document.querySelectorAll('.tab-links a'), document.querySelector('.bar-me')]) {
+          const { left, right, top, bottom } = item.getBoundingClientRect()
+          if (left < 0 || right > innerWidth || top < bar.top - .5 || bottom > bar.bottom + .5) wrong.push(item.textContent + ' is cut off')
+          for (const x of [left + 4, (left + right) / 2, right - 4]) if (document.elementFromPoint(x, (top + bottom) / 2)?.closest('a, button') !== item) wrong.push(item.textContent + ' is covered')
+          for (const word of item.querySelectorAll('.tab-name')) if (word.getBoundingClientRect().right > right + .5) wrong.push(item.textContent + ' sticks out')
+        }
+        return wrong
+      })()`), [], `${width} by ${height}, ${percent}%`)
+    }
+  }
+})

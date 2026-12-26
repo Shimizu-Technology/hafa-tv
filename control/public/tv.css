@@ -21,18 +21,6 @@
 }
 .live-badge:empty { display: none; }
 .live[data-state="photo"] .live-badge::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--on-photo-good); }
-.live-words { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) 2px 0; }
-.live-lines { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
-.live-title { min-height: 1.45em; font-size: var(--body); overflow-wrap: anywhere; }
-.live-line { min-height: 2.9em; overflow-wrap: anywhere; }
-/* What plays can have long names. How a tap went is always said in full. */
-.live:not(.live-told) .live-line { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.live-quiet :is(.live-title, .live-line) { position: relative; }
-.live-quiet :is(.live-title, .live-line)::before {
-  content: ''; position: absolute; top: .3em; left: 0; width: 9em; max-width: 60%; height: .8em; border-radius: var(--r-pill); background: var(--sunken);
-}
-.live-quiet .live-line::before { width: 13em; max-width: 80%; }
-
 
 /* --- TV, the first screen --- */
 
@@ -179,19 +167,32 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 /* On a laptop the picture stands beside what somebody does. */
 @media (min-width: 52.5em) {
   body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
-  .tv-screen { grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0; }
+  .tv-screen {
+    --picture: clamp(200px, 100svh - 15rem, min(33vw, 460px)); --door: 6.5rem;
+    grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0;
+  }
   .tv-screen > .heading { grid-column: 1 / -1; }
-  .tv-screen > .heading .home-me { display: none; }
-  .tv-screen { --picture: clamp(240px, 32vw, 460px); --door: 6.5rem; }
+  .home-me { display: none; }
   .tv-dock::before { content: none; }
   .tv-now { grid-row: 2 / span 3; align-self: start; }
   .tv-dock { position: static; grid-column: 2; grid-row: 3; padding: 0; background: none; }
   .tv-doors, .tv-quiet { grid-column: 2; }
   .tv-more-button { grid-row: 2; }
   .more-end .more-done { height: 56px; margin-bottom: var(--s2); }
+
+  /* The same screen on the left of every other one: what's on, and the volume. */
+  .tv-screen.is-beside {
+    --picture: calc((var(--side) - 2 * var(--s5)) * .5625); position: fixed; z-index: 1; inset: var(--top) auto 0 0; width: var(--side); overflow-y: auto; overscroll-behavior: contain;
+    grid-template: none / minmax(0, 1fr); gap: var(--s4); padding: var(--s6) var(--s5) var(--s5); box-shadow: 1px 0 0 var(--hairline);
+  }
+  .is-beside > * { grid-column: 1; grid-row: auto; }
+  .is-beside > :not(.tv-now, .tv-quiet, .tv-dock) { display: none; }
+  .is-beside > .tv-quiet { order: 1; } /* Under the volume, so that never moves. */
+  .is-beside .tv-now-name { font-size: 1.625rem; }
+  .is-beside .remote-row .remote-key { font-size: var(--small); }
+  /* The filled button is the one on the right, where somebody is. */
+  .is-beside .tv-now-actions .primary { background: var(--accent-soft); color: var(--accent); }
 }
-/* While TV is up on a laptop, the small picture would show the same twice. Its place stays. */
-body:has(.tv-screen:not([hidden])) .tabs .live { visibility: hidden; }
 
 /* --- Settings, and the sheets --- */
 

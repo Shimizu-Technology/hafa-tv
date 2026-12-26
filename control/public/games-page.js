@@ -1,4 +1,5 @@
-import { icon, initial, segments } from './parts.js'
+import { icon, initial, meButton, segments } from './parts.js'
+import { can } from './rights.js'
 import { qrSvg } from '/qr.js'
 import { BUTTON_STILL_MS, QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
 import {
@@ -23,6 +24,8 @@ const GAMES_OPENED_TEXT = 'Games are on the TV now.'
 const GAMES_OPENING_TEXT = 'Opening on the TV…'
 const GAMES_ENTERING_TEXT = 'Getting you in…'
 const GAMES_AT_HOME_TEXT = 'Games are played on the home Wi-Fi.'
+const GAMES_PLAY_TEXT = 'Opens on the TV. This phone is your controller.'
+const GAMES_PLAY_WIDE_TEXT = 'Opens on the TV. This device is your controller.'
 const LEFT_BEHIND = ['game', 'vizioHome']
 const GAMES_BACK_TEXT = 'Hafa TV is back. Check the game, then try again.'
 const GAMES_CHECKING_TEXT = 'Checking what happened…'
@@ -40,6 +43,7 @@ const gameById = (state, id) => state?.games.find(game => game.id === id)
 const gameTitle = (state, id) => gameById(state, id)?.title ?? 'A game'
 
 const players = count => count + (count === 1 ? ' player' : ' players')
+const seatsText = ({ min, max }) => min === max ? players(min) : min + ' to ' + players(max)
 
 function shortReason(game) {
   if (game.why === 'players') return 'Needs ' + players(game.min)
@@ -83,7 +87,7 @@ export async function askPass(api, room) {
 }
 
 export function gamesScreen({
-  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost, toast, isShown, awake
+  main, node, box, button, panel, api, enterScreen, viewer, openModal, closeModal, dismissDialog, setDialogBusy, onAccessLost, toast, isShown, awake, openThisPhone, visit
 }) {
   forgetTvQuestion('/games')
 
@@ -775,9 +779,9 @@ export function gamesScreen({
 
   // --- The page, built once. Every update changes only what's different, so taps, focus and scroll stay put. ---
 
-  const heading = node('h1', 'Games')
+  const heading = node('h1', 'Play')
   const header = node('div', '', 'heading')
-  header.append(heading)
+  header.append(heading, meButton(viewer, openThisPhone))
   const checking = node('p', 'Checking games…')
   const noticeText = node('p')
   const notice = node('div', '', 'empty-state games-unavailable')
@@ -990,10 +994,13 @@ export function gamesScreen({
     const tick = node('span', '', 'games-card-tick')
     tick.append(icon('check'))
     const details = node('span', '', 'games-card-details')
-    const card = guardedButton('', 'games-choose:' + id, () => {
+    const card = guardedButton('', 'games-choose:' + id, opener => {
       const game = gameById(drawn, id)
-      if (game && canChoose(game)) void change('choose', { game: id }, 'choose')
+      if (!game) return
+      if (canChoose(game)) void change('choose', { game: id }, 'choose')
+      else tellMissing(game, opener)
     }, 'games-card', {
+      getMeaning: () => 'choose:' + id + ':' + canChoose(gameById(drawn, id) ?? {}),
       stillMs: () => QUICK_STILL_MS, // Not later than Play, or the game from before would start.
       onEarly() {
         if (chosenNow(drawn) === id) return
@@ -1003,6 +1010,36 @@ export function gamesScreen({
     })
     card.append(picture, node('span', title, 'games-card-title'), details, tick)
     return { card, details }
+  }
+
+  // What a game still needs, and for whoever may do something about it the way there.
+  function tellMissing({ id, title }, opener) {
+    const heading = node('h2')
+    heading.id = 'dialog-title'
+    heading.tabIndex = -1
+    const content = box()
+    function draw() {
+      const game = gameById(view.state, id)
+      const photos = game?.why === 'photos'
+      const mayAdd = photos && can(viewer, 'photos')
+      heading.textContent = game && !canChoose(game) ? needsText(game).slice(0, -1) : title + ' can be played now'
+      const words = !game || canChoose(game) ? 'Close this and tap it again.'
+        : !photos ? 'Its words are missing on Hafa TV. Choose another game for now.'
+          : 'There aren’t enough photos chosen for the games yet. ' + (mayAdd ? 'You can choose some now.' : 'Somebody who can edit photos can choose some.')
+      const actions = node('div', '', 'actions')
+      actions.append(button('Close', () => closeModal(content)))
+      if (mayAdd) {
+        const go = button('Choose photos', () => {
+          dismissDialog()
+          visit('/photos#games')
+        }, 'primary')
+        go.dataset.control = 'games-choose-photos'
+        actions.append(go)
+      }
+      content.replaceChildren(heading, node('p', words), actions)
+    }
+    draw()
+    guard.own(() => openModal(opener, content, { focus: () => heading.focus({ preventScroll: true }), accessChanged: draw }))
   }
 
   // A choice without games isn't offered.
@@ -1061,10 +1098,11 @@ export function gamesScreen({
       // Before anybody is in, too few players says nothing about a game.
       const enough = !state.room?.players.length || (view.passes && countWithMe(state.room) >= game.min)
       const grey = !game.ok && !(game.why === 'players' && enough)
-      setTextIfChanged(details, grey ? shortReason(game)
-        : game.min === game.max ? players(game.min) : game.min + '–' + players(game.max))
+      setTextIfChanged(details, grey ? shortReason(game) : seatsText(game))
       setPressed(card, game.id === state.chosen)
-      setAriaDisabled(card, !canChoose(game))
+      if (canChoose(game)) card.removeAttribute('aria-haspopup')
+      else card.setAttribute('aria-haspopup', 'dialog')
+      card.classList.toggle('games-missing', !canChoose(game))
       card.classList.toggle('games-grey', grey)
       card.classList.toggle('games-waiting', game.id === waiting)
     }
@@ -1266,7 +1304,7 @@ export function gamesScreen({
     const block = room ? null : startBlock()
     if (block?.lasts) return { text, hint: block.text }
     if (!room && viewer.place === 'away') return { text, note: GAMES_AT_HOME_TEXT }
-    return { text, off: view.actionBusy, note: stillNeeded(room, game) }
+    return { text, off: view.actionBusy, note: stillNeeded(room, game) || (room ? '' : small?.matches === false ? GAMES_PLAY_WIDE_TEXT : GAMES_PLAY_TEXT) }
   }
 
   function stillNeeded(room, game) {
@@ -1347,6 +1385,7 @@ export function gamesScreen({
     renderWho(room)
     setTextIfChanged(startButton, text)
     setTextIfChanged(startHint, hint || note)
+    startHint.classList.toggle('games-calm', [GAMES_PLAY_TEXT, GAMES_PLAY_WIDE_TEXT].includes(note) && !hint)
     startHint.hidden = !hint && !note
     setAriaDisabled(startButton, off || Boolean(hint) || (!isPlay(state) && view.changes.length > 0))
     const others = room?.players.filter(player => player.connected).length ?? 0
@@ -1527,7 +1566,7 @@ export function gamesScreen({
 }
 
 // Games for somebody who may join but not run them: whether there's a room, and the way in.
-export function joinScreen({ main, node, panel, button, api, enterScreen, viewer, toast, awake, onAccessLost }) {
+export function joinScreen({ main, node, panel, button, api, enterScreen, viewer, toast, awake, onAccessLost, openThisPhone }) {
   let active = true
   let timer = null
   let asking = false
@@ -1535,9 +1574,9 @@ export function joinScreen({ main, node, panel, button, api, enterScreen, viewer
   let known = null
   let failed = false
 
-  const heading = node('h1', 'Games')
+  const heading = node('h1', 'Play')
   const header = node('div', '', 'heading')
-  header.append(heading)
+  header.append(heading, meButton(viewer, openThisPhone))
   const picture = node('span', '', 'games-picture games-room-picture')
   const title = node('h2')
   const status = node('p', '', 'games-room-status')

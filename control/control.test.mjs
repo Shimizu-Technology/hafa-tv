@@ -16,7 +16,7 @@ import { test, before, after } from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
-import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
+import { controlHTTP, controlRoutes, pageVersion, uploadDeadlines, versionOfPage } from './http.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { tvService } from './photo-library.fixture.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
@@ -207,9 +207,11 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/settings': { method: 'GET', who: 'public', status: [200] },
     '/across': { method: 'GET', who: 'public', status: [200] },
     '/away.js': { method: 'GET', who: 'public', status: [200] },
+    '/updates.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
+    '/albums-look.js': { method: 'GET', who: 'public', status: [200] },
     '/games-page.js': { method: 'GET', who: 'public', status: [200] },
     '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-shared.js': { method: 'GET', who: 'public', status: [200] },
@@ -320,6 +322,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
       if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       else {
         assert.equal(reply.headers['hafa-access'], person.role && [person.role, ...(person.rights ?? [])].join(' '), label)
+        assert.equal(reply.headers['hafa-page'], person.role && pageVersion, label)
       }
       if (path === '/api/session') {
         assert.equal(reply.data.state, person.state)
@@ -2253,9 +2256,21 @@ test('hide publishes immediately, stale changes return current state, and a dele
   assert.deepEqual(readRows(config), [])
 })
 
+test('the page says which version it is, and it’s another one when any of its files is', async t => {
+  const f = await fixture(t)
+  for (const path of ['/', '/photos', '/join']) {
+    assert.equal((await f.http(path)).text.match(/<meta name="hafa-page" content="([\w-]+)">/)?.[1], pageVersion, path)
+  }
+  const routes = change => new Map([...controlRoutes].map(([path, route]) => [path, { ...route, ...change[path] }]))
+  assert.equal(versionOfPage('the page', routes({})), versionOfPage('the page', controlRoutes))
+  const versions = [versionOfPage('the page', controlRoutes), versionOfPage('another page', controlRoutes), versionOfPage('the page', routes({ '/tv.css': { etag: '"x"' } })),
+    versionOfPage('the page', routes({ '/updates.js': { etag: '"x"' } }))]
+  assert.equal(new Set(versions).size, 4)
+})
+
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/dropped-photos.js', '/base.css',
+  const code = ['/control.js', '/qr.js', '/albums.js', '/albums-look.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/dropped-photos.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/settings-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/photos.css',
     '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
     '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js']
@@ -2342,7 +2357,7 @@ test('member lists and image responses conceal every off-limits photo state', as
   const cookie = member.browser
   assert.equal((await change(f, owner, removed, 'delete')).status, 200)
   assert.deepEqual((await f.http('/api/photos', { cookie })).data, {
-    shown: [{ ...kept, inRotation: true, onTV: false }]
+    shown: [{ ...kept, inRotation: true, onTV: false, albums: [] }], albums: []
   })
   const unknown = syntheticPhotoId(0)
   for (const kind of ['thumb', 'full']) {
@@ -3423,7 +3438,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   assert.ok(waiting)
   assert.equal(waiting.state, 'waiting')
   assert.deepEqual(published(f.configs).photos, [])
-  assert.deepEqual(await listPhotos(f, second), { shown: [] })
+  assert.deepEqual(await listPhotos(f, second), { shown: [], albums: [] })
   for (const kind of ['thumb', 'full']) {
     assert.equal((await f.http(photoURL(waiting.id, kind), { cookie: second.browser })).status, 404)
   }
@@ -3459,7 +3474,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   await upload()
   const [again] = (await listPhotos(f, f.owner)).waiting
   assert.equal(again.id, waiting.id, 'the recently deleted photo itself comes back, to be checked again')
-  assert.deepEqual(await listPhotos(f, second), { shown: [] })
+  assert.deepEqual(await listPhotos(f, second), { shown: [], albums: [] })
   assert.ok(timings.every(value => value >= 340), timings.join(', '))
   assert.deepEqual(readdirSync(f.work), [])
   await f.control.close()
@@ -3790,6 +3805,45 @@ test('each switch changes what one member may do from the next request, and nobo
     const reply = await f.post(path, { id: f.member.id, right: 'tv', on: true, role: 'owner' }, f.member.browser)
     assert.equal(reply.status, 403, 'nobody gives themselves rights')
   }
+})
+
+test('whoever doesn’t edit photos sees the albums as far as they see the photos, and hears nothing of hidden ones', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [first, second] = await seedPhotos(config, { count: 2, owner, member })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const change = (path, body) => f.post(path, body, owner.browser)
+  const make = async (name, add) => {
+    const { created } = (await change('/api/albums/create', { name })).data
+    if (add.length) assert.equal((await change('/api/albums/' + created + '/photos', { add, remove: [] })).status, 200)
+    return created
+  }
+  const both = await make('Beach', [first.id, second.id])
+  const surprise = await make('Surprise', [second.id])
+  await make('Empty', [])
+  const sees = async () => {
+    const { text, data } = await f.http('/api/photos', { cookie: member.browser })
+    assert.deepEqual(Object.keys(data), ['shown', 'albums'])
+    return { albums: data.albums, photos: Object.fromEntries(data.shown.map(photo => [photo.id, photo.albums.toSorted()])), text }
+  }
+  const album = (id, name, photos, onTv = false) => ({ id, name, photos, onTv })
+  let now = await sees()
+  assert.deepEqual(now.albums, [album(both, 'Beach', 2), album(surprise, 'Surprise', 1)], 'an empty one isn’t there')
+  assert.deepEqual(now.photos, { [first.id]: [both], [second.id]: [both, surprise].sort() }, 'nor in a photo')
+
+  // Hiding the photo takes it out of the count, and the album that has nothing else goes.
+  await change('/api/tv-choice', { version: 1, mode: 'albums', albums: [both, surprise] })
+  assert.equal((await change('/api/photos/' + second.id + '/hide', { version: second.version ?? 1 })).status, 200)
+  now = await sees()
+  assert.deepEqual([now.albums, now.photos], [[album(both, 'Beach', 1, true)], { [first.id]: [both] }])
+  for (const word of [second.id, surprise, 'Surprise', 'Empty']) assert.equal(now.text.includes(word), false, word)
+
+  // The choice is kept while every photo plays, and then no album says that it plays.
+  await change('/api/tv-choice', { version: 2, mode: 'all', albums: [] })
+  assert.deepEqual((await sees()).albums, [album(both, 'Beach', 1)])
 })
 
 test('Family and its special rights: what each kind may do with the TV, and nobody loses what they had', async t => {
@@ -4331,7 +4385,7 @@ test('photoStore creates album tables on both a fresh database and a pre-albums 
   assert.deepEqual(published(legacy).photos, [p1.id])
 })
 
-test('album routes, owner GET /api/photos enrichment, member byte-for-byte isolation and no-published-folder 503', async t => {
+test('album routes, owner GET /api/photos enrichment, exactly what a member sees of albums and no-published-folder 503', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
   const member = photoActor()
@@ -4407,17 +4461,18 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
   assert.equal('albums' in ownerPhotos.data.skipped[0], false)
   assert.equal('plays' in ownerPhotos.data.skipped[0], false)
 
-  // Member GET /api/photos is byte-for-byte what it was before albums, and leaks no album names anywhere.
+  // Somebody who can't edit photos sees the album with the photo they can see, and hears nothing of the hidden one.
   const memberPhotos = await f.http('/api/photos', { cookie: member.browser })
   assert.equal(memberPhotos.status, 200)
   const expectedMember = {
     shown: [
-      { id: p2.id, state: 'shown', version: 1, added: p2.added, inRotation: false, onTV: false },
-      { id: p1.id, state: 'shown', version: 1, added: p1.added, inRotation: true, onTV: false }
-    ]
+      { id: p2.id, state: 'shown', version: 1, added: p2.added, inRotation: false, onTV: false, albums: [] },
+      { id: p1.id, state: 'shown', version: 1, added: p1.added, inRotation: true, onTV: false, albums: [albumA.id] }
+    ],
+    albums: [{ id: albumA.id, name: secretName + ' Two', photos: 1, onTv: true }]
   }
   assert.equal(memberPhotos.text, JSON.stringify(expectedMember))
-  assert.equal(memberPhotos.text.includes(secretName), false)
+  assert.equal(memberPhotos.text.includes(hidden.id), false)
   for (const path of ['/albums', '/albums.js', '/api/settings', '/api/session']) {
     const res = await f.http(path, { cookie: member.browser })
     assert.equal(res.status, 200, path)
@@ -4500,7 +4555,7 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
     id: owner2Waiting.id, code: owner2Waiting.code, name: owner2Waiting.name
   }, owner.browser)).data.id
 
-  // Member's in-flight GET /api/photos reflects an album choice made before reply without leaking album data.
+  // Member's in-flight GET /api/photos reflects an album choice made before reply.
   const memberPaused = pauseReply(['/api/photos'])
   const memberInFlight = lf.http('/api/photos', { cookie: member.browser })
   await memberPaused.arrived
@@ -4510,12 +4565,12 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
   memberPaused.release()
   const memberReply = await memberInFlight
   assert.equal(memberReply.status, 200)
-  assert.equal(memberReply.text.includes(secretName), false)
   assert.equal(memberReply.text, JSON.stringify({
     shown: [
-      { id: dp2.id, state: 'shown', version: 1, added: dp2.added, inRotation: false, onTV: false },
-      { id: dp1.id, state: 'shown', version: 1, added: dp1.added, inRotation: true, onTV: false }
-    ]
+      { id: dp2.id, state: 'shown', version: 1, added: dp2.added, inRotation: false, onTV: false, albums: [] },
+      { id: dp1.id, state: 'shown', version: 1, added: dp1.added, inRotation: true, onTV: false, albums: [da.id] }
+    ],
+    albums: [{ id: da.id, name: secretName, photos: 1, onTv: true }]
   }))
 
   // An owner removed before reply is refused on both /api/photos and /api/albums and receives no album data.

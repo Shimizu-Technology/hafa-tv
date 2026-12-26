@@ -973,7 +973,7 @@ test('photos in games belong to “Edit photos and albums”, and what somebody 
     for (const reply of [await h.use(h.member, photo, { name: 'Refused' }), await h.use(h.member, photo, { version: 5, name: 'Refused' }),
       await h.stop(h.member, photo, 5)]) assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }])
     const seen = await h.list(h.member)
-    assert.deepEqual([Object.keys(seen), seen.shown.length], [['shown'], 2])
+    assert.deepEqual([Object.keys(seen), seen.shown.length], [['shown', 'albums'], 2])
     assert.doesNotMatch(JSON.stringify(seen), /game|takenYear|Auntie/)
   }
   await refused()
@@ -1000,7 +1000,7 @@ test('the warning that a game may still show a photo is only for who may edit ph
   Object.assign(broken, { writes: true, list: 'all' })
   await h.change(h.owner, h.photos[0], 'hide')
   assert.equal((await h.list(h.owner)).gamesBehind, true)
-  assert.deepEqual(Object.keys(await h.list(h.member)), ['shown'])
+  assert.deepEqual(Object.keys(await h.list(h.member)), ['shown', 'albums'])
   await h.right(true)
   assert.equal((await h.list(h.member)).gamesBehind, true)
 })
