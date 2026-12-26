@@ -23,6 +23,7 @@
 .photo-wall { margin-inline: calc(-1 * var(--gutter)); outline: none; overflow-anchor: none; }
 .photo-group + .photo-group { margin-top: var(--s5); }
 .photo-group-line { display: flex; align-items: center; justify-content: space-between; gap: var(--s1) var(--s3); min-height: var(--touch); padding-inline: var(--gutter); }
+.photo-group-gone { visibility: hidden; }
 .photo-group-line h2 { font-size: var(--large); font-weight: 600; }
 .photo-group-count { color: var(--dim); font-size: var(--small); font-variant-numeric: tabular-nums; }
 .photo-group-all { margin-right: calc(-1 * var(--s3)); padding-inline: var(--s3); background: none; color: var(--accent); }
@@ -102,11 +103,11 @@
 .viewer-after { justify-self: end; }
 
 .viewer-actions {
-  grid-area: 3 / 1; position: relative; display: flex; justify-content: center; gap: var(--s1); min-height: 88px;
+  grid-area: 3 / 1; position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s1); min-height: 88px;
   padding: var(--s2) max(var(--s2), env(safe-area-inset-right, 0px)) calc(var(--s3) + var(--safe)) max(var(--s2), env(safe-area-inset-left, 0px));
 }
 /* The pictures stay in one line, however long the text under them is. */
-.viewer-action { flex: 1 1 0; flex-direction: column; justify-content: flex-start; gap: var(--s1); min-width: 0; max-width: 112px; min-height: 60px; padding: var(--s1) 0; background: none; color: var(--on-photo); font-size: var(--small); overflow-wrap: anywhere; }
+.viewer-action { flex: 1 1 0; flex-direction: column; justify-content: flex-start; gap: var(--s1); min-width: min-content; max-width: 112px; min-height: 60px; padding: var(--s1) 0; background: none; color: var(--on-photo); font-size: var(--small); overflow-wrap: break-word; }
 .viewer-action[aria-disabled="true"] { cursor: wait; opacity: .6; }
 .viewer-action.viewer-lit { cursor: default; color: var(--on-photo-good); }
 /* Room for the longest text it will have. */
@@ -130,7 +131,7 @@ body:has(> .viewer) > :is(#notice:not(:empty, .sr-only), .strip) { z-index: 5; l
 /* A phone on its side: the actions stand beside the photo. */
 @media (max-height: 28.75em) and (min-width: 34em) {
   .viewer-track { --before: 0px; --behind: calc(104px + env(safe-area-inset-right, 0px)); inset: calc(var(--s2) + env(safe-area-inset-top, 0px)) 0 calc(var(--s2) + var(--safe)); }
-  .viewer-actions { grid-area: 1 / 1 / 4 / 2; inset: 0 0 0 auto; position: absolute; flex-direction: column; justify-content: center; width: calc(96px + env(safe-area-inset-right, 0px)); padding-block: var(--s1); }
+  .viewer-actions { grid-area: 1 / 1 / 4 / 2; inset: 0 0 0 auto; position: absolute; flex-flow: column nowrap; justify-content: center; width: calc(96px + env(safe-area-inset-right, 0px)); padding-block: var(--s1); }
   .viewer-action { flex: 0 1 auto; min-height: var(--touch); width: 100%; }
   .viewer-words { flex: 0 1 auto; padding: 3px var(--s3); border-radius: var(--r-small); background: var(--photo-shade); }
   .viewer-count { margin-left: auto; padding: 3px var(--s2); border-radius: var(--r-small); background: var(--photo-shade); }

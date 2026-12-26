@@ -17,7 +17,7 @@ const POWER_NOTE_MS = 15_000
 const REMOTE_LABELS = {
   powerOn: 'Turn on the TV', powerOff: 'Turn off', input: 'Input',
   up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK',
-  back: 'Back', home: 'Home', volumeDown: 'Volume down', mute: 'Mute', volumeUp: 'Volume up'
+  back: 'Back', home: 'TV’s own menu', volumeDown: 'Volume down', mute: 'Mute', volumeUp: 'Volume up'
 }
 
 export function remoteAnswerText(reply) {
@@ -109,13 +109,13 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   // Power is the one key that hurts by accident: it waits until the button stood still for a moment,
   // and a second tap never turns the TV straight back on.
   const powerOn = key('powerOn', 'power', REMOTE_LABELS.powerOn, 'primary remote-power-on')
-  const powerOff = key('powerOff', 'power', '', 'remote-round remote-power-off')
+  const powerOff = key('powerOff', 'power', REMOTE_LABELS.powerOff, 'remote-named remote-power-off')
   for (const control of [powerOn, powerOff]) {
     guard.register(control, { key: control.dataset.control, onActivate: () => press(control.dataset.key) })
   }
 
   const top = node('div', '', 'remote-top') // For the title row of the page.
-  top.append(key('input', 'input', '', 'remote-round'), powerOff)
+  top.append(key('input', 'input', REMOTE_LABELS.input, 'remote-named'), powerOff)
 
   const pad = node('div', '', 'remote-pad')
   pad.setAttribute('role', 'group')
@@ -125,7 +125,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
   }
 
   const steps = node('div', '', 'remote-steps')
-  steps.append(key('back', 'back', 'Back'), key('home', 'home', 'Home'))
+  steps.append(key('back', 'back', 'Back'), key('home', 'menu', 'TV’s own menu'))
 
   const sound = node('div', '', 'remote-sound')
   sound.setAttribute('role', 'group')
@@ -336,8 +336,8 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent, onNote }) {
       side.hidden = steps.hidden && sound.hidden
       homeHint.hidden = !shows(['home'])
       const hint = paused
-        ? 'Hafa TV is paused, so it won’t come back by itself after Home. Back to photos ends that.'
-        : 'After Home, Hafa TV comes back by itself. To stay there, pause it first.'
+        ? 'The TV stays in its own menu for now. Back to photos ends that.'
+        : 'The photos come back by themselves after the TV’s own menu. To stay there, choose how long here.'
       if (homeHint.textContent !== hint) homeHint.textContent = hint
       if (focused?.hidden) {
         const next = [...buttons.values()].find(control => !control.hidden)

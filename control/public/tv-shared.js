@@ -66,7 +66,7 @@ export function tvOutcomeText(outcome) {
 
 export function tvPauseOverText(result) {
   const said = ['changed', 'expired', 'notSent', 'busy', 'alreadyLive'].includes(result.outcome)
-  return result.pauseEnded && said ? ' The pause is over.' : ''
+  return result.pauseEnded && said ? ' The photos come back by themselves again.' : ''
 }
 
 // Asking the TV service only asks, so whatever went wrong, nothing was sent.
@@ -94,11 +94,11 @@ export function forgetTvQuestion(path) {
 // The page that holds the question drops it first and then calls close(), because closing goes back in history.
 export function openTvQuestion({
   ticket, askSentAt, opener, path, keyPrefix, target = ticket.what,
-  node, box, guard, openModal, closeModal, onSwitch, onCancel
+  node, box, guard, openModal, closeModal, onSwitch, onCancel, titleText = 'Switch the TV?'
 }) {
-  const title = node('h2', 'Switch the TV?')
+  const title = node('h2', titleText)
   title.id = 'dialog-title'
-  const place = target === 'return' ? 'Hafa TV' : target === 'game' ? 'a game' : target
+  const place = target === 'return' ? 'the photos' : target === 'game' ? 'a game' : target
   const prompt = node('p', 'Someone may be watching. Switch the TV to ' + place + ', whatever is on now?')
   const onNow = tvQuestionOnNow(ticket.on, ticket.app)
   const onNowLine = node('p', onNow, 'details tv-question-on-now')

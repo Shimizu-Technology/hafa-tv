@@ -60,7 +60,7 @@ const problem = {
   declined: 'This request was declined. Ask for a new invite if you still need access.',
   removed: 'This device’s access ended. Ask an owner for a new invite.',
   'last-owner': 'This is the only owner. Make somebody else an owner first.',
-  'only-owner-here': 'This is the only browser where an owner is signed in. If it switched, nobody could manage people any more. Make somebody else an owner first.',
+  'only-owner-here': 'This is the only phone or computer where an owner is signed in. If it switched, nobody could manage people any more. Make somebody else an owner first.',
   'code-mismatch': 'The codes don’t match. Check the code on the other device.',
   'already-approved': 'This device already has access.',
   'join-unavailable': 'This request has changed. The list shows who is waiting now.',
@@ -551,6 +551,7 @@ function arrive() {
   const path = location.pathname
   const same = current && opened.get(places[path]?.screen ?? path) === current
   if (!same || blocked) return openPlace()
+  if (path === '/' && location.hash.startsWith('#photo=')) return openPlace() // An old link to a photo.
   current.screen.onHashChange?.()
   current.screen.onShow?.(path)
   renderNav()
@@ -995,6 +996,7 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', event => {
   if (location.pathname === '/join') return void load()
   if (!following || (event?.newURL && event.newURL === movedTo)) return
+  if (location.pathname === '/' && location.hash.startsWith('#photo=')) return openPlace()
   if (!blocked) current?.screen.onHashChange?.()
 })
 window.addEventListener('visibilitychange', () => {

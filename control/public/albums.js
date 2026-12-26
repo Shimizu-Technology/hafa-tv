@@ -1,4 +1,4 @@
-import { TV_CONFIRM_HASH } from '/tv-shared.js'
+import { TV_CONFIRM_HASH, setTextIfChanged } from '/tv-shared.js'
 import { emptyState, icon, listCard, listRow, segments, switchRow } from './parts.js'
 import { photoChanges, photoImagePath } from './photo-changes.js'
 import { photoGrid } from './photo-grid.js'
@@ -293,7 +293,7 @@ export function albumsScreen({
     return names.length && ids.some(hasPlayable) ? 'The TV plays only ' + formatAlbumNameList(names) + '.' : 'Nothing plays. The TV shows the plain background.'
   }
 
-  // Every photo plays, so a tick on a cover means: only this one from now on.
+  // Every photo plays, so Play on a cover means: only this one from now on.
   function tick(id) {
     const { mode, albums: ids } = asked()
     choose({ mode: 'albums', albums: mode === 'all' ? [id] : ids.includes(id) ? ids.filter(other => other !== id) : [...ids, id] },
@@ -303,7 +303,7 @@ export function albumsScreen({
   function switchEverything(on) {
     if (on) return choose({ mode: 'all', albums: asked().albums }, everything.element)
     const { albums: ids } = asked()
-    // Nothing is ticked yet, or nothing in it can play. Which one then?
+    // Nothing is chosen yet, or nothing in it can play. Which one then?
     if (!ids.some(hasPlayable) && albums().some(({ id }) => hasPlayable(id))) return askWhich()
     choose({ mode: 'albums', albums: ids }, everything.element)
   }
@@ -321,7 +321,7 @@ export function albumsScreen({
       row.append(node('span', name, 'album-tick-name'), node('span', albumCountText(photos), 'album-tick-meta'))
       return row
     }))
-    const content = box(title, node('p', 'You can tick more after this.'), rows, button('Cancel', () => closeModal(content)))
+    const content = box(title, node('p', 'You can add more after this.'), rows, button('Cancel', () => closeModal(content)))
     openModal(everything.element, content, { focus: () => title.focus({ preventScroll: true }) })
   }
 
@@ -333,7 +333,7 @@ export function albumsScreen({
     void sendWanted(opener)
   }
 
-  // Ticks that follow quickly go together, after the one that's on its way.
+  // Taps that follow quickly go together, after the one that's on its way.
   async function sendWanted(opener) {
     if (sending) return
     sending = true
@@ -448,9 +448,8 @@ export function albumsScreen({
     open.append(picture, name, count)
     const mark = rowButton('tick:' + id, '', () => tick(id), 'album-mark')
     mark.dataset.singleTap = ''
-    const ring = node('span', '', 'album-ring')
-    ring.append(icon('check'))
-    mark.append(ring)
+    const pill = node('span', 'Play', 'album-plays-mark')
+    mark.append(pill)
     item.append(open, mark)
     const cover = { item, open, picture, name, count, tick: mark, drawn: null }
     covered.set(id, cover)
@@ -492,6 +491,7 @@ export function albumsScreen({
       if (cover.count.textContent !== words) cover.count.textContent = words
       cover.open.setAttribute('aria-label', 'Open ' + name + ', ' + words + (mode === 'albums' && on ? ', plays on the TV' : ''))
       cover.tick.setAttribute('aria-label', (mode === 'all' ? 'Play only ' : 'Play ') + name + ' on the TV')
+      setTextIfChanged(cover.tick.firstChild, on ? 'Playing' : 'Play')
       cover.tick.setAttribute('aria-pressed', String(on))
       cover.tick.setAttribute('aria-busy', String(Boolean(wanted)))
       if (covers.children[index] !== cover.item) covers.insertBefore(cover.item, covers.children[index] ?? null)
@@ -507,7 +507,7 @@ export function albumsScreen({
     // Without a connection nobody knows what plays by now.
     const known = counted && !offline && !wanted
     const empty = known && !playing
-    const words = empty ? 'Nothing plays. The TV shows the plain background.' : (mode === 'all' ? 'Or tick an album to play only that one' : 'Only ticked albums play' + (known ? ': ' + albumCountText(playing) : ''))
+    const words = empty ? 'Nothing plays. The TV shows the plain background.' : (mode === 'all' ? 'Or tap Play on an album to play only that one' : 'Only these albums play' + (known ? ': ' + albumCountText(playing) : ''))
     if (everythingWords.textContent !== words) everythingWords.textContent = words
     everythingWords.classList.toggle('album-nothing', empty)
   }

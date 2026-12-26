@@ -111,7 +111,6 @@ export function screenSettings({
   untilBack, onAccessLost, onChange
 }) {
   const draftKey = name => 'tv:' + viewer.id + ':' + name
-  const savedSpeed = Number(readDraft(draftKey('speed')))
   const savedExpiry = readDraft(draftKey('expiry'))
   const view = {
     active: true,
@@ -122,9 +121,10 @@ export function screenSettings({
     serverTime: Date.now(),
     fetchedAt: performance.now(),
     expiry: EXPIRY_OPTIONS.some(([value]) => value === savedExpiry) ? savedExpiry : 'midnight',
-    speedDraft: Number.isInteger(savedSpeed) && savedSpeed >= MIN_SECONDS && savedSpeed <= MAX_SECONDS ? savedSpeed : null,
+    speedDraft: null, // Chosen in its open sheet, or on its way.
     busyMessage: false,
-    busySpeed: false,
+    busySpeed: null, // The one that's being saved.
+    speedNext: false, // Another one was tapped meanwhile.
     busyTheme: null,
     busyDates: false,
     pendingMessage: null,
@@ -335,7 +335,10 @@ export function screenSettings({
   presetGroup.setAttribute('role', 'group')
   presetGroup.setAttribute('aria-label', 'Quick speed choices')
   const speedPresets = new Map(SPEED_PRESETS.map(preset => {
-    const control = choiceButton(preset + 's', 'tv-speed:' + preset, () => selectSpeed(preset))
+    const control = choiceButton(preset + 's', 'tv-speed:' + preset, () => {
+      selectSpeed(preset)
+      void saveSpeed()
+    })
     control.setAttribute('aria-label', preset + ' seconds')
     presetGroup.append(control)
     return [preset, control]
@@ -349,14 +352,9 @@ export function screenSettings({
   function selectSpeed(value) {
     if (!Number.isInteger(value) || value < MIN_SECONDS || value > MAX_SECONDS) return
     sayNothing(speedSheet)
+    view.speedNext = false
     // While a save is on its way the old speed is still a choice worth keeping.
-    if (view.data && !view.busySpeed && value === view.data.seconds) {
-      view.speedDraft = null
-      saveDraft(draftKey('speed'), null)
-    } else {
-      view.speedDraft = value
-      saveDraft(draftKey('speed'), String(value))
-    }
+    view.speedDraft = view.data && view.busySpeed === null && value === view.data.seconds ? null : value
     guard.own(renderSpeed)
   }
 
@@ -416,12 +414,14 @@ export function screenSettings({
     }
     const chosen = view.speedDraft ?? view.data.seconds
     speedReadout.textContent = speedLabel(chosen)
-    speedNote.textContent = describeSpeed(chosen)
+    const saving = view.busySpeed !== null && (view.speedNext || chosen === view.busySpeed)
+    speedNote.textContent = describeSpeed(chosen) +
+      (saving ? ' Saving…' : view.busySpeed !== null || chosen !== view.data.seconds ? ' Not saved yet.' : '')
     speedRange.value = String(chosen)
     speedRange.setAttribute('aria-valuetext', chosen + ' seconds')
     for (const [preset, control] of speedPresets) control.setAttribute('aria-pressed', String(preset === chosen))
-    speedSave.disabled = view.busySpeed || chosen === view.data.seconds
-    speedSave.classList.toggle('tv-save-unchanged', !view.busySpeed && chosen === view.data.seconds)
+    speedSave.disabled = view.busySpeed !== null || chosen === view.data.seconds
+    speedSave.classList.toggle('tv-save-unchanged', view.busySpeed === null && chosen === view.data.seconds)
     guard.syncAll()
   }
 
@@ -513,7 +513,8 @@ export function screenSettings({
       view.pendingSpeed = null
     } else if (speed && data.published) {
       view.pendingSpeed = null
-      say(speedSheet, 'Slideshow speed saved.', 'good')
+      // With another one chosen in the open sheet, the line there says that one isn't saved.
+      if (!speedSheet.isOpen() || (view.speedDraft ?? data.seconds) === data.seconds) say(speedSheet, 'Slideshow speed saved.', 'good')
     }
   }
 
@@ -521,7 +522,6 @@ export function screenSettings({
   function forgetSpeedDraft(saved) {
     if (view.speedDraft !== saved) return
     view.speedDraft = null
-    saveDraft(draftKey('speed'), null)
   }
 
   function applySettings(data) {
@@ -533,7 +533,7 @@ export function screenSettings({
       view.fetchedAt = performance.now()
     }
     // While a speed save is on its way the old speed is still a choice worth keeping.
-    if (!view.busySpeed) forgetSpeedDraft(data.seconds)
+    if (view.busySpeed === null) forgetSpeedDraft(data.seconds)
     settlePending(data)
     render()
     schedulePoll()
@@ -629,65 +629,90 @@ export function screenSettings({
   }
 
   async function saveSpeed() {
-    if (view.busySpeed || !view.data || !can(viewer, 'tv')) return
+    if (!view.data || !can(viewer, 'tv')) return
+    if (view.busySpeed !== null) { // Another one goes right after.
+      view.speedNext = view.speedDraft !== view.busySpeed
+      renderSpeed()
+      return
+    }
     const chosen = view.speedDraft ?? view.data.seconds
-    if (chosen === view.data.seconds) return
+    if (chosen === view.data.seconds) return finish(speedSheet, true) // It's that already.
     sayNothing(speedSheet)
-    view.busySpeed = true
+    view.busySpeed = chosen
     renderSpeed()
+    let saved = false
     try {
       const result = await api('/api/settings/speed', { seconds: chosen, version: view.data.secondsVersion })
       if (!view.active) return
+      saved = true
       finish(speedSheet, view.speedDraft === chosen)
-      view.pendingSpeed = { version: result.secondsVersion }
-      view.busySpeed = false
+      if (!view.speedNext) view.pendingSpeed = { version: result.secondsVersion }
+      view.busySpeed = null
       forgetSpeedDraft(result.seconds) // Also when another device has set a newer one meanwhile.
       applySaved(result)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') return void await onAccessLost()
-      if (error.status === 409 && error.current) {
-        view.busySpeed = false
+      const theirs = error.status === 409 && error.current
+      const last = view.speedDraft ?? chosen // What was tapped last, maybe since this one was sent.
+      if (theirs) {
+        view.busySpeed = null
         applySaved(error.current)
-        const currentSpeed = error.current.seconds
-        say(speedSheet, typeof currentSpeed !== 'number'
-          ? 'Speed changed on another device.'
-          : currentSpeed === chosen
-            ? 'The speed is already ' + speedLabel(currentSpeed) + '.'
-            : 'Someone else set the speed to ' + speedLabel(currentSpeed) + '. Tap Save speed to use ' + speedLabel(chosen) + ' instead.', 'bad')
-      } else if (error.status === undefined && view.data.seconds === chosen) {
-        finish(speedSheet, view.speedDraft === chosen)
-        view.pendingSpeed = { version: view.data.secondsVersion } // Only the answer got lost.
+      }
+      if ((theirs || error.status === undefined) && [chosen, last].includes(view.data.seconds)) {
+        saved = true // Only the answer got lost, or somebody else has just chosen the same.
+        const isLast = view.data.seconds === last
+        if (isLast) view.speedNext = false
+        finish(speedSheet, isLast)
+        if (!view.speedNext) view.pendingSpeed = { version: view.data.secondsVersion }
         settlePending(view.data)
+      } else if (theirs) {
+        say(speedSheet, typeof theirs.seconds !== 'number'
+          ? 'Speed changed on another device.'
+          : 'Someone else set the speed to ' + speedLabel(theirs.seconds) + '.' +
+            (speedSheet.isOpen() ? ' Tap Save speed to use ' + speedLabel(last) + ' instead.' : ''), 'bad')
       } else {
         say(speedSheet, speedErrorText(error), 'bad')
         checkWhenBack(speedSheet.error, error)
       }
     } finally {
-      view.busySpeed = false
-      if (view.active) settle(speedSheet)
+      const next = saved && view.speedNext
+      view.busySpeed = null
+      view.speedNext = false
+      if (view.active) {
+        settle(speedSheet)
+        if (next && view.speedDraft === null) { // Somebody else has set that one meanwhile.
+          view.pendingSpeed = { version: view.data.secondsVersion }
+          settlePending(view.data)
+        }
+        if (next) void saveSpeed()
+      }
     }
   }
 
   async function saveTheme(theme) {
-    if (view.busyTheme !== null || !view.data || !can(viewer, 'tv') || theme === view.data.theme) return
+    if (view.busyTheme !== null || !view.data || !can(viewer, 'tv')) return
+    if (theme === view.data.theme) return finish(themeSheet, true) // It's that already.
     sayNothing(themeSheet)
     view.busyTheme = theme
     renderTheme()
     try {
       const result = await api('/api/settings/theme', { theme, version: view.data.themeVersion })
       if (!view.active) return
+      finish(themeSheet, true)
       view.pendingTheme = { version: result.themeVersion }
       applySaved(result)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') return void await onAccessLost()
-      if (error.status === 409 && error.current) {
-        applySaved(error.current)
-        if (error.current.theme !== theme) say(themeSheet, 'Someone else just changed the theme. Tap again to use yours.', 'bad')
-      } else if (error.status === undefined && view.data.theme === theme) {
-        view.pendingTheme = { version: view.data.themeVersion } // Only the answer got lost.
+      const theirs = error.status === 409 && error.current
+      if (theirs) applySaved(theirs)
+      if ((theirs || error.status === undefined) && view.data.theme === theme) {
+        finish(themeSheet, true) // Only the answer got lost, or somebody else has just chosen the same.
+        view.pendingTheme = { version: view.data.themeVersion }
         settlePending(view.data)
+      } else if (theirs) {
+        say(themeSheet, 'Someone else just changed the theme. Tap again to use yours.', 'bad')
       } else {
         say(themeSheet, themeErrorText(error), 'bad')
         checkWhenBack(themeSheet.error, error)
@@ -782,8 +807,19 @@ export function screenSettings({
 
   return {
     openMessage: messageSheet.open,
-    openTheme: themeSheet.open,
-    openSpeed: speedSheet.open,
+    // What an earlier save said is over when the sheet opens again.
+    openTheme(opener) {
+      if (view.busyTheme === null) sayNothing(themeSheet)
+      themeSheet.open(opener)
+    },
+    // It opens with the speed that's set, or with the one on its way.
+    openSpeed(opener) {
+      if (view.busySpeed === null) {
+        view.speedDraft = null
+        sayNothing(speedSheet)
+      }
+      speedSheet.open(opener)
+    },
     refresh,
     dialogChanged: schedulePoll,
     // For the rows. Undefined until it's known.
