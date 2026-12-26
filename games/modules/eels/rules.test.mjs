@@ -117,11 +117,11 @@ test('against the computer: who really won, and it gets better or worse for the 
   }
   assert.equal(strength(), 0.22)
   assert.equal(play([[50, 60], [40]]), 0.34)
-  assert.deepEqual(t.view().moment, { text: 'You beat the computer, 60 to 40!', ids: ['p1'] })
+  assert.deepEqual(t.view().moment, { text: 'You beat the computer 60 to 40.', ids: ['p1'] })
   t.again()
   assert.equal(strength(), 0.34)
   assert.equal(play([[30], [40]]), 0.22)
-  assert.equal(t.view().moment.text, 'The computer won, 40 to 30.')
+  assert.equal(t.view().moment.text, 'The computer won 40 to 30.')
   assert.equal(t.view().standings[0].place, null, 'nobody is told they won')
   t.again()
   assert.equal(play([[40], [40]]), 0.22, 'a tie changes nothing')
@@ -162,7 +162,7 @@ test('when a computer was the longest, the results say so and nobody comes first
   assert.deepEqual(await seen(late), { ...won, ids: ['p1'], places: { p1: null, p2: null } })
   const beaten = await end(await table({ players: 1 }), [[50], [40]])
   beaten.join()
-  assert.deepEqual(await seen(beaten), { text: 'Beat the computer, 50 to 40!', ids: ['p1'], places: { p1: 1, p2: null } })
+  assert.deepEqual(await seen(beaten), { text: 'Beat the computer 50 to 40.', ids: ['p1'], places: { p1: 1, p2: null } })
   // And when whoever played has left, it's still the computer that won, not the one who came.
   const left = await end(await table({ players: 1 }), [[50], [40]])
   left.join()

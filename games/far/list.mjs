@@ -69,7 +69,7 @@ export const STAYS = Object.freeze([
   'tv.doing', 'tv.againstComputer', // Two lines on the TV. A page for guests from far away may want them one day.
   'phone.viewer', 'phone.setup', 'phone.packs', 'phone.packId', 'phone.you.little', 'phone.little', 'phone.takenAvatars',
   'phone.players', 'phone.canStartMatch', 'phone.canStartDraw', 'phone.waitingForHost', 'phone.message', 'phone.canSkip',
-  'phone.standings', 'phone.moment', 'phone.endReason', 'phone.endMessage', 'phone.packKind', // The TV's has them.
+  'phone.standings', 'phone.moment', 'phone.againstComputer', 'phone.endReason', 'phone.endMessage', 'phone.packKind', // The TV's has them.
 ])
 
 // ---- The two older games, which have no panel: these stand beside `players`

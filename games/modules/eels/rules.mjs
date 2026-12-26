@@ -107,13 +107,13 @@ function endOf({ totals, best, caught, eels }, seats) {
   if (rival >= top) {
     const standings = [...here].sort((a, b) => (totals[b] ?? 0) - (totals[a] ?? 0)).map(id => ({ id, place: null }))
     if (played.length === 0) return { moment: { text: 'The computer won!', ids: [] }, standings }
-    if (alone) return { moment: { text: rival > top ? `The computer won, ${rival} to ${top}.` : `Level with the computer at ${top}!`, ids: winners }, standings }
+    if (alone) return { moment: { text: rival > top ? `The computer won ${rival} to ${top}.` : `Level with the computer at ${top}!`, ids: winners }, standings }
     const title = rival > top ? 'The computer won!' : 'A tie with the computer!'
     return { moment: { title, text: `${rival} to ${top}.`, ids: winners }, standings }
   }
   if (rival > 0 && played.length === 1) {
-    if (alone) return { moment: { text: `You beat the computer, ${top} to ${rival}!` } }
-    return { moment: { text: `Beat the computer, ${top} to ${rival}!`, ids: winners }, standings: [{ id: winners[0], place: 1 }] }
+    if (alone) return { moment: { text: `You beat the computer ${top} to ${rival}.` } }
+    return { moment: { text: `Beat the computer ${top} to ${rival}.`, ids: winners }, standings: [{ id: winners[0], place: 1 }] }
   }
   if (winners.length > 1) return { moment: { text: 'They share it!' } }
   const [id] = winners
