@@ -12,14 +12,14 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `parts.js` | The parts all screens share |
 | `dates.js` | How a day and a time are written, on every screen: "December 25, 2026", "October 24, 5:32 AM". No other file has a date format of its own |
 | `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause). **Photo dates** is a switch in the card itself, also from `screen-settings.js` |
-| `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip), `game-photos.js` |
+| `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `photo-date.js` (the sheet that says when a photo is from), `upload-page.js` (sending, and its strip) with `upload-pictures.js` (small copies of what couldn’t be sent), `game-photos.js` |
 | `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
 | `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games). Its wait is for buttons that do something at the TV or can come up under a finger. A choice in a sheet has none, and what somebody changes there themselves goes through `guard.own`. A button in a sheet with a text field needs `withKeyboard`: a phone's keyboard moves the sheet. No tap is swallowed: a button that was only off for a moment counts at once, one that has to wait looks pale (always in a sheet and when it has just come up, with `showWaits` also when it changed on the page), one that came up through somebody's own tap on a tab is ready (`ownScreen`; the frame shows screens through `screenByTap`, so there `resetAll` does the same), and `onEarly` answers a tap that came just after the photo under it changed. The frame's guard against double taps (`control.js`) flashes a button whose tap it doesn't take |
-| `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
+| `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and how long the TV may stay in its own menu (the pause). Home and Remote each have one |
 | `games-page.js` | Games. How far a player's thumb goes isn't here: everybody sets it on the phone they play with (`games/README.md`) |
 | `people-page.js`, `people.js` | People and invites, one person's switches, the words for rights |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
@@ -197,6 +197,9 @@ What the server does is in `../README.md`, "Show on the TV now". The rules here:
   that's off gets **Turn on** when the TV service lists that key. The photo never goes by itself afterwards.
 
 ## How they travel
+
+An address nobody knows opens a page all the same: the server sends an old one, such as `/review`, to the page that does its
+work now (`movedPages` in `../http.mjs`), and any other one to Home. Only for pages, so a file or the API still gets its 404.
 
 Every file here has its line in `controlRoutes` (`../http.mjs`). The server packs them once at the start (Brotli or
 gzip, about a quarter of the size), and the browser keeps them but asks each time whether they changed.
