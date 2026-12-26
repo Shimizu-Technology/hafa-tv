@@ -114,6 +114,7 @@
 .games-start-others { flex: 1 1 auto; min-height: var(--action); }
 .games-start { flex: 1000 1 6em; min-width: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .games-start-hint { color: var(--ink); font-size: var(--body); }
+@media (max-height: 40em) { .games-start-hint.games-calm { display: none; } } /* There the games need the room. */
 .games-start-hint.games-calm { color: var(--dim); font-size: var(--small); text-align: center; }
 :is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 

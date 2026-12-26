@@ -1025,8 +1025,7 @@ export function gamesScreen({
       heading.textContent = game && !canChoose(game) ? needsText(game).slice(0, -1) : title + ' can be played now'
       const words = !game || canChoose(game) ? 'Close this and tap it again.'
         : !photos ? 'Its words are missing on Hafa TV. Choose another game for now.'
-          : 'It only uses photos that somebody chose for the games, with who or where it is, or the year. ' +
-            (mayAdd ? 'You can choose them in Photos.' : 'Somebody who can edit photos can choose them in Photos.')
+          : 'There aren’t enough photos chosen for the games yet. ' + (mayAdd ? 'You can choose some now.' : 'Somebody who can edit photos can choose some.')
       const actions = node('div', '', 'actions')
       actions.append(button('Close', () => closeModal(content)))
       if (mayAdd) {

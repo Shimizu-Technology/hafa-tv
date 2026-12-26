@@ -21237,8 +21237,8 @@ test('a game that needs photos leads whoever edits photos to them, and tells any
     assert.equal(card.getAttribute('aria-haspopup'), 'dialog')
     await f.tap(card)
     const said = f.screen.dialog.textContent
-    assert.match(said, /needs photosIt only uses photos that somebody chose/)
-    assert.equal(/Somebody who can edit photos can choose them/.test(said), !may)
+    assert.match(said, /needs photosThere aren’t enough photos chosen for the games yet/)
+    assert.equal(/Somebody who can edit photos can choose some/.test(said), !may)
     assert.equal(Boolean(f.inDialog('games-choose-photos')), may)
     assert.deepEqual(f.writes(), [])
     if (!may) {
