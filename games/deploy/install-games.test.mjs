@@ -1279,7 +1279,8 @@ describe('players far away', base, () => {
     const mac = await withFar(t, 'account', 'folders', 'code')
     for (const [change, reason] of [
       [{ leaks: true }, /doesn't hold the relay's account[^]*The games run\. Players far away stay off/],
-      [{ leaks: false, broken: true }, /no telling whether the firewall rule would hold[^]*stay off/],
+      [{ leaks: false, skips: true }, /leaves out an interface[^]*The games run\. Players far away stay off/],
+      [{ skips: false, broken: true }, /no telling whether the firewall rule would hold[^]*stay off/],
     ]) {
       Object.assign(mac.firewall, change)
       await fails(mac, 'start', reason)
@@ -1337,6 +1338,16 @@ describe('players far away', base, () => {
       assert.deepEqual(isOut(), [true, '', ['88'], false], 'and somebody else keeps the firewall on')
       assert.equal(isOn(mac)[0], isOnAfter)
     }
+    // pfctl was killed before it had written its number down.
+    leave()
+    mac.write('private/var/run/hafa-far.token', '', 0o600)
+    await fails(mac, 'start', /no whole number in it[^]*The games run\. Players far away stay off[^]*restart this Mac/)
+    mac.settle()
+    assert.ok(mac.playing())
+    assert.deepEqual([mac.firewall.held, existsSync(token), isOn(mac)[0]], [['88', '77'], true, false])
+    mac.reboot()
+    await works(mac, 'start')
+    assert.deepEqual(isOn(mac), [true, true, mac.farLink])
   })
 
   test('taking the settings out switches it off, and a version from before knows nothing of it', async t => {

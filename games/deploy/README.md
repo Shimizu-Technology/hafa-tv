@@ -248,7 +248,7 @@ Somebody in another house can play along through a messenger of your own (`games
 - The relay runs only while an evening is open. The game server makes the file `open` in `games-far`, launchd sees it and starts `far-run.sh`, and that ends when the file is gone. At all other times no process of it is there.
 - It has an account of its own, `_hafafar`, with no shell, password or home folder. The account can reach the games' socket for it and nothing else in `HafaTVShared`.
 - It stands behind two walls. The firewall rule (`far-wall.rules`) lets the account call only the addresses that Cloudflare publishes, on port 443. The sandbox (`far-wall.sb`) lets the program use port 443, name lookups and that one socket, start no other program, write no file and read nothing under `/Users`.
-- The rule is tried at every start: the account calls itself on this Mac, which has to work before the rule is in and fail after. If it doesn't, or if that can't be told, the relay isn't started. It's tried again every half minute. Every five seconds `far-run.sh` also looks whether the firewall is on, whether its main rules still look into Apple's anchor, and whether our rules and addresses are exactly the ones that were loaded. When something is missing, the relay is killed at once and the evening is over. So a macOS update that changes the firewall ends in no evening, not in an open one.
+- The rule is tried at every start: the account calls itself on this Mac, which has to work before the rule is in and fail after. If it doesn't, or if that can't be told, the relay isn't started. It's tried again every half minute. Every five seconds `far-run.sh` also looks whether the firewall is on, whether its main rules are the two that macOS comes with, whether it covers every interface, whether no other rule comes before ours, and whether our rules and addresses are exactly the ones that were loaded. When something is missing, the relay is killed at once and the evening is over. So a macOS update that changes the firewall ends in no evening, not in an open one.
 - The rule goes into Apple's own anchor, so no file of the system changes, and it's taken out again when the evening is over. macOS counts who switched the firewall on. Our number is in `/private/var/run/hafa-far.token` until it's given back, and nobody else's is touched.
 - Only one `far-run.sh` works at a time. One that's killed leaves its rule in. The next evening, `start` or `rollback` takes it out first.
 - An `open` that's left over, from before a restart or older than an evening can last, is taken away. So nothing runs for longer than one evening, whatever the game server does.
@@ -287,7 +287,7 @@ The rule is about addresses, not names: it can't tell your messenger from anothe
 
 `sudo tail -20 /private/var/log/hafa-far.log` says why an evening didn't open or ended by itself. No names, links or addresses are in it.
 
-If a command ends with "what the relay left in the firewall couldn't be taken out", the games run and players far away stay off. Run it again. If that doesn't help, `sudo pfctl -s References` shows who has the firewall on, and a restart of the Mac clears all of it.
+If a command ends with "what the relay left in the firewall couldn't be taken out", the games run and players far away stay off. The lines before it say what. Run it again. If it says the same, restart the Mac: that clears all of it. `sudo pfctl -s References` shows who has the firewall on.
 
 ### Switch it off
 

@@ -12,6 +12,8 @@ import { EVENING_MS } from '../far/rules.mjs'
 const script = fileURLToPath(new URL('far-run.sh', import.meta.url))
 const skip = process.getuid() === 0 ? 'as root it only does the real thing' : false
 const timeout = 600_000
+const MAIN = 'scrub-anchor "com.apple/*" all fragment reassemble\nanchor "com.apple/*" all\n'
+const PASS = 'pass quick all flags S/SA keep state\n'
 
 // Every one writes down what it was asked. `$S` is the folder with what is so now. pfctl keeps count as the real one does:
 // everybody who switches it on gets a number, in `held`, and it's off once the last one is given back.
@@ -23,7 +25,12 @@ const FAKES = {
     '-s info') if [ -e "$S/on" ]; then echo 'Status: Enabled for 0 days'; else echo 'Status: Disabled'; fi ;;
     '-s References') if [ -s "$S/held" ]; then echo 'TOKENS:'; echo 'PID      Process Name                 TOKEN                    TIMESTAMP'
       while read -r number; do echo "901      pfctl                        $number                     0 days 00:00:01"; done < "$S/held"; else echo 'No pf starter references held'; fi ;;
-    '-sr') echo 'scrub-anchor "com.apple/*" all fragment reassemble'; [ -e "$S/no-anchor" ] || echo 'anchor "com.apple/*" all' ;;
+    '-sr') printf 'No ALTQ support in kernel\\nALTQ related functions disabled\\n' >&2
+      if [ -e "$S/main" ]; then cat "$S/main"; else printf 'scrub-anchor "com.apple/*" all fragment reassemble\\nanchor "com.apple/*" all\\n'; fi ;;
+    '-v -s Interfaces') if [ -e "$S/interfaces" ]; then cat "$S/interfaces"; else printf 'ap1\\nen0\\nlo\\nlo0\\n'; fi ;;
+    '-a com.apple -s Anchors') [ ! -e "$S/no-corners" ] || exit 1; [ ! -e "$S/early" ] || echo '  com.apple/000.a'
+      [ ! -e "$S/table" ] || [ -e "$S/hides-ours" ] || echo '  com.apple/000.hafa-far'; printf '  com.apple/000.hafa-far-trial\\n  com.apple/200.AirDrop\\n' ;;
+    '-a com.apple/000.a -sr') printf 'No ALTQ support in kernel\\nALTQ related functions disabled\\n' >&2; grep -v '^empty$' "$S/early" ;;
     *' -sr') [ ! -e "$S/rules" ] || cat "$S/rules" ;;
     *' -s Tables') [ ! -e "$S/table" ] || echo hafa_far_cloudflare ;;
     *' -t hafa_far_cloudflare -T show') [ ! -e "$S/table" ] || sed 's/^/   /' "$S/table" ;;
@@ -52,8 +59,8 @@ const FAKES = {
   pkill: `[ ! -s "$S/relay" ] || kill "$1" "$(cat "$S/relay")" 2>/dev/null`,
   sleep: `exec /bin/sleep 0.02`,
   // These three are other programs on Linux.
-  stat: `/usr/bin/stat -f %m "$3" 2>/dev/null | grep -x '[0-9]*' || /usr/bin/stat -c %Y "$3"`,
-  sysctl: `echo "{ sec = $(cat "$S/booted" 2>/dev/null || echo 1000), usec = 0 } Thu Jan  1 00:16:40 1970"`,
+  stat: `[ ! -e "$S/no-file-time" ] || exit 1; /usr/bin/stat -f %m "$3" 2>/dev/null | grep -x '[0-9]*' || /usr/bin/stat -c %Y "$3"`,
+  sysctl: `[ ! -e "$S/no-boot-time" ] || exit 1; echo "{ sec = $(cat "$S/booted" 2>/dev/null || echo 1000), usec = 0 } Thu Jan  1 00:16:40 1970"`,
   lockf: `if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -s -t 0 "$4"; else exec /usr/bin/flock -n "$4"; fi`,
 }
 
@@ -135,31 +142,44 @@ test('an evening: the rule, the check, the relay behind both walls, and nothing 
 })
 
 test('the relay is never started behind a rule that does not hold, or when nobody can tell', { skip, timeout }, async t => {
-  for (const [what, reason] of [['leaks', /doesn't hold/], ['broken', /no telling/], ['no-anchor', /main rules/], ['leaks-v6', /doesn't hold/]]) {
+  for (const [what, reason] of [['leaks', /doesn't hold/], ['broken', /no telling/], [a => writeFileSync(a.now('main'), PASS + MAIN), /main rules/], [a => writeFileSync(a.now('main'), ''), /main rules/],
+    [a => writeFileSync(a.now('interfaces'), 'en0 (skip)\nlo0\n'), /leaves out an interface/], [a => writeFileSync(a.now('interfaces'), ''), /doesn't say which interfaces/],
+    [a => writeFileSync(a.now('early'), PASS), /comes before/], ['no-corners', /which corners/], ['hides-ours', /relay's corner/], ['leaks-v6', /doesn't hold/]]) {
     for (const how of ['evening', 'try']) {
       const a = table(t)
-      a.set(what)
+      if (typeof what === 'string') a.set(what)
+      else what(a)
       if (how === 'evening') a.openEvening()
       const run = a.run(how)
       assert.equal(await run.ended, 1)
       assert.match(run.text, reason)
       assert.deepEqual(a.started(), [])
-      assert.ok(a.isClean(), what)
+      assert.ok(a.isClean(), String(what))
     }
   }
+  // An empty corner before ours, or whatever comes after it, is nobody's business.
+  const a = table(t)
+  writeFileSync(a.now('early'), 'empty\n')
+  assert.equal(await a.run('try').ended, 0)
 })
 
 test('whatever takes the wall away, the relay is killed at the next look and says no goodbye', { skip, timeout }, async t => {
   const change = name => a => writeFileSync(a.now(name), readFileSync(a.now(name), 'utf8').split('\n').slice(1).join('\n'))
   for (const [what, spoil, reason, looks] of [
     ['the firewall is off', a => rmSync(a.now('on')), /The firewall is off/, 1],
-    ['the main rules forget our corner', a => a.set('no-anchor'), /don't look into com\.apple/, 1],
+    ['the main rules forget our corner', a => writeFileSync(a.now('main'), MAIN.split('\n')[0] + '\n'), /main rules aren't the two/, 1],
+    ['a main rule comes first', a => writeFileSync(a.now('main'), PASS + MAIN), /main rules aren't the two/, 1],
+    ['an interface is left out', a => writeFileSync(a.now('interfaces'), 'ap1\nen0 (skip)\nlo0\n'), /leaves out an interface/, 1],
+    ['there is no list of interfaces', a => writeFileSync(a.now('interfaces'), ''), /doesn't say which interfaces/, 1],
+    ['a corner before ours gets a rule', a => writeFileSync(a.now('early'), PASS), /comes before the relay's/, 1],
+    ['a corner before ours can\'t be read', a => writeFileSync(a.now('early'), 'pfctl: some error\n'), /comes before the relay's/, 1],
+    ['there is no list of corners', a => a.set('no-corners'), /doesn't say which corners/, 1],
     ['the rules are gone', a => rmSync(a.now('rules')), /isn't the one that was loaded/, 1],
     ['the first rule is gone', change('rules'), /isn't the one that was loaded/, 1],
     ['there is a rule more', a => writeFileSync(a.now('rules'), 'pass out quick all\n' + readFileSync(a.now('rules'), 'utf8')), /isn't the one that was loaded/, 1],
     ['an address is gone', change('table'), /addresses aren't the ones/, 1],
     ['there is an address more', a => appendFileSync(a.now('table'), '192.168.0.0/16\n'), /addresses aren't the ones/, 1],
-    ['pfctl says nothing any more', a => a.set('mute'), /The firewall is off/, 1],
+    ['pfctl says nothing any more', a => a.set('mute'), /Stopped: The firewall/, 1],
     ['all of it is there and holds nobody', a => a.set('leaks'), /doesn't hold the relay's account/, 6],
     ['it holds only the old addresses', a => a.set('leaks-v6'), /doesn't hold the relay's account/, 6],
   ]) {
@@ -367,4 +387,39 @@ test('an `open` that nobody took away counts for one evening, and never after a 
   await a.until(() => a.is('relay'), 'nearly that old is still an evening')
   a.closeEvening()
   assert.equal(await run.ended, 0)
+})
+
+test('without a whole number, or without the times, nothing is given back and the file stays', { skip, timeout }, async t => {
+  for (const [what, spoil, reason] of [
+    ['no number', a => writeFileSync(a.token, ''), /no whole number in it[^]*restart/],
+    ['half the answer', a => writeFileSync(a.token, 'pf enabled\n'), /no whole number in it[^]*restart/],
+    ['half a number', a => writeFileSync(a.token, 'pf enabled\nToken : 47'), /no whole number in it[^]*restart/],
+    ['no boot time', a => a.set('no-boot-time'), /no telling whether[^]*restart/],
+    ['no time of the file', a => a.set('no-file-time'), /no telling whether[^]*restart/],
+  ]) {
+    const a = table(t)
+    a.leave('4711', ['47'])
+    spoil(a)
+    const text = readFileSync(a.token, 'utf8')
+    for (const how of ['clear', 'try']) {
+      const run = a.run(how)
+      assert.equal(await run.ended, 1, what)
+      assert.match(run.text, reason, what)
+    }
+    assert.deepEqual([a.lines('held'), readFileSync(a.token, 'utf8'), a.started()], [['4711', '47'], text, []], what)
+    assert.ok(!a.calls().some(call => /^pfctl -[XE]/.test(call)), what)
+    if (!what.includes('number') && !what.includes('answer')) continue
+    // Nobody has it on: there's nothing to give back.
+    for (const name of ['held', 'on']) rmSync(a.now(name))
+    assert.equal(await a.run('clear').ended, 0, what)
+    assert.ok(a.isClean(), what)
+  }
+  const a = table(t)
+  a.leave()
+  writeFileSync(a.token, '')
+  a.openEvening()
+  const run = a.run()
+  assert.equal(await run.ended, 1)
+  assert.match(run.text, /nothing was started/)
+  assert.deepEqual(a.started(), [])
 })

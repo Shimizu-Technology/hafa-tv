@@ -82,24 +82,41 @@ read_rules() {
   [ -n "$WANT_RULES" ] && [ -n "$WANT_TABLE" ]
 }
 in_order() { tr -s ' \t' '\n\n' | sed '/^$/d' | LC_ALL=C sort; }
-# Everything the wall needs. Collected first and then looked at: a reader that stops early would turn a yes into a no.
+# Everything that's read before our rule has to be what macOS comes with. Asked before our rule goes in, and at every look.
+# Collected first and then looked at: a reader that stops early would turn a yes into a no.
+MAIN_RULES='scrub-anchor "com.apple/*" all fragment reassemble
+anchor "com.apple/*" all'
+is_first() {
+  local interfaces name said
+  [ "$(pfctl -sr 2>/dev/null)" = "$MAIN_RULES" ] || { WHY="The firewall's main rules aren't the two that macOS comes with."; return 1; }
+  interfaces=$(pfctl -v -s Interfaces 2>/dev/null)
+  [[ $'\n'$interfaces$'\n' == *$'\n'lo0[$' \t\n']* ]] || { WHY="The firewall doesn't say which interfaces it covers."; return 1; }
+  [[ $interfaces != *'(skip)'* ]] || { WHY='The firewall leaves out an interface.'; return 1; }
+  # pf reads the corners in the order of their names. The ones before ours have to be empty.
+  CORNERS=$(pfctl -a "${ANCHOR%/*}" -s Anchors 2>/dev/null | in_order)
+  [ -n "$CORNERS" ] || { WHY="The firewall doesn't say which corners it has."; return 1; }
+  while read -r name; do
+    [ "$name" != "$ANCHOR" ] || break
+    # An error counts as a rule. Every answer comes with two lines about ALTQ, which macOS doesn't have.
+    said=$(pfctl -a "$name" -sr 2>&1 </dev/null | sed -e '/^No ALTQ support in kernel$/d' -e '/^ALTQ related functions disabled$/d')
+    [ -z "$said" ] || { WHY="Another firewall rule comes before the relay's."; return 1; }
+  done <<< "$(in_order <<< "$CORNERS $ANCHOR")"
+}
+# Everything the wall needs once it's in.
 is_whole() {
-  local info main ours addresses
-  info=$(pfctl -s info 2>/dev/null)
-  [[ $info == *'Status: Enabled'* ]] || { WHY='The firewall is off.'; return 1; }
-  main=$(pfctl -sr 2>/dev/null)
-  [[ $'\n'$main$'\n' == *$'\n''anchor "com.apple/*" all'$'\n'* ]] || { WHY="The firewall's main rules don't look into com.apple/*."; return 1; }
+  local ours addresses
+  [[ $(pfctl -s info 2>/dev/null) == *'Status: Enabled'* ]] || { WHY='The firewall is off.'; return 1; }
+  is_first || return 1
   ours=$(pfctl -a "$ANCHOR" -sr 2>/dev/null)
   [ "$ours" = "$WANT_RULES" ] || { WHY="The firewall rule isn't the one that was loaded."; return 1; }
   addresses=$(pfctl -a "$ANCHOR" -t "$TABLE" -T show 2>/dev/null | in_order)
   [ "$addresses" = "$WANT_TABLE" ] || { WHY="The firewall rule's addresses aren't the ones that were loaded."; return 1; }
+  [[ $'\n'$CORNERS$'\n' == *$'\n'"$ANCHOR"$'\n'* ]] || { WHY="The firewall doesn't have the relay's corner."; return 1; }
 }
 is_shut() { [ "$(probe)" = 'shut shut shut shut' ] || { WHY="The firewall rule doesn't hold the relay's account."; return 1; }; }
 
 wall_in() {
-  local main
-  main=$(pfctl -sr 2>/dev/null)
-  [[ $'\n'$main$'\n' == *$'\n''anchor "com.apple/*" all'$'\n'* ]] || die "The firewall's main rules don't look into com.apple/*."
+  is_first || die "$WHY Nothing was started."
   # Without this, a check that can't work at all would look like a wall that holds.
   [ "$(probe)" = 'open open open open' ] || die "There's no telling whether the firewall rule would hold."
   read_rules || die "The firewall rule couldn't be read."
@@ -110,8 +127,10 @@ wall_in() {
   is_whole && is_shut || die "$WHY Nothing was started."
 }
 
-token() { sed -n 's/^Token : *\([0-9][0-9]*\)$/\1/p' "$TOKEN"; }
-is_held() { # NUMBER. Also when there's no telling.
+# Nothing, unless the whole line is there, with its end.
+token() { [ -n "$(tail -c 1 "$TOKEN")" ] || sed -n 's/^Token : *\([0-9][0-9]*\)$/\1/p' "$TOKEN"; }
+is_number() { [[ $1 =~ ^[0-9]+$ ]]; }
+is_held() { # NUMBER, or nothing for anybody's. Also when there's no telling.
   local list
   list=$(pfctl -s References 2>&1)
   case $list in
@@ -119,7 +138,7 @@ is_held() { # NUMBER. Also when there's no telling.
     *TOKENS*) ;;
     *) return 0 ;;
   esac
-  [[ " ${list//$'\n'/ } " == *" $1 "* ]]
+  [ -z "$1" ] || [[ " ${list//$'\n'/ } " == *" $1 "* ]]
 }
 is_empty() { # Our corner. A pfctl that says nothing at all isn't believed.
   [[ $(pfctl -s info 2>/dev/null) == *'Status: '* ]] && [ -z "$(pfctl -a "$ANCHOR" -sr 2>/dev/null)" ] && [ -z "$(pfctl -a "$ANCHOR" -s Tables 2>/dev/null)" ]
@@ -133,10 +152,19 @@ wall_out() { # Judged by what's left, because pf also calls it an error when the
   number=$(token)
   made=$(changed "$TOKEN")
   boot=$(booted)
+  if ! is_number "$made" || ! is_number "$boot"; then
+    say "There's no telling whether $TOKEN is from before the last restart, so the firewall wasn't given back. A restart of this Mac clears it."
+    return 1
+  fi
   # A restart forgets every number, and may give the same one to somebody else.
-  if [ -n "$number" ] && ! [ "${made:-$boot}" -lt "${boot:-0}" ]; then
-    pfctl -X "$number" >/dev/null 2>&1
-    if is_held "$number"; then say "The firewall couldn't be given back. What it takes is still in $TOKEN."; return 1; fi
+  if [ "$made" -ge "$boot" ]; then
+    if is_number "$number"; then
+      pfctl -X "$number" >/dev/null 2>&1
+      if is_held "$number"; then say "The firewall couldn't be given back. What it takes is still in $TOKEN."; return 1; fi
+    elif is_held ''; then
+      say "$TOKEN has no whole number in it, and somebody has the firewall on. It may be the relay, so nothing was given back. A restart of this Mac clears it."
+      return 1
+    fi
   fi
   rm -f "$TOKEN"
   return "$failed"
