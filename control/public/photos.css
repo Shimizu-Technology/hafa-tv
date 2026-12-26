@@ -118,7 +118,7 @@
 @media (max-width: 39.99em) { .viewer-wide { display: none; } }
 @media (min-width: 40em) { .photo-menu-list > .photo-narrow { display: none; } }
 [data-control^="photo-menu:"] .photo-icon { stroke-width: 3.4; }
-/* What's said shows above the actions, and in the middle, because the photo lies over the side column. */
+/* What's said shows above the actions, and in the middle, because the photo lies over the TV on the left. */
 body:has(> .viewer) { --raise: calc(88px + var(--safe) - var(--dock)); }
 body:has(> .viewer) > :is(#notice:not(:empty, .sr-only), .strip) { z-index: 5; left: var(--s3); }
 

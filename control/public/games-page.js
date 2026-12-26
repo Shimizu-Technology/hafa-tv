@@ -25,6 +25,7 @@ const GAMES_OPENING_TEXT = 'Opening on the TV…'
 const GAMES_ENTERING_TEXT = 'Getting you in…'
 const GAMES_AT_HOME_TEXT = 'Games are played on the home Wi-Fi.'
 const GAMES_PLAY_TEXT = 'Opens on the TV. This phone is your controller.'
+const GAMES_PLAY_WIDE_TEXT = 'Opens on the TV. This device is your controller.'
 const LEFT_BEHIND = ['game', 'vizioHome']
 const GAMES_BACK_TEXT = 'Hafa TV is back. Check the game, then try again.'
 const GAMES_CHECKING_TEXT = 'Checking what happened…'
@@ -1304,7 +1305,7 @@ export function gamesScreen({
     const block = room ? null : startBlock()
     if (block?.lasts) return { text, hint: block.text }
     if (!room && viewer.place === 'away') return { text, note: GAMES_AT_HOME_TEXT }
-    return { text, off: view.actionBusy, note: stillNeeded(room, game) || (room ? '' : GAMES_PLAY_TEXT) }
+    return { text, off: view.actionBusy, note: stillNeeded(room, game) || (room ? '' : small?.matches === false ? GAMES_PLAY_WIDE_TEXT : GAMES_PLAY_TEXT) }
   }
 
   function stillNeeded(room, game) {
@@ -1385,7 +1386,7 @@ export function gamesScreen({
     renderWho(room)
     setTextIfChanged(startButton, text)
     setTextIfChanged(startHint, hint || note)
-    startHint.classList.toggle('games-calm', note === GAMES_PLAY_TEXT && !hint)
+    startHint.classList.toggle('games-calm', [GAMES_PLAY_TEXT, GAMES_PLAY_WIDE_TEXT].includes(note) && !hint)
     startHint.hidden = !hint && !note
     setAriaDisabled(startButton, off || Boolean(hint) || (!isPlay(state) && view.changes.length > 0))
     const others = room?.players.filter(player => player.connected).length ?? 0

@@ -5,7 +5,7 @@ import { awayScreens } from './away.js'
 import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen, joinScreen } from './games-page.js'
-import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
+import { liveNews } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
@@ -156,7 +156,7 @@ function connectionLost(code) {
 function checkOffline() {
   if (navigator.onLine !== false) return
   connectionLost('offline')
-  current?.screen.refresh?.() // So its own buttons know it too.
+  for (const { screen } of up()) screen.refresh?.() // So its own buttons know it too.
 }
 
 const trying = node('p', '', 'strip trying')
@@ -421,6 +421,8 @@ function clearDrafts(person = null) {
 // and what it was sending goes on.
 const opened = new Map() // By address: { root, screen, heading, scroll, strip }
 let current = null
+let beside = null // TV, while it stands beside another screen on a laptop.
+const up = () => [current, beside].filter(Boolean) // What somebody can see.
 let shownPath = null
 let movedTo = null // Where Back has just led to another screen. The hashchange that may follow says nothing new.
 
@@ -442,17 +444,18 @@ function focusHeading(heading) {
 
 // What every screen gets. README.md has the list.
 function context(slot, path) {
-  const isShown = () => current === slot
+  const isShown = () => up().includes(slot)
+  const isMain = () => current === slot
   return {
-    main: slot.root, path, viewer, isShown,
+    main: slot.root, path, viewer, isShown, isBeside: () => beside === slot,
     awake: () => isShown() && document.visibilityState === 'visible',
     enterScreen(heading) {
       slot.heading = heading
-      if (isShown()) enterScreen(heading)
+      if (isMain()) enterScreen(heading)
     },
     strip(text) {
       slot.strip = text
-      if (isShown()) renderStrip()
+      if (isMain()) renderStrip()
     },
     // A question about a screen nobody is looking at any more is answered with no.
     openModal(opener, content, options = {}) {
@@ -486,10 +489,12 @@ function openPlace() {
   const path = location.pathname
   const place = places[path]
   const key = place.screen ?? path
+  if (path === '/') endBeside()
   blocked = !allowed(path)
   if (blocked || current !== opened.get(key)) leaveScreen()
   if (blocked) {
     entry.blocked(place.title, place.right)
+    placeTv()
     renderNav()
     renderStrip()
     return
@@ -513,8 +518,42 @@ function openPlace() {
     window.scrollTo(0, 0)
     slot.screen = places[key].make(context(slot, path))
   }
+  placeTv()
   renderNav()
   renderStrip()
+}
+
+// On a laptop with room for it the TV stands on the left of every other screen: the same screen as TV, not a second one.
+function placeTv() {
+  if (!following || !roomy?.matches || location.pathname === '/') return endBeside()
+  if (beside) return
+  const kept = opened.get('/')
+  const slot = beside = kept ?? { root: node('div', '', 'screen'), scroll: 0, strip: '' }
+  slot.root.classList.toggle('is-beside', true)
+  slot.root.setAttribute('role', 'complementary')
+  slot.root.setAttribute('aria-label', 'Living room TV')
+  document.body.classList.toggle('has-tv-beside', true)
+  if (kept) {
+    slot.root.hidden = false
+    slot.screen.refresh?.()
+    slot.screen.onNews?.(news)
+  } else {
+    main.append(slot.root)
+    opened.set('/', slot)
+    slot.screen = tvScreen(context(slot, '/'))
+  }
+}
+
+function endBeside() {
+  const slot = beside
+  if (!slot) return
+  slot.screen.onHide?.()
+  beside = null
+  slot.root.hidden = true
+  slot.root.classList.toggle('is-beside', false)
+  slot.root.removeAttribute('role')
+  slot.root.removeAttribute('aria-label')
+  document.body.classList.toggle('has-tv-beside', false)
 }
 
 function leaveScreen() {
@@ -528,6 +567,7 @@ function leaveScreen() {
 }
 
 function closeScreen(slot) {
+  if (slot === beside) endBeside()
   if (slot === current) sheet.drop()
   slot.screen.stop()
   if (slot === current) current = null
@@ -589,8 +629,12 @@ function keptPhotos() {
 
 // --- The tabs, and what they know ---
 
-const wide = window.matchMedia?.('(min-width: 52.5em)')
-wide?.addEventListener('change', () => { if (following) startPulse() })
+const roomy = window.matchMedia?.('(min-width: 60em) and (min-height: 32em)') // As in base.css.
+roomy?.addEventListener('change', () => {
+  if (!following) return
+  if (!dialog.open) placeTv() // What was asked there stays until it's answered.
+  startPulse()
+})
 const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 const tabLinks = new Map(tabs.map(({ path, name, picture }) => {
   const link = node('a')
@@ -600,14 +644,13 @@ const tabLinks = new Map(tabs.map(({ path, name, picture }) => {
   link.append(icon(picture), node('span', name, 'tab-name'), count)
   return [path, { link, count, name }]
 }))
-const sideCard = liveCard({ node, small: true })
-const thisPhone = button('', () => openThisPhone(thisPhone), 'side-me')
+const thisPhone = button('', () => openThisPhone(thisPhone), 'bar-me')
 {
   const brand = node('div', '', 'brand')
   brand.append(icon('tv'), node('strong', 'Hafa TV'))
   const links = node('div', '', 'tab-links')
   links.append(...[...tabLinks.values()].map(({ link }) => link))
-  nav.append(brand, links, sideCard.element, thisPhone)
+  nav.append(brand, links, thisPhone)
 }
 
 function setCount({ link, count, name }, number, words) {
@@ -628,10 +671,9 @@ function renderNav() {
   const editing = can(viewer, 'photos')
   const toCheck = photosToCheck() ?? 0
   setCount(tabLinks.get('/photos'), toCheck, 'to check')
-  if (wide?.matches) sideCard.update(liveState(news, { expectsTv: can(viewer, earlierTv) && performance.now() - lookingSince < TV_WAIT_MS }))
   if (thisPhone.dataset.name !== viewer.name) {
     thisPhone.dataset.name = viewer.name
-    thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'side-me-name'))
+    thisPhone.replaceChildren(initial(viewer.name ?? 'Me'), node('span', viewer.name ?? 'This phone', 'bar-me-name'))
     thisPhone.setAttribute('aria-label', 'This device, ' + viewer.name)
   }
   for (const { sections } of opened.values()) {
@@ -669,7 +711,6 @@ const SLOW_BEATS = 15 // Numbers matter less than the picture.
 const PULSE_PATIENCE_MS = 5000 // Away from the home Wi-Fi a request can hang. By then nobody can say what's on.
 const FORGET_MS = 8_000 // After such a gap without a look, such as while a laptop slept, nobody knows what's on.
 let pulseTimer
-let lookingSince = 0
 let lookedAt = 0 // By the clock on the wall, because the other one may stand still while a laptop sleeps.
 let beats = 0
 let pulsing = false
@@ -681,7 +722,7 @@ function tell(more) {
   Object.assign(news, mayKnow(more))
   if (!following) return
   renderNav()
-  current?.screen?.onNews?.(news)
+  for (const { screen } of up()) screen?.onNews?.(news)
 }
 
 // What was known before a long gap is no longer said about now. The picture stays until the answer comes.
@@ -702,9 +743,9 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (['/', '/settings'].includes(location.pathname) || wide?.matches) && (now || viewer.place !== 'away' || beats % 10 === 0)
+  const picture = (['/', '/settings'].includes(location.pathname) || beside) && (now || viewer.place !== 'away' || beats % 10 === 0)
   beats++
-  const showing = path => current && opened.get(path) === current
+  const showing = path => up().includes(opened.get(path))
   async function hear(path, wanted, learn) {
     const current = () => generation === screenGeneration && following
     if (!wanted || !current()) return
@@ -749,9 +790,8 @@ async function pulse(now = false) {
 function startPulse() {
   clearInterval(pulseTimer)
   beats = 0
-  lookingSince = performance.now()
   pulseTimer = setInterval(() => void pulse(), PULSE_MS)
-  if (location.pathname === '/' || wide?.matches || can(viewer, 'photos')) void pulse(true)
+  if (location.pathname === '/' || beside || can(viewer, 'photos')) void pulse(true)
 }
 
 // Behind the initial: who this browser is for Hafa TV, what they may do, the way to its other address, and for whoever
@@ -792,11 +832,13 @@ const sheet = sheets({
   onChange() {
     toasts.place()
     renderStrip()
+    if (!dialog.open) placeTv() // The window changed its size meanwhile.
     placeTrying() // After the strip: the page gives it the line above.
-    current?.screen?.onDialogChange?.()
+    for (const { screen } of up()) screen?.onDialogChange?.()
   },
   // The button that opened it is gone. The screen knows what's nearest.
   returnFocus(key) {
+    if (beside && findControl(beside.root, key)) return void focusNearestControl(beside.root, key)
     const screen = current?.screen
     if (screen?.returnFocus) return screen.returnFocus(key)
     const root = current?.root ?? main
@@ -955,6 +997,7 @@ async function load(message) {
       openPlace()
       if (keptPhotos()) photosBehind()
       following = true
+      placeTv()
       startPulse()
       if (message) notify(message)
       return
@@ -1022,7 +1065,7 @@ window.addEventListener('online', () => {
   current?.screen.onOnline?.()
 })
 function comeBack() {
-  current?.screen.refresh?.()
+  for (const { screen } of up()) screen.refresh?.()
   for (const { screen } of opened.values()) screen.onBack?.()
   checkOffline() // A phone can lose it in somebody's pocket.
   void pulse(true)

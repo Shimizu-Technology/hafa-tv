@@ -120,7 +120,7 @@
 @media (min-width: 70em) {
   .games-content { grid-template-columns: minmax(0, 1fr) 320px; gap: var(--s5) var(--s8); align-items: start; }
   .games-content > * { grid-column: 1; }
-  .games-content > .games-side { grid-column: 2; grid-row: 1 / span 3; position: sticky; top: var(--s8); display: grid; gap: var(--s5); padding: var(--s5); border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
+  .games-content > .games-side { grid-column: 2; grid-row: 1 / span 3; position: sticky; top: calc(var(--top) + var(--s6)); display: grid; gap: var(--s5); padding: var(--s5); border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
   .games-side:has(.games-options[hidden]):has(.games-bar[hidden]) { display: none; }
   .games-wall { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }
   .games-in, .games-settings-button, .games-next-settings, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }

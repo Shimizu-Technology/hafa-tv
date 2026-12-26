@@ -15348,16 +15348,14 @@ test('when the library doesn’t answer, the photos that were sent still count',
   assert.equal(f.p.nav.querySelectorAll('a').find(link => link.href === '/photos').getAttribute('aria-label'), 'Photos, 1 to check')
 })
 
-test('on a laptop the side column has the picture of the TV and this device, and People only once', async () => {
+test('on a laptop the bar has this device, and People only once', async () => {
   const f = framePage('/', {
     photos: [{ ...photo(1), onTV: true }, photo(2)], env: { laptop: true },
     on: address => address === '/api/tv' ? { available: true, stateAge: 0, state: { reading: readingOf('hafaTV'), live: true, busy: false, actions: ['return'], keys: [], pause: null, last: null } } : undefined
   })
   const { p } = f
   await settle()
-  assert.match(p.nav.textContent, /On the TV now.*All photos/)
-  assert.equal(p.nav.querySelectorAll('img').length, 1)
-  const me = p.nav.querySelectorAll('button').find(item => item.className === 'side-me')
+  const me = p.nav.querySelectorAll('button').find(item => item.className === 'bar-me')
   assert.match(me.textContent, /Test owner/)
   me.focus()
   me.click()
@@ -15376,7 +15374,7 @@ test('on a laptop somebody reads line by line what they can do', async () => {
   ]) {
     const { p } = framePage('/', { role: { ...tablet, state: 'active', rights }, env: { laptop: true } })
     await settle()
-    p.nav.querySelectorAll('button').find(item => item.className === 'side-me').click()
+    p.nav.querySelectorAll('button').find(item => item.className === 'bar-me').click()
     assert.match(p.dialog.textContent, wanted)
   }
 })
@@ -17332,7 +17330,7 @@ test('in an album the TV’s right and the screen coming on again count at once,
   assert.equal(f.says(), 'On the TV now')
 
   slow = false
-  const g = showInAlbum(showPage, { on, env: { laptop: true } }) // There the side column asks what's on, too.
+  const g = showInAlbum(showPage, { on, env: { laptop: true } }) // There the left side asks what's on, too.
   await g.open()
   slow = true
   await g.pass(3100)
@@ -17936,7 +17934,6 @@ test('what a person may no longer know goes with the right, also without a new a
     f.now = { ...f.now, plays }
     await f.start()
     const { p } = f
-    assert.match(p.nav.textContent, /Private album/)
     await f.tap(f.key(sheet))
     if (words) assert.match(p.dialog.textContent, new RegExp(words))
     cut = 'soon' // One look is on its way when the right goes.
@@ -17948,7 +17945,6 @@ test('what a person may no longer know goes with the right, also without a new a
     const nothing = when => {
       assert.doesNotMatch(p.main.textContent + p.nav.textContent, /Private album/, when)
       assert.equal(p.dialog.open, !words, when)
-      assert.match(p.nav.textContent, /Chosen albums/, when)
     }
     nothing('at once')
     p.lateAccess('owner')
@@ -17990,7 +17986,6 @@ test('an answer made before somebody got a right is asked for again', async () =
   f.now = { ...f.now, plays: { mode: 'albums', count: 9, albums: undefined } }
   await f.start()
   const { p } = f
-  assert.match(p.nav.textContent, /Chosen albums/)
   p.tab('/photos')
   await f.settle()
   p.tab('/')
@@ -18008,7 +18003,6 @@ test('an answer made before somebody got a right is asked for again', async () =
   late(nowOnTv(before))
   await f.settle()
   assert.equal(f.asked('/api/now') > asked, true)
-  assert.match(p.nav.textContent, /Beach days/)
 })
 
 test('a list without the photos to check never makes half a number once somebody may check them', async () => {
@@ -18028,16 +18022,16 @@ test('a list without the photos to check never makes half a number once somebody
   assert.ok(p.calls.some(call => call.path === '/api/review'))
 })
 
-test('without the TV switch the side column says at once no more what’s on', async () => {
-  const f = homePage({ env: { laptop: true }, reading: readingOf('app', 'Netflix'), age: 60_000 })
+test('without the TV switch the left side says at once no more what’s on', async () => {
+  const f = homePage({ path: '/photos', env: { laptop: true }, reading: readingOf('app', 'Netflix'), age: 60_000 })
   await f.settle()
   const { p } = f
   await p.pass(1000)
-  assert.match(p.nav.textContent, /Netflix/)
+  assert.match(besideWords(p), /Netflix/)
   p.setAccess('member', 'photos')
   for (let i = 0; i < 40 && !/You’re Family now/.test(p.notice.textContent); i++) await p.pass(100)
   assert.match(p.notice.textContent, /You’re Family now/)
-  assert.doesNotMatch(p.nav.textContent, /Netflix/)
+  assert.doesNotMatch(besideWords(p), /Netflix/)
   assert.doesNotMatch(p.main.textContent, /Netflix/)
 })
 
@@ -18839,7 +18833,7 @@ test('every date on the page is written as on the TV, in one place', () => {
 })
 
 test('an answer about the TV that was asked for before another screen’s doesn’t take that one’s place', async () => {
-  const side = f => f.p.nav.querySelectorAll('strong').find(item => item.className === 'live-title').textContent
+  const side = f => f.p.main.querySelectorAll('.tv-now-name')[0].textContent
   const netflix = { reading: readingOf('app', 'Netflix') }
   const off = { reading: readingOf('off'), keys: ['powerOn'], actions: [] }
   for (const [from, to, before, after, words] of [
@@ -18855,13 +18849,13 @@ test('an answer about the TV that was asked for before another screen’s doesn�
     await f.start()
     hold = true
     await f.p.pass(3000)
-    assert.equal(late.length, 1, 'a look is on its way')
+    assert.ok(late.length, 'a look is on its way')
     hold = false
     Object.assign(f.tv, { live: false }, after)
     f.p.tab(to)
     await f.settle()
     assert.equal(side(f), words)
-    late[0]()
+    for (const answer of late) answer()
     await f.settle()
     assert.equal(side(f), words, 'from ' + from + ' to ' + to)
 
@@ -19783,9 +19777,16 @@ test('somebody who was removed while photos went sees the same as anywhere else'
   assert.notEqual(f.heading(), 'Photos')
 })
 
-const besideWords = p => p.nav.querySelectorAll('.live-words')[0].textContent + p.nav.querySelectorAll('.live-badge')[0].textContent
+// What TV says, as the whole screen or on the left of another one: the words, or what's on its picture.
+const besideWords = p => {
+  const card = p.main.querySelectorAll('.tv-now')[0]
+  assert.ok(card && !card.parentElement.hidden, 'TV is there to see')
+  assert.equal(card.parentElement.classes.has('is-beside'), p.location.pathname !== '/')
+  const [name, line, badge] = ['.tv-now-name', '.tv-now-line', '.live-badge'].map(what => card.querySelectorAll(what)[0])
+  return name.textContent + line.textContent + (card.querySelectorAll('.live')[0].hidden ? '' : badge.textContent)
+}
 
-test('TV and the side column say the same about the TV, also right after opening, and never a green that isn’t known', async () => {
+test('TV and the left side say the same about the TV, also right after opening, and never a green that isn’t known', async () => {
   const controls = 'The TV controls aren’t working right now. Photos and messages still work.'
   const cases = [
     [{ reading: readingOf('off'), keys: ['powerOn'], live: false }, 'The TV is off', ''],
@@ -19807,7 +19808,7 @@ test('TV and the side column say the same about the TV, also right after opening
   }
 })
 
-test('the side column hears within two seconds that the TV went off, on a screen that doesn’t ask about the TV itself', async () => {
+test('the left side hears within two seconds that the TV went off, on a screen that doesn’t ask about the TV itself', async () => {
   const f = homePage({ path: '/devices', env: { laptop: true } })
   await f.settle()
   assert.match(besideWords(f.p), /On the TV now/)
@@ -19817,7 +19818,7 @@ test('the side column hears within two seconds that the TV went off, on a screen
   assert.match(besideWords(f.p), /The TV is off/)
 })
 
-test('one answer carries the photo and the TV: a laptop asks no more often than it did, and far less away from home', async () => {
+test('a laptop asks for the picture no more often than it did, and far less away from home, and for the TV as often as TV does', async () => {
   for (const [place, most] of [['home', 11], ['away', 3]]) {
     for (const path of ['/photos', '/devices']) {
       const f = homePage({ path, role: { ...owner, place }, env: { laptop: true } })
@@ -19825,7 +19826,7 @@ test('one answer carries the photo and the TV: a laptop asks no more often than 
       assert.match(besideWords(f.p), /On the TV now/)
       f.p.calls.length = 0
       await f.p.pass(20_000)
-      assert.equal(f.asked('/api/tv'), 0)
+      assert.ok(f.asked('/api/tv') >= 8 && f.asked('/api/tv') <= 11, 'TV: ' + f.asked('/api/tv'))
       assert.ok(f.asked('/api/now') >= 1 && f.asked('/api/now') <= most, place + path + ' ' + f.asked('/api/now'))
       assert.match(besideWords(f.p), /On the TV now/, 'and it doesn’t come and go in between')
       f.tv = { ...f.tv, reading: readingOf('off'), live: false }
@@ -21266,10 +21267,97 @@ test('coming to choose photos for the games says why it can’t be done, and nev
 })
 
 test('Play is called Play, with the way to this phone, and says what a tap does before anything is on', async () => {
+  for (const [env, words] of [[phoneWide, /Opens on the TV\. This phone is your controller\./], [{}, /Opens on the TV\. This device is your controller\./]]) {
+    const f = await openGames({ env })
+    assert.match(f.text(), words)
+  }
   const f = await openGames()
   assert.equal(f.screen.main.querySelector('h1').textContent, 'Play')
   assert.ok(f.get('this-phone'))
-  assert.match(f.text(), /Opens on the TV\. This phone is your controller\./)
   await inRoom(f, 1)
   assert.doesNotMatch(f.text(), /Opens on the TV\./)
+})
+
+// --- Look A: the laptop ---
+
+const bigWindow = () => {
+  const list = { matches: true, listeners: [], addEventListener(_type, run) { list.listeners.push(run) }, removeEventListener() {} }
+  return { list, env: { matchMedia: query => query.includes('min-height') ? list : { matches: false, addEventListener() {}, removeEventListener() {} } } }
+}
+const leftOf = p => p.main.children.filter(item => item.classes.has('is-beside') && !item.hidden)
+
+test('on a laptop TV stands on the left of every other screen, once, and is the whole screen under TV', async () => {
+  const f = homePage({ path: '/photos', role: { ...owner, games: true }, env: { laptop: true } })
+  await f.start()
+  const { p } = f
+  const [tv] = leftOf(p)
+  assert.equal(tv.getAttribute('role'), 'complementary')
+  assert.equal(p.document.title, 'Photos · Hafa TV', 'the title is the other screen’s')
+  assert.ok(f.key('tv-key:volumeUp'), 'with the volume')
+  for (const path of ['/games', '/devices', '/settings', '/albums', '/check']) {
+    p.tab(path)
+    await f.settle()
+    assert.equal(leftOf(p)[0], tv, path)
+    assert.equal(leftOf(p).length, 1)
+  }
+  p.tab('/')
+  await f.settle()
+  assert.equal(leftOf(p).length, 0)
+  assert.equal(tv.hidden, false, 'the same one, as the whole screen')
+  assert.equal(tv.getAttribute('role'), null)
+  assert.equal(p.document.title, 'Living room TV · Hafa TV')
+  p.tab('/photos')
+  await f.settle()
+  assert.equal(leftOf(p)[0], tv)
+})
+
+test('a phone has no TV on the left, and a window that gets narrow loses it', async () => {
+  const phone = homePage({ path: '/photos' })
+  await phone.start()
+  assert.equal(leftOf(phone.p).length, 0)
+  assert.equal(phone.asked('/api/tv'), 0)
+  const { list, env } = bigWindow()
+  const f = homePage({ path: '/photos', env })
+  await f.start()
+  assert.equal(leftOf(f.p).length, 1)
+  list.matches = false
+  for (const run of list.listeners) run()
+  await f.settle()
+  assert.equal(leftOf(f.p).length, 0)
+  const asked = f.asked('/api/tv')
+  await f.p.pass(10_000)
+  assert.equal(f.asked('/api/tv'), asked, 'and it asks about the TV no more')
+})
+
+test('the question before switching the TV is asked on the left too, and the address stays the other screen’s', async () => {
+  for (const answer of ['tv-confirm-cancel', 'tv-confirm-switch']) {
+    const f = homePage({ path: '/photos', env: { laptop: true }, reading: readingOf('app', 'Netflix'), age: 60_000,
+      on(address, data) {
+        if (address === '/api/tv/return') return { ticket: { id: 'a'.repeat(32), what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
+        if (address === '/api/tv/go') return { result: { id: data.ticket, what: 'return', outcome: 'working', pauseEnded: false, age: 0 } }
+      } })
+    await f.start()
+    await f.p.pass(1000)
+    await f.tap(f.key('tv-return'))
+    assert.equal(f.p.dialog.open, true, 'somebody may be watching')
+    assert.match(f.p.dialog.textContent, /Someone may be watching.*On now: Netflix/)
+    assert.equal(f.asked('/api/tv/go'), 0)
+    assert.equal(f.p.location.pathname + f.p.location.hash, '/photos')
+    await f.tap(f.p.dialog.querySelectorAll('[data-control]').find(item => item.dataset.control === answer))
+    assert.equal(f.p.dialog.open, false)
+    assert.equal(f.asked('/api/tv/go'), answer.endsWith('switch') ? 1 : 0)
+    assert.equal(f.p.location.pathname + f.p.location.hash, '/photos')
+  }
+})
+
+test('what somebody may do with the TV follows on the left too', async () => {
+  const f = homePage({ path: '/photos', env: { laptop: true }, role: { id: 'kiko', name: 'Kiko', role: 'member', rights: ['games', 'tv-remote'], state: 'active' } })
+  await f.start()
+  assert.ok(f.key('tv-key:volumeUp'))
+  assert.equal(f.key('live-hide'), undefined, 'hiding is for whoever edits photos')
+  f.p.setAccess('member', 'games')
+  await f.p.pass(3100)
+  await f.settle()
+  assert.equal(f.p.main.querySelector('.tv-dock').hidden, true)
+  assert.equal(f.key('open-message'), undefined)
 })

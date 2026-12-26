@@ -150,12 +150,12 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
 }
 
 // `onChange` is called whenever there may be something new to draw, `mayAsk()` says whether this person may know about the
-// TV, and `pollMs(isActing)` how soon to look again.
+// TV, `pollMs(isActing)` how soon to look again, and `hasAddress()` whether the address is this screen's, for its question.
 export function tvNow({
-  path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange, mayAsk = () => true, pollMs = () => 1_000, questionTitle
+  path, node, box, api, guard, viewer, awake, openModal, closeModal, onAccessLost, onChange, mayAsk = () => true, pollMs = () => 1_000, questionTitle, hasAddress = () => true
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
-  forgetTvQuestion(path)
+  if (hasAddress()) forgetTvQuestion(path)
   let active = true
   const tv = {
     loaded: false,
@@ -409,7 +409,7 @@ export function tvNow({
   function openQuestion(ticket, opener, epoch, askSentAt = performance.now()) {
     discardQuestion()
     tv.question = openTvQuestion({
-      ticket, askSentAt, opener, path, keyPrefix: 'tv-confirm', titleText: questionTitle, node, box, guard, openModal, closeModal,
+      ticket, askSentAt, opener, path: hasAddress() ? path : null, keyPrefix: 'tv-confirm', titleText: questionTitle, node, box, guard, openModal, closeModal,
       onSwitch() {
         const question = tv.question
         if (!active || !question) return

@@ -95,6 +95,7 @@ export function forgetTvQuestion(path) {
 
 // "Switch the TV?" The ticket runs out while it's read, so Switch goes away a little before that.
 // The page that holds the question drops it first and then calls close(), because closing goes back in history.
+// Without a `path` it has no address of its own, for the TV beside another screen.
 export function openTvQuestion({
   ticket, askSentAt, opener, path, keyPrefix, target = ticket.what,
   node, box, guard, openModal, closeModal, onSwitch, onCancel, titleText = 'Switch the TV?'
@@ -122,7 +123,7 @@ export function openTvQuestion({
   let timedOut = false
   let timer = null
   let pushedHistory = false
-  if (location.hash !== TV_CONFIRM_HASH) {
+  if (path && location.hash !== TV_CONFIRM_HASH) {
     history.pushState({ tvConfirm: true }, '', path + TV_CONFIRM_HASH)
     pushedHistory = true
   }
@@ -147,7 +148,7 @@ export function openTvQuestion({
     guard.unregister(switchBtn)
     guard.unregister(cancelBtn)
     if (closeDialog) closeModal?.(content)
-    if (fromHistory || location.hash !== TV_CONFIRM_HASH) return
+    if (!path || fromHistory || location.hash !== TV_CONFIRM_HASH) return
     if (pushedHistory) history.back()
     else history.replaceState(null, '', path)
   }
