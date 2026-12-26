@@ -21,7 +21,7 @@ export function peopleScreen({
   function inviteShareLinks(link, name) {
     const subject = name ? 'Join Hafa TV — ' + name : 'Join Hafa TV'
     const body = (viewer.place === 'away' ? 'Turn on Tailscale and open this' : 'Open this on the home Wi-Fi') + ', then press Ask to join:\n' + link +
-      '\nIt works once and lasts 24 hours. Keep using the same browser.'
+      '\nIt works once, for 24 hours. Open it on the phone you’ll use for Hafa TV.'
     return {
       mailto: 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body),
       sms: 'sms:?&body=' + encodeURIComponent(body)

@@ -16,7 +16,7 @@ const words = {
   },
   tv: {
     label: 'Control the TV', picture: 'remote',
-    details: 'Open apps, go back to Hafa TV, pause, change the speed and put up a message.',
+    details: 'Open apps, go back to the photos, stay in the TV’s own menu, change the speed and put up a message.',
     does: 'control the TV', short: 'controls the TV'
   },
   games: {
@@ -25,7 +25,7 @@ const words = {
     does: 'start games', short: 'starts games'
   }
 }
-const partOfTv = 'Partly on: they can open apps, go back to Hafa TV and put up a message. Turn this on to add pause and speed.'
+const partOfTv = 'Partly on: they can open apps, go back to the photos and put up a message. Turn this on for the rest.'
 
 const list = (items, last = ' and ') => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + last + items.at(-1)
 const sentence = text => text[0].toUpperCase() + text.slice(1)
@@ -61,7 +61,7 @@ export function accessChange(before, after) {
   function between(from, to) {
     const found = switches.filter(right => right !== 'tv' && can(to, right) && !can(from, right)).map(right => words[right].does)
     if (tv(to) > tv(from)) {
-      found.push(...tv(from) === 1 ? ['pause the TV', 'change the speed'] : tv(to) === 1 ? ['open apps on the TV', 'put up a message'] : [words.tv.does])
+      found.push(...tv(from) === 1 ? ['keep the TV in its own menu', 'change the speed'] : tv(to) === 1 ? ['open apps on the TV', 'put up a message'] : [words.tv.does])
     }
     return found
   }
