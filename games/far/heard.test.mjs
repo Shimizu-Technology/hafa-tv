@@ -44,11 +44,13 @@ test('what is broken anywhere the page looks is no line', async () => {
   const broken = [
     null, 5, true, 'hello', [], {}, { more: 1 }, { ready: true }, { in: true, out: true }, { in: 1 }, { me: 42 }, { me: {} }, { me: null }, { me: [] }, { screen: {} },
     { me: { ...me, you: undefined } }, { me: { ...me, you: { ...me.you, avatar: 5 } } }, { me: { ...me, status: 'odd' } }, { me: { ...me, stageNumber: '3' } },
-    { me: { ...me, panel: 7 } }, { me: { ...me, game: undefined } }, { me: { ...me, choices: [null] } }, { me: { ...me, role: 'drawer' } },
+    { me: { ...me, panel: 7 } }, { me: { ...me, panel: undefined } }, { me: { ...me, panel: {} } }, { me: { ...me, game: 'match' } },
+    { screen: { ...screen, panel: undefined } }, { screen: { ...screen, panel: null } }, { screen: { ...screen, panel: {} } }, { me: { ...me, game: undefined } }, { me: { ...me, choices: [null] } }, { me: { ...me, role: 'drawer' } },
     { screen: { ...screen, players: undefined } }, { screen: { ...screen, players: [null] } }, { screen: { ...screen, timeLeftMs: 'soon' } },
     { screen: { ...screen, stage: 'how-to', pictures: undefined } }, { screen: { ...results, standings: undefined } },
     { scene: { r: 1, t: 1, f: [] } }, { frame: { r: 1, t: 1, f: 5 } }, { frame: 1 }, { note: 5 }, { drawing: {} }, { draw: { seq: 1, ops: 5 } }, { clear: 1 },
     { wave: 'heart' }, { wait: 5 }, { out: {} }, { toString: 1 }, { constructor: {} },
   ]
+  assert.ok(isHeard({ me: { ...me, panel: null } }), 'somebody who came late')
   for (const message of broken) assert.equal(isHeard(message), false, JSON.stringify(message)?.slice(0, 200))
 })

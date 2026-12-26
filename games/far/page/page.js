@@ -372,8 +372,26 @@ function age(view, since) {
 let [screenAt, meAt] = [0, 0]
 
 let isNew = false // The picture hasn't had this `screen` yet: it may have come before the `me` it belongs to.
+let drawn = null // The last lines that could be drawn.
 
+// A line can be whole and still make no sense in its game. Then what was on stays, until the next one that does.
 function render() {
+  try {
+    draw()
+    if (screen && me) drawn = { screen, screenAt, me, meAt }
+  } catch (error) {
+    console.warn(error)
+    if (is !== 'in' || waits || !drawn) return
+    const heard = { screen, screenAt, me, meAt }
+    ;({ screen, screenAt, me, meAt } = drawn)
+    isNew = true
+    try { draw() } catch (again) { console.warn(again) }
+    ;({ screen, screenAt, me, meAt } = heard)
+    isNew = true
+  }
+}
+
+function draw() {
   const isPlaying = is === 'in' && !waits && me?.status === 'playing'
   if (is === 'in' && !waits && (!me || !screen || me.stageNumber !== screen.stageNumber)) {
     if (shown === null || ['door', 'knocked'].includes(shown.key)) show('soon', () => { card(add(el('div', 'far-hero'), art(guest.avatar)), el('h1', 'far-title', 'You’re in!')) })
@@ -414,7 +432,7 @@ let lost = null
 function knockAnew() {
   is = 'knocked'
   wasIn = false
-  waits = screen = me = null
+  waits = screen = me = drawn = null
   knockNow()
   render()
 }
@@ -429,12 +447,12 @@ function finish({ last = null } = {}) {
   clearTimeout(busy)
   clearTimeout(lost)
   asking?.close()
-  talk.end({ last })
+  talk.end({ last, keep: ended === 'elsewhere' && is === 'bye' }) // Loading this page again is how they say that they want to play here.
   if (is === 'no-link' || ['over', 'removed'].includes(ended)) keepLink(null)
   awake(false)
   line('good')
   render()
-  screen = me = waits = null
+  screen = me = waits = drawn = null
 }
 
 function hear(m) {
@@ -471,7 +489,7 @@ function hear(m) {
     waits = null
     render()
   } else if (m.wave) showWave(m.wave)
-  else for (const what of ['scene', 'frame', 'note', 'drawing', 'draw', 'clear']) if (m[what]) play.take(what, m[what])
+  else for (const what of ['scene', 'frame', 'note', 'drawing', 'draw', 'clear']) if (m[what]) try { play.take(what, m[what]) } catch (error) { console.warn(error) }
 }
 
 let isReady = false
@@ -512,7 +530,7 @@ function readLink() {
 
 function start() {
   isReady = false
-  waits = screen = me = animal = null
+  waits = screen = me = drawn = animal = null
   const link = readLink()
   if (!LINK.test(link)) {
     is = 'no-link'

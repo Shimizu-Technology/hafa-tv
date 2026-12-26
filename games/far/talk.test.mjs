@@ -138,6 +138,17 @@ test('after the end nothing opens again, and the seat is forgotten', () => {
   assert.deepEqual(a.how, ['good'], 'nobody is told that the line is bad')
 })
 
+test('a page that a newer one took the place of keeps the seat for when it is loaded again, and never comes back by itself', () => {
+  const a = table()
+  a.ready()
+  a.talk.end({ keep: true })
+  a.wait(60_000)
+  assert.equal(a.lines.length, 1)
+  const again = table({ storage: a.storage })
+  again.ready()
+  assert.equal(again.socket().sent[0].hello.seat, 'seat-one')
+})
+
 // ---- 60 pictures a second, or 30
 
 function drawFor(ms, gapOf) {

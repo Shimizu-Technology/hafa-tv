@@ -20,6 +20,9 @@ const AROUND = {
 }
 const isAround = has(AROUND)
 const isOn = has({ game: text, stage: text })
+// Only the two older games have no panel. Somebody who came late has none on their own phone: null.
+const hasPanel = ({ game, stage, panel }, isLate = false) => (stage === 'how-to' || ['match', 'draw'].includes(game) ? panel === undefined
+  : isPlain(panel) ? Object.keys(panel).length > 0 : isLate && panel === null)
 const isScreen = has({ players: list(has(PERSON)), moment: maybe(has({ text: maybe(text), title: maybe(text), ids: maybe(list(text)) })) })
 const isMe = has({
   you: has(PERSON), role: maybe(text), thumb: maybe(text), fadedChoices: maybe(list(number)), ownPoints: maybe(number), drawer: maybe(has(PERSON)),
@@ -33,8 +36,8 @@ const KINDS = {
   out: value => value === true || text(value),
   wait: text,
   screen: value => isAround(value) && isScreen(value) && (value.status !== 'playing' || isOn(value)) &&
-    (value.stage !== 'how-to' || Array.isArray(value.pictures)) && (value.status !== 'results' || list(has(PERSON))(value.standings)),
-  me: value => isAround(value) && isMe(value) && (value.status !== 'playing' || isOn(value)) && (value.role !== 'drawer' || isPlain(value.prompt)),
+    (value.status !== 'playing' || hasPanel(value)) && (value.stage !== 'how-to' || Array.isArray(value.pictures)) && (value.status !== 'results' || list(has(PERSON))(value.standings)),
+  me: value => isAround(value) && isMe(value) && (value.status !== 'playing' || (isOn(value) && hasPanel(value, true))) && (value.role !== 'drawer' || isPlain(value.prompt)),
   scene: value => isFrame(value) && isPlain(value.s),
   frame: isFrame,
   note: has({ r: number, n: value => value === null || Array.isArray(value) }),
