@@ -436,3 +436,23 @@ test('a Stop that comes too late: the game that began since goes on, and the pho
   assert.equal(room().status, 'playing')
   assert.equal(await phone.run(says('That didn')), false)
 })
+
+test('a phone that played before gets the games’ files afresh for a new room, and is in with the letters it typed', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come, room } = table
+  const phone = await come()
+  await phone.until(`(document.querySelector('.avatar-tile, .btn-who')?.click(), ${onScreen('lobby')})`)
+  const [{ tokenHash }] = room().players
+  assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'splash', stage: room().stageNumber }).ok)
+  await phone.until(`document.querySelector('link[href="/games/splash/phone.css"]') !== null`)
+  const before = server.getCode()
+  server.closeRoom()
+  await phone.until(says('Type the four letters'))
+  while ([null, before].includes(server.getCode())) await new Promise(done => setTimeout(done, 50))
+  await phone.run('window.old = true')
+  await tap(phone, 'Type the four letters')
+  await phone.until(onScreen('code-entry'))
+  await phone.run(`(() => { const box = document.querySelector('.code-input'); box.value = '${server.getCode()}'; box.dispatchEvent(new Event('input', { bubbles: true })); box.form.requestSubmit() })()`)
+  await phone.until(`window.old === undefined && ${onScreen('avatar-pick')}`)
+})

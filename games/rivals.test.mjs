@@ -4,7 +4,7 @@ import { playLiveGame } from './live/play.mjs'
 import { MAX_NOTE_LETTERS } from './module-game.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { startTable } from './table.mjs'
-import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, endAgainst, endWords, firstAgainst, firstStrength, keepAgainst, nextAgainst, nextStrength, roundsAgainst, seeLate } from './rivals.mjs'
+import { REACT_STEPS, RIVALS_ROW, RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, endAgainst, endWords, firstAgainst, firstStrength, isAgainstWords, keepAgainst, nextAgainst, nextStrength, roundsAgainst, seeLate } from './rivals.mjs'
 
 test('somebody alone gets three, and they go when a second person plays', () => {
   assert.equal(computerPlayers({ people: 1, rivals: 'alone', free: 7 }), 3)
@@ -91,17 +91,14 @@ test('the score against the computer: the best of each side, and who played all 
   assert.equal(nextAgainst(firstAgainst(true), [{ ...me(3), little: true }, ...rivals(1)]).strength, 0.27)
 })
 
-test('somebody who came in during the last round reads the ending too, so it never says "you"', () => {
-  const seats = [{ id: 'p1' }, { id: 'p2' }]
-  const end = (won, lost) => aloneEnding({ alone: 'p1', won, lost }, seats)
-  assert.deepEqual(end(3, 2), { moment: { text: 'Beat the computer 3 to 2.', ids: ['p1'] }, standings: [{ id: 'p1', place: 1 }] })
-  assert.deepEqual(end(0, 1), { moment: { title: 'The computer won!', text: '1 to 0.', ids: ['p1'] }, standings: [{ id: 'p1', place: null }] })
-  assert.deepEqual(end(2, 2).moment, { title: 'A tie with the computer!', text: '2 to 2.', ids: ['p1'] })
-  assert.deepEqual(end(0, 0).moment, { title: 'No winner!', text: 'Nobody won a round.', ids: ['p1'] })
+test('with somebody else there too, the ending still says who played it', () => {
+  const end = (won, lost) => aloneEnding({ alone: 'p1', won, lost }, [{ id: 'p1' }, { id: 'p2' }])
+  assert.deepEqual(end(3, 2), { moment: { text: 'You beat the computer 3 to 2.', ids: ['p1'] }, standings: [{ id: 'p1', place: 1 }] })
+  assert.deepEqual(end(0, 1), { moment: { text: 'The computer won 1 to 0.', ids: ['p1'] }, standings: [{ id: 'p1', place: null }] })
   for (const [won, lost] of [[3, 2], [0, 1], [2, 2], [0, 0]]) {
-    const { title = '', text } = end(won, lost).moment
-    assert.ok(title.length <= 24 && text.length <= MAX_NOTE_LETTERS)
-    assert.doesNotMatch(`${title} ${text}`, /\byou\b/i)
+    const { text } = end(won, lost).moment
+    assert.ok(isAgainstWords(text), text)
+    assert.ok(text.length <= MAX_NOTE_LETTERS)
   }
 })
 
