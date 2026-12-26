@@ -36,6 +36,7 @@ const ALLOWED_REFUSALS = new Set([
   'needs-players',
   'needs-photos',
   'needs-words',
+  'needs-far',
   'not-now',
   'unknown-setting',
   'unknown-player',
@@ -253,6 +254,46 @@ const PASS_ROUTE = {
   },
 }
 
+// An evening with people far away, in far/link.mjs. An owner's page is the only one that sends these, and the control
+// server is who makes sure of that. The answer is the evening. Not in ROUTES: no room has to be open for it.
+const isId = value => typeof value === 'string' && /^[a-z0-9]{1,16}$/.test(value)
+const FAR_ROUTES = new Map([
+  ['/far/open', { fields: { names: value => typeof value === 'boolean' }, run: (far, { names }) => far.open({ names }) }],
+  ['/far/close', { fields: {}, run: far => far.close() }],
+  ['/far/new-link', { fields: {}, run: far => far.newLink() }],
+  ['/far/names', { fields: { show: value => typeof value === 'boolean' }, run: (far, { show }) => far.showNames(show) }],
+  ['/far/let-in', { fields: { id: isId }, run: (far, { id }) => far.letIn(id) }],
+  ['/far/remove', { fields: { id: isId }, run: (far, { id }) => far.remove(id) }],
+  // The one answer with the link in it, and with nothing else.
+  ['/far/link', { fields: {}, link: true }],
+])
+const FAR_REFUSALS = new Set(['not-set-up', 'already', 'no-line', 'unknown', 'full', 'not-now'])
+
+// Without the link itself, which has a request of its own. 'off' is a house that isn't set up for it.
+function farState(far) {
+  if (!far) return { phase: 'off' }
+  const { phase, msLeft, names, link, linkNo, noLinkMs, doorIsFull, knocks, guests, ended } = far.state()
+  const about = ({ id, name, place, zone, playerId, line }) => ({ id, name, place, zone, playerId, line })
+  return {
+    phase, msLeft, names, hasLink: link !== null, linkNo, noLinkMs, doorIsFull,
+    knocks: knocks.map(about), guests: guests.map(about), ended,
+  }
+}
+
+// What a page of an owner asked for: { status, body }. `far` is missing in a house that isn't set up for it.
+export function farAnswer(far, path, body) {
+  if (path === '/far') return { status: 200, body: farState(far) }
+  const refuse = code => ({ status: 409, body: { error: FAR_REFUSALS.has(code) ? code : 'not-now' } })
+  if (!far) return refuse('not-set-up')
+  const route = FAR_ROUTES.get(path)
+  if (route.link) {
+    const { link } = far.state()
+    return link ? { status: 200, body: { link } } : refuse('not-now')
+  }
+  const result = route.run(far, body)
+  return result.ok ? { status: 200, body: farState(far) } : refuse(result.code)
+}
+
 const fits = ({ fields }, body) =>
   hasExactKeys(body, Object.keys(fields)) && Object.entries(fields).every(([key, isRight]) => isRight(body[key]))
 
@@ -270,6 +311,7 @@ export async function startControlLink({
   getSettings,
   getPhotos = () => [],
   changeSetting,
+  getFar = () => null,
   expectedUid = process.geteuid(),
   statFn = lstatSync,
   unlinkFn = unlinkSync,
@@ -373,7 +415,12 @@ export async function startControlLink({
       return
     }
 
-    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path)
+    if (path === '/far' && req.method === 'GET' && !hasIncomingBody(req)) {
+      sendJson(req, res, 200, farAnswer(getFar(), path).body)
+      return
+    }
+
+    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path)
     if (!route) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
@@ -399,6 +446,11 @@ export async function startControlLink({
 
     if (!fits(route, body)) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
+      return
+    }
+    if (FAR_ROUTES.has(path)) {
+      const { status, body: answer } = farAnswer(getFar(), path, body)
+      sendJson(req, res, status, answer)
       return
     }
     hub.tick()

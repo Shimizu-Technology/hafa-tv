@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseManifest } from '../published-manifest.mjs'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
-import { createFakeGameServer, player } from './games.fixture.mjs'
+import { createFakeGameServer, fakeFar, player } from './games.fixture.mjs'
 import { createGamesClient } from './games.mjs'
 import { controlRoutes } from './http.mjs'
 import { makeFolders, oldLibrary, plainJpeg } from './photo-library.fixture.mjs'
@@ -423,7 +423,7 @@ test('every address that needs a switch asks for it at both addresses, the games
   await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
   const routes = [...controlRoutes].filter(([, route]) => rightNames.includes(route.needs))
   assert.deepEqual(routes.filter(([, route]) => route.needs === 'games').map(([path]) => path).sort(), [
-    '/api/games', '/api/games/choose', '/api/games/end', '/api/games/remove', '/api/games/set', '/api/games/skip', '/api/games/start',
+    '/api/games', '/api/games/choose', '/api/games/end', '/api/games/far', '/api/games/remove', '/api/games/set', '/api/games/skip', '/api/games/start',
     '/api/games/tv', '/api/games/tv/go', '/api/games/tv/return', '/api/tv/game'
   ])
   const people = [{ who: 'signed out', browser: f.browser() }, { who: 'owner', role: 'owner', browser: phone }]
@@ -444,6 +444,76 @@ test('every address that needs a switch asks for it at both addresses, the games
       }
       f.advance(61_000)
     }
+  }
+})
+
+test('off island: at both addresses only somebody who can manage does anything, and nobody else hears a name', async t => {
+  const gamesDir = join(realpathSync(root), 'games-far-' + index)
+  mkdirSync(gamesDir)
+  chmodSync(gamesDir, 0o750)
+  const far = fakeFar()
+  const server = await createFakeGameServer(gamesDir, { passes: [], far })
+  t.after(() => server.close())
+  const f = await fixture(t, { config: {
+    gamesHost: 'games.example.test', gamesDir, gamesUid: process.geteuid(), gamesGid: process.getegid(), gamesMessenger: 'https://play.example.test'
+  } })
+  const phone = await f.owner()
+  const crossed = async browser => {
+    assert.equal((await browser.cross((await browser.ask('home', '/api/crossing', {})).data.link)).status, 200)
+    f.advance(61_000)
+    return browser
+  }
+  await crossed(phone)
+  const posts = Object.entries({ open: { names: true }, close: {}, 'new-link': {}, names: { show: true }, 'let-in': { id: 'g1' }, remove: { id: 'g1' }, link: {} })
+  assert.deepEqual([...controlRoutes].filter(([path]) => path.startsWith('/api/games/far/')).map(([path, route]) => [path.slice(15), route.needs, route.method]),
+    posts.map(([command]) => [command, 'owner', 'POST']), 'all of them are in here')
+
+  // Somebody who asked to join, once at each address.
+  const waiting = f.browser()
+  for (const place of ['home', 'away']) {
+    const invite = (await phone.ask(place, '/api/invites', { role: 'member', rights: ['games'] })).data
+    await waiting.ask(place, '/api/join-cookie', {})
+    assert.equal((await waiting.ask(place, '/api/join', { secret: invite.secret, name: 'Test waits' })).data.state, 'waiting')
+    f.advance(61_000)
+  }
+  // Somebody who could manage at both, until a moment ago.
+  const removed = await crossed(await f.invited(phone, 'home', 'owner'))
+  far.opens()
+  far.knock({ name: 'Secretname', place: 'Secretplace' })
+  for (const place of ['home', 'away']) assert.match((await removed.ask(place, '/api/games/far')).text, /Secretname/)
+  assert.equal((await phone.ask('home', '/api/devices/remove', { id: removed.id })).status, 200)
+
+  const people = [
+    { who: 'signed out', browser: f.browser() }, { who: 'waiting', browser: waiting }, { who: 'removed', browser: removed },
+    { who: 'without Games', browser: await crossed(await f.invited(phone, 'home', 'member', switches.filter(right => right !== 'games'))) },
+    { who: 'with Games', hears: true, browser: await crossed(await f.invited(phone, 'home', 'member', ['games'])) },
+    { who: 'with every switch', hears: true, browser: await crossed(await f.invited(phone, 'home', 'member', [...switches])) }
+  ]
+  const { link } = far.at
+  for (const { who, hears, browser } of people) {
+    for (const place of ['home', 'away']) {
+      const heard = await browser.ask(place, '/api/games/far')
+      assert.equal(heard.status, hears ? 200 : 403, `${who} ${place}`)
+      if (hears) assert.deepEqual([Object.keys(heard.data), heard.data.phase], [['phase', 'msLeft'], 'open'])
+      assert.doesNotMatch(heard.text, /Secret|example/)
+      const before = server.calls.length
+      for (const [command, body] of posts) {
+        const { status, data } = await browser.ask(place, '/api/games/far/' + command, body)
+        assert.deepEqual([status, data], [403, { error: 'access-denied' }], `${who} ${place} ${command}`)
+      }
+      assert.equal(server.calls.slice(before).filter(({ method }) => method === 'POST').length, 0)
+      f.advance(61_000)
+    }
+  }
+  assert.deepEqual([far.at.knocks.length, far.at.link], [1, link], 'nothing happened')
+  // And whoever can manage can do all of it, at either address.
+  for (const [place, id] of [['home', 'g1'], ['away', 'g2']]) {
+    assert.equal((await phone.ask(place, '/api/games/far/link', {})).data.link, far.at.link)
+    for (const [command, body] of [['let-in', { id }], ['names', { show: true }], ['remove', { id }], ['new-link', {}], ['close', {}], ['open', { names: false }]]) {
+      assert.equal((await phone.ask(place, '/api/games/far/' + command, body)).status, 200, place + ' ' + command)
+    }
+    far.knock()
+    f.advance(61_000)
   }
 })
 

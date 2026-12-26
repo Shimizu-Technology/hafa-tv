@@ -38,16 +38,19 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 | `POST /remove` | `room`, `playerId` |
 | `POST /end` | `room` |
 
-Two more, apart from the state, so a control server from before them never meets a field it doesn't know:
+More, apart from the state, so a control server from before them never meets a field it doesn't know:
 
 | | |
 |---|---|
 | `POST /pass`: `room`, `holder`, `home`, `runs` | `{ pass }`: a way into this room for one phone, once and not for long (`passes.mjs`). `holder` is the control server's word for that phone, or `null` for a guest. `home` is where its way back goes. `runs`: it may run games, so it's the one that chooses |
+| `GET /far` | How an evening with players far away stands, without its link: `phase`, `msLeft`, `names`, `hasLink`, `linkNo`, `noLinkMs`, `doorIsFull`, `knocks`, `guests`, `ended`. Only `{ phase: 'off' }` without `HAFA_GAMES_FAR` |
+| `POST /far/open`: `names`, `/far/close`, `/far/new-link`, `/far/names`: `show`, `/far/let-in`: `id`, `/far/remove`: `id` | The same, afterwards. 409 with `not-set-up`, `already`, `no-line`, `unknown`, `full` or `not-now`. Only the control server knows who may do it |
+| `POST /far/link` | `{ link }`, for whoever shares it. No other answer holds it |
 | `GET /seats` | `{ room, seats: { holder: playerId } }`: who the phones with a pass are in the room |
 
 A phone sends its pass to `/api/join` as `{ pass, avatar?, name?, little? }` in place of the letters, under the same limits. It gets the animal it had last time if that's free, or another one.
 
-`room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
+`room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `needs-far`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
 
 ### Family photos
 
@@ -59,7 +62,7 @@ Optional, in TV mode only: `HAFA_GAMES_PHOTOS=<absolute-path-to-folder>`, with `
 
 ### Players far away
 
-Not in use yet: there is no page or button for it, and without `HAFA_GAMES_FAR` nothing of it runs. "Players far away" in `games/deploy/README.md` installs the other program. With `HAFA_GAMES_FAR=<absolute-path-to-folder>` (TV mode only, a folder like the control socket's) the server makes `far.sock` for one other program on this computer. The game server itself never talks to anybody outside. `startGames()` gives back `far`, with what an owner can do: `state()`, `open()`, `close()`, `letIn()`, `remove()`, `newLink()` and `showNames()`.
+The control page opens an evening (`/far` on the control socket). Without `HAFA_GAMES_FAR` nothing of it runs, and the page shows nothing of it. "Players far away" in `games/deploy/README.md` installs the other program. With `HAFA_GAMES_FAR=<absolute-path-to-folder>` (TV mode only, a folder like the control socket's) the server makes `far.sock` for one other program on this computer. The game server itself never talks to anybody outside. `startGames()` gives back `far`, with what an owner can do: `state()`, `open()`, `close()`, `letIn()`, `remove()`, `newLink()` and `showNames()`.
 
 - `games/far/evening.mjs` holds an evening: closed until it's opened, who knocked, who's in. The lines both sides say are at the top of it.
 - `games/far/list.mjs` is the one list of what may leave, and `pictures.mjs` copies by it. People at home are animals there unless their names are shown for that evening.

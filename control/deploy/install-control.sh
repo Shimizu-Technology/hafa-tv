@@ -209,6 +209,7 @@ cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test 
 CONTROL_HOST= CONTROL_AWAY_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
 HAFA_CONTROL_IMMICH= HAFA_CONTROL_IMMICH_FROM=
 HAFA_CONTROL_GAMES= HAFA_CONTROL_GAMES_DIR= HAFA_CONTROL_GAMES_UID= HAFA_CONTROL_GAMES_GID=
+HAFA_CONTROL_MESSENGER=
 HAFA_CONTROL_GAME_PHOTOS= HAFA_CONTROL_GAME_PHOTOS_GID=
 
 setting() { # NAME PATTERN
@@ -224,7 +225,7 @@ load_config() {
       ''|'#'*) ;;
       CONTROL_HOST|CONTROL_AWAY_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
       HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM|\
-      HAFA_CONTROL_GAME_PHOTOS|HAFA_CONTROL_GAME_PHOTOS_GID|\
+      HAFA_CONTROL_MESSENGER|HAFA_CONTROL_GAME_PHOTOS|HAFA_CONTROL_GAME_PHOTOS_GID|\
       HAFA_CONTROL_GAMES|HAFA_CONTROL_GAMES_DIR|HAFA_CONTROL_GAMES_UID|HAFA_CONTROL_GAMES_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
@@ -252,6 +253,11 @@ load_config() {
     setting HAFA_CONTROL_GAMES_DIR '/Library/Application Support/HafaTVShared/games-control'
     setting HAFA_CONTROL_GAMES_UID '[2-4][0-9][0-9]'
     setting HAFA_CONTROL_GAMES_GID '[2-4][0-9][0-9]'
+  fi
+  if [ -n "$HAFA_CONTROL_MESSENGER" ]; then
+    # The same rule as GAMES_FAR_MESSENGER in the games installer.
+    setting HAFA_CONTROL_MESSENGER 'https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+    [ -n "$HAFA_CONTROL_GAMES" ] || die "HAFA_CONTROL_MESSENGER needs the four HAFA_CONTROL_GAMES lines."
   fi
   if [ -n "$HAFA_CONTROL_GAME_PHOTOS$HAFA_CONTROL_GAME_PHOTOS_GID" ]; then
     setting HAFA_CONTROL_GAME_PHOTOS '/Library/Application Support/HafaTVShared/games-photos'
@@ -574,6 +580,7 @@ control_answers() { # private|network
 
 knows_games() { knows HAFA_CONTROL_GAMES HAFA_CONTROL_GAMES_DIR HAFA_CONTROL_GAMES_UID HAFA_CONTROL_GAMES_GID; }
 knows_game_photos() { knows HAFA_CONTROL_GAME_PHOTOS HAFA_CONTROL_GAME_PHOTOS_GID; }
+knows_messenger() { knows_games && knows HAFA_CONTROL_MESSENGER; }
 knows() { # NAME... The installed server reads all of these settings, and its launchd template has them.
   local name
   for name in "$@"; do
@@ -592,6 +599,12 @@ write_plist() { # private|network
     leave_out+=(-e '/HAFA_CONTROL_GAMES/d')
     echo "This version of the control server doesn't know the games settings yet, so they're left out of the job."
   fi
+  if [ -z "$HAFA_CONTROL_MESSENGER" ]; then
+    leave_out+=(-e '/HAFA_CONTROL_MESSENGER/d')
+  elif ! knows_messenger; then
+    leave_out+=(-e '/HAFA_CONTROL_MESSENGER/d')
+    echo "This version of the control server doesn't know the messenger's address yet, so it's left out of the job."
+  fi
   if [ -z "$HAFA_CONTROL_GAME_PHOTOS" ]; then
     leave_out+=(-e '/HAFA_CONTROL_GAME_PHOTOS/d')
   elif ! knows_game_photos; then
@@ -607,6 +620,7 @@ write_plist() { # private|network
     -e "s|@IMMICH@|$HAFA_CONTROL_IMMICH|" -e "s|@IMMICH_FROM@|$HAFA_CONTROL_IMMICH_FROM|" \
     -e "s|@GAMES@|$HAFA_CONTROL_GAMES|" -e "s|@GAMES_DIR@|$ROOT$HAFA_CONTROL_GAMES_DIR|" \
     -e "s|@GAMES_UID@|$HAFA_CONTROL_GAMES_UID|" -e "s|@GAMES_GID@|$HAFA_CONTROL_GAMES_GID|" \
+    -e "s|@MESSENGER@|$HAFA_CONTROL_MESSENGER|" \
     -e "s|@GAME_PHOTOS@|$ROOT$HAFA_CONTROL_GAME_PHOTOS|" -e "s|@GAME_PHOTOS_GID@|$HAFA_CONTROL_GAME_PHOTOS_GID|" \
     "$CODE/$CONTROL_JOB.plist.tmpl" > "$new"
   ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
@@ -614,6 +628,14 @@ write_plist() { # private|network
   chown 0:0 "$new"
   chmod 644 "$new"
   mv "$new" "$CONTROL_PLIST"
+}
+
+# Links for guests are made with the address in the job. A changed setting counts from the next start.
+same_messenger() {
+  local now
+  [ -f "$CONTROL_PLIST" ] || return 0
+  now=$(sed -n 's|.*<key>HAFA_CONTROL_MESSENGER</key><string>\(.*\)</string>.*|\1|p' "$CONTROL_PLIST")
+  [ "$now" = "$HAFA_CONTROL_MESSENGER" ] || die "The control job has '$now' as the messenger, and $CONFIG has '$HAFA_CONTROL_MESSENGER'. Run 'network'."
 }
 
 # A server that looks after the photos for the games takes a hidden one out within seconds. When the one that's
@@ -1046,5 +1068,5 @@ done
 load_config
 # Emptying it would do nothing behind a link, so this stops before any service does.
 [ ! -L "$GAME_PHOTOS" ] || die "$GAME_PHOTOS is a link, so the photos for the games can't be emptied. Look where it leads, empty that by hand, remove the link, and run this again. Nothing was changed."
-if [ "$STEP" = verify ]; then ready; else "step_${STEP//-/_}"; fi
+if [ "$STEP" = verify ]; then ready; same_messenger; else "step_${STEP//-/_}"; fi
 if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi

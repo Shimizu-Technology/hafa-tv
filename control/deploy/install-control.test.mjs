@@ -216,6 +216,58 @@ describe('the phone games settings', base, () => {
   })
 })
 
+describe('the messenger for family off island', base, () => {
+  const games = ['HAFA_CONTROL_GAMES', 'HAFA_CONTROL_GAMES_DIR', 'HAFA_CONTROL_GAMES_UID', 'HAFA_CONTROL_GAMES_GID']
+  const name = 'HAFA_CONTROL_MESSENGER', address = 'https://messenger.example.test'
+  const settings = {
+    HAFA_CONTROL_GAMES: 'games.example.test', HAFA_CONTROL_GAMES_DIR: '/Library/Application Support/HafaTVShared/games-control',
+    HAFA_CONTROL_GAMES_UID: '370', HAFA_CONTROL_GAMES_GID: '372'
+  }
+  const given = mac => mac.jobs['com.shimizu.hafa-control'].env[name]
+
+  test('goes to a server that knows it, stays through updates, and verify sees a job that has another one', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games })
+    await mac.setup(...live)
+    mac.configure({ ...settings, [name]: address })
+    assert.match((await works(mac, 'network')).text, /doesn't know the messenger's address yet/)
+    assert.equal(given(mac), undefined)
+    assert.equal(Object.keys(mac.jobs['com.shimizu.hafa-control'].env).filter(key => key.startsWith('HAFA_CONTROL_GAMES')).length, 4, 'the games stay')
+    mac.release('two', { games: [...games, name] })
+    assert.doesNotMatch((await works(mac, 'update')).text, /messenger/)
+    assert.equal(given(mac), address)
+    await works(mac, 'verify')
+    mac.configure({ ...settings, [name]: 'https://other.example.test' })
+    await fails(mac, 'verify', /has 'https:\/\/messenger\.example\.test' as the messenger, and .*'https:\/\/other\.example\.test'\. Run 'network'/)
+    mac.configure(settings)
+    await fails(mac, 'verify', /Run 'network'/)
+    await works(mac, 'network')
+    assert.equal(given(mac), undefined)
+    await works(mac, 'verify')
+    mac.configure({ ...settings, [name]: address })
+    await works(mac, 'network')
+    await works(mac, 'rollback')
+    assert.equal(given(mac), undefined, 'a server from before it')
+    assert.ok(mac.controlRuns())
+  })
+
+  test('is https and a plain host with the games, or nothing is changed', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: [...games, name] })
+    await mac.setup(...live)
+    for (const wrong of ['http://messenger.example.test', 'http://127.0.0.1:8787', 'messenger.example.test', address + '/', address + ':444', address + '/x', address + '#x', 'https://Messenger.example.test',
+      'https://localhost', 'https://a.b|c', 'https://me@a.b', 'https://a..b', address + ' ']) {
+      mac.configure({ ...settings, [name]: wrong })
+      await fails(mac, 'network', /HAFA_CONTROL_MESSENGER is missing or wrong/)
+      assert.equal(mac.changes, 0, wrong)
+    }
+    mac.configure({ [name]: address })
+    await fails(mac, 'network', /HAFA_CONTROL_MESSENGER needs the four HAFA_CONTROL_GAMES lines/)
+    assert.equal(mac.changes, 0)
+    assert.ok(mac.controlRuns())
+  })
+})
+
 describe('the photos for the games', base, () => {
   const names = ['HAFA_CONTROL_GAME_PHOTOS', 'HAFA_CONTROL_GAME_PHOTOS_GID']
   const folder = '/Library/Application Support/HafaTVShared/games-photos'
