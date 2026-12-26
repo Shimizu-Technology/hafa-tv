@@ -2166,6 +2166,8 @@ export function reviewScreen({
   }
 
   const canUndo = () => view.steps.length > 0 || view.inFlight.size > 0 || view.sentLost.size > 0
+  // Also a choice whose answer got lost: its Undo comes back once the list says what became of it.
+  const wouldLose = () => canUndo() || view.recoveringCount > 0 || view.lostDecisions.size > 0
 
   // What Undo takes back: { id, action, src }, with its small picture.
   function lastChoice() {
@@ -3288,6 +3290,7 @@ export function reviewScreen({
     trouble,
     undo,
     canUndo,
+    wouldLose,
     lastChoice,
     isUndoing: () => view.undoing !== null || view.undoWaits || isHiding(),
     // Where somebody is: the first of what's left, after what they decided. Null while it isn't known.

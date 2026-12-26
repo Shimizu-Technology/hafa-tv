@@ -743,7 +743,7 @@ export function photosScreen({
     onDialogChange: () => review?.onDialogChange?.(),
     onOnline: () => review?.onOnline(),
     onBack: () => void uploads.resume(),
-    wouldLose: () => uploads.wouldLose() || Boolean(review?.canUndo()),
+    wouldLose: () => uploads.wouldLose() || Boolean(review?.wouldLose()),
     accessChanged: followAccess,
     addPhotos: album => uploads.choose(album),
     dropPhotos: data => void uploads.drop(data),

@@ -21211,6 +21211,47 @@ test('nothing is lost by loading again: not a sheet, not an Undo, not a change o
   assert.ok(screen.uploads.length)
 })
 
+test('photos that were dropped are waited for from the first moment, also while their folder is still being read', async () => {
+  const { screen } = gallery([], { env: { page: 'one', serverPage: 'two' } })
+  let count = 0
+  screen.location.reload = () => { count++ }
+  await settle()
+  const inside = Promise.withResolvers()
+  let given = false
+  const slowFolder = { name: 'Trip', isDirectory: true, createReader: () => ({
+    readEntries: resolve => given ? resolve([]) : inside.promise.then(() => { given = true; resolve([fileEntry(synthFile('a.jpg'))]) })
+  }) }
+  screen.event('drop', { dataTransfer: dropOf([slowFolder]) })
+  await screen.pass(120_000)
+  assert.equal(count, 0, 'the folder is still being read')
+  inside.resolve()
+  for (let turn = 0; turn < 4; turn++) await settle()
+  assert.deepEqual(screen.uploads.map(({ file }) => file.name), ['a.jpg'])
+  await screen.pass(120_000)
+  assert.equal(count, 0, 'and now it’s on its way')
+})
+
+test('a choice in To check whose answer got lost is not forgotten by loading again', async () => {
+  const l1 = reviewItem(1)
+  let lost = false
+  const f = reviewHarness({ next: [l1, reviewItem(2)], env: { page: 'one', serverPage: 'two' }, onRequest(path, data) {
+    if (data && path.startsWith('/api/review/')) lost = true
+    if (lost && path.startsWith('/api/review')) return Promise.reject(new TypeError('cut'))
+  } })
+  let count = 0
+  f.screen.location.reload = () => { count++ }
+  await settled()
+  await tapCheck(f, 'review-skip')
+  assert.equal(lost, true)
+  await f.screen.pass(20_000)
+  await settled()
+  assert.match(saidWords(f.screen), /may not have been saved\. Checking again/)
+  f.screen.notice.fire('click') // Read, and put away.
+  await f.screen.pass(120_000)
+  await settled()
+  assert.equal(count, 0)
+})
+
 test('a page from before this, or a server that doesn’t say, never offers anything', async () => {
   const f = homePage({ env: { serverPage: 'two' } })
   await f.start()
