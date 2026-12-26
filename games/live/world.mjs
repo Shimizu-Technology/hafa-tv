@@ -191,6 +191,8 @@ export function createLiveClock({
   // away, and what it knows is old.
   const noted = new Map()
   const noteProblems = new Set() // The games whose note() went wrong.
+  const known = new Set() // Every seat there has been in this round.
+  let arrivals = [] // Those that came since the last step, in their order, and some may have left again by now.
 
   // The time without the server's own standstills (a backup, a disk that wakes up, a computer far too busy): of any
   // gap only as much as the world catches up on. What was held before one is held after it, and nobody is late
@@ -275,7 +277,11 @@ export function createLiveClock({
   function sync(nextRoom) {
     const state = nextRoom?.getState() ?? null
     const nextStage = state?.status === 'playing' ? state.stageNumber : null
-    if (nextRoom === room && nextStage === stage) return
+    if (nextRoom === room && nextStage === stage) {
+      if (round) for (const { id } of state.players) if (!known.has(id)) arrivals.push(id)
+      for (const id of arrivals) known.add(id)
+      return
+    }
     if (nextRoom !== room) noted.clear()
     for (const last of noted.values()) last.text = 'null' // With a new stage the phone forgets it by itself.
     room = nextRoom
@@ -283,6 +289,9 @@ export function createLiveClock({
     round = null
     broken = null
     slots.clear()
+    known.clear()
+    arrivals = []
+    for (const { id } of state?.players ?? []) known.add(id)
     if (liveGame(state)) {
       try {
         round = openRound(state, Math.floor(random() * 2 ** 32))
@@ -308,6 +317,16 @@ export function createLiveClock({
     schedule()
   }
 
+  // Who the next step is for. Whoever came and left again since the last one is in it this once, as somebody away, so a
+  // world and the room's own list never disagree about who came in which place.
+  function seatsNow() {
+    const { players } = room.getState()
+    const came = arrivals.map(id => players.find(player => player.id === id) ?? { id, away: true })
+    const seats = [...players.filter(({ id }) => !arrivals.includes(id)), ...came]
+    arrivals = []
+    return seats
+  }
+
   function step(time, livedAt) {
     const due = Math.floor((time - nextStepAt) / STEP_MS) + 1
     nextStepAt += due * STEP_MS
@@ -315,7 +334,7 @@ export function createLiveClock({
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
       const usedBefore = processorTime()
-      outcome = round.step(slots.read(room.getState().players, livedAt))
+      outcome = round.step(slots.read(seatsNow(), livedAt))
       const used = processorTime() - usedBefore
       heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
       if (heavySteps >= MAX_HEAVY_STEPS && outcome === null) {

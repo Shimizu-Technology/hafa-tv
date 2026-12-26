@@ -3,6 +3,8 @@
  *   pad(surface, { slide?, button?, look? })   steer anywhere on `surface`. The centre is where the thumb lands
  *   steer(x, y), lift(), press(down, again?)   the same from anything else. -1 to 1, y down. `again` is one more
  *                                              press while it's down: another finger
+ *   fire()                                     a press and letting go, with the thumb where it is now: that place goes
+ *                                              out with it, wherever the thumb is by the time it's sent
  *   reply()                                    how long the server took to answer lately, in ms, or null
  *   wide()                                     on a sliding pad: x is this times the way from the middle to the edge
  *
@@ -91,6 +93,8 @@
     let lastSentAt = -Infinity
     let timer = null
     let reply = null
+    let shots = [] // What `fire` said and the server hasn't: { x, y, button }. They go first, in their order.
+    let shownUntil = -Infinity // The server's next steps still have to see the last one.
 
     const held = () => x !== null || button % 2 === 1
 
@@ -100,6 +104,7 @@
       if (next && (!target || next.connection !== target.connection || next.round !== target.round)) {
         target = next
         button = 0
+        shots = []
         if (x !== null) changed = true
       }
       return next
@@ -111,7 +116,7 @@
       timer = null
       if (!changed && !held()) return
       const gap = urgent ? 0 : changed && !failed ? SEND_GAP_MS : REPEAT_MS
-      const wait = lastSentAt + gap - now()
+      const wait = Math.max(lastSentAt + gap, shownUntil) - now()
       if (wait > 0) timer = setTimer(send, wait)
       else send()
     }
@@ -121,6 +126,8 @@
       if (!look()) {
         // Not connected, or the round is over. A thumb still down looks again soon; letting go needs no telling,
         // because the server lets go by itself.
+        button -= 2 * shots.length
+        shots = []
         changed = held()
         failed = true
         urgent = false
@@ -132,13 +139,18 @@
       const number = ++n
       lastSentAt = sentAt
       sending = number
-      changed = false
-      urgent = false
+      const to = target
+      const shot = shots.shift()
+      const thumb = shot ?? { x, y, button }
+      changed = Boolean(shot) && (shots.length > 0 || x !== shot.x || y !== shot.y || button !== shot.button)
+      urgent = urgent && changed
       // Letting go must still arrive when the page closes right after it.
-      post({ connection: target.connection, round: target.round, n, x, y, button }, { keepalive: !held() }).then(res => {
+      post({ connection: to.connection, round: to.round, n, x: thumb.x, y: thumb.y, button: thumb.button }, { keepalive: Boolean(shot) || !held() }).then(res => {
         if (sending !== number) return // `release` went after it, and the server keeps the higher number.
         sending = 0
         failed = !res.ok && (res.status === 0 || res.status === 429 || res.status >= 500)
+        if (shot) shownUntil = now() + SEND_GAP_MS
+        if (shot && failed && to === target) shots.unshift(shot)
         if (failed) changed = true
         else if (res.ok) reply = reply === null ? now() - sentAt : reply * 0.8 + (now() - sentAt) * 0.2
         plan()
@@ -168,8 +180,16 @@
         changed = true
         plan()
       },
+      fire() {
+        look()
+        button += 2
+        shots.push({ x, y, button })
+        changed = true
+        plan()
+      },
       // Everything at once, now: the page may not get another turn.
       release() {
+        shots = [] // Their presses are in the count.
         down = false // Also when the count began again under a held button, and there's nothing to tell.
         if (!held() && !changed) return
         x = null
@@ -370,6 +390,7 @@
       steer: thumb.steer,
       lift: thumb.lift,
       press: thumb.press,
+      fire: thumb.fire,
       reply: thumb.reply,
       refresh: thumb.refresh,
       wide: () => feel.of('slide').wide,

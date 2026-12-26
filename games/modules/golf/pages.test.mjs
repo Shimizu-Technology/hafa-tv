@@ -55,6 +55,20 @@ test('a hole on real pages: a pull, the putt where the thumb let go, a cancelled
   await phone.until(`posts.some(post => post.button === 2)`)
   const putt = await phone.run(`posts.find(post => post.button === 2)`)
   assert.ok(putt.x < 0 && Math.abs(putt.y / putt.x + 0.75) < 0.05, JSON.stringify(putt))
+  // A slow network, and the next pull has begun before the putt is sent: it still goes where the thumb let go.
+  await phone.until(`posts.at(-1).x === null`)
+  await phone.run(`window.quick = window.fetch; window.fetch = (url, more) => String(url).endsWith('/api/input') ? quick(url, more).then(res => new Promise(done => setTimeout(done, 250, res))) : quick(url, more)`)
+  await touch('touchStart', 0, 0)
+  await touch('touchMove', -40, 0)
+  await touch('touchMove', -40, 30)
+  await touch('touchEnd')
+  await touch('touchStart', 0, 0)
+  await touch('touchMove', 60, 0)
+  await phone.until(`posts.at(-1).x > 0 && posts.some(post => post.button === 4)`)
+  const second = await phone.run(`posts.find(post => post.button === 4)`)
+  assert.ok(second.x < 0 && Math.abs(second.y / second.x + 0.75) < 0.05, JSON.stringify(second))
+  await touch('touchMove', 0, 0)
+  await touch('touchEnd')
   // What somebody set for their thumb in other games changes nothing here, and there's nothing to set.
   assert.equal(await phone.run(`document.querySelectorAll('.thumb-more, .thumb-open').length`), 0)
   const steered = []

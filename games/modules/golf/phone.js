@@ -2,7 +2,7 @@
 // other way, and letting go is the putt. Back near where it began, letting go does nothing.
 //
 // It has a pad of its own, because the shared one says nothing about where a thumb was when it let go. Here the last
-// place goes out together with a press, and the thumb is lifted a little later.
+// place goes out together with a press (`fire`), and the thumb is lifted a little later. A new pull changes nothing about it.
 //
 // The five steps of "Your thumb" aren't for it ("thumb": "none"): they make the way short, up to 94 points at Calm, and
 // a putt wants it long. With the same shaking thumb a pull of 130 points aims twice as well as Normal does.
@@ -126,8 +126,7 @@ function letGo() {
   finger = null
   if (!real) return cancel()
   putts += 1
-  ctx.input.press(true)
-  ctx.input.press(false)
+  ctx.input.fire()
   liftAt = setTimeout(() => {
     liftAt = null
     ctx.input.lift()

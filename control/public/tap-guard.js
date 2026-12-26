@@ -5,8 +5,8 @@
 // It's for buttons that do something at the TV, or that can come up under a finger. A choice that's only chosen in a
 // sheet doesn't need it. What somebody changes themselves in a sheet goes through `own`, so it starts no new wait.
 export const BUTTON_STILL_MS = 600
-// For one button people know and hurry to, that does no harm: only a second tap is ignored. Play on the Games page is one
-// (`stillMs`, asked each time, because the same button may do something else later).
+// For a button people know and hurry to, that does no harm: only a second tap is ignored. Play and the games on the Games
+// page are such (`stillMs`, asked each time, because the same button may do something else later).
 export const QUICK_STILL_MS = 250
 const FADE_MS = 120
 const WAITING = '.55' // As pale as a button that's off.
