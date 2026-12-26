@@ -7,6 +7,7 @@ export const isPlain = value => value !== null && typeof value === 'object' && !
 const text = value => typeof value === 'string'
 const number = value => typeof value === 'number' && Number.isFinite(value)
 const maybe = fits => value => value === undefined || value === null || fits(value)
+const flag = value => typeof value === 'boolean'
 const list = fits => value => Array.isArray(value) && value.every(fits)
 const has = shape => value => isPlain(value) && Object.entries(shape).every(([name, fits]) => fits(value[name]))
 
@@ -20,7 +21,9 @@ const AROUND = {
 }
 const isAround = has(AROUND)
 const isOn = has({ game: text, stage: text })
-const isScreen = has({ players: list(has(PERSON)), moment: maybe(has({ text: maybe(text), title: maybe(text), ids: maybe(list(text)) })) })
+const isScreen = has({
+  againstComputer: maybe(flag), players: list(has(PERSON)), moment: maybe(has({ text: maybe(text), title: maybe(text), ids: maybe(list(text)) })),
+})
 const isMe = has({
   you: has(PERSON), role: maybe(text), thumb: maybe(text), fadedChoices: maybe(list(number)), ownPoints: maybe(number), drawer: maybe(has(PERSON)),
   prompt: maybe(has({ key: maybe(text), word: maybe(text) })), canvas: maybe(has({ revision: number, expectedSeq: number })),

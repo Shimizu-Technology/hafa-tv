@@ -312,10 +312,11 @@ function results() {
   return {
     update() {
       const view = { ...screen, you: me.you, score: me.score }
-      const key = JSON.stringify([screen.standings, screen.moment, me.you])
+      const key = JSON.stringify([screen.standings, screen.moment, screen.againstComputer, me.you])
       if (key === last) return
       last = key
       const { title, reason, winners } = App.resultsWinnerLine(view)
+      const isNew = App.playedFor(view) === 'nothing' // They came in at the end.
       head.set({ you: me.you, pill: me.title ?? '', canWave: false })
       const hasPoints = screen.standings.some(({ score }) => score !== null)
       const list = el('ol', 'far-list')
@@ -325,7 +326,8 @@ function results() {
           score !== null && el('span', 'far-points', score)))
       }
       card(winners.length > 0 && add(el('div', 'far-winners'), ...winners.slice(0, 4).map(({ avatar }) => art(avatar))), el('h1', 'far-title', title), reason && el('p', 'far-goal', reason),
-        list, el('p', 'far-copy', 'Stay here. The family picks the next game.'), waveRow())
+        !screen.againstComputer && list, isNew && el('p', 'far-goal', 'You’re in for the next game.'),
+        el('p', 'far-copy', 'Stay here. The family picks the next game.'), waveRow())
     },
   }
 }
