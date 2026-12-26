@@ -21252,6 +21252,55 @@ test('a choice in To check whose answer got lost is not forgotten by loading aga
   assert.equal(count, 0)
 })
 
+test('an invite link that’s still open is kept, because only this page has it', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner :
+    path === '/api/invites' ? { ...invitation, secret } : path === '/api/now' ? {} : overview({ invites: [invitation] }), undefined, { page: 'one', serverPage: 'two' })
+  let count = 0
+  p.location.reload = () => { count++ }
+  p.event('pointerdown', {})
+  await setImmediate()
+  inviteForm(p).fire('submit')
+  await answered()
+  assert.match(p.dialog.textContent, /The invite is ready|Invite for/)
+  p.dialog.close()
+  for (let turn = 0; turn < 12; turn++) {
+    await p.pass(10_000)
+    await answered()
+  }
+  assert.equal(count, 0)
+  p.strip.querySelectorAll('button')[0].fire('click')
+  assert.match(p.dialog.textContent, /The invite link you made can’t be shown again\./)
+})
+
+test('Reload says first what would be gone, and otherwise it’s one tap', async () => {
+  const { screen } = gallery([], { env: { page: 'one', serverPage: 'two' } })
+  let count = 0
+  screen.location.reload = () => { count++ }
+  await settle()
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg')])
+  screen.dialog.close()
+  await screen.pass(10_000)
+  const offer = () => screen.strip.querySelectorAll('button').find(item => item.textContent === 'Reload')
+  offer().fire('click')
+  assert.equal(count, 0)
+  assert.match(screen.dialog.textContent, /Reload now\?Some photos aren’t in yet\. You’d have to choose them again\./)
+  assert.equal(offer(), undefined, 'the line waits while a sheet lies over it')
+  screen.button('Back', screen.dialog).fire('click')
+  await settle()
+  assert.equal(count, 0)
+  offer().fire('click')
+  screen.dialog.querySelectorAll('form')[0].fire('submit')
+  await settle()
+  assert.equal(count, 1)
+
+  const f = agingPage({ serverPage: 'two' })
+  f.p.storage.set = () => { throw Error('no storage') }
+  await f.start()
+  await f.p.pass(5000)
+  await f.tap(f.offer())
+  assert.deepEqual([f.reloads.length, Boolean(f.p.dialog.open)], [1, false])
+})
+
 test('a page from before this, or a server that doesn’t say, never offers anything', async () => {
   const f = homePage({ env: { serverPage: 'two' } })
   await f.start()

@@ -3827,7 +3827,7 @@ test('whoever doesn’t edit photos sees the albums as far as they see the photo
   const sees = async () => {
     const { text, data } = await f.http('/api/photos', { cookie: member.browser })
     assert.deepEqual(Object.keys(data), ['shown', 'albums'])
-    return { albums: data.albums, photos: Object.fromEntries(data.shown.map(photo => [photo.id, photo.albums])), text }
+    return { albums: data.albums, photos: Object.fromEntries(data.shown.map(photo => [photo.id, photo.albums.toSorted()])), text }
   }
   const album = (id, name, photos, onTv = false) => ({ id, name, photos, onTv })
   let now = await sees()

@@ -1437,7 +1437,8 @@ export function uploadPanel({
   return {
     wrapper, resume, render, sendingSlow,
     // Only this page has the photos themselves. Without them they'd have to be chosen again.
-    wouldLose: () => busy || looking > 0 || opening > 0 || entries.some(row => row.phase !== 'received' && row.file),
+    wouldLose: () => (busy || looking > 0 || opening > 0 || entries.some(row => row.phase !== 'received' && row.file)) &&
+      'Some photos aren’t in yet. You’d have to choose them again.',
     // A newer list is here. Only what reads differently now is made again.
     sync() {
       if (offer && !isOut(offer.row)) {

@@ -743,7 +743,7 @@ export function photosScreen({
     onDialogChange: () => review?.onDialogChange?.(),
     onOnline: () => review?.onOnline(),
     onBack: () => void uploads.resume(),
-    wouldLose: () => uploads.wouldLose() || Boolean(review?.wouldLose()),
+    wouldLose: () => uploads.wouldLose() || (review?.wouldLose() && 'You won’t be able to undo your last choices in To check.'),
     accessChanged: followAccess,
     addPhotos: album => uploads.choose(album),
     dropPhotos: data => void uploads.drop(data),

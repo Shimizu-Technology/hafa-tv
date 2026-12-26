@@ -479,6 +479,8 @@ export function peopleScreen({
     // The list under the sheet says it too.
     onDialogChange() { if (!dialog.open) devicesView?.asking?.close() },
     returnFocus: key => restoreControl(devicesView, key),
+    // Only this page has the link.
+    wouldLose: () => inviteLink && 'The invite link you made can’t be shown again. You’d have to make a new one.',
     stop() {
       inviteGeneration++
       clearInterval(poll)

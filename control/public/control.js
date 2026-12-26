@@ -140,10 +140,15 @@ const strip = node('p', '', 'strip')
 strip.role = 'status'
 document.body.append(strip)
 const UPDATED = 'Hafa TV was updated.'
-const reloadNow = button('Reload', () => location.reload(), 'strip-reload')
+const reloadNow = button('Reload', () => {
+  const lost = atStake()
+  if (!lost.length) return location.reload()
+  showDialog(reloadNow, 'Reload now?', node('p', lost.join(' ')), 'Reload', () => location.reload())
+}, 'strip-reload')
+reloadNow.dataset.control = 'strip-reload'
 function renderStrip() {
   const problemNow = noConnection && following ? problem[noConnection] : current?.strip ?? ''
-  const offers = !problemNow && following && updates.isOther
+  const offers = !problemNow && following && updates.isOther && !dialog.open // It waits for the sheet, which would lie over it.
   strip.classList.toggle('strip-offers', offers)
   if (offers) {
     if (!strip.contains(reloadNow)) strip.replaceChildren(node('span', UPDATED), reloadNow)
@@ -174,13 +179,20 @@ const updates = pageUpdates({
 })
 for (const name of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(name, () => updates.touch(), true)
 
-// A sheet, a photo that's open, chosen photos, words in a field, an Undo that's still there, and what a screen keeps:
-// photos on their way, or the choices in To check that can still be undone.
+// What would be gone, in words for whoever taps Reload: what a screen keeps, such as photos on their way, chosen
+// photos, and words in a field.
+const isUp = part => !part.hidden
+function atStake() {
+  return [
+    changesTrying > 0 && 'Something is still being saved.',
+    ...[...opened.values()].map(({ screen }) => screen?.wouldLose?.()),
+    [...document.querySelectorAll('.photo-select-bar')].some(isUp) && 'The photos you selected won’t be selected any more.',
+    [...main.querySelectorAll('input, textarea')].some(field => /^(?:text|search)?$/.test(field.type) && field.value) && 'The words you typed will be gone.'
+  ].filter(Boolean)
+}
+// By itself the page also waits for a sheet, a photo that's open, and an Undo that's still there.
 function wouldLose() {
-  return dialog.open || changesTrying > 0 || toasts.isShowing() ||
-    [...document.querySelectorAll('.viewer, .photo-select-bar')].some(part => !part.hidden) ||
-    [...main.querySelectorAll('input, textarea')].some(field => /^(?:text|search)?$/.test(field.type) && field.value) ||
-    [...opened.values()].some(({ screen }) => screen?.wouldLose?.())
+  return dialog.open || toasts.isShowing() || [...document.querySelectorAll('.viewer')].some(isUp) || atStake().length > 0
 }
 
 const trying = node('p', '', 'strip trying')

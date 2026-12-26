@@ -101,7 +101,7 @@
 @media (min-width: 52.5em) {
   :root {
     --dock: var(--safe);
-    --top: 64px;
+    --top: max(64px, 2.75rem);
     --gutter: 32px;
   }
 }
@@ -322,20 +322,26 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 
 @media (min-width: 52.5em) {
   .tabs {
-    inset: 0 0 auto; display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--s4); height: var(--top); padding: 0 var(--s5); box-shadow: 0 1px 0 var(--hairline);
+    inset: 0 0 auto; display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(3.5rem, 1fr); align-items: center; gap: var(--s4); height: var(--top); container: bar / inline-size; padding: 0 var(--s5); box-shadow: 0 1px 0 var(--hairline);
   }
   .brand { display: flex; flex: none; align-items: center; gap: var(--s2); font-size: var(--large); }
   .brand strong { font-weight: 700; }
   .brand .icon { color: var(--accent); }
-  .tab-links { justify-content: center; gap: var(--s1); height: auto; padding: 0; }
+  .tab-links { grid-column: 2; justify-content: center; gap: var(--s1); height: auto; padding: 0; }
   .tab-links a {
     display: flex; flex: 0 1 auto; align-items: center; gap: var(--s2); min-height: 48px; padding: var(--s2) var(--s5); border-radius: var(--r-control); font-size: var(--large);
   }
   .tab-links a[aria-current] { background: var(--accent-soft); color: var(--accent); }
   .tab-links .count { position: static; }
-  .bar-me { display: flex; justify-self: end; gap: var(--s2); min-width: var(--touch); max-width: 15rem; padding: var(--s1) var(--s2); background: none; text-align: left; }
+  .bar-me { grid-column: 3; display: flex; justify-self: end; gap: var(--s2); min-width: var(--touch); max-width: min(15rem, 100%); padding: var(--s1) var(--s2); background: none; text-align: left; }
   .bar-me .initial { flex: none; width: 2.25rem; height: 2.25rem; }
   .bar-me-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Large letters on a phone on its side: the tabs and the initial need the room. */
+  @container bar (max-width: 45rem) { .brand, .bar-me-name { display: none; } }
+  @container bar (max-width: 32rem) {
+    .tab-links a { padding-inline: var(--s3); }
+    .tab-links .icon { display: none; }
+  }
   @media (hover: hover) {
     .tab-links a:hover:not([aria-current]) { background: var(--sunken); color: var(--ink); }
   }
