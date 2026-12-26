@@ -11,11 +11,16 @@ const repo = fileURLToPath(new URL('../../', import.meta.url))
 const tvJob = 'com.shimizu.hafa-tv-home'
 const controlJob = 'com.shimizu.hafa-control'
 export const gamesJob = 'com.shimizu.hafa-games'
+export const farJob = 'com.shimizu.hafa-games-far'
 export const gamesGid = 371
 export const gamesControlGid = 372
+export const farGid = 374
+// The settings for players far away.
+export const far = { GAMES_FAR_MESSENGER: 'https://messenger.example.test', GAMES_FAR_UID: 373, GAMES_FAR_GID: farGid }
 export const host = 'games.example.test'
 const address = '192.0.2.10'
 ids._hafagames = 370
+ids._hafafar = 373
 ids._www = 70
 
 // The modules that the game server imports, and what those import, and so on. A game adds its own when it's loaded.
@@ -50,6 +55,12 @@ export class GamesMac extends FakeMac {
     this.log = this.path('private/var/log/hafa-games.log')
     this.plist = this.path(`Library/LaunchDaemons/${gamesJob}.plist`)
     this.controlState = this.path('Library/Application Support/HafaControl')
+    this.farLink = join(this.shared, 'games-far')
+    this.farKey = this.path('private/var/db/hafa-far/key')
+    this.farLog = this.path('private/var/log/hafa-far.log')
+    this.farPlist = this.path(`Library/LaunchDaemons/${farJob}.plist`)
+    mkdirSync(this.path('private/var/run'), { mode: 0o755 })
+    this.firewall = { on: false, rules: '', held: [] } // With `leaks`, a rule that's in holds nobody.
 
     // What the control service's installer left.
     Object.assign(this.records, {
@@ -69,6 +80,7 @@ export class GamesMac extends FakeMac {
 
     this.write('fakes/plutil-input', '#!/bin/bash\ntext=$(cat)\n[ "$(grep -c "<dict>" <<< "$text")" = "$(grep -c "</dict>" <<< "$text")" ]\n', 0o755)
     this.jobs[gamesJob] = { loaded: false }
+    this.jobs[farJob] = { loaded: false }
     mkdirSync(this.gamesInstall, { mode: 0o700 })
     this.configure()
     this.sweep()
@@ -147,10 +159,21 @@ export class GamesMac extends FakeMac {
     this.put(join(this.tls, 'identity.pem'), uid, gid, mode, 'certificate for ' + name)
   }
 
+  // What an owner puts there by hand.
+  giveKey({ text = 'k'.repeat(43) + '\n', uid = 0, gid = farGid, mode = 0o440 } = {}) {
+    rmSync(this.farKey, { force: true })
+    this.put(this.farKey, uid, gid, mode, text)
+  }
+
   // ---- Commands
 
   answer(fields) {
     const [phase, user, name, , ...args] = fields
+    if (phase === 'before' && name === 'node' && args[0].endsWith('/wall.mjs')) {
+      if (user !== '_hafafar') this.problems.push(user + ' tried the firewall')
+      const holds = this.firewall.on && this.firewall.rules && !this.firewall.leaks
+      return { text: this.firewall.broken ? 'unknown unknown unknown unknown\n' : holds ? 'shut shut shut shut\n' : 'open open open open\n' }
+    }
     if (phase === 'after' && name === 'tar' && args.includes('-xf')) this.keepOwners(args[args.indexOf('-C') + 1])
     if (phase === 'before' && name === 'node') {
       const certificate = args.some(arg => arg.includes('validateTLS'))
@@ -189,20 +212,64 @@ export class GamesMac extends FakeMac {
     return true
   }
 
+  // What pf says and does. Its own test (far-run.test.mjs) has the whole evening. With `keeps`, it lets go of nothing.
+  // Everybody who switches pf on gets a number of their own, and it's off once every number is given back.
+  pfctl(args) {
+    const wall = this.firewall
+    const said = 'block drop quick proto tcp all user = 373\nblock drop quick proto udp all user = 373\n'
+    if (args.join(' ') === '-a com.apple -s Anchors') return { text: `${wall.rules ? '  com.apple/000.hafa-far\n' : ''}  com.apple/200.AirDrop\n  com.apple/250.ApplicationFirewall\n` }
+    if (args.join(' ') === '-v -s Interfaces') return { text: `ap1\nen0${wall.skips ? ' (skip)' : ''}\nlo\nlo0\n` }
+    const ours = args.includes('-a') && args[args.indexOf('-a') + 1] === 'com.apple/000.hafa-far'
+    if (args.includes('-a') && !ours) this.problems.push('Another corner of the firewall: ' + args.join(' '))
+    if (args.includes('-F')) { if (!wall.keeps) wall.rules = '' }
+    else if (args.includes('-nvf')) return { text: 'table <hafa_far_cloudflare> const persist { 192.0.2.0/24 2001:db8::/32 }\n' + said }
+    else if (args.includes('-f')) wall.rules = said
+    else if (args.includes('-T')) return { text: wall.rules && '   192.0.2.0/24\n   2001:db8::/32\n' }
+    else if (args.includes('Tables')) return { text: wall.rules && 'hafa_far_cloudflare\n' }
+    else if (args.includes('-E')) {
+      const number = String(this.numbers = (this.numbers ?? 4710) + 1)
+      wall.on = true
+      wall.held = [...wall.held, number]
+      return { stream: 'err', text: `pf enabled\nToken : ${number}\n` }
+    } else if (args.includes('-X')) {
+      if (!wall.held.includes(args.at(-1))) this.problems.push('Gave back what it never got: ' + args.at(-1))
+      if (wall.keeps) return { code: 1 }
+      wall.held = wall.held.filter(number => number !== args.at(-1))
+      wall.on = wall.held.length > 0
+    } else if (args.includes('References')) {
+      return { text: wall.held.length ? 'TOKENS:\nPID      Process Name                 TOKEN                    TIMESTAMP\n' +
+        wall.held.map(number => `901      pfctl                        ${number}                     0 days 00:00:01\n`).join('') : 'No pf starter references held\n' }
+    } else if (args.includes('info')) return { text: `Status: ${wall.on ? 'Enabled' : 'Disabled'} for 0 days\n` }
+    else if (args.includes('-sr')) return { text: ours ? wall.rules : 'scrub-anchor "com.apple/*" all fragment reassemble\nanchor "com.apple/*" all\n' }
+    else this.problems.push('pfctl ' + args.join(' '))
+    return {}
+  }
+  sysctl() { return { text: '{ sec = 1000, usec = 0 } Thu Jan  1 00:16:40 1970\n' } }
+  lockf() { return {} }
+  pkill(args) {
+    if (args.join(' ') !== `${args[0]} -u ${ids._hafafar}`) this.problems.push('pkill ' + args.join(' '))
+    if (!this.stubborn) this.stray = false
+    return {}
+  }
+
   ipconfig() { return this.offline ? { code: 1 } : { text: address + '\n' } }
 
   // ---- launchd, processes and ports
 
   launchctl(args) {
     const label = args[0] === 'bootstrap' ? args.at(-1).split('/').at(-1).replace('.plist', '') : args[1].replace('system/', '')
-    if (label !== gamesJob) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
+    if (![gamesJob, farJob].includes(label)) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
     const reply = super.launchctl(args)
-    if (args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tactive count = 1\n\tpid = 904\n\tstate = running\n'
+    if (label === gamesJob && args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tactive count = 1\n\tpid = 904\n\tstate = running\n'
     return reply
   }
 
   bootstrap(label) {
     if (label === controlJob) this.jobs[label] = { loaded: true, running: true, mode: 'network' }
+    else if (label === farJob) {
+      const plist = readFileSync(this.farPlist, 'utf8')
+      this.jobs[label] = { loaded: true, env: Object.fromEntries([...plist.matchAll(/<key>(\w+)<\/key><string>([^<]*)<\/string>/g)].map(match => match.slice(1))) }
+    }
     else if (label !== gamesJob) super.bootstrap(label)
     else {
       if (this.leftover) this.problems.push('Started while the old server was still running')
@@ -232,7 +299,10 @@ export class GamesMac extends FakeMac {
     return list
   }
 
-  pgrep([, uid, , pattern]) { return Number(uid) === ids._hafagames ? super.pgrep([, pattern]) : { code: 2 } }
+  pgrep([, uid, , pattern]) {
+    if (Number(uid) === ids._hafafar && pattern === undefined) return { code: this.stray ? 0 : 1 }
+    return Number(uid) === ids._hafagames ? super.pgrep([, pattern]) : { code: 2 }
+  }
 
   lsof(args) {
     const after = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined
@@ -245,9 +315,12 @@ export class GamesMac extends FakeMac {
   }
 
   reboot() {
-    const installed = existsSync(this.plist)
-    this.stopNow(gamesJob)
-    if (installed) this.bootstrap(gamesJob)
+    for (const [label, plist] of [[gamesJob, this.plist], [farJob, this.farPlist]]) {
+      this.stopNow(label)
+      if (existsSync(plist)) this.bootstrap(label)
+    }
+    this.firewall = { on: false, rules: '', held: [] }
+    for (const name of readdirSync(this.path('private/var/run'))) rmSync(this.path(join('private/var/run', name)))
     super.reboot()
   }
 
@@ -280,17 +353,20 @@ export class GamesMac extends FakeMac {
 
   picture() {
     const { loaded, running, version } = this.jobs[gamesJob]
-    return super.picture() + JSON.stringify({ loaded, running, version })
+    return super.picture() + JSON.stringify({ loaded, running, version, far: this.jobs[farJob].loaded, firewall: this.firewall })
   }
 
   save() {
-    const base = super.save(), { loaded } = this.jobs[gamesJob]
+    const base = super.save(), { loaded } = this.jobs[gamesJob], isFarOn = this.jobs[farJob].loaded, firewall = { ...this.firewall }
     return {
       remove: base.remove,
       restore: () => {
         this.jobs[gamesJob] = { loaded: false }
+        this.jobs[farJob] = { loaded: false }
+        this.firewall = { ...firewall }
         base.restore()
         if (loaded) this.bootstrap(gamesJob)
+        if (isFarOn) this.bootstrap(farJob)
         this.settle()
       }
     }

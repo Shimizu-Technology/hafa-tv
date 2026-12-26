@@ -53,6 +53,7 @@ GAMES_USER=_hafagames
 OTHER_USER=_www
 GROUP=_hafagameshare
 CONTROL_GROUP=_hafagamectl
+FAR_USER=_hafafar # The account and its group. Only for players far away.
 
 INSTALL=$ROOT/private/var/db/hafa-games-install
 CONFIG=$INSTALL/config
@@ -67,6 +68,18 @@ NODE=$ROOT/opt/homebrew/bin/node
 JOB=com.shimizu.hafa-games
 PLIST=$ROOT/Library/LaunchDaemons/$JOB.plist
 
+# Players far away: only with the GAMES_FAR settings.
+FAR_LINK=$SHARED/games-far                 # The game server makes far.sock here.
+FAR_STATE=$ROOT/private/var/db/hafa-far
+FAR_KEY=$FAR_STATE/key                     # Put there by hand. This script never prints it.
+FAR_LOG=$ROOT/private/var/log/hafa-far.log
+FAR_JOB=com.shimizu.hafa-games-far
+FAR_PLIST=$ROOT/Library/LaunchDaemons/$FAR_JOB.plist
+FAR_ANCHOR=com.apple/000.hafa-far            # These two are far-run.sh's.
+FAR_TOKEN=$ROOT/private/var/run/hafa-far.token
+FAR_FILES=(games/far/messenger/service.mjs games/far/messenger/wall.mjs games/deploy/far-run.sh games/deploy/far-wall.rules
+  games/deploy/far-wall.sb "games/deploy/$FAR_JOB.plist.tmpl")
+
 # Other people's folders. 'verify' checks that the game account is kept out of them.
 CONTROL_STATE="$ROOT/Library/Application Support/HafaControl"
 TV_LIB=$ROOT/Users/agent/.local/lib/hafa-tv-home
@@ -74,7 +87,7 @@ TV_STATE=$ROOT/Users/agent/.local/share/hafa-tv-home
 
 # --- Running things ---------------------------------------------------------
 
-DRY='' DOING='' EXPLAINED=''
+DRY='' DOING='' EXPLAINED='' FAR_STUCK=''
 run() {
   if [ -n "$DRY" ]; then printf '+'; printf ' %q' "$@"; printf '\n'; return; fi
   DOING=$*
@@ -172,6 +185,7 @@ closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
 # --- Settings ---------------------------------------------------------------
 
 GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS='' GAMES_CAMERA=''
+GAMES_FAR_MESSENGER='' GAMES_FAR_UID='' GAMES_FAR_GID='' FAR=''
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -184,7 +198,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA) printf -v "$key" '%s' "$value" ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA|GAMES_FAR_MESSENGER|GAMES_FAR_UID|GAMES_FAR_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -198,6 +212,14 @@ load_config() {
   [ "$GAMES_CONTROL_GID" != "$GAMES_GID" ] || die "GAMES_GID and GAMES_CONTROL_GID must be different."
   [ -z "$GAMES_PHOTOS" ] || setting GAMES_PHOTOS 'on'
   [ -z "$GAMES_CAMERA" ] || setting GAMES_CAMERA 'on'
+  if [ -n "$GAMES_FAR_MESSENGER$GAMES_FAR_UID$GAMES_FAR_GID" ]; then
+    FAR=1 # All three or none.
+    setting GAMES_FAR_MESSENGER 'https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+    setting GAMES_FAR_UID '[2-4][0-9][0-9]'
+    setting GAMES_FAR_GID '[2-4][0-9][0-9]'
+    [ "$GAMES_FAR_UID" != "$GAMES_UID" ] || die "GAMES_UID and GAMES_FAR_UID must be different."
+    [[ " $GAMES_GID $GAMES_CONTROL_GID " != *" $GAMES_FAR_GID "* ]] || die "GAMES_FAR_GID must be different from the other two."
+  fi
   TV_UID=$(attribute "/Users/$TV_USER" UniqueID)
   [ -n "$TV_UID" ] || die "This Mac has no $TV_USER account."
   CONTROL_UID=$(attribute "/Users/$CONTROL_USER" UniqueID)
@@ -234,6 +256,10 @@ records() { # could: nothing is in the way. make: fill in what's unset. has: all
   record "$1" "/Groups/$CONTROL_GROUP" PrimaryGroupID "$GAMES_CONTROL_GID" Password '*' RealName 'Hafa TV game control'
   record "$1" "/Users/$GAMES_USER" UniqueID "$GAMES_UID" PrimaryGroupID "$GAMES_GID" Password '*' \
     UserShell /usr/bin/false NFSHomeDirectory /var/empty IsHidden 1 RealName 'Hafa TV games'
+  [ -n "$FAR" ] || return 0
+  record "$1" "/Groups/$FAR_USER" PrimaryGroupID "$GAMES_FAR_GID" Password '*' RealName 'Hafa TV players far away'
+  record "$1" "/Users/$FAR_USER" UniqueID "$GAMES_FAR_UID" PrimaryGroupID "$GAMES_FAR_GID" Password '*' \
+    UserShell /usr/bin/false NFSHomeDirectory /var/empty IsHidden 1 RealName 'Hafa TV players far away'
 }
 
 others() { # VALUES ALLOWED... Prints the values that aren't allowed.
@@ -241,24 +267,26 @@ others() { # VALUES ALLOWED... Prints the values that aren't allowed.
   tr ' ' '\n' <<< "$values" | awk 'NF' | grep -vxF -e "$(printf '%s\n' "$@")" | tr '\n' ' ' || true
 }
 
-group_members() { # could|has GROUP FIRST SECOND (in LC_ALL=C order)
-  local how=$1 group=$2 first=$3 second=$4 now extra
+group_members() { # could|has GROUP FIRST [SECOND] (in LC_ALL=C order)
+  local how=$1 group=$2 first=$3 second=${4:-} now extra who
+  who=$first${second:+ and $second}
   [ -z "$(attribute "/Groups/$group" NestedGroups)" ] || die "$group should hold no other group."
   now=$(attribute "/Groups/$group" GroupMembership | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')
   extra=$(others "$now" "$first" "$second")
-  if [ -n "$extra" ] || { [ "$how" = has ] && [ "$now" != "$first $second " ]; }; then
-    die "$group should hold exactly $first and $second. It holds: $now"
+  if [ -n "$extra" ] || { [ "$how" = has ] && [ "$now" != "$first ${second:+$second }" ]; }; then
+    die "$group should hold exactly $who. It holds: $now"
   fi
   # The directory lists members by ID too, and being on that list alone is enough to be in the group.
   extra=$(others "$(attribute "/Groups/$group" GroupMembers)" \
-    "$(attribute "/Users/$first" GeneratedUID)" "$(attribute "/Users/$second" GeneratedUID)")
-  [ -z "$extra" ] || die "$group should hold exactly $first and $second. By ID it also holds: $extra"
+    "$(attribute "/Users/$first" GeneratedUID)" "${second:+$(attribute "/Users/$second" GeneratedUID)}")
+  [ -z "$extra" ] || die "$group should hold exactly $who. By ID it also holds: $extra"
 }
 
-members() { # [could|has]. Exactly the two accounts in each group, and nobody through another group.
+members() { # [could|has]. Exactly these accounts in each group, and nobody through another group.
   local how=${1:-has}
   group_members "$how" "$GROUP" "$GAMES_USER" "$TV_USER"
   group_members "$how" "$CONTROL_GROUP" "$CONTROL_USER" "$GAMES_USER"
+  [ -z "$FAR" ] || group_members "$how" "$FAR_USER" "$FAR_USER"
 }
 
 ids_free() {
@@ -267,6 +295,10 @@ ids_free() {
   id_free Users PrimaryGroupID "$GAMES_GID" "$GAMES_USER"
   id_free Groups PrimaryGroupID "$GAMES_CONTROL_GID" "$CONTROL_GROUP"
   id_free Users PrimaryGroupID "$GAMES_CONTROL_GID" ""
+  [ -n "$FAR" ] || return 0
+  id_free Users UniqueID "$GAMES_FAR_UID" "$FAR_USER"
+  id_free Groups PrimaryGroupID "$GAMES_FAR_GID" "$FAR_USER"
+  id_free Users PrimaryGroupID "$GAMES_FAR_GID" "$FAR_USER"
 }
 id_free() { # Users|Groups ATTRIBUTE ID OUR-NAME
   local other
@@ -280,7 +312,7 @@ step_account() {
   ids_free
   records could
   members could
-  for path in "/Groups/$GROUP" "/Groups/$CONTROL_GROUP" "/Users/$GAMES_USER"; do
+  for path in "/Groups/$GROUP" "/Groups/$CONTROL_GROUP" "/Users/$GAMES_USER" ${FAR:+"/Groups/$FAR_USER" "/Users/$FAR_USER"}; do
     dscl . -read "$path" >/dev/null 2>&1 || run dscl . -create "$path"
   done
   records make
@@ -289,6 +321,7 @@ step_account() {
   run dseditgroup -o edit -a "$GAMES_USER" -t user "$GROUP"
   run dseditgroup -o edit -a "$CONTROL_USER" -t user "$CONTROL_GROUP"
   run dseditgroup -o edit -a "$GAMES_USER" -t user "$CONTROL_GROUP"
+  [ -z "$FAR" ] || run dseditgroup -o edit -a "$FAR_USER" -t user "$FAR_USER"
   run records has
   run members
 }
@@ -304,13 +337,33 @@ step_folders() {
   folder "$LINK" "$TV_UID" "$GAMES_GID" 750
   folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750
   [ -z "$GAMES_PHOTOS" ] || folder "$PHOTOS" "$CONTROL_UID" "$GAMES_CONTROL_GID" 750
-  root_path "${LOG%/*}"
-  [ ! -L "$LOG" ] || die "$LOG is a link."
-  [ ! -e "$LOG" ] || [ -f "$LOG" ] || die "$LOG must be a plain file."
-  [ -f "$LOG" ] || run touch "$LOG"
-  run chmod -N "$LOG"
-  run chown "$GAMES_UID:0" "$LOG"
-  run chmod 600 "$LOG"
+  log_file "$LOG" "$GAMES_UID"
+  [ -n "$FAR" ] || return 0
+  folder "$FAR_LINK" "$GAMES_UID" "$GAMES_FAR_GID" 750
+  folder "$FAR_STATE" 0 "$GAMES_FAR_GID" 750
+  log_file "$FAR_LOG" 0
+}
+
+log_file() { # PATH OWNER
+  root_path "${1%/*}"
+  [ ! -L "$1" ] || die "$1 is a link."
+  [ ! -e "$1" ] || [ -f "$1" ] || die "$1 must be a plain file."
+  [ -f "$1" ] || run touch "$1"
+  run chmod -N "$1"
+  run chown "$2:0" "$1"
+  run chmod 600 "$1"
+}
+expect_log() { # PATH OWNER
+  [ "$(stat -f '%u %g %Lp %HT' "$1")" = "$2 0 600 Regular File" ] && ! has_rules "$1" || die "$1 is wrong. Run 'folders'."
+}
+
+far_key() { # The key is there, only root can change it, only the relay's account can read it, and it can be a key.
+  local now
+  now=$(stat -f '%u %g %Lp %HT' "$FAR_KEY" 2>/dev/null) || die "There's no key at $FAR_KEY. See 'Players far away' in the runbook."
+  [ "$now" = "0 $GAMES_FAR_GID 440 Regular File" ] || die "$FAR_KEY is '$now'. It should be '0 $GAMES_FAR_GID 440 Regular File'."
+  ! has_rules "$FAR_KEY" || die "$FAR_KEY has access rules. It should have none."
+  awk '/[^A-Za-z0-9_-]/ || length($0) < 43 || length($0) > 128 { bad = 1 } END { exit bad || NR != 1 }' "$FAR_KEY" ||
+    die "$FAR_KEY doesn't hold one key: a single line of 43 letters, digits, '-' and '_', or more."
 }
 
 ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still as it should be.
@@ -322,7 +375,12 @@ ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still 
   for path in "$TLS" "$LINK"; do expect_folder "$path" "$TV_UID" "$GAMES_GID" 750 "Run 'folders'."; done
   expect_folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750 "Run 'folders'."
   [ -z "$GAMES_PHOTOS" ] || expect_folder "$PHOTOS" "$CONTROL_UID" "$GAMES_CONTROL_GID" 750 "Run 'folders'."
-  [ "$(stat -f '%u %g %Lp %HT' "$LOG")" = "$GAMES_UID 0 600 Regular File" ] && ! has_rules "$LOG" || die "$LOG is wrong. Run 'folders'."
+  expect_log "$LOG" "$GAMES_UID"
+  if [ -n "$FAR" ]; then
+    expect_folder "$FAR_LINK" "$GAMES_UID" "$GAMES_FAR_GID" 750 "Run 'folders'."
+    expect_folder "$FAR_STATE" 0 "$GAMES_FAR_GID" 750 "Run 'folders'."
+    expect_log "$FAR_LOG" 0
+  fi
   [ -d "$1" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
   root_tree "$1"
   [ -f "$1/$LIST" ] || echo "An earlier installer put $1 there without a list of its files, so they're not compared."
@@ -373,6 +431,42 @@ step_verify() {
   for path in "$CONTROL_LINK" "$CONTROL_LINK/control.sock"; do closed "$OTHER_USER" "$GAMES_USER" "$path"; done
   closed "$OTHER_USER" "$GAMES_USER" "$LOG"
   [ -z "$GAMES_PHOTOS" ] || verify_photos
+  [ -z "$FAR" ] || verify_far
+}
+
+verify_far() { # The relay's account has the one socket and its key. Nobody else has the key, and it has nothing else.
+  local path owner
+  far_key
+  can "$FAR_USER" -x "$SHARED"
+  [ ! -e "$CODE/games/far/messenger/service.mjs" ] || can "$FAR_USER" -r "$CODE/games/far/messenger/service.mjs"
+  can "$FAR_USER" -r "$FAR_KEY"
+  can "$FAR_USER" -x "$FAR_LINK"
+  ! as "$GAMES_USER" test -e "$FAR_LINK/far.sock" || can "$FAR_USER" -w "$FAR_LINK/far.sock"
+  for path in "$FAR_LINK" "$FAR_STATE" "$FAR_KEY" "$SHARED" "$CODE" "$CODE/games/deploy/far-run.sh"; do cannot "$FAR_USER" -w "$path"; done
+  for path in -r -w -x; do can "$GAMES_USER" "$path" "$FAR_LINK"; done
+  for owner in "$GAMES_USER" "$CONTROL_USER" "$TV_USER" "$OTHER_USER"; do
+    for path in "$FAR_STATE" "$FAR_KEY"; do closed "$owner" "$FAR_USER" "$path"; done
+    cannot "$owner" -r "$FAR_LOG"
+  done
+  for owner in "$CONTROL_USER" "$TV_USER" "$OTHER_USER"; do
+    for path in "$FAR_LINK" "$FAR_LINK/far.sock"; do closed "$owner" "$GAMES_USER" "$path"; done
+  done
+  cannot "$FAR_USER" -r "$FAR_LOG"
+  closed "$FAR_USER" "$GAMES_USER" "$LOG"
+  for path in "$CONTROL_LINK" "$CONTROL_LINK/control.sock"; do closed "$FAR_USER" "$GAMES_USER" "$path"; done
+  for path in "$CONTROL_STATE" "$CONTROL_STATE/control.sock" "$SHARED/published" ${GAMES_PHOTOS:+"$PHOTOS"}; do
+    closed "$FAR_USER" "$CONTROL_USER" "$path"
+  done
+  for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock" "$SHARED/status" "$SHARED/status/tv.sock" "$SHARED/control-tls" \
+    "$SHARED/control-tls/identity.pem" "$TV_LIB" "$TV_STATE" "$TV_STATE/Pairing.json" "$TV_STATE/photos"; do
+    closed "$FAR_USER" "$TV_USER" "$path"
+  done
+  for path in "$INSTALL" "$ROOT/private/var/db/hafa-control-install"; do closed "$FAR_USER" root "$path"; done
+  if as "$GAMES_USER" test -e "$FAR_LINK/open"; then echo "An evening with players far away is open right now."
+  else
+    far_idle || die "Something of $FAR_USER is running, and no evening is open. Look with: sudo ps -U $FAR_USER"
+    ! far_left || die "No evening is open, and the relay's firewall rule is still there. 'start' takes it out."
+  fi
 }
 
 verify_photos() { # The control account writes the photos for the games, the game account reads them, and nobody else does.
@@ -408,7 +502,7 @@ left_out() { # FILE
   case "$1" in
     games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
     games/look/*) ;; # Shared drawings and styles. Each game has its own copy of what it needs. all_covered counts these.
-    games/far/page/*|games/far/messenger/*|games/far/site.mjs) ;; # A far player's page and what carries it. The game server is neither.
+    games/far/page/*|games/far/messenger/*|games/far/site.mjs) ;; # A far player's page and messenger. FAR_FILES brings the relay.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
     games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/pretend-tv.mjs|games/test-*.mjs) ;;
     games/camera/fetch-model.mjs|games/camera/measure.mjs|games/camera/recorded.json) ;; # The camera page's tools and tests.
@@ -460,6 +554,8 @@ find_files() {
   FILES=() FOLDERS=()
   add FILES games/server.mjs
   add FILES "games/deploy/$JOB.plist.tmpl"
+  # The relay for players far away is a program of its own. It's always installed, and runs only with its settings.
+  for file in "${FAR_FILES[@]}"; do add FILES "$file"; done
   while [ "$loaded" -lt "${#FILES[@]}" ]; do
     while [ "$at" -lt "${#FILES[@]}" ]; do
       file=${FILES[$at]}
@@ -681,20 +777,35 @@ make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing 
     echo "This version of the game server was installed without the camera page, so it's left out of the job. 'code' and then 'start' add it."
     leave_out+=(-e '/<key>HAFA_GAMES_CAMERA<\/key>/d')
   fi
+  FAR_JOB_FILE=
+  if [ -z "$FAR" ]; then
+    leave_out+=(-e '/<key>HAFA_GAMES_FAR</d')
+  elif [ ! -f "$1/games/deploy/$FAR_JOB.plist.tmpl" ] || ! knows "$1" HAFA_GAMES_FAR; then
+    echo "This version of the game server has no relay yet, so nobody can play from far away with it."
+    leave_out+=(-e '/<key>HAFA_GAMES_FAR</d')
+  else
+    FAR_JOB_FILE=$(sed -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@ACCOUNT@|$FAR_USER|" -e "s|@ACCOUNT_UID@|$GAMES_FAR_UID|" \
+      -e "s|@SOCKETS@|$FAR_LINK|" -e "s|@MESSENGER@|$GAMES_FAR_MESSENGER|" -e "s|@KEY@|$FAR_KEY|" -e "s|@LOG@|$FAR_LOG|" \
+      "$1/games/deploy/$FAR_JOB.plist.tmpl")
+    filled_in "$FAR_JOB_FILE"
+  fi
   JOB_FILE=$(sed ${leave_out[@]+"${leave_out[@]}"} \
     -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|g" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
     -e "s|@PHOTOS@|$PHOTOS|" -e "s|@CONTROL_UID@|$CONTROL_UID|" -e "s|@GAMES_CONTROL_GID@|$GAMES_CONTROL_GID|" \
-    -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \
+    -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" -e "s|@FAR@|$FAR_LINK|" \
     "$1/games/deploy/$JOB.plist.tmpl")
-  ! grep '@[A-Z_]*@' <<< "$JOB_FILE" || die "The launchd template has a name this script doesn't fill in."
-  plutil -lint - <<< "$JOB_FILE" >/dev/null || die "The launchd file is not valid."
+  filled_in "$JOB_FILE"
+}
+filled_in() { # TEXT
+  ! grep '@[A-Z_]*@' <<< "$1" || die "The launchd template has a name this script doesn't fill in."
+  plutil -lint - <<< "$1" >/dev/null || die "The launchd file is not valid."
 }
 
-write_plist() {
-  printf '%s\n' "$JOB_FILE" > "$PLIST.new"
-  chown 0:0 "$PLIST.new"
-  chmod 644 "$PLIST.new"
+write_plist() { # PATH TEXT
+  printf '%s\n' "$2" > "$1.new"
+  chown 0:0 "$1.new"
+  chmod 644 "$1.new"
 }
 
 can_start() { # VERSION. Everything that could refuse a start, checked while nothing has changed.
@@ -706,7 +817,53 @@ can_start() { # VERSION. Everything that could refuse a start, checked while not
   ADDRESS=$(ipconfig getifaddr "$GAMES_INTERFACE") || die "$GAMES_INTERFACE has no address."
   other=$(lsof -nP -t -a -u "^$GAMES_UID" -iTCP:8756 -iTCP:8757 -sTCP:LISTEN || true)
   [ -z "$other" ] || die "Another program uses port 8756 or 8757 (process ${other//$'\n'/, }). If it's the party version, stop that first."
+  if [ -n "$FAR" ]; then
+    far_key
+    for other in pfctl pkill sandbox-exec; do command -v "$other" >/dev/null || die "$other isn't on this Mac."; done
+  fi
   make_plist "$1"
+}
+
+# --- The relay for players far away -----------------------------------------
+# launchd starts far-run.sh when the game server opens an evening. In between nothing of it runs.
+
+far_idle() { # No process of its account.
+  local uid found=0
+  uid=$(attribute "/Users/$FAR_USER" UniqueID)
+  [ -n "$uid" ] || return 0
+  pgrep -u "$uid" >/dev/null || found=$?
+  [ "$found" = 1 ]
+}
+far_stopped() { ! launchctl print "system/$FAR_JOB" >/dev/null 2>&1 && far_idle; }
+
+# What a run that was killed left in the firewall. This installer's own far-run.sh takes it out, because the installed
+# version may be too old to have one.
+far_left() {
+  [ -e "$FAR_TOKEN" ] || [ -n "$(pfctl -a "$FAR_ANCHOR" -sr 2>/dev/null)" ] || [ -n "$(pfctl -a "$FAR_ANCHOR" -s Tables 2>/dev/null)" ]
+}
+far_clear() { HAFA_FAR_UID=$(attribute "/Users/$FAR_USER" UniqueID) /bin/bash "$RELEASE/games/deploy/far-run.sh" clear; }
+
+far_off() { # Also when its settings have gone since. Its account, folders and key stay.
+  ! launchctl print "system/$FAR_JOB" >/dev/null 2>&1 || run launchctl bootout "system/$FAR_JOB" || true
+  far_stopped || wait_for 45 "The relay for players far away is still running after 45 seconds." far_stopped
+  run rm -f "$FAR_PLIST" "$FAR_PLIST.new"
+  # The games don't wait for this. The command says it at the end, and ends with an error.
+  FAR_STUCK=
+  ! far_left || run far_clear || FAR_STUCK=1
+}
+
+far_try() {
+  HAFA_FAR_ACCOUNT=$FAR_USER HAFA_FAR_UID=$GAMES_FAR_UID HAFA_FAR_NODE=$NODE HAFA_FAR_SOCKETS=$FAR_LINK HAFA_FAR_MESSENGER=$GAMES_FAR_MESSENGER \
+    HAFA_FAR_KEY=$FAR_KEY /bin/bash "$CODE/games/deploy/far-run.sh" try
+}
+far_on() {
+  [ -z "$FAR_STUCK" ] || die "The games run. Players far away stay off, because what the relay left in the firewall couldn't be taken out. The lines from far-run.sh above say what. Run '$STEP' again. If it says the same, restart this Mac: that clears it."
+  [ -n "$FAR_JOB_FILE" ] || return 0
+  run far_try || die "The games run. Players far away stay off, because the firewall rule for them couldn't be shown to hold."
+  run write_plist "$FAR_PLIST" "$FAR_JOB_FILE"
+  run mv "$FAR_PLIST.new" "$FAR_PLIST"
+  run launchctl bootstrap system "$FAR_PLIST" || die "The games run. Players far away stay off, because launchd didn't take their job."
+  echo "Players far away can be let in. Nothing is open until somebody at home opens an evening."
 }
 
 step_start() {
@@ -715,7 +872,8 @@ step_start() {
 }
 
 restart() {
-  run write_plist # Whatever can go wrong with it does so while the old server still runs.
+  run write_plist "$PLIST" "$JOB_FILE" # Whatever can go wrong with it does so while the old server still runs.
+  far_off
   [ -n "$DRY" ] || GAMES_STOPPED=1
   # bootout can report an error while the job is still shutting down. Only the wait decides.
   ! launchctl print "system/$JOB" >/dev/null 2>&1 || run launchctl bootout "system/$JOB" || true
@@ -725,6 +883,7 @@ restart() {
   wait_for 30 "The game server didn't open its port. See why: sudo tail -20 $LOG" answers
   run touch "$CODE/worked"
   GAMES_STOPPED=
+  far_on
   echo "From a phone on the home Wi-Fi, open https://$GAMES_HOST:8756/ and check that the page loads with no warning."
 }
 

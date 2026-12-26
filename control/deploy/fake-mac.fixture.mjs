@@ -21,8 +21,8 @@ export const sharedGid = 361
 const tvJob = 'com.shimizu.hafa-tv-home'
 const controlJob = 'com.shimizu.hafa-control'
 const fileCommands = ['cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'chmod', 'tar', 'tee', 'find', 'test', 'ls']
-const fakeCommands = ['sudo', 'stat', 'chown', 'dscl', 'dseditgroup', 'launchctl', 'lsof', 'pgrep', 'sleep', 'curl', 'ipconfig', 'plutil']
-const lookingCommands = ['find', 'test', 'ls', 'stat', 'dscl', 'pgrep', 'lsof', 'ipconfig', 'plutil', 'curl', 'node'] // Without targets, they change nothing.
+const fakeCommands = ['sudo', 'stat', 'chown', 'dscl', 'dseditgroup', 'launchctl', 'lsof', 'pgrep', 'sleep', 'curl', 'ipconfig', 'plutil', 'pfctl', 'pkill', 'sandbox-exec', 'sysctl', 'lockf']
+const lookingCommands = ['find', 'test', 'ls', 'stat', 'dscl', 'pgrep', 'lsof', 'ipconfig', 'plutil', 'curl', 'node', 'pfctl', 'pkill', 'sysctl', 'lockf'] // Without targets, they change nothing.
 const systemCommand = name => ['/usr/bin/', '/bin/', '/usr/sbin/', '/sbin/'].map(dir => dir + name).find(existsSync)
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const photoId = bytes => sha(bytes).slice(0, 32)
@@ -421,7 +421,7 @@ export class FakeMac {
       const bits = [...'rwxrwxrwx'].map((letter, i) => (stat.mode >> (8 - i)) & 1 ? letter : '-').join('')
       text += format.replace('%u', uid).replace('%g', gid).replace('%Lp', (stat.mode & 0o777).toString(8))
         .replace('%Sp', (link ? 'l' : stat.isDirectory() ? 'd' : '-') + bits)
-        .replace('%HT', link ? 'Symbolic Link' : stat.isDirectory() ? 'Directory' : 'Regular File').replace('%N', () => path) + '\n'
+        .replace('%HT', link ? 'Symbolic Link' : stat.isDirectory() ? 'Directory' : 'Regular File').replace('%m', Math.floor(stat.mtimeMs / 1000)).replace('%N', () => path) + '\n'
     }
     return { code, text }
   }

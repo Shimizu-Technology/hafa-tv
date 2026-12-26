@@ -143,6 +143,13 @@
       .filter(group => group.games.length > 0)
   }
 
+  // What the results on this phone are about. Against the computer it's rounds, and points beside them would only seem to
+  // disagree. Whoever came in after the last round has none.
+  function playedFor(view) {
+    if (view.againstComputer) return ((view.moment && view.moment.ids) || [])[0] === view.you.id ? 'rounds' : 'nothing'
+    return (view.standings || []).some(entry => entry.id === view.you.id) ? 'points' : 'nothing'
+  }
+
   function resultsWinnerLine(view) {
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
     const hasPoints = !standings.some(entry => entry.score === null)
@@ -730,6 +737,7 @@
     readSetup,
     groupGames,
     resultsWinnerLine,
+    playedFor,
     crownLine,
     normalizeCodeInput,
     passInHash,
@@ -3856,13 +3864,6 @@
       wallSlot,
     }
     return mountedPhoneResults
-  }
-
-  // What the results on this phone are about. Against the computer it's rounds, and points beside them would only seem to
-  // disagree. Whoever came in after the last round has none.
-  function playedFor(view) {
-    if (view.againstComputer) return ((view.moment && view.moment.ids) || [])[0] === view.you.id ? 'rounds' : 'nothing'
-    return (view.standings || []).some(entry => entry.id === view.you.id) ? 'points' : 'nothing'
   }
 
   function syncPhoneResults(view) {
