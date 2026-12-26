@@ -14,6 +14,7 @@ const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
 const MORE_BUTTON_PX = 44
+const LARGE_LETTER_PX = 20 // A quarter larger than usual.
 
 // TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
 // the volume with TV off. The row with the volume never moves: it's above the tabs, and what's said comes above it.
@@ -453,11 +454,25 @@ export function tvScreen({
     dock.hidden = !remote || remote.row.hidden || none
     moreButton.hidden = !remote || remote.more.hidden
     placeRow()
-    // With large letters on a small phone it would take too much of the screen. Then it scrolls with the page.
-    // Counted from what never changes its height, so that it's the same whatever is on.
-    const row = remote?.row.offsetHeight
+    fitWords()
+  }
+
+  // The words are as large as somebody has set them, so with large ones the page is laid out differently: the doors and
+  // the volume get more room, and the volume scrolls with the page, where it can't lie over anything.
+  // Counted from what doesn't depend on the TV, so that nothing jumps when that changes.
+  function fitWords() {
+    if (!awake()) return
+    const letter = parseFloat(window.getComputedStyle?.(document.documentElement).fontSize) || 16
+    const large = letter >= LARGE_LETTER_PX
+    // The longest word of a key is "Quieter" and that of a door "photos".
+    const doorsWide = doors.clientWidth
+    if (doorsWide) doors.classList.toggle('tv-doors-listed', doorsWide < 3 * (3.6 * letter + 8) + 20)
+    const row = remote?.row
+    if (!row?.offsetHeight) return
+    const wide = row.clientWidth < 4 * (3.55 * letter + 4) + 24
+    for (const part of [row, remote.more]) part.classList.toggle('remote-large', wide)
     const tabs = document.querySelector('nav').offsetHeight ?? 0
-    if (awake() && row) dock.classList.toggle('tv-dock-flows', row + MORE_BUTTON_PX + tabs > window.innerHeight / 3)
+    dock.classList.toggle('tv-dock-flows', large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > window.innerHeight / 3)
   }
 
   main.classList.add('tv-screen')

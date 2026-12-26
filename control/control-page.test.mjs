@@ -18472,7 +18472,7 @@ test('a quick choice in the settings of a game counts too', async () => {
 
 test('the words of the tabs keep room beside each other, however large the letters are', () => {
   const css = pageStyle('base')
-  assert.match(css, /\.tab-links a \{ font-size: min\(var\(--body\), 6\.4vw\); \}/)
+  assert.match(css, /\.tab-links a \{[^}]*min-width: min-content;[^}]*font-size: var\(--body\)/, 'how it looks: text-size.test.mjs')
   assert.match(css, /\.tab-links \.count \{[^}]*left: min\(calc\(50% \+ 6px\), calc\(100% - 2\.4em\)\)/)
   assert.match(css, /@media \(min-width: 28em\) and \(max-width: 52\.49em\) and \(max-height: 28\.75em\)/, 'beside the icons only where that fits')
 })
@@ -21158,6 +21158,10 @@ test('the row with the volume is one and the same on TV and under More buttons, 
   await f.tap(f.p.button('Done', f.p.dialog))
   assert.equal(f.p.dialog.open, false)
   assert.ok(isIn(louder, f.p.main.querySelector('.tv-dock')))
+})
+
+test('no word on TV or in the tabs is kept small by the width of the phone', () => {
+  for (const sheet of ['base', 'tv']) assert.doesNotMatch(pageStyle(sheet), /font-size: [^;]*vw/, sheet)
 })
 
 test('with letters so large that the volume would take a third of the phone, it scrolls with the page', async () => {

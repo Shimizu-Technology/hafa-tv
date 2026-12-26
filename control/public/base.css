@@ -305,16 +305,14 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 }
 .tab-links { display: flex; height: 100%; padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }
 .tab-links a {
-  position: relative; display: grid; align-content: center; justify-items: center; gap: 2px; flex: 1 1 0; min-width: 0;
-  color: var(--dim); font-size: var(--small); font-weight: 600; line-height: 1.2; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  position: relative; display: grid; align-content: center; justify-items: center; gap: 2px; flex: 1 1 0; min-width: min-content;
+  color: var(--dim); font-size: var(--body); font-weight: 600; line-height: 1.2; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .tab-links a:focus-visible { outline-offset: -4px; border-radius: var(--r-control); }
-/* A third of a phone has room for a word this wide. Only much larger letters come to it, and then they stop there. */
-.tab-links a { font-size: min(var(--body), 6.4vw); }
 .tab-links .icon { width: 1.5rem; height: 1.5rem; }
 .tab-links a[aria-current] { color: var(--accent); }
 .tab-links .count {
-  position: absolute; top: 4px; left: min(calc(50% + 6px), calc(100% - 2.4em)); font-size: min(var(--small), 4.4vw);
+  position: absolute; top: 4px; left: min(calc(50% + 6px), calc(100% - 2.4em)); font-size: var(--small);
   min-width: 1.54em; height: 1.54em; padding-inline: .46em;
 }
 .brand, .tabs .live, .side-me { display: none; }
