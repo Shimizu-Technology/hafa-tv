@@ -429,7 +429,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
       onCleared: () => { isFull = false; tell() },
     })
     batcher.resetTurn(me.canvas?.expectedSeq ?? 1)
-    const tell = () => { notice.textContent = isFull ? 'The page is full. Clear it to keep drawing.' : 'Draw it with your finger!' }
+    const tell = () => { notice.textContent = isFull ? 'The page is full. Clear it to keep drawing.' : hasKeys() ? 'Draw here!' : 'Draw it with your finger!' }
 
     const place = ev => {
       const box = canvas.getBoundingClientRect()
@@ -487,6 +487,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
       canvas: null, // What comes back from the TV is on it already.
       update() {
         batcher.syncCanvasStatus(me.canvas)
+        tell()
         setHead(words())
         setTime(me.drawTimeLeftMs, me.drawDurationMs)
       },

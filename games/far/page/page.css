@@ -73,6 +73,8 @@
 
 .far-head {
   grid-area: head;
+  position: relative;
+  z-index: 30;
   display: none;
   align-items: center;
   gap: 6px;
@@ -163,8 +165,7 @@
 
 .far-tray {
   position: absolute;
-  z-index: 30;
-  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  top: 100%;
   left: 50%;
   width: min(100% - 16px, 420px);
   padding: 8px;
@@ -720,6 +721,11 @@
 
 .has-keys .far-keys {
   display: block;
+}
+
+.has-keys .for-thumbs,
+.far:not(.has-keys) .for-keys {
+  display: none;
 }
 
 .far-told {

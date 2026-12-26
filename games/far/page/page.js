@@ -140,7 +140,7 @@ function waveRow() {
 const tray = (() => {
   const box = add(el('div', 'far-tray'), waveRow())
   box.hidden = true
-  far.append(box)
+  headEl.append(box) // Under it, however tall it is.
   let late = null
   const set = open => {
     clearTimeout(late)
@@ -148,6 +148,13 @@ const tray = (() => {
     head?.waveButton.setAttribute('aria-expanded', String(open))
     if (open) late = setTimeout(() => set(false), TRAY_MS)
   }
+  addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape' || box.hidden) return
+    const isInside = box.contains(document.activeElement)
+    set(false)
+    if (isInside) head.waveButton.focus()
+  })
+  addEventListener('pointerdown', ev => { if (!box.hidden && !box.contains(ev.target) && !head.waveButton.contains(ev.target)) set(false) }, true)
   return { toggle: () => set(box.hidden), close: () => { if (!box.hidden) set(false) } }
 })()
 
@@ -218,7 +225,7 @@ function door() {
 
   const check = el('input')
   Object.assign(check, { type: 'checkbox', checked: remember })
-  const box = add(el('label', 'far-check'), check, el('span', '', 'Remember me on this phone'))
+  const box = add(el('label', 'far-check'), check, add(el('span'), el('span', 'for-thumbs', 'Remember me on this phone'), el('span', 'for-keys', 'Remember me here')))
   const knock = el('button', 'far-knock', 'Knock on the door')
   knock.type = 'submit'
 

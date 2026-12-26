@@ -291,6 +291,32 @@ test('a broken line changes nothing: the game that is on stays', { timeout: 90_0
   assert.deepEqual(wrong, [])
 })
 
+test('with a keyboard: words that fit, and Escape or a tap elsewhere closes the waves, which are under the top', { timeout: 90_000 }, async t => {
+  const guest = await open(t, { width: 1280, height: 800, mobile: false, games: ['fake'] })
+  if (!guest) return
+  const { page, knock, wrong } = guest
+  await page.until(`document.querySelector('.far-knock')`)
+  assert.equal(await page.run(says('Remember me here')), true)
+  assert.equal(await page.run(says('on this phone')), false)
+  await knock()
+  await page.until(isAt('play'), 'the game', 60_000)
+  const isOpen = `!document.querySelector('.far-tray').hidden`
+  const wave = `document.querySelector('[aria-label="Send a wave"]')`
+  await page.until(`${wave}.offsetParent && !${wave}.disabled`)
+  const tapAt = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }) }
+  await page.run(`${wave}.click()`)
+  assert.equal(await page.run(isOpen), true)
+  assert.ok(await page.run(`document.querySelector('.far-tray').getBoundingClientRect().top >= document.getElementById('far-head').getBoundingClientRect().bottom - 1`))
+  assert.deepEqual(await page.run(LOOK), [])
+  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  assert.equal(await page.run(isOpen), false)
+  await page.run(`${wave}.click()`)
+  assert.equal(await page.run(isOpen), true)
+  await tapAt(20, 780)
+  assert.equal(await page.run(isOpen), false)
+  assert.deepEqual(wrong, [])
+})
+
 test('a bad line: words in a place of their own, nothing moves, and the seat is still there after', { timeout: 120_000 }, async t => {
   const guest = await open(t, { play: false })
   if (!guest) return
