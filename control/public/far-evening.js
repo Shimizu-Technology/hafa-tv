@@ -50,7 +50,7 @@ export function farRow(far, viewer) {
   const knock = farKnock(far)
   if (knock) return { ...knock, opens: true, calls: true }
   if (far.phase === 'closed') return { title: FAR_TITLE, details: farEndedText(far) || 'Family far away plays along with a link.', opens: true }
-  if (far.lost && far.phase !== 'closed') return { title: 'Off island', details: farLostText(far), opens: true }
+  if (far.lost && far.phase !== 'closed') return { title: 'Off island', details: farLostText(far).replace(' It keeps trying.', ''), opens: true } // One line, so the games stay where they are.
   if (far.phase === 'opening') return { title: 'Off island: opening…', details: 'This can take half a minute.', opens: true }
   if (far.phase === 'waiting') return { title: 'Off island: not open yet', details: 'It opens when the game with family photos is over.', opens: true }
   const inside = far.guests.length ? farNames(far.guests) + (far.guests.length === 1 ? ' is in.' : ' are in.') : 'Nobody is in yet.'
