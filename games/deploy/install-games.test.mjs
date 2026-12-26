@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { guid } from '../../control/deploy/fake-mac.fixture.mjs'
-import { GamesMac, gamesControlGid, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
+import { GamesMac, far, farGid, farJob, gamesControlGid, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
 
 const script = fileURLToPath(new URL('./install-games.sh', import.meta.url))
 const base = { concurrency: 4, timeout: 900_000 }
@@ -110,7 +110,8 @@ describe('the installer, end to end', base, () => {
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
     const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir']
     assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away and the camera page, which are off')
-    assert.doesNotMatch(plist, /<key>HAFA_GAMES_FAR/, 'and nothing the installer does can turn players far away on')
+    assert.doesNotMatch(plist, /HAFA_GAMES_FAR</, 'and without their settings players far away stay off')
+    assert.deepEqual([mac.jobs[farJob].loaded, existsSync(mac.farPlist), existsSync(mac.farLink), mac.records['/Users/_hafafar']], [false, false, false, undefined])
   })
 
   test("leaves HAFA_GAMES_CONTROL out with a clear line when the server doesn't know it", async t => {
@@ -453,9 +454,10 @@ describe('settings and accounts', base, () => {
     assert.ok(!mac.records['/Groups/_hafagamectl'])
   })
 
-  test('both installers have the same rule for the host name', () => {
+  test('both installers have the same rule for the host name and the messenger', () => {
     const rule = (file, name) => readFileSync(new URL(file, import.meta.url), 'utf8').match(new RegExp(`^ +setting ${name} '(.*)'$`, 'm'))[1]
     assert.equal(rule('./install-games.sh', 'GAMES_HOST'), rule('../../control/deploy/install-control.sh', 'HAFA_CONTROL_GAMES'))
+    assert.equal(rule('./install-games.sh', 'GAMES_FAR_MESSENGER'), rule('../../control/deploy/install-control.sh', 'HAFA_CONTROL_MESSENGER'))
   })
 
   test('makes a hidden account and two groups of exactly two', async t => {
@@ -718,9 +720,10 @@ describe('versions', base, () => {
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
       assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
     }
-    assert.deepEqual(inside('games/deploy'), [gamesJob + '.plist.tmpl'])
+    const relay = [farJob + '.plist.tmpl', 'far-run.sh', 'far-wall.rules', 'far-wall.sb'] // The game server reads none of these.
+    assert.deepEqual(inside('games/deploy'), [...relay, gamesJob + '.plist.tmpl'].sort())
     assert.ok(files.includes('games/later-part.mjs'))
-    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), [])
+    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), ['games/deploy/far-run.sh'])
   })
 
   // Made-up games that read their files in every way the real ones do. No import names any of these files.
@@ -780,7 +783,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
     'table.mjs', 'pretend-tv.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
-    'look/sprites/crab.svg', 'look/gallery/tv.html'
+    'look/sprites/crab.svg', 'look/gallery/tv.html', 'far/site.mjs', 'far/page/index.html', 'far/page/page.js', 'far/messenger/worker.mjs',
   ].map(name => [name, 'never installed']))
   const installedFiles = mac => {
     const files = []
@@ -1038,7 +1041,8 @@ console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${l
     await works(mac, 'code')
     assert.ok(existsSync(join(mac.gamesCode, 'games/control-link.mjs')))
     const far = readdirSync(join(mac.gamesCode, 'games/far')).sort()
-    assert.deepEqual(far, ['evening.mjs', 'link.mjs', 'list.mjs', 'pictures.mjs', 'seat.mjs', 'shapes.mjs'])
+    assert.deepEqual(far, ['evening.mjs', 'link.mjs', 'list.mjs', 'messenger', 'pictures.mjs', 'rules.mjs', 'seat.mjs', 'shapes.mjs'])
+    assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/far/messenger')).sort(), ['messenger.mjs', 'relay.mjs', 'service.mjs', 'wall.mjs'])
   })
 
   test('installs only from a complete release that root alone can change', async t => {
@@ -1205,6 +1209,220 @@ describe('starting', base, () => {
   })
 })
 
+describe('players far away', base, () => {
+  const withFar = async (t, ...steps) => {
+    const mac = await GamesMac.create(t)
+    mac.configure(far)
+    for (const step of steps) {
+      await does(mac, step)
+      if (step === 'folders') mac.giveKey()
+    }
+    return mac
+  }
+  const isOn = mac => [mac.jobs[farJob].loaded, existsSync(mac.farPlist), mac.jobs[gamesJob].env?.HAFA_GAMES_FAR]
+
+  test('with the settings there is an account that can do nothing else, and a job that waits for an evening', async t => {
+    const mac = await withFar(t, 'account', 'folders', 'code')
+    const dry = await works(mac, 'start', { dry: true })
+    assert.equal(dry.changes, 0)
+    const { text } = await works(mac, 'start')
+    assert.match(text, /Nothing is open until somebody at home opens an evening/)
+    mac.settle()
+    assert.deepEqual(isOn(mac), [true, true, mac.farLink])
+    assert.equal(lstatSync(mac.farPlist).mode & 0o777, 0o644)
+    assert.deepEqual(mac.jobs[farJob].env, {
+      Label: farJob, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HAFA_FAR_ACCOUNT: '_hafafar', HAFA_FAR_UID: '373', HAFA_FAR_NODE: mac.path('opt/homebrew/bin/node'),
+      HAFA_FAR_SOCKETS: mac.farLink, HAFA_FAR_MESSENGER: far.GAMES_FAR_MESSENGER, HAFA_FAR_KEY: mac.farKey,
+      StandardOutPath: '/dev/null', StandardErrorPath: mac.farLog,
+    })
+    const plist = readFileSync(mac.farPlist, 'utf8')
+    assert.match(plist, /<key>RunAtLoad<\/key><false\/>/)
+    assert.ok(plist.includes(`<key>PathState</key>\n    <dict>\n      <key>${mac.farLink}/open</key><true/>`))
+    assert.match(plist, new RegExp(`<string>${mac.gamesCode}/games/deploy/far-run.sh</string>`))
+    // The rule was tried and is out again.
+    assert.deepEqual(mac.firewall, { on: false, rules: '', held: [] })
+    assert.ok(!existsSync(mac.path('private/var/run/hafa-far.token')))
+
+    const { _hafafar: user } = { _hafafar: mac.records['/Users/_hafafar'] }
+    assert.deepEqual([user.UniqueID, user.PrimaryGroupID, user.UserShell, user.Password, user.NFSHomeDirectory], ['373', '374', '/usr/bin/false', '*', '/var/empty'])
+    assert.equal(mac.records['/Groups/_hafafar'].GroupMembership, '_hafafar')
+    await works(mac, 'verify')
+    mac.put(join(mac.farLink, 'far.sock'), 370, farGid, 0o660)
+    await works(mac, 'verify')
+    // Every step again changes nothing.
+    const before = mac.picture()
+    for (const step of ['account', 'folders', 'code', 'start']) await works(mac, step)
+    same(mac.picture(), before)
+  })
+
+  test('the key is never shown, and nothing starts without a good one', async t => {
+    const mac = await withFar(t, 'account', 'folders', 'code', 'start')
+    const secret = 'S3cret_'.repeat(7)
+    mac.giveKey({ text: secret })
+    let said = ''
+    for (const step of ['verify', 'folders', 'code', 'start', 'rollback']) said += (await works(mac, step)).text + JSON.stringify(mac.calls)
+    assert.ok(!said.includes('S3cret') && !readFileSync(mac.farPlist, 'utf8').includes('S3cret'))
+    for (const [given, reason] of [
+      [{ mode: 0o444 }, /key is '0 374 444/], [{ mode: 0o640 }, /key is '0 374 640/], [{ uid: 373 }, /key is '373 374 440/], [{ gid: 0 }, /key is '0 0 440/],
+      [{ text: 'S3cret' }, /doesn't hold one key/], [{ text: '' }, /doesn't hold one key/], [{ text: `${secret}\n${secret}\n` }, /doesn't hold one key/],
+      [{ text: `${secret} ` }, /doesn't hold one key/],
+    ]) {
+      mac.giveKey({ text: secret, ...given })
+      for (const step of ['verify', 'start']) assert.doesNotMatch((await fails(mac, step, reason)).text, /S3cret/)
+    }
+    rmSync(mac.farKey)
+    await fails(mac, 'start', /There's no key at [^]*runbook/)
+    assert.equal(mac.playing(), 'one', 'the games go on')
+  })
+
+  test('when the firewall rule does not hold, the games run and players far away stay off', async t => {
+    const mac = await withFar(t, 'account', 'folders', 'code')
+    for (const [change, reason] of [
+      [{ leaks: true }, /doesn't hold the relay's account[^]*The games run\. Players far away stay off/],
+      [{ leaks: false, skips: true }, /leaves out an interface[^]*The games run\. Players far away stay off/],
+      [{ skips: false, broken: true }, /no telling whether the firewall rule would hold[^]*stay off/],
+    ]) {
+      Object.assign(mac.firewall, change)
+      await fails(mac, 'start', reason)
+      mac.settle()
+      assert.equal(mac.playing(), 'one')
+      assert.deepEqual(isOn(mac).slice(0, 2), [false, false])
+      assert.deepEqual([mac.firewall.on, mac.firewall.rules], [false, ''])
+    }
+    Object.assign(mac.firewall, { broken: false })
+    await works(mac, 'start')
+    assert.deepEqual(isOn(mac), [true, true, mac.farLink])
+  })
+
+  // A run that was killed left its rule and its number. Nobody restarted the Mac.
+  test('what a killed evening left in the firewall is taken out by start and by rollback, and it is said when that fails', async t => {
+    const mac = await withFar(t, 'account', 'folders')
+    // The first version is from before the relay: neither it nor its installer has the relay's files.
+    mac.release('old')
+    mac.edit('games/server.mjs', text => text.replace(/^.*env\.HAFA_GAMES_FAR.*\n/m, ''))
+    mac.edit('games/deploy/install-games.sh', text => text.replace(/^  for file in "\$\{FAR_FILES\[@\]\}".*\n/m, ''))
+    await does(mac, 'code', 'start')
+    assert.ok(!existsSync(join(mac.gamesCode, 'games/deploy/far-run.sh')))
+    mac.release('new')
+    await does(mac, 'code', 'start')
+    const beforeIsOld = mac.save()
+    t.after(beforeIsOld.remove)
+    mac.release('newer')
+    await does(mac, 'code', 'start')
+    const beforeHasRelay = mac.save()
+    t.after(beforeHasRelay.remove)
+    const token = mac.path('private/var/run/hafa-far.token')
+    const leave = (good = beforeHasRelay) => {
+      good.restore()
+      mac.firewall = { on: true, rules: 'block drop quick proto tcp all user = 373\n', held: ['88', '77'] }
+      mac.write('private/var/run/hafa-far.token', 'pf enabled\nToken : 77\n', 0o600)
+    }
+    const isOut = () => [mac.firewall.on, mac.firewall.rules, mac.firewall.held, existsSync(token)]
+    leave()
+    await fails(mac, 'verify', /the relay's firewall rule is still there\. 'start' takes it out/)
+    for (const [step, good, change, isOnAfter] of [
+      ['start', beforeHasRelay, () => {}, true], ['rollback', beforeHasRelay, () => {}, true],
+      // The settings are gone, or the version that comes back has no relay.
+      ['start', beforeHasRelay, () => mac.configure(), false], ['rollback', beforeIsOld, () => {}, false],
+    ]) {
+      leave(good)
+      change()
+      mac.firewall.keeps = true
+      await fails(mac, step, /couldn't be given back[^]*The games run\. Players far away stay off[^]*Run '(start|rollback)' again/)
+      mac.settle()
+      assert.ok(mac.playing(), 'the games go on')
+      assert.deepEqual(isOut(), [true, 'block drop quick proto tcp all user = 373\n', ['88', '77'], true])
+      assert.deepEqual(isOn(mac).slice(0, 2), [false, false])
+      mac.firewall.keeps = false
+      await works(mac, step === 'rollback' ? 'start' : step)
+      assert.deepEqual(isOut(), [true, '', ['88'], false], 'and somebody else keeps the firewall on')
+      assert.equal(isOn(mac)[0], isOnAfter)
+    }
+    // pfctl was killed before it had written its number down.
+    leave()
+    mac.write('private/var/run/hafa-far.token', '', 0o600)
+    await fails(mac, 'start', /no whole number in it[^]*The games run\. Players far away stay off[^]*restart this Mac/)
+    mac.settle()
+    assert.ok(mac.playing())
+    assert.deepEqual([mac.firewall.held, existsSync(token), isOn(mac)[0]], [['88', '77'], true, false])
+    mac.reboot()
+    await works(mac, 'start')
+    assert.deepEqual(isOn(mac), [true, true, mac.farLink])
+  })
+
+  test('taking the settings out switches it off, and a version from before knows nothing of it', async t => {
+    const mac = await withFar(t, 'account', 'folders')
+    mac.release('old')
+    mac.edit('games/server.mjs', text => text.replace(/^.*env\.HAFA_GAMES_FAR.*\n/m, ''))
+    await does(mac, 'code')
+    assert.match((await works(mac, 'start')).text, /has no relay yet/)
+    assert.deepEqual(isOn(mac), [false, false, undefined])
+    mac.release('new')
+    await does(mac, 'code', 'start', 'verify')
+    assert.deepEqual(isOn(mac), [true, true, mac.farLink])
+    assert.match((await works(mac, 'rollback')).text, /has no relay yet/)
+    assert.deepEqual(isOn(mac), [false, false, undefined])
+    await works(mac, 'verify')
+    mac.release('newer')
+    await does(mac, 'code', 'start')
+    assert.deepEqual(isOn(mac), [true, true, mac.farLink])
+    mac.configure()
+    await works(mac, 'start')
+    assert.deepEqual(isOn(mac), [false, false, undefined])
+    assert.ok(existsSync(mac.farKey), 'the key stays, for the next time')
+    await works(mac, 'verify')
+    mac.reboot()
+    assert.deepEqual(isOn(mac), [false, false, undefined])
+  })
+
+  test('half the settings, a taken number or a wrong address stop it before anything changes', async t => {
+    const mac = await GamesMac.create(t)
+    for (const [change, reason] of [
+      [{ GAMES_FAR_GID: undefined }, /GAMES_FAR_GID is missing/], [{ GAMES_FAR_UID: undefined }, /GAMES_FAR_UID is missing/],
+      [{ GAMES_FAR_MESSENGER: undefined }, /GAMES_FAR_MESSENGER is missing/],
+      ...['http://messenger.example.test', 'https://messenger.example.test/', 'https://messenger.example.test:444', 'https://localhost', 'https://a.b|c', 'https://me@a.b']
+        .map(GAMES_FAR_MESSENGER => [{ GAMES_FAR_MESSENGER }, /GAMES_FAR_MESSENGER is missing or wrong/]),
+      [{ GAMES_FAR_UID: 370 }, /must be different/], [{ GAMES_FAR_GID: gamesGid }, /must be different/], [{ GAMES_FAR_GID: gamesControlGid }, /must be different/],
+      [{ GAMES_FAR_UID: 360 }, /already belongs to _hafacontrol/],
+    ]) {
+      mac.configure({ ...far, ...change })
+      const before = mac.picture()
+      await fails(mac, 'account', reason)
+      same(mac.picture(), before)
+    }
+  })
+
+  test('verify notices what is too open, what is changed and what should not run', async t => {
+    const mac = await withFar(t, 'account', 'folders', 'code', 'start')
+    const state = dirname(mac.farKey)
+    const good = mac.save()
+    t.after(good.remove)
+    for (const [spoil, reason] of [
+      [() => chmodSync(mac.farLink, 0o755), /games-far is '370 374 755/],
+      [() => mac.owners.set(mac.key(mac.farLink), { uid: 373, gid: farGid }), /games-far is '373/],
+      [() => chmodSync(state, 0o755), /hafa-far is '0 374 755/],
+      [() => mac.acls.set(mac.key(state), ['0: user:_www allow list']), /hafa-far has access rules/],
+      [() => mac.acls.set(mac.key(mac.farKey), ['0: user:_www allow read']), /key has access rules/],
+      [() => chmodSync(mac.farLog, 0o644), /hafa-far\.log is wrong/],
+      [() => { mac.records['/Groups/_hafafar'].GroupMembership += ' _www' }, /_hafafar should hold exactly _hafafar\. It holds/],
+      [() => { mac.records['/Groups/_hafagamectl'].GroupMembership += ' _hafafar' }, /_hafagamectl should hold exactly/],
+      [() => { mac.records['/Groups/_hafashare'].GroupMembership += ' _hafafar' }, /_hafafar must not have access/],
+      [() => writeFileSync(join(mac.gamesCode, 'games/deploy/far-run.sh'), 'exit'), /far-run\.sh/],
+      [() => { mac.stray = true }, /Something of _hafafar is running, and no evening is open/],
+    ]) {
+      spoil()
+      const { code, text } = await mac.run('verify')
+      assert.notEqual(code, 0, String(reason))
+      assert.match(text, reason)
+      mac.stray = false
+      good.restore()
+    }
+    mac.stray = true
+    mac.put(join(mac.farLink, 'open'), 370, farGid, 0o640)
+    assert.match((await works(mac, 'verify')).text, /An evening with players far away is open right now/)
+  })
+})
+
 // Stops the installer dead at every change it makes, and restarts the Mac. Running the
 // step again must end exactly where an undisturbed run ends.
 describe('killed at any point, then run again', base, () => {
@@ -1224,6 +1442,9 @@ describe('killed at any point, then run again', base, () => {
     } },
     { step: 'start', version: 'two', setup: async mac => { await does(mac, ...running); mac.release('two'); await does(mac, 'code') } },
     { step: 'rollback', version: 'one', setup: async mac => { await does(mac, ...running); mac.release('two'); await does(mac, 'code', 'start') } },
+    // The same with players far away.
+    { step: 'account', version: 'one', setup: async mac => { await does(mac, ...running); mac.configure(far) } },
+    { step: 'start', version: 'one', setup: async mac => { mac.configure(far); await does(mac, 'account', 'folders', 'code'); mac.giveKey(); await does(mac, 'start') } },
     { step: 'rollback', version: 'one', setup: async mac => { await does(mac, ...running); mac.release('two', { games: 'crashes' }); await does(mac, 'code') } }
   ]) test(`${step}, ending with ${version ?? 'nothing'} running`, async t => {
     const mac = await GamesMac.create(t)
@@ -1257,7 +1478,7 @@ describe('killed at any point, then run again', base, () => {
         assert.ok(mac.playing(), 'after a rollback ' + note)
       }
     }
-    assert.ok(stopAt > 4 && stopAt < 40, `${stopAt} points`)
+    assert.ok(stopAt > 4 && stopAt < 60, `${stopAt} points`)
   })
 
   test('a failed command always says what to do next', async t => {

@@ -118,6 +118,36 @@
 .games-start-hint.games-calm { color: var(--dim); font-size: var(--small); text-align: center; }
 :is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
+/* --- Family off island (far-evening.js): the row above the games, and its sheet --- */
+
+.games-far { margin-bottom: var(--s4); }
+.games-far .list-row-words strong { font-size: var(--body); overflow-wrap: anywhere; }
+.games-far-calls { background: var(--accent-soft); }
+.games-far-calls .list-row-picture { color: var(--accent); }
+.games-far-calls .list-row-words strong { font-weight: 600; }
+
+.far-sheet { gap: var(--s4); }
+.far-sheet h2, .far-words { overflow-wrap: anywhere; }
+.far-sheet .stack { gap: var(--s4); }
+.far-sheet button[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+.far-calm { color: var(--dim); }
+.far-full { padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--warn-soft); color: var(--warn); }
+.far-door, .far-inside { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.far-knock { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding: var(--s4); border-radius: var(--r-card); background: var(--accent-soft); }
+.far-knock strong { font-size: var(--large); }
+.far-words { display: grid; gap: 2px; min-width: 0; }
+.far-answers, .far-ways, .far-asking { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: var(--s3); }
+:is(.far-answers, .far-ways, .far-asking) button { min-height: var(--action); }
+.far-answers button:not(.primary) { background: var(--surface); }
+.far-guest { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding-block: var(--s2); }
+.far-guest + .far-guest { border-top: 1px solid var(--hairline); }
+.far-guest .far-words { flex: 1 1 8rem; }
+.far-link { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); justify-items: stretch; }
+.far-code { justify-self: center; width: min(100%, 184px); aspect-ratio: 1; overflow: hidden; border-radius: var(--r-control); background: #fff; } /* A camera reads it from white. */
+.far-code svg { display: block; width: 100%; height: 100%; }
+.far-link .details { text-align: center; }
+.far-ending { justify-content: space-between; }
+
 @media (min-width: 70em) {
   .games-content { grid-template-columns: minmax(0, 1fr) 320px; gap: var(--s5) var(--s8); align-items: start; }
   .games-content > * { grid-column: 1; }

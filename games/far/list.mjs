@@ -44,6 +44,7 @@ export const RESULTS = {
   endMessage: text,
   standings: list(person({ ...SEAT, place: number, note: text })),
   moment: { text, title: text, ids: list(player) },
+  againstComputer: flag,
 }
 
 export const HOW_TO = {
@@ -66,7 +67,7 @@ export const PHONE_RESULTS = { ownPlace: number, score: number }
 export const STAYS = Object.freeze([
   'tv.viewer', 'tv.code', 'tv.setup', 'tv.packs', 'tv.packId',
   'tv.canSkip', 'tv.ready', 'tv.leaving', 'tv.leavingInMs', 'tv.choosing', // What the remote can do, and what the TV shows then.
-  'tv.doing', 'tv.againstComputer', // Two lines on the TV. A page for guests from far away may want them one day.
+  'tv.doing', // A line on the TV. A page for guests from far away may want it one day.
   'phone.viewer', 'phone.setup', 'phone.packs', 'phone.packId', 'phone.you.little', 'phone.little', 'phone.takenAvatars',
   'phone.players', 'phone.canStartMatch', 'phone.canStartDraw', 'phone.waitingForHost', 'phone.message', 'phone.canSkip',
   'phone.standings', 'phone.moment', 'phone.againstComputer', 'phone.endReason', 'phone.endMessage', 'phone.packKind', // The TV's has them.

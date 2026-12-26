@@ -88,6 +88,7 @@ try {
       statusDir: env.HAFA_CONTROL_STATUS,
       statusUid: Number(env.HAFA_CONTROL_STATUS_UID),
       gamesHost: env.HAFA_CONTROL_GAMES,
+      gamesMessenger: env.HAFA_CONTROL_MESSENGER,
       gamesDir: env.HAFA_CONTROL_GAMES_DIR,
       gamesUid: env.HAFA_CONTROL_GAMES_UID === undefined ? undefined : Number(env.HAFA_CONTROL_GAMES_UID),
       gamesGid: env.HAFA_CONTROL_GAMES_GID === undefined ? undefined : Number(env.HAFA_CONTROL_GAMES_GID),

@@ -287,3 +287,20 @@ for (const game of onlyAtHome) {
     assert.equal(late.screen.status, 'lobby')
   })
 }
+
+test('a game against the computer, for a guest who came in at the end: who played, how it went, and no word about them', async () => {
+  const house = await openHouse({ home: 1, far: 0, howToMs: 0 })
+  await house.play('splash')
+  const { id } = house.phones[0]
+  const guest = house.addGuest()
+  house.wait(100)
+  const { status, againstComputer, moment, standings } = guest.screen
+  assert.deepEqual([status, againstComputer, moment.ids], ['results', true, [id]])
+  assert.match(moment.text, /computer/)
+  assert.deepEqual(standings.map(one => one.id), [id])
+  assert.equal(Object.hasOwn(guest.me, 'againstComputer'), false, 'once is enough')
+
+  const two = await openHouse({ home: 2, far: 1, howToMs: 0 })
+  await two.play('splash')
+  assert.equal(two.guests[0].screen.againstComputer, undefined, 'only then')
+})

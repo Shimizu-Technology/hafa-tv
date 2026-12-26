@@ -213,7 +213,7 @@ function drawVote(view) {
         }
         status.classList.remove('is-locked')
         status.textContent = answer.code === 'stale-stage'
-          ? 'Time is up — look at the TV!'
+          ? (ctx.far ? 'Time is up!' : 'Time is up — look at the TV!')
           : 'Tap again to send your vote.'
       })
     })
@@ -243,7 +243,7 @@ function drawTally(view) {
   card.append(
     crown,
     ctx.el('p', 'lk-eyebrow', 'Votes are in!'),
-    ctx.el('h1', 'lk-hero-title', 'Look at the TV!'),
+    ctx.el('h1', 'lk-hero-title', ctx.far ? 'Counting them…' : 'Look at the TV!'),
     ctx.el('p', 'lk-hero-sub', body),
   )
   root.append(card)

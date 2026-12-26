@@ -16,5 +16,11 @@ GAMES_CONTROL_GID=000
 # See "Family photos in the games".
 #GAMES_PHOTOS=on
 
+# Players far away, through a messenger of your own. Leave all three out to keep it off.
+# See "Players far away". A free user ID and a free group ID, both for _hafafar.
+#GAMES_FAR_MESSENGER=https://messenger.example.test
+#GAMES_FAR_UID=000
+#GAMES_FAR_GID=000
+
 # The camera page, a test. Leave this out unless you're trying it. See "The camera page".
 #GAMES_CAMERA=on

@@ -116,6 +116,8 @@ Somebody may one day play from another house. What such a player gets is copied 
 - Or `{ tv, phone, replies, scene, stays }`: every name in what `tv`, `phone`, `scene` and your replies return, with what kind of thing it is. `stays` has the names that aren't for them.
 - **A new field in a view needs a line in the list too.** The test names the ones that are missing, plays the game with guests who know nothing but what they were sent, and looks for names from home in it.
 - Never put a person's name in a view. You don't get any: the pages look them up by id.
+- Their page uses your phone panel as it is. It has no TV: where your panel says "Look at the TV!", ask `ctx.far` and say something else. `ctx.keys` is true on a computer, where a live game is steered with the arrow keys.
+- In a live game your TV painter draws their picture too. Only there the view has `you.id`, the player it's drawn for, so that you can mark whose crab it is. The TV at home never has it.
 
 ## Live games
 

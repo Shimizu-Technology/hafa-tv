@@ -15,6 +15,7 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 | `HAFA_CONTROL_IMMICH` | Optional local Immich address (`http://127.0.0.1:PORT`) |
 | `HAFA_CONTROL_IMMICH_FROM` | Start date for photo review (`YYYY-MM-DD` in `Pacific/Guam`, or ISO timestamp); required when `HAFA_CONTROL_IMMICH` is set |
 | `HAFA_CONTROL_GAMES` | Optional games host name for the guest link (`https://<host>:8756/`); set together with `HAFA_CONTROL_GAMES_DIR` and `HAFA_CONTROL_GAMES_UID` |
+| `HAFA_CONTROL_MESSENGER` | Optional address of the messenger for family off island (`https://<host>`, no port or path), only with the games settings. `http://127.0.0.1:<port>` is for practice on one computer |
 | `HAFA_CONTROL_GAMES_DIR` | Absolute path to the games control socket directory containing `control.sock` |
 | `HAFA_CONTROL_GAMES_UID`, `HAFA_CONTROL_GAMES_GID` | Numeric owner ID (and optional group ID) for the games control socket directory and socket |
 
@@ -439,6 +440,23 @@ which brings a guest in the same way. `passes` in `GET /api/games` says that
 the game server knows passes, and `seat` which player this phone is. A game
 server from before them leaves `passes` false: then the page has its link to the
 play page and the letters, as before.
+
+**Family off island** plays along over the internet, for an evening that somebody
+who can manage opens on **Play**. `GET /api/games/far` says how it stands. Whoever
+has **Start games** hears only `{ phase, msLeft }`: that it's open, and until when.
+Who knocks, who's in and everything that does something is for people who can
+manage: `open` (`names`), `close`, `new-link`, `names` (`show`), `let-in` (`id`)
+and `remove` (`id`), all under `/api/games/far/`. Each answers with how it stands
+then, or 409 with one word, and works at the second address too. The link lets
+a stranger knock, so it's never in that answer: `POST /api/games/far/link` gives
+it, like a pass, and nothing keeps it. It's made with this server's own setting
+`HAFA_CONTROL_MESSENGER`, and only the 32 signs behind the `#` come from the game
+server. When that one names any other address, the answer is 503
+`wrong-messenger`, there's nothing to share, and the log says
+`controlWrongMessenger` once. A setting that's no such address, or one without the
+games, refuses to start (`invalid-messenger`). The log says what was done and by whom,
+never a guest's name. A house without that setting or without the program for it,
+and an older game server, are `phase: 'off'`, and then the page shows nothing of it.
 
 The page offers every game the server lists, in three groups. Opening them
 needs the TV service to list `game` in `actions`. The pictures are the

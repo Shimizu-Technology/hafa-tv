@@ -23,6 +23,27 @@ npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
 ~/.cache/hafa-tv-try/node_modules/.bin/playwright-core install chromium webkit
 ```
 
+## A guest from far away
+
+```
+node games/try/far.mjs --game splash,fake
+```
+
+It prints the address of the page of somebody who plays from another house, with made-up people at home and a slow line. The messenger and the relay are the real ones, on this computer alone: nothing is opened. `--delay`, `--jitter` and the others are at the top of `far.mjs`.
+
+The same through the program that would run at Cloudflare, in the runtime they use, still on this computer alone and without an account. `wrangler` stays outside the repo:
+
+```
+npm install --prefix ~/.cache/hafa-tv-try wrangler@4.177.0
+node games/far/messenger/build.mjs --out ../messenger-build
+openssl rand -base64 48 | tr -d '\n' > ../messenger-key
+(cd ../messenger-build && printf 'HOUSE_KEY=%s\n' "$(cat ../messenger-key)" > .dev.vars &&
+  ~/.cache/hafa-tv-try/node_modules/.bin/wrangler dev --local --ip 127.0.0.1 --port 8787)
+node games/try/far.mjs --game splash --messenger http://127.0.0.1:8787 --key-file ../messenger-key
+```
+
+Never `wrangler deploy` from here.
+
 ## A whole evening
 
 ```

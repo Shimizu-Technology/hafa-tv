@@ -164,7 +164,7 @@ button, .button-link {
   cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   transition: transform var(--press) var(--ease), background-color var(--quick) var(--ease);
 }
-button:active:not(:disabled, [aria-disabled="true"]), .button-link:active, .list-row[href]:active { transform: scale(.97); }
+button:active:not(:disabled, [aria-disabled="true"]), .button-link:active { transform: scale(.97); }
 @media (hover: hover) {
   button:hover:not(:disabled, [aria-disabled="true"], .primary), .button-link:hover { background: color-mix(in srgb, var(--sunken), var(--ink) 6%); }
   button.primary:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--accent), var(--ink) 12%); }

@@ -9,6 +9,8 @@
  * - Where the page has `again(id, wanted)`, a panel that didn't load is loaded again when that resolves.
  * - A panel that can't load or throws is put away and `problem()` is shown in its place. Nothing
  *   else on the page is touched, so End game, leaving and the connection keep working.
+ * - With `stays: true` a panel that throws shows the last view it could draw instead, and tries again with the next
+ *   one. problem() is shown only when there was none.
  */
 (function (root) {
   'use strict'
@@ -48,17 +50,43 @@
       tell(current)
     }
 
+    function put(mine) {
+      if (!mine.mounted) {
+        while (mine.el.firstChild) mine.el.removeChild(mine.el.firstChild)
+        mine.mounted = true
+        mine.panel.mount(mine.el, mine.ctx)
+      }
+      mine.panel.update(mine.view)
+    }
+
+    // What was on, again. When the panel is too broken for that, from the beginning.
+    function putBack(mine, error) {
+      if (!options.stays || !mine.good) return false
+      if (typeof console !== 'undefined') console.warn('Panel ' + mine.id + ', a view', error)
+      mine.view = {}
+      for (var key in mine.good) mine.view[key] = mine.good[key]
+      if (typeof mine.good.timeLeftMs === 'number') mine.view.timeLeftMs = Math.max(0, mine.good.timeLeftMs - (Date.now() - mine.goodAt))
+      for (var tries = 0; tries < 2; tries++) {
+        try {
+          put(mine)
+          return true
+        } catch (_) { putAway(mine) }
+      }
+      return false
+    }
+
     function draw(mine) {
-      if (mine !== current || mine.broken || !mine.panel) return
+      if (mine !== current || !mine.panel || (mine.broken && !options.stays)) return
+      mine.broken = false
       try {
-        if (!mine.mounted) {
-          mine.mounted = true
-          mine.panel.mount(mine.el, mine.ctx)
-        }
-        mine.panel.update(mine.view)
+        put(mine)
+        mine.good = mine.view
+        mine.goodAt = Date.now()
       } catch (error) {
-        broke(mine, error)
-        return
+        if (!putBack(mine, error)) {
+          broke(mine, error)
+          return
+        }
       }
       tell(mine)
     }
@@ -90,7 +118,7 @@
     function show(slot, id, view) {
       if (!current || current.id !== id) {
         hide()
-        var mine = { id: id, el: document.createElement('div'), view: view, panel: null, mounted: false, broken: false, note: null, told: null }
+        var mine = { id: id, el: document.createElement('div'), view: view, panel: null, mounted: false, broken: false, note: null, told: null, good: null, goodAt: 0 }
         mine.el.className = 'game-panel game-' + id
         mine.ctx = options.makeCtx(id, function () { return mine.view })
         current = mine

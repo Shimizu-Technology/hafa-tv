@@ -227,6 +227,7 @@
   var STAR_WORDS = ['On to the next wave!', 'One star!', 'Two stars!', 'Three stars!']
   var STAR_WORDS_LAST = ['Off it sails!', 'One star!', 'Two stars!', 'A full canoe!']
   var NAMES_MS = 2500
+  var YOU_MS = 6000
   var WOBBLE_MS = 300
   var TOUCH_WIDE = 172
   var TALLY_MS = 2700 // TALLY_MS in rules.mjs less 900
@@ -476,7 +477,13 @@
       sprites.push([])
       names.push(wordsOf(shorten(nameOf(i)), 23, 210, 38))
       if (isRival(i)) names[i] = withTag(names[i])
+      if (isMine(i)) names[i] = wordsOf('You', 46, 210, 58)
     }
+  }
+
+  // Only on the page of somebody who plays from far away: the picture is theirs alone, and `you` is in it. A TV has none.
+  function isMine(i) {
+    return Boolean(view.you) && view.baskets[i].id === view.you.id
   }
 
   function withTag(name) {
@@ -746,6 +753,7 @@
       for (i = 0; i < view.baskets.length; i++) if (layerOf(i, to[1], now) === layer) drawPlayer(i, from[1], to[1], mix, now)
     }
     drawNames(to[1], now)
+    drawMyArrow(to[1], now)
     drawThings(from[2], steps, now)
     g.drawImage(boat, 0, 454)
     drawFlying(now, from[4])
@@ -769,6 +777,7 @@
 
   function layerOf(i, baskets, now) {
     var state = baskets[i * 3 + 1]
+    if (isMine(i)) return 4 // In front of everybody.
     if (isRival(i)) return state & 1 ? -1 : wobbles[i] && now - wobbles[i] < WOBBLE_MS ? -2 : -3
     if (state & 1) return 4
     if (wobbles[i] && now - wobbles[i] < WOBBLE_MS) return 3
@@ -811,10 +820,13 @@
     var lines = [[], [], [], []]
     var high = 27
     for (var n = 0; n < view.baskets.length; n++) if (isRival(n)) high = 54 // Its name has a second line.
+    for (var m = 0; m < view.baskets.length; m++) {
+      if (isMine(m)) for (var l = 0; l < lines.length; l++) lines[l].push([spots[m] - 60, spots[m] + 60]) // drawMyArrow
+    }
     for (var i = 0; i < view.baskets.length; i++) {
       var state = baskets[i * 3 + 1]
       hinted[i] = !naming && (state & 18) === 16
-      if (state & 2 || (!naming && !(state & 16))) continue
+      if (isMine(i) || state & 2 || (!naming && !(state & 16))) continue
       var half = naming ? names[i].half : TOUCH_WIDE / 2
       var x = Math.max(half + 4, Math.min(956 - half, spots[i]))
       for (var row = 0; row < lines.length; row++) {
@@ -824,6 +836,27 @@
         else g.drawImage(wordsToTouch(i), x - TOUCH_WIDE / 2, 290 - row * 50)
         break
       }
+    }
+  }
+
+  // Over your own basket all the time, with "You" until you've found it.
+  function drawMyArrow(baskets, now) {
+    for (var i = 0; i < view.baskets.length; i++) {
+      if (!isMine(i) || baskets[i * 3 + 1] & 1) continue
+      var x = spots[i]
+      var y = 356
+      g.beginPath()
+      g.moveTo(x - 24, y - 26)
+      g.lineTo(x + 24, y - 26)
+      g.lineTo(x, y)
+      g.closePath()
+      g.lineJoin = 'round'
+      g.lineWidth = 12
+      g.strokeStyle = INK
+      g.stroke()
+      g.fillStyle = '#ffffff'
+      g.fill()
+      if (clock[0] === 0 || now - startedAt < YOU_MS) g.drawImage(names[i], Math.max(names[i].half, Math.min(960 - names[i].half, x)) - 105, y - 90)
     }
   }
 

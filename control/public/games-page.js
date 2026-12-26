@@ -1,4 +1,5 @@
-import { icon, initial, meButton, segments } from './parts.js'
+import { farRow } from './far-evening.js'
+import { icon, initial, listCard, listRow, meButton, segments } from './parts.js'
 import { can } from './rights.js'
 import { qrSvg } from '/qr.js'
 import { BUTTON_STILL_MS, QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
@@ -16,6 +17,7 @@ const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
 const GAMES_CLOSING_MS = 20_000 // from a room ending to the TV having left the game
 const GAMES_TV_WAIT_MS = 25_000 // how long a tap on Play waits for a TV that isn't ready yet
+const GAMES_FAR_WAIT_MS = 1_000 // how long the page waits to hear whether there's a row about family off island
 const GAMES_ASK_AGAIN_MS = 1_100 // a little more than the server wants between two asks
 const GAMES_ASKS = 4 // how often one tap on Play asks the TV
 const GAMES_ENTER_MS = 10_000 // from having a way in to the play page having taken over
@@ -48,6 +50,7 @@ const seatsText = ({ min, max }) => min === max ? players(min) : min + ' to ' + 
 function shortReason(game) {
   if (game.why === 'players') return 'Needs ' + players(game.min)
   if (game.why === 'words') return 'Needs words'
+  if (game.why === 'far') return 'Not off island'
   return 'Needs ' + (game.short?.what ?? 'photos')
 }
 
@@ -64,6 +67,7 @@ function refusalText(error, what, state) {
     case 'needs-players': return chosen ? chosen.title + ' needs ' + players(chosen.min) + '.' : 'More players need to join first.'
     case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs ' + (chosen?.short?.what ?? 'photos') + '.'
     case 'needs-words': return (chosen?.title ?? 'This game') + ' needs words.'
+    case 'needs-far': return (chosen?.title ?? 'This game') + ' can’t be played while family off island is in.'
     case 'game-problem': return 'That game had a problem. Choose another one.'
     case 'not-now': return 'That can’t be done right now.'
     case 'unknown-setting': return 'That option isn’t available.'
@@ -87,7 +91,7 @@ export async function askPass(api, room) {
 }
 
 export function gamesScreen({
-  main, node, box, button, panel, api, enterScreen, viewer, openModal, closeModal, dismissDialog, setDialogBusy, onAccessLost, toast, isShown, awake, openThisPhone, visit
+  main, node, box, button, panel, api, enterScreen, viewer, openModal, closeModal, dismissDialog, setDialogBusy, onAccessLost, toast, isShown, awake, openThisPhone, visit, news, openEvening
 }) {
   forgetTvQuestion('/games')
 
@@ -958,6 +962,33 @@ export function gamesScreen({
   window.addEventListener?.('resize', fitBar)
   notice.hidden = content.hidden = true
 
+  // Family off island: one quiet row, in its place before anything can be tapped, so it moves nothing.
+  const farPlace = node('div', '', 'games-far')
+  farPlace.hidden = true
+  let farKey = ''
+  let farWaits = true // Until the first answer, or a moment without one.
+  const farTimer = setTimeout(() => {
+    farWaits = false
+    render()
+  }, GAMES_FAR_WAIT_MS)
+  function renderFar() {
+    const wanted = farRow(news().far, viewer)
+    const key = JSON.stringify(wanted)
+    farPlace.hidden = !wanted || content.hidden
+    if (key === farKey) return
+    farKey = key
+    const hadFocus = farPlace.contains(document.activeElement)
+    if (!wanted) farPlace.replaceChildren()
+    else {
+      const row = listRow({ picture: 'away', title: wanted.title, details: wanted.details, onTap: wanted.opens && (event => openEvening(event.currentTarget)) })
+      if (wanted.opens) row.dataset.control = 'games-far'
+      row.classList.toggle('games-far-calls', Boolean(wanted.calls))
+      farPlace.replaceChildren(listCard(row))
+      if (hadFocus && wanted.opens) return row.focus({ preventScroll: true })
+    }
+    if (hadFocus) heading.focus({ preventScroll: true })
+  }
+
   // --- Drawing ---
 
   // Runs `update`, and if that took the focused control away, moves focus to `next()` or the heading.
@@ -1024,7 +1055,8 @@ export function gamesScreen({
       const mayAdd = photos && can(viewer, 'photos')
       heading.textContent = game && !canChoose(game) ? needsText(game).slice(0, -1) : title + ' can be played now'
       const words = !game || canChoose(game) ? 'Close this and tap it again.'
-        : !photos ? 'Its words are missing on Hafa TV. Choose another game for now.'
+        : game.why === 'far' ? 'It’s only for the living room. Choose another game, or play it once off island is closed.'
+          : !photos ? 'Its words are missing on Hafa TV. Choose another game for now.'
           : 'There aren’t enough photos chosen for the games yet. ' + (mayAdd ? 'You can choose some now.' : 'Somebody who can edit photos can choose some.')
       const actions = node('div', '', 'actions')
       actions.append(button('Close', () => closeModal(content)))
@@ -1052,7 +1084,7 @@ export function gamesScreen({
   }
 
   // Too few players is no reason to stop someone choosing: the rest may be about to join.
-  const canChoose = game => game.why !== 'photos' && game.why !== 'words'
+  const canChoose = game => !['photos', 'words', 'far'].includes(game.why)
 
   // The game on the bar: the one tapped last, also while the server hasn't answered yet.
   const chosenNow = state => view.changes.findLast(item => item.command === 'choose')?.payload.game ?? state.chosen
@@ -1289,7 +1321,7 @@ export function gamesScreen({
     return { text, off: view.actionBusy }
   }
 
-  const needsText = game => game.title + ' needs ' + shortReason(game).slice('Needs '.length) + '.'
+  const needsText = game => game.why === 'far' ? game.title + ' can’t be played while it’s open to family off island.' : game.title + ' needs ' + shortReason(game).slice('Needs '.length) + '.'
 
   // `note` is a hint that turns nothing off.
   function playState(state) {
@@ -1410,7 +1442,8 @@ export function gamesScreen({
 
   function render() {
     flow.question?.checkExpiry()
-    const state = view.configured ? currentState() : null
+    if (news().far !== undefined) farWaits = false
+    const state = view.configured && !farWaits ? currentState() : null
     // A look that's on its way says more in a moment, so what's there stays until it fails.
     const waiting = !state && view.configured && !view.failed
     drawn = state
@@ -1432,6 +1465,7 @@ export function gamesScreen({
       content.hidden = false
       renderContent(state)
     })
+    renderFar()
     guard.syncAll()
   }
 
@@ -1525,7 +1559,7 @@ export function gamesScreen({
   }
   window.addEventListener?.('pageshow', onPageShow)
 
-  main.replaceChildren(header, checking, notice, content)
+  main.replaceChildren(header, checking, notice, farPlace, content)
   enterScreen(heading)
   render()
   void refreshGames()
@@ -1549,8 +1583,10 @@ export function gamesScreen({
       closeAction(view.dialog, { closeDialog: false })
     },
     fallbackFocus: () => heading,
+    onNews: () => { if (JSON.stringify(farRow(news().far, viewer)) !== farKey || farWaits) render() },
     stop() {
       view.active = false
+      clearTimeout(farTimer)
       stopEntering()
       window.removeEventListener?.('pageshow', onPageShow)
       small?.removeEventListener('change', onSize)

@@ -428,6 +428,7 @@ export async function startGames(config, {
             settings = next
             return { ok: true }
           },
+          getFar: () => farLink?.owner ?? null,
           report,
           ...(controlOptions ?? {}),
         })
@@ -486,7 +487,7 @@ export async function startGames(config, {
       screenController: screenServer.controller,
       tvLink,
       controlSocket: controlLink?.socketPath ?? null,
-      ...(farLink ? { evening: farLink.evening } : {}),
+      ...(farLink ? { evening: farLink.evening, far: farLink.owner } : {}),
       getSettings: () => settings,
     }
   } catch (error) {
