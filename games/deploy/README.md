@@ -11,7 +11,7 @@ The control service has to be installed first (see `control/deploy/README.md`), 
 - Every step can be run again after a failure, a power cut included. It ends in the same place.
 - No step of this installer stops, restarts or changes the TV service or the control service. They're told about the games at the end: the TV service by hand, the control service by its own installer.
 - `start` and `rollback` restart the game server, which ends any game in progress.
-- Players far away stay off: the installer copies `games/far` with the rest of the server, and gives the server no `HAFA_GAMES_FAR`. Without that setting nothing of it runs.
+- Players far away stay off without the three `GAMES_FAR` settings: no account, no folder, no job, and the server gets no `HAFA_GAMES_FAR`. The files of the relay are copied either way, and nothing starts them.
 
 ## Check by hand first
 
@@ -31,9 +31,10 @@ The shared folder is open for anyone to pass through (`root:wheel`, 0755). Each 
 | `games-tls` | `agent:_hafagameshare`, 0750 | the game server's certificate copy |
 | `games-tv` | `agent:_hafagameshare`, 0750 | the socket to the TV service |
 | `games-control` | `_hafagames:_hafagamectl`, 0750 | the socket to the control service |
+| `games-far`, only with the `GAMES_FAR` settings | `_hafagames:_hafafar`, 0750 | the socket to the relay, and the file `open` while an evening is open |
 | `games-photos`, only with `GAMES_PHOTOS=on` | `_hafacontrol:_hafagamectl`, 0750 | small copies of the photos chosen for the games, with their names and years. The control service writes them and the game server only reads them |
 
-Every account on the Mac can see the names, owners, modes and dates of the folders in `HafaTVShared`, as it could before, but nothing inside them. Three names are added, or four with the photos.
+Every account on the Mac can see the names, owners, modes and dates of the folders in `HafaTVShared`, as it could before, but nothing inside them. Three names are added, one more with the photos and one more with players far away.
 
 ## Prepare a release
 
@@ -240,6 +241,49 @@ sudo find -x "/Library/Application Support/HafaTVShared/games-photos" -mindepth 
 
 If an installer says it couldn't empty the folder, do the same.
 
+## Players far away
+
+Somebody in another house can play along through a messenger of your own (`games/far/messenger`). At home one small program, the relay, calls that messenger. This section installs the relay. It doesn't put a messenger on the internet, and no page at home opens an evening yet, so with these settings alone nothing goes out.
+
+- The relay runs only while an evening is open. The game server makes the file `open` in `games-far`, launchd sees it and starts `far-run.sh`, and that ends when the file is gone. At all other times no process of it is there.
+- It has an account of its own, `_hafafar`, with no shell, password or home folder. The account can reach the games' socket for it and nothing else in `HafaTVShared`.
+- It stands behind two walls. The firewall rule (`far-wall.rules`) lets the account call only the addresses that Cloudflare publishes, on port 443. The sandbox (`far-wall.sb`) lets the program use port 443, name lookups and that one socket, start no other program, write no file and read nothing under `/Users`.
+- The rule is tried at every start: the account calls itself on this Mac, which has to work before the rule is in and fail after. If it doesn't, or if that can't be told, the relay isn't started. It's checked again every half minute, and the evening ends when it no longer holds. So a macOS update that changes the firewall ends in no evening, not in an open one.
+- The rule goes into Apple's own anchor, so no file of the system changes, and it's taken out again when the evening is over.
+
+The rule is about addresses, not names: it can't tell your messenger from another site at Cloudflare. That it calls only yours is up to the relay itself.
+
+### Switch it on
+
+1. Choose a free user ID and a free group ID (see "Check by hand first") and add the three lines to `/private/var/db/hafa-games-install/config`. The address is `https://` and the name, with nothing after it:
+
+   ```text
+   GAMES_FAR_MESSENGER=https://messenger.example.test
+   GAMES_FAR_UID=000
+   GAMES_FAR_GID=000
+   ```
+
+2. Run `account` and `folders`, each with `--dry-run` first.
+3. Make the key. This writes a new one and shows it to nobody. The messenger needs the same one, and without that it doesn't answer:
+
+   ```sh
+   sudo sh -c 'umask 077; openssl rand -base64 32 | tr "+/" "-_" | tr -d "=\n" > /private/var/db/hafa-far/key'
+   sudo chown root:_hafafar /private/var/db/hafa-far/key
+   sudo chmod 440 /private/var/db/hafa-far/key
+   ```
+
+4. Run `code`, `start` and `verify`. `start` ends any game in progress. It also puts the firewall rule in, tries it and takes it out again. If it doesn't hold, the games run, players far away stay off, and it says so.
+
+`start` and `verify` stop when the key is missing, has another owner or mode, or isn't one key. They never print it. A key that's changed counts from the next evening.
+
+`sudo tail -20 /private/var/log/hafa-far.log` says why an evening didn't open or ended by itself. No names, links or addresses are in it.
+
+### Switch it off
+
+Take the three lines out of the settings file and run `start`. The job is gone and the game server no longer has the socket. The account, the folder and the key stay for the next time. `rollback` to a version from before this section switches it off as well, and `start` from a newer one brings it back.
+
+An installer from before this section stops at the new settings with `unknown setting`.
+
 ## The camera page
 
 A test: a phone's camera sees somebody jump and presses Jump for them in Reef Run (`games/camera/README.md`). It's off, and without the setting below nothing of it is served. The body model it needs is 17 MB and isn't in Git, so it's fetched once and put into the release folder. Do this between "Prepare a release" and `code`, in the same clean checkout:
@@ -284,8 +328,8 @@ There's no script for this. In order:
 1. Take the four settings out of the TV service, as described above, when nobody is using the TV.
 2. Take the four `HAFA_CONTROL_GAMES` lines and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
-4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`.
-5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control` and `games-photos` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install` and `/private/var/log/hafa-games.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
+4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
+5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
    Delete `dns-cert-keeper.sh.before-games` beside the keeper, the releases in `/usr/local/src/hafa-games-*`, and the games' certificate and key in the keeper's own folder, the ones named after `GAMES_HOST`.
-6. `sudo dscl . -delete /Users/_hafagames`, `sudo dscl . -delete /Groups/_hafagameshare` and `sudo dscl . -delete /Groups/_hafagamectl`.
+6. `sudo dscl . -delete /Users/_hafagames`, `sudo dscl . -delete /Groups/_hafagameshare` and `sudo dscl . -delete /Groups/_hafagamectl`. With players far away also `/Users/_hafafar` and `/Groups/_hafafar`.
 7. Both other services were started while the two groups still existed, and a running service keeps its groups. Restart them when the TV is off or on Hafa TV: `sudo launchctl kickstart -k system/com.shimizu.hafa-control`, then `sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home` and press Home on the TV remote.
