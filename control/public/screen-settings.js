@@ -124,7 +124,7 @@ export function screenSettings({
     speedDraft: null, // Chosen in its open sheet, or on its way.
     busyMessage: false,
     busySpeed: null, // The one that's being saved.
-    speedNext: false, // Another one was tapped meanwhile.
+    speedNext: null, // Another one was tapped meanwhile: in which opening of the sheet.
     busyTheme: null,
     busyDates: false,
     pendingMessage: null,
@@ -186,10 +186,13 @@ export function screenSettings({
     const content = box(heading, loading, recovery, body)
     content.classList.add('settings-sheet')
     const isOpen = () => dialog.open && dialog.firstChild === content
+    let openings = 0
     return {
       content, error, status, isOpen,
+      get opening() { return openings }, // Which time it's open. A save closes only the one it was tapped in.
       open(opener) {
         if (!mayShow()) return
+        openings++
         const show = () => {
           render()
           openModal(opener, content, { needs, focus: () => heading.focus({ preventScroll: true }) })
@@ -352,7 +355,7 @@ export function screenSettings({
   function selectSpeed(value) {
     if (!Number.isInteger(value) || value < MIN_SECONDS || value > MAX_SECONDS) return
     sayNothing(speedSheet)
-    view.speedNext = false
+    view.speedNext = null
     // While a save is on its way the old speed is still a choice worth keeping.
     view.speedDraft = view.data && view.busySpeed === null && value === view.data.seconds ? null : value
     guard.own(renderSpeed)
@@ -414,7 +417,7 @@ export function screenSettings({
     }
     const chosen = view.speedDraft ?? view.data.seconds
     speedReadout.textContent = speedLabel(chosen)
-    const saving = view.busySpeed !== null && (view.speedNext || chosen === view.busySpeed)
+    const saving = view.busySpeed !== null && (view.speedNext !== null || chosen === view.busySpeed)
     speedNote.textContent = describeSpeed(chosen) +
       (saving ? ' Saving…' : view.busySpeed !== null || chosen !== view.data.seconds ? ' Not saved yet.' : '')
     speedRange.value = String(chosen)
@@ -469,7 +472,7 @@ export function screenSettings({
     if (data.messageVersion !== sent.version + 1 || data.message?.text !== cleanText(sent.raw)) return
     view.foundVersion = data.messageVersion
     view.pendingMessage = { kind: 'post', version: data.messageVersion }
-    finish(messageSheet, clearSentDraft(sent.raw))
+    finish(messageSheet, clearSentDraft(sent.raw), sent.opening)
   }
 
   // Anything typed since it was sent is a new draft. Says whether there was nothing new.
@@ -482,8 +485,8 @@ export function screenSettings({
 
   // Saved, so its sheet closes, and what `settlePending` says stands above the tabs. Until the TV has it, the quiet
   // line there says so. With something new typed or chosen in it meanwhile, the sheet stays.
-  function finish(target, nothingNew) {
-    if (!nothingNew || !target.isOpen()) return
+  function finish(target, nothingNew, opening = target.opening) {
+    if (!nothingNew || opening !== target.opening || !target.isOpen()) return
     closeModal(target.content)
     guard.resetAll() // It closed by itself. What was behind it may be under a finger.
   }
@@ -563,12 +566,13 @@ export function screenSettings({
       return
     }
     const version = view.data.messageVersion
+    const { opening } = messageSheet
     view.busyMessage = true
     renderCurrent()
     try {
       const result = await api('/api/settings/message', { text: raw, expiry: view.expiry, version })
       if (!view.active) return
-      finish(messageSheet, clearSentDraft(raw))
+      finish(messageSheet, clearSentDraft(raw), opening)
       view.lostPost = null
       view.pendingMessage = { kind: 'post', version: result.messageVersion }
       applySaved(result)
@@ -583,7 +587,7 @@ export function screenSettings({
           : 'Someone else cleared the message. Tap Post again to send yours.', 'bad')
       } else {
         if (error.status === undefined) {
-          view.lostPost = { raw, version }
+          view.lostPost = { raw, version, opening }
           view.lostPostLine = true
         }
         say(messageSheet, messageErrorText(error), 'bad')
@@ -628,25 +632,27 @@ export function screenSettings({
     }
   }
 
-  async function saveSpeed() {
+  // One that goes after another carries on from what that one saved. If somebody else set a speed in between, the server
+  // refuses it, even when the page has heard of theirs already.
+  async function saveSpeed(opening = speedSheet.opening, version = view.data?.secondsVersion) {
     if (!view.data || !can(viewer, 'tv')) return
     if (view.busySpeed !== null) { // Another one goes right after.
-      view.speedNext = view.speedDraft !== view.busySpeed
+      view.speedNext = view.speedDraft !== view.busySpeed ? opening : null
       renderSpeed()
       return
     }
     const chosen = view.speedDraft ?? view.data.seconds
-    if (chosen === view.data.seconds) return finish(speedSheet, true) // It's that already.
+    if (chosen === view.data.seconds) return finish(speedSheet, true, opening) // It's that already.
     sayNothing(speedSheet)
     view.busySpeed = chosen
     renderSpeed()
-    let saved = false
+    let saved = null // The version it has now.
     try {
-      const result = await api('/api/settings/speed', { seconds: chosen, version: view.data.secondsVersion })
+      const result = await api('/api/settings/speed', { seconds: chosen, version })
       if (!view.active) return
-      saved = true
-      finish(speedSheet, view.speedDraft === chosen)
-      if (!view.speedNext) view.pendingSpeed = { version: result.secondsVersion }
+      saved = result.secondsVersion
+      finish(speedSheet, view.speedDraft === chosen, opening)
+      if (view.speedNext === null) view.pendingSpeed = { version: result.secondsVersion }
       view.busySpeed = null
       forgetSpeedDraft(result.seconds) // Also when another device has set a newer one meanwhile.
       applySaved(result)
@@ -660,11 +666,13 @@ export function screenSettings({
         applySaved(error.current)
       }
       if ((theirs || error.status === undefined) && [chosen, last].includes(view.data.seconds)) {
-        saved = true // Only the answer got lost, or somebody else has just chosen the same.
+        saved = view.data.secondsVersion // Only the answer got lost, or somebody else has just chosen the same.
         const isLast = view.data.seconds === last
-        if (isLast) view.speedNext = false
-        finish(speedSheet, isLast)
-        if (!view.speedNext) view.pendingSpeed = { version: view.data.secondsVersion }
+        if (isLast) {
+          finish(speedSheet, true, view.speedNext ?? opening)
+          view.speedNext = null
+        }
+        if (view.speedNext === null) view.pendingSpeed = { version: view.data.secondsVersion }
         settlePending(view.data)
       } else if (theirs) {
         say(speedSheet, typeof theirs.seconds !== 'number'
@@ -676,16 +684,15 @@ export function screenSettings({
         checkWhenBack(speedSheet.error, error)
       }
     } finally {
-      const next = saved && view.speedNext
-      view.busySpeed = null
-      view.speedNext = false
+      const next = saved === null ? null : view.speedNext
+      view.busySpeed = view.speedNext = null
       if (view.active) {
         settle(speedSheet)
-        if (next && view.speedDraft === null) { // Somebody else has set that one meanwhile.
+        if (next !== null && view.speedDraft === null) { // Somebody else has set that one meanwhile.
           view.pendingSpeed = { version: view.data.secondsVersion }
           settlePending(view.data)
         }
-        if (next) void saveSpeed()
+        if (next !== null) void saveSpeed(next, saved)
       }
     }
   }
@@ -694,12 +701,13 @@ export function screenSettings({
     if (view.busyTheme !== null || !view.data || !can(viewer, 'tv')) return
     if (theme === view.data.theme) return finish(themeSheet, true) // It's that already.
     sayNothing(themeSheet)
+    const { opening } = themeSheet
     view.busyTheme = theme
     renderTheme()
     try {
       const result = await api('/api/settings/theme', { theme, version: view.data.themeVersion })
       if (!view.active) return
-      finish(themeSheet, true)
+      finish(themeSheet, true, opening)
       view.pendingTheme = { version: result.themeVersion }
       applySaved(result)
     } catch (error) {
@@ -708,7 +716,7 @@ export function screenSettings({
       const theirs = error.status === 409 && error.current
       if (theirs) applySaved(theirs)
       if ((theirs || error.status === undefined) && view.data.theme === theme) {
-        finish(themeSheet, true) // Only the answer got lost, or somebody else has just chosen the same.
+        finish(themeSheet, true, opening) // Only the answer got lost, or somebody else has just chosen the same.
         view.pendingTheme = { version: view.data.themeVersion }
         settlePending(view.data)
       } else if (theirs) {

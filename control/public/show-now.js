@@ -292,7 +292,7 @@ export function showNow({
     const mine = help = {
       id, tv, waits: false, away: false,
       // A phone may stop its own clock while it's locked.
-      inTime: () => Math.max(now() - began, Date.now() - beganAt) < SWITCHING_MS,
+      timeLeft: () => SWITCHING_MS - Math.max(now() - began, Date.now() - beganAt),
       end() {
         tv.stop()
         guard.stop()
@@ -341,26 +341,36 @@ export function showNow({
     let live = null
     let unheard = false
     let looked = false
+    let asking = Infinity // Since when it waits for an answer.
     const over = text => {
       mine.end()
       say(text + NOT_SENT)
     }
-    while (mine.inTime()) {
+    const giveUp = () => {
+      if (help !== mine) return
+      if (now() - asking > SHOW_SOON_MS) unheard = true
+      over(mine.away || !looked ? 'That took too long.' : unheard ? 'No answer from Hafa TV.'
+        : live ? insteadText(live) : 'The TV controls aren’t working right now.')
+    }
+    setTimeout(giveUp, Math.max(0, mine.timeLeft())) // Also while no answer comes.
+    while (mine.timeLeft() > 0) {
       if (awake()) {
         looked = true
-        const askedAt = now()
+        // An answer's ages count from when it was made. That's never before it was asked for, however long it took.
+        const askedAt = asking = now()
         try {
           const { age, showing, tv } = await api('/api/now')
           if (help !== mine) return
           unheard = false
           live = readTvNow(tv?.state, tv?.stateAge ?? 0, now() - askedAt)
-          const instead = live && startedInstead(live, ticket, switched, began)
+          const instead = live && startedInstead(live, ticket, age => askedAt - age > switched, began)
           if (instead) return over(instead)
-          if (showing && live && !live.state.busy && age !== null && age < Math.min(PLAYS_FRESH_MS, now() - switched)) {
+          if (showing && live && !live.state.busy && age !== null && now() - askedAt + age < PLAYS_FRESH_MS && askedAt - age > switched) {
+            const lookedAt = asking = now()
             const { show: last } = await api('/api/tv/showing')
             if (help !== mine) return
-            if (!mine.inTime()) break
-            if (last && last.photo !== mine.id && now() - last.age > switched) return over('Somebody just sent another photo to the TV.')
+            if (mine.timeLeft() <= 0) break
+            if (last && last.photo !== mine.id && lookedAt - last.age > switched) return over('Somebody just sent another photo to the TV.')
             const item = photo()
             mine.end()
             return item?.id === mine.id ? send(item, control, true) : undefined
@@ -373,21 +383,21 @@ export function showNow({
           }
           live = null
           unheard = error.status === undefined
-        }
+        } finally { asking = Infinity }
       }
       await new Promise(resolve => setTimeout(resolve, SHOW_SOON_MS))
       if (help !== mine) return
     }
-    over(mine.away || !looked ? 'That took too long.' : live ? insteadText(live) : unheard ? 'No answer from Hafa TV.' : 'The TV controls aren’t working right now.')
+    giveUp()
   }
 
   // What somebody put on the TV after it went back to the photos, in words, or ''. `began` is when it was known to be back:
   // what was read before that may still be the app from before.
-  function startedInstead(live, ticket, switched, began) {
+  function startedInstead(live, ticket, isSince, began) {
     const { reading, game, last } = live.state
     const isNew = live.readingAge !== null && now() - live.readingAge > began
     if (isNew && (game === 'on' || ['app', 'game', 'off', 'otherInput'].includes(reading.on))) return tvOnNowText(live)
-    const started = last && last.id !== ticket && now() - last.age > switched && (last.what === 'game' || TV_APPS.includes(last.what)) &&
+    const started = last && last.id !== ticket && isSince(last.age) && (last.what === 'game' || TV_APPS.includes(last.what)) &&
       ['working', 'opened', 'unconfirmed'].includes(last.outcome)
     return started ? 'Somebody just opened ' + (last.what === 'game' ? 'the games' : last.what) + ' on the TV.' : ''
   }
