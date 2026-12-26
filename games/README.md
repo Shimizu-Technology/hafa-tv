@@ -57,6 +57,15 @@ Optional, in TV mode only: `HAFA_GAMES_PHOTOS=<absolute-path-to-folder>`, with `
 - Only the TV gets pictures, over the signed screen, for the one photo and step on the screen now. Each address is random, new for every round and step, and says nothing about the photo. A phone gets no picture, address or ID.
 - Names, years and IDs of photos aren't logged.
 
+### Players far away
+
+Not in use yet: there is no page or button for it, and without `HAFA_GAMES_FAR` nothing of it runs. With `HAFA_GAMES_FAR=<absolute-path-to-folder>` (TV mode only, a folder like the control socket's) the server makes `far.sock` for one other program on this computer. The game server itself never talks to anybody outside.
+
+- `games/far/evening.mjs` holds an evening: closed until it's opened, who knocked, who's in. The lines both sides say are at the top of it.
+- `games/far/list.mjs` is the one list of what may leave, and `pictures.mjs` copies by it. People at home are animals there unless their names are shown for that evening.
+- `games/far/seat.mjs` is what the room knows about such a player: `far: true` on the seat, the commands they have, and that they never get the crown.
+- While an evening is open, a game that can't be played from far away has `ok: false` with `why: 'far'` in the list of games, and Start answers `needs-far`.
+
 ### Choosing and starting a game
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.

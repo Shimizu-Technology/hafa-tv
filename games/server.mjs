@@ -102,6 +102,7 @@ export function configFromEnv(env = process.env) {
     tlsGid: env.HAFA_GAMES_TLS_GID,
     socketPath: env.HAFA_GAMES_SOCKET,
     controlDir: env.HAFA_GAMES_CONTROL,
+    farDir: env.HAFA_GAMES_FAR,
     photosDir: env.HAFA_GAMES_PHOTOS,
     photosUid: env.HAFA_GAMES_PHOTOS_UID,
     photosGid: env.HAFA_GAMES_PHOTOS_GID,
@@ -140,6 +141,7 @@ export async function startGames(config, {
   bodyTimeout,
   socketIdle,
   controlOptions,
+  farOptions,
   photoOptions,
 } = {}) {
   if (!config || typeof config !== 'object') {
@@ -150,6 +152,7 @@ export async function startGames(config, {
   }
   const isTv = config.screen === 'tv'
   const hasControlDir = config.controlDir !== undefined && config.controlDir !== null
+  const hasFarDir = config.farDir !== undefined && config.farDir !== null
 
   const guestPort = config.guestPort ?? GUEST_DEFAULT_PORT
   const partyPort = config.partyPort ?? PARTY_DEFAULT_PORT
@@ -160,6 +163,7 @@ export async function startGames(config, {
     if (hasControlDir) {
       throw new StartupError('control-socket-in-party-mode')
     }
+    if (hasFarDir) throw new StartupError('far-socket-in-party-mode')
     assertLoopbackBind(partyHost)
   } else {
     if (typeof config.socketPath !== 'string' || !isAbsolute(config.socketPath)) {
@@ -167,6 +171,9 @@ export async function startGames(config, {
     }
     if (hasControlDir && (typeof config.controlDir !== 'string' || !isAbsolute(config.controlDir))) {
       throw new StartupError('invalid-control-directory')
+    }
+    if (hasFarDir && (typeof config.farDir !== 'string' || !isAbsolute(config.farDir))) {
+      throw new StartupError('invalid-far-directory')
     }
   }
 
@@ -201,6 +208,7 @@ export async function startGames(config, {
   const photosModule = photosConfig ? await import('../games-photos.mjs') : null
   const photoReader = photosModule?.createGamePhotosReader({ ...photosConfig, ...photoOptions }) ?? null
   const controlLinkModule = isTv && hasControlDir ? await import('./control-link.mjs') : null
+  const farLinkModule = hasFarDir ? await import('./far/link.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art, modules }))
   const resolvedPartyAssets = !isTv
@@ -218,6 +226,7 @@ export async function startGames(config, {
   let screenServer = null
   let tvLink = null
   let controlLink = null
+  let farLink = null
   let watchTimer = null
   let restartTimer = null
   let stopWatchingPhotos = null
@@ -307,12 +316,14 @@ export async function startGames(config, {
       stopWatchingPhotos?.()
       tvLink?.close()
       screenServer?.controller.destroy()
+      farLink?.evening.close()
       hub.destroy()
       await Promise.all([
         closeServer(guestServer, guestSockets),
         closeServer(partyServer, partySockets),
         closeServer(screenServer, screenSockets),
         controlLink?.close(),
+        farLink?.close(),
       ])
     })()
     return closing
@@ -409,6 +420,18 @@ export async function startGames(config, {
           ...(controlOptions ?? {}),
         })
       }
+      if (hasFarDir) {
+        farLink = await farLinkModule.startFarLink({
+          dir: config.farDir,
+          hub,
+          now,
+          random,
+          autoTimer,
+          report,
+          onProblem: error => report(`gamesFarProblem:${whereItBroke(error)}`),
+          ...(farOptions ?? {}),
+        })
+      }
     }
 
     const boundGuestPort = guestServer.address().port
@@ -451,6 +474,7 @@ export async function startGames(config, {
       screenController: screenServer.controller,
       tvLink,
       controlSocket: controlLink?.socketPath ?? null,
+      ...(farLink ? { evening: farLink.evening } : {}),
       getSettings: () => settings,
     }
   } catch (error) {
