@@ -490,7 +490,7 @@ export function albumsScreen({
       const words = albumCountText(count) + (inside.length && !inside.some(playable) ? inside.every(({ state }) => state === 'hidden') ? ', all hidden' : ', none can play' : '')
       if (cover.count.textContent !== words) cover.count.textContent = words
       cover.open.setAttribute('aria-label', 'Open ' + name + ', ' + words + (mode === 'albums' && on ? ', plays on the TV' : ''))
-      cover.tick.setAttribute('aria-label', (mode === 'all' ? 'Play only ' : 'Play ') + name + ' on the TV')
+      cover.tick.setAttribute('aria-label', (on ? 'Playing ' : mode === 'all' ? 'Play only ' : 'Play ') + name + ' on the TV')
       setTextIfChanged(cover.tick.firstChild, on ? 'Playing' : 'Play')
       cover.tick.setAttribute('aria-pressed', String(on))
       cover.tick.setAttribute('aria-busy', String(Boolean(wanted)))
