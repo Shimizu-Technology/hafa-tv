@@ -1,4 +1,4 @@
-// The page of somebody who plays from far away, in a real browser, against the practice stand-in (games/try/far.mjs).
+// The page of somebody who plays from far away, in a real browser, through the real messenger and relay on this computer (games/try/far.mjs).
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
