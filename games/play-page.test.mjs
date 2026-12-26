@@ -404,3 +404,35 @@ test('a notch and the phone’s own line at the bottom count once', { timeout: 6
   const card = await box('.menu-card')
   assert.ok(card.left >= 47 && card.right <= 568 - 47 && card.bottom <= 320 - 21, JSON.stringify(card))
 })
+
+test('a Stop that comes too late: the game that began since goes on, and the phone says nothing', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come, room } = table
+  const phone = await come()
+  await phone.until(`(document.querySelector('.avatar-tile, .btn-who')?.click(), ${onScreen('lobby')})`)
+  const [{ tokenHash }] = room().players
+  const start = async () => {
+    assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game: 'match', stage: room().stageNumber }).ok)
+    await phone.until(`document.getElementById('app').dataset.screen !== 'lobby'`)
+  }
+  await start()
+  await phone.run(`(() => {
+    const { fetch } = window
+    window.fetch = (address, options) => (!String(options?.body).includes('stop-game') ? fetch(address, options)
+      : new Promise(go => { window.letGo = go }).then(() => fetch(address, options)).then(answer => { window.answered = answer.status; return answer }))
+  })()`)
+  await more(phone)
+  await tap(phone, 'Stop this game')
+  await phone.until(says('Stop this game?'))
+  await confirm(phone)
+  await phone.until('window.letGo !== undefined')
+  assert.ok(server.hub.dispatch({ type: 'operator-stop', game: 'match', stage: room().stageNumber }).ok)
+  await phone.until(onScreen('lobby'))
+  await start()
+  await phone.run('letGo()')
+  await phone.until('window.answered === 409')
+  await phone.run('new Promise(done => setTimeout(done, 300))')
+  assert.equal(room().status, 'playing')
+  assert.equal(await phone.run(says('That didn')), false)
+})

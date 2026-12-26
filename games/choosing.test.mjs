@@ -163,8 +163,8 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   // What's missing counts only phones that are here, and says what to do.
   const fake = grouped[2].games[1]
   assert.deepEqual([0, 1, 2].map(here => Screen.whyNotText(fake, here)), ['Needs 3 more', 'Needs 2 more', 'Needs 1 more'])
-  assert.equal(Screen.whyNotFullText(fake, 1), '2 more people needed. They point their camera at the code.')
-  assert.equal(Screen.whyNotFullText(fake, 2), '1 more person needed. They point their camera at the code.')
+  assert.equal(Screen.whyNotFullText(fake, 1), '2 more people needed. They point their camera at the TV.')
+  assert.equal(Screen.whyNotFullText(fake, 2), '1 more person needed. They point their camera at the TV.')
   const missing = why => Screen.whyNotFullText({ ...fake, ok: false, why }, 2)
   assert.equal(missing('photos'), 'Needs family photos. Choose them on a phone, under Photos.')
   assert.equal(missing('words'), 'There are no words for it on this TV yet.')

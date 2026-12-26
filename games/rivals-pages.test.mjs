@@ -82,3 +82,41 @@ test('somebody comes in during the last round: whose rounds they were, and what 
   }
   assert.ok(bear)
 })
+
+test('alone against the computer: one line on the TV and on the phone, without points beside it', { timeout: 240_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ random: mulberry32(5), restartDelayMs: null, manualClock: true })
+  t.after(() => server.close())
+  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  const join = async () => {
+    const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+    await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`)
+    await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
+    await phone.until(`(document.querySelector('.btn-who')?.click(), document.getElementById('app').dataset.screen !== 'avatar-pick')`)
+    return phone
+  }
+  const phone = await join()
+  const room = () => server.getRoom().getState()
+  const [{ tokenHash }] = room().players
+  const goOn = () => server.advanceTime(Math.max(0, server.getRoom().nextDeadline() - server.now()))
+  const start = game => {
+    assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash, game, stage: room().stageNumber }).ok, game)
+    while (room().game.state?.step !== 'play') goOn()
+  }
+  const list = `[...document.querySelectorAll('.mini-standing-row')].length`
+  const title = `document.querySelector('.results-winner-title')?.textContent`
+
+  assert.ok(server.hub.dispatch({ type: 'set-option', tokenHash, game: 'splash', key: 'rounds', value: 'one', stage: room().stageNumber }).ok)
+  start('splash')
+  assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: GAMES.splash.lost }).ok)
+  while (room().status !== 'results') goOn()
+  await tv.until(`${title} === 'The computer won 1 to 0.'`)
+  await phone.until(`document.body.innerText.includes('The computer won 1 to 0.')`)
+  assert.equal(await phone.run(list), 0)
+  assert.doesNotMatch(await phone.run('document.body.innerText'), /\d pts|You:/)
+  // Whoever comes in now didn't play it.
+  const late = await join()
+  await late.until(`document.body.innerText.includes('The computer won 1 to 0.')`)
+  assert.doesNotMatch(await late.run('document.body.innerText'), /\d pts|You:|You won/)
+})

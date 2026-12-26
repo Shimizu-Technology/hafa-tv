@@ -151,8 +151,8 @@
     if (game.why === 'words') return 'There are no words for it on this TV yet.'
     var missing = peopleMissing(game, connectedCount)
     return missing === 1
-      ? '1 more person needed. They point their camera at the code.'
-      : missing + ' more people needed. They point their camera at the code.'
+      ? '1 more person needed. They point their camera at the TV.'
+      : missing + ' more people needed. They point their camera at the TV.'
   }
 
   // The address as somebody types it.
@@ -394,7 +394,7 @@
       }
     }
     if (isNobodyIn(view) && view && (view.endReason === 'everyone-left' || view.endReason === 'too-few-players' || !standings.length)) {
-      return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the code to play again', winners: [], hideList: true }
+      return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the TV to play again', winners: [], hideList: true }
     }
     // One line says how it went against the computer. Points beside it would only seem to disagree.
     if (view && view.againstComputer && view.moment) {
