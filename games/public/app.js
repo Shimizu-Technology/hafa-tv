@@ -147,6 +147,13 @@
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
     const hasPoints = !standings.some(entry => entry.score === null)
     const youId = view && view.you ? view.you.id : null
+    // One line says how it went against the computer, for whoever came in later with the name of the one who played.
+    if (view && view.againstComputer && view.moment) {
+      const who = standings.find(entry => entry.id === (view.moment.ids || [])[0])
+      const title = who && who.id !== youId ? view.moment.text.replace(/^You\b/, () => who.name || avatarLabel(who.avatar)) : view.moment.text
+      const first = standings.filter(entry => entry.place === 1)
+      return { title, reason: '', winners: first, youWon: first.some(entry => entry.id === youId) }
+    }
     const winners = []
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
       for (const id of view.moment.ids) {
@@ -1666,6 +1673,12 @@
       state.sessionEstablished = false
     }
     if (res.ok && res.data) {
+      // The files of the games it played before may be older than the games now. A new page asks for them again.
+      if (panels.size > 0) {
+        history.replaceState(null, '', location.pathname + '#' + code)
+        location.reload()
+        return
+      }
       state.banner = null
       state.fromClosed = false
       state.roomInfo = res.data
@@ -3848,7 +3861,7 @@
   // What the results on this phone are about. Against the computer it's rounds, and points beside them would only seem to
   // disagree. Whoever came in after the last round has none.
   function playedFor(view) {
-    if (view.againstComputer) return 'rounds'
+    if (view.againstComputer) return ((view.moment && view.moment.ids) || [])[0] === view.you.id ? 'rounds' : 'nothing'
     return (view.standings || []).some(entry => entry.id === view.you.id) ? 'points' : 'nothing'
   }
 
@@ -3936,7 +3949,7 @@
     ui.endBanner.hidden = !view.endMessage
 
     clearNode(ui.standingsList)
-    if (about !== 'rounds' && Array.isArray(view.standings)) {
+    if (!view.againstComputer && Array.isArray(view.standings)) {
       for (const entry of view.standings) {
         const entryColor = playerColorOf(entry)
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
@@ -4257,6 +4270,7 @@
     }
     const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
     if (!shouldRestartOnHashChange(state, hashCode)) return
+    if (panels.size > 0) return location.reload() // As in checkRoom.
     closeStream()
     stopReconnectTimer()
     stopDrawLoop()

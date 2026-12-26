@@ -58,7 +58,7 @@ export function endWords(won, lost) {
   return `You and the computer won ${won} each.`
 }
 
-// So the results know such an ending by its words, whichever game it comes from.
+// So the results know such an ending by its words, whichever game it comes from. Its `ids` say who played.
 export const isAgainstWords = text => /^((You beat the computer|The computer won|You and the computer won) \d+|Level with the computer\b)/.test(text) || text === endWords(0, 0)
 
 // What `finished` returns when `id` played alone against the computer. Somebody alone in the room always has the most
@@ -108,18 +108,6 @@ export function nextAgainst(against, players) {
 // For the TV after a round: [won, lost] for somebody alone, or null.
 export const roundsAgainst = ({ alone, won, lost }) => (alone ? [won, lost] : null)
 
-// For `finished`: the ending when somebody here played all of it alone, or null. Whoever came in during the last round
-// reads it too, on the TV and on their own phone, so then nothing in it says "you". The names are there already when
-// somebody won, and otherwise the title takes their place.
-export function aloneEnding({ alone, won, lost }, seats) {
-  if (!seats.some(({ id }) => id === alone)) return null
-  const ending = endAgainst(alone, won, lost)
-  return seats.length === 1 ? ending : { ...ending, moment: { ids: [alone], ...wordsForAll(won, lost) } }
-}
-
-function wordsForAll(won, lost) {
-  if (won > lost) return { text: `Beat the computer ${won} to ${lost}.` }
-  if (won < lost) return { title: 'The computer won!', text: `${lost} to ${won}.` }
-  if (won === 0) return { title: 'No winner!', text: endWords(won, lost) }
-  return { title: 'A tie with the computer!', text: `${won} to ${lost}.` }
-}
+// For `finished`: the ending when somebody here played all of it alone, or null. Somebody who came in during the last
+// round reads it too. Their phone and the TV then put the name of whoever played in place of "You".
+export const aloneEnding = ({ alone, won, lost }, seats) => (seats.some(({ id }) => id === alone) ? endAgainst(alone, won, lost) : null)
