@@ -43,6 +43,8 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 // leaves it for a moment, to paste an invite into a message for example. 75 seconds covers that. Longer
 // would mostly keep connections of phones that have left.
 const restDeadline = 75_000
+// Photos are prepared one at a time, so a batch of any size stays far below this.
+const uploadsPerMinute = 600
 const socketLimit = 128
 const peerLimit = 32
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
@@ -55,7 +57,8 @@ const keysPerMinute = 300
 const rememberKeyFor = 30_000
 const headers = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  // blob: is a photo that somebody just chose, before it's sent.
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin'
@@ -206,6 +209,7 @@ export const controlRoutes = new Map(Object.entries({
   '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
+  '/upload-pictures.js': readCode('upload-pictures.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/base.css': readCode('base.css', 'text/css; charset=utf-8'),
   '/entry.css': readCode('entry.css', 'text/css; charset=utf-8'),
@@ -643,6 +647,25 @@ function id(data) {
   return data.id
 }
 
+// Old addresses that people may still have saved, and the page that does their work now.
+const movedPages = { '/review': '/check', '/people': '/devices', '/remote': '/tv' }
+const pages = new Set(['/', '/photos', '/check', '/albums', '/tv', '/games', '/devices', '/across', '/join'])
+
+// Somebody who opens an address that isn't there gets a page they can use, and Home when it's none we know.
+// Requests from the page itself and the API keep their 404.
+function pageInstead(req) {
+  if (req.method !== 'GET') return null
+  const wanted = req.headers['sec-fetch-dest']
+  if (wanted === undefined ? !/\btext\/html\b/.test(req.headers.accept ?? '') : wanted !== 'document') return null
+  let path = req.url.split('?', 1)[0].toLowerCase()
+  if (path === '/api' || path.startsWith('/api/')) return null
+  let end = path.length
+  while (end > 1 && path[end - 1] === '/') end--
+  path = path.slice(0, end)
+  const page = Object.hasOwn(movedPages, path) ? movedPages[path] : pages.has(path) ? path : '/'
+  return page === req.url ? null : page
+}
+
 function mayUse(route, identity) {
   if (route.public === true || route.needs === 'anyone') return true
   const signedIn = identity.state === 'active'
@@ -813,7 +836,11 @@ export function rateLimits(now) {
   }
   return {
     check(key, limit) {
-      if (recent(key).length >= limit) throw new ControlError(429, 'slow-down')
+      const hits = recent(key)
+      if (hits.length < limit) return
+      const error = new ControlError(429, 'slow-down')
+      error.retryAfter = Math.max(1, Math.ceil((hits.at(-limit) + minute - now()) / 1000)) // Seconds.
+      throw error
     },
     take(key) {
       counts.set(key, [...recent(key), now()])
@@ -911,7 +938,14 @@ export function controlHTTP({
     const origin = getOrigin()
     if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
-    const { route, id, query } = matchRoute(req.url)
+    let found
+    try {
+      found = matchRoute(req.url)
+    } catch (error) {
+      if (error instanceof ControlError && error.status === 404) error.goTo = pageInstead(req)
+      throw error
+    }
+    const { route, id, query } = found
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
     const session = sessionCookie(req, place)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
@@ -972,7 +1006,7 @@ export function controlHTTP({
       if (route.tvKey) {
         limits.check(`key:${identity.id}`, keysPerMinute)
         limits.take(`key:${identity.id}`)
-      } else if (identity.state === 'active') {
+      } else if (identity.state === 'active' && !uploadSender) { // A photo was counted before it was read.
         const bucket = `device:${identity.id}`
         limits.check(bucket, 120)
         if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
@@ -1054,6 +1088,12 @@ export function controlHTTP({
     try {
       const { route, session, id, query, identity: sender } = gate(req, response)
       if (!route.public) signedIn = session.hash
+      // Photos count on their own, so sending hundreds of them never holds up anything else. One too many is refused
+      // before any of it is read, and the connection closes.
+      if (route.body.read === readPhotoUpload) {
+        limits.check(`upload:${sender.id}`, uploadsPerMinute)
+        limits.take(`upload:${sender.id}`)
+      }
       budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
@@ -1198,12 +1238,18 @@ export function controlHTTP({
       if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
-      const status = known ? error.status : 500
+      const status = known ? error.goTo ? 302 : error.status : 500
       // What this device may do can have changed since the request came in, and that may be why it is refused.
       if (status === 403 && signedIn) {
         try { showAccess(response, store.identity(signedIn)) } catch { response.removeHeader('Hafa-Access') }
       }
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
+      if (status === 302) {
+        response.writeHead(status, { Location: error.goTo })
+        response.end()
+        return
+      }
+      if (error.retryAfter) response.setHeader('Retry-After', error.retryAfter)
       response.writeHead(status, { 'Content-Type': json })
       response.end(errorBody(error),
         status === 400 ? () => req.socket.destroy() : undefined)

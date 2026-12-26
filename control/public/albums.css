@@ -51,13 +51,12 @@
 .album-picture:is([data-count="1"], [data-count="0"]) > * { grid-row: auto; }
 .album-picture > .icon { place-self: center; width: 34px; height: 34px; }
 
-/* The tick: this one plays. It lies over the picture, beside the button that opens the album, and is as big as a finger. */
-.album-mark, .album-mark[aria-pressed="true"] { position: absolute; top: 0; right: 0; width: 52px; height: 52px; padding: 0; border-radius: 50%; background: none; box-shadow: none; }
+/* Play or Playing: which albums are on the TV. It lies over the picture, beside the button that opens the album, and is as big as a finger. */
+.album-mark, .album-mark[aria-pressed="true"] { position: absolute; top: 0; right: 0; min-width: var(--touch); min-height: var(--touch); padding: var(--s2); background: none; box-shadow: none; }
 @media (hover: hover) { button.album-mark:hover:not(:disabled) { background: none; } }
-.album-ring { display: grid; place-items: center; width: 30px; height: 30px; border: 2px solid var(--on-photo); border-radius: 50%; background: var(--photo-shade); color: transparent; transition: background-color var(--quick) var(--ease); }
-.album-mark[aria-pressed="true"] .album-ring { background: var(--accent); border-color: var(--on-accent); color: var(--on-accent); }
-.album-ring .icon { width: 18px; height: 18px; stroke-width: 2.8; }
-.album-mark[aria-busy="true"] .album-ring { opacity: .75; }
+.album-plays-mark { padding: 3px var(--s3); border-radius: var(--r-pill); background: var(--photo-shade); color: var(--on-photo); font-size: var(--small); font-weight: 600; line-height: 1.5; transition: background-color var(--quick) var(--ease); }
+.album-mark[aria-pressed="true"] .album-plays-mark { background: var(--accent); color: var(--on-accent); }
+.album-mark[aria-busy="true"] .album-plays-mark { opacity: .75; }
 
 /* --- One album, and choosing photos for it --- */
 

@@ -187,6 +187,22 @@ async function activate(f) {
   return page
 }
 
+// The private values in what the operator wrote. The code to compare is random, so it may hold any digits by chance. It's
+// left out only as the whole value of its own field.
+const privateIn = raw => {
+  const told = raw.replace(/("state":"comparing","comparison":")[0-9a-f]{12}(?="\})/g, '$1')
+  return [LOCAL, TV, JELLYFIN, NAME, 'Jellyfin Server', '8753', '8096'].filter(value => told.includes(value))
+}
+
+test('the look for private values passes over the random code, and nothing else', () => {
+  const line = (code, state = 'comparing') => JSON.stringify({ revision: 4, state, comparison: code }) + '\n'
+  assert.deepEqual(privateIn(line('a8753f80961b') + '{"revision":5,"state":"active"}\n'), [])
+  assert.deepEqual(privateIn(line('a8753f80961b') + '{"revision":8753,"state":"active"}\n'), ['8753'])
+  assert.deepEqual(privateIn(line('8096')), ['8096'])
+  assert.deepEqual(privateIn(line('a8753f80961b', 'active')), ['8753', '8096'])
+  assert.deepEqual(privateIn(line(LOCAL + ':8753')), [LOCAL, '8753'])
+})
+
 // Holds journal writes until released, like a slow disk during the Match clear.
 function slowJournal(dir, binding) {
   const store = supervisedJournal(dir, binding)
@@ -491,9 +507,7 @@ test('journey: Start, Match, one OK hands off to the fixed page, local confirmat
   assert.equal(f.launcher.listening, true)
 
   // Stdout carries only the fixed vocabulary.
-  for (const value of [LOCAL, TV, JELLYFIN, NAME, 'Jellyfin Server', '8753', '8096']) {
-    assert(!f.raw.includes(value), 'stdout leaked a private value')
-  }
+  assert.deepEqual(privateIn(f.raw), [], 'stdout leaked a private value')
 
   f.input.end()
   assert.equal(await f.operator.done, 0)
