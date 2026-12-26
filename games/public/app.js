@@ -147,6 +147,13 @@
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
     const hasPoints = !standings.some(entry => entry.score === null)
     const youId = view && view.you ? view.you.id : null
+    // One line says how it went against the computer, for whoever came in later with the name of the one who played.
+    if (view && view.againstComputer && view.moment) {
+      const who = standings.find(entry => entry.id === (view.moment.ids || [])[0])
+      const title = who && who.id !== youId ? view.moment.text.replace(/^You\b/, () => who.name || avatarLabel(who.avatar)) : view.moment.text
+      const first = standings.filter(entry => entry.place === 1)
+      return { title, reason: '', winners: first, youWon: first.some(entry => entry.id === youId) }
+    }
     const winners = []
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
       for (const id of view.moment.ids) {
@@ -1666,6 +1673,12 @@
       state.sessionEstablished = false
     }
     if (res.ok && res.data) {
+      // The files of the games it played before may be older than the games now. A new page asks for them again.
+      if (panels.size > 0) {
+        history.replaceState(null, '', location.pathname + '#' + code)
+        location.reload()
+        return
+      }
       state.banner = null
       state.fromClosed = false
       state.roomInfo = res.data
@@ -1865,7 +1878,8 @@
     nameRow.appendChild(el('span', '', you.name || avatarLabel(you.avatar)))
     if (you.little) nameRow.appendChild(makeLittleStar())
     txt.appendChild(nameRow)
-    if (you.score > 0 || (view.status === 'results' && you.score !== null)) {
+    const isScored = view.status === 'results' ? you.score !== null && playedFor(view) === 'points' : you.score > 0
+    if (isScored) {
       txt.appendChild(el('div', 'player-bar-sub', String(you.score || 0) + ' pts'))
     }
     me.appendChild(txt)
@@ -2011,7 +2025,8 @@
     const still = view => Boolean(view && view.you && view.you.isHost && view.status === 'playing' && view.game === game)
     openConfirm('Stop this game?', 'It stops for everybody. Then you choose again.', 'Stop this game', async () => {
       const res = await sendDo({ type: 'stop-game', game, stage })
-      if (!res.ok && still(state.view)) tellTrouble()
+      // The game it was about is over, and the one that began since goes on: nothing to tell.
+      if (!res.ok && errorCode(res) !== 'stage-changed' && still(state.view)) tellTrouble()
     }, null, still)
   }
 
@@ -3270,7 +3285,7 @@
       statusEl.textContent = missing.length > 0
         ? 'Waiting for everyone to come back. (' + missing.join(', ') + ')'
         : 'Waiting for everyone to come back.'
-    } else statusEl.textContent = isHost ? 'Tap when everyone is ready.' : 'Watch the TV \u2014 starting soon!'
+    } else statusEl.textContent = isHost ? 'Starts by itself. Ready now? Tap the button.' : 'Starts by itself. Watch the TV.'
   }
 
   function renderHowTo(view) {
@@ -3843,6 +3858,13 @@
     return mountedPhoneResults
   }
 
+  // What the results on this phone are about. Against the computer it's rounds, and points beside them would only seem to
+  // disagree. Whoever came in after the last round has none.
+  function playedFor(view) {
+    if (view.againstComputer) return ((view.moment && view.moment.ids) || [])[0] === view.you.id ? 'rounds' : 'nothing'
+    return (view.standings || []).some(entry => entry.id === view.you.id) ? 'points' : 'nothing'
+  }
+
   function syncPhoneResults(view) {
     if (!mountedPhoneResults || !view) return
     const ui = mountedPhoneResults
@@ -3901,7 +3923,12 @@
     // A game without points sends null for every score. Then this player's note stands here.
     const own = (view.standings || []).find(entry => entry.id === you.id)
     clearNode(ui.ownLine)
-    if (view.score === null) {
+    const about = playedFor(view)
+    if (about === 'rounds') ui.ownLine.hidden = true
+    else if (about === 'nothing') {
+      ui.ownLine.appendChild(el('span', '', 'You’re in for the next game.'))
+      ui.ownLine.hidden = false
+    } else if (view.score === null) {
       if (own && own.note) {
         ui.ownLine.appendChild(el('span', 'hero-score', own.note))
         ui.ownLine.hidden = false
@@ -3922,7 +3949,7 @@
     ui.endBanner.hidden = !view.endMessage
 
     clearNode(ui.standingsList)
-    if (Array.isArray(view.standings) && view.standings.length > 0) {
+    if (!view.againstComputer && Array.isArray(view.standings)) {
       for (const entry of view.standings) {
         const entryColor = playerColorOf(entry)
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
@@ -4243,6 +4270,7 @@
     }
     const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
     if (!shouldRestartOnHashChange(state, hashCode)) return
+    if (panels.size > 0) return location.reload() // As in checkRoom.
     closeStream()
     stopReconnectTimer()
     stopDrawLoop()

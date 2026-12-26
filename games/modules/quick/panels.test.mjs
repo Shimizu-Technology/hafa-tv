@@ -512,4 +512,10 @@ test('Waiting for shows player names when offline/broken and keeps already-loade
   const after = phone.root.all('quick-waiting-who')
   assert.equal(after.length, 1)
   assert.equal(after[0].classList.contains('is-fallback'), false, 'cached avatar stays loaded without re-fetching')
+
+  // They changed their name: whoever has the page read to them hears the new one.
+  const alt = () => phone.root.one('quick-waiting-who').one(n => n.tag === 'img').alt
+  const renamed = PLAYERS.slice(0, 3).map(player => (player.id === 'p2' ? { ...player, name: 'Mia' } : player))
+  phone.update({ ...baseView, players: renamed, waiting: ['p2'] })
+  assert.equal(alt(), 'Mia')
 })

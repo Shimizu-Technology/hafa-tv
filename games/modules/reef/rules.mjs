@@ -266,6 +266,7 @@ export const GENTLE_GRAVITY_MULT = 0.80 // Gentler arc on Gentle speed so slow h
 export const HOLD_GRAVITY = 0.52
 export const HOLD_MAX_STEPS = 10
 export const CUT_VY = -1.6
+const FLUTTER_WISH_STEPS = 9 // As long as a short tap's jump goes up fast. Longer, and tapping blindly wins more.
 export const FLUTTER_VY = -5.6
 export const JELLY_VY = -17.2
 
@@ -493,6 +494,7 @@ export function world(state, { random }) {
       jumpAge: 99,
       fromJelly: false,
       flutterLeft: 1,
+      flutterWish: 0, // Steps a tap still waits for its flutter.
       flutterAnim: 0,
       coyote: r.little ? LITTLE_COYOTE_STEPS : COYOTE_STEPS,
       jumpBuf: 0,
@@ -725,7 +727,8 @@ function stepRunner(w, r, idx, input, playing) {
       r.graceWindow = Math.max(r.little ? LITTLE_GRACE_STEPS : GRACE_STEPS, r.graceWindow - 1)
     }
     w.events.push([w.step, EVENTS.jump, idx])
-  } else if (pressed && !r.onGround && !jumpedNow && r.flutterLeft > 0 && r.vy > -1.5) {
+  } else if (!r.onGround && r.flutterLeft > 0 && r.vy > -1.5 && (pressed || r.flutterWish > 0)) {
+    r.flutterWish = 0
     r.vy = Math.min(r.vy * 0.25, 0) + FLUTTER_VY
     r.flutterLeft = 0
     r.flutterAnim = 12
@@ -735,6 +738,11 @@ function stepRunner(w, r, idx, input, playing) {
     r.jumpBuf = 0
     w.events.push([w.step, EVENTS.flutter, idx])
   }
+
+  // A tap that comes while the jump still goes up fast isn't lost: the flutter comes as soon as it can.
+  if (jumpedNow || r.onGround) r.flutterWish = 0
+  else if (pressed && r.flutterLeft > 0) r.flutterWish = FLUTTER_WISH_STEPS
+  else r.flutterWish = Math.max(0, r.flutterWish - 1)
 
   // --- Vertical integration (hold to jump higher!) ---
   if (!r.onGround) {

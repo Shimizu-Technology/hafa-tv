@@ -187,6 +187,27 @@ test('let go a moment too early, and it counts when the ball lies still', () => 
   assert.equal(golfer.strokes, 2)
 })
 
+test('a ball that rolls back down the hill: the phone hears of it, until the next putt', () => {
+  const round = open('hill', [{}])
+  round.run(INTRO_STEPS + 1).run(1, () => pull(-0.55, 0, true)).run(5)
+  const said = () => note(round.world, 'a')
+  assert.deepEqual(said(), [0, 0, 0], 'not while it rolls')
+  round.run(250)
+  const [golfer] = round.golfers
+  assert.ok(!golfer.ball.rolling && golfer.ball.x < 380)
+  assert.deepEqual(said(), [0, 1, 0])
+  round.run(1, () => pull(-0.75, 0, true)).run(1)
+  assert.deepEqual(said(), [0, 0, 0])
+  round.run(250)
+  assert.ok(golfer.ball.x > 510)
+  if (golfer.in === null) assert.deepEqual(said(), [0, 0, 0], 'over the top is not back')
+  // A putt on the flat grass is only short.
+  const flat = open('hill', [{}])
+  flat.run(INTRO_STEPS + 1).run(1, () => pull(-0.4, 0, true)).run(200)
+  assert.ok(flat.golfers[0].ball.x < 380)
+  assert.deepEqual(note(flat.world, 'a'), [0, 0, 0])
+})
+
 test('water costs a stroke, and the ball is back where it was', () => {
   const round = open('lagoon', [{}])
   const [golfer] = round.golfers
@@ -237,6 +258,18 @@ test('somebody who leaves or locks their phone is not waited for, and comes back
   assert.notEqual(round.world.ended, null)
 })
 
+test('somebody alone goes on in the next game against computers as strong as they were', async () => {
+  const t = await table({ players: 1, options: { holes: 'three' } })
+  t.waitForDeadline()
+  for (let n = 0; n < 3; n++) {
+    endHole(t, [[1, 100], [3, 100], [3, 100], [3, 100]])
+    t.waitForDeadline()
+  }
+  while (t.view().stage !== 'results') t.skip()
+  t.again()
+  assert.equal(t.state().against.strength, 0.71)
+})
+
 test('a little one is helped: a bigger hole, and a putt that is a little off', () => {
   const holed = more => {
     const round = open('first', [more])
@@ -284,9 +317,14 @@ test('whoever is behind gets a bigger hole, and far behind a free putt. The TV a
 
 test('a free putt is no stroke, the next one is, and only the first putt is a hole in one', () => {
   const round = open('first', [{ free: 1 }])
-  round.run(INTRO_STEPS + 1).run(1, () => pull(-0.3, 0, true)).run(150)
+  const strokesShown = () => frame(round.world, round.world.step)[1][3]
+  round.run(INTRO_STEPS + 1)
+  assert.deepEqual([strokesShown(), note(round.world, 'a')], [-1, null])
+  round.run(1, () => pull(-0.3, 0, true)).run(150)
   const [golfer] = round.golfers
   assert.deepEqual([golfer.putts, golfer.strokes], [1, 0])
+  // A page that was loaded again knows from the numbers alone that the free one is gone.
+  assert.deepEqual([strokesShown(), note(round.world, 'a')], [0, [0, 0, 0]])
   place(golfer, 700, 230)
   round.run(1, () => pull(-0.25, 0, true)).run(200)
   assert.deepEqual(over(round.world).putts, [{ strokes: 1, in: golfer.in, ace: false }])
@@ -297,6 +335,8 @@ test('a free putt is no stroke, the next one is, and only the first putt is a ho
     place(two.golfers[0], 300, 230)
     two.run(1, () => pull(-0.2, 0, true)).run(100)
     assert.equal(two.golfers[0].strokes, strokes)
+    assert.equal(frame(two.world, two.world.step)[1][3], two.golfers[0].putts < 2 ? -1 : strokes)
+    assert.equal(note(two.world, 'a')[2], Math.max(0, 2 - two.golfers[0].putts))
   }
 })
 
@@ -376,7 +416,7 @@ test('everybody gets a ball into every hole: made-up people, also little ones no
         done += Number(round.golfers[0].in !== null)
       }
       t.diagnostic(`${id}, ${type}${more.little ? ', marked' : ''}: ${done} of ${tries}`)
-      if (id === 'volcano') assert.ok(done >= tries * 0.95, `${type}: ${done} of ${tries}`)
+      assert.ok(done >= tries * 0.95, `${id}, ${type}: ${done} of ${tries}`)
     }
   }
 })
