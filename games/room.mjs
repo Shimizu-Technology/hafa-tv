@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, photos?, year?, howToMs?, onProblem? })
+//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, photos?, year?, howToMs?, nobodyMs?, onProblem? })
 //   -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
@@ -28,6 +28,8 @@
 // Settings are the chosen game and every game's options (settings.mjs). `id` is the room's own random
 // name for the control socket, because stage numbers start again in the next room. `howToMs` is how long
 // the how-to before a game may stay (how-to.mjs). Without it there is none; the real server always has it.
+// `nobodyMs` is how long a room without a game waits for a phone or a key on the remote before it closes, and
+// the TV says so LEAVING_MS before. Without it only the 15 minutes count, as in party mode.
 // `photos` is the list for the games with family photos, [{ id, kind, name, year }]. The room holds it for them
 // and puts none of it in a view. `year()` says which calendar year it is.
 //
@@ -63,11 +65,14 @@
 //   Only games/far/ sends this one, and a `join` with `far: true`: somebody plays from far away:
 //   - { type: 'far', open }
 //   Operator commands (no tokenHash; created only by signed TV screen or control socket):
-//   - { type: 'choose', game }
+//   - { type: 'choose', game, ahead? }         (refused when it can't be played now, unless `ahead`: chosen on the
+//     family's page for people who are about to come in)
 //   - { type: 'set-up', game, key, value }     (counts from that game's next start)
 //   - { type: 'operator-start', game?, stage } (refused when `game` isn't the chosen one any more)
 //   - { type: 'operator-continue', game }      (on from the how-to of that game, and of no other)
-//   - { type: 'operator-skip', stage }
+//   - { type: 'operator-skip', game?, stage }
+//   - { type: 'operator-stop', game, stage }   (that game stops for everybody, as with `stop-game`. `stage` is one it was
+//     on when somebody pressed: a game that was started again since goes on)
 //   - { type: 'operator-remove', targetPlayerId, stage? }
 //
 // Events emitted in result.events (never contain unrevealed answers or player choices):
@@ -92,7 +97,8 @@
 //
 // Views (viewFor(state, viewer, now)):
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
-//   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results.
+//   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results. During a game it
+//     has `canSkip`. `leaving: true` with `leavingInMs` means nobody is here and it's about to close.
 //   - Joined player view includes `setup: { game, title, icon, ok, why, packKind, needed, crown }`: the chosen
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
 //     and the chosen game's `options` in the lobby and the results.
@@ -134,6 +140,8 @@ export const ROOM_FULL_MESSAGE = 'This game is full. 8 can play.'
 export const AWAY_MS = 10_000
 export const HOST_HANDOVER_MS = 30_000
 export const ROOM_IDLE_MS = 15 * 60 * 1000
+export const NOBODY_MS = 5 * 60 * 1000
+export const LEAVING_MS = 20_000
 
 export const COMMAND_KEYS = {
   'tick': new Set(['type']),
@@ -162,14 +170,15 @@ export const COMMAND_KEYS = {
   'leave': new Set(['type', 'tokenHash']),
   'remote-key': new Set(['type', 'key']),
   'close': new Set(['type', 'reason']),
-  'choose': new Set(['type', 'game']),
+  'choose': new Set(['type', 'game', 'ahead']),
   'set-up': new Set(['type', 'game', 'key', 'value']),
   'world': new Set(['type', 'stage', 'outcome', 'error']),
   'photos': new Set(['type', 'photos']),
   'far': new Set(['type', 'open']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
-  'operator-skip': new Set(['type', 'stage']),
+  'operator-skip': new Set(['type', 'game', 'stage']),
+  'operator-stop': new Set(['type', 'game', 'stage']),
   'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
 
@@ -353,9 +362,28 @@ function checkStage(state, stage, { mismatchCode = 'stale-stage', command = null
   }
 }
 
+// Since when nobody has been here, on a phone or with the remote. Null while somebody is, or a game is on.
+function nobodySince(state) {
+  if (!state.nobodyMs || state.status === 'playing' || state.players.some(player => player.connected)) return null
+  return Math.max(state.lastActivityAt, ...state.players.map(player => player.disconnectedAt ?? -Infinity))
+}
+
+// When it began to say that it's closing. Whatever happened after that has called it off.
+function leavingSince(state) {
+  const since = nobodySince(state)
+  return since !== null && state.leavingAt !== null && state.leavingAt > since ? state.leavingAt : null
+}
+
+function nobodyDueAt(state) {
+  const since = nobodySince(state)
+  if (since === null) return null
+  const leaving = leavingSince(state)
+  return leaving === null ? since + state.nobodyMs - LEAVING_MS : leaving + LEAVING_MS
+}
+
 export function nextDeadline(state) {
   if (!state || state.status === 'closed') return null
-  let earliest = state.lastActivityAt + ROOM_IDLE_MS
+  let earliest = Math.min(state.lastActivityAt + ROOM_IDLE_MS, nobodyDueAt(state) ?? Infinity)
 
   for (const p of state.players) {
     if (!p.connected && !p.away && p.disconnectedAt !== null) {
@@ -384,6 +412,13 @@ function advanceSingleDeadline(state, now, random, events) {
   // 1. 15-minute room idle timeout closes the room from any state.
   if (now >= cur.lastActivityAt + ROOM_IDLE_MS) {
     return closeState(cur, 'idle-timeout', events)
+  }
+
+  // Sooner when nobody is here and no game is on. The TV says it first.
+  const nobodyDue = nobodyDueAt(cur)
+  if (nobodyDue !== null && now >= nobodyDue) {
+    if (leavingSince(cur) !== null) return closeState(cur, 'idle-timeout', events)
+    cur = { ...cur, leavingAt: now }
   }
 
   // 2. Mark disconnected players as `away` after 10 s.
@@ -506,7 +541,7 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
   const options = state.settings.options[game.id]
   const players = state.players.map(p => ({ ...p, score: 0 }))
   const again = state.status === 'results' && state.lastResult.game === game.id
-  const ready = { ...state, players, lastResult: null, lastActivityAt: now }
+  const ready = { ...state, players, lastResult: null, lastActivityAt: now, gameSince: state.stageNumber + 1 }
   const next = state.howToMs > 0 && !again && !known
     ? showHowTo(ready, game, options, now, state.howToMs, events)
     : game.start(ready, options, now, random, events)
@@ -524,8 +559,12 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
   }
 }
 
-// Choosing a game or changing one of its settings, from any screen. The last one wins.
-function changeSetup(state, change, now, events) {
+// Choosing a game or changing one of its settings, from any screen. The last one wins, but a game that can't be
+// played now never takes the place of the chosen one.
+function changeSetup(state, { ahead = false, ...change }, now, events) {
+  const wanted = change.key === undefined && change.game !== state.settings.chosen ? state.games.get(change.game) : null
+  const why = wanted ? missingFor(wanted, state).why : null
+  if (why && !(ahead && why === 'players')) return { ok: false, status: 409, code: `needs-${why}`, state, events }
   const settings = changeSettings(state.games, state.settings, change)
   if (!settings) return { ok: false, status: 409, code: 'unknown-setting', state, events }
   events.push({ type: 'set-up-changed' })
@@ -537,6 +576,13 @@ function leaveHowTo(state, now, random, events) {
   return { ok: true, status: 200, reply: { stageNumber: next.stageNumber }, state: next, events }
 }
 
+// It names the game: a round that goes on while somebody reads the question changes nothing.
+function stopGame(state, game, now, events) {
+  if (state.status !== 'playing' || state.game.kind !== game) return { ok: false, status: 409, code: 'not-now', state, events }
+  const players = state.players.map(p => ({ ...p, score: 0 }))
+  return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby({ ...state, players }, events), lastActivityAt: now }, events }
+}
+
 function skipRound(state, by, notNowCode, now, random, events) {
   const game = playing(state)
   if (!game?.canSkip?.(state, now, by)) return { ok: false, status: 409, code: notNowCode, state, events }
@@ -544,7 +590,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0 }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = 0 }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -562,6 +608,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     status: 'lobby',
     closeReason: null,
     stageNumber: 1,
+    gameSince: 1, // the first stage of the game that is or was on
     createdAt: now,
     lastNow: now,
     lastActivityAt: now,
@@ -578,6 +625,8 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     game: null,
     lastResult: null,
     howToMs,
+    nobodyMs,
+    leavingAt: null,
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
     kept: {}, // What each game keeps for its next start in this room only (module-game.mjs). In no view and no answer.
@@ -729,7 +778,14 @@ export function stepRoom(state, command, now, random) {
     if (!stageCheck.ok) {
       return { ...stageCheck, state: cur, events }
     }
+    if (command.game !== undefined && command.game !== cur.game?.kind) return { ok: false, status: 409, code: 'game-changed', state: cur, events }
     return skipRound(cur, 'owner', 'not-now', now, random, events)
+  }
+
+  if (command.type === 'operator-stop') {
+    if (!Number.isInteger(command.stage)) return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
+    if (command.stage < cur.gameSince) return { ok: false, status: 409, code: 'stage-changed', state: cur, events }
+    return stopGame(cur, command.game, now, events)
   }
 
   if (command.type === 'operator-remove') {
@@ -1073,10 +1129,7 @@ export function stepRoom(state, command, now, random) {
       return { ok: true, status: 200, reply: { closed: true }, state: closeState(cur, 'tv-end-game', events), events }
     }
     if (command.type === 'stop-game') {
-      // It names the game and not the stage: a round that goes on while somebody reads the question changes nothing.
-      if (cur.status !== 'playing' || cur.game.kind !== command.game) return { ok: false, status: 409, code: 'not-now', state: cur, events }
-      const players = cur.players.map(p => ({ ...p, score: 0 }))
-      return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby({ ...cur, players }, events), lastActivityAt: now }, events }
+      return stopGame(cur, command.game, now, events)
     }
     const target = cur.players.find(p => p.id === command.targetPlayerId)
     if (!target) return { ok: false, status: 404, code: 'player-not-found', state: cur, events }
@@ -1211,6 +1264,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     }
     const players = publicPlayers(state)
     const packs = packSummaries(state.packs)
+    const leaving = leavingSince(state)
     const base = {
       viewer: 'tv',
       status: state.status,
@@ -1218,8 +1272,9 @@ export function viewFor(state, viewer, now = state.lastNow) {
       code: state.code,
       seatsMax: MAX_SEATS,
       players,
+      ...(leaving === null ? {} : { leaving: true, leavingInMs: Math.max(0, leaving + LEAVING_MS - now) }),
       ...(state.status === 'playing'
-        ? {}
+        ? { canSkip: playing(state).canSkip?.(state, now, 'owner') ?? false }
         : {
             setup: {
               chosen: state.settings.chosen,

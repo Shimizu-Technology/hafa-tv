@@ -100,7 +100,7 @@ async function startDaemon(dir) {
   }
 }
 
-export async function startServer({ moduleDirs, random, photosDir, onChange = () => {} } = {}) {
+export async function startServer({ moduleDirs, random, photosDir, nobodyMs, onChange = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hafa-try-'))
   const reports = []
   let daemon = null
@@ -133,6 +133,7 @@ export async function startServer({ moduleDirs, random, photosDir, onChange = ()
     }, {
       moduleDirs,
       ...(random ? { random } : {}),
+      ...(nobodyMs ? { nobodyMs } : {}),
       report: event => reports.push(event),
       socketReconnectMs: 25,
       watchIntervalMs: 0,

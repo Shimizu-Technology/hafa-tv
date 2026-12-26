@@ -123,7 +123,8 @@ async function openHouse(t, { folder, photoOptions = { every: 40 }, reports = []
     server, games, sent, screen, stream, phone, control, state, reports,
     command: more => post('/api/do', { connection: phone.connection, stage: phone.view.stageNumber, ...more }),
     start: async game => {
-      await control('/choose', { game })
+      const chosen = await control('/choose', { game })
+      if (chosen.status !== 200) return chosen
       return control('/start', { game, room: state().id, stage: state().stageNumber })
     },
     card: async game => (await control('/state')).data.games.find(({ id }) => id === game),
@@ -377,8 +378,9 @@ test('which photos have a name or a year decides which game can start, and both 
     assert.deepEqual([says('photo'), says('year')], [photo, year])
     for (const game of ['photo', 'year']) if (!t.card(game).ok) assert.equal(t.start(game).code, 'needs-photos')
   }
+  // It was chosen while there were enough.
+  assert.ok(t.run({ type: 'choose', game: 'photo' }).ok)
   t.tell(people(2))
-  t.run({ type: 'choose', game: 'photo' })
   assert.deepEqual(t.setup().short, { more: 2, what: 'photos of 2 more people' })
 })
 

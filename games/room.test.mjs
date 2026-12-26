@@ -763,7 +763,9 @@ test('settings, operator commands, what the views say about them, mid-game chang
   assert.equal(p1View.canStartMatch, true)
 
   // Switch game to draw -> needed becomes 2, operator-start refuses with needs-players (2).
-  const setDraw = room.dispatch({ type: 'choose', game: 'draw' }, 30)
+  // Only the family's page chooses it before the second one is in.
+  assert.equal(room.dispatch({ type: 'choose', game: 'draw' }, 30).code, 'needs-players')
+  const setDraw = room.dispatch({ type: 'choose', game: 'draw', ahead: true }, 30)
   assert.equal(setDraw.ok, true)
   assert.ok(setDraw.events.some(e => e.type === 'set-up-changed'))
   assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 30).setup.needed, 2)

@@ -24,6 +24,7 @@ import {
   MAX_SCREEN_BODY_BYTES,
   SIGN_IN_WINDOW_MS,
   SILENCE_LIMIT_MS,
+  STAGE_MARKS,
   buildScreenSignals,
   createScreenServer,
   createTvScreenController,
@@ -1224,7 +1225,7 @@ test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js dra
   assert.equal(Tv.CLOSED_FALLBACK_MS, 10000)
   assert.equal(Tv.MODAL_AUTO_CLOSE_MS, 15000)
   assert.equal(Tv.END_GAME_SIGNAL, 'End game')
-  assert.equal(Tv.GAME_OVER_HOME_TEXT, 'Game over. Press Home on the remote.')
+  assert.equal(Tv.GAME_OVER_HOME_TEXT, 'The games are over. Press Home on the remote.')
   assert.equal(Tv.isBackKey({ key: 'Escape', keyCode: 27 }), true)
   assert.equal(Tv.isBackKey({ key: 'GoBack', keyCode: 461 }), true)
   assert.equal(Tv.isBackKey({ key: 'Backspace', keyCode: 8 }), true)
@@ -1251,12 +1252,10 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
       ['header-context', {}],
       ['round-pill', { hidden: true }],
       ['reconnect-banner', { hidden: true }],
-      ['corner-qr', { hidden: true }],
-      ['corner-qr-canvas', {}],
-      ['corner-qr-code', {}],
       ['end-modal', { hidden: true }],
-      ['modal-keep-btn', { addEventListener() {}, focus() {} }],
-      ['modal-end-btn', { addEventListener() {}, focus() {} }],
+      ['round-bar', { hidden: true }],
+      ...['modal-keep-btn', 'modal-another-btn', 'modal-photos-btn', 'bar-photos-btn', 'bar-sound-btn', 'bar-skip-btn']
+        .map(id => [id, { className: '', hidden: false, addEventListener() {} }]),
     ])
 
     class FakeEventSource {
@@ -1451,7 +1450,7 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     })
     await env.flushMicrotasks()
     assert.equal(eventCalls, 1)
-    assert.equal(env.getTerminal()?.title, 'Game over. Press Home on the remote.')
+    assert.equal(env.getTerminal()?.title, 'The games are over. Press Home on the remote.')
     await env.advance(2_000)
     assert.equal(eventCalls, 1, '404 must stop immediately without retrying')
   }
@@ -1473,7 +1472,7 @@ async function openTvPage(t, args = []) {
   return { ...page, exceptions }
 }
 
-test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then lobby, handles Back -> End game -> 500 ms beats -> gone -> Game over', { timeout: 120_000 }, async t => {
+test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then lobby, Back goes to the photos -> 500 ms beats -> gone -> says so', { timeout: 120_000 }, async t => {
   // First, because a busy computer can take long over it and an attempt doesn't wait for ever.
   const page = await openTvPage(t, ['--ignore-certificate-errors', '--host-resolver-rules=MAP games.example.test 127.0.0.1'])
   if (!page) return
@@ -1557,7 +1556,7 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   assert.equal(screenState, 'lobby')
   const lobbyText = await evalJs('document.getElementById("screen-root").textContent')
   assert.ok(lobbyText.includes(roomCode), 'lobby shows room code')
-  assert.ok(lobbyText.includes('Phones need to be on the home Wi-Fi'))
+  assert.ok(lobbyText.includes('On the home Wi-Fi'))
 
   // Verify 5% safe zone at 1920x1080 for header and screen-root!
   const bounds = await evalJs(`(() => {
@@ -1575,24 +1574,10 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   assert.ok(bounds.rootRight >= 95, `root within 5% right edge: ${bounds.rootRight}`)
   assert.ok(bounds.rootBottom >= 53, `root within 5% bottom edge: ${bounds.rootBottom}`)
 
-  // Press Back -> opens "End game?" modal with Keep playing focused.
+  // No game is on, so Back goes straight to the photos: signed `End game` -> daemon receives `finish`, page keeps beating every 500 ms!
   await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true, cancelable: true }))')
-  const modalState = await evalJs(`({
-    hidden: document.getElementById("end-modal").hidden,
-    focusedId: document.activeElement && document.activeElement.id,
-  })`)
-  assert.equal(modalState.hidden, false)
-  assert.equal(modalState.focusedId, 'modal-keep-btn')
-
-  // Press Back again -> closes modal (keeps playing).
-  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", keyCode: 8, bubbles: true, cancelable: true }))')
   assert.equal(await evalJs('document.getElementById("end-modal").hidden'), true)
-
-  // Press Back -> ArrowRight -> Enter -> sends signed `End game` -> daemon receives `finish`, page keeps beating every 500 ms!
-  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true, cancelable: true }))')
-  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", keyCode: 39, bubbles: true, cancelable: true }))')
-  assert.equal(await evalJs('document.activeElement && document.activeElement.id'), 'modal-end-btn')
-  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }))')
+  assert.equal(await evalJs('document.getElementById("screen-root").textContent'), 'Back to the photos…')
 
   await waitUntil(() => daemonMsgs.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
   const shownAtFinish = daemonMsgs.filter(m => m.type === 'shown').length
@@ -1600,16 +1585,16 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   await waitUntil(() => daemonMsgs.filter(m => m.type === 'shown').length >= shownAtFinish + 2, 2_500)
   assert.equal(daemonMsgs.filter(m => m.type === 'finish').length, 1)
 
-  // Daemon sends `gone` -> 8757 drops TCP; page retries every 500 ms until its 9 s limit and displays exact "Game over. Press Home on the remote."!
+  // Daemon sends `gone` -> 8757 drops TCP; page retries every 500 ms until its 9 s limit and displays exact "The games are over. Press Home on the remote."!
   daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
   const endedDeadline = Date.now() + 30_000
   let finalText = ''
   while (Date.now() < endedDeadline) {
     finalText = await evalJs('document.getElementById("screen-root").textContent')
-    if (finalText.includes('Game over. Press Home on the remote.')) break
+    if (finalText.includes('The games are over. Press Home on the remote.')) break
     await delay(100)
   }
-  assert.equal(finalText, 'Game over. Press Home on the remote.')
+  assert.equal(finalText, 'The games are over. Press Home on the remote.')
   assert.deepEqual(exceptions, [], `unexpected page exceptions: ${exceptions.join('; ')}`)
 })
 
@@ -1665,10 +1650,10 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
       screenRoot: document.getElementById('screen-root'),
       headerContext: document.getElementById('header-context'),
       roundPill: document.getElementById('round-pill'),
-      cornerQrEl: document.getElementById('corner-qr'),
-      cornerQrCanvas: document.getElementById('corner-qr-canvas'),
-      cornerQrCode: document.getElementById('corner-qr-code'),
-    }, { connectingTitle: 'Starting…', connectingSub: '', closedTitle: 'Game over', closedSub: 'Returning to Hafa TV…' });
+      joinLine: document.getElementById('join-line'),
+      joinLetters: document.getElementById('join-letters'),
+      backHint: document.getElementById('back-hint'),
+    }, { connectingTitle: 'Starting…', connectingSub: '', closedTitle: 'Back to the photos…', closedSub: '', onSignal() {}, onPhotos() {} });
     window.__r.render();
   })()`)
 
@@ -1695,6 +1680,11 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   const cases = [
     ['starting', `window.__r.setView(null)`],
     ['lobby-empty', `window.__r.setRoomInfo(${JSON.stringify(roomInfo)}); window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: [] })})`],
+    ['lobby-away', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: mkPlayers(1, 0) })})`],
+    ['lobby-leaving', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: [], leaving: true, leavingInMs: 20_000 })})`],
+    ['lobby-5', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: mkPlayers(5, 4) })})`],
+    ['lobby-6', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p6 })})`],
+    ['lobby-4', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: mkPlayers(4, 3) })})`],
     ['lobby-7', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p7 })})`],
     ['lobby-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p8 })})`],
     ['match-countdown-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'get-ready', code: 'BCDF', seatsMax: 8, questionNumber: 1, totalQuestions: 8, timeLeftMs: 2600, durationMs: 3000, players: p8 })})`],
@@ -1709,10 +1699,11 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
     ['draw-reveal-skipped-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'draw', stage: 'reveal', code: 'BCDF', seatsMax: 8, turnNumber: 4, totalTurns: 8, drawerId: 'p2', promptKey: 'butterfly', word: 'Butterfly', skipped: true, message: 'Skipped', timeLeftMs: 5000, durationMs: 6000, players: p8, playerProgress: [], roundPoints: [] })})`],
     ['results-newcomers-qr', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'results', game: 'match', code: 'BCDF', seatsMax: 8, players: p7Newcomer, standings: p6.map((p, i) => ({ ...p, place: i + 1 })) })})`],
     ['results-8-full', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'results', game: 'draw', code: 'BCDF', seatsMax: 8, endMessage: 'Great drawings everyone!', players: p8, standings: p8.map((p, i) => ({ ...p, place: i + 1 })) })})`],
-    ['end-modal', `document.getElementById('end-modal').hidden = false; document.getElementById('modal-keep-btn').focus()`],
-    ['reconnecting-banner', `document.getElementById('end-modal').hidden = true; document.getElementById('reconnect-banner').hidden = false; window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'question', code: 'BCDF', seatsMax: 8, questionNumber: 4, totalQuestions: 8, promptKey: 'dog', timeLeftMs: 15000, durationMs: 30000, players: p8, playerProgress: prog(p8) })})`],
+    ['end-modal', `document.getElementById('end-modal').hidden = false`],
+    ['round-bar', `document.getElementById('end-modal').hidden = true; document.getElementById('round-bar').hidden = false`],
+    ['reconnecting-banner', `document.getElementById('round-bar').hidden = true; document.getElementById('reconnect-banner').hidden = false; window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'question', code: 'BCDF', seatsMax: 8, questionNumber: 4, totalQuestions: 8, promptKey: 'dog', timeLeftMs: 15000, durationMs: 30000, players: p8, playerProgress: prog(p8) })})`],
     ['closed', `document.getElementById('reconnect-banner').hidden = true; window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'closed' })})`],
-    ['ended-home', `window.__r.setTerminalMessage('Game over. Press Home on the remote.', '')`],
+    ['ended-home', `window.__r.setTerminalMessage('The games are over. Press Home on the remote.', '')`],
   ]
 
   for (const [name, script] of cases) {
@@ -1724,7 +1715,7 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
       for (const el of document.querySelectorAll('#stage *')) {
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[hidden]')) continue;
-        if (el.classList.contains('modal-backdrop')) continue;
+        if (el.classList.contains('modal-backdrop') || el.id === 'round-bar') continue;
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
         let hasText = false;
@@ -1741,6 +1732,10 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
         }
       }
       const root = document.getElementById('screen-root');
+      const roster = document.querySelector('.tv-lobby-roster');
+      if (roster) for (const chip of roster.querySelectorAll('.tv-roster-chip')) {
+        if (chip.getBoundingClientRect().bottom > roster.getBoundingClientRect().bottom - 2) outOfBounds.push({ cut: chip.textContent });
+      }
       const overflow = root.scrollWidth > root.clientWidth + 1 || root.scrollHeight > root.clientHeight + 1;
       return { smallFonts, outOfBounds, overflow };
     })()`)
@@ -1757,10 +1752,10 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
       screenRoot: document.getElementById('screen-root'),
       headerContext: document.getElementById('header-context'),
       roundPill: document.getElementById('round-pill'),
-      cornerQrEl: document.getElementById('corner-qr'),
-      cornerQrCanvas: document.getElementById('corner-qr-canvas'),
-      cornerQrCode: document.getElementById('corner-qr-code'),
-    }, { connectingTitle: 'Starting…', connectingSub: '', closedTitle: 'Game over', closedSub: 'Returning to Hafa TV…' });
+      joinLine: document.getElementById('join-line'),
+      joinLetters: document.getElementById('join-letters'),
+      backHint: document.getElementById('back-hint'),
+    }, { connectingTitle: 'Starting…', connectingSub: '', closedTitle: 'Back to the photos…', closedSub: '', onSignal() {}, onPhotos() {} });
     window.__r.setRoomInfo(${JSON.stringify(roomInfo)});
   })()`)
   const drawPlayers = n => Array.from({ length: n }, (_, i) => ({
@@ -1846,6 +1841,10 @@ test('TV signed Choose, Set and Start: allowed signals update settings/start; un
     'Start chess',
     'Continue',
     'Skip turn',
+    'Skip',
+    'Skip match',
+    `Skip match ${STAGE_MARKS}`,
+    'Stop match',
     'Remove player',
   ]) {
     const res = await h.call('/event', {
@@ -1928,4 +1927,43 @@ test('an OK on the TV starts, or goes on to, only the game it was drawn for', as
   assert.equal(await press('Continue match'), 'draw how-to')
   assert.equal(await press('Continue draw'), 'draw ready')
   assert.equal(await press('Continue draw'), 'draw ready')
+})
+
+test('Skip and Stop on the TV count for the round and the game they were pressed in, and for nothing after', async () => {
+  const h = makeHarness()
+  let { id, challenge, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
+  const state = () => h.hub.getRoom().getState()
+  async function press(name, stage) {
+    const signal = `${name} ${stage % STAGE_MARKS}`
+    const res = await h.call('/event', { method: 'POST', body: signer.signPacket(id, challenge, signal) })
+    assert.deepEqual([res.status, res.data.state], [200, 'active'], signal)
+    challenge = res.data.challenge
+  }
+  const start = () => assert.ok(h.hub.dispatch({ type: 'operator-start', game: 'draw', stage: state().stageNumber }).ok)
+  // On to a round that can be skipped.
+  const canSkip = () => h.hub.getRoom().canSkip()
+  h.hub.join(hashToken('p1'), state().code, 'avatar-01')
+  h.hub.join(hashToken('p2'), state().code, 'avatar-02')
+  h.hub.dispatch({ type: 'choose', game: 'draw' })
+  start()
+  const first = state().stageNumber
+  h.advance(5_000)
+  h.hub.tick()
+  assert.ok(canSkip())
+  const round = state().stageNumber
+  await press('Skip match', round)
+  assert.equal(state().stageNumber, round)
+  await press('Skip draw', round)
+  const next = state().stageNumber
+  assert.ok(next > round)
+  await press('Skip draw', round)
+  assert.equal(state().stageNumber, next)
+
+  await press('Stop draw', first) // The question was on the screen from the start.
+  assert.equal(state().status, 'lobby')
+  start()
+  await press('Stop draw', round)
+  assert.equal(state().status, 'playing')
+  await press('Stop draw', state().stageNumber)
+  assert.equal(state().status, 'lobby')
 })

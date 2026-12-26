@@ -1,8 +1,9 @@
 /* Hafa TV signed big screen controller (real TV mode, TV-safe ES5 script style).
  * Shares rendering and drawing code with screen.js (HafaGameScreen).
  * Proves the TV page via /begin and signed /event heartbeats, opens /stream/<key>
- * once active, handles Back -> "End game?" modal, and falls back to
- * "Game over. Press Home on the remote." when it works that out alone.
+ * once active, and handles the ways out: Back goes to the photos, during a game
+ * it asks first ("Stop playing?"), and OK in a round opens a small bar. When it
+ * works out alone that the games are over it says so.
  */
 (function (root) {
   'use strict'
@@ -15,7 +16,10 @@
   var CLOSED_FALLBACK_MS = 10000
   var MODAL_AUTO_CLOSE_MS = 15000
   var END_GAME_SIGNAL = 'End game'
-  var GAME_OVER_HOME_TEXT = 'Game over. Press Home on the remote.'
+  var BAR_AUTO_CLOSE_MS = 8000
+  var ROUND_OK_GUARD_MS = 600
+  var GAME_OVER_HOME_TEXT = 'The games are over. Press Home on the remote.'
+  var STAGE_MARKS = 20 // As in screen.mjs.
   var STREAM_KEY_RE = /^[0-9a-f]{32}$/
 
   function isBackKey(e) {
@@ -55,6 +59,7 @@
     if (next.stage !== null && next.stage !== undefined && (!curView || curView.stageNumber !== next.stage)) {
       return false
     }
+    if (next.kind === 'stop' && (!curView || curView.status !== 'playing' || curView.game !== next.game)) return false
     if (next.kind === 'start' && next.game) {
       var curChosen = curView && curView.setup && (
         curView.setup.chosen || curView.setup.game || (curView.setup.settings && curView.setup.settings.game)
@@ -98,12 +103,10 @@
   var headerContext = document.getElementById('header-context')
   var roundPill = document.getElementById('round-pill')
   var reconnectBanner = document.getElementById('reconnect-banner')
-  var cornerQrEl = document.getElementById('corner-qr')
-  var cornerQrCanvas = document.getElementById('corner-qr-canvas')
-  var cornerQrCode = document.getElementById('corner-qr-code')
   var endModal = document.getElementById('end-modal')
-  var modalKeepBtn = document.getElementById('modal-keep-btn')
-  var modalEndBtn = document.getElementById('modal-end-btn')
+  var roundBar = document.getElementById('round-bar')
+  var barSoundBtn = document.getElementById('bar-sound-btn')
+  var barSkipBtn = document.getElementById('bar-skip-btn')
 
   var origin = location.origin
   var api = null
@@ -136,23 +139,111 @@
     reconnectBanner.hidden = !on
   }
 
-  function closeEndModal() {
-    if (modalTimer) {
-      clearTimeout(modalTimer)
-      modalTimer = null
+  // A few buttons side by side, with one ring. It closes by itself.
+  function createBox(boxEl, ids, autoCloseMs) {
+    var buttons = []
+    var at = 0
+    var timer = null
+    for (var i = 0; i < ids.length; i++) buttons.push(document.getElementById(ids[i]))
+
+    function ring() {
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].className = buttons[i].className.replace(/ ?is-focused/g, '') + (i === at ? ' is-focused' : '')
+      }
     }
-    if (endModal) endModal.hidden = true
+
+    var box = {
+      isOpen: function () { return !boxEl.hidden },
+      isOn: function (button) { return buttons[at] === button },
+      close: function () {
+        if (timer) clearTimeout(timer)
+        timer = null
+        boxEl.hidden = true
+      },
+      stayOpen: function () {
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(box.close, autoCloseMs)
+      },
+      open: function (button) {
+        at = buttons.indexOf(button)
+        boxEl.hidden = false
+        ring()
+        box.stayOpen()
+      },
+      move: function (step) {
+        for (var next = at + step; next >= 0 && next < buttons.length; next += step) {
+          if (buttons[next].hidden) continue
+          at = next
+          ring()
+          break
+        }
+        box.stayOpen()
+      },
+      press: function () { buttons[at].click() }
+    }
+    return box
+  }
+
+  var stopBox = createBox(endModal, ['modal-keep-btn', 'modal-another-btn', 'modal-photos-btn'], MODAL_AUTO_CLOSE_MS)
+  var barBox = createBox(roundBar, ['bar-photos-btn', 'bar-sound-btn', 'bar-skip-btn'], BAR_AUTO_CLOSE_MS)
+
+  function closeEndModal() { stopBox.close() }
+  function closeRoundBar() { barBox.close() }
+  function closeBoxes() {
+    stopBox.close()
+    barBox.close()
   }
 
   function openEndModal() {
-    if (!endModal || ended || closing || !active) return
-    endModal.hidden = false
-    if (modalKeepBtn && modalKeepBtn.focus) modalKeepBtn.focus()
-    if (modalTimer) clearTimeout(modalTimer)
-    modalTimer = setTimeout(function () {
-      modalTimer = null
-      closeEndModal()
-    }, MODAL_AUTO_CLOSE_MS)
+    if (ended || closing || !active) return
+    closeRoundBar()
+    stopBox.open(document.getElementById('modal-keep-btn'))
+  }
+
+  var soundTimer = null
+  function writeSound() {
+    var state = root.HafaSound ? root.HafaSound.state() : 'none'
+    barSoundBtn.hidden = state === 'none'
+    barSoundBtn.textContent = state === 'on' ? 'Turn sound off' : 'Turn sound on'
+  }
+  // The first key wakes the sound, and that takes a moment.
+  function writeSoundSoon() {
+    writeSound()
+    clearTimeout(soundTimer)
+    soundTimer = setTimeout(writeSound, 400)
+  }
+
+  var barStage = null
+  function openRoundBar() {
+    var view = renderer.getView()
+    if (ended || closing || !active || !view) return
+    writeSoundSoon()
+    barSkipBtn.hidden = !view.canSkip
+    barStage = view.stageNumber
+    barBox.open(barSoundBtn.hidden ? document.getElementById('bar-photos-btn') : barSoundBtn)
+  }
+
+  // The round goes on under the open bar. With the ring on Skip, the bar goes when that round does: OK may
+  // neither skip the next one nor press a button that's gone.
+  function followRound() {
+    if (!barBox.isOpen()) return
+    var view = renderer.getView()
+    if (barBox.isOn(barSkipBtn) && !(view.canSkip && view.stageNumber === barStage)) return closeRoundBar()
+    barSkipBtn.hidden = !view.canSkip
+    barStage = view.stageNumber
+  }
+
+  function skipRound() {
+    var view = renderer.getView()
+    closeRoundBar()
+    if (view && view.canSkip) queueTvSignal('Skip ' + view.game + ' ' + view.stageNumber % STAGE_MARKS, { kind: 'skip', game: view.game, stage: view.stageNumber })
+  }
+
+  // Stops this game for everybody, and they choose again.
+  function chooseAnotherGame() {
+    var view = renderer.getView()
+    closeEndModal()
+    if (view && view.game) queueTvSignal('Stop ' + view.game + ' ' + view.stageNumber % STAGE_MARKS, { kind: 'stop', game: view.game })
   }
 
   function queueTvSignal(signalName, meta) {
@@ -177,7 +268,7 @@
         if (signalQueue[j].kind === 'choose') signalQueue.splice(j, 1)
       }
       signalQueue.push(item)
-    } else if (item.kind === 'start' || item.kind === 'continue') {
+    } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop') {
       for (var k = signalQueue.length - 1; k >= 0; k--) {
         if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
       }
@@ -218,16 +309,22 @@
     screenRoot: screenRoot,
     headerContext: headerContext,
     roundPill: roundPill,
-    cornerQrEl: cornerQrEl,
-    cornerQrCanvas: cornerQrCanvas,
-    cornerQrCode: cornerQrCode
+    joinLine: document.getElementById('join-line'),
+    joinLetters: document.getElementById('join-letters'),
+    backHint: document.getElementById('back-hint')
   }, {
     connectingTitle: 'Starting…',
     connectingSub: '',
-    closedTitle: 'Game over',
-    closedSub: 'Returning to Hafa TV…',
-    onClosedRender: closeEndModal,
+    closedTitle: 'Back to the photos…',
+    closedSub: '',
+    onClosedRender: closeBoxes,
     onSignal: queueTvSignal,
+    onPhotos: goToPhotos,
+    onScreen: function (screen) {
+      // The game that somebody wanted to stop is over by itself.
+      if (!root.HafaGameScreen.isGameScreen(screen)) closeEndModal()
+      if (!root.HafaGameScreen.isRoundScreen(screen)) closeRoundBar()
+    },
     onLiveBehind: handleStreamDrop
   })
 
@@ -284,7 +381,7 @@
       clearTimeout(closedFallbackTimer)
       closedFallbackTimer = null
     }
-    closeEndModal()
+    closeBoxes()
     closeStream()
     setReconnecting(false)
     renderer.setTerminalMessage(GAME_OVER_HOME_TEXT, '')
@@ -294,7 +391,7 @@
     if (ended || closing) return
     closing = true
     streamKey = null
-    closeEndModal()
+    closeBoxes()
     closeStream()
     setReconnecting(false)
     var current = renderer.getView()
@@ -410,6 +507,7 @@
       var data = safeParseJson(ev.data)
       if (!data) return
       renderer.setView(data)
+      followRound()
       if (data.status === 'closed') {
         enterClosing()
         beatNow()
@@ -470,7 +568,14 @@
       immediatePulse = true
       return
     }
-    sendSigned('pulse')
+    sendSigned(nextBeat())
+  }
+
+  // 'move' when somebody used the remote since the last one.
+  function nextBeat() {
+    if (!active || closing || !moved) return 'pulse'
+    moved = false
+    return 'move'
   }
 
   function scheduleNextBeat() {
@@ -489,7 +594,7 @@
     }
     if (immediatePulse) {
       immediatePulse = false
-      sendSigned('pulse')
+      sendSigned(nextBeat())
       return
     }
     var wait = beatIntervalMs(active, closing)
@@ -501,12 +606,7 @@
         sendSigned(END_GAME_SIGNAL)
         return
       }
-      if (active && !closing && moved) {
-        moved = false
-        sendSigned('move')
-        return
-      }
-      sendSigned('pulse')
+      sendSigned(nextBeat())
     }, wait)
   }
 
@@ -571,9 +671,9 @@
     })
   }
 
-  function confirmEndGame() {
-    if (ended || !active) return
-    closeEndModal()
+  function goToPhotos() {
+    if (ended || closing || !active) return
+    closeBoxes()
     enterClosing()
     if (pulseTimer) {
       clearTimeout(pulseTimer)
@@ -588,45 +688,36 @@
 
   document.addEventListener('keydown', function (e) {
     if (ended) return
-    var modalOpen = Boolean(endModal && !endModal.hidden)
+    if (renderer.stayHere()) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (isEnterKey(e)) held = true
+      moved = true
+      beatNow()
+      return
+    }
+    var box = stopBox.isOpen() ? stopBox : (barBox.isOpen() ? barBox : null)
     if (isBackKey(e)) {
       e.preventDefault()
       e.stopImmediatePropagation()
-      if (!active || closing) return
+      if (!active || closing || e.repeat) return
       moved = true
-      if (modalOpen) {
-        closeEndModal()
-      } else if (!renderer.handleBack || !renderer.handleBack()) {
-        openEndModal()
+      if (box) {
+        box.close()
+        return
       }
+      var back = renderer.handleBack()
+      if (back === 'photos') goToPhotos()
+      else if (!back) openEndModal()
       return
     }
-    if (modalOpen) {
-      if (isLeftKey(e) || isRightKey(e)) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        moved = true
-        if (document.activeElement === modalKeepBtn && modalEndBtn) {
-          modalEndBtn.focus()
-        } else if (modalKeepBtn) {
-          modalKeepBtn.focus()
-        }
-        return
+    if (box) {
+      if (isLeftKey(e) || isRightKey(e)) box.move(isRightKey(e) ? 1 : -1)
+      if (isEnterKey(e) && !held && !e.repeat) {
+        held = true
+        box.press()
       }
-      if (isEnterKey(e)) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        if (!held && !e.repeat) {
-          held = true
-          if (document.activeElement === modalEndBtn) {
-            confirmEndGame()
-          } else {
-            closeEndModal()
-          }
-        }
-        return
-      }
-      if (isArrowKey(e)) {
+      if (isEnterKey(e) || isArrowKey(e)) {
         e.preventDefault()
         e.stopImmediatePropagation()
         moved = true
@@ -641,8 +732,10 @@
         if (!held && !e.repeat) {
           held = true
           var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
-          // During a game (when OK is not choosing/starting/continuing), OK turns the sound off and on.
-          if (!handled && root.HafaSound) root.HafaSound.press()
+          // In a round OK opens the bar, but not when it was still meant for the screen before.
+          if (!handled && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
+            openRoundBar()
+          }
         }
         return
       }
@@ -674,8 +767,17 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) enterEnded()
   })
-  if (modalKeepBtn) modalKeepBtn.addEventListener('click', closeEndModal)
-  if (modalEndBtn) modalEndBtn.addEventListener('click', confirmEndGame)
+  function onClick(id, run) { document.getElementById(id).addEventListener('click', run) }
+  onClick('modal-keep-btn', closeEndModal)
+  onClick('modal-another-btn', chooseAnotherGame)
+  onClick('modal-photos-btn', goToPhotos)
+  onClick('bar-photos-btn', openEndModal)
+  onClick('bar-sound-btn', function () {
+    if (root.HafaSound) root.HafaSound.press()
+    writeSoundSoon()
+    barBox.stayOpen()
+  })
+  onClick('bar-skip-btn', skipRound)
 
   renderer.render()
   armWatchdog()

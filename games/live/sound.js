@@ -1,7 +1,8 @@
 /* Short sounds the TV makes itself (old-browser-safe style). No files and no music.
  *
  *   HafaSound.play('splat')    one of the names in SOUNDS. A panel has it as ctx.sound('splat')
- *   HafaSound.press()          OK on the remote, or the button on the party page: off, and on again
+ *   HafaSound.press()          off, and on again: the bar on the TV, or the button on the party page
+ *   HafaSound.state()          'on', 'off', 'asleep' until someone presses a key, or 'none'
  *
  * A browser only lets a page make sound after someone presses a key. If this one never does, or can't make
  * sound at all, nothing else changes.
@@ -120,7 +121,8 @@
     }
   }
 
-  // The small label beside the round. The words go after a few seconds and the sign stays.
+  // The small label beside the round. The words go after a few seconds and the sign stays. On the TV it's only there
+  // while the sound is off: nobody can press it there.
   function createLabel(sound, doc, isTv) {
     var button = doc.createElement('button')
     button.type = 'button'
@@ -135,15 +137,22 @@
     button.appendChild(sign)
     button.appendChild(words)
     var timer = null
+    var inRound = false
+
+    function place() {
+      var state = sound.state()
+      button.hidden = !inRound || state === 'none' || (isTv && state !== 'off')
+    }
 
     function write() {
       var state = sound.state()
       var next = state === 'on' ? 'off' : 'on'
       button.className = state === 'on' ? 'sound-btn' : 'sound-btn is-off'
       sign.textContent = '♪'
-      words.textContent = isTv ? 'OK: turn sound ' + next : 'Turn sound ' + next
-      button.setAttribute('aria-label', 'Turn sound ' + next)
+      words.textContent = isTv ? 'Sound is off' : 'Turn sound ' + next
+      button.setAttribute('aria-label', words.textContent)
       words.hidden = false
+      place()
       if (timer) clearTimeout(timer)
       timer = setTimeout(function () { words.hidden = true }, WORDS_MS)
     }
@@ -152,15 +161,15 @@
       el: button,
       write: write,
       show: function (yes) {
-        var wanted = Boolean(yes) && sound.state() !== 'none'
-        if (button.hidden === !wanted) return
-        button.hidden = !wanted
-        if (wanted) write()
+        var was = button.hidden
+        inRound = Boolean(yes)
+        place()
+        if (was && !button.hidden) write()
       }
     }
   }
 
-  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, show: function () {} }
+  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, state: function () { return 'none' }, show: function () {} }
   root.HafaSound = api
   if (typeof module === 'object' && module.exports) module.exports = api
   if (typeof document === 'undefined' || !document.getElementById) return
@@ -175,6 +184,7 @@
   sound.start() // Some browsers allow it at once, as after opening the page with a key.
 
   api.play = sound.play
+  api.state = sound.state
   api.show = label.show
   var later = null
   // Starting takes a moment.
@@ -188,7 +198,7 @@
     writeSoon()
   }
   api.press = function () {
-    if (label.el.hidden) return
+    if (label.el.hidden && !isTv) return
     sound.press()
     label.write()
     writeSoon()
