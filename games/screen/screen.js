@@ -147,8 +147,8 @@
   // What's missing, and what to do about it.
   function whyNotFullText(game, connectedCount) {
     if (!game || game.ok) return ''
-    if (game.why === 'photos') return 'Needs ' + (game.short ? game.short.what : 'family photos from the control page')
-    if (game.why === 'words') return 'Needs a word pack first.'
+    if (game.why === 'photos') return game.short ? 'Needs ' + game.short.what : 'Needs family photos. Choose them on a phone, under Photos.'
+    if (game.why === 'words') return 'There are no words for it on this TV yet.'
     var missing = peopleMissing(game, connectedCount)
     return missing === 1
       ? '1 more person needed. They point their camera at the code.'
@@ -168,6 +168,11 @@
   function isNobodyIn(view) {
     var players = (view && Array.isArray(view.players)) ? view.players : []
     return !players.some(function (player) { return player && !player.away })
+  }
+
+  // Whoever comes in after everybody left has no scores to go back to.
+  function hasScores(view) {
+    return Boolean(view && view.standings && view.standings.length > 0)
   }
 
   // A game is on: how to play, or a round.
@@ -388,7 +393,7 @@
         }
       }
     }
-    if (isNobodyIn(view) && view && (view.endReason === 'everyone-left' || view.endReason === 'too-few-players')) {
+    if (isNobodyIn(view) && view && (view.endReason === 'everyone-left' || view.endReason === 'too-few-players' || !standings.length)) {
       return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the code to play again', winners: [], hideList: true }
     }
     // One line says how it went against the computer. Points beside it would only seem to disagree.
@@ -1104,7 +1109,7 @@
       var showActions = isTvMode || Boolean(onSignal)
       shell.startBtn.hidden = !showActions
       shell.settingsBtn.hidden = !showActions || setup.options.length === 0
-      shell.backResultsBtn.hidden = !resultsChoosing
+      shell.backResultsBtn.hidden = !resultsChoosing || !hasScores(currentView)
 
       shell.startBtn._boundStage = view.stageNumber
       shell.startBtn._boundGameId = activeGame ? activeGame.id : null
@@ -2562,6 +2567,10 @@
           if (sRowFocus.length > 0) settingsFocusRows.push(sRowFocus)
         }
         settingsFocusRows.push([{ key: 'settings:done', el: shell.settingsDoneBtn }])
+        // The ring is on what's in front. What's behind has none.
+        for (var bi = 0; bi < wallFocusRows.length; bi++) {
+          for (var bj = 0; bj < wallFocusRows[bi].length; bj++) wallFocusRows[bi][bj].el.classList.remove('is-focused')
+        }
         focusRows = settingsFocusRows
         ensureValidFocus('settings:done', false)
       } else {
@@ -3004,7 +3013,7 @@
         noteEl: noteEl,
         list: list,
         standingNodes: {},
-        emptyNode: null,
+        nobody: null,
         newcomersBox: newcomersBox,
         newcomersRow: newcomersRow,
         lastNewcomersSig: '',
@@ -3088,17 +3097,7 @@
             delete shell.standingNodes[deadKey]
           }
         }
-        if (!shell.emptyNode) {
-          var empty = el('div', 'lobby-empty')
-          empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
-          empty.appendChild(el('p', 'lobby-empty-sub', 'Point your phone\u2019s camera at the code to play'))
-          shell.emptyNode = empty
-        }
-        if (shell.emptyNode.parentNode !== shell.list) shell.list.appendChild(shell.emptyNode)
       } else {
-        if (shell.emptyNode && shell.emptyNode.parentNode) {
-          shell.emptyNode.parentNode.removeChild(shell.emptyNode)
-        }
         var keepStandingIds = {}
         for (var sIdx = 0; sIdx < standings.length; sIdx++) {
           if (standings[sIdx] && standings[sIdx].id) {
@@ -3235,9 +3234,21 @@
       shell.againBtn.setAttribute('aria-disabled', !canAgain || startingNow ? 'true' : 'false')
       shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
 
+      // With nobody here there's nothing to play: the photos are one press away, and the code is there to come back.
+      var nobody = Boolean(onPhotos) && isNobodyIn(view)
+      if (shell.nobody !== nobody) {
+        if (shell.nobody !== null) {
+          screenEnteredAt = nowMono() // OK was for the buttons before.
+          focusKey = null
+        }
+        shell.nobody = nobody
+      }
+      shell.againBtn.hidden = nobody
+      shell.anotherBtn.hidden = nobody
+
       focusRows = []
       if (showActions) {
-        var resultsRow = [
+        var resultsRow = nobody ? [] : [
           { key: 'results:again', el: shell.againBtn },
           { key: 'results:another', el: shell.anotherBtn }
         ]
@@ -3245,8 +3256,8 @@
         focusRows.push(resultsRow)
       }
       // Nobody pressed anything yet, and it can't be played again any more.
-      if (focusKey === 'results:again' && !canAgain && !remoteUsed) focusKey = 'results:another'
-      var expectedFocus = canAgain ? 'results:again' : 'results:another'
+      if (focusKey === 'results:again' && !nobody && !canAgain && !remoteUsed) focusKey = 'results:another'
+      var expectedFocus = nobody ? 'results:photos' : canAgain ? 'results:again' : 'results:another'
       ensureValidFocus(expectedFocus, false)
       refreshNoticeNodes()
     }
@@ -3288,6 +3299,7 @@
       showShelf()
     }
 
+    // It changes nothing: a phone may have chosen another game meanwhile. Play again names the game it's for.
     function exitResultsChoosing() {
       backToResultsAt = nowMono()
       resultsChoosing = false
@@ -3295,17 +3307,6 @@
       mountedJoin = null
       mountedLobby = null
       focusKey = 'results:another'
-      if (currentView && currentView.game) {
-        var backSetup = normalizeTvSetup(currentView)
-        if (backSetup.chosen !== currentView.game) {
-          emitSignal(signalForChoose(backSetup, currentView.game), {
-            kind: 'choose',
-            game: currentView.game,
-            stage: currentView.stageNumber,
-            screen: 'results'
-          })
-        }
-      }
       playSound('tick')
       render()
       applyFocusVisuals(true)
@@ -3315,7 +3316,7 @@
     // it's the way to the photos: 'photos'. False: ask first.
     function handleBack() {
       if (settingsOpen) return closeSettingsOverlay()
-      if (currentScreen === 'results' && resultsChoosing) {
+      if (currentScreen === 'results' && resultsChoosing && hasScores(currentView) && !isNobodyIn(currentView)) {
         exitResultsChoosing()
         return true
       }
@@ -3592,7 +3593,10 @@
         var goesToShelf = phoneIsChoosing(currentView, data)
         currentView = data
         render()
-        if (goesToShelf && currentScreen === 'results' && !resultsChoosing) showShelf()
+        if (currentScreen !== 'results' || resultsChoosing) return
+        var cameAfter = !hasScores(data) && !isNobodyIn(data)
+        if (cameAfter) joinChangedAt = nowMono() // OK was for the screen without them.
+        if (goesToShelf || cameAfter) showShelf()
       },
       liveScene: function (data) { if (live) live.scene(data) },
       liveFrame: function (data) { if (live) live.frame(data) },
