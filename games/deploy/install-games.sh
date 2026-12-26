@@ -75,6 +75,8 @@ FAR_KEY=$FAR_STATE/key                     # Put there by hand. This script neve
 FAR_LOG=$ROOT/private/var/log/hafa-far.log
 FAR_JOB=com.shimizu.hafa-games-far
 FAR_PLIST=$ROOT/Library/LaunchDaemons/$FAR_JOB.plist
+FAR_ANCHOR=com.apple/000.hafa-far            # These two are far-run.sh's.
+FAR_TOKEN=$ROOT/private/var/run/hafa-far.token
 FAR_FILES=(games/far/messenger/service.mjs games/far/messenger/wall.mjs games/deploy/far-run.sh games/deploy/far-wall.rules
   games/deploy/far-wall.sb "games/deploy/$FAR_JOB.plist.tmpl")
 
@@ -85,7 +87,7 @@ TV_STATE=$ROOT/Users/agent/.local/share/hafa-tv-home
 
 # --- Running things ---------------------------------------------------------
 
-DRY='' DOING='' EXPLAINED=''
+DRY='' DOING='' EXPLAINED='' FAR_STUCK=''
 run() {
   if [ -n "$DRY" ]; then printf '+'; printf ' %q' "$@"; printf '\n'; return; fi
   DOING=$*
@@ -461,7 +463,10 @@ verify_far() { # The relay's account has the one socket and its key. Nobody else
   done
   for path in "$INSTALL" "$ROOT/private/var/db/hafa-control-install"; do closed "$FAR_USER" root "$path"; done
   if as "$GAMES_USER" test -e "$FAR_LINK/open"; then echo "An evening with players far away is open right now."
-  else far_idle || die "Something of $FAR_USER is running, and no evening is open. Look with: sudo ps -U $FAR_USER"; fi
+  else
+    far_idle || die "Something of $FAR_USER is running, and no evening is open. Look with: sudo ps -U $FAR_USER"
+    ! far_left || die "No evening is open, and the relay's firewall rule is still there. 'start' takes it out."
+  fi
 }
 
 verify_photos() { # The control account writes the photos for the games, the game account reads them, and nobody else does.
@@ -831,10 +836,20 @@ far_idle() { # No process of its account.
 }
 far_stopped() { ! launchctl print "system/$FAR_JOB" >/dev/null 2>&1 && far_idle; }
 
+# What a run that was killed left in the firewall. This installer's own far-run.sh takes it out, because the installed
+# version may be too old to have one.
+far_left() {
+  [ -e "$FAR_TOKEN" ] || [ -n "$(pfctl -a "$FAR_ANCHOR" -sr 2>/dev/null)" ] || [ -n "$(pfctl -a "$FAR_ANCHOR" -s Tables 2>/dev/null)" ]
+}
+far_clear() { HAFA_FAR_UID=$(attribute "/Users/$FAR_USER" UniqueID) /bin/bash "$RELEASE/games/deploy/far-run.sh" clear; }
+
 far_off() { # Also when its settings have gone since. Its account, folders and key stay.
   ! launchctl print "system/$FAR_JOB" >/dev/null 2>&1 || run launchctl bootout "system/$FAR_JOB" || true
   far_stopped || wait_for 45 "The relay for players far away is still running after 45 seconds." far_stopped
   run rm -f "$FAR_PLIST" "$FAR_PLIST.new"
+  # The games don't wait for this. The command says it at the end, and ends with an error.
+  FAR_STUCK=
+  ! far_left || run far_clear || FAR_STUCK=1
 }
 
 far_try() {
@@ -842,6 +857,7 @@ far_try() {
     HAFA_FAR_KEY=$FAR_KEY /bin/bash "$CODE/games/deploy/far-run.sh" try
 }
 far_on() {
+  [ -z "$FAR_STUCK" ] || die "The games run. Players far away stay off, because what the relay left in the firewall couldn't be taken out. Run '$STEP' again. A restart of this Mac clears it too."
   [ -n "$FAR_JOB_FILE" ] || return 0
   run far_try || die "The games run. Players far away stay off, because the firewall rule for them couldn't be shown to hold."
   run write_plist "$FAR_PLIST" "$FAR_JOB_FILE"

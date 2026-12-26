@@ -2,38 +2,58 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { EVENING_MS } from '../far/rules.mjs'
 
 const script = fileURLToPath(new URL('far-run.sh', import.meta.url))
 const skip = process.getuid() === 0 ? 'as root it only does the real thing' : false
 
-// Every one writes down what it was asked. `$S` is the folder with what is so now.
+// Every one writes down what it was asked. `$S` is the folder with what is so now. pfctl keeps count as the real one does:
+// everybody who switches it on gets a number, in `held`, and it's off once the last one is given back.
 const FAKES = {
-  pfctl: `case "$*" in
+  pfctl: `[ ! -e "$S/mute" ] || exit 1
+  say_rules() { uid=$(grep -o 'user = [0-9]*' | tail -1); printf 'pass out quick proto tcp from any to <hafa_far_cloudflare> port = 443 %s flags S/SA keep state\\nblock drop quick proto tcp all %s\\nblock drop quick proto udp all %s\\n' "$uid" "$uid" "$uid"; }
+  addresses() { grep -v '^#' | grep -Eo '[0-9a-f:.]+/[0-9]+'; }
+  case "$*" in
     '-s info') if [ -e "$S/on" ]; then echo 'Status: Enabled for 0 days'; else echo 'Status: Disabled'; fi ;;
-    '-sr') [ -e "$S/no-anchor" ] || echo 'anchor "com.apple/*" all' ;;
-    *' -sr') [ ! -s "$S/rules" ] || printf 'block drop quick proto tcp all user = 373\\nblock drop quick proto udp all user = 373\\n' ;;
-    *' -f -') cat > "$S/rules" ;;
-    *'-F rules') rm -f "$S/rules" ;;
-    '-E') touch "$S/on"; echo 'Token : 4711' >&2 ;;
-    '-X 4711') rm -f "$S/on" ;;
+    '-s References') if [ -s "$S/held" ]; then echo 'TOKENS:'; echo 'PID      Process Name                 TOKEN                    TIMESTAMP'
+      while read -r number; do echo "901      pfctl                        $number                     0 days 00:00:01"; done < "$S/held"; else echo 'No pf starter references held'; fi ;;
+    '-sr') echo 'scrub-anchor "com.apple/*" all fragment reassemble'; [ -e "$S/no-anchor" ] || echo 'anchor "com.apple/*" all' ;;
+    *' -sr') [ ! -e "$S/rules" ] || cat "$S/rules" ;;
+    *' -s Tables') [ ! -e "$S/table" ] || echo hafa_far_cloudflare ;;
+    *' -t hafa_far_cloudflare -T show') [ ! -e "$S/table" ] || sed 's/^/   /' "$S/table" ;;
+    *' -nvf -') text=$(cat); echo "table <hafa_far_cloudflare> const persist { $(addresses <<< "$text" | tr '\\n' ' ')}"; say_rules <<< "$text" ;;
+    *' -f -') text=$(cat); say_rules <<< "$text" > "$S/rules"; addresses <<< "$text" | sort -r > "$S/table" ;;
+    *'-F rules') [ -e "$S/keeps-rules" ] || rm -f "$S/rules" ;;
+    *'-F Tables') [ -e "$S/table" ] || exit 1; rm -f "$S/table" ;;
+    '-E') number=$(($(cat "$S/numbers" 2>/dev/null || echo 4710) + 1)); echo "$number" > "$S/numbers"; echo "$number" >> "$S/held"; touch "$S/on"
+      printf 'pf enabled\\nToken : %s\\n' "$number" >&2; [ ! -e "$S/killed-at-E" ] || kill -KILL "$PPID" ;;
+    '-X '*) [ ! -e "$S/keeps-number" ] || exit 1
+      grep -qx "$2" "$S/held" 2>/dev/null || { echo "$2" >> "$S/never-got"; exit 1; }
+      grep -vx "$2" "$S/held" > "$S/held.new"; mv "$S/held.new" "$S/held"; [ -s "$S/held" ] || rm -f "$S/on" "$S/held" ;;
+    *) echo "$*" >> "$S/unknown"; exit 1 ;;
   esac`,
   sudo: `while [ "$1" != -- ]; do shift; done; shift; exec "$@"`,
   'sandbox-exec': `[ "$1" = -f ] && [ -f "$2" ] && [ "$3" = -D ] || exit 9; shift 4; IN_SANDBOX=1 exec "$@"`,
   node: `case $1 in
-    */wall.mjs) if [ -e "$S/broken" ]; then echo 'unknown unknown'; elif [ -s "$S/rules" ] && [ -e "$S/on" ] && [ ! -e "$S/leaks" ]; then echo 'shut shut'; else echo 'open open'; fi ;;
+    */wall.mjs) if [ -e "$S/broken" ]; then echo 'unknown unknown unknown unknown'; elif [ ! -s "$S/rules" ] || [ ! -e "$S/on" ] || [ -e "$S/leaks" ]; then echo 'open open open open'
+      elif [ -e "$S/leaks-v6" ]; then echo 'shut shut open open'; else echo 'shut shut shut shut'; fi ;;
     */service.mjs)
-      echo "sandbox=\${IN_SANDBOX:-} rules=$([ -s "$S/rules" ] && echo in) socket=$HAFA_FAR_SOCKET messenger=$HAFA_FAR_MESSENGER key=$HAFA_FAR_KEY" >> "$S/started"
+      echo "sandbox=\${IN_SANDBOX:-} rules=$([ -s "$S/rules" ] && echo in) socket=$HAFA_FAR_SOCKET messenger=$HAFA_FAR_MESSENGER key=$HAFA_FAR_KEY core=$(ulimit -Hc)" >> "$S/started"
       [ ! -e "$S/dies" ] || exit 1
-      trap 'exit 0' TERM; echo $$ > "$S/relay"; while :; do /bin/sleep 0.05; done ;;
+      trap 'echo bye >> "$S/said-goodbye"; exit 0' TERM; echo $$ > "$S/relay"; while :; do /bin/sleep 0.05; done ;;
   esac`,
   pgrep: `[ ! -e "$S/stubborn" ] || exit 0; [ -s "$S/relay" ] && kill -0 "$(cat "$S/relay")" 2>/dev/null`,
   pkill: `[ ! -s "$S/relay" ] || kill "$1" "$(cat "$S/relay")" 2>/dev/null`,
   sleep: `exec /bin/sleep 0.02`,
+  // These three are other programs on Linux.
+  stat: `/usr/bin/stat -f %m "$3" 2>/dev/null | grep -x '[0-9]*' || /usr/bin/stat -c %Y "$3"`,
+  sysctl: `echo "{ sec = $(cat "$S/booted" 2>/dev/null || echo 1000), usec = 0 } Thu Jan  1 00:16:40 1970"`,
+  lockf: `if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -s -t 0 "$4"; else exec /usr/bin/flock -n "$4"; fi`,
 }
 
 function table(t) {
@@ -52,6 +72,16 @@ function table(t) {
     set: (...names) => { for (const name of names) writeFileSync(now(name), 'so\n') },
     is: name => existsSync(now(name)),
     calls: () => (existsSync(now('calls')) ? readFileSync(now('calls'), 'utf8').trim().split('\n') : []),
+    lines: name => (existsSync(now(name)) ? readFileSync(now(name), 'utf8').trim().split('\n').filter(Boolean) : []),
+    // What a run that was killed after it had the firewall left there. `others` had switched it on too.
+    leave(number = '4711', others = []) {
+      for (const name of ['rules', 'table', 'on']) writeFileSync(now(name), 'left\n')
+      writeFileSync(now('held'), [number, ...others].map(line => line + '\n').join(''))
+      writeFileSync(now('numbers'), '4800\n')
+      writeFileSync(token, `pf enabled\nToken : ${number}\n`)
+    },
+    age: (path, seconds) => utimesSync(path, Date.now() / 1000 - seconds, Date.now() / 1000 - seconds),
+    relayRuns: () => { try { process.kill(Number(readFileSync(now('relay'), 'utf8')), 0); return true } catch { return false } },
     started: () => (existsSync(now('started')) ? readFileSync(now('started'), 'utf8').trim().split('\n') : []),
     openEvening: () => writeFileSync(open, ''),
     closeEvening: () => rmSync(open),
@@ -75,7 +105,7 @@ function table(t) {
       }
       throw new Error(`never: ${what}`)
     },
-    isClean: () => !self.is('on') && !self.is('rules') && !existsSync(token),
+    isClean: () => !['on', 'rules', 'table', 'held', 'never-got', 'unknown'].some(self.is) && !existsSync(token),
   }
   t.after(() => { if (self.is('relay')) try { process.kill(Number(readFileSync(now('relay'), 'utf8')), 'SIGKILL') } catch {} })
   return self
@@ -86,7 +116,7 @@ test('an evening: the rule, the check, the relay behind both walls, and nothing 
   a.openEvening()
   const run = a.run()
   await a.until(() => a.is('relay'), 'the relay')
-  assert.deepEqual(a.started(), [`sandbox=1 rules=in socket=${a.root}/sockets/far.sock messenger=https://messenger.example.test key=/made/up/key`])
+  assert.deepEqual(a.started(), [`sandbox=1 rules=in socket=${a.root}/sockets/far.sock messenger=https://messenger.example.test key=/made/up/key core=0`])
   const calls = a.calls()
   const at = part => calls.findIndex(call => call.includes(part))
   const probes = calls.flatMap((call, n) => (call.startsWith('node') && call.endsWith('/wall.mjs') ? [n] : []))
@@ -104,7 +134,7 @@ test('an evening: the rule, the check, the relay behind both walls, and nothing 
 })
 
 test('the relay is never started behind a rule that does not hold, or when nobody can tell', { skip }, async t => {
-  for (const [what, reason] of [['leaks', /doesn't hold/], ['broken', /no telling/], ['no-anchor', /main rules/]]) {
+  for (const [what, reason] of [['leaks', /doesn't hold/], ['broken', /no telling/], ['no-anchor', /main rules/], ['leaks-v6', /doesn't hold/]]) {
     for (const how of ['evening', 'try']) {
       const a = table(t)
       a.set(what)
@@ -118,17 +148,37 @@ test('the relay is never started behind a rule that does not hold, or when nobod
   }
 })
 
-test('a rule that is lost in the middle, and a relay that ends by itself, end the evening', { skip }, async t => {
-  for (const [spoil, reason] of [[a => rmSync(a.now('rules')), /doesn't hold any more/], [a => rmSync(a.now('on')), /doesn't hold any more/], [a => a.set('leaks'), /doesn't hold any more/]]) {
+test('whatever takes the wall away, the relay is killed at the next look and says no goodbye', { skip }, async t => {
+  const change = name => a => writeFileSync(a.now(name), readFileSync(a.now(name), 'utf8').split('\n').slice(1).join('\n'))
+  for (const [what, spoil, reason, looks] of [
+    ['the firewall is off', a => rmSync(a.now('on')), /The firewall is off/, 1],
+    ['the main rules forget our corner', a => a.set('no-anchor'), /don't look into com\.apple/, 1],
+    ['the rules are gone', a => rmSync(a.now('rules')), /isn't the one that was loaded/, 1],
+    ['the first rule is gone', change('rules'), /isn't the one that was loaded/, 1],
+    ['there is a rule more', a => writeFileSync(a.now('rules'), 'pass out quick all\n' + readFileSync(a.now('rules'), 'utf8')), /isn't the one that was loaded/, 1],
+    ['an address is gone', change('table'), /addresses aren't the ones/, 1],
+    ['there is an address more', a => appendFileSync(a.now('table'), '192.168.0.0/16\n'), /addresses aren't the ones/, 1],
+    ['pfctl says nothing any more', a => a.set('mute'), /The firewall is off/, 1],
+    ['all of it is there and holds nobody', a => a.set('leaks'), /doesn't hold the relay's account/, 6],
+    ['it holds only the old addresses', a => a.set('leaks-v6'), /doesn't hold the relay's account/, 6],
+  ]) {
     const a = table(t)
     a.openEvening()
     const run = a.run()
     await a.until(() => a.is('relay'), 'the relay')
+    const before = a.calls().length
     spoil(a)
-    assert.equal(await run.ended, 1)
-    assert.match(run.text, reason)
-    assert.throws(() => process.kill(Number(readFileSync(a.now('relay'), 'utf8')), 0), 'the relay is gone')
-    assert.ok(a.isClean())
+    assert.equal(await run.ended, 1, what)
+    assert.match(run.text, reason, what)
+    assert.match(run.text, /The relay was killed/, what)
+    assert.ok(!a.relayRuns(), what)
+    assert.ok(!a.is('said-goodbye'), what)
+    const after = a.calls().slice(before)
+    // A second of its loop is one sleep. It looks every fifth, and tries every thirtieth.
+    const seconds = after.slice(0, after.findIndex(call => call.startsWith('pkill'))).filter(call => call === 'sleep 1').length
+    assert.ok(seconds <= looks * 5, `${what}: after ${seconds} s`)
+    if (what.startsWith('pfctl')) assert.ok(existsSync(a.token), 'and what it has to give back is still written down')
+    else assert.ok(a.isClean(), what)
   }
   const a = table(t)
   a.set('dies')
@@ -153,8 +203,7 @@ test('launchd ends it: the relay goes first, then the rule', { skip }, async t =
 
 test('what a run that was killed left behind is cleaned up first, and while something is left the rule stays', { skip }, async t => {
   const a = table(t)
-  a.set('rules', 'on')
-  writeFileSync(a.token, '4711\n')
+  a.leave()
   const tried = a.run('try')
   assert.equal(await tried.ended, 0, tried.text)
   assert.match(tried.text, /The firewall rule holds/)
@@ -185,4 +234,136 @@ test('it takes no number that could be somebody else', { skip }, async t => {
     assert.equal(await a.run('evening', { HAFA_FAR_UID: uid }).ended, 1)
     assert.deepEqual(a.calls(), [])
   }
+})
+
+test('killed right after it got the firewall, and started again: only its own number is given back', { skip }, async t => {
+  for (const next of ['evening', 'try', 'clear']) {
+    const a = table(t)
+    writeFileSync(a.now('held'), '88\n') // Somebody else's.
+    a.set('on', 'killed-at-E')
+    a.openEvening()
+    const killed = a.run()
+    await killed.ended
+    assert.equal(killed.child.signalCode, 'SIGKILL')
+    assert.deepEqual(a.lines('held'), ['88', '4711'])
+    assert.match(readFileSync(a.token, 'utf8'), /^Token : 4711$/m)
+    rmSync(a.now('killed-at-E'))
+    if (next !== 'evening') a.closeEvening()
+    const run = a.run(next)
+    if (next === 'evening') {
+      await a.until(() => a.is('relay'), 'the relay')
+      assert.deepEqual(a.lines('held'), ['88', '4712'])
+      a.closeEvening()
+    }
+    assert.equal(await run.ended, 0, run.text)
+    assert.deepEqual([a.lines('held'), a.is('on'), a.is('rules'), a.is('table'), existsSync(a.token), a.is('never-got')], [['88'], true, false, false, false, false], next)
+  }
+})
+
+test('a firewall that is not given back, or a rule that stays, is said, written down and tried again', { skip }, async t => {
+  for (const [stuck, reason] of [['keeps-number', /couldn't be given back/], ['keeps-rules', /couldn't be taken out/]]) {
+    const a = table(t)
+    a.openEvening()
+    const run = a.run()
+    await a.until(() => a.is('relay'), 'the relay')
+    a.set(stuck)
+    a.closeEvening()
+    assert.equal(await run.ended, 1)
+    assert.match(run.text, reason)
+    assert.equal(existsSync(a.token), stuck === 'keeps-number')
+    a.openEvening()
+    for (const what of ['evening', 'clear']) {
+      const again = a.run(what)
+      assert.equal(await again.ended, 1, what)
+      assert.match(again.text, reason)
+    }
+    assert.equal(a.started().length, 1, 'nothing starts on top of it')
+    a.closeEvening()
+    rmSync(a.now(stuck))
+    const last = a.run('clear', { HAFA_FAR_UID: '', HAFA_FAR_ACCOUNT: '', HAFA_FAR_SOCKETS: '' })
+    assert.equal(await last.ended, 0, last.text)
+    assert.ok(a.isClean(), stuck)
+  }
+  // Already given back, by hand or by switching the firewall off: there's nothing to wait for.
+  const a = table(t)
+  a.leave()
+  for (const name of ['held', 'on']) rmSync(a.now(name))
+  assert.equal(await a.run('clear').ended, 0)
+  assert.ok(!existsSync(a.token))
+})
+
+test('a number from before a restart is never given back: it may be somebody else\'s now', { skip }, async t => {
+  const a = table(t)
+  a.leave('4711')
+  a.age(a.token, 600)
+  writeFileSync(a.now('booted'), String(Math.floor(Date.now() / 1000) - 300))
+  assert.equal(await a.run('clear').ended, 0)
+  assert.deepEqual([a.lines('held'), a.is('on'), existsSync(a.token)], [['4711'], true, false])
+  assert.ok(!a.calls().some(call => call.startsWith('pfctl -X')))
+})
+
+test('one at a time: a second run touches nothing, and a killed one holds nobody up', { skip }, async t => {
+  const a = table(t)
+  a.openEvening()
+  const run = a.run()
+  await a.until(() => a.is('relay'), 'the relay')
+  const relay = readFileSync(a.now('relay'), 'utf8')
+  for (const what of ['evening', 'try', 'clear']) {
+    const other = a.run(what)
+    assert.equal(await other.ended, 1, what)
+    assert.match(other.text, /Another far-run\.sh is at work/)
+  }
+  assert.ok(a.relayRuns() && a.is('rules') && a.is('held') && existsSync(a.token))
+  // Its relay outlives it here, and the next run ends that one first.
+  run.child.kill('SIGKILL')
+  await new Promise(resolve => run.child.on('exit', resolve))
+  assert.ok(a.relayRuns())
+  await new Promise(resolve => setTimeout(resolve, 500)) // Its last sleep.
+  rmSync(a.now('relay'))
+  writeFileSync(a.now('relay'), relay)
+  const cleared = a.run('clear')
+  assert.equal(await cleared.ended, 1)
+  assert.match(cleared.text, /still running, so the firewall rule stays in/)
+  assert.ok(a.is('rules'))
+  const next = a.run()
+  await a.until(() => a.started().length === 2 && readFileSync(a.now('relay'), 'utf8') !== relay, 'the next relay')
+  assert.throws(() => process.kill(Number(relay), 0))
+  a.closeEvening()
+  assert.equal(await next.ended, 0, next.text)
+  assert.ok(a.isClean())
+})
+
+test('an `open` that nobody took away counts for one evening, and never after a restart', { skip }, async t => {
+  const longest = Number(readFileSync(script, 'utf8').match(/^LONGEST=(\d+)/m)[1])
+  assert.ok(longest >= EVENING_MS / 1000 + 120 && longest <= EVENING_MS / 1000 + 900)
+  const seconds = Math.floor(Date.now() / 1000)
+  for (const [what, spoil] of [
+    ['old', a => a.age(a.open, longest + 60)],
+    ['from before the restart', a => { a.age(a.open, 600); writeFileSync(a.now('booted'), String(seconds - 300)) }],
+    ['from the future', a => a.age(a.open, -7_200)],
+  ]) {
+    // It's there before anything starts.
+    let a = table(t)
+    a.openEvening()
+    spoil(a)
+    const early = a.run()
+    assert.equal(await early.ended, 0, early.text)
+    assert.match(early.text, /from an evening that's over/)
+    assert.deepEqual([a.started(), existsSync(a.open)], [[], false], what)
+    // It gets there while the relay runs.
+    a = table(t)
+    a.openEvening()
+    const run = a.run()
+    await a.until(() => a.is('relay'), 'the relay')
+    spoil(a)
+    assert.equal(await run.ended, 0, run.text)
+    assert.ok(!a.relayRuns() && a.isClean() && !existsSync(a.open), what)
+  }
+  const a = table(t)
+  a.openEvening()
+  a.age(a.open, longest - 60)
+  const run = a.run()
+  await a.until(() => a.is('relay'), 'nearly that old is still an evening')
+  a.closeEvening()
+  assert.equal(await run.ended, 0)
 })

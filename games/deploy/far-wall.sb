@@ -1,5 +1,7 @@
 ; A second wall around the relay, from macOS's own sandbox. The first is far-wall.rules. This one belongs to the program
 ; and not to the account, and it covers what a firewall rule for an account can't, such as ping.
+; It can't replace the first: a profile can't name an address, only "*" and "localhost". With the firewall gone, port 443
+; is open to the relay everywhere. That's why far-run.sh looks at the firewall all the time and kills the relay without it.
 (version 1)
 (allow default)
 (deny network*)

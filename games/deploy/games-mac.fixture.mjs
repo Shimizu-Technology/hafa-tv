@@ -60,7 +60,7 @@ export class GamesMac extends FakeMac {
     this.farLog = this.path('private/var/log/hafa-far.log')
     this.farPlist = this.path(`Library/LaunchDaemons/${farJob}.plist`)
     mkdirSync(this.path('private/var/run'), { mode: 0o755 })
-    this.firewall = { on: false, rules: '', given: 0 } // With `leaks`, a rule that's in holds nobody.
+    this.firewall = { on: false, rules: '', held: [] } // With `leaks`, a rule that's in holds nobody.
 
     // What the control service's installer left.
     Object.assign(this.records, {
@@ -172,7 +172,7 @@ export class GamesMac extends FakeMac {
     if (phase === 'before' && name === 'node' && args[0].endsWith('/wall.mjs')) {
       if (user !== '_hafafar') this.problems.push(user + ' tried the firewall')
       const holds = this.firewall.on && this.firewall.rules && !this.firewall.leaks
-      return { text: this.firewall.broken ? 'unknown unknown\n' : holds ? 'shut shut\n' : 'open open\n' }
+      return { text: this.firewall.broken ? 'unknown unknown unknown unknown\n' : holds ? 'shut shut shut shut\n' : 'open open open open\n' }
     }
     if (phase === 'after' && name === 'tar' && args.includes('-xf')) this.keepOwners(args[args.indexOf('-C') + 1])
     if (phase === 'before' && name === 'node') {
@@ -212,20 +212,38 @@ export class GamesMac extends FakeMac {
     return true
   }
 
-  // What pf says and does. Its own test (far-run.test.mjs) has the whole evening.
+  // What pf says and does. Its own test (far-run.test.mjs) has the whole evening. With `keeps`, it lets go of nothing.
+  // Everybody who switches pf on gets a number of their own, and it's off once every number is given back.
   pfctl(args) {
     const wall = this.firewall
+    const said = 'block drop quick proto tcp all user = 373\nblock drop quick proto udp all user = 373\n'
     const ours = args.includes('-a') && args[args.indexOf('-a') + 1] === 'com.apple/000.hafa-far'
     if (args.includes('-a') && !ours) this.problems.push('Another corner of the firewall: ' + args.join(' '))
-    if (args.includes('-F')) wall.rules = ''
-    else if (args.includes('-f')) wall.rules = 'pass out quick\nblock drop quick proto tcp all user = 373\nblock drop quick proto udp all user = 373\n'
-    else if (args.includes('-E')) { wall.on = true; wall.given++; return { stream: 'err', text: 'pf enabled\nToken : 4711\n' } }
-    else if (args.includes('-X')) { wall.given--; wall.on = wall.given > 0 }
-    else if (args.includes('info')) return { text: `Status: ${wall.on ? 'Enabled' : 'Disabled'} for 0 days\n` }
+    if (args.includes('-F')) { if (!wall.keeps) wall.rules = '' }
+    else if (args.includes('-nvf')) return { text: 'table <hafa_far_cloudflare> const persist { 192.0.2.0/24 2001:db8::/32 }\n' + said }
+    else if (args.includes('-f')) wall.rules = said
+    else if (args.includes('-T')) return { text: wall.rules && '   192.0.2.0/24\n   2001:db8::/32\n' }
+    else if (args.includes('Tables')) return { text: wall.rules && 'hafa_far_cloudflare\n' }
+    else if (args.includes('-E')) {
+      const number = String(this.numbers = (this.numbers ?? 4710) + 1)
+      wall.on = true
+      wall.held = [...wall.held, number]
+      return { stream: 'err', text: `pf enabled\nToken : ${number}\n` }
+    } else if (args.includes('-X')) {
+      if (!wall.held.includes(args.at(-1))) this.problems.push('Gave back what it never got: ' + args.at(-1))
+      if (wall.keeps) return { code: 1 }
+      wall.held = wall.held.filter(number => number !== args.at(-1))
+      wall.on = wall.held.length > 0
+    } else if (args.includes('References')) {
+      return { text: wall.held.length ? 'TOKENS:\nPID      Process Name                 TOKEN                    TIMESTAMP\n' +
+        wall.held.map(number => `901      pfctl                        ${number}                     0 days 00:00:01\n`).join('') : 'No pf starter references held\n' }
+    } else if (args.includes('info')) return { text: `Status: ${wall.on ? 'Enabled' : 'Disabled'} for 0 days\n` }
     else if (args.includes('-sr')) return { text: ours ? wall.rules : 'scrub-anchor "com.apple/*" all fragment reassemble\nanchor "com.apple/*" all\n' }
     else this.problems.push('pfctl ' + args.join(' '))
     return {}
   }
+  sysctl() { return { text: '{ sec = 1000, usec = 0 } Thu Jan  1 00:16:40 1970\n' } }
+  lockf() { return {} }
   pkill(args) {
     if (args.join(' ') !== `${args[0]} -u ${ids._hafafar}`) this.problems.push('pkill ' + args.join(' '))
     if (!this.stubborn) this.stray = false
@@ -299,7 +317,8 @@ export class GamesMac extends FakeMac {
       this.stopNow(label)
       if (existsSync(plist)) this.bootstrap(label)
     }
-    this.firewall = { on: false, rules: '', given: 0 }
+    this.firewall = { on: false, rules: '', held: [] }
+    for (const name of readdirSync(this.path('private/var/run'))) rmSync(this.path(join('private/var/run', name)))
     super.reboot()
   }
 

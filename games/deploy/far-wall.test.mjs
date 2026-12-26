@@ -5,8 +5,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { tcp, udp } from '../far/messenger/wall.mjs'
 
 const TRY = `
@@ -74,5 +76,12 @@ test('the firewall rule is good grammar, and names one account', t => {
 })
 
 test('without a rule the check says that nothing holds', async () => {
-  assert.deepEqual(await Promise.all([tcp(), udp()]), ['open', 'open'])
+  // The Mac always has both. A computer that builds this may have no IPv6.
+  const own = Object.values(networkInterfaces()).flat().map(({ address }) => address)
+  assert.ok(process.platform !== 'darwin' || own.includes('::1'))
+  for (const here of ['127.0.0.1', '::1'].filter(address => own.includes(address))) {
+    assert.deepEqual(await Promise.all([tcp(here), udp(here)]), ['open', 'open'], here)
+  }
+  const { stdout } = spawnSync(process.execPath, [fileURLToPath(new URL('../far/messenger/wall.mjs', import.meta.url))], { encoding: 'utf8' })
+  assert.equal(stdout, own.includes('::1') ? 'open open open open\n' : 'open open unknown unknown\n')
 })
