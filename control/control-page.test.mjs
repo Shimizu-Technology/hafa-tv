@@ -11218,7 +11218,7 @@ test('a grey card says why in words, and too few players never stops someone cho
   await f.screen.pass(1_000)
   // Nobody can have joined a room that isn't there.
   assert.ok(!card('sumo').classes.has('games-grey'))
-  assert.match(card('sumo').textContent, /2–8 players/)
+  assert.match(card('sumo').textContent, /2 to 8 players/)
 
   await inRoom(f, 1)
   assert.ok(card('sumo').classes.has('games-grey'))
@@ -11229,15 +11229,15 @@ test('a grey card says why in words, and too few players never stops someone cho
   await f.screen.pass(1_000)
   assert.match(card('photo').textContent, /Needs photos of 3 more people/)
   assert.match(card('charades').textContent, /Needs words/)
-  assert.match(card('match').textContent, /1–8 players/)
+  assert.match(card('match').textContent, /1 to 8 players/)
 
   await f.tap(card('sumo'))
   assert.deepEqual(chosenCard(f), ['sumo'])
   assert.match(f.text(), /Crab Sumo needs 2 players\./)
   assert.equal(f.get('games-start').getAttribute('aria-disabled'), 'true')
   await f.tap(card('photo'))
-  assert.equal(card('photo').getAttribute('aria-disabled'), 'true')
-  assert.deepEqual(f.writes(), [['choose', { game: 'sumo' }]])
+  assert.deepEqual(f.writes(), [['choose', { game: 'sumo' }]], 'it isn’t chosen, and says what’s missing instead')
+  assert.match(f.screen.dialog.textContent, /needs photos of 3 more people/)
 
   // More players change words on the cards and never their places.
   const order = f.games.list.map(({ id }) => card(id))
@@ -12213,7 +12213,7 @@ test('with passes, whoever reads the page counts as a player and nobody hears th
   assert.match(f.text(), /This phone/)
   assert.equal(f.get('games-start').textContent, 'Back to the game')
   assert.match(shown(f.get('games-choose:sumo')), /Needs 2 players/)
-  assert.match(shown(f.get('games-choose:canoe')), /1–8 players/)
+  assert.match(shown(f.get('games-choose:canoe')), /1 to 8 players/)
   await f.tap(f.get('games-choose:fake'))
   assert.match(f.text(), /2 more people needed: they point their camera at the TV\./)
   assert.equal(f.get('games-start').getAttribute('aria-disabled'), null)
@@ -21223,4 +21223,53 @@ test('without albums it says who makes them, and with an older server that sends
   await settle()
   assert.match(older.p.main.textContent, /Albums aren’t working right nowEvery photo is still in Library/)
   assert.equal(older.p.calls.filter(({ path }) => path === '/api/session').length, 1, 'it doesn’t ask who this is again and again')
+})
+
+test('a game that needs photos leads whoever edits photos to them, and tells anybody else who can, without choosing it', async () => {
+  for (const [viewer, may] of [[{ role: 'member', rights: ['games', 'tv-remote'] }, false], [{ role: 'member', rights: ['photos', 'games'] }, true], [{ role: 'owner' }, true]]) {
+    const f = await openGames(viewer)
+    f.games.game('photo').missing = 'photos'
+    f.games.game('charades').missing = 'words'
+    await f.screen.pass(1_000)
+    const card = f.get('games-choose:photo')
+    assert.equal(card.getAttribute('aria-disabled'), null)
+    assert.equal(card.getAttribute('aria-haspopup'), 'dialog')
+    await f.tap(card)
+    const said = f.screen.dialog.textContent
+    assert.match(said, /needs photosIt only uses photos that somebody chose/)
+    assert.equal(/Somebody who can edit photos can choose them/.test(said), !may)
+    assert.equal(Boolean(f.inDialog('games-choose-photos')), may)
+    assert.deepEqual(f.writes(), [])
+    if (!may) {
+      f.screen.dialog.querySelectorAll('button')[0].fire('click')
+      await settle()
+      assert.equal(f.screen.dialog.open, false)
+      await f.screen.pass(1_000)
+      await f.tap(f.get('games-choose:charades'))
+      assert.match(f.screen.dialog.textContent, /needs wordsIts words are missing on Hafa TV\. Choose another game/)
+      continue
+    }
+    f.inDialog('games-choose-photos').fire('click')
+    await settle()
+    assert.equal(f.screen.dialog.open, false)
+    assert.equal(f.screen.location.pathname, '/photos')
+  }
+})
+
+test('coming to choose photos for the games says why it can’t be done, and never nothing', async () => {
+  for (const [photos, expected] of [[[], /There are no photos yet\. Add some first/], [[photo(1)], /Photos for games aren’t working right now/]]) {
+    const f = framePage('/photos#games', { photos })
+    await settle()
+    assert.match(f.p.document.body.textContent, expected)
+    assert.equal(f.p.location.hash, '')
+  }
+})
+
+test('Play is called Play, with the way to this phone, and says what a tap does before anything is on', async () => {
+  const f = await openGames()
+  assert.equal(f.screen.main.querySelector('h1').textContent, 'Play')
+  assert.ok(f.get('this-phone'))
+  assert.match(f.text(), /Opens on the TV\. This phone is your controller\./)
+  await inRoom(f, 1)
+  assert.doesNotMatch(f.text(), /Opens on the TV\./)
 })

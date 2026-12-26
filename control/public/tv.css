@@ -172,7 +172,7 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
   body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
   .tv-screen { grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0; }
   .tv-screen > .heading { grid-column: 1 / -1; }
-  .tv-screen > .heading .home-me { display: none; }
+  .home-me { display: none; }
   .tv-screen { --picture: clamp(240px, 32vw, 460px); --door: 6.5rem; }
   .tv-dock::before { content: none; }
   .tv-now { grid-row: 2 / span 3; align-self: start; }

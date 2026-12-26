@@ -688,7 +688,9 @@ export function photosScreen({
     }
     if (!toGames || !list.data || !isShown()) return
     toGames = false
-    if (mayEdit() && games.isAvailable()) games.open(heading)
+    if (!mayEdit()) return
+    if (games.isAvailable()) games.open(heading)
+    else say(list.all().length ? 'Photos for games aren’t working right now. Everything else in Photos works.' : 'There are no photos yet. Add some first, then choose some for the games.')
   }
 
   return {

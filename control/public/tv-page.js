@@ -1,6 +1,6 @@
 import { askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
-import { button, icon, initial, listCard, listRow } from './parts.js'
+import { button, icon, listCard, listRow, meButton } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
@@ -40,9 +40,8 @@ export function tvScreen({
 
   const heading = node('h1', 'Living room TV')
   const waitingCount = node('span', '', 'count')
-  const me = button('', event => openThisPhone(event.currentTarget), 'home-me')
-  me.dataset.control = 'this-phone'
-  me.append(initial(viewer.name ?? 'Me'), waitingCount)
+  const me = meButton(viewer, openThisPhone)
+  me.append(waitingCount)
   const header = node('div', '', 'heading')
   header.append(heading, me)
 
