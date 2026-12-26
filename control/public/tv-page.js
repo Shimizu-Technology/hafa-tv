@@ -479,6 +479,7 @@ export function tvScreen({
     if (!row?.offsetHeight) return
     const longest = Math.max(3.55 * letter, ...[...row.children].map(key => key.lastChild.scrollWidth || 0))
     const wide = row.clientWidth < 4 * (longest + 4) + 24
+    row.style.setProperty('--word', Math.ceil(longest) + 6 + 'px') // No column of large keys is narrower.
     for (const part of [row, remote.more]) part.classList.toggle('remote-large', wide)
     const tabs = document.querySelector('nav').offsetHeight ?? 0
     const flows = large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > window.innerHeight / 3

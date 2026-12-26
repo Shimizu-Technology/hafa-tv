@@ -1,6 +1,7 @@
 // The control installer's pretend Mac, with the control service already installed
 // and the game service's account, folders, launchd job and ports added.
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -108,7 +109,7 @@ export class GamesMac extends FakeMac {
     rmSync(join(dir, 'games'), { recursive: true, force: true }) // What the control page's release has there.
     cpSync(join(repo, 'games'), join(dir, 'games'), {
       recursive: true,
-      filter: path => !/\.test\.mjs$/.test(path) && (whole || !onlyForGames(path))
+      filter: path => !/\.test\.mjs$/.test(path) && relative(repo, path) !== 'games/camera/files' && (whole || !onlyForGames(path))
     })
     this.walk(join(dir, 'games'), path => chmodSync(path, lstatSync(path).isDirectory() ? 0o755 : 0o644))
     this.write(join(dir, 'games/room.test.mjs'), 'never installed')
@@ -122,6 +123,18 @@ export class GamesMac extends FakeMac {
     this.write(join(dir, 'games/server.mjs'), server + `\n// ${version} ${games}`)
     this.sweep()
     this.owners.set(this.key(join(dir, 'games/art/dog.svg')), { uid: 0, gid: 20 }) // As in a folder of root's that belongs to staff.
+  }
+
+  // Stand-ins for the camera page's body model, which isn't in Git, and their checksums in this release.
+  model() {
+    const names = readFileSync(join(this.source, 'games/camera/model.sha256'), 'utf8').trim().split('\n').map(line => line.split(/\s+/)[2])
+    const sums = names.map(name => {
+      this.write(join(this.source, 'games/camera/files', name), `// made up ${name}`)
+      return `${createHash('sha256').update(`// made up ${name}`).digest('hex')}  ${`// made up ${name}`.length}  ${name}\n`
+    })
+    chmodSync(join(this.source, 'games/camera/files'), 0o755)
+    this.edit('games/camera/model.sha256', () => sums.join(''))
+    return names
   }
 
   edit(name, change) { // Changes one file of the release.
