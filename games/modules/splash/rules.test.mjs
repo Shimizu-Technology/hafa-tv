@@ -276,6 +276,19 @@ test('one player gets three crabs to play against, and the end says who won', as
   assert.deepEqual(await end([[40, 20, 20, 10], [20, 30, 20, 10], [20, 20, 25, 10]]), ['The computer won 2 to 1.', null])
 })
 
+test('a round with so little paint that the share is 0 is still a round lost, and a phone that was away has none', async () => {
+  const round = async cells => {
+    const t = await table({ players: 1 })
+    t.waitForDeadline()
+    const { stageNumber, lastNow } = t.room.getState()
+    assert.ok(t.room.dispatch({ type: 'world', stage: stageNumber, outcome: { cells } }, lastNow).ok)
+    t.waitForDeadline()
+    return [t.tv().shares[0], t.tv().against, t.tv().solo]
+  }
+  assert.deepEqual(await round([4, 900, 300, 200]), [0, [0, 1], 'p1'])
+  assert.deepEqual(await round([0, 900, 300, 200]), [0, null, 'p1'])
+})
+
 test('no round is worth double for somebody alone, also when the crab of somebody who is gone still stands there', async () => {
   const t = await table({ players: 1 })
   const away = await table({ players: 2 })
@@ -346,6 +359,10 @@ test('weak, middling and strong thumbs against the computer', t => {
     const slack = GAMES < 400 ? 0.2 : 0
     assert.ok(won > least - slack && won < most + slack, `${who}: ${won}`)
   }
+  // The strength goes on from game to game, so its two ends must be out of reach of the strong and the weak.
+  const share = (type, strength) => Array.from({ length: 24 }, (_, n) => alone(n * 331 + 5, type, strength)).filter(Boolean).length / 24
+  shares.ends = [share('slow', 0), share('good', 1)].map(n => `${Math.round(n * 100)}%`)
+  assert.ok(share('slow', 0) > 0.5 && share('good', 1) < 0.62, JSON.stringify(shares))
   t.diagnostic(`rounds won: ${JSON.stringify(shares)}`)
 })
 

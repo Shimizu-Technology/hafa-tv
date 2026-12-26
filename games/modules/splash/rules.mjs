@@ -4,7 +4,7 @@
 //
 // The points come after the buckets, so no phone gives away who won before the TV does.
 
-import { RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
+import { RIVAL_NAMES, aloneEnding, byStrength, computerPlayers, firstAgainst, keepAgainst, nextAgainst, roundsAgainst, seeLate } from '../../rivals.mjs'
 import { littleOnes, whoPlays } from '../../rounds.mjs'
 
 const READY_MS = 6_500
@@ -15,10 +15,10 @@ const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the
 
 export const actions = {}
 
-export const start = ({ seats, options, now }) => ({
+export const start = ({ seats, options, kept, now }) => ({
   state: withPlayers({
     step: 'ready', round: 0, rounds: ROUNDS[options.rounds], speed: options.speed, slots: {}, totals: {}, best: 0,
-    before: null, rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0), crabs: [], shares: [], dueAt: now + READY_MS,
+    before: null, rivals: options.rivals, against: firstAgainst(littleOnes(seats).length > 0, seats, kept), crabs: [], shares: [], there: [], dueAt: now + READY_MS,
   }, seats),
 })
 
@@ -30,9 +30,10 @@ function withPlayers(state, seats) {
   const little = littleOnes(seats)
   const crabs = seats.map(({ id }) => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
-  const rivals = computerPlayers({ people: whoPlays(seats).length, rivals: state.rivals, free: free.length })
+  const playing = whoPlays(seats)
+  const rivals = computerPlayers({ people: playing.length, rivals: state.rivals, free: free.length })
   for (const slot of free.slice(0, rivals)) crabs.push({ id: null, slot, little: false })
-  return { ...state, slots, crabs, alone: rivals > 0 && whoPlays(seats).length === 1 }
+  return { ...state, slots, crabs, alone: rivals > 0 && playing.length === 1 ? playing[0] : null }
 }
 
 const isLast = state => state.round === state.rounds
@@ -55,7 +56,8 @@ const play = (state, seats) => ({
 })
 
 const fill = (state, cells, now) => ({
-  state: { ...state, step: 'fill', shares: cells.map(n => Math.round(n * 100 / CELLS)), dueAt: now + FILL_MS },
+  // Whoever painted nothing at all wasn't there: a crab with a phone is never still. A share can be 0 with a little paint.
+  state: { ...state, step: 'fill', shares: cells.map(n => Math.round(n * 100 / CELLS)), there: cells.map(n => n > 0), dueAt: now + FILL_MS },
   window: true,
 })
 
@@ -66,13 +68,13 @@ function count(state, now) {
   const points = pointsOf(state)
   const totals = { ...state.totals }
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
-  // Whoever painted nothing wasn't there: a crab with a phone is never still.
-  const played = state.crabs.map(({ id, little }, i) => ({ id, little, score: state.shares[i] })).filter(({ id, score }) => id === null || score > 0)
+  const played = state.crabs.map(({ id, little }, i) => ({ id, little, score: state.shares[i] })).filter(({ id }, i) => id === null || state.there[i])
   const best = Math.max(state.best, ...state.shares.filter((_, i) => state.crabs[i].id !== null))
+  const against = nextAgainst(state.against, played)
   return {
-    state: { ...state, step: 'count', totals, before: isLast(state) ? state.totals : null, best,
-      against: nextAgainst(state.against, played), dueAt: now + COUNT_MS },
+    state: { ...state, step: 'count', totals, before: isLast(state) ? state.totals : null, best, against, dueAt: now + COUNT_MS },
     points,
+    keep: keepAgainst(against),
     window: true,
   }
 }
@@ -129,6 +131,7 @@ export const tv = state => ({
   shares: state.shares,
   points: state.step === 'count' ? pointsOf(state) : {},
   against: state.step === 'count' ? roundsAgainst(state.against) : null,
+  solo: state.against.alone === false ? null : state.alone, // Whose rounds those are, before they're counted too.
   pill: pill(state),
 })
 

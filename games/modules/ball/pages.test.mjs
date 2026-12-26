@@ -83,3 +83,46 @@ test('on real pages: the explaining, a thumb and the button, the score, the end,
   }
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })
+
+test('at 320x568 with uneven teams, "You\'re one fewer, so your goal is smaller" stays clear of the pad ring', async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const phone = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await phone.until(`document.querySelector('.avatar-tile')`)
+  await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.body.innerText.includes('Leave')`)
+  const [{ id, tokenHash }] = server.getRoom().getState().players
+  server.addBotPlayer({ name: 'Two' })
+  server.addBotPlayer({ name: 'Three' })
+  const room = () => server.getRoom().getState()
+  const state = () => room().game.state
+  const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
+  const skip = () => go({ type: 'operator-skip', stage: room().stageNumber })
+
+  // Start until our phone is on the 1-player smaller-goal side (3 players -> 1 vs 2).
+  for (let tries = 0; tries < 30; tries++) {
+    go({ type: 'start-game', tokenHash, game: 'ball', stage: room().stageNumber })
+    if (state().teams[id] === state().small) break
+    while (room().status === 'playing') skip()
+  }
+  assert.equal(state().teams[id], state().small, 'phone is on the smaller-goal team')
+  while (state().step !== 'play') skip()
+  await phone.until(`document.body.innerText.includes("You're one fewer, so your goal is smaller")`)
+
+  const layout = await phone.run(`(() => {
+    const pad = document.querySelector('.ball-pad').getBoundingClientRect()
+    const more = document.querySelector('.ball-more').getBoundingClientRect()
+    const ring = document.querySelector('.live-ring').getBoundingClientRect()
+    const crab = document.querySelector('.ball-me').getBoundingClientRect()
+    const way = document.querySelector('.ball-way').getBoundingClientRect()
+    return {
+      moreTop: more.top, moreBottom: more.bottom, moreLeft: more.left, moreRight: more.right,
+      ringTop: ring.top, padLeft: pad.left, padRight: pad.right,
+      crabRight: crab.right, crabLeft: crab.left, wayLeft: way.left, wayRight: way.right,
+    }
+  })()`)
+  assert.ok(layout.moreBottom <= layout.ringTop, `smaller-goal line (${layout.moreBottom.toFixed(1)}) must stay above pad ring (${layout.ringTop.toFixed(1)})`)
+  assert.ok(layout.moreLeft >= layout.padLeft && layout.moreRight <= layout.padRight, 'smaller-goal line stays inside pad')
+})

@@ -57,7 +57,7 @@ With reduced motion every picture stands where you put it, so the drawing must m
 
 ## Rules
 
-Every function gets the state and returns `{ state, points, window, reply, used }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
+Every function gets the state and returns `{ state, points, window, reply, used, keep }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
 
 - **`window: true` starts a new stage.** Return it whenever the screens ask something new. Taps made for the screen before are then refused. It's also how the same tap can count twice (as in "Got it!", next word, "Got it!"): without it a repeat is taken for a lost answer and gets the old reply.
 - **Give points when the answer is shown, not when someone taps.** Scores are on every screen, so an early point gives the answer away.
@@ -153,11 +153,13 @@ In a live game, somebody alone plays against the computer, and the computer play
 
 - Put `RIVALS_ROW` in `game.json` as one of your three settings, word for word. `players.min` is 1. A test compares the row.
 - **When a round starts**, next to where you fix who plays, ask `computerPlayers({ people: playing.length, rivals: options.rivals, free: free.length })` how many there are. Give each one a colour nobody has, and `id: null`. In a game with other numbers, pass `alone` and `room`.
-- **Keep the score against the computer in your state**, `against: firstAgainst(little)`. After each round that was played it becomes `nextAgainst(against, players)`, with everybody's `score` in that round. `against.strength` goes up when a person won and down when the computer did. `byStrength(strength, weak, strong)` turns it into how far off they aim, how often they miss and how long until they look again.
+- **Keep the score against the computer in your state**, `against: firstAgainst(little, seats, kept)`, with the `kept` that `start` gets. After each round that was played it becomes `nextAgainst(against, players)`, with everybody's `score` in that round. `against.strength` goes up when a person won and down when the computer did. `byStrength(strength, weak, strong)` turns it into how far off they aim, how often they miss and how long until they look again.
+- **Return `keep: keepAgainst(against)` with that round.** The strength then goes on in the next game of somebody who stays alone. The room forgets it when somebody else plays too, and when it ends. Without it every game starts at 0.35 again, and somebody good wins nearly all of them. When a game gets too easy or too hard to start with, give `firstAgainst` a fourth value, `{ least: 0.22, most: 0.43 }`: no game starts outside those. Measure that somebody who hardly plays still loses.
+- **Make the two ends of the scale really different.** Somebody good has to lose about half of the rounds at 1, and somebody weak on a slow line has to win more than half at 0.
 - **They play with a thumb like anybody's:** write a function that returns `{ x, y, held, pressed }` and give that to the same code that moves people. Strength never changes speed, size or luck.
 - **They see only what's on the screen, a quarter of a second late.** `seeLate(world.seen, picture)` once in every step gives the picture from then. Decide from that and nothing else, and test that the decision stays the same when you change a secret in the world.
 - **They aren't people:** no points in the room, and never in `points`, `moment.ids` or `standings`. On the TV they look like everybody else in their colour, with a name from `RIVAL_NAMES` and a small "Computer" at the start of a round and in the results panel.
-- `finished` returns `aloneEnding(against, seats)` when that isn't null: somebody played the whole game alone. `roundsAgainst(against)` is for the results panel. Without it the results say "Ana won!" over "The computer won 4 to 1."
+- `finished` returns `aloneEnding(against, seats)` when that isn't null: somebody played the whole game alone. `roundsAgainst(against)` is for the results panel. Send `solo`, the id of whoever played alone, for the name beside it: the first one in your list can have left. Without it the results say "Ana won!" over "The computer won 4 to 1."
 - Test them with weak, middling and strong thumbs. Somebody average wins about half of the rounds.
 
 ## Trying it
