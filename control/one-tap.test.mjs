@@ -133,6 +133,8 @@ test('two family phones at once, a guest by the code on a phone, a pass used twi
     await phone.until(inRoom)
   }
   assert.equal(seat().players.length, 2)
+  // This screen is Games already, so the way back isn't called that.
+  assert.equal(await one.run(`document.querySelector('#home-link').textContent.trim()`), '‹ Back')
   const { id: room, hostId: first } = seat()
 
   // A guest scans the code that a family phone shows, and starts at the animals with a seat already.

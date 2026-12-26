@@ -605,7 +605,7 @@
     }
     if (view.step !== 'count') return
     var rounds = cover.querySelector('.splash-rounds')
-    if (rounds && view.against && soloName()) rounds.textContent = soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1]
+    if (rounds) rounds.textContent = view.against && soloName() ? soloName() + ' ' + view.against[0] + ' \u00b7 Computer ' + view.against[1] : ' '
     var all = cover.querySelectorAll('.splash-bucket')
     var top = 0
     for (i = 0; i < view.players.length; i++) top = Math.max(top, view.players[i].score)

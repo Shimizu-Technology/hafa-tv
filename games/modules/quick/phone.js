@@ -207,6 +207,7 @@ function makeWaitingWho(p) {
     ? cachedImg
     : ctx.art(p.avatar, name)
   img.className = 'quick-waiting-img'
+  img.alt = name // The one from before may have an old name.
   const readyNow = Boolean(img.complete && img.naturalWidth > 0)
   if (readyNow) {
     waitingImgCache.set(cacheKey, img)
@@ -234,7 +235,7 @@ function makeWaitingRow() {
     el: row,
     update(view) {
       const others = (view.waiting || []).filter(id => id !== view.you?.id)
-      const key = others.join(',')
+      const key = JSON.stringify(others.map(id => [id, ctx.name(findPlayer(view, id) || {})]))
       if (key === lastKey) return
       lastKey = key
       row.replaceChildren()

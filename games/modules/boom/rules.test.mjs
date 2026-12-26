@@ -745,6 +745,21 @@ test('frame stays under 1 KiB even with 8 players, 16 coconuts, 12 pickups, 6 sp
   assert.ok(bytes <= MAX_FRAME_BYTES, `frame too big: ${bytes} > ${MAX_FRAME_BYTES}`)
 })
 
+test('whoever leaves once it is over keeps the place they had', () => {
+  for (const later of [undefined, { ...nobody, away: true }]) {
+    const round = openWorld([{ id: 'p1' }, { id: 'p2' }])
+    clearBoard(round.world)
+    Object.assign(round.crabs[1], { ghost: true, outAt: round.world.step })
+    round.run(1)
+    assert.notEqual(round.world.ended, null)
+    round.run(1, id => (id === 'p1' ? later : nobody))
+    while (!over(round.world)) round.run(1, id => (id === 'p1' ? later : nobody))
+    const { order } = over(round.world)
+    assert.equal(order[0], 1_000_000)
+    assert.ok(order[1] < order[0])
+  }
+})
+
 // --- 9. Full room / table tests: scoring, rivals, leavers, latecomers, away, skip, 300 ms lag, 40 games ---
 
 const table = (more = {}) => startTable({ folder: new URL('.', import.meta.url), players: 4, ...more })

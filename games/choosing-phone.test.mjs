@@ -260,6 +260,9 @@ test('Start takes the settings from any screen with it, also one tapped just bef
   await guest.until(onScreen('how-to'))
   for (const page of [crown, guest]) assert.ok(await page.run(`${says('Match the picture on the TV!')} && document.querySelector('.howto-svg') !== null`))
   assert.deepEqual([await crown.run(`document.querySelector('.howto-ok-btn').hidden`), await guest.run(`document.querySelector('.howto-ok-btn').hidden`)], [false, true])
+  // The TV says that it starts by itself, and so do the phones.
+  const status = page => page.run(`document.querySelector('.howto-phone-status').textContent`)
+  assert.deepEqual([await status(crown), await status(guest)], ['Starts by itself. Ready now? Tap the button.', 'Starts by itself. Watch the TV.'])
   await toGame()
   await crown.until(onScreen('match-get-ready'))
   assert.deepEqual([room().game.packId, room().game.totalQuestions, room().settings.options.match.pack], ['test-words', 5, 'test-words'])

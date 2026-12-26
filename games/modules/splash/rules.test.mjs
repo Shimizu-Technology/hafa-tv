@@ -289,6 +289,18 @@ test('a round with so little paint that the share is 0 is still a round lost, an
   assert.deepEqual(await round([0, 900, 300, 200]), [0, null, 'p1'])
 })
 
+test('whose rounds those are stays the same when somebody else takes over the last round', async () => {
+  const t = await table({ players: 1 })
+  t.waitForDeadline()
+  endRound(t, [40, 20, 20, 10])
+  assert.equal(t.tv().solo, 'p1')
+  while (t.tv().step !== 'count') t.waitForDeadline()
+  t.join()
+  t.leave('p1')
+  while (t.tv().step !== 'play') t.waitForDeadline()
+  assert.equal(t.tv().solo, 'p1')
+})
+
 test('no round is worth double for somebody alone, also when the crab of somebody who is gone still stands there', async () => {
   const t = await table({ players: 1 })
   const away = await table({ players: 2 })

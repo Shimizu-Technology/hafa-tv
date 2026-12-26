@@ -603,6 +603,20 @@ test('a locked/away phone does not count away time as surviving or earn place po
   assert.equal(counted.results[1].place, 1, 'active rider ranks 1st above locked phone')
 })
 
+test('two quick taps: the second one flutters, however soon it comes', () => {
+  const flat = { gaps: [], hazards: [], jellies: [], shells: [] }
+  for (let gap = 2; gap <= 12; gap++) {
+    const round = openWorld([{ id: 'a' }], { course: flat })
+    round.run(WAIT_STEPS)
+    let flutters = 0
+    round.run(30, (_, i, w) => {
+      if (w.events.some(([at, kind]) => at === w.step && kind === EVENTS.flutter)) flutters += 1
+      return i === 0 || i === gap ? tap(true) : idle
+    })
+    assert.equal(flutters, 1, `${gap} steps after the first`)
+  }
+})
+
 test('solo balance: normal wins about half, slow at least 30%, random tapping never beats trying', () => {
   const playSolo = (kind, games = 30) => {
     let gameWins = 0

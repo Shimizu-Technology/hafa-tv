@@ -1,6 +1,8 @@
 /* A thumb on a phone, on its way to the TV. The shell gives a live game's panel this as `ctx.input`:
  *
- *   pad(surface, { slide?, button?, look? })   steer anywhere on `surface`. The centre is where the thumb lands
+ *   pad(surface, { slide?, button?, look?, below? })   steer anywhere on `surface`. The centre is where the thumb lands.
+ *                                              With no thumb the ring waits in the middle, or in the middle of what's
+ *                                              left under the element `below`
  *   steer(x, y), lift(), press(down, again?)   the same from anything else. -1 to 1, y down. `again` is one more
  *                                              press while it's down: another finger
  *   fire()                                     a press and letting go, with the thumb where it is now: that place goes
@@ -215,7 +217,7 @@
   }
 
   // Every way a finger can go missing ends in letting go: lifted, cancelled, a call, another app, a lost touch end.
-  function createPad(surface, thumb, { slide = false, button = null, look = true, buzz = () => {}, feel = createFeel() } = {}) {
+  function createPad(surface, thumb, { slide = false, button = null, look = true, below = null, buzz = () => {}, feel = createFeel() } = {}) {
     const stops = []
     const on = (target, types, handler, options) => {
       for (const type of types.split(' ')) {
@@ -241,7 +243,7 @@
         ringFor = feel.of('steer')
         ring.style.setProperty('--live-most', `${ringFor.most}px`)
       }
-      const at = centre ?? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      const at = centre ?? { x: box.left + box.width / 2, y: (Math.max(box.top, below ? below.getBoundingClientRect().bottom : box.top) + box.top + box.height) / 2 }
       const move = (x, y) => `translate(${(x - box.left).toFixed(1)}px, ${(y - box.top).toFixed(1)}px)`
       ring.style.transform = move(at.x, at.y)
       knob.style.transform = move(at.x + dx, at.y + dy)
@@ -379,6 +381,7 @@
       button?.classList.remove('live-button')
     }
     stop.letGo = everything
+    stop.rest = () => { if (fingers.size === 0) rest() } // After the words above the ring changed.
     return stop
   }
 

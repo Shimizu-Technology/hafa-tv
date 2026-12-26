@@ -3270,7 +3270,7 @@
       statusEl.textContent = missing.length > 0
         ? 'Waiting for everyone to come back. (' + missing.join(', ') + ')'
         : 'Waiting for everyone to come back.'
-    } else statusEl.textContent = isHost ? 'Tap when everyone is ready.' : 'Watch the TV \u2014 starting soon!'
+    } else statusEl.textContent = isHost ? 'Starts by itself. Ready now? Tap the button.' : 'Starts by itself. Watch the TV.'
   }
 
   function renderHowTo(view) {

@@ -313,6 +313,24 @@ for (const [what, tell] of [
   assert.equal(sent.length, length + 1)
 })
 
+test('at rest the ring stands in the middle of what is left under the words, and moves when they grow', t => {
+  const { node } = fakePage(t)
+  const drawn = []
+  const { createElement } = document
+  document.createElement = (...args) => { const made = createElement(...args); drawn.push(made); return made }
+  const [surface, words] = [node(), node()]
+  let bottom = 100
+  words.getBoundingClientRect = () => ({ left: 0, top: 0, bottom })
+  const input = globalThis.HafaInput.createInput({ now: () => 0, aim: () => ({ connection: 'a', round: 1 }), post: async () => ({ ok: true, status: 200 }) })
+  t.after(() => input.stop())
+  const { rest } = input.pad(surface, { below: words })
+  const places = () => [...new Set(drawn.map(({ style }) => style.transform).filter(Boolean))]
+  assert.deepEqual(places(), ['translate(150.0px, 200.0px)'])
+  bottom = 160
+  rest()
+  assert.deepEqual(places(), ['translate(150.0px, 230.0px)'])
+})
+
 test('a slide pad that has no size yet sends nothing wrong', async t => {
   const { node, fire } = fakePage(t)
   const surface = Object.assign(node(), { width: 0 })
