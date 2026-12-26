@@ -15,7 +15,7 @@ const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const isAt = what => `document.getElementById('far').dataset.is === '${what}'`
 const tap = text => `(() => { const node = [...document.querySelectorAll('button')].find(node => node.offsetParent && node.textContent.startsWith(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
 
-async function open(t, { width, height, mobile, url, ...rest } = {}) {
+async function open(t, { width, height, mobile, url, before, ...rest } = {}) {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const practice = await startPractice({ games: ['match'], home: 2, delay: 40, jitter: 20, knock: 0.2, pauseMs: 600, howToMs: 2_500, ...rest })
@@ -25,11 +25,12 @@ async function open(t, { width, height, mobile, url, ...rest } = {}) {
     if (method === 'Runtime.exceptionThrown') wrong.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text)
     if (method === 'Log.entryAdded' && !/vibrate/.test(params.entry.text)) wrong.push(`${params.entry.text} ${params.entry.url ?? ''}`) // Also what the page's own rules refuse.
   })
-  async function come({ width = 390, height = 844, mobile = true, text = null, url = practice.url } = {}) {
+  async function come({ width = 390, height = 844, mobile = true, text = null, url = practice.url, before } = {}) {
     const page = await browser.page({ width, height, mobile, url: 'about:blank' })
     if (mobile) await page.send('Emulation.setTouchEmulationEnabled', { enabled: true })
     await page.send('Runtime.enable')
     await page.send('Log.enable')
+    if (before) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: before })
     if (text) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '${text}' })` })
     await page.send('Page.navigate', { url })
     return {
@@ -40,7 +41,7 @@ async function open(t, { width, height, mobile, url, ...rest } = {}) {
       },
     }
   }
-  return { practice, wrong, come, ...await come({ width, height, mobile, url }) }
+  return { practice, wrong, come, ...await come({ width, height, mobile, url, before }) }
 }
 
 // Whatever can be tapped is at least 44 points each way, nothing is wider than the screen, and no word is about a TV.
@@ -203,8 +204,11 @@ test('a bad line: words in a place of their own, nothing moves, and the seat is 
   assert.deepEqual(wrong.filter(text => !/WebSocket/.test(text)), [])
 })
 
+// Some browsers on a computer don't say that it has a mouse. Chrome on a machine without one is like that too.
+const NO_MOUSE = `{ const { matchMedia } = window; window.matchMedia = query => matchMedia.call(window, /hover|pointer/.test(query) ? 'not all' : query) }`
+
 test('a live game on a computer: the arrow keys and W A S D steer, and the picture says which crab is theirs', { timeout: 120_000 }, async t => {
-  const guest = await open(t, { width: 1280, height: 800, mobile: false, games: ['splash'] })
+  const guest = await open(t, { width: 1280, height: 800, mobile: false, games: ['splash'], before: NO_MOUSE })
   if (!guest) return
   const { page, knock, wrong, practice } = guest
   await knock()
@@ -250,4 +254,18 @@ test('a live game on a phone: "Turn your phone" once, before the first one and n
   assert.equal(await page.run(`document.querySelector('[aria-label="Send a wave"]').disabled`), true)
   assert.deepEqual(await page.run(LOOK), [])
   assert.deepEqual(wrong, [])
+
+  // A finger changes nothing. Once somebody uses a mouse, as on a laptop with a touch screen, the words are for the keys.
+  await page.until(says('Touch here to play!'))
+  const [x, y] = await page.run(`(() => { const { left, top, width, height } = document.querySelector('.live-pad').getBoundingClientRect(); return [left + width / 2, top + height / 2] })()`)
+  await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+  await page.until(`document.querySelector('.live-pad.is-held')`)
+  await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await page.until(says('Slide your thumb!'))
+  assert.equal(await page.run(says('arrow key')), false)
+  await page.send('Emulation.setTouchEmulationEnabled', { enabled: false }) // With it, a mouse counts as a finger.
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 40, y: 40 })
+  await page.until(says('Press an arrow key!'))
+  assert.equal(await page.run(says('Slide your thumb!')), false)
+  assert.equal(await page.run(says('Move with the arrow keys, or with A and D.')), true)
 })

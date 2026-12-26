@@ -68,7 +68,7 @@ const TOLD = {
   },
 }
 
-export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isWide }) {
+export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isWide, hasKeys }) {
   let screen = null
   let me = null
   let mounted = null // { key, update, stop }
@@ -156,7 +156,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
     again: () => pause(1_500),
     makeCtx: (id, viewNow) => ({
       far: true, // There is no TV here.
-      keys: matchMedia('(hover: hover) and (pointer: fine)').matches, // A computer: they steer with the arrow keys.
+      get keys() { return hasKeys() }, // A computer: they steer with the arrow keys.
       little: false,
       act(action) {
         const stage = viewNow().stageNumber
@@ -231,7 +231,7 @@ export function createPlay({ root, head, time, pictureBox, frame, talk, ask, isW
   // Once, and only before anything moves. Not on a computer, and not when it's on its side already.
   let saidTurn = false
   function turnHint() {
-    if (saidTurn || !me.thumb || isWide() || !matchMedia('(orientation: portrait) and (pointer: coarse)').matches) return null
+    if (saidTurn || !me.thumb || isWide() || hasKeys() || !matchMedia('(orientation: portrait)').matches) return null
     saidTurn = true
     const phone = el('span', 'far-turn')
     phone.setAttribute('aria-hidden', 'true')

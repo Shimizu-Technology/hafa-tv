@@ -1,7 +1,8 @@
 // Steering without a thumb on the pad: with the arrow keys or W A S D, or right on the picture. Both become a finger on the pad,
 // so that the pad, the knob and everything a game shows there go along as they would on a phone.
 //
-//   createHands({ over, pad, kind })    over: the layer on the picture. pad(): the pad now, or null
+//   const hands = createHands({ over, pad, kind, onKeys })
+//                                       over: the layer on the picture. pad(): the pad now, or null
 //                                       kind(): 'steer' or 'slide'. The keys' finger goes back and forth in 'slide'
 
 // By where the key is, so it's the same four on every keyboard.
@@ -14,7 +15,19 @@ const READY_MS = 90 // From nothing to full speed.
 const SLIDES_A_SECOND = 1.15 // Pads.
 const [KEY_FINGER, PICTURE_FINGER] = [9_001, 9_002]
 
-export function createHands({ over, pad, kind }) {
+export function createHands({ over, pad, kind, onKeys = () => {} }) {
+  // ---- Whether the words are for keys or for a thumb. Not every browser on a computer says that it has a mouse, so no
+  // touch screen is enough, and so is using a mouse or one of the keys. A touch on such a computer changes nothing.
+  let hasKeys = matchMedia('(hover: hover) and (pointer: fine)').matches || navigator.maxTouchPoints === 0
+  function foundKeys() {
+    if (hasKeys) return
+    hasKeys = true
+    onKeys()
+  }
+  for (const type of ['pointermove', 'pointerdown']) {
+    addEventListener(type, ev => { if (ev.isTrusted && ev.pointerType === 'mouse') foundKeys() }, { capture: true, passive: true })
+  }
+
   function finger(type, id, x, y) {
     const to = pad()
     to?.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'mouse', isPrimary: true, bubbles: true, cancelable: true, clientX: x, clientY: y }))
@@ -58,6 +71,7 @@ export function createHands({ over, pad, kind }) {
   addEventListener('keydown', ev => {
     if (!Object.hasOwn(KEYS, ev.code) || !pad() || !kind() || ev.altKey || ev.ctrlKey || ev.metaKey) return
     ev.preventDefault()
+    foundKeys()
     if (ev.repeat || down.has(ev.code)) return
     down.add(ev.code)
     if (loop !== null) return
@@ -105,4 +119,6 @@ export function createHands({ over, pad, kind }) {
   }
   // No scroll, zoom or magnifier while steering there.
   over.addEventListener('touchstart', ev => { if (ev.cancelable && pad()) ev.preventDefault() }, { passive: false })
+
+  return { hasKeys: () => hasKeys }
 }

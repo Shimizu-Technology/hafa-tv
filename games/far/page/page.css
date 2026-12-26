@@ -702,10 +702,8 @@
   text-align: center;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .far-keys {
-    display: block;
-  }
+.has-keys .far-keys {
+  display: block;
 }
 
 .far-turn {

@@ -346,8 +346,10 @@ function noLink() {
 
 // ---- What's on the page now
 
-const play = createPlay({ root, head, time: timeEl, pictureBox, frame, talk: () => talk, ask, isWide: () => wide.matches })
-createHands({ over, pad: play.pad, kind: play.thumb })
+const play = createPlay({ root, head, time: timeEl, pictureBox, frame, talk: () => talk, ask, isWide: () => wide.matches, hasKeys: () => hands.hasKeys() })
+const showKeys = () => far.classList.toggle('has-keys', hands.hasKeys())
+const hands = createHands({ over, pad: play.pad, kind: play.thumb, onKeys: () => { showKeys(); render() } }) // In a game too, its words change at once.
+showKeys()
 
 function age(view, since) {
   const past = performance.now() - since + talk.trip() / 2
