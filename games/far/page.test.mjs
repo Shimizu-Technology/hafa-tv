@@ -242,14 +242,18 @@ test('a live game on a computer: the arrow keys and W A S D steer, and the pictu
 })
 
 test('a live game on a phone: "Turn your phone" once, before the first one and never while playing; no button under a thumb', { timeout: 180_000 }, async t => {
-  const guest = await open(t, { games: ['coconut'] })
+  const guest = await open(t, { games: ['coconut'], howToMs: 6_000 })
   if (!guest) return
   const { page, knock, wrong } = guest
   await knock()
-  await page.until(says('Turn your phone on its side for a bigger picture.'))
+  await page.until(says('Turn your phone. The picture gets bigger!'))
+  const place = `JSON.stringify(document.querySelector('.live-pad').getBoundingClientRect())`
+  await page.until(`document.querySelector('.live-pad')`, 'the pad')
+  const before = await page.run(place)
   assert.deepEqual(await page.run(LOOK), [])
   await page.until(`document.querySelector('.is-play')`, 'the round')
   assert.equal(await page.run(says('Turn your phone')), false)
+  assert.equal(await page.run(place), before, 'the pad stays where the thumb is')
   assert.equal(await page.run(`getComputedStyle(document.querySelector('.far-keys')).display`), 'none')
   assert.equal(await page.run(`document.querySelector('[aria-label="Send a wave"]').disabled`), true)
   assert.deepEqual(await page.run(LOOK), [])

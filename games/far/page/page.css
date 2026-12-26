@@ -53,6 +53,22 @@
   background: #5a4508;
 }
 
+/* As long as the longest words about the line, so it always fits in the place of those. */
+.far-turn {
+  grid-area: line;
+  align-self: center;
+  margin: 0 var(--edge);
+  color: var(--gold);
+  font-size: min(0.9375rem, 6vw);
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.far-line.is-on ~ .far-turn {
+  visibility: hidden;
+}
+
 /* ---- The top */
 
 .far-head {
@@ -706,22 +722,6 @@
   display: block;
 }
 
-.far-turn {
-  display: block;
-  width: 26px;
-  height: 44px;
-  margin: 2px auto 10px;
-  border: 4px solid var(--gold);
-  border-radius: 8px;
-  animation: far-turn 2.6s ease-in-out infinite;
-}
-
-@keyframes far-turn {
-  0%, 25% { transform: rotate(0); }
-  50%, 85% { transform: rotate(-90deg); }
-  100% { transform: rotate(0); }
-}
-
 .far-told {
   flex: 0 0 auto;
   display: flex;
@@ -788,15 +788,6 @@
     min-height: 0;
   }
 
-  .is-howto .howto-match-card {
-    width: 76px;
-    height: 96px;
-  }
-
-  .is-howto .howto-sprite-lg {
-    width: 60px;
-    height: 60px;
-  }
 }
 
 /* ---- The two older games */
@@ -1055,11 +1046,6 @@
 @media (prefers-reduced-motion: reduce) {
   .far-flying {
     animation: far-stay 2.6s linear both !important;
-  }
-
-  .far-turn {
-    animation: none;
-    transform: rotate(-90deg);
   }
 
   .far-hero.is-knocking {
