@@ -1,0 +1,268 @@
+// Just played on the server: which photo is in front, tried with the TV's real page and the host behind it, and who
+// hears about it.
+import assert from 'node:assert/strict'
+import { chmodSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { test } from 'node:test'
+import { createPublishedFixture, syntheticPhotoId } from '../published.fixture.mjs'
+import { serializeNowStatus } from '../published-manifest.mjs'
+import { ask, configuration, makeFolders, oldLibrary, person, photoId } from './photo-library.fixture.mjs'
+import { playedPhotos } from './played.mjs'
+import { startControl } from './server.mjs'
+import { photoTv } from './tv-screen.fixture.mjs'
+
+const SECONDS = 8
+
+// Watches the TV and its report at the same time, as somebody on the sofa and the server do.
+function evening(t, count, seed = 1) {
+  const ids = Array.from({ length: count }, (_, index) => syntheticPhotoId(index + 1))
+  const folder = createPublishedFixture({ photos: ids, seconds: SECONDS, withStatus: true })
+  t.after(() => folder.cleanup())
+  const tv = photoTv(folder, { random: () => (seed = seed * 48271 % 2147483647) / 2147483647 }) // The same evening each time.
+  const played = playedPhotos({ ran: tv.ran })
+  const seen = new Map() // What was really on the screen, and when it last was.
+  const order = []
+  let asked = null
+  let wrong = 0
+  let requests = 0
+  let shows = false
+  async function look() {
+    const front = tv.front()
+    if (front) {
+      if (order.at(-1) !== front) order.push(front)
+      seen.set(front, tv.ran())
+    }
+    const report = await tv.report()
+    const fresh = report && tv.now() - report.updatedAt < 15_000
+    played.hear(fresh ? { photos: report.photos, age: tv.now() - report.updatedAt, stays: SECONDS * 1_000,
+      asked: asked && { id: asked, request: requests, heard: report.setId === folder.setId && shows } } : undefined)
+    // While one photo fades into the next, the server is behind for a moment.
+    wrong = played.front() === front ? 0 : wrong + 1
+    assert.ok(wrong <= 3, `the TV shows ${front?.slice(-3)} and the server says ${played.front()?.slice(-3)}`)
+    for (const { id, ago } of played.list()) {
+      assert.ok(seen.has(id), id.slice(-3) + ' was never on the screen')
+      if (id === front && wrong) continue // It has just come up.
+      assert.ok(Math.abs(tv.ran() - ago - seen.get(id)) <= 4_000, `${id.slice(-3)} was on ${tv.ran() - seen.get(id)} ms ago and the server says ${ago}`)
+    }
+  }
+  return {
+    ids, tv, played, order,
+    async pass(ms) {
+      await tv.pass(ms, look)
+      while (wrong) await tv.pass(1_000, look) // Not in the middle of a fade.
+    },
+    show(id) {
+      asked = id
+      shows = true
+      folder.publish(ids, { seconds: SECONDS, show: { photo: id, request: String(++requests).padStart(32, 'a'), at: tv.now() } })
+    },
+    unshow() { shows = false; folder.publish(ids, { seconds: SECONDS }) },
+    list: () => played.list().map(({ id }) => id)
+  }
+}
+const lastFirst = order => [...new Set(order.toReversed())]
+
+test('the first photo counts at once, one that is only loaded ahead never does, and the order is what the TV really showed', async t => {
+  const f = evening(t, 12)
+  await f.pass(3_000)
+  const report = await f.tv.report()
+  assert.equal(report.photos.length, 2, 'the TV has loaded the next one')
+  assert.deepEqual(f.list(), [f.tv.front()])
+  assert.equal(report.photos[0], f.tv.front(), 'the first one named is in front')
+  await f.pass(75_000)
+  assert.ok(f.order.length >= 9)
+  assert.deepEqual(f.list(), lastFirst(f.order))
+})
+
+test('a photo somebody asked for counts from when it is up, its time is the last one, and the show goes on around it', async t => {
+  for (const seed of [1, 2, 3]) {
+    const f = evening(t, 20, seed)
+    await f.pass(45_000)
+    const before = f.order.at(-3)
+    f.show(before)
+    await f.pass(3_000)
+    // The TV has just loaded it, and names the one that's gone first for another second or two.
+    assert.equal(f.tv.front(), before)
+    assert.equal(f.played.front(), before)
+    await f.pass(60_000)
+    assert.notEqual(f.tv.front(), before)
+    assert.equal(f.list().filter(id => id === before).length, 1, 'one entry a photo')
+    assert.deepEqual(f.list(), lastFirst(f.order))
+    // Two right after each other, and one that's taken back early.
+    f.show(f.order[0])
+    await f.pass(5_000)
+    f.show(f.order[1])
+    await f.pass(6_000)
+    f.unshow()
+    await f.pass(40_000)
+    assert.deepEqual(f.list(), lastFirst(f.order))
+    // Nothing is skipped or repeated for it: every other photo had its turn once.
+    const others = f.order.filter(id => ![before, f.order[0], f.order[1]].includes(id))
+    assert.equal(new Set(others).size, others.length)
+  }
+})
+
+test('a photo that waited when somebody asked for it is up once the TV has read that, and later waits like any other', async t => {
+  const f = evening(t, 4)
+  await f.pass(11_000)
+  const [, waits] = (await f.tv.report()).photos
+  assert.notEqual(f.tv.front(), waits)
+  f.show(waits)
+  await f.pass(120_000) // The request still stands in the manifest while it comes round again.
+  assert.ok(f.order.filter(id => id === waits).length >= 2)
+})
+
+test('with one photo alone, and with two, the server knows the one in front', async t => {
+  const one = evening(t, 1)
+  await one.pass(40_000)
+  assert.deepEqual(one.played.list().map(({ id }) => id), one.ids)
+  assert.ok(one.played.list()[0].ago <= 3_000)
+  const two = evening(t, 2)
+  await two.pass(60_000)
+  assert.deepEqual(two.list(), lastFirst(two.order))
+})
+
+test('under an app nothing is in front, the times stand still, and afterwards it goes on', async t => {
+  const f = evening(t, 8)
+  await f.pass(30_000)
+  const before = f.list()
+  f.tv.hide(true)
+  await f.pass(600_000)
+  assert.equal(f.played.front(), null)
+  assert.deepEqual(f.list(), before)
+  assert.ok(f.played.list()[0].ago >= 595_000)
+  f.tv.hide(false)
+  await f.pass(30_000)
+  assert.deepEqual(f.list(), lastFirst(f.order))
+})
+
+test('a photo that never came up isn’t in the list, and the one that stayed up for it is still the one in front', async t => {
+  const f = evening(t, 10)
+  await f.pass(12_000)
+  const loaded = (await f.tv.report()).photos
+  for (const id of f.ids) if (![...f.order, ...loaded].includes(id) && f.tv.breaks.size < 3) f.tv.breaks.add(id)
+  await f.pass(90_000)
+  assert.ok(f.order.length >= 7)
+  for (const id of f.tv.breaks) assert.equal(f.list().includes(id), false)
+  assert.deepEqual(f.list(), lastFirst(f.order))
+})
+
+// --- Who hears about it ---
+
+async function library(t, options = {}) {
+  const made = makeFolders()
+  const ana = person('Ana')
+  const lei = person('Lei', 'member')
+  const stranger = person('Stranger')
+  oldLibrary(made, { count: 6, stateOf: () => 'shown', people: [ana, lei], ...options })
+  let shift = 0
+  const start = () => startControl(configuration(made), { now: () => Date.now() + shift, ran: () => performance.now() + shift })
+  let control = await start()
+  t.after(async () => {
+    await control.close()
+    rmSync(made.root, { recursive: true, force: true })
+  })
+  const path = join(made.statusDir, 'now.json')
+  return {
+    ana, lei, stranger,
+    ask: (someone, ...rest) => ask(control, someone, ...rest),
+    advance(ms) { shift += ms },
+    async restart() { await control.close(); control = await start() },
+    async report(...ids) {
+      rmSync(path, { force: true })
+      if (ids.length) {
+        writeFileSync(path, serializeNowStatus({ setId: 'a'.repeat(64), photos: ids, updatedAt: Date.now() + shift }), { mode: 0o640 })
+        chmodSync(path, 0o640)
+      }
+      await delay(1_300) // The server looks every second, with no page open.
+    },
+    now: async (someone = lei) => (await ask(control, someone, '/api/now')).data.played,
+    all: async (someone = lei) => (await ask(control, someone, '/api/played')).data
+  }
+}
+const idsIn = ({ photos }) => photos.map(({ id }) => id)
+
+test('the server remembers with no page open, says how long ago, and leaves the one in front out of the row', async t => {
+  const f = await library(t)
+  assert.deepEqual(await f.now(), { on: null, photos: [] })
+  await f.report(photoId(0), photoId(1))
+  f.advance(10_000)
+  await f.report(photoId(1), photoId(2))
+  f.advance(10_000)
+  await f.report(photoId(2), photoId(3))
+  const row = await f.now()
+  assert.equal(row.on, photoId(2))
+  assert.deepEqual(idsIn(row), [photoId(1), photoId(0)], 'neither the one in front nor the one that waits')
+  assert.ok(row.photos[0].ago >= 10_000 && row.photos[0].ago < 20_000)
+  assert.deepEqual(idsIn(await f.all()), [photoId(2), photoId(1), photoId(0)])
+  assert.deepEqual(Object.keys(row.photos[0]), ['id', 'ago'], 'no more than the row needs')
+  await f.report() // An app is on.
+  assert.deepEqual(idsIn(await f.now()), [photoId(2), photoId(1), photoId(0)])
+  assert.equal((await f.now()).on, null)
+  await f.restart()
+  assert.deepEqual(await f.all(), { on: null, photos: [] }, 'a restart starts from nothing')
+})
+
+test('a hidden or deleted photo is gone at once for everybody, its picture too for Family, and Undo brings it back', async t => {
+  const f = await library(t)
+  for (const index of [0, 1, 2]) {
+    await f.report(photoId(index), photoId(index + 1))
+    f.advance(10_000)
+  }
+  const change = async (photo, action) => {
+    const { data } = await f.ask(f.ana, '/api/photos')
+    const { version } = [...data.shown, ...data.hidden].find(({ id }) => id === photo)
+    const reply = await f.ask(f.ana, `/api/photos/${photo}/${action}`, { version })
+    assert.equal(reply.status, 200)
+  }
+  await change(photoId(1), 'hide')
+  await change(photoId(0), 'delete')
+  for (const who of [f.lei, f.ana]) {
+    assert.deepEqual(idsIn(await f.all(who)), [photoId(2)], who.name)
+    assert.ok(!JSON.stringify(await f.now(who)).includes(photoId(1)), who.name)
+  }
+  assert.equal((await f.ask(f.lei, `/api/photos/${photoId(1)}/thumb`)).status, 404)
+  assert.equal((await f.ask(f.lei, `/api/photos/${photoId(1)}/full?turned=1`)).status, 404)
+  assert.equal((await f.ask(f.lei, `/api/photos/${photoId(0)}/thumb`)).status, 404)
+  await change(photoId(1), 'restore')
+  assert.deepEqual(idsIn(await f.all()), [photoId(2), photoId(1)])
+  // The one in front, hidden: nobody hears which one that is.
+  await f.report(photoId(3), photoId(4))
+  await change(photoId(3), 'hide')
+  assert.equal((await f.now()).on, null)
+  assert.equal((await f.now(f.ana)).on, null)
+  assert.equal((await f.ask(f.stranger, '/api/played')).status, 403)
+})
+
+test('what goes along every few seconds stays small, however much has played', async t => {
+  const f = await library(t, { count: 32 })
+  // As often as the server looks. Each is the only one named, so each is in front.
+  for (let index = 0; index < 30; index++) {
+    await f.report(photoId(index))
+    f.advance(8_000)
+  }
+  assert.equal((await f.all()).photos.length, 30)
+  const row = await f.now()
+  assert.equal(row.photos.length, 24)
+  assert.ok(JSON.stringify(row).length < 2_000)
+})
+
+test('the picture of the TV and the library are about the one photo in front, with any TV service', async t => {
+  const f = await library(t)
+  const now = async () => (await f.ask(f.lei, '/api/now')).data
+  const live = async () => (await now()).photos.map(({ id }) => id)
+  // The report has to be about the manifest that plays, for the library.
+  await f.report(photoId(0), photoId(1))
+  assert.deepEqual(await live(), [photoId(0)], 'not the one the TV has loaded for next')
+  f.advance(8_000)
+  await f.report(photoId(1), photoId(2))
+  assert.deepEqual(await live(), [photoId(1)])
+  f.advance(20_000) // Nothing heard since: the last one, and its age says so.
+  assert.deepEqual(await live(), [photoId(1)])
+  assert.ok((await now()).age >= 20_000)
+  await f.report(photoId(4)) // A TV that names only one.
+  assert.deepEqual(await live(), [photoId(4)])
+  await f.report()
+  assert.deepEqual(await live(), [])
+})

@@ -310,14 +310,15 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const time = now()
     const status = readNow(time)
     played.hear(status ? {
-      photos: [...new Set(status.photos.map(photoOf))], age: time - status.updatedAt,
-      stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000, wanted: show?.id
+      photos: [...new Set(status.photos.map(photoOf))], age: time - status.updatedAt, stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000,
+      asked: show && { id: show.id, request: show.request, heard: !show.ended && status.setId === manifest?.setId && manifest.show?.request === show.request }
     } : undefined)
   }
   // Newest first, and only photos this person sees in the library: a hidden or deleted one is gone with the same change,
   // for everybody, and comes back with it. `on` is the one that's in front now. `all` leaves nothing out.
   function justPlayed({ all = false } = {}) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+    hearPlayed()
     const on = played.front()
     const photos = []
     for (const { id, ago } of played.list()) {
@@ -523,9 +524,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     if (mutation) checkpoint(5)
   }
 
-  // The picture of the TV on the page: which photos the TV's own report names and how old that is, without the ones
-  // this person may not see. The report may be about an earlier list, such as right after a change. Then the TV still
-  // shows what it says.
+  // The picture of the TV on the page: the one photo that's in front, and how old the TV's own report about it is. It's
+  // left out for whoever may not see it. The photo the TV has loaded for next isn't there yet. The report may be about
+  // an earlier list, such as right after a change. Then the TV still shows what it says.
   function onTvNow(identity) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     const nothing = { photos: [], age: null }
@@ -536,12 +537,11 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const status = bytes && parseNowStatus(bytes)
       const age = status ? now() - status.updatedAt : -1
       if (age < 0) return nothing
-      const named = status.photos.flatMap(file => select.get(photoOf(file)) ?? [])
+      hearPlayed()
+      const photo = select.get(played.lastOf(status.photos.map(photoOf)))
+      const turned = photo && turnedBy(photo.id)
       return {
-        photos: named.filter(({ id, state }) => canSee(identity, state) && available(id)).map(photo => {
-          const turned = turnedBy(photo.id)
-          return { ...photo, ...(turned && { turned }) }
-        }),
+        photos: photo && canSee(identity, photo.state) && available(photo.id) ? [{ ...photo, ...(turned && { turned }) }] : [],
         age
       }
     } catch { return nothing } // The report is advisory.
@@ -550,12 +550,15 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   function list(identity) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     const inRotation = new Set(manifest?.photos)
-    let onTV = []
+    let onTV = null // Only the photo in front, not the one the TV has loaded for next.
     if (manifest) {
       const status = readNow()
       // The photo somebody asked for may be outside what plays.
       const allowed = new Set(manifest.show ? [...inRotation, manifest.show.photo] : inRotation)
-      if (status && [manifest.setId, ...setsBefore].includes(status.setId) && status.photos.every(id => allowed.has(id))) onTV = status.photos
+      if (status && [manifest.setId, ...setsBefore].includes(status.setId) && status.photos.every(id => allowed.has(id))) {
+        hearPlayed()
+        onTV = played.front()
+      }
     }
     const editor = can(identity, 'photos')
     const visible = photos => photos.flatMap(photo => {
@@ -585,7 +588,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         return {
           ...photo,
           inRotation: !photo.fileMissing && inRotation.has(file),
-          onTV: !photo.fileMissing && onTV.includes(file)
+          onTV: !photo.fileMissing && onTV === photo.id
         }
       }),
       ...(editor && {

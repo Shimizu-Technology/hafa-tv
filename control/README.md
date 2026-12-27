@@ -376,6 +376,22 @@ Anything else, and the slideshow goes on as it was. An older TV ignores the fiel
 the request ends as `missed`. An older control server never writes it. `now.json` and
 the TV socket are unchanged, so both mixes play photos as before.
 
+### What is in front, and what just played
+
+`now.json` names the photo in front and the one loaded for next, or, for a moment after a request, the one
+that goes and the one that comes. `played.mjs` works out from the order of the reports which one is really in
+front. It reads them every second, with no page open. `GET /api/now` (`photos`), the "On the TV" mark in the
+library and "Hide this photo" are about that one alone.
+
+`GET /api/now` also has `played: { on, photos: [{ id, ago }] }` for everybody who may see the photos: the one in
+front, and the last few before it, newest first, with how many milliseconds ago each was last up.
+`GET /api/played` has all of them, the one in front too. A photo is in it once. One that was only loaded ahead,
+or that moved up without ever being seen, isn't. A hidden, deleted or missing photo leaves at once, and Undo
+brings it back. This is only in memory, so after a restart it starts empty.
+
+One case can't be told from the reports: a photo that takes many seconds to load may count as played a little
+before it is up.
+
 ## Games
 
 Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`

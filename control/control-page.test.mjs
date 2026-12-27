@@ -179,7 +179,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     get length() { return entries.length },
     get state() { return entries.at(-1).state },
     replaceState(state, _title, path) {
-      location.href = new URL(path, location).href
+      location.href = new URL(path ?? location.href, location).href
       entries[entries.length - 1] = { state, url: location.href }
     },
     pushState(state, _title, path) {
@@ -17927,10 +17927,10 @@ test('what’s said about an earlier change never takes the place of a newer one
 // --- When somebody may do less, or more, on an open page ---
 
 test('what a person may no longer know goes with the right, also without a new answer, and a late answer never brings it back', async () => {
-  for (const [sheet, words] of [['live-hide', 'Which photo'], ['open-message', null]]) { // Photos, and one that stays.
+  for (const [sheet, words] of [['live-hide', 'This photo'], ['open-message', null]]) { // Photos, and one that stays.
     let cut = false
     let late = null
-    const f = homePage({ photos: [1, 2].map(number => ({ ...photo(number), state: 'shown' })), env: { laptop: true }, on(address, data, f) {
+    const f = homePage({ env: { laptop: true }, on(address, data, f) {
       if (late === null && cut === 'soon' && address === '/api/now') return new Promise(resolve => { late = resolve })
       if (cut === true) throw new TypeError('Failed to fetch')
     } })
@@ -17938,7 +17938,8 @@ test('what a person may no longer know goes with the right, also without a new a
     f.now = { ...f.now, plays }
     await f.start()
     const { p } = f
-    await f.tap(f.key(sheet))
+    if (sheet === 'live-hide') await hideTooSoon(f)
+    else await f.tap(f.key(sheet))
     if (words) assert.match(p.dialog.textContent, new RegExp(words))
     cut = 'soon' // One look is on its way when the right goes.
     for (let i = 0; i < 40 && !late; i++) await p.pass(100)
@@ -18049,12 +18050,13 @@ test('a sheet closes when its right goes, stays for another one, and one that na
   }
   const start = async (key, options) => {
     const f = homePage({
-      role: { ...tablet, state: 'active', rights: everything }, photos: [1, 2].map(number => ({ ...photo(number), state: 'shown' })),
+      role: { ...tablet, state: 'active', rights: everything },
       path: ['open-theme', 'open-speed', 'open-pause'].includes(key) ? '/settings' : '/', ...options
     })
     await f.start()
     await f.p.pass(6000)
-    await f.tap(f.key(key))
+    if (key === 'live-hide') await hideTooSoon(f)
+    else await f.tap(f.key(key))
     assert.equal(f.p.dialog.open, true, key)
     return f
   }
@@ -20143,18 +20145,23 @@ test('Apps and TV off can’t be pressed while the TV is off, and Apps opens not
   assert.equal(f.key('tv-key:powerOff').getAttribute('aria-disabled'), null)
 })
 
-test('Hide right after the TV went on to the next photo asks which one', async () => {
-  const f = homePage({ photos: [{ ...photo(1), state: 'shown' }] })
-  await f.start()
-  f.now = { photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
+// The TV goes on to the next photo, and a tap on Hide comes too soon after that.
+async function hideTooSoon(f) {
+  f.now = { ...f.now, photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
   await f.p.pass(2000)
   await f.loaded()
   f.p.advance(200)
   f.key('live-hide').fire('click')
   await f.settle()
+}
+
+test('Hide right after the TV went on to the next photo is about the one somebody saw, and asks', async () => {
+  const f = homePage({ photos: [{ ...photo(1), state: 'shown' }] })
+  await f.start()
+  await hideTooSoon(f)
   assert.equal(f.p.dialog.open, true)
-  assert.match(f.p.dialog.textContent, /Which photo\?/)
-  assert.equal(f.p.dialog.querySelectorAll('.sheet-photo').length, 2)
+  assert.match(f.p.dialog.textContent, /This photo/)
+  assert.deepEqual(f.p.dialog.querySelectorAll('.sheet-photo').map(image => image.src), ['/api/photos/' + photo(1).id + '/thumb'])
   assert.equal(f.p.calls.some(call => /hide/.test(call.path)), false)
 })
 

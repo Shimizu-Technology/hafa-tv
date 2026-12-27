@@ -193,7 +193,8 @@ test('the photo on the TV stays marked while a request goes in and out, but not 
   const f = await library(t)
   const [first, second, third] = f.photos
   const onTV = async () => (await f.ask(f.ana, '/api/photos')).data.shown.filter(photo => photo.onTV).map(photo => photo.id)
-  f.report([first.id])
+  f.report([first.id, third.id])
+  assert.deepEqual(await onTV(), [first.id], 'not the one the TV has loaded for next')
   const { setId } = f.manifest()
   assert.equal((await f.show(f.ana, second.id)).status, 200)
   assert.deepEqual(await onTV(), [first.id], 'the TV has not read the request yet')
