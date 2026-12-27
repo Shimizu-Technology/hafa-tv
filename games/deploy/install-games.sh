@@ -750,9 +750,9 @@ CHECK_CERTIFICATE='
   try { validateTLS(readTLS({ tlsDirectory, tlsUid: Number(uid), tlsGid: Number(gid) }), name) }
   catch (error) { console.error(error.message); process.exit(1) }'
 
-# The server closes connections from this Mac's own address before the TLS handshake, so
-# asking it for a page from here can't work. It opens the port only after it has accepted
-# the certificate, so our job's own process holding the port at this address is the proof.
+# An older release closes connections from this Mac's own address, so this doesn't ask for a page. The server
+# opens the port only after it has accepted the certificate, so our job's own process holding the port at this address is
+# the proof.
 answers() {
   local pid
   pid=$(launchctl print "system/$JOB" 2>/dev/null | awk '$1 == "pid" { print $3; exit }')

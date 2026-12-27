@@ -1537,7 +1537,7 @@ test("the certificate check uses the real server's rules", t => {
   assert.equal(check(good), 'invalid-tls-file')
 })
 
-test("the installed copy runs, and closes connections from the Mac's own address", async t => {
+test("the installed copy runs: a phone over Tailscale has the Mac's own address and gets in, the TV's port refuses it", async t => {
   const mac = await installed(t, ...running)
   const [tls] = identity(t, [host])
   const { startGames, configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
@@ -1560,7 +1560,9 @@ test("the installed copy runs, and closes connections from the Mac's own address
     assert.equal((await get(open.guestPort, '/art/dog.svg')).status, 200)
     assert.ok((await get(open.screenPort)).error, 'no game being opened, so the connection is closed')
   } finally { await open.close() }
-  // Why 'start' looks at the port's owner instead of asking for a page.
   const walled = await startGames(config, { address })
-  try { assert.ok((await get(walled.guestPort)).error, 'closed before the TLS handshake') } finally { await walled.close() }
+  try {
+    assert.equal((await get(walled.guestPort)).status, 200)
+    assert.ok((await get(walled.screenPort)).error, 'closed before the TLS handshake')
+  } finally { await walled.close() }
 })
