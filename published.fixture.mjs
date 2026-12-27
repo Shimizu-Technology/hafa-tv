@@ -95,6 +95,7 @@ export function createPublishedFixture({
     message: nextMessage,
     show = null,
     taken = null,
+    theme,
     extra = [],
     prune = false
   } = {}) {
@@ -114,7 +115,8 @@ export function createPublishedFixture({
       ...(nextSeconds !== undefined ? { seconds: nextSeconds } : {}),
       ...(nextMessage !== undefined && nextMessage !== null ? { message: nextMessage } : {}),
       show,
-      taken
+      taken,
+      ...(theme !== undefined && { theme })
     })
     writeAtomic(dir, MANIFEST_FILENAME, bytes)
     if (prune) {

@@ -325,14 +325,14 @@ export function createNowStatusWriter({ dir, ownerUid = process.geteuid?.(), gro
   }
 
   return Object.freeze({
-    update(setId, photos, updatedAt) {
+    update(setId, photos, updatedAt, front) {
       if (!valid || !isSetId(setId) || !Array.isArray(photos) || photos.length === 0) {
         this.clear()
         return
       }
       let bytes
       try {
-        bytes = serializeNowStatus({ setId, photos: photos.slice(-2), updatedAt })
+        bytes = serializeNowStatus({ setId, photos: photos.slice(-2), updatedAt, front })
       } catch {
         return
       }
@@ -460,8 +460,9 @@ export function createPhotoOrder({
   }
 
   return Object.freeze({
-    // `busy` holds photos already being read for another request.
-    next(photos, busy = new Set()) {
+    // `busy` holds photos already being read for another request. `front` is on screen now, and doesn't come
+    // right after itself while there is another one left.
+    next(photos, busy = new Set(), front = null) {
       if (!photos.length) return undefined
       const current = new Set(photos)
       // Removed photos stay remembered in case they return, but never past the size of a full set.
@@ -476,19 +477,28 @@ export function createPhotoOrder({
         changed()
       }
       // The photo shown longest ago rests least, so each one waits for the same number of others.
-      const pool = without(without(left, failed), new Set(resting.slice(shown.size)))
+      const pool = without(without(without(left, failed), new Set(resting.slice(shown.size))), new Set([front]))
       return pool[Math.floor(random() * pool.length)]
     },
+    // True if that was news.
     shown(id) {
-      if (shown.has(id)) return
+      if (shown.has(id)) return false
       shown.add(id)
       if (shown.size > MAX_PHOTOS) shown.delete(shown.values().next().value)
       changed()
+      return true
     },
+    // What was on screen this round, and the last of the round before, oldest first.
+    earlier: () => [...new Set([...resting, ...shown])].filter(id => !failed.has(id)),
     // An unreadable photo gets one more try at the end of the round, then sits the round out.
     failed(id) {
       if (failed.has(id)) this.shown(id)
       else failed.add(id)
+    },
+    // Counted as shown because the page went on, and then the page said that it never came up.
+    missed(id) {
+      if (shown.delete(id)) changed()
+      this.failed(id)
     },
     // Saves now. A stuck disk never holds up a stop for longer than the limit.
     async flush(limitMs = 1000) {
