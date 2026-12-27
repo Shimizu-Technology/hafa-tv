@@ -105,11 +105,13 @@ The same script renews the TV's and the control page's certificates, so look at 
 
 ### Check it from a phone
 
-The server refuses this Mac's own address, before it even shows its certificate. So `start` can't ask it for a page. It checks the certificate copy with the server's own rules, and then that the new server holds the port, which it only opens after accepting that certificate. The rest needs another device on the home Wi-Fi:
+`start` checks the certificate copy with the server's own rules, and then that the new server holds the port, which it only opens after accepting that certificate. The rest needs another device on the home Wi-Fi:
 
 1. `https://games.example.test:8756/` (with the real name) opens with no warning.
 2. `https://games.example.test:8757/` shows an error, because the connection is closed. That's the game screen, and it only answers the TV, while the TV service is opening a game.
-3. Away from the home Wi-Fi, neither opens.
+3. Away from the home Wi-Fi, neither opens, unless this Mac's home address is a route in your Tailscale network. Then the first one opens on phones with Tailscale on.
+
+Phones that come over such a route all arrive with this Mac's own address, so the play page lets that address in. Together they have 64 connections and 50 tries a minute at the room code or an invitation, and each phone has 10 of those tries. The home Wi-Fi's phones keep their own. It also means that a program on this Mac can ask for the play page. It needs the room's code like anybody else. The game screen's port still refuses this Mac's own address.
 
 ## Last: tell the TV service and the control service
 
@@ -247,7 +249,7 @@ Somebody in another house can play along through a messenger of your own (`games
 
 - The relay runs only while an evening is open. The game server makes the file `open` in `games-far`, launchd sees it and starts `far-run.sh`, and that ends when the file is gone. At all other times no process of it is there.
 - It has an account of its own, `_hafafar`, with no shell, password or home folder. The account can reach the games' socket for it and nothing else in `HafaTVShared`.
-- It stands behind two walls. The firewall rule (`far-wall.rules`) lets the account call only the addresses that Cloudflare publishes, on port 443. The sandbox (`far-wall.sb`) lets the program use port 443, name lookups and that one socket, start no other program, write no file and read nothing under `/Users`.
+- It stands behind two walls. The firewall rule (`far-wall.rules`) lets the account call only the addresses that Cloudflare publishes, on port 443. That keeps it from the play page too, on every address of this Mac. The sandbox (`far-wall.sb`) lets the program use port 443, name lookups and that one socket, start no other program, write no file and read nothing under `/Users`.
 - The rule is tried at every start: the account calls itself on this Mac, which has to work before the rule is in and fail after. If it doesn't, or if that can't be told, the relay isn't started. It's tried again every half minute. Every five seconds `far-run.sh` also looks whether the firewall is on, whether its main rules are the two that macOS comes with, whether it covers every interface, whether no other rule comes before ours, and whether our rules and addresses are exactly the ones that were loaded. When something is missing, the relay is killed at once and the evening is over. So a macOS update that changes the firewall ends in no evening, not in an open one.
 - The rule goes into Apple's own anchor, so no file of the system changes, and it's taken out again when the evening is over. macOS counts who switched the firewall on. Our number is in `/private/var/run/hafa-far.token` until it's given back, and nobody else's is touched.
 - Only one `far-run.sh` works at a time. One that's killed leaves its rule in. The next evening, `start` or `rollback` takes it out first.

@@ -19,6 +19,10 @@ export const ROOM_CHECK_PEER_LIMIT = 10
 export const ROOM_CHECK_GLOBAL_LIMIT = 100
 export const JOIN_PEER_LIMIT = 10
 export const JOIN_GLOBAL_LIMIT = 100
+// Every phone that comes over Tailscale arrives with one address, this computer's own (`sharedPeer`). Together they have
+// this many connections and tries, beside the ones of the phones on the home Wi-Fi. Neither side can use up the other's.
+export const SHARED_PEER_SOCKET_LIMIT = 64
+export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
 export const INPUT_PER_SEC_LIMIT = 25
 export const MAX_INPUT_BYTES = 256
@@ -382,6 +386,7 @@ export function createGuestHandler({
   nextConnectionId,
   getOrigin,
   allowedPeer = () => true,
+  sharedPeer = null,
   assets = new Map(),
   bodyTimeout = BODY_TIMEOUT_MS,
   cookieName = COOKIE_NAME,
@@ -401,6 +406,15 @@ export function createGuestHandler({
 
   const minuteLimits = createWindowLimiter(now, 60_000)
   const secondLimits = createWindowLimiter(now, 1_000)
+
+  // Counts one try in this minute. Phones that share an address also count each for itself, so one of them can't use up
+  // what the others have.
+  function countTry(kind, peer, phone, most, mostOfAll) {
+    const limits = peer === sharedPeer ? [[phone, most], [peer, SHARED_PEER_TRY_LIMIT]] : [[peer, most]]
+    limits.push(['all', mostOfAll])
+    for (const [who, limit] of limits) minuteLimits.check(`${kind}:${who}`, limit)
+    for (const [who] of limits) minuteLimits.take(`${kind}:${who}`)
+  }
 
   async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
     applySecurityHeaders(res)
@@ -505,10 +519,7 @@ export function createGuestHandler({
 
       if (path === '/api/room') {
         assertOnlyKeys(data, ROOM_KEYS)
-        minuteLimits.check(`room:${peer}`, ROOM_CHECK_PEER_LIMIT)
-        minuteLimits.check('room-all', ROOM_CHECK_GLOBAL_LIMIT)
-        minuteLimits.take(`room:${peer}`)
-        minuteLimits.take('room-all')
+        countTry('room', peer, cookie.hash, ROOM_CHECK_PEER_LIMIT, ROOM_CHECK_GLOBAL_LIMIT)
         const result = hub.dispatch({ type: 'room-info', code: data.code })
         sendRoomResult(res, result)
         return { isStream: false }
@@ -517,10 +528,7 @@ export function createGuestHandler({
       if (path === '/api/join') {
         const withPass = Object.hasOwn(data, 'pass')
         assertOnlyKeys(data, withPass ? PASS_KEYS : JOIN_KEYS)
-        minuteLimits.check(`join:${peer}`, JOIN_PEER_LIMIT)
-        minuteLimits.check('join-all', JOIN_GLOBAL_LIMIT)
-        minuteLimits.take(`join:${peer}`)
-        minuteLimits.take('join-all')
+        countTry('join', peer, cookie.hash, JOIN_PEER_LIMIT, JOIN_GLOBAL_LIMIT)
         const result = withPass
           ? hub.joinWithPass(cookie.hash, data.pass, data)
           : hub.join(cookie.hash, data.code, data.avatar, data.little)
@@ -576,6 +584,7 @@ export function attachServerGuards(server, {
   sockets = new Set(),
   socketLimit = SOCKET_LIMIT,
   peerLimit = PEER_SOCKET_LIMIT,
+  sharedPeer = null,
   socketIdle = HEADER_TIMEOUT_MS,
   streamSockets,
   pending,
@@ -601,7 +610,9 @@ export function attachServerGuards(server, {
   server.prependListener('connection', socket => {
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
-    if (!allowedPeer(peer) || count >= peerLimit || sockets.size >= socketLimit) {
+    const isFull = sharedPeer !== null && peer === sharedPeer ? count >= SHARED_PEER_SOCKET_LIMIT
+      : count >= peerLimit || sockets.size - (peers.get(sharedPeer) ?? 0) >= socketLimit
+    if (!allowedPeer(peer) || isFull) {
       socket.destroy()
       return
     }
@@ -675,6 +686,7 @@ export function createGuestServer({
     sockets,
     socketIdle,
     peerLimit,
+    sharedPeer: options.sharedPeer,
     streamSockets,
     pending,
   })

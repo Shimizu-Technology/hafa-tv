@@ -4,19 +4,20 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { BlockList, createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { tcp, udp } from '../far/messenger/wall.mjs'
+import { GUEST_DEFAULT_PORT } from '../server.mjs'
 
 const TRY = `
 import { spawnSync } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
-const [own, other, secret] = process.argv.slice(1)
+const [own, other, secret, playPort, ...here] = process.argv.slice(1)
 const said = {}
 const reach = to => new Promise(resolve => {
   const socket = connect(to)
@@ -28,6 +29,7 @@ said.own = await reach(own)
 said.other = await reach(other)
 said.https = await reach({ port: 443, host: '127.0.0.1' })
 said.http = await reach({ port: 80, host: '127.0.0.1' })
+said.play = [...new Set(await Promise.all(here.map(host => reach({ port: Number(playPort), host }))))].join()
 said.names = await lookup('localhost').then(() => 'worked', error => error.code)
 said.write = attempt(() => writeFileSync(own + '.new', 'x'))
 said.read = attempt(() => readFileSync(secret))
@@ -53,13 +55,14 @@ test('the sandbox leaves the relay the one socket and port 443, and nothing else
   assert.ok(profile.includes('(subpath "/Users")'))
   const own = join(dir, 'own')
   const child = spawn('/usr/bin/sandbox-exec', ['-p', profile.replace('(subpath "/Users")', `(subpath "${dir}/closed")`), '-D', `SOCKET=${own}`,
-    process.execPath, '--input-type=module', '-e', TRY, own, join(dir, 'other'), join(dir, 'closed/photo')])
+    process.execPath, '--input-type=module', '-e', TRY, own, join(dir, 'other'), join(dir, 'closed/photo'), String(GUEST_DEFAULT_PORT),
+    '127.0.0.1', ...Object.values(networkInterfaces()).flat().filter(({ family, internal }) => family === 'IPv4' && !internal).map(({ address }) => address)])
   let out = ''
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { out += chunk })
   await new Promise(resolve => child.on('close', resolve))
   const { https, ...said } = JSON.parse(out)
   assert.deepEqual(said, {
-    own: 'open', other: 'EPERM', http: 'EPERM', names: 'worked', write: 'EPERM', read: 'EPERM', start: 'EPERM', listen: 'EPERM',
+    own: 'open', other: 'EPERM', http: 'EPERM', play: 'EPERM', names: 'worked', write: 'EPERM', read: 'EPERM', start: 'EPERM', listen: 'EPERM',
   })
   assert.notEqual(https, 'EPERM', 'only nobody listens there')
 })
@@ -72,6 +75,44 @@ test('the firewall rule is good grammar, and names one account', t => {
   if (process.platform !== 'darwin') return t.diagnostic('its grammar is only read on a Mac')
   const { status, stderr } = spawnSync('/sbin/pfctl', ['-nf', '-'], { input: rules.replaceAll('@ACCOUNT@', '_www'), encoding: 'utf8' })
   assert.equal(status, 0, stderr)
+  return undefined
+})
+
+// The play page lets this Mac's own address in, because phones over Tailscale arrive with it. So nothing but these rules
+// and the sandbox keeps the relay away from it.
+test('the firewall rule keeps the relay from the play page, on every address this Mac can have', t => {
+  const text = readFileSync(new URL('./far-wall.rules', import.meta.url), 'utf8').replace(/\\\n/g, '')
+  const lines = text.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+  const table = lines.filter(line => line.startsWith('table '))
+  // The one way out is a list of addresses on one port, and after it everything ends, whatever the address and port.
+  assert.deepEqual(lines.filter(line => !line.startsWith('table ')), [
+    'pass out quick proto tcp from any to <hafa_far_cloudflare> port 443 user = @ACCOUNT@ flags S/SA keep state',
+    'block drop quick proto { tcp, udp } all user = @ACCOUNT@'
+  ])
+  assert.notEqual(GUEST_DEFAULT_PORT, 443)
+  // And no address of a home, of Tailscale or of the Mac itself is on that list.
+  assert.equal(table.length, 1)
+  const allowed = new BlockList()
+  const ranges = table[0].match(/[0-9a-f:.]+\/\d+/g)
+  assert.ok(ranges.length > 10)
+  const type = address => address.includes(':') ? 'ipv6' : 'ipv4'
+  for (const range of ranges) {
+    const [address, bits] = range.split('/')
+    assert.ok(Number(bits) >= 12, range)
+    allowed.addSubnet(address, Number(bits), type(address))
+  }
+  assert.ok(allowed.check('104.16.0.1'))
+  for (const here of ['10.0.0.1', '10.255.255.254', '172.16.0.1', '172.31.255.254', '192.168.0.1', '192.168.255.254', '100.64.0.1', '100.127.255.254', '127.0.0.1',
+    '169.254.1.1', '::1', 'fe80::1', 'fc00::1', 'fd00:db8::1', 'fd7a:115c:a1e0::1']) assert.equal(allowed.check(here, type(here)), false, here)
+  if (process.platform !== 'darwin') return t.diagnostic('how the Mac reads them is only seen on a Mac')
+  // What the Mac makes of them: the account, and no address, port, direction or interface that would narrow the block.
+  const { stdout, status } = spawnSync('/sbin/pfctl', ['-nvf', '-'], { input: text.replaceAll('@ACCOUNT@', '373'), encoding: 'utf8' })
+  assert.equal(status, 0)
+  assert.deepEqual(stdout.split('\n').filter(line => /^(pass|block)/.test(line)), [
+    'pass out quick proto tcp from any to <hafa_far_cloudflare> port = 443 user = 373 flags S/SA keep state',
+    'block drop quick proto tcp all user = 373',
+    'block drop quick proto udp all user = 373'
+  ])
   return undefined
 })
 

@@ -968,7 +968,7 @@ test('startGames in tv mode wires real HTTPS 8757 + guest 8756 + private Unix so
     { message: 'invalid-games-socket' },
   )
 
-  const games = await startGames({
+  const config = {
     screen: 'tv',
     name: 'games.example.test',
     interface: LOOPBACK_IFACE,
@@ -978,7 +978,8 @@ test('startGames in tv mode wires real HTTPS 8757 + guest 8756 + private Unix so
     socketPath: sockPath,
     guestPort: 0,
     screenPort: 0,
-  }, {
+  }
+  const games = await startGames(config, {
     publicDir,
     screenDir,
     allowedPeer: peer => peer === '127.0.0.1',
@@ -1046,6 +1047,19 @@ test('startGames in tv mode wires real HTTPS 8757 + guest 8756 + private Unix so
   daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
   await waitUntil(() => games.screenController.getAttempt() === null)
   await assert.rejects(sendHttps(games.screenPort, games.screenOrigin, '/'))
+  await games.close()
+  await waitUntil(() => daemonSocket === null)
+
+  // This computer's own address is how phones come over Tailscale, so the play page is there for it. It's never the TV,
+  // not even when the TV service says so.
+  const real = await startGames(config, { publicDir, screenDir, socketReconnectMs: 25, watchIntervalMs: 0 })
+  t.after(() => real.close())
+  await waitUntil(() => daemonSocket !== null)
+  daemonMsgs.length = 0
+  daemonSocket.write(`${JSON.stringify({ type: 'open', attempt: ATTEMPT_2, tv: '127.0.0.1' })}\n`)
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'armed' && m.attempt === ATTEMPT_2))
+  assert.equal((await sendHttps(real.guestPort, real.origin, '/')).status, 200)
+  await assert.rejects(sendHttps(real.screenPort, real.screenOrigin, '/'))
 })
 
 test('8757 refuses no-attempt and non-TV peers before TLS/slots and drops stale sockets from earlier attempts', async t => {
@@ -1146,36 +1160,6 @@ test('8757 refuses no-attempt and non-TV peers before TLS/slots and drops stale 
   server.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_2 })
   assert.equal(sockets.size, 0)
   await sOpenClosed
-})
-
-test('default startGames tv mode peer guard refuses own IP on both guest and screen ports', async t => {
-  const sockPath = join(sockDir, 'own-ip.sock')
-  const games = await startGames({
-    screen: 'tv',
-    name: 'games.example.test',
-    interface: LOOPBACK_IFACE,
-    tlsDirectory: tlsDir,
-    tlsUid: process.geteuid(),
-    tlsGid: process.getegid(),
-    socketPath: sockPath,
-    guestPort: 0,
-    screenPort: 0,
-  }, {
-    publicDir,
-    screenDir,
-    socketReconnectMs: 500,
-    watchIntervalMs: 0,
-  })
-  t.after(() => games.close())
-
-  for (const port of [games.guestPort, games.screenPort]) {
-    const sock = createConnection({ host: '127.0.0.1', port })
-    t.after(() => sock.destroy())
-    await Promise.race([
-      once(sock, 'close'),
-      delay(1_500).then(() => { throw new Error(`expected own-IP peer rejected on port ${port}`) }),
-    ])
-  }
 })
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))

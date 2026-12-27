@@ -57,8 +57,16 @@ export function cryptoRandom() {
   return (hi * 4294967296 + lo) / 9007199254740992
 }
 
+// Players are on the home Wi-Fi, or come over Tailscale. Tailscale hands those on, so they arrive with this computer's own
+// address. So does every program here, which has to know the room's code like anybody else. The one that talks to the
+// outside, the relay, is kept from every port here by deploy/far-wall.rules.
 export function makeGuestPeerGuard(initial) {
-  return peer => peerInSubnet(initial.address, initial.netmask, peer) && peer !== initial.address
+  return peer => peerInSubnet(initial.address, initial.netmask, peer)
+}
+
+// The TV is never this computer.
+export function makeScreenPeerGuard(initial) {
+  return peer => peer !== initial.address && peerInSubnet(initial.address, initial.netmask, peer)
 }
 
 // Only the place: the message may hold something a guest typed.
@@ -342,12 +350,12 @@ export async function startGames(config, {
   }
 
   try {
-    const peerGuard = allowedPeer ?? makeGuestPeerGuard(initial)
     guestServer = createGuestServer({
       tls,
       hub,
       getOrigin: () => origin,
-      allowedPeer: peerGuard,
+      allowedPeer: allowedPeer ?? makeGuestPeerGuard(initial),
+      sharedPeer: initial.address,
       assets: resolvedGuestAssets,
       sockets: guestSockets,
       now,
@@ -389,7 +397,7 @@ export async function startGames(config, {
         tls,
         hub,
         getOrigin: () => screenOrigin,
-        allowedPeer: peerGuard,
+        allowedPeer: allowedPeer ?? makeScreenPeerGuard(initial),
         assets: resolvedTvAssets,
         games,
         sockets: screenSockets,
