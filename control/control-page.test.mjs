@@ -14194,6 +14194,13 @@ test('the away address from before leads to the one address with one line and on
   app.button('Go to the new address', app.main).click()
   await settle()
   assert.equal(app.went, link)
+  // A link made here is for the one address too.
+  const people = page('/devices', path => path === '/api/invites' ? { id: 'invite', secret, expires: invitation.expires, name: null } : respond(path))
+  await settle()
+  inviteForm(people).fire('submit')
+  await settle()
+  const sms = decodeURIComponent(people.dialog.querySelectorAll('a').find(anchor => anchor.textContent === 'Message').href)
+  assert.match(sms, new RegExp('Open this on the home Wi-Fi, then press Ask to join:\n' + address + '/join#' + secret + '\n'))
   const guest = page('/', path => path === '/api/session' ? { state: 'signed-out', place: 'away', address } : {})
   await settle()
   assert.match(guest.main.textContent, /one address now, at home and away: https:\/\/home\.example\.test/)

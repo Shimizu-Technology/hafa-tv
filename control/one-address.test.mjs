@@ -299,6 +299,7 @@ test('the old away address stays, makes links for the one address, and leads the
   const page = later.browser()
   page.cookies.away = early.cookies.away
   const session = await page.session('away')
+  assert.equal((await page.ask('away', '/api/session')).headers['hafa-way'], 'tailscale')
   assert.deepEqual([session.id, session.place, session.address], [early.id, 'away', later.control.origin])
   const invite = (await page.ask('away', '/api/invites', { role: 'member' })).data
   const guest = await later.letIn(later.browser(), 'home', 'https://x/join#' + invite.secret, 'Test tablet', { phone: page, way: 'away' })
