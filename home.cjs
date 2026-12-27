@@ -941,9 +941,10 @@
         }
         return true
       },
-      // How a step reaches the host, and what the host can't know: whether a photo is loaded ahead.
+      // How a step reaches the host.
       steps: function (ask) { askStep = ask },
-      ahead: function () { return aheadDropped || !!(next && !next._show) },
+      // What only the page knows: the photo on the screen or fading in, by the name it was asked for with.
+      front: function () { return front && front._name || 'none' },
       // Each answered heartbeat says when the photos here are from, by the name each was asked for with.
       dates: function (taken, sentAt) {
         if (stopped || !publishedMode) return

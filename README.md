@@ -396,6 +396,11 @@ screen within 10 seconds at any slideshow speed. When `statusDir` is set, the
 host makes a best-effort atomic write of the last two served photo IDs and
 current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
 clears it when the set or session ends without blocking requests or shutdown.
+With every signed message the page also names the photo on its screen, by the number
+or request it asked for it with. The host counts only that as shown, and writes the
+photo as a fifth key, `front`, always one of `photos`. A control page from before
+`front` existed refuses the whole file, so update the control page first, and when
+going back, the TV service first.
 
 The manifest may also ask for one photo at once ("Show on the TV now" on the
 control page). The next heartbeat answer tells the page, which drops the photo it
@@ -411,9 +416,8 @@ the request takes the photo off at once. Anything odd, and the slideshow goes on
 While only a photo is on screen, Left on the TV's remote goes back to the photo before
 it, Left again further back, and Right forward again. Past the newest one the show goes
 on. The page says no more than `back` or `forward`, two fixed words of its signed
-session, and whether it has a photo loaded ahead. The host picks the photo, skips what
-is no longer in the set or can't be read, and answers with a one-time request at the same
-address as above. It remembers in memory what was really on screen and when, one entry a
+session. The host picks the photo, skips what is no longer in the set or can't be read,
+and answers with a one-time request at the same address as above. It remembers in memory what was really on screen and when, one entry a
 photo, also across apps and new pages. What was on before the host started comes from the
 round in `PhotoOrder.json`, without times. A photo called back stays as long as one asked
 for with "Show on the TV now" and counts for nothing in the round. It stays when the set

@@ -108,6 +108,8 @@ export const SHOW_FRESH_MS = 5_000
 const SHOW_SLACK_MS = 3_000
 
 // Left and Right on the TV's remote while the photos fill the screen: two fixed words of the signed session.
+// The page names the photo on its screen with the number or the ticket it asked for it with, or says that there is none.
+const FRONT = /^(?:none|0|[1-9]\d{0,3}|[0-9a-f]{32})$/
 const STEPS = { back: -1, forward: 1 }
 // Looking for one that can be read never holds up the page's next answer for long.
 const STEP_READ_MS = 2000
@@ -234,21 +236,57 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     return Object.keys(taken).length ? { taken } : null
   }
   function inFront(current, photo) {
-    const at = clock()
-    if (played.has(current.front)) played.set(current.front, at) // It was on until now.
+    gone(current)
     played.delete(photo)
-    played.set(photo, at)
+    played.set(photo, clock())
     if (played.size > MAX_PLAYED) played.delete(played.keys().next().value)
     current.front = photo
+  }
+  function gone(current) {
+    if (played.has(current.front)) played.set(current.front, clock()) // It was on until now.
+    current.front = null
+  }
+  // By what the page asked for, this photo came up. It counts for the round, until the page says otherwise.
+  // Only a page that never says what's on its screen is taken at that.
+  function likelyUp(current, photo, counts = true) {
+    const news = counts && published.order?.shown(photo) !== false
+    if (!current.speaks) return inFront(current, photo)
+    if (counts) current.unsaid.set(photo, news)
   }
   // The photo loaded ahead has come in by itself. A walk back is over with that.
   function cameIn(current) {
     const photo = current.waiting
     if (!photo) return
     current.waiting = null
-    published.order?.shown(photo)
-    inFront(current, photo)
+    likelyUp(current, photo)
+    if (!current.speaks) walkOver(photo)
+    return photo
+  }
+  function walkOver(photo) {
     if (showing?.back && showing.servedAt !== null && showing.photo !== photo) showing = null
+  }
+  // What the page says is on its screen. Only a report: it can name nothing but a photo it was given, and any
+  // other word is ignored.
+  function hear(current, name) {
+    const photo = name === 'none' ? null : current.given.get(name)
+    if (photo === undefined) return
+    current.coming = null
+    // Asked for and never seen: broken, or not there yet. It gets another turn.
+    for (const [id, news] of current.unsaid) {
+      if (id === photo) continue
+      if (news) published.order?.missed?.(id)
+      if (id !== current.front) current.recent = current.recent.filter(other => other !== id)
+    }
+    const counted = current.unsaid.has(photo) // A new round may have begun since, and there it still has its turn.
+    current.unsaid.clear()
+    current.blank = photo === null
+    if (current.blank) return gone(current)
+    given(current, name, photo) // It stays known for as long as it's in front.
+    if (current.waiting === photo) current.waiting = null
+    if (photo === current.front) return
+    if (!counted && !current.quiet.has(name)) published.order?.shown(photo)
+    inFront(current, photo)
+    walkOver(photo)
   }
   // The page has dropped the photo it had loaded ahead. It was never on screen, so it stays in the round,
   // and one still being read for the page is refused.
@@ -267,8 +305,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     cameIn(current)
     current.last = null
     // One that was called back had its turn, maybe in the round before, so the round knows nothing of it.
-    if (listed && !asked.back) published.order?.shown(asked.photo)
-    inFront(current, asked.photo)
+    if (asked.back || !listed) current.quiet.add(asked.request)
+    if (current.quiet.size > 16) current.quiet.delete(current.quiet.values().next().value)
+    likelyUp(current, asked.photo, listed && !asked.back)
+    current.coming = asked.photo
     current.recent = asked.back ? [asked.photo] : [...current.recent.filter(id => id !== asked.photo), asked.photo].slice(-2)
   }
   // One photo back or forward from the one in front. The walk goes along a copy of what was played, so it
@@ -315,7 +355,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     if (have === undefined) return
     if (current.waiting) dropAhead(current)
     bringIn(current, showing, true)
-    updateNowStatus(current.setId, current.recent)
+    updateNowStatus(current)
   }
   // Never shorter than the other photos. The page takes at most 60 seconds, the slowest speed there is.
   const staying = manifest => Math.min(60_000, Math.max(SHOW_MS, (manifest.seconds ?? 0) * 1000))
@@ -332,7 +372,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     showing.grant = current
     showing.have = undefined
     given(current, showing.request, showing.photo)
-    if (showing.servedAt !== null) current.recent = [showing.photo]
+    if (showing.servedAt === null) return
+    current.recent = [showing.photo]
+    current.quiet.add(showing.request)
+    if (current.front !== showing.photo) current.coming = showing.photo
   }
   function showEnded(current, nowMono) {
     return current.servedAt === null
@@ -385,9 +428,17 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     if (!nowStatus) return
     try { void nowStatus.clear() } catch {}
   }
-  function updateNowStatus(setId, recent) {
+  function updateNowStatus(current) {
     if (!nowStatus) return
-    try { void nowStatus.update(setId, recent, wallClock()) } catch {}
+    if (!current.speaks) {
+      try { void nowStatus.update(current.setId, current.recent, wallClock()) } catch {}
+      return
+    }
+    // A photo just sent on request is up in a moment. After that it's what the page says.
+    const front = current.coming ?? current.front
+    if (!front && current.blank) return clearNowStatus()
+    const photos = !front || current.recent.includes(front) ? current.recent : [front, ...current.recent.slice(-1)]
+    try { void nowStatus.update(current.setId, photos, wallClock(), front ?? undefined) } catch {}
   }
   // Retire a grant only if it is still the exact captured object so a stale request
   // can never disturb its successor's grant.
@@ -457,7 +508,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     if (!writable()) return
     if (current.servedAt === null) bringIn(activeGrant, current, confirmed.photos.includes(current.photo))
     activeGrant.setId = confirmed.setId
-    updateNowStatus(activeGrant.setId, activeGrant.recent)
+    updateNowStatus(activeGrant)
     res.setHeader('Content-Type', 'image/jpeg')
     res.end(data)
   }
@@ -520,8 +571,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         if (order && activeGrant.last?.index === index) photoId = activeGrant.last.photoId
         else if (order) {
           // The page loads one photo ahead, so asking for another means the last one was on screen.
-          cameIn(activeGrant)
-          photoId = order.next(manifest.photos, activeGrant.reading, activeGrant.front)
+          const up = cameIn(activeGrant) ?? activeGrant.coming ?? [...activeGrant.unsaid.keys()].at(-1) ?? activeGrant.front
+          photoId = order.next(manifest.photos, activeGrant.reading, up)
           activeGrant.last = { index, photoId }
         }
         activeGrant.reading.add(photoId)
@@ -555,14 +606,15 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         // before it shows, it stays in this round.
         if (activeGrant.recent.length) activeGrant.waiting = photoId
         else {
-          order?.shown(photoId)
-          inFront(activeGrant, photoId)
+          if (activeGrant.speaks) gone(activeGrant) // The page began anew. What was on before is no longer there.
+          likelyUp(activeGrant, photoId)
         }
         const recent = activeGrant.recent.filter(id => id !== photoId)
         recent.push(photoId)
         if (recent.length > 2) recent.shift()
         activeGrant.recent = recent
-        updateNowStatus(activeGrant.setId, activeGrant.recent)
+        activeGrant.blank = false
+        updateNowStatus(activeGrant)
         given(activeGrant, photo[2], photoId)
         res.setHeader('Content-Type', 'image/jpeg')
         res.end(data)
@@ -596,6 +648,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       const step = published && Object.hasOwn(STEPS, event ?? '') ? STEPS[event] : 0
       const heartbeat = event === 'pulse' || event === 'move' || step !== 0 || (gamesEnabled && event === 'Games')
       const choice = req.url === '/event' && !heartbeat && event !== 'focus'
+      const front = req.headers['x-hafa-front'], speaks = typeof front === 'string' && FRONT.test(front)
+      if (choice && ownedGrant && speaks) hear(ownedGrant, front)
       if (choice && ownedGrant) retireGrant(ownedGrant, true)
       const epoch = photoEpoch
       const beforeSession = heartbeat ? holder() : null
@@ -642,8 +696,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             const count = manifest.photos.length
             // Past its lease the page has already dropped its photos. A new key starts it afresh, so
             // the photo it had loaded ahead stays in the round.
-            // Only the page knows whether the photo it had loaded ahead has come in by itself.
-            if (step && ownedGrant && grant === ownedGrant && req.headers['x-hafa-ahead'] === '0') cameIn(ownedGrant)
+            // A new list may have retired the page's key meanwhile. What it says is still about that one.
+            const spokenOf = ownedGrant && grant === ownedGrant ? ownedGrant
+              : !grant && lastGrant?.token === req.headers['x-hafa-photos'] ? lastGrant : null
+            if (speaks && spokenOf?.session === session) hear(spokenOf, front)
             const samePhotos = ownedGrant !== null && grant === ownedGrant &&
               ownedGrant.session === session && ownedGrant.photosId === manifest.photosId &&
               nowMono < ownedGrant.until - PHOTO_GRACE + PHOTO_LEASE
@@ -652,7 +708,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
               ownedGrant.setId = manifest.setId
               grantSeq++
               if (count > 0 && ownedGrant.recent.length > 0) {
-                updateNowStatus(ownedGrant.setId, ownedGrant.recent)
+                updateNowStatus(ownedGrant)
               } else if (count === 0) {
                 clearNowStatus()
               }
@@ -660,10 +716,11 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
               if (grantBefore) retireGrant(grantBefore, false)
               grant = { token: randomBytes(16).toString('hex'), session,
                 photosId: manifest.photosId, setId: manifest.setId,
-                until: nowMono + PHOTO_GRACE, recent: [], reading: new Set(), given: new Map() }
+                until: nowMono + PHOTO_GRACE, recent: [], reading: new Set(), given: new Map(),
+                speaks, coming: null, blank: false, unsaid: new Map(), quiet: new Set() }
               grantSeq++
               carryOver(grant, manifest, nowMono)
-              if (grant.recent.length) updateNowStatus(grant.setId, grant.recent)
+              if (grant.recent.length) updateNowStatus(grant)
               else clearNowStatus()
             }
             res.setHeader('X-Hafa-Photos', grant.token)

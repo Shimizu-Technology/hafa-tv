@@ -43,20 +43,26 @@ test('back and forward with the remote', { timeout: 280000 }, async t => {
     await screen.open(browser)
     await browser.run(WATCH)
     await browser.until(`window.fronts.length >= ${n}`)
+    if (!fast) await browser.run('window.beat = 2000')
     if (!fast) await browser.run('window.hafaBackdrop.speed(60), window.hafaBackdrop.speed = () => {}')
     return screen
   }
   const look = async () => { const now = await browser.run(LOOK); return { ...now, photo: screen.number(now.src) } }
   const fronts = async () => (await browser.run('window.fronts')).map(({ src }) => screen.number(src))
+  // The report for the phones names the photo on the screen, two seconds after it came up at the latest.
+  const agrees = async photo => {
+    for (const end = Date.now() + 2200; (await screen.now())?.front !== photo && Date.now() < end;) await wait(50)
+    const report = await screen.now()
+    assert.equal(report?.front, photo, 'the phones see the same')
+    assert.ok(report.photos.includes(photo) && report.photos.length <= 2)
+  }
   const press = async (key, words) => {
     const { src } = await look()
     await browser.press(key)
     await browser.until(`(${LOOK}).src !== ${JSON.stringify(src)}`)
     await wait(350)
     const now = await look()
-    // For one of the show itself the service knows for certain when the next one loads, after the fade.
-    for (const end = Date.now() + 3000; !now.words && (await screen.now())[0] !== now.photo && Date.now() < end;) await wait(100)
-    assert.equal((await screen.now())[0], now.photo, 'the phones see the same')
+    await agrees(now.photo)
     if (words) assert.equal(now.words, words)
     return now
   }
@@ -147,7 +153,7 @@ test('back and forward with the remote', { timeout: 280000 }, async t => {
     assert.ok(new Set(screen.tv.requests.map(line => /photos\/([0-9a-f]+)/.exec(line)?.[1])).size > 3, 'each list came with its own key')
     assert.equal((await look()).words, 'Just now')
     assert.equal(await browser.run('window.blanks'), 0)
-    assert.deepEqual((await screen.now())[0], photo)
+    await agrees(photo)
     screen.set.publish(photos, { seconds: 10 })
     await wait(2200)
     const further = await press('ArrowLeft')
@@ -199,6 +205,64 @@ test('back and forward with the remote', { timeout: 280000 }, async t => {
     const seen = await fronts()
     assert.deepEqual(seen.slice(-3), before.slice(-4, -1).reverse())
     assert.equal(await browser.run('window.blanks'), 0)
+  })
+
+  await t.test('the report names the photo on the screen: right past the newest one, and Left during one from a phone', async () => {
+    await begin(5)
+    await press('ArrowLeft', 'Just now')
+    await wait(1300)
+    await press('ArrowRight', 'Just now')
+    await wait(1700)
+    const on = await press('ArrowRight')
+    assert.equal(on.words, null)
+    // From here on it stays right for as long as the photo is there.
+    for (const end = Date.now() + 3500; Date.now() < end;) {
+      assert.equal((await screen.now()).front, on.photo)
+      await wait(100)
+    }
+    await browser.until(`(${LOOK}).src !== ${JSON.stringify(on.src)}`)
+    await wait(300)
+    await agrees((await look()).photo)
+    const { photo } = await look()
+    const asked = photos.findIndex((_, i) => i + 1 !== photo && i + 1 !== on.photo)
+    screen.set.publish(photos, { seconds: 10, show: { photo: photos[asked].id, request: 'b6'.repeat(16), at: Date.now() } })
+    await browser.until(`/show\\/b6b6/.test((${LOOK}).src)`)
+    await agrees(asked + 1)
+    await wait(1300)
+    const back = await press('ArrowLeft', 'Just now')
+    assert.equal(back.photo, photo)
+    for (const end = Date.now() + 5000; Date.now() < end;) {
+      assert.equal((await screen.now()).front, photo)
+      await wait(100)
+    }
+  })
+
+  await t.test('a photo that cannot be drawn is never named and never counts, and the others go on', async () => {
+    const broken = 4
+    const spoiled = photos.slice(0, 8).map((photo, i) => {
+      if (i + 1 !== broken) return photo
+      const data = Buffer.from(photo.data)
+      data[data.indexOf(Buffer.from([0xff, 0xc0])) + 11] = 0x55 // A whole file, but no browser can draw it.
+      return { ...photo, data }
+    })
+    screen?.close()
+    screen = await realScreen(spoiled, { seconds: 10 })
+    await screen.open(browser)
+    await browser.run(WATCH)
+    // An address is used again for another photo later, so each one is looked up while it's fresh.
+    const reports = [], seen = []
+    while (seen.length < 12) {
+      seen.push(...(await fronts()).slice(seen.length))
+      reports.push(await screen.now())
+      await wait(100)
+    }
+    assert.equal(reports.some(report => report?.front === broken), false)
+    assert.ok(screen.tv.requests.length > 12)
+    assert.ok(screen.sent(broken) > 0, 'it was sent')
+    assert.equal(seen.includes(broken), false)
+    assert.deepEqual([...new Set(seen.slice(0, 7))].length, 7, 'every other one of the round came up: ' + seen)
+    await browser.until(`(${LOOK}).resting`)
+    for (let i = 0; i < 6; i++) assert.notEqual((await press('ArrowLeft')).photo, broken)
   })
 
   await t.test('after half a minute the show goes on by itself, with every photo of the round', async () => {

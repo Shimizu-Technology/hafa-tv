@@ -440,7 +440,8 @@
       body: JSON.stringify(body), credentials: 'omit', redirect: 'error', cache: 'no-store'
     }
     if (photoKey) options.headers['X-Hafa-Photos'] = photoKey
-    if (body && hasOwn(STEPS, body[0])) options.headers['X-Hafa-Ahead'] = backdrop.ahead() ? '1' : '0'
+    // Only a report for the phones and for what was shown, so a fault in it costs nothing.
+    try { if (publishedPhotos && path === '/event') options.headers['X-Hafa-Front'] = backdrop.front() } catch (_) {}
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
     var sentMono = performance.now(), sentWall = Date.now()
     return fetch(path, options).then(function (response) {

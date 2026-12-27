@@ -39,12 +39,12 @@ export const drawPhotos = async (page, count, width = 1920, height = 1080) => {
 }
 
 // `quick` shortens only the waits of the page itself: the tiles rest after 0.4 s, and a photo of n seconds
-// stays n tenths of a second.
+// stays n tenths of a second. So are its heartbeats, until `window.beat` says how far they are apart.
 export async function realScreen(photos, { quick = true, seconds = 60, random } = {}) {
   const set = createPublishedFixture({ photos, withStatus: true, seconds })
   const owner = { ownerUid: set.ownerUid, groupGid: set.groupGid }
   let serve, sim, attempt = null
-  const served = new Map()
+  const served = new Map(), sent = []
   const tv = { down: false, delay: 0, later: 0, events: [], requests: [] }
   const status = createNowStatusWriter({ dir: set.statusDir, ...owner })
   const order = createPhotoOrder(random ? { random } : {})
@@ -77,7 +77,9 @@ export async function realScreen(photos, { quick = true, seconds = 60, random } 
         if (req.url === '/home.cjs' && quick) {
           body = body.replace('REST_AFTER = 10000', 'REST_AFTER = 400').replace('nextRotate = seconds * 1000', 'nextRotate = seconds * 100')
         }
+        if (req.url === '/proof.cjs' && quick) body = body.replace('(gamesOpening ? 500 : 2000)', '(window.beat || 300)')
         const at = photos.findIndex(photo => photo.data.equals(Buffer.from(body)))
+        if (at >= 0) sent.push(at + 1)
         if (at >= 0) served.set(`http://${req.headers.host}${req.url}`, at + 1)
         res.end(body)
       },
@@ -100,6 +102,7 @@ export async function realScreen(photos, { quick = true, seconds = 60, random } 
     clock: () => performance.now() + tv.later }) // `later` lets time pass for the service alone.
   return {
     tv, set, order,
+    sent: number => sent.filter(one => one === number).length,
     number: src => served.get(src) ?? null, // Which photo an address was answered with.
     // The Mac opens the page: every page has a session of its own.
     async open(browser) {
@@ -112,7 +115,9 @@ export async function realScreen(photos, { quick = true, seconds = 60, random } 
     async now() {
       await status.flush()
       const path = join(set.statusDir, NOW_FILENAME)
-      return existsSync(path) ? parseNowStatus(readFileSync(path)).photos.map(id => photos.findIndex(photo => photo.id === id) + 1) : null
+      if (!existsSync(path)) return null
+      const report = parseNowStatus(readFileSync(path)), number = id => photos.findIndex(photo => photo.id === id) + 1
+      return { photos: report.photos.map(number), front: report.front && number(report.front) }
     },
     close() { server.closeAllConnections(); server.close(); serve.close(); set.cleanup() }
   }
