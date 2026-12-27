@@ -138,7 +138,7 @@ export class FakeMac {
     symlinkSync('private/var', p('var'))
     this.write('fakes/functions', functions(this.port))
     for (const name of [...fileCommands, ...fakeCommands]) this.write('fakes/' + name, shim, 0o755)
-    this.write('opt/homebrew/bin/node', shim, 0o755)
+    for (const name of ['opt/homebrew/bin/node', 'usr/bin/perl']) this.write(name, shim, 0o755)
 
     this.lib = p('Users/agent/.local/lib/hafa-tv-home')
     this.state = p('Users/agent/.local/share/hafa-tv-home')
@@ -211,7 +211,7 @@ export class FakeMac {
       for (const name of ['control', 'games/look/icons', 'games/modules']) cpSync(join(this.realControl, name), join(dir, name), { recursive: true })
       copyFileSync(process.env.HAFATV_PHOTO_CONVERT, join(dir, 'bin/hafa-photo-convert'))
     }
-    for (const name of ['install-control.sh', controlJob + '.plist.tmpl']) {
+    for (const name of ['install-control.sh', 'open-door.pl', controlJob + '.plist.tmpl']) {
       this.write(join(dir, 'control/deploy', name), readFileSync(join(repo, 'control/deploy', name)), 0o755)
     }
     this.sweep()
@@ -471,7 +471,17 @@ export class FakeMac {
   }
 
   ipconfig() { return { text: '192.0.2.10\n' } }
-  curl() { return { code: this.controlRuns() && this.jobs[controlJob].mode === 'network' ? 0 : 7 } }
+  curl(args) {
+    const { mode, door } = this.jobs[controlJob]
+    const open = args[args.indexOf('--resolve') + 1].split(':')[1] === '443' ? door && !this.portTaken : mode === 'network'
+    return { code: this.controlRuns() && open ? 0 : 7 }
+  }
+  // Only the try before anything stops. What the job starts is in startControl, and open-door.test.mjs runs the real one.
+  perl([script, ...args], user) {
+    const right = user === 'root' && existsSync(script) && args.join(' ') === '_hafacontrol'
+    if (!right) this.problems.push(`perl ran as ${user} with ${args.join(' ')}`)
+    return right && !this.staysRoot ? {} : { code: 1, stream: 'err', text: 'openDoorFailed: this can still be root.\n' }
+  }
   plutil([, path]) { return { code: /@[A-Z_]+@/.test(readFileSync(path)) ? 1 : 0 } }
 
   sleep() {
@@ -617,8 +627,13 @@ export class FakeMac {
     const plist = readFileSync(this.path(`Library/LaunchDaemons/${controlJob}.plist`), 'utf8')
     job.mode = plist.includes('<string>--private</string>') ? 'private' : 'network'
     job.env = Object.fromEntries([...plist.matchAll(/<key>(\w+)<\/key><string>([^<]*)<\/string>/g)].map(match => match.slice(1)))
+    const list = [...plist.match(/<array>(.*?)<\/array>/s)[1].matchAll(/<string>(.*?)<\/string>/g)].map(match => match[1])
+    job.door = list[0] === this.path('usr/bin/perl')
+    // The server may only start as its own account: by launchd itself, or by the program that opens the port.
+    const start = job.door ? list.splice(0, 4).slice(1).join(' ') : job.env.UserName
+    if (start !== (job.door ? `${this.code}/open-door.pl _hafacontrol en0` : '_hafacontrol') || (job.door && 'UserName' in job.env)) this.problems.push('The control server would start as ' + start)
+    if (list.slice(0, 3).join(' ') !== `${this.path('opt/homebrew/bin/node')} ${this.code}/control/cli.mjs serve`) this.problems.push('The control job starts ' + list.join(' '))
     if (this.realControl) {
-      const list = [...plist.match(/<array>(.*?)<\/array>/s)[1].matchAll(/<string>(.*?)<\/string>/g)].map(match => match[1])
       this.realServer = spawn(process.execPath, list.slice(1), { env: { ...job.env, HOME: '/var/empty' }, stdio: ['ignore', 'ignore', 'pipe'] })
       this.realServer.stderr.on('data', text => { this.log = (this.log ?? '') + text })
       job.running = true

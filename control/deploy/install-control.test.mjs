@@ -268,6 +268,141 @@ describe('the messenger for family off island', base, () => {
   })
 })
 
+describe('the address without a port', base, () => {
+  const reads = ['HAFA_CONTROL_DOOR']
+  const file = 'Library/LaunchDaemons/com.shimizu.hafa-control.plist'
+  const job = mac => mac.jobs['com.shimizu.hafa-control']
+  const plist = mac => readFileSync(mac.path(file), 'utf8').replaceAll(mac.root, '/ROOT')
+  const network = readFileSync(new URL('./private-job.fixture.plist', import.meta.url), 'utf8').replace('    <string>--private</string>\n', '')
+  const withDoor = network.replace('  <key>UserName</key><string>_hafacontrol</string>\n', '').replace('    <string>/ROOT/opt/homebrew/bin/node</string>\n', `    <string>/ROOT/usr/bin/perl</string>
+    <string>/ROOT/usr/local/lib/hafa-control/open-door.pl</string>
+    <string>_hafacontrol</string>
+    <string>en0</string>
+$&`)
+  const last = (mac, what) => mac.calls.findLastIndex(({ name, args }) => what.test(name + ' ' + args.join(' ')))
+  const stop = /^launchctl bootout .*hafa-control$/
+
+  test('is opened by the job once the setting is there, stays through updates, and goes with the setting', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: reads })
+    await mac.setup(...live)
+    assert.equal(plist(mac), network, 'without the setting nothing is new')
+    assert.equal(last(mac, /^perl /), -1)
+    await works(mac, 'verify')
+    mac.configure({ CONTROL_WITHOUT_PORT: 'yes' })
+    await fails(mac, 'verify', /doesn't open the address without a port yet\. Run 'network'/)
+    const before = mac.picture()
+    assert.match((await works(mac, 'network', { dry: true })).text, /^\+ \S+\/usr\/bin\/perl \S+\/open-door\.pl _hafacontrol$/m)
+    assert.equal(mac.picture(), before)
+    await works(mac, 'network')
+    assert.equal(plist(mac), withDoor)
+    assert.ok(job(mac).door && mac.controlRuns())
+    assert.ok(last(mac, /^perl /) >= 0 && last(mac, /^perl /) < last(mac, stop), 'tried before the running page stops')
+    await works(mac, 'verify')
+    mac.pageRelease('two', { games: reads })
+    await works(mac, 'update-page')
+    assert.match(mac.calls[last(mac, /^perl /)].args[0], /hafa-control\.new\/open-door\.pl$/)
+    assert.ok(last(mac, /^perl /) < last(mac, stop))
+    assert.equal(plist(mac), withDoor)
+    await works(mac, 'rollback-page')
+    assert.equal(plist(mac), withDoor)
+    mac.release('two', { games: reads })
+    await works(mac, 'update')
+    assert.equal(plist(mac), withDoor)
+    await works(mac, 'private')
+    assert.match(plist(mac), /<key>UserName<\/key><string>_hafacontrol<[\s\S]*--private/)
+    assert.doesNotMatch(plist(mac), /open-door/)
+    await works(mac, 'verify')
+    await works(mac, 'network')
+    mac.configure()
+    await fails(mac, 'verify', /still opens the address without a port\. Run 'network'/)
+    await works(mac, 'network')
+    assert.equal(plist(mac), network)
+  })
+
+  test('a release that only changes the program that opens the port is installed', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.pageRelease('one')
+    assert.match((await works(mac, 'update-page')).text, /already has this release/)
+    mac.write(join(mac.source, 'control/deploy/open-door.pl'), 'a new one')
+    await works(mac, 'update-page')
+    assert.equal(readFileSync(join(mac.code, 'open-door.pl'), 'utf8'), 'a new one')
+  })
+
+  test('a server that does not know it keeps its port, also when an update is undone', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.configure({ CONTROL_WITHOUT_PORT: 'yes' })
+    assert.match((await works(mac, 'network')).text, /doesn't know the address without a port yet/)
+    assert.equal(plist(mac), network)
+    await works(mac, 'verify')
+    mac.release('two', { games: reads })
+    assert.doesNotMatch((await works(mac, 'update')).text, /without a port yet/)
+    assert.equal(plist(mac), withDoor)
+    // The server knows it, but the installer that put it there didn't bring the program that opens the port.
+    unlinkSync(join(mac.code, 'open-door.pl'))
+    await works(mac, 'network')
+    assert.equal(plist(mac), network)
+    assert.match((await works(mac, 'rollback')).text, /doesn't know the address without a port yet/)
+    assert.equal(plist(mac), network)
+    assert.ok(mac.controlRuns())
+  })
+
+  test('a port that something else holds is said, and the page runs on its old port', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: reads })
+    await mac.setup(...live)
+    mac.portTaken = true
+    mac.configure({ CONTROL_WITHOUT_PORT: 'yes' })
+    const { text } = await fails(mac, 'network', /THE PAGE DOESN'T ANSWER WITHOUT A PORT\. It works at https:\/\/control\.example\.test:8755/)
+    assert.match(text, /Put that right and run 'network' again/)
+    assert.ok(mac.controlRuns())
+    await fails(mac, 'verify', /doesn't answer at https:\/\/control\.example\.test\. See why/)
+    // An update isn't undone for it: the page from before couldn't open the port either.
+    mac.pageRelease('two', { games: reads })
+    assert.match((await works(mac, 'update-page')).text, /DOESN'T ANSWER WITHOUT A PORT/)
+    assert.equal(job(mac).version, 'two')
+    mac.portTaken = false
+    assert.doesNotMatch((await works(mac, 'network')).text, /PORT/)
+    await works(mac, 'verify')
+  })
+
+  test('nothing is stopped when giving up root does not work, and nothing starts the server as root', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: reads })
+    await mac.setup(...live)
+    mac.configure({ CONTROL_WITHOUT_PORT: 'yes' })
+    mac.staysRoot = true
+    await fails(mac, 'network', /can't become _hafacontrol on this Mac\. Take CONTROL_WITHOUT_PORT out/)
+    mac.pageRelease('two', { games: reads })
+    await fails(mac, 'update-page', /can't become _hafacontrol/)
+    mac.release('two', { games: reads })
+    await fails(mac, 'update', /can't become _hafacontrol/)
+    assert.equal(last(mac, /^launchctl boot/), -1)
+    assert.equal(plist(mac), network)
+    mac.staysRoot = false
+    // A template whose start line looks different would lose the account and not get the program that takes it on.
+    const template = join(mac.code, 'com.shimizu.hafa-control.plist.tmpl')
+    mac.write(template, readFileSync(template, 'utf8').replace('    <string>@NODE@</string>', '    <string>@NODE@</string> '))
+    await fails(mac, 'network', /would run the control server as root/)
+    assert.equal(plist(mac), network)
+    assert.equal(last(mac, /^launchctl boot/), -1)
+    assert.ok(mac.controlRuns())
+  })
+
+  test('is yes or not there', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: reads })
+    await mac.setup(...live)
+    for (const wrong of ['no', '443', 'YES', 'yes ', 'none']) {
+      mac.configure({ CONTROL_WITHOUT_PORT: wrong })
+      await fails(mac, 'network', /CONTROL_WITHOUT_PORT is missing or wrong/)
+      assert.equal(mac.changes, 0, wrong)
+    }
+  })
+})
+
 describe('the photos for the games', base, () => {
   const names = ['HAFA_CONTROL_GAME_PHOTOS', 'HAFA_CONTROL_GAME_PHOTOS_GID']
   const folder = '/Library/Application Support/HafaTVShared/games-photos'

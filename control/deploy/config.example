@@ -6,6 +6,10 @@
 CONTROL_HOST=control.example.test
 CONTROL_INTERFACE=en0
 
+# The page's address without a port, as https://CONTROL_HOST. The old one with :8755 keeps working.
+# Only 'yes', or leave it out. See "One address, without a port" in README.md before you set it.
+#CONTROL_WITHOUT_PORT=yes
+
 # A second name for the same page, for use away from home with Tailscale. Leave it out if you
 # don't use Tailscale. See "The second address" in README.md before you set it.
 #CONTROL_AWAY_HOST=control-away.example.test

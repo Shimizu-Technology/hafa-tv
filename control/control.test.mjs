@@ -1253,6 +1253,23 @@ test('at 128 connections in all, the one that has waited longest makes room', as
   assert.equal(f.sockets.size, 128)
 })
 
+test('whoever gets no connection closes nobody else’s', async t => {
+  const release = Promise.withResolvers()
+  const f = await phones(t, { allowedPeer: peer => peer !== '192.0.2.99', beforeReply: path => path === '/tv' ? release.promise : undefined })
+  t.after(() => release.resolve())
+  const others = []
+  for (let i = 0; i < 96; i++) others.push(await f.connect('192.0.2.' + (2 + i % 4)))
+  for (let i = 0; i < 32; i++) {
+    await f.connect('192.0.2.1', '/tv')
+    while (f.sockets.size < 97 + i) await delay(5)
+  }
+  await delay(50)
+  assert.equal(await isOpen(await f.connect('192.0.2.1')), false, 'all of its own are busy')
+  assert.equal(await isOpen(await f.connect('192.0.2.99')), false, 'not from this network')
+  assert.equal(others.filter(socket => socket.closed).length, 0)
+  assert.equal(f.sockets.size, 128)
+})
+
 test('a connection that is busy never makes room', async t => {
   const release = Promise.withResolvers()
   const f = await phones(t, { beforeReply: path => path === '/tv' ? release.promise : undefined })
