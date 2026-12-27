@@ -219,7 +219,8 @@ export function serializeManifest({ revision, photos, seconds, message, theme = 
   return bytes
 }
 
-// Parse and validate "On TV now" status bytes.
+// Parse and validate "On TV now" status bytes. A newer TV service says itself which photo is in front (`front`, one of
+// `photos`). An older one doesn't, and then the result has no `front` either.
 export function parseNowStatus(bytes) {
   if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array)) return null
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_NOW_BYTES) return null
@@ -231,7 +232,8 @@ export function parseNowStatus(bytes) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const keys = Object.keys(parsed).sort()
-  if (keys.length !== 4 || keys.join(',') !== 'photos,setId,updatedAt,v') return null
+  const saysFront = keys.join(',') === 'front,photos,setId,updatedAt,v'
+  if (!saysFront && keys.join(',') !== 'photos,setId,updatedAt,v') return null
   if (parsed.v !== NOW_VERSION) return null
   if (!isSetId(parsed.setId)) return null
   if (typeof parsed.updatedAt !== 'number' || !Number.isSafeInteger(parsed.updatedAt) || parsed.updatedAt < 0) return null
@@ -243,15 +245,18 @@ export function parseNowStatus(bytes) {
     seen.add(id)
     photos.push(id)
   }
+  if (saysFront && !seen.has(parsed.front)) return null
   return Object.freeze({
     v: NOW_VERSION,
     setId: parsed.setId,
     photos: Object.freeze(photos),
-    updatedAt: parsed.updatedAt
+    updatedAt: parsed.updatedAt,
+    ...(saysFront && { front: parsed.front })
   })
 }
 
-export function serializeNowStatus({ setId, photos, updatedAt }) {
+// `front` is the photo really on screen, as the TV's page says it. Without it nobody knows which of the two it is.
+export function serializeNowStatus({ setId, photos, updatedAt, front }) {
   if (!isSetId(setId)) throw new TypeError('Status setId must be a 64-hex SHA-256')
   if (typeof updatedAt !== 'number' || !Number.isSafeInteger(updatedAt) || updatedAt < 0) {
     throw new TypeError('Status updatedAt must be a non-negative safe integer')
@@ -266,7 +271,8 @@ export function serializeNowStatus({ setId, photos, updatedAt }) {
     seen.add(id)
     list.push(id)
   }
-  const bytes = Buffer.from(JSON.stringify({ v: NOW_VERSION, setId, photos: list, updatedAt }), 'utf8')
+  if (front !== undefined && !seen.has(front)) throw new TypeError('Status front must be one of its photos')
+  const bytes = Buffer.from(JSON.stringify({ v: NOW_VERSION, setId, photos: list, updatedAt, ...(front !== undefined && { front }) }), 'utf8')
   if (bytes.byteLength > MAX_NOW_BYTES) throw new RangeError('Status exceeds size limit')
   return bytes
 }

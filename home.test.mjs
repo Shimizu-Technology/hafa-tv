@@ -597,3 +597,14 @@ test('how long ago a photo is from, by today in Guam, never more exactly than it
   assert.equal(at('2024-02-29', Date.UTC(2028, 1, 29, 2)), 'February 29, 2024 / 4 years ago today')
   assert.equal(at('2019-06-14', NaN), null)
 })
+
+test('how long ago a photo was on, in words without a clock time', () => {
+  const minute = 60000, hour = 60 * minute
+  const at = (ms, guamHour = 15) => move.playedAgo(ms, Date.UTC(2026, 5, 10, guamHour - 10))
+  for (const none of [null, undefined, NaN, -1, 'x', Infinity]) assert.equal(at(none), 'Earlier')
+  assert.deepEqual([0, 59999, minute, 2 * minute, 59 * minute, hour, 2 * hour].map(ms => at(ms)),
+    ['Just now', 'Just now', 'A minute ago', '2 minutes ago', '59 minutes ago', 'An hour ago', '2 hours ago'])
+  assert.deepEqual([at(5 * hour), at(3 * hour, 17), at(5 * hour, 11), at(9 * hour, 20)],
+    ['This morning', '3 hours ago', '5 hours ago', 'This morning'])
+  assert.deepEqual([at(20 * hour), at(3 * hour, 1), at(50 * hour)], ['Yesterday', 'Yesterday', '2 days ago'])
+})

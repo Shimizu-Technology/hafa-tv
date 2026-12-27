@@ -28,7 +28,7 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of nine favorites: Jellyfin, YouTube, Disney+, Netflix, Hulu, Spotify, Peacock, Paramount+ and Starz. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
-After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner with "Press OK for apps" beside it, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
+After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner with "Press OK for apps" beside it, and so does a home screen message. The first key only brings everything back, except Left, which goes back to the photo before (see [Optional published photo set](#optional-published-photo-set)). It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way, while the page says "Reconnecting…" and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
 
 The control page can dress the screen up: Christmas, New Year, none, or by date in Guam (Christmas from December 1 to 26, New Year from December 30 to January 2). New Year is a few slow fireworks at the sides and high up, never where there is something to read, and those under a message wait until it's gone. On December 31, while photos are on screen, the last ten seconds are counted where the clock is. "Happy New Year" with the year follows, with more fireworks, until the clock says 12:01, also if the photos leave for a moment. It goes by the TV's clock, as the clock on the screen does, and happens once however that clock is set. With Reduce Motion the fireworks stand still and there is no count.
 
@@ -396,6 +396,11 @@ screen within 10 seconds at any slideshow speed. When `statusDir` is set, the
 host makes a best-effort atomic write of the last two served photo IDs and
 current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
 clears it when the set or session ends without blocking requests or shutdown.
+With every signed message the page also names the photo on its screen, by the number
+or request it asked for it with. The host counts only that as shown, and writes the
+photo as a fifth key, `front`, always one of `photos`. A control page from before
+`front` existed refuses the whole file, so update the control page first, and when
+going back, the TV service first.
 
 The manifest may also ask for one photo at once ("Show on the TV now" on the
 control page). The next heartbeat answer tells the page, which drops the photo it
@@ -407,6 +412,19 @@ within 5 seconds of when it was made, only once, only when it's younger than the
 host itself, and not from a manifest written before the wall clock stepped back,
 so neither a restart nor a clock change brings an old one back. An answer without
 the request takes the photo off at once. Anything odd, and the slideshow goes on.
+
+While only a photo is on screen, Left on the TV's remote goes back to the photo before
+it, Left again further back, and Right forward again. Past the newest one the show goes
+on. The page says no more than `back` or `forward`, two fixed words of its signed
+session. The host picks the photo, skips what is no longer in the set or can't be read,
+and answers with a one-time request at the same address as above. It remembers in memory what was really on screen and when, one entry a
+photo, also across apps and new pages. What was on before the host started comes from the
+round in `PhotoOrder.json`, without times. A photo called back stays as long as one asked
+for with "Show on the TV now" and counts for nothing in the round. It stays when the set
+changes, as long as it is in the new one too: the host says so with the new key, and the
+page keeps nothing else. A new request from the control page wins. A small line in the
+place of "Press OK for apps" says how long ago the photo was on. The page holds two
+pictures at most, as before, and the file of the one that just left the screen.
 
 The manifest may also say when the photos are from (`taken`). Each heartbeat answer
 tells the page the dates of only the last photos it was given, under the number or
