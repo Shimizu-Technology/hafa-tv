@@ -30,7 +30,9 @@ function createAssets() {
   return assets
 }
 
-function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.10', assets = createAssets() } = {}) {
+const HERE = '192.0.2.10' // This computer's own address, with which every phone over Tailscale arrives.
+
+function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.'), assets = createAssets() } = {}) {
   let time = 10_000
   let connSeq = 0
   const random = mulberry32(7)
@@ -42,6 +44,7 @@ function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     nextConnectionId: () => `c-${++connSeq}`,
     getOrigin: () => ORIGIN,
     allowedPeer,
+    sharedPeer: HERE,
     assets,
   })
 
@@ -135,7 +138,7 @@ function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
   }
 }
 
-test('guest walls: host, subnet, own address, origin, Sec-Fetch-Site, security headers, and no party routes', async () => {
+test('guest walls: host, subnet, origin, Sec-Fetch-Site, security headers, and no party routes', async () => {
   const f = makeFixture()
 
   // Public asset has exact security headers and no CORS headers.
@@ -161,9 +164,9 @@ test('guest walls: host, subnet, own address, origin, Sec-Fetch-Site, security h
   assert.equal((await f.call('/', { host: 'other.example.test:8756' })).status, 421)
   assert.equal((await f.call('/', { host: 'games.example.test' })).status, 421)
 
-  // Outside subnet and server's own address -> 403.
+  // Outside subnet -> 403. Over Tailscale it's this computer's own address.
   assert.equal((await f.call('/', { peer: '198.51.100.5' })).status, 403)
-  assert.equal((await f.call('/', { peer: '192.0.2.10' })).status, 403)
+  assert.equal((await f.call('/', { peer: HERE })).status, 200)
 
   // Missing, null, or sibling Origin on writes -> 403.
   assert.equal((await f.call('/api/session', { method: 'POST', origin: undefined })).status, 403)
@@ -316,6 +319,33 @@ test('body limit (4 KiB), command allowlist, rate limits (5/s cmds, 10/min room 
   assert.equal((await f.call('/api/join', {
     method: 'POST', peer: '192.0.2.60', cookie: hostSess.cookie, body: { code, avatar: 'avatar-01' },
   })).status, 429)
+})
+
+test('one phone’s wrong tries over Tailscale leave another one its own, and all of them together leave half for the home Wi-Fi', async () => {
+  for (const [path, body, wrong] of [
+    ['/api/room', { code: 'ZZZZ' }, 404],
+    ['/api/join', { code: 'ZZZZ', avatar: 'avatar-01' }, 404],
+    ['/api/join', { pass: 'x'.repeat(32), avatar: 'avatar-01', name: 'Test' }, 404]
+  ]) {
+    const f = makeFixture()
+    const phone = async () => (await f.call('/api/session', { method: 'POST', peer: HERE })).cookie
+    const tries = async (cookie, count, peer = HERE) => {
+      const said = []
+      for (let i = 0; i < count; i++) said.push((await f.call(path, { method: 'POST', peer, cookie, body })).status)
+      return said
+    }
+    const [first, second] = [await phone(), await phone()]
+    assert.deepEqual(await tries(first, 12), [...Array(10).fill(wrong), 429, 429], path)
+    assert.deepEqual(await tries(second, 1), [wrong], 'another phone over Tailscale goes on')
+    // One that takes a new cookie each time only uses up what Tailscale has.
+    let left = 0
+    while ((await tries(await phone(), 1))[0] === wrong) left++
+    assert.equal(left, 39)
+    assert.deepEqual(await tries(first, 1, '192.0.2.50'), [wrong], 'and at home everybody goes on')
+    for (let peer = 51; peer <= 54; peer++) assert.deepEqual(await tries(first, 10, `192.0.2.${peer}`), Array(10).fill(wrong), 'home phone ' + peer)
+    f.advance(60_001)
+    assert.deepEqual(await tries(first, 1), [wrong], 'after a minute it starts again')
+  }
 })
 
 test('reconnecting joined phone renews its cookie on /api/stream and /api/session, never on refused stream', async () => {

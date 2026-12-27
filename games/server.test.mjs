@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { createConnection } from 'node:net'
+import { createConnection, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -352,21 +352,53 @@ test('startup refuses missing or invalid HAFA_GAMES_SCREEN, oversized host name,
   )
 })
 
-test('default startGames peer guard refuses the server own IP address over real TCP/TLS', async t => {
-  const games = await startGames(baseConfig(), {
-    publicDir,
-    screenDir,
-    watchIntervalMs: 0,
-  })
+test('phones over Tailscale arrive with this computer’s own address and get in, and share no room with the home Wi-Fi', async t => {
+  const games = await startGames(baseConfig(), { publicDir, screenDir, watchIntervalMs: 0 })
   t.after(() => games.close())
+  // The server and the caller are both 127.0.0.1 here. The home Wi-Fi's phones are pretended.
+  const guest = makeHttpsClient(games.guestPort, games.origin)
+  const load = () => guest.send('/', { headers: { Connection: 'close' } })
+  assert.equal((await load()).status, 200)
 
-  // Connecting from 127.0.0.1 to guest server bound on 127.0.0.1 must be dropped immediately.
-  const socket = createConnection({ host: '127.0.0.1', port: games.guestPort })
-  t.after(() => socket.destroy())
-  await Promise.race([
-    once(socket, 'close'),
-    delay(1_500).then(() => { throw new Error('expected own-IP peer to be rejected') }),
-  ])
+  const getpeername = Socket.prototype._getpeername
+  let caller = null
+  Socket.prototype._getpeername = function () {
+    const real = getpeername.call(this)
+    return caller && this.localPort === games.guestPort ? { ...real, address: caller } : real
+  }
+  const open = []
+  t.after(() => {
+    Socket.prototype._getpeername = getpeername
+    for (const socket of open) socket.destroy()
+  })
+  async function connections(address, count) {
+    caller = address
+    const mine = Array.from({ length: count }, () => createConnection({ host: '127.0.0.1', port: games.guestPort }).on('error', () => {}).resume())
+    open.push(...mine)
+    await Promise.all(mine.map(socket => once(socket, 'connect')))
+    let left = count
+    for (let steady = 0; steady < 5; steady++) {
+      await delay(100)
+      const now = mine.filter(socket => !socket.destroyed).length
+      if (now !== left) steady = 0
+      left = now
+    }
+    return left
+  }
+  const ends = async address => {
+    caller = address
+    await assert.rejects(load(), address)
+  }
+  assert.equal(await connections('127.0.0.1', 70), 64, 'all phones over Tailscale together')
+  await ends('127.0.0.1')
+  for (const phone of [2, 3, 4, 5]) assert.equal(await connections('127.0.0.' + phone, 20), 16, 'each phone at home still has its own')
+  await ends('127.0.0.6') // Everybody at home together has 64.
+  for (const socket of open.splice(0)) socket.destroy()
+  await delay(200)
+  for (const phone of [2, 3, 4, 5]) assert.equal(await connections('127.0.0.' + phone, 16), 16)
+  caller = '127.0.0.1'
+  assert.equal((await load()).status, 200, 'and a full home Wi-Fi leaves room for Tailscale')
+  await ends('192.0.2.7')
 })
 
 test('party mode auto-restarts with a new room code after close and sends new room + state to screen', async t => {
@@ -920,30 +952,6 @@ test('stalled upload and half-open connection never block another phone or clean
     delay(2_000).then(() => { throw new Error('SIGTERM did not stop cleanly') }),
   ])
   assert.equal(exitCode, 0)
-
-  // 6. Per-peer connection limit (16) destroys the 17th concurrent socket immediately
-  //    (use a separate server with normal 10 s handshakeTimeout so timeout cannot mask the limit).
-  const limitServer = await startGames(baseConfig(), {
-    publicDir,
-    screenDir,
-    allowedPeer: peer => peer === '127.0.0.1',
-    watchIntervalMs: 0,
-  })
-  t.after(() => limitServer.close())
-  const extras = []
-  for (let i = 0; i < 16; i++) {
-    const s = createConnection({ host: '127.0.0.1', port: limitServer.guestPort })
-    t.after(() => s.destroy())
-    await once(s, 'connect')
-    extras.push(s)
-  }
-  const seventeenth = createConnection({ host: '127.0.0.1', port: limitServer.guestPort })
-  t.after(() => seventeenth.destroy())
-  await Promise.race([
-    once(seventeenth, 'close'),
-    delay(400).then(() => { throw new Error('17th socket from same peer was not rejected') }),
-  ])
-  for (const s of extras) s.destroy()
 })
 
 test('walls: player and control cookies on each other routes are rejected', async t => {
