@@ -21,6 +21,15 @@ export function tailscaleAddress(interfaces = networkInterfaces()) {
   return found.length === 1 ? found[0].address : null
 }
 
+// The page's own address over Tailscale: one made-up private IPv6 address that this Mac announces to Tailscale. It's a
+// setting, and spelled one way here. Null for any other kind of address, Tailscale's own ones included.
+const tailscalesOwn = 'fd7a:115c:a1e0:'
+export function ownAddress(value) {
+  if (typeof value !== 'string' || !/^f[cd][0-9a-f:]+$/i.test(value) || isIP(value) !== 6) return null
+  const address = new URL(`http://[${value}]/`).hostname.slice(1, -1)
+  return address.startsWith(tailscalesOwn) ? null : address
+}
+
 // Opens the second address when Tailscale is there, closes it when it goes, and moves it when the
 // address changes. `open` returns { close }, and calls its second argument if the listener breaks.
 export function followAddress({ find, open, report }) {

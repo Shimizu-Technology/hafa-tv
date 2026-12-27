@@ -20,6 +20,8 @@ import { MAX_INPUT_BYTES } from './convert.mjs'
 const json = 'application/json'
 const LIST_WAITS_FOR_TV_MS = 500
 const cookieName = '__Host-hafa'
+// A browser that has seen it goes to this name with https by itself, on every port. Short, so a way back stays open.
+const strictTransport = 'max-age=86400'
 // What an address can need from whoever asks. Every address below names one of these, or the
 // server doesn't start:
 //   anyone   signed in or not
@@ -35,7 +37,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn', 'also', 'secret'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn', 'also', 'secret', 'outside'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -45,7 +47,7 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 const restDeadline = 75_000
 // Photos are prepared one at a time, so a batch of any size stays far below this.
 const uploadsPerMinute = 600
-const socketLimit = 128
+export const socketLimit = 128
 const peerLimit = 32
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
 const rememberFor = 300_000
@@ -55,7 +57,7 @@ const rememberedInAll = 1000
 // so they never use up what other changes need.
 const keysPerMinute = 300
 const rememberKeyFor = 30_000
-const headers = {
+const pageHeaders = {
   'Cache-Control': 'no-store',
   // blob: is a photo that somebody just chose, before it's sent.
   'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
@@ -91,6 +93,10 @@ function packing(accepted, offered = ['br', 'gzip']) {
 
 // Browsers may keep the page's own code and pictures, but ask every time whether they changed.
 const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
+// Whether anybody answers here. The page at its old address may ask this too (`askedFrom`), and it says nothing else.
+const isHere = {
+  method: 'GET', public: true, outside: true, body: noBody, type: json, handler: () => ({})
+}
 const readCode = (file, type) => kept(readAsset(file, type))
 
 function read(needs, handler) {
@@ -232,8 +238,12 @@ export const controlRoutes = new Map(Object.entries({
   '/people.css': readCode('people.css', 'text/css; charset=utf-8'),
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
     [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
-  '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured }) => {
-    const where = otherAddress && (identity.state === 'active' || place === 'away') ? { place } : {}
+  '/api/here': isHere,
+  '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured, address }) => {
+    const where = {
+      ...(otherAddress && (identity.state === 'active' || place === 'away') && { place }),
+      ...(address && { address })
+    }
     if (identity.state !== 'active') return { ...identity, ...where }
     const { id, name, role, rights, state } = identity
     return { id, name, role, rights, state, ...where, ...(gamesConfigured ? { games: true } : {}) }
@@ -524,8 +534,9 @@ export const controlRoutes = new Map(Object.entries({
   '/api/games/tv/return': tvReturn('games'),
   '/api/games/tv/go': tvGo('games', 'prepareGamesGo'),
   '/api/devices': read('owner', ({ store }) => store.overview()),
-  '/api/invites': write('owner', ({ data, identity, place, store }) =>
-    store.createInvite(data.role, identity.id, data.name, data.rights, place)),
+  // With one address for everything, every link is for that one, also when it's made at the old address.
+  '/api/invites': write('owner', ({ data, identity, place, store, address }) =>
+    store.createInvite(data.role, identity.id, data.name, data.rights, address ? 'home' : place)),
   '/api/invites/cancel': write('owner', ({ data, store }) => store.cancelInvite(id(data))),
   '/api/joins/confirm': write('owner', ({ data, identity, store }) =>
     store.confirm(id(data), data.code, data.name, identity.id)),
@@ -612,6 +623,7 @@ function validateRoutes(routes) {
         ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
         ('also' in route && (typeof route.also !== 'function' || !route.act || route.method === 'GET')) ||
         ('secret' in route && (route.secret !== true || route.method === 'GET')) ||
+        ('outside' in route && (route.outside !== true || route.public !== true || route.method !== 'GET')) ||
         ('harmless' in route && (route.harmless !== true || route.method === 'GET')) ||
         ('mark' in route && (typeof route.mark !== 'function' || route.method !== 'GET' || route.type !== json || route.public === true)) ||
         ('photoState' in route && (route.photoState !== true || route.public === true))) {
@@ -933,6 +945,11 @@ function rememberedChanges(keepFor) {
   }
 }
 
+// One memory for all addresses of the page: a phone may send a change over the home Wi-Fi, lose it, and ask again over Tailscale.
+export function changeMemory(keepFor = rememberFor) {
+  return { doOnce: rememberedChanges(keepFor), pressOnce: rememberedChanges(rememberKeyFor) }
+}
+
 function runHandler(handler, context) {
   if (types.isAsyncFunction(handler)) throw Error('invalid-handler')
   let running = true
@@ -965,16 +982,23 @@ export function controlHTTP({
   turnedPhoto = () => { throw new ControlError(503, 'converter-unavailable') },
   tv = createTvClient(), games = createGamesClient(),
   place = 'home', otherAddress = null, limits = rateLimits(now),
+  // The one address of the page, when it has one that works everywhere. `way` says how a caller came, with every answer.
+  address = () => null, way = null, strict = false, connectTo = [], askedFrom = () => null, perPeer = peerLimit,
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline,
-  restFor = restDeadline, keepChanges = rememberFor
+  restFor = restDeadline, keepChanges = rememberFor, memory = changeMemory(keepChanges)
 }) {
+  const headers = {
+    ...pageHeaders,
+    'Content-Security-Policy': [pageHeaders['Content-Security-Policy'], connectTo.length && `connect-src 'self' ${connectTo.join(' ')}`].filter(Boolean).join('; '),
+    ...(way && { 'Hafa-Way': way }),
+    ...(strict && { 'Strict-Transport-Security': strictTransport })
+  }
   const matchRoute = validateRoutes(routes)
   const pending = new WeakMap()
   // Connections waiting for their next request, the longest first, with the bytes they had received by then.
   const resting = new Map()
   const latest = new WeakMap() // The last response of each connection.
-  const doOnce = rememberedChanges(keepChanges)
-  const pressOnce = rememberedChanges(rememberKeyFor)
+  const { doOnce, pressOnce } = memory
 
   function gate(req, response) {
     const origin = getOrigin()
@@ -1056,7 +1080,7 @@ export function controlHTTP({
         if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
       const context = {
-        identity, session, data, store, id, place, otherAddress, ...(route.first && { prepared }),
+        identity, session, data, store, id, place, otherAddress, address: address(), ...(route.first && { prepared }),
         askDeleted: req.headers['hafa-deleted'] === 'ask' // The page can say that a photo was deleted before, and ask.
       }
       checkVisibility(route, context)
@@ -1217,7 +1241,7 @@ export function controlHTTP({
       if (photoRoute && !route.allowWhileUpdating) photoReady()
       // Both reads and serialization are synchronous after this check.
       const context = {
-        identity, session, store, data, id, query, place, otherAddress,
+        identity, session, store, data, id, query, place, otherAddress, address: address(),
         gamesConfigured: Boolean(games?.configured),
         ...(route.prepare && { prepared }),
         ...(route.act && req.method === 'GET' && { acted })
@@ -1269,6 +1293,10 @@ export function controlHTTP({
         }
       }
       response.setHeader('Content-Type', contentType)
+      if (route.outside) {
+        response.setHeader('Vary', 'Origin')
+        if (req.headers.origin && req.headers.origin === askedFrom()) response.setHeader('Access-Control-Allow-Origin', req.headers.origin)
+      }
       if (packed) {
         response.setHeader('Content-Encoding', packed)
         payload = route.packed[packed]
@@ -1327,7 +1355,7 @@ export function controlHTTP({
   server.prependListener('connection', socket => {
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
-    if (!allowedPeer(peer) || (count >= peerLimit && !closeLongestResting(peer)) ||
+    if (!allowedPeer(peer) || (count >= perPeer && !closeLongestResting(peer)) ||
         (sockets.size >= socketLimit && !closeLongestResting())) {
       socket.destroy()
       return

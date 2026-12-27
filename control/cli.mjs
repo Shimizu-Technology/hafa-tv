@@ -65,6 +65,12 @@ async function readHiddenKey() {
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')
 }
 
+// The ports that deploy/open-doors.pl opened: `home=3 tailscale=4 homePlain=5 tailscalePlain=6`, each the number of an open socket.
+function openDoors(text = '') {
+  return Object.fromEntries([...text.matchAll(/(?<![^ ])(home|tailscale|homePlain|tailscalePlain)=([3-9])(?![^ ])/g)]
+    .map(([, door, fd]) => [door, { fd: Number(fd) }]))
+}
+
 const [command, ...args] = process.argv.slice(2)
 const env = process.env
 try {
@@ -76,6 +82,8 @@ try {
       converterPath: env.HAFA_CONTROL_CONVERTER,
       name: env.HAFA_CONTROL_NAME,
       awayName: env.HAFA_CONTROL_AWAY_NAME,
+      tailscaleAddress: env.HAFA_CONTROL_TAILSCALE_ADDRESS,
+      doors: openDoors(env.HAFA_CONTROL_DOORS),
       port: Number(env.HAFA_CONTROL_PORT ?? 8755),
       interface: env.HAFA_CONTROL_INTERFACE,
       tlsDirectory: env.HAFA_CONTROL_TLS,
