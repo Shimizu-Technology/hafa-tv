@@ -80,6 +80,7 @@ GAMES_USER=_hafagames
 GAMES_GROUP=_hafagamectl
 LOG=$ROOT/private/var/log/hafa-control.log
 NODE=$ROOT/opt/homebrew/bin/node
+PERL=$ROOT/usr/bin/perl
 CONTROL_JOB=com.shimizu.hafa-control
 CONTROL_PLIST=$ROOT/Library/LaunchDaemons/$CONTROL_JOB.plist
 
@@ -206,7 +207,7 @@ cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test 
 
 # --- Settings ---------------------------------------------------------------
 
-CONTROL_HOST= CONTROL_AWAY_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
+CONTROL_HOST= CONTROL_AWAY_HOST= CONTROL_WITHOUT_PORT= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
 HAFA_CONTROL_IMMICH= HAFA_CONTROL_IMMICH_FROM=
 HAFA_CONTROL_GAMES= HAFA_CONTROL_GAMES_DIR= HAFA_CONTROL_GAMES_UID= HAFA_CONTROL_GAMES_GID=
 HAFA_CONTROL_MESSENGER=
@@ -223,7 +224,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      CONTROL_HOST|CONTROL_AWAY_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
+      CONTROL_HOST|CONTROL_AWAY_HOST|CONTROL_WITHOUT_PORT|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
       HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM|\
       HAFA_CONTROL_MESSENGER|HAFA_CONTROL_GAME_PHOTOS|HAFA_CONTROL_GAME_PHOTOS_GID|\
       HAFA_CONTROL_GAMES|HAFA_CONTROL_GAMES_DIR|HAFA_CONTROL_GAMES_UID|HAFA_CONTROL_GAMES_GID) printf -v "$key" '%s' "$value" ;;
@@ -235,6 +236,7 @@ load_config() {
     setting CONTROL_AWAY_HOST '[a-z][a-z0-9-]*(\.[a-z0-9-]+)+'
     [ "$CONTROL_AWAY_HOST" != "$CONTROL_HOST" ] || die "CONTROL_HOST and CONTROL_AWAY_HOST are the same name."
   fi
+  [ -z "$CONTROL_WITHOUT_PORT" ] || setting CONTROL_WITHOUT_PORT yes
   setting CONTROL_INTERFACE '[a-z]+[0-9]+'
   setting CONTROL_UID '[2-4][0-9][0-9]'
   setting SHARED_GID '[2-4][0-9][0-9]'
@@ -443,7 +445,7 @@ copy_modules() { # ACCOUNT FROM TO. Every module a service could load, without t
 check_release() { # Root installs only from a folder that root alone can change.
   local file
   root_tree "$RELEASE"
-  for file in bin/hafa-tv-home bin/hafa-photo-convert control/cli.mjs control/public games/look/icons home.cjs; do
+  for file in bin/hafa-tv-home bin/hafa-photo-convert control/cli.mjs control/public control/deploy/open-door.pl games/look/icons home.cjs; do
     [ -e "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
   done
 }
@@ -462,10 +464,11 @@ build_code() {
     run mkdir -p "$CODE.new/games/modules/${game##*/}"
     run cp "$icon" "$CODE.new/games/modules/${game##*/}/"
   done
-  run cp "$RELEASE/bin/hafa-photo-convert" "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE.new/"
+  run cp "$RELEASE/bin/hafa-photo-convert" "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$RELEASE/control/deploy/open-door.pl" "$CODE.new/"
   run chown -R 0:0 "$CODE.new"
   run chmod -R u=rwX,go=rX "$CODE.new"
   run control "$NODE" --no-warnings -e "require('node:sqlite'); import(process.argv[1])" "$CODE.new/control/server.mjs"
+  [ -z "$CONTROL_WITHOUT_PORT" ] || try_door "$CODE.new"
 }
 
 step_code() {
@@ -589,8 +592,52 @@ knows() { # NAME... The installed server reads all of these settings, and its la
   done
 }
 
+# --- The address without a port ----------------------------------------------
+
+# Only root may open port 443. So the job starts open-door.pl as root, and that one opens the port, becomes the control
+# account for good and starts the server. Without CONTROL_WITHOUT_PORT the job is what it always was.
+has_door() { [ -n "$CONTROL_WITHOUT_PORT" ] && [ "$1" = network ] && knows_door; } # private|network
+knows_door() { [ -f "$CODE/open-door.pl" ] && grep -Eq '^[^/]*env\.HAFA_CONTROL_DOOR([^A-Z_]|$)' "$CODE/control/cli.mjs"; }
+
+try_door() { # FOLDER. Before the page that's running is stopped: does giving up root work on this Mac?
+  run "$PERL" "$1/open-door.pl" "$CONTROL_USER" ||
+    die "open-door.pl can't become $CONTROL_USER on this Mac. Take CONTROL_WITHOUT_PORT out of $CONFIG to go on without it."
+}
+
+door_answers() {
+  local address
+  address=$(ipconfig getifaddr "$CONTROL_INTERFACE") || return 1
+  curl -fsS -o /dev/null --max-time 5 --resolve "$CONTROL_HOST:443:$address" "https://$CONTROL_HOST/" 2>/dev/null
+}
+
+DOOR_SHUT=
+check_door() { # The page answers on its old port already, so this never stops a step that replaces something.
+  local left=10
+  until door_answers; do
+    if [ "$left" = 0 ]; then
+      DOOR_SHUT=1
+      warn "THE PAGE DOESN'T ANSWER WITHOUT A PORT. It works at https://$CONTROL_HOST:8755. See why: sudo tail -20 $LOG"
+      return
+    fi
+    left=$((left - 1))
+    sleep 1
+  done
+}
+
+same_door() { # The job is the one the settings ask for, and the port is open.
+  local now=
+  [ -f "$CONTROL_PLIST" ] && [ "$(control_mode)" = network ] || return 0
+  ! grep -q 'open-door\.pl' "$CONTROL_PLIST" || now=1
+  if has_door network; then
+    [ -n "$now" ] || die "The control job doesn't open the address without a port yet. Run 'network'."
+    door_answers || die "The page doesn't answer at https://$CONTROL_HOST. See why: sudo tail -20 $LOG"
+  else
+    [ -z "$now" ] || die "The control job still opens the address without a port. Run 'network'."
+  fi
+}
+
 write_plist() { # private|network
-  local new=$CONTROL_PLIST.new leave_out=()
+  local new=$CONTROL_PLIST.new leave_out=() door=()
   [ "$1" = private ] || leave_out+=(-e '/--private/d')
   [ -n "$HAFA_CONTROL_IMMICH" ] || leave_out+=(-e '/HAFA_CONTROL_IMMICH/d')
   if [ -z "$HAFA_CONTROL_GAMES" ]; then
@@ -614,7 +661,16 @@ write_plist() { # private|network
   [ -n "$CONTROL_AWAY_HOST" ] || leave_out+=(-e '/HAFA_CONTROL_AWAY_NAME/d')
   [ -z "$CONTROL_AWAY_HOST" ] || grep -q '@AWAY_NAME@' "$CODE/$CONTROL_JOB.plist.tmpl" ||
     echo "The installed control page is older than its second address, so CONTROL_AWAY_HOST does nothing yet."
-  sed ${leave_out[@]+"${leave_out[@]}"} -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@STATE@|$STATE|" \
+  if has_door "$1"; then
+    door=(-e '/<key>UserName</d' -e "s|^\( *\)<string>@NODE@</string>\$|\\1<string>$PERL</string>\\
+\\1<string>$CODE/open-door.pl</string>\\
+\\1<string>$CONTROL_USER</string>\\
+\\1<string>$CONTROL_INTERFACE</string>\\
+\\1<string>@NODE@</string>|")
+  elif [ -n "$CONTROL_WITHOUT_PORT" ] && [ "$1" = network ]; then
+    echo "This version of the control server doesn't know the address without a port yet, so the page keeps its port."
+  fi
+  sed ${leave_out[@]+"${leave_out[@]}"} ${door[@]+"${door[@]}"} -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@STATE@|$STATE|" \
     -e "s|@SHARED@|$SHARED|" -e "s|@NAME@|$CONTROL_HOST|" -e "s|@AWAY_NAME@|$CONTROL_AWAY_HOST|" -e "s|@INTERFACE@|$CONTROL_INTERFACE|" \
     -e "s|@TV_UID@|$TV_UID|" -e "s|@SHARED_GID@|$SHARED_GID|" -e "s|@LOG@|$LOG|" \
     -e "s|@IMMICH@|$HAFA_CONTROL_IMMICH|" -e "s|@IMMICH_FROM@|$HAFA_CONTROL_IMMICH_FROM|" \
@@ -624,6 +680,9 @@ write_plist() { # private|network
     -e "s|@GAME_PHOTOS@|$ROOT$HAFA_CONTROL_GAME_PHOTOS|" -e "s|@GAME_PHOTOS_GID@|$HAFA_CONTROL_GAME_PHOTOS_GID|" \
     "$CODE/$CONTROL_JOB.plist.tmpl" > "$new"
   ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
+  # Without a user name launchd starts the job as root. Only open-door.pl may be started like that.
+  grep -q "<key>UserName</key><string>$CONTROL_USER</string>" "$new" || grep -A 2 '<key>ProgramArguments<' "$new" | grep -qF "<string>$PERL</string>" ||
+    die "The launchd file would run the control server as root."
   plutil -lint "$new" >/dev/null || die "The launchd file is not valid."
   chown 0:0 "$new"
   chmod 644 "$new"
@@ -655,6 +714,7 @@ start_control() { # private|network. The old one has stopped.
   run launchctl bootstrap system "$CONTROL_PLIST"
   # The first start publishes every photo before it answers: about 15 s for 1,000.
   wait_for 180 "The control server doesn't answer. See why: sudo tail -20 $LOG" control_answers "$1"
+  ! has_door "$1" || run check_door
 }
 
 step_private() {
@@ -667,8 +727,10 @@ step_network() {
   ready
   switched || die "The TV service still shows its old photo folder. Run 'switch' first."
   control test -r "$SHARED/control-tls/identity.pem" || die "There's no control certificate yet. See the runbook."
+  ! has_door network || try_door "$CODE"
   stop_control
   start_control network
+  [ -z "$DOOR_SHUT" ] || die "The control page runs, but only with its port. Put that right and run 'network' again."
 }
 
 # --- Photos -----------------------------------------------------------------
@@ -874,8 +936,9 @@ same_page() { # Each listing is its own assignment, so one that fails counts as 
   local want have
   cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" && control test -x "$CODE/hafa-photo-convert" &&
     cmp -s "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE/$CONTROL_JOB.plist.tmpl" &&
+    cmp -s "$RELEASE/control/deploy/open-door.pl" "$CODE/open-door.pl" &&
     want=$(sig root "$RELEASE" "${MODULES[@]}") &&
-    have=$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name "$CONTROL_JOB.plist.tmpl") && [ "$have" = "$want" ] &&
+    have=$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name open-door.pl ! -name "$CONTROL_JOB.plist.tmpl") && [ "$have" = "$want" ] &&
     want=$(sig root "$RELEASE/control" "${MODULES[@]}") &&
     have=$(sig root "$CODE/control" -maxdepth 1) && [ "$have" = "$want" ] &&
     want=$(sig root "$RELEASE/control/public") &&
@@ -1068,5 +1131,5 @@ done
 load_config
 # Emptying it would do nothing behind a link, so this stops before any service does.
 [ ! -L "$GAME_PHOTOS" ] || die "$GAME_PHOTOS is a link, so the photos for the games can't be emptied. Look where it leads, empty that by hand, remove the link, and run this again. Nothing was changed."
-if [ "$STEP" = verify ]; then ready; same_messenger; else "step_${STEP//-/_}"; fi
+if [ "$STEP" = verify ]; then ready; same_messenger; same_door; else "step_${STEP//-/_}"; fi
 if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi

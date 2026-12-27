@@ -71,7 +71,7 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 
 **Another interface for the control page.** The page can use a different interface from the TV service, for example Wi-Fi when the cable is slow. Set `CONTROL_INTERFACE` in this installer's settings and `HAFA_CONTROL_IFACE` in the keeper's settings to the same name, run the keeper once, then run `network`. The TV service isn't touched. Without `HAFA_CONTROL_IFACE` both names follow the TV service's interface.
 
-**The second address.** Optional, for using the page away from home. See "The second address, with Tailscale" below.
+**One address, at home and away.** Optional: the page without a port in its address, and the same address over Tailscale. See "One address, without a port" below.
 
 **The first owner.** After `network`:
 
@@ -113,7 +113,64 @@ sudo "$installer" update-page
 - After a power cut in the middle, run `rollback-page`. The TV service isn't affected.
 - If it says the TV service's job file differs, compare `MacPairing/deploy/com.shimizu.hafa-tv-home.plist` with the one in `/Library/LaunchDaemons`. No step installs that file. Put the right one in place by hand. The TV service reads it the next time it's loaded.
 
+## One address, without a port
+
+The page is then `https://CONTROL_HOST`, at home and wherever a phone has Tailscale on. The two parts don't need each other: the first opens port 443, the second lets phones over Tailscale reach the home address. `control/README.md` says what the page does with both, under "One address, at home and away".
+
+### Port 443
+
+Only root may open a port below 1024, and the control server is never root. So with this setting launchd starts `open-door.pl` as root. It opens port 443 on the home address, becomes `_hafacontrol` for good, and starts the server in its place. When it can't open the port, the page starts without it and works at `https://CONTROL_HOST:8755`. When it can't give up being root, nothing starts.
+
+1. See that nothing else has the port. This prints nothing: `sudo lsof -nP -iTCP:443 -sTCP:LISTEN`.
+2. Install this release with `update-page` or `update`. Without the setting nothing about the job changes.
+3. Add `CONTROL_WITHOUT_PORT=yes` to the settings file and run `sudo "$installer" network --dry-run`, then `sudo "$installer" network`. Before it stops the running page it tries whether `open-door.pl` can become `_hafacontrol` on this Mac. The page is away for a few seconds. The TV service isn't touched.
+4. `network` ends with `OK` only when the page answered on both ports. `sudo "$installer" verify` checks port 443 again at any time.
+5. See that the server isn't root. This prints `_hafacontrol` and nothing else: `ps -axo user=,command= | grep '[c]ontrol/cli.mjs serve' | awk '{ print $1 }'`.
+6. Open `https://CONTROL_HOST` on a phone that's signed in. It's still signed in. A tab on the old address moves over by itself.
+
+When port 443 doesn't answer after a start, `network` fails and says so, and `update` and `update-page` print it and go on. The page works on port 8755 all the while. `sudo tail -20 /private/var/log/hafa-control.log` has the reason, after `openDoorUnavailable` or `controlPort443Unavailable`. Once that's put right, run `network` again.
+
+**Take it out.** Remove the line and run `network`. The job is then what it was before. Links and invites sent without a port stop opening, so make new ones. Icons and bookmarks without a port stop too.
+
+**An older installer** stops with `unknown setting: CONTROL_WITHOUT_PORT`, also for `rollback`. Use this release's installer, or take the line out first. When you go back to a version from before this, the page has its port again, and this release's installer says so.
+
+### The route for Tailscale
+
+Tailscale then brings phones to the home address itself, by a route that this Mac announces for that one address. There's no second name, no other DNS record and no port forwarding. The page still asks every device to join. Being on Tailscale alone opens nothing.
+
+The installer never changes Tailscale. Do this by hand, with your own values:
+
+1. **The home address has to stay the same**, because the route names it. Reserve it for this Mac in the router.
+2. **Look at the routes this Mac has now, and write them down.** The next command replaces the whole list, so a route you leave out is gone:
+
+   ```sh
+   tailscale=$(whence -p tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+   "$tailscale" debug prefs | grep -A 9 AdvertiseRoutes
+   ```
+
+3. **Announce the home address**, after the ones that were there. `HOME_ADDRESS` is what `ipconfig getifaddr` prints for the `CONTROL_INTERFACE` in this installer's settings. `/32` means this one address and nothing else of the home network:
+
+   ```sh
+   "$tailscale" set --advertise-routes=ROUTES_FROM_BEFORE,HOME_ADDRESS/32
+   ```
+
+   Without earlier routes, leave out `ROUTES_FROM_BEFORE,`.
+4. **Approve it.** In Tailscale's admin console, under Machines, open this Mac, choose "Edit route settings" and tick the new route. Until then it does nothing.
+5. **Turn off key expiry** for this Mac, in the same menu. Otherwise the route stops one day until somebody signs this Mac in again.
+6. **The access rules.** When yours name machines or ports, the family's phones need the home address as a destination, with port 443, port 8755 while old links are around, and port 8756 for the games. A rule for this Mac's own Tailscale address doesn't cover the home address.
+7. **Check it from outside.** Turn Wi-Fi off on a phone, turn Tailscale on and open the page. Then turn Tailscale off and reload: now it must not open. Do it again at home on Wi-Fi, with Tailscale on and with it off. Both must work.
+
+If a phone doesn't get there with Tailscale on, "Use Tailscale subnets" in its Tailscale app has to be on. On Linux it's `tailscale set --accept-routes`. If it can't find the name, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
+
+A phone with Tailscale on takes the route at home too. If Tailscale on this Mac stops, that phone reaches the page at home once its own Tailscale is off. Phones without Tailscale never notice.
+
+If this Mac's home address changes, the page and its DNS record follow by themselves, but the route doesn't. Do steps 2 to 4 again with the new address.
+
+**Take it out.** Run step 3 with only the routes from before, or with `--advertise-routes=` when there were none. The page at home isn't touched.
+
 ## The second address, with Tailscale
+
+This is the way from before the route above. With the route a new installation doesn't need it. Where it's in use, keep it until everybody has the one address: its page then shows a button that leads there. "Take it out" below is the way to end it.
 
 The page can have a second name that works wherever a phone has Tailscale on. It needs no route, port forwarding or Funnel: the page listens on this Mac's own Tailscale address, and Tailscale brings the phone there. Phones on the home Wi-Fi keep using the first name with Tailscale off. The TV service isn't involved, whichever interface it listens on.
 
@@ -189,7 +246,7 @@ If Tailscale stops on this Mac, only the second address goes. It comes back by i
 
 The people already there keep their switches for the next update. Until then every member can do what members could before, so somebody with Control the TV off can open apps again.
 
-`rollback` undoes the last `switch` or `update`. With `CONTROL_AWAY_HOST` in the settings, run it with this release's installer, or take that line out first. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
+`rollback` undoes the last `switch` or `update`. With `CONTROL_AWAY_HOST` or `CONTROL_WITHOUT_PORT` in the settings, run it with this release's installer, or take those lines out first. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
 
 - After `switch`, the TV service from before the control page comes back. Its photo folder is empty, so it shows no photos.
 - After `update`, both services return to the version before it. The TV shows the published photos, without anything hidden since.
@@ -247,7 +304,7 @@ Then run `folders`, `private` and `stage`. Never do this after the first `switch
 There's no script for this. If the phone games are installed, remove them first (`games/deploy/README.md`), because their folders are in `HafaTVShared`. In order:
 
 1. Get the TV service off the published photos. If the last change was `switch`, run `rollback`. Otherwise stop the TV service, remove `publishedDir`, `publishedOwner`, `sharedGroup` and `statusDir` from its `config.json`, and start it. Its status should say `host=listening`.
-2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record, and the second name's if there is one.
+2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record, and the second name's if there is one. Take the route for the home address out of Tailscale ("The route for Tailscale").
 3. `sudo launchctl bootout system/com.shimizu.hafa-control`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-control.plist`.
 4. Delete `/usr/local/lib/hafa-control` and anything beside it that starts with that name, `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-control-install` and `/private/var/log/hafa-control.log`.
 5. `sudo dscl . -delete /Users/_hafacontrol` and `sudo dscl . -delete /Groups/_hafashare`.

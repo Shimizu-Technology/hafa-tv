@@ -79,8 +79,9 @@ test('the firewall rule is good grammar, and names one account', t => {
 })
 
 // The play page lets this Mac's own address in, because phones over Tailscale arrive with it. So nothing but these rules
-// and the sandbox keeps the relay away from it.
-test('the firewall rule keeps the relay from the play page, on every address this Mac can have', t => {
+// and the sandbox keeps the relay away from it. The control page without a port is on 443, where the sandbox does let the
+// relay out. There it's this rule alone, because its list for 443 has no address that could be this Mac.
+test('the firewall rule keeps the relay from the play page and the control page, on every address this Mac can have', t => {
   const text = readFileSync(new URL('./far-wall.rules', import.meta.url), 'utf8').replace(/\\\n/g, '')
   const lines = text.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'))
   const table = lines.filter(line => line.startsWith('table '))
