@@ -20,6 +20,16 @@ import { MAX_INPUT_BYTES } from './convert.mjs'
 const json = 'application/json'
 const LIST_WAITS_FOR_TV_MS = 500
 const cookieName = '__Host-hafa'
+
+// What the TV itself says is on, for an answer that doesn't wait for a TV service that hangs.
+function askTvBriefly({ tv, recheck }, signal) {
+  const enough = new AbortController()
+  return Promise.race([
+    tv.readState({ signal, recheck }).finally(() => enough.abort()),
+    delay(LIST_WAITS_FOR_TV_MS, null, { signal: enough.signal }).catch(() => null)
+  ])
+}
+
 // What an address can need from whoever asks. Every address below names one of these, or the
 // server doesn't start:
 //   anyone   signed in or not
@@ -182,6 +192,7 @@ export const controlRoutes = new Map(Object.entries({
   '/settings': shell,
   '/games': shell,
   '/albums': shell,
+  '/played': shell,
   '/join': shell,
   '/devices': shell,
   '/across': shell,
@@ -208,6 +219,7 @@ export const controlRoutes = new Map(Object.entries({
   '/photo-grid.js': readCode('photo-grid.js', 'text/javascript; charset=utf-8'),
   '/photo-date.js': readCode('photo-date.js', 'text/javascript; charset=utf-8'),
   '/photo-icons.js': readCode('photo-icons.js', 'text/javascript; charset=utf-8'),
+  '/played-page.js': readCode('played-page.js', 'text/javascript; charset=utf-8'),
   '/photo-list.js': readCode('photo-list.js', 'text/javascript; charset=utf-8'),
   '/photo-viewer.js': readCode('photo-viewer.js', 'text/javascript; charset=utf-8'),
   '/show-now.js': readCode('show-now.js', 'text/javascript; charset=utf-8'),
@@ -275,23 +287,19 @@ export const controlRoutes = new Map(Object.entries({
       if (tvShowsPhotos(acted) !== true) for (const photo of list.shown) photo.onTV = false
       return list
     }),
-    act: ({ tv, recheck }, signal) => {
-      const enough = new AbortController()
-      return Promise.race([
-        tv.readState({ signal, recheck }).finally(() => enough.abort()),
-        delay(LIST_WAITS_FOR_TV_MS, null, { signal: enough.signal }).catch(() => null)
-      ])
-    },
+    act: askTvBriefly,
     photoState: true, mark: markPhotoList
   },
   // Small enough to ask for every few seconds. Everybody hears whether the TV itself says the photos are on. Whoever may
   // use the TV hears here what else is on, too, so an open page doesn't have to ask for that as well.
   '/api/now': {
     ...read('member', ({ identity, store, acted }) => ({
-      ...store.readNow(identity), showing: tvShowsPhotos(acted), ...(can(identity, 'tv-apps') && { tv: tvView(acted) })
+      ...store.readNow(identity, tvShowsPhotos(acted)), showing: tvShowsPhotos(acted), ...(can(identity, 'tv-apps') && { tv: tvView(acted) })
     })),
     act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
   },
+  // Every photo that was in front on the TV since this server started, and how long ago. `/api/now` has the last few.
+  '/api/played': { ...read('member', ({ store, acted }) => store.justPlayed(tvShowsPhotos(acted))), act: askTvBriefly, photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
