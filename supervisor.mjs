@@ -4,6 +4,8 @@ import { choiceTrial } from './choice.mjs'
 import { favorites, recoveryTiles, currentKey, baselineKey } from './destination.mjs'
 import { recovery } from './recovery.mjs'
 
+const STEPS = ['back', 'forward']
+
 export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
   supervisedLaunch = false, unattended = false, onSimulatedSelection = null, games = null }) {
   if (games !== null && !unattended) throw Error('Games require unattended mode')
@@ -43,9 +45,9 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   }
 
   function dispatchOpening(id) {
-    const proof = games
-      ? choiceTrial(origin, now, enabled, unattended, ['Games'])
-      : choiceTrial(origin, now, enabled, unattended)
+    // Left and Right on the photos are signed words like any other. The page says nothing else with them.
+    const signals = [...(games ? ['Games'] : []), ...(unattended ? STEPS : [])]
+    const proof = choiceTrial(origin, now, enabled, unattended, signals)
     if (!state.dispatch(id)) return false
     current = { id, proof }
     return true
@@ -76,7 +78,7 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
       const reply = source?.proof.submit(packet)
       if (!reply) return null
       const event = packet[0]
-      if (event === 'move' || (games && event === 'Games')) state.input(source.id)
+      if (event === 'move' || STEPS.includes(event) || (games && event === 'Games')) state.input(source.id)
       if (games && wasActive && (reply.state === 'active' || reply.state === 'simulated') && games.hasOffer()) {
         const token = games.claimOffer()
         const isChoice = reply.state === 'simulated'

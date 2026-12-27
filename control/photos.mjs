@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
   DEFAULT_SECONDS, DEFAULT_THEME, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
-  PHOTOS_SUBDIR, parseManifest, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE,
+  PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE,
   SHOW_LIFE_MS, SHOW_MISSED_MS
 } from '../published-manifest.mjs'
 import { createAlbumTables } from './albums.mjs'
@@ -16,7 +16,6 @@ import {
 
 import { photoDates } from './photo-dates.mjs'
 import { createPhotoTables } from './photo-tables.mjs'
-import { parseNowReport } from './now-report.mjs'
 import { playedPhotos } from './played.mjs'
 import { uploadRecords } from './upload-records.mjs'
 
@@ -300,7 +299,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     try {
       directory(statusDir, SHARED_DIR_MODE, statusUid, sharedGid)
       const bytes = readPhotoFile(join(statusDir, NOW_FILENAME), { ...shared, uid: statusUid, limit: MAX_NOW_BYTES })
-      return bytes ? parseNowReport(bytes) : null
+      return bytes ? parseNowStatus(bytes) : null
     } catch {
       return null
     }

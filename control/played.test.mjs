@@ -10,7 +10,6 @@ import { openBrowser } from '../games/test-browser.mjs'
 import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { startHouse } from './house.fixture.mjs'
 import { ask, configuration, makeFolders, oldLibrary, person, photoId, tvService } from './photo-library.fixture.mjs'
-import { parseNowReport } from './now-report.mjs'
 import { playedPhotos } from './played.mjs'
 import { startControl } from './server.mjs'
 import { photoTv } from './tv-screen.fixture.mjs'
@@ -206,23 +205,6 @@ test('that a photo never came up is only said by who saw it being loaded: not af
   assert.deepEqual(hears({ photos: ['a', 'b'] }, { photos: ['b', 'c'] }), ['a', 'b'], 'the server has just started')
   assert.deepEqual(hears(...steady, { photos: ['a', 'b'] }, {}, { photos: ['a', 'b'] }, { photos: ['b', 'c'] }).at(-1), 'b', 'the reports were gone')
   assert.deepEqual(hears(...steady, { photos: ['a', 'b'] }, { photos: ['b', 'c'], list: 2 }).at(-1), 'b', 'a new list')
-})
-
-test('the report may say which of its photos is in front, and anything else there is refused', () => {
-  const [one, two, three] = [1, 2, 3].map(syntheticPhotoId)
-  const report = { v: 1, setId: 'a'.repeat(64), photos: [one, two], updatedAt: 1700000001000 }
-  const read = value => parseNowReport(Buffer.from(JSON.stringify(value)))
-  for (const front of [one, two]) assert.deepEqual(read({ ...report, front }), { ...report, front })
-  assert.deepEqual(read(report), report)
-  assert.equal(Object.hasOwn(read(report), 'front'), false)
-  for (const front of [three, null, '', 0, true, [one], { id: one }, one + ' ']) assert.equal(read({ ...report, front }), null, JSON.stringify(front))
-  assert.equal(read({ ...report, front: one, extra: true }), null)
-  assert.equal(read({ ...report, extra: true }), null)
-  assert.equal(read({ ...report, front: one, photos: [one, one] }), null)
-  const { updatedAt, ...short } = report
-  assert.equal(read({ ...short, front: one }), null, 'front is no replacement for another key')
-  for (const odd of [null, [], 'front', 1]) assert.equal(read(odd), null)
-  for (const bytes of [Buffer.from('{'), Buffer.from([0xff]), Buffer.alloc(0), Buffer.alloc(5000, ' '), undefined, '{}']) assert.equal(parseNowReport(bytes), null)
 })
 
 test('when the TV says itself which photo is in front, that is believed at once', () => {

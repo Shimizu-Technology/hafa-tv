@@ -214,6 +214,21 @@ test('status now.json format accepts 1 or 2 photos with setId and updatedAt and 
   }
 })
 
+test('status now.json may say which of its photos is in front, and anything else there is refused', () => {
+  const report = { v: 1, setId: 'a'.repeat(64), photos: [ID1, ID2], updatedAt: 1700000001000 }
+  const parse = more => parseNowStatus(Buffer.from(JSON.stringify({ ...report, ...more })))
+  for (const front of [ID1, ID2]) assert.deepEqual(parse({ front }), { ...report, front })
+  assert.deepEqual(parse({}), report)
+  assert.equal(Object.hasOwn(parse({}), 'front'), false)
+  for (const front of [ID3, null, '', 0, true, [ID1], { id: ID1 }, ID1.toUpperCase() + ' ']) assert.equal(parse({ front }), null, JSON.stringify(front))
+  assert.equal(parse({ front: ID1, extra: true }), null)
+  assert.equal(parse({ front: ID1, photos: [ID1, ID1] }), null)
+  for (const odd of [null, [], 'front', 1]) assert.equal(parseNowStatus(Buffer.from(JSON.stringify(odd))), null)
+  for (const bytes of [Buffer.from('{'), Buffer.from([0xff]), Buffer.alloc(0), Buffer.alloc(5000, ' '), undefined, '{}']) assert.equal(parseNowStatus(bytes), null)
+  const { updatedAt, ...four } = report
+  assert.equal(parseNowStatus(Buffer.from(JSON.stringify({ ...four, front: ID1 }))), null, 'front is no replacement for another key')
+})
+
 // --- 2. Shared-file reader negative tests (injectable IDs, modes, links, sizes, swaps) ---
 
 test('published reader validates owner, group, mode, symlinks, hard links, size limits, and JPEGs', async t => {
@@ -677,12 +692,12 @@ function hostHarness(t, {
     })
     return { status, headers, body }
   }
-  async function post(url, value, key) {
+  async function post(url, value, key, front) {
     const headers = {}
     let status = 200, body
     const req = {
       url, method: 'POST', socket: { encrypted: true, remoteAddress: tv },
-      headers: { host, origin: 'https://' + host, 'content-type': 'application/json', ...(key ? { 'x-hafa-photos': key } : {}) },
+      headers: { host, origin: 'https://' + host, 'content-type': 'application/json', ...(key ? { 'x-hafa-photos': key } : {}), ...(front !== undefined ? { 'x-hafa-front': front } : {}) },
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(value)) }
     }
     await serve(req, {
@@ -695,11 +710,14 @@ function hostHarness(t, {
   const readNow = async () => {
     await flushNow()
     const p = join(fx.statusDir, NOW_FILENAME)
-    return existsSync(p) ? parseNowStatus(readFileSync(p)) : null
+    if (!existsSync(p)) return null
+    const bytes = readFileSync(p), report = parseNowStatus(bytes)
+    assert.deepEqual(report, JSON.parse(bytes), 'the control page can read it')
+    return report
   }
   return {
     fx, serve, replies, get, post, readNow, flushNow,
-    event: (name, key) => post('/event', [name, null, 'c2ln'], key),
+    event: (name, key, front) => post('/event', [name, null, 'c2ln'], key, front),
     photo: (key, i = 0) => get('/photos/' + key + '/' + i),
     get now() { return now }, set now(v) { now = v },
     get wall() { return wall }, set wall(v) { wall = v },
@@ -1234,6 +1252,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
     'rest-clock': {}, 'rest-date': {}, date: {}, greeting: {}, theme: { querySelectorAll: () => [] },
     taken: { children: [0, 1].map(() => ({ className: '', style: {}, children: [{ textContent: '' }, { textContent: '' }] })) },
+    rest: { className: '' }, back: { className: '', children: [{}, { textContent: '' }, {}] },
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
     backdrop: backdropHost
   }
@@ -1285,7 +1304,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
       if (event === 'focus') {
         return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'comparing', challenge }) }
       }
-      const plan = onEvent ? await onEvent(event, options.headers['X-Hafa-Photos'] ?? null) : responsePlan(event)
+      const plan = onEvent ? await onEvent(event, options.headers['X-Hafa-Photos'] ?? null, options.headers['X-Hafa-Front']) : responsePlan(event)
       if (plan.refused) return { ok: false, status: plan.refused, headers: { get: () => null }, json: async () => ({}) }
       if (plan.rawReply !== undefined) {
         return {
@@ -2560,7 +2579,7 @@ async function visit(h, ms, { loaded = [], session = 'sess-' + Math.random(), du
     // Never in step with the two-second heartbeat, which the harness finds by its timer.
     rotate: 8050,
     random: Math.random,
-    onEvent: (name, key) => { h.now = base + b.time; return h.event(name, key) }
+    onEvent: (name, key, front) => { h.now = base + b.time; return h.event(name, key, front) }
   })
   const screen = []
   let done = 0
@@ -3418,6 +3437,8 @@ test('a key from the phone wakes the tiles like one from the remote, and the nex
     const b = await withPhoto({}, 10000)
     assert.equal(resting(b), true)
     tap(b, key, code)
+    // Left asks the host first for a photo before this one, and here there was none.
+    if (key === 'ArrowLeft') await b.until(() => !resting(b))
     assert.equal(resting(b), false, key + ' wakes')
     assert.equal(b.document.activeElement, b.buttons[0], key + ' moves nothing yet')
     b.advance(150) // As soon as the phone lets go of the button again.
@@ -3961,11 +3982,11 @@ async function showSession(h, ms, { during, ids = h.fx.photos, strip = false, sp
     rotate: 8050,
     random: Math.random,
     // The page gets the host's whole answer, settings and request included.
-    onEvent: async (name, key) => {
+    onEvent: async (name, key, front) => {
       h.now = 60_000 + b.time
       h.wall = b.wall
       answers.push(b.time)
-      const reply = await h.event(name, key)
+      const reply = await h.event(name, key, front)
       return { ...reply, ...(reply.body && { home: JSON.parse(reply.body).home }) }
     }
   })
@@ -4483,4 +4504,645 @@ test('the date is there only while the page rests, and not while it reconnects o
   assert.match(html, /\n#taken\{[^}]*opacity:0/)
   assert.match(html, /\.resting #taken\{opacity:1;transition:opacity 1\.5s ease\}/)
   assert.match(html, /\.ended \.resting #taken,\.reconnecting \.resting #taken,\.ended \.resting #rest,\.reconnecting \.resting #rest\{opacity:0;transition:none\}/)
+})
+
+// --- 10. Left and Right on the remote go back and forward ---
+
+// What the page does, without the page: photos one after the other, always one loaded ahead.
+async function viewer(t, options = {}) {
+  const h = hostHarness(t, { photos: idsOf(10), order: createPhotoOrder(), ...options })
+  h.now = 60_000
+  const v = {
+    h, key: (await h.event('pulse', undefined, 'none')).key, n: 0, ahead: null, front: null, ticket: null,
+    names: new Map(), // The name each photo was asked for with last.
+    which: reply => [...h.fx.photos, ID3].find(id => reply.body?.equals(syntheticJpeg(id))) ?? null,
+    async load() {
+      const name = v.n++ % h.fx.photos.length, reply = await h.photo(v.key, name)
+      if (reply.status !== 200) return null
+      v.names.set(v.which(reply), String(name))
+      return v.which(reply)
+    },
+    pass(ms) { h.now += ms; h.wall += ms },
+    // The photo loaded ahead comes in, and the next one loads behind it.
+    async next(ms = 8000) {
+      for (let left = ms; left > 0; left -= 2000) {
+        v.pass(2000)
+        await v.pulse()
+      }
+      v.front = v.ahead ?? await v.load()
+      v.ahead = await v.load()
+      return v.front
+    },
+    async pulse(name = 'pulse') {
+      const reply = await h.event(name, v.key, v.names.get(v.front) ?? 'none')
+      v.key = reply.key
+      return homeOf(reply).show
+    },
+    // One press: the answer, the photo for its ticket, and that photo in front.
+    async press(name) {
+      const show = await v.pulse(name)
+      if (!show?.back || show.ticket === v.ticket) return show
+      const reply = await h.get(`/photos/${v.key}/show/${show.ticket}/${v.ahead ? 1 : 0}`)
+      v.ahead = null
+      v.ticket = show.ticket
+      v.front = v.which(reply)
+      v.names.set(v.front, show.ticket)
+      return show
+    }
+  }
+  return v
+}
+
+test('Left goes back photo by photo to the first one, Right forward again and past the newest to the show', async t => {
+  const v = await viewer(t, { photos: idsOf(70) }), seen = []
+  for (let i = 0; i < 60; i++) seen.push(await v.next())
+  assert.equal(new Set(seen).size, 60)
+  for (let i = 58; i >= 0; i--) {
+    const show = await v.press('back')
+    assert.equal(v.front, seen[i])
+    assert.equal(show.back.older, i > 0)
+    assert.equal(show.left, SHOW_MS)
+    assert.deepEqual((await v.h.readNow()).photos, [seen[i]], 'the phones hear of the one in front and no other')
+  }
+  assert.equal((await v.press('back')).ticket, v.ticket, 'before the first one there is nothing')
+  assert.equal(v.front, seen[0])
+  for (let i = 1; i < 60; i++) {
+    await v.press('forward')
+    assert.equal(v.front, seen[i])
+  }
+  assert.equal(await v.press('forward'), undefined, 'the show goes on')
+  assert.equal(await v.press('forward'), undefined, 'and Right means nothing there')
+})
+
+test('the photo loaded ahead is never told, and one that has just come in counts as in front', async t => {
+  const v = await viewer(t)
+  const a = await v.next(), b = await v.next()
+  assert.equal((await v.press('back')).back.have, '0', 'the page is told that it may still have it')
+  assert.equal(v.front, a)
+  const w = await viewer(t)
+  const c = await w.next()
+  await w.pulse()
+  w.front = w.ahead // It fades in, and nothing is loaded behind it yet.
+  w.ahead = null
+  await w.press('back')
+  assert.equal(w.front, c)
+  await w.press('forward')
+  assert.notEqual(w.front, c)
+  assert.ok(b)
+})
+
+test('going back costs the round nothing: every photo once, also those called back and those dropped', async t => {
+  const v = await viewer(t, { photos: idsOf(12) }), round = []
+  for (let i = 0; i < 12; i++) {
+    round.push(await v.next())
+    if (i % 3 !== 2) continue
+    for (let n = 0; n < 2; n++) {
+      await v.press('back')
+      v.ahead = await v.load()
+    }
+  }
+  assert.deepEqual(sorted(round), sorted(idsOf(12)))
+  // A new round begins, and somebody calls back photos of the old one. They still get their turn in the new one.
+  const second = [await v.next()]
+  for (let n = 0; n < 5; n++) await v.press('back')
+  const called = v.front
+  assert.ok(round.includes(called))
+  v.ahead = await v.load()
+  while (second.length < 12) second.push(await v.next())
+  assert.deepEqual(sorted(second), sorted(idsOf(12)))
+})
+
+test('a photo called back does not come right after itself in the show', async t => {
+  const order = createPhotoOrder({ random: () => 0 })
+  const ids = idsOf(4)
+  for (const id of ids.slice(0, 2)) order.shown(id)
+  assert.equal(order.next(ids, new Set(), ids[2]), ids[3])
+  order.shown(ids[3])
+  assert.equal(order.next(ids, new Set(), ids[2]), ids[2], 'unless it is the only one left, so the round loses none')
+})
+
+test('a photo called back keeps its time, and is over when the show goes on', async t => {
+  for (const [seconds, stays] of [[8, SHOW_MS], [45, 45_000], [60, 60_000]]) {
+    const v = await viewer(t)
+    v.h.fx.publish(idsOf(10), { seconds })
+    await v.next()
+    await v.next()
+    assert.equal((await v.press('back')).left, stays)
+    for (let left = stays; left > 0; left -= 2000) {
+      v.pass(2000)
+      assert.equal((await v.pulse())?.ticket, v.ticket)
+    }
+    const called = v.front
+    v.ahead = await v.load()
+    assert.equal((await v.h.readNow()).photos[0], called)
+    await v.next(0)
+    assert.equal(await v.pulse(), undefined)
+    assert.equal((await v.h.readNow()).photos.includes(called), false)
+    await v.press('back')
+    assert.equal(v.front, called, 'it was the one before this one')
+  }
+})
+
+test('the line gets how long ago the photo was on, and nothing for one from before the service started', async t => {
+  const ids = idsOf(6), order = createPhotoOrder()
+  order.shown(ids[0])
+  order.shown(ids[1])
+  const v = await viewer(t, { photos: ids, order })
+  await v.next()
+  await v.next()
+  await v.next(120_000)
+  assert.equal((await v.press('back')).back.ago, 0, 'it was on until now')
+  const { ago } = (await v.press('back')).back
+  assert.ok(ago > 117_000 && ago <= 120_000, 'as exact as the page says it, every two seconds')
+  const show = await v.press('back')
+  assert.equal(v.front, ids[1])
+  assert.equal('ago' in show.back, false)
+  await v.press('back')
+  assert.equal(v.front, ids[0])
+})
+
+test('what was on survives an app and a new page, and an empty list leaves Left alone', async t => {
+  const v = await viewer(t)
+  assert.equal(await v.press('back'), undefined, 'nothing is on yet')
+  const a = await v.next()
+  assert.equal(await v.press('back'), undefined, 'nothing was on before it')
+  const b = await v.next()
+  v.h.replies.YouTube = { state: 'simulated' }
+  await v.h.event('YouTube', v.key, v.names.get(v.front))
+  v.h.session = 'sess-2'
+  v.pass(3_600_000)
+  v.key = (await v.h.event('pulse', undefined, 'none')).key
+  v.ahead = null
+  await v.next()
+  assert.ok((await v.press('back')).back.ago >= 3_600_000)
+  assert.equal(v.front, b)
+  await v.press('back')
+  assert.equal(v.front, a)
+})
+
+test('one hidden, deleted or unreadable meanwhile is skipped, both ways', async t => {
+  const ids = idsOf(9)
+  const v = await viewer(t, { photos: ids }), seen = []
+  for (let i = 0; i < 6; i++) seen.push(await v.next())
+  rmSync(join(v.h.fx.photosDir, seen[3] + '.jpg'))
+  await v.press('back')
+  assert.equal(v.front, seen[4])
+  await v.press('back')
+  assert.equal(v.front, seen[2], 'the one without a file is skipped')
+  const left = ids.filter(id => id !== seen[1])
+  v.h.fx.publish(left.filter(id => id !== seen[3]), { extra: [seen[1]] }) // Its file is still there.
+  await v.press('back')
+  assert.equal(v.front, seen[0], 'and the hidden one')
+  await v.press('forward')
+  assert.equal(v.front, seen[2])
+  // Hidden between the press and the request for it: never served.
+  const show = await v.pulse('back')
+  v.h.fx.publish(v.h.fx.photos.filter(id => id !== seen[0]), { extra: [seen[0]] })
+  assert.equal((await v.h.get(`/photos/${v.key}/show/${show.ticket}/0`)).status, 404)
+})
+
+test('three new lists in ten seconds, five photos back: the photo stays its time and the walk stays in place', async t => {
+  const ids = idsOf(20)
+  const v = await viewer(t, { photos: ids }), seen = []
+  for (let i = 0; i < 8; i++) seen.push(await v.next())
+  for (let i = 0; i < 5; i++) await v.press('back')
+  assert.equal(v.front, seen[2])
+  const keys = new Set([v.key])
+  for (let i = 0; i < 3; i++) {
+    v.pass(3000)
+    v.h.fx.publish([...v.h.fx.photos, syntheticPhotoId(500 + i)])
+    // The page asks for the next one meanwhile, and that retires the old key first.
+    if (i === 1) assert.equal((await v.h.photo(v.key, 1)).status, 404)
+    const show = await v.pulse()
+    assert.equal(show.ticket, v.ticket, 'the same photo is still asked for')
+    assert.equal('have' in show.back, false, 'the page keeps nothing else for the new list')
+    keys.add(v.key)
+    assert.deepEqual((await v.h.readNow()).photos, [seen[2]])
+  }
+  assert.equal(keys.size, 4, 'every list has its own key')
+  await v.press('back')
+  assert.equal(v.front, seen[1], 'the next Left goes on from there')
+  await v.press('forward')
+  // It is in no list any more: gone at once.
+  v.h.fx.publish(v.h.fx.photos.filter(id => id !== seen[2]), { prune: true })
+  assert.equal(await v.pulse(), undefined)
+  assert.equal((await v.h.get(`/photos/${v.key}/show/${v.ticket}/0`)).status, 404)
+  // Another page never gets it, whatever the old one had.
+  await v.next()
+  await v.next()
+  await v.press('back')
+  v.h.session = 'sess-2'
+  assert.equal(homeOf(await v.h.event('pulse', v.key)).show, undefined)
+})
+
+test('a step waits two seconds for everything it reads, and what comes later changes nothing', async t => {
+  for (const [step, ...each] of [['back', 1900, 4900, 1900], ['back', 1000, 900, 1500], ['back', 100, 4900], ['forward', 1900, 4900, 1900],
+    ['forward', 500, 1000, 600], ['back', 600, 600, 600]]) {
+    const timers = new Set(), at = (run, ms) => { const timer = { run, at: v ? v.h.now + ms : Infinity }; timers.add(timer); return timer }
+    let v = null, costs = [], busy = 0
+    const read = async run => {
+      const cost = costs.shift()
+      if (cost) await new Promise(resolve => at(resolve, cost))
+      busy++
+      try { return await run() } finally { busy-- }
+    }
+    // The time goes by, but not while the disk is really at work.
+    const pass = async ms => {
+      for (let gone = 0; gone < ms; gone += 50) {
+        v.pass(50)
+        for (const timer of timers) if (timer.at <= v.h.now) { timers.delete(timer); timer.run() }
+        for (let i = 0; i < 10 || busy; i++) await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+    v = await viewer(t, { schedule: at, cancel: timer => timers.delete(timer), wrapReader: reader => ({ ...reader,
+      readManifest: () => read(() => reader.readManifest()), readPhoto: id => read(() => reader.readPhoto(id)) }) })
+    for (let i = 0; i < 5; i++) await v.next()
+    await v.press('back')
+    await v.press('back')
+    await v.pulse()
+    const { ticket, front } = v, fits = each.every(cost => cost === 600)
+    costs = [...each]
+    const began = v.h.now
+    let show, took = null
+    void v.pulse(step).then(answer => { show = answer; took = v.h.now - began })
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve))
+    while (took === null && v.h.now - began < 9000) await pass(50)
+    assert.ok(took <= 2000, `${step} with ${each} took ${took} ms`)
+    assert.equal(show.ticket === ticket, !fits, 'too late, and it is the ordinary answer: the photo from before stays')
+    if (fits) continue
+    await pass(5000) // What was still being read is there by now.
+    costs = []
+    assert.equal((await v.pulse()).ticket, ticket)
+    assert.equal((await v.h.readNow()).front, front)
+    await v.press(step)
+    assert.notEqual(v.ticket, ticket, 'and the next press goes the way it always did')
+  }
+})
+
+test('a phone wins over going back, also at the same moment, and a key after it wins again', async t => {
+  const v = await viewer(t), seen = []
+  for (let i = 0; i < 7; i++) seen.push(await v.next())
+  for (let i = 0; i < 5; i++) await v.press('back')
+  const ask = request => v.h.fx.publish(idsOf(10), { show: { photo: ID3, request, at: v.h.wall } })
+  ask(ASK)
+  const show = await v.pulse('back')
+  assert.deepEqual(show, { ticket: ASK, left: SHOW_MS })
+  assert.equal((await v.h.get(`/photos/${v.key}/show/${ASK}/0`)).status, 200)
+  v.front = ID3
+  v.names.set(ID3, ASK)
+  await v.press('back')
+  assert.notEqual(v.front, ID3)
+  assert.equal((await v.pulse()).ticket, v.ticket, 'the request from before does not come back')
+  v.pass(1000)
+  ask(ASK2)
+  assert.equal((await v.pulse()).ticket, ASK2)
+  // Two answers under way at once.
+  const [one, two] = await Promise.all([v.h.event('back', v.key, v.names.get(v.front)), v.h.event('pulse', v.key)])
+  assert.equal(one.status, 200)
+  assert.equal(two.status, 200)
+})
+
+test('a ticket works only with its own key, for its own page, and there is no other way to ask', async t => {
+  const v = await viewer(t)
+  await v.next()
+  await v.next()
+  const { ticket } = await v.pulse('back')
+  for (const url of ['/back', `/photos/${v.key}/back`, `/photos/${v.key}/back/1`, `/photos/${v.key}/show/back/0`,
+    `/photos/${'d'.repeat(32)}/show/${ticket}/0`]) assert.equal((await v.h.get(url)).status, 404, url)
+  const old = v.key
+  v.h.session = 'sess-2'
+  const reply = await v.h.event('back', old, 'none')
+  assert.equal(homeOf(reply).show, undefined, 'a page that has shown nothing yet has nothing before it')
+  for (const key of [old, reply.key]) assert.equal((await v.h.get(`/photos/${key}/show/${ticket}/0`)).status, 404)
+})
+
+// The page alone, five photos back in its own eyes: resting, with a called back photo in front.
+async function wentBack(options = {}) {
+  const T = 'c3'.repeat(16)
+  const state = { key: '1'.repeat(32), show: undefined, home: {}, gone: false, T }
+  const b = browserHarness({ onEvent: async event => {
+    if (state.gone) return { key: null, count: 0 }
+    if (event === 'back') state.show = { ticket: state.T, left: SHOW_MS, back: { older: true, ago: 65_000 } }
+    if (event === 'forward') state.show = undefined
+    return { key: state.key, count: 3, games: state.games, home: { seconds: 8, message: null, ...state.home, ...(state.show && { show: state.show }) } }
+  }, ...options })
+  const load = () => { for (const image of b.images) if (image.onload && image.src) image.onload() }
+  await b.activate()
+  load()
+  for (let i = 0; i < 6; i++) { await b.heartbeat(); load() }
+  assert.equal(resting(b), true)
+  b.press('ArrowLeft')
+  await b.until(() => b.images.at(-1).src?.includes('/show/' + T))
+  load()
+  b.photo = b.images.at(-1)
+  assert.deepEqual(b.shown(), [b.photo])
+  assert.equal(b.photo.style.transitionDuration, '250ms')
+  return { b, state, load, line: () => b.elements.rest.className === 'back' ? b.elements.back.children[1].textContent : null }
+}
+
+test('a photo called back says when it was on, keeps the tiles away and only its file is kept of the one before', async () => {
+  const { b, load, line } = await wentBack()
+  assert.equal(line(), 'A minute ago')
+  assert.equal(resting(b), true)
+  b.advance(250)
+  assert.equal(b.layers.length, 1, 'one picture is on the page, and the one before is out of it')
+  b.advance(1500)
+  assert.equal(b.layers.length, 2, 'then the next one of the show loads, and there are never more than two')
+  load()
+  b.press('ArrowRight')
+  await b.until(() => line() === null)
+  assert.notEqual(b.shown()[0], b.photo)
+  assert.equal(resting(b), true)
+  // Past the newest one, and the next photo takes its time: the one in front stays until then.
+  const slow = await wentBack()
+  slow.b.advance(300)
+  slow.b.press('ArrowRight')
+  await slow.b.until(() => slow.b.events.at(-1) === 'forward')
+  await slow.b.settle()
+  slow.b.advance(4000)
+  assert.deepEqual(slow.b.shown(), [slow.b.photo])
+  slow.load()
+  assert.notEqual(slow.b.shown()[0], slow.b.photo)
+})
+
+test('Left and Right pressed while an answer is still out are both sent, in their order, and no more than two', async () => {
+  const { b } = await wentBack()
+  b.advance(300)
+  const before = b.events.length
+  for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowLeft']) b.press(key)
+  await b.until(() => b.events.at(-1) === 'forward')
+  await b.settle()
+  assert.deepEqual(b.events.slice(before), ['back', 'back', 'forward'])
+})
+
+test('a new list keeps the photo called back only when the host still asks for it', async () => {
+  for (const still of [true, false]) {
+    const { b, state, load, line } = await wentBack()
+    state.key = '2'.repeat(32)
+    if (!still) state.show = undefined
+    await b.heartbeat()
+    assert.equal(b.shown()[0] === b.photo, still)
+    assert.equal(b.photo.src !== undefined, still)
+    assert.equal(line(), still ? 'A minute ago' : null)
+    assert.equal(resting(b), still, 'and nothing else on the screen moves')
+    assert.ok(b.images.every(image => image === b.photo || !image.src || image.src.startsWith('/photos/' + state.key)), 'nothing of the old list is left')
+    load()
+    for (let i = 0; i < 16; i++) { await b.heartbeat(); load() }
+    assert.equal(line(), null, 'and it goes after its time')
+  }
+})
+
+test('photos that go while one is called back come back with that one, and the clock goes on over midnight', async () => {
+  const { b, state, load, line } = await wentBack()
+  state.gone = true
+  await b.heartbeat()
+  assert.deepEqual([b.shown().length, line(), resting(b)], [0, null, false], 'no list, no photo')
+  state.gone = false
+  state.key = '3'.repeat(32)
+  await b.heartbeat()
+  assert.equal(b.images.at(-1).src, `/photos/${state.key}/show/${state.T}/0`)
+  load()
+  assert.equal(line(), 'A minute ago')
+
+  // Its lease runs out: nobody answers for eight seconds.
+  const c = await wentBack({ comesBack: false })
+  c.b.advance(1) // No answer is let through from here on.
+  c.b.sleep(60_000)
+  c.b.advance(300)
+  assert.deepEqual([c.b.shown().length, c.line()], [0, null])
+  assert.equal(c.b.photo.src, undefined)
+
+  // The last seconds of the year.
+  const start = Date.UTC(2026, 11, 31, 14) - 25_000
+  const y = await wentBack({ start })
+  y.state.home = { theme: 'newyear' }
+  let greeted = false, counted = false
+  for (let i = 0; i < 14; i++) {
+    await y.b.heartbeat()
+    y.load()
+    const text = y.b.elements['rest-clock'].textContent
+    counted ||= /^\d$/.test(text)
+    greeted ||= text === 'Happy New Year 2027'
+    if (i < 13) assert.equal(y.line(), 'A minute ago')
+    assert.equal(y.b.shown().length, 1)
+  }
+  assert.deepEqual([counted, greeted], [true, true])
+})
+
+test('the same answer again changes nothing, a photo that does not come leaves the one before, and a hidden page has none', async () => {
+  const { b, state } = await wentBack()
+  const again = async () => {
+    const before = b.events.length
+    b.advance(300)
+    b.press('ArrowLeft')
+    await b.until(() => b.events.length > before)
+    await b.settle()
+  }
+  await again()
+  assert.deepEqual(b.shown(), [b.photo], 'at the oldest one the host has no other ticket')
+  const images = b.images.length
+  state.T = 'd4'.repeat(16)
+  await again()
+  assert.equal(b.images.length, images + 1)
+  b.images.at(-1).onerror()
+  assert.deepEqual(b.shown(), [b.photo])
+  b.document.hidden = true
+  b.emit('visibilitychange')
+  assert.equal(b.shown().length, 0)
+})
+
+test('a game that opens meanwhile brings its words, and the arrows ask for no photo', async () => {
+  const { b, state } = await wentBack({ games: true })
+  state.games = 'opening'
+  await b.heartbeat(2000, 500)
+  assert.equal(resting(b), false)
+  assert.equal(b.document.body.className.trim(), 'opening')
+  assert.deepEqual(b.shown(), [b.photo])
+  const before = b.events.filter(event => event === 'back').length
+  b.press('ArrowLeft')
+  await b.settle()
+  assert.equal(b.events.filter(event => event === 'back').length, before)
+})
+
+test('the photo that just left the screen comes back without loading, also in the middle of its fade, and under its own number only', async () => {
+  for (const [count, fading] of [[3, false], [3, true], [2, false]]) {
+    const K = '1'.repeat(32), T = 'c3'.repeat(16)
+    let show, release
+    const b = browserHarness({ onEvent: async event => {
+      if (event === 'back') {
+        await new Promise(resolve => { release = resolve })
+        show = { ticket: T, left: SHOW_MS, back: { older: true, ago: 0, have: b.have } }
+      }
+      return { key: K, count, home: { seconds: 8, message: null, ...(show && { show }) } }
+    } })
+    const load = () => { for (const image of b.images) if (image.onload && image.src) image.onload() }
+    await b.activate()
+    load()
+    for (let i = 0; i < 5; i++) { await b.heartbeat(); load() }
+    // Up to the next change of photo, and no further than its fade if that is what this is about.
+    const before = b.shown()[0]
+    b.have = before.src.split('/').at(-1)
+    while (b.shown().at(-1) === before) b.advance(50)
+    b.advance(fading ? 300 : 1300)
+    const front = b.shown()[0], images = b.images.length
+    b.press('ArrowLeft')
+    await b.until(() => release)
+    if (!fading) {
+      load() // The next one of the show arrives just now.
+      b.advance(7000)
+    }
+    assert.deepEqual(b.shown(), [front], 'no other photo comes in between the key and its answer')
+    release()
+    await b.until(() => b.elements.rest.className === 'back' || b.images.at(-1).src?.includes(T))
+    if (count === 2) {
+      assert.ok(b.images.at(-1).src.includes(T), 'its number belongs to the one loaded ahead by now, so it is loaded')
+      continue
+    }
+    assert.deepEqual(b.shown(), [before])
+    assert.equal(b.images.length, images, 'and nothing was loaded for it')
+  }
+})
+
+// --- 11. The page says which photo is on its screen ---
+
+test('the report has the photo in front as one of its photos, and nothing else fits there', () => {
+  const setId = 'a'.repeat(64)
+  const bytes = serializeNowStatus({ setId, photos: [ID1, ID2], updatedAt: 1, front: ID2 })
+  assert.deepEqual(JSON.parse(bytes), { v: 1, setId, photos: [ID1, ID2], updatedAt: 1, front: ID2 })
+  for (const front of [ID3, '', null, 5]) assert.throws(() => serializeNowStatus({ setId, photos: [ID1, ID2], updatedAt: 1, front }))
+})
+
+test('the report follows what the page says at every step, and stands where it was for any odd word', async t => {
+  const h = hostHarness(t, { photos: idsOf(8), order: createPhotoOrder() })
+  h.now = 60_000
+  const which = reply => idsOf(8).find(id => reply.body.equals(syntheticJpeg(id)))
+  const { key } = await h.event('pulse', undefined, 'none')
+  assert.equal(await h.readNow(), null)
+  const a = which(await h.photo(key, 0))
+  assert.equal(await h.readNow(), null, 'sent, and nobody has said yet that it is up')
+  const b = which(await h.photo(key, 1))
+  assert.equal(await h.readNow(), null)
+  await h.event('pulse', key, '0')
+  assert.deepEqual([(await h.readNow()).front, (await h.readNow()).photos], [a, [a, b]], 'the other one is only loaded')
+  for (const odd of ['', '7', '00', '1/2', 'NONE', 'd'.repeat(32), a, '../1', '9'.repeat(400)]) {
+    const reply = await h.event('pulse', key, odd)
+    assert.deepEqual([reply.status, reply.key, (await h.readNow()).front], [200, key, a], odd)
+  }
+  await h.event('pulse', key, '1')
+  assert.deepEqual([(await h.readNow()).front, (await h.readNow()).photos], [b, [a, b]], 'it has come in')
+  // Two more are loaded, and neither can be drawn. The one in front stays, in the report as on the screen.
+  const c = which(await h.photo(key, 2)), d = which(await h.photo(key, 3))
+  await h.event('pulse', key, '1')
+  assert.deepEqual([(await h.readNow()).front, (await h.readNow()).photos], [b, [b, d]])
+  assert.notEqual(c, d)
+  await h.event('pulse', key, 'none')
+  assert.equal(await h.readNow(), null, 'nothing on the screen, nothing in the report')
+  await h.photo(key, 4)
+  assert.equal(await h.readNow(), null, 'and one that is only sent changes nothing about that')
+  await h.event('pulse', key, '4')
+  assert.ok((await h.readNow()).front)
+})
+
+test('a first photo that is broken is never in the report', async t => {
+  const h = hostHarness(t, { photos: idsOf(8), order: createPhotoOrder() })
+  h.now = 60_000
+  const which = reply => idsOf(8).find(id => reply.body.equals(syntheticJpeg(id)))
+  const { key } = await h.event('pulse', undefined, 'none')
+  const broken = which(await h.photo(key, 0))
+  assert.equal(await h.readNow(), null)
+  const good = which(await h.photo(key, 1))
+  assert.equal(await h.readNow(), null)
+  await h.event('pulse', key, '1')
+  assert.notEqual(good, broken)
+  assert.equal((await h.readNow()).front, good)
+})
+
+test('a page from before says nothing about its screen, and gets the report as before', async t => {
+  const h = hostHarness(t, { photos: idsOf(8), order: createPhotoOrder() })
+  const { key } = await h.event('pulse')
+  for (const i of [0, 1, 2]) {
+    await h.photo(key, i)
+    await h.event('pulse', key)
+  }
+  assert.deepEqual(Object.keys(await h.readNow()), ['v', 'setId', 'photos', 'updatedAt'])
+  assert.ok(parseNowStatus(readFileSync(join(h.fx.statusDir, NOW_FILENAME))))
+})
+
+test('a photo that is loaded and never comes up keeps its turn, gets one more try, and is not among those Left goes back to', async t => {
+  const ids = idsOf(6), v = await viewer(t, { photos: ids }), seen = [], tried = new Set(), broken = ids[2]
+  const load = async () => {
+    for (let id; ;) {
+      id = await v.load()
+      if (id !== broken) return id
+      tried.add(seen.length)
+      await v.pulse()
+    }
+  }
+  for (let i = 0; i < 10; i++) {
+    for (let n = 0; n < 4; n++) { v.pass(2000); await v.pulse() }
+    v.front = v.ahead ?? await load()
+    for (const last of [false, true]) { // As it comes in, and with the next one loaded behind it.
+      if (last) v.ahead = await load()
+      await v.pulse()
+      const report = await v.h.readNow()
+      assert.equal(report.front, v.front)
+      assert.ok(!report.photos.includes(broken), 'nobody has seen it')
+    }
+    seen.push(v.front)
+  }
+  assert.equal(new Set(seen.slice(0, 5)).size, 5, 'the others each once: ' + seen)
+  assert.ok(tried.has(4) && tried.has(9), 'and its other try is at the end of each round')
+  for (let i = 0; i < 6; i++) {
+    await v.press('back')
+    assert.notEqual(v.front, broken)
+  }
+})
+
+test('with a new list the report goes on with the photo called back, and otherwise begins with the next one', async t => {
+  const v = await viewer(t), seen = []
+  for (let i = 0; i < 4; i++) seen.push(await v.next())
+  await v.press('back')
+  assert.equal((await v.h.readNow()).front, v.front)
+  for (let i = 0; i < 3; i++) {
+    v.pass(2000)
+    v.h.fx.publish([...v.h.fx.photos, syntheticPhotoId(600 + i)])
+    if (i === 1) await v.h.photo(v.key, 1) // Which retires the key before the page hears of it.
+    await v.pulse()
+    const report = await v.h.readNow()
+    assert.deepEqual([report.front, report.photos, report.setId], [v.front, [v.front], v.h.fx.setId])
+  }
+  v.h.fx.publish(v.h.fx.photos.filter(id => id !== v.front), { prune: true })
+  await v.pulse()
+  assert.equal(await v.h.readNow(), null)
+  v.front = v.ahead = null
+  await v.next(0)
+  assert.equal((await v.h.readNow()).front, undefined, 'and never the one from before')
+  await v.pulse()
+  assert.equal((await v.h.readNow()).front, v.front)
+})
+
+test('the page names its photo with every message, also the one still fading in', async () => {
+  const said = [], K = '1'.repeat(32), T = 'c3'.repeat(16)
+  let show
+  const b = browserHarness({ onEvent: async (event, key, front) => {
+    said.push(front)
+    return { key: K, count: 3, home: { seconds: 8, message: null, ...(show && { show }) } }
+  } })
+  await b.activate()
+  b.images[0].onload()
+  await b.heartbeat()
+  b.images[1].onload()
+  for (let i = 0; i < 2; i++) await b.heartbeat()
+  show = { ticket: T, left: SHOW_MS }
+  await b.heartbeat()
+  await b.heartbeat()
+  b.images.at(-1).onload()
+  assert.equal(b.window.hafaBackdrop.front(), T, 'from the first moment of its fade')
+  await b.heartbeat()
+  assert.deepEqual(said, ['none', '0', '0', '1', T])
+  // Without it, or with a fault in it, everything goes on.
+  b.window.hafaBackdrop.front = () => { throw Error('broken') }
+  await b.heartbeat()
+  assert.equal(said.at(-1), undefined)
+  assert.equal(b.shown().length, 1)
 })
