@@ -20,7 +20,9 @@ export const ROOM_CHECK_GLOBAL_LIMIT = 100
 export const JOIN_PEER_LIMIT = 10
 export const JOIN_GLOBAL_LIMIT = 100
 // Every phone that comes over Tailscale arrives with one address, this computer's own (`sharedPeer`). Together they have
-// this many connections and tries, beside the ones of the phones on the home Wi-Fi. Neither side can use up the other's.
+// this many connections and tries. Their connections are beside the ones of the phones on the home Wi-Fi. Their tries also
+// count towards the limit for everybody, and at least half of that is left for home. A phone is told apart by its cookie
+// here, so among the phones over Tailscale the limits are fair play and no wall.
 export const SHARED_PEER_SOCKET_LIMIT = 64
 export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
