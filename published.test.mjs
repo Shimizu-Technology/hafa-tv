@@ -4735,6 +4735,50 @@ test('three new lists in ten seconds, five photos back: the photo stays its time
   assert.equal(homeOf(await v.h.event('pulse', v.key)).show, undefined)
 })
 
+test('a step waits two seconds for everything it reads, and what comes later changes nothing', async t => {
+  for (const [step, ...each] of [['back', 1900, 4900, 1900], ['back', 1000, 900, 1500], ['back', 100, 4900], ['forward', 1900, 4900, 1900],
+    ['forward', 500, 1000, 600], ['back', 600, 600, 600]]) {
+    const timers = new Set(), at = (run, ms) => { const timer = { run, at: v ? v.h.now + ms : Infinity }; timers.add(timer); return timer }
+    let v = null, costs = [], busy = 0
+    const read = async run => {
+      const cost = costs.shift()
+      if (cost) await new Promise(resolve => at(resolve, cost))
+      busy++
+      try { return await run() } finally { busy-- }
+    }
+    // The time goes by, but not while the disk is really at work.
+    const pass = async ms => {
+      for (let gone = 0; gone < ms; gone += 50) {
+        v.pass(50)
+        for (const timer of timers) if (timer.at <= v.h.now) { timers.delete(timer); timer.run() }
+        for (let i = 0; i < 10 || busy; i++) await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+    v = await viewer(t, { schedule: at, cancel: timer => timers.delete(timer), wrapReader: reader => ({ ...reader,
+      readManifest: () => read(() => reader.readManifest()), readPhoto: id => read(() => reader.readPhoto(id)) }) })
+    for (let i = 0; i < 5; i++) await v.next()
+    await v.press('back')
+    await v.press('back')
+    await v.pulse()
+    const { ticket, front } = v, fits = each.every(cost => cost === 600)
+    costs = [...each]
+    const began = v.h.now
+    let show, took = null
+    void v.pulse(step).then(answer => { show = answer; took = v.h.now - began })
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve))
+    while (took === null && v.h.now - began < 9000) await pass(50)
+    assert.ok(took <= 2000, `${step} with ${each} took ${took} ms`)
+    assert.equal(show.ticket === ticket, !fits, 'too late, and it is the ordinary answer: the photo from before stays')
+    if (fits) continue
+    await pass(5000) // What was still being read is there by now.
+    costs = []
+    assert.equal((await v.pulse()).ticket, ticket)
+    assert.equal((await v.h.readNow()).front, front)
+    await v.press(step)
+    assert.notEqual(v.ticket, ticket, 'and the next press goes the way it always did')
+  }
+})
+
 test('a phone wins over going back, also at the same moment, and a key after it wins again', async t => {
   const v = await viewer(t), seen = []
   for (let i = 0; i < 7; i++) seen.push(await v.next())
@@ -4819,6 +4863,16 @@ test('a photo called back says when it was on, keeps the tiles away and only its
   assert.deepEqual(slow.b.shown(), [slow.b.photo])
   slow.load()
   assert.notEqual(slow.b.shown()[0], slow.b.photo)
+})
+
+test('Left and Right pressed while an answer is still out are both sent, in their order, and no more than two', async () => {
+  const { b } = await wentBack()
+  b.advance(300)
+  const before = b.events.length
+  for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowLeft']) b.press(key)
+  await b.until(() => b.events.at(-1) === 'forward')
+  await b.settle()
+  assert.deepEqual(b.events.slice(before), ['back', 'back', 'forward'])
 })
 
 test('a new list keeps the photo called back only when the host still asks for it', async () => {

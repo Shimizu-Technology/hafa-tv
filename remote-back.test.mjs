@@ -144,13 +144,15 @@ test('back and forward with the remote', { timeout: 280000 }, async t => {
     await browser.until("document.getElementById('message').textContent === 'Dinner at 6'")
     assert.equal((await look()).src, src)
     const hidden = ids.filter((_, n) => !seen.includes(n + 1))
+    const keys = () => new Set(screen.tv.requests.flatMap(line => /^GET \/photos\/([0-9a-f]{32})\//.exec(line)?.[1] ?? [])).size
+    assert.equal(keys(), 1)
     for (let i = 0; i < 3; i++) {
       screen.set.publish(photos.filter(({ id }) => id !== hidden[i]), { seconds: 10 })
       await wait(3300)
+      for (const end = Date.now() + 5000; keys() < i + 2 && Date.now() < end;) await wait(50)
+      assert.equal(keys(), i + 2, 'each list came with its own key')
       assert.equal((await look()).src, src, 'the picture has not moved')
-      assert.ok(screen.tv.requests.some(line => line.startsWith('GET /photos/')))
     }
-    assert.ok(new Set(screen.tv.requests.map(line => /photos\/([0-9a-f]+)/.exec(line)?.[1])).size > 3, 'each list came with its own key')
     assert.equal((await look()).words, 'Just now')
     assert.equal(await browser.run('window.blanks'), 0)
     await agrees(photo)

@@ -111,7 +111,8 @@ const SHOW_SLACK_MS = 3_000
 // The page names the photo on its screen with the number or the ticket it asked for it with, or says that there is none.
 const FRONT = /^(?:none|0|[1-9]\d{0,3}|[0-9a-f]{32})$/
 const STEPS = { back: -1, forward: 1 }
-// Looking for one that can be read never holds up the page's next answer for long.
+// All that a step waits for has to fit in here, from the first read on. The page takes the TV service for lost after
+// nine seconds, and photos that go on matter more than Left.
 const STEP_READ_MS = 2000
 // As many as a published set can have. What is remembered is one entry a photo.
 const MAX_PLAYED = 5000
@@ -175,6 +176,16 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   const limitPhoto = published ? createReadLimiter(photoTimeoutMs, schedule, cancel) : null
   const readManifest = () => limitManifest(() => published.readManifest())
   const readPhoto = id => limitPhoto(() => published.readPhoto(id))
+  // What `read` finds, or undefined when it isn't there by `end`. A late one is dropped.
+  const inTime = (read, end) => new Promise(resolve => {
+    if (clock() >= end) return resolve()
+    const timer = schedule(resolve, end - clock())
+    timer?.unref?.()
+    read().then(value => {
+      cancel(timer)
+      resolve(clock() < end ? value : undefined)
+    })
+  })
   // Photos follow the signed session, not the listener or the address. A signed heartbeat that the
   // matched session answers with active issues a random key in a response header, readable only
   // by that page. Each photo URL must carry the current key, from the same session, within
@@ -313,7 +324,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   }
   // One photo back or forward from the one in front. The walk goes along a copy of what was played, so it
   // stays in place while its own photos come in front again. Past the newest one the show goes on.
-  async function goStep(current, manifest, step) {
+  async function goStep(current, manifest, step, end) {
     const back = showing?.back && showing.grant === current ? showing : null
     if (!current.front || (!back && step > 0)) return
     let { photos, times, at } = back ?? {}
@@ -326,15 +337,15 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       times.set(current.front, clock())
       at = photos.length - 1
     }
-    const listed = new Set(manifest.photos), began = clock()
+    const listed = new Set(manifest.photos)
     let data = null
     for (at += step; at >= 0 && at < photos.length; at += step) {
-      if (clock() - began > STEP_READ_MS) return
-      data = listed.has(photos[at]) ? await readPhoto(photos[at]) : null
+      data = listed.has(photos[at]) ? await inTime(() => readPhoto(photos[at]), end) : null
+      if (data === undefined) return
       if (data) break
     }
     if (data) {
-      const confirmed = await readManifest()
+      const confirmed = await inTime(readManifest, end)
       if (confirmed?.photosId !== current.photosId) return
     }
     if (grant !== current || holder() !== current.session || clock() >= current.until || showing !== back && showing?.back) return
@@ -680,6 +691,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         const grantBefore = grant
         const epochBefore = photoEpoch
         const seqBefore = grantSeq
+        const stepEnd = clock() + STEP_READ_MS
         const manifest = await readManifest()
         if (!writable()) return
         // After the manifest read, recheck that this heartbeat's session is still the live one
@@ -733,7 +745,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             let show = count > 0 ? showFor(manifest, current, nowMono, nowWall) : null
             // A phone's new request wins over a key pressed at the same moment.
             if (step && count > 0 && (!show || show.back || show === before)) {
-              await goStep(current, manifest, step)
+              await goStep(current, manifest, step, stepEnd)
               if (!writable()) return
               show = showing?.grant === current ? showing : null
             }

@@ -275,8 +275,8 @@
     var datesEl = document.getElementById('taken'), dates = {}, dateSlot = 0, dateText = ''
     // Left and Right while only the photo is there. The host picks the photo. `kept` is the one that just left
     // the screen, out of the page's tree, so the browser needs only its file and not the decoded picture.
-    // `asking` is the step whose answer isn't here yet (-1 or 1), and `wanted` counts those still to come.
-    var kept = null, askStep = null, asking = 0, wanted = 0, lost = null, waits = false
+    // `asking` is the step whose answer isn't here yet (-1 or 1), and `wanted` has those still to come.
+    var kept = null, askStep = null, asking = 0, wanted = [], lost = null, waits = false
     var stepKey = null, stepDown = false, stepAt = 0
     var backEl = document.getElementById('back'), restEl = document.getElementById('rest')
     // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
@@ -338,12 +338,11 @@
       } catch (_) {}
     }
     function more() {
-      if (!wanted || asking || !askStep) return
-      if (held || frozen || !front || !visible()) { wanted = 0; return }
+      if (!wanted.length || asking || !askStep) return
+      if (held || frozen || !front || !visible()) { wanted = []; return }
       // One after the other: a photo is there before the next step is taken.
       if ((next && next._back) || (retiring && front._back)) return
-      asking = wanted < 0 ? -1 : 1
-      wanted -= asking
+      asking = wanted.shift()
       clearTimeout(rotation)
       rotation = null
       askStep(asking < 0 ? 'back' : 'forward')
@@ -354,7 +353,7 @@
       if (!(next && next._show)) {
         if (step < 0 && resting && !(front && front._back)) {
           // Nothing was on before this one, so the key does what it always did.
-          wanted = 0
+          wanted = []
           window.hafaBackdrop.wake(stepKey)
           if (!stepDown) window.hafaBackdrop.release(stepKey)
         }
@@ -413,7 +412,7 @@
       dropRetiring()
       discard(kept)
       kept = null
-      wanted = 0
+      wanted = []
       front = next = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = held = false
@@ -611,7 +610,7 @@
           aheadDropped = false
           if (front && front._show) front._show = 1
           if (front) scheduleRotation(imageKey)
-          wanted = 0
+          wanted = []
         }
         // Avoid a busy loop if every image fails.
         retry = setTimeout(function () {
@@ -930,13 +929,13 @@
       // step, also on a remote that never marks repeats.
       step: function (dir, key, repeat) {
         if (stopped || !publishedMode || !askStep || !resting || frozen || held || !front || !visible()) return false
-        if (dir > 0 && !front._back && !(next && next._back) && !asking && !wanted) return false
+        if (dir > 0 && !front._back && !(next && next._back) && !asking && !wanted.length) return false
         var at = monotonic(), same = repeat || (stepDown && stepKey === key && at - stepAt < KEY_PAUSE)
         stepKey = key
         stepDown = true
         stepAt = at
         if (!same) {
-          wanted = Math.max(-2, Math.min(2, wanted + dir))
+          if (wanted.length < 2) wanted.push(dir)
           more()
         }
         return true
@@ -960,7 +959,8 @@
       reconnect: function () {
         if (stopped) return false
         choosing = true
-        asking = wanted = 0
+        asking = 0
+        wanted = []
         awake()
         if (front && rotation === null) scheduleRotation(key)
         if (!alive() || !keepFor || (!held && !hold())) { stop(); return false }
@@ -972,7 +972,8 @@
       freeze: function () {
         if (stopped || frozen) return
         frozen = true
-        asking = wanted = 0
+        asking = 0
+        wanted = []
         clearTimeout(rotation)
         clearTimeout(deadline)
         clearTimeout(retry)
