@@ -6440,16 +6440,17 @@ test('named invites follow device-name rules, appear in overview, pre-fill via j
   assert.deepEqual(afterExpire.data, { state: 'expired', name: null })
 
   // Invalid secrets return 404 and are rate-limited in the failed-secret bucket
+  const visitor = await f.cookie()
   for (let i = 0; i < 5; i++) {
-    const miss = await f.post('/api/join-preview', { secret: token() })
+    const miss = await f.post('/api/join-preview', { secret: token() }, visitor)
     assert.equal(miss.status, 404)
     assert.deepEqual(miss.data, { error: 'invalid-invite' })
   }
-  const limited = await f.post('/api/join-preview', { secret: token() })
+  const limited = await f.post('/api/join-preview', { secret: token() }, visitor)
   assert.equal(limited.status, 429)
   assert.deepEqual(limited.data, { error: 'slow-down' })
   // Joining draws on the same allowance, so checking first gives no extra guesses.
-  assert.equal((await f.ask(token())).status, 429)
+  assert.equal((await f.post('/api/join', { secret: token(), name: 'Test tablet' }, visitor)).status, 429)
 })
 
 test('member cannot create invites with or without a name and SQLite invites table stays unchanged', async t => {
