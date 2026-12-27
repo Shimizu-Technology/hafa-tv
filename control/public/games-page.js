@@ -1,3 +1,4 @@
+import { answers } from './away.js'
 import { farRow } from './far-evening.js'
 import { icon, initial, listCard, listRow, meButton, segments } from './parts.js'
 import { can } from './rights.js'
@@ -26,6 +27,8 @@ const GAMES_OPENED_TEXT = 'Games are on the TV now.'
 const GAMES_OPENING_TEXT = 'Opening on the TV…'
 const GAMES_ENTERING_TEXT = 'Getting you in…'
 const GAMES_AT_HOME_TEXT = 'Games are played on the home Wi-Fi.'
+export const GAMES_NOT_HERE_TEXT = 'Games are played on the home Wi-Fi, and this phone isn’t on it right now.'
+const GAMES_FAR_TEXT = 'Opens on the TV. You play on the home Wi-Fi.'
 const GAMES_PLAY_TEXT = 'Opens on the TV. This phone is your controller.'
 const GAMES_PLAY_WIDE_TEXT = 'Opens on the TV. This device is your controller.'
 const LEFT_BEHIND = ['game', 'vizioHome']
@@ -72,6 +75,7 @@ function refusalText(error, what, state) {
     case 'not-now': return 'That can’t be done right now.'
     case 'unknown-setting': return 'That option isn’t available.'
     case 'unknown-player': return GAMES_PLAYER_LEFT_TEXT
+    case 'home-only': return GAMES_NOT_HERE_TEXT
     case 'slow-down': return 'Wait a minute and try again.'
     case 'games-unavailable': return 'The games service isn’t answering. Try again in a moment.'
     case 'games-outdated': return GAMES_OUTDATED_TEXT
@@ -80,14 +84,20 @@ function refusalText(error, what, state) {
 }
 
 // A way into the room for this phone. Several phones may come at once, and the games take only a few questions at a
-// time. So once more.
-export async function askPass(api, room) {
+// time. So once more. A phone that came over Tailscale may be anywhere, and the games are only at home. So with
+// `farFrom`, the address of the games, it first looks whether they answer.
+export async function askPass(api, room, farFrom) {
   const ask = () => api('/api/games/pass', { room, guest: false })
-  try { return await ask() } catch (error) {
-    if (error.message !== 'games-unavailable') throw error
-    await new Promise(resolve => setTimeout(resolve, 500))
-    return ask()
+  async function twice() {
+    try { return await ask() } catch (error) {
+      if (error.message !== 'games-unavailable') throw error
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return ask()
+    }
   }
+  const answer = await twice()
+  if (farFrom && !await answers(farFrom)) throw Object.assign(Error('home-only'), { status: 409 }) // With the pass the games know which page asks.
+  return answer
 }
 
 export function gamesScreen({
@@ -330,7 +340,7 @@ export function gamesScreen({
     while (view.changing) await new Promise(resolve => setTimeout(resolve, 20)) // The game somebody just tapped comes first.
     if (view.entering !== entering) return
     try {
-      const { pass } = await askPass(api, room.id)
+      const { pass } = await askPass(api, room.id, viewer.far && view.guestUrl)
       if (view.entering !== entering || !view.active) return
       waitToEnter()
       // Behind the #, so it's never in a request or a log. The play page takes it out of its address at once.
@@ -1336,7 +1346,7 @@ export function gamesScreen({
     const block = room ? null : startBlock()
     if (block?.lasts) return { text, hint: block.text }
     if (!room && viewer.place === 'away') return { text, note: GAMES_AT_HOME_TEXT }
-    return { text, off: view.actionBusy, note: stillNeeded(room, game) || (room ? '' : small?.matches === false ? GAMES_PLAY_WIDE_TEXT : GAMES_PLAY_TEXT) }
+    return { text, off: view.actionBusy, note: stillNeeded(room, game) || (room ? '' : viewer.far ? GAMES_FAR_TEXT : small?.matches === false ? GAMES_PLAY_WIDE_TEXT : GAMES_PLAY_TEXT) }
   }
 
   function stillNeeded(room, game) {
@@ -1674,7 +1684,7 @@ export function joinScreen({ main, node, panel, button, api, enterScreen, viewer
     waitToEnter()
     draw()
     try {
-      const { pass } = await askPass(api, known.room.id)
+      const { pass } = await askPass(api, known.room.id, viewer.far && known.guestUrl)
       if (entering !== mine) return
       waitToEnter()
       location.assign(known.guestUrl + '#pass=' + pass)

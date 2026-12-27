@@ -38,6 +38,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   let elapsed = 0
   const timers = new Map()
   const calls = []
+  const looks = [] // The addresses this page looked at, whether they answer.
   let late = null
   let access = null // What the server says this device may do, with every answer.
   const windowEvents = new Map()
@@ -256,6 +257,19 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.emit('abort')
     }
   }
+  // Its keys are the saved ones, as in a real page.
+  function browserStorage(prefix) {
+    const keys = () => [...storage.keys()].filter(key => prefix ? key.startsWith(prefix) : !key.startsWith('kept:')).map(key => key.slice(prefix.length))
+    return new Proxy({
+      getItem: key => storage.get(prefix + key) ?? null,
+      setItem: (key, value) => storage.set(prefix + key, value),
+      removeItem: key => storage.delete(prefix + key)
+    }, {
+      ownKeys: target => [...Reflect.ownKeys(target), ...keys()],
+      getOwnPropertyDescriptor: (target, key) => typeof key === 'string' && keys().includes(key)
+        ? { value: storage.get(prefix + key), enumerable: true, configurable: true } : { ...Reflect.getOwnPropertyDescriptor(target, key), enumerable: false }
+    })
+  }
   function timer(callback, ms, interval = false) {
     const key = Symbol()
     timers.set(key, { callback, ms, interval, due: elapsed + ms })
@@ -280,25 +294,20 @@ function page(path, respond, storage = new Map(), env = {}) {
     ...(env.createImageBitmap ? { createImageBitmap: env.createImageBitmap } : {}),
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
     window: win,
-    sessionStorage: new Proxy({
-      getItem: key => storage.get(key) ?? null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key)
-    }, { // Its keys are the saved ones, as in a real page.
-      ownKeys: target => [...Reflect.ownKeys(target), ...storage.keys()],
-      getOwnPropertyDescriptor: (target, key) => storage.has(key)
-        ? { value: storage.get(key), enumerable: true, configurable: true } : { ...Reflect.getOwnPropertyDescriptor(target, key), enumerable: false }
-    }),
-    localStorage: {
-      getItem: key => storage.get('kept:' + key) ?? null,
-      setItem: (key, value) => storage.set('kept:' + key, value),
-      removeItem: key => storage.delete('kept:' + key)
-    },
+    sessionStorage: browserStorage(''),
+    localStorage: browserStorage('kept:'),
     setTimeout: (callback, ms) => !env.repeats && repeatWaits.includes(ms) ? queueMicrotask(callback) : timer(callback, ms),
     setInterval: (callback, ms) => timer(callback, ms, true),
     URL: env.URL ?? URL, clearTimeout: key => timers.delete(key), clearInterval: key => timers.delete(key),
     requestAnimationFrame: callback => timer(callback, 16), cancelAnimationFrame: key => timers.delete(key),
     fetch: async (path, options) => {
+      if (/^https:/.test(path)) { // Only ever a look whether another address answers.
+        assert.equal(new URL(path).pathname, '/api/reach')
+        assert.deepEqual([options.credentials, options.method, options.mode], ['omit', undefined, 'cors'])
+        looks.push(new URL(path).origin)
+        if (!await env.answers?.(new URL(path).origin)) throw new TypeError('Failed to fetch')
+        return { ok: true }
+      }
       const data = options.body && JSON.parse(options.body)
       const number = options.headers?.['Hafa-Change']
       if (data !== undefined) assert.match(number, /^[0-9a-f]{32}$/, 'a change without a number: ' + path)
@@ -315,7 +324,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
       const status = result.status ?? (result.error ? 500 : 200)
-      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : name === 'Hafa-Page' ? line && (env.serverPage ?? null) : name === 'Retry-After' ? result.retryAfter ?? null : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : name === 'Hafa-Page' ? line && (env.serverPage ?? null) : name === 'Hafa-Way' ? env.way ?? null : name === 'Retry-After' ? result.retryAfter ?? null : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
       if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
       // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
       const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
@@ -340,7 +349,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       assert.ok(link, 'no way to ' + path)
       this.event('click', { target: link })
     },
-    calls, lists, uploads, location, storage, history,
+    calls, looks, lists, uploads, location, storage, history,
     setAccess(role, ...rights) { access = accessLine({ role, rights }) },
     // The next answer was made before the rights changed.
     lateAccess(role, ...rights) { late = accessLine({ role, rights }) },
@@ -995,7 +1004,7 @@ test('every request of the page goes through one place, so every change can be r
   const files = readdirSync(new URL('./public/', import.meta.url)).filter(name => name.endsWith('.js'))
   const uses = pattern => files.flatMap(name =>
     [...readFileSync(new URL('./public/' + name, import.meta.url), 'utf8').matchAll(pattern)].map(() => name))
-  assert.deepEqual(uses(/\bfetch\s*\(/g), ['control.js'], 'send changes with api(path, data)')
+  assert.deepEqual(uses(/\bfetch\s*\(/g), ['away.js', 'control.js'], 'send changes with api(path, data). away.js only looks whether another address answers')
   assert.deepEqual(uses(/\bask\(path/g), Array(5).fill('control.js'), 'only api() and sendOnce() may use ask(), and read(), which changes nothing')
   assert.deepEqual(uses(/\bsendOnce\(/g), ['show-now.js', 'tv-page.js'], 'only for the keys of the TV remote')
   assert.deepEqual(uses(/\bXMLHttpRequest\b/g), ['upload-page.js'], 'only for sending photos, which have receipts')
@@ -14085,6 +14094,163 @@ test('an invite says which address it works at', async () => {
   }
 })
 
+// The page has one address for home and away. The one in these tests is https://example.test.
+const oneAddress = 'https://example.test'
+
+test('with one address there is no word of another one, and one kind of link', async () => {
+  const text = app => app.main.textContent + app.dialog.textContent
+  let invites = [{ ...invitation, id: 'older', place: 'home' }, { ...invitation, id: 'oldest', place: 'away' }]
+  const app = page('/devices', path => {
+    if (path === '/api/session') return { ...owner, address: oneAddress }
+    if (path === '/api/invites') {
+      invites = [{ ...invitation, place: 'home' }, ...invites]
+      return { id: 'invite', secret, expires: invitation.expires, name: null }
+    }
+    return path === '/api/devices' ? overview({ invites }) : { shown: [], hidden: [] }
+  })
+  await settle()
+  assert.equal(app.main.textContent.match(/Works with Tailscale/g).length, 1, 'only for the link from before')
+  assert.doesNotMatch(text(app), /Works on home Wi-Fi|away page|Use this|new address/)
+  inviteForm(app).fire('submit')
+  await settle()
+  assert.match(app.dialog.textContent, /It opens on the home Wi-Fi, and anywhere with Tailscale on\./)
+  const sms = decodeURIComponent(app.dialog.querySelectorAll('a').find(anchor => anchor.textContent === 'Message').href)
+  assert.match(sms, new RegExp('Open this on the home Wi-Fi, then press Ask to join:\n' + oneAddress + '/join#' + secret + '\n'))
+  assert.match(sms, /Away from home it only opens with the family’s Tailscale on\./)
+  assert.doesNotMatch(sms, /Turn on Tailscale/, 'home Wi-Fi is enough')
+  const home = page('/', path => path === '/api/session' ? { ...owner, address: oneAddress } : {})
+  await settle()
+  home.buttonByKey('this-phone').click()
+  assert.doesNotMatch(text(home), /Tailscale|address/)
+  assert.deepEqual([app.looks, home.looks], [[], []])
+})
+
+test('with one address, no answer means home Wi-Fi or Tailscale, now and the next time it opens', async () => {
+  const kept = new Map()
+  const app = page('/photos', path => path === '/api/session' ? { ...owner, address: oneAddress } : { shown: [], hidden: [] }, kept)
+  await settle()
+  assert.equal(app.main.querySelector('h1').textContent, 'Photos')
+  const later = page('/', () => Promise.reject(new TypeError('Failed to fetch')), kept)
+  await settle(); await later.pass(2000); await settle()
+  assert.match(later.main.textContent, /Can’t reach Hafa TV\. Check that you’re on home Wi-Fi, or that Tailscale is on\./)
+})
+
+test('a tab at the old port goes to the one address with its path and what’s behind the #, once that answers', async () => {
+  const address = 'https://home.example.test'
+  async function open(path, { env = {}, storage, session = owner } = {}) {
+    const app = page(path, name => name === '/api/session' ? { ...session, address } : name === '/api/devices' ? overview() : { shown: [], hidden: [] },
+      storage, { answers: origin => origin === address, ...env })
+    app.location.replace = to => { app.went = to }
+    await settle()
+    return app
+  }
+  for (const [path, session] of [['/', owner], ['/photos#photo=' + '1'.repeat(32), owner], ['/join#' + secret, { state: 'signed-out' }]]) {
+    const app = await open(path, { session })
+    assert.equal(app.went, address + path)
+    assert.deepEqual(app.looks, [address])
+    assert.deepEqual(app.calls.map(call => call.path), ['/api/session'], 'nothing was begun here')
+  }
+  const silent = await open('/photos', { env: { answers: () => false } })
+  assert.equal(silent.went, undefined)
+  assert.equal(silent.main.querySelector('h1').textContent, 'Photos', 'it goes on where it is')
+  // Photos that still wait here would be forgotten at another address.
+  const row = phase => JSON.stringify([{ id: '1'.repeat(32), phase }])
+  for (const place of ['', 'kept:']) {
+    const key = place + 'hafa-control:photos:owner:uploads'
+    const busy = await open('/photos', { storage: new Map([[key, row('queued')]]) })
+    assert.deepEqual([busy.went, busy.looks], [undefined, []])
+    assert.equal((await open('/photos', { storage: new Map([[key, row('received')]]) })).went, address + '/photos')
+  }
+  // An icon on the Home Screen would get the browser's bars. It says what to do instead.
+  for (const env of [{ navigator: { standalone: true } }, { matchMedia: query => ({ matches: query.includes('standalone'), addEventListener() {}, removeEventListener() {} }) }]) {
+    const icon = await open('/', { env })
+    assert.deepEqual([icon.went, icon.looks], [undefined, []])
+    icon.buttonByKey('this-phone').click()
+    assert.match(icon.dialog.textContent, /address is https:\/\/home\.example\.test now\. It works away from home too.*add it to your Home Screen/)
+  }
+  // At the one address itself nothing moves.
+  const there = page('/', name => name === '/api/session' ? { ...owner, address: oneAddress } : {}, new Map(), { answers: () => true })
+  there.location.replace = () => assert.fail('it’s there already')
+  await settle()
+  assert.deepEqual(there.looks, [])
+})
+
+test('the away address from before leads to the one address with one line and one button', async () => {
+  const address = 'https://home.example.test', link = address + '/across#synthetic'
+  let there = false
+  const respond = path => path === '/api/session' ? { ...owner, place: 'away', address } : path === '/api/crossing' ? { link, expires: 0 }
+    : path === '/api/devices' ? overview() : { shown: [], hidden: [] }
+  const app = page('/', respond, new Map(), { answers: () => there, way: 'tailscale' })
+  app.location.assign = to => { app.went = to }
+  app.location.replace = () => assert.fail('it has another sign-in there')
+  await settle()
+  assert.match(app.main.textContent, /one address now, at home and away\. You won’t need a new invite\./)
+  assert.doesNotMatch(app.main.textContent, /Use this without Tailscale/)
+  app.button('Go to the new address', app.main).click()
+  await settle()
+  assert.match(app.main.textContent, /The new address doesn’t open on this phone yet\. You can stay here/)
+  assert.equal(app.calls.filter(call => call.path === '/api/crossing').length, 0)
+  there = true
+  app.button('Go to the new address', app.main).click()
+  await settle()
+  assert.equal(app.went, link)
+  const guest = page('/', path => path === '/api/session' ? { state: 'signed-out', place: 'away', address } : {})
+  await settle()
+  assert.match(guest.main.textContent, /one address now, at home and away: https:\/\/home\.example\.test/)
+  assert.doesNotMatch(guest.main.textContent, /Use this away from home/)
+})
+
+test('a phone that changes its way in the middle follows from the next answer on', async () => {
+  const env = { way: null }
+  const f = homePage({ env })
+  await f.start()
+  const inTwenty = async () => {
+    const before = f.asked('/api/now')
+    await f.p.pass(20_000)
+    return f.asked('/api/now') - before
+  }
+  assert.ok(f.images().every(image => !image.src.includes('/thumb')))
+  assert.ok(await inTwenty() >= 9)
+  env.way = 'tailscale'
+  assert.ok(await inTwenty() <= 5)
+  f.now = { photos: [{ id: '2'.repeat(32), version: 1, state: 'shown' }], age: 0 }
+  await f.p.pass(8_000)
+  assert.ok(f.images().some(image => image.src.includes('/thumb')), 'the small picture is enough')
+  env.way = null
+  await f.p.pass(8_000)
+  assert.ok(await inTwenty() >= 9)
+})
+
+test('over Tailscale Play looks whether the games answer, and says plainly when this phone isn’t at home', async () => {
+  const games = 'https://games.example.test:8756'
+  let there = false
+  const env = { way: 'tailscale', answers: origin => origin === games && there }
+  const f = await openGames({ env, on: (path, data, f) => path === '/api/games' ? { ...f.answer(path), passes: true, seat: null }
+    : path === '/api/games/pass' ? { pass: 'p'.repeat(32) } : undefined })
+  f.screen.location.assign = to => { f.went = to }
+  assert.equal(f.get('games-start').textContent, 'Play')
+  assert.match(f.text(), /Opens on the TV\. You play on the home Wi-Fi\./)
+  await inRoom(f, 0)
+  await f.tap(f.get('games-start'))
+  await settle()
+  assert.equal(f.went, undefined, 'the browser would hang there')
+  assert.match(f.said(), /Games are played on the home Wi-Fi, and this phone isn’t on it right now\./)
+  assert.deepEqual(f.screen.looks, [games])
+  there = true // At home, with Tailscale still on.
+  await f.tap(f.get('games-start'))
+  await settle()
+  assert.equal(f.went, games + '/#pass=' + 'p'.repeat(32))
+  // On the home Wi-Fi it goes straight in, also into games from before that can't be looked at.
+  const near = await openGames({ on: (path, data, f) => path === '/api/games' ? { ...f.answer(path), passes: true, seat: null }
+    : path === '/api/games/pass' ? { pass: 'p'.repeat(32) } : undefined })
+  near.screen.location.assign = to => { near.went = to }
+  await inRoom(near, 0)
+  await near.tap(near.get('games-start'))
+  await settle()
+  assert.equal(near.went, games + '/#pass=' + 'p'.repeat(32))
+  assert.deepEqual(near.screen.looks, [])
+})
+
 // Devices with people who really change, like on the server.
 function peoplePage({ people = [owner, tablet], path = '/devices', onRequest, storage, env } = {}) {
   let devices = structuredClone(people)
@@ -15978,13 +16144,13 @@ test('coming back to TV while another look is on its way still asks about the pi
 })
 
 test('away from home the page asks less often, and Home doesn’t doubt the picture in between', async () => {
-  const f = homePage({ role: { ...owner, place: 'away' }, age: 4_000 })
+  const f = homePage({ age: 4_000, env: { way: 'tailscale' } })
   await f.start()
   for (let second = 0; second < 45; second++) {
     await f.p.pass(1000)
     assert.equal(f.badge(), 'On the TV now', 'after ' + second + ' seconds')
   }
-  assert.ok(f.asked('/api/now') <= 4, 'it may go over mobile data')
+  assert.ok(f.asked('/api/now') <= 9, 'it may go over mobile data')
 })
 
 test('TV says in words what else is on, and offers the way back only where it works', async () => {
@@ -19822,16 +19988,16 @@ test('the left side hears within two seconds that the TV went off, on a screen t
   assert.match(besideWords(f.p), /The TV is off/)
 })
 
-test('a laptop asks for the picture no more often than it did, and far less away from home, and for the TV as often as TV does', async () => {
-  for (const [place, most] of [['home', 11], ['away', 3]]) {
+test('a laptop asks for the picture no more often than it did, and less over Tailscale, and for the TV as often as TV does', async () => {
+  for (const [way, most] of [[null, 11], ['tailscale', 4]]) {
     for (const path of ['/photos', '/devices']) {
-      const f = homePage({ path, role: { ...owner, place }, env: { laptop: true } })
+      const f = homePage({ path, env: { laptop: true, way } })
       await f.settle()
       assert.match(besideWords(f.p), /On the TV now/)
       f.p.calls.length = 0
       await f.p.pass(20_000)
       assert.ok(f.asked('/api/tv') >= 8 && f.asked('/api/tv') <= 11, 'TV: ' + f.asked('/api/tv'))
-      assert.ok(f.asked('/api/now') >= 1 && f.asked('/api/now') <= most, place + path + ' ' + f.asked('/api/now'))
+      assert.ok(f.asked('/api/now') >= 1 && f.asked('/api/now') <= most, way + path + ' ' + f.asked('/api/now'))
       assert.match(besideWords(f.p), /On the TV now/, 'and it doesn’t come and go in between')
       f.tv = { ...f.tv, reading: readingOf('off'), live: false }
       await f.p.pass(20_000)

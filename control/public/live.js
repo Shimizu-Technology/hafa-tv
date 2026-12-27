@@ -5,13 +5,13 @@ import { photoImagePath } from './photo-changes.js'
 // in control.js), and keeps what `hear` makes of the answer for all screens.
 export const liveNews = {
   path: '/api/now',
-  hear: ({ tv: _tv, ...answer }, place) => ({ now: { ...answer, heard: performance.now(), holds: place === 'away' ? NEWS_IS_NEW_AWAY_MS : NEWS_IS_NEW_MS } })
+  hear: ({ tv: _tv, ...answer }, far) => ({ now: { ...answer, heard: performance.now(), holds: far ? NEWS_IS_NEW_FAR_MS : NEWS_IS_NEW_MS } })
 }
 
 const REPORT_IS_NEW_MS = 15_000 // The TV tells which photo it shows with every photo, or every few seconds.
 const TOLD_IS_NEW_MS = 6_000
 const NEWS_IS_NEW_MS = 8_000
-const NEWS_IS_NEW_AWAY_MS = 25_000 // There the frame asks only every 20 seconds.
+const NEWS_IS_NEW_FAR_MS = 15_000 // Over Tailscale the frame asks only every 6 seconds, and an answer may take 5.
 const LIVE_FADE_MS = 240
 const LIVE_RETRY_MS = 5_000
 

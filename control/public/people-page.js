@@ -20,8 +20,7 @@ export function peopleScreen({
 
   function inviteShareLinks(link, name) {
     const subject = name ? 'Join Hafa TV — ' + name : 'Join Hafa TV'
-    const body = (viewer.place === 'away' ? 'Turn on Tailscale and open this' : 'Open this on the home Wi-Fi') + ', then press Ask to join:\n' + link +
-      '\nIt works once, for 24 hours. Open it on the phone you’ll use for Hafa TV.'
+    const body = away.inviteMessage(link)
     return {
       mailto: 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body),
       sms: 'sms:?&body=' + encodeURIComponent(body)
@@ -91,7 +90,7 @@ export function peopleScreen({
         saveDraft(nameDraft, null)
         setInviteLink({
           id: invitation.id,
-          url: location.origin + '/join#' + invitation.secret,
+          url: (viewer.address ?? location.origin) + '/join#' + invitation.secret,
           name: invitation.name ?? null,
           expires: invitation.expires
         }, invitation.expires)
@@ -169,8 +168,8 @@ export function peopleScreen({
     actions.dataset.count = String(actions.childElementCount)
     const cancel = button('Cancel this invite', event => cancelInvite(event.currentTarget, { id, name }), 'danger')
     cancel.dataset.control = 'cancel:' + id
-    const until = 'It works once, until ' + endsText(expires) + (viewer.place ? '. ' + away.inviteKind(viewer.place) : '') + '. ' +
-      (viewer.place === 'away' ? 'For someone without Tailscale, make the link on the home page. ' : '') +
+    const kind = away.inviteKind(viewer.address ? 'home' : viewer.place)
+    const until = 'It works once, until ' + endsText(expires) + (kind && '. ' + kind) + '. ' + away.inviteNote() +
       'When they ask to join, you see their code here.'
     content.append(actions, label, node('p', until, 'details'), cancel)
     shareSheet = content
@@ -350,7 +349,7 @@ export function peopleScreen({
     const row = listRow({
       title: inviteTitle(item),
       details: (item.role === 'owner' || isUsual(item) ? '' : accessSummary(item) + ' · ') + 'Ends ' + endsText(item.expires) +
-        (viewer.place ? ' · ' + away.inviteKind(item.place) : ''),
+        (away.inviteKind(item.place) && ' · ' + away.inviteKind(item.place)),
       onTap: () => openOpenInvite(row, item)
     })
     row.dataset.control = 'open-invite:' + item.id

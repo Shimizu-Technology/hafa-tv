@@ -65,9 +65,9 @@ async function readHiddenKey() {
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')
 }
 
-// The ports that deploy/open-doors.pl opened: `home=3 tailscale=4 homePlain=5 tailscalePlain=6`, each the number of an open socket.
+// Port 443 on two addresses, as deploy/open-doors.pl opened them: `home=3 tailscale=4`, each the number of an open socket.
 function openDoors(text = '') {
-  return Object.fromEntries([...text.matchAll(/(?<![^ ])(home|tailscale|homePlain|tailscalePlain)=([3-9])(?![^ ])/g)]
+  return Object.fromEntries([...text.matchAll(/(?<![^ ])(home|tailscale)=([3-9])(?![^ ])/g)]
     .map(([, door, fd]) => [door, { fd: Number(fd) }]))
 }
 

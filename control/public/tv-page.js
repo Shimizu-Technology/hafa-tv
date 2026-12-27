@@ -1,5 +1,5 @@
 import { farKnock } from './far-evening.js'
-import { askPass } from './games-page.js'
+import { GAMES_NOT_HERE_TEXT, askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { button, icon, listCard, listRow, meButton } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
@@ -54,7 +54,7 @@ export function tvScreen({
 
   const openPhoto = node('a', '', 'live-open')
   openPhoto.setAttribute('aria-label', 'Open this photo')
-  const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto], onShown })
+  const live = liveCard({ node, thumb: () => viewer.far, over: [openPhoto], onShown })
 
   const small = node('p', '', 'tv-now-small')
   const name = node('h2', '', 'tv-now-name')
@@ -224,7 +224,7 @@ export function tvScreen({
   async function look() {
     try {
       const answer = await api(liveNews.path)
-      if (active) tell(liveNews.hear(answer, viewer.place))
+      if (active) tell(liveNews.hear(answer, viewer.far))
     } catch (error) {
       if (active && error.message === 'access-denied') await onAccessLost()
       // Otherwise the frame looks again in a moment, and says so itself when it can't.
@@ -250,7 +250,7 @@ export function tvScreen({
     const mine = joining = {}
     render()
     try {
-      const { pass } = await askPass(api, game.room.id)
+      const { pass } = await askPass(api, game.room.id, viewer.far && game.guestUrl)
       if (!active || joining !== mine) return
       location.assign(game.guestUrl + '#pass=' + pass)
       mine.timer = setTimeout(stopJoining, GAME_ENTER_MS)
@@ -258,6 +258,7 @@ export function tvScreen({
       if (!active || joining !== mine) return
       stopJoining()
       if (error.message === 'access-denied') return void await onAccessLost()
+      if (error.message === 'home-only') return toast({ text: GAMES_NOT_HERE_TEXT, tone: 'bad' })
       visit('/games')
     }
   }

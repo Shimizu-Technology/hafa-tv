@@ -415,3 +415,23 @@ test('a phone may keep the shared pictures and nothing else', async () => {
     assert.equal((await f.call(path)).headers['cache-control'], 'no-store', path)
   }
 })
+
+test('the control page may look whether a phone gets here, and reads the answer only right after it asked for a pass', async () => {
+  const f = makeFixture()
+  const page = 'https://house.example.test'
+  const look = (origin, more) => f.call('/api/reach', { origin, headers: { 'sec-fetch-site': 'same-site' }, ...more })
+  const readable = async origin => (await look(origin)).headers['access-control-allow-origin']
+  assert.equal((await look(page)).status, 204)
+  assert.equal(await readable(page), undefined, 'nobody asked')
+  assert.equal(f.hub.givePass(f.room.getState().id, 'a'.repeat(32), page + '/', false).ok, true)
+  const { headers } = await look(page)
+  assert.equal(headers['access-control-allow-origin'], page)
+  assert.equal(headers['set-cookie'], undefined)
+  assert.equal(headers['access-control-allow-credentials'], undefined)
+  for (const other of ['https://evil.example', page + ':8755', page + '/', 'null', undefined]) assert.equal(await readable(other), undefined, String(other))
+  assert.equal((await look(page, { peer: '203.0.113.9' })).status, 403)
+  assert.equal((await look(page, { host: 'evil.example' })).status, 421)
+  assert.equal((await look(page, { method: 'POST' })).status, 405)
+  f.advance(61_000)
+  assert.equal(await readable(page), undefined, 'the pass is too old')
+})

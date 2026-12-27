@@ -93,8 +93,8 @@ function packing(accepted, offered = ['br', 'gzip']) {
 
 // Browsers may keep the page's own code and pictures, but ask every time whether they changed.
 const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
-// Whether anybody answers here. The page at its old address may ask this too (`askedFrom`), and it says nothing else.
-const isHere = {
+// Whether anybody answers here. The page at an address from before may ask this too (`askedFrom`), and it says nothing else.
+const isReached = {
   method: 'GET', public: true, outside: true, body: noBody, type: json, handler: () => ({})
 }
 const readCode = (file, type) => kept(readAsset(file, type))
@@ -238,7 +238,7 @@ export const controlRoutes = new Map(Object.entries({
   '/people.css': readCode('people.css', 'text/css; charset=utf-8'),
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
     [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
-  '/api/here': isHere,
+  '/api/reach': isReached,
   '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured, address }) => {
     const where = {
       ...(otherAddress && (identity.state === 'active' || place === 'away') && { place }),
@@ -983,7 +983,7 @@ export function controlHTTP({
   tv = createTvClient(), games = createGamesClient(),
   place = 'home', otherAddress = null, limits = rateLimits(now),
   // The one address of the page, when it has one that works everywhere. `way` says how a caller came, with every answer.
-  address = () => null, way = null, strict = false, connectTo = [], askedFrom = () => null, perPeer = peerLimit,
+  address = () => null, way = null, strict = false, connectTo = [], askedFrom = () => [], perPeer = peerLimit,
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline,
   restFor = restDeadline, keepChanges = rememberFor, memory = changeMemory(keepChanges)
 }) {
@@ -1295,7 +1295,7 @@ export function controlHTTP({
       response.setHeader('Content-Type', contentType)
       if (route.outside) {
         response.setHeader('Vary', 'Origin')
-        if (req.headers.origin && req.headers.origin === askedFrom()) response.setHeader('Access-Control-Allow-Origin', req.headers.origin)
+        if (askedFrom().includes(req.headers.origin)) response.setHeader('Access-Control-Allow-Origin', req.headers.origin)
       }
       if (packed) {
         response.setHeader('Content-Encoding', packed)

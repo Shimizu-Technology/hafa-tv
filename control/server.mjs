@@ -18,7 +18,6 @@ import { readDateList } from './photo-dates.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
 import { movePhotos } from './photo-tables.mjs'
-import { plainDoor } from './plain-door.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
 import { can } from './public/rights.js'
 import { readDecidedLists, reviewStore } from './review.mjs'
@@ -189,7 +188,7 @@ function usableAwayName(config, home, report) {
   return null
 }
 
-// The page's one address is a name without a port, at home and over Tailscale. Ports 443 and 80 are opened before this
+// The page's one address is a name without a port, at home and over Tailscale. Port 443 is opened before this
 // program starts and handed over (`config.doors`, see deploy/open-doors.pl). Whatever is wrong with them, the page
 // still starts on the port it always had, which stays for bookmarks and icons from before.
 function usableDoors(config, report) {
@@ -235,7 +234,7 @@ export async function startControl(config, {
       clearInterval(timer)
       clearInterval(photoTimer)
       await Promise.all([
-        closeServer(server, sockets), ...doors.map(door => door.close()), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
+        closeServer(server, sockets), ...doors.map(door => closeServer(door.listener, door.sockets)), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
         gamePhotos?.close()
       ])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
@@ -611,44 +610,31 @@ export async function startControl(config, {
       const gamesOrigin = one && gamesConfig ? new URL(buildGuestUrl(gamesConfig.gamesHost)).origin : null
       const oneAddress = () => one ? origin.origin : null
 
-      // Opens one of the doors that were handed over. Null when it's not there or not what it should be.
-      async function openDoor(where, expected, listener, closeIt, problem) {
+      // Opens the page on one of the doors that were handed over. Null when it's not there or not what it should be.
+      async function openPage(where, expected, options, problem) {
+        let doorOrigin = null
+        const doorSockets = new Set()
+        const listener = controlHTTP({
+          ...shared, tls: validateTLS(pem, config.name), getOrigin: () => doorOrigin, sockets: doorSockets, address: oneAddress,
+          strict: true, connectTo: gamesOrigin ? [gamesOrigin] : [],
+          askedFrom: () => [oldOrigin, away?.listener()?.origin].filter(Boolean).map(({ origin }) => origin), ...options
+        })
         const broken = () => report(problem)
         try {
           if (!where) throw Error('no-door')
           listener.listen(where)
           await once(listener, 'listening')
           if ('fd' in where && listener.address().address !== expected) throw Error('wrong-address')
-          listener.on('error', broken)
-          doors.push({ close: closeIt, useCertificate: tls => listener.setSecureContext?.(tls) })
-          return listener.address().port
         } catch (error) {
-          await closeIt()
+          await closeServer(listener, doorSockets)
           // The home address changed since the doors were opened. The next start opens them on the new one.
           if (error.message === 'wrong-address' && expected === initial.address) throw new StartupError('controlAddressChanged')
           broken()
           return null
         }
-      }
-
-      async function openPage(where, expected, options, problem) {
-        let doorOrigin = null
-        const doorSockets = new Set()
-        const listener = controlHTTP({
-          ...shared, tls: validateTLS(pem, config.name), getOrigin: () => doorOrigin, sockets: doorSockets, address: oneAddress,
-          strict: true, connectTo: gamesOrigin ? [gamesOrigin] : [], askedFrom: () => oldOrigin?.origin, ...options
-        })
-        const port = await openDoor(where, expected, listener, () => closeServer(listener, doorSockets), problem)
-        return doorOrigin = port === null ? null : authority(config.name, port)
-      }
-
-      async function openPlain(where, expected, allowedPeer) {
-        if (!where) return
-        const listener = plainDoor({ name: config.name, allowedPeer, getOrigin })
-        await openDoor(where, expected, listener, () => new Promise(resolve => {
-          listener.close(resolve)
-          listener.closeAllConnections()
-        }), 'controlPlainPortUnavailable')
+        listener.on('error', broken)
+        doors.push({ listener, sockets: doorSockets })
+        return doorOrigin = authority(config.name, listener.address().port)
       }
 
       const newOrigin = one && await openPage(one.home, initial.address, { allowedPeer: atHome },
@@ -670,8 +656,6 @@ export async function startControl(config, {
         await openPage(one.tailscale, one.address, {
           allowedPeer: byTailscale, way: 'tailscale', perPeer: socketLimit
         }, 'controlTailscaleUnavailable')
-        await openPlain(one.homePlain, initial.address, atHome)
-        await openPlain(one.tailscalePlain, one.address, byTailscale)
       }
       if (awayName) {
         away = followAddress({
@@ -681,7 +665,8 @@ export async function startControl(config, {
             const awaySockets = new Set()
             const listener = controlHTTP({
               ...shared, tls: validateTLS(pem, awayName), getOrigin: () => awayOrigin, sockets: awaySockets,
-              allowedPeer: inTailscaleRange, place: 'away', way: 'tailscale', address: oneAddress, otherAddress: { place: 'home', origin: getOrigin }
+              allowedPeer: inTailscaleRange, place: 'away', way: 'tailscale', address: oneAddress, connectTo: one ? [origin.origin] : [],
+              otherAddress: { place: 'home', origin: getOrigin }
             })
             listener.listen({ host, port: config.port })
             await once(listener, 'listening')
@@ -714,7 +699,7 @@ export async function startControl(config, {
           if (!next.equals(pem)) {
             const tls = validateTLS(next, config.name)
             server.setSecureContext(tls)
-            for (const door of doors) door.useCertificate(tls)
+            for (const { listener } of doors) listener.setSecureContext(tls)
             pem = next
             away?.listener()?.useCertificate()
             report('controlTLSReloaded')

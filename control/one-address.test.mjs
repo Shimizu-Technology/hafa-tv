@@ -5,7 +5,6 @@ import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { request as plainRequest } from 'node:http'
 import { request } from 'node:https'
 import { connect, createServer, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -68,13 +67,12 @@ async function freePort() {
 async function fixture(t, { config, doors, ...options } = {}) {
   let time = Date.now()
   const reports = []
-  const port = await freePort(), plain = await freePort()
+  const port = await freePort()
   const control = await startControl({
     state: join(root, String(++index)), name, awayName, port: 0, interface: 'home0', tailscaleAddress: own,
     tlsDirectory: tls, tlsUid: process.geteuid(), tlsGid: process.getegid(),
     doors: {
-      home: { host: '127.0.0.1', port }, tailscale: { host: '::1', port },
-      homePlain: { host: '127.0.0.1', port: plain }, tailscalePlain: { host: '::1', port: plain }, ...doors
+      home: { host: '127.0.0.1', port }, tailscale: { host: '::1', port }, ...doors
     }, ...config
   }, {
     now: () => time, report: event => reports.push(event), awayAddress: () => '127.0.0.1', ...options,
@@ -127,7 +125,7 @@ async function fixture(t, { config, doors, ...options } = {}) {
     const { data } = await adminCommand(control.socket, ['first-owner'])
     return Object.assign(await letIn(browser(), way, data.link, 'Test owner'), { link: data.link })
   }
-  return { control, reports, browser, owner, letIn, port, plain, advance: ms => { time += ms } }
+  return { control, reports, browser, owner, letIn, port, advance: ms => { time += ms } }
 }
 
 test('the page’s own address is one made-up private one, however it’s spelled', () => {
@@ -242,45 +240,26 @@ test('phones that hang over Tailscale never keep the home address busy, or the o
   assert.equal((await phone.session('tailscale')).id, phone.id)
 })
 
-test('only the page at its old port may ask from there whether the new address answers', async t => {
+test('only the page at its addresses from before may ask from there whether the new one answers', async t => {
   const f = await fixture(t)
   const phone = f.browser()
-  const here = async (way, origin) => (await phone.ask(way, '/api/here', undefined, { headers: { ...(origin && { Origin: origin }), 'Sec-Fetch-Site': 'same-site' } }))
+  const here = async (way, origin) => (await phone.ask(way, '/api/reach', undefined, { headers: { ...(origin && { Origin: origin }), 'Sec-Fetch-Site': 'same-site' } }))
   for (const way of ['home', 'tailscale']) {
-    const { status, data, headers } = await here(way, f.control.oldOrigin)
-    assert.deepEqual([status, data], [200, {}])
-    assert.equal(headers['access-control-allow-origin'], f.control.oldOrigin)
-    assert.equal(headers['access-control-allow-credentials'], undefined)
-    assert.equal(headers['set-cookie'], undefined)
-    for (const other of ['https://evil.example', f.control.awayOrigin(), 'null', undefined]) {
+    for (const origin of [f.control.oldOrigin, f.control.awayOrigin()]) {
+      const { status, data, headers } = await here(way, origin)
+      assert.deepEqual([status, data], [200, {}])
+      assert.equal(headers['access-control-allow-origin'], origin)
+      assert.equal(headers['access-control-allow-credentials'], undefined)
+      assert.equal(headers['set-cookie'], undefined)
+    }
+    for (const other of ['https://evil.example', 'null', undefined]) {
       assert.equal((await here(way, other)).headers['access-control-allow-origin'], undefined, String(other))
     }
   }
   assert.equal((await phone.ask('home', '/api/session', undefined, { headers: { Origin: f.control.oldOrigin } })).headers['access-control-allow-origin'], undefined)
   const policy = async way => (await phone.ask(way, '/')).headers['content-security-policy']
-  assert.match(await policy('old'), new RegExp(`connect-src 'self' ${f.control.origin.replaceAll('.', '\\.')}$`))
+  for (const way of ['old', 'away']) assert.match(await policy(way), new RegExp(`connect-src 'self' ${f.control.origin.replaceAll('.', '\\.')}$`))
   assert.doesNotMatch(await policy('home'), /connect-src/)
-})
-
-test('port 80 only sends the page’s own name on to https', async t => {
-  const f = await fixture(t)
-  const ask = (host, path, wanted, method = 'GET') => new Promise((resolve, reject) => {
-    plainRequest({ host, port: f.plain, path, method, agent: false, headers: { Host: wanted } }, async response => {
-      let text = ''
-      for await (const part of response) text += part
-      resolve({ status: response.statusCode, to: response.headers.location, cookie: response.headers['set-cookie'], text })
-    }).on('error', reject).end()
-  })
-  pretend.set(f.plain + ' IPv6', own)
-  for (const host of ['127.0.0.1', '::1']) {
-    assert.deepEqual(await ask(host, '/photos', name), { status: 307, to: f.control.origin + '/photos', cookie: undefined, text: '' })
-    assert.equal((await ask(host, '//evil.example/x', name)).to, f.control.origin + '//evil.example/x', 'still at the page')
-    for (const [other, path] of [['evil.example', '/'], [awayName, '/'], [name + '.evil.example', '/'], [name, 'http://evil.example/']]) {
-      assert.deepEqual(await ask(host, path, other), { status: 421, to: undefined, cookie: undefined, text: '' }, other + path)
-    }
-  }
-  pretend.set(f.plain + ' IPv6', 'fd00:db8::2')
-  await assert.rejects(ask('::1', '/', name))
 })
 
 test('whatever is wrong with the new doors, the page starts on its old port', async t => {
@@ -292,8 +271,7 @@ test('whatever is wrong with the new doors, the page starts on its old port', as
     [{ doors: { home: undefined } }, /^controlPort443Unavailable/, 'old'],
     [{ doors: { tailscale: { host: 'fd00:db8::1', port: 0 } } }, /^controlTailscaleUnavailable$/, 'home'],
     [{ doors: { tailscale: undefined } }, /^controlTailscaleUnavailable$/, 'home'],
-    [{ doors: { tailscale: { fd: 987 } } }, /^controlTailscaleUnavailable$/, 'home'],
-    [{ doors: { homePlain: { fd: 987 } } }, /^controlPlainPortUnavailable$/, 'home']
+    [{ doors: { tailscale: { fd: 987 } } }, /^controlTailscaleUnavailable$/, 'home']
   ]
   for (const [options, problem, main] of cases) {
     const f = await fixture(t, options)

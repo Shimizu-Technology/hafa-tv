@@ -207,6 +207,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/settings': { method: 'GET', who: 'public', status: [200] },
     '/across': { method: 'GET', who: 'public', status: [200] },
     '/away.js': { method: 'GET', who: 'public', status: [200] },
+    '/api/reach': { method: 'GET', who: 'public', status: [200] },
     '/updates.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
@@ -328,7 +329,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
       if (allowed[who](person)) assert.ok(status.includes(reply.status), `${label} got ${reply.status}`)
       else if (who === 'joining') assert.deepEqual([reply.status, reply.data], [409, { error: 'already-approved' }], label)
       else assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }], label)
-      if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
+      if (!path.startsWith('/api/') || path === '/api/reach') assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       else {
         assert.equal(reply.headers['hafa-access'], person.role && [person.role, ...(person.rights ?? [])].join(' '), label)
         assert.equal(reply.headers['hafa-page'], person.role && pageVersion, label)
