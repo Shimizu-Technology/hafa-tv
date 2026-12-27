@@ -434,6 +434,16 @@ export function photoViewer({
       setAddress(id)
       show(id)
     },
+    // order() knows more now, such as when a list that was still loading has come. The photo that's open stays.
+    reorder() {
+      const fresh = current === null ? [] : order()
+      if (!fresh.includes(current)) return
+      finishSlide()
+      ids = order()
+      drawn = drawn && 'reorder'
+      place()
+      render()
+    },
     // For a screen reader, about something a button already says.
     tell(text) { said.textContent = text },
     // After a sheet over it closes: the same button, or the photo.

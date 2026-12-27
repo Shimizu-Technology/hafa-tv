@@ -28,7 +28,8 @@
 /* The picture gets its whole 16:9 as soon as there's room, and what's left then goes to the three doors. `--rest` is what
    everything else takes, with the room of the quiet line, so nothing changes its size when that comes. */
 .tv-screen {
-  --rest: calc(var(--dock) + var(--raise) + env(safe-area-inset-top, 0px) + 16.4rem);
+  --rest: calc(var(--dock) + var(--raise) + env(safe-area-inset-top, 0px) + 16.4rem + var(--played));
+  --played: calc(1.45rem + 72px + var(--s3)); /* The row of what just played, with its title. */
   --picture: clamp(118px, 100svh - var(--rest) - 6.5rem, min(56.25vw - 20px, 273px));
   --door: clamp(6.5rem, 100svh - var(--rest) - var(--picture), 12.5rem);
 }
@@ -72,6 +73,29 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 @media (max-height: 44em) {
   .tv-now-other.tv-now-other { gap: 10px; padding-block: var(--s2); }
   .tv-now-name { font-size: 1.625rem; }
+}
+
+/* What just played, in one line that scrolls sideways to the edge of the screen. Its room is there before there's anything. */
+.tv-played { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s1); min-height: calc(1.45rem + 72px); }
+.tv-played h2 { min-height: 0; font-size: var(--large); line-height: 1.45rem; font-weight: 600; }
+.tv-played-list {
+  display: flex; gap: var(--s2); margin-inline: calc(-1 * var(--gutter)); padding: 2px var(--gutter); overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+  scroll-padding-inline: var(--gutter);
+}
+.tv-played-list::-webkit-scrollbar { display: none; }
+.tv-played-list[hidden] { display: none; }
+.tv-played-photo, .tv-played-all { flex: none; width: 86px; height: 64px; min-height: 0; padding: 0; overflow: hidden; border-radius: var(--r-control); -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.tv-played-photo { background: var(--sunken); }
+.tv-played-photo img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.tv-played-photo img.is-broken { visibility: hidden; }
+.tv-played-photo[aria-hidden="true"] { visibility: hidden; }
+.tv-played-all { width: auto; min-width: 86px; padding-inline: var(--s3); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); color: var(--accent); white-space: nowrap; }
+.tv-played-nothing { align-self: center; color: var(--dim); }
+/* A phone with its browser's bars has no room for it over the doors. There it's under them, where the quiet line comes too. */
+@media (max-height: 44em) and (max-width: 52.49em) {
+  .tv-screen { --played: 0px; }
+  .tv-played { order: 1; }
+  .tv-dock { order: 2; }
 }
 
 .tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
@@ -168,13 +192,15 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 @media (min-width: 52.5em) {
   body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
   .tv-screen {
-    --picture: clamp(200px, 100svh - 15rem, min(33vw, 460px)); --door: 6.5rem;
+    --picture: clamp(200px, 100svh - 15rem - var(--played), min(33vw, 460px)); --door: 6.5rem;
     grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0;
   }
   .tv-screen > .heading { grid-column: 1 / -1; }
   .home-me { display: none; }
   .tv-dock::before { content: none; }
   .tv-now { grid-row: 2 / span 3; align-self: start; }
+  .tv-played { grid-column: 1; grid-row: 5; }
+  .tv-played-list { margin-inline: 0; padding-inline: 1px; }
   .tv-dock { position: static; grid-column: 2; grid-row: 3; padding: 0; background: none; }
   .tv-doors, .tv-quiet { grid-column: 2; }
   .tv-more-button { grid-row: 2; }

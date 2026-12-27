@@ -21,7 +21,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }

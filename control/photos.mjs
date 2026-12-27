@@ -16,11 +16,15 @@ import {
 
 import { photoDates } from './photo-dates.mjs'
 import { createPhotoTables } from './photo-tables.mjs'
+import { playedPhotos } from './played.mjs'
 import { uploadRecords } from './upload-records.mjs'
 
 const day = 24 * 60 * 60 * 1_000
 const retention = 90 * day
 export const DELETED_DAYS = 30
+// How many of the photos that just played go along every few seconds. The row on TV has twelve. The others are for a row
+// that's held still for a while: a photo it has that isn't among these is gone.
+const PLAYED_ALONG = 24
 const countEvery = 60 * 60 * 1_000
 const warmUpBatch = 10
 // How long one pass may copy photos to the TV's folder before it lets other requests through.
@@ -224,6 +228,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
       tombstone.run(id)
       remove.run(id)
+      played.forget(id)
     } else {
       update.run(to, actor, time, id)
       // Its albums keep the photo's place. Only shown and hidden photos count there.
@@ -295,6 +300,33 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     } catch {
       return null
     }
+  }
+
+  const photoOf = file => turnedPhoto.get(file)?.photo ?? replaced.get(file) ?? file
+
+  // What was in front on the TV, and when. The server looks by itself, also while no page is open.
+  const played = playedPhotos({ ran })
+  function hearPlayed() {
+    const time = now()
+    const status = readNow(time)
+    played.hear(status ? {
+      photos: [...new Set(status.photos.map(photoOf))], age: time - status.updatedAt,
+      stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000, wanted: show?.id
+    } : undefined)
+  }
+  // Newest first, and only photos this person sees in the library: a hidden or deleted one is gone with the same change,
+  // for everybody, and comes back with it. `on` is the one that's in front now. `all` leaves nothing out.
+  function justPlayed({ all = false } = {}) {
+    if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+    const on = played.front()
+    const photos = []
+    for (const { id, ago } of played.list()) {
+      if (!all && (id === on || photos.length === PLAYED_ALONG)) continue
+      if (select.get(id)?.state !== 'shown' || !available(id)) continue
+      const turned = turnedBy(id)
+      photos.push({ id, ago, ...(turned && { turned }) })
+    }
+    return { on: on && select.get(on)?.state === 'shown' && available(on) ? on : null, photos }
   }
 
   // "Show on the TV now". Only in memory, so a restart of this server never asks again. The request
@@ -504,7 +536,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const status = bytes && parseNowStatus(bytes)
       const age = status ? now() - status.updatedAt : -1
       if (age < 0) return nothing
-      const named = status.photos.flatMap(file => select.get(turnedPhoto.get(file)?.photo ?? replaced.get(file) ?? file) ?? [])
+      const named = status.photos.flatMap(file => select.get(photoOf(file)) ?? [])
       return {
         photos: named.filter(({ id, state }) => canSee(identity, state) && available(id)).map(photo => {
           const turned = turnedBy(photo.id)
@@ -723,7 +755,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
     },
     listPhotos: list,
-    onTvNow,
+    onTvNow, hearPlayed, justPlayed,
     playingCount: () => manifest?.photos.length ?? 0,
     addPhoto,
     uploadPhoto(id, identity, prepared, options) {

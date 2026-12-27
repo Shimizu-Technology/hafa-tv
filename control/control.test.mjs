@@ -206,6 +206,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/devices': { method: 'GET', who: 'public', status: [200] },
     '/settings': { method: 'GET', who: 'public', status: [200] },
     '/across': { method: 'GET', who: 'public', status: [200] },
+    '/played': { method: 'GET', who: 'public', status: [200] },
     '/away.js': { method: 'GET', who: 'public', status: [200] },
     '/updates.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
@@ -227,7 +228,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/remote.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-page.js': { method: 'GET', who: 'public', status: [200] },
     '/upload-page.js': { method: 'GET', who: 'public', status: [200] },
-    ...Object.fromEntries(['parts.js', 'dates.js', 'photo-date.js', 'upload-pictures.js', 'dropped-photos.js', 'live.js', 'tv-now.js', 'screen-settings.js', 'settings-page.js', 'photos-page.js', 'photo-grid.js', 'photo-icons.js', 'photo-list.js', 'photo-viewer.js', 'show-now.js', 'check-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css',
+    ...Object.fromEntries(['parts.js', 'dates.js', 'photo-date.js', 'upload-pictures.js', 'dropped-photos.js', 'live.js', 'tv-now.js', 'screen-settings.js', 'settings-page.js', 'photos-page.js', 'played-page.js', 'photo-grid.js', 'photo-icons.js', 'photo-list.js', 'photo-viewer.js', 'show-now.js', 'check-page.js', 'people-page.js', 'entry.js', 'base.css', 'entry.css',
       'photos.css', 'albums.css', 'check.css', 'tv.css', 'games.css', 'people.css'].map(file => ['/' + file, { method: 'GET', who: 'public', status: [200] }])),
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
     '/api/join-cookie': { method: 'POST', body: {}, who: 'joining', status: [200] },
@@ -238,6 +239,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'joining', status: [200] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, who: 'joining', status: [200, 409] },
     '/api/photos': { method: 'GET', who: 'member', status: [200] },
+    '/api/played': { method: 'GET', who: 'member', status: [200] },
     '/api/now': { method: 'GET', who: 'member', status: [200] },
     '/api/photos/:id/thumb': { method: 'GET', who: 'member', status: [404] },
     '/api/photos/:id/full': { method: 'GET', who: 'member', status: [404] },
@@ -2282,7 +2284,7 @@ test('a browser may keep the page code but checks it each time, and nothing else
   const code = ['/control.js', '/qr.js', '/albums.js', '/albums-look.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/dropped-photos.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/settings-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/photos.css',
     '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/far-evening.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
-    '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js']
+    '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js', '/played-page.js']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -4323,6 +4325,7 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos/many/undelete',
     '/api/photos/receipt/:id',
     '/api/photos/upload/:id',
+    '/api/played',
     '/api/review',
     '/api/review/:id/approve',
     '/api/review/:id/back',

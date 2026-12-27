@@ -497,6 +497,7 @@ export async function startControl(config, {
       const { mode, albums: names } = albums.playing()
       return {
         ...photos.onTvNow(identity),
+        played: photos.justPlayed(),
         plays: {
           mode, count: photos.playingCount(),
           ...(can(identity, 'photos') && { albums: names })
@@ -505,7 +506,7 @@ export async function startControl(config, {
       }
     }
     Object.assign(store, {
-      listPhotos, readNow, visiblePhoto: photos.visiblePhoto,
+      listPhotos, readNow, justPlayed: () => photos.justPlayed({ all: true }), visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
       removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, setTaken: photos.setTaken, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
@@ -561,6 +562,7 @@ export async function startControl(config, {
     gamePhotos.start()
     photoTimer = setInterval(() => {
       gamePhotos.maintain()
+      photos.hearPlayed()
       if (reconciling) return
       if (photos.keptTimeDue()) {
         try { void Promise.resolve(transaction(() => photos.countKeptTime())).catch(() => {}) } catch { /* The next look retries. */ }

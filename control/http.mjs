@@ -182,6 +182,7 @@ export const controlRoutes = new Map(Object.entries({
   '/settings': shell,
   '/games': shell,
   '/albums': shell,
+  '/played': shell,
   '/join': shell,
   '/devices': shell,
   '/across': shell,
@@ -208,6 +209,7 @@ export const controlRoutes = new Map(Object.entries({
   '/photo-grid.js': readCode('photo-grid.js', 'text/javascript; charset=utf-8'),
   '/photo-date.js': readCode('photo-date.js', 'text/javascript; charset=utf-8'),
   '/photo-icons.js': readCode('photo-icons.js', 'text/javascript; charset=utf-8'),
+  '/played-page.js': readCode('played-page.js', 'text/javascript; charset=utf-8'),
   '/photo-list.js': readCode('photo-list.js', 'text/javascript; charset=utf-8'),
   '/photo-viewer.js': readCode('photo-viewer.js', 'text/javascript; charset=utf-8'),
   '/show-now.js': readCode('show-now.js', 'text/javascript; charset=utf-8'),
@@ -292,6 +294,8 @@ export const controlRoutes = new Map(Object.entries({
     })),
     act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
   },
+  // Every photo that was in front on the TV since this server started, and how long ago. `/api/now` has the last few.
+  '/api/played': { ...read('member', ({ store }) => store.justPlayed()), photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
