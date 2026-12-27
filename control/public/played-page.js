@@ -63,14 +63,17 @@ export function openPlayed(visit, id) {
 export function playedRow({ node, button, onOpen, onAll }) {
   const element = node('section', '', 'tv-played')
   const title = node('h2', 'Just played')
+  const line = node('div', '', 'tv-played-line')
   title.id = 'tv-played-title'
   element.setAttribute('aria-labelledby', title.id)
   const list = node('div', '', 'tv-played-list')
-  const nothing = node('p', '', 'tv-played-nothing')
+  const nothing = node('p', 'Photos that play from now on show here.', 'tv-played-nothing') // Also right after a restart.
   const all = button('', onAll, 'tv-played-all')
   all.dataset.control = 'played-all'
   all.append(node('span', 'See all'))
-  element.append(title, list, nothing)
+  all.setAttribute('aria-label', 'See all photos that just played')
+  line.append(title, all)
+  element.append(line, list, nothing)
   element.hidden = true
 
   const tiles = new Map() // By photo: { entry, image, src, at }
@@ -123,11 +126,11 @@ export function playedRow({ node, button, onOpen, onAll }) {
     before = ids
     ids = next
     movedAt = performance.now()
-    const wanted = [...ids.map(id => tiles.get(id).entry), ...(ids.length ? [all] : [])]
+    const wanted = ids.map(id => tiles.get(id).entry)
     for (const child of Array.from(list.children)) if (!wanted.includes(child)) child.remove()
     wanted.forEach((child, index) => { if (list.children[index] !== child) list.insertBefore(child, list.children[index] ?? null) })
     for (const id of [...tiles.keys()]) if (!ids.includes(id)) tiles.delete(id)
-    if (focused) (wanted.includes(focused) ? focused : wanted[0])?.focus({ preventScroll: true })
+    if (focused) (wanted.includes(focused) ? focused : wanted[0] ?? all).focus({ preventScroll: true })
     list.scrollLeft = 0
     const steps = ids.indexOf(first)
     if (steps > 0 && before.length && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
@@ -168,9 +171,7 @@ export function playedRow({ node, button, onOpen, onAll }) {
         if (!gone && tile.entry.getAttribute('aria-label') !== words) tile.entry.setAttribute('aria-label', words)
       }
       nothing.hidden = ids.length > 0
-      list.hidden = !ids.length
-      const words = 'Photos show here once they’ve been on the TV.'
-      if (nothing.textContent !== words) nothing.textContent = words
+      list.hidden = all.hidden = !ids.length
     },
     // Somebody leaves the screen. Whoever only looked at a photo comes back to the row as it was.
     leave() { kept = { at: performance.now(), left: list.scrollLeft, id: list.contains(document.activeElement) ? document.activeElement : null } },
@@ -236,7 +237,7 @@ export function playedScreen({
   const loading = node('p', 'Loading photos…')
   loading.role = 'status'
   const recovery = node('div', '', 'photo-recovery stack')
-  const nothing = emptyState('tv', 'No photo has played yet', 'Photos show here once they’ve been on the TV. When Hafa TV restarts, this starts again from nothing.')
+  const nothing = emptyState('tv', 'Nothing here yet', 'Photos that play from now on show here. When Hafa TV restarts, this starts again.')
   nothing.hidden = true
   const wall = node('div', '', 'played-wall')
   wall.append(grid.element)

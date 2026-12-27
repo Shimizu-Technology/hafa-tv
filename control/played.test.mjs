@@ -1,12 +1,14 @@
 // Just played on the server: which photo is in front, tried with the TV's real page and the host behind it, and who
 // hears about it.
 import assert from 'node:assert/strict'
-import { chmodSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createPublishedFixture, syntheticPhotoId } from '../published.fixture.mjs'
-import { serializeNowStatus } from '../published-manifest.mjs'
+import { openBrowser } from '../games/test-browser.mjs'
+import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
+import { startHouse } from './house.fixture.mjs'
 import { ask, configuration, makeFolders, oldLibrary, person, photoId } from './photo-library.fixture.mjs'
 import { playedPhotos } from './played.mjs'
 import { startControl } from './server.mjs'
@@ -265,4 +267,62 @@ test('the picture of the TV and the library are about the one photo in front, wi
   assert.deepEqual(await live(), [photoId(4)])
   await f.report()
   assert.deepEqual(await live(), [])
+})
+
+// A made-up TV that writes what it shows, as the real one does: the photo in front first, then the next one.
+function madeUpTv({ publishedDir, statusDir }, startsWith) {
+  const path = join(statusDir, 'now.json')
+  const tv = { front: null, next: null, shown: [] }
+  let request = null
+  let turn = startsWith
+  const timer = setInterval(() => {
+    const manifest = parseManifest(readFileSync(join(publishedDir, 'manifest.json')))
+    if (manifest.show && manifest.show.request !== request) {
+      request = manifest.show.request
+      tv.front = manifest.show.photo
+      tv.shown.push(tv.front)
+    } else if (!tv.front) tv.front = manifest.photos[turn++]
+    tv.next = manifest.photos.find((id, index) => index >= turn && id !== tv.front)
+    writeFileSync(path + '.new', serializeNowStatus({ setId: manifest.setId, photos: [tv.front, tv.next], updatedAt: Date.now() }), { mode: 0o640 })
+    chmodSync(path + '.new', 0o640)
+    renameSync(path + '.new', path)
+  }, 250)
+  return Object.assign(tv, { goOn() { tv.front = null }, stop: () => clearInterval(timer) })
+}
+
+test('from opening the page to the photo back on the TV it is two taps, in a real browser', { timeout: 120_000 }, async t => {
+  const lei = person('Lei')
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people: [lei], photos: 5 })
+  t.after(() => house.close())
+  const tv = madeUpTv(house.folders, 0)
+  t.after(tv.stop)
+  await delay(5_500)
+  const passed = tv.front
+  tv.goOn()
+  await delay(5_500)
+
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: 'about:blank' })
+  const [name, value] = lei.cookie.split('=')
+  await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+  await page.send('Page.navigate', { url: house.control.origin + '/' })
+  let taps = 0
+  async function tap(selector) {
+    const at = `(() => { const item = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.offsetParent); if (!item) return null
+      const { left, top, width, height } = item.getBoundingClientRect()
+      const [x, y] = [left + width / 2, top + height / 2]
+      return item.contains(document.elementFromPoint(x, y)) ? { x, y, width, height } : null })()`
+    await page.until(at, selector)
+    await delay(700) // A screen that has just come takes no tap yet.
+    const { x, y, width, height } = await page.run(at)
+    assert.ok(width >= 44 && height >= 44, `${selector} is ${width} by ${height}`)
+    for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+    taps++
+  }
+  await tap(`[data-control="played:${passed}"]`)
+  await tap(`.viewer [data-control^="show-now"]`)
+  await page.until(`document.querySelector('.viewer').innerText.includes('On the TV now')`)
+  assert.deepEqual([tv.shown, tv.front], [[passed], passed])
+  assert.equal(taps, 2)
 })
