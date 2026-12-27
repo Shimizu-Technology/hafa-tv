@@ -2884,7 +2884,7 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
         writeFileSync(status, bytes, { mode: 0o640 })
         return (await request()).data.shown.filter(photo => photo.onTV).map(photo => photo.id)
       }
-      assert.deepEqual(await marked(makeStatus(time)), [first, second])
+      assert.deepEqual(await marked(makeStatus(time)), [first])
       assert.deepEqual(await marked(makeStatus(time - 15_000)), [])
       assert.deepEqual(await marked(makeStatus(time + 1)), [])
       assert.deepEqual(await marked(makeStatus(time, '0'.repeat(64))), [])

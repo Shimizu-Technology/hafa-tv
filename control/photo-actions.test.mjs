@@ -290,17 +290,17 @@ test('what is on the TV now is a small answer, with only the photos somebody may
 
   report([shown[0], shown[1]])
   const { id, version } = shown[0]
-  assert.deepEqual((await now()).photos, [{ id, state: 'shown', version }, { id: shown[1].id, state: 'shown', version: shown[1].version }])
+  assert.deepEqual((await now()).photos, [{ id, state: 'shown', version }], 'the one in front, not the one the TV has loaded for next')
   // A member sees the same photo, and not which albums there are.
   assert.deepEqual(await now(f.kiko), { photos: (await now()).photos, age: 0, plays: { mode: 'all', count: 4 }, seconds: 8 })
   f.advance(20_000)
-  assert.deepEqual([(await now()).photos.length, (await now()).age], [2, 20_000], 'old news comes with its age')
+  assert.deepEqual([(await now()).photos.length, (await now()).age], [1, 20_000], 'old news comes with its age')
 
   // It was hidden a moment ago, and the TV still shows it. Its report is about the list before.
   assert.equal((await f.many(f.ana, 'hide', [shown[0]])).status, 200)
   report([shown[0], shown[1]])
-  assert.deepEqual((await now()).photos.map(photo => photo.state), ['hidden', 'shown'])
-  assert.deepEqual((await now(f.kiko)).photos.map(photo => photo.id), [shown[1].id])
+  assert.deepEqual((await now()).photos.map(photo => photo.state), ['hidden'])
+  assert.deepEqual((await now(f.kiko)).photos, [], 'nor the next one, which isn’t up yet')
 
   report([{ id: photoId(999) }])
   assert.deepEqual((await now()).photos, [], 'a photo nobody knows')
@@ -339,8 +339,8 @@ test('who has the list of photos hears that nothing changed, and what is on the 
   for (const photos of [[shown[0]], [shown[1], shown[2]]]) {
     writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId, photos: photos.map(photo => photo.id), updatedAt: f.now() }), { mode: 0o640 })
     const reply = await askList(f, f.ana, mark)
-    assert.deepEqual([reply.status, reply.headers['hafa-on-tv'].split(' ').filter(Boolean).sort()], [304, ids(photos)])
-    assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), ids(photos), 'a whole answer says it too')
+    assert.deepEqual([reply.status, reply.headers['hafa-on-tv']], [304, photos[0].id], 'only the one in front')
+    assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), [photos[0].id], 'a whole answer says it too')
   }
   // The report is still new when the TV shows something else, goes off, or can't be asked.
   const report = () => writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId, photos: [shown[0].id], updatedAt: f.now() }), { mode: 0o640 })
