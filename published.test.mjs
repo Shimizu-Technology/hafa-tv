@@ -222,6 +222,9 @@ test('status now.json may say which of its photos is in front, and anything else
   assert.equal(Object.hasOwn(parse({}), 'front'), false)
   for (const front of [ID3, null, '', 0, true, [ID1], { id: ID1 }, ID1.toUpperCase() + ' ']) assert.equal(parse({ front }), null, JSON.stringify(front))
   assert.equal(parse({ front: ID1, extra: true }), null)
+  assert.equal(parse({ front: ID1, photos: [ID1, ID1] }), null)
+  for (const odd of [null, [], 'front', 1]) assert.equal(parseNowStatus(Buffer.from(JSON.stringify(odd))), null)
+  for (const bytes of [Buffer.from('{'), Buffer.from([0xff]), Buffer.alloc(0), Buffer.alloc(5000, ' '), undefined, '{}']) assert.equal(parseNowStatus(bytes), null)
   const { updatedAt, ...four } = report
   assert.equal(parseNowStatus(Buffer.from(JSON.stringify({ ...four, front: ID1 }))), null, 'front is no replacement for another key')
 })

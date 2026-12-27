@@ -380,7 +380,7 @@ the TV socket are unchanged, so both mixes play photos as before.
 
 `now.json` names the photo in front and the one loaded for next, or, for a moment after a request, the one
 that goes and the one that comes. A newer TV service also says itself which one is in front (`front`), and that is
-believed (`now-report.mjs` reads it). For an older one `played.mjs` works out from the order of the reports which one is really in
+believed. For an older one `played.mjs` works out from the order of the reports which one is really in
 front. It reads them every second, with no page open. `GET /api/now` (`photos`), the "On the TV" mark in the
 library and "Hide this photo" are about that one alone.
 
