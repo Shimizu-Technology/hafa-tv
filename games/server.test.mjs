@@ -395,7 +395,7 @@ test('phones over Tailscale arrive with this computer’s own address and get in
   await ends('127.0.0.6') // Everybody at home together has 64.
   for (const socket of open.splice(0)) socket.destroy()
   await delay(200)
-  for (const phone of [2, 3, 4, 5]) await connections('127.0.0.' + phone, 16)
+  for (const phone of [2, 3, 4, 5]) assert.equal(await connections('127.0.0.' + phone, 16), 16)
   caller = '127.0.0.1'
   assert.equal((await load()).status, 200, 'and a full home Wi-Fi leaves room for Tailscale')
   await ends('192.0.2.7')

@@ -321,7 +321,7 @@ test('body limit (4 KiB), command allowlist, rate limits (5/s cmds, 10/min room 
   })).status, 429)
 })
 
-test('over Tailscale one phone’s wrong tries leave the others theirs, and all of them leave the home Wi-Fi’s', async () => {
+test('one phone’s wrong tries over Tailscale leave another one its own, and all of them together leave half for the home Wi-Fi', async () => {
   for (const [path, body, wrong] of [
     ['/api/room', { code: 'ZZZZ' }, 404],
     ['/api/join', { code: 'ZZZZ', avatar: 'avatar-01' }, 404],
@@ -342,7 +342,7 @@ test('over Tailscale one phone’s wrong tries leave the others theirs, and all 
     while ((await tries(await phone(), 1))[0] === wrong) left++
     assert.equal(left, 39)
     assert.deepEqual(await tries(first, 1, '192.0.2.50'), [wrong], 'and at home everybody goes on')
-    for (let peer = 51; peer <= 54; peer++) await tries(first, 10, `192.0.2.${peer}`)
+    for (let peer = 51; peer <= 54; peer++) assert.deepEqual(await tries(first, 10, `192.0.2.${peer}`), Array(10).fill(wrong), 'home phone ' + peer)
     f.advance(60_001)
     assert.deepEqual(await tries(first, 1), [wrong], 'after a minute it starts again')
   }
