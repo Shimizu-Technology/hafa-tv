@@ -1370,9 +1370,10 @@ export function controlHTTP({
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
     const isShared = peer === sharedPeer
-    const isFull = count >= (isShared ? socketLimit : peerLimit) && !closeLongestResting(other => other === peer)
-    const isHomeFull = !isShared && sockets.size - (peers.get(sharedPeer) ?? 0) >= socketLimit && !closeLongestResting(other => other !== sharedPeer)
-    if (!allowedPeer(peer) || isFull || isHomeFull) {
+    const isFull = () => count >= (isShared ? socketLimit : peerLimit) && !closeLongestResting(other => other === peer)
+    const isHomeFull = () => !isShared && sockets.size - (peers.get(sharedPeer) ?? 0) >= socketLimit && !closeLongestResting(other => other !== sharedPeer)
+    // In this order: whoever gets no connection anyway closes nobody else's.
+    if (!allowedPeer(peer) || isFull() || isHomeFull()) {
       socket.destroy()
       return
     }
