@@ -228,7 +228,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
       tombstone.run(id)
       remove.run(id)
-      played.forget(id)
+      forgotten.push(id)
     } else {
       update.run(to, actor, time, id)
       // Its albums keep the photo's place. Only shown and hidden photos count there.
@@ -391,6 +391,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let changed = false
   let copying = false // More photos are on their way to the TV's folder.
   const written = []
+  const forgotten = [] // Gone for good, once the change is through.
   const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null, theme: DEFAULT_THEME, dates: true }
   const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
   // When each photo is from, for the TV. The one somebody asked for may be outside what plays.
@@ -660,7 +661,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   return {
-    begin() { renamed = changed = false; written.length = 0; showBefore = show; endedBefore = !!show?.ended },
+    begin() { renamed = changed = false; written.length = forgotten.length = 0; showBefore = show; endedBefore = !!show?.ended },
     markChanged() { changed = true },
     playable() {
       return tvPhotos.all().map(({ id }) => id).filter(available)
@@ -696,11 +697,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     },
     committed() {
       written.length = 0
+      for (const id of forgotten.splice(0)) played.forget(id)
       if (!changed) return
       checkpoint(3)
       finish({ mutation: true })
     },
     rolledBack() {
+      forgotten.length = 0
       dates.forget()
       if (show !== showBefore) {
         if (show) show.ended = true

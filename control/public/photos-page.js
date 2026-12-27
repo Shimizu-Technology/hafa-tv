@@ -536,6 +536,7 @@ export function photosScreen({
   function choosing() {
     bar.render()
     select.classList.toggle('photo-away', grid.isChoosing())
+    if (list.data) renderLatest()
     messages.render()
     if (!grid.isChoosing() && !dialog.open && !viewing.isOpen() && isVisible(select)) select.focus({ preventScroll: true })
   }

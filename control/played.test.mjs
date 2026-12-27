@@ -152,14 +152,14 @@ test('a photo that never came up isn’t in the list, and the one that stayed up
 
 // --- Who hears about it ---
 
-async function library(t, options = {}) {
+async function library(t, { settings, ...options } = {}) {
   const made = makeFolders()
   const ana = person('Ana')
   const lei = person('Lei', 'member')
   const stranger = person('Stranger')
   oldLibrary(made, { count: 6, stateOf: () => 'shown', people: [ana, lei], ...options })
   let shift = 0
-  const start = () => startControl(configuration(made), { now: () => Date.now() + shift, ran: () => performance.now() + shift })
+  const start = () => startControl(configuration(made), { now: () => Date.now() + shift, ran: () => performance.now() + shift, ...settings })
   let control = await start()
   t.after(async () => {
     await control.close()
@@ -235,6 +235,23 @@ test('a hidden or deleted photo is gone at once for everybody, its picture too f
   assert.equal((await f.now()).on, null)
   assert.equal((await f.now(f.ana)).on, null)
   assert.equal((await f.ask(f.stranger, '/api/played')).status, 403)
+})
+
+test('a photo whose removal for good didn’t go through is still in what played when it comes back', async t => {
+  let fail = false
+  const f = await library(t, { settings: { photoCheckpoint(step) { if (fail && step === 1) throw Error('test failure') } } })
+  await f.report(photoId(0), photoId(1))
+  f.advance(10_000)
+  await f.report(photoId(1), photoId(2))
+  assert.equal((await f.now()).on, photoId(1))
+  const many = async (action, version) => f.ask(f.ana, '/api/photos/many/' + action, { photos: [{ id: photoId(0), version }] })
+  const { version } = (await f.ask(f.ana, '/api/photos')).data.shown.find(({ id }) => id === photoId(0))
+  const [deleted] = (await many('delete', version)).data.changed
+  fail = true
+  assert.equal((await many('remove', deleted.version)).status, 503)
+  fail = false
+  assert.equal((await many('undelete', deleted.version)).status, 200)
+  assert.ok(idsIn(await f.all()).includes(photoId(0)))
 })
 
 test('what goes along every few seconds stays small, however much has played', async t => {

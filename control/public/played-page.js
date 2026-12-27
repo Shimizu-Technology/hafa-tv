@@ -1,4 +1,5 @@
 import { guamTime } from './dates.js'
+import { liveState } from './live.js'
 import { emptyState, icon } from './parts.js'
 import { photoDownload, photoImagePath, photoOrigin } from './photo-changes.js'
 import { photoGrid } from './photo-grid.js'
@@ -95,9 +96,9 @@ export function playedRow({ node, button, onOpen, onAll }) {
   list.addEventListener('keydown', touch)
   const holds = () => ids.length > 0 && (touching || performance.now() - touchedAt < (list.scrollLeft > 4 ? ROW_HOLDS_SCROLLED_MS : ROW_HOLDS_MS))
 
-  // A tap right after the row moved was for the photo that stood there before.
-  function tapped(id) {
-    const meant = performance.now() - movedAt < ROW_MOVED_MS ? before[ids.indexOf(id)] ?? id : id
+  // A tap right after the row moved was for the photo that stood there before. A key (no `detail`) is for the one in focus.
+  function tapped(id, { detail }) {
+    const meant = detail !== 0 && performance.now() - movedAt < ROW_MOVED_MS ? before[ids.indexOf(id)] ?? id : id
     if (tiles.get(id)?.entry.getAttribute('aria-hidden')) return
     onOpen(tiles.has(meant) ? meant : id)
   }
@@ -105,7 +106,7 @@ export function playedRow({ node, button, onOpen, onAll }) {
   function tileFor(photo) {
     let tile = tiles.get(photo.id)
     if (!tile) {
-      const entry = button('', () => tapped(photo.id), 'tv-played-photo')
+      const entry = button('', event => tapped(photo.id, event), 'tv-played-photo')
       entry.dataset.control = 'played:' + photo.id
       const image = node('img')
       image.alt = ''
@@ -205,14 +206,15 @@ export function playedScreen({
   const times = new Map() // By photo: when it was last in front, by this page's own clock.
   const known = new Map() // What the server said about it here. The library's list says more, and comes a little later.
 
+  let missedAt = null // Since then an answer is missing. /api/now has only the last few, so the whole list is asked for again.
+  let failedLast = null
+
   const isCurrent = () => !stopped
   const list = photoList({ read, isCurrent, tell, onData, onFailed, onAccessLost })
   const messages = photoMessages({ toast, strip, isCurrent, trouble: () => offline ? slowText(problem, false) : '' })
 
-  function onNow() {
-    const { now, failed } = news()
-    return !failed && now?.played && performance.now() - now.heard < now.holds ? now.played.on : null
-  }
+  // As the live picture: only when the TV itself says the photos are on.
+  const onNow = () => liveState(news()).kind === 'photo' ? news().now.played?.on ?? null : null
   function find(id) {
     const photo = list.data ? list.find(id) : known.get(id)
     return photo?.state === 'shown' && !photo.fileMissing ? { ...photo, onTV: id === onNow() } : null
@@ -262,6 +264,7 @@ export function playedScreen({
 
   async function load() {
     const mine = ++asks
+    missedAt = null
     const latest = () => !stopped && mine === asks
     try {
       const played = await read('/api/played', latest)
@@ -278,7 +281,8 @@ export function playedScreen({
     } catch (error) {
       if (!latest()) return
       if (error.message === 'access-denied') return void await onAccessLost()
-      if (!loaded) sayFailed(error)
+      if (loaded) missedAt = performance.now()
+      else sayFailed(error)
     }
   }
 
@@ -374,7 +378,10 @@ export function playedScreen({
   return {
     refresh: comeIn,
     onHashChange() { if (!viewing.onHashChange()) follow() },
-    onNews({ failed }) {
+    onNews({ failed, now }) {
+      if (missedAt !== null && now?.heard > missedAt) void load()
+      else if (failed && failed !== failedLast) missedAt = performance.now()
+      failedLast = failed
       if (failed?.reason && !offline) return onFailed()
       render()
     },

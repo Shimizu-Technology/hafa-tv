@@ -22332,3 +22332,59 @@ test('See all has every photo by when it played, and nothing in it moves while s
   await f.p.pass(6000)
   assert.deepEqual(wall(), thumbs([1, 2, 3, 4]))
 })
+
+test('right after the row moved a tap is for the photo that stood there, and a key for the one in focus', async () => {
+  for (const [detail, opens] of [[1, 3], [0, 2]]) {
+    const f = playedHome()
+    await f.start()
+    f.p.advance(1000)
+    f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [3, 2], [4, 3]) } }
+    for (let step = 0; step < 40 && playedRowNow(f).length < 4; step++) await f.p.pass(100)
+    f.key('played:' + photo(2).id).fire('click', { detail }) // It stood first. Now it's where 3 was.
+    await f.settle()
+    assert.equal(f.p.location.hash, '#photo=' + photo(opens).id, 'detail ' + detail)
+  }
+})
+
+test('Just added and Just played go and come at once with Select', async () => {
+  const f = framePage('/photos', { photos: [1, 2, 3].map(number => ({ ...photo(number), state: 'shown', created: Date.now() })) })
+  await settle()
+  const rows = () => ['photo-latest', 'photo-played'].map(name => f.p.main.querySelectorAll('.' + name)[0].hidden)
+  assert.equal(rows()[1], false)
+  const before = rows()
+  f.p.button('Select', f.p.main).fire('click')
+  assert.deepEqual(rows(), [true, true])
+  f.p.document.querySelectorAll('button').find(item => item.getAttribute('aria-label') === 'Stop selecting').fire('click')
+  assert.deepEqual(rows(), before)
+})
+
+test('See all says “On the TV” only while the TV itself says the photos are on', async () => {
+  const f = playedHome({ role: { ...owner, role: 'member', rights: [] } })
+  await f.start()
+  f.p.advance(1000)
+  f.all().fire('click')
+  await f.settle()
+  const says = () => f.p.main.querySelectorAll('.played-wall')[0].textContent.includes('On the TV')
+  for (const [showing, on] of [[true, true], [false, false], [null, false], [true, true]]) {
+    f.now = { ...f.now, showing }
+    await f.p.pass(3000)
+    assert.equal(says(), on, 'showing: ' + showing)
+  }
+})
+
+test('See all asks for the whole list again once, when answers come again after a gap', async () => {
+  let gone = false
+  const f = playedHome({ on: address => gone && address === '/api/now' ? { status: 503, error: 'try-again' } : undefined })
+  await f.start()
+  f.p.advance(1000)
+  f.all().fire('click')
+  await f.settle()
+  await f.p.pass(6000)
+  const before = f.asked('/api/played')
+  gone = true
+  await f.p.pass(20_000)
+  assert.equal(f.asked('/api/played'), before)
+  gone = false
+  await f.p.pass(20_000)
+  assert.equal(f.asked('/api/played'), before + 1)
+})
