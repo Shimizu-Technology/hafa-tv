@@ -21,13 +21,34 @@ export function tailscaleAddress(interfaces = networkInterfaces()) {
   return found.length === 1 ? found[0].address : null
 }
 
-// The page's own address over Tailscale: one made-up private IPv6 address that this Mac announces to Tailscale. It's a
-// setting, and spelled one way here. Null for any other kind of address, Tailscale's own ones included.
-const tailscalesOwn = 'fd7a:115c:a1e0:'
-export function ownAddress(value) {
-  if (typeof value !== 'string' || !/^f[cd][0-9a-f:]+$/i.test(value) || isIP(value) !== 6) return null
-  const address = new URL(`http://[${value}]/`).hostname.slice(1, -1)
-  return address.startsWith(tailscalesOwn) ? null : address
+// The page's address over Tailscale is a setting, IPv4 or IPv6, and its kind says who may call there:
+// - A private address of the page's own, which this Mac announces to Tailscale as a route. Tailscale hands those
+//   callers on, so all of them come as this Mac itself, with that same address.
+// - One of Tailscale's own addresses. Every device comes with its own one from the same range.
+// Null for anything else. `address` is spelled as the system spells it.
+export function pageAddress(value) {
+  const address = plainAddress(value)
+  if (!address) return null
+  for (const inRange of [inTailscaleRange, inTailscaleRange6]) {
+    if (inRange(address)) return { address, allowed: inRange, shared: false }
+  }
+  return isPrivate(address) ? { address, allowed: caller => caller === address, shared: true } : null
+}
+
+function plainAddress(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f:.]+$/i.test(value)) return null
+  if (isIP(value) === 4) return value
+  return isIP(value) === 6 ? new URL(`http://[${value}]/`).hostname.slice(1, -1) : null
+}
+
+function isPrivate(address) {
+  if (isIP(address) === 6) return /^f[cd][0-9a-f]{2}:/.test(address)
+  const [first, second] = address.split('.').map(Number)
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)
+}
+
+function inTailscaleRange6(address) {
+  return isIP(address) === 6 && address.startsWith('fd7a:115c:a1e0:')
 }
 
 // Opens the second address when Tailscale is there, closes it when it goes, and moves it when the

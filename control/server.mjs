@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
-import { followAddress, inTailscaleRange, ownAddress, tailscaleAddress } from './away.mjs'
+import { followAddress, inTailscaleRange, pageAddress, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { buildGuestUrl, createGamesClient, messengerOrigin } from './games.mjs'
@@ -191,11 +191,13 @@ function usableAwayName(config, home, report) {
 // The page's one address is a name without a port, at home and over Tailscale. Port 443 is opened before this
 // program starts and handed over (`config.doors`, see deploy/open-doors.pl). Whatever is wrong with them, the page
 // still starts on the port it always had, which stays for bookmarks and icons from before.
-function usableDoors(config, report) {
+function usableDoors(config, atHome, report) {
   if (config.tailscaleAddress === undefined) return null
-  const tailscale = ownAddress(config.tailscaleAddress)
-  if (!tailscale) report('controlTailscaleAddressIgnored')
-  return tailscale ? { ...config.doors, address: tailscale } : null
+  const overTailscale = pageAddress(config.tailscaleAddress)
+  // On the home network's own range, phones at home would look for it there.
+  if (overTailscale && !atHome(overTailscale.address)) return { ...config.doors, overTailscale }
+  report('controlTailscaleAddressIgnored')
+  return null
 }
 
 function closeServer(server, sockets) {
@@ -604,9 +606,8 @@ export async function startControl(config, {
         }
       }
       const awayName = usableAwayName(config, initial, report)
-      const one = usableDoors(config, report)
       const atHome = peer => peerInSubnet(initial.address, initial.netmask, peer)
-      const byTailscale = peer => peer === one.address // Tailscale hands its callers on, so all of them come as this Mac itself.
+      const one = usableDoors(config, atHome, report)
       const gamesOrigin = one && gamesConfig ? new URL(buildGuestUrl(gamesConfig.gamesHost)).origin : null
       const oneAddress = () => one ? origin.origin : null
 
@@ -651,10 +652,11 @@ export async function startControl(config, {
       oldOrigin = authority(config.name, server.address().port)
       if (!newOrigin) origin = oldOrigin
       if (one) {
-        // Everybody over Tailscale has one address, so all of them together may have what one listener has. The home
-        // address has as many of its own.
-        await openPage(one.tailscale, one.address, {
-          allowedPeer: byTailscale, way: 'tailscale', perPeer: socketLimit
+        const { address: here, allowed, shared: oneCaller } = one.overTailscale
+        // When everybody comes with one address, all of them together may have what one listener has. The home address
+        // has as many of its own.
+        await openPage(one.tailscale, here, {
+          allowedPeer: allowed, way: 'tailscale', ...(oneCaller && { perPeer: socketLimit })
         }, 'controlTailscaleUnavailable')
       }
       if (awayName) {

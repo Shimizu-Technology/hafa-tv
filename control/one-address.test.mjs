@@ -6,18 +6,18 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
-import { connect, createServer, Socket } from 'node:net'
+import { connect, createServer, isIP, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { ownAddress } from './away.mjs'
+import { pageAddress } from './away.mjs'
 import { startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 
 const name = 'home.example.test', awayName = 'away.example.test', own = 'fd00:db8::1'
-const ways = { home: '127.0.0.1', old: '127.0.0.1', tailscale: '::1', away: '127.0.0.1' }
+const ways = { home: '127.0.0.1', old: '127.0.0.1', away: '127.0.0.1' }
 let root, tls
 let index = 0
 
@@ -64,15 +64,17 @@ async function freePort() {
   }
 }
 
-async function fixture(t, { config, doors, ...options } = {}) {
+async function fixture(t, { config, doors, caller = own, ...options } = {}) {
   let time = Date.now()
   const reports = []
   const port = await freePort()
+  // This machine has one IPv4 address for tests, so an IPv4 address over Tailscale gets a port of its own.
+  const overTailscale = isIP(caller) === 4 ? { host: '127.0.0.1', port: await freePort() } : { host: '::1', port }
   const control = await startControl({
     state: join(root, String(++index)), name, awayName, port: 0, interface: 'home0', tailscaleAddress: own,
     tlsDirectory: tls, tlsUid: process.geteuid(), tlsGid: process.getegid(),
     doors: {
-      home: { host: '127.0.0.1', port }, tailscale: { host: '::1', port }, ...doors
+      home: { host: '127.0.0.1', port }, tailscale: overTailscale, ...doors
     }, ...config
   }, {
     now: () => time, report: event => reports.push(event), awayAddress: () => '127.0.0.1', ...options,
@@ -81,7 +83,10 @@ async function fixture(t, { config, doors, ...options } = {}) {
   t.after(() => control.close())
   const calls = way => {
     const url = new URL(way === 'old' ? control.oldOrigin : way === 'away' ? control.awayOrigin() : control.origin)
-    if (way === 'tailscale') pretend.set(port + ' IPv6', own)
+    if (way === 'tailscale') {
+      url.port = overTailscale.port
+      pretend.set(`${url.port} IPv${isIP(overTailscale.host)}`, caller)
+    }
     if (way === 'away') pretend.set(url.port + ' IPv4', '100.101.102.103')
     return url
   }
@@ -94,7 +99,7 @@ async function fixture(t, { config, doors, ...options } = {}) {
       const origin = calls(way)
       return new Promise((resolve, reject) => {
         const req = request({
-          host: ways[way], port: origin.port, path, method: body === undefined ? 'GET' : 'POST', agent: false, rejectUnauthorized: false,
+          host: way === 'tailscale' ? overTailscale.host : ways[way], port: origin.port, path, method: body === undefined ? 'GET' : 'POST', agent: false, rejectUnauthorized: false,
           headers: { Host: origin.host, ...(cookie && { Cookie: cookie }),
             ...(body !== undefined && { Origin: origin.origin, 'Content-Type': 'application/json' }), ...headers }
         }, async response => {
@@ -125,15 +130,52 @@ async function fixture(t, { config, doors, ...options } = {}) {
     const { data } = await adminCommand(control.socket, ['first-owner'])
     return Object.assign(await letIn(browser(), way, data.link, 'Test owner'), { link: data.link })
   }
-  return { control, reports, browser, owner, letIn, port, advance: ms => { time += ms } }
+  return { control, reports, browser, owner, letIn, port, overTailscale, advance: ms => { time += ms } }
 }
 
-test('the page’s own address is one made-up private one, however it’s spelled', () => {
-  assert.equal(ownAddress('fd00:db8::1'), own)
-  assert.equal(ownAddress('FD00:0DB8:0:0:0:0:0:1'), own)
-  for (const wrong of [undefined, '', '::1', 'fe80::1', '2001:db8::1', '::ffff:192.0.2.1', 'fd00::ffff:192.0.2.1', 'fd00:db8::1%en0', 'fd00:db8::1/128',
-    '192.0.2.1', 'fd7a:115c:a1e0::1', 'FD7A:115C:A1E0:0:0:0:0:1', 'fd00:db8::1]/@x']) {
-    assert.equal(ownAddress(wrong), null, String(wrong))
+test('the address over Tailscale can be of any private kind, and its kind says who may call', () => {
+  const kinds = [
+    ['fd00:db8::1', own, true, [own], ['fd00:db8::2']],
+    ['FD00:0DB8:0:0:0:0:0:1', own, true, [own], ['fd7a:115c:a1e0::5', '10.1.2.3']],
+    ['10.1.2.3', '10.1.2.3', true, ['10.1.2.3'], ['10.1.2.4', '100.64.0.5', own]],
+    ['172.31.0.1', '172.31.0.1', true, ['172.31.0.1'], []],
+    ['192.168.77.1', '192.168.77.1', true, ['192.168.77.1'], ['192.168.77.2']],
+    ['100.64.0.1', '100.64.0.1', false, ['100.64.0.5', '100.127.255.255'], ['100.128.0.0', '10.1.2.3', '192.0.2.7', 'fd7a:115c:a1e0::5']],
+    ['FD7A:115C:A1E0:0:0:0:0:1', 'fd7a:115c:a1e0::1', false, ['fd7a:115c:a1e0::5', 'fd7a:115c:a1e0:ab12::5'], ['fd7a:115c:a1e1::5', own, '100.64.0.5']]
+  ]
+  for (const [value, address, shared, yes, no] of kinds) {
+    const kind = pageAddress(value)
+    assert.deepEqual([kind.address, kind.shared], [address, shared], value)
+    for (const caller of yes) assert.equal(kind.allowed(caller), true, value + ' ' + caller)
+    for (const caller of [...no, undefined, '', '::1', '127.0.0.1', 'fe80::1']) assert.equal(kind.allowed(caller), false, value + ' ' + caller)
+  }
+  for (const wrong of [undefined, '', 'nonsense', '::1', 'fe80::1', 'fd::1', '2001:db8::1', '::ffff:10.1.2.3', 'fd00:db8::1%en0', 'fd00:db8::1/128', 'fd00:db8::1]/@x',
+    '192.0.2.1', '127.0.0.1', '0.0.0.0', '10.1.2.3/32', '10.1.2', '010.1.2.3', '172.32.0.1', '192.169.0.1', '100.128.0.1']) {
+    assert.equal(pageAddress(wrong), null, String(wrong))
+  }
+})
+
+test('the page is the same over every kind of address, and callers follow the kind', async t => {
+  for (const [tailscaleAddress, caller, wrong] of [
+    ['10.1.2.3', '10.1.2.3', ['10.1.2.4', '100.64.0.5', '192.0.2.7', '127.0.0.1']],
+    ['100.64.0.1', '100.64.0.5', ['10.1.2.3', '192.0.2.7', '127.0.0.1']],
+    ['fd7a:115c:a1e0::1', 'fd7a:115c:a1e0::5', [own, 'fe80::1', '::1']]
+  ]) {
+    const f = await fixture(t, { config: { tailscaleAddress }, caller })
+    assert.deepEqual(f.reports, ['controlAwayOpened'], tailscaleAddress)
+    const phone = await f.owner()
+    const { data, headers } = await phone.ask('tailscale', '/api/session')
+    assert.deepEqual([data.id, data.address, headers['hafa-way']], [phone.id, f.control.origin, 'tailscale'])
+    const { host, port } = f.overTailscale
+    const ask = () => new Promise((resolve, reject) => {
+      request({ host, port, path: '/', agent: false, rejectUnauthorized: false, headers: { Host: `${name}:${port}` } }, resolve).on('error', reject).end()
+    })
+    for (const other of wrong) {
+      pretend.set(`${port} IPv${isIP(host)}`, other)
+      await assert.rejects(ask(), /ECONNRESET|socket hang up|disconnected/, tailscaleAddress + ' ' + other)
+    }
+    pretend.set(`${port} IPv${isIP(host)}`, caller)
+    assert.equal((await ask()).statusCode, 200)
   }
 })
 
@@ -281,7 +323,8 @@ test('whatever is wrong with the new doors, the page starts on its old port', as
     assert.equal(f.control.origin === f.control.oldOrigin, main === 'old', 'links have the address that works')
     assert.equal((await phone.session('old')).address, f.control.origin)
   }
-  for (const wrong of ['fd7a:115c:a1e0::1', 'nonsense', '']) {
+  // 127.1.2.3 is in the home network’s range here.
+  for (const wrong of ['2001:db8::1', 'nonsense', '']) {
     const f = await fixture(t, { config: { tailscaleAddress: wrong } })
     assert.ok(f.reports.includes('controlTailscaleAddressIgnored'))
     const phone = await f.owner('old')

@@ -8,7 +8,9 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 | `HAFA_CONTROL_STATE` | Absolute path to the service's private data directory |
 | `HAFA_CONTROL_NAME` | DNS name for the control page |
 | `HAFA_CONTROL_AWAY_NAME` | Optional second DNS name, for the page's Tailscale address |
-| `HAFA_CONTROL_PORT` | HTTPS port used in invite links |
+| `HAFA_CONTROL_TAILSCALE_ADDRESS` | Optional address the page has over Tailscale, IPv4 or IPv6, for one address without a port, at home and over Tailscale |
+| `HAFA_CONTROL_DOORS` | Comes with it, from the program that starts this one: `home=3 tailscale=4`, the open sockets for port 443 |
+| `HAFA_CONTROL_PORT` | HTTPS port of the home listener, and of the links when there's no address without a port |
 | `HAFA_CONTROL_INTERFACE` | Local interface for the HTTPS listener |
 | `HAFA_CONTROL_TLS` | Directory containing `identity.pem`, the certificate chain followed by its matching private key |
 | `HAFA_CONTROL_TLS_UID`, `HAFA_CONTROL_TLS_GID` | Numeric owner and group IDs for the shared TLS material |
@@ -80,7 +82,30 @@ chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
 
 If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.
 
+## One address, at home and away
+
+With `HAFA_CONTROL_TAILSCALE_ADDRESS` set, the page is `https://NAME`, without a port, at home and wherever a phone has Tailscale on. The name has two DNS records, this Mac's home address and the page's address over Tailscale, and a browser takes the one that works. So there's one bookmark, one sign-in and one kind of link.
+
+- **The address over Tailscale** can be IPv4 or IPv6, and its kind says who may call there. Nobody else is let in, because a device on the home network can send packets for it to this Mac.
+  - A made-up private address of the page's own, such as `fd00:db8::1`. It sits on this Mac's `lo0`, and Tailscale brings phones there by a route. Tailscale hands those callers on, so all of them arrive with that same address, and only that one is let in.
+  - One of Tailscale's own (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`). Every device arrives with its own address from the same range. Port 443 must be free there: another service may have it.
+  - Anything else is refused, and so is an address in the home network's own range.
+- **Port 443** belongs to the system, and this server never has those rights. Something else opens it and hands it over in `HAFA_CONTROL_DOORS`. When the home address has changed since, the server ends, so the next start opens it anew.
+- **The port from before** (`HAFA_CONTROL_PORT`) stays open at home. A browser tab there goes to the address without a port, with its path and what's behind the `#`, once it has seen that one answer. It stays when photos are still waiting to be sent there. An icon on the Home Screen stays too, because leaving would bring in the browser's bars. "This phone" there says the new address. The cookie belongs to the name and not the port, so the sign-in is the same. What a tab keeps for itself stays behind: words typed into a field, filters, and how far somebody had scrolled.
+- Every link, invite and code has the address without a port, wherever it was made.
+- What a phone sent and heard no answer to is remembered for all ways together, so sending it again another way does it once.
+- **Limits.** At an address of the page's own, everybody over Tailscale arrives with one address, so they share what counts per address: 5 wrong links and 10 requests to join in a minute. Each listener has 128 connections of its own, so phones that hang over Tailscale never keep the home address busy.
+- Every answer over Tailscale says so (`Hafa-Way`), and the page follows from the next answer on: it looks for the picture every 6 seconds instead of 2, and takes the small one. A phone at home with Tailscale on usually comes that way too.
+- Port 443 sends `Strict-Transport-Security` for one day, for this name only.
+- `/api/reach` answers that somebody's here and nothing else. Only the page's addresses from before may read it from another address.
+
+Whatever is wrong with the setting or the sockets, the page starts on `HAFA_CONTROL_PORT`. The log says `controlPort443Unavailable` (the links have the port again), `controlTailscaleUnavailable` or `controlTailscaleAddressIgnored`.
+
+The second address below still works for whoever is signed in there. Its page then has one line and one button that lead to the one address, with the same link that works once. Invites made there are for the one address.
+
 ## The second address
+
+This is what there was before one address, and still is without that setting.
 
 With `HAFA_CONTROL_AWAY_NAME` set, the same page also listens on this Mac's own Tailscale address, on the same port and with the same certificate, which then has to hold both names. Everything the home address refuses is refused there too.
 
@@ -419,7 +444,10 @@ confirming either. They work like the addresses of the TV page, which need
 The page works the same at the second address, with one games client for both,
 so a game started away shows at home at once. The games themselves have no
 second address: phones join at `HAFA_CONTROL_GAMES` on the home Wi-Fi, and away
-the page says so beside the link. The server doesn't start if that name is the
+the page says so beside the link. A phone that came over Tailscale to the one
+address may be at home or not, so it looks at `/api/reach` of the games first, for 4
+seconds, and says so when they don't answer. The games let that page read the
+answer only while a pass for it is open. The server doesn't start if that name is the
 away name.
 
 `room` is the room's own id, so a slow tap can't reach the next game. End and
