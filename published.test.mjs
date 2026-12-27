@@ -4965,8 +4965,9 @@ test('the report follows what the page says at every step, and stands where it w
   const { key } = await h.event('pulse', undefined, 'none')
   assert.equal(await h.readNow(), null)
   const a = which(await h.photo(key, 0))
-  assert.deepEqual([(await h.readNow()).front, (await h.readNow()).photos], [undefined, [a]], 'sent, and nobody has said yet that it is up')
+  assert.equal(await h.readNow(), null, 'sent, and nobody has said yet that it is up')
   const b = which(await h.photo(key, 1))
+  assert.equal(await h.readNow(), null)
   await h.event('pulse', key, '0')
   assert.deepEqual([(await h.readNow()).front, (await h.readNow()).photos], [a, [a, b]], 'the other one is only loaded')
   for (const odd of ['', '7', '00', '1/2', 'NONE', 'd'.repeat(32), a, '../1', '9'.repeat(400)]) {
@@ -4982,6 +4983,24 @@ test('the report follows what the page says at every step, and stands where it w
   assert.notEqual(c, d)
   await h.event('pulse', key, 'none')
   assert.equal(await h.readNow(), null, 'nothing on the screen, nothing in the report')
+  await h.photo(key, 4)
+  assert.equal(await h.readNow(), null, 'and one that is only sent changes nothing about that')
+  await h.event('pulse', key, '4')
+  assert.ok((await h.readNow()).front)
+})
+
+test('a first photo that is broken is never in the report', async t => {
+  const h = hostHarness(t, { photos: idsOf(8), order: createPhotoOrder() })
+  h.now = 60_000
+  const which = reply => idsOf(8).find(id => reply.body.equals(syntheticJpeg(id)))
+  const { key } = await h.event('pulse', undefined, 'none')
+  const broken = which(await h.photo(key, 0))
+  assert.equal(await h.readNow(), null)
+  const good = which(await h.photo(key, 1))
+  assert.equal(await h.readNow(), null)
+  await h.event('pulse', key, '1')
+  assert.notEqual(good, broken)
+  assert.equal((await h.readNow()).front, good)
 })
 
 test('a page from before says nothing about its screen, and gets the report as before', async t => {

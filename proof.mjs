@@ -606,14 +606,17 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         // before it shows, it stays in this round.
         if (activeGrant.recent.length) activeGrant.waiting = photoId
         else {
-          if (activeGrant.speaks) gone(activeGrant) // The page began anew. What was on before is no longer there.
+          if (activeGrant.speaks) {
+            // Nothing was on before, and this one may be broken. The report begins with what the page says is there.
+            activeGrant.blank = !activeGrant.front
+            gone(activeGrant) // The page began anew. What was on before is no longer there.
+          }
           likelyUp(activeGrant, photoId)
         }
         const recent = activeGrant.recent.filter(id => id !== photoId)
         recent.push(photoId)
         if (recent.length > 2) recent.shift()
         activeGrant.recent = recent
-        activeGrant.blank = false
         updateNowStatus(activeGrant)
         given(activeGrant, photo[2], photoId)
         res.setHeader('Content-Type', 'image/jpeg')
