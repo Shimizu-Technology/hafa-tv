@@ -22340,7 +22340,10 @@ test('right after the row moved a tap is for the photo that stood there, and a k
     f.p.advance(1000)
     f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [3, 2], [4, 3]) } }
     for (let step = 0; step < 40 && playedRowNow(f).length < 4; step++) await f.p.pass(100)
-    f.key('played:' + photo(2).id).fire('click', { detail }) // It stood first. Now it's where 3 was.
+    const list = f.row().querySelector('.tv-played-list')
+    Object.assign(list, { offsetLeft: 0, getBoundingClientRect: () => ({ left: 0 }) })
+    playedTiles(f).forEach((tile, index) => Object.assign(tile, { offsetLeft: index * 94, offsetWidth: 86 }))
+    f.key('played:' + photo(2).id).fire('click', { detail, clientX: 94 + 40 }) // It stood first. Now it's where 3 was.
     await f.settle()
     assert.equal(f.p.location.hash, '#photo=' + photo(opens).id, 'detail ' + detail)
   }

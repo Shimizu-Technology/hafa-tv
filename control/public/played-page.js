@@ -81,6 +81,7 @@ export function playedRow({ node, button, onOpen, onAll }) {
   let ids = []
   let before = [] // What stood where a moment ago.
   let movedAt = -Infinity
+  let movedFrom = 0 // How far it was scrolled then.
   let touchedAt = -Infinity
   let touching = false
   let opened = null // The photo that was just tapped. WebKit gives a tapped button no focus.
@@ -98,9 +99,15 @@ export function playedRow({ node, button, onOpen, onAll }) {
   const isAway = () => Boolean(kept?.entry) && performance.now() - kept.at < ROW_STILL_THERE_MS // Somebody looks at a photo from here.
   const holds = () => ids.length > 0 && (touching || isAway() || performance.now() - touchedAt < (list.scrollLeft > 4 ? ROW_HOLDS_SCROLLED_MS : ROW_HOLDS_MS))
 
-  // A tap right after the row moved was for the photo that stood there before. A key (no `detail`) is for the one in focus.
-  function tapped(id, { detail }) {
-    const meant = detail !== 0 && performance.now() - movedAt < ROW_MOVED_MS ? before[ids.indexOf(id)] ?? id : id
+  // A tap right after the row moved was for the photo that stood there before. The place of the finger says which one that
+  // is: while the row slides, the photo under it may be the one before or the one after. A key (no `detail`) is for the
+  // one in focus.
+  function stoodAt(x) {
+    const place = x - list.getBoundingClientRect().left + list.offsetLeft + movedFrom
+    return before[Array.from(list.children).findIndex(({ offsetLeft, offsetWidth }) => place >= offsetLeft && place < offsetLeft + offsetWidth)]
+  }
+  function tapped(id, { detail, clientX }) {
+    const meant = detail !== 0 && performance.now() - movedAt < ROW_MOVED_MS ? stoodAt(clientX) ?? id : id
     if (tiles.get(id)?.entry.getAttribute('aria-hidden')) return
     const target = tiles.has(meant) ? meant : id
     opened = tiles.get(target).entry
@@ -131,6 +138,7 @@ export function playedRow({ node, button, onOpen, onAll }) {
     before = ids
     ids = next
     movedAt = performance.now()
+    movedFrom = list.scrollLeft
     const wanted = ids.map(id => tiles.get(id).entry)
     for (const child of Array.from(list.children)) if (!wanted.includes(child)) child.remove()
     wanted.forEach((child, index) => { if (list.children[index] !== child) list.insertBefore(child, list.children[index] ?? null) })

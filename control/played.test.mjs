@@ -416,3 +416,46 @@ test('from opening the page to the photo back on the TV it is two taps, in a rea
   assert.deepEqual([tv.shown, tv.front], [[passed], passed])
   assert.equal(taps, 2)
 })
+
+test('a tap while the row slides opens the photo that stood under the finger, early and late in the slide', { timeout: 120_000 }, async t => {
+  const lei = person('Lei')
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people: [lei], photos: 8 })
+  t.after(() => house.close())
+  const tv = madeUpTv(house.folders, 0)
+  t.after(tv.stop)
+  for (let turn = 0; turn < 2; turn++) {
+    await delay(5_500)
+    tv.goOn()
+  }
+  await delay(5_500)
+  const [name, value] = lei.cookie.split('=')
+  for (const moment of [5, 200]) {
+    const page = await browser.page({ width: 390, height: 844, mobile: true, url: 'about:blank' })
+    await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+    await page.send('Page.navigate', { url: house.control.origin + '/' })
+    await page.until(`document.querySelectorAll('.tv-played-photo').length >= 2`)
+    await page.run(`{
+      const list = document.querySelector('.tv-played-list')
+      const { left, top, width, height } = list.children[0].getBoundingClientRect()
+      const [x, y] = [left + width / 2, top + height / 2]
+      window.stood = list.children[0].dataset.control.slice(7)
+      new MutationObserver((_changes, observer) => {
+        const slides = [...list.children].flatMap(item => item.getAnimations())
+        if (!slides.length) return
+        observer.disconnect()
+        for (const slide of slides) { slide.pause(); slide.currentTime = ${moment} }
+        const hit = document.elementFromPoint(x, y).closest('button')
+        window.hit = hit.dataset.control.slice(7)
+        hit.dispatchEvent(new MouseEvent('click', { detail: 1, clientX: x, clientY: y, bubbles: true, cancelable: true }))
+      }).observe(list, { childList: true })
+    }`)
+    tv.goOn()
+    await page.until(`location.pathname === '/played'`)
+    const { stood, hit, hash } = await page.run(`({ stood, hit, hash: location.hash })`)
+    assert.equal(hit === stood, moment === 5, 'early the old photo is still under the finger, late the new one is')
+    assert.equal(hash, '#photo=' + stood, moment + ' ms into the slide')
+    await delay(5_500)
+  }
+})
