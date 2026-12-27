@@ -35,6 +35,7 @@ let blocked = false // Whether that page only says it isn't allowed.
 let signedIn = false // What the last answer said about this device.
 let asked = 0 // Requests so far, so that
 let answered = 0 // an answer that was overtaken by a later one doesn't bring back old rights.
+let cameFar = false // The last answer came over Tailscale. A phone can change its way at any time.
 
 // Every address, the tab it's under, and what it needs. A screen without the right for it says who can turn it on, and a
 // `quietly` one leads to TV. So does every address that isn't here, such as /tv, which was Remote.
@@ -96,7 +97,7 @@ const problem = {
 const away = awayScreens({
   node, box, panel, button, api, run, status, showDialog, showEntry: (...parts) => entry.show(...parts),
   newNumber: () => changeNumber(), reload: () => void load(),
-  place: () => viewer?.place,
+  place: () => viewer?.place, address: () => viewer?.address, unsent: unsentPhotos,
   remember: key => { try { localStorage.setItem(draftPrefix + key, '1') } catch { /* The hint just shows again. */ } },
   recall: key => { try { return localStorage.getItem(draftPrefix + key) !== null } catch { return false } }
 })
@@ -226,6 +227,8 @@ async function ask(path, options, patience = 10_000, readReply = reply => reply.
   connectionWorks()
   if (request > answered) {
     answered = request
+    cameFar = reply.headers.get('Hafa-Way') === 'tailscale'
+    if (viewer) viewer.far = cameFar
     followAccess(reply.headers.get('Hafa-Access'))
     if (following && reply.headers.get('Hafa-Access')) updates.hear(reply.headers.get('Hafa-Page'))
   }
@@ -474,7 +477,7 @@ let movedTo = null // Where Back has just led to another screen. The hashchange 
 
 const entry = entryScreens({
   main, node, box, panel, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
-  load, place: () => viewer?.place, isBlocked: () => blocked
+  load, place: () => viewer?.place, address: () => viewer?.address, isBlocked: () => blocked
 })
 
 function enterScreen(heading) {
@@ -676,6 +679,14 @@ function keptPhotos() {
   try { return Boolean(readDraft(key) || localStorage.getItem(draftPrefix + key)) } catch { return false }
 }
 
+// Photos that still wait here, whoever chose them. Another address of this page has its own storage and wouldn't know.
+function unsentPhotos() {
+  try {
+    return [sessionStorage, localStorage].some(storage => Object.keys(storage).some(key => key.startsWith(draftPrefix + 'photos:') && key.endsWith(':uploads') &&
+      JSON.parse(storage.getItem(key))?.some(row => row.phase !== 'received')))
+  } catch { return false }
+}
+
 // --- The tabs, and what they know ---
 
 const roomy = window.matchMedia?.('(min-width: 60em) and (min-height: 32em)') // As in base.css.
@@ -769,6 +780,7 @@ function photosToCheck() {
   return news.list && news.review !== undefined ? (news.list.waiting?.length ?? 0) + news.review : undefined
 }
 const PULSE_MS = 2000 // The answer is small, and what it says about the TV should be true.
+const FAR_BEATS = 3 // Over Tailscale the picture is looked for every 6 seconds.
 const SLOW_BEATS = 15 // Numbers matter less than the picture.
 const PULSE_PATIENCE_MS = 5000 // Away from the home Wi-Fi a request can hang. By then nobody can say what's on.
 const FORGET_MS = 8_000 // After such a gap without a look, such as while a laptop slept, nobody knows what's on.
@@ -805,8 +817,8 @@ async function pulse(now = false) {
   }
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
-  // Away from home it may go over mobile data.
-  const picture = (['/', '/settings', '/played'].includes(location.pathname) || beside) && (now || viewer.place !== 'away' || beats % 10 === 0)
+  // Over Tailscale it may be mobile data.
+  const picture = (['/', '/settings', '/played'].includes(location.pathname) || beside) && (now || !viewer.far || beats % FAR_BEATS === 0)
   beats++
   const showing = path => up().includes(opened.get(path))
   async function hear(path, wanted, learn) {
@@ -828,10 +840,10 @@ async function pulse(now = false) {
     const numbers = slow && can(viewer, 'photos')
     const askedAt = performance.now()
     await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST), answer => {
-      const { now } = liveNews.hear(answer, viewer.place)
+      const { now } = liveNews.hear(answer, viewer.far)
       // TV and Settings ask about the TV themselves, and know it better once they've heard.
       const theirs = (showing('/') || showing('/settings')) && news.tv && !news.tv.checking
-      const tv = answer.tv && !theirs && { ...tvAnswerForPicture(answer.tv, askedAt, viewer), ...(viewer.place === 'away' && { holds: now.holds }) }
+      const tv = answer.tv && !theirs && { ...tvAnswerForPicture(answer.tv, askedAt, viewer), ...(viewer.far && { holds: now.holds }) }
       return { now, failed: null, ...(tv && { tv }) }
     })
     // Whoever sent photos hears when somebody has checked them.
@@ -1048,7 +1060,8 @@ async function load(message) {
     if (location.pathname === '/across' && !await away.arrive(wanted)) return
     const session = await read('/api/session', wanted)
     if (!wanted()) return
-    viewer = session
+    viewer = { ...session, far: cameFar }
+    if (await away.moved() || !wanted()) return
     away.signedIn()
     if (viewer.state === 'active') {
       clearDrafts(viewer)

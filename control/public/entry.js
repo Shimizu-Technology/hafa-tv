@@ -5,7 +5,7 @@ import { switchLabel } from './people.js'
 // Also the line for a screen this person may not use, and for a server that doesn't answer.
 export function entryScreens({
   main, node, box, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
-  load, place, isBlocked
+  load, place, address, isBlocked
 }) {
   const root = node('div', '', 'entry-root')
   let poll
@@ -40,7 +40,7 @@ export function entryScreens({
     const again = button('Check again', () => void check(true))
     showEntry('Hafa TV',
       node('p', 'The family’s photos on the TV at home. To come in, ask somebody who’s already here for an invite, and open the link they send you.'),
-      ...(place() === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
+      ...(place() === 'away' && address() ? [newAddress()] : place() === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
       box(node('p', 'Been here before on this phone?'), again, line))
     let checking = null
     let tapped = false
@@ -71,6 +71,14 @@ export function entryScreens({
       await check()
       if (wanted()) poll = setTimeout(() => void check(), 4000)
     }, 1000)
+  }
+
+  function newAddress() {
+    const line = node('p', 'Hafa TV has one address now, at home and away: ')
+    const link = node('a', address())
+    link.href = address() + '/'
+    line.append(link)
+    return line
   }
 
   function clearInvite(error) {

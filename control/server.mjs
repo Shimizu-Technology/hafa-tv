@@ -12,7 +12,7 @@ import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { buildGuestUrl, createGamesClient, messengerOrigin } from './games.mjs'
-import { controlHTTP, rateLimits } from './http.mjs'
+import { changeMemory, controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { readDateList } from './photo-dates.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
@@ -212,6 +212,8 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
+  let door = null // The listener on port 443, beside the one on `port`.
+  let oldOrigin
   let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, games, away, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
@@ -222,7 +224,7 @@ export async function startControl(config, {
       clearInterval(timer)
       clearInterval(photoTimer)
       await Promise.all([
-        closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
+        closeServer(server, sockets), door && closeServer(door.listener, door.sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
         gamePhotos?.close()
       ])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
@@ -587,8 +589,9 @@ export async function startControl(config, {
     admin = await listenAdmin(path, command, report)
     if (initial) {
       let pem = readTLS(config)
+      const memory = changeMemory()
       const shared = {
-        store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
+        memory, store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
         readUpload: uploads.read, reviewPicture: review.picture, tv, games,
         async turnedPhoto(id, version, to, signal) {
           const { quarters, original } = photos.planTurn(id, version, to)
@@ -596,14 +599,56 @@ export async function startControl(config, {
         }
       }
       const awayName = usableAwayName(config, initial, report)
+      // The page's one address is its name without a port, at home and over Tailscale. Port 443 is opened before this
+      // program starts and handed over (`config.door`, see deploy/open-door.pl). Whatever is wrong with that, the page
+      // still runs on the port it always had, which stays for bookmarks and icons from before.
+      const hasOneAddress = config.door !== undefined
+      const oneAddress = () => hasOneAddress ? origin.origin : null
+      const atHome = {
+        ...shared, address: oneAddress,
+        askedFrom: () => hasOneAddress ? [oldOrigin, away?.listener()?.origin].filter(Boolean).map(({ origin }) => origin) : [],
+        // The Mac's home address is what Tailscale brings phones to. It hands them on, so they arrive with that address.
+        allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer), sharedPeer: initial.address
+      }
+      const newOrigin = hasOneAddress ? await openDoor() : null
+
+      // Null when there's no door, or not one that works.
+      async function openDoor() {
+        let doorOrigin = null
+        const doorSockets = new Set()
+        const listener = controlHTTP({
+          ...atHome, tls: validateTLS(pem, config.name), getOrigin: () => doorOrigin, sockets: doorSockets, strict: true
+        })
+        const broken = () => report('controlPort443Unavailable: the page runs on its old port. When 443 is free again, start the control job again.')
+        try {
+          if (!config.door) throw Error('no-door')
+          listener.listen(config.door)
+          await once(listener, 'listening')
+        } catch {
+          await closeServer(listener, doorSockets)
+          broken()
+          return null
+        }
+        if ('fd' in config.door && listener.address().address !== initial.address) {
+          // The home address changed since the door was opened. The next start opens it on the new one.
+          await closeServer(listener, doorSockets)
+          throw new StartupError('controlAddressChanged')
+        }
+        listener.on('error', broken)
+        door = { listener, sockets: doorSockets }
+        return doorOrigin = authority(config.name, listener.address().port)
+      }
+
       server = controlHTTP({
-        ...shared, tls: validateTLS(pem, config.name), getOrigin, sockets,
-        allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        otherAddress: awayName ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null
+        ...atHome, tls: validateTLS(pem, config.name), getOrigin: () => oldOrigin, sockets,
+        otherAddress: awayName && !hasOneAddress ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null,
+        // Before it leads to the address without a port, it looks whether that one answers.
+        connectTo: newOrigin ? [newOrigin.origin] : []
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
-      origin = authority(config.name, server.address().port)
+      oldOrigin = authority(config.name, server.address().port)
+      origin = newOrigin ?? oldOrigin
       if (awayName) {
         away = followAddress({
           find: awayAddress, report,
@@ -612,7 +657,8 @@ export async function startControl(config, {
             const awaySockets = new Set()
             const listener = controlHTTP({
               ...shared, tls: validateTLS(pem, awayName), getOrigin: () => awayOrigin, sockets: awaySockets,
-              allowedPeer: inTailscaleRange, place: 'away', otherAddress: { place: 'home', origin: () => origin }
+              allowedPeer: inTailscaleRange, isFar: () => true, place: 'away', address: oneAddress, connectTo: hasOneAddress ? [origin.origin] : [],
+              otherAddress: { place: 'home', origin: getOrigin }
             })
             listener.listen({ host, port: config.port })
             await once(listener, 'listening')
@@ -643,7 +689,9 @@ export async function startControl(config, {
         try {
           const next = readTLS(config)
           if (!next.equals(pem)) {
-            server.setSecureContext(validateTLS(next, config.name))
+            const tls = validateTLS(next, config.name)
+            server.setSecureContext(tls)
+            door?.listener.setSecureContext(tls)
             pem = next
             away?.listener()?.useCertificate()
             report('controlTLSReloaded')
@@ -662,7 +710,7 @@ export async function startControl(config, {
     warming = photos.warmUp(stopped.signal, warmUpStep)
     void warming.catch(() => {})
     return {
-      close, origin: origin.origin, port: server?.address().port ?? null, socket: path,
+      close, origin: origin.origin, oldOrigin: oldOrigin?.origin ?? null, port: server?.address().port ?? null, socket: path,
       awayOrigin: () => away?.listener()?.origin.origin ?? null
     }
   } catch (error) {

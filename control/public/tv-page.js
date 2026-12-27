@@ -55,7 +55,7 @@ export function tvScreen({
 
   const openPhoto = node('a', '', 'live-open')
   openPhoto.setAttribute('aria-label', 'Open this photo')
-  const live = liveCard({ node, thumb: () => viewer.place === 'away', over: [openPhoto], onShown })
+  const live = liveCard({ node, thumb: () => viewer.far, over: [openPhoto], onShown })
 
   const small = node('p', '', 'tv-now-small')
   const name = node('h2', '', 'tv-now-name')
@@ -227,7 +227,7 @@ export function tvScreen({
   async function look() {
     try {
       const answer = await api(liveNews.path)
-      if (active) tell(liveNews.hear(answer, viewer.place))
+      if (active) tell(liveNews.hear(answer, viewer.far))
     } catch (error) {
       if (active && error.message === 'access-denied') await onAccessLost()
       // Otherwise the frame looks again in a moment, and says so itself when it can't.

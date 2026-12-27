@@ -65,6 +65,12 @@ async function readHiddenKey() {
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')
 }
 
+// Port 443, as deploy/open-door.pl opened it: the number of an open socket, or `none` when it couldn't. Undefined without one.
+function openDoor(text) {
+  if (text === undefined) return undefined
+  return /^[3-9]$/.test(text) ? { fd: Number(text) } : null
+}
+
 const [command, ...args] = process.argv.slice(2)
 const env = process.env
 try {
@@ -76,6 +82,7 @@ try {
       converterPath: env.HAFA_CONTROL_CONVERTER,
       name: env.HAFA_CONTROL_NAME,
       awayName: env.HAFA_CONTROL_AWAY_NAME,
+      door: openDoor(env.HAFA_CONTROL_DOOR),
       port: Number(env.HAFA_CONTROL_PORT ?? 8755),
       interface: env.HAFA_CONTROL_INTERFACE,
       tlsDirectory: env.HAFA_CONTROL_TLS,

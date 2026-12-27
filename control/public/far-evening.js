@@ -156,7 +156,7 @@ export function farEvening({ api, askOnce, viewer, isUp, isNear, tell, openSheet
     const near = isNear() || isOpen()
     if (far.phase === 'closed') return near ? FAR_CLOSED_NEAR_MS : FAR_CLOSED_MS
     if (!mayManage()) return FAR_FAMILY_MS
-    return near && viewer().place !== 'away' ? FAR_NEAR_MS : FAR_ELSEWHERE_MS
+    return near && !viewer().far ? FAR_NEAR_MS : FAR_ELSEWHERE_MS
   }
 
   // While nobody can see the page there's no next look. comeBack() starts them again.
