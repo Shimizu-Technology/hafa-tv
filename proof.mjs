@@ -107,6 +107,13 @@ export const SHOW_FRESH_MS = 5_000
 // Time for the page to fade the photo in after it has it.
 const SHOW_SLACK_MS = 3_000
 
+// Left and Right on the TV's remote while the photos fill the screen: two fixed words of the signed session.
+const STEPS = { back: -1, forward: 1 }
+// Looking for one that can be read never holds up the page's next answer for long.
+const STEP_READ_MS = 2000
+// As many as a published set can have. What is remembered is one entry a photo.
+const MAX_PLAYED = 5000
+
 const ICON = /^\/icons\/([0-9a-f]{32})\/([a-z]+)\.jpg$/
 
 function createReadLimiter(limitMs, schedule, cancel) {
@@ -183,6 +190,9 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   const startedMono = clock()
   const taken = new Set()
   let showing = null
+  // The photos that were really in front and when last, oldest first. It outlives pages and keys.
+  const played = new Map()
+  let lastGrant = null
   const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
   // If the Mac's wall clock jumps backward, an earlier message could come back. Withhold
   // messages until a new manifest (setId) arrives. Compare with the last heartbeat only, so
@@ -223,6 +233,107 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     }
     return Object.keys(taken).length ? { taken } : null
   }
+  function inFront(current, photo) {
+    const at = clock()
+    if (played.has(current.front)) played.set(current.front, at) // It was on until now.
+    played.delete(photo)
+    played.set(photo, at)
+    if (played.size > MAX_PLAYED) played.delete(played.keys().next().value)
+    current.front = photo
+  }
+  // The photo loaded ahead has come in by itself. A walk back is over with that.
+  function cameIn(current) {
+    const photo = current.waiting
+    if (!photo) return
+    current.waiting = null
+    published.order?.shown(photo)
+    inFront(current, photo)
+    if (showing?.back && showing.servedAt !== null && showing.photo !== photo) showing = null
+  }
+  // The page has dropped the photo it had loaded ahead. It was never on screen, so it stays in the round,
+  // and one still being read for the page is refused.
+  function dropAhead(current) {
+    const dropped = current.waiting
+    current.waiting = null
+    current.last = null
+    current.recent = current.recent.filter(id => id !== dropped)
+    current.showSeq = (current.showSeq ?? 0) + 1
+  }
+  // The page has the photo somebody asked for, and brings it in at once.
+  function bringIn(current, asked, listed) {
+    asked.servedAt = clock()
+    current.showSeq = (current.showSeq ?? 0) + 1
+    // Without a photo loaded ahead, the one waiting is the one on screen.
+    cameIn(current)
+    current.last = null
+    // One that was called back had its turn, maybe in the round before, so the round knows nothing of it.
+    if (listed && !asked.back) published.order?.shown(asked.photo)
+    inFront(current, asked.photo)
+    current.recent = asked.back ? [asked.photo] : [...current.recent.filter(id => id !== asked.photo), asked.photo].slice(-2)
+  }
+  // One photo back or forward from the one in front. The walk goes along a copy of what was played, so it
+  // stays in place while its own photos come in front again. Past the newest one the show goes on.
+  async function goStep(current, manifest, step) {
+    const back = showing?.back && showing.grant === current ? showing : null
+    if (!current.front || (!back && step > 0)) return
+    let { photos, times, at } = back ?? {}
+    if (!back) {
+      // From before this host started only the order is known, not when.
+      photos = [...new Set([...(published.order?.earlier?.() ?? []).filter(id => !played.has(id)), ...played.keys()])]
+        .filter(id => id !== current.front)
+      photos.push(current.front)
+      times = new Map(played)
+      times.set(current.front, clock())
+      at = photos.length - 1
+    }
+    const listed = new Set(manifest.photos), began = clock()
+    let data = null
+    for (at += step; at >= 0 && at < photos.length; at += step) {
+      if (clock() - began > STEP_READ_MS) return
+      data = listed.has(photos[at]) ? await readPhoto(photos[at]) : null
+      if (data) break
+    }
+    if (data) {
+      const confirmed = await readManifest()
+      if (confirmed?.photosId !== current.photosId) return
+    }
+    if (grant !== current || holder() !== current.session || clock() >= current.until || showing !== back && showing?.back) return
+    if (!data) {
+      if (step > 0) showing = null
+      return
+    }
+    const photo = photos[at], nowMono = clock()
+    // The page may still have it, under the name it asked for it with last.
+    const have = [...current.given].findLast(([, id]) => id === photo)?.[0]
+    showing = {
+      back: true, request: randomBytes(16).toString('hex'), photo, data, grant: current, takenAt: nowMono, servedAt: null,
+      stays: staying(manifest), photos, times, at, have,
+      ago: times.has(photo) ? Math.max(0, Math.round(nowMono - times.get(photo))) : null,
+      older: photos.slice(0, at).some(id => listed.has(id))
+    }
+    given(current, showing.request, photo)
+    if (have === undefined) return
+    if (current.waiting) dropAhead(current)
+    bringIn(current, showing, true)
+    updateNowStatus(current.setId, current.recent)
+  }
+  // Never shorter than the other photos. The page takes at most 60 seconds, the slowest speed there is.
+  const staying = manifest => Math.min(60_000, Math.max(SHOW_MS, (manifest.seconds ?? 0) * 1000))
+  // The list changed, and with it the key. A photo called back stays if it is in the new list too, and
+  // the page keeps it only because this answer says so.
+  function carryOver(current, manifest, nowMono) {
+    if (lastGrant?.session !== current.session) return
+    current.front = lastGrant.front
+    if (!showing?.back) return
+    if (showing.grant.session !== current.session || showEnded(showing, nowMono) || !manifest.photos.includes(showing.photo)) {
+      showing = null
+      return
+    }
+    showing.grant = current
+    showing.have = undefined
+    given(current, showing.request, showing.photo)
+    if (showing.servedAt !== null) current.recent = [showing.photo]
+  }
   function showEnded(current, nowMono) {
     return current.servedAt === null
       ? nowMono - current.takenAt > SHOW_FRESH_MS + photoTimeoutMs
@@ -234,29 +345,34 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // Anything else, and the photos simply go on.
   function showFor(manifest, current, nowMono, nowWall) {
     const wanted = manifest.show
-    if (showing && (showing.grant !== current || wanted?.request !== showing.request ||
-        wanted.photo !== showing.photo || showEnded(showing, nowMono))) {
-      const { photo, request } = showing
+    const age = wanted ? nowWall - wanted.at : -1
+    const fresh = !!wanted && !taken.has(wanted.request) && messageBlockedSetId !== manifest.setId &&
+      age >= 0 && age <= SHOW_FRESH_MS && age <= nowMono - startedMono
+    if (showing && (showing.grant !== current || showEnded(showing, nowMono) ||
+        (showing.back ? fresh || !manifest.photos.includes(showing.photo)
+          : wanted?.request !== showing.request || wanted.photo !== showing.photo))) {
+      const { photo, request, back } = showing
       // It's over, so the TV no longer reports it, also when there is just one other photo to go back to.
       // While another one replaces it, it stays on screen a moment longer.
-      if (showing.grant === current && current.waiting !== photo && (!wanted || wanted.request === request)) {
+      if (showing.grant === current && current.waiting !== photo && (back ? !fresh : !wanted || wanted.request === request)) {
         const rest = current.recent.filter(id => id !== photo)
         if (rest.length) current.recent = rest
       }
       showing = null
     }
-    if (!showing && wanted && !taken.has(wanted.request) && messageBlockedSetId !== manifest.setId) {
-      const age = nowWall - wanted.at
-      if (age >= 0 && age <= SHOW_FRESH_MS && age <= nowMono - startedMono) {
-        taken.add(wanted.request)
-        if (taken.size > 64) taken.delete(taken.values().next().value)
-        // Never shorter than the other photos. The page takes at most 60 seconds, the slowest speed there is.
-        const stays = Math.min(60_000, Math.max(SHOW_MS, (manifest.seconds ?? 0) * 1000))
-        showing = { request: wanted.request, photo: wanted.photo, grant: current, takenAt: nowMono, servedAt: null, stays }
-        given(current, wanted.request, wanted.photo) // So the photo comes in with its date.
-      }
+    if (!showing && fresh) {
+      taken.add(wanted.request)
+      if (taken.size > 64) taken.delete(taken.values().next().value)
+      showing = { request: wanted.request, photo: wanted.photo, grant: current, takenAt: nowMono, servedAt: null, stays: staying(manifest) }
+      given(current, wanted.request, wanted.photo) // So the photo comes in with its date.
     }
-    return showing ? { ticket: showing.request, left: showing.stays } : null
+    return showing
+  }
+  function showAnswer(show) {
+    if (!show) return null
+    const { request, stays, back, ago, older, have } = show
+    return { ticket: request, left: stays,
+      ...(back && { back: { older, ...(ago !== null && { ago }), ...(have !== undefined && { have }) } }) }
   }
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
@@ -278,7 +394,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   function retireGrant(expected, clearNow = true) {
     if (!expected || grant !== expected) return false
     grant = null
-    showing = null
+    lastGrant = expected
+    if (!showing?.back) showing = null // A new list retires the key too, and a photo called back may stay.
     photoEpoch++
     grantSeq++
     if (clearNow) clearNowStatus()
@@ -306,22 +423,15 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // counts as shown, and one the page had only loaded ahead stays in the round.
   async function serveShow(activeGrant, ticket, droppedAhead, writable, deny, res) {
     const current = showing
-    // The page has dropped the photo it had loaded ahead, whatever becomes of this request. It was
-    // never on screen, so it stays in the round, and one still being read for the page is refused.
-    if (droppedAhead) {
-      const dropped = activeGrant.waiting
-      activeGrant.waiting = null
-      activeGrant.last = null
-      activeGrant.recent = activeGrant.recent.filter(id => id !== dropped)
-      activeGrant.showSeq = (activeGrant.showSeq ?? 0) + 1
-    }
+    // Whatever becomes of this request.
+    if (droppedAhead) dropAhead(activeGrant)
     if (!current || current.grant !== activeGrant || current.request !== ticket || showEnded(current, clock())) {
       return deny()
     }
     const live = manifest => grant === activeGrant && clock() < activeGrant.until && holder() === activeGrant.session &&
       !!manifest && typeof manifest.photosId === 'string' && manifest.photosId === activeGrant.photosId
-    const asked = manifest => showing === current && manifest.show?.request === current.request &&
-      manifest.show.photo === current.photo
+    const asked = manifest => showing === current && (current.back ? manifest.photos.includes(current.photo)
+      : manifest.show?.request === current.request && manifest.show.photo === current.photo)
     const manifest = await readManifest()
     if (!live(manifest)) {
       retireGrant(activeGrant, true)
@@ -333,7 +443,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       if (writable()) deny()
       return
     }
-    const data = await readPhoto(current.photo)
+    const data = current.data ?? await readPhoto(current.photo)
     const confirmed = data && await readManifest()
     if (data && !live(confirmed)) {
       retireGrant(activeGrant, true)
@@ -345,17 +455,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       return
     }
     if (!writable()) return
-    if (current.servedAt === null) {
-      current.servedAt = clock()
-      activeGrant.showSeq = (activeGrant.showSeq ?? 0) + 1
-      const order = published.order
-      // Without a photo loaded ahead, the one waiting is the one on screen.
-      if (activeGrant.waiting) order?.shown(activeGrant.waiting)
-      if (confirmed.photos.includes(current.photo)) order?.shown(current.photo)
-      activeGrant.waiting = null
-      activeGrant.last = null
-      activeGrant.recent = [...activeGrant.recent.filter(id => id !== current.photo), current.photo].slice(-2)
-    }
+    if (current.servedAt === null) bringIn(activeGrant, current, confirmed.photos.includes(current.photo))
     activeGrant.setId = confirmed.setId
     updateNowStatus(activeGrant.setId, activeGrant.recent)
     res.setHeader('Content-Type', 'image/jpeg')
@@ -420,9 +520,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         if (order && activeGrant.last?.index === index) photoId = activeGrant.last.photoId
         else if (order) {
           // The page loads one photo ahead, so asking for another means the last one was on screen.
-          if (activeGrant.waiting) order.shown(activeGrant.waiting)
-          activeGrant.waiting = null
-          photoId = order.next(manifest.photos, activeGrant.reading)
+          cameIn(activeGrant)
+          photoId = order.next(manifest.photos, activeGrant.reading, activeGrant.front)
           activeGrant.last = { index, photoId }
         }
         activeGrant.reading.add(photoId)
@@ -455,7 +554,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         // The first photo appears at once. A later one waits in the page, and if the session ends
         // before it shows, it stays in this round.
         if (activeGrant.recent.length) activeGrant.waiting = photoId
-        else order?.shown(photoId)
+        else {
+          order?.shown(photoId)
+          inFront(activeGrant, photoId)
+        }
         const recent = activeGrant.recent.filter(id => id !== photoId)
         recent.push(photoId)
         if (recent.length > 2) recent.shift()
@@ -491,7 +593,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       // result, so access closes before the choice is processed, including any storage wait.
       ownedGrant = grant && req.headers['x-hafa-photos'] === grant.token ? grant : null
       const event = req.url === '/event' ? packet?.[0] : null
-      const heartbeat = event === 'pulse' || event === 'move' || (gamesEnabled && event === 'Games')
+      const step = published && Object.hasOwn(STEPS, event ?? '') ? STEPS[event] : 0
+      const heartbeat = event === 'pulse' || event === 'move' || step !== 0 || (gamesEnabled && event === 'Games')
       const choice = req.url === '/event' && !heartbeat && event !== 'focus'
       if (choice && ownedGrant) retireGrant(ownedGrant, true)
       const epoch = photoEpoch
@@ -539,6 +642,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             const count = manifest.photos.length
             // Past its lease the page has already dropped its photos. A new key starts it afresh, so
             // the photo it had loaded ahead stays in the round.
+            // Only the page knows whether the photo it had loaded ahead has come in by itself.
+            if (step && ownedGrant && grant === ownedGrant && req.headers['x-hafa-ahead'] === '0') cameIn(ownedGrant)
             const samePhotos = ownedGrant !== null && grant === ownedGrant &&
               ownedGrant.session === session && ownedGrant.photosId === manifest.photosId &&
               nowMono < ownedGrant.until - PHOTO_GRACE + PHOTO_LEASE
@@ -557,13 +662,22 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
                 photosId: manifest.photosId, setId: manifest.setId,
                 until: nowMono + PHOTO_GRACE, recent: [], reading: new Set(), given: new Map() }
               grantSeq++
-              clearNowStatus()
+              carryOver(grant, manifest, nowMono)
+              if (grant.recent.length) updateNowStatus(grant.setId, grant.recent)
+              else clearNowStatus()
             }
             res.setHeader('X-Hafa-Photos', grant.token)
             res.setHeader('X-Hafa-Photo-Count', String(count))
             if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
-            const show = count > 0 ? showFor(manifest, grant, nowMono, nowWall) : null
-            responseBody = { ...result, home: { ...homeSettings(manifest, nowWall), ...(show && { show }), ...datesFor(manifest, grant) } }
+            const current = grant, before = showing
+            let show = count > 0 ? showFor(manifest, current, nowMono, nowWall) : null
+            // A phone's new request wins over a key pressed at the same moment.
+            if (step && count > 0 && (!show || show.back || show === before)) {
+              await goStep(current, manifest, step)
+              if (!writable()) return
+              show = showing?.grant === current ? showing : null
+            }
+            responseBody = { ...result, home: { ...homeSettings(manifest, nowWall), ...(show && { show: showAnswer(show) }), ...datesFor(manifest, current) } }
           }
         } else if (grantBefore && grantBefore.session === session && holder() !== session) {
           retireGrant(grantBefore, true)

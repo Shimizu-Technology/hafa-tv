@@ -69,6 +69,13 @@ background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,
 #rest .greets{font-size:3.2vw;margin-top:-1.4vh}
 #clock.greets{font-size:4.4vw;letter-spacing:-.03em;line-height:1.1}
 .rest-how{margin-left:2vw;padding:.45vw 1.1vw;border-radius:.8vw;background:rgba(4,9,13,.46);font-size:1.9vw;white-space:nowrap}
+/* Left on the remote: when this photo was on. It stands where "Press OK for apps" was. */
+#back{display:none;align-items:center;margin-left:2vw;padding:.45vw 1.1vw;border-radius:.8vw;background:rgba(4,9,13,.46);white-space:nowrap}
+#back svg{width:.95vw;fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+#back span{margin:0 1vw}
+#back.first svg:first-child{opacity:.3}
+#rest.back .rest-how{display:none}
+#rest.back #back{display:flex}
 .resting #rest,.resting #taken{opacity:1;transition:opacity 1.5s ease}
 /* When the photo is from. Each of the two belongs to one photo and fades with it. */
 #taken{position:absolute;right:0;bottom:0;opacity:0}
@@ -150,7 +157,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 <header><span class="brand"><svg viewBox="0 0 48 40" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><span id="check">Checking browser support…</span></header>
 <div id="message"></div>
 <div class="clock"><time id="clock"></time><div class="date"><span id="date"></span> · <span id="greeting">Håfa adai</span></div></div>
-<div id="rest" aria-hidden="true"><div><div id="rest-clock"></div><div id="rest-date"></div></div><div class="rest-how">Press OK for apps</div></div>
+<div id="rest" aria-hidden="true"><div><div id="rest-clock"></div><div id="rest-date"></div></div><div class="rest-how">Press OK for apps</div><div id="back"><svg viewBox="0 0 12 20"><path d="M10 2 2 10l8 8"/></svg><span></span><svg viewBox="0 0 12 20"><path d="m2 2 8 8-8 8"/></svg></div></div>
 <div id="taken" aria-hidden="true"><div><div></div><div></div></div><div><div></div><div></div></div></div>
 <nav aria-label="Favorites">
 <button class="jellyfin">Jellyfin<span class="art" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 19h18z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 10 8.5 16.5h7z" fill="#fff"/></svg></span></button>

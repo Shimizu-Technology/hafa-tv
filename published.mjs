@@ -460,8 +460,9 @@ export function createPhotoOrder({
   }
 
   return Object.freeze({
-    // `busy` holds photos already being read for another request.
-    next(photos, busy = new Set()) {
+    // `busy` holds photos already being read for another request. `front` is on screen now, and doesn't come
+    // right after itself while there is another one left.
+    next(photos, busy = new Set(), front = null) {
       if (!photos.length) return undefined
       const current = new Set(photos)
       // Removed photos stay remembered in case they return, but never past the size of a full set.
@@ -476,7 +477,7 @@ export function createPhotoOrder({
         changed()
       }
       // The photo shown longest ago rests least, so each one waits for the same number of others.
-      const pool = without(without(left, failed), new Set(resting.slice(shown.size)))
+      const pool = without(without(without(left, failed), new Set(resting.slice(shown.size))), new Set([front]))
       return pool[Math.floor(random() * pool.length)]
     },
     shown(id) {
@@ -485,6 +486,8 @@ export function createPhotoOrder({
       if (shown.size > MAX_PHOTOS) shown.delete(shown.values().next().value)
       changed()
     },
+    // What was on screen this round, and the last of the round before, oldest first.
+    earlier: () => [...new Set([...resting, ...shown])],
     // An unreadable photo gets one more try at the end of the round, then sits the round out.
     failed(id) {
       if (failed.has(id)) this.shown(id)

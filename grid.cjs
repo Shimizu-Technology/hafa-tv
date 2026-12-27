@@ -27,6 +27,8 @@
   // An app takes the screen away within a few seconds. After this long without that, the page says that it
   // can't tell: the Mac may know better, but it has no way to say so to a page that has made its choice.
   var OPENS_WITHIN = 15000
+  var STEPS = { back: -1, forward: 1 } // Left and Right while only the photo is there.
+  var stepEvent = null
   var MINUTES_FOR_GAMES = 120000 // How long "Games are starting" stays believable.
   var CARD_STAYS = 60000
   var card = document.getElementById('card')
@@ -360,7 +362,20 @@
     }
     if (backdrop && typeof backdrop.message === 'function') backdrop.message(text, lease)
   }
-  function applyPhotos(response, sentMono, sentWall) {
+  // Left and Right belong to the photos while the tiles have faded off them. The host picks the photo.
+  function steps(e) {
+    var dir = e.keyCode === 37 || e.key === 'ArrowLeft' ? -1 : e.keyCode === 39 || e.key === 'ArrowRight' ? 1 : 0
+    if (!dir || !publishedPhotos || !active || selected || gamesOpening || cardOpen || !live()) return false
+    try { return !!backdrop && typeof backdrop.step === 'function' && backdrop.step(dir, e.keyCode || e.key, e.repeat) } catch (_) { return false }
+  }
+  function sendStep(event) {
+    stepEvent = event
+    if (sending || selected) return // The answer that is on its way sends it.
+    clearTimeout(pulse)
+    stepEvent = null
+    send(event)
+  }
+  function applyPhotos(response, sentMono, sentWall, reply) {
     var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
     if (!publishedPhotos) {
       if (key && /^[0-9a-f]{32}$/.test(key)) {
@@ -394,21 +409,22 @@
         else backdrop.key(key, 0, lease)
       }
     } else if (backdrop) {
-      backdrop.key(key, count, lease)
+      var show = reply && reply.home && reply.home.show
+      backdrop.key(key, count, lease, show && show.back ? show.ticket : null)
     }
     loadIcons(key, response.headers.get('X-Hafa-Icons'))
   }
   // After the key, so a request that comes with a new key loads under it. Decoration for the photos:
   // a fault here never ends them, and an answer without a request ends one on screen.
-  function applyShow(reply, sentMono, sentWall) {
+  function applyShow(reply, sentMono, sentWall, step) {
     if (!backdrop || typeof backdrop.show !== 'function') return
     var nowMono = performance.now(), nowWall = Date.now()
     var show = reply && reply.home && reply.home.show
     var fresh = isFinite(sentMono) && isFinite(sentWall) && isFinite(nowMono) && isFinite(nowWall) &&
       nowMono >= sentMono && nowMono < sentMono + PHOTO_LEASE && nowWall >= sentWall && nowWall < sentWall + PHOTO_LEASE
     try {
-      if (fresh && show && typeof show === 'object' && !Array.isArray(show)) backdrop.show(show.ticket, show.left)
-      else backdrop.show(null)
+      if (fresh && show && typeof show === 'object' && !Array.isArray(show)) backdrop.show(show.ticket, show.left, show.back, step)
+      else backdrop.show(null, 0, null, step)
     } catch (_) {}
   }
   // When the photos on this page are from. Every answer has it anew, so none means no dates. Decoration too.
@@ -424,6 +440,7 @@
       body: JSON.stringify(body), credentials: 'omit', redirect: 'error', cache: 'no-store'
     }
     if (photoKey) options.headers['X-Hafa-Photos'] = photoKey
+    if (body && hasOwn(STEPS, body[0])) options.headers['X-Hafa-Ahead'] = backdrop.ahead() ? '1' : '0'
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
     var sentMono = performance.now(), sentWall = Date.now()
     return fetch(path, options).then(function (response) {
@@ -589,11 +606,11 @@
         // ready only after that pulse, so a choice always follows it.
         answering = session.activationPulse === true
       }
-      if (reply.state === 'active' && (event === 'pulse' || event === 'move' || (gamesDestination && event === 'Games'))) {
+      if (reply.state === 'active' && (event === 'pulse' || event === 'move' || hasOwn(STEPS, event) || (gamesDestination && event === 'Games'))) {
         if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)
-        applyPhotos(result.response, result.sentMono, result.sentWall)
+        applyPhotos(result.response, result.sentMono, result.sentWall, publishedPhotos ? reply : null)
         if (publishedPhotos) applyDates(reply, result.sentMono)
-        if (publishedPhotos) applyShow(reply, result.sentMono, result.sentWall)
+        if (publishedPhotos) applyShow(reply, result.sentMono, result.sentWall, STEPS[event])
       }
       if (gamesDestination && reply.state === 'active') {
         applyGames(reply.games)
@@ -603,6 +620,11 @@
       if (gamesAskPending) {
         gamesAskPending = false
         return send('Games')
+      }
+      if (stepEvent) {
+        var step = stepEvent
+        stepEvent = null
+        return send(step)
       }
       if (answering) {
         answering = false
@@ -648,6 +670,12 @@
     send(selected)
   }
   document.addEventListener('keydown', function (e) {
+    if (steps(e)) {
+      input = performance.now()
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      return
+    }
     var woke = wakes(e.keyCode || e.key, e.repeat)
     // With the card open Back and OK only close it. An arrow closes it and moves on.
     if (cardOpen && live() && !selected) {
@@ -721,6 +749,7 @@
   comesBack = !!(root && root.getAttribute && root.getAttribute('data-comes-back') === 'true')
   var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
   var launcher = mode !== 'simulation'
+  if (publishedPhotos && backdrop && typeof backdrop.steps === 'function') backdrop.steps(sendStep)
   if (gamesHostAttr != null) {
     gamesBtn = document.getElementById('games')
     if (gamesBtn) {

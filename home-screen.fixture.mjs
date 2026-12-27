@@ -149,7 +149,7 @@ export async function remote() {
       }
     }
     return {
-      run, until,
+      send, run, until,
       size: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }),
       async open(url) {
         await send('Page.navigate', { url: 'about:blank' })
@@ -158,11 +158,13 @@ export async function remote() {
       },
       async press(...keys) {
         for (const key of keys) {
-          const params = { key, code: key, windowsVirtualKeyCode: KEYS[key] }
-          await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...params })
-          await send('Input.dispatchKeyEvent', { type: 'keyUp', ...params })
+          await this.down(key)
+          await this.up(key)
         }
       },
+      // Held down: `down` again and again, with or without the mark that a browser gives a repeat.
+      down: (key, repeat = false) => send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: KEYS[key], autoRepeat: repeat }),
+      up: key => send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: KEYS[key] }),
       async picture() { return Buffer.from((await send('Page.captureScreenshot', { format: 'jpeg', quality: 82 })).data, 'base64') },
       close
     }

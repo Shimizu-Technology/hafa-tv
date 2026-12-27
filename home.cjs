@@ -57,6 +57,19 @@
     return [year, month, day]
   }
   function ago(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' }
+  // How long ago a photo was on, for Left on the remote. `ms` is null for one from before the TV service
+  // started: then only the order is known.
+  function playedAgo(ms, now) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return 'Earlier'
+    var minutes = Math.floor(ms / 60000), hours = Math.floor(minutes / 60)
+    if (minutes < 1) return 'Just now'
+    if (minutes < 60) return minutes === 1 ? 'A minute ago' : ago(minutes, 'minute')
+    var today = new Date(now + 10 * 3600000), then = new Date(now - ms + 10 * 3600000)
+    var days = Math.floor(today.getTime() / 86400000) - Math.floor(then.getTime() / 86400000)
+    if (hours < 3) return hours === 1 ? 'An hour ago' : ago(hours, 'hour')
+    if (days < 1) return today.getUTCHours() >= 12 && then.getUTCHours() >= 4 && then.getUTCHours() < 12 ? 'This morning' : ago(hours, 'hour')
+    return days === 1 ? 'Yesterday' : ago(days, 'day')
+  }
   // The two lines on the TV: the date, and how long ago that is by today's date in Guam. Null for no date
   // and for one in the future.
   function takenLines(text, now) {
@@ -165,12 +178,15 @@
     move.toNewYear = toNewYear
     move.dateParts = dateParts
     move.takenLines = takenLines
+    move.playedAgo = playedAgo
     return
   }
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
   var LEASE_CHECK = 250
+  var BACK_FADE = 250 // Somebody pressed a key and waits.
+  var BACK_REST = 1500 // Then the next photo of the show loads, unless another key comes first.
   var REST_AFTER = 10000
   var KEY_PAUSE = 1000 // A held key repeats sooner than this, also the first time.
   var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
@@ -257,6 +273,12 @@
     var showTicket = null, lastTicket = null, aheadDropped = false, dropping = null
     // When the photo on screen is from. Two places take turns, so one date fades out while the next fades in.
     var datesEl = document.getElementById('taken'), dates = {}, dateSlot = 0, dateText = ''
+    // Left and Right while only the photo is there. The host picks the photo. `kept` is the one that just left
+    // the screen, out of the page's tree, so the browser needs only its file and not the decoded picture.
+    // `asking` is the step whose answer isn't here yet (-1 or 1), and `wanted` counts those still to come.
+    var kept = null, askStep = null, asking = 0, wanted = 0, lost = null, waits = false
+    var stepKey = null, stepDown = false, stepAt = 0
+    var backEl = document.getElementById('back'), restEl = document.getElementById('rest')
     // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
     // Only opacity changes, so focus and what a screen reader finds stay where they are.
     // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
@@ -304,6 +326,43 @@
         after.className = lines ? 'on' : ''
       } catch (_) {}
     }
+    // How long ago the photo in front was on, if it was called back.
+    function sayBack() {
+      try {
+        var back = front && front._back
+        if (back) {
+          backEl.children[1].textContent = back.words
+          backEl.className = back.older ? '' : 'first'
+        }
+        restEl.className = back ? 'back' : ''
+      } catch (_) {}
+    }
+    function more() {
+      if (!wanted || asking || !askStep) return
+      if (held || frozen || !front || !visible()) { wanted = 0; return }
+      // One after the other: a photo is there before the next step is taken.
+      if ((next && next._back) || (retiring && front._back)) return
+      asking = wanted < 0 ? -1 : 1
+      wanted -= asking
+      clearTimeout(rotation)
+      rotation = null
+      askStep(asking < 0 ? 'back' : 'forward')
+    }
+    // The answer to a step is here, and with it a photo, or not.
+    function answered(step) {
+      if (stopped) return
+      if (!(next && next._show)) {
+        if (step < 0 && resting && !(front && front._back)) {
+          // Nothing was on before this one, so the key does what it always did.
+          wanted = 0
+          window.hafaBackdrop.wake(stepKey)
+          if (!stepDown) window.hafaBackdrop.release(stepKey)
+        }
+        if (front && rotation === null) scheduleRotation(key)
+        preload()
+      }
+      more()
+    }
     // The other place may still be fading, and a fade under way can't be cut short by its duration.
     function hideOldDate() {
       try {
@@ -330,7 +389,13 @@
     // The photo that fades out goes for good, and whatever is left of its date with it.
     function dropRetiring() {
       if (!retiring) return
-      discard(retiring)
+      discard(kept)
+      kept = null
+      if (publishedMode && !stopped && !frozen) {
+        var node = layer(retiring)
+        if (node.parentNode === host) host.removeChild(node)
+        kept = retiring
+      } else discard(retiring)
       retiring = null
       hideOldDate()
     }
@@ -341,16 +406,34 @@
       clearTimeout(cleanup)
       clearTimeout(dropping)
       clearTimeout(leaseTimer)
+      // The host may still ask for the photo that was called back, once photos are allowed again.
+      if (front || next) lost = next && next._back ? next._name : front && front._back ? front._name : null
       discard(front)
       discard(next)
       dropRetiring()
+      discard(kept)
+      kept = null
+      wanted = 0
       front = next = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = held = false
       showTicket = null
       aheadDropped = false
       sayDate(0)
+      sayBack()
       awake() // Without a photo there is nothing to uncover.
+    }
+    // A new list, and the host says that the photo called back is in it too. It stays, and everything else goes.
+    function resetBehind() {
+      clearTimeout(deadline)
+      clearTimeout(retry)
+      clearTimeout(cleanup)
+      clearTimeout(dropping)
+      discard(next)
+      dropRetiring()
+      discard(kept)
+      next = kept = showTicket = null
+      ready = held = aheadDropped = false
     }
     function clearMessage() {
       clearTimeout(msgTimer)
@@ -466,10 +549,10 @@
       }, delay)
     }
     function show(expectedKey) {
-      if (frozen || !visible() || !ready || rotation !== null) return
+      if (frozen || !visible() || !ready || rotation !== null || (asking && !(next && next._show))) return
       if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
       var shownKey = key
-      var fade = fadeTime()
+      var fade = next._back ? Math.min(BACK_FADE, fadeTime()) : fadeTime()
       // Only a photo asked for comes in while another still fades out. That one goes at once.
       if (retiring) {
         clearTimeout(cleanup)
@@ -483,6 +566,7 @@
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
       sayDate(retiring ? fade : 0)
+      sayBack()
       if (!retiring) awake() // The first photo starts the countdown.
       if (count > 1 || front._show) scheduleRotation(shownKey)
       else if (!retiring) return
@@ -492,15 +576,18 @@
       cleanup = setTimeout(function () {
         dropRetiring()
         if (key !== shownKey || !alive()) return
-        preload()
+        if (front && front._back) retry = setTimeout(preload, BACK_REST)
+        else preload()
+        more()
       }, fade)
     }
     // With `asked` ({ ticket, ms }) this loads the photo somebody asked for instead of the next one.
     function preload(asked) {
-      if (frozen || !visible() || held || next || !count) return
+      if (frozen || !visible() || held || next || !count || (asking && !asked)) return
       if (!asked && (retiring || (front && count === 1 && !front._show))) return
       var imageKey = key
-      var image = next = new Image()
+      var again = asked && asked.image
+      var image = next = again || new Image()
       image._key = imageKey
       image._show = asked ? asked.ms : 0
       // The name the host knows this photo by. A number comes back later for another photo, so only an
@@ -508,6 +595,7 @@
       image._name = asked ? asked.ticket : null
       image._since = asked ? 0 : Infinity
       image._taken = asked ? dates[asked.ticket] : null
+      image._back = asked && asked.back || null
       image.alt = ''
       image.decoding = 'async'
       function failed() {
@@ -523,6 +611,7 @@
           aheadDropped = false
           if (front && front._show) front._show = 1
           if (front) scheduleRotation(imageKey)
+          wanted = 0
         }
         // Avoid a busy loop if every image fails.
         retry = setTimeout(function () {
@@ -540,7 +629,7 @@
           discard(image)
           return
         }
-        try { frame(image, host) } catch (_) { return failed() }
+        try { if (!image.portrait) frame(image, host) } catch (_) { return failed() }
         if (key !== imageKey || !alive() || next !== image) {
           next = null
           discard(image)
@@ -565,12 +654,27 @@
         image.decode().then(decoded, failed)
       }
       deadline = setTimeout(failed, asked ? 8000 : 15000)
+      if (again) {
+        // Its file is here. The host has just said that it may be shown, and counts it as shown.
+        aheadDropped = false
+        if (layer(image).parentNode !== host) {
+          layer(image).className = image.portrait ? 'portrait' : ''
+          host.appendChild(layer(image))
+        }
+        image.onload()
+        return
+      }
       if (asked) {
         image.src = '/photos/' + imageKey + '/show/' + asked.ticket + '/' + (aheadDropped ? 1 : 0)
       } else {
         // The number of the photo on screen stays its own for as long as it's there.
         if (publishedMode && count > 1 && front && front._name === String(order[index])) index = (index + 1) % count
         image._name = String(order[index])
+        // This number stands for another photo from now on.
+        if (kept && kept._name === image._name) {
+          discard(kept)
+          kept = null
+        }
         image.src = '/photos/' + imageKey + '/' + order[index]
         index = (index + 1) % count
       }
@@ -578,7 +682,7 @@
     }
     // A new request: drop the photo loaded ahead and load the one asked for, which comes in as soon
     // as it is there. One that can't be shown now is never shown later.
-    function startShow(ticket, ms) {
+    function startShow(ticket, ms, back) {
       clearTimeout(rotation)
       clearTimeout(deadline)
       clearTimeout(retry)
@@ -590,7 +694,19 @@
         ready = false
       }
       showTicket = ticket
-      preload({ ticket: ticket, ms: ms })
+      var image = null, has = back && back.have
+      if (has && retiring && retiring._name === has) {
+        // Still on its way out, so it turns round.
+        clearTimeout(cleanup)
+        image = retiring
+        retiring = null
+      } else if (has && kept && kept._name === has) {
+        image = kept
+        kept = null
+      }
+      preload({ ticket: ticket, ms: ms, image: image, back: back && {
+        words: playedAgo(back.ago, Date.now()), older: back.older === true
+      } })
       // Nothing loads (held, or no photos): the show goes on as it was.
       if (!next) {
         showTicket = null
@@ -623,7 +739,7 @@
         if (ready) show(key)
         else {
           scheduleRotation(key)
-          if (early) dropSoon(front)
+          if (early && !front._back) dropSoon(front)
         }
       }
       if (ended && !next && !retiring) preload()
@@ -637,6 +753,7 @@
         discard(image)
         front = shownAt = null
         sayDate(0)
+        sayBack()
         awake()
         preload()
       }, 2000)
@@ -669,9 +786,23 @@
       window.addEventListener('freeze', onSuspend)
       window.addEventListener('resume', onResume)
     }
+    function takeShow(ticket, ms, back) {
+      if (stopped || !publishedMode) return
+      if (typeof ticket !== 'string' || !/^[0-9a-f]{32}$/.test(ticket) ||
+          typeof ms !== 'number' || !isFinite(ms) || ms < 1000 || ms > 60000) {
+        endShow()
+        return
+      }
+      if (ticket === lastTicket && !(back && ticket === lost)) return
+      lastTicket = ticket
+      lost = null
+      if (frozen || !visible() || held) return
+      startShow(ticket, ms, back && typeof back === 'object' ? back : null)
+    }
     window.hafaBackdrop = {
       readable: readable,
-      key: function (value, available, leaseSpec) {
+      // `stays` is the request the host still has for a photo called back, also with a new key.
+      key: function (value, available, leaseSpec, stays) {
         if (stopped) return
         var isPublished = publishedMode || leaseSpec !== undefined
         if (!isPublished) {
@@ -730,7 +861,9 @@
           if ((back || !front) && !next && !retiring) preload()
           return
         }
-        reset()
+        var carried = !!stays && !!front && !!front._back && front._name === stays
+        if (carried) resetBehind()
+        else reset()
         count = nextCount
         key = value
         lease = leaseSpec
@@ -739,7 +872,10 @@
         order = shuffled(count)
         index = 0
         armLease()
-        preload()
+        if (carried) scheduleRotation(key)
+        // Otherwise the photo called back is what comes next, so nothing loads before it.
+        if (!carried && stays) waits = true
+        else preload()
       },
       clear: function () {
         if (stopped) return
@@ -780,18 +916,34 @@
       },
       // Each answered heartbeat says which photo somebody asked for, or none. A fault here must
       // never reach the photos, so anything odd only ends the request.
-      show: function (ticket, ms) {
-        if (stopped || !publishedMode) return
-        if (typeof ticket !== 'string' || !/^[0-9a-f]{32}$/.test(ticket) ||
-            typeof ms !== 'number' || !isFinite(ms) || ms < 1000 || ms > 60000) {
-          endShow()
-          return
+      // With `back` it is one called back with the remote, and `step` says that this answers a key.
+      show: function (ticket, ms, back, step) {
+        if (step) asking = 0
+        takeShow(ticket, ms, back)
+        if (step) answered(step)
+        if (waits) {
+          waits = false
+          if (!next && !front) preload()
         }
-        if (ticket === lastTicket) return
-        lastTicket = ticket
-        if (frozen || !visible() || held) return
-        startShow(ticket, ms)
       },
+      // Left (-1) or Right (1) while only the photo is there. True means the key is used up. Held down it is one
+      // step, also on a remote that never marks repeats.
+      step: function (dir, key, repeat) {
+        if (stopped || !publishedMode || !askStep || !resting || frozen || held || !front || !visible()) return false
+        if (dir > 0 && !front._back && !(next && next._back) && !asking && !wanted) return false
+        var at = monotonic(), same = repeat || (stepDown && stepKey === key && at - stepAt < KEY_PAUSE)
+        stepKey = key
+        stepDown = true
+        stepAt = at
+        if (!same) {
+          wanted = Math.max(-2, Math.min(2, wanted + dir))
+          more()
+        }
+        return true
+      },
+      // How a step reaches the host, and what the host can't know: whether a photo is loaded ahead.
+      steps: function (ask) { askStep = ask },
+      ahead: function () { return aheadDropped || !!(next && !next._show) },
       // Each answered heartbeat says when the photos here are from, by the name each was asked for with.
       dates: function (taken, sentAt) {
         if (stopped || !publishedMode) return
@@ -807,7 +959,9 @@
       reconnect: function () {
         if (stopped) return false
         choosing = true
+        asking = wanted = 0
         awake()
+        if (front && rotation === null) scheduleRotation(key)
         if (!alive() || !keepFor || (!held && !hold())) { stop(); return false }
         armLease()
         return true
@@ -817,6 +971,7 @@
       freeze: function () {
         if (stopped || frozen) return
         frozen = true
+        asking = wanted = 0
         clearTimeout(rotation)
         clearTimeout(deadline)
         clearTimeout(retry)
@@ -858,6 +1013,7 @@
       },
       // A key went up, or without one the page lost the keys. A click made from the key follows its keyup.
       release: function (key) {
+        if (key === undefined || key === stepKey) stepDown = false
         if (key !== undefined && key !== wakingKey) return
         wakingKey = null
         wakingHeld = false

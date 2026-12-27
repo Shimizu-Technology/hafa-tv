@@ -280,3 +280,31 @@ test('through the real handler, only a matched page gets a photo key, and Relaun
   await sim.operator.stop()
   assert.equal((await get('/photos/' + regranted.key + '/0')).status, 404, 'Stop revokes photos')
 })
+
+test('back and forward are signed words of the unattended page only, and choose nothing', async () => {
+  for (const unattended of [true, false]) {
+    let record = null
+    const sim = await simulation({ origin, store: { load: async () => record, save: async value => { record = value } },
+      mappings, observedFirmware: firmware, now: () => 0, unattended })
+    const start = await sim.operator.start()
+    const { id, challenge } = sim.page.begin()
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    let next = challenge
+    const send = async (name, signed = name) => {
+      const sig = sign('sha256', Buffer.from(JSON.stringify([origin, id, next, signed])), { key: privateKey, dsaEncoding: 'ieee-p1363' })
+      const pub = name === 'focus' ? publicKey.export({ type: 'spki', format: 'der' }).toString('base64') : null
+      const reply = await sim.page.submit([name, pub, sig.toString('base64')])
+      if (reply) next = reply.challenge
+      return reply?.state ?? null
+    }
+    await send('focus')
+    assert.equal(await send('back'), null, 'not before the page is matched')
+    sim.operator.match(start.attempt, sim.page.comparison())
+    assert.equal(await send('pulse'), 'active')
+    for (const name of ['back', 'forward']) assert.equal(await send(name), unattended ? 'active' : null)
+    assert.equal(await send('back', 'forward'), null, 'signed for another word')
+    assert.equal(await send('back 5'), null)
+    assert.equal(await send('pulse'), 'active')
+    assert.notEqual(sim.operator.status().session, null)
+  }
+})
