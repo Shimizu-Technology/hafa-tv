@@ -1,5 +1,5 @@
 import { farKnock } from './far-evening.js'
-import { GAMES_NOT_HERE_TEXT, askPass } from './games-page.js'
+import { askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { button, icon, listCard, listRow, meButton } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
@@ -250,7 +250,7 @@ export function tvScreen({
     const mine = joining = {}
     render()
     try {
-      const { pass } = await askPass(api, game.room.id, viewer.far && game.guestUrl)
+      const { pass } = await askPass(api, game.room.id)
       if (!active || joining !== mine) return
       location.assign(game.guestUrl + '#pass=' + pass)
       mine.timer = setTimeout(stopJoining, GAME_ENTER_MS)
@@ -258,7 +258,6 @@ export function tvScreen({
       if (!active || joining !== mine) return
       stopJoining()
       if (error.message === 'access-denied') return void await onAccessLost()
-      if (error.message === 'home-only') return toast({ text: GAMES_NOT_HERE_TEXT, tone: 'bad' })
       visit('/games')
     }
   }

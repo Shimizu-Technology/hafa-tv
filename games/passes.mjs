@@ -52,11 +52,6 @@ export function createPasses({ now, newPass = () => randomBytes(24).toString('ba
       const found = typeof pass === 'string' && PASS_RE.test(pass) ? open.get(digest(pass)) : null
       return found && found.room === room ? found : null
     },
-    // Whether a page at this origin has just asked for a pass.
-    isHome(origin) {
-      tidy()
-      return [...open.values()].some(({ home }) => home === origin + '/')
-    },
     use(pass, tokenHash) {
       const key = digest(pass)
       const { room, holder } = open.get(key)

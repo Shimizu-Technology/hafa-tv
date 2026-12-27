@@ -47,8 +47,12 @@ export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_00
 const restDeadline = 75_000
 // Photos are prepared one at a time, so a batch of any size stays far below this.
 const uploadsPerMinute = 600
-export const socketLimit = 128
+const socketLimit = 128
 const peerLimit = 32
+// Every phone that comes over Tailscale arrives with one address, this Mac's own (`sharedPeer`). Together they have
+// `socketLimit` connections beside those of the home network, and a few times what one phone may try in a minute.
+const sharedWrongLinks = 25
+const sharedJoins = 20
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
 const rememberFor = 300_000
 const rememberedPerDevice = 200 // More than a device may change in the time the page keeps trying.
@@ -982,15 +986,15 @@ export function controlHTTP({
   turnedPhoto = () => { throw new ControlError(503, 'converter-unavailable') },
   tv = createTvClient(), games = createGamesClient(),
   place = 'home', otherAddress = null, limits = rateLimits(now),
-  // The one address of the page, when it has one that works everywhere. `way` says how a caller came, with every answer.
-  address = () => null, way = null, strict = false, connectTo = [], askedFrom = () => [], perPeer = peerLimit,
+  // The one address of the page, when it has one that works everywhere. Every answer says whether its caller came over
+  // Tailscale.
+  address = () => null, strict = false, connectTo = [], askedFrom = () => [], sharedPeer = null, isFar = peer => peer === sharedPeer,
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline,
   restFor = restDeadline, keepChanges = rememberFor, memory = changeMemory(keepChanges)
 }) {
   const headers = {
     ...pageHeaders,
     'Content-Security-Policy': [pageHeaders['Content-Security-Policy'], connectTo.length && `connect-src 'self' ${connectTo.join(' ')}`].filter(Boolean).join('; '),
-    ...(way && { 'Hafa-Way': way }),
     ...(strict && { 'Strict-Transport-Security': strictTransport })
   }
   const matchRoute = validateRoutes(routes)
@@ -1033,16 +1037,22 @@ export function controlHTTP({
   }
 
   // Looking at an invite and using one share one allowance of wrong links.
-  function inviteState(secret, peer) {
+  function inviteState(secret, caller) {
     const state = store.joinInviteState(secret, place)
-    if (state === 'invalid-invite') wrongLink(peer, state)
+    if (state === 'invalid-invite') wrongLink(caller, state)
     return state
   }
 
-  function wrongLink(peer, problem) {
-    limits.check(`failed:${peer}`, 5)
-    limits.take(`failed:${peer}`)
+  function wrongLink(caller, problem) {
+    countTry(caller, 'failed', 5, sharedWrongLinks)
     throw new ControlError(404, problem)
+  }
+
+  // Phones that share an address also count each for itself, so one of them can't use up what the others have.
+  function countTry({ peer, phone }, kind, each, together, inAll = []) {
+    const counted = [...(peer === sharedPeer ? [[`${kind}:${peer}:${phone}`, each], [`${kind}:${peer}`, together]] : [[`${kind}:${peer}`, each]]), ...inAll]
+    for (const [key, most] of counted) limits.check(key, most)
+    for (const [key] of counted) limits.take(key)
   }
 
   function mutate(req, route, session, data, id, uploadSender, prepared) {
@@ -1053,21 +1063,16 @@ export function controlHTTP({
       const identity = store.identity(session.hash)
       authorize(route, identity)
       if (uploadSender && identity.id !== uploadSender.id) throw new ControlError(403, 'access-denied')
-      const peer = req.socket.remoteAddress
-      if (req.url === '/api/join-preview') inviteState(data.secret, peer)
+      const caller = { peer: req.socket.remoteAddress, phone: session.hash }
+      if (req.url === '/api/join-preview') inviteState(data.secret, caller)
       if (['/api/cross', '/api/cross-preview'].includes(req.url) && !store.crossingWorks(data.secret, place)) {
-        wrongLink(peer, 'link-finished')
+        wrongLink(caller, 'link-finished')
       }
       const joining = req.url === '/api/join'
       if (joining) {
         if (!session.hash) throw new ControlError(409, 'cookie-required')
-        const state = inviteState(data.secret, peer)
-        if (state === 'open') {
-          limits.check(`join:${peer}`, 10)
-          limits.check('join-all', 30)
-          limits.take(`join:${peer}`)
-          limits.take('join-all')
-        }
+        const state = inviteState(data.secret, caller)
+        if (state === 'open') countTry(caller, 'join', 10, sharedJoins, [['join-all', 30]])
       }
       if (route.tvKey) {
         limits.check(`key:${identity.id}`, keysPerMinute)
@@ -1154,6 +1159,7 @@ export function controlHTTP({
       while (cleanup.length) await dispose(cleanup.pop())
     }
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
+    if (isFar(req.socket.remoteAddress)) response.setHeader('Hafa-Way', 'tailscale')
     try {
       const { route, session, id, query, identity: sender } = gate(req, response)
       if (!route.public) signedIn = session.hash
@@ -1342,9 +1348,9 @@ export function controlHTTP({
   server.keepAliveTimeout = restFor
   const peers = new Map()
   // A phone that lost its Wi-Fi leaves connections behind. They must not keep it, or anyone else, out.
-  function closeLongestResting(peer) {
+  function closeLongestResting(isTheirs) {
     for (const [socket, received] of resting) {
-      if (peer !== undefined && socket.remoteAddress !== peer) continue
+      if (!isTheirs(socket.remoteAddress)) continue
       if (socket.bytesRead !== received) continue // Its next request is on its way.
       resting.delete(socket)
       socket.destroy()
@@ -1355,8 +1361,10 @@ export function controlHTTP({
   server.prependListener('connection', socket => {
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
-    if (!allowedPeer(peer) || (count >= perPeer && !closeLongestResting(peer)) ||
-        (sockets.size >= socketLimit && !closeLongestResting())) {
+    const isShared = peer === sharedPeer
+    const isFull = count >= (isShared ? socketLimit : peerLimit) && !closeLongestResting(other => other === peer)
+    const isHomeFull = !isShared && sockets.size - (peers.get(sharedPeer) ?? 0) >= socketLimit && !closeLongestResting(other => other !== sharedPeer)
+    if (!allowedPeer(peer) || isFull || isHomeFull) {
       socket.destroy()
       return
     }

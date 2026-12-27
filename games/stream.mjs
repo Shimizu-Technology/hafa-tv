@@ -898,7 +898,6 @@ export function createRoomHub({
     dispatch,
     join,
     givePass,
-    isHome: passes.isHome,
     joinWithPass,
     seatsOfHolders,
     openPlayerStream,

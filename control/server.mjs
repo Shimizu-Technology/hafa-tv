@@ -8,11 +8,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
-import { followAddress, inTailscaleRange, pageAddress, tailscaleAddress } from './away.mjs'
+import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { buildGuestUrl, createGamesClient, messengerOrigin } from './games.mjs'
-import { changeMemory, controlHTTP, rateLimits, socketLimit } from './http.mjs'
+import { changeMemory, controlHTTP, rateLimits } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { readDateList } from './photo-dates.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
@@ -188,18 +188,6 @@ function usableAwayName(config, home, report) {
   return null
 }
 
-// The page's one address is a name without a port, at home and over Tailscale. Port 443 is opened before this
-// program starts and handed over (`config.doors`, see deploy/open-doors.pl). Whatever is wrong with them, the page
-// still starts on the port it always had, which stays for bookmarks and icons from before.
-function usableDoors(config, atHome, report) {
-  if (config.tailscaleAddress === undefined) return null
-  const overTailscale = pageAddress(config.tailscaleAddress)
-  // On the home network's own range, phones at home would look for it there.
-  if (overTailscale && !atHome(overTailscale.address)) return { ...config.doors, overTailscale }
-  report('controlTailscaleAddressIgnored')
-  return null
-}
-
 function closeServer(server, sockets) {
   if (!server?.listening) return Promise.resolve()
   return new Promise(resolve => {
@@ -224,7 +212,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  const doors = [] // The listeners beside the one on `port`.
+  let door = null // The listener on port 443, beside the one on `port`.
   let oldOrigin
   let db, server, admin, timer, photoTimer, store, photos, gamePhotos, review, tv, games, away, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
@@ -236,7 +224,7 @@ export async function startControl(config, {
       clearInterval(timer)
       clearInterval(photoTimer)
       await Promise.all([
-        closeServer(server, sockets), ...doors.map(door => closeServer(door.listener, door.sockets)), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
+        closeServer(server, sockets), door && closeServer(door.listener, door.sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close(),
         gamePhotos?.close()
       ])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
@@ -606,59 +594,56 @@ export async function startControl(config, {
         }
       }
       const awayName = usableAwayName(config, initial, report)
-      const atHome = peer => peerInSubnet(initial.address, initial.netmask, peer)
-      const one = usableDoors(config, atHome, report)
-      const gamesOrigin = one && gamesConfig ? new URL(buildGuestUrl(gamesConfig.gamesHost)).origin : null
-      const oneAddress = () => one ? origin.origin : null
+      // The page's one address is its name without a port, at home and over Tailscale. Port 443 is opened before this
+      // program starts and handed over (`config.door`, see deploy/open-door.pl). Whatever is wrong with that, the page
+      // still runs on the port it always had, which stays for bookmarks and icons from before.
+      const hasOneAddress = config.door !== undefined
+      const oneAddress = () => hasOneAddress ? origin.origin : null
+      const atHome = {
+        ...shared, address: oneAddress,
+        askedFrom: () => hasOneAddress ? [oldOrigin, away?.listener()?.origin].filter(Boolean).map(({ origin }) => origin) : [],
+        // The Mac's home address is what Tailscale brings phones to. It hands them on, so they arrive with that address.
+        allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer), sharedPeer: initial.address
+      }
+      const newOrigin = hasOneAddress ? await openDoor() : null
 
-      // Opens the page on one of the doors that were handed over. Null when it's not there or not what it should be.
-      async function openPage(where, expected, options, problem) {
+      // Null when there's no door, or not one that works.
+      async function openDoor() {
         let doorOrigin = null
         const doorSockets = new Set()
         const listener = controlHTTP({
-          ...shared, tls: validateTLS(pem, config.name), getOrigin: () => doorOrigin, sockets: doorSockets, address: oneAddress,
-          strict: true, connectTo: gamesOrigin ? [gamesOrigin] : [],
-          askedFrom: () => [oldOrigin, away?.listener()?.origin].filter(Boolean).map(({ origin }) => origin), ...options
+          ...atHome, tls: validateTLS(pem, config.name), getOrigin: () => doorOrigin, sockets: doorSockets, strict: true
         })
-        const broken = () => report(problem)
+        const broken = () => report('controlPort443Unavailable: the page runs on its old port. When 443 is free again, start the control job again.')
         try {
-          if (!where) throw Error('no-door')
-          listener.listen(where)
+          if (!config.door) throw Error('no-door')
+          listener.listen(config.door)
           await once(listener, 'listening')
-          if ('fd' in where && listener.address().address !== expected) throw Error('wrong-address')
-        } catch (error) {
+        } catch {
           await closeServer(listener, doorSockets)
-          // The home address changed since the doors were opened. The next start opens them on the new one.
-          if (error.message === 'wrong-address' && expected === initial.address) throw new StartupError('controlAddressChanged')
           broken()
           return null
         }
+        if ('fd' in config.door && listener.address().address !== initial.address) {
+          // The home address changed since the door was opened. The next start opens it on the new one.
+          await closeServer(listener, doorSockets)
+          throw new StartupError('controlAddressChanged')
+        }
         listener.on('error', broken)
-        doors.push({ listener, sockets: doorSockets })
+        door = { listener, sockets: doorSockets }
         return doorOrigin = authority(config.name, listener.address().port)
       }
 
-      const newOrigin = one && await openPage(one.home, initial.address, { allowedPeer: atHome },
-        'controlPort443Unavailable: the page runs on its old port. When 443 is free again, start the control job again.')
-      if (newOrigin) origin = newOrigin
       server = controlHTTP({
-        ...shared, tls: validateTLS(pem, config.name), getOrigin: () => oldOrigin, sockets, allowedPeer: atHome, address: oneAddress,
-        otherAddress: awayName && !one ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null,
+        ...atHome, tls: validateTLS(pem, config.name), getOrigin: () => oldOrigin, sockets,
+        otherAddress: awayName && !hasOneAddress ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null,
         // Before it leads to the address without a port, it looks whether that one answers.
-        connectTo: one ? [newOrigin?.origin, gamesOrigin].filter(Boolean) : []
+        connectTo: newOrigin ? [newOrigin.origin] : []
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
       oldOrigin = authority(config.name, server.address().port)
-      if (!newOrigin) origin = oldOrigin
-      if (one) {
-        const { address: here, allowed, shared: oneCaller } = one.overTailscale
-        // When everybody comes with one address, all of them together may have what one listener has. The home address
-        // has as many of its own.
-        await openPage(one.tailscale, here, {
-          allowedPeer: allowed, way: 'tailscale', ...(oneCaller && { perPeer: socketLimit })
-        }, 'controlTailscaleUnavailable')
-      }
+      origin = newOrigin ?? oldOrigin
       if (awayName) {
         away = followAddress({
           find: awayAddress, report,
@@ -667,7 +652,7 @@ export async function startControl(config, {
             const awaySockets = new Set()
             const listener = controlHTTP({
               ...shared, tls: validateTLS(pem, awayName), getOrigin: () => awayOrigin, sockets: awaySockets,
-              allowedPeer: inTailscaleRange, place: 'away', way: 'tailscale', address: oneAddress, connectTo: one ? [origin.origin] : [],
+              allowedPeer: inTailscaleRange, isFar: () => true, place: 'away', address: oneAddress, connectTo: hasOneAddress ? [origin.origin] : [],
               otherAddress: { place: 'home', origin: getOrigin }
             })
             listener.listen({ host, port: config.port })
@@ -701,7 +686,7 @@ export async function startControl(config, {
           if (!next.equals(pem)) {
             const tls = validateTLS(next, config.name)
             server.setSecureContext(tls)
-            for (const { listener } of doors) listener.setSecureContext(tls)
+            door?.listener.setSecureContext(tls)
             pem = next
             away?.listener()?.useCertificate()
             report('controlTLSReloaded')

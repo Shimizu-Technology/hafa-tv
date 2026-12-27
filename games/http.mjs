@@ -423,17 +423,6 @@ export function createGuestHandler({
         return { isStream: false }
       }
 
-      // Whether this phone gets here at all. Its control page looks before it goes, because over Tailscale it may be
-      // anywhere, and a browser would hang. Only a page that was just given a pass may read the answer.
-      if (path === '/api/reach') {
-        if (req.method !== 'GET') throw new HttpError(405, 'method-denied')
-        checkNoBody(req)
-        if (hub.isHome(req.headers.origin)) res.setHeader('Access-Control-Allow-Origin', req.headers.origin)
-        res.writeHead(204, { Vary: 'Origin' })
-        res.end()
-        return { isStream: false }
-      }
-
       const expectedMethod = API_METHODS.get(path)
       if (!expectedMethod) {
         throw new HttpError(404, 'not-found')

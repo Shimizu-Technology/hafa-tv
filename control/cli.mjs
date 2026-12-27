@@ -65,10 +65,10 @@ async function readHiddenKey() {
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')
 }
 
-// Port 443 on two addresses, as deploy/open-doors.pl opened them: `home=3 tailscale=4`, each the number of an open socket.
-function openDoors(text = '') {
-  return Object.fromEntries([...text.matchAll(/(?<![^ ])(home|tailscale)=([3-9])(?![^ ])/g)]
-    .map(([, door, fd]) => [door, { fd: Number(fd) }]))
+// Port 443, as deploy/open-door.pl opened it: the number of an open socket, or `none` when it couldn't. Undefined without one.
+function openDoor(text) {
+  if (text === undefined) return undefined
+  return /^[3-9]$/.test(text) ? { fd: Number(text) } : null
 }
 
 const [command, ...args] = process.argv.slice(2)
@@ -82,8 +82,7 @@ try {
       converterPath: env.HAFA_CONTROL_CONVERTER,
       name: env.HAFA_CONTROL_NAME,
       awayName: env.HAFA_CONTROL_AWAY_NAME,
-      tailscaleAddress: env.HAFA_CONTROL_TAILSCALE_ADDRESS,
-      doors: openDoors(env.HAFA_CONTROL_DOORS),
+      door: openDoor(env.HAFA_CONTROL_DOOR),
       port: Number(env.HAFA_CONTROL_PORT ?? 8755),
       interface: env.HAFA_CONTROL_INTERFACE,
       tlsDirectory: env.HAFA_CONTROL_TLS,

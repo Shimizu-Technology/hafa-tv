@@ -43,7 +43,8 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
     unreachable: {
       home: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.',
       away: 'Can’t reach Hafa TV. Check that Tailscale is on.',
-      either: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi, or that Tailscale is on.'
+      either: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi, or that Tailscale is on.',
+      one: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi, or that Tailscale is on. At home it also works with Tailscale off.'
     }
   }
   const awayPage = 'away-page', onePage = 'one-address'
@@ -137,7 +138,7 @@ export function awayScreens({ node, box, button, api, showDialog, showEntry, rel
     // No answer came. What to check depends on the address, and here the page may not know it yet.
     noAnswer(code) {
       const one = address() ? place() !== 'away' : place() === undefined && recall(onePage)
-      if (one) return code === 'offline' ? noAnswer.offline.away : noAnswer.unreachable.either
+      if (one) return code === 'offline' ? noAnswer.offline.away : noAnswer.unreachable.one
       const where = place() ?? (recall(awayPage) ? 'away' : location.pathname === '/across' ? 'either' : 'home')
       return noAnswer[code][where] ?? noAnswer[code].away
     },

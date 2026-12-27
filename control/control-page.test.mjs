@@ -14132,7 +14132,7 @@ test('with one address, no answer means home Wi-Fi or Tailscale, now and the nex
   assert.equal(app.main.querySelector('h1').textContent, 'Photos')
   const later = page('/', () => Promise.reject(new TypeError('Failed to fetch')), kept)
   await settle(); await later.pass(2000); await settle()
-  assert.match(later.main.textContent, /Can’t reach Hafa TV\. Check that you’re on home Wi-Fi, or that Tailscale is on\./)
+  assert.match(later.main.textContent, /Can’t reach Hafa TV\. Check that you’re on home Wi-Fi, or that Tailscale is on\. At home it also works with Tailscale off\./)
 })
 
 test('a tab at the old port goes to the one address with its path and what’s behind the #, once that answers', async () => {
@@ -14219,36 +14219,6 @@ test('a phone that changes its way in the middle follows from the next answer on
   env.way = null
   await f.p.pass(8_000)
   assert.ok(await inTwenty() >= 9)
-})
-
-test('over Tailscale Play looks whether the games answer, and says plainly when this phone isn’t at home', async () => {
-  const games = 'https://games.example.test:8756'
-  let there = false
-  const env = { way: 'tailscale', answers: origin => origin === games && there }
-  const f = await openGames({ env, on: (path, data, f) => path === '/api/games' ? { ...f.answer(path), passes: true, seat: null }
-    : path === '/api/games/pass' ? { pass: 'p'.repeat(32) } : undefined })
-  f.screen.location.assign = to => { f.went = to }
-  assert.equal(f.get('games-start').textContent, 'Play')
-  assert.match(f.text(), /Opens on the TV\. You play on the home Wi-Fi\./)
-  await inRoom(f, 0)
-  await f.tap(f.get('games-start'))
-  await settle()
-  assert.equal(f.went, undefined, 'the browser would hang there')
-  assert.match(f.said(), /Games are played on the home Wi-Fi, and this phone isn’t on it right now\./)
-  assert.deepEqual(f.screen.looks, [games])
-  there = true // At home, with Tailscale still on.
-  await f.tap(f.get('games-start'))
-  await settle()
-  assert.equal(f.went, games + '/#pass=' + 'p'.repeat(32))
-  // On the home Wi-Fi it goes straight in, also into games from before that can't be looked at.
-  const near = await openGames({ on: (path, data, f) => path === '/api/games' ? { ...f.answer(path), passes: true, seat: null }
-    : path === '/api/games/pass' ? { pass: 'p'.repeat(32) } : undefined })
-  near.screen.location.assign = to => { near.went = to }
-  await inRoom(near, 0)
-  await near.tap(near.get('games-start'))
-  await settle()
-  assert.equal(near.went, games + '/#pass=' + 'p'.repeat(32))
-  assert.deepEqual(near.screen.looks, [])
 })
 
 // Devices with people who really change, like on the server.
