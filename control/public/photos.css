@@ -303,3 +303,15 @@ dialog:has(> .upload-results-panel) { height: 100%; max-height: 100%; }
 .review-skipped-tile button[aria-disabled="true"] { cursor: default; opacity: .5; }
 .review-skipped-error { margin-top: var(--s1); font-size: var(--small); font-weight: 600; }
 .review-plain-tile { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--sunken); }
+
+/* --- Just played (played-page.js): the same grid, with larger pictures --- */
+
+.photo-played-picture { grid-column: 1; display: grid; place-items: center; width: 52px; height: 52px; border-radius: var(--r-small); background: var(--accent-soft); }
+.photo-played-picture .icon { width: 26px; height: 26px; color: var(--accent); }
+.played-header { justify-content: flex-start; flex-wrap: nowrap; gap: var(--s3); }
+.played-header h1 { min-width: 0; }
+.played-wall .photo-squares { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.played-wall .photo-square { aspect-ratio: 4 / 3; }
+.played-wall .photo-group-count { display: none; }
+@media (min-width: 34em) { .played-wall .photo-squares { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 52.5em) { .played-wall .photo-squares { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); } }

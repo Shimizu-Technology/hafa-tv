@@ -3,6 +3,7 @@ import { askPass } from './games-page.js'
 import { TV_WAIT_MS, liveCard, liveNews, liveState } from './live.js'
 import { button, icon, listCard, listRow, meButton } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
+import { openPlayed, playedRow } from './played-page.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
 import { screenSettings } from './screen-settings.js'
@@ -69,26 +70,24 @@ export function tvScreen({
   const other = node('div', '', 'tv-now-other')
   other.append(nowWords, onNow)
 
-  // What these two are about is the photo that's there to see. When it changed a moment ago nobody can tell which one a
-  // tap was for, so it asks.
-  let shownNow = []
-  let before = []
+  // What these two are about is the photo that's there to see. When it changed a moment ago, a tap was for the one before.
+  let shownNow = null
+  let before = null
   let shownAt = -Infinity
   function onShown() {
-    const photos = live.shown()
-    if (photos.map(({ id }) => id).join() !== shownNow.map(({ id }) => id).join()) {
+    const photo = live.shown()[0] ?? null
+    if (photo?.id !== shownNow?.id) {
       before = shownNow
-      shownNow = photos
+      shownNow = photo
       shownAt = performance.now()
     }
     render()
   }
   const hideButton = guarded(withIcon(button('', () => {}, 'tv-now-hide'), 'hidden', 'Hide this photo'), 'live-hide', opener => {
-    const photos = live.shown()
-    if (photos.length > 1) openWhich(opener)
-    else if (photos.length) void changePhoto('hide', photos[0], opener)
-  }, () => 'live-hide:' + live.shown().map(({ id }) => id),
-  opener => openWhich(opener, performance.now() - shownAt < JUST_CHANGED_MS ? before : []))
+    const [photo] = live.shown()
+    if (photo) void changePhoto('hide', photo, opener)
+  }, () => 'live-hide:' + live.shown()[0]?.id,
+  opener => askToHide(opener, (performance.now() - shownAt < JUST_CHANGED_MS && before) || live.shown()[0]))
   const messageButton = withIcon(button('', event => settings.openMessage(event.currentTarget)), 'message', 'Message')
   messageButton.dataset.control = 'open-message'
   const pills = node('div', '', 'tv-now-pills')
@@ -98,6 +97,10 @@ export function tvScreen({
   card.tabIndex = -1
   const focusHome = () => (isBeside() ? card : heading).focus({ preventScroll: true }) // Beside another screen it has no title.
   card.append(live.element, other, pills)
+
+  // --- What was on until a moment ago ---
+
+  const played = playedRow({ node, button, onOpen: id => openPlayed(visit, id), onAll: () => openPlayed(visit) })
 
   // --- The three doors ---
 
@@ -312,22 +315,17 @@ export function tvScreen({
     if (remote.row.parentElement !== place) place.append(remote.row)
   }
 
-  // Two upright photos share the TV, or the photo changed under the finger: which one goes?
-  // `earlier` are the ones that were there until a moment ago. It stays about these when the TV goes on.
-  function openWhich(opener, earlier = []) {
-    const known = new Set(live.shown().map(({ id }) => id))
-    const photos = [...earlier.filter(({ id }) => !known.has(id)).map(newest), ...live.shown()].filter(({ state }) => state === 'shown')
-    if (!photos.length) return
-    const content = box(sheetTitle(photos.length > 1 ? 'Which photo?' : 'This photo'))
-    for (const photo of photos) {
-      const image = node('img', '', 'sheet-photo')
-      image.alt = ''
-      image.src = photoImagePath(photo, 'thumb')
-      content.append(image, listCard(listRow({ picture: 'hidden', title: 'Hide this photo', arrow: false, onTap() {
-        closeModal(content)
-        void changePhoto('hide', photo, opener)
-      } })))
-    }
+  // The photo changed under the finger. It's about the one somebody saw, with its picture, and stays so when the TV goes on.
+  function askToHide(opener, seen) {
+    const photo = [seen, live.shown()[0]].map(photo => photo && newest(photo)).find(photo => photo?.state === 'shown')
+    if (!photo) return
+    const image = node('img', '', 'sheet-photo')
+    image.alt = ''
+    image.src = photoImagePath(photo, 'thumb')
+    const content = box(sheetTitle('This photo'), image, listCard(listRow({ picture: 'hidden', title: 'Hide this photo', arrow: false, onTap() {
+      closeModal(content)
+      void changePhoto('hide', photo, opener)
+    } })))
     openModal(opener, content, focusTitle(content, 'photos'))
   }
 
@@ -354,6 +352,7 @@ export function tvScreen({
     followRemote()
     remote?.render({ list: tvLive ? tvLive.state.keys ?? [] : null, busy: tvLive?.state.busy })
     renderNow(known, tvLive, mayOpen)
+    if (!isBeside()) played.update(known.now)
     renderApps(tvLive)
     put(doors, [addDoor, viewer.games && playDoor, mayOpen && appsDoor])
     renderQuiet(known, tvLive)
@@ -522,7 +521,7 @@ export function tvScreen({
   }
 
   main.classList.add('tv-screen')
-  main.replaceChildren(header, ...away.cards(), card, doors, quiet, dock)
+  main.replaceChildren(header, ...away.cards(), card, played.element, doors, quiet, dock)
   enterScreen(heading)
   render()
   const waitTimer = setTimeout(render, TV_WAIT_MS)
@@ -545,11 +544,16 @@ export function tvScreen({
       settings.dialogChanged()
       guard.syncAll()
     },
-    onShow: () => guard.ownScreen(),
+    onShow() {
+      if (!isBeside()) played.comeBack()
+      render()
+      guard.ownScreen()
+    },
     // Nothing that was only asked goes on, and a held key lets go. What was sent stays sent.
     onHide() {
       if (joining) stopJoining() // Whoever goes elsewhere isn't taken to the play page any more.
       remote?.release()
+      if (!isBeside()) played.leave()
       tv.onHide()
     },
     fallbackFocus: () => isBeside() ? card : heading,
@@ -562,6 +566,7 @@ export function tvScreen({
       window.removeEventListener?.('resize', render)
       tv.stop()
       settings.stop()
+      played.stop()
       remote?.stop()
       guard.stop()
     }

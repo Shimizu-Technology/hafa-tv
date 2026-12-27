@@ -12,6 +12,7 @@ import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
 import { formatAlbumNameList } from './photo-list.js'
 import { photosScreen } from './photos-page.js'
+import { playedScreen } from './played-page.js'
 import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
 import { settingsScreen } from './settings-page.js'
 import { tvAnswerForPicture } from './tv-now.js'
@@ -42,6 +43,7 @@ let cameFar = false // The last answer came over Tailscale. A phone can change i
 const places = {
   '/': { make: tvScreen },
   '/photos': { make: photosScreen },
+  '/played': { make: playedScreen, tab: '/photos' },
   '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
   '/albums': { make: options => can(viewer, 'photos') ? albumsScreen(options) : albumsLookScreen(options), tab: '/photos', by: 'photos' },
   '/games': { make: options => can(viewer, 'games') ? gamesScreen(options) : joinScreen(options), need: 'member', by: 'games' },
@@ -816,7 +818,7 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Over Tailscale it may be mobile data.
-  const picture = (['/', '/settings'].includes(location.pathname) || beside) && (now || !viewer.far || beats % FAR_BEATS === 0)
+  const picture = (['/', '/settings', '/played'].includes(location.pathname) || beside) && (now || !viewer.far || beats % FAR_BEATS === 0)
   beats++
   const showing = path => up().includes(opened.get(path))
   async function hear(path, wanted, learn) {
@@ -834,7 +836,7 @@ async function pulse(now = false) {
   }
   pulsing = true
   try {
-    const listShows = showing('/photos') || showing('/check') || showing('/albums') // They ask for it themselves.
+    const listShows = showing('/photos') || showing('/check') || showing('/albums') || showing('/played') // They ask for it themselves.
     const numbers = slow && can(viewer, 'photos')
     const askedAt = performance.now()
     await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST), answer => {

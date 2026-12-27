@@ -495,10 +495,11 @@ export async function startControl(config, {
       }
     }
     // What's on the TV now, what plays and how fast. Which albums play is for whoever may see the albums.
-    function readNow(identity) {
+    function readNow(identity, showing) {
       const { mode, albums: names } = albums.playing()
       return {
-        ...photos.onTvNow(identity),
+        ...photos.onTvNow(identity), // It reads the TV's report, and the next line is about the same one.
+        played: photos.justPlayed({ showing }),
         plays: {
           mode, count: photos.playingCount(),
           ...(can(identity, 'photos') && { albums: names })
@@ -507,7 +508,10 @@ export async function startControl(config, {
       }
     }
     Object.assign(store, {
-      listPhotos, readNow, visiblePhoto: photos.visiblePhoto,
+      listPhotos, readNow, justPlayed(showing) {
+        photos.hearPlayed()
+        return photos.justPlayed({ all: true, showing })
+      }, visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
       removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, setTaken: photos.setTaken, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
@@ -563,6 +567,7 @@ export async function startControl(config, {
     gamePhotos.start()
     photoTimer = setInterval(() => {
       gamePhotos.maintain()
+      try { photos.hearPlayed() } catch { /* The next look retries. */ }
       if (reconciling) return
       if (photos.keptTimeDue()) {
         try { void Promise.resolve(transaction(() => photos.countKeptTime())).catch(() => {}) } catch { /* The next look retries. */ }

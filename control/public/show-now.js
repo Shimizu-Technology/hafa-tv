@@ -19,13 +19,15 @@ const SWITCHING_MS = 40_000 // From Switch until the photos play. Later nobody e
 const PLAYS_FRESH_MS = 15_000 // How new the TV's report about its photos must be. The server asks the same.
 const WENT_BACK = ['opened', 'alreadyLive', 'throughHome'] // How going back to the photos ends well.
 
-// One photo over the whole screen with "Show on TV" on it, for the library and for an album. It's the viewer of
+// One photo over the whole screen with "Show on TV" on it, for the library, an album and Just played. It's the viewer of
 // photo-viewer.js, with the button first in the row and the TV followed for as long as the photo is open.
 //   path              the page it's on, for the address of the question about the TV
 //   actions(photo, showable)  the other buttons. `showable`: the button is there, so on a phone Turn is in More.
 //   isOnTV(photo)     what the list says, or no when nobody knows
+//   about(photo)      other words for the top, for a page that says something else there: { state, details }. While it's on
+//                     the TV that's still what it says.
 //   tv                what showNow() needs from the page
-export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClose, ...options }) {
+export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClose, about = () => ({}), ...options }) {
   const viewing = photoViewer({
     ...options, node, find, onMove: () => theTV.sync(), borrowed: () => location.hash === TV_CONFIRM_HASH,
     onClose(id) {
@@ -34,8 +36,11 @@ export function photoViewerWithTv({ node, path, find, actions, isOnTV, tv, onClo
     },
     picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
     words(photo) {
-      const state = photoState({ ...photo, onTV: isOnTV(photo) || theTV.isOn(photo) }) // The list may come a little later.
-      return { state, details: photoOrigin(photo), label: 'Photo. ' + photoOrigin(photo) + '. ' + state }
+      const onTV = isOnTV(photo) || theTV.isOn(photo) // The list may come a little later.
+      const other = about(photo)
+      const state = !onTV && other.state || photoState({ ...photo, onTV })
+      const details = other.details ?? photoOrigin(photo)
+      return { state, details, label: ['Photo', details, state].filter(Boolean).join('. ') }
     },
     actions(photo) {
       const show = theTV.action(photo)
