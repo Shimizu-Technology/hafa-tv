@@ -7,6 +7,7 @@ import { photoList, photoMessages, showingAlbumsText, slowText } from './photo-l
 import { photoSelectBar } from './photo-select.js'
 import { reviewScreen } from './review.js'
 import { can } from './rights.js'
+import { openPlayed } from './played-page.js'
 import { photoViewerWithTv } from './show-now.js'
 import { uploadPanel } from './upload-page.js'
 
@@ -60,7 +61,7 @@ const FILTERS = {
 export function photosScreen({
   main, viewer, isShown, awake, node, box, panel, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton,
   readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, openAnywhere, closeModal, dropDialog, leaveDialog, setDialogBusy, dismissDialog, dialog,
-  confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit
+  confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit, news
 }) {
   const mayEdit = () => can(viewer, 'photos')
   const mayRemoveForGood = () => can(viewer, 'owner')
@@ -221,6 +222,14 @@ export function photosScreen({
   latestWords.append(node('strong', 'Just added'), latestLine)
   latest.append(latestWords, icon('right'))
   latest.hidden = true
+  // And back to one that was on the TV a moment ago.
+  const lastPlayed = rowButton('just-played', '', () => openPlayed(visit), 'photo-latest photo-played')
+  const playedWords = node('span', '', 'photo-latest-words')
+  playedWords.append(node('strong', 'Just played'), node('span', 'What was on the TV'))
+  const playedPicture = node('span', '', 'photo-played-picture')
+  playedPicture.append(icon('tv'))
+  lastPlayed.append(playedPicture, playedWords, icon('right'))
+  lastPlayed.hidden = true
   let addedIds = [] // The ones that are being looked at. They stay, whatever comes in or goes meanwhile.
   const goesSoon = node('p', 'Each photo is deleted for good when its days run out.', 'photo-note details')
   goesSoon.hidden = true
@@ -228,7 +237,7 @@ export function photosScreen({
   loading.role = 'status'
   const recovery = node('div', '', 'photo-recovery stack')
   const nothing = node('div', '', 'photo-nothing')
-  main.replaceChildren(header, photoSections(), loading, recovery, latest, tools, goesSoon, grid.element, nothing, bar.bar)
+  main.replaceChildren(header, photoSections(), loading, recovery, latest, lastPlayed, tools, goesSoon, grid.element, nothing, bar.bar)
   enterScreen(heading)
   void list.refresh()
   const poll = setInterval(() => { if (awake()) void list.refresh() }, 3000)
@@ -321,6 +330,8 @@ export function photosScreen({
   function renderLatest() {
     const batch = filter === 'all' && !grid.isChoosing() ? latestBatch() : null
     latest.hidden = !batch
+    const older = news().now && !news().now.played // An older server doesn't know what played.
+    lastPlayed.hidden = filter !== 'all' || grid.isChoosing() || !list.data.shown.length || Boolean(older)
     if (!batch) return
     const text = addedWords(batch)
     if (latestLine.textContent !== text) latestLine.textContent = text
@@ -526,6 +537,7 @@ export function photosScreen({
   function choosing() {
     bar.render()
     select.classList.toggle('photo-away', grid.isChoosing())
+    if (list.data) renderLatest()
     messages.render()
     if (!grid.isChoosing() && !dialog.open && !viewing.isOpen() && isVisible(select)) select.focus({ preventScroll: true })
   }
