@@ -61,7 +61,7 @@ const FILTERS = {
 export function photosScreen({
   main, viewer, isShown, awake, node, box, panel, button, status, api, sendOnce, read, run, changeNumber, problem, rowButton,
   readDraft, saveDraft, notify, toast, strip, enterScreen, openModal, openAnywhere, closeModal, dropDialog, leaveDialog, setDialogBusy, dismissDialog, dialog,
-  confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit
+  confirmEmptyTv, focusNearestControl, isVisible, onAccessLost, photoSections, tell, visit, news
 }) {
   const mayEdit = () => can(viewer, 'photos')
   const mayRemoveForGood = () => can(viewer, 'owner')
@@ -330,7 +330,8 @@ export function photosScreen({
   function renderLatest() {
     const batch = filter === 'all' && !grid.isChoosing() ? latestBatch() : null
     latest.hidden = !batch
-    lastPlayed.hidden = filter !== 'all' || grid.isChoosing() || !list.data.shown.length
+    const older = news().now && !news().now.played // An older server doesn't know what played.
+    lastPlayed.hidden = filter !== 'all' || grid.isChoosing() || !list.data.shown.length || Boolean(older)
     if (!batch) return
     const text = addedWords(batch)
     if (latestLine.textContent !== text) latestLine.textContent = text

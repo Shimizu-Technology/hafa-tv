@@ -16,56 +16,88 @@
 // more thing goes wrong:
 // when b can't be drawn, the page asks for c a second later, and the report says [b, c] although a is still up. A photo that
 // waited has to wait nearly as long as a photo stays, so one that moved up at once never came up.
+//
+// That is only said when it's certain. "Hide this photo" is about the one in front, so in any doubt the order in the report
+// is believed: the first one named is in front. After a start, after a gap in the reports and with a new list of photos
+// everything starts over, and the report is taken as it is.
 const NEVER_CAME_UP_MS = 4_000
 const STILL_NAMED_MS = 5_000 // How long the report may name one that's gone, after the one that was asked for is over.
+const GAP_MS = 5_000 // The TV reports every two seconds. After a longer silence nobody knows what happened in it.
+const NEARLY_MS = 1_000 // A photo that has been up this close to its whole time may go any moment.
 
 export function playedPhotos({ ran }) {
   const last = new Map() // Photo to when it was last in front, by the clock nobody can set.
-  const wanted = new Set() // The last few that somebody asked for. These come and go early.
   let front = null
-  let latest = null // The same, and it stays when nothing is in front any more.
+  let upSince = null // When it was seen coming up. Null: it was there already.
+  let latest = null // The same as `front`, and it stays when nothing is in front any more.
   let rose = null // The last request that came up,
   let over = null // and the last one after which something else was loaded.
+  let showing = null // The photo that's in front because somebody asked for it, and only while it is.
   let gone = null // { id, at } of the one that made way for a photo somebody asked for.
   let failed = null // The one that's named first and never came up.
-  let ahead = null // { id, since }
+  let ahead = null // { id, since }. `since` is null when it was loaded already at the first look.
+  let reported = null // { at, list } of the last report: when it was written, and about which list of photos.
 
-  // `photos` are the ids in the report, `age` how old it is, `stays` how long a photo stays and `asked` the photo somebody
-  // asked for last: { id, request, heard }, with `heard` while the request stands and the TV has read it. No report: nothing is in front.
-  function hear({ photos = [], age = 0, stays = 0, asked = null } = {}) {
+  // `photos` are the ids in the report, `list` names the list of photos it's about, `age` how old it is, `stays` how long
+  // a photo stays and `asked` the photo somebody asked for last: { id, request, heard }, with `heard` while the request
+  // stands and the TV has read it. No report: nothing is in front.
+  function hear({ photos = [], list = null, age = 0, stays = 0, asked = null } = {}) {
     const time = ran()
-    if (asked && !wanted.has(asked.id)) {
-      wanted.add(asked.id)
-      if (wanted.size > 4) wanted.delete(wanted.values().next().value)
-    }
+    const at = time - age
     const [first, second = null] = photos
     if (!first) {
-      front = failed = ahead = gone = null
+      front = failed = ahead = gone = showing = reported = null
       return
     }
+    const startsOver = !reported || at - reported.at > GAP_MS || list !== reported.list
+    reported = { at, list }
+    if (startsOver) {
+      failed = ahead = gone = showing = upSince = rose = null
+      if (asked?.heard) over = asked.request // It may have been up meanwhile, and only wait for its ordinary turn now.
+    }
+    const before = front
     if (asked?.heard) {
-      if (photos.includes(asked.id) && rose !== asked.request && over !== asked.request) rose = asked.request
-      else if (rose === asked.request && second !== asked.id) over = asked.request
+      if (photos.includes(asked.id) && rose !== asked.request && over !== asked.request) {
+        rose = asked.request
+        if (asked.id === front) showing = front // It was up already, and stays longer now.
+      } else if (rose === asked.request && second !== asked.id) over = asked.request
     }
     // Once it has been up, the same photo named second is only waiting for its ordinary turn.
     const comesUp = asked?.heard && asked.id === second && over !== asked.request
     if (comesUp || (gone?.id === first && (second === front || time - gone.at < STILL_NAMED_MS))) {
-      if (comesUp) front = second
+      if (comesUp) front = showing = second
       if (second === front) gone = { id: first, at: time }
       failed = null
     } else if (first !== front && first !== failed) {
       gone = null
-      const early = second && front && ahead?.id === first && time - ahead.since < Math.min(NEVER_CAME_UP_MS, stays / 2)
-      if (early && !wanted.has(first) && !wanted.has(front)) failed = first
+      if (neverCameUp()) failed = first
       else {
         front = first
         failed = null
+        // Taken back already, it's here because it was asked for only if it didn't wait for its turn.
+        if (asked?.id === first && rose !== asked.request && (asked.heard || movedUpAtOnce())) {
+          rose = asked.request
+          showing = first
+        }
       }
     } else if (first === front) failed = null
-    if (ahead?.id !== second) ahead = second && { id: second, since: time }
+    if (front !== before) upSince = startsOver ? null : time
+    if (front !== showing) showing = null
+    if (ahead?.id !== second) ahead = second && { id: second, since: startsOver ? null : time }
     latest = front
-    const at = time - age
     if (!(last.get(front) >= at)) last.set(front, at)
+
+    function neverCameUp() {
+      if (!second || !front) return false
+      if (asked?.id === first && rose !== asked.request) return false // It comes up as soon as it's there.
+      const stands = asked?.heard && asked.id === front
+      if (front === showing && !stands) return false // Taken back, so the next one comes early.
+      if (front !== showing && (upSince === null || time - upSince >= stays - NEARLY_MS)) return false
+      return movedUpAtOnce()
+    }
+    function movedUpAtOnce() {
+      return ahead?.id === first && ahead.since !== null && time - ahead.since < Math.min(NEVER_CAME_UP_MS, stays / 2)
+    }
   }
 
   return {

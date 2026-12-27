@@ -112,7 +112,9 @@ of the phone is compared with one of the server.
   until nobody has touched it for a minute. What's hidden or deleted meanwhile goes at once and leaves its place empty.
 - A tap right after the row moved opens the photo that stood there before. A key opens the one in focus.
 - `/api/now` has only the last few photos, so after a gap in its answers the page asks for the whole list again, once.
-- Back from a photo leads to where somebody was, with the row as it was.
+- Back from a photo leads to where somebody was, with the row as it was. The row remembers the tapped photo itself, because
+  WebKit gives a tapped button no focus.
+- The row's room is there before the first answer.
 - With nothing in it yet, such as right after a restart, the row says so in one line and has no See all. With an older
   server, which says nothing about it, there's no row.
 

@@ -107,6 +107,7 @@ test('the request goes into the manifest beside the same photos, and the page fo
   const f = await library(t)
   const [, second, third] = f.photos
   f.report([second.id])
+  assert.equal((await f.ask(f.ana, '/api/now')).data.played.on, second.id) // The server looks every second.
   const before = f.manifest()
   const reply = await f.show(f.kiko, third.id)
   assert.equal(reply.status, 200)

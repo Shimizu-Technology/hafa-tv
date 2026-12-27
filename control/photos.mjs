@@ -289,14 +289,17 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   // The TV's own report of what it shows, while it is recent. It is advisory: anything odd is null.
-  function readNow(time = now()) {
+  const readNow = (time = now()) => recent(readReport(), time)
+  function recent(status, time) {
+    const age = status ? time - status.updatedAt : Infinity
+    return age >= 0 && age < 15_000 ? status : null
+  }
+  function readReport() { // However old it is.
     if (!statusDir || !Number.isInteger(statusUid)) return null
     try {
       directory(statusDir, SHARED_DIR_MODE, statusUid, sharedGid)
       const bytes = readPhotoFile(join(statusDir, NOW_FILENAME), { ...shared, uid: statusUid, limit: MAX_NOW_BYTES })
-      const status = bytes && parseNowStatus(bytes)
-      const age = status ? time - status.updatedAt : Infinity
-      return age >= 0 && age < 15_000 ? status : null
+      return bytes ? parseNowStatus(bytes) : null
     } catch {
       return null
     }
@@ -308,18 +311,28 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   const played = playedPhotos({ ran })
   function hearPlayed() {
     const time = now()
-    const status = readNow(time)
+    const report = readReport()
+    const status = recent(report, time)
     played.hear(status ? {
-      photos: [...new Set(status.photos.map(photoOf))], age: time - status.updatedAt, stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000,
+      photos: [...new Set(status.photos.map(photoOf))], list: listOf(status.setId), age: time - status.updatedAt, stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000,
       asked: show && { id: show.id, request: show.request, heard: !show.ended && status.setId === manifest?.setId && manifest.show?.request === show.request }
     } : undefined)
+    return report
+  }
+  // Which list of photos a report is about. The same photos in the same order are the same list for the TV, whatever else
+  // the manifest says, such as a photo somebody asked for.
+  let named = null // { setId, list } of the last report.
+  function listOf(setId) {
+    if ([manifest?.setId, ...setsBefore].includes(setId)) named = { setId, list: manifest.photosId }
+    else if (named?.setId !== setId) named = { setId, list: setId }
+    return named.list
   }
   // Newest first, and only photos this person sees in the library: a hidden or deleted one is gone with the same change,
   // for everybody, and comes back with it. `on` is the one that's in front now. `all` leaves nothing out.
-  function justPlayed({ all = false } = {}) {
+  // When the TV itself says that something else is on (`showing: false`), nothing is in front, though its report is still new.
+  function justPlayed({ all = false, showing = null } = {}) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
-    hearPlayed()
-    const on = played.front()
+    const on = showing === false ? null : played.front()
     const photos = []
     for (const { id, ago } of played.list()) {
       if (!all && (id === on || photos.length === PLAYED_ALONG)) continue
@@ -531,14 +544,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   function onTvNow(identity) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     const nothing = { photos: [], age: null }
-    if (!statusDir || !Number.isInteger(statusUid)) return nothing
     try {
-      directory(statusDir, SHARED_DIR_MODE, statusUid, sharedGid)
-      const bytes = readPhotoFile(join(statusDir, NOW_FILENAME), { ...shared, uid: statusUid, limit: MAX_NOW_BYTES })
-      const status = bytes && parseNowStatus(bytes)
+      const status = hearPlayed()
       const age = status ? now() - status.updatedAt : -1
       if (age < 0) return nothing
-      hearPlayed()
       const photo = select.get(played.lastOf(status.photos.map(photoOf)))
       const turned = photo && turnedBy(photo.id)
       return {
@@ -553,13 +562,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const inRotation = new Set(manifest?.photos)
     let onTV = null // Only the photo in front, not the one the TV has loaded for next.
     if (manifest) {
-      const status = readNow()
+      const status = recent(hearPlayed(), now())
       // The photo somebody asked for may be outside what plays.
       const allowed = new Set(manifest.show ? [...inRotation, manifest.show.photo] : inRotation)
-      if (status && [manifest.setId, ...setsBefore].includes(status.setId) && status.photos.every(id => allowed.has(id))) {
-        hearPlayed()
-        onTV = played.front()
-      }
+      if (status && [manifest.setId, ...setsBefore].includes(status.setId) && status.photos.every(id => allowed.has(id))) onTV = played.front()
     }
     const editor = can(identity, 'photos')
     const visible = photos => photos.flatMap(photo => {

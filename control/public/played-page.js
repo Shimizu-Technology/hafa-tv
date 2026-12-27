@@ -75,7 +75,7 @@ export function playedRow({ node, button, onOpen, onAll }) {
   all.setAttribute('aria-label', 'See all photos that just played')
   line.append(title, all)
   element.append(line, list, nothing)
-  element.hidden = true
+  list.hidden = nothing.hidden = all.hidden = true // Until the first answer there's only the room for it.
 
   const tiles = new Map() // By photo: { entry, image, src, at }
   let ids = []
@@ -83,7 +83,8 @@ export function playedRow({ node, button, onOpen, onAll }) {
   let movedAt = -Infinity
   let touchedAt = -Infinity
   let touching = false
-  let kept = null // { at, left, id } of whoever opened something from here.
+  let opened = null // The photo that was just tapped. WebKit gives a tapped button no focus.
+  let kept = null // { at, left, entry } of whoever opened something from here.
 
   const touch = () => { touchedAt = performance.now() }
   list.addEventListener('pointerdown', () => { touching = true; touch() })
@@ -94,13 +95,16 @@ export function playedRow({ node, button, onOpen, onAll }) {
   }
   list.addEventListener('scroll', touch, { passive: true })
   list.addEventListener('keydown', touch)
-  const holds = () => ids.length > 0 && (touching || performance.now() - touchedAt < (list.scrollLeft > 4 ? ROW_HOLDS_SCROLLED_MS : ROW_HOLDS_MS))
+  const isAway = () => Boolean(kept?.entry) && performance.now() - kept.at < ROW_STILL_THERE_MS // Somebody looks at a photo from here.
+  const holds = () => ids.length > 0 && (touching || isAway() || performance.now() - touchedAt < (list.scrollLeft > 4 ? ROW_HOLDS_SCROLLED_MS : ROW_HOLDS_MS))
 
   // A tap right after the row moved was for the photo that stood there before. A key (no `detail`) is for the one in focus.
   function tapped(id, { detail }) {
     const meant = detail !== 0 && performance.now() - movedAt < ROW_MOVED_MS ? before[ids.indexOf(id)] ?? id : id
     if (tiles.get(id)?.entry.getAttribute('aria-hidden')) return
-    onOpen(tiles.has(meant) ? meant : id)
+    const target = tiles.has(meant) ? meant : id
+    opened = tiles.get(target).entry
+    onOpen(target)
   }
 
   function tileFor(photo) {
@@ -175,12 +179,15 @@ export function playedRow({ node, button, onOpen, onAll }) {
       list.hidden = all.hidden = !ids.length
     },
     // Somebody leaves the screen. Whoever only looked at a photo comes back to the row as it was.
-    leave() { kept = { at: performance.now(), left: list.scrollLeft, id: list.contains(document.activeElement) ? document.activeElement : null } },
+    leave() {
+      kept = { at: performance.now(), left: list.scrollLeft, entry: opened }
+      opened = null
+    },
     comeBack() {
-      if (kept && performance.now() - kept.at < ROW_STILL_THERE_MS && kept.id?.isConnected) {
+      if (isAway() && kept.entry.isConnected) {
         touch()
         list.scrollLeft = kept.left
-        kept.id.focus({ preventScroll: true })
+        kept.entry.focus({ preventScroll: true })
       } else touchedAt = -Infinity
       kept = null
     },
@@ -224,7 +231,7 @@ export function playedScreen({
 
   const grid = photoGrid({ node, button, look, onOpen: id => viewing.open(id) })
   const viewing = photoViewerWithTv({
-    node, button, path: '/played', order: () => order.map(({ id }) => id), find, onClose: closedPhoto, isOnTV: ({ onTV }) => onTV, leaveSheet: leaveDialog,
+    node, button, path: '/played', backWords: 'Back', order: () => order.map(({ id }) => id), find, onClose: closedPhoto, isOnTV: ({ onTV }) => onTV, leaveSheet: leaveDialog,
     tv: { viewer, box, api, sendOnce, awake, openModal, closeModal, onAccessLost, toast },
     about: photo => ({ state: wasOn(photo.id), details: photo.added ? photoOrigin(photo) : '' }),
     actions: photo => [{ key: 'download', icon: 'download', text: 'Download', link: () => photoDownload(node, photo) }]

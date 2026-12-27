@@ -23,8 +23,9 @@ const FULL_AGAIN_MS = 2500
 //                    and follow() puts it right afterwards.
 //   leaveSheet()     closes the sheet over the photo. It's asked for when the address takes the photo away under it.
 //   onClose(id)      it closed, and this one was last
+//   backWords        what its Back is called, when that doesn't lead to the photos
 export function photoViewer({
-  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false, leaveSheet = () => {},
+  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {}, borrowed = () => false, leaveSheet = () => {}, backWords = 'Back to photos',
   address = id => id ? '#photo=' + id : '',
   addressed = () => /^#photo=([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null
 }) {
@@ -35,7 +36,7 @@ export function photoViewer({
   const track = node('div', '', 'viewer-track')
   const stage = node('div', '', 'viewer-stage')
   stage.append(track)
-  const back = iconButton('viewer-back', 'left', 'Back to photos', close)
+  const back = iconButton('viewer-back', 'left', backWords, close)
   const state = node('strong')
   const details = node('span', '', 'details')
   const lines = node('div', '', 'viewer-words')

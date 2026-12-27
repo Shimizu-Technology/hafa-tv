@@ -386,11 +386,15 @@ library and "Hide this photo" are about that one alone.
 `GET /api/now` also has `played: { on, photos: [{ id, ago }] }` for everybody who may see the photos: the one in
 front, and the last few before it, newest first, with how many milliseconds ago each was last up.
 `GET /api/played` has all of them, the one in front too. A photo is in it once. One that was only loaded ahead,
-or that moved up without ever being seen, isn't. A hidden, deleted or missing photo leaves at once, and Undo
+or that moved up without ever being seen, isn't. Whenever that isn't certain, and after a start, a gap in the reports or a
+new list of photos, the first one named counts as in front. A hidden, deleted or missing photo leaves at once, and Undo
 brings it back. This is only in memory, so after a restart it starts empty.
 
-One case can't be told from the reports: a photo that takes many seconds to load may count as played a little
-before it is up.
+When the TV itself says that something else is on, `on` is `null` and the photo that was just up is the first one.
+
+Two cases can't be told from the reports. A photo that takes many seconds to load may count as played a little
+before it is up. And one somebody asked for with Show on TV that the TV can't draw counts as in front for about five
+seconds, and as played.
 
 ## Games
 

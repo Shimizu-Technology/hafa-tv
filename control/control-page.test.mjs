@@ -22388,3 +22388,44 @@ test('See all asks for the whole list again once, when answers come again after 
   await f.p.pass(20_000)
   assert.equal(f.asked('/api/played'), before + 1)
 })
+
+test('Back from a photo leaves the row as it was, also where a tapped button gets no focus (WebKit)', async () => {
+  const f = playedHome()
+  await f.start()
+  f.p.advance(1000)
+  const list = f.row().querySelector('.tv-played-list')
+  list.scrollLeft = 240
+  list.fire('scroll')
+  const tile = playedTiles(f)[2]
+  assert.notEqual(f.p.document.activeElement, tile)
+  tile.fire('click', { detail: 1 })
+  await f.settle()
+  assert.equal(viewerOf(f.p).querySelectorAll('button')[0].getAttribute('aria-label'), 'Back', 'it leads to TV')
+  f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [3, 2], [4, 3]) } }
+  await f.p.pass(10_000)
+  list.scrollLeft = 0 // What's away has no place.
+  f.p.history.back()
+  await f.p.pass(3000)
+  assert.deepEqual([list.scrollLeft, playedRowNow(f)], [240, [2, 3, 4].map(photoNumber)])
+})
+
+test('the room of the row is there before the first answer, with no words about what isn’t known yet', async () => {
+  let answer
+  const f = playedHome({ on: address => address === '/api/now' && !answer ? new Promise(resolve => { answer = resolve }) : undefined })
+  await f.settle()
+  const quiet = () => ['tv-played-list', 'tv-played-nothing', 'tv-played-all'].map(name => f.row().querySelector('.' + name).hidden)
+  assert.deepEqual([Boolean(f.row().hidden), quiet()], [false, [true, true, true]])
+  answer(nowOnTv(f.now))
+  await f.settle()
+  assert.deepEqual([f.row().hidden, quiet()], [false, [false, true, false]])
+})
+
+test('Photos has no line for what just played when the server doesn’t know it', async () => {
+  for (const played of [null, { on: null, photos: [] }]) {
+    const f = playedHome({ played })
+    await f.start()
+    f.p.tab('/photos')
+    await f.settle()
+    assert.equal(f.p.main.querySelectorAll('.photo-played')[0].hidden, !played)
+  }
+})
