@@ -376,6 +376,27 @@ Anything else, and the slideshow goes on as it was. An older TV ignores the fiel
 the request ends as `missed`. An older control server never writes it. `now.json` and
 the TV socket are unchanged, so both mixes play photos as before.
 
+### What is in front, and what just played
+
+`now.json` names the photo in front and the one loaded for next, or, for a moment after a request, the one
+that goes and the one that comes. A newer TV service also says itself which one is in front (`front`), and that is
+believed (`now-report.mjs` reads it). For an older one `played.mjs` works out from the order of the reports which one is really in
+front. It reads them every second, with no page open. `GET /api/now` (`photos`), the "On the TV" mark in the
+library and "Hide this photo" are about that one alone.
+
+`GET /api/now` also has `played: { on, photos: [{ id, ago }] }` for everybody who may see the photos: the one in
+front, and the last few before it, newest first, with how many milliseconds ago each was last up.
+`GET /api/played` has all of them, the one in front too. A photo is in it once. One that was only loaded ahead,
+or that moved up without ever being seen, isn't. Whenever that isn't certain, and after a start, a gap in the reports or a
+new list of photos, the first one named counts as in front. A hidden, deleted or missing photo leaves at once, and Undo
+brings it back. This is only in memory, so after a restart it starts empty.
+
+When the TV itself says that something else is on, `on` is `null` and the photo that was just up is the first one.
+
+Without `front`, two cases can't be told from the reports. A photo that takes many seconds to load may count as played a little
+before it is up. And one somebody asked for with Show on TV that the TV can't draw counts as in front for about five
+seconds, and as played.
+
 ## Games
 
 Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`

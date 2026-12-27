@@ -100,7 +100,7 @@ export function liveCard({ node, thumb = () => false, over = [], onShown }) {
 
   const write = (item, text) => { if (item.textContent !== text) item.textContent = text }
 
-  // Two upright photos share the TV. The old picture stays until the whole new one is here, so it never flashes.
+  // The old picture stays until the whole new one is here, so it never flashes.
   function draw(photos) {
     const paths = photos.map(photo => photoImagePath(photo, thumb() ? 'thumb' : 'full'))
     if (paths.join() === wanted) {

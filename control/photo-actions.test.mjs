@@ -280,9 +280,12 @@ test('what is on the TV now is a small answer, with only the photos somebody may
   const report = (photos, updatedAt = f.now(), set = setId) =>
     writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: set, photos: photos.map(photo => photo.id), updatedAt }), { mode: 0o640 })
   const now = async (someone = f.ana) => {
-    const { showing, tv, ...answer } = (await f.ask(someone, '/api/now')).data
+    const { showing, tv, played, ...answer } = (await f.ask(someone, '/api/now')).data
     assert.equal(showing, null, 'nobody can ask the TV here')
     assert.deepEqual(tv, { available: false, state: null })
+    // What just played has its own tests (played.test.mjs). Here: a hidden photo is in it for nobody.
+    const hidden = answer.photos.filter(({ state }) => state === 'hidden').map(photo => photo.id)
+    assert.deepEqual([Object.keys(played), hidden.includes(played.on), played.photos.some(photo => hidden.includes(photo.id))], [['on', 'photos'], false, false])
     return answer
   }
   const plays = { mode: 'all', count: 4, albums: [] }
@@ -290,17 +293,17 @@ test('what is on the TV now is a small answer, with only the photos somebody may
 
   report([shown[0], shown[1]])
   const { id, version } = shown[0]
-  assert.deepEqual((await now()).photos, [{ id, state: 'shown', version }, { id: shown[1].id, state: 'shown', version: shown[1].version }])
+  assert.deepEqual((await now()).photos, [{ id, state: 'shown', version }], 'the one in front, not the one the TV has loaded for next')
   // A member sees the same photo, and not which albums there are.
   assert.deepEqual(await now(f.kiko), { photos: (await now()).photos, age: 0, plays: { mode: 'all', count: 4 }, seconds: 8 })
   f.advance(20_000)
-  assert.deepEqual([(await now()).photos.length, (await now()).age], [2, 20_000], 'old news comes with its age')
+  assert.deepEqual([(await now()).photos.length, (await now()).age], [1, 20_000], 'old news comes with its age')
 
   // It was hidden a moment ago, and the TV still shows it. Its report is about the list before.
   assert.equal((await f.many(f.ana, 'hide', [shown[0]])).status, 200)
   report([shown[0], shown[1]])
-  assert.deepEqual((await now()).photos.map(photo => photo.state), ['hidden', 'shown'])
-  assert.deepEqual((await now(f.kiko)).photos.map(photo => photo.id), [shown[1].id])
+  assert.deepEqual((await now()).photos.map(photo => photo.state), ['hidden'])
+  assert.deepEqual((await now(f.kiko)).photos, [], 'nor the next one, which isn’t up yet')
 
   report([{ id: photoId(999) }])
   assert.deepEqual((await now()).photos, [], 'a photo nobody knows')
@@ -339,8 +342,8 @@ test('who has the list of photos hears that nothing changed, and what is on the 
   for (const photos of [[shown[0]], [shown[1], shown[2]]]) {
     writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId, photos: photos.map(photo => photo.id), updatedAt: f.now() }), { mode: 0o640 })
     const reply = await askList(f, f.ana, mark)
-    assert.deepEqual([reply.status, reply.headers['hafa-on-tv'].split(' ').filter(Boolean).sort()], [304, ids(photos)])
-    assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), ids(photos), 'a whole answer says it too')
+    assert.deepEqual([reply.status, reply.headers['hafa-on-tv']], [304, photos[0].id], 'only the one in front')
+    assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), [photos[0].id], 'a whole answer says it too')
   }
   // The report is still new when the TV shows something else, goes off, or can't be asked.
   const report = () => writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId, photos: [shown[0].id], updatedAt: f.now() }), { mode: 0o640 })
@@ -600,6 +603,20 @@ test('turning a photo changes it on the TV too, always from the picture as it wa
   assert.equal(f.files().length, 12)
   await f.many(f.ana, 'remove', (await f.many(f.ana, 'delete', [last.data])).data.changed)
   assert.equal(f.files().length, 10)
+})
+
+test('a TV that says itself what is in front names a turned photo by its file, and the page and the library know which one it is', async t => {
+  const f = await library(t, { count: 3, settings: { convertPhoto: () => ({ ok: true, photo: plainJpeg(5000), thumbnail: plainJpeg(5000) }) } })
+  await tvService(t, f.statusDir)
+  const [photo] = (await f.list()).shown
+  assert.equal((await f.ask(f.ana, `/api/photos/${photo.id}/turn`, { version: photo.version, to: 'right' })).status, 200)
+  const { setId, photos } = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
+  const file = photos.find(id => !f.photos.some(photo => photo.id === id))
+  const other = photos.find(id => id !== file)
+  writeFileSync(join(f.statusDir, 'now.json'), JSON.stringify({ v: 1, setId, photos: [other, file], updatedAt: f.now(), front: file }), { mode: 0o640 })
+  const now = (await f.ask(f.ana, '/api/now')).data
+  assert.deepEqual([ids(now.photos), now.played.on], [[photo.id], photo.id])
+  assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), [photo.id])
 })
 
 test('turning the only photo on the TV never leaves the TV without a photo, and hiding it still takes it off', async t => {

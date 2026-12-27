@@ -21,7 +21,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -179,7 +179,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     get length() { return entries.length },
     get state() { return entries.at(-1).state },
     replaceState(state, _title, path) {
-      location.href = new URL(path, location).href
+      location.href = new URL(path ?? location.href, location).href
       entries[entries.length - 1] = { state, url: location.href }
     },
     pushState(state, _title, path) {
@@ -17927,10 +17927,10 @@ test('what’s said about an earlier change never takes the place of a newer one
 // --- When somebody may do less, or more, on an open page ---
 
 test('what a person may no longer know goes with the right, also without a new answer, and a late answer never brings it back', async () => {
-  for (const [sheet, words] of [['live-hide', 'Which photo'], ['open-message', null]]) { // Photos, and one that stays.
+  for (const [sheet, words] of [['live-hide', 'This photo'], ['open-message', null]]) { // Photos, and one that stays.
     let cut = false
     let late = null
-    const f = homePage({ photos: [1, 2].map(number => ({ ...photo(number), state: 'shown' })), env: { laptop: true }, on(address, data, f) {
+    const f = homePage({ env: { laptop: true }, on(address, data, f) {
       if (late === null && cut === 'soon' && address === '/api/now') return new Promise(resolve => { late = resolve })
       if (cut === true) throw new TypeError('Failed to fetch')
     } })
@@ -17938,7 +17938,8 @@ test('what a person may no longer know goes with the right, also without a new a
     f.now = { ...f.now, plays }
     await f.start()
     const { p } = f
-    await f.tap(f.key(sheet))
+    if (sheet === 'live-hide') await hideTooSoon(f)
+    else await f.tap(f.key(sheet))
     if (words) assert.match(p.dialog.textContent, new RegExp(words))
     cut = 'soon' // One look is on its way when the right goes.
     for (let i = 0; i < 40 && !late; i++) await p.pass(100)
@@ -18049,12 +18050,13 @@ test('a sheet closes when its right goes, stays for another one, and one that na
   }
   const start = async (key, options) => {
     const f = homePage({
-      role: { ...tablet, state: 'active', rights: everything }, photos: [1, 2].map(number => ({ ...photo(number), state: 'shown' })),
+      role: { ...tablet, state: 'active', rights: everything },
       path: ['open-theme', 'open-speed', 'open-pause'].includes(key) ? '/settings' : '/', ...options
     })
     await f.start()
     await f.p.pass(6000)
-    await f.tap(f.key(key))
+    if (key === 'live-hide') await hideTooSoon(f)
+    else await f.tap(f.key(key))
     assert.equal(f.p.dialog.open, true, key)
     return f
   }
@@ -20143,18 +20145,23 @@ test('Apps and TV off can’t be pressed while the TV is off, and Apps opens not
   assert.equal(f.key('tv-key:powerOff').getAttribute('aria-disabled'), null)
 })
 
-test('Hide right after the TV went on to the next photo asks which one', async () => {
-  const f = homePage({ photos: [{ ...photo(1), state: 'shown' }] })
-  await f.start()
-  f.now = { photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
+// The TV goes on to the next photo, and a tap on Hide comes too soon after that.
+async function hideTooSoon(f) {
+  f.now = { ...f.now, photos: [{ id: photo(2).id, version: 1, state: 'shown' }], age: 0 }
   await f.p.pass(2000)
   await f.loaded()
   f.p.advance(200)
   f.key('live-hide').fire('click')
   await f.settle()
+}
+
+test('Hide right after the TV went on to the next photo is about the one somebody saw, and asks', async () => {
+  const f = homePage({ photos: [{ ...photo(1), state: 'shown' }] })
+  await f.start()
+  await hideTooSoon(f)
   assert.equal(f.p.dialog.open, true)
-  assert.match(f.p.dialog.textContent, /Which photo\?/)
-  assert.equal(f.p.dialog.querySelectorAll('.sheet-photo').length, 2)
+  assert.match(f.p.dialog.textContent, /This photo/)
+  assert.deepEqual(f.p.dialog.querySelectorAll('.sheet-photo').map(image => image.src), ['/api/photos/' + photo(1).id + '/thumb'])
   assert.equal(f.p.calls.some(call => /hide/.test(call.path)), false)
 })
 
@@ -22203,4 +22210,225 @@ test('Play says why a game has to wait while family off island is there', async 
   assert.match(f.p.buttonByKey('games-choose:photo').textContent, /Not off island/)
   await f.tap(f.p.buttonByKey('games-choose:photo'))
   assert.match(f.sheetText(), /Photo Reveal can’t be played while it’s open to family off island.*Choose another game/)
+})
+
+// --- Just played ---
+
+const MINUTE = 60_000
+const ago = (...pairs) => pairs.map(([number, minutes]) => ({ id: photo(number).id, ago: minutes * MINUTE }))
+const playedTiles = f => f.p.main.querySelectorAll('.tv-played-photo')
+const playedRowNow = f => playedTiles(f).map(tile => Number.parseInt(tile.dataset.control.slice('played:'.length), 16))
+function playedHome({ role = owner, played = { on: photo(1).id, photos: ago([2, 1], [3, 2], [4, 3]) }, ...rest } = {}) {
+  const photos = [1, 2, 3, 4, 5].map(number => ({ ...photo(number), state: 'shown' }))
+  const f = homePage({
+    role, photos: [photos[0]], ...rest,
+    on(address, data, ...more) {
+      if (address === '/api/photos') return { shown: photos, hidden: [], waiting: [], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
+      if (address === '/api/played') return f.now.played
+      return rest.on?.(address, data, ...more)
+    }
+  })
+  f.now.played = played
+  f.row = () => f.p.main.querySelectorAll('.tv-played')[0]
+  f.all = () => f.p.main.querySelectorAll('.tv-played-all')[0]
+  return f
+}
+const photoNumber = number => Number.parseInt(photo(number).id, 16)
+
+test('the words for when a photo played are the ones people use, and never a time of the clock', () => {
+  const { playedAgo, playedGroups } = playedHome().p.world
+  const evening = Date.parse('2026-12-16T20:30:00+10:00')
+  const said = [0, 1, 2, 14, 54, 56, 125, 5 * 60, 11 * 60, 30 * 60, 49 * 60].map(minutes => playedAgo(minutes * MINUTE, evening))
+  assert.deepEqual(said, ['just now', 'just now', '2 minutes ago', '14 minutes ago', '54 minutes ago', 'an hour ago', '2 hours ago', 'this afternoon', 'this morning', 'yesterday', '2 days ago'])
+  assert.equal(playedAgo(125 * MINUTE, Date.parse('2026-12-16T00:30:00+10:00')), '2 hours ago', 'not “yesterday” just after midnight')
+  assert.deepEqual(playedGroups(ago([1, 0], [2, 10], [3, 30], [4, 60], [5, 300], [6, 1800], [7, 4000]), evening).map(({ title }) => title).join(),
+    'The last few minutes,Half an hour ago,An hour ago,Earlier today,Yesterday,Before that')
+})
+
+test('the row under the TV has the last photos, newest first, each with when it played, and See all in its heading', async () => {
+  const f = playedHome()
+  await f.start()
+  assert.equal(f.row().hidden, false)
+  assert.deepEqual(playedRowNow(f), [2, 3, 4].map(photoNumber))
+  assert.deepEqual(playedTiles(f).map(tile => tile.getAttribute('aria-label')), ['Played just now', 'Played 2 minutes ago', 'Played 3 minutes ago'])
+  assert.deepEqual(f.row().children[0].children.map(item => item.textContent), ['Just played', 'See all'])
+  f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [3, 2], [4, 3]) } }
+  await f.p.pass(2000)
+  assert.deepEqual(playedRowNow(f), [1, 2, 3, 4].map(photoNumber))
+})
+
+test('right after a restart the row says so in one line, with no empty places and no See all', async () => {
+  const f = playedHome({ played: { on: photo(1).id, photos: [] } })
+  await f.start()
+  assert.equal(f.row().querySelector('.tv-played-nothing').hidden, false)
+  assert.equal(f.row().querySelector('.tv-played-nothing').textContent, 'Photos that play from now on show here.')
+  assert.deepEqual([playedTiles(f).length, f.row().querySelector('.tv-played-list').hidden, f.all().hidden], [0, true, true])
+  f.now = { ...f.now, played: { on: photo(2).id, photos: ago([1, 0]) } }
+  await f.p.pass(2000)
+  assert.deepEqual([f.row().querySelector('.tv-played-nothing').hidden, f.all().hidden, playedRowNow(f).length], [true, false, 1])
+})
+
+test('with a server that says nothing about it there is no row', async () => {
+  const f = playedHome({ played: null })
+  await f.start()
+  assert.equal(f.row().hidden, true)
+})
+
+test('the row stays while the TV shows something else', async () => {
+  const f = playedHome({ photos: undefined, reading: readingOf('YouTube') })
+  f.now = { ...f.now, photos: [], age: null }
+  await f.start()
+  assert.equal(f.row().hidden, false)
+  assert.equal(playedRowNow(f).length, 3)
+})
+
+test('nothing in the row moves under a finger, and what’s hidden meanwhile goes at once and leaves its place', async () => {
+  const f = playedHome()
+  await f.start()
+  const list = f.row().querySelector('.tv-played-list')
+  list.fire('pointerdown')
+  f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [4, 3]) } } // 3 is hidden, 1 is new.
+  await f.p.pass(20_000)
+  assert.deepEqual(playedRowNow(f), [2, 3, 4].map(photoNumber), 'still under the finger')
+  const [, hidden, last] = playedTiles(f)
+  assert.deepEqual([hidden.disabled, hidden.getAttribute('aria-hidden'), last.disabled], [true, 'true', false])
+  hidden.fire('click')
+  await f.settle()
+  assert.equal(f.p.location.pathname, '/', 'an empty place opens nothing')
+  f.p.event('pointerup')
+  await f.p.pass(12_000)
+  assert.deepEqual(playedRowNow(f), [1, 2, 4].map(photoNumber))
+})
+
+test('a tap on the row opens the photo large, says when it played, and Show on TV is there for whoever may use the TV', async () => {
+  for (const [role, may] of [[owner, true], [{ ...owner, role: 'member', rights: [] }, false]]) {
+    const f = playedHome({ role, on: undefined })
+    await f.start()
+    f.p.advance(1000)
+    playedTiles(f)[1].fire('click')
+    await f.settle()
+    assert.equal(f.p.location.pathname + f.p.location.hash, '/played#photo=' + photo(3).id)
+    const words = viewerOf(f.p).textContent
+    assert.match(words, /Played 2 minutes ago/)
+    assert.equal(words.includes('Show on TV'), may, 'nobody gets a button that does nothing')
+    f.p.history.back()
+    await f.settle()
+    assert.equal(f.p.location.pathname, '/')
+  }
+})
+
+test('See all has every photo by when it played, and nothing in it moves while somebody looks', async () => {
+  const f = playedHome({ played: { on: photo(1).id, photos: ago([2, 1], [3, 30], [4, 60]) } })
+  await f.start()
+  f.p.advance(1000)
+  f.all().fire('click')
+  await f.settle()
+  assert.equal(f.p.location.pathname, '/played')
+  const wall = () => f.p.main.querySelectorAll('.played-wall').flatMap(item => item.querySelectorAll('img')).map(image => image.src)
+  const thumbs = numbers => numbers.map(number => '/api/photos/' + photo(number).id + '/thumb')
+  assert.deepEqual(wall(), thumbs([1, 2, 3, 4]))
+  f.p.main.fire('pointerdown')
+  f.now = { ...f.now, played: { on: photo(5).id, photos: ago([4, 0], [1, 0], [2, 1], [3, 30]) } }
+  await f.p.pass(6000)
+  assert.deepEqual(wall(), thumbs([1, 2, 3, 4]))
+})
+
+test('right after the row moved a tap is for the photo that stood there, and a key for the one in focus', async () => {
+  for (const [detail, opens] of [[1, 3], [0, 2]]) {
+    const f = playedHome()
+    await f.start()
+    f.p.advance(1000)
+    f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [3, 2], [4, 3]) } }
+    for (let step = 0; step < 40 && playedRowNow(f).length < 4; step++) await f.p.pass(100)
+    const list = f.row().querySelector('.tv-played-list')
+    Object.assign(list, { offsetLeft: 0, getBoundingClientRect: () => ({ left: 0 }) })
+    playedTiles(f).forEach((tile, index) => Object.assign(tile, { offsetLeft: index * 94, offsetWidth: 86 }))
+    f.key('played:' + photo(2).id).fire('click', { detail, clientX: 94 + 40 }) // It stood first. Now it's where 3 was.
+    await f.settle()
+    assert.equal(f.p.location.hash, '#photo=' + photo(opens).id, 'detail ' + detail)
+  }
+})
+
+test('Just added and Just played go and come at once with Select', async () => {
+  const f = framePage('/photos', { photos: [1, 2, 3].map(number => ({ ...photo(number), state: 'shown', created: Date.now() })) })
+  await settle()
+  const rows = () => ['photo-latest', 'photo-played'].map(name => f.p.main.querySelectorAll('.' + name)[0].hidden)
+  assert.equal(rows()[1], false)
+  const before = rows()
+  f.p.button('Select', f.p.main).fire('click')
+  assert.deepEqual(rows(), [true, true])
+  f.p.document.querySelectorAll('button').find(item => item.getAttribute('aria-label') === 'Stop selecting').fire('click')
+  assert.deepEqual(rows(), before)
+})
+
+test('See all says “On the TV” only while the TV itself says the photos are on', async () => {
+  const f = playedHome({ role: { ...owner, role: 'member', rights: [] } })
+  await f.start()
+  f.p.advance(1000)
+  f.all().fire('click')
+  await f.settle()
+  const says = () => f.p.main.querySelectorAll('.played-wall')[0].textContent.includes('On the TV')
+  for (const [showing, on] of [[true, true], [false, false], [null, false], [true, true]]) {
+    f.now = { ...f.now, showing }
+    await f.p.pass(3000)
+    assert.equal(says(), on, 'showing: ' + showing)
+  }
+})
+
+test('See all asks for the whole list again once, when answers come again after a gap', async () => {
+  let gone = false
+  const f = playedHome({ on: address => gone && address === '/api/now' ? { status: 503, error: 'try-again' } : undefined })
+  await f.start()
+  f.p.advance(1000)
+  f.all().fire('click')
+  await f.settle()
+  await f.p.pass(6000)
+  const before = f.asked('/api/played')
+  gone = true
+  await f.p.pass(20_000)
+  assert.equal(f.asked('/api/played'), before)
+  gone = false
+  await f.p.pass(20_000)
+  assert.equal(f.asked('/api/played'), before + 1)
+})
+
+test('Back from a photo leaves the row as it was, also where a tapped button gets no focus (WebKit)', async () => {
+  const f = playedHome()
+  await f.start()
+  f.p.advance(1000)
+  const list = f.row().querySelector('.tv-played-list')
+  list.scrollLeft = 240
+  list.fire('scroll')
+  const tile = playedTiles(f)[2]
+  assert.notEqual(f.p.document.activeElement, tile)
+  tile.fire('click', { detail: 1 })
+  await f.settle()
+  assert.equal(viewerOf(f.p).querySelectorAll('button')[0].getAttribute('aria-label'), 'Back', 'it leads to TV')
+  f.now = { ...f.now, played: { on: photo(5).id, photos: ago([1, 0], [2, 1], [3, 2], [4, 3]) } }
+  await f.p.pass(10_000)
+  list.scrollLeft = 0 // What's away has no place.
+  f.p.history.back()
+  await f.p.pass(3000)
+  assert.deepEqual([list.scrollLeft, playedRowNow(f)], [240, [2, 3, 4].map(photoNumber)])
+})
+
+test('the room of the row is there before the first answer, with no words about what isn’t known yet', async () => {
+  let answer
+  const f = playedHome({ on: address => address === '/api/now' && !answer ? new Promise(resolve => { answer = resolve }) : undefined })
+  await f.settle()
+  const quiet = () => ['tv-played-list', 'tv-played-nothing', 'tv-played-all'].map(name => f.row().querySelector('.' + name).hidden)
+  assert.deepEqual([Boolean(f.row().hidden), quiet()], [false, [true, true, true]])
+  answer(nowOnTv(f.now))
+  await f.settle()
+  assert.deepEqual([f.row().hidden, quiet()], [false, [false, true, false]])
+})
+
+test('Photos has no line for what just played when the server doesn’t know it', async () => {
+  for (const played of [null, { on: null, photos: [] }]) {
+    const f = playedHome({ played })
+    await f.start()
+    f.p.tab('/photos')
+    await f.settle()
+    assert.equal(f.p.main.querySelectorAll('.photo-played')[0].hidden, !played)
+  }
 })

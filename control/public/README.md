@@ -17,6 +17,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `check-page.js`, `review.js` | To check. `review.js` is the one line of photos, one at a time: the picture in front, the buttons and swipes, Undo, and what became of a choice. It also keeps the library's group of skipped photos. `check-page.js` is the page around it, and choosing many (`/check#many`) |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `show-now.js` | The open photo of Photos and of an album, with **Show on TV**: sending it, following it, and what to do when something else is on |
+| `played-page.js` | Just played: the row on TV, and the page with all of them (`/played`), which also opens one photo (`/played#photo=<id>`) |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums-look.js` | Albums for whoever doesn't edit photos: looking at them, and Show on TV. Nothing in it changes anything |
 | `albums.js` | Every album and what the TV plays, one album (`/albums#album=<id>`), and adding photos to it (`&pick=1`) |
@@ -86,7 +87,7 @@ What's in the context, besides the parts:
 `liveCard()` draws it, on TV. `liveNews` at the top says which address it comes from and how to
 read the answer. To take it from somewhere else, change only that.
 
-`/api/now` is small, so it can be asked every 2 seconds: which photos the TV said it shows and how long ago, whether
+`/api/now` is small, so it can be asked every 2 seconds: which photo is in front on the TV and how long ago it said so, the last few that played (`played`), whether
 the TV itself says the photos are on (`showing`: `null` while nobody can tell), what plays, and the seconds per photo. Album names are in it only for people who may change photos. `liveState()` turns that, and what
 TV hears from the TV service (`tell({ tv })`), into what the page may say. The rules:
 
@@ -100,6 +101,22 @@ TV hears from the TV service (`tell({ tv })`), into what the page may say. The r
 - Without a connection every screen says so at once, in the strip, and nothing is "on now". The next answer ends it.
 - While nothing is known, the picture says nothing. Its room is there already.
 - The old photo stays until the new one has loaded, and the buttons under it are about the photo that's there to see.
+- A tap on **Hide this photo** right after the picture changed was for the photo before. A sheet shows that one and asks.
+
+## Just played (`played-page.js`)
+
+`playedRow()` is the row on TV and `playedScreen` the page. The server says how long ago each photo was up; no clock
+of the phone is compared with one of the server.
+
+- Nothing moves under a finger. A touched row stays as it is for 8 seconds, 30 when somebody scrolled it, and the page
+  until nobody has touched it for a minute. What's hidden or deleted meanwhile goes at once and leaves its place empty.
+- A tap right after the row moved opens the photo that stood under the finger before, also while the row still slides. A key opens the one in focus.
+- `/api/now` has only the last few photos, so after a gap in its answers the page asks for the whole list again, once.
+- Back from a photo leads to where somebody was, with the row as it was. The row remembers the tapped photo itself, because
+  WebKit gives a tapped button no focus.
+- The row's room is there before the first answer.
+- With nothing in it yet, such as right after a restart, the row says so in one line and has no See all. With an older
+  server, which says nothing about it, there's no row.
 
 ## The shared parts (`parts.js`)
 
@@ -161,7 +178,7 @@ const viewer = photoViewer({
 - The screen calls `follow()` from `onHashChange` and `onShow` once there's a list, `update()` whenever the list changed,
   and `hide()` from `onHide` and `stop()`.
 - `leave(id)` goes on to the next photo, after hiding one or taking it out of an album. A photo that `find` no longer gives
-  is left by itself. `goTo(id)` is for Undo.
+  is left by itself. `goTo(id)` is for Undo. `reorder()` is for a screen whose `order()` changed while a photo is open.
 - `leaveSheet` closes the sheet over the photo (`leaveDialog` from the context). Every sheet opened from the photo goes with
   it when Back, Forward or a link closes or changes the photo, so no sheet has to do anything for that. Something half
   typed stays only if the sheet keeps a draft. The question about the TV has an address of its own, and its own rules.
@@ -190,6 +207,8 @@ the server put the date back (`{ undo: true }`), because only the server knows w
 The screen gives the other buttons and calls `update()`, `onHashChange()`, `onVisibilityChange()`, `onShow()`, `onHide()` and `stop()`.
 `onHashChange()` says whether the address is the question's (`#confirm`). For that moment the screen keeps the photo, and the
 album, it had. Forward to a question that's closed goes straight back.
+
+`about(photo)` gives other words for the top, such as when it played on `/played`.
 
 `isOnTV(photo)` comes from the list. When the phone sleeps, call the list's `growOld()`: until a list that was asked for
 afterwards is here, `isOld()` is true and nothing is said to be on the TV.

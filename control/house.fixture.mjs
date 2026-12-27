@@ -6,6 +6,7 @@
 //   house.control.origin, house.gamesUrl, house.games.hub    the two servers
 //   house.tv.state                                    what the TV service says is on. Change it to try other TVs
 //   house.tv.asks, house.tv.refusals                  what phones asked it, as its log would have it
+//   house.folders                                     what's published, and where the TV writes what it shows
 //   await house.close()
 
 import { randomBytes } from 'node:crypto'
@@ -181,11 +182,11 @@ function makeFolder(path) {
   return path
 }
 
-export async function startHouse({ people, showTv = async () => {}, tvTimes = {}, controlOptions = {}, gamesOptions = {}, gamesConfig = {} }) {
+export async function startHouse({ people, photos = 0, showTv = async () => {}, tvTimes = {}, controlOptions = {}, gamesOptions = {}, gamesConfig = {} }) {
   const folders = makeFolders()
   const config = configuration(folders)
   const [linkDir, controlDir] = ['games-link', 'games-control'].map(name => makeFolder(join(folders.root, name)))
-  oldLibrary(folders, { count: 0, albums: 0, people })
+  oldLibrary(folders, { count: photos, albums: 0, people, stateOf: () => 'shown' })
   let tv, games, control
 
   async function close() {
@@ -216,7 +217,7 @@ export async function startHouse({ people, showTv = async () => {}, tvTimes = {}
     gamesUrl = games.origin + '/'
     tv.screenUrl = games.screenOrigin + '/'
     if (!await until(() => games.tvLink.isConnected(), 10_000, () => false)) throw new Error('The game server never found the TV service')
-    return { control, games, gamesUrl, tv, close }
+    return { control, games, gamesUrl, tv, folders, close }
   } catch (error) {
     await close()
     throw error
