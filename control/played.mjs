@@ -1,7 +1,9 @@
 // "Just played": which photos were in front on the TV, and when each last was. It's worked out from the TV's own report
 // (status/now.json) and kept in memory only, so after a restart it starts empty.
 //
-// The report names one photo or two, and doesn't say which is which. proof.mjs writes it as it sends each photo, and the
+// A newer TV service says itself which photo is in front. That is believed at once, and nothing below applies.
+//
+// An older one names one photo or two, and doesn't say which is which. proof.mjs writes it as it sends each photo, and the
 // page (home.cjs) loads one photo ahead. So the order of events is this, and played.test.mjs plays it with both of them:
 //
 //   [a]      a is the first one, or the only one there is. It comes up at once.
@@ -36,12 +38,12 @@ export function playedPhotos({ ran }) {
   let gone = null // { id, at } of the one that made way for a photo somebody asked for.
   let failed = null // The one that's named first and never came up.
   let ahead = null // { id, since }. `since` is null when it was loaded already at the first look.
-  let reported = null // { at, list } of the last report: when it was written, and about which list of photos.
+  let reported = null // { at, list, told } of the last report: when it was written, about which list, and whether it said what's in front.
 
   // `photos` are the ids in the report, `list` names the list of photos it's about, `age` how old it is, `stays` how long
   // a photo stays and `asked` the photo somebody asked for last: { id, request, heard }, with `heard` while the request
-  // stands and the TV has read it. No report: nothing is in front.
-  function hear({ photos = [], list = null, age = 0, stays = 0, asked = null } = {}) {
+  // stands and the TV has read it. `told` is the one in front when the TV says it itself. No report: nothing is in front.
+  function hear({ photos = [], list = null, age = 0, stays = 0, asked = null, told = null } = {}) {
     const time = ran()
     const at = time - age
     const [first, second = null] = photos
@@ -49,7 +51,11 @@ export function playedPhotos({ ran }) {
       front = failed = ahead = gone = showing = reported = null
       return
     }
-    const startsOver = !reported || at - reported.at > GAP_MS || list !== reported.list
+    if (told) {
+      reported = { told: true }
+      return isInFront(told, at)
+    }
+    const startsOver = !reported || reported.told || at - reported.at > GAP_MS || list !== reported.list
     reported = { at, list }
     if (startsOver) {
       failed = ahead = gone = showing = upSince = rose = null
@@ -84,8 +90,7 @@ export function playedPhotos({ ran }) {
     if (front !== before) upSince = startsOver ? null : time
     if (front !== showing) showing = null
     if (ahead?.id !== second) ahead = second && { id: second, since: startsOver ? null : time }
-    latest = front
-    if (!(last.get(front) >= at)) last.set(front, at)
+    isInFront(front, at)
 
     function neverCameUp() {
       if (!second || !front) return false
@@ -100,11 +105,16 @@ export function playedPhotos({ ran }) {
     }
   }
 
+  function isInFront(id, at) {
+    front = latest = id
+    if (!(last.get(id) >= at)) last.set(id, at)
+  }
+
   return {
     hear,
     front: () => front,
-    // The one in a report that may be old: what was in front last, or else the first one named.
-    lastOf: photos => front ?? (photos.includes(latest) ? latest : photos[0] ?? null),
+    // The one in a report that may be old: what it says itself, or what was in front last, or else the first one named.
+    lastOf: (photos, told) => front ?? told ?? (photos.includes(latest) ? latest : photos[0] ?? null),
     // Newest first: { id, ago } with the one in front among them.
     list() {
       const time = ran()

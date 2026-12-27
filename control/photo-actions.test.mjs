@@ -605,6 +605,20 @@ test('turning a photo changes it on the TV too, always from the picture as it wa
   assert.equal(f.files().length, 10)
 })
 
+test('a TV that says itself what is in front names a turned photo by its file, and the page and the library know which one it is', async t => {
+  const f = await library(t, { count: 3, settings: { convertPhoto: () => ({ ok: true, photo: plainJpeg(5000), thumbnail: plainJpeg(5000) }) } })
+  await tvService(t, f.statusDir)
+  const [photo] = (await f.list()).shown
+  assert.equal((await f.ask(f.ana, `/api/photos/${photo.id}/turn`, { version: photo.version, to: 'right' })).status, 200)
+  const { setId, photos } = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
+  const file = photos.find(id => !f.photos.some(photo => photo.id === id))
+  const other = photos.find(id => id !== file)
+  writeFileSync(join(f.statusDir, 'now.json'), JSON.stringify({ v: 1, setId, photos: [other, file], updatedAt: f.now(), front: file }), { mode: 0o640 })
+  const now = (await f.ask(f.ana, '/api/now')).data
+  assert.deepEqual([ids(now.photos), now.played.on], [[photo.id], photo.id])
+  assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), [photo.id])
+})
+
 test('turning the only photo on the TV never leaves the TV without a photo, and hiding it still takes it off', async t => {
   const lists = []
   let saved = 0

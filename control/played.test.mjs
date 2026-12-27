@@ -207,6 +207,27 @@ test('that a photo never came up is only said by who saw it being loaded: not af
   assert.deepEqual(hears(...steady, { photos: ['a', 'b'] }, { photos: ['b', 'c'], list: 2 }).at(-1), 'b', 'a new list')
 })
 
+test('when the TV says itself which photo is in front, that is believed at once', () => {
+  const s = { id: 's', request: 'r1', heard: true }
+  // Left, Right and Right again on the remote: the show goes on early, with a photo that was loaded a second ago.
+  const back = [{ photos: ['n'], told: 'n' }, { photos: ['n', 'a'], told: 'n' }, { photos: ['a', 'b'], told: 'a' }]
+  assert.deepEqual(hears(...back), ['n', 'n', 'a'])
+  // Left while a photo somebody asked for is up.
+  const left = [{ photos: ['p', 's'], told: 'p', asked: s }, { photos: ['p', 's'], told: 's', asked: s }, { photos: ['p'], told: 'p', asked: s }, { photos: ['p', 'c'], told: 'p', asked: s }]
+  assert.deepEqual(hears(...left), ['p', 's', 'p', 'p'])
+  // The one ahead can't be drawn. And the second one named may be in front.
+  assert.deepEqual(hears({ photos: ['a', 'b'], told: 'a' }, { photos: ['b', 'c'], told: 'c' }, { photos: ['b', 'c'], told: 'b' }), ['a', 'c', 'b'])
+})
+
+test('when the TV service changes to one that says it, or back, the reckoning starts over', () => {
+  const steady = Array.from({ length: 8 }, () => ({ photos: ['z', 'a'] }))
+  assert.deepEqual(hears(...steady, { photos: ['a', 'b'] }, { photos: ['b', 'c'], told: 'b' }).at(-1), 'b')
+  const told = Array.from({ length: 8 }, () => ({ photos: ['z', 'a'], told: 'z' }))
+  assert.deepEqual(hears(...told, { photos: ['a', 'b'] }, { photos: ['b', 'c'] }).slice(-2), ['a', 'b'], 'nobody saw b being loaded')
+  const between = hears(...steady, { photos: ['a', 'b'] }, { photos: ['a', 'b'], told: 'a' }, { photos: ['a', 'b'] }, { photos: ['b', 'c'] })
+  assert.equal(between.at(-1), 'b', 'what was known before is forgotten')
+})
+
 // --- Who hears about it ---
 
 async function library(t, { settings, ...options } = {}) {
@@ -228,6 +249,12 @@ async function library(t, { settings, ...options } = {}) {
     ask: (someone, ...rest) => ask(control, someone, ...rest),
     advance(ms) { shift += ms },
     async restart() { await control.close(); control = await start() },
+    // As a newer TV service does it.
+    async reportFront(front, ...ids) {
+      await this.report(...ids)
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path)), front }))
+      await delay(1_300)
+    },
     async report(...ids) {
       rmSync(path, { force: true })
       if (ids.length) {
@@ -308,6 +335,17 @@ test('when the TV itself says that something else is on, nothing is in front and
     assert.deepEqual([(await f.now()).on, idsIn(await f.now())], [null, [photoId(1), photoId(0)]], reading.on)
     assert.deepEqual([(await f.all()).on, idsIn(await f.all())], [null, [photoId(1), photoId(0)]], reading.on)
   }
+})
+
+test('a report that says what is in front reaches the page and the row', async t => {
+  const f = await library(t)
+  await tvService(t, f.statusDir)
+  await f.reportFront(photoId(1), photoId(0), photoId(1))
+  const live = async () => (await f.ask(f.ana, '/api/now')).data
+  assert.deepEqual([(await live()).photos.map(({ id }) => id), (await f.now()).on], [[photoId(1)], photoId(1)])
+  f.advance(20_000)
+  await f.restart()
+  assert.deepEqual((await live()).photos.map(({ id }) => id), [photoId(1)], 'also when the report is old')
 })
 
 test('a photo whose removal for good didn’t go through is still in what played when it comes back', async t => {

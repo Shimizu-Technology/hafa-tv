@@ -306,6 +306,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   const photoOf = file => turnedPhoto.get(file)?.photo ?? replaced.get(file) ?? file
+  const frontOf = status => status.front ? photoOf(status.front) : null // Only a newer TV service says it.
 
   // What was in front on the TV, and when. The server looks by itself, also while no page is open.
   const played = playedPhotos({ ran })
@@ -314,7 +315,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const report = readReport()
     const status = recent(report, time)
     played.hear(status ? {
-      photos: [...new Set(status.photos.map(photoOf))], list: listOf(status.setId), age: time - status.updatedAt, stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000,
+      photos: [...new Set(status.photos.map(photoOf))], told: frontOf(status), list: listOf(status.setId), age: time - status.updatedAt, stays: (manifest?.seconds ?? DEFAULT_SECONDS) * 1_000,
       asked: show && { id: show.id, request: show.request, heard: !show.ended && status.setId === manifest?.setId && manifest.show?.request === show.request }
     } : undefined)
     return report
@@ -548,7 +549,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const status = hearPlayed()
       const age = status ? now() - status.updatedAt : -1
       if (age < 0) return nothing
-      const photo = select.get(played.lastOf(status.photos.map(photoOf)))
+      const photo = select.get(played.lastOf(status.photos.map(photoOf), frontOf(status)))
       const turned = photo && turnedBy(photo.id)
       return {
         photos: photo && canSee(identity, photo.state) && available(photo.id) ? [{ ...photo, ...(turned && { turned }) }] : [],

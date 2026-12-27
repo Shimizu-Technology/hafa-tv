@@ -379,7 +379,8 @@ the TV socket are unchanged, so both mixes play photos as before.
 ### What is in front, and what just played
 
 `now.json` names the photo in front and the one loaded for next, or, for a moment after a request, the one
-that goes and the one that comes. `played.mjs` works out from the order of the reports which one is really in
+that goes and the one that comes. A newer TV service also says itself which one is in front (`front`), and that is
+believed. For an older one `played.mjs` works out from the order of the reports which one is really in
 front. It reads them every second, with no page open. `GET /api/now` (`photos`), the "On the TV" mark in the
 library and "Hide this photo" are about that one alone.
 
@@ -392,7 +393,7 @@ brings it back. This is only in memory, so after a restart it starts empty.
 
 When the TV itself says that something else is on, `on` is `null` and the photo that was just up is the first one.
 
-Two cases can't be told from the reports. A photo that takes many seconds to load may count as played a little
+Without `front`, two cases can't be told from the reports. A photo that takes many seconds to load may count as played a little
 before it is up. And one somebody asked for with Show on TV that the TV can't draw counts as in front for about five
 seconds, and as played.
 
