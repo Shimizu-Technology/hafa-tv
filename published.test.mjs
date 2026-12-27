@@ -5043,6 +5043,31 @@ test('the report follows what the page says at every step, and stands where it w
   assert.ok((await h.readNow()).front)
 })
 
+// `words` are what the page says before its first photo is up, and `early` whether the next one is loaded by then.
+for (const [words, early] of [[1, false], [3, false], [1, true]]) {
+  test(`a TV that is slow with its first photo: ${words} times nothing on the screen, the next photo ${early ? 'loaded already' : 'not loaded yet'}`, async t => {
+    const h = hostHarness(t, { photos: idsOf(8), order: createPhotoOrder() })
+    h.now = 60_000
+    const which = reply => idsOf(8).find(id => reply.body.equals(syntheticJpeg(id)))
+    const { key } = await h.event('pulse', undefined, 'none')
+    const sent = [which(await h.photo(key, 0))]
+    if (early) sent.push(which(await h.photo(key, 1)))
+    for (let i = 0; i < words; i++) await h.event('pulse', key, 'none')
+    assert.equal(await h.readNow(), null)
+    // From here on the next photo is always loaded while one is on the screen.
+    for (let n = 0; n < 8; n++) {
+      if (sent.length < n + 2) sent.push(which(await h.photo(key, (n + 1) % 8)))
+      for (let i = 0; i < 2; i++) {
+        h.now += 2000
+        await h.event('pulse', key, String(n))
+        const { front, photos } = await h.readNow()
+        assert.deepEqual([front, photos], [sent[n], [sent[n], sent[n + 1]]], `photo ${n}`)
+      }
+    }
+    assert.equal(new Set(sent.slice(0, 8)).size, 8, 'each photo once in the round')
+  })
+}
+
 test('a first photo that is broken is never in the report', async t => {
   const h = hostHarness(t, { photos: idsOf(8), order: createPhotoOrder() })
   h.now = 60_000

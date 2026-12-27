@@ -282,18 +282,23 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     const photo = name === 'none' ? null : current.given.get(name)
     if (photo === undefined) return
     current.coming = null
-    // Asked for and never seen: broken, or not there yet. It gets another turn.
+    // With nothing on the screen, the photo sent last may still be on its way there: a TV can take longer over it than
+    // the page takes to its next word.
+    const onItsWay = photo === null && current.unsaid.has(current.recent.at(-1)) ? current.recent.at(-1) : null
+    // Asked for and never seen: broken. It gets another turn.
     for (const [id, news] of current.unsaid) {
-      if (id === photo) continue
+      if (id === photo || id === onItsWay) continue
       if (news) published.order?.missed?.(id)
       if (id !== current.front) current.recent = current.recent.filter(other => other !== id)
     }
     const counted = current.unsaid.has(photo) // A new round may have begun since, and there it still has its turn.
-    current.unsaid.clear()
+    for (const id of [...current.unsaid.keys()]) if (id !== onItsWay) current.unsaid.delete(id)
     current.blank = photo === null
     if (current.blank) return gone(current)
     given(current, name, photo) // It stays known for as long as it's in front.
     if (current.waiting === photo) current.waiting = null
+    // The next one that's sent is for later, so the one in front has to be known here.
+    if (!current.recent.includes(photo)) current.recent = [photo, ...(current.waiting ? [current.waiting] : [])]
     if (photo === current.front) return
     if (!counted && !current.quiet.has(name)) published.order?.shown(photo)
     inFront(current, photo)
