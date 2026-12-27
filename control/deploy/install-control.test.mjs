@@ -387,6 +387,8 @@ $&`)
     mac.write(template, readFileSync(template, 'utf8').replace('    <string>@NODE@</string>', '    <string>@NODE@</string> '))
     await fails(mac, 'network', /would run the control server as root/)
     assert.equal(plist(mac), network)
+    assert.equal(last(mac, /^launchctl boot/), -1)
+    assert.ok(mac.controlRuns())
   })
 
   test('is yes or not there', async t => {

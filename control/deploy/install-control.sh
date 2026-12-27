@@ -707,9 +707,17 @@ empty_unused_game_photos() {
 }
 
 start_control() { # private|network. The old one has stopped.
+  write_job "$1"
+  start_job "$1"
+}
+
+write_job() {
   root_path "${CONTROL_PLIST%/*}"
   run control "$NODE" --no-warnings -e "require('node:sqlite'); import(process.argv[1])" "$CODE/control/server.mjs"
   run write_plist "$1"
+}
+
+start_job() {
   [ ! -d "$GAME_PHOTOS" ] || run empty_unused_game_photos
   run launchctl bootstrap system "$CONTROL_PLIST"
   # The first start publishes every photo before it answers: about 15 s for 1,000.
@@ -728,8 +736,9 @@ step_network() {
   switched || die "The TV service still shows its old photo folder. Run 'switch' first."
   control test -r "$SHARED/control-tls/identity.pem" || die "There's no control certificate yet. See the runbook."
   ! has_door network || try_door "$CODE"
+  write_job network # The version stays the same, so a job that can't be written stops nothing.
   stop_control
-  start_control network
+  start_job network
   [ -z "$DOOR_SHUT" ] || die "The control page runs, but only with its port. Put that right and run 'network' again."
 }
 

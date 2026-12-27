@@ -12,6 +12,7 @@
 # nothing starts at all.
 use strict;
 use warnings;
+use Errno qw(EADDRNOTAVAIL);
 use Fcntl qw(F_SETFD);
 use POSIX ();
 use Socket qw(PF_INET SOCK_STREAM SOL_SOCKET SO_REUSEADDR inet_aton sockaddr_in);
@@ -29,6 +30,7 @@ exec { $program[0] } @program or die "openDoorFailed: $program[0] can't be start
 
 sub is_root { return $> == 0 && $< == 0 }
 sub port { return 443 }
+sub pause { sleep 1 }
 
 sub home_address {
   my ($name) = @_;
@@ -39,11 +41,19 @@ sub home_address {
 }
 
 sub open_door {
-  my $address = home_address(@_);
-  return without_door('this Mac has no home address yet') if !defined $address;
   socket my $socket, PF_INET, SOCK_STREAM, 0 or return without_door("$!");
+  # Without this a restart fails while old connections end. It would also open the port over somebody's *:443, so the
+  # runbook looks for one first.
   setsockopt $socket, SOL_SOCKET, SO_REUSEADDR, 1;
-  bind $socket, sockaddr_in(port(), inet_aton($address)) or return without_door("$!");
+  # After a power cut the home address can take a while. The server can't run without it either, and it would stay on its
+  # old port alone if the address came just after this looked. So this looks for about a minute.
+  for my $look (1 .. 60) {
+    my $address = home_address(@_);
+    last if defined $address && bind $socket, sockaddr_in(port(), inet_aton($address));
+    return without_door("$!") if defined $address && $! != EADDRNOTAVAIL;
+    return without_door('this Mac has no home address it can use') if $look == 60;
+    pause();
+  }
   # The server takes one digit. Perl marks every file it opens to be closed when another program starts.
   return without_door('too many open files') if fileno $socket < 3 || fileno $socket > 9;
   fcntl $socket, F_SETFD, 0 or return without_door("$!");

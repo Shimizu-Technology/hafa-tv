@@ -94,17 +94,27 @@ test('the firewall rule keeps the relay from the play page and the control page,
   // And no address of a home, of Tailscale or of the Mac itself is on that list.
   assert.equal(table.length, 1)
   const allowed = new BlockList()
-  const ranges = table[0].match(/[0-9a-f:.]+\/\d+/g)
+  const ranges = table[0].match(/\{(.*)\}$/)[1].split(/[\s,]+/).filter(Boolean)
   assert.ok(ranges.length > 10)
   const type = address => address.includes(':') ? 'ipv6' : 'ipv4'
   for (const range of ranges) {
+    assert.match(range, /^[0-9a-f:.]+\/\d+$/)
     const [address, bits] = range.split('/')
     assert.ok(Number(bits) >= 12, range)
     allowed.addSubnet(address, Number(bits), type(address))
   }
   assert.ok(allowed.check('104.16.0.1'))
-  for (const here of ['10.0.0.1', '10.255.255.254', '172.16.0.1', '172.31.255.254', '192.168.0.1', '192.168.255.254', '100.64.0.1', '100.127.255.254', '127.0.0.1',
-    '169.254.1.1', '::1', 'fe80::1', 'fc00::1', 'fd00:db8::1', 'fd7a:115c:a1e0::1']) assert.equal(allowed.check(here, type(here)), false, here)
+  // Two ranges share an address exactly when the wider one holds the start of the other.
+  const holds = (range, other) => {
+    const list = new BlockList(), [address, bits] = range.split('/'), [start] = other.split('/')
+    list.addSubnet(address, Number(bits), type(address))
+    return list.check(start, type(start))
+  }
+  const overlap = (one, other) => holds(one, other) || holds(other, one)
+  assert.ok(overlap('192.168.1.101/32', '192.168.0.0/16') && overlap('192.0.0.0/8', '192.168.0.0/16') && !overlap('192.169.0.0/16', '192.168.0.0/16'))
+  for (const here of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '::1/128', 'fe80::/10', 'fc00::/7']) {
+    assert.deepEqual(ranges.filter(range => overlap(range, here)), [], here)
+  }
   if (process.platform !== 'darwin') return t.diagnostic('how the Mac reads them is only seen on a Mac')
   // What the Mac makes of them: the account, and no address, port, direction or interface that would narrow the block.
   const { stdout, status } = spawnSync('/sbin/pfctl', ['-nvf', '-'], { input: text.replaceAll('@ACCOUNT@', '373'), encoding: 'utf8' })

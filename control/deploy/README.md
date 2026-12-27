@@ -123,23 +123,25 @@ Everything here is done by hand, by whoever looks after this Mac. The details ar
 
 | | What to do | What the family notices |
 | --- | --- | --- |
-| 1 | Look that nothing else has port 443 | Nothing |
+| 1 | Look that nothing else has port 443 on the home address | Nothing |
 | 2 | Install this release with `update-page`, without the new setting | The page is away for a few seconds. The TV keeps running, also while somebody watches |
 | 3 | Add `CONTROL_WITHOUT_PORT=yes`, then `network --dry-run`, `network` and `verify` | The page is away for a few seconds again. An open page can say that it can't reach the Mac for up to about 20 seconds, then goes on by itself and moves to the address without a port. Nobody signs in again. Links that were sent before keep working |
 | 4 | Open the address without a port on a signed-in phone, at home | Nothing |
 | 5 | Announce the home address to Tailscale, with the routes from before | Nothing. It does nothing until it's approved |
 | 6 | Turn off key expiry, and look at the access rules | Nothing |
-| 7 | Approve the route in Tailscale's admin console | Phones with Tailscale off: nothing. Phones with Tailscale on: from now on the page opens with the home address away from home too. At home they go through Tailscale from here on, and an open page may take a moment to connect again |
+| 7 | Approve the route in Tailscale's admin console. With the phone games installed, only when their release is from #225 on | Phones with Tailscale off: nothing. Phones with Tailscale on: from now on the page opens with the home address away from home too. At home they go through Tailscale from here on, and an open page may take a moment to connect again |
 | 8 | Check from a phone on mobile data, then at home with Tailscale on and off | Nothing |
 | 9 | Tell the family the one address. Later, when nobody uses the second address any more, take that out | People can replace their icon or bookmark when they like. Those with `:8755` go on working. Those with the second address work until it's taken out |
+
+If the phone games are installed, their release has to be from #225 on before step 7. An older one refuses phones with Tailscale on, even at home. "The route for Tailscale" says how to look.
 
 Steps 1 to 4 and steps 5 to 8 don't depend on each other, so either can come first. When something's wrong after step 3, take out the line and run `network`: a few seconds again. When something's wrong after step 7, untick the route in the admin console. That's immediate, and the page at home isn't touched.
 
 ### Port 443
 
-Only root may open a port below 1024, and the control server is never root. So with this setting launchd starts `open-door.pl` as root. It opens port 443 on the home address, becomes `_hafacontrol` for good, and starts the server in its place. When it can't open the port, the page starts without it and works at `https://CONTROL_HOST:8755`. When it can't give up being root, nothing starts.
+Only root may open a port below 1024, and the control server is never root. So with this setting launchd starts `open-door.pl` as root. It opens port 443 on the home address, becomes `_hafacontrol` for good, and starts the server in its place. After a power cut it waits up to about a minute for the home address. When it can't open the port, the page starts without it and works at `https://CONTROL_HOST:8755`. When it can't give up being root, nothing starts.
 
-1. See that nothing else has the port. This prints nothing: `sudo lsof -nP -iTCP:443 -sTCP:LISTEN`.
+1. See that nothing else has port 443 on the home address: `sudo lsof -nP -iTCP:443 -sTCP:LISTEN`. No line may have `HOME_ADDRESS:443` or `*:443`. `HOME_ADDRESS` is what `ipconfig getifaddr` prints for the `CONTROL_INTERFACE` in this installer's settings. Lines with other addresses are fine and stay as they are, for example what `tailscale serve` has open on this Mac's Tailscale addresses. Don't skip this for `*:443`: the page would open over it without an error, and take its visitors on the home address.
 2. Install this release with `update-page` or `update`. Without the setting nothing about the job changes.
 3. Add `CONTROL_WITHOUT_PORT=yes` to the settings file and run `sudo "$installer" network --dry-run`, then `sudo "$installer" network`. Before it stops the running page it tries whether `open-door.pl` can become `_hafacontrol` on this Mac. The page is away for a few seconds. The TV service isn't touched.
 4. `network` ends with `OK` only when the page answered on both ports. `sudo "$installer" verify` checks port 443 again at any time.
@@ -166,7 +168,7 @@ The installer never changes Tailscale. Do this by hand, with your own values:
    "$tailscale" debug prefs | grep -A 9 AdvertiseRoutes
    ```
 
-3. **Announce the home address**, after the ones that were there. `HOME_ADDRESS` is what `ipconfig getifaddr` prints for the `CONTROL_INTERFACE` in this installer's settings. `/32` means this one address and nothing else of the home network:
+3. **Announce the home address**, after the ones that were there. `HOME_ADDRESS` is the one from "Port 443". `/32` means this one address and nothing else of the home network:
 
    ```sh
    "$tailscale" set --advertise-routes=ROUTES_FROM_BEFORE,HOME_ADDRESS/32
@@ -175,14 +177,15 @@ The installer never changes Tailscale. Do this by hand, with your own values:
    Without earlier routes, leave out `ROUTES_FROM_BEFORE,`.
 4. **Turn off key expiry** for this Mac, in Tailscale's admin console under Machines. Otherwise the route stops one day until somebody signs this Mac in again.
 5. **The access rules.** When yours name machines or ports, the family's phones need the home address as a destination, with port 443, port 8755 while old links are around, and port 8756 for the games. A rule for this Mac's own Tailscale address doesn't cover the home address.
-6. **Approve it.** In the same menu of this Mac, choose "Edit route settings" and tick the new route. Until then it does nothing.
-7. **Check it from outside.** Turn Wi-Fi off on a phone, turn Tailscale on and open the page. Then turn Tailscale off and reload: now it must not open. Do it again at home on Wi-Fi, with Tailscale on and with it off. Both must work.
+6. **The phone games**, if they're installed, have to be from #225 on. With the route, phones that have Tailscale on arrive with this Mac's own address, also at home, and an older release refuses that one: nobody with Tailscale on could join a game. This prints a number above `0` when it's new enough: `grep -c sharedPeer /usr/local/lib/hafa-games/games/http.mjs`. If it prints `0`, update the games first (`games/deploy/README.md`, "Update and go back").
+7. **Approve it.** In the same menu of this Mac, choose "Edit route settings" and tick the new route. Until then it does nothing.
+8. **Check it from outside.** Turn Wi-Fi off on a phone, turn Tailscale on and open the page. Then turn Tailscale off and reload: now it must not open. Do it again at home on Wi-Fi, with Tailscale on and with it off. Both must work.
 
 If a phone doesn't get there with Tailscale on, "Use Tailscale subnets" in its Tailscale app has to be on. On Linux it's `tailscale set --accept-routes`. If it can't find the name, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
 
 A phone with Tailscale on takes the route at home too. If Tailscale on this Mac stops, that phone reaches the page at home once its own Tailscale is off. Phones without Tailscale never notice.
 
-If this Mac's home address changes, the page and its DNS record follow by themselves, but the route doesn't. Do steps 2, 3 and 6 again with the new address.
+If this Mac's home address changes, the page and its DNS record follow by themselves, but the route doesn't. Do steps 2, 3 and 7 again with the new address.
 
 **Take it out.** Run step 3 with only the routes from before, or with `--advertise-routes=` when there were none. The page at home isn't touched.
 

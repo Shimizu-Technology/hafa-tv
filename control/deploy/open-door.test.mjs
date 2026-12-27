@@ -76,16 +76,29 @@ test('starts the page without the port when it cannot be opened, and says why', 
   t.after(() => taken.close())
   await new Promise(resolve => taken.on('listening', resolve))
   const { port } = taken.address()
-  for (const [replaced, why] of [
-    [{ port: `return ${port}` }, /^openDoorUnavailable: port \d+ can't be opened \(Address already in use\)\. The control page starts without it\.$/m],
-    [{ home_address: 'return undef' }, /^openDoorUnavailable: port 443 can't be opened \(this Mac has no home address yet\)/m]
+  for (const [replaced, why, waits] of [
+    [{ port: `return ${port}` }, /^openDoorUnavailable: port \d+ can't be opened \(Address already in use\)\. The control page starts without it\.$/m, 0],
+    [{ home_address: 'return undef' }, /^openDoorUnavailable: port 443 can't be opened \(this Mac has no home address it can use\)/m, 59],
+    [{ home_address: 'return "192.0.2.1"' }, /^openDoorUnavailable: port 443 can't be opened \(this Mac has no home address it can use\)/m, 59]
   ]) {
-    const run = await open(t, { ...pretend, ...replaced }, start)
+    const run = await open(t, { ...pretend, pause: 'print STDERR "waits\\n"', ...replaced }, start)
     assert.equal(run.said.door, 'none')
     assert.equal(await run.ended, 0)
     assert.match(run.log, why)
     assert.match(run.log, /^becomes /m)
+    assert.equal(run.log.match(/^waits$/gm)?.length ?? 0, waits, 'a port that is taken is not waited for, and the wait has an end')
   }
+})
+
+test('waits for the home address after a power cut, and until this Mac can use it', async t => {
+  const port = await freePort()
+  // First there's none, then one that isn't on this computer yet. The pause is the real one.
+  const { said, ended, log } = await open(t, { ...pretend, port: `return ${port}`, home_address: 'my $look = ++$Replaced::looks; return $look < 3 ? undef : $look < 4 ? "192.0.2.1" : "127.0.0.1"' }, start)
+  assert.match(said.door, /^[3-9]$/)
+  assert.deepEqual([said.address.address, said.address.port], ['127.0.0.1', port])
+  assert.equal(log, `becomes ${account}\n`, 'nothing to say')
+  assert.equal(await word(said.address), 'hafa')
+  assert.equal(await ended, 0)
 })
 
 test('starts nothing when it is not root, cannot become the account, or the account is root', async t => {
