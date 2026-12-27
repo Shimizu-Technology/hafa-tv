@@ -280,9 +280,12 @@ test('what is on the TV now is a small answer, with only the photos somebody may
   const report = (photos, updatedAt = f.now(), set = setId) =>
     writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: set, photos: photos.map(photo => photo.id), updatedAt }), { mode: 0o640 })
   const now = async (someone = f.ana) => {
-    const { showing, tv, ...answer } = (await f.ask(someone, '/api/now')).data
+    const { showing, tv, played, ...answer } = (await f.ask(someone, '/api/now')).data
     assert.equal(showing, null, 'nobody can ask the TV here')
     assert.deepEqual(tv, { available: false, state: null })
+    // What just played has its own tests (played.test.mjs). Here: a hidden photo is in it for nobody.
+    const hidden = answer.photos.filter(({ state }) => state === 'hidden').map(photo => photo.id)
+    assert.deepEqual([Object.keys(played), hidden.includes(played.on), played.photos.some(photo => hidden.includes(photo.id))], [['on', 'photos'], false, false])
     return answer
   }
   const plays = { mode: 'all', count: 4, albums: [] }
