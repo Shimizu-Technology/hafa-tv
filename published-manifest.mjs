@@ -219,8 +219,7 @@ export function serializeManifest({ revision, photos, seconds, message, theme = 
   return bytes
 }
 
-// Parse and validate "On TV now" status bytes. A newer TV service says itself which photo is in front (`front`, one of
-// `photos`). An older one doesn't, and then the result has no `front` either.
+// Parse and validate "On TV now" status bytes.
 export function parseNowStatus(bytes) {
   if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array)) return null
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_NOW_BYTES) return null
@@ -232,8 +231,7 @@ export function parseNowStatus(bytes) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const keys = Object.keys(parsed).sort()
-  const saysFront = keys.join(',') === 'front,photos,setId,updatedAt,v'
-  if (!saysFront && keys.join(',') !== 'photos,setId,updatedAt,v') return null
+  if (keys.length !== 4 || keys.join(',') !== 'photos,setId,updatedAt,v') return null
   if (parsed.v !== NOW_VERSION) return null
   if (!isSetId(parsed.setId)) return null
   if (typeof parsed.updatedAt !== 'number' || !Number.isSafeInteger(parsed.updatedAt) || parsed.updatedAt < 0) return null
@@ -245,13 +243,11 @@ export function parseNowStatus(bytes) {
     seen.add(id)
     photos.push(id)
   }
-  if (saysFront && !seen.has(parsed.front)) return null
   return Object.freeze({
     v: NOW_VERSION,
     setId: parsed.setId,
     photos: Object.freeze(photos),
-    updatedAt: parsed.updatedAt,
-    ...(saysFront && { front: parsed.front })
+    updatedAt: parsed.updatedAt
   })
 }
 

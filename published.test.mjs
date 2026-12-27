@@ -214,18 +214,6 @@ test('status now.json format accepts 1 or 2 photos with setId and updatedAt and 
   }
 })
 
-test('status now.json may say which of its photos is in front, and anything else there is refused', () => {
-  const report = { v: 1, setId: 'a'.repeat(64), photos: [ID1, ID2], updatedAt: 1700000001000 }
-  const parse = more => parseNowStatus(Buffer.from(JSON.stringify({ ...report, ...more })))
-  for (const front of [ID1, ID2]) assert.deepEqual(parse({ front }), { ...report, front })
-  assert.deepEqual(parse({}), report)
-  assert.equal(Object.hasOwn(parse({}), 'front'), false)
-  for (const front of [ID3, null, '', 0, true, [ID1], { id: ID1 }, ID1.toUpperCase() + ' ']) assert.equal(parse({ front }), null, JSON.stringify(front))
-  assert.equal(parse({ front: ID1, extra: true }), null)
-  const { updatedAt, ...four } = report
-  assert.equal(parseNowStatus(Buffer.from(JSON.stringify({ ...four, front: ID1 }))), null, 'front is no replacement for another key')
-})
-
 // --- 2. Shared-file reader negative tests (injectable IDs, modes, links, sizes, swaps) ---
 
 test('published reader validates owner, group, mode, symlinks, hard links, size limits, and JPEGs', async t => {

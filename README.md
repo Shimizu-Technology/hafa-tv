@@ -394,8 +394,7 @@ mode to the page so it enforces an 8-second photo lease measured from heartbeat
 send time on both monotonic and wall clocks, ensuring removed photos leave the
 screen within 10 seconds at any slideshow speed. When `statusDir` is set, the
 host makes a best-effort atomic write of the last two served photo IDs and
-current set ID to `status/now.json` (readers also accept `front`, the one of them that is
-in front), refreshes it on each valid heartbeat, and
+current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
 clears it when the set or session ends without blocking requests or shutdown.
 
 The manifest may also ask for one photo at once ("Show on the TV now" on the
