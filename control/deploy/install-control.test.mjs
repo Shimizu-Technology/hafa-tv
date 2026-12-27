@@ -320,6 +320,16 @@ $&`)
     assert.equal(plist(mac), network)
   })
 
+  test('a release that only changes the program that opens the port is installed', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.pageRelease('one')
+    assert.match((await works(mac, 'update-page')).text, /already has this release/)
+    mac.write(join(mac.source, 'control/deploy/open-door.pl'), 'a new one')
+    await works(mac, 'update-page')
+    assert.equal(readFileSync(join(mac.code, 'open-door.pl'), 'utf8'), 'a new one')
+  })
+
   test('a server that does not know it keeps its port, also when an update is undone', async t => {
     const mac = await FakeMac.create(t)
     await mac.setup(...live)

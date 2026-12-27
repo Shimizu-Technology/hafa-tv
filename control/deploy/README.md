@@ -117,6 +117,24 @@ sudo "$installer" update-page
 
 The page is then `https://CONTROL_HOST`, at home and wherever a phone has Tailscale on. The two parts don't need each other: the first opens port 443, the second lets phones over Tailscale reach the home address. `control/README.md` says what the page does with both, under "One address, at home and away".
 
+### The order, and what the family notices
+
+Everything here is done by hand, by whoever looks after this Mac. The details are in the two parts below.
+
+| | What to do | What the family notices |
+| --- | --- | --- |
+| 1 | Look that nothing else has port 443 | Nothing |
+| 2 | Install this release with `update-page`, without the new setting | The page is away for a few seconds. The TV keeps running, also while somebody watches |
+| 3 | Add `CONTROL_WITHOUT_PORT=yes`, then `network --dry-run`, `network` and `verify` | The page is away for a few seconds again. An open page can say that it can't reach the Mac for up to about 20 seconds, then goes on by itself and moves to the address without a port. Nobody signs in again. Links that were sent before keep working |
+| 4 | Open the address without a port on a signed-in phone, at home | Nothing |
+| 5 | Announce the home address to Tailscale, with the routes from before | Nothing. It does nothing until it's approved |
+| 6 | Turn off key expiry, and look at the access rules | Nothing |
+| 7 | Approve the route in Tailscale's admin console | Phones with Tailscale off: nothing. Phones with Tailscale on: from now on the page opens with the home address away from home too. At home they go through Tailscale from here on, and an open page may take a moment to connect again |
+| 8 | Check from a phone on mobile data, then at home with Tailscale on and off | Nothing |
+| 9 | Tell the family the one address. Later, when nobody uses the second address any more, take that out | People can replace their icon or bookmark when they like. Those with `:8755` go on working. Those with the second address work until it's taken out |
+
+Steps 1 to 4 and steps 5 to 8 don't depend on each other, so either can come first. When something's wrong after step 3, take out the line and run `network`: a few seconds again. When something's wrong after step 7, untick the route in the admin console. That's immediate, and the page at home isn't touched.
+
 ### Port 443
 
 Only root may open a port below 1024, and the control server is never root. So with this setting launchd starts `open-door.pl` as root. It opens port 443 on the home address, becomes `_hafacontrol` for good, and starts the server in its place. When it can't open the port, the page starts without it and works at `https://CONTROL_HOST:8755`. When it can't give up being root, nothing starts.
@@ -155,16 +173,16 @@ The installer never changes Tailscale. Do this by hand, with your own values:
    ```
 
    Without earlier routes, leave out `ROUTES_FROM_BEFORE,`.
-4. **Approve it.** In Tailscale's admin console, under Machines, open this Mac, choose "Edit route settings" and tick the new route. Until then it does nothing.
-5. **Turn off key expiry** for this Mac, in the same menu. Otherwise the route stops one day until somebody signs this Mac in again.
-6. **The access rules.** When yours name machines or ports, the family's phones need the home address as a destination, with port 443, port 8755 while old links are around, and port 8756 for the games. A rule for this Mac's own Tailscale address doesn't cover the home address.
+4. **Turn off key expiry** for this Mac, in Tailscale's admin console under Machines. Otherwise the route stops one day until somebody signs this Mac in again.
+5. **The access rules.** When yours name machines or ports, the family's phones need the home address as a destination, with port 443, port 8755 while old links are around, and port 8756 for the games. A rule for this Mac's own Tailscale address doesn't cover the home address.
+6. **Approve it.** In the same menu of this Mac, choose "Edit route settings" and tick the new route. Until then it does nothing.
 7. **Check it from outside.** Turn Wi-Fi off on a phone, turn Tailscale on and open the page. Then turn Tailscale off and reload: now it must not open. Do it again at home on Wi-Fi, with Tailscale on and with it off. Both must work.
 
 If a phone doesn't get there with Tailscale on, "Use Tailscale subnets" in its Tailscale app has to be on. On Linux it's `tailscale set --accept-routes`. If it can't find the name, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
 
 A phone with Tailscale on takes the route at home too. If Tailscale on this Mac stops, that phone reaches the page at home once its own Tailscale is off. Phones without Tailscale never notice.
 
-If this Mac's home address changes, the page and its DNS record follow by themselves, but the route doesn't. Do steps 2 to 4 again with the new address.
+If this Mac's home address changes, the page and its DNS record follow by themselves, but the route doesn't. Do steps 2, 3 and 6 again with the new address.
 
 **Take it out.** Run step 3 with only the routes from before, or with `--advertise-routes=` when there were none. The page at home isn't touched.
 
