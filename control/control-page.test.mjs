@@ -16066,6 +16066,45 @@ test('TV changes with the TV: the old picture stays until the new one is there',
   assert.equal(f.images().includes(before), false)
 })
 
+test('TV shows the photo that comes next beside the one that’s on, and says which is which', async () => {
+  const nextUp = (index, more = {}) => ({ id: photo(index).id, version: 1, state: 'shown', ...more })
+  const f = homePage()
+  const next = () => f.p.main.querySelector('.live-next')
+  const pictures = part => f.p.main.querySelector(part).querySelectorAll('img').map(image => image.src)
+  const link = () => next().querySelector('.live-open')
+  await f.start()
+  assert.deepEqual([next().hidden, next().textContent, pictures('.live-next'), link().hidden], [false, 'Next', [], true], 'its room is there before it’s known')
+  f.now = { ...f.now, next: nextUp(2, { turned: 1 }) }
+  await f.p.pass(3000)
+  assert.deepEqual([pictures('.live-now'), pictures('.live-next')], [['/api/photos/' + photo(1).id + '/full'], ['/api/photos/' + photo(2).id + '/thumb?turned=1']])
+  await f.loaded()
+  assert.deepEqual([link().hidden, link().href], [false, '/photos#photo=' + photo(2).id])
+  // "Hide this photo" is about the one that's on.
+  await f.tap(f.key('live-hide'))
+  assert.deepEqual(f.p.calls.find(({ path }) => path === '/api/photos/many/hide').data.photos.map(({ id }) => id), [photo(1).id])
+  // It comes up, and the one after it isn't known for a moment.
+  f.now = { photos: [nextUp(2)], age: 0 }
+  await f.p.pass(3000)
+  await f.loaded()
+  assert.deepEqual([f.badge(), next().hidden, pictures('.live-next'), link().hidden], ['On the TV now', false, [], true])
+  // Somebody hid the next one: it won't come.
+  f.now = { ...f.now, next: nextUp(3, { state: 'hidden' }) }
+  await f.p.pass(3000)
+  assert.deepEqual(pictures('.live-next'), [])
+  // With one photo there's no next one, and the picture gets all the room.
+  f.now = { ...f.now, plays: { mode: 'all', count: 1, albums: [] } }
+  await f.p.pass(3000)
+  assert.equal(next().hidden, true)
+})
+
+test('TV shows no next photo when it can’t say what’s on', async () => {
+  const f = homePage({ age: 180_000, on: address => address === '/api/tv' ? { available: false, state: null } : undefined })
+  f.now = { ...f.now, next: { id: photo(2).id, version: 1, state: 'shown' } }
+  await f.settle()
+  await f.p.pass(2000)
+  assert.equal(f.p.main.querySelector('.live-next').hidden, true)
+})
+
 test('TV never calls an old report “on now”', async () => {
   const f = homePage({ age: 180_000, on: address => address === '/api/tv' ? { available: false, state: null } : undefined })
   await f.settle()
@@ -16187,7 +16226,7 @@ test('hiding from TV hides the photo that is there to see, once, and Undo brings
   const sent = () => f.p.calls.filter(call => call.path.startsWith('/api/photos/many/'))
   assert.deepEqual(sent(), [{ path: '/api/photos/many/hide', data: { photos: [{ id: photo(1).id, version: photo(1).version }] } }])
   assert.equal(toastWords(f.p), 'Photo hidden.')
-  assert.equal(f.badge(), 'Hidden. It leaves the TV in a moment')
+  assert.equal(f.badge(), 'Hidden, leaves soon')
   f.p.button('Undo', f.p.notice).fire('click')
   await f.settle()
   assert.deepEqual([sent().at(-1).path, sent().at(-1).data.photos[0].version], ['/api/photos/many/restore', photo(1).version + 1])
@@ -18234,7 +18273,7 @@ test('a photo hidden from TV stays hidden and keeps its Undo when the look after
   await f.tap(f.key('live-hide'))
   assert.equal(toastWords(f.p), 'Photo hidden.')
   assert.ok(f.p.button('Undo', f.p.notice))
-  assert.equal(f.badge(), 'Hidden. It leaves the TV in a moment')
+  assert.equal(f.badge(), 'Hidden, leaves soon')
   assert.equal(f.key('live-hide').getAttribute('aria-disabled'), 'true')
 
   // The last photo, after the question. And a look that began before it still says “shown”.
@@ -18247,7 +18286,7 @@ test('a photo hidden from TV stays hidden and keeps its Undo when the look after
   await g.tap(g.p.button('Do it anyway', g.p.dialog))
   await g.p.pass(3000)
   assert.equal(g.p.dialog.open, false)
-  assert.equal(g.badge(), 'Hidden. It leaves the TV in a moment')
+  assert.equal(g.badge(), 'Hidden, leaves soon')
 })
 
 test('somebody who can manage and makes themselves Family reads what they can do now', async () => {

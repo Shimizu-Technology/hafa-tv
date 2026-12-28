@@ -45,6 +45,7 @@ function agoText(ms) {
 // `expectsTv` waits until the TV itself was heard once.
 //   kind   'waiting' nothing is known yet · 'photo' on the TV now · 'seen' the last one it told us · 'other' an app, a
 //          game or a TV that's off · 'none' nothing plays · 'gone' nobody answers
+//   next   the photo that comes after this one, or null while that isn't known. Without it there's no place for one
 export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   const time = performance.now()
   const said = tv && !tv.checking && time - tv.at < (tv.holds ?? TOLD_IS_NEW_MS) ? tv : null
@@ -59,9 +60,9 @@ export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
   const photosAreOn = said ? said.on === 'hafaTV' : showing
   if (failed && failed.status === undefined) return { kind: 'gone', title: CANT_SEE_TV, photos, line: failed.reason ?? COMES_BACK }
   if (told && said.sure) return { ...told, photos }
-  if (expectsTv && (!tv || tv.checking) && !failed) return { kind: 'waiting', photos: [] }
+  if (expectsTv && (!tv || tv.checking) && !failed) return { kind: 'waiting', photos: [], next: null }
   if (photos.length && now.age !== null && isNew && photosAreOn) {
-    return { kind: 'photo', title: 'Family photos', line: whatPlays(now.plays) + ', ' + howFast(now.seconds), photos }
+    return { kind: 'photo', title: 'Family photos', line: whatPlays(now.plays) + ', ' + howFast(now.seconds), photos, ...(now.plays.count > 1 && { next: now.next ?? null }) }
   }
   if (failed) {
     const outdated = failed.status === 404 // Hafa TV was put back to a version that doesn't know this address.
@@ -71,58 +72,49 @@ export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
     }
   }
   if (told) return { ...told, photos }
-  if (!now) return { kind: 'waiting', photos: [] }
+  if (!now) return { kind: 'waiting', photos: [], next: null }
   // Nobody asked for a while, such as from another screen. The answer is on its way.
-  if (!isHeard) return { kind: 'waiting', title: 'Family photos', line: 'Looking at the TV…', photos }
+  if (!isHeard) return { kind: 'waiting', title: 'Family photos', line: 'Looking at the TV…', photos, ...(now.plays.count > 1 && { next: null }) }
   if (!said && showing === null) return { kind: 'gone', title: CANT_SEE_TV, photos, line: COMES_BACK }
   if (!now.plays.count) return { kind: 'none', title: 'No photos are playing', line: 'The TV shows a plain background.', photos: [] }
   if (photos.length) return { kind: 'seen', title: 'Family photos', line: 'This was on last. Something else may be on now.', badge: 'Seen ' + agoText(age), photos }
-  if (said?.on === 'hafaTV') return { kind: 'waiting', title: 'Family photos', line: 'The photo shows here in a moment.', photos: [] }
+  if (said?.on === 'hafaTV') return { kind: 'waiting', title: 'Family photos', line: 'The photo shows here in a moment.', photos: [], ...(now.plays.count > 1 && { next: null }) }
   return { kind: 'gone', title: 'No photo from the TV yet', line: 'It shows here when Hafa TV is on.', photos: [] }
 }
 
-// The picture of the TV. Its room is there from the start, so nothing moves when the answer comes.
-// `thumb()` says whether the small file is enough, such as over mobile data. `over` lies on the picture. `shown()` is what
-// the picture really shows: a new photo counts once it has come.
-export function liveCard({ node, thumb = () => false, over = [], onShown }) {
-  const element = node('figure', '', 'live')
-  const picture = node('div', '', 'live-picture')
-  const badge = node('span', '', 'live-badge')
+// One photo in its place, all of it: nothing is cut off, and what's left beside it is the same photo out of focus. The old
+// one stays until the whole new one is here, so it never flashes. `shown()` is what's really there to see.
+function photoPlace({ node, alt, small, over, onShown }) {
+  const element = node('div', '', 'live-picture')
   const empty = node('span', '', 'live-empty')
   empty.append(icon('tv'))
-  picture.append(empty, badge, ...over)
-  element.append(picture)
+  element.append(empty, ...over)
   let wanted = ''
-  let layer = null // The photos that are there to see.
+  let layer = null
   let coming = null
-  let shown = []
+  let shown = null
   let failedAt = 0
 
-  const write = (item, text) => { if (item.textContent !== text) item.textContent = text }
-
-  // The old picture stays until the whole new one is here, so it never flashes.
-  function draw(photos) {
-    const paths = photos.map(photo => photoImagePath(photo, thumb() ? 'thumb' : 'full'))
-    if (paths.join() === wanted) {
-      if (layer && !coming) shown = photos // The same photos, perhaps hidden meanwhile.
-      if (layer || coming || !paths.length || performance.now() - failedAt < LIVE_RETRY_MS) return
+  function draw(photo) {
+    const path = photo ? photoImagePath(photo, small() ? 'thumb' : 'full') : ''
+    if (path === wanted) {
+      if (layer && !coming) shown = photo // The same photo, perhaps hidden meanwhile.
+      if (layer || coming || !path || performance.now() - failedAt < LIVE_RETRY_MS) return
     }
-    wanted = paths.join()
+    wanted = path
     coming?.remove()
     coming = null
-    if (!photos.length) {
+    if (!photo) {
       layer?.remove()
-      layer = null
-      shown = []
+      layer = shown = null
       return
     }
     const next = coming = node('div', '', 'live-layer')
-    let left = paths.length
     function settle(failed) {
-      if (coming !== next || (--left && !failed)) return
+      if (coming !== next) return
       coming = null
       const before = layer
-      shown = failed ? [] : photos
+      shown = failed ? null : photo
       layer = failed ? null : next
       if (failed) {
         failedAt = performance.now()
@@ -134,26 +126,48 @@ export function liveCard({ node, thumb = () => false, over = [], onShown }) {
       }
       onShown?.()
     }
-    next.append(...paths.map((path, index) => {
-      const image = node('img')
-      image.alt = index ? '' : 'The photo from the TV'
-      image.addEventListener('load', () => settle(false))
-      image.addEventListener('error', () => settle(true))
-      image.src = path
-      return image
-    }))
+    const behind = node('div', '', 'live-behind')
+    behind.style.backgroundImage = 'url("' + photoImagePath(photo, 'thumb') + '")'
+    const image = node('img')
+    image.alt = alt
+    image.addEventListener('load', () => settle(false))
+    image.addEventListener('error', () => settle(true))
+    image.src = path
+    next.append(behind, image)
     empty.after(next)
   }
+  return { element, draw, shown: () => shown }
+}
+
+// The picture of the TV: the photo that's on, and smaller beside it the one that comes next. Their room is there from the
+// start, so nothing moves when the answer comes. What's said about them stands over them, never on a face.
+// `thumb()` says whether the small file is enough, such as over mobile data. `over` and `overNext` lie on the two pictures.
+// `shown()` is what the picture really shows: a new photo counts once it has come.
+export function liveCard({ node, thumb = () => false, over = [], overNext = [], onShown }) {
+  const element = node('figure', '', 'live')
+  const badge = node('span', '', 'live-badge')
+  const now = photoPlace({ node, alt: 'The photo from the TV', small: thumb, over, onShown })
+  const next = photoPlace({ node, alt: 'The photo that comes next', small: () => true, over: overNext, onShown })
+  const nowPart = node('div', '', 'live-now')
+  nowPart.append(badge, now.element)
+  const nextPart = node('div', '', 'live-next')
+  nextPart.append(node('span', 'Next', 'live-next-word'), next.element)
+  element.append(nowPart, nextPart)
+
+  const write = (item, text) => { if (item.textContent !== text) item.textContent = text }
 
   return {
     element,
-    shown: () => shown,
+    shown: () => now.shown() ? [now.shown()] : [],
+    shownNext: () => next.shown(),
     // What the frame knows, or what a screen made of that with liveState().
     update(known) {
       const state = known.kind ? known : liveState(known)
       element.dataset.state = state.kind
       element.setAttribute('aria-busy', String(state.kind === 'waiting'))
-      draw(state.photos)
+      now.draw(state.photos[0] ?? null)
+      nextPart.hidden = state.next === undefined
+      next.draw(state.next?.state === 'shown' ? state.next : null)
       write(badge, state.kind === 'photo' ? 'On the TV now' : state.badge ?? '')
     }
   }
