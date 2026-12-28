@@ -29,6 +29,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `updates.js` | A page from before an update loads itself again when nobody loses anything by it, once for each version, and offers it in one line until then. A screen says with `wouldLose()`, in a sentence for whoever taps Reload, what would be gone |
 | `sign-back.js` | A phone whose browser has stopped sending the sign-in cookie comes back by itself, with a key kept beside it (`control/README.md`, "Signed in") |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
+| `screen-height.js` | The height of the screen, held still while somebody scrolls. Sizes use `--screen`, never `svh` or `dvh` |
 | `rights.js` | Who may do what. The server uses the same file |
 | `base.css` | Every colour, size and distance, the shared parts, the frame |
 | `entry.css`, `photos.css`, `albums.css`, `check.css`, `tv.css`, `games.css`, `people.css` | One area each. They use the names from `base.css` and no values of their own |
