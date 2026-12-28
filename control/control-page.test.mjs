@@ -526,19 +526,21 @@ test('successful writes stay successful if the refresh fails, and the page looks
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
 
+const noKey = { status: 409, error: 'ask-again' }
 const statusLine = p => p.main.querySelectorAll('p').find(line => line.role === 'status')
 
 test('a page that opened before the saved sign-in was ready signs in by itself', async () => {
   let state = 'signed-out'
   let asked = 0
-  const open = () => {
+  const open = storage => {
     asked = 0
     return page('/devices', path => {
       if (path === '/api/devices') return overview()
+      if (path === '/api/come-back') return noKey
       assert.equal(path, '/api/session')
       asked++
       return state === 'active' ? owner : { state }
-    })
+    }, storage)
   }
   const heading = p => p.main.querySelector('h1').textContent
   const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
@@ -556,6 +558,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   let count = 0
   p = page('/devices', path => {
     if (path === '/api/devices') return overview()
+    if (path === '/api/come-back') return noKey
     return ++count === 2 ? early.promise : count < 3 ? { state: 'signed-out' } : owner
   })
   await settle()
@@ -578,14 +581,23 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   p.button('Check again').fire('click')
   await settle()
   assert.equal(asked, 4)
+  // The page starts afresh once, and the new one answers the tap.
+  assert.equal(p.reloads.length, 1)
+  p = open(p.storage)
+  await settle()
   assert.match(p.main.textContent, /isn’t signed in here/)
   assert.equal(statusLine(p).hidden, false)
+  p.button('Check again').fire('click')
+  await settle()
+  assert.equal(p.reloads.length, 0)
+  assert.match(p.main.textContent, /isn’t signed in here/)
 
   // A slow first check doesn't use up the second one, and a tap meanwhile still gets an answer.
   const slow = Promise.withResolvers()
   let turns = 0
   p = page('/devices', path => {
     if (path === '/api/devices') return overview()
+    if (path === '/api/come-back') return noKey
     return ++turns === 2 ? slow.promise : turns < 3 ? { state: 'signed-out' } : owner
   })
   await settle()
@@ -595,7 +607,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   assert.ok(p.button('Checking…'))
   slow.resolve({ state: 'signed-out' })
   await settle()
-  assert.match(p.main.textContent, /isn’t signed in here/)
+  assert.equal(p.reloads.length, 1)
   await p.pass(4000)
   await settle()
   assert.equal(heading(p), 'People')
@@ -620,12 +632,34 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
   assert.equal(asked, 1)
 })
 
+test('a signed-out page from before an update gets the new page by itself, once', async () => {
+  const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
+  let version = 'one'
+  const open = storage => page('/', path => path === '/api/session' ? { state: 'signed-out', page: version } : noKey, storage, { page: 'one' })
+  const p = open()
+  await settle()
+  await p.pass(60_000)
+  assert.equal(p.reloads.length, 0)
+  version = 'two'
+  p.event('visibilitychange')
+  await settle()
+  assert.equal(p.reloads.length, 1)
+  // It's the old one again, whatever the reason: it doesn't go round in circles.
+  const again = open(p.storage)
+  await settle()
+  await again.pass(60_000)
+  again.event('visibilitychange')
+  await settle()
+  assert.equal(again.reloads.length, 0)
+})
+
 test('the signed-out screen checks again on coming back, not on leaving, and only complains after a tap', async () => {
   const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
   let answer = () => ({ state: 'signed-out' })
   let asked = 0
   const p = page('/devices', path => {
     if (path === '/api/devices') return overview()
+    if (path === '/api/come-back') return noKey
     assert.equal(path, '/api/session')
     asked++
     return answer()

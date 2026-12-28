@@ -85,12 +85,16 @@ If startup fails a file check, the CLI prints which check failed, such as `inval
 
 A browser is signed in with a cookie that lasts 400 days. Some phone browsers stop sending it after a while in the background, until somebody closes and opens the browser, although it's still there. So the page has a second proof beside it:
 
-- While somebody is signed in, the page makes a key in the browser (P-256, in IndexedDB) that can sign but can't be read out, not even by the page. It sends the server the public half (`/api/key`). A device has a few keys at most at each address.
+- While somebody is signed in, the page makes a key in the browser (P-256, in IndexedDB) that can sign but can't be read out, not even by the page. Each time the page is put away, the tab gets the key too (`history.state`), in case the browser loses the rest of its storage along with the cookie. The page sends the server the public half (`/api/key`). A device has a few keys at most at each address.
 - When `/api/session` says that nobody is signed in, it also has a question. The page signs it and sends that to `/api/come-back`. The server then gives the browser a new cookie for the same device. A question works once, for two minutes, at the address that asked it, and not after a restart. Tries are limited each minute.
 - The cookies from before (the five last used) go on counting, because the browser may find one again. All of them and the keys end when the device is removed, and when its sign-in at that address moves to another browser.
 - When the cookie goes missing while the page is open, everything on the page stays, and the request that was refused goes again. Photos on their way go on.
 - If the browser doesn't take the new cookie either, the page loads itself again, once in a minute at most, and then says what to do.
+- Check again also gives a browser that seems to be a stranger one fresh start, because a new page may find what the open one couldn't.
+- The log says what happened, without saying whose phone it is: `controlKey` when a key arrives, `controlComeBack` when somebody comes without a cookie, both with what the page found in the browser (`been:`, `storage:`).
 - The cookie is set again when the page is opened, not with every answer.
+
+A fix only helps a phone that runs it. When Chrome on an iPhone starts, it opens its tabs again, and takes scripts it still has without asking the server. So `index.html` names every script and style with the page's version (`/at/<version>/control.js`), and scripts name each other relative to that (`./parts.js`, never `/parts.js`). A signed-out page from before an update loads itself again too.
 
 `earlier_sign_ins` and `device_keys` hold this. A version from before them finds the newest sign-in where it always was. Whoever it signs out meanwhile stays out, also after an update.
 

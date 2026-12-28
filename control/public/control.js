@@ -1,4 +1,4 @@
-import { screenByTap } from '/tap-guard.js'
+import { screenByTap } from './tap-guard.js'
 import { albumsScreen } from './albums.js'
 import { albumsLookScreen } from './albums-look.js'
 import { awayScreens } from './away.js'
@@ -495,7 +495,9 @@ let movedTo = null // Where Back has just led to another screen. The hashchange 
 const entry = entryScreens({
   main, node, box, panel, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
   load, place: () => viewer?.place, address: () => viewer?.address, isBlocked: () => blocked,
-  comeBack: (session, byHand) => signedInBefore.comeBack(session, { byHand }), wasIn: () => signedInBefore.wasIn(), isSure: () => signedInBefore.isSure()
+  // A page from before an update may not know how to come back, so it gets the new one first.
+  comeBack: async (session, byHand) => updates.startOver(session.page) ? 'reloading' : signedInBefore.comeBack(session, { byHand }),
+  wasIn: () => signedInBefore.wasIn(), isSure: () => signedInBefore.isSure(), startedOver: () => signedInBefore.startedOver()
 })
 const signedInBefore = signBack({ ask: path => ask(path), send: askOnce, mayReload: () => !unsentPhotos() })
 
@@ -1157,7 +1159,7 @@ window.addEventListener('hashchange', event => {
 })
 window.addEventListener('visibilitychange', () => {
   current?.screen.onVisibilityChange?.()
-  if (document.visibilityState !== 'visible') return
+  if (document.visibilityState !== 'visible') return signedInBefore.keepInTab()
   entry.recheck()
   comeBack()
 })

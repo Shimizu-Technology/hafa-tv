@@ -2299,6 +2299,20 @@ test('the page says which version it is, and it’s another one when any of its 
   for (const path of ['/', '/photos', '/join']) {
     assert.equal((await f.http(path)).text.match(/<meta name="hafa-page" content="([\w-]+)">/)?.[1], pageVersion, path)
   }
+  const { text } = await f.http('/')
+  const files = [...text.matchAll(/ (?:href|src)="([^"]+)"/g)].map(([, file]) => file)
+  assert.ok(files.length > 5)
+  // Each version has its own addresses, so a browser that takes old files without asking has none for the new page.
+  for (const file of files) assert.ok(file.startsWith(`/at/${pageVersion}/`), file)
+  const script = files.find(file => file.endsWith('/control.js'))
+  const [kept, plain, older] = await Promise.all([script, '/control.js', '/at/another-version/control.js'].map(path => f.http(path)))
+  assert.deepEqual([kept.status, kept.text, kept.headers.etag, kept.headers['cache-control']], [200, plain.text, plain.headers.etag, 'no-cache'])
+  assert.deepEqual([older.status, older.text, older.headers.etag, older.headers['cache-control']], [200, plain.text, undefined, 'no-store'])
+  for (const path of ['/at/x/api/session', '/at/x/', '/at/control.js', '/at/x/at/x/control.js', '/at/x/missing.js']) assert.equal((await f.http(path)).status, 404, path)
+  for (const name of readdirSync(new URL('public/', import.meta.url)).filter(name => name.endsWith('.js'))) {
+    assert.doesNotMatch(readFileSync(new URL('public/' + name, import.meta.url), 'utf8'), /(?:from|import)\s*\(?\s*['"]\//, name + ' names the others with ./, so they come from the same version')
+  }
+
   const routes = change => new Map([...controlRoutes].map(([path, route]) => [path, { ...route, ...change[path] }]))
   assert.equal(versionOfPage('the page', routes({})), versionOfPage('the page', controlRoutes))
   const versions = [versionOfPage('the page', controlRoutes), versionOfPage('another page', controlRoutes), versionOfPage('the page', routes({ '/tv.css': { etag: '"x"' } })),

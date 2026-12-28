@@ -1,7 +1,7 @@
 import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_NOT_SENT_TEXT, TV_PAUSE_OVER_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion,
   readTvNow, setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
-} from '/tv-shared.js'
+} from './tv-shared.js'
 import { CANT_SEE_TV } from './live.js'
 import { can, familyTv } from './rights.js'
 
