@@ -410,7 +410,8 @@ the TV socket are unchanged, so both mixes play photos as before.
 that goes and the one that comes. A newer TV service also says itself which one is in front (`front`), and that is
 believed. For an older one `played.mjs` works out from the order of the reports which one is really in
 front. It reads them every second, with no page open. `GET /api/now` (`photos`), the "On the TV" mark in the
-library and "Hide this photo" are about that one alone.
+library and "Hide this photo" are about that one alone. `next` is the photo that comes after it, and is only there when
+the TV service says itself what's in front, and the photo isn't hidden or deleted.
 
 `GET /api/now` also has `played: { on, photos: [{ id, ago }] }` for everybody who may see the photos: the one in
 front, and the last few before it, newest first, with how many milliseconds ago each was last up.

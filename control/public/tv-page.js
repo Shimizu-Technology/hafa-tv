@@ -55,7 +55,9 @@ export function tvScreen({
 
   const openPhoto = node('a', '', 'live-open')
   openPhoto.setAttribute('aria-label', 'Open this photo')
-  const live = liveCard({ node, thumb: () => viewer.far, over: [openPhoto], onShown })
+  const openNext = node('a', '', 'live-open')
+  openNext.setAttribute('aria-label', 'Open the next photo')
+  const live = liveCard({ node, thumb: () => viewer.far, over: [openPhoto], overNext: [openNext], onShown })
 
   const small = node('p', '', 'tv-now-small')
   const name = node('h2', '', 'tv-now-name')
@@ -362,15 +364,18 @@ export function tvScreen({
   }
 
   function renderNow(known, tvLive, mayOpen) {
-    if (known.now?.photos) known.now = { ...known.now, photos: known.now.photos.map(newest) }
+    if (known.now?.photos) known.now = { ...known.now, photos: known.now.photos.map(newest), ...(known.now.next && { next: newest(known.now.next) }) }
     const state = liveState({ ...known, tv: mayOpen ? known.tv : undefined }, { expectsTv: mayOpen && performance.now() - started < TV_WAIT_MS })
     const on = state.kind === 'other' ? known.tv?.on : null
     const about = ['photo', 'seen'].includes(state.kind) && state.photos.length > 0
     const leaving = about && state.photos.every(photo => photo.state !== 'shown')
-    live.update({ ...state, badge: leaving ? 'Hidden. It leaves the TV in a moment' : state.badge, ...(leaving && { kind: 'seen' }) })
+    live.update({ ...state, badge: leaving ? 'Hidden. Leaves in a moment' : state.badge, ...(leaving && { kind: 'seen' }) })
     const shown = about ? live.shown() : []
     openPhoto.hidden = !shown.length
     if (shown.length) openPhoto.href = '/photos#photo=' + shown[0].id
+    const coming = live.shownNext()
+    openNext.hidden = !coming
+    if (coming) openNext.href = '/photos#photo=' + coming.id
 
     // A picture, or words. Nothing yet: the place of the picture.
     const pictured = about || state.kind === 'waiting'

@@ -540,8 +540,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   // The picture of the TV on the page: the one photo that's in front, and how old the TV's own report about it is. It's
-  // left out for whoever may not see it. The photo the TV has loaded for next isn't there yet. The report may be about
-  // an earlier list, such as right after a change. Then the TV still shows what it says.
+  // left out for whoever may not see it. The report may be about an earlier list, such as right after a change. Then the
+  // TV still shows what it says. `next` is the photo the TV has loaded to come after it, and is only there when that's known.
   function onTvNow(identity) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     const nothing = { photos: [], age: null }
@@ -550,9 +550,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const age = status ? now() - status.updatedAt : -1
       if (age < 0) return nothing
       const photo = select.get(played.lastOf(status.photos.map(photoOf), frontOf(status)))
-      const turned = photo && turnedBy(photo.id)
+      const next = select.get(played.next())
+      const asSeen = photo => {
+        const turned = turnedBy(photo.id)
+        return { ...photo, ...(turned && { turned }) }
+      }
       return {
-        photos: photo && canSee(identity, photo.state) && available(photo.id) ? [{ ...photo, ...(turned && { turned }) }] : [],
+        photos: photo && canSee(identity, photo.state) && available(photo.id) ? [asSeen(photo)] : [],
+        ...(next?.state === 'shown' && available(next.id) && { next: asSeen(next) }),
         age
       }
     } catch { return nothing } // The report is advisory.

@@ -87,10 +87,12 @@ What's in the context, besides the parts:
 `liveCard()` draws it, on TV. `liveNews` at the top says which address it comes from and how to
 read the answer. To take it from somewhere else, change only that.
 
-`/api/now` is small, so it can be asked every 2 seconds: which photo is in front on the TV and how long ago it said so, the last few that played (`played`), whether
+`/api/now` is small, so it can be asked every 2 seconds: which photo is in front on the TV and how long ago it said so, which one comes `next`, the last few that played (`played`), whether
 the TV itself says the photos are on (`showing`: `null` while nobody can tell), what plays, and the seconds per photo. Album names are in it only for people who may change photos. `liveState()` turns that, and what
 TV hears from the TV service (`tell({ tv })`), into what the page may say. The rules:
 
+- Both photos are there whole, in a place that never changes its size, and what's said about them stands over them.
+- The next photo has its place while photos play. It stays empty for the moment the TV hasn't said which one it is.
 - A report older than 15 seconds is never "on now". It's "seen", with how long ago.
 - "On the TV now" takes both: a new report, and a TV that says the photos are on. A TV that was just turned off leaves a
   new report behind.

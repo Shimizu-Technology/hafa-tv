@@ -38,6 +38,7 @@ export function playedPhotos({ ran }) {
   let gone = null // { id, at } of the one that made way for a photo somebody asked for.
   let failed = null // The one that's named first and never came up.
   let ahead = null // { id, since }. `since` is null when it was loaded already at the first look.
+  let after = null // { front, list, id }: what the TV had loaded for next when it first said so about the one in front.
   let reported = null // { at, list, told } of the last report: when it was written, about which list, and whether it said what's in front.
 
   // `photos` are the ids in the report, `list` names the list of photos it's about, `age` how old it is, `stays` how long
@@ -48,13 +49,20 @@ export function playedPhotos({ ran }) {
     const at = time - age
     const [first, second = null] = photos
     if (!first) {
-      front = failed = ahead = gone = showing = reported = null
+      front = failed = ahead = gone = showing = reported = after = null
       return
     }
     if (told) {
       reported = { told: true }
+      // The TV loads the one after that as soon as the next one comes in, and only a moment later says that it's in front.
+      // Until then the report names the old one and the one after the next. So the first answer stands.
+      if (!after?.id || after.front !== told || after.list !== list) {
+        const at = photos.indexOf(told)
+        after = { front: told, list, id: at < 0 ? null : photos[at + 1] ?? null }
+      }
       return isInFront(told, at)
     }
+    after = null // Without the TV's own word the order doesn't say it for certain.
     const startsOver = !reported || reported.told || at - reported.at > GAP_MS || list !== reported.list
     reported = { at, list }
     if (startsOver) {
@@ -113,6 +121,8 @@ export function playedPhotos({ ran }) {
   return {
     hear,
     front: () => front,
+    // The one that comes after it, or null while nobody can tell.
+    next: () => after?.front === front ? after?.id ?? null : null,
     // The one in a report that may be old: what it says itself, or what was in front last, or else the first one named.
     lastOf: (photos, told) => front ?? told ?? (photos.includes(latest) ? latest : photos[0] ?? null),
     // Newest first: { id, ago } with the one in front among them.

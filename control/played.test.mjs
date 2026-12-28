@@ -228,6 +228,34 @@ test('when the TV service changes to one that says it, or back, the reckoning st
   assert.equal(between.at(-1), 'b', 'what was known before is forgotten')
 })
 
+// --- What comes next ---
+
+test('the photo that comes next is known from the TV’s own word, and doesn’t change until it’s up', () => {
+  let time = 0
+  const played = playedPhotos({ ran: () => time })
+  const next = (told, photos, list = 'one') => {
+    time += 1_000
+    played.hear({ told, photos, list })
+    return played.next()
+  }
+  assert.equal(played.next(), null)
+  assert.equal(next('a', ['a']), null, 'nothing is loaded yet')
+  assert.equal(next('a', ['a', 'b']), 'b')
+  // `b` has come in and `c` is loaded, but the TV hasn't said so yet.
+  assert.equal(next('a', ['a', 'c']), 'b')
+  assert.equal(next('b', ['b', 'c']), 'c')
+  // Somebody asked for `s`: the one that goes is named first, and isn't the next one.
+  assert.equal(next('s', ['b', 's']), null)
+  assert.equal(next('s', ['s', 'd']), 'd')
+  assert.equal(next('s', ['s', 'e'], 'two'), 'e', 'with another list the TV chooses again')
+  time += 1_000
+  played.hear({ photos: ['s', 'e'], list: 'two' })
+  assert.equal(played.next(), null, 'an older TV service doesn’t say which one is on')
+  next('s', ['s', 'e'])
+  played.hear()
+  assert.equal(played.next(), null)
+})
+
 // --- Who hears about it ---
 
 async function library(t, { settings, ...options } = {}) {
@@ -346,6 +374,18 @@ test('a report that says what is in front reaches the page and the row', async t
   f.advance(20_000)
   await f.restart()
   assert.deepEqual((await live()).photos.map(({ id }) => id), [photoId(1)], 'also when the report is old')
+})
+
+test('everybody who may see the photos hears which one comes next, and never a hidden one', async t => {
+  const f = await library(t)
+  const next = async someone => (await f.ask(someone, '/api/now')).data.next
+  await f.report(photoId(0), photoId(1))
+  assert.equal(await next(f.lei), undefined, 'the TV didn’t say itself which one is on')
+  await f.reportFront(photoId(0), photoId(0), photoId(1))
+  const { version } = (await f.ask(f.ana, '/api/photos')).data.shown.find(({ id }) => id === photoId(1))
+  for (const who of [f.ana, f.lei]) assert.deepEqual(await next(who), { id: photoId(1), state: 'shown', version }, who.name)
+  assert.equal((await f.ask(f.ana, `/api/photos/${photoId(1)}/hide`, { version })).status, 200)
+  for (const who of [f.ana, f.lei]) assert.equal(await next(who), undefined, who.name)
 })
 
 test('a photo whose removal for good didn’t go through is still in what played when it comes back', async t => {
