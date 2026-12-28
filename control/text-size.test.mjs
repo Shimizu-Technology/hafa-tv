@@ -2,17 +2,19 @@
 // over anything else.
 
 import assert from 'node:assert/strict'
+import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { openBrowser } from '../games/test-browser.mjs'
 import { startHouse } from './house.fixture.mjs'
 import { person } from './photo-library.fixture.mjs'
+import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 
 const KEYS = ['powerOff', 'volumeUp', 'volumeDown', 'mute', 'home', 'back', 'up', 'down', 'left', 'right', 'ok', 'input']
 
 // The words of the doors, the volume and the tabs, how large they are, and what is wrong with them.
 const look = `(() => {
-  const words = [...document.querySelectorAll('.tv-door span:not(.count), .tv-dock .remote-label, .tv-more-button, .tab-links a > span:not(.count)')].filter(item => item.offsetParent)
+  const words = [...document.querySelectorAll('.tv-door span:not(.count), .tv-keys .remote-label, .live-badge, .tab-links a > span:not(.count)')].filter(item => item.offsetParent)
   const wrong = []
   const sizes = {}
   for (const item of words) {
@@ -21,7 +23,8 @@ const look = `(() => {
     const range = document.createRange()
     range.selectNodeContents(item)
     const text = range.getBoundingClientRect()
-    const around = item.closest('button, a').getBoundingClientRect()
+    const box = item.closest('button, a, .tv-now-caption')
+    const around = box.getBoundingClientRect()
     if (text.left < around.left - .5 || text.right > around.right + .5 || text.top < around.top - .5 || text.bottom > around.bottom + .5) wrong.push(name + ' sticks out')
     // A word that is on the screen can be seen: nothing lies over any of its corners.
     for (const x of [text.left + 2, text.right - 2]) for (const y of [text.top + 2, text.bottom - 2]) {
@@ -29,15 +32,16 @@ const look = `(() => {
       const on = document.elementFromPoint(x, y)
       if (!on) continue // Past the edge.
       const tabs = on.closest('nav')
-      if (!tabs && !item.closest('button, a').contains(on)) wrong.push(name + ' is covered by ' + (on.className || on.tagName))
+      if (!tabs && !box.contains(on)) wrong.push(name + ' is covered by ' + (on.className || on.tagName))
     }
   }
   if (document.documentElement.scrollWidth > innerWidth) wrong.push('the page is wider than the screen')
-  return { sizes, wrong: [...new Set(wrong)], pinned: getComputedStyle(document.querySelector('.tv-dock')).position === 'fixed',
+  return { sizes, wrong: [...new Set(wrong)], fits: document.documentElement.scrollHeight <= innerHeight,
+    fixed: [...document.querySelectorAll('main, main *')].filter(item => item.offsetParent === null && item.getClientRects().length && getComputedStyle(item).position === 'fixed').length,
     seen: words.filter(item => item.closest('.tv-door') && item.getBoundingClientRect().bottom < innerHeight).length }
 })()`
 
-test('on TV every word grows with the person’s text size, and large text puts the volume in the page', { timeout: 180_000 }, async t => {
+test('on TV every word grows with the person’s text size, a phone shows all of it at once, and only the tabs are fixed', { timeout: 180_000 }, async t => {
   const someone = person('Someone')
   const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
   if (!browser) return t.skip('no Chrome')
@@ -51,7 +55,7 @@ test('on TV every word grows with the person’s text size, and large text puts 
     const page = await browser.page({ width, height, mobile: true, url: 'about:blank' })
     await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
     await page.send('Page.navigate', { url: house.control.origin + '/' })
-    await page.until(`document.querySelector('.tv-dock .remote-label')?.offsetParent && document.querySelectorAll('.tv-door').length === 3`)
+    await page.until(`document.querySelector('.tv-keys .remote-label')?.offsetParent && document.querySelectorAll('.tv-door').length === 4`)
     const seen = {}
     await page.run(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { letter-spacing: ${wider}em !important }'); document.adoptedStyleSheets = [sheet] }`)
     for (const percent of process.env.HAFA_TEXT_SIZES?.split(',') ?? [100, 110, 120, 130, 200, 300]) {
@@ -65,13 +69,63 @@ test('on TV every word grows with the person’s text size, and large text puts 
         assert.ok(Math.abs(size - seen[100].sizes[word] * percent / 100) < .1, `${where}: ${word} is ${size} px`)
       }
     }
-    // More buttons with the text of 300%, the last one: the arrows can be reached, and nothing stays lying over them.
-    await page.run(`document.querySelector('[data-control="more-buttons"]').click()`)
+    // Remote with the text of 300%, the last one: the arrows can be reached, and nothing stays lying over them.
+    await page.run(`document.querySelector('[data-control="open-remote"]').click()`)
     await page.until(`document.querySelector('dialog[open] .more-end .remote-label')`)
     assert.equal(await page.run(`getComputedStyle(document.querySelector('.more-end')).position`), 'static')
-    if (width === 390) assert.equal(seen[100].pinned, true, 'with the usual text the volume stays where it is')
-    assert.equal(seen[200].pinned, false, 'with large text it stands in the page')
-    assert.ok(seen[100].sizes.Photos >= 15 && seen[100].sizes.Louder >= 15 && seen[100].sizes['Add photos'] >= 17)
+    // A second bar over the page jumps when the browser's own bars come and go. With nothing to scroll they stay.
+    // With the wide letters of some phones 320 pixels are too few for that.
+    for (const [percent, { fixed }] of Object.entries(seen)) assert.equal(fixed, 0, percent + '%')
+    if (!wider && width >= 375) assert.equal(seen[100].fits, true, `${width} by ${height}: nothing to scroll`)
+    assert.ok(seen[100].sizes.Photos >= 15 && seen[100].sizes.Louder >= 15 && seen[100].sizes['Add photos'] >= 15)
+  }
+})
+
+// The first photo is on, the second one comes next.
+function showsPhotos({ publishedDir, statusDir }) {
+  const path = join(statusDir, 'now.json')
+  const timer = setInterval(() => {
+    const { setId, photos } = parseManifest(readFileSync(join(publishedDir, 'manifest.json')))
+    writeFileSync(path + '.new', serializeNowStatus({ setId, photos: photos.slice(0, 2), updatedAt: Date.now(), front: photos[0] }), { mode: 0o640 })
+    chmodSync(path + '.new', 0o640)
+    renameSync(path + '.new', path)
+  }, 250)
+  return () => clearInterval(timer)
+}
+
+test('with a photo on, what there is to know comes and goes without moving anything or losing the focus', { timeout: 180_000 }, async t => {
+  const someone = person('Someone')
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people: [someone], photos: 6 })
+  t.after(() => house.close())
+  t.after(showsPhotos(house.folders))
+  house.tv.state.keys = KEYS
+  const [name, value] = someone.cookie.split('=')
+  const places = `['.tv-now', '.tv-middle', '.tv-doors', '.tv-keys'].map(part => { const { top, height } = document.querySelector(part).getBoundingClientRect(); return [part, Math.round(top + scrollY), Math.round(height)].join(' ') })`
+  for (const [width, height, percent] of [[320, 568, 100], [375, 553, 100], [390, 664, 100], [390, 664, 200]]) {
+    const where = `${width} by ${height}, ${percent}%`
+    house.tv.state.last = null
+    const page = await browser.page({ width, height, mobile: true, url: 'about:blank' })
+    await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+    await page.send('Page.navigate', { url: house.control.origin + '/' })
+    await page.until(`document.querySelector('.live-next .live-open')?.offsetParent && document.querySelector('.tv-now-hide')?.offsetParent`, where)
+    await page.run(`document.documentElement.style.fontSize = '${percent}%'; window.dispatchEvent(new Event('resize')); new Promise(done => setTimeout(done, 500))`)
+    const { wrong, fits, fixed } = await page.run(look)
+    assert.deepEqual([wrong, fixed], [[], 0], where)
+    if (percent === 100 && width >= 375) assert.equal(fits, true, where)
+    const before = await page.run(places)
+    await page.run(`document.querySelector('.live-next .live-open').focus()`)
+    house.tv.state.last = { id: 'b'.repeat(32), what: 'Netflix', outcome: 'unconfirmed', pauseEnded: false, age: 1_000 }
+    await page.until(`document.querySelector('.tv-quiet .list-row')`, where)
+    if (process.env.HAFA_SHOTS) await page.shot(join(process.env.HAFA_SHOTS, `said-${width}-${percent}.png`))
+    assert.deepEqual(await page.run(places), before, where)
+    assert.equal(await page.run(`document.activeElement.tagName`), 'H1', where)
+    assert.equal(await page.run(`(() => { const { bottom } = document.querySelector('.tv-quiet .list-row').getBoundingClientRect(); return bottom <= document.querySelector('.tv-doors').getBoundingClientRect().top })()`), true, where)
+    house.tv.state.last = null
+    await page.until(`!document.querySelector('.tv-quiet .list-row')`, where)
+    assert.deepEqual(await page.run(places), before, where)
+    assert.equal(await page.run(`document.activeElement === document.querySelector('.live-next .live-open')`), true, where)
   }
 })
 

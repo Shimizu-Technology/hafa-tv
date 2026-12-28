@@ -1089,7 +1089,7 @@ function otherOnTv(live, whyUnknown, viewer) {
     return { sure: true, on: 'off', title: 'The TV is off', line: can(viewer, familyTv) && live.state.keys?.includes('powerOn') ? '' : 'Turn it on with the TV remote.' }
   }
   if (reading.on === 'otherInput') {
-    return { sure: true, on: reading.on, title: 'Something plugged in', line: can(viewer, familyTv) && live.state.keys?.includes('home') ? 'For the photos, tap More buttons, then TV menu.' : 'Switch it back with the TV remote.' }
+    return { sure: true, on: reading.on, title: 'Something plugged in', line: can(viewer, familyTv) && live.state.keys?.includes('home') ? 'For the photos, tap Remote, then TV menu.' : 'Switch it back with the TV remote.' }
   }
   if (reading.on === 'game' || game === 'on') return { sure: true, on: 'game', title: 'A game', line: '' }
   if (reading.on === 'app' && reading.app) return { sure: true, on: 'app', title: reading.app, line: '' }
