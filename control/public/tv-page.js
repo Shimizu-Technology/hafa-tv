@@ -6,7 +6,6 @@ import { photoImagePath } from './photo-changes.js'
 import { openPlayed, playedRow } from './played-page.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
-import { grownBy, screenHeight } from './screen-height.js'
 import { screenSettings } from './screen-settings.js'
 import { createButtonGuard } from '/tap-guard.js'
 import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, tvForPicture, tvNow } from './tv-now.js'
@@ -14,15 +13,16 @@ import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000
 const FAILED_FIRST_MS = 8_000 // How long a tap that failed goes before a knock.
+const SAID_MS = 5 * 60_000 // How long what became of a tap may stand where the small photos are.
 const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
-const MORE_BUTTON_PX = 44
-const LARGE_LETTER_PX = 20 // A quarter larger than usual.
+const DOOR_PICTURE_PX = 70 // With the gap beside it.
 
-// TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
-// the volume with TV off. The row with the volume never moves: it's above the tabs, and what's said comes above it.
-// On a laptop it also stands beside every other screen (`isBeside()`), without its title and the doors.
+// TV, the first screen: what's on the TV, what played before it and what comes next, the four things people come for, and
+// the volume with TV off. A phone shows all of it at once, and only the tabs are fixed: a second bar over the page would
+// jump when the browser's own bars come and go. What there is to know for a moment comes over the row of small photos.
+// On a laptop it also stands beside every other screen (`isBeside()`), without its title and what's only for this one.
 export function tvScreen({
   main, path, viewer, node, box, api, sendOnce, awake, readDraft, saveDraft, problem, enterScreen, openModal, closeModal,
   dialog, confirmEmptyTv, notify, toast, strip, untilBack, onAccessLost, addPhotos, openThisPhone, away, visit, news, tell, isBeside, openEvening
@@ -85,26 +85,28 @@ export function tvScreen({
     }
     render()
   }
-  const hideButton = guarded(withIcon(button('', () => {}, 'tv-now-hide'), 'hidden', 'Hide this photo'), 'live-hide', opener => {
+  const hideButton = guarded(withIcon(button('', () => {}, 'tv-now-hide'), 'hidden', 'Hide'), 'live-hide', opener => {
     const [photo] = live.shown()
     if (photo) void changePhoto('hide', photo, opener)
   }, () => 'live-hide:' + live.shown()[0]?.id,
   opener => askToHide(opener, (performance.now() - shownAt < JUST_CHANGED_MS && before) || live.shown()[0]))
-  const messageButton = withIcon(button('', event => settings.openMessage(event.currentTarget)), 'message', 'Message')
-  messageButton.dataset.control = 'open-message'
-  const pills = node('div', '', 'tv-now-pills')
+  hideButton.lastChild.append(node('span', ' this photo', 'tv-now-hide-more'))
+  hideButton.setAttribute('aria-label', 'Hide this photo')
+  const caption = node('div', '', 'tv-now-caption')
 
   const card = node('section', '', 'tv-now')
   card.setAttribute('aria-label', 'On the TV')
   card.tabIndex = -1
   const focusHome = () => (isBeside() ? card : heading).focus({ preventScroll: true }) // Beside another screen it has no title.
-  card.append(live.element, other, pills)
+  card.append(live.element, other, caption)
 
-  // --- What was on until a moment ago ---
+  // --- What was on until a moment ago, and what comes next ---
 
   const played = playedRow({ node, button, onOpen: id => openPlayed(visit, id), onAll: () => openPlayed(visit) })
+  const around = node('div', '', 'tv-around')
+  around.append(played.element, live.next)
 
-  // --- The three doors ---
+  // --- The doors ---
 
   const doors = node('div', '', 'tv-doors')
   function door(picture, text, control) {
@@ -113,28 +115,32 @@ export function tvScreen({
   }
   const addDoor = door('plus', 'Add photos', button('', () => addPhotos()))
   addDoor.dataset.control = 'add-photos'
-  const playDoor = door('games', 'Play a game', node('a'))
-  playDoor.href = '/games'
+  const messageDoor = door('message', 'Message', button('', () => {
+    if (messageDoor.getAttribute('aria-disabled') !== 'true') settings.openMessage(messageDoor)
+  }))
+  messageDoor.dataset.control = 'open-message'
   const appsDoor = door('apps', 'Apps', button('', () => {
     if (appsDoor.getAttribute('aria-disabled') !== 'true') openModal(appsDoor, appsSheet, focusTitle(appsSheet, earlierTv))
   }))
   appsDoor.dataset.control = 'open-apps'
+  const remoteDoor = door('remote', 'Remote', button('', () => openRemote()))
+  remoteDoor.dataset.control = 'open-remote'
 
   // --- One line, when there's something to know ---
 
+  // For a moment it stands where the small photos are, so nothing under it moves.
   const quiet = node('div', '', 'tv-quiet')
   quiet.role = 'status'
+  const middle = node('div', '', 'tv-middle')
+  middle.append(around, quiet)
+  const sentLine = node('div', '', 'tv-sent') // This one stays for hours, so it has a place of its own.
   let quietKey = ''
   let quietRow = null // Only one that can be tapped.
   let failed = { key: null, until: 0, timer: null }
 
-  // --- The row that never moves ---
+  // --- The volume, and TV off ---
 
-  const moreButton = withIcon(button('', () => openMore(), 'tv-more-button'), 'up', 'More buttons')
-  moreButton.dataset.control = 'more-buttons'
-  const rowPlace = node('div', '', 'tv-row')
-  const dock = node('div', '', 'tv-dock')
-  dock.append(moreButton, rowPlace)
+  const keys = node('div', '', 'tv-keys')
   let remote = null
 
   // --- What it knows, and does ---
@@ -176,8 +182,8 @@ export function tvScreen({
       }
     })
     remote.powerOn.classList.toggle('tv-now-main', true)
-    rowPlace.append(remote.row)
-    moreSheet.replaceChildren(moreTitle, moreSaid, remote.more, moreEnd)
+    keys.append(remote.row)
+    remoteSheet.replaceChildren(remoteTitle, remoteSaid, remote.more, remoteEnd)
   }
 
   async function changePhoto(action, photo, opener, { allowEmpty = action === 'restore', done } = {}) {
@@ -297,23 +303,23 @@ export function tvScreen({
   appsReason.role = 'status'
   const appsSheet = box(sheetTitle('Apps'), appsReason, appList.element)
 
-  // The rest of the TV's remote. The row with the volume comes along, and lies where it was.
-  const moreTitle = sheetTitle('More buttons')
-  const moreSaid = node('p', '', 'more-said')
-  moreSaid.role = 'status'
-  const moreRow = node('div', '', 'tv-row')
-  const moreEnd = node('div', '', 'more-end')
-  const moreDone = button('Done', () => closeModal(moreSheet), 'more-done')
-  moreEnd.append(moreRow, moreDone)
-  const moreSheet = node('div', '', 'more-buttons')
-  function openMore() {
+  // The rest of the TV's remote. The row with the volume comes along.
+  const remoteTitle = sheetTitle('Remote')
+  const remoteSaid = node('p', '', 'more-said')
+  remoteSaid.role = 'status'
+  const remoteKeys = node('div', '', 'tv-row')
+  const remoteEnd = node('div', '', 'more-end')
+  const remoteDone = button('Done', () => closeModal(remoteSheet), 'more-done')
+  remoteEnd.append(remoteKeys, remoteDone)
+  const remoteSheet = node('div', '', 'more-buttons')
+  function openRemote() {
     if (!remote) return
     render()
-    openModal(moreButton, moreSheet, focusTitle(moreSheet, familyTv))
+    openModal(remoteDoor, remoteSheet, focusTitle(remoteSheet, familyTv))
   }
   function placeRow() {
     if (!remote) return
-    const place = dialog.open && dialog.firstChild === moreSheet ? moreRow : rowPlace
+    const place = dialog.open && dialog.firstChild === remoteSheet ? remoteKeys : keys
     if (remote.row.parentElement !== place) place.append(remote.row)
   }
 
@@ -356,9 +362,9 @@ export function tvScreen({
     renderNow(known, tvLive, mayOpen)
     if (!isBeside()) played.update(known.now)
     renderApps(tvLive)
-    put(doors, [addDoor, viewer.games && playDoor, mayOpen && appsDoor])
+    put(doors, [addDoor, mayOpen && messageDoor, mayOpen && appsDoor, remote && !remote.more.hidden && !hasNoKeys(tvLive) && remoteDoor])
     renderQuiet(known, tvLive)
-    renderDock(tvLive)
+    renderKeys(tvLive)
     strip(settings.troubleSince(known.now?.heard))
     guard.syncAll()
   }
@@ -401,9 +407,10 @@ export function tvScreen({
     setAriaDisabled(returnButton, !tv.canAct())
     addDoor.classList.toggle('tv-door-main', !['other', 'gone'].includes(state.kind))
 
-    // A message is for the photos. When nobody can tell what's on it can still be written, as the line there says.
+    // A message is for the photos, and the card says why it can't be sent. When nobody can tell what's on it still can.
     const forPhotos = pictured || state.kind === 'none' || (state.kind === 'gone' && !state.outdated && known.tv?.on !== 'unreachable' && known.tv?.on !== 'needsPairing')
-    put(pills, [about && can(viewer, 'photos') && hideButton, forPhotos && mayOpen && messageButton])
+    setAriaDisabled(messageDoor, !forPhotos)
+    put(caption, pictured ? [live.badge, about && can(viewer, 'photos') && hideButton] : [])
     setAriaDisabled(hideButton, !shown.length || changing || leaving)
   }
 
@@ -431,7 +438,7 @@ export function tvScreen({
   }
 
   // A tap that failed comes first, then somebody who knocks, how any other tap went, and what waits for somebody here.
-  function renderQuiet({ list, toCheck = 0, joining = 0, sent = [], far }, tvLive) {
+  function renderQuiet({ joining = 0, sent = [], far }, tvLive) {
     const waiting = viewer.role === 'owner' ? joining : 0
     waitingCount.hidden = !waiting
     waitingCount.textContent = waiting ? String(waiting) : ''
@@ -439,22 +446,14 @@ export function tvScreen({
 
     const happened = ({ at, originAgeMs = 0 }) => at - originAgeMs
     const said = [mayAsk() && tv.said, remote?.said].filter(Boolean).sort((a, b) => happened(b) - happened(a))[0]
-    setTextIfChanged(moreSaid, said?.text ?? (tvLive?.state.busy ? 'The TV is busy for a moment.' : ''))
-    moreSaid.classList.toggle('inline-error', said?.tone === 'error')
-    const photos = can(viewer, 'photos') ? list?.waiting ?? [] : []
-    const from = [...new Set(photos.map(photo => photo.addedBy).filter(Boolean))]
+    setTextIfChanged(remoteSaid, said?.text ?? (tvLive?.state.busy ? 'The TV is busy for a moment.' : ''))
+    remoteSaid.classList.toggle('inline-error', said?.tone === 'error')
     const knock = !justFailed(said) && farKnock(far) // Whoever knocks waits two minutes at most.
-    const wanted = knock ? { ...knock, picture: 'away', knocks: true } : said?.text ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
-      : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' }
-        : isBeside() ? null : toCheck ? { // There the number on Photos is enough.
-          picture: photos.length ? 'photo' : 'photos', photo: photos[0], title: toCheck === 1 ? '1 new photo to check' : toCheck.toLocaleString('en') + ' new photos to check',
-          details: from.length && photos.length === toCheck ? 'From ' + (from.length > 2 ? from.length + ' people' : from.join(' and ')) : '', href: '/check'
-        }
-          : sent.length ? {
-            picture: 'check', title: sent.length === 1 ? 'Your photo was sent' : 'Your ' + sent.length + ' photos were sent',
-            details: sent.length === 1 ? 'It shows once somebody has checked it.' : 'They show once somebody has checked them.'
-          } : null
-    const key = JSON.stringify(wanted && { ...wanted, photo: wanted.photo?.id })
+    const isRecent = said?.text && performance.now() - happened(said) < SAID_MS
+    const wanted = knock ? { ...knock, picture: 'away', knocks: true } : isRecent ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
+      : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' } : null
+    renderSent(sent.length)
+    const key = JSON.stringify(wanted)
     if (key === quietKey) return
     quietKey = key
     const hadFocus = quiet.contains(document.activeElement)
@@ -462,13 +461,7 @@ export function tvScreen({
     quietRow = null
     if (!wanted) quiet.replaceChildren()
     else {
-      let { picture } = wanted
-      if (wanted.photo) {
-        picture = node('img', '', 'tv-quiet-photo')
-        picture.alt = ''
-        picture.src = photoImagePath(wanted.photo, 'thumb')
-      }
-      const row = listRow({ picture, title: wanted.title, details: wanted.details, href: wanted.href, onTap: wanted.knocks && (() => {}) })
+      const row = listRow({ picture: wanted.picture, title: wanted.title, details: wanted.details, href: wanted.href, onTap: wanted.knocks && (() => {}) })
       if (wanted.knocks) row.dataset.control = 'tv-knock'
       row.classList.toggle('tv-quiet-bad', Boolean(wanted.bad))
       quiet.replaceChildren(listCard(row))
@@ -479,60 +472,58 @@ export function tvScreen({
     if (hadFocus) focusHome()
   }
 
-  function renderDock(tvLive) {
-    // An older TV service knows no keys at all.
-    const none = Boolean(tvLive) && !remote?.offered.length && !['unreachable', 'needsPairing'].includes(tvLive.state.reading.on)
-    dock.hidden = !remote || remote.row.hidden || none
-    moreButton.hidden = !remote || remote.more.hidden
+  // For whoever sends photos that somebody else checks.
+  let sentShown = 0
+  function renderSent(count) {
+    if (isBeside()) count = 0
+    if (count === sentShown) return
+    sentShown = count
+    sentLine.replaceChildren(...(count ? [listCard(listRow({
+      picture: 'check', title: count === 1 ? 'Your photo was sent' : 'Your ' + count + ' photos were sent',
+      details: count === 1 ? 'It shows once somebody has checked it.' : 'They show once somebody has checked them.'
+    }))] : []))
+  }
+
+  // An older TV service knows no keys at all.
+  const hasNoKeys = tvLive => Boolean(tvLive) && !remote?.offered.length && !['unreachable', 'needsPairing'].includes(tvLive.state.reading.on)
+
+  function renderKeys(tvLive) {
+    keys.hidden = !remote || remote.row.hidden || hasNoKeys(tvLive)
     placeRow()
     fitWords()
   }
 
-  // The words are as large as somebody has set them, so with large ones the page is laid out differently: the doors and
-  // the volume get more room, and the volume scrolls with the page, where it can't lie over anything.
-  // At any size it's in the page as soon as it would cover the words of a door. How wide letters are differs from phone to
-  // phone, so that's measured. The card is as high in nearly every state of the TV, and once the row has had to go into
-  // the page it stays there, until the window or the letters change. So it doesn't jump when the TV does.
-  let covered = null // The window and the letters it was in the way with.
-  let under = { at: '', height: 0 } // The buttons under the picture. Large words put them one under the other.
+  // The words are as large as somebody has set them. When large ones don't fit beside each other, the doors and the volume
+  // get more room. How wide letters are differs from phone to phone, so that's measured.
+  let under = { at: '', height: 0 } // The line under the picture. Large words put its two parts one under the other.
   function fitWords() {
     if (!awake()) return
     const letter = parseFloat(window.getComputedStyle?.(document.documentElement).fontSize) || 16
     const at = [letter, card.offsetWidth].join()
     if (under.at !== at) under = { at, height: 0 }
-    if (pills.offsetHeight > under.height) {
-      under.height = pills.offsetHeight
-      card.style.setProperty('--pills', under.height + 'px') // The card keeps that height with anything else on it.
+    if (caption.offsetHeight > under.height) {
+      under.height = caption.offsetHeight
+      card.style.setProperty('--caption', under.height + 'px') // The card keeps that height with anything else on it.
     }
-    const large = letter >= LARGE_LETTER_PX
-    // The longest word of a key is "Quieter" and that of a door "photos".
-    const doorsWide = doors.clientWidth
-    if (doorsWide) doors.classList.toggle('tv-doors-listed', doorsWide < 3 * (3.6 * letter + 8) + 20)
+    // The longest word of a key is "Quieter" and that of a door "Message".
+    if (doors.clientWidth) {
+      const word = Math.ceil(widest(doors, 4.1 * letter)) + 2
+      doors.style.setProperty('--word', word + 'px')
+      doors.classList.toggle('tv-doors-listed', doors.clientWidth / doors.children.length < word)
+      doors.classList.toggle('tv-doors-huge', doors.clientWidth < word + DOOR_PICTURE_PX)
+    }
     const row = remote?.row
     if (!row?.offsetHeight) return
     const longest = Math.max(3.55 * letter, ...[...row.children].map(key => key.lastChild.scrollWidth || 0))
     const wide = row.clientWidth < 4 * (longest + 4) + 24
     row.style.setProperty('--word', Math.ceil(longest) + 6 + 'px') // No column of large keys is narrower.
     for (const part of [row, remote.more]) part.classList.toggle('remote-large', wide)
-    const tabs = document.querySelector('nav').offsetHeight ?? 0
-    const flows = large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > screenHeight() / 3
-    if (covered && (covered.letter !== letter || covered.width !== window.innerWidth || covered.height !== screenHeight())) covered = null
-    dock.classList.toggle('tv-dock-flows', flows || Boolean(covered))
-    if (!flows && !covered && coversDoors()) {
-      covered = { letter, width: window.innerWidth, height: screenHeight() }
-      dock.classList.toggle('tv-dock-flows', true)
-    }
   }
-
-  // Where the row is without the browser's bars having come or gone since. On a laptop, and on a phone on its side, the row is in the page anyway.
-  function coversDoors() {
-    if (window.getComputedStyle?.(dock).position !== 'fixed') return false
-    const words = [...doors.children].map(door => door.lastChild.getBoundingClientRect().bottom + window.scrollY)
-    return Math.max(...words) > dock.getBoundingClientRect().top - grownBy() - 4
-  }
+  // Two words may stand one under the other.
+  const widest = (parent, least) => Math.max(least, ...[...parent.children].map(({ lastChild }) => /\s/.test(lastChild.textContent) ? 0 : lastChild.scrollWidth || 0))
 
   main.classList.add('tv-screen')
-  main.replaceChildren(header, ...away.cards(), card, played.element, doors, quiet, dock)
+  main.replaceChildren(header, ...away.cards(), card, middle, doors, keys, sentLine)
   enterScreen(heading)
   render()
   const waitTimer = setTimeout(render, TV_WAIT_MS)

@@ -12,7 +12,7 @@ const KEYS = ['powerOff', 'volumeUp', 'volumeDown', 'mute', 'home', 'back', 'up'
 
 // The words of the doors, the volume and the tabs, how large they are, and what is wrong with them.
 const look = `(() => {
-  const words = [...document.querySelectorAll('.tv-door span:not(.count), .tv-dock .remote-label, .tv-more-button, .tab-links a > span:not(.count)')].filter(item => item.offsetParent)
+  const words = [...document.querySelectorAll('.tv-door span:not(.count), .tv-keys .remote-label, .live-badge, .tab-links a > span:not(.count)')].filter(item => item.offsetParent)
   const wrong = []
   const sizes = {}
   for (const item of words) {
@@ -33,11 +33,12 @@ const look = `(() => {
     }
   }
   if (document.documentElement.scrollWidth > innerWidth) wrong.push('the page is wider than the screen')
-  return { sizes, wrong: [...new Set(wrong)], pinned: getComputedStyle(document.querySelector('.tv-dock')).position === 'fixed',
+  return { sizes, wrong: [...new Set(wrong)], fits: document.documentElement.scrollHeight <= innerHeight,
+    fixed: [...document.querySelectorAll('main, main *')].filter(item => item.offsetParent === null && item.getClientRects().length && getComputedStyle(item).position === 'fixed').length,
     seen: words.filter(item => item.closest('.tv-door') && item.getBoundingClientRect().bottom < innerHeight).length }
 })()`
 
-test('on TV every word grows with the person’s text size, and large text puts the volume in the page', { timeout: 180_000 }, async t => {
+test('on TV every word grows with the person’s text size, a phone shows all of it at once, and only the tabs are fixed', { timeout: 180_000 }, async t => {
   const someone = person('Someone')
   const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
   if (!browser) return t.skip('no Chrome')
@@ -51,7 +52,7 @@ test('on TV every word grows with the person’s text size, and large text puts 
     const page = await browser.page({ width, height, mobile: true, url: 'about:blank' })
     await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
     await page.send('Page.navigate', { url: house.control.origin + '/' })
-    await page.until(`document.querySelector('.tv-dock .remote-label')?.offsetParent && document.querySelectorAll('.tv-door').length === 3`)
+    await page.until(`document.querySelector('.tv-keys .remote-label')?.offsetParent && document.querySelectorAll('.tv-door').length === 4`)
     const seen = {}
     await page.run(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { letter-spacing: ${wider}em !important }'); document.adoptedStyleSheets = [sheet] }`)
     for (const percent of process.env.HAFA_TEXT_SIZES?.split(',') ?? [100, 110, 120, 130, 200, 300]) {
@@ -65,13 +66,14 @@ test('on TV every word grows with the person’s text size, and large text puts 
         assert.ok(Math.abs(size - seen[100].sizes[word] * percent / 100) < .1, `${where}: ${word} is ${size} px`)
       }
     }
-    // More buttons with the text of 300%, the last one: the arrows can be reached, and nothing stays lying over them.
-    await page.run(`document.querySelector('[data-control="more-buttons"]').click()`)
+    // Remote with the text of 300%, the last one: the arrows can be reached, and nothing stays lying over them.
+    await page.run(`document.querySelector('[data-control="open-remote"]').click()`)
     await page.until(`document.querySelector('dialog[open] .more-end .remote-label')`)
     assert.equal(await page.run(`getComputedStyle(document.querySelector('.more-end')).position`), 'static')
-    if (width === 390) assert.equal(seen[100].pinned, true, 'with the usual text the volume stays where it is')
-    assert.equal(seen[200].pinned, false, 'with large text it stands in the page')
-    assert.ok(seen[100].sizes.Photos >= 15 && seen[100].sizes.Louder >= 15 && seen[100].sizes['Add photos'] >= 17)
+    // A second bar over the page jumps when the browser's own bars come and go. With nothing to scroll they stay.
+    for (const [percent, { fixed }] of Object.entries(seen)) assert.equal(fixed, 0, percent + '%')
+    if (!wider) assert.equal(seen[100].fits, true, `${width} by ${height}: nothing to scroll`)
+    assert.ok(seen[100].sizes.Photos >= 15 && seen[100].sizes.Louder >= 15 && seen[100].sizes['Add photos'] >= 15)
   }
 })
 

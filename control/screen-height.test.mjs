@@ -14,7 +14,7 @@ const BARS = [34, 84, 116, 20, 0] // Going, gone altogether, and coming back.
 // Every part of the page with its size, and how far it is from the top of the page.
 const sizes = `[...document.querySelectorAll('main *, dialog[open] .more-buttons, dialog[open] .more-buttons *')].filter(item => item.offsetParent && !item.closest('svg svg, option')).map(item => {
   const { width, height, top } = item.getBoundingClientRect()
-  const still = getComputedStyle(item).position !== 'fixed' && !item.closest('.tv-dock, .games-bar, dialog')
+  const still = getComputedStyle(item).position !== 'fixed' && !item.closest('.games-bar, dialog')
   return [item.className.baseVal ?? (item.dataset.control || item.className || item.tagName), Math.round(width), Math.round(height), still ? Math.round(top + scrollY) : 0].join(' ')
 })`
 const picture = `Math.round(document.querySelector('.tv-now .live-picture').getBoundingClientRect().height)`
@@ -47,7 +47,7 @@ test('no size on the page follows the browser’s bars while somebody scrolls', 
 
   // Low screens on both sides of what's laid out differently on them, and the page opened with and without the bars.
   for (const [width, height, text] of [[390, 664, 100], [320, 568, 100], [375, 667, 130]]) for (const [path, ready, on] of [
-    ['/', `document.querySelectorAll('.tv-door').length === 3 && document.querySelector('.tv-dock .remote-label')?.offsetParent`],
+    ['/', `document.querySelectorAll('.tv-door').length === 4 && document.querySelector('.tv-keys .remote-label')?.offsetParent`],
     ['/', `document.querySelector('.tv-now-name')?.offsetParent`, 'off'],
     ['/photos', `document.querySelectorAll('main img').length > 3`],
     ['/check', `document.querySelectorAll('main img').length > 3`],
@@ -69,17 +69,17 @@ test('no size on the page follows the browser’s bars while somebody scrolls', 
   Object.assign(house.tv.state, { reading: { on: 'hafaTV', app: null, age: 100 }, live: true })
 
   // Opened without the bars, which come later.
-  const bare = await open('/', `document.querySelectorAll('.tv-door').length === 3`, { width: 320, height: 684 })
+  const bare = await open('/', `document.querySelectorAll('.tv-door').length === 4`, { width: 320, height: 684 })
   await bare.scroll()
   const bareSizes = await bare.page.run(sizes)
   await bare.resize(320, 568)
   await bare.page.run(`new Promise(done => setTimeout(done, 2500))`) // The page draws itself again with what's new.
   assert.deepEqual(await bare.page.run(sizes), bareSizes)
 
-  // The round pad under More buttons, too.
-  const sheet = await open('/', `document.querySelector('[data-control="more-buttons"]')?.offsetParent`)
+  // The round pad under Remote, too.
+  const sheet = await open('/', `document.querySelector('[data-control="open-remote"]')?.offsetParent`)
   await sheet.scroll()
-  await sheet.page.run(`document.querySelector('[data-control="more-buttons"]').click()`)
+  await sheet.page.run(`document.querySelector('[data-control="open-remote"]').click()`)
   await sheet.page.until(`document.querySelector('dialog[open] .remote-pad')?.offsetHeight`)
   await sheet.page.run(`new Promise(done => setTimeout(done, 500))`)
   const pad = `document.querySelector('dialog[open] .remote-pad').offsetHeight`
@@ -88,7 +88,7 @@ test('no size on the page follows the browser’s bars while somebody scrolls', 
   assert.equal(await sheet.page.run(pad), padBefore)
 
   // Until somebody scrolls a browser may still be putting its bars in place. Turning the phone is another screen.
-  const phone = await open('/', `document.querySelectorAll('.tv-door').length === 3`, { height: 760 })
+  const phone = await open('/', `document.querySelectorAll('.tv-door').length === 4`, { height: 760 })
   const high = await phone.page.run(picture)
   await phone.resize(390, 600)
   const low = await phone.page.run(picture)
@@ -109,7 +109,7 @@ test('no size on the page follows the browser’s bars while somebody scrolls', 
   assert.equal(await phone.page.run(picture), high)
 
   // With a mouse it follows the window.
-  const computer = await open('/', `document.querySelectorAll('.tv-door').length === 3`, { width: 1280, height: 640, phone: false })
+  const computer = await open('/', `document.querySelectorAll('.tv-door').length === 4`, { width: 1280, height: 640, phone: false })
   const small = await computer.page.run(picture)
   await computer.scroll()
   await computer.resize(1280, 900)

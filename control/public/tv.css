@@ -1,12 +1,9 @@
 /* TV (tv-page.js, remote.js) with the picture of the TV (live.js), and the sheets for the screen's settings
    (settings-page.js, screen-settings.js, tv-now.js). */
 
-/* The picture and its words. All the room is there from the start, so nothing moves when the TV answers. */
-/* The photo that's on, and the next one smaller beside it. */
-.live { display: grid; grid-auto-flow: column; grid-template-columns: minmax(0, 1.5fr); grid-auto-columns: minmax(0, 1fr); gap: var(--s2); margin: 0; min-width: 0; }
-.live:has(> .live-next[hidden]) { grid-template-columns: minmax(0, 1fr); }
-.live-now, .live-next { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
-.live-next[hidden] { display: none; }
+/* The picture of the TV. All the room is there from the start, so nothing moves when the TV answers. */
+/* What's said about the photo that's on is under it, and the next one stands in the row below (tv-page.js). */
+.live { margin: 0; min-width: 0; }
 .live-picture {
   position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--r-control); background: var(--sunken-solid);
   color: var(--dim);
@@ -21,51 +18,42 @@
 .live[data-state="other"] .live-now .live-layer.is-here, .live[data-state="gone"] .live-now .live-layer.is-here { opacity: .22; filter: grayscale(1); }
 .live[data-state="seen"] .live-now .live-layer.is-here { opacity: .55; }
 .live[data-state="seen"] .live-now:has(.is-here) .live-empty { visibility: hidden; }
-.live-badge, .live-next-word { display: flex; align-items: center; gap: 6px; height: var(--said); overflow: hidden; font-weight: 600; white-space: nowrap; }
-.live-next-word { color: var(--dim); }
-/* With large letters on a small phone the words get as large as they fit. */
-.live-now { container-type: inline-size; }
-.live-badge { font-size: min(var(--body), 13.4cqi); }
-.live[data-state="seen"] .live-badge { font-size: min(var(--body), 10.3cqi); }
-.live[data-state="photo"] .live-badge::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.live-badge { display: flex; align-items: center; gap: var(--s2); min-width: 0; font-weight: 600; }
+.live-badge[data-state="photo"]::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 
 /* --- TV, the first screen --- */
 
-/* What the row with the volume takes above the tabs, with More buttons over it. Everything else at the bottom goes above. */
-/* The picture gets its whole 16:9 as soon as there's room, and what's left then goes to the three doors. `--rest` is what
-   everything else takes, with the room of the quiet line, so nothing changes its size when that comes. */
+/* A phone shows the whole screen at once, and nothing but the tabs is fixed. The picture gets what everything else leaves
+   (`--rest`: the tabs, the title, the line under the picture, the small photos, the doors, the volume, and the gaps). */
 .tv-screen {
-  --rest: calc(var(--dock) - var(--safe) + var(--raise) + 15.4rem + var(--said) + var(--played));
-  --said: 2.25rem; /* The words over the picture. */
-  --played: 0px; /* On a phone the row of what just played stands in the room of the quiet line. */
-  --picture: clamp(150px, var(--screen) - var(--rest) - 6.5rem, min(56.25vw - 20px, 273px));
-  --door: clamp(6.5rem, var(--screen) - var(--rest) - var(--picture), 12.5rem);
+  --thumb: 58px;
+  --round: 58px;
+  --label: 1.7rem;
+  --rest: calc(var(--dock) - var(--safe) + 2 * var(--touch) + 2rem + var(--thumb) + var(--round) + var(--label) + var(--row) + 5 * var(--s3) + var(--s4) + var(--s2));
+  --picture: clamp(116px, var(--screen) - var(--rest), min(78vw, 340px));
 }
 .tv-screen, .more-buttons { --row: clamp(3.75rem, 4.125rem, 84px); }
-body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: calc(clamp(3.75rem, 4.125rem, 84px) + var(--touch) + var(--s3)); }
-.tv-screen { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s3); max-width: 520px; margin-inline: auto; padding-bottom: calc(var(--raise) + var(--s2) - 72px); }
+/* A message comes above the volume, so somebody can go on tapping it. */
+@media (max-width: 52.49em) { body:has(.tv-screen:not([hidden]) > .tv-keys:not([hidden])) { --raise: calc(clamp(3.75rem, 4.125rem, 84px) + var(--s2)); } }
+.tv-screen { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s3); max-width: 520px; margin: 0 auto calc(var(--s3) - 72px); }
 .tv-screen > .heading { flex-wrap: nowrap; min-height: var(--touch); margin-bottom: 0; }
 .tv-screen > .heading h1 { min-width: 0; }
 .home-me { position: relative; flex: none; min-width: var(--touch); padding: 2px; border-radius: 50%; background: none; }
 .home-me .count { position: absolute; top: -2px; right: -4px; }
 
-/* The card is as high with words as with a picture, so nothing under it moves when the TV changes. */
-.tv-now {
-  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: calc(var(--said) + var(--picture) + var(--pills, 66px)); overflow: hidden;
-  border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
-}
-.tv-now .live { padding: 0 10px; }
-.tv-now .live-picture { aspect-ratio: auto; height: var(--picture); }
+/* As high with words as with a picture, so nothing under it moves when the TV changes. */
+.tv-now { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: calc(var(--picture) + var(--caption, var(--touch))); border-radius: var(--r-card); }
+.tv-now .live-picture { aspect-ratio: auto; height: var(--picture); border-radius: var(--r-card); }
 .live-open { position: absolute; inset: 0; }
 .live-open:focus-visible { outline-offset: -5px; }
-.tv-now-pills { display: flex; flex-wrap: wrap; gap: var(--s2); align-self: end; padding: 10px; }
-.tv-now-pills button { flex: 1 1 auto; min-height: 46px; padding-inline: var(--s3); }
-.tv-now-pills .tv-now-hide { flex-grow: 1.35; }
-.tv-now-pills .icon { width: 20px; height: 20px; }
-@media (max-width: 23.5em) { .tv-now-pills .icon { display: none; } } /* Both words beside each other. */
-.tv-now-other { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--said) + var(--picture) + var(--pills, 66px)); padding: var(--s4); text-align: center; }
-/* With a button under the words the card is still as high as with a picture. */
-.tv-now:has(> .tv-now-pills:not([hidden])) .tv-now-other { min-height: calc(var(--said) + var(--picture)); padding-bottom: var(--s2); }
+.tv-now-caption { container-type: inline-size; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: var(--s3); min-height: var(--touch); padding-left: var(--s1); }
+.tv-now-hide { min-height: var(--touch); margin-left: auto; padding-inline: var(--s2) var(--s1); background: none; color: var(--dim); }
+.tv-now-hide .icon { width: 20px; height: 20px; }
+@container (max-width: 19em) { .tv-now-hide-more { display: none; } } /* "Hide" says it, beside "On the TV now". */
+.tv-now-other {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--picture) + var(--caption, var(--touch))); padding: var(--s4);
+  border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); text-align: center;
+}
 .tv-now-words { display: grid; gap: var(--s1); }
 .tv-now-small { font-weight: 600; }
 .tv-now-name { font-size: 1.875rem; letter-spacing: -.02em; line-height: 1.15; text-wrap: balance; }
@@ -76,74 +64,79 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 .tv-now-actions > .primary { min-height: 60px; font-size: 1.1875rem; }
 .tv-now-actions .remote-key { flex-direction: row; gap: var(--s2); box-shadow: none; }
 
-/* A phone with its browser's bars: the words, their buttons and the quiet line all fit without scrolling. */
+/* A phone with its browser's bars: the words and their buttons fit without scrolling. */
 .is-low .tv-now-other.tv-now-other { gap: 10px; padding-block: var(--s2); }
 .is-low .tv-now-name { font-size: 1.625rem; }
+.is-low .tv-screen { --thumb: 52px; --round: 52px; }
+.is-lowest .tv-screen { --thumb: 44px; --round: 44px; }
+@media (max-width: 22.5em) { .tv-screen { --label: 2.9rem; } } /* "Add photos" takes two lines. */
 
-/* What just played, in one line that scrolls sideways to the edge of the screen. Its room is there before there's anything. */
-.tv-played { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s1); min-height: calc(2rem + 72px); }
-.tv-played-line { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 2rem; }
-.tv-played h2 { min-height: 0; font-size: var(--large); line-height: 1.45rem; font-weight: 600; }
+/* What just played, in one line that scrolls sideways, and beside it what comes next. Their room is there before there's
+   anything, and the quiet line takes it for as long as there's something to know. */
+.tv-middle { container-type: inline-size; }
+.tv-middle, .tv-middle > * { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.tv-middle > * { grid-area: 1 / 1; }
+.tv-middle > .tv-around { grid-template-columns: minmax(0, 1fr) auto; min-height: calc(2rem + var(--thumb)); }
+.tv-middle:has(> .tv-quiet:not(:empty)) > .tv-around { visibility: hidden; }
+.tv-quiet { align-content: center; }
+.tv-quiet:empty { pointer-events: none; }
+.tv-played { grid-column: 1; min-width: 0; }
+.tv-played-line, .live-next-word { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); height: 2rem; padding-bottom: var(--s1); color: var(--dim); font-weight: 600; white-space: nowrap; }
+.tv-played h2 { min-height: 0; overflow: hidden; color: inherit; font-size: var(--body); line-height: 1.45rem; font-weight: 600; text-overflow: ellipsis; }
 /* A whole finger high, and the line isn't: it reaches a little over what's above and below. */
-.tv-played-all { flex: none; min-height: var(--touch); margin: -6px calc(-1 * var(--s3)) -6px 0; padding-inline: var(--s3); background: none; color: var(--accent); }
-.tv-played-list {
-  display: flex; gap: var(--s2); margin-inline: calc(-1 * var(--gutter)); padding: 2px var(--gutter); overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
-  scroll-padding-inline: var(--gutter);
-}
+.tv-played-all { flex: none; min-height: var(--touch); margin-block: -6px; padding-inline: var(--s2) var(--s1); background: none; color: var(--accent); }
+.tv-played-list { display: flex; gap: 7px; padding: 1px; margin: -1px; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
 .tv-played-list::-webkit-scrollbar { display: none; }
 .tv-played-list[hidden] { display: none; }
-.tv-played-photo { flex: none; width: 86px; height: 64px; min-height: 0; padding: 0; overflow: hidden; border-radius: var(--r-control); -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.tv-played-photo { flex: none; width: 64px; height: var(--thumb); min-height: 0; padding: 0; overflow: hidden; border-radius: 12px; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .tv-played-photo { background: var(--sunken); }
 .tv-played-photo img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .tv-played-photo img.is-broken { visibility: hidden; }
 .tv-played-photo[aria-hidden="true"] { visibility: hidden; }
 .tv-played-nothing { color: var(--dim); }
-/* On a phone it's under the doors, so the photo that's on gets the room. There it stands where the quiet line comes, and
-   makes way for it. */
-@media (max-width: 52.49em) {
-  .tv-played { order: 1; }
-  .tv-dock { order: 2; }
-  .tv-quiet:empty { margin-bottom: calc(-1 * var(--s3)); } /* Else there would be two gaps. */
+.live-next { grid-column: 2; margin-left: 14px; padding-left: 14px; border-left: 1px solid var(--hairline); }
+.live-next .live-picture { aspect-ratio: auto; width: 78px; height: var(--thumb); border-radius: 12px; }
+.live-next .live-empty .icon { width: 24px; height: 24px; }
+/* With large letters what comes next stands under what was before. */
+@container (max-width: 14em) {
+  .tv-middle > .tv-around { grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+  .live-next { grid-column: 1; margin: 0; padding: 0; border: 0; }
 }
 
-.tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+.tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .tv-door {
-  display: grid; align-content: center; justify-items: center; gap: var(--s2); min-height: var(--door); padding: var(--s2) var(--s1); border-radius: var(--r-card);
-  background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); color: var(--ink); font-size: var(--large); font-weight: 600; line-height: 1.2; text-align: center;
-  text-decoration: none; overflow-wrap: break-word; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: transform var(--press) var(--ease);
+  display: grid; align-content: start; justify-items: center; gap: 6px; min-height: 0; padding: 0; border-radius: var(--r-control); background: none; color: var(--ink);
+  font-size: var(--body); font-weight: 600; line-height: 1.2; text-align: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .tv-door span { min-width: 0; max-width: 100%; }
-.tv-door .icon { width: clamp(30px, var(--door) * .24, 46px); height: auto; aspect-ratio: 1; stroke-width: 1.6; }
-.tv-door:active:not([aria-disabled="true"]) { transform: scale(.97); }
-.tv-door:not(.tv-door-main) .icon { color: var(--accent); }
-.tv-door-main { background: var(--accent); color: var(--on-accent); box-shadow: none; }
-.tv-door[aria-disabled="true"] { cursor: default; background: var(--sunken); box-shadow: none; color: var(--dim); }
-.tv-door[aria-disabled="true"] .icon { color: inherit; opacity: .6; }
-/* Three words of this size don't fit beside each other: one under the other, with the picture beside the word. */
-.tv-doors-listed { grid-auto-flow: row; }
-.tv-doors-listed .tv-door { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; gap: var(--s3); min-height: 4rem; padding: var(--s3) var(--s4); text-align: left; }
-.tv-door:only-child { display: flex; justify-content: center; min-height: 60px; font-size: var(--large); }
+.tv-door .icon { width: var(--round); height: var(--round); padding: calc(var(--round) * .27); border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); color: var(--accent); transition: transform var(--press) var(--ease); }
+.tv-door:active:not([aria-disabled="true"]) .icon { transform: scale(.94); }
+.tv-door-main .icon { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.tv-door[aria-disabled="true"] { cursor: default; color: var(--dim); }
+.tv-door[aria-disabled="true"] .icon { background: var(--sunken); box-shadow: none; color: inherit; opacity: .6; }
+/* Large words don't fit beside each other: the picture stands beside its word, in two columns or one. */
+.tv-doors-listed { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--word, 5rem) + var(--round) + var(--s3)), 1fr)); gap: var(--s3); }
+.tv-doors-listed .tv-door { grid-template-columns: auto minmax(0, 1fr); align-content: center; justify-items: start; align-items: center; gap: var(--s3); text-align: left; }
+.tv-doors-huge .tv-door { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.tv-door:only-child { display: flex; align-items: center; justify-content: center; min-height: 60px; border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--large); }
+.tv-door:only-child .icon { width: 1.5rem; height: 1.5rem; padding: 0; background: none; box-shadow: none; }
+.tv-door-main:only-child { background: var(--accent); color: var(--on-accent); }
 @media (hover: hover) {
-  .tv-door:hover:not([aria-disabled="true"], .tv-door-main) { background: color-mix(in srgb, var(--surface), var(--ink) 4%); }
-  .tv-door-main:hover { background: color-mix(in srgb, var(--accent), var(--ink) 12%); }
+  .tv-door:hover:not([aria-disabled="true"], .tv-door-main) .icon { background: color-mix(in srgb, var(--surface), var(--ink) 6%); }
+  .tv-door-main:hover .icon { background: color-mix(in srgb, var(--accent), var(--ink) 12%); }
 }
 
+.tv-sent:empty { display: none; }
+/* The line under the picture has air of its own. */
+@media (max-width: 52.49em) {
+  .tv-middle { margin-top: calc(-1 * var(--s2)); }
+  .tv-now-other { min-height: calc(var(--picture) + var(--caption, var(--touch)) - var(--s2)); margin-bottom: var(--s2); }
+  .tv-doors, .tv-keys { margin-top: var(--s1); }
+}
 .tv-quiet .list-row { min-height: 60px; }
 .tv-quiet .list-row-words strong { font-weight: 600; font-size: var(--body); }
 .tv-quiet .list-row-picture { color: var(--accent); }
 .tv-quiet .tv-quiet-bad .list-row-picture { color: var(--bad); }
-.tv-quiet-photo { display: block; width: 44px; height: 44px; margin-left: calc(-1 * var(--s1)); border-radius: var(--r-small); object-fit: cover; }
-
-.tv-dock {
-  position: fixed; z-index: 2; bottom: var(--dock); left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; max-width: calc(520px + 2 * var(--gutter)); margin-inline: auto;
-  padding: 0 max(var(--gutter), env(safe-area-inset-right, 0px)) var(--s2) max(var(--gutter), env(safe-area-inset-left, 0px)); background: var(--page);
-}
-.tv-dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 14px; background: linear-gradient(transparent, var(--page)); pointer-events: none; }
-/* With large letters it scrolls with the page, so that it never lies over the doors (tv-page.js). */
-.tv-dock-flows { position: static; padding: 0; }
-.tv-dock-flows::before { content: none; }
-.tv-more-button { justify-self: center; background: none; color: var(--dim); font-size: var(--body); }
-.tv-more-button .icon { width: 18px; height: 18px; }
 .remote-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); height: var(--row); }
 .remote-key {
   display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 56px; padding: var(--s1) 2px;
@@ -151,6 +144,10 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .remote-row .remote-key { height: var(--row); min-height: 0; border-radius: var(--r-card); }
+/* On the screen the four are one bar. */
+.tv-keys .remote-row { gap: 0; border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
+.tv-keys .remote-key { position: relative; background: none; box-shadow: none; }
+.tv-keys .remote-row:not(.remote-large) .remote-key + .remote-key:not([hidden])::before { content: ''; position: absolute; left: 0; block-size: 34px; inset-block: 0; margin-block: auto; width: 1px; background: var(--hairline); }
 .remote-key .icon { width: 1.5rem; height: 1.5rem; max-width: 30px; max-height: 30px; }
 .remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.97); background: color-mix(in srgb, var(--surface), var(--ink) 12%); }
 .remote-key[aria-disabled="true"] { cursor: not-allowed; color: color-mix(in srgb, var(--dim), transparent 35%); }
@@ -158,7 +155,7 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 .remote-power-off { color: var(--bad); }
 .remote-key.remote-power-on { background: var(--accent); color: var(--on-accent); }
 
-/* More buttons. Its last two rows lie exactly where the page has the volume and the tabs. */
+/* Remote: the other keys of the TV, over the volume. */
 .more-buttons { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 dialog > .more-buttons:first-child { padding-bottom: 0; }
 .more-said { min-height: 1.45em; font-weight: 600; }
@@ -189,39 +186,34 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 .more-end .more-done { height: calc(var(--dock) - var(--safe)); min-height: 0; margin-bottom: var(--safe); background: none; color: var(--accent); font-size: var(--large); }
 
 @media (min-width: 40em) and (max-height: 30em), (max-width: 52.49em) and (max-height: 26em) { /* A phone on its side: the row is part of the page. */
-  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
-  .tv-screen { max-width: 640px; padding-bottom: 0; }
-  .tv-dock { position: static; padding: 0; }
-  .tv-dock::before { content: none; }
+  body:has(.tv-screen:not([hidden]) > .tv-keys:not([hidden])) { --raise: 0px; }
+  .tv-screen { max-width: 640px; }
   .remote-more { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
   .remote-pad { --pad: 172px; }
 }
 /* On a laptop the picture stands beside what somebody does. */
 @media (min-width: 52.5em) {
-  body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
   .tv-screen {
-    --played: calc(2rem + 72px + var(--s3)); --picture: clamp(200px, var(--screen) - 15rem - var(--said) - var(--played), min(27vw, 400px)); --door: 6.5rem;
-    grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0;
+    --picture: clamp(200px, var(--screen) - 21rem, min(33vw, 480px));
+    grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s5) var(--s6); max-width: none; margin-bottom: 0;
   }
   .tv-screen > .heading { grid-column: 1 / -1; }
   .home-me { display: none; }
-  .tv-dock::before { content: none; }
   .tv-now { grid-row: 2 / span 3; align-self: start; }
-  .tv-played { grid-column: 1; grid-row: 5; }
-  .tv-played-list { margin-inline: 0; padding-inline: 1px; }
-  .tv-dock { position: static; grid-column: 2; grid-row: 3; padding: 0; background: none; }
-  .tv-doors, .tv-quiet { grid-column: 2; }
-  .tv-more-button { grid-row: 2; }
+  .tv-middle { grid-column: 1; grid-row: 5; }
+  .tv-doors { grid-column: 2; grid-row: 2; padding-top: var(--s2); }
+  .tv-keys { grid-column: 2; grid-row: 3; }
+  .tv-sent { grid-column: 2; grid-row: 4; }
   .more-end .more-done { height: 56px; margin-bottom: var(--s2); }
 
   /* The same screen on the left of every other one: what's on, and the volume. */
   .tv-screen.is-beside {
-    --picture: calc((var(--side) - 2 * var(--s5)) * .5625); position: fixed; z-index: 1; inset: var(--top) auto 0 0; width: var(--side); overflow-y: auto; overscroll-behavior: contain;
+    --round: 48px; --picture: calc((var(--side) - 2 * var(--s5)) * .6); position: fixed; z-index: 1; inset: var(--top) auto 0 0; width: var(--side); overflow-y: auto; overscroll-behavior: contain;
     grid-template: none / minmax(0, 1fr); gap: var(--s4); padding: var(--s6) var(--s5) var(--s5); box-shadow: 1px 0 0 var(--hairline);
   }
   .is-beside > * { grid-column: 1; grid-row: auto; }
-  .is-beside > :not(.tv-now, .tv-quiet, .tv-dock) { display: none; }
-  .is-beside > .tv-quiet { order: 1; } /* Under the volume, so that never moves. */
+  .is-beside > :not(.tv-now, .tv-middle, .tv-doors, .tv-keys), .is-beside .tv-around, .is-beside [data-control="add-photos"] { display: none; }
+  .is-beside > .tv-middle { order: 1; } /* Under the volume, so that never moves. */
   .is-beside .tv-now-name { font-size: 1.625rem; }
   .is-beside .remote-row .remote-key { font-size: var(--small); }
   /* The filled button is the one on the right, where somebody is. */

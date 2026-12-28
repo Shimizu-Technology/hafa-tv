@@ -139,8 +139,9 @@ function photoPlace({ node, alt, small, over, onShown }) {
   return { element, draw, shown: () => shown }
 }
 
-// The picture of the TV: the photo that's on, and smaller beside it the one that comes next. Their room is there from the
-// start, so nothing moves when the answer comes. What's said about them stands over them, never on a face.
+// The picture of the TV: the photo that's on (`element`), what's said about it (`badge`), and small the one that comes next
+// (`next`). The screen puts each in its place. Their room is there from the start, so nothing moves when the answer comes.
+// Nothing is ever said on a face.
 // `thumb()` says whether the small file is enough, such as over mobile data. `over` and `overNext` lie on the two pictures.
 // `shown()` is what the picture really shows: a new photo counts once it has come.
 export function liveCard({ node, thumb = () => false, over = [], overNext = [], onShown }) {
@@ -149,21 +150,21 @@ export function liveCard({ node, thumb = () => false, over = [], overNext = [], 
   const now = photoPlace({ node, alt: 'The photo from the TV', small: thumb, over, onShown })
   const next = photoPlace({ node, alt: 'The photo that comes next', small: () => true, over: overNext, onShown })
   const nowPart = node('div', '', 'live-now')
-  nowPart.append(badge, now.element)
+  nowPart.append(now.element)
   const nextPart = node('div', '', 'live-next')
   nextPart.append(node('span', 'Next', 'live-next-word'), next.element)
-  element.append(nowPart, nextPart)
+  element.append(nowPart)
 
   const write = (item, text) => { if (item.textContent !== text) item.textContent = text }
 
   return {
-    element,
+    element, badge, next: nextPart,
     shown: () => now.shown() ? [now.shown()] : [],
     shownNext: () => next.shown(),
     // What the frame knows, or what a screen made of that with liveState().
     update(known) {
       const state = known.kind ? known : liveState(known)
-      element.dataset.state = state.kind
+      element.dataset.state = badge.dataset.state = state.kind
       element.setAttribute('aria-busy', String(state.kind === 'waiting'))
       now.draw(state.photos[0] ?? null)
       nextPart.hidden = state.next === undefined
