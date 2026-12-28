@@ -23,6 +23,10 @@
 .live[data-state="seen"] .live-now:has(.is-here) .live-empty { visibility: hidden; }
 .live-badge, .live-next-word { display: flex; align-items: center; gap: 6px; height: var(--said); overflow: hidden; font-weight: 600; white-space: nowrap; }
 .live-next-word { color: var(--dim); }
+/* With large letters on a small phone the words get as large as they fit. */
+.live-now { container-type: inline-size; }
+.live-badge { font-size: min(var(--body), 13.4cqi); }
+.live[data-state="seen"] .live-badge { font-size: min(var(--body), 10.3cqi); }
 .live[data-state="photo"] .live-badge::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 
 /* --- TV, the first screen --- */
@@ -47,7 +51,7 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 
 /* The card is as high with words as with a picture, so nothing under it moves when the TV changes. */
 .tv-now {
-  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: calc(var(--said) + var(--picture) + 66px); overflow: hidden;
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: calc(var(--said) + var(--picture) + var(--pills, 66px)); overflow: hidden;
   border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
 }
 .tv-now .live { padding: 0 10px; }
@@ -59,7 +63,7 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 .tv-now-pills .tv-now-hide { flex-grow: 1.35; }
 .tv-now-pills .icon { width: 20px; height: 20px; }
 @media (max-width: 23.5em) { .tv-now-pills .icon { display: none; } } /* Both words beside each other. */
-.tv-now-other { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--said) + var(--picture) + 66px); padding: var(--s4); text-align: center; }
+.tv-now-other { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--s4); min-height: calc(var(--said) + var(--picture) + var(--pills, 66px)); padding: var(--s4); text-align: center; }
 /* With a button under the words the card is still as high as with a picture. */
 .tv-now:has(> .tv-now-pills:not([hidden])) .tv-now-other { min-height: calc(var(--said) + var(--picture)); padding-bottom: var(--s2); }
 .tv-now-words { display: grid; gap: var(--s1); }
@@ -101,6 +105,7 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 @media (max-width: 52.49em) {
   .tv-played { order: 1; }
   .tv-dock { order: 2; }
+  .tv-quiet:empty { margin-bottom: calc(-1 * var(--s3)); } /* Else there would be two gaps. */
 }
 
 .tv-doors { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }

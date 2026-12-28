@@ -369,7 +369,7 @@ export function tvScreen({
     const on = state.kind === 'other' ? known.tv?.on : null
     const about = ['photo', 'seen'].includes(state.kind) && state.photos.length > 0
     const leaving = about && state.photos.every(photo => photo.state !== 'shown')
-    live.update({ ...state, badge: leaving ? 'Hidden. Leaves in a moment' : state.badge, ...(leaving && { kind: 'seen' }) })
+    live.update({ ...state, badge: leaving ? 'Hidden, leaves soon' : state.badge, ...(leaving && { kind: 'seen' }) })
     const shown = about ? live.shown() : []
     openPhoto.hidden = !shown.length
     if (shown.length) openPhoto.href = '/photos#photo=' + shown[0].id
@@ -494,9 +494,16 @@ export function tvScreen({
   // phone, so that's measured. The card is as high in nearly every state of the TV, and once the row has had to go into
   // the page it stays there, until the window or the letters change. So it doesn't jump when the TV does.
   let covered = null // The window and the letters it was in the way with.
+  let under = { at: '', height: 0 } // The buttons under the picture. Large words put them one under the other.
   function fitWords() {
     if (!awake()) return
     const letter = parseFloat(window.getComputedStyle?.(document.documentElement).fontSize) || 16
+    const at = [letter, card.offsetWidth].join()
+    if (under.at !== at) under = { at, height: 0 }
+    if (pills.offsetHeight > under.height) {
+      under.height = pills.offsetHeight
+      card.style.setProperty('--pills', under.height + 'px') // The card keeps that height with anything else on it.
+    }
     const large = letter >= LARGE_LETTER_PX
     // The longest word of a key is "Quieter" and that of a door "photos".
     const doorsWide = doors.clientWidth

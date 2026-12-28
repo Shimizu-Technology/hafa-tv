@@ -244,6 +244,8 @@ test('the photo that comes next is known from the TV’s own word, and doesn’t
   // `b` has come in and `c` is loaded, but the TV hasn't said so yet.
   assert.equal(next('a', ['a', 'c']), 'b')
   assert.equal(next('b', ['b', 'c']), 'c')
+  // It couldn't draw `c` and has loaded another, while `b` stays on.
+  assert.deepEqual([1, 2, 3, 4].map(() => next('b', ['b', 'd'])), ['c', 'c', 'c', 'd'])
   // Somebody asked for `s`: the one that goes is named first, and isn't the next one.
   assert.equal(next('s', ['b', 's']), null)
   assert.equal(next('s', ['s', 'd']), 'd')

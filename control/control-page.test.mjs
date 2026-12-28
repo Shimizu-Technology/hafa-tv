@@ -16226,7 +16226,7 @@ test('hiding from TV hides the photo that is there to see, once, and Undo brings
   const sent = () => f.p.calls.filter(call => call.path.startsWith('/api/photos/many/'))
   assert.deepEqual(sent(), [{ path: '/api/photos/many/hide', data: { photos: [{ id: photo(1).id, version: photo(1).version }] } }])
   assert.equal(toastWords(f.p), 'Photo hidden.')
-  assert.equal(f.badge(), 'Hidden. Leaves in a moment')
+  assert.equal(f.badge(), 'Hidden, leaves soon')
   f.p.button('Undo', f.p.notice).fire('click')
   await f.settle()
   assert.deepEqual([sent().at(-1).path, sent().at(-1).data.photos[0].version], ['/api/photos/many/restore', photo(1).version + 1])
@@ -18273,7 +18273,7 @@ test('a photo hidden from TV stays hidden and keeps its Undo when the look after
   await f.tap(f.key('live-hide'))
   assert.equal(toastWords(f.p), 'Photo hidden.')
   assert.ok(f.p.button('Undo', f.p.notice))
-  assert.equal(f.badge(), 'Hidden. Leaves in a moment')
+  assert.equal(f.badge(), 'Hidden, leaves soon')
   assert.equal(f.key('live-hide').getAttribute('aria-disabled'), 'true')
 
   // The last photo, after the question. And a look that began before it still says “shown”.
@@ -18286,7 +18286,7 @@ test('a photo hidden from TV stays hidden and keeps its Undo when the look after
   await g.tap(g.p.button('Do it anyway', g.p.dialog))
   await g.p.pass(3000)
   assert.equal(g.p.dialog.open, false)
-  assert.equal(g.badge(), 'Hidden. Leaves in a moment')
+  assert.equal(g.badge(), 'Hidden, leaves soon')
 })
 
 test('somebody who can manage and makes themselves Family reads what they can do now', async () => {

@@ -25,6 +25,7 @@
 const NEVER_CAME_UP_MS = 4_000
 const STILL_NAMED_MS = 5_000 // How long the report may name one that's gone, after the one that was asked for is over.
 const GAP_MS = 5_000 // The TV reports every two seconds. After a longer silence nobody knows what happened in it.
+const SAYS_SO_MS = 3_000 // The TV speaks every two seconds.
 const NEARLY_MS = 1_000 // A photo that has been up this close to its whole time may go any moment.
 
 export function playedPhotos({ ran }) {
@@ -38,7 +39,7 @@ export function playedPhotos({ ran }) {
   let gone = null // { id, at } of the one that made way for a photo somebody asked for.
   let failed = null // The one that's named first and never came up.
   let ahead = null // { id, since }. `since` is null when it was loaded already at the first look.
-  let after = null // { front, list, id }: what the TV had loaded for next when it first said so about the one in front.
+  let after = null // { front, list, id, since }: what comes after the one in front. `since` is when the report began to name another.
   let reported = null // { at, list, told } of the last report: when it was written, about which list, and whether it said what's in front.
 
   // `photos` are the ids in the report, `list` names the list of photos it's about, `age` how old it is, `stays` how long
@@ -55,11 +56,13 @@ export function playedPhotos({ ran }) {
     if (told) {
       reported = { told: true }
       // The TV loads the one after that as soon as the next one comes in, and only a moment later says that it's in front.
-      // Until then the report names the old one and the one after the next. So the first answer stands.
-      if (!after?.id || after.front !== told || after.list !== list) {
-        const at = photos.indexOf(told)
-        after = { front: told, list, id: at < 0 ? null : photos[at + 1] ?? null }
-      }
+      // Until then the report names the old one and the one after the next, so the answer from before stands for that long.
+      // When the old one is still in front after that, the TV has really chosen another, such as for one it can't draw.
+      const at = photos.indexOf(told)
+      const id = at < 0 ? null : photos[at + 1] ?? null
+      if (!after?.id || after.front !== told || after.list !== list || after.id === id) after = { front: told, list, id, since: null }
+      else if (after.since === null) after.since = time
+      else if (time - after.since >= SAYS_SO_MS) after = { front: told, list, id, since: null }
       return isInFront(told, at)
     }
     after = null // Without the TV's own word the order doesn't say it for certain.
