@@ -214,7 +214,7 @@ function placeTrying() {
 // --- Talking to the server ---
 
 // An error without a status means no answer came, so a change may or may not have happened.
-async function ask(path, options, patience = 10_000, readReply = reply => reply.json()) {
+async function ask(path, options, patience = 10_000, readReply = reply => reply.json(), isAgain = false) {
   const request = ++asked
   let reply, value
   try {
@@ -236,6 +236,8 @@ async function ask(path, options, patience = 10_000, readReply = reply => reply.
   // Asked before somebody's rights changed, and answered after. What it says may not be for them any more.
   const madeFor = reply.headers.get('Hafa-Access')
   if (!options?.method && following && madeFor && madeFor !== accessLine(viewer)) throw Object.assign(Error('try-again'), { status: 503, outdated: true })
+  // It did nothing, because the browser sent no sign-in. Once this phone is in again, the same request can go.
+  if (reply.status === 403 && !madeFor && following && !isAgain && path !== '/api/come-back' && await backQuietly()) return ask(path, options, patience, readReply, true)
   if (!reply.ok && reply.status !== 304) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind, retryAfter: Number(reply.headers.get('Retry-After')) || 0 })
   return value
 }
@@ -348,10 +350,22 @@ function followAccess(line) {
   notify(text)
 }
 
+// The browser can stop sending the sign-in while the page is open (sign-back.js). When this phone comes back as who it was,
+// everything on the page stays: photos on their way, words in a field, the place. Whoever asks meanwhile waits for the same.
+let comingBack = null
+function backQuietly() {
+  const generation = screenGeneration
+  const isBack = session => session?.state === 'active' && session.id === viewer.id
+  return comingBack ??= (async () => {
+    const session = await ask('/api/session')
+    return isBack(session) || isBack(await signedInBefore.comeBack(session, { startOver: false }))
+  })().catch(() => false).then(back => back && following && generation === screenGeneration).finally(() => { comingBack = null })
+}
+
 // A refusal means the device was removed, unless the answer says it's still signed in. Then only
 // a right was taken away, and the page has followed that already.
 async function accessLost() {
-  if (signedIn) return
+  if (signedIn || (following && await backQuietly())) return
   if (opened.size) {
     closeScreens() // Nothing private stays while the server is asked who this is now.
     entry.say('Checking access…')
@@ -479,7 +493,7 @@ let movedTo = null // Where Back has just led to another screen. The hashchange 
 const entry = entryScreens({
   main, node, box, panel, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
   load, place: () => viewer?.place, address: () => viewer?.address, isBlocked: () => blocked,
-  comeBack: (session, byHand) => signedInBefore.comeBack(session, byHand), wasIn: () => signedInBefore.wasIn()
+  comeBack: (session, byHand) => signedInBefore.comeBack(session, { byHand }), wasIn: () => signedInBefore.wasIn()
 })
 const signedInBefore = signBack({ ask: path => ask(path), send: askOnce, mayReload: () => !unsentPhotos() })
 

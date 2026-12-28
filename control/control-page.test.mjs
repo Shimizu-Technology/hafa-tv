@@ -1008,7 +1008,7 @@ test('every request of the page goes through one place, so every change can be r
   const uses = pattern => files.flatMap(name =>
     [...readFileSync(new URL('./public/' + name, import.meta.url), 'utf8').matchAll(pattern)].map(() => name))
   assert.deepEqual(uses(/\bfetch\s*\(/g), ['away.js', 'control.js'], 'send changes with api(path, data). away.js only looks whether another address answers')
-  assert.deepEqual(uses(/\bask\(path/g), Array(6).fill('control.js'), 'only api() and sendOnce() may use ask(), and read() and signBack(), which change nothing with it')
+  assert.deepEqual(uses(/\bask\(path/g), Array(7).fill('control.js'), 'only api() and sendOnce() may use ask(), read() and signBack(), which change nothing with it, and ask() for a request that was refused because nobody was signed in')
   assert.deepEqual(uses(/\bsendOnce\(/g), ['show-now.js', 'tv-page.js'], 'only for the keys of the TV remote')
   assert.deepEqual(uses(/\bXMLHttpRequest\b/g), ['upload-page.js'], 'only for sending photos, which have receipts')
   assert.deepEqual(uses(/\b(?:sendBeacon|WebSocket|EventSource)\b|<form[^>]+action/g), [])
@@ -12407,6 +12407,7 @@ test('a sign-in that is lost on the Games page is looked for again, and Games co
   await f.tap(f.get('games-end'))
   lost = true
   await f.screen.pass(1_000)
+  await setImmediate()
   assert.equal(f.screen.reloads.length, 1, 'nothing else helped, so the page starts over')
   assert.equal(f.screen.dialog.open, false)
 

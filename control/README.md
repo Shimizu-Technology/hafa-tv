@@ -88,6 +88,7 @@ A browser is signed in with a cookie that lasts 400 days. Some phone browsers st
 - While somebody is signed in, the page makes a key in the browser (P-256, in IndexedDB) that can sign but can't be read out, not even by the page. It sends the server the public half (`/api/key`). A device has a few keys at most at each address.
 - When `/api/session` says that nobody is signed in, it also has a question. The page signs it and sends that to `/api/come-back`. The server then gives the browser a new cookie for the same device. A question works once, for two minutes, at the address that asked it, and not after a restart. Tries are limited each minute.
 - The cookies from before (the five last used) go on counting, because the browser may find one again. All of them and the keys end when the device is removed, and when its sign-in at that address moves to another browser.
+- When the cookie goes missing while the page is open, everything on the page stays, and the request that was refused goes again. Photos on their way go on.
 - If the browser doesn't take the new cookie either, the page loads itself again, once in a minute at most, and then says what to do.
 - The cookie is set again when the page is opened, not with every answer.
 

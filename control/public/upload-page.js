@@ -774,6 +774,7 @@ export function uploadPanel({
       render()
       return false
     }
+    let askedAccess = false
     let busyStart
     let busyAttempt = 0
     let busyWaited = 0
@@ -874,6 +875,11 @@ export function uploadPanel({
       if (data.error === 'access-denied') {
         await askAccess()
         if (stopped) return false
+        // Still here: the browser had only stopped sending the sign-in for a moment, and this phone is in again.
+        if (!askedAccess) {
+          askedAccess = true
+          continue
+        }
       }
       if (reasons[data.error]) {
         row.phase = 'failed'

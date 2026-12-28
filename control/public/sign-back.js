@@ -7,9 +7,10 @@
 // When that doesn't help either, because the browser doesn't take the new cookie, the page loads itself again, once. That
 // gives it a fresh start with the browser's storage.
 const WORDS = 'Hafa TV: this phone comes back. ' // As in devices.mjs.
-const BEEN_HERE = 'hafa-been-here'
+const BEEN_HERE = 'hafa-been-here' // 'in', or 'key' once the server has the key, too.
 const RELOADED = 'hafa-reloaded-for-sign-in'
 const RELOAD_APART_MS = 60_000
+const REGISTER_AGAIN_MS = [15_000, 60_000, 300_000] // The last one again and again.
 const STORAGE_MS = 3_000 // Storage that hangs is one more thing that happens there.
 const curve = { name: 'ECDSA', namedCurve: 'P-256' }
 
@@ -19,6 +20,8 @@ const asBytes = text => new TextEncoder().encode(text)
 //   ask, send    a read and a change with one try each, so nobody waits long behind an empty page
 //   mayReload    whether nothing here would be lost
 export function signBack({ ask, send, mayReload, reload = () => location.reload() }) {
+  let refused = false // The server doesn't know the key.
+  let registering
   let held = null // The key, once it's known: the open page can still use it when the storage is gone.
 
   const note = (storage, name, value) => {
@@ -67,46 +70,62 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
     return held = { pair, key, id }
   }
 
-  async function prove(question) {
-    const mine = question ? await find(false).catch(() => null) : null
-    if (!mine) return { key: null }
+  async function prove(mine, question) {
+    if (!mine || !question) return { key: null }
     const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, mine.pair.privateKey, asBytes(WORDS + question))
     return { key: mine.key, question, signature: text64(signature) }
+  }
+
+  // Without the key on the server nothing here helps, so it goes on trying for as long as the page is open.
+  async function register(session, tries = 0) {
+    try {
+      const mine = await find(true)
+      if (!mine) return
+      if (!session.keys.includes(mine.id)) await send('/api/key', { key: mine.key })
+      beenHere('key')
+    } catch {
+      registering = setTimeout(() => void register(session, tries + 1), REGISTER_AGAIN_MS[Math.min(tries, REGISTER_AGAIN_MS.length - 1)])
+    }
   }
 
   return {
     // Somebody is signed in. The server says which keys it knows, and gets this one if it's not among them.
     // A server from before knows no keys at all.
     async signedIn(session) {
-      beenHere('1')
+      refused = false
+      beenHere('in')
       reloaded(null)
-      if (!Array.isArray(session.keys)) return
-      try {
-        const mine = await find(true)
-        if (mine && !session.keys.includes(mine.id)) await send('/api/key', { key: mine.key })
-      } catch { /* The cookie works, and the next visit tries again. */ }
+      clearTimeout(registering)
+      if (Array.isArray(session.keys)) await register(session)
     },
-    removed() { beenHere(null) },
+    removed() {
+      clearTimeout(registering)
+      beenHere(null)
+    },
     // Whether this browser was signed in here, as far as it knows.
-    wasIn: () => beenHere() !== null,
+    wasIn: () => !refused && (held !== null || beenHere() !== null),
     // The server says that nobody is signed in. Gives the session once this phone is in again, 'reloading' when the page
     // starts over, and null when it can't come back by itself. `byHand`: somebody tapped Check again.
-    async comeBack(session, byHand = false) {
-      if (session.state !== 'signed-out' || (beenHere() === null && !held)) return null
+    // `startOver: false`: only quietly, with everything on the page staying as it is.
+    async comeBack(session, { byHand = false, startOver = true } = {}) {
+      if (session.state !== 'signed-out' || refused) return null
+      const mine = await find(false).catch(() => null)
+      if (!mine && beenHere() === null) return null // A stranger.
       const last = Number(reloaded())
       try {
-        await send('/api/come-back', { ...await prove(session.question), when: byHand ? 'again' : last ? 'reloaded' : 'opened' })
+        await send('/api/come-back', { ...await prove(mine, session.question), when: byHand ? 'again' : last ? 'reloaded' : 'opened' })
         const now = await ask('/api/session')
         if (now.state !== 'signed-out') return now
       } catch (error) {
         if (error.reason) throw error // Nobody answered.
-        // The server doesn't know this key: the phone was signed out or removed. Otherwise a fresh start may help.
-        if (error.message === 'not-known-here') {
+        // The server knew this key and doesn't any more: the phone was signed out or removed. Otherwise a fresh start may help.
+        if (error.message === 'not-known-here' && beenHere() !== 'in') {
+          refused = true
           beenHere(null)
           return null
         }
       }
-      if (!mayReload() || (!byHand && Date.now() - last < RELOAD_APART_MS && Date.now() >= last)) return null
+      if (!startOver || !mayReload() || (!byHand && Date.now() - last < RELOAD_APART_MS && Date.now() >= last)) return null
       reloaded(String(Date.now()))
       if (!last && reloaded() === null) return null // It wouldn't know next time, and would go on and on.
       reload()

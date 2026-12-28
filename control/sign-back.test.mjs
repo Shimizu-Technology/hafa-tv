@@ -250,8 +250,14 @@ test('without a key the page starts over once, then says what to do, and never g
   assert.equal(await p.back.comeBack(out), 'reloading')
   assert.equal(await p.back.comeBack(out), null)
   assert.equal(p.reloads(), 1)
-  assert.equal(await p.back.comeBack(out, true), 'reloading', 'somebody taps Check again')
+  assert.equal(await p.back.comeBack(out, { byHand: true }), 'reloading', 'somebody taps Check again')
   assert.deepEqual(p.sent.map(([, data]) => [data.key, data.when]), [[null, 'opened'], [null, 'reloaded'], [null, 'again']])
+
+  // While the page is open it first tries without that.
+  const quiet = pageOf({ session: () => out })
+  await quiet.back.signedIn({ state: 'active' })
+  assert.equal(await quiet.back.comeBack(out, { startOver: false }), null)
+  assert.equal(quiet.reloads(), 0)
 
   // Photos wait to be sent, or nothing can be remembered: it doesn't start over.
   const waits = pageOf({ session: () => out, mayReload: false })
@@ -267,11 +273,12 @@ test('without a key the page starts over once, then says what to do, and never g
   const gone = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('unreachable'), { reason: 'x' }) } })
   await gone.back.signedIn({ state: 'active' })
   await assert.rejects(gone.back.comeBack(out), /unreachable/)
-  // The server knows the key no more: it's an invite they need.
-  const removed = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('not-known-here'), { status: 404 }) } })
-  await removed.back.signedIn({ state: 'active' })
-  assert.equal(await removed.back.comeBack(out), null)
-  assert.deepEqual([removed.back.wasIn(), removed.reloads()], [false, 0])
+  // The server knows the key no more: it's an invite they need. If it never had it, a fresh start may still help.
+  for (const [had, answer, was, reloads] of [['key', null, false, 0], ['in', 'reloading', true, 1]]) {
+    const p = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('not-known-here'), { status: 404 }) } })
+    p.kept.localStorage.set('hafa-been-here', had)
+    assert.deepEqual([await p.back.comeBack(out), p.back.wasIn(), p.reloads()], [answer, was, reloads])
+  }
 })
 
 test('in a real browser: the cookie is gone, and nobody notices', { timeout: 180_000 }, async t => {
@@ -326,4 +333,60 @@ test('in a real browser: the cookie is gone, and nobody notices', { timeout: 180
   await second.send('Network.clearBrowserCookies')
   await second.send('Page.reload')
   await second.until(`document.body.innerText.includes('for an invite')`)
+})
+
+test('in a real browser: photos on their way go on, a key that didn’t arrive is sent again, and no local storage is fine', { timeout: 240_000 }, async t => {
+  const people = ['One', 'Two', 'Three'].map(name => person(name))
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people, photos: 3 })
+  t.after(() => house.close())
+  const url = house.control.origin
+  const open = async (who, before) => {
+    const page = await browser.page({ width: 390, height: 664, mobile: true, url: 'about:blank' })
+    const [name, value] = who.cookie.split('=')
+    await before?.(page)
+    await page.send('Network.setCookie', { name, value, url, secure: true, httpOnly: true, sameSite: 'Strict' })
+    await page.send('Page.navigate', { url: url + '/' })
+    await page.until(`document.querySelectorAll('.tv-door').length > 0`)
+    return page
+  }
+  const until = async (check, what) => {
+    for (let tries = 0; !await check(); tries++) {
+      assert.ok(tries < 300, what)
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+  }
+  const hasKey = who => async () => (await ask(house.control, who, '/api/session')).data.keys.length === 1
+  const cookies = async page => (await page.send('Network.getCookies', { urls: [url] })).cookies.length
+
+  // The first answer to a photo is that nobody is signed in. The same photo goes again, and the page stays.
+  const sender = await open(people[0], page => page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.sent = []
+    const send = XMLHttpRequest.prototype.send
+    XMLHttpRequest.prototype.send = function (body) { this.addEventListener('loadend', () => window.sent.push([body.name, this.status])); send.call(this, body) }` }))
+  await until(hasKey(people[0]), 'the key arrives')
+  await sender.send('Network.clearBrowserCookies')
+  await sender.run(`{
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array(3000)], 'made-up.jpg', { type: 'image/jpeg' }))
+    document.dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true, cancelable: true }))
+  }`)
+  await sender.until(`window.sent.length > 0 && window.sent.at(-1)[1] !== 403`)
+  assert.ok((await sender.run(`window.sent`)).every(([name]) => name === 'made-up.jpg'))
+  assert.doesNotMatch(await sender.run(`document.body.innerText`), /Choose (?:it|them) again|invite/)
+  assert.equal(await cookies(sender), 1)
+
+  const later = await open(people[1], page => page.block(['*/api/key']))
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.equal(await hasKey(people[1])(), false)
+  await later.block([])
+  await until(hasKey(people[1]), 'it’s sent again by itself')
+
+  const bare = await open(people[2], page => page.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('No', 'SecurityError') } })` }))
+  await until(hasKey(people[2]), 'the key arrives')
+  await bare.send('Network.clearBrowserCookies')
+  await bare.run(`window.old = true`)
+  await bare.send('Page.reload')
+  await bare.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
 })
