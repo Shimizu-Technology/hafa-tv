@@ -14,6 +14,7 @@ import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 const TV_LOOK_MS = 2_000
 const FAILED_FIRST_MS = 8_000 // How long a tap that failed goes before a knock.
 const SAID_MS = 5 * 60_000 // How long what became of a tap may stand where the small photos are.
+const SENT_MS = 15_000 // The same for photos that were sent. After that it's said at the end of the page.
 const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
@@ -97,7 +98,8 @@ export function tvScreen({
   const card = node('section', '', 'tv-now')
   card.setAttribute('aria-label', 'On the TV')
   card.tabIndex = -1
-  const focusHome = () => (isBeside() ? card : heading).focus({ preventScroll: true }) // Beside another screen it has no title.
+  let focusedHome = null
+  const focusHome = () => (focusedHome = isBeside() ? card : heading).focus({ preventScroll: true }) // Beside another screen it has no title.
   card.append(live.element, other, caption)
 
   // --- What was on until a moment ago, and what comes next ---
@@ -133,9 +135,10 @@ export function tvScreen({
   quiet.role = 'status'
   const middle = node('div', '', 'tv-middle')
   middle.append(around, quiet)
-  const sentLine = node('div', '', 'tv-sent') // This one stays for hours, so it has a place of its own.
+  const sentLine = node('div', '', 'tv-sent') // Said for as long as somebody has to check them, at the end of the page.
   let quietKey = ''
   let quietRow = null // Only one that can be tapped.
+  let coveredFocus = null // Which of the small photos had the focus.
   let failed = { key: null, until: 0, timer: null }
 
   // --- The volume, and TV off ---
@@ -437,8 +440,9 @@ export function tvScreen({
     return performance.now() < failed.until
   }
 
-  // A tap that failed comes first, then somebody who knocks, how any other tap went, and what waits for somebody here.
-  function renderQuiet({ joining = 0, sent = [], far }, tvLive) {
+  // A tap that failed comes first, then somebody who knocks, how any other tap went, who waits for somebody here, and that
+  // photos were just sent.
+  function renderQuiet({ joining = 0, sent: sentNow = [], far }, tvLive) {
     const waiting = viewer.role === 'owner' ? joining : 0
     waitingCount.hidden = !waiting
     waitingCount.textContent = waiting ? String(waiting) : ''
@@ -450,13 +454,16 @@ export function tvScreen({
     remoteSaid.classList.toggle('inline-error', said?.tone === 'error')
     const knock = !justFailed(said) && farKnock(far) // Whoever knocks waits two minutes at most.
     const isRecent = said?.text && performance.now() - happened(said) < SAID_MS
+    const arrived = justSent(isBeside() ? 0 : sentNow.length)
     const wanted = knock ? { ...knock, picture: 'away', knocks: true } : isRecent ? { picture: said.tone === 'error' ? 'alert' : 'tv', title: said.text, bad: said.tone === 'error' }
-      : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' } : null
-    renderSent(sent.length)
+      : waiting ? { picture: 'people', title: waiting === 1 ? 'Somebody wants to join' : waiting + ' people want to join', href: '/devices' } : arrived
     const key = JSON.stringify(wanted)
     if (key === quietKey) return
     quietKey = key
     const hadFocus = quiet.contains(document.activeElement)
+    // The small photos give it their place, and the focus.
+    const covers = around.contains(document.activeElement) ? document.activeElement : null
+    if (wanted && covers) coveredFocus = covers
     guard.unregister(quietRow)
     quietRow = null
     if (!wanted) quiet.replaceChildren()
@@ -467,21 +474,32 @@ export function tvScreen({
       quiet.replaceChildren(listCard(row))
       // It comes, goes and becomes another one by itself, so each has to stand still before a tap counts.
       if (wanted.href || wanted.knocks) guard.register(quietRow = row, { key: 'quiet:' + key, onActivate: wanted.knocks && openEvening })
-      if (hadFocus && (wanted.href || wanted.knocks)) return row.focus({ preventScroll: true })
+      if ((hadFocus || covers) && (wanted.href || wanted.knocks)) return row.focus({ preventScroll: true })
     }
-    if (hadFocus) focusHome()
+    const back = wanted ? null : coveredFocus
+    if (!wanted) coveredFocus = null
+    if (back?.isConnected && (hadFocus || document.activeElement === focusedHome)) back.focus({ preventScroll: true })
+    else if (hadFocus || covers) focusHome()
   }
 
-  // For whoever sends photos that somebody else checks.
+  // For whoever sends photos that somebody else checks. First where it's seen at once, then at the end of the page.
+  let sent = { count: 0, until: 0, timer: null } // Counted from when somebody is here to see it.
   let sentShown = 0
-  function renderSent(count) {
-    if (isBeside()) count = 0
-    if (count === sentShown) return
-    sentShown = count
-    sentLine.replaceChildren(...(count ? [listCard(listRow({
+  function justSent(count) {
+    if (count !== sent.count) {
+      clearTimeout(sent.timer)
+      sent = count > sent.count ? { count, until: Infinity, timer: null } : { ...sent, count }
+    }
+    if (count && sent.until === Infinity && awake()) Object.assign(sent, { until: performance.now() + SENT_MS, timer: setTimeout(render, SENT_MS) })
+    const isNew = count > 0 && performance.now() < sent.until
+    const said = {
       picture: 'check', title: count === 1 ? 'Your photo was sent' : 'Your ' + count + ' photos were sent',
       details: count === 1 ? 'It shows once somebody has checked it.' : 'They show once somebody has checked them.'
-    }))] : []))
+    }
+    const atEnd = isNew ? 0 : count
+    if (atEnd !== sentShown) sentLine.replaceChildren(...(atEnd ? [listCard(listRow(said))] : []))
+    sentShown = atEnd
+    return isNew ? said : null
   }
 
   // An older TV service knows no keys at all.
@@ -507,9 +525,15 @@ export function tvScreen({
     }
     // The longest word of a key is "Quieter" and that of a door "Message".
     if (doors.clientWidth) {
+      doors.classList.remove('tv-doors-huge') // There a word may break, and says nothing about its width.
       const word = Math.ceil(widest(doors, 4.1 * letter)) + 2
       doors.style.setProperty('--word', word + 'px')
-      doors.classList.toggle('tv-doors-listed', doors.clientWidth / doors.children.length < word)
+      const listed = doors.clientWidth / doors.children.length < word
+      doors.classList.toggle('tv-doors-listed', listed)
+      // "Add photos" takes two lines on some phones. The picture leaves that much room.
+      const label = listed ? 0 : Math.max(...[...doors.children].map(door => door.lastChild.offsetHeight || 0))
+      if (label) main.style.setProperty('--label', label + 6 + 'px')
+      else main.style.removeProperty('--label')
       doors.classList.toggle('tv-doors-huge', doors.clientWidth < word + DOOR_PICTURE_PX)
     }
     const row = remote?.row
@@ -563,6 +587,7 @@ export function tvScreen({
       active = false
       clearTimeout(waitTimer)
       clearTimeout(failed.timer)
+      clearTimeout(sent.timer)
       clearTimeout(joining?.timer)
       window.removeEventListener?.('pageshow', onPageShow)
       window.removeEventListener?.('resize', render)

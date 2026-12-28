@@ -30,7 +30,7 @@
   --round: 58px;
   --label: 1.7rem;
   --rest: calc(var(--dock) - var(--safe) + 2 * var(--touch) + 2rem + var(--thumb) + var(--round) + var(--label) + var(--row) + 5 * var(--s3) + var(--s4) + var(--s2));
-  --picture: clamp(116px, var(--screen) - var(--rest), min(78vw, 340px));
+  --picture: clamp(6rem, var(--screen) - var(--rest), min(78vw, 340px));
 }
 .tv-screen, .more-buttons { --row: clamp(3.75rem, 4.125rem, 84px); }
 /* A message comes above the volume, so somebody can go on tapping it. */
@@ -69,16 +69,16 @@
 .is-low .tv-now-name { font-size: 1.625rem; }
 .is-low .tv-screen { --thumb: 52px; --round: 52px; }
 .is-lowest .tv-screen { --thumb: 44px; --round: 44px; }
-@media (max-width: 22.5em) { .tv-screen { --label: 2.9rem; } } /* "Add photos" takes two lines. */
 
 /* What just played, in one line that scrolls sideways, and beside it what comes next. Their room is there before there's
    anything, and the quiet line takes it for as long as there's something to know. */
 .tv-middle { container-type: inline-size; }
 .tv-middle, .tv-middle > * { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.tv-middle > * { grid-area: 1 / 1; }
 .tv-middle > .tv-around { grid-template-columns: minmax(0, 1fr) auto; min-height: calc(2rem + var(--thumb)); }
 .tv-middle:has(> .tv-quiet:not(:empty)) > .tv-around { visibility: hidden; }
-.tv-quiet { align-content: center; }
+/* Long words in a narrow window reach up over the line under the picture. So nothing under them ever moves. */
+.tv-middle { position: relative; }
+.tv-quiet { position: absolute; inset: auto 0 0; align-content: center; min-height: 100%; }
 .tv-quiet:empty { pointer-events: none; }
 .tv-played { grid-column: 1; min-width: 0; }
 .tv-played-line, .live-next-word { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); height: 2rem; padding-bottom: var(--s1); color: var(--dim); font-weight: 600; white-space: nowrap; }
@@ -117,7 +117,7 @@
 /* Large words don't fit beside each other: the picture stands beside its word, in two columns or one. */
 .tv-doors-listed { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--word, 5rem) + var(--round) + var(--s3)), 1fr)); gap: var(--s3); }
 .tv-doors-listed .tv-door { grid-template-columns: auto minmax(0, 1fr); align-content: center; justify-items: start; align-items: center; gap: var(--s3); text-align: left; }
-.tv-doors-huge .tv-door { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.tv-doors-huge .tv-door { grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; }
 .tv-door:only-child { display: flex; align-items: center; justify-content: center; min-height: 60px; border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--large); }
 .tv-door:only-child .icon { width: 1.5rem; height: 1.5rem; padding: 0; background: none; box-shadow: none; }
 .tv-door-main:only-child { background: var(--accent); color: var(--on-accent); }
@@ -133,7 +133,7 @@
   .tv-now-other { min-height: calc(var(--picture) + var(--caption, var(--touch)) - var(--s2)); margin-bottom: var(--s2); }
   .tv-doors, .tv-keys { margin-top: var(--s1); }
 }
-.tv-quiet .list-row { min-height: 60px; }
+.tv-quiet .list-row { min-height: 60px; padding-block: var(--s1); }
 .tv-quiet .list-row-words strong { font-weight: 600; font-size: var(--body); }
 .tv-quiet .list-row-picture { color: var(--accent); }
 .tv-quiet .tv-quiet-bad .list-row-picture { color: var(--bad); }
@@ -213,6 +213,7 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
   }
   .is-beside > * { grid-column: 1; grid-row: auto; }
   .is-beside > :not(.tv-now, .tv-middle, .tv-doors, .tv-keys), .is-beside .tv-around, .is-beside [data-control="add-photos"] { display: none; }
+  .is-beside .tv-quiet { position: static; }
   .is-beside > .tv-middle { order: 1; } /* Under the volume, so that never moves. */
   .is-beside .tv-now-name { font-size: 1.625rem; }
   .is-beside .remote-row .remote-key { font-size: var(--small); }

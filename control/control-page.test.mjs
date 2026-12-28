@@ -15794,6 +15794,23 @@ test('a member hears that somebody checks the photos first', async () => {
   assert.equal(p.notice.querySelectorAll('button').length, 0)
 })
 
+test('on TV a photo that was just sent is said where it’s seen at once, and then at the end of the page', async () => {
+  const { p } = framePage('/photos', { role: { ...tablet, state: 'active', rights: ['uploads'] } })
+  await settle()
+  pickFiles(p, [synthFile('one.jpg')])
+  await settle()
+  p.uploads[0].respond(200, { photo: { ...photo(41), state: 'waiting' } })
+  await settle()
+  await p.pass(60_000) // It counts from when it's seen.
+  p.tab('/')
+  await settle()
+  const said = () => ['.tv-quiet', '.tv-sent'].map(place => p.main.querySelectorAll(place)[0].textContent)
+  const words = 'Your photo was sentIt shows once somebody has checked it.'
+  assert.deepEqual(said(), [words, ''])
+  await p.pass(16_000)
+  assert.deepEqual(said(), ['', words])
+})
+
 test('photos sent straight into an album are filed together, from any page, and a problem keeps its own Try again', async () => {
   const album = { id: albumId(1), name: 'Lantern walk' }
   const filed = []
@@ -21670,7 +21687,7 @@ test('a message can be written while nobody can tell what’s on, but not while 
   assert.ok(!g.p.dialog.open)
 })
 
-test('what there is to know stands where the small photos are for five minutes at most, and that photos were sent has its own place', async () => {
+test('what there is to know stands where the small photos are for five minutes at most, and no more', async () => {
   const f = homePage({ keys: allKeys })
   f.tv.last = { id: 'b'.repeat(32), what: 'Netflix', outcome: 'unconfirmed', pauseEnded: false, age: 4 * 60_000 }
   await f.start()
@@ -21678,7 +21695,6 @@ test('what there is to know stands where the small photos are for five minutes a
   f.tv.last.age = 6 * 60_000
   await f.p.pass(90_000)
   assert.equal(f.said(), '')
-  assert.equal(f.p.main.querySelector('.tv-sent').children.length, 0)
 })
 
 test('what was said last is what counts, also when the other thing only comes in later', async () => {

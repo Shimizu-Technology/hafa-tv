@@ -61,14 +61,15 @@ const pretend = { is_root: 'return 1', home_address: 'return "127.0.0.1"', becom
 
 test('hands the open port to the program, which takes its place', async t => {
   const port = await freePort()
-  const { said, pid, ended, log } = await open(t, { ...pretend, port: `return ${port}`, home_address: 'print STDERR "asks for $_[0]\\n"; return "127.0.0.1"' }, start)
+  const opened = await open(t, { ...pretend, port: `return ${port}`, home_address: 'print STDERR "asks for $_[0]\\n"; return "127.0.0.1"' }, start)
+  const { said, pid, ended } = opened
   assert.match(said.door, /^[3-9]$/)
   assert.deepEqual(said.args, ['one', 'two words'])
   assert.equal(said.pid, pid)
   assert.deepEqual([said.address.address, said.address.port], ['127.0.0.1', port], 'the home address and no other')
-  assert.equal(log, `asks for en0\nbecomes ${account}\n`)
   assert.equal(await word(said.address), 'hafa')
   assert.equal(await ended, 0)
+  assert.equal(opened.log, `asks for en0\nbecomes ${account}\n`) // It may come after the server's word.
 })
 
 test('starts the page without the port when it cannot be opened, and says why', async t => {
