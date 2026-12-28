@@ -15,6 +15,7 @@ import { photosScreen } from './photos-page.js'
 import { playedScreen } from './played-page.js'
 import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
 import { settingsScreen } from './settings-page.js'
+import { signBack } from './sign-back.js'
 import { tvAnswerForPicture } from './tv-now.js'
 import { tvScreen } from './tv-page.js'
 import { pageUpdates } from './updates.js'
@@ -477,8 +478,10 @@ let movedTo = null // Where Back has just led to another screen. The hashchange 
 
 const entry = entryScreens({
   main, node, box, panel, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
-  load, place: () => viewer?.place, address: () => viewer?.address, isBlocked: () => blocked
+  load, place: () => viewer?.place, address: () => viewer?.address, isBlocked: () => blocked,
+  comeBack: (session, byHand) => signedInBefore.comeBack(session, byHand), wasIn: () => signedInBefore.wasIn()
 })
+const signedInBefore = signBack({ ask: path => ask(path), send: askOnce, mayReload: () => !unsentPhotos() })
 
 function enterScreen(heading) {
   document.title = heading.textContent + ' · Hafa TV'
@@ -1063,7 +1066,14 @@ async function load(message) {
     viewer = { ...session, far: cameFar }
     if (await away.moved() || !wanted()) return
     away.signedIn()
+    if (viewer.state === 'signed-out') {
+      const back = await signedInBefore.comeBack(viewer)
+      if (back === 'reloading' || !wanted()) return
+      if (back) viewer = { ...back, far: cameFar }
+    }
+    if (viewer.state === 'removed') signedInBefore.removed()
     if (viewer.state === 'active') {
+      void signedInBefore.signedIn(viewer)
       clearDrafts(viewer)
       if (location.pathname === '/join') {
         history.replaceState(null, '', '/')

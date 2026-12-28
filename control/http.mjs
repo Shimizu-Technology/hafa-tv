@@ -47,7 +47,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn', 'also', 'secret', 'outside'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'mark', 'harmless', 'signsIn', 'renewsCookie', 'also', 'secret', 'outside'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -63,6 +63,8 @@ const peerLimit = 32
 // `socketLimit` connections beside those of the home network, and a few times what one phone may try in a minute.
 const sharedWrongLinks = 25
 const sharedJoins = 20
+const sharedComingBack = 40
+const comeBackTimes = ['opened', 'again', 'reloaded'] // When a page noticed, for the log.
 // The page gives up on a change within a minute. The rest is for somebody who taps again.
 const rememberFor = 300_000
 const rememberedPerDevice = 200 // More than a device may change in the time the page keeps trying.
@@ -212,6 +214,7 @@ export const controlRoutes = new Map(Object.entries({
   '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
   '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
   '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
+  '/sign-back.js': readCode('sign-back.js', 'text/javascript; charset=utf-8'),
   '/settings-page.js': readCode('settings-page.js', 'text/javascript; charset=utf-8'),
   '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
   '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),
@@ -255,15 +258,39 @@ export const controlRoutes = new Map(Object.entries({
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
     [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
   '/api/reach': isReached,
-  '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured, address }) => {
+  '/api/session': { ...read('anyone', ({ identity, place, otherAddress, gamesConfigured, address, store }) => {
     const where = {
       ...(otherAddress && (identity.state === 'active' || place === 'away') && { place }),
       ...(address && { address })
     }
-    if (identity.state !== 'active') return { ...identity, ...where }
+    // A phone whose browser has stopped sending the cookie answers the question with its key.
+    if (identity.state !== 'active') return { ...identity, ...where, ...(identity.state === 'signed-out' && { question: store.comeBackQuestion(place) }) }
     const { id, name, role, rights, state } = identity
-    return { id, name, role, rights, state, ...where, ...(gamesConfigured ? { games: true } : {}) }
-  }),
+    return { id, name, role, rights, state, keys: store.keyIds(id, place), ...where, ...(gamesConfigured ? { games: true } : {}) }
+  }), renewsCookie: true },
+  '/api/key': { ...write('member', ({ data, identity, place, store }) => store.keepKey(identity.id, place, data.key)), harmless: true },
+  // Without a key the page only says that it was signed in here once, for the log.
+  '/api/come-back': {
+    ...write('anyone', ({ data, identity, place, session, store, tellComeBack }) => {
+      if (identity.state === 'active') return { device: identity.id } // The cookie is back by itself.
+      if (identity.state !== 'signed-out') throw new ControlError(409, 'fresh-cookie-required')
+      if (data.key === null) {
+        tellComeBack('noKey')
+        throw new ControlError(409, 'ask-again')
+      }
+      const fresh = token()
+      let back
+      try { back = store.comeBack(data, hashFor(place, fresh)) } catch (error) {
+        tellComeBack('refused')
+        throw error
+      }
+      session.token = fresh
+      session.hash = hashFor(place, fresh)
+      tellComeBack('signedIn')
+      return back
+    }),
+    signsIn: true, harmless: true, renewsCookie: true
+  },
   '/api/crossing': write('member', ({ identity, otherAddress, store }) => {
     if (!otherAddress) throw new ControlError(404, 'not-found')
     const origin = otherAddress.origin()
@@ -279,7 +306,7 @@ export const controlRoutes = new Map(Object.entries({
   // Afterwards the browser is another device than before. Only a route that signs in may do that.
   '/api/cross': {
     ...write('anyone', ({ data, session, store }) => store.cross(data.secret, session.hash)),
-    signsIn: true
+    signsIn: true, renewsCookie: true
   },
   // Harmless: doing it twice changes nothing, so a repeat just runs again.
   '/api/join-cookie': {
@@ -289,10 +316,10 @@ export const controlRoutes = new Map(Object.entries({
       }
       return {}
     }),
-    harmless: true
+    harmless: true, renewsCookie: true
   },
   '/api/join-preview': { ...write('joining', ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
-  '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
+  '/api/join': { ...write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)), renewsCookie: true },
   // A TV that's off or shows something else can leave a new report behind. So a photo is only on the TV when the TV
   // itself says the photos are on. The list doesn't wait long for that: until it's known, no photo is.
   '/api/photos': {
@@ -632,6 +659,7 @@ function validateRoutes(routes) {
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
         ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
+        ('renewsCookie' in route && (route.renewsCookie !== true || route.public === true)) ||
         ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
         ('also' in route && (typeof route.also !== 'function' || !route.act || route.method === 'GET')) ||
         ('secret' in route && (route.secret !== true || route.method === 'GET')) ||
@@ -751,11 +779,22 @@ function hideAccess(response) {
   response.removeHeader('Hafa-Page')
 }
 
-function sessionCookie(req, place) {
-  const values = (req.headers.cookie ?? '').split(';').map(part => part.trim())
-    .filter(part => part.startsWith(`${cookieName}=`))
-  const raw = values.length === 1 ? values[0].slice(cookieName.length + 1) : null
-  return isToken(raw) ? { token: raw, hash: hashFor(place, raw) } : { token: null, hash: null }
+const sentCookies = req => (req.headers.cookie ?? '').split(';').map(part => part.trim())
+  .filter(part => part.startsWith(`${cookieName}=`)).map(part => part.slice(cookieName.length + 1))
+
+// A browser that mixed up its cookies may send an old one too. That's fine as long as they're all for one device.
+function sessionCookie(req, place, identify) {
+  const sent = [...new Set(sentCookies(req).filter(isToken))].map(raw => ({ token: raw, hash: hashFor(place, raw) }))
+  if (sent.length < 2) return sent[0] ?? { token: null, hash: null }
+  const active = sent.length > 5 ? [] : sent.map(session => ({ session, device: identify(session.hash) })).filter(({ device }) => device.state === 'active')
+  return new Set(active.map(({ device }) => device.id)).size === 1 ? active[0].session : { token: null, hash: null }
+}
+
+// What may explain why a browser stopped sending its cookie, for the log. Nothing in it says whose phone it is.
+function browserOf(agent = '') {
+  const [, name, version] = /\b(CriOS|FxiOS|EdgiOS|Chrome|Firefox|Version)\/(\d{1,4})/.exec(agent) ?? []
+  const [, major, minor] = /\bOS (\d{1,3})_(\d{1,3})/.exec(agent) ?? []
+  return [name ? `${name}/${version}` : 'other', major && `iOS/${major}.${minor}`].filter(Boolean).join(' ')
 }
 
 function setCookie(response, raw) {
@@ -1025,7 +1064,7 @@ export function controlHTTP({
     }
     const { route, id, query } = found
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
-    const session = sessionCookie(req, place)
+    const session = sessionCookie(req, place, hash => store.identity(hash))
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
     showAccess(response, identity)
     authorize(route, identity)
@@ -1076,6 +1115,7 @@ export function controlHTTP({
       if (['/api/cross', '/api/cross-preview'].includes(req.url) && !store.crossingWorks(data.secret, place)) {
         wrongLink(caller, 'link-finished')
       }
+      if (req.url === '/api/come-back') countTry({ ...caller, phone: String(data.key).slice(0, 87) }, 'come-back', 10, sharedComingBack)
       const joining = req.url === '/api/join'
       if (joining) {
         if (!session.hash) throw new ControlError(409, 'cookie-required')
@@ -1094,11 +1134,13 @@ export function controlHTTP({
       }
       const context = {
         identity, session, data, store, id, place, otherAddress, address: address(), ...(route.first && { prepared }),
-        askDeleted: req.headers['hafa-deleted'] === 'ask' // The page can say that a photo was deleted before, and ask.
+        askDeleted: req.headers['hafa-deleted'] === 'ask', // The page can say that a photo was deleted before, and ask.
+        tellComeBack: how => report(['controlComeBack', new Date(now()).toISOString(), how, 'cookies:' + sentCookies(req).length,
+          comeBackTimes.includes(data.when) ? data.when : 'unknown', browserOf(req.headers['user-agent'])].join(' '))
       }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
-      if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
+      if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id, session.hash)
       return {
         result,
         selfRemoval: route.allowSelfRemoval && identity.id === data?.id,
@@ -1246,7 +1288,7 @@ export function controlHTTP({
         transaction(() => {
           const current = store.identity(session.hash)
           authorize(route, current)
-          if (current.state === 'active') store.touch(current.id)
+          if (current.state === 'active') store.touch(current.id, session.hash)
         })
         identity = store.identity(session.hash)
         authorize(route, identity)
@@ -1269,7 +1311,9 @@ export function controlHTTP({
       if (uploadSender) payload = store.uploadReceipt(id, identity)
       if (req.url === '/api/join') payload = identity
       if (id === undefined) checkVisibility(route, { ...context, payload })
-      if (!route.public && session.token && (identity.state === 'active' || identity.state === 'waiting' ||
+      // Not with every answer: an open page asks every two seconds, and a phone that's put away while its browser writes
+      // cookies may lose them.
+      if (route.renewsCookie && session.token && (identity.state === 'active' || identity.state === 'waiting' ||
         req.url === '/api/join-cookie' || req.url === '/api/join')) setCookie(response, session.token)
       if (route.type !== json && !Buffer.isBuffer(payload)) throw Error('invalid-byte-response')
       const contentType = Array.isArray(route.type) ? sniffImageType(payload) : route.type

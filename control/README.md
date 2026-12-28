@@ -81,6 +81,20 @@ chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
 
 If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.
 
+## Signed in
+
+A browser is signed in with a cookie that lasts 400 days. Some phone browsers stop sending it after a while in the background, until somebody closes and opens the browser, although it's still there. So the page has a second proof beside it:
+
+- While somebody is signed in, the page makes a key in the browser (P-256, in IndexedDB) that can sign but can't be read out, not even by the page. It sends the server the public half (`/api/key`). A device has a few keys at most at each address.
+- When `/api/session` says that nobody is signed in, it also has a question. The page signs it and sends that to `/api/come-back`. The server then gives the browser a new cookie for the same device. A question works once, for two minutes, at the address that asked it, and not after a restart. Tries are limited each minute.
+- The cookies from before (the five last used) go on counting, because the browser may find one again. All of them and the keys end when the device is removed, and when its sign-in at that address moves to another browser.
+- If the browser doesn't take the new cookie either, the page loads itself again, once in a minute at most, and then says what to do.
+- The cookie is set again when the page is opened, not with every answer.
+
+`earlier_sign_ins` and `device_keys` hold this. A version from before them finds the newest sign-in where it always was. Whoever it signs out meanwhile stays out, also after an update.
+
+Each time the log has one line: `controlComeBack`, the time, what happened (`signedIn`, `noKey` or `refused`), how many of our cookies the browser sent, when the page noticed (`opened`, `reloaded`, or `again` for a tap), and the browser's version. It never says whose phone it was.
+
 ## One address, at home and away
 
 With `HAFA_CONTROL_DOOR`, the page is `https://NAME`, without a port, at home and wherever a phone has Tailscale on. So there's one bookmark, one sign-in and one kind of link.

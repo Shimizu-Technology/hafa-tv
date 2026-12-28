@@ -228,9 +228,10 @@ test('an invite works only at the address it was made for, and says which that i
 test('the link signs in the same device, once, at the other address only, for two minutes', async t => {
   const f = await fixture(t)
   const phone = await f.owner()
-  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active', place: 'home' })
-  assert.deepEqual(await phone.session('away'), { state: 'signed-out', place: 'away' })
-  assert.deepEqual(await f.browser().session('home'), { state: 'signed-out' }, 'a stranger at home hears nothing about it')
+  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active', keys: [], place: 'home' })
+  const noQuestion = ({ question, ...session }) => (assert.match(question, /^\d+\.[\w-]+\.[\w-]+$/), session)
+  assert.deepEqual(noQuestion(await phone.session('away')), { state: 'signed-out', place: 'away' })
+  assert.deepEqual(noQuestion(await f.browser().session('home')), { state: 'signed-out' }, 'a stranger at home hears nothing about it')
 
   const made = (await phone.ask('home', '/api/crossing', {})).data
   assert.equal(new URL(made.link).host, new URL(f.control.awayOrigin()).host)
@@ -796,7 +797,7 @@ test('no second address while the home interface is itself a Tailscale one', asy
 test('without a second name nothing about it shows', async t => {
   const f = await fixture(t, { config: { awayName: undefined } })
   const phone = await f.owner()
-  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active' })
+  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active', keys: [] })
   assert.equal((await phone.ask('home', '/api/crossing', {})).status, 404)
   assert.equal(f.control.awayOrigin(), null)
   assert.deepEqual(f.reports, [])
