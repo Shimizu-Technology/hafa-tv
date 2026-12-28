@@ -2,7 +2,7 @@
 
 .games-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
 .games-stale { opacity: .6; }
-.games-unavailable { max-width: 480px; margin-inline: auto; padding-block: 12vh; }
+.games-unavailable { max-width: 480px; margin-inline: auto; padding-block: calc(var(--screen) * .12); }
 .games-unavailable p { color: var(--ink); font-size: var(--large); text-wrap: balance; }
 
 /* --- The room: what's on, who's in it, and the way in --- */

@@ -35,11 +35,11 @@
 /* The picture gets its whole 16:9 as soon as there's room, and what's left then goes to the three doors. `--rest` is what
    everything else takes, with the room of the quiet line, so nothing changes its size when that comes. */
 .tv-screen {
-  --rest: calc(var(--dock) + var(--raise) + env(safe-area-inset-top, 0px) + 15.4rem + var(--said) + var(--played));
+  --rest: calc(var(--dock) - var(--safe) + var(--raise) + 15.4rem + var(--said) + var(--played));
   --said: 2.25rem; /* The words over the picture. */
   --played: 0px; /* On a phone the row of what just played stands in the room of the quiet line. */
-  --picture: clamp(150px, 100svh - var(--rest) - 6.5rem, min(56.25vw - 20px, 273px));
-  --door: clamp(6.5rem, 100svh - var(--rest) - var(--picture), 12.5rem);
+  --picture: clamp(150px, var(--screen) - var(--rest) - 6.5rem, min(56.25vw - 20px, 273px));
+  --door: clamp(6.5rem, var(--screen) - var(--rest) - var(--picture), 12.5rem);
 }
 .tv-screen, .more-buttons { --row: clamp(3.75rem, 4.125rem, 84px); }
 body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: calc(clamp(3.75rem, 4.125rem, 84px) + var(--touch) + var(--s3)); }
@@ -174,7 +174,7 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 .more-buttons:has(.remote-large) .more-end { position: static; } /* It would lie over the others. */
 .remote-large .remote-steps .remote-key { flex-direction: row; gap: var(--s3); }
 .remote-pad {
-  --pad: clamp(172px, 100svh - var(--dock) - 24rem, 264px);
+  --pad: clamp(172px, var(--screen) - var(--dock) + var(--safe) - 24rem, 264px);
   display: grid; grid-template-areas: ". up ." "left ok right" ". down ."; grid-template-rows: 1fr 1.15fr 1fr; grid-template-columns: 1fr 1.15fr 1fr;
   width: var(--pad); height: var(--pad); margin-inline: auto; border-radius: 50%; background: var(--sunken);
 }
@@ -202,7 +202,7 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 @media (min-width: 52.5em) {
   body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --raise: 0px; }
   .tv-screen {
-    --played: calc(2rem + 72px + var(--s3)); --picture: clamp(200px, 100svh - 15rem - var(--said) - var(--played), min(27vw, 400px)); --door: 6.5rem;
+    --played: calc(2rem + 72px + var(--s3)); --picture: clamp(200px, var(--screen) - 15rem - var(--said) - var(--played), min(27vw, 400px)); --door: 6.5rem;
     grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--s4) var(--s6); max-width: none; padding-bottom: 0;
   }
   .tv-screen > .heading { grid-column: 1 / -1; }
@@ -233,7 +233,7 @@ dialog > .more-buttons:first-child { padding-bottom: 0; }
 /* --- Settings, and the sheets --- */
 
 .settings-screen { max-width: 640px; }
-.sheet-photo { display: block; width: 100%; height: min(200px, 30vh); border-radius: var(--r-control); object-fit: cover; background: var(--shade); }
+.sheet-photo { display: block; width: 100%; height: min(200px, var(--screen) * .3); border-radius: var(--r-control); object-fit: cover; background: var(--shade); }
 .apps-reason { min-height: 3em; }
 /* What a setting is set to has two lines at most. The whole of it is in its sheet. When it's tight, the name wraps first. */
 .setting-row .list-row-words { flex: 1 10000 auto; min-width: min-content; overflow-wrap: break-word; }

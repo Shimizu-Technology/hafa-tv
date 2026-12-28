@@ -1,6 +1,6 @@
 /* Joining, waiting, and what somebody without access sees (entry.js, away.js). */
 
-.entry { width: min(100%, 420px); margin-inline: auto; padding-top: 6vh; gap: var(--s4); justify-items: center; text-align: center; }
+.entry { width: min(100%, 420px); margin-inline: auto; padding-top: calc(var(--screen) * .06); gap: var(--s4); justify-items: center; text-align: center; }
 .entry > * { max-width: 100%; }
 .entry > :is(form, .stack, button, .button-link, .inline-error) { width: 100%; }
 .entry > .stack { margin-top: var(--s4); }
@@ -14,7 +14,7 @@
 .entry-mark { display: grid; place-items: center; width: 72px; height: 72px; border-radius: var(--r-sheet); background: var(--accent-soft); color: var(--accent); }
 .entry-mark .icon { width: 36px; height: 36px; }
 .entry-root:empty { display: none; }
-@media (min-width: 40em) { .entry { padding-top: 12vh; } }
+@media (min-width: 40em) { .entry { padding-top: calc(var(--screen) * .12); } }
 @media (max-height: 34em) { .entry { padding-top: 0; } }
 /* Somebody is on their way to let them in: a dot that breathes, so the page doesn't look stuck. */
 .entry-wait::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: var(--s2); border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out infinite alternate; }

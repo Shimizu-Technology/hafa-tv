@@ -14,6 +14,7 @@ import { formatAlbumNameList } from './photo-list.js'
 import { photosScreen } from './photos-page.js'
 import { playedScreen } from './played-page.js'
 import { accessLine, can, earlierTv, readAccessLine, rightNames } from './rights.js'
+import { keepScreenHeight } from './screen-height.js'
 import { settingsScreen } from './settings-page.js'
 import { tvAnswerForPicture } from './tv-now.js'
 import { tvScreen } from './tv-page.js'
@@ -27,6 +28,7 @@ const nav = document.querySelector('nav')
 const dialog = document.querySelector('dialog')
 const draftPrefix = 'hafa-control:'
 history.scrollRestoration = 'manual' // Every screen keeps its own place.
+keepScreenHeight() // Before any screen is made.
 let viewer
 let changesTrying = 0
 let screenGeneration = 0
