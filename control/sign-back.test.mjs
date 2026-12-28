@@ -419,12 +419,24 @@ test('in a real browser: photos on their way go on, a key that didn’t arrive i
   const empty = await open(people[3])
   await until(hasKey(people[3]), 'the key arrives')
   await empty.run(`window.old = true; Object.defineProperty(document, 'visibilityState', { value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`) // Into a pocket.
-  await empty.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'indexedDB', { value: { open() { throw new DOMException('No', 'InvalidStateError') } } })` })
+  const { identifier } = await empty.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'indexedDB', { value: { open() { throw new DOMException('No', 'InvalidStateError') } } })` })
   await empty.send('Network.clearBrowserCookies')
   await empty.send('Storage.clearDataForOrigin', { origin: url, storageTypes: 'local_storage,indexeddb' })
   await empty.send('Page.reload')
   await empty.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
   assert.match(reports.filter(line => line.startsWith('controlComeBack')).at(-1), / signedIn cookies:0 opened .* been:tab storage:InvalidStateError$/)
+  // Once the storage works again, it gets the key from the tab.
+  await empty.send('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+  await empty.run(`window.old = true; Object.defineProperty(document, 'visibilityState', { value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`)
+  await empty.send('Network.clearBrowserCookies')
+  await empty.send('Page.reload')
+  await empty.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
+  await until(() => empty.run(`new Promise(resolve => { const opening = indexedDB.open('hafa-tv'); opening.onerror = () => resolve(false); opening.onsuccess = () => {
+    const db = opening.result
+    if (!db.objectStoreNames.contains('keys')) return resolve(false)
+    const reading = db.transaction('keys').objectStore('keys').get('phone')
+    reading.onsuccess = () => { db.close(); resolve(Boolean(reading.result)) }
+  } })`), 'the storage has it again')
 })
 
 test('a key that was still on its way when somebody was removed isn’t sent again', async t => {
@@ -447,4 +459,41 @@ test('a key that was still on its way when somebody was removed isn’t sent aga
     assert.equal(p.sent.length, removed ? 1 : 2)
     p.back.removed()
   }
+})
+
+test('the key in the tab: kept after the page was put away, and used when the storage has an older one', async t => {
+  const names = ['localStorage', 'sessionStorage', 'indexedDB', 'history', 'document']
+  t.after(() => { for (const name of names) delete globalThis[name] })
+  const pairs = await Promise.all([0, 1].map(() => crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])))
+  const raw = async pair => Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url')
+  const [older, newer] = await Promise.all(pairs.map(raw))
+  const answer = result => { const request = {}; queueMicrotask(() => { request.result = result; request.onsuccess() }); return request }
+  globalThis.indexedDB = { open: () => answer({ close() {}, transaction: () => ({ objectStore: () => ({ get: () => answer(pairs[0]) }) }) }) }
+  globalThis.history = { state: { photo: 'x' }, replaceState(state) { this.state = state } }
+  globalThis.document = { visibilityState: 'hidden' }
+
+  // It was put away before the key was read. What else the tab knew stays.
+  const p = pageOf({ session: () => out })
+  p.back.keepInTab()
+  assert.deepEqual(globalThis.history.state, { photo: 'x' })
+  await p.back.signedIn({ state: 'active', keys: [] })
+  assert.deepEqual(globalThis.history.state, { photo: 'x', phoneKey: pairs[0] })
+  p.back.removed()
+  globalThis.history.state = null
+  p.back.keepInTab()
+  assert.equal(globalThis.history.state, null, 'nobody is signed in')
+
+  // The server knows only the one in the tab.
+  globalThis.history.state = { phoneKey: pairs[1] }
+  let isIn = false
+  const q = pageOf({ session: () => isIn ? { state: 'active' } : out, onSend: (path, data) => {
+    if (path === '/api/come-back' && data.key !== newer) throw Object.assign(Error('not-known-here'), { status: 404 })
+    isIn = true
+  } })
+  q.kept.localStorage.set('hafa-been-here', 'key')
+  assert.equal((await q.back.comeBack(out)).state, 'active')
+  assert.deepEqual(q.sent.map(([, data]) => data.key), [older, newer])
+  // From then on the one in the storage counts again, so the server gets it.
+  await q.back.signedIn({ state: 'active', keys: [] })
+  assert.equal(q.sent.at(-1)[1].key, older)
 })

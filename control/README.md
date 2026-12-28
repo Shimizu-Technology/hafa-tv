@@ -94,7 +94,7 @@ A browser is signed in with a cookie that lasts 400 days. Some phone browsers st
 - The log says what happened, without saying whose phone it is: `controlKey` when a key arrives, `controlComeBack` when somebody comes without a cookie, both with what the page found in the browser (`been:`, `storage:`).
 - The cookie is set again when the page is opened, not with every answer.
 
-A fix only helps a phone that runs it. When Chrome on an iPhone starts, it opens its tabs again, and takes scripts it still has without asking the server. So `index.html` names every script and style with the page's version (`/at/<version>/control.js`), and scripts name each other relative to that (`./parts.js`, never `/parts.js`). A signed-out page from before an update loads itself again too.
+A fix only helps a phone that runs it. When Chrome on an iPhone starts, it opens its tabs again, and takes scripts it still has without asking the server. So `index.html` names every script and style with the page's version (`/at/<version>/control.js`), and scripts name each other relative to that (`./parts.js`, never `/parts.js`). A signed-out page from before an update loads itself again too, and so does one that was opening just when the update came: the files of another version aren't served, so there's never a mix.
 
 `earlier_sign_ins` and `device_keys` hold this. A version from before them finds the newest sign-in where it always was. Whoever it signs out meanwhile stays out, also after an update.
 

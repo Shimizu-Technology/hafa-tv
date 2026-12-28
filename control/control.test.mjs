@@ -2307,7 +2307,9 @@ test('the page says which version it is, and it’s another one when any of its 
   const script = files.find(file => file.endsWith('/control.js'))
   const [kept, plain, older] = await Promise.all([script, '/control.js', '/at/another-version/control.js'].map(path => f.http(path)))
   assert.deepEqual([kept.status, kept.text, kept.headers.etag, kept.headers['cache-control']], [200, plain.text, plain.headers.etag, 'no-cache'])
-  assert.deepEqual([older.status, older.text, older.headers.etag, older.headers['cache-control']], [200, plain.text, undefined, 'no-store'])
+  // A page that was opening while an update came: it loads itself again, and never gets files of two versions.
+  assert.deepEqual([older.status, older.text, older.headers.etag, older.headers['cache-control']], [200, 'location.reload()\n', undefined, 'no-store'])
+  for (const file of ['parts.js', 'base.css']) assert.equal((await f.http('/at/another-version/' + file)).status, 404, file)
   for (const path of ['/at/x/api/session', '/at/x/', '/at/control.js', '/at/x/at/x/control.js', '/at/x/missing.js']) assert.equal((await f.http(path)).status, 404, path)
   for (const name of readdirSync(new URL('public/', import.meta.url)).filter(name => name.endsWith('.js'))) {
     assert.doesNotMatch(readFileSync(new URL('public/' + name, import.meta.url), 'utf8'), /(?:from|import)\s*\(?\s*['"]\//, name + ' names the others with ./, so they come from the same version')

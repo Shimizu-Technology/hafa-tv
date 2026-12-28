@@ -609,6 +609,9 @@ export const pageVersion = versionOfPage(html, controlRoutes)
 // whether they changed. With one address for all versions, a phone went on running the old scripts in the new page.
 Object.assign(shell, publicAsset(Buffer.from(html.replace('name="hafa-page" content=""', `name="hafa-page" content="${pageVersion}"`)
   .replace(/ (href|src)="(\/[\w-]+\.(?:css|js))"/g, ` $1="/at/${pageVersion}$2"`)), shell.type))
+// A page that was opening just when an update came asks for the scripts of before. It gets this instead of its main script,
+// and loads itself again: index.html is never kept, so then it's the new one.
+const startOver = publicAsset(Buffer.from('location.reload()\n'), 'text/javascript; charset=utf-8')
 const versioned = /^\/at\/([\w-]{1,32})(\/[\w-]+\.(?:css|js))$/
 
 function validRouteType(type) {
@@ -1071,7 +1074,10 @@ export function controlHTTP({
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
     let found
     try {
-      found = matchRoute(versioned.exec(req.url)?.[2] ?? req.url)
+      const [, version = pageVersion, file = req.url] = versioned.exec(req.url) ?? []
+      // The files of another version aren't here any more, and a mix of two could break the page.
+      if (version !== pageVersion && file !== '/control.js') throw new ControlError(404, 'not-found')
+      found = version === pageVersion ? matchRoute(file) : { route: startOver }
     } catch (error) {
       if (error instanceof ControlError && error.status === 404) error.goTo = pageInstead(req)
       throw error
@@ -1340,11 +1346,8 @@ export function controlHTTP({
       if (route.etag) {
         // Other bytes, so another mark.
         const etag = packed ? route.etag.slice(0, -1) + '-' + packed + '"' : route.etag
-        // A page from another version still gets what there is now, but nobody keeps that under the other one's address.
-        if ((versioned.exec(req.url)?.[1] ?? pageVersion) === pageVersion) {
-          response.setHeader('Cache-Control', 'no-cache')
-          response.setHeader('ETag', etag)
-        }
+        response.setHeader('Cache-Control', 'no-cache')
+        response.setHeader('ETag', etag)
         if (req.headers['if-none-match'] === etag) {
           response.writeHead(304)
           response.end()

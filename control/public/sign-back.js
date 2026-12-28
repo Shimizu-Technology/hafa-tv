@@ -32,6 +32,7 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
   let turn = 0 // Whose key is on its way. An answer that comes after somebody is out counts no more.
   let held = null // The key, once it's known: the open page can still use it when the storage is gone.
   let storage = 'unread' // How reading the key went, for the server's log: 'ok', 'none', or what went wrong.
+  let isStored = false // Whether that key is in the browser's storage, too.
   let isIn = false
   let told = false // A stranger is told of once.
 
@@ -65,7 +66,7 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
 
   // Two tabs may do this at once. Both end up with the key that was there first.
   async function find(make) {
-    if (held) return held
+    if (held && (isStored || !make)) return held
     if (!globalThis.crypto?.subtle) {
       storage = 'none'
       return null
@@ -75,7 +76,8 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
       stored = await inTime(withStore('readonly', store => done(store.get('phone'))))
       storage = 'ok'
     } catch (error) { storage = error?.name ?? 'unknown' }
-    let pair = stored ?? inTab()
+    isStored = Boolean(stored)
+    let pair = stored ?? held?.pair ?? inTab()
     if (!pair && !make) return null
     if (!stored && make) {
       const fresh = pair ?? await crypto.subtle.generateKey(curve, false, ['sign', 'verify'])
@@ -86,14 +88,24 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
           return there ?? fresh
         }))
         storage = 'ok'
+        isStored = true
       } catch (error) { // The key still works for as long as this tab is there.
         storage = error?.name ?? 'unknown'
         pair = fresh
       }
     }
+    return held = await named(pair)
+  }
+
+  async function named(pair) {
     const key = text64(await crypto.subtle.exportKey('raw', pair.publicKey))
     const id = [...new Uint8Array(await crypto.subtle.digest('SHA-256', asBytes(key)))].map(byte => byte.toString(16).padStart(2, '0')).join('')
-    return held = { pair, key, id }
+    return { pair, key, id }
+  }
+
+  function keepInTab() {
+    if (!held || !isIn) return
+    try { history.replaceState({ ...history.state, phoneKey: held.pair }, '') } catch { /* Then it's in the storage only. */ }
   }
 
   function inTab() {
@@ -114,6 +126,7 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
     try {
       const mine = await find(true)
       if (!mine || mineNow !== turn) return
+      if (globalThis.document?.visibilityState === 'hidden') keepInTab() // It was put away before the key was there.
       if (!session.keys.includes(mine.id)) await send('/api/key', { key: mine.key, ...found() })
       if (mineNow === turn) beenHere('key')
     } catch {
@@ -144,10 +157,7 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
     // Whether somebody tapped Check again, and this page is the fresh start they got.
     startedOver: () => Date.now() - Number(tapped()) < JUST_NOW_MS,
     // Before the browser puts the page away. Whatever the page does with its address forgets it again, so it's each time.
-    keepInTab() {
-      if (!held || !isIn) return
-      try { history.replaceState({ ...history.state, phoneKey: held.pair }, '') } catch { /* Then it's in the storage only. */ }
-    },
+    keepInTab,
     // The server took this browser's key before, so it can't be about an invite.
     isSure: () => !refused && beenHere() === 'key',
     // The server says that nobody is signed in. Gives the session once this phone is in again, 'reloading' when the page
@@ -172,8 +182,16 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
         ++turn
         clearTimeout(registering)
       }
+      const tell = async key => send('/api/come-back', { ...await prove(key, session.question), when, ...found() })
       try {
-        await send('/api/come-back', { ...await prove(mine, session.question), when, ...found() })
+        await tell(mine).catch(async error => {
+          // The tab may have a newer key than the storage, from when that couldn't be read.
+          const other = error.message === 'not-known-here' && inTab() ? await named(inTab()) : null
+          if (!other || other.id === mine?.id) throw error
+          await tell(other)
+          held = other
+          isStored = false
+        })
         const now = await ask('/api/session')
         if (now.state !== 'signed-out') return now
       } catch (error) {

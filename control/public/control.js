@@ -1186,6 +1186,7 @@ window.addEventListener('pagehide', () => {
   news = {}
   main.hidden = true
   nav.hidden = true
+  signedInBefore.keepInTab() // Closing a screen may have changed the address, and that forgets it.
 })
 window.addEventListener('pageshow', event => {
   main.hidden = false
