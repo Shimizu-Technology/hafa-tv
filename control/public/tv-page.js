@@ -6,6 +6,7 @@ import { photoImagePath } from './photo-changes.js'
 import { openPlayed, playedRow } from './played-page.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
+import { grownBy, screenHeight } from './screen-height.js'
 import { screenSettings } from './screen-settings.js'
 import { createButtonGuard } from '/tap-guard.js'
 import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, tvForPicture, tvNow } from './tv-now.js'
@@ -17,7 +18,6 @@ const GAME_LOOK_MS = 4_000
 const GAME_ENTER_MS = 12_000 // The play page takes over long before this.
 const JUST_CHANGED_MS = 1_000
 const MORE_BUTTON_PX = 44
-const BROWSER_BARS_PX = 130
 const LARGE_LETTER_PX = 20 // A quarter larger than usual.
 
 // TV, the first screen: what's on the TV, the three things people come for, one line when there's something to know, and
@@ -515,21 +515,20 @@ export function tvScreen({
     row.style.setProperty('--word', Math.ceil(longest) + 6 + 'px') // No column of large keys is narrower.
     for (const part of [row, remote.more]) part.classList.toggle('remote-large', wide)
     const tabs = document.querySelector('nav').offsetHeight ?? 0
-    const flows = large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > window.innerHeight / 3
-    // The bars of a phone's browser come and go with scrolling. That's no other window.
-    if (covered && (covered.letter !== letter || covered.width !== window.innerWidth || window.innerHeight > covered.height + BROWSER_BARS_PX)) covered = null
+    const flows = large || wide || row.offsetHeight + MORE_BUTTON_PX + tabs > screenHeight() / 3
+    if (covered && (covered.letter !== letter || covered.width !== window.innerWidth || covered.height !== screenHeight())) covered = null
     dock.classList.toggle('tv-dock-flows', flows || Boolean(covered))
     if (!flows && !covered && coversDoors()) {
-      covered = { letter, width: window.innerWidth, height: window.innerHeight }
+      covered = { letter, width: window.innerWidth, height: screenHeight() }
       dock.classList.toggle('tv-dock-flows', true)
     }
   }
 
-  // Before anybody scrolls. On a laptop, and on a phone on its side, the row is in the page anyway.
+  // Where the row is without the browser's bars having come or gone since. On a laptop, and on a phone on its side, the row is in the page anyway.
   function coversDoors() {
     if (window.getComputedStyle?.(dock).position !== 'fixed') return false
     const words = [...doors.children].map(door => door.lastChild.getBoundingClientRect().bottom + window.scrollY)
-    return Math.max(...words) > dock.getBoundingClientRect().top - 4
+    return Math.max(...words) > dock.getBoundingClientRect().top - grownBy() - 4
   }
 
   main.classList.add('tv-screen')

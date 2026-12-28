@@ -212,6 +212,7 @@ export const controlRoutes = new Map(Object.entries({
   '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
   '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
   '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
+  '/screen-height.js': readCode('screen-height.js', 'text/javascript; charset=utf-8'),
   '/settings-page.js': readCode('settings-page.js', 'text/javascript; charset=utf-8'),
   '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
   '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),

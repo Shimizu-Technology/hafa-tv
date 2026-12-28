@@ -70,6 +70,11 @@
   --side: 0px; /* What the TV takes on the left of a laptop. */
   --raise: 0px; /* What a screen keeps for its own bar above that. */
   --sending: 0px; /* And the strip while photos are being sent (photos.css). */
+
+  /* The height of the screen between a phone's own edges. Every size that depends on it uses `--screen`, never svh or dvh:
+     those change while somebody scrolls in some browsers. screen-height.js measures it and holds it still. */
+  --screen-now: calc(100svh - env(safe-area-inset-top, 0px) - var(--safe));
+  --screen: var(--screen-now);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -117,6 +122,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.screen-probe { position: fixed; top: 0; left: 0; width: 0; height: var(--screen-now); visibility: hidden; pointer-events: none; }
 
 html {
   font: 100%/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -380,7 +386,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 /* This one is no problem, and it has a button. */
 .strip-offers { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s1) 0 var(--s4); border-radius: var(--r-control); background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline), var(--shadow); pointer-events: auto; }
 /* A low phone has no room for it above the volume without lying over the doors. */
-@media (max-height: 40em) { body:has(.tv-screen:not([hidden], .is-beside)) > .strip-offers { top: calc(var(--s2) + env(safe-area-inset-top, 0px)); bottom: auto; } }
+.is-lowest body:has(.tv-screen:not([hidden], .is-beside)) > .strip-offers { top: calc(var(--s2) + env(safe-area-inset-top, 0px)); bottom: auto; }
 .strip-reload { min-height: var(--touch); padding-inline: var(--s3); background: none; color: var(--accent); }
 body:has(> .strip-offers) > #notice:not(:empty, .sr-only) { margin-bottom: 1.4rem; }
 /* A toast and a line that stays are never on top of each other. */

@@ -17,7 +17,7 @@
 
 /* --- The photo, the two buttons and the next few. All in view at once, at any size of screen --- */
 
-.review-panel { --around: 19.5rem; --tall: clamp(min(300px, 44dvh), calc(100dvh - var(--dock) - var(--around)), 860px); gap: var(--s5); max-width: max(24rem, calc(var(--tall) * 1.55)); }
+.review-panel { --around: 19.5rem; --tall: clamp(min(300px, var(--screen) * .44), calc(var(--screen) - var(--dock) + var(--safe) - var(--around)), 860px); gap: var(--s5); max-width: max(24rem, calc(var(--tall) * 1.55)); }
 .review-viewport { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .review-viewport-idle { display: none; }
 main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
@@ -108,17 +108,17 @@ main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
   .review-immich-active:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); bottom: auto; }
   .review-immich-active > .strip:not(:empty) ~ .trying:not(:empty) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); }
   .review-immich-active #notice button { pointer-events: auto; }
-  .review-panel { --around: calc(17.2rem + env(safe-area-inset-top, 0px)); max-width: none; }
+  .review-panel { --around: 17.2rem; max-width: none; }
   /* With very large text the page is longer than the screen. The two buttons stay in reach. */
   .review-actions { position: sticky; bottom: calc(var(--dock) + var(--s2)); z-index: 2; border-radius: var(--r-control); box-shadow: 0 0 0 var(--s1) var(--page); }
 }
 /* A small phone keeps its room for the photo. The next few lie just below. */
-@media (max-height: 640px) and (max-width: 640px) {
-  .review-panel { --around: calc(13.4rem + env(safe-area-inset-top, 0px)); }
+@media (max-width: 640px) {
+  .is-lowest .review-panel { --around: 13.4rem; }
 }
 /* A phone on its side: the buttons beside the photo. */
 @media (max-height: 460px) and (min-width: 520px) {
-  .review-panel { --around: calc(11rem + env(safe-area-inset-top, 0px)); }
+  .review-panel { --around: 11rem; }
   .review-viewport { grid-template-columns: minmax(0, 1fr) 11rem; }
   .review-stage { grid-area: 1 / 1; }
   .review-actions { position: static; box-shadow: none; grid-area: 1 / 2; grid-template-columns: minmax(0, 1fr); align-content: center; }
