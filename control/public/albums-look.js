@@ -1,4 +1,4 @@
-import { TV_CONFIRM_HASH } from '/tv-shared.js'
+import { TV_CONFIRM_HASH } from './tv-shared.js'
 import { albumAddress, albumCountText, albumCover } from './albums.js'
 import { emptyState, icon } from './parts.js'
 import { photoDownload, photoImagePath } from './photo-changes.js'

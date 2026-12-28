@@ -1,4 +1,4 @@
-import { TV_CONFIRM_HASH, setTextIfChanged } from '/tv-shared.js'
+import { TV_CONFIRM_HASH, setTextIfChanged } from './tv-shared.js'
 import { emptyState, icon, listCard, listRow, segments, switchRow } from './parts.js'
 import { photoChanges, photoImagePath } from './photo-changes.js'
 import { photoGrid } from './photo-grid.js'

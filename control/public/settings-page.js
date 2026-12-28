@@ -2,9 +2,9 @@ import { whatPlays } from './live.js'
 import { icon, listCard, listRow, switchRow } from './parts.js'
 import { can } from './rights.js'
 import { screenSettings } from './screen-settings.js'
-import { createButtonGuard } from '/tap-guard.js'
+import { createButtonGuard } from './tap-guard.js'
 import { STAY_IN_MENU, pauseSheet, pauseValue, tvForPicture, tvNow } from './tv-now.js'
-import { setTextIfChanged } from '/tv-shared.js'
+import { setTextIfChanged } from './tv-shared.js'
 
 const SETTINGS_LOOK_MS = 3_000
 

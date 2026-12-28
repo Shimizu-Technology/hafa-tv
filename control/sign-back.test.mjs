@@ -198,7 +198,7 @@ test('the server signs the phone in, says so in the log without saying whose it 
   const nobody = { cookie: '' }
   const phone = phoneKey()
   const iPhone = { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.1 Mobile/15E148 Safari/604.1' }
-  assert.equal((await ask(house.control, someone, '/api/key', { key: phone.key })).status, 200)
+  assert.equal((await ask(house.control, someone, '/api/key', { key: phone.key, been: 'in', storage: 'not one word' }, iPhone)).status, 200)
   const me = (await ask(house.control, someone, '/api/session')).data
   assert.deepEqual(me.keys, [hashFor('home', phone.key)])
   const question = async () => (await ask(house.control, nobody, '/api/session')).data.question
@@ -210,6 +210,7 @@ test('the server signs the phone in, says so in the log without saying whose it 
   assert.equal((await ask(house.control, renewed, '/api/come-back', { key: null })).data.device, me.id, 'it’s in already')
 
   assert.equal((await ask(house.control, nobody, '/api/come-back', { key: null, when: 'made up\nline' }, { 'User-Agent': 'x CriOS/9 OS 1' })).status, 409)
+  assert.match(reports.find(line => line.startsWith('controlKey')), /^controlKey \S+Z CriOS\/143 iOS\/18\.1 been:in$/)
   const lines = reports.filter(line => line.startsWith('controlComeBack'))
   assert.match(lines[0], /^controlComeBack \S+Z signedIn cookies:0 opened CriOS\/143 iOS\/18\.1$/)
   assert.match(lines[1], /^controlComeBack \S+Z noKey cookies:0 unknown CriOS\/9$/)
@@ -244,8 +245,14 @@ const out = { state: 'signed-out', question: 'q' }
 test('without a key the page starts over once, then says what to do, and never goes round in circles', async t => {
   t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage })
   const p = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('ask-again'), { status: 409 }) } })
-  assert.equal(await p.back.comeBack(out), null, 'a stranger')
-  assert.deepEqual([p.sent.length, p.reloads()], [0, 0])
+  // A stranger gets one fresh start from Check again. Otherwise only the server's log hears of them, once.
+  const stranger = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('ask-again'), { status: 409 }) } })
+  for (const [byHand, answer] of [[false, null], [false, null], [true, 'reloading'], [true, null]]) assert.equal(await stranger.back.comeBack(out, { byHand }), answer)
+  assert.deepEqual([stranger.sent.map(([, data]) => [data.key, data.when, data.been]), stranger.reloads()], [[[null, 'opened', 'no']], 1])
+  assert.deepEqual([stranger.back.startedOver(), stranger.back.wasIn()], [true, false])
+  for (const [name, values] of Object.entries(p.kept)) {
+    globalThis[name] = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) }
+  }
   await p.back.signedIn({ state: 'active' })
   assert.equal(p.back.wasIn(), true)
   assert.equal(await p.back.comeBack(out), 'reloading')
@@ -353,10 +360,11 @@ test('in a real browser: the cookie is gone, and nobody notices', { timeout: 180
 })
 
 test('in a real browser: photos on their way go on, a key that didn’t arrive is sent again, and no local storage is fine', { timeout: 240_000 }, async t => {
-  const people = ['One', 'Two', 'Three'].map(name => person(name))
+  const people = ['One', 'Two', 'Three', 'Four'].map(name => person(name))
   const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
   if (!browser) return t.skip('no Chrome')
-  const house = await startHouse({ people, photos: 3 })
+  const reports = []
+  const house = await startHouse({ people, photos: 3, controlOptions: { report: line => reports.push(line) } })
   t.after(() => house.close())
   const url = house.control.origin
   const open = async (who, before) => {
@@ -406,6 +414,29 @@ test('in a real browser: photos on their way go on, a key that didn’t arrive i
   await bare.run(`window.old = true`)
   await bare.send('Page.reload')
   await bare.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
+
+  // The browser lost everything it kept: the tab still has the key.
+  const empty = await open(people[3])
+  await until(hasKey(people[3]), 'the key arrives')
+  await empty.run(`window.old = true; Object.defineProperty(document, 'visibilityState', { value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`) // Into a pocket.
+  const { identifier } = await empty.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'indexedDB', { value: { open() { throw new DOMException('No', 'InvalidStateError') } } })` })
+  await empty.send('Network.clearBrowserCookies')
+  await empty.send('Storage.clearDataForOrigin', { origin: url, storageTypes: 'local_storage,indexeddb' })
+  await empty.send('Page.reload')
+  await empty.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
+  assert.match(reports.filter(line => line.startsWith('controlComeBack')).at(-1), / signedIn cookies:0 opened .* been:tab storage:InvalidStateError$/)
+  // Once the storage works again, it gets the key from the tab.
+  await empty.send('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+  await empty.run(`window.old = true; Object.defineProperty(document, 'visibilityState', { value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`)
+  await empty.send('Network.clearBrowserCookies')
+  await empty.send('Page.reload')
+  await empty.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
+  await until(() => empty.run(`new Promise(resolve => { const opening = indexedDB.open('hafa-tv'); opening.onerror = () => resolve(false); opening.onsuccess = () => {
+    const db = opening.result
+    if (!db.objectStoreNames.contains('keys')) return resolve(false)
+    const reading = db.transaction('keys').objectStore('keys').get('phone')
+    reading.onsuccess = () => { db.close(); resolve(Boolean(reading.result)) }
+  } })`), 'the storage has it again')
 })
 
 test('a key that was still on its way when somebody was removed isn’t sent again', async t => {
@@ -428,4 +459,41 @@ test('a key that was still on its way when somebody was removed isn’t sent aga
     assert.equal(p.sent.length, removed ? 1 : 2)
     p.back.removed()
   }
+})
+
+test('the key in the tab: kept after the page was put away, and used when the storage has an older one', async t => {
+  const names = ['localStorage', 'sessionStorage', 'indexedDB', 'history', 'document']
+  t.after(() => { for (const name of names) delete globalThis[name] })
+  const pairs = await Promise.all([0, 1].map(() => crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])))
+  const raw = async pair => Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url')
+  const [older, newer] = await Promise.all(pairs.map(raw))
+  const answer = result => { const request = {}; queueMicrotask(() => { request.result = result; request.onsuccess() }); return request }
+  globalThis.indexedDB = { open: () => answer({ close() {}, transaction: () => ({ objectStore: () => ({ get: () => answer(pairs[0]) }) }) }) }
+  globalThis.history = { state: { photo: 'x' }, replaceState(state) { this.state = state } }
+  globalThis.document = { visibilityState: 'hidden' }
+
+  // It was put away before the key was read. What else the tab knew stays.
+  const p = pageOf({ session: () => out })
+  p.back.keepInTab()
+  assert.deepEqual(globalThis.history.state, { photo: 'x' })
+  await p.back.signedIn({ state: 'active', keys: [] })
+  assert.deepEqual(globalThis.history.state, { photo: 'x', phoneKey: pairs[0] })
+  p.back.removed()
+  globalThis.history.state = null
+  p.back.keepInTab()
+  assert.equal(globalThis.history.state, null, 'nobody is signed in')
+
+  // The server knows only the one in the tab.
+  globalThis.history.state = { phoneKey: pairs[1] }
+  let isIn = false
+  const q = pageOf({ session: () => isIn ? { state: 'active' } : out, onSend: (path, data) => {
+    if (path === '/api/come-back' && data.key !== newer) throw Object.assign(Error('not-known-here'), { status: 404 })
+    isIn = true
+  } })
+  q.kept.localStorage.set('hafa-been-here', 'key')
+  assert.equal((await q.back.comeBack(out)).state, 'active')
+  assert.deepEqual(q.sent.map(([, data]) => data.key), [older, newer])
+  // From then on the one in the storage counts again, so the server gets it.
+  await q.back.signedIn({ state: 'active', keys: [] })
+  assert.equal(q.sent.at(-1)[1].key, older)
 })

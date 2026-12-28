@@ -229,7 +229,7 @@ test('the link signs in the same device, once, at the other address only, for tw
   const f = await fixture(t)
   const phone = await f.owner()
   assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active', keys: [], place: 'home' })
-  const noQuestion = ({ question, ...session }) => (assert.match(question, /^\d+\.[\w-]+\.[\w-]+$/), session)
+  const noQuestion = ({ question, page, ...session }) => (assert.match(question, /^\d+\.[\w-]+\.[\w-]+$/), assert.match(page, /^[\w-]{16}$/), session)
   assert.deepEqual(noQuestion(await phone.session('away')), { state: 'signed-out', place: 'away' })
   assert.deepEqual(noQuestion(await f.browser().session('home')), { state: 'signed-out' }, 'a stranger at home hears nothing about it')
 

@@ -7,9 +7,9 @@ import { openPlayed, playedRow } from './played-page.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
 import { screenSettings } from './screen-settings.js'
-import { createButtonGuard } from '/tap-guard.js'
+import { createButtonGuard } from './tap-guard.js'
 import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, tvForPicture, tvNow } from './tv-now.js'
-import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
+import { setAriaDisabled, setTextIfChanged } from './tv-shared.js'
 
 const TV_LOOK_MS = 2_000
 const FAILED_FIRST_MS = 8_000 // How long a tap that failed goes before a knock.

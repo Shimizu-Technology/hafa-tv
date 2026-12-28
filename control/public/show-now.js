@@ -1,5 +1,5 @@
-import { TV_CONFIRM_HASH, forgetTvQuestion, readTvNow, tvRefusedText } from '/tv-shared.js'
-import { createButtonGuard } from '/tap-guard.js'
+import { TV_CONFIRM_HASH, forgetTvQuestion, readTvNow, tvRefusedText } from './tv-shared.js'
+import { createButtonGuard } from './tap-guard.js'
 import { photoImagePath, photoOrigin, photoState } from './photo-changes.js'
 import { photoViewer } from './photo-viewer.js'
 import { can, familyTv } from './rights.js'

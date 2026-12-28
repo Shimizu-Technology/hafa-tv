@@ -35,13 +35,13 @@ export function pageUpdates({ mine, wouldLose, recall, remember, reload, onChang
     return now - touched >= LEFT_ALONE_MS && window.scrollY < NEAR_TOP_PX
   }
 
-  function reloadOnce() {
+  function reloadOnce(now = goodMoment()) {
     const before = reloads()
-    if (going || before.includes(other) || !goodMoment() || wouldLose()) return
+    if (going || before.includes(other) || !now || wouldLose()) return going
     remember(JSON.stringify([...before, other].slice(-20)))
-    if (!reloads().includes(other)) return // This browser keeps nothing, so it couldn't tell that it has done it already.
-    going = true
+    if (!reloads().includes(other)) return false // This browser keeps nothing, so it couldn't tell that it has done it already.
     reload()
+    return going = true
   }
 
   return {
@@ -55,6 +55,12 @@ export function pageUpdates({ mine, wouldLose, recall, remember, reload, onChang
         onChange()
       }
       if (other) reloadOnce()
+    },
+    // Nobody is signed in, so there's nothing on the page to wait for. Says whether it loads again.
+    startOver(version) {
+      if (!mine || !version || version === mine) return false
+      other = version
+      return reloadOnce(true)
     },
     touch() { touched = performance.now() },
     comeBack() { front = performance.now() },

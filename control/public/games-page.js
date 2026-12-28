@@ -1,13 +1,13 @@
 import { farRow } from './far-evening.js'
 import { icon, initial, listCard, listRow, meButton, segments } from './parts.js'
 import { can } from './rights.js'
-import { qrSvg } from '/qr.js'
+import { qrSvg } from './qr.js'
 import { grownBy } from './screen-height.js'
-import { BUTTON_STILL_MS, QUICK_STILL_MS, createButtonGuard } from '/tap-guard.js'
+import { BUTTON_STILL_MS, QUICK_STILL_MS, createButtonGuard } from './tap-guard.js'
 import {
   TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion, openTvQuestion, readTvNow,
   setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText, tvPauseOverText, tvRefusedText
-} from '/tv-shared.js'
+} from './tv-shared.js'
 
 const GAMES_POLL_MS = 1_000
 const GAMES_JOIN_POLL_MS = 2_000

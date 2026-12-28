@@ -265,11 +265,15 @@ export const controlRoutes = new Map(Object.entries({
       ...(address && { address })
     }
     // A phone whose browser has stopped sending the cookie answers the question with its key.
-    if (identity.state !== 'active') return { ...identity, ...where, ...(identity.state === 'signed-out' && { question: store.comeBackQuestion(place) }) }
+    if (identity.state !== 'active') return { ...identity, ...where, ...(identity.state === 'signed-out' && { question: store.comeBackQuestion(place), page: pageVersion }) }
     const { id, name, role, rights, state } = identity
     return { id, name, role, rights, state, keys: store.keyIds(id, place), ...where, ...(gamesConfigured ? { games: true } : {}) }
   }), renewsCookie: true },
-  '/api/key': { ...write('member', ({ data, identity, place, store }) => store.keepKey(identity.id, place, data.key)), harmless: true },
+  '/api/key': { ...write('member', ({ data, identity, place, store, tellKey }) => {
+    const kept = store.keepKey(identity.id, place, data.key)
+    tellKey()
+    return kept
+  }), harmless: true },
   // Without a key the page only says that it was signed in here once, for the log.
   '/api/come-back': {
     ...write('anyone', ({ data, identity, place, session, store, tellComeBack }) => {
@@ -600,7 +604,15 @@ export const versionOfPage = (html, routes) => createHash('sha256').update(JSON.
 ])).digest('base64url').slice(0, 16)
 const html = shell.handler().toString()
 export const pageVersion = versionOfPage(html, controlRoutes)
-Object.assign(shell, publicAsset(Buffer.from(html.replace('name="hafa-page" content=""', `name="hafa-page" content="${pageVersion}"`)), shell.type))
+// The version is in the address of every script and style: /at/<version>/control.js, and that one's imports are relative.
+// A browser that opens its tabs again (Chrome on an iPhone, each time it starts) takes files it still has without asking
+// whether they changed. With one address for all versions, a phone went on running the old scripts in the new page.
+Object.assign(shell, publicAsset(Buffer.from(html.replace('name="hafa-page" content=""', `name="hafa-page" content="${pageVersion}"`)
+  .replace(/ (href|src)="(\/[\w-]+\.(?:css|js))"/g, ` $1="/at/${pageVersion}$2"`)), shell.type))
+// A page that was opening just when an update came asks for the scripts of before. It gets this instead of its main script,
+// and loads itself again: index.html is never kept, so then it's the new one.
+const startOver = publicAsset(Buffer.from('location.reload()\n'), 'text/javascript; charset=utf-8')
+const versioned = /^\/at\/([\w-]{1,32})(\/[\w-]+\.(?:css|js))$/
 
 function validRouteType(type) {
   if (typeof type === 'string') return mediaType.test(type.split(';')[0]) && !/[^ -~]/.test(type)
@@ -797,6 +809,10 @@ function browserOf(agent = '') {
   const [, major, minor] = /\bOS (\d{1,3})_(\d{1,3})/.exec(agent) ?? []
   return [name ? `${name}/${version}` : 'other', major && `iOS/${major}.${minor}`].filter(Boolean).join(' ')
 }
+
+// What the page found of what it keeps in the browser: whether it was signed in here before, and how reading its key went.
+const keptThere = data => ['been', 'storage'].filter(name => typeof data[name] === 'string' && /^\w{1,40}$/.test(data[name]))
+  .map(name => `${name}:${data[name]}`)
 
 function setCookie(response, raw) {
   response.setHeader('Set-Cookie', `${cookieName}=${raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=34560000`)
@@ -1058,7 +1074,10 @@ export function controlHTTP({
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
     let found
     try {
-      found = matchRoute(req.url)
+      const [, version = pageVersion, file = req.url] = versioned.exec(req.url) ?? []
+      // The files of another version aren't here any more, and a mix of two could break the page.
+      if (version !== pageVersion && file !== '/control.js') throw new ControlError(404, 'not-found')
+      found = version === pageVersion ? matchRoute(file) : { route: startOver }
     } catch (error) {
       if (error instanceof ControlError && error.status === 404) error.goTo = pageInstead(req)
       throw error
@@ -1137,7 +1156,8 @@ export function controlHTTP({
         identity, session, data, store, id, place, otherAddress, address: address(), ...(route.first && { prepared }),
         askDeleted: req.headers['hafa-deleted'] === 'ask', // The page can say that a photo was deleted before, and ask.
         tellComeBack: how => report(['controlComeBack', new Date(now()).toISOString(), how, 'cookies:' + sentCookies(req).length,
-          comeBackTimes.includes(data.when) ? data.when : 'unknown', browserOf(req.headers['user-agent'])].join(' '))
+          comeBackTimes.includes(data.when) ? data.when : 'unknown', browserOf(req.headers['user-agent']), ...keptThere(data)].join(' ')),
+        tellKey: () => report(['controlKey', new Date(now()).toISOString(), browserOf(req.headers['user-agent']), ...keptThere(data)].join(' '))
       }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
