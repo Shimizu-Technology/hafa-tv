@@ -5,7 +5,7 @@ import { switchLabel } from './people.js'
 // Also the line for a screen this person may not use, and for a server that doesn't answer.
 export function entryScreens({
   main, node, box, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
-  load, place, address, isBlocked
+  load, place, address, isBlocked, comeBack, wasIn, isSure
 }) {
   const root = node('div', '', 'entry-root')
   let poll
@@ -34,14 +34,18 @@ export function entryScreens({
 
   // A phone's browser can open the page before its saved sign-in is ready. So look again by
   // itself twice, and whenever somebody comes back to the page, before anyone asks for a new invite.
+  // A phone that was in here before has tried to come back by itself already (sign-back.js), and does so with every look.
   function signedOut(wanted) {
     const line = status()
     line.hidden = false // Empty until there's something to say, so a screen reader hears the change.
     const again = button('Check again', () => void check(true))
-    showEntry('Hafa TV',
-      node('p', 'The family’s photos on the TV at home. To come in, ask somebody who’s already here for an invite, and open the link they send you.'),
+    const before = wasIn()
+    showEntry(before ? 'Almost there' : 'Hafa TV',
+      before ? node('p', 'This phone was in here before, but its browser has lost track of that. Tap “Check again”. If that doesn’t help, close the browser completely and open it again. ' +
+        (isSure() ? 'You don’t need a new invite.' : 'If that doesn’t help either, ask somebody who’s already here for a new invite.'))
+        : node('p', 'The family’s photos on the TV at home. To come in, ask somebody who’s already here for an invite, and open the link they send you.'),
       ...(place() === 'away' && address() ? [newAddress()] : place() === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
-      box(node('p', 'Been here before on this phone?'), again, line))
+      box(...(before ? [] : [node('p', 'Been here before on this phone?')]), again, line))
     let checking = null
     let tapped = false
     function check(byHand = false) {
@@ -54,10 +58,12 @@ export function entryScreens({
     }
     async function ask() {
       try {
-        const current = await api('/api/session')
+        let current = await api('/api/session')
         if (!wanted()) return
+        if (current.state === 'signed-out') current = await comeBack(current, tapped) ?? current
+        if (!wanted() || current === 'reloading') return
         if (current.state !== 'signed-out') await load()
-        else if (tapped) line.textContent = 'This phone isn’t signed in here. Open Hafa TV the same way as when you joined, such as in Safari or Chrome.'
+        else if (tapped) line.textContent = before ? 'Not yet. Close the browser completely, open it again, and come back here.' : 'This phone isn’t signed in here. Open Hafa TV the same way as when you joined, such as in Safari or Chrome.'
       } catch (error) {
         if (tapped && wanted()) setStatus(line, error)
       } finally {

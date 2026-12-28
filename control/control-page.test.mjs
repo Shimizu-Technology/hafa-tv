@@ -21,7 +21,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -34,6 +34,8 @@ const overview = (overrides = {}) => ({ devices: [owner, tablet], invites: [], w
 function page(path, respond, storage = new Map(), env = {}) {
   let focused
   const location = new URL(path, 'https://example.test')
+  const reloads = []
+  location.reload = () => reloads.push(elapsed)
   let scrollY = 0
   let elapsed = 0
   const timers = new Map()
@@ -338,6 +340,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   // One at a time is easier to follow. Tests about sending two at once ask for it.
   runInNewContext(env.twoAtOnce ? script : script.replace('MOST_LANES = 2', 'MOST_LANES = 1'), world)
   return {
+    reloads,
     world, // The page's own functions, for a part another screen will use.
     document, main, nav, dialog, notice,
     get strip() { return body.children.find(item => item.className === 'strip') },
@@ -1005,7 +1008,7 @@ test('every request of the page goes through one place, so every change can be r
   const uses = pattern => files.flatMap(name =>
     [...readFileSync(new URL('./public/' + name, import.meta.url), 'utf8').matchAll(pattern)].map(() => name))
   assert.deepEqual(uses(/\bfetch\s*\(/g), ['away.js', 'control.js'], 'send changes with api(path, data). away.js only looks whether another address answers')
-  assert.deepEqual(uses(/\bask\(path/g), Array(5).fill('control.js'), 'only api() and sendOnce() may use ask(), and read(), which changes nothing')
+  assert.deepEqual(uses(/\bask\(path/g), Array(7).fill('control.js'), 'only api() and sendOnce() may use ask(), read() and signBack(), which change nothing with it, and ask() for a request that was refused because nobody was signed in')
   assert.deepEqual(uses(/\bsendOnce\(/g), ['show-now.js', 'tv-page.js'], 'only for the keys of the TV remote')
   assert.deepEqual(uses(/\bXMLHttpRequest\b/g), ['upload-page.js'], 'only for sending photos, which have receipts')
   assert.deepEqual(uses(/\b(?:sendBeacon|WebSocket|EventSource)\b|<form[^>]+action/g), [])
@@ -12396,16 +12399,22 @@ test('a game without points shows only names, in the order they come, and points
 
 test('a sign-in that is lost on the Games page is looked for again, and Games comes back by itself', async () => {
   let lost = false
+  let helps = false
   const f = await openGames({ on: path => !lost ? undefined
+    : path === '/api/come-back' && helps ? (lost = false, { device: 'owner' })
     : path === '/api/session' ? { state: 'signed-out' } : { status: 403, error: 'access-denied' } })
   await inRoom(f, 2, 'draw')
   await f.tap(f.get('games-end'))
   lost = true
   await f.screen.pass(1_000)
-  assert.match(f.text(), /Been here before on this phone\?/)
+  await setImmediate()
+  assert.equal(f.screen.reloads.length, 1, 'nothing else helped, so the page starts over')
   assert.equal(f.screen.dialog.open, false)
+
+  helps = true // The browser takes the new cookie.
+  f.screen.event('pageshow', { persisted: true })
   const asked = f.calls('/api/games').length
-  lost = false
+  await setImmediate()
   await f.screen.pass(1_000)
   assert.match(f.text(), /Drawing now: /)
   assert.ok(f.get('games-end'))

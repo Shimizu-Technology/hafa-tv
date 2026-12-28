@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { createHash, createHmac, createPublicKey, randomBytes, randomInt, randomUUID, verify } from 'node:crypto'
 import { can, earlierTv, familyRights, familyTv, rightNames, switches, withRight } from './public/rights.js'
 
 const day = 86_400_000
@@ -13,7 +13,22 @@ export const placeOf = stored => stored.startsWith(awayMark) ? 'away' : 'home'
 // Where a device has no sign-in, a value that no cookie can match.
 const signedOutMark = 'signed-out-'
 const crossingLife = 120_000
+const keysEach = 4 // One browser, at the page's port of before and at the address without one, with some to spare.
+const earlierEach = 5
+const questionLife = 120_000
 export const isRole = value => value === 'owner' || value === 'member'
+
+// What a phone signs to come back: these words, so that what it signs is good for nothing else, and the server's question.
+export const comeBackWords = question => 'Hafa TV: this phone comes back. ' + question
+
+// The public half of a P-256 key, as a browser gives it: 4, then both numbers.
+export function publicKey(text) {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(text)) return null
+  const raw = Buffer.from(text, 'base64url')
+  if (raw[0] !== 4 || raw.toString('base64url') !== text) return null
+  const [x, y] = [raw.subarray(1, 33), raw.subarray(33)].map(part => part.toString('base64url'))
+  try { return createPublicKey({ key: { kty: 'EC', crv: 'P-256', x, y }, format: 'jwk' }) } catch { return null }
+}
 
 export class ControlError extends Error {
   constructor(status, code, details = {}) {
@@ -91,6 +106,18 @@ export function deviceStore(db, now, nextCode = randomInt) {
     CREATE TABLE IF NOT EXISTS other_sign_ins (
       device TEXT PRIMARY KEY REFERENCES devices(id), token_hash TEXT UNIQUE NOT NULL
     ) STRICT;
+    -- A browser can stop sending its cookie and send it again days later. Meanwhile the device came back with its key
+    -- and has a new sign-in. Here are those from before, which still count. "current" is the device's sign-in at that
+    -- address since. When that's another one now, somebody was signed out or moved by a version that doesn't know these
+    -- two tables, and the row counts no more.
+    CREATE TABLE IF NOT EXISTS earlier_sign_ins (
+      token_hash TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(id),
+      current TEXT NOT NULL, used INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS device_keys (
+      id TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(id), key TEXT NOT NULL,
+      current TEXT NOT NULL, used INTEGER NOT NULL
+    ) STRICT;
   `)
 
   if (!db.prepare('PRAGMA table_info(invites)').all().some(col => col.name === 'name')) {
@@ -110,7 +137,10 @@ export function deviceStore(db, now, nextCode = randomInt) {
 
   const withRights = row => row && { ...row, rights: parseRights(row.rights) }
   const byToken = db.prepare('SELECT id, name, role, state, last_seen, rights FROM devices WHERE token_hash = ?1 ' +
-    'OR id = (SELECT device FROM other_sign_ins WHERE token_hash = ?1)')
+    'OR id = (SELECT device FROM other_sign_ins WHERE token_hash = ?1) ' +
+    'OR id = (SELECT earlier.device FROM earlier_sign_ins AS earlier WHERE earlier.token_hash = ?1 AND ' +
+    '(EXISTS (SELECT 1 FROM devices AS main WHERE main.id = earlier.device AND main.token_hash = earlier.current) ' +
+    'OR EXISTS (SELECT 1 FROM other_sign_ins AS other WHERE other.device = earlier.device AND other.token_hash = earlier.current)))')
   const selectActive = db.prepare("SELECT id, role, rights FROM devices WHERE id = ? AND state = 'active'")
   const activeById = id => withRights(selectActive.get(id))
   const bySecret = db.prepare('SELECT * FROM invites WHERE secret_hash = ?')
@@ -207,6 +237,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
   function remove(id, actor) {
     requireAnotherOwner(requireActive(id))
     db.prepare("UPDATE devices SET state = 'removed' WHERE id = ?").run(id)
+    db.prepare('DELETE FROM device_keys WHERE device = ?').run(id)
     cancelInvitesFrom(id)
     cancelInvalidHostInvites()
     event(actor, 'device-removed', id)
@@ -247,8 +278,53 @@ export function deviceStore(db, now, nextCode = randomInt) {
     return devices().map(device => ({ ...device, signedInAt: signIns(device.id).map(placeOf).sort() }))
   }
 
-  // Without this sign-in, could any owner still open the page?
-  const ownerElsewhere = tokenHash => activeOwners.all().some(owner => signIns(owner.id).some(stored => stored !== tokenHash))
+  const signInAt = (id, place) => signIns(id).find(stored => placeOf(stored) === place) ?? null
+
+  // Without this device's sign-in at this address, could any owner still open the page?
+  const ownerElsewhere = (id, place) => activeOwners.all()
+    .some(owner => signIns(owner.id).some(stored => owner.id !== id || placeOf(stored) !== place))
+
+  // A device has one sign-in at each address.
+  function setSignIn(id, tokenHash) {
+    const place = placeOf(tokenHash)
+    const joined = db.prepare('SELECT token_hash FROM devices WHERE id = ?').get(id).token_hash
+    const setMain = value => db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run(value, id)
+    const setOther = value => db.prepare(`INSERT INTO other_sign_ins VALUES (?, ?)
+      ON CONFLICT (device) DO UPDATE SET token_hash = excluded.token_hash`).run(id, value)
+    if (placeOf(joined) === place) setMain(tokenHash)
+    else if (place === 'away') setOther(tokenHash)
+    else {
+      // Versions from before the second address only look in devices, so the home sign-in belongs there.
+      setMain(tokenHash)
+      setOther(joined)
+    }
+  }
+
+  // The browser that was this device here is so no longer: neither its cookies nor its key bring it back.
+  function forgetBrowser(id, place) {
+    for (const [table, column] of [['earlier_sign_ins', 'token_hash'], ['device_keys', 'id']]) {
+      for (const { stored } of db.prepare(`SELECT ${column} AS stored FROM ${table} WHERE device = ?`).all(id)) {
+        if (placeOf(stored) === place) db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(stored)
+      }
+    }
+  }
+
+  // Those that count, the last used first.
+  const keysAt = (id, place) => db.prepare('SELECT id, current FROM device_keys WHERE device = ? ORDER BY used DESC, rowid DESC').all(id)
+    .filter(key => placeOf(key.id) === place && key.current === signInAt(id, place)).map(key => key.id)
+  const earlierAt = (id, current) => db.prepare('SELECT token_hash FROM earlier_sign_ins WHERE device = ? AND current = ? ORDER BY used DESC, rowid DESC')
+    .all(id, current).map(row => row.token_hash)
+
+  // Questions for a phone that wants to come back. A question carries its own time and mark, so asking costs no memory.
+  // Each works once, and none after a restart.
+  const questionMark = randomBytes(32)
+  const answeredQuestions = new Map()
+  const markOf = (time, salt, place) => createHmac('sha256', questionMark).update([time, salt, place].join('.')).digest('base64url')
+  function isOpenQuestion(question, place) {
+    if (typeof question !== 'string' || question.length > 200 || answeredQuestions.has(question)) return false
+    const [time, salt, mark, ...more] = question.split('.')
+    return !more.length && mark === markOf(time, salt, place) && now() - Number(time) >= 0 && now() - Number(time) < questionLife
+  }
 
   // Links that take a signed-in device to the page's other address: one for each device and direction,
   // for two minutes. Only in memory, so a restart ends them all.
@@ -260,10 +336,12 @@ export function deviceStore(db, now, nextCode = randomInt) {
   }
 
   // One address only. The device stays, and can come back with a link from where it's still signed in.
-  function signOut(device, tokenHash) {
-    db.prepare('DELETE FROM other_sign_ins WHERE token_hash = ?').run(tokenHash)
-    db.prepare('UPDATE devices SET token_hash = ? WHERE token_hash = ?').run(signedOutMark + randomUUID(), tokenHash)
-    event(device, 'device-signed-out-' + placeOf(tokenHash), device)
+  function signOut(device, place) {
+    const stored = signInAt(device, place)
+    db.prepare('DELETE FROM other_sign_ins WHERE token_hash = ?').run(stored)
+    db.prepare('UPDATE devices SET token_hash = ? WHERE token_hash = ?').run(signedOutMark + randomUUID(), stored)
+    forgetBrowser(device, place)
+    event(device, 'device-signed-out-' + place, device)
   }
 
   cancelInvalidHostInvites()
@@ -299,25 +377,58 @@ export function deviceStore(db, now, nextCode = randomInt) {
       if (!device) throw new ControlError(404, 'link-finished')
       const here = identity(tokenHash)
       if (!['signed-out', 'waiting', 'active'].includes(here.state)) throw new ControlError(409, 'fresh-cookie-required')
-      if (here.role === 'owner' && activeById(device).role !== 'owner' && !ownerElsewhere(tokenHash)) {
+      if (here.role === 'owner' && activeById(device).role !== 'owner' && !ownerElsewhere(here.id, place)) {
         throw new ControlError(409, 'only-owner-here')
       }
       crossings.delete(hashFor(place, secret))
       if (here.id === device) return { device }
-      if (here.id) signOut(here.id, tokenHash)
+      if (here.id) signOut(here.id, place)
       db.prepare("UPDATE joins SET state = 'declined' WHERE token_hash = ? AND state = 'waiting'").run(tokenHash)
-      const joined = db.prepare('SELECT token_hash FROM devices WHERE id = ?').get(device).token_hash
-      const setMain = value => db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run(value, device)
-      const setOther = value => db.prepare(`INSERT INTO other_sign_ins VALUES (?, ?)
-        ON CONFLICT (device) DO UPDATE SET token_hash = excluded.token_hash`).run(device, value)
-      if (placeOf(joined) === place) setMain(tokenHash)
-      else if (place === 'away') setOther(tokenHash)
-      else {
-        // Versions from before the second address only look in devices, so the home sign-in belongs there.
-        setMain(tokenHash)
-        setOther(joined)
-      }
+      forgetBrowser(device, place)
+      // This browser may have been a device before that signed out, or one that's removed.
+      db.prepare('DELETE FROM earlier_sign_ins WHERE token_hash = ?').run(tokenHash)
+      setSignIn(device, tokenHash)
       event(device, 'device-crossed-' + place, device)
+      return { device }
+    },
+    // The page keeps a key in the browser beside the cookie, and tells the server the half that isn't secret. With it a
+    // phone comes back by itself when its browser has stopped sending the cookie.
+    keyIds: (id, place) => keysAt(id, place).map(key => key.slice(-64)),
+    keepKey(id, place, text) {
+      if (!publicKey(text)) throw new ControlError(400, 'invalid-key')
+      const current = signInAt(id, place)
+      if (!current) throw new ControlError(409, 'fresh-cookie-required')
+      // The same browser can have been another device before.
+      db.prepare(`INSERT INTO device_keys (id, device, key, current, used) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE
+        SET device = excluded.device, current = excluded.current, used = excluded.used`).run(hashFor(place, text), id, text, current, now())
+      for (const extra of keysAt(id, place).slice(keysEach)) db.prepare('DELETE FROM device_keys WHERE id = ?').run(extra)
+      return {}
+    },
+    comeBackQuestion(place) {
+      const time = String(now())
+      const salt = randomBytes(12).toString('base64url')
+      return [time, salt, markOf(time, salt, place)].join('.')
+    },
+    // `tokenHash` is of a new cookie. The one from before goes on counting, because the browser may find it again.
+    // Only a phone that has the key hears that the server doesn't know it.
+    comeBack({ key: text, question, signature }, tokenHash) {
+      const place = placeOf(tokenHash)
+      const refused = new ControlError(409, 'ask-again')
+      if (!isOpenQuestion(question, place) || typeof signature !== 'string' || signature.length > 200) throw refused
+      const key = publicKey(text)
+      if (!key || !verify('sha256', Buffer.from(comeBackWords(question)), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))) throw refused
+      const id = hashFor(place, text)
+      const device = db.prepare('SELECT device FROM device_keys WHERE id = ?').get(id)?.device
+      if (!device || !activeById(device) || !keysAt(device, place).includes(id)) throw new ControlError(404, 'not-known-here')
+      for (const [asked, until] of answeredQuestions) if (until <= now()) answeredQuestions.delete(asked)
+      answeredQuestions.set(question, now() + questionLife)
+      const before = signInAt(device, place)
+      setSignIn(device, tokenHash)
+      for (const table of ['earlier_sign_ins', 'device_keys']) db.prepare(`UPDATE ${table} SET current = ? WHERE device = ? AND current = ?`).run(tokenHash, device, before)
+      db.prepare('INSERT OR REPLACE INTO earlier_sign_ins VALUES (?, ?, ?, ?)').run(before, device, tokenHash, now())
+      db.prepare('UPDATE device_keys SET used = ? WHERE id = ?').run(now(), id)
+      for (const stored of earlierAt(device, tokenHash).slice(earlierEach)) db.prepare('DELETE FROM earlier_sign_ins WHERE token_hash = ?').run(stored)
+      event(device, 'device-came-back-' + place, device)
       return { device }
     },
     identity,
@@ -330,8 +441,9 @@ export function deviceStore(db, now, nextCode = randomInt) {
       return { state: 'open', name: invite.name ?? null }
     },
     devices,
-    touch(id) {
+    touch(id, tokenHash) {
       const time = now()
+      if (tokenHash) db.prepare('UPDATE earlier_sign_ins SET used = ? WHERE token_hash = ? AND used <= ?').run(time, tokenHash, time - 60_000)
       db.prepare('UPDATE devices SET last_seen = ? WHERE id = ? AND last_seen <= ?').run(time, id, time - 60_000)
     },
     overview() {

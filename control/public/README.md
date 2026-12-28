@@ -27,6 +27,7 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `far-evening.js` | Family off island: what's known about the evening, for the row on Play, the line on TV and the number on Play, and its sheet (open, share the link, let in, take out, close). The frame has one and any screen opens it with `openEvening(opener)`. After a gap (a phone that slept, no connection) it gives up what it knew until the next answer, by the clock on the wall. It's asked about every second while it's on, seldom while it's closed, and hardly in a house without it. A guest's name and place are a stranger's words: text only, and between marks that keep their direction to themselves (`farName`) |
 | `people-page.js`, `people.js` | People and invites, one person's special rights, the words for rights |
 | `updates.js` | A page from before an update loads itself again when nobody loses anything by it, once for each version, and offers it in one line until then. A screen says with `wouldLose()`, in a sentence for whoever taps Reload, what would be gone |
+| `sign-back.js` | A phone whose browser has stopped sending the sign-in cookie comes back by itself, with a key kept beside it (`control/README.md`, "Signed in") |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
 | `screen-height.js` | The height of the screen, held still while somebody scrolls. Sizes use `--screen`, never `svh` or `dvh` |
 | `rights.js` | Who may do what. The server uses the same file |

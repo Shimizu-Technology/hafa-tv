@@ -209,6 +209,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/played': { method: 'GET', who: 'public', status: [200] },
     '/away.js': { method: 'GET', who: 'public', status: [200] },
     '/api/reach': { method: 'GET', who: 'public', status: [200] },
+    '/api/key': { method: 'POST', body: { key: 'x' }, who: 'member', status: [400] },
+    '/api/come-back': { method: 'POST', body: { key: null }, who: 'anyone', status: [200, 409] },
     '/updates.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
@@ -217,6 +219,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/far-evening.js': { method: 'GET', who: 'public', status: [200] },
     '/games-page.js': { method: 'GET', who: 'public', status: [200] },
     '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
+    '/sign-back.js': { method: 'GET', who: 'public', status: [200] },
     '/screen-height.js': { method: 'GET', who: 'public', status: [200] },
     '/tv-shared.js': { method: 'GET', who: 'public', status: [200] },
     ...Object.fromEntries([...readGameIcons().keys()]
@@ -1156,7 +1159,7 @@ test('every change on the page can be repeated, and a new one can too without do
     else assert.deepEqual(replies[1].data, replies[0].data, path)
   }
   // A pass and the link for a guest are secrets that nothing keeps, so a repeat asks again.
-  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview', '/api/games/pass', '/api/games/far/link'], 'only what changes nothing may run again')
+  assert.deepEqual(runsAgain, ['/api/key', '/api/come-back', '/api/cross-preview', '/api/join-cookie', '/api/join-preview', '/api/games/pass', '/api/games/far/link'], 'only what changes nothing may run again')
 })
 
 test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {
@@ -2094,13 +2097,18 @@ test('a promise returned by a write aborts the transaction', async t => {
   assert.equal(asyncInvoked, false)
 })
 
-test('duplicate control cookies never identify a signed-in device', async t => {
+test('several control cookies identify a device only when nothing speaks for another one', async t => {
   const f = await fixture(t)
   const owner = await f.firstOwner()
+  const other = await f.addDevice(owner)
   const unrelated = '__Host-hafa=' + token()
   assert.equal((await f.http('/api/session', { cookie: 'unrelated=ok; ' + owner.browser })).data.state, 'active')
   for (const cookie of [owner.browser + '; ' + unrelated, unrelated + '; ' + owner.browser, owner.browser + '; ' + owner.browser]) {
-    assert.deepEqual((await f.http('/api/session', { cookie })).data, { state: 'signed-out' })
+    assert.equal((await f.http('/api/session', { cookie })).data.id, owner.id)
+  }
+  const many = Array.from({ length: 5 }, () => '__Host-hafa=' + token()).join('; ')
+  for (const cookie of [owner.browser + '; ' + other.browser, other.browser + '; ' + owner.browser, unrelated + '; __Host-hafa=' + token(), many + '; ' + owner.browser]) {
+    assert.equal((await f.http('/api/session', { cookie })).data.state, 'signed-out')
     assert.equal((await f.http('/api/devices', { cookie })).status, 403)
   }
 })
@@ -2302,7 +2310,7 @@ test('a browser may keep the page code but checks it each time, and nothing else
   const f = await fixture(t)
   const code = ['/control.js', '/qr.js', '/albums.js', '/albums-look.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/dropped-photos.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/settings-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/photos.css',
-    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/far-evening.js', '/tap-guard.js', '/screen-height.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
+    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/far-evening.js', '/tap-guard.js', '/sign-back.js', '/screen-height.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
     '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js', '/played-page.js']
   const tags = new Set()
   for (const path of code) {
