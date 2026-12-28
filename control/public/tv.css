@@ -77,10 +77,8 @@ body:has(.tv-screen:not([hidden]) > .tv-dock:not([hidden], .tv-dock-flows)) { --
 .tv-now-actions .remote-key { flex-direction: row; gap: var(--s2); box-shadow: none; }
 
 /* A phone with its browser's bars: the words, their buttons and the quiet line all fit without scrolling. */
-@media (max-height: 44em) {
-  .tv-now-other.tv-now-other { gap: 10px; padding-block: var(--s2); }
-  .tv-now-name { font-size: 1.625rem; }
-}
+.is-low .tv-now-other.tv-now-other { gap: 10px; padding-block: var(--s2); }
+.is-low .tv-now-name { font-size: 1.625rem; }
 
 /* What just played, in one line that scrolls sideways to the edge of the screen. Its room is there before there's anything. */
 .tv-played { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s1); min-height: calc(2rem + 72px); }

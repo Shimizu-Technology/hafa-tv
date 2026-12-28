@@ -6,7 +6,7 @@ import { photoImagePath } from './photo-changes.js'
 import { openPlayed, playedRow } from './played-page.js'
 import { tvRemote } from './remote.js'
 import { can, earlierTv, familyTv } from './rights.js'
-import { screenHeight } from './screen-height.js'
+import { grownBy, screenHeight } from './screen-height.js'
 import { screenSettings } from './screen-settings.js'
 import { createButtonGuard } from '/tap-guard.js'
 import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, tvForPicture, tvNow } from './tv-now.js'
@@ -524,11 +524,11 @@ export function tvScreen({
     }
   }
 
-  // Before anybody scrolls. On a laptop, and on a phone on its side, the row is in the page anyway.
+  // Where the row is without the browser's bars having come or gone since. On a laptop, and on a phone on its side, the row is in the page anyway.
   function coversDoors() {
     if (window.getComputedStyle?.(dock).position !== 'fixed') return false
     const words = [...doors.children].map(door => door.lastChild.getBoundingClientRect().bottom + window.scrollY)
-    return Math.max(...words) > dock.getBoundingClientRect().top - 4
+    return Math.max(...words) > dock.getBoundingClientRect().top - grownBy() - 4
   }
 
   main.classList.add('tv-screen')

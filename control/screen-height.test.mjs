@@ -9,7 +9,7 @@ import { startHouse } from './house.fixture.mjs'
 import { person } from './photo-library.fixture.mjs'
 
 const KEYS = ['powerOff', 'volumeUp', 'volumeDown', 'mute', 'home', 'back', 'up', 'down', 'left', 'right', 'ok', 'input']
-const BARS = [664, 698, 748, 720, 664, 780] // Going, coming back, and gone altogether.
+const BARS = [34, 84, 116, 20, 0] // Going, gone altogether, and coming back.
 
 // Every part of the page with its size, and how far it is from the top of the page.
 const sizes = `[...document.querySelectorAll('main *, dialog[open] .more-buttons, dialog[open] .more-buttons *')].filter(item => item.offsetParent && !item.closest('svg svg, option')).map(item => {
@@ -19,7 +19,7 @@ const sizes = `[...document.querySelectorAll('main *, dialog[open] .more-buttons
 })`
 const picture = `Math.round(document.querySelector('.tv-now .live-picture').getBoundingClientRect().height)`
 
-test('no size on the page follows the browser’s bars while somebody scrolls', { timeout: 240_000 }, async t => {
+test('no size on the page follows the browser’s bars while somebody scrolls', { timeout: 400_000 }, async t => {
   const someone = person('Someone')
   const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
   if (!browser) return t.skip('no Chrome')
@@ -45,23 +45,36 @@ test('no size on the page follows the browser’s bars while somebody scrolls', 
     return { page, resize, scroll }
   }
 
-  for (const [path, ready] of [
+  // Low screens on both sides of what's laid out differently on them, and the page opened with and without the bars.
+  for (const [width, height, text] of [[390, 664, 100], [320, 568, 100], [375, 667, 130]]) for (const [path, ready, on] of [
     ['/', `document.querySelectorAll('.tv-door').length === 3 && document.querySelector('.tv-dock .remote-label')?.offsetParent`],
+    ['/', `document.querySelector('.tv-now-name')?.offsetParent`, 'off'],
     ['/photos', `document.querySelectorAll('main img').length > 3`],
     ['/check', `document.querySelectorAll('main img').length > 3`],
     ['/games', `document.querySelectorAll('main button').length > 3`]
   ]) {
-    const { page, resize, scroll } = await open(path, ready)
+    Object.assign(house.tv.state, on === 'off' ? { reading: { on: 'off', app: null, age: 100 }, live: false } : { reading: { on: 'hafaTV', app: null, age: 100 }, live: true })
+    const { page, resize, scroll } = await open(path, ready, { width, height })
+    await page.run(`document.documentElement.style.fontSize = '${text}%'; window.dispatchEvent(new Event('resize')); new Promise(done => setTimeout(done, 500))`)
     // Nothing waits in the made-up house, so the place of the photo to check is put there.
     if (path === '/check') await page.run(`document.querySelector('main').insertAdjacentHTML('beforeend', '<div class="review-panel"><div class="review-stage"></div></div>')`)
     await scroll()
     const before = await page.run(sizes)
     assert.ok(before.length > 10, path)
-    for (const height of BARS) {
-      await resize(390, height)
-      assert.deepEqual(await page.run(sizes), before, `${path} at ${height}`)
+    for (const more of BARS) {
+      await resize(width, height + more)
+      assert.deepEqual(await page.run(sizes), before, `${path} ${on ?? ''} at ${width} by ${height}, ${text}%, and ${more} more`)
     }
   }
+  Object.assign(house.tv.state, { reading: { on: 'hafaTV', app: null, age: 100 }, live: true })
+
+  // Opened without the bars, which come later.
+  const bare = await open('/', `document.querySelectorAll('.tv-door').length === 3`, { width: 320, height: 684 })
+  await bare.scroll()
+  const bareSizes = await bare.page.run(sizes)
+  await bare.resize(320, 568)
+  await bare.page.run(`new Promise(done => setTimeout(done, 2500))`) // The page draws itself again with what's new.
+  assert.deepEqual(await bare.page.run(sizes), bareSizes)
 
   // The round pad under More buttons, too.
   const sheet = await open('/', `document.querySelector('[data-control="more-buttons"]')?.offsetParent`)
@@ -87,12 +100,42 @@ test('no size on the page follows the browser’s bars while somebody scrolls', 
   await phone.resize(390, 760)
   assert.equal(await phone.page.run(picture), high)
 
+  // The keyboard isn't the browser's bars, and what it takes comes back.
+  await phone.page.run(`document.querySelector('main').insertAdjacentHTML('beforeend', '<input id="words">'); document.querySelector('#words').focus()`)
+  await phone.resize(390, 420)
+  await phone.scroll()
+  await phone.page.run(`document.querySelector('#words').blur()`)
+  await phone.resize(390, 760)
+  assert.equal(await phone.page.run(picture), high)
+
   // With a mouse it follows the window.
   const computer = await open('/', `document.querySelectorAll('.tv-door').length === 3`, { width: 1280, height: 640, phone: false })
   const small = await computer.page.run(picture)
   await computer.scroll()
   await computer.resize(1280, 900)
   assert.ok(await computer.page.run(picture) > small)
+})
+
+test('a browser without svh or matchMedia still gets a height that stays', { timeout: 60_000 }, async t => {
+  const someone = person('Someone')
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people: [someone] })
+  t.after(() => house.close())
+  const [name, value] = someone.cookie.split('=')
+  const page = await browser.page({ width: 390, height: 664, mobile: true, url: 'about:blank' })
+  await page.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `delete window.matchMedia; window.matchMedia = undefined
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { get() { return this.className === 'screen-probe' ? 0 : this.getBoundingClientRect().height } })` })
+  await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+  await page.send('Page.navigate', { url: house.control.origin + '/' })
+  await page.until(`document.querySelectorAll('.tv-door').length === 3`)
+  const height = `document.documentElement.style.getPropertyValue('--screen')`
+  assert.equal(await page.run(height), '664px')
+  await page.run(`window.dispatchEvent(new Event('touchmove'))`)
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 748, deviceScaleFactor: 1, mobile: true })
+  await page.until(`innerHeight === 748`)
+  assert.equal(await page.run(height), '664px')
 })
 
 test('sizes come from --screen, never from a height that changes while somebody scrolls', () => {
@@ -102,4 +145,12 @@ test('sizes come from --screen, never from a height that changes while somebody 
     // The measuring itself, and a page that is at least as high as the screen.
     assert.deepEqual(found.filter(line => !/--screen-now:|^body \{/.test(line)), [], file)
   }
+})
+
+test('a breakpoint for the height is only there where the browser’s bars never cross it', () => {
+  const folder = new URL('./public/', import.meta.url)
+  const found = readdirSync(folder).filter(name => name.endsWith('.css'))
+    .flatMap(file => readFileSync(new URL(file, folder), 'utf8').split('\n').filter(line => /@media.*(?:max|min)-height/.test(line)))
+  // On its side, a computer, and the few words for somebody who isn't in.
+  assert.deepEqual(found.filter(line => !/max-height: (?:460px|28\.75em|30em)|min-height: 32em|max-height: 34em/.test(line)), [])
 })
