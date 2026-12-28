@@ -7,7 +7,9 @@
 // When that doesn't help either, because the browser doesn't take the new cookie, the page loads itself again, once. That
 // gives it a fresh start with the browser's storage.
 const WORDS = 'Hafa TV: this phone comes back. ' // As in devices.mjs.
-const BEEN_HERE = 'hafa-been-here' // 'in', or 'key' once the server has the key, too.
+// 'in', or 'key' once the server has the key, too. 'tried': without that, starting over didn't help either. Then the server
+// can't tell whether this phone may still come in, so the page doesn't go on by itself.
+const BEEN_HERE = 'hafa-been-here'
 const RELOADED = 'hafa-reloaded-for-sign-in'
 const RELOAD_APART_MS = 60_000
 const REGISTER_AGAIN_MS = [15_000, 60_000, 300_000] // The last one again and again.
@@ -22,6 +24,7 @@ const asBytes = text => new TextEncoder().encode(text)
 export function signBack({ ask, send, mayReload, reload = () => location.reload() }) {
   let refused = false // The server doesn't know the key.
   let registering
+  let turn = 0 // Whose key is on its way. An answer that comes after somebody is out counts no more.
   let held = null // The key, once it's known: the open page can still use it when the storage is gone.
 
   const note = (storage, name, value) => {
@@ -77,14 +80,14 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
   }
 
   // Without the key on the server nothing here helps, so it goes on trying for as long as the page is open.
-  async function register(session, tries = 0) {
+  async function register(session, mineNow, tries = 0) {
     try {
       const mine = await find(true)
-      if (!mine) return
+      if (!mine || mineNow !== turn) return
       if (!session.keys.includes(mine.id)) await send('/api/key', { key: mine.key })
-      beenHere('key')
+      if (mineNow === turn) beenHere('key')
     } catch {
-      registering = setTimeout(() => void register(session, tries + 1), REGISTER_AGAIN_MS[Math.min(tries, REGISTER_AGAIN_MS.length - 1)])
+      if (mineNow === turn) registering = setTimeout(() => void register(session, mineNow, tries + 1), REGISTER_AGAIN_MS[Math.min(tries, REGISTER_AGAIN_MS.length - 1)])
     }
   }
 
@@ -96,14 +99,18 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
       beenHere('in')
       reloaded(null)
       clearTimeout(registering)
-      if (Array.isArray(session.keys)) await register(session)
+      const mineNow = ++turn
+      if (Array.isArray(session.keys)) await register(session, mineNow)
     },
     removed() {
+      ++turn
       clearTimeout(registering)
       beenHere(null)
     },
     // Whether this browser was signed in here, as far as it knows.
     wasIn: () => !refused && (held !== null || beenHere() !== null),
+    // The server took this browser's key before, so it can't be about an invite.
+    isSure: () => !refused && beenHere() === 'key',
     // The server says that nobody is signed in. Gives the session once this phone is in again, 'reloading' when the page
     // starts over, and null when it can't come back by itself. `byHand`: somebody tapped Check again.
     // `startOver: false`: only quietly, with everything on the page staying as it is.
@@ -111,6 +118,10 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
       if (session.state !== 'signed-out' || refused) return null
       const mine = await find(false).catch(() => null)
       if (!mine && beenHere() === null) return null // A stranger.
+      if (startOver) { // The page has closed its screens, so nobody is in any more.
+        ++turn
+        clearTimeout(registering)
+      }
       const last = Number(reloaded())
       try {
         await send('/api/come-back', { ...await prove(mine, session.question), when: byHand ? 'again' : last ? 'reloaded' : 'opened' })
@@ -125,9 +136,10 @@ export function signBack({ ask, send, mayReload, reload = () => location.reload(
           return null
         }
       }
-      if (!startOver || !mayReload() || (!byHand && Date.now() - last < RELOAD_APART_MS && Date.now() >= last)) return null
+      if (!startOver || (beenHere() === 'tried' && !byHand) || !mayReload() || (!byHand && Date.now() - last < RELOAD_APART_MS && Date.now() >= last)) return null
       reloaded(String(Date.now()))
       if (!last && reloaded() === null) return null // It wouldn't know next time, and would go on and on.
+      if (beenHere() === 'in') beenHere('tried')
       reload()
       return 'reloading'
     }

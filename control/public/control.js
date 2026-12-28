@@ -495,7 +495,7 @@ let movedTo = null // Where Back has just led to another screen. The hashchange 
 const entry = entryScreens({
   main, node, box, panel, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
   load, place: () => viewer?.place, address: () => viewer?.address, isBlocked: () => blocked,
-  comeBack: (session, byHand) => signedInBefore.comeBack(session, { byHand }), wasIn: () => signedInBefore.wasIn()
+  comeBack: (session, byHand) => signedInBefore.comeBack(session, { byHand }), wasIn: () => signedInBefore.wasIn(), isSure: () => signedInBefore.isSure()
 })
 const signedInBefore = signBack({ ask: path => ask(path), send: askOnce, mayReload: () => !unsentPhotos() })
 

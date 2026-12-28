@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { openBrowser } from '../games/test-browser.mjs'
 import { comeBackWords, deviceStore, hashFor, token } from './devices.mjs'
 import { startHouse } from './house.fixture.mjs'
@@ -269,12 +270,28 @@ test('without a key the page starts over once, then says what to do, and never g
   assert.equal(await forgets.back.comeBack(out), null)
   assert.equal(waits.reloads() + forgets.reloads(), 0)
 
+  // It goes by itself only once in all, as long as the server never had a key of this browser. With one, once a minute.
+  const clock = Date.now
+  t.after(() => { Date.now = clock })
+  let time = clock()
+  Date.now = () => time
+  for (const [had, reloads, sure] of [['in', 1, false], ['key', 3, true]]) {
+    const p = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('ask-again'), { status: 409 }) } })
+    p.kept.localStorage.set('hafa-been-here', had)
+    for (let turn = 0; turn < 3; turn++) {
+      await p.back.comeBack(out)
+      time += 61_000
+    }
+    assert.deepEqual([p.reloads(), p.back.wasIn(), p.back.isSure()], [reloads, true, sure])
+  }
+  Date.now = clock
+
   // Nobody answers: that's another matter.
   const gone = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('unreachable'), { reason: 'x' }) } })
   await gone.back.signedIn({ state: 'active' })
   await assert.rejects(gone.back.comeBack(out), /unreachable/)
   // The server knows the key no more: it's an invite they need. If it never had it, a fresh start may still help.
-  for (const [had, answer, was, reloads] of [['key', null, false, 0], ['in', 'reloading', true, 1]]) {
+  for (const [had, answer, was, reloads] of [['key', null, false, 0], ['tried', null, false, 0], ['in', 'reloading', true, 1]]) {
     const p = pageOf({ session: () => out, onSend: () => { throw Object.assign(Error('not-known-here'), { status: 404 }) } })
     p.kept.localStorage.set('hafa-been-here', had)
     assert.deepEqual([await p.back.comeBack(out), p.back.wasIn(), p.reloads()], [answer, was, reloads])
@@ -389,4 +406,26 @@ test('in a real browser: photos on their way go on, a key that didn’t arrive i
   await bare.run(`window.old = true`)
   await bare.send('Page.reload')
   await bare.until(`!window.old && document.querySelectorAll('.tv-door').length > 0`)
+})
+
+test('a key that was still on its way when somebody was removed isn’t sent again', async t => {
+  t.after(() => { delete globalThis.localStorage; delete globalThis.sessionStorage; delete globalThis.indexedDB })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+  const answer = result => { const request = {}; queueMicrotask(() => { request.result = result; request.onsuccess() }); return request }
+  globalThis.indexedDB = { open: () => answer({ close() {}, transaction: () => ({ objectStore: () => ({ get: () => answer(pair) }) }) }) }
+  for (const removed of [false, true]) {
+    let refuse
+    const p = pageOf({ session: () => out, onSend: () => new Promise((_resolve, reject) => { refuse = () => reject(Object.assign(Error('access-denied'), { status: 403 })) }) })
+    const going = p.back.signedIn({ state: 'active', keys: [] })
+    while (!refuse) await setImmediate()
+    if (removed) p.back.removed()
+    refuse()
+    await going
+    t.mock.timers.tick(400_000)
+    await setImmediate()
+    await setImmediate()
+    assert.equal(p.sent.length, removed ? 1 : 2)
+    p.back.removed()
+  }
 })

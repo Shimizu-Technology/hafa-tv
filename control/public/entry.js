@@ -5,7 +5,7 @@ import { switchLabel } from './people.js'
 // Also the line for a screen this person may not use, and for a server that doesn't answer.
 export function entryScreens({
   main, node, box, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
-  load, place, address, isBlocked, comeBack, wasIn
+  load, place, address, isBlocked, comeBack, wasIn, isSure
 }) {
   const root = node('div', '', 'entry-root')
   let poll
@@ -41,7 +41,8 @@ export function entryScreens({
     const again = button('Check again', () => void check(true))
     const before = wasIn()
     showEntry(before ? 'Almost there' : 'Hafa TV',
-      before ? node('p', 'This phone still belongs to Hafa TV, but its browser has lost track of that for now. Tap “Check again”. If that doesn’t help, close the browser completely and open it again. You don’t need a new invite.')
+      before ? node('p', 'This phone was in here before, but its browser has lost track of that. Tap “Check again”. If that doesn’t help, close the browser completely and open it again. ' +
+        (isSure() ? 'You don’t need a new invite.' : 'If that doesn’t help either, ask somebody who’s already here for a new invite.'))
         : node('p', 'The family’s photos on the TV at home. To come in, ask somebody who’s already here for an invite, and open the link they send you.'),
       ...(place() === 'away' && address() ? [newAddress()] : place() === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
       box(...(before ? [] : [node('p', 'Been here before on this phone?')]), again, line))
