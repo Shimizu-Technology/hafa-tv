@@ -12,6 +12,7 @@ const AWAY_STOP_MS = 10_000
 const STREAM_QUIET_MS = 9_000
 const RETRY_MS = 1_000
 const OFF_TRIES = 4
+const MOST_WAY_MS = 60
 
 let view = null
 let source = null
@@ -84,7 +85,9 @@ function readMore() {
   return wirePose(pose, old)
 }
 
-const wirePose = ({ sign, side, crouch, lean, left, right }, old) => [sign, side, crouch, lean, left, right, old]
+// How old it will be when the TV has it: half of the way there and back is the way there. One slow answer doesn't count for much.
+const wirePose = ({ sign, side, crouch, lean, left, right }, old) =>
+  [sign, side, crouch, lean, left, right, Math.min(1_000, old + Math.min(MOST_WAY_MS, Math.round((thumb.reply() ?? 0) / 2)))]
 const age = at => Math.min(1_000, Math.max(0, Math.round(now() - at)))
 
 function render() {
@@ -236,10 +239,7 @@ function listen() {
 function reconnect(at) {
   awayAt ??= at
   closeStream()
-  retry = setTimeout(async () => {
-    await checkSeat()
-    if (inPier() && !source) listen()
-  }, RETRY_MS)
+  retry = setTimeout(begin, RETRY_MS)
   render()
 }
 
@@ -255,13 +255,22 @@ async function checkSeat({ refresh = false } = {}) {
   const previous = view
   const { data } = await post('/api/session', {})
   if (pageGone) return
+  if (data && terminal === 'No TV') terminal = why = ''
   if (data && (!synced || !data.you || data.open === false || (refresh && view === previous))) take(data)
-  else if (!data && !loaded) {
+  else if (!data && !view) {
     loaded = true
     terminal = 'No TV'
-    why = 'Couldn’t reach the TV.'
+    why = 'Couldn’t reach the TV. Trying again…'
     render()
+    // Without a view there's no stream either, so nothing else would ask again.
+    clearTimeout(retry)
+    retry = setTimeout(begin, 3 * RETRY_MS)
   }
+}
+
+async function begin() {
+  await checkSeat()
+  if (inPier() && !source) listen()
 }
 
 async function here() {
@@ -478,8 +487,7 @@ window.addEventListener('pageshow', event => {
   if (!event.persisted) return
   pageGone = false
   if (inPier()) listen()
-  else void checkSeat()
+  else void begin()
 })
 
-await checkSeat()
-if (inPier()) listen()
+await begin()

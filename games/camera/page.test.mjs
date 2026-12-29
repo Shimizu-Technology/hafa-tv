@@ -64,7 +64,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
+async function cameraPage({ noTv = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
   taken = false, deferReadyView = false } = {}) {
   const time = clock()
   const dom = new Map()
@@ -80,12 +80,13 @@ async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0, offR
   const requests = []
   const visits = []
   let view = { game: 'pier', status: 'playing', stageNumber: 1, panel: { step, role, moves: 'jump' }, you: { id: 'made-up' } }
-  let offline = false
+  let offline = noTv
   let beats = true
   let hereStatus = 0
   let claim = null
   let heldInput = null
   let refuseJump = false
+  let inputMs = 0
   let stopped = 0
   let frames = null
   let live = false
@@ -122,6 +123,7 @@ async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0, offR
       return answer(status)
     }
     if (path === '/api/input') {
+      if (inputMs) await new Promise(resolve => time.setTimeout(resolve, inputMs))
       if (heldInput) {
         const waiting = heldInput
         heldInput = null
@@ -199,6 +201,7 @@ async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0, offR
     online: () => { offline = false },
     expireHere: () => { hereStatus = 409 },
     refuseJump: () => { refuseJump = true },
+    answerAfter: ms => { inputMs = ms },
     holdInput() {
       heldInput = deferred()
       const { resolve } = heldInput
@@ -363,6 +366,37 @@ test('a jump still goes out with its pose while framing says step back', async (
   await page.advance(40)
   const press = page.inputs().find(({ body }) => body.button > 0)
   assert.deepEqual(press?.body.more.slice(0, 2), [SIGN.back, 67])
+})
+
+test('the age counts the way to the TV too, but not all of one that stalls', async () => {
+  const page = await cameraPage()
+  await page.start()
+  // There's a new picture every ms, so what's left of the age is the way.
+  const ageWhen = async wayMs => {
+    page.answerAfter(wayMs)
+    for (let ms = 0; ms < 40 * (wayMs + 34); ms++) {
+      page.look(cleanPose())
+      await page.advance(1)
+    }
+    return page.inputs().at(-1).body.more[6]
+  }
+  assert.ok(await ageWhen(0) <= 1)
+  const far = await ageWhen(60)
+  assert.ok(far >= 28 && far <= 32, `${far} ms`)
+  assert.ok(await ageWhen(400) <= 61)
+})
+
+test('a page that opened while the TV was out of reach finds it by itself', async () => {
+  const page = await cameraPage({ noTv: true })
+  assert.equal(page.sign(), 'No TV')
+  await page.advance(7_000)
+  assert.equal(page.sign(), 'No TV')
+  page.online()
+  await page.advance(3_100)
+  assert.equal(page.sign(), 'Camera setup')
+  assert.equal(page.hint(), '')
+  assert.ok(page.enabled())
+  assert.equal(page.streams.length, 1)
 })
 
 test('a queued jump is dropped with its pose on a brief lost aim', async () => {
