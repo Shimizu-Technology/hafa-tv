@@ -608,7 +608,7 @@ test('light in front is suggested after three seconds of fresh empty looks', asy
   assert.equal(page.hint(), 'Is the phone looking into the room?')
 })
 
-test('two poses can wait, a jump goes at once, and a newer picture wins over one that arrives late', async () => {
+test('three poses can wait, a jump goes at once, and a newer picture wins over one that arrives late', async () => {
   const time = clock()
   const latest = []
   const began = []
@@ -633,7 +633,7 @@ test('two poses can wait, a jump goes at once, and a newer picture wins over one
           button = Math.max(button, body.button)
           latest.push(body.more[0])
           finish({ ok: true, status: 200 })
-        }, body.n === 1 ? 880 : body.n === 2 ? 1_100 : 60)
+        }, body.n === 1 ? 880 : body.n <= 3 ? 1_100 : 60)
         signal.addEventListener('abort', () => {
           time.clearTimeout(arrival)
           finish({ ok: false, status: 0 })
@@ -643,17 +643,17 @@ test('two poses can wait, a jump goes at once, and a newer picture wins over one
     answered: answer => answers.push(answer.status),
   })
   camera.refresh()
-  await time.advance(210)
-  assert.equal(waiting, 2)
+  await time.advance(410)
+  assert.equal(waiting, 3)
   picture = 41
   camera.fire(83)
-  assert.equal(waiting, 3)
-  assert.equal(began.at(-1).at, 1_210)
+  assert.equal(waiting, 4)
+  assert.equal(began.at(-1).at, 1_410)
   assert.equal(began.at(-1).keepalive, true)
   assert.deepEqual(began.at(-1).more, [83])
   await time.advance(1_120)
   camera.release()
-  assert.equal(peak, 3)
+  assert.equal(peak, 4)
   assert.equal(button, 2)
   assert.ok(answers.includes(409), 'old arrivals are refused')
   assert.ok(answers.includes(0), 'a request still waiting at 900 ms is given up')
@@ -683,9 +683,9 @@ test('a steady 860 ms round trip leaves no half-second gap between received pict
   camera.refresh()
   await time.advance(5_000)
   camera.release()
-  assert.equal(peak, 2)
-  assert.ok(arrivals.length > 9)
-  assert.ok(arrivals.slice(1).every((at, i) => at - arrivals[i] < 500))
+  assert.equal(peak, 3)
+  assert.ok(arrivals.length > 14)
+  assert.ok(arrivals.slice(1).every((at, i) => at - arrivals[i] < 330))
 })
 
 test('the report separates empty looks from gaps in the camera and includes the negotiated rate', () => {

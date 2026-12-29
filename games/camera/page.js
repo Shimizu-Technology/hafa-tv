@@ -538,7 +538,10 @@ function stop(message, { release = true } = {}) {
 
 const lensMode = () => facing === 'back' ? 'environment' : 'user'
 function reportSize() {
-  if (attempt?.preview) report.picture(lensMode(), $('video').videoWidth, $('video').videoHeight)
+  const { videoWidth: width, videoHeight: height } = $('video')
+  if (!attempt?.preview || !width || !height) return
+  report.picture(lensMode(), width, height)
+  document.querySelector('.mirror').style.setProperty('--shape', width / height)
 }
 $('video').addEventListener('resize', reportSize)
 function saveLens() {
@@ -596,6 +599,7 @@ async function flip(next) {
   mine.flipping = false
   if (!answer.ok) {
     mine.notice = true
+    setTimeout(() => { mine.notice = false; render() }, 4_000) // What the camera sees matters more again.
     render()
     return
   }

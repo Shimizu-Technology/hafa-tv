@@ -10,7 +10,9 @@ const QUIET_MS = 20_000 // The line brings nothing of the body model for so long
 const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
 const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to be tried on the way.
 const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
-const LOOK_GAP_MS = 33 // A faster camera can take a sharper picture. The game still looks about 30 times a second.
+// A faster camera takes a sharper picture. The game looks at every second one of 60, and at every one of 30, also when
+// one comes a little early.
+const LOOK_GAP_MS = 25
 const clock = () => performance.now()
 
 export function isIPad() {

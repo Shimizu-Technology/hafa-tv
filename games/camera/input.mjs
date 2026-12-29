@@ -2,7 +2,7 @@
 export const CAMERA_TIMEOUT_MS = 900
 const SEND_GAP_MS = 33
 const WAIT_FOR_POSE_MS = 200
-const PLACES = 3
+const PLACES = 4 // One is kept for a jump. The browser opens six at most, and the stream and the beat need two.
 
 export function createCameraInput({ now, aim, read, post, answered, estimate = () => null, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let target = null
@@ -43,9 +43,9 @@ export function createCameraInput({ now, aim, read, post, answered, estimate = (
   function plan() {
     clearTimer(timer)
     if (!where() || onTheWay.size >= PLACES - 1) return
-    // Spread the two ordinary sends over a round trip. Sending them in pairs leaves a long hole on a slow line.
+    // Spread the ordinary sends over a round trip. Sent together, they leave a long hole on a slow line.
     const roundTrip = reply ?? estimate()
-    const gap = Math.max(SEND_GAP_MS, roundTrip === null && onTheWay.size ? WAIT_FOR_POSE_MS : Math.ceil((roundTrip ?? 0) / 2))
+    const gap = Math.max(SEND_GAP_MS, roundTrip === null && onTheWay.size ? WAIT_FOR_POSE_MS : Math.ceil((roundTrip ?? 0) / (PLACES - 1)))
     timer = setTimer(() => send(), Math.max(0, sentAt + gap - now()))
   }
 

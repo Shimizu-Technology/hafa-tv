@@ -342,13 +342,17 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
         return { x, y, width, height }
       }
       return { x: document.documentElement.scrollWidth - innerWidth, y: document.documentElement.scrollHeight - innerHeight,
-        front: box('front'), back: box('back-lens'), stop: box('action'), video: box('video'),
+        front: box('front'), back: box('back-lens'), stop: box('action'), video: box('video'), shape: document.getElementById('video').videoWidth / document.getElementById('video').videoHeight,
         mirrored: ['video', 'outline'].every(id => getComputedStyle(document.getElementById(id)).transform.startsWith('matrix(-1,')),
         errors: window.failures }
     })()`)
     assert.deepEqual([layout.x, layout.y, layout.errors], [0, 0, []], name)
     assert.equal(layout.mirrored, true)
-    assert.deepEqual(layout.video, { x: 0, y: 0, width, height })
+    // The whole picture, as large as it goes: whoever the camera sees is on the screen.
+    const { video } = layout
+    assert.ok(Math.abs(video.width / video.height - layout.shape) < 0.02, name + ' ' + JSON.stringify(video))
+    assert.ok(video.x >= -1 && video.y >= -1 && video.x + video.width <= width + 1 && video.y + video.height <= height + 1, name)
+    assert.ok(video.width >= width - 1 || video.height >= height - 1, name)
     for (const button of [layout.front, layout.back, layout.stop]) {
       assert.ok(button.width >= 44 && button.height >= 44 && button.y + button.height <= height, name)
     }
