@@ -89,6 +89,13 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     } catch { /* The chip can still be picked while the page is open. */ }
   }
 
+  function setBest(chosen) {
+    best = chosen
+    if (rememberChip) {
+      try { sessionStorage.setItem(chipKey, best.used) } catch { /* Storage is off. */ }
+    }
+  }
+
   function forgetChip() {
     best = null
     if (rememberChip) {
@@ -175,7 +182,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
         else giveUp('The body model did not start, so the camera stopped.')
       })
     } else {
-      waitFor(mine, atMost(mine.again ? GIVE_UP_START_MS : GIVE_UP_TRY_MS), () => {
+      waitFor(mine, atMost(GIVE_UP_TRY_MS), () => {
         mine.tries.speeds[delegate] = { error: 'too slow' }
         newWorker(mine)
         nextTry(mine)
@@ -186,13 +193,14 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     change(mine)
   }
 
-  // Nobody is near the page to press the button, so it starts once more by itself, with only one of the two.
+  // Nobody is near the page to press the button, so it starts once more by itself. With only one of the two and
+  // nothing to measure: its first answer counts.
   function startAgain(mine) {
     const one = mine.tries.speeds.CPU?.error ? 'GPU' : 'CPU'
     mine.again = true
     mine.startBy = clock() + GIVE_UP_START_MS
-    mine.tries = { left: [], speeds: { [one === 'CPU' ? 'GPU' : 'CPU']: { error: 'too slow' } } }
-    forgetChip()
+    setBest({ used: one, speeds: { [one]: {} } })
+    mine.tries = { left: [], ...best }
     newWorker(mine)
     startModel(mine, one)
   }
@@ -222,7 +230,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
       const picture = await createImageBitmap(video)
       if (camera !== mine || mine.worker !== worker || mine.trying !== trying) return picture.close()
       worker.postMessage({ picture, at }, [picture])
-    } catch { mine.busy = false }
+    } catch { if (mine.worker === worker && mine.trying === trying) mine.busy = false }
   }
 
   function heard(mine, data) {
@@ -273,10 +281,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
       return finish(why.every(error => error === 'too slow') ? 'The body model didn’t start in time. Close other apps and pages, then try again.'
         : `This browser can’t run the body model. Processor: ${why[0]}. Graphics chip: ${why[1]}.`, { again: true })
     }
-    best = { speeds, used: worked[0] }
-    if (rememberChip) {
-      try { sessionStorage.setItem(chipKey, best.used) } catch { /* Storage is off. */ }
-    }
+    setBest({ speeds, used: worked[0] })
     if (mine.trying === best.used) {
       mine.step = 'ready'
       waitForAnswer(mine)

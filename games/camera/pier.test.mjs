@@ -148,15 +148,22 @@ const SPY = `(() => {
     return bitmap(canvas, ...rest)
   }
   const RealWorker = Worker
+  let workers = 0
+  window.starts = []
   window.Worker = class extends RealWorker {
+    number = ++workers
     postMessage(data, ...rest) {
-      if (data.start) parts.push(data.start)
+      if (data.start) {
+        parts.push(data.start)
+        starts.push(this.number + ' ' + data.start)
+        if (window.hangingStarts?.includes(starts.at(-1))) return
+      }
       return super.postMessage(data, ...rest)
     }
     set onmessage(handle) {
       super.onmessage = event => {
         const { data } = event
-        if (data.started && window.hangingStarts > 0) return void window.hangingStarts--
+        if (window.modelMs && data.model !== undefined) data.model = modelMs
         const first = data.bodies?.[0]
         if (first?.[11]?.[2] >= 0.5 && first[12]?.[2] >= 0.5 && first[12][0] < first[11][0]) {
           window.sawOwnRightAtPictureLeft = true
@@ -374,17 +381,23 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
   assert.ok(await page.run(textIs('hint', 'Going back to play…')))
   await shot('08-game-over')
 
-  // Nobody is near the phone to press a button: the chosen chip that doesn't start is started once more.
+  // Nobody is near the phone to press a button. The graphics chip hangs, and so does the processor after it:
+  // a third worker starts by itself, and what it sees counts from its first answer.
   pier('camera', 'watch')
   await navigate()
   await actionReady()
-  await page.run('window.hangingStarts = 1')
+  await page.run(`sessionStorage.clear(); location.reload()`)
+  await page.until("window.starts?.length === 0", 'a page that knows no chip')
+  await actionReady()
+  await page.run(`window.modelMs = 40; window.hangingStarts = ['1 GPU', '2 CPU']`)
   const starts = calls.length
   await click()
-  await track('live')
-  await page.until('parts.length === 2', 'the second start', 40_000)
-  assert.equal(await page.run('tracks.length'), 1, 'with the same camera')
+  await page.until('starts.length === 4', 'the start by itself', 80_000)
+  const again = Date.now()
   await sign('Camera on', 60_000)
+  if (!VIDEO) assert.ok(Date.now() - again < 3_000, 'without measuring once more')
+  assert.deepEqual(await page.run('starts'), ['1 CPU', '1 GPU', '2 CPU', '3 CPU'])
+  assert.equal(await page.run('tracks.length'), 1, 'with the same camera')
   assert.deepEqual(calls.slice(starts).map(call => call.fields.on), ['soon', 'yes'], 'and the TV waits')
   assert.equal(await page.run("sessionStorage.getItem('hafa-camera-chip')"), 'CPU')
 
