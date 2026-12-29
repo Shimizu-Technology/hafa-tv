@@ -876,7 +876,10 @@
       seen.push(numbers)
       if (seen.length > BEFORE) seen.shift()
     } else {
-      if (!clip || clip.frames !== seen) clip = { frames: seen, goal: seen.length, sprites: sprites.slice(), ground: copyOfGround() }
+      if (!clip || clip.frames !== seen) {
+        drawGround(numbers) // A goal may be in the first frame after the TV comes back.
+        clip = { frames: seen, goal: seen.length, sprites: sprites.slice(), ground: copyOfGround() }
+      }
       if (seen.length < clip.goal + AFTER) seen.push(numbers)
     }
   }

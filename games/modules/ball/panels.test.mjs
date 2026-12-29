@@ -48,7 +48,12 @@ function makePage() {
       this.context ??= new Proxy({ canvas: this }, {
         get: (target, name) => target[name] ?? ((...args) => {
           for (const arg of args) assert.ok(typeof arg !== 'number' || Number.isFinite(arg), `${String(name)}(${args})`)
-          if (name === 'drawImage') assert.ok(args[0], 'a picture that is there')
+          if (name === 'fillRect') this.painted = true
+          if (name === 'drawImage') {
+            assert.ok(args[0], 'a picture that is there')
+            if (args[0].painted) this.painted = true
+            if (this.className === 'ball-clip' && args[1] === 0 && args[2] === 0) page.replayCourt = args[0].painted
+          }
           if (this.onStage) count(name)
           if (this.className === 'ball-clip' && name === 'arc' && this.context.fillStyle === '#ffffff') page.replayBallX = args[0]
           if (name === 'createPattern') page.patterns += 1
@@ -187,6 +192,7 @@ test('the goal replay shows about two seconds before the goal and plays at game 
   end(table, -1)
   panel.update(view(table))
   assert.ok(says('The last goal'))
+  assert.ok(page.replayCourt, 'the court is there even when the goal arrives before the first paint')
   assert.equal(page.replayBallX, goalAt - 57)
   page.frames.shift()(page.now + 1_000)
   assert.ok(Math.abs(page.replayBallX - (goalAt - 27)) < 0.1, `ball at ${page.replayBallX}`)
