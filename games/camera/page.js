@@ -235,17 +235,17 @@ async function getFile(name, { signal, heardFrom }) {
   const answer = await fetch(`/camera/model/${FILES[name]}`, { credentials: 'same-origin', signal })
   if (!answer.ok) throw new Error(String(answer.status))
   heardFrom()
-  file.size = Number(answer.headers.get('Hafa-Size'))
-  const bytes = new Uint8Array(file.size)
+  file.size = Number(answer.headers.get('Hafa-Size')) || null // The browser may still have one from before it said so.
+  const parts = []
   const reader = answer.body.getReader()
   for (let part = await reader.read(); !part.done; part = await reader.read()) {
     heardFrom()
-    bytes.set(part.value, file.have)
+    parts.push(part.value)
     file.have += part.value.length
     showGetting()
   }
-  if (file.have !== file.size) throw new Error('not all of it')
-  file.bytes = bytes
+  if (file.size !== null && file.have !== file.size) throw new Error('not all of it')
+  file.bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
 }
 
 // The files share one line, so one may wait long for another. It's gone when nothing comes of any of them.

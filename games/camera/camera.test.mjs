@@ -204,13 +204,13 @@ test('a big file goes packed to a browser that can take it, and plain to any oth
   const server = await startTvServer({ moduleDirs: [MODULES_DIR], options: { guestAssets } })
   t.after(() => server.close())
   const ask = accept => call(server.games.origin, path, { method: 'GET', headers: accept ? { 'Accept-Encoding': accept } : {} })
-  for (const accept of ['gzip, deflate, br', 'br;q=0.5, gzip']) {
+  for (const accept of ['gzip, deflate, br', 'br;q=0.5, gzip', 'gzip, BR ; q=1']) {
     const { headers, bytes } = await ask(accept)
     assert.deepEqual([headers['content-encoding'], headers.vary, headers['hafa-size']], ['br', 'Accept-Encoding', String(text.length)], accept)
     assert.ok(bytes.length < 1_000)
     assert.equal(String(brotliDecompressSync(bytes)), text)
   }
-  for (const accept of [undefined, 'gzip', 'br;q=0', 'gzip, br; q=0.0']) {
+  for (const accept of [undefined, 'gzip', 'br;q=0', 'gzip, br; q=0.0', 'gzip, br;q=0 , deflate']) {
     const { headers, bytes } = await ask(accept)
     assert.deepEqual([headers['content-encoding'], headers.vary, String(bytes)], [undefined, 'Accept-Encoding', text], String(accept))
   }
@@ -221,6 +221,12 @@ const WATCH = `(() => {
   const realFetch = fetch
   window.modelAsks = 0
   window.fetch = async (url, options) => {
+    // What the browser kept from before the server said the size.
+    if (window.old && String(url).startsWith('/camera/model/')) {
+      const { status, headers, body } = await realFetch(url, options)
+      const { 'hafa-size': size, ...rest } = Object.fromEntries(headers)
+      return new Response(body, { status, headers: rest })
+    }
     if (!String(url).endsWith('.task')) return realFetch(url, options)
     modelAsks += 1
     const answer = await realFetch(url, options)
@@ -549,4 +555,13 @@ test('a slow line: the page says how far it is, the camera waits, and nobody hea
   await click('button[value=jumps]')
   await page.until(`!document.getElementById('count').hidden`, 'the count again', 90_000)
   assert.equal(await page.run('modelAsks'), 2, 'and it came only once more')
+})
+
+test('model files that the browser kept from before the server said their size work too', { timeout: 200_000 }, async t => {
+  const opened = await openCameraPage(t, 'window.old = true;')
+  if (!opened) return t.skip('no Chrome here')
+  const { page, click } = opened
+  await page.until(`document.getElementById('getting').textContent === 'Ready.'`, 'the files')
+  await click('button[value=jumps]')
+  await page.until(`!document.getElementById('count').hidden`, 'the count', 90_000)
 })

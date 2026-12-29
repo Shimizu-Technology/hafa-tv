@@ -379,6 +379,11 @@ function readInput(data) {
   return { connection, thumb: { x, y, ...rest } }
 }
 
+const takesBrotli = (accepts = '') => accepts.split(',').some(one => {
+  const [name, ...rest] = one.split(';').map(part => part.trim().toLowerCase())
+  return name === 'br' && !rest.some(part => /^q=0(?:\.0*)?$/.test(part))
+})
+
 // A connection on which nothing happens for a while is closed (`socketIdle`), and Node counts a write as something only
 // when all of it is on its way. So a big file goes in parts: over a slow line it takes as long as it takes, and a phone
 // that takes nothing any more is still let go.
@@ -450,7 +455,7 @@ export function createGuestHandler({
         if (req.method !== 'GET') throw new HttpError(405, 'method-denied')
         checkNoBody(req)
         // Only big files that never change have a packed one (camera/assets.mjs).
-        const packed = asset.packed && /\bbr\b(?!\s*;\s*q=0(?:\.0*)?(?:,|$))/.test(req.headers['accept-encoding'] ?? '') ? asset.packed : null
+        const packed = asset.packed && takesBrotli(req.headers['accept-encoding']) ? asset.packed : null
         res.writeHead(200, {
           'Content-Type': asset.type, 'Content-Length': (packed ?? asset.bytes).length, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}), ...asset.headers,
           ...(asset.packed ? { Vary: 'Accept-Encoding' } : {}), ...(packed ? { 'Content-Encoding': 'br' } : {}),
