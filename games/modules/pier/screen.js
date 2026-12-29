@@ -829,6 +829,120 @@
     }
   }
 
+  // Company in the water, on both sides: something to run past while nothing is on its way. A dolphin leaps when it's near.
+  var FRIENDS = ['turtle', 'boat', 'dolphin', 'palm', 'turtle', 'dolphin', 'boat']
+  var FRIEND_EVERY = 0.95
+  function drawFriends(way) {
+    var first = Math.floor((way - 0.3) / FRIEND_EVERY) + 1
+    for (var i = first + 4; i >= first; i--) {
+      var z = i * FRIEND_EVERY - way
+      var s = scaleAt(z)
+      if (s > 1.35) continue
+      var side = i % 2 ? 1 : -1
+      var name = FRIENDS[((i % FRIENDS.length) + FRIENDS.length) % FRIENDS.length]
+      var picture = pictures[name]
+      var x = MIDDLE + side * (HALF + 200 + (i * 71) % 90) * s
+      var y = downAt(s) + 20 * s
+      var up = name === 'dolphin' ? clamp(1 - Math.abs(z - 0.75) / 0.6, 0, 1) : 0
+      if (name === 'dolphin') {
+        if (up === 0) continue
+        y -= Math.sin(up * Math.PI / 2) * 110 * s
+      }
+      g.save()
+      g.translate(x, y)
+      if (side > 0 && name !== 'palm') g.scale(-1, 1)
+      if (name === 'dolphin') g.rotate(clamp((0.75 - z) * 0.9, -0.5, 0.5))
+      g.drawImage(picture, -picture.width / 2 * s, -picture.height * 0.82 * s, picture.width * s, picture.height * s)
+      g.restore()
+    }
+  }
+
+  function buildFriends() {
+    pictures.turtle = drawn(170, 110, function (c) {
+      oval(c, 85, 92, 74, 12)
+      c.fillStyle = 'rgba(255,255,255,0.5)'
+      c.fill()
+      oval(c, 34, 82, 24, 11, 0.5)
+      inked(c, '#8edb6b', 6)
+      oval(c, 122, 84, 26, 11, -0.4)
+      inked(c, '#8edb6b', 6)
+      oval(c, 146, 58, 19, 17)
+      inked(c, '#8edb6b', 6)
+      dot(c, 151, 54, 4, INK)
+      c.beginPath()
+      c.moveTo(26, 78)
+      c.quadraticCurveTo(38, 16, 82, 16)
+      c.quadraticCurveTo(124, 18, 132, 78)
+      c.closePath()
+      inked(c, '#2f9e63', 7)
+      dot(c, 62, 52, 10, '#79c98f')
+      dot(c, 94, 42, 10, '#79c98f')
+      dot(c, 100, 66, 8, '#79c98f')
+    })
+    pictures.boat = drawn(190, 230, function (c) {
+      c.lineJoin = 'round'
+      c.strokeStyle = INK
+      c.lineWidth = 9
+      c.beginPath()
+      c.moveTo(92, 176)
+      c.lineTo(92, 14)
+      c.stroke()
+      shape(c, [100, 20, 172, 148, 100, 148])
+      inked(c, '#fffdf3', 7)
+      shape(c, [84, 46, 84, 148, 30, 148])
+      inked(c, '#ffb648', 7)
+      c.beginPath()
+      c.moveTo(14, 168)
+      c.lineTo(178, 168)
+      c.quadraticCurveTo(160, 208, 128, 208)
+      c.lineTo(56, 208)
+      c.quadraticCurveTo(28, 204, 14, 168)
+      c.closePath()
+      inked(c, '#8560f7', 8)
+    })
+    pictures.dolphin = drawn(190, 120, function (c) {
+      shape(c, [18, 84, 2, 58, 34, 66])
+      inked(c, '#3f7fb5', 7)
+      c.beginPath()
+      c.moveTo(22, 80)
+      c.quadraticCurveTo(70, 8, 138, 34)
+      c.quadraticCurveTo(156, 42, 184, 58)
+      c.quadraticCurveTo(160, 72, 134, 70)
+      c.quadraticCurveTo(80, 62, 22, 80)
+      c.closePath()
+      inked(c, '#5aa9e0', 7)
+      shape(c, [82, 26, 88, 2, 112, 26])
+      inked(c, '#3f7fb5', 6)
+      dot(c, 142, 50, 5, INK)
+    })
+    pictures.palm = drawn(230, 260, function (c) {
+      oval(c, 115, 222, 100, 26)
+      inked(c, '#f3d9a0', 7)
+      c.lineCap = 'round'
+      c.strokeStyle = INK
+      c.lineWidth = 28
+      c.beginPath()
+      c.moveTo(112, 214)
+      c.quadraticCurveTo(104, 140, 126, 84)
+      c.stroke()
+      c.strokeStyle = '#a8643a'
+      c.lineWidth = 15
+      c.stroke()
+      for (var i = 0; i < 6; i++) {
+        c.save()
+        c.translate(126, 80)
+        c.rotate(-2.75 + i * 0.52)
+        c.beginPath()
+        c.moveTo(0, 0)
+        c.quadraticCurveTo(50, -34, 94, 14)
+        c.quadraticCurveTo(48, 0, 0, 0)
+        c.closePath()
+        inked(c, i % 2 ? '#35b96a' : '#1c8a4c', 6)
+        c.restore()
+      }
+    })
+  }
+
   // --- Obstacles ---
 
   // How far off it is. One that isn't decided yet stays at the figure's feet, and goes on when it is: so a jump that's
@@ -951,6 +1065,7 @@
       face: options.face || 'back',
       nod: options.nod || 0
     }
+    if (options.cheer) pose.left = pose.right = 0.95
     if (up > 0) pose.left = pose.right = Math.max(0.66, pose.left, pose.right)
     var y = options.y - up * JUMP_HIGH * size
     drawShadow(options.x, options.y + 2, size)
@@ -1034,9 +1149,9 @@
       }
     }
     if (ms < 950) {
-      for (var i = 0; i < 4; i++) {
-        var a = i * Math.PI / 2 + (still ? 0 : ms / 190)
-        g.drawImage(pictures.smallStar, x + Math.cos(a) * 82 - 17, PLANE - (kind === LOG ? 150 : 236) + Math.sin(a) * 22 - 17, 34, 34)
+      for (var i = 0; i < 3; i++) {
+        var a = i * Math.PI * 2 / 3 + (still ? 0 : ms / 190)
+        g.drawImage(pictures.smallStar, x + Math.cos(a + 0.5) * 86 - 19, PLANE - (kind === LOG ? 160 : 244) + Math.sin(a + 0.5) * 20 - 19, 38, 38)
       }
     }
   }
@@ -1044,7 +1159,7 @@
   function drawEffects(at) {
     for (var i = effects.length - 1; i >= 0; i--) {
       var it = effects[i]
-      var t = (at - it.at) / (it.kind === 'star' ? 620 : 380)
+      var t = (at - it.at) / (it.kind === 'star' ? 620 : it.kind === 'row' ? 1300 : 380)
       if (t >= 1) { effects.splice(i, 1); continue }
       if (it.kind === 'puff') {
         if (still) continue
@@ -1053,6 +1168,10 @@
           dot(g, MIDDLE + it.x * LANE + side * (30 + t * 62), PLANE - 4 - t * 16, 17 * (1 - t * 0.5), '#ffffff')
           dot(g, MIDDLE + it.x * LANE + side * (16 + t * 34), PLANE + 2 - t * 8, 11 * (1 - t * 0.5), '#ffffff')
         }
+        g.globalAlpha = 1
+      } else if (it.kind === 'row') {
+        g.globalAlpha = clamp((1 - t) * 4, 0, 1)
+        write(it.n + ' in a row!', MIDDLE, still ? 160 : 176 - t * 34, 76, '#ffd13b', null, still ? 1 : 1 + 0.3 * Math.max(0, 1 - t * 8))
         g.globalAlpha = 1
       } else {
         // The star goes to where they're counted.
@@ -1077,6 +1196,7 @@
     follow(body, at)
     g.drawImage(sky, 0, 0)
     drawWater(way)
+    drawFriends(way)
     drawPier(way)
 
     var list = []
@@ -1110,16 +1230,20 @@
     if (seen.hitAt !== null) hurt = (at - seen.hitAt) / TUMBLE_MS
     if (hurt < 1 && shown.high === 0) drawHit(fresh[4], hurt, x, stride)
     else if (fresh[1]) drawMe({ x: x, y: PLANE, size: 1, face: 'happy', there: 0.35 + 0.65 * shown.there })
+    else if (goal < 0) drawMe({ x: x, y: PLANE, size: 1, stride: stride, face: 'happy', cheer: true })
     else drawMe({ x: x, y: PLANE, size: 1, stride: stride, duck: help.duck, there: 0.5 + 0.5 * shown.there })
 
     for (i = 0; i < list.length; i++) if (list[i].z <= 0 && list[i].state !== 2) drawThing(list[i].kind, list[i].block, list[i].z, list[i].age)
-    if (goal <= 0) drawGoal(goal)
+    if (goal <= 0) {
+      drawGoal(goal)
+      drawConfetti((clock - view.goal) / 60)
+    }
     drawEffects(at)
     if (demo) return
     drawTop(clock, fresh)
     if (clock < 0) drawCount(clock)
-    else if (clock < 24) write('Go!', MIDDLE, 190, 120, '#ffd13b')
-    if (fresh[1]) drawAsk(fresh[1], at)
+    else if (clock < 24) write('Go!', MIDDLE, 156, 120, '#ffd13b')
+    if (fresh[1]) drawAsk(fresh[1], at, 176)
   }
 
   function drawGoal(z) {
@@ -1128,6 +1252,17 @@
     g.globalAlpha = z < 0 ? clamp(1 + z / 0.3, 0, 1) : 1
     g.drawImage(pictures.goal, MIDDLE - 360 * s, downAt(s) - 410 * s, 720 * s, 420 * s)
     g.globalAlpha = 1
+  }
+
+  var PAPER = ['#ff6f91', '#ffd13b', '#7dffd2', '#8560f7', '#ffffff']
+  function drawConfetti(t) {
+    if (still || t >= 1) return
+    for (var i = 0; i < 34; i++) {
+      var x = (i * 173 % 97) / 97 * WIDTH + Math.sin(t * 5 + i) * 26
+      var y = -40 + t * (380 + (i * 61) % 260) + (i * 37) % 90 - 60
+      g.fillStyle = PAPER[i % PAPER.length]
+      g.fillRect(x, y, 14, 6 + 9 * Math.abs(Math.sin(t * 9 + i)))
+    }
   }
 
   // How many so far, and how far it still is.
@@ -1162,22 +1297,18 @@
   function drawCount(clock) {
     var n = Math.ceil(-clock / 30)
     var t = 1 - (-clock / 30 - (n - 1))
-    write(String(n), MIDDLE, 178, 170, '#ffd13b', null, still ? 1 : 1 + 0.35 * Math.max(0, 1 - t * 5))
+    write(String(n), MIDDLE, 156, 128, '#ffd13b', null, still ? 1 : 1 + 0.35 * Math.max(0, 1 - t * 5))
   }
 
   // --- One big thing to do at a time ---
 
   var ASKS = { 1: 'Step back', 2: 'Come nearer', 3: 'Step to the middle', 4: 'Where are you?', 5: 'More light, please' }
 
-  function drawAsk(sign, at) {
-    band()
-    write(ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, 176, sign === 3 || sign === 5 ? 68 : 84, '#ffffff')
-    bubble(function (c) { showAsk(c, sign, at) }, 140, 176)
-  }
-
-  function band() {
+  function drawAsk(sign, at, y) {
     g.fillStyle = 'rgba(8,19,28,0.74)'
-    g.fillRect(0, 96, WIDTH, 160)
+    g.fillRect(0, y - 80, WIDTH, 160)
+    write(ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, y, sign === 3 || sign === 5 ? 68 : 84, '#ffffff')
+    bubble(function (c) { showAsk(c, sign, at) }, 140, y)
   }
 
   function bubble(paint, x, y) {
@@ -1257,11 +1388,11 @@
     drawMe({ x: x, y: 508, size: size, face: 'back', there: there ? 0.3 + 0.7 * shown.there : 0.3 })
     drawEffects(at)
     if (part === 0 || head[3]) {
-      if (head[3]) drawAsk(head[3], at)
+      if (head[3]) drawAsk(head[3], at, 108) // Over the head, which has to be seen.
     } else if (part === 1) {
       write('It\u2019s you!', MIDDLE, 92, 100, '#ffd13b')
     } else if (head[2]) {
-      write('Yes!', MIDDLE, 96, 124, '#5ff0c5', null, still ? 1 : 1 + 0.3 * Math.max(0, 1 - head[2] / 5))
+      write('Yes!', 210, 116, 132, '#5ff0c5', null, still ? 1 : 1 + 0.3 * Math.max(0, 1 - head[2] / 5))
     } else {
       bubble(function (c) { showMove(c, part, at) }, 118, 132)
       g.save()
@@ -1292,7 +1423,7 @@
     write(view.cleared === null ? '\u2013' : String(view.cleared), 300, 118, 150, '#ffffff')
     g.drawImage(pictures.star, 78, 66, 110, 110)
     if (view.line) write(view.line, 262, 226, view.line.length > 16 ? 38 : 46, '#ffd13b')
-    if (view.best !== null) write('Best run ' + view.best, 262, 286, 34, '#ffffff')
+    if (view.best > view.cleared) write('Best run ' + view.best, 262, 286, 34, '#ffffff')
     var x = 720 + shown.side * 110
     drawMe({ x: x, y: 500, size: 1.42, face: 'happy', there: newest[2][7] ? 1 : 0.4 })
     drawEffects(at)
@@ -1354,7 +1485,7 @@
     var told
     if (f[0] === 1) told = head[3] ? 'sign' + head[3] : head[2] ? 'yes' + head[0] : 'part' + head[0]
     if (f[0] === 2) {
-      told = head[1] ? 'still' : head[0] < 0 ? 'count' + Math.ceil(-head[0] / 30) : 'run'
+      told = head[1] ? 'still' : head[0] < 0 ? 'count' + Math.ceil(-head[0] / 30) : head[0] < view.goal ? 'run' : 'goal'
       var things = f[3]
       for (var i = 0; i < things.length; i += 6) {
         var n = things[i]
@@ -1365,7 +1496,9 @@
         if (seen.states[n] === 'coming' && things[i + 4] === 1 && head[0] >= things[i + 3]) {
           seen.states[n] = 'done'
           effects.push({ kind: 'star', at: now(), x: shown.side })
-          sound('good')
+          var row = head[3] > 0 && head[3] % 5 === 0
+          if (row) effects.push({ kind: 'row', at: now(), n: head[3] })
+          sound(row ? 'gold' : 'good')
         }
       }
     }
@@ -1376,7 +1509,7 @@
       if (/^yes/.test(told) || told === 'part1') sound('good')
       if (/^part[234]/.test(told)) sound(['log', 'branch', 'side'][head[0] - 2])
       if (/^(sign|still)/.test(told)) sound('where')
-      if (told === 'breath' && seen.told === null) sound('win')
+      if (told === 'goal') sound('win')
       if (told === 'ready' && !view.last) sound('pop')
       seen.told = told
     }
@@ -1387,6 +1520,7 @@
       log: buildLog(), branch: buildBranch(), barrel: buildBarrel(), goal: buildFinish(),
       star: buildStar(96), smallStar: buildStar(40), camera: buildCameraChip()
     }
+    buildFriends()
     // What's left of the branch, on somebody's head.
     pictures.wig = drawn(200, 130, function (c) {
       for (var i = 0; i < 9; i++) {
@@ -1556,9 +1690,9 @@
       c.fillRect(-8, -40, 16, 76)
       c.restore()
       c.save()
-      c.translate(270, 212)
-      c.scale(0.76, 0.76)
-      drawBuddy(c, slot, { face: 'happy', left: 0.95, right: 0.5 })
+      c.translate(262, 212)
+      c.scale(0.72, 0.72)
+      drawBuddy(c, slot, { face: 'happy', left: 0.95, right: 0.2 })
       c.restore()
       shape(c, [92, 156, 150, 156, 150, 136, 192, 170, 150, 204, 150, 184, 92, 184])
       inked(c, '#ffd13b', 8)
@@ -1622,6 +1756,7 @@
     view = next
     slot = next.slot % PAINTS.length
     cover.hidden = view.step !== 'camera'
+    g.canvas.style.visibility = cover.hidden ? '' : 'hidden'
     if (view.step === 'camera') showSetUp()
     else coverKey = null
     if (view.step === 'ready') startDemo()

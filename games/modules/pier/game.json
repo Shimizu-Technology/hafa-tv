@@ -11,8 +11,8 @@
     "ready": "Everybody: pick a phone to be the camera",
     "camera": "Everybody: pick a phone to be the camera",
     "meet": "One by one: stand here and do what the TV shows",
-    "run": "One by one: jump, duck and step to the side",
-    "thumb-run": "{actorId}: jump and steer on your phone",
+    "run": "One by one: jump and duck!",
+    "thumb-run": "{actorId}: steer with your thumb",
     "rest": "Everybody: who runs next?"
   },
   "options": [

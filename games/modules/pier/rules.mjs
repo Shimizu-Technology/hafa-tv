@@ -486,11 +486,11 @@ function count(world, thing, done) {
 function standStill(world) {
   world.still = true
   Object.assign(world, { ducked: null, aside: { '-1': null, 1: null } })
-  for (const thing of world.things) if (thing.state === COMING && thing.at <= world.clock) Object.assign(thing, { state: LET_GO, decided: world.clock })
+  // Whatever had come is gone, or it would lie on the figure's feet all the while.
   const coming = world.things.filter(thing => thing.at > world.clock)
   const later = Math.max(0, world.clock + RESUME_STEPS - (coming[0]?.at ?? Infinity))
   for (const thing of coming) Object.assign(thing, { at: thing.at + later, state: COMING, decided: 0 })
-  world.things = world.things.filter(thing => thing.at <= GOAL_STEP - 45)
+  world.things = coming.filter(thing => thing.at <= GOAL_STEP - 45)
 }
 
 function restStep(world) {

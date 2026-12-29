@@ -79,10 +79,8 @@ function page(name, { title, words = '', face = {}, buttons = [] }) {
   paint(me, { face: 'happy', left: 0.95, right: 0.3, ...face })
 }
 
-const toCamera = text => button(text, 'btn-primary pier-big', node => {
-  node.disabled = true
-  location.assign(CAMERA_PAGE)
-})
+// It stays enabled: a phone that comes back from there may show this page just as it was.
+const toCamera = text => button(text, 'btn-primary pier-big', () => location.assign(CAMERA_PAGE))
 
 function choose() {
   const { role, cameraId, off } = view
@@ -231,7 +229,8 @@ function build() {
 
 function refresh() {
   if (!view) return
-  slot = (view.step === 'run' && view.role === 'thumb' ? view.slot : view.you.slot ?? view.slot) % PAINTS.length
+  // Everybody sees themselves, but whoever only watches a run sees who's running.
+  slot = (['meet', 'run'].includes(view.step) ? view.slot : view.you.colorSlot) % PAINTS.length
   // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
   const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.cleared, slot, view.step === 'camera' ? hasCamera : null])
   if (next !== key) {

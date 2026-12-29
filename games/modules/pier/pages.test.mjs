@@ -1,0 +1,85 @@
+// The real TV page and a real phone page, in a headless Chrome. Skipped where there is none.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { startFixtureServer } from '../../fixture-server.mjs'
+import { until } from '../../live/tv-server.mjs'
+import { MODULES_DIR } from '../../modules.mjs'
+import { openBrowser } from '../../test-browser.mjs'
+
+const WATCH = `window.wrong = []; addEventListener('error', ev => wrong.push(ev.message)); addEventListener('unhandledrejection', ev => wrong.push(String(ev.reason)))`
+// This server has no camera page. `there` pretends it does.
+const pretend = there => `const ask = window.fetch; window.fetch = (to, how) => String(to) === '/camera' ? Promise.resolve(new Response('', { status: ${there ? 200 : 404} })) : ask(to, how)`
+const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
+const press = text => `(() => { const button = [...document.querySelectorAll('.game-pier button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
+
+async function open(t, { camera }) {
+  const browser = await openBrowser(t)
+  if (!browser) { t.skip('no Chrome here'); return null }
+  const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  const phone = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  for (const page of [tv, phone]) {
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `${WATCH};${pretend(camera)}` })
+    await page.send('Page.reload')
+  }
+  await phone.until(`document.querySelector('.avatar-tile')`)
+  await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
+  const room = () => server.getRoom().getState()
+  const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
+  const skip = () => go({ type: 'operator-skip', stage: room().stageNumber })
+  go({ type: 'start-game', tokenHash: room().players[0].tokenHash, game: 'pier', stage: room().stageNumber })
+  return { server, tv, phone, room, skip, state: () => room().game.state }
+}
+
+test('by thumb on real pages: one button, the pad and Jump on the smallest phone, the rest, the end', { timeout: 90_000 }, async t => {
+  const all = await open(t, { camera: false })
+  if (!all) return
+  const { tv, phone, room, skip, state } = all
+  await phone.until(says('Play with my thumb'))
+  assert.equal(await phone.run(says('Use this phone as the camera')), false, 'there is no camera page here')
+  await phone.until(press('Play with my thumb'))
+  await phone.until(`document.querySelector('.pier-jump')`)
+  assert.equal(state().step, 'run')
+  const boxes = await phone.run(`['.pier-pad', '.pier-jump'].map(where => { const { top, bottom, height } = document.querySelector(where).getBoundingClientRect(); return { top, bottom, height } })`)
+  assert.ok(boxes[1].bottom <= 568 && boxes[1].height >= 88 && boxes[0].height >= 190, JSON.stringify(boxes))
+  // A thumb down, to the side: the ring is held.
+  const { x, y } = await phone.run(`(() => { const box = document.querySelector('.pier-pad').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height * 0.6 } })()`)
+  await phone.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+  await phone.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 60, y }] })
+  await phone.until(`document.querySelector('.pier-pad.is-held')`)
+  await phone.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  // What to do comes to the phone by itself.
+  await phone.until(`document.querySelector('.pier-arrow.is-on, .pier-arrow.is-back, .pier-arrow.is-down, .pier-jump.is-now')`, 'the hint for the first one')
+  skip()
+  await phone.until(says('Run again'))
+  assert.equal(await phone.run(`document.querySelector('.pier-big').disabled`), true, 'a breath first')
+  await phone.until(press('Run again'), 'and then it can be pressed')
+  await until(() => state()?.step === 'run' && state().run === 2, 'the second run')
+  while (room().status === 'playing') skip()
+  await tv.until(says('Results'))
+  for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('with a camera page: the big button leads to it, the TV says how, and the camera of somebody else', { timeout: 90_000 }, async t => {
+  const all = await open(t, { camera: true })
+  if (!all) return
+  const { server, tv, phone, room, state } = all
+  await phone.until(says('Use this phone as the camera'))
+  assert.ok(await phone.run(says('Play with my thumb')))
+  await until(() => state().step === 'camera', 'the pictures')
+  await tv.until(says('Stand it up under the TV, screen facing you'))
+  const other = server.addBotPlayer({ name: 'Two' })
+  const camera = on => server.botDispatch(other, { type: 'act', stage: room().stageNumber, action: 'camera', fields: { on } })
+  camera('soon')
+  await tv.until(says('Getting the camera ready'))
+  await phone.until(says('is getting the camera ready'))
+  camera('no')
+  await tv.until(says('The camera is off'))
+  await phone.until(`(${says('The camera is off')}) && (${says('Use this phone as the camera')})`)
+  for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+  await phone.until(press('Use this phone as the camera'))
+  await phone.until(`location.pathname === '/camera'`)
+})

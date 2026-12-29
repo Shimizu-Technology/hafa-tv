@@ -16,7 +16,6 @@
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  background: #08131c;
 }
 
 .game-pier .pier-title {
@@ -54,10 +53,10 @@
 }
 
 .game-pier .pier-card {
-  flex: 0 1 28vw;
+  flex: 0 1 30.5vw;
   min-width: 0;
-  margin: 0 0.8vw;
-  padding: 1.6vh 1vw 2vh;
+  margin: 0 0.6vw;
+  padding: 1.4vh 0.8vw 1.4vh;
   border-radius: 2vw;
   background: #fffdf3;
   color: #1a2332;
@@ -87,7 +86,7 @@
   flex: 0 0 auto;
   width: 4vw;
   height: 4vw;
-  margin-right: 1vw;
+  margin-right: 0.8vw;
   border-radius: 50%;
   background: #ffd13b;
   font-size: 2.7vw;
@@ -97,7 +96,7 @@
 }
 
 .game-pier .pier-words {
-  font-size: 2.1vw;
+  font-size: 2.15vw;
   line-height: 1.2;
   font-weight: 800;
 }

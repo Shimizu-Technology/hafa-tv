@@ -246,6 +246,7 @@ test('nobody seen for 1.2 s, or too near: the run stands still, nothing is a hit
           if (w.still && stoodAt === null) {
             stoodAt = now
             assert.equal(frame(w)[1][1], sign)
+            assert.ok(w.things.every(({ at }) => at > w.clock), 'nothing lies on the figure while it waits')
           }
           if (stoodAt !== null && !w.still) wentAt ??= now
         },

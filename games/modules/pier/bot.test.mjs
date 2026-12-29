@@ -23,13 +23,18 @@ export default {
 
   choose({ view, me }) {
     if (view.step === 'camera') return view.cameraId === null ? ['thumb', {}] : null
-    if (view.step !== 'rest' || view.last || view.waitMs > 0) return null
+    if (view.step !== 'rest' || view.last) return null
+    // The phone counts this down by itself.
+    if (me.breath?.run !== view.run) me.breath = { run: view.run, until: Date.now() + view.waitMs + 400 }
+    if (Date.now() < me.breath.until) return null
     if (view.role === 'thumb') return me.chance(0.7) ? ['again', {}] : null
     return me.chance(0.2) ? [view.cameraId === null ? 'thumb' : 'again', {}] : null
   },
 
   async press(hand, action) {
-    await hand.tap(hand.page.locator('.game-pier button', { hasText: action === 'again' ? 'Run again' : /with my thumb|My turn/ }))
+    const button = hand.page.locator('.game-pier button', { hasText: action === 'again' ? 'Run again' : /with my thumb|My turn/ })
+    // Somebody else may have been quicker: then it's gone from this phone.
+    await hand.tap(button).catch(async error => { if (await button.count() > 0) throw error })
   },
 
   steer({ frame, state, id, me }) {
