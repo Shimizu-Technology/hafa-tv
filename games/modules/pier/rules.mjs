@@ -34,7 +34,7 @@ const SILENT = steps(3_000) // In the last rest: no word from the camera for so 
 const KEEPS_POSE = steps(400)
 const ASK_MOST = steps(6_000) // What only makes it nicer is asked for this long, and then it's good enough.
 const SAY = steps(500) // A sign stays for so long before the TV says it: a step to the side isn't "To the middle".
-const SHAKY_MS = 350 // A camera speaks 30 times a second. Quiet for longer than this, and the line isn't good.
+const SHAKY_MS = 200 // A camera speaks 30 times a second. Quiet for longer than this, and the line isn't good.
 const SHAKY = steps(3_000) // How long that's remembered.
 
 // The camera's signs: 0 good, 1 too near, 2 too far, 3 to the middle, 4 nobody seen, 5 too dark, 7 feet and 8 head not
