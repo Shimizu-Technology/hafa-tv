@@ -110,7 +110,7 @@ main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
   .review-immich-active #notice button { pointer-events: auto; }
   .review-panel { --around: 17.2rem; max-width: none; }
   /* With very large text the page is longer than the screen. The two buttons stay in reach. */
-  .review-actions { position: sticky; bottom: calc(var(--dock) + var(--s2)); z-index: 2; border-radius: var(--r-control); box-shadow: 0 0 0 var(--s1) var(--page); }
+  .review-actions { position: sticky; bottom: calc(var(--dock) + var(--s2)); z-index: 2; border-radius: var(--r-control); box-shadow: 0 0 0 var(--s1) var(--page); transition: bottom var(--quick) var(--ease); }
 }
 /* A small phone keeps its room for the photo. The next few lie just below. */
 @media (max-width: 640px) {

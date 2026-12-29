@@ -312,7 +312,8 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   position: fixed; z-index: 3; inset: auto 0 0; display: block; height: var(--tabs); padding-bottom: var(--safe);
   background: var(--surface); box-shadow: 0 -1px 0 var(--hairline);
   /* The room under the tabs comes and goes all at once with the browser's own bars. What stands on it glides along
-     instead of jumping, and everything at the same pace, so nothing comes apart (also .games-bar). */
+     instead of jumping, and everything at the same pace, so nothing comes apart: .games-bar, .sending,
+     .strip, #notice and .review-actions do the same. */
   transition: height var(--quick) var(--ease), padding-bottom var(--quick) var(--ease);
 }
 .tab-links { display: flex; height: 100%; padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }
@@ -364,7 +365,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   min-height: var(--touch); margin-inline: auto; padding: var(--s2) var(--s4) var(--s2) var(--s3);
   border-radius: var(--r-control); background: var(--inverse); color: var(--on-inverse); box-shadow: var(--shadow);
   font-size: var(--body); line-height: 1.4; cursor: pointer; touch-action: manipulation;
-  animation: toast-in var(--quick) var(--ease);
+  animation: toast-in var(--quick) var(--ease); transition: bottom var(--quick) var(--ease);
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 .toast-picture { display: grid; flex: none; }
@@ -381,7 +382,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2)); left: calc(var(--side) + var(--s3)); right: var(--s3);
   width: fit-content; max-width: calc(100vw - var(--side) - 2 * var(--s3)); margin-inline: auto; padding: 6px var(--s3);
   border-radius: var(--r-small); background: var(--warn-soft); color: var(--warn); font-size: var(--small); font-weight: 600; line-height: 1.4;
-  text-align: center; pointer-events: none;
+  text-align: center; pointer-events: none; transition: bottom var(--quick) var(--ease);
 }
 .strip:empty { display: none; }
 /* Sending again, while the line above says there's no connection. */
