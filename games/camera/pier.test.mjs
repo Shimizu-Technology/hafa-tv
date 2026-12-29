@@ -77,18 +77,22 @@ async function standIn(t) {
   const pier = (step, role, moves = 'jump') => show({
     status: 'playing', game: 'pier', stageNumber: view.stageNumber + 1, panel: { step, role, moves }, you,
   })
-  const connection = 'made-up-seat'
+  let opened = 0
+  let connection = null
+  const beat = setInterval(() => { for (const res of streams) wire(res, 'beat', {}) }, 1_500)
+  t.after(() => clearInterval(beat))
   hub.sessionView = () => view
   hub.openPlayerStream = (_cookie, req, res, { onOpen }) => {
     onOpen()
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     streams.add(res)
     res.on('close', () => streams.delete(res))
+    connection = `made-up-seat-${++opened}`
     wire(res, 'connection', { connection })
     wire(res, 'state', view)
     return { ok: true }
   }
-  hub.here = () => ({ ok: true })
+  hub.here = (_cookie, from) => from === connection ? { ok: true } : { ok: false, status: 409 }
   hub.input = (_cookie, from, body) => {
     if (from !== connection || body.round !== view.stageNumber || view.game !== 'pier' || view.panel.role !== 'camera') return { ok: false, status: 409 }
     inputs.push({ ...body, receivedAt: performance.now() })
@@ -235,12 +239,22 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
     await actionReady()
     const layout = await page.run(`(() => {
       const rect = document.getElementById('action').getBoundingClientRect()
+      const picture = document.querySelector('#setup svg').getBoundingClientRect()
+      const steps = [...document.querySelectorAll('#setup li')]
       return { overflow: document.documentElement.scrollWidth - innerWidth, bottom: Math.round(rect.bottom),
-        top: Math.round(rect.top), height: Math.round(rect.height), viewport: innerHeight, ipad: !document.getElementById('ipad').hidden }
+        top: Math.round(rect.top), height: Math.round(rect.height), viewport: innerHeight, ipad: !document.getElementById('ipad').hidden,
+        picture: Math.round(picture.height), steps: steps.map(step => step.textContent.trim()),
+        textSize: parseFloat(getComputedStyle(steps[0]).fontSize),
+        marked: steps.every(step => getComputedStyle(step, '::before').content !== 'none') }
     })()`)
     assert.ok(layout.overflow === 0 && layout.top >= 0 && layout.bottom <= height && layout.height >= 44, name + ' ' + JSON.stringify(layout))
     assert.equal(layout.ipad, ipad)
-    sizes.push({ name, ...layout })
+    assert.deepEqual(layout.steps, ['Stand it under the TV, screen facing you',
+      'Clear the floor. Mind the ceiling fan. Bare feet or shoes, no socks', 'One player in the picture'])
+    assert.ok(layout.marked && layout.picture >= 60, name + ' has a readable drawing and marks')
+    assert.ok(layout.textSize >= (ipad || width > 800 ? 20 : 16), name + ' instructions are large enough')
+    const { steps, marked, ...dimensions } = layout
+    sizes.push({ name, ...dimensions })
     await shot('02-setup-' + name)
   }
 
@@ -356,6 +370,7 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
   server.show({ ...server.view(), status: 'results' })
   await track('ended')
   await sign('Game over')
+  assert.ok(await page.run(textIs('hint', 'Going back to play…')))
   await shot('08-game-over')
 
   await Promise.all(watchers)

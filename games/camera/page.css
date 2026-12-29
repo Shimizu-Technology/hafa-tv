@@ -55,8 +55,29 @@ h1 {
 [data-mode="live"] h1 { color: var(--mint); }
 [data-mode="warning"] h1 { color: #ffdda1; }
 p { margin: .75rem 0 0; }
-#hint, #setup { max-width: 32rem; margin: .75rem auto 0; color: var(--mist); font-size: 1rem; }
+#hint { max-width: 32rem; margin: .75rem auto 0; color: var(--mist); font-size: 1rem; }
 #hint:empty { display: none; }
+main:has(#setup:not([hidden])) h1 { font-size: clamp(1.6rem, 1.1rem + 2vw, 3.3rem); line-height: 1.05; }
+#setup {
+  display: grid;
+  justify-items: center;
+  gap: clamp(.45rem, 1.6vh, 1rem);
+  margin: .55rem auto 0;
+  max-width: 39rem;
+  color: var(--mist);
+  font-size: clamp(1rem, .78rem + 1.15vw, 1.6rem);
+}
+.setup-picture { width: clamp(9.5rem, min(47vw, 24vh), 17rem); height: auto; }
+.setup-steps { display: grid; gap: .27em; margin: 0; padding: 0; list-style: none; text-align: start; }
+.setup-steps li { display: grid; grid-template-columns: .45em 1fr; gap: .6em; }
+.setup-steps li::before {
+  content: "";
+  width: .36em;
+  height: .36em;
+  margin-top: .5em;
+  border-radius: 50%;
+  background: var(--mint);
+}
 .privacy { color: var(--mint); font-weight: 650; }
 .controls { width: min(100%, 32rem); text-align: center; }
 button, a {
@@ -70,7 +91,7 @@ button, a {
   font: inherit;
   font-weight: 750;
 }
-button { background: var(--mint); color: #081e1b; }
+button { background: var(--mint); color: #081e1b; font-size: clamp(1rem, .86rem + .45vw, 1.3rem); }
 button:disabled { background: #29434e; color: #d3e0e5; }
 [data-mode="busy"] button, [data-mode="live"] button, [data-mode="warning"] button {
   background: transparent;
@@ -90,3 +111,8 @@ label {
 input { margin: 0; inline-size: 1.1rem; block-size: 1.1rem; accent-color: var(--mint); }
 #ipad { margin: 0 auto; max-width: 32ch; color: var(--mist); font-size: .875rem; }
 #video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+@media (orientation: landscape) and (max-height: 540px) {
+  #setup { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 1.2rem; max-width: 41rem; }
+  .setup-picture { width: clamp(7rem, 25vw, 13rem); }
+  .privacy { text-align: start; }
+}

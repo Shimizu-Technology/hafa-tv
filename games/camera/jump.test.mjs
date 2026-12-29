@@ -84,6 +84,17 @@ const presses = looks => {
   return looks.map(look => jumps.see(look)).filter(Boolean).map(({ at }) => (at - 1000) / 1000)
 }
 
+test('a quick rise to the toes after seven seconds down is no take-off', () => {
+  const looks = film(ADULT, t => {
+    const up = -0.40 * (ease((t - 1.2) / 0.3) - ease((t - 8.25) / 0.22))
+    const toes = ease((t - 8.38) / 0.16)
+    return { up: up + 0.04 * toes, left: 0.075 * toes, right: 0.075 * toes }
+  }, { seconds: 9, shake: 0 })
+  const withDuck = looks.map(look => ({ ...look, duck: look.at >= 2_420 && look.at <= 9_430 }))
+  assert.deepEqual(presses(withDuck), [])
+  assert.equal(presses(looks).length, 1, 'the same crouch would have taught the wrong standing height without the flag')
+})
+
 const EVERY = 1.6
 function jumpsOf(person, count = 20) {
   const one = jump(person)

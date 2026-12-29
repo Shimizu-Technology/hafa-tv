@@ -37,12 +37,12 @@ function travel(look, start, end, y = 0.68, size = 0.2) {
 
 test('a distant child fits in a fifth of the picture, a clipped player must back up, and a speck must come closer', () => {
   assert.equal(camera().look(person({ size: 0.073, y: 0.58 })).sign, SIGN.good)
-  assert.equal(camera().look(person({ size: 0.04, y: 0.58 })).sign, SIGN.nearer)
-  assert.equal(camera().look(person({ size: 0.22, y: 0.35 })).sign, SIGN.back)
+  assert.equal(camera().watch(person({ size: 0.04, y: 0.58 })).at(-1).sign, SIGN.nearer)
+  assert.equal(camera().watch(person({ size: 0.22, y: 0.35 })).at(-1).sign, SIGN.back)
   const clipped = person({ x: 0.13, seated: true })
   clipped[12] = [-0.01, 0.45, 0.2]
-  assert.equal(camera({ arms: true }).look(clipped).sign, SIGN.back)
-  assert.equal(camera().look(person({ x: 0.1 })).sign, SIGN.middle)
+  assert.equal(camera({ arms: true }).watch(clipped).at(-1).sign, SIGN.middle)
+  assert.equal(camera().watch(person({ x: 0.1 })).at(-1).sign, SIGN.middle)
   assert.equal(camera().look().sign, SIGN.nobody)
   assert.equal(createMoves()({ at: 100, width: 1.1, bodies: [person()], dark: true }).sign, SIGN.dark)
 })
@@ -186,7 +186,7 @@ test('recorded shoulders and feet give nine jumps, and moving toward the right s
     const pose = see({ at, width, bodies: joints ? [joints] : [] })
     if (pose.jump) jumps.push(at)
   }
-  assert.equal(jumps.length, 9)
+  assert.deepEqual(jumps, [2560, 4659, 6727, 8827, 10928, 13060, 15151, 17248, 19349])
   const { look, watch } = camera({}, width)
   const [, frame] = recording.hops[0]
   watch(recorded(frame))
@@ -203,4 +203,219 @@ test('recorded lunges show a lowered pose without a jump', () => {
   })
   assert.ok(out.some(pose => pose.crouch >= 20))
   assert.ok(out.every(pose => !pose.jump))
+})
+
+// A small room seen by a pinhole camera. Metres go in, picture heights come out, just as in the worker.
+function player(view, { height = 1.15, distance = 2.6, across = 0, sway = 0, ...move } = {}) {
+  const zoom = 0.74 / distance
+  const size = height * 0.36 * zoom
+  return person({
+    x: view.width / 2 + (across + sway) * zoom,
+    y: 0.51 + view.cameraHeight * zoom - 1.28 * size,
+    size, ...move,
+  })
+}
+
+function frames(fps, seconds, sample, options = {}) {
+  const { makeMoves = createMoves, width = 0.75, cameraHeight = 0.66, arms = false } = options
+  const see = makeMoves({ arms })
+  const view = { width, cameraHeight }
+  return Array.from({ length: Math.floor(fps * seconds) }, (_, frame) => {
+    const at = frame * 1_000 / fps
+    const { bodies, ...fields } = sample(at / 1_000, body => player(view, body), frame)
+    return { t: at / 1_000, ...see({ at, width, bodies, ...fields }) }
+  })
+}
+
+const ramp = (t, start, end) => Math.max(0, Math.min(1, (t - start) / (end - start)))
+const hold = (t, begin, end, ease = 0.18) => ramp(t, begin - ease, begin) * (1 - ramp(t, end, end + ease))
+const hop = (t, start, rise = 0.34, duration = 0.43) => {
+  const f = (t - start) / duration
+  return f >= 0 && f <= 1 ? 4 * rise * f * (1 - f) : 0
+}
+
+const courses = [
+  {
+    name: 'child at the edge', seconds: 7, width: 0.52, cameraHeight: 0.52, jumps: [1.7, 5.5],
+    ducks: [[4.05, 4.7]], barrels: [[2.9, 3.55]],
+    sample(t, make, i) {
+      const body = make({
+        height: 1.19, distance: 1.75, across: -0.46 * hold(t, 2.65, 3.65, 0.35),
+        down: 0.48 * hold(t, 3.95, 4.8), feet: hop(t, 1.7) + hop(t, 5.5),
+      })
+      if (i % 13 === 0) body[27][2] = 0.39
+      return { bodies: [body] }
+    },
+  },
+  {
+    name: 'distant child swaying', seconds: 7, jumps: [1.5, 5.35],
+    ducks: [[2.55, 3.1]], barrels: [[3.95, 4.55]],
+    sample(t, make) {
+      return { bodies: [make({
+        height: 0.97, distance: 3.44, sway: 0.07 * Math.sin(t * 11),
+        across: -0.34 * hold(t, 3.9, 4.65, 0.35), down: 0.58 * hold(t, 2.45, 3.2),
+        feet: hop(t, 1.5, 0.4) + hop(t, 5.35, 0.4),
+      })] }
+    },
+  },
+  {
+    name: 'seated grandparent and a sibling', seconds: 7, arms: true, width: 1,
+    jumps: [1.65, 5.1], ducks: [[3.05, 3.6]], barrels: [[4.05, 4.48]],
+    sample(t, make) {
+      const raised = hold(t, 1.78, 2.05) + hold(t, 5.23, 5.57)
+      const body = make({
+        height: 1.6, distance: 2.8, seated: true, lean: 0.66 * hold(t, 4, 4.55, 0.3),
+        down: 0.45 * hold(t, 2.98, 3.7), left: -0.62 + raised * 1.37, right: -0.6 + raised * 1.35,
+      })
+      if (t > 1.68 && t < 1.82) body[16][2] = 0.25
+      const sibling = t > 4.18 && t < 4.4 ? [make({ height: 1.3, distance: 1.6, across: 0.07 })] : []
+      return { bodies: t > 4.20 && t < 4.33 ? sibling : [...sibling, body] }
+    },
+  },
+]
+
+function scoreCourse(course, fps, makeMoves) {
+  const poses = frames(fps, course.seconds, course.sample, { ...course, makeMoves })
+  const found = poses.filter(p => p.jump)
+  const matched = new Set()
+  let falseJumps = 0
+  for (const { t } of found) {
+    const i = course.jumps.findIndex((start, j) => !matched.has(j) && t >= start - 0.14 && t < start + 0.45)
+    if (i < 0) falseJumps++
+    else matched.add(i)
+  }
+  const inWindow = ([start, end]) => poses.filter(({ t }) => t >= start && t <= end)
+  const ducks = course.ducks.filter(window => inWindow(window).every(({ crouch }) => crouch >= 60)).length
+  const barrels = course.barrels.filter(window => inWindow(window).every(({ side }) => side >= 50)).length
+  const snapped = course.ducks.flatMap(inWindow).filter(({ crouch }) => crouch === 0).length +
+    course.barrels.flatMap(inWindow).filter(({ side }) => side === 0).length
+  return { made: course.jumps.length, counted: matched.size, falseJumps, ducks, barrels, snapped }
+}
+
+const rates = [24, 30, 60]
+for (const course of courses) {
+  for (const fps of rates) {
+    test(`room simulator: ${course.name}, ${fps} looks/s`, () => {
+      assert.deepEqual(scoreCourse(course, fps, createMoves), {
+        made: course.jumps.length, counted: course.jumps.length, falseJumps: 0,
+        ducks: course.ducks.length, barrels: course.barrels.length, snapped: 0,
+      })
+    })
+  }
+}
+
+if (process.env.HAFA_MOVES_BEFORE) {
+  const before = await import(process.env.HAFA_MOVES_BEFORE)
+  const row = stats => [stats.made, stats.counted, stats.falseJumps, stats.ducks, stats.barrels, stats.snapped].join(' | ')
+  console.log('| Player | Looks/s | Version | Jumps made | Counted | False jumps | Ducks passed | Barrels passed | Zero-pose looks |')
+  console.log('| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |')
+  for (const course of courses) for (const fps of rates) for (const [label, make] of [['Before', before.createMoves], ['After', createMoves]]) {
+    console.log(`| ${course.name} | ${fps} | ${label} | ${row(scoreCourse(course, fps, make))} |`)
+  }
+}
+
+test('framing is delayed, the head can cross the top during a jump, and a dim ankle still counts', () => {
+  let crossedTop = false
+  const poses = frames(30, 5, (t, make) => {
+    const body = make({ height: 1.35, distance: 1.57, feet: hop(t, 1.2, 0.48) + hop(t, 2.7, 0.48) })
+    if (body[0][1] < 0.04) crossedTop = true
+    if (t > 3.25 && t < 3.4) body[27][2] = 0.33
+    if (t > 3.9) body[27][2] = 0.1
+    return { bodies: [body] }
+  }, { cameraHeight: 0.42 })
+  assert.ok(crossedTop)
+  assert.equal(poses.filter(({ jump }) => jump).length, 2)
+  assert.ok(poses.filter(({ t }) => t >= 0.6 && t < 4.15).every(({ sign }) => sign === SIGN.good))
+  assert.equal(poses.at(-1).sign, SIGN.back)
+})
+
+test('a child swaying the whole time learns a centre before the first side step', () => {
+  const poses = frames(30, 5.2, (t, make) => {
+    const wave = t % 0.44 / 0.44
+    const sway = 0.07 * (1 - 4 * Math.abs(wave - 0.5))
+    return { bodies: [make({ height: 1.08, sway, across: -0.33 * ramp(t, 4.3, 4.7) })] }
+  }, { width: 1 })
+  assert.ok(poses.filter(({ t }) => t >= 4.71 && t <= 4.92).every(({ side }) => side >= 50))
+})
+
+test('a duck during the first half second never becomes the standing height', () => {
+  const { watch } = camera()
+  watch(person(), 7)
+  const down = watch(person({ down: 0.48 }), 50)
+  assert.ok(down.every(({ crouch }) => crouch >= 60))
+  assert.ok(watch(person()).every(({ crouch, jump }) => crouch < 18 && !jump))
+})
+
+test('a closer player or a quick handoff can learn a lower stance while a real long duck stays held', () => {
+  const poses = frames(30, 14.8, (t, make) => {
+    if (t > 1.9 && t < 2.3) return { bodies: [] }
+    const close = ramp(t, 5, 5.55)
+    return { bodies: [make({
+      height: t < 2 ? 1.68 : 1.19,
+      distance: t < 2 ? 3.1 : 2.95 - close * 0.6,
+      down: 0.47 * hold(t, 7.8, 13.3, 0.26),
+    })] }
+  })
+  assert.ok(poses.filter(({ t }) => t > 4.0 && t < 4.8 || t > 7.15 && t < 7.5).every(({ crouch }) => crouch < 18))
+  assert.ok(poses.filter(({ t }) => t > 8 && t < 13.3).every(({ crouch }) => crouch >= 60))
+  assert.ok(poses.filter(({ t }) => t > 13.7).every(({ crouch, jump }) => crouch < 18 && !jump))
+})
+
+test('in rest a taller child waiting in the middle takes over from the one who steps aside', () => {
+  const poses = frames(30, 5, (t, make) => {
+    const first = make({ height: 1.15, across: -0.52 * ramp(t, 1, 2) })
+    const next = make({ height: 1.31, across: 0.06, left: 0.75, right: 0.75 })
+    return { rest: t > 2.4, bodies: t > 2.2 ? [first, next] : [first] }
+  })
+  assert.ok(poses.filter(({ t }) => t > 3.65).every(({ left, right, side }) => left >= 75 && right >= 75 && Math.abs(side) < 12))
+})
+
+test('seated: a bow counts, a lost wrist keeps the raised arms, and a fast second reach counts once it is due', () => {
+  const poses = frames(60, 4, (t, make) => {
+    let reach = hold(t, 1.31, 1.43, 0.08) + hold(t, 1.81, 2.45, 0.08)
+    const body = make({ seated: true, left: -0.62 + reach * 1.38, right: -0.62 + reach * 1.38 })
+    if (t > 1.22 && t < 1.37 || t > 2.01 && t < 2.13) body[16][2] = 0.1
+    if (t >= 2.8 && t <= 3.6) {
+      const metres = 0.74 / 2.6
+      body[0][1] += 0.18 * metres
+      for (const i of [11, 12, 15, 16]) body[i][1] += 0.07 * metres
+    }
+    return { bodies: [body] }
+  }, { arms: true })
+  const jumped = poses.filter(({ jump }) => jump)
+  assert.equal(jumped.length, 2)
+  assert.ok(jumped[1].t < 2.12 && jumped[1].t - jumped[0].t >= 0.649)
+  assert.ok(poses.filter(({ t }) => t > 2.04 && t < 2.12).every(({ right }) => right >= 75))
+  assert.ok(poses.some(({ t, crouch }) => t > 3.1 && t < 3.5 && crouch >= 60))
+})
+
+test('one wrist disappearing briefly does not restart the held rest gesture', () => {
+  const again = createRestGesture()
+  const poses = frames(30, 2.6, (t, make) => {
+    const body = make({ seated: true, left: 0.75, right: 0.75 })
+    if (t > 0.8 && t < 0.95) body[15][2] = 0.1
+    return { bodies: [body], rest: true }
+  }, { arms: true })
+  const fired = poses.filter(({ t, ...pose }) => again({ ...pose, at: t * 1000, rest: true, ready: true }))
+  assert.equal(fired.length, 1)
+  assert.ok(fired[0].t < 1.2)
+})
+
+test('a seated bow can go down further at the head than at the shoulders', () => {
+  const { look, watch } = camera({ arms: true })
+  watch(person({ seated: true }))
+  const bow = person({ seated: true })
+  bow[0][1] += 0.18 * 0.33
+  for (const i of [11, 12, 15, 16]) bow[i][1] += 0.07 * 0.33
+  assert.ok(look(bow).crouch >= 60)
+})
+
+test('a similar-sized sibling at the old position cannot take over a briefly hidden player', () => {
+  const poses = frames(30, 3, (t, make) => {
+    const player = make({ left: 0.7, right: -0.6 })
+    const sibling = make({ distance: 2.15, across: 0.145, left: -0.6, right: 0.7 })
+    return { bodies: t > 1.4 && t < 1.62 ? [sibling] : [player] }
+  }, { arms: true })
+  const gap = poses.filter(({ t }) => t > 1.4 && t < 1.62)
+  assert.ok(gap.every(({ left, right }) => left >= 75 && right < 25), 'hold the tracked player’s arms through the gap')
 })
