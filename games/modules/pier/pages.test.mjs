@@ -34,9 +34,9 @@ async function open(t, { camera }) {
   return { server, tv, phone, room, go, skip, state: () => room().game.state }
 }
 
-// Upright and on its side, on the smallest phone: the words are above everything the thumb and its ring can cover, and the
+// Upright and on its side, on the smallest phone and on a common one: the words are above everything the thumb and its ring can cover, and the
 // button to press is there without scrolling.
-const SIZES = [[320, 568], [568, 320]]
+const SIZES = [[320, 568], [568, 320], [390, 844], [844, 390]]
 const turn = (page, [width, height]) => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
 const boxOf = (page, where) => page.run(`(() => { const { top, bottom, left, right } = document.querySelector(${JSON.stringify(where)}).getBoundingClientRect(); return { top, bottom, left, right } })()`)
 async function fits(page, where) {
@@ -55,7 +55,7 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
   if (!all) return
   const { tv, phone, room, skip, state } = all
   await phone.until(says('Play with my thumb'))
-  assert.equal(await phone.run(says('Use this phone as the camera')), false, 'there is no camera page here')
+  assert.equal(await phone.run(says('This phone')), false, 'there is no camera page here')
   await fits(phone, '.pier-big')
   await phone.until(press('Play with my thumb'))
   await phone.until(`document.querySelector('.pier-jump')`)
@@ -95,26 +95,39 @@ test('with a camera page: the big button leads to it, the TV says how, and the c
   const all = await open(t, { camera: true })
   if (!all) return
   const { server, tv, phone, room, go, state } = all
-  await phone.until(says('Use this phone as the camera'))
-  assert.ok(await phone.run(says('Play with my thumb')))
+  await phone.until(says('Which device is the camera?'))
+  for (const words of ['This phone', 'Another phone or iPad', 'No camera, my thumb', 'Clear the floor. Mind the ceiling fan. No socks.']) assert.ok(await phone.run(says(words)), words)
   await fits(phone, '.pier-big')
+  await fits(phone, '.pier-small')
+  await phone.until(press('Another phone or iPad'))
+  await phone.until(says('Scan the code there, or type the four letters.'))
+  await fits(phone, '.pier-small')
+  await phone.until(press('Back'))
+  await phone.until(says('Which device is the camera?'))
   await until(() => state().step === 'camera', 'the pictures')
   await tv.until(says('Stand it up under the TV, screen facing you'))
+  // The code is large enough to scan from the sofa, all of it is on the screen, and it's the room's own.
+  await tv.until(`document.querySelector('.game-pier .join-code')`)
+  const code = await boxOf(tv, '.game-pier .join-code')
+  const [wide, high] = [code.right - code.left, code.bottom - code.top]
+  assert.ok(wide >= 280 && Math.abs(high - wide) < 1 && code.top >= 0 && code.bottom <= 720 && code.right <= 1280, JSON.stringify(code))
+  assert.ok(await tv.run(says(server.getCode())))
   const other = server.addBotPlayer({ name: 'Two' })
   const camera = on => server.botDispatch(other, { type: 'act', stage: room().stageNumber, action: 'camera', fields: { on } })
   camera('soon')
   await tv.until(says('Getting the camera ready'))
+  assert.equal(await tv.run(`document.querySelector('.join-code')`), null)
   await phone.until(says('is getting the camera ready'))
   camera('no')
   await tv.until(says('The camera is off'))
-  await phone.until(`(${says('The camera is off')}) && (${says('Use this phone as the camera')})`)
+  await phone.until(`(${says('The camera is off')}) && (${says('This phone')})`)
   // Back from the camera's page, whose last word didn't get here: the TV hears from this one that it's off.
   for (const on of ['soon', 'yes']) {
     go({ type: 'act', tokenHash: room().players[0].tokenHash, stage: room().stageNumber, action: 'camera', fields: { on } })
     await until(() => state().step === 'camera' && state().camera === null && state().off, `the camera is off after "${on}"`)
-    await phone.until(`(${says('The camera is off')}) && (${says('Use this phone as the camera')})`)
+    await phone.until(`(${says('The camera is off')}) && (${says('This phone')})`)
   }
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
-  await phone.until(press('Use this phone as the camera'))
-  await phone.until(`location.pathname === '/camera'`)
+  await phone.until(press('This phone'))
+  await phone.until(`location.pathname + location.hash === '/camera#now'`)
 })

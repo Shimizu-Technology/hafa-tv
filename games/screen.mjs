@@ -22,6 +22,7 @@ import {
   attachServerGuards,
   readJsonBody,
 } from './http.mjs'
+import { readTvAddress } from './mirror-picture.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
 
 export const TV_SCREEN_DEFAULT_PORT = 8757
@@ -346,6 +347,20 @@ export function createTvScreenController({
       const bytes = photo && await readPhoto(photo.id, photo.step).catch(() => null)
       // Reading takes a moment. The round may be over by now, or the TV gone.
       if (!bytes || !asked()) return deny(req, res)
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': bytes.length })
+      res.end(bytes)
+      return { isStream: false }
+    }
+
+    // The camera's picture: mirror-picture.mjs.
+    const mirrorAsk = readTvAddress(path)
+    if (mirrorAsk) {
+      if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      const site = req.headers['sec-fetch-site']
+      if (site !== undefined && site !== 'same-origin') return deny(req, res)
+      const isOurs = attempt.matched && !attempt.finishing && attempt.trial?.live()
+      const bytes = isOurs ? hub.screenMirror(mirrorAsk) : null
+      if (!bytes) return deny(req, res)
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': bytes.length })
       res.end(bytes)
       return { isStream: false }

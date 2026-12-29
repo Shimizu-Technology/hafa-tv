@@ -6,6 +6,8 @@
  *                          scene too, with the changes since the last frame, which that scene already has
  *   draw(from, to, mix, newest)  the picture is between two frames, `mix` from 0 to 1.
  *                               `newest` has numbers from the latest frame to arrive, without the wait.
+ *   mirror(said)           only in a game with a camera: `said.src` is the address of its newest small picture, and
+ *                          without one there's none any more. It comes when it comes, also between two rounds
  *
  * When the TV fell behind and a newer scene is due as well, it goes there and leaves out what came before: that
  * scene has it all. It paints a little behind the newest frame, just enough that the next one is there in time. The signed
@@ -38,6 +40,7 @@
     var paintedAt = null
     var paints = []
     var emptied = false // With no panel: one that still comes has nothing to start from.
+    var mirror = null // What was last said about the camera's picture.
 
     function reset() {
       from = null
@@ -120,6 +123,16 @@
       }
     }
 
+    function showMirror() {
+      if (!panel || !panel.mirror) return
+      try {
+        panel.mirror(mirror)
+      } catch (error) {
+        reset()
+        options.broke(error)
+      }
+    }
+
     function started() { return from !== null || waiting.length > 0 }
 
     function start() {
@@ -148,6 +161,7 @@
       },
       attach: function (to) {
         panel = to
+        if (mirror) showMirror()
         if (emptied && !started()) {
           emptied = false
           options.behind()
@@ -156,6 +170,7 @@
       },
       detach: function () {
         panel = null
+        mirror = null // Its picture is a second old at most, and the next one says so itself.
         reset()
       },
       scene: function (data) {
@@ -174,6 +189,10 @@
       },
       frame: function (data) {
         if (data && data.r === stage && started()) take(data)
+      },
+      mirror: function (said) {
+        mirror = said && said.src ? said : null
+        showMirror()
       },
       // For the test game: how smooth it is, and how old the picture is counted from the quickest frame.
       stats: function () {

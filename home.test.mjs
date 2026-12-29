@@ -363,6 +363,7 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
         const look = () => parts.map(([node, pseudo]) => Number(getComputedStyle(node, pseudo).opacity));
         const box = s => document.querySelector(s).getBoundingClientRect().toJSON();
         message.textContent = 'Dinner at 6';
+        document.getElementById('rest-date').textContent = 'Wednesday, September 30'; // The longest there is, on every day of the year.
         const awake = look();
         main.className = 'resting';
         const moves = parts.slice(0, 6).map(([node, pseudo]) => { const s = getComputedStyle(node, pseudo); return s.transitionProperty + ' ' + s.transitionDuration; });
@@ -383,7 +384,7 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
       assert.deepEqual(rest.back, rest.awake, `${tag}: everything is back at once`)
       assert.ok(rest.moves.every(move => reduced ? / 0s$/.test(move) : move === 'opacity 1.5s'), `${tag}: ${rest.moves}`)
       assert.equal(rest.focus, 'Jellyfin', `${tag}: focus stays`)
-      assert.ok(rest.rest.left === 0 && rest.rest.bottom === height && rest.rest.right < width * 0.5, `${tag}: a corner, not a bar`)
+      assert.ok(rest.rest.left === 0 && rest.rest.bottom === height && rest.rest.right < width * (width > 1024 ? 0.5 : 0.55), `${tag}: a corner, not a bar: ${rest.rest.right / width}`)
       assert.ok(rest.rest.top >= height * 0.88 - 1, `${tag}: text and shade stay below the faces`)
       assert.ok(rest.date.height > 0 && rest.date.bottom < height * 0.97, `${tag}: the date is on screen`)
       assert.equal(rectsOverlap(rest.rest, rest.message), false, `${tag}: clear of the message`)

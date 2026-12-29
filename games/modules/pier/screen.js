@@ -414,6 +414,10 @@
   var shown // The figure as it's painted: it follows the newest numbers within a few hundredths of a second.
   var seen // What has been told already: jumps, obstacles, hits. So a scene never tells it twice.
   var effects, lastAt
+  var nobodySince // When it began to say that it sees nobody, or null.
+  var NOBODY_LONG = 2500 // It says so once it's been so for half a second: 3 s in all.
+  var glass // The mirror: how wide the picture was, and the outline as it's painted.
+  var film // The picture in it, when the phone sends one.
 
   function now() { return performance.now() }
   function sound(name) { ctx.sound(name) }
@@ -706,22 +710,24 @@
     })
   }
 
-  function buildCameraChip() {
-    return drawn(236, 46, function (c) {
-      c.fillStyle = 'rgba(8,19,28,0.82)'
+  // What the camera page says about itself, beside the checks: a tick, or not quite.
+  function buildCheck(good) {
+    return drawn(44, 44, function (c) {
+      dot(c, 22, 22, 21, good ? MINT : AMBER)
+      c.strokeStyle = c.fillStyle = '#08261f'
+      c.lineCap = c.lineJoin = 'round'
+      c.lineWidth = 6
       c.beginPath()
-      c.arc(23, 23, 23, Math.PI / 2, Math.PI * 1.5)
-      c.arc(213, 23, 23, -Math.PI / 2, Math.PI / 2)
-      c.closePath()
-      c.fill()
-      c.fillStyle = '#ffffff'
-      c.fillRect(18, 15, 26, 18)
-      shape(c, [46, 21, 57, 14, 57, 34, 46, 27])
-      c.fill()
-      c.font = '700 24px "Helvetica Neue", Helvetica, Arial, sans-serif'
-      c.textBaseline = 'middle'
-      c.fillText('Camera on', 68, 24)
-      dot(c, 212, 23, 7, '#ff5a5a')
+      if (good) {
+        c.moveTo(12, 23)
+        c.lineTo(19, 30)
+        c.lineTo(32, 14)
+      } else {
+        c.moveTo(22, 11)
+        c.lineTo(22, 23)
+      }
+      c.stroke()
+      if (!good) dot(c, 22, 32, 3.6)
     })
   }
 
@@ -755,7 +761,12 @@
     var by = grow || 1
     var wide = picture.width * by
     var high = picture.height * by
-    g.drawImage(picture, align === 'left' ? x - size * 0.25 : x - wide / 2, y - high / 2, wide, high)
+    g.drawImage(picture, align === 'left' ? x - size * 0.25 * by : x - wide / 2, y - high / 2, wide, high)
+  }
+
+  // The same, but never wider than `room`.
+  function fit(text, x, y, size, room, fill, align) {
+    write(text, x, y, size, fill, align, Math.min(1, room / words(text, size, fill || '#ffffff').width))
   }
 
   // --- The pier ---
@@ -1259,7 +1270,9 @@
     drawTop(clock, fresh)
     if (clock < 0) drawCount(clock)
     else if (clock < 24) write('Go!', MIDDLE, 156, 120, '#ffd13b')
-    if (fresh[1]) drawAsk(fresh[1], at, 176)
+    var mirror = newest[4] || []
+    if (fresh[1]) drawStop(fresh[1], mirror, at)
+    else drawCorner(mirror, fresh[7], at)
   }
 
   function drawGoal(z) {
@@ -1307,7 +1320,6 @@
     }
     g.drawImage(pictures.flag, x + wide - 8, 4, 48, 52)
     g.drawImage(buddyOf(slot).heads.happy, x + wide * done - 32, 13, 64, 60)
-    if (view.camera) g.drawImage(pictures.camera, WIDTH - 256, 20)
   }
 
   function drawCount(clock) {
@@ -1316,20 +1328,357 @@
     write(String(n), MIDDLE, 156, 128, '#ffd13b', null, still ? 1 : 1 + 0.35 * Math.max(0, 1 - t * 5))
   }
 
+  // --- The mirror: what the camera sees, the way a mirror shows it ---
+
+  var MINT = '#6fffd0'
+  var AMBER = '#ffb84d'
+  var RED = '#ff7a6b'
+  var SLOW = 9
+  var SWITCHING = 11 // Only here: the phone goes from one camera to the other, and says nothing for a few seconds.
+  var TURNED = 10
+  // Between which joints there's a line. Their order is in rules.mjs: nose, shoulders, elbows, wrists, hips, knees, ankles.
+  var BONES = [1, 2, 1, 3, 3, 5, 2, 4, 4, 6, 1, 7, 2, 8, 7, 8, 7, 9, 9, 11, 8, 10, 10, 12]
+  // Where somebody could stand, while nobody does.
+  var NOBODY_YET = [50, 20, 59, 33, 41, 33, 64, 45, 36, 45, 65, 57, 35, 57, 56, 58, 44, 58, 56, 75, 44, 75, 56, 91, 44, 91]
+
+  // The most room there is for an upright picture and for a lying one. `large` is the first thing they see, `beside` is
+  // next to the words while everything stands still, and `corner` is above the water, where nothing ever comes.
+  var PLACES = {
+    large: { upright: [60, 40, 345, 460], lying: [40, 97, 460, 345] },
+    beside: { upright: [56, 112, 240, 320], lying: [48, 152, 320, 240] },
+    corner: { upright: [812, 16, 132, 176], lying: [792, 16, 152, 114] }
+  }
+
+  // The picture comes by itself, beside the frames. Two images take turns, and there's one request at a time: while
+  // one is on its way only the newest address is kept, so a slow TV gets fewer and never falls behind.
+  var FILM_QUIET = 1500 // Older than this, and it's the quiet ground again.
+  var FILM_LOST = 3000
+  var painted = null // Where the last picture is on the canvas.
+  var turnedAt = -Infinity
+  var turnedFrom = -Infinity
+
+  function newFilm() {
+    return { images: [document.createElement('img'), document.createElement('img')], next: 0, want: null, loading: false, askedAt: -Infinity, shown: null, at: 0, timer: null, end: null }
+  }
+
+  function dropFilm() {
+    if (film) {
+      clearTimeout(film.timer)
+      clearTimeout(film.end)
+      film.images.forEach(function (image) {
+        image.onload = image.onerror = null
+        image.removeAttribute('src')
+      })
+    }
+    film = null
+  }
+
+  function mirror(said) {
+    if (!film) return
+    if (said && said.src) {
+      film.want = said.src
+      loadFilm()
+      return
+    }
+    dropFilm()
+    film = newFilm()
+    // Where nothing paints just now, it would stay on the glass.
+    if (painted && loop === null) {
+      g.fillStyle = '#13242f'
+      g.fillRect(painted[0], painted[1], painted[2], painted[3])
+    }
+    painted = null
+    filmChanged()
+  }
+
+  function loadFilm() {
+    var mine = film
+    if (!mine.want || mine.timer !== null || (mine.loading && now() - mine.askedAt < FILM_LOST)) return
+    var wait = mine.askedAt + (seen.told === 'run' ? 150 : 100) - now()
+    if (wait > 1) {
+      mine.timer = setTimeout(function () {
+        mine.timer = null
+        if (film === mine) loadFilm()
+      }, wait)
+      return
+    }
+    var image = mine.images[mine.next]
+    function done(isThere) {
+      if (film !== mine) return
+      mine.loading = false
+      if (isThere) {
+        mine.shown = image
+        mine.next = 1 - mine.next
+        mine.at = now()
+        clearTimeout(mine.end)
+        mine.end = setTimeout(filmChanged, FILM_QUIET + 50)
+        filmChanged()
+      }
+      loadFilm()
+    }
+    image.onload = function () { done(image.naturalWidth > 0) } // An old TV may call a broken one loaded.
+    image.onerror = function () { done(false) }
+    mine.loading = true
+    mine.askedAt = now()
+    image.src = mine.want
+    mine.want = null
+  }
+
+  function pictureNow() { return film && film.shown && now() - film.at <= FILM_QUIET ? film.shown : null }
+
+  // As in a mirror, like the outline over it.
+  function drawPicture(c, picture, x, y, wide, high) {
+    c.save()
+    c.translate(x + wide, y)
+    c.scale(-1, 1)
+    c.drawImage(picture, 0, 0, wide, high)
+    c.restore()
+  }
+
+  // Before the first round nothing paints by itself.
+  function filmChanged() {
+    if (view && view.step === 'camera') showSetUp()
+  }
+
+  function newGlass() { return { wide: 75, at: -Infinity, joints: null } }
+
+  function boxOf(place) {
+    var most = PLACES[place][glass.wide > 100 ? 'lying' : 'upright']
+    var wide = Math.min(most[2], most[3] * glass.wide / 100)
+    var high = wide * 100 / glass.wide
+    // In the corner it stays at the edge and the top, and everywhere else in the middle of its place.
+    return place === 'corner'
+      ? [most[0] + most[2] - wide, most[1], wide, high]
+      : [most[0] + (most[2] - wide) / 2, most[1] + (most[3] - high) / 2, wide, high]
+  }
+
+  // The joints are whole numbers, and without a moment of smoothing they'd tremble.
+  function takeOutline(mirror, at) {
+    var passed = at - glass.at
+    var before = passed > 400 ? null : glass.joints
+    if (mirror.length > 0) glass.wide = mirror[0]
+    glass.joints = mirror.length > 1 ? [] : null
+    for (var i = 1; i < mirror.length; i += 2) {
+      if (mirror[i] < 0) {
+        glass.joints.push(-1, -1)
+        continue
+      }
+      var quick = before && before[i - 1] >= 0 ? 1 - Math.exp(-passed / 45) : 1
+      var x = 100 - mirror[i] // As in a mirror: who steps to their right sees themselves go the same way.
+      var y = mirror[i + 1]
+      glass.joints.push(quick < 1 ? mix(before[i - 1], x, quick) : x, quick < 1 ? mix(before[i], y, quick) : y)
+    }
+    glass.at = at
+  }
+
+  function rounded(c, x, y, wide, high, r) {
+    c.beginPath()
+    c.moveTo(x + r, y)
+    c.arc(x + wide - r, y + r, r, -Math.PI / 2, 0)
+    c.arc(x + wide - r, y + high - r, r, 0, Math.PI / 2)
+    c.arc(x + r, y + high - r, r, Math.PI / 2, Math.PI)
+    c.arc(x + r, y + r, r, Math.PI, Math.PI * 1.5)
+    c.closePath()
+  }
+
+  function outline(joints, box, width, colour, dots) {
+    var i, a, b
+    function x(n) { return box[0] + joints[n * 2] * box[2] / 100 }
+    function y(n) { return box[1] + joints[n * 2 + 1] * box[3] / 100 }
+    function isSeen(n) { return joints[n * 2] >= 0 }
+    g.lineCap = g.lineJoin = 'round'
+    g.lineWidth = width
+    g.strokeStyle = colour
+    g.beginPath()
+    for (i = 0; i < BONES.length; i += 2) {
+      a = BONES[i]
+      b = BONES[i + 1]
+      if (!isSeen(a) || !isSeen(b)) continue
+      g.moveTo(x(a), y(a))
+      g.lineTo(x(b), y(b))
+    }
+    g.stroke()
+    if (isSeen(0)) {
+      // The size of a head goes by the way from the nose to the shoulders, which stays when somebody turns.
+      var neck = isSeen(1) && isSeen(2) ? (y(1) + y(2)) / 2 - y(0) : isSeen(1) ? y(1) - y(0) : isSeen(2) ? y(2) - y(0) : 0
+      g.beginPath()
+      g.arc(x(0), y(0), clamp(neck * 0.62, box[3] * 0.025, box[3] * 0.2), 0, Math.PI * 2)
+      g.stroke()
+    }
+    if (!dots) return
+    g.fillStyle = '#ffffff'
+    g.beginPath()
+    for (i = 1; i < joints.length / 2; i++) {
+      if (!isSeen(i)) continue
+      g.moveTo(x(i) + width * 0.8, y(i))
+      g.arc(x(i), y(i), width * 0.8, 0, Math.PI * 2)
+    }
+    g.fill()
+  }
+
+  function noWaves(x, y, r) {
+    g.strokeStyle = RED
+    g.lineCap = 'round'
+    g.lineWidth = r * 0.19
+    for (var i = 1; i < 3; i++) {
+      g.beginPath()
+      g.arc(x, y + r * 0.6, r * i * 0.62, -Math.PI * 0.76, -Math.PI * 0.24)
+      g.stroke()
+    }
+    g.beginPath()
+    g.moveTo(x - r * 0.85, y + r * 0.85)
+    g.lineTo(x + r * 0.85, y - r * 0.85)
+    g.stroke()
+    dot(g, x, y + r * 0.6, r * 0.15, RED)
+  }
+
+  function lamp(x, y, r) {
+    dot(g, x, y - r * 0.25, r * 0.52, AMBER)
+    g.fillRect(x - r * 0.24, y + r * 0.1, r * 0.48, r * 0.4)
+    g.fillStyle = '#8fa3b0'
+    g.fillRect(x - r * 0.24, y + r * 0.56, r * 0.48, r * 0.22)
+    g.strokeStyle = AMBER
+    g.lineCap = 'round'
+    g.lineWidth = r * 0.11
+    g.beginPath()
+    for (var i = 0; i < 5; i++) {
+      var a = Math.PI * (1 + i / 4)
+      g.moveTo(x + Math.cos(a) * r * 0.74, y - r * 0.25 + Math.sin(a) * r * 0.74)
+      g.lineTo(x + Math.cos(a) * r, y - r * 0.25 + Math.sin(a) * r)
+    }
+    g.stroke()
+  }
+
+  // Green, amber or red, and never the colour alone: there are always words beside it or under it.
+  function toneOf(sign) { return sign === 0 || sign === 6 ? MINT : sign === 4 || sign === SLOW ? RED : AMBER }
+
+  // `sign` is what it says about the picture. Returns where the mirror is.
+  function drawMirror(mirror, sign, place, at) {
+    takeOutline(mirror, at)
+    var picture = pictureNow()
+    // The numbers have the exact shape. Without any, the picture is upright or lying like the one it was made from.
+    if (picture && mirror.length === 0 && (picture.width > picture.height) !== (glass.wide > 100)) glass.wide = picture.width > picture.height ? 133 : 75
+    var box = boxOf(place)
+    var x = box[0]
+    var y = box[1]
+    var wide = box[2]
+    var high = box[3]
+    var unit = Math.min(wide, high) / 345 // 1 when it's large.
+    var line = Math.max(2.5, 6 * unit)
+    g.save()
+    rounded(g, x, y, wide, high, 6 + 10 * unit)
+    g.fillStyle = '#13242f'
+    g.fill()
+    g.clip()
+    painted = picture ? box : null
+    if (picture) drawPicture(g, picture, x, y, wide, high)
+    if (glass.joints) outline(glass.joints, box, line, MINT, true)
+    else if (picture) { /* It shows best itself what's wrong. */ }
+    else if (sign === SLOW) noWaves(x + wide / 2, y + high * 0.48, wide * 0.24)
+    else if (sign === 5) lamp(x + wide / 2, y + high / 2, wide * 0.26)
+    else outline(sitting() ? NOBODY_YET.slice(0, 18).concat([-1, -1, -1, -1, -1, -1, -1, -1]) : NOBODY_YET, box, line, 'rgba(143,163,176,0.4)', false)
+    // The edge where something is missing glows.
+    if (sign === 7) g.drawImage(pictures.glow, x, y + high * 0.76, wide, high * 0.24)
+    if (sign === 8) {
+      g.translate(x, y + high * 0.24)
+      g.scale(1, -1)
+      g.drawImage(pictures.glow, 0, 0, wide, high * 0.24)
+    }
+    g.restore()
+    rounded(g, x, y, wide, high, 6 + 10 * unit)
+    g.lineWidth = Math.max(3.5, 7 * unit)
+    g.strokeStyle = mirror.length === 0 && sign === 0 ? '#5b7a88' : toneOf(sign)
+    g.stroke()
+    return box
+  }
+
+  var SHORT = { 1: 'Step back', 2: 'Come nearer', 3: 'To the middle', 4: 'Can\u2019t see you', 5: 'Too dark', 7: 'Step back', 8: 'Step back', 9: 'Slow phone', 10: 'Face the phone', 11: 'One moment' }
+
+  // The small one, and its line: that the camera is on, or the short warning.
+  function drawCorner(mirror, sign, at) {
+    if (!view.camera) return
+    sign = trueSign(sign)
+    var box = drawMirror(mirror, sign, 'corner', at)
+    var text = (sitting() && ARMS_SHORT[sign]) || SHORT[sign] || 'Camera on'
+    var wide = Math.max(132, Math.round(box[2]))
+    var key = 'label' + text + toneOf(sign) + wide
+    if (!wordCache[key]) {
+      wordCache[key] = drawn(wide * 2, 56, function (c) {
+        c.scale(2, 2)
+        c.fillStyle = 'rgba(8,19,28,0.86)'
+        rounded(c, 0, 0, wide, 28, 9)
+        c.fill()
+        var font = 19
+        var room = sign ? wide - 10 : wide - 32
+        do c.font = '700 ' + font + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
+        while (c.measureText(text).width > room && --font > 12)
+        c.textAlign = 'center'
+        c.textBaseline = 'middle'
+        c.fillStyle = sign ? toneOf(sign) : '#ffffff'
+        c.fillText(text, wide / 2 + (sign ? 0 : 8), 15)
+        if (!sign) dot(c, wide / 2 - 51, 14, 5.5, MINT)
+      })
+    }
+    g.drawImage(wordCache[key], box[0] + box[2] - wide, box[1] + box[3] + 3, wide, 28)
+  }
+
   // --- One big thing to do at a time ---
 
-  var ASKS = { 1: 'Step back', 2: 'Come nearer', 3: 'Step to the middle', 4: 'Where are you?', 5: 'More light, please', 6: 'There you are!' }
-
-  var ARMS_ASKS = { 1: 'Move back', 3: 'Move to the middle' }
+  // Big, and small under it. A list is one thing to say in two big lines.
+  var ASKS = {
+    1: ['Step back', 'You\u2019re too near'],
+    2: ['Come nearer', 'You\u2019re very small', 'in the picture'],
+    3: ['To the middle'],
+    4: ['I can\u2019t see you', 'Is the phone looking', 'into the room?'],
+    5: ['Too dark', 'Turn on a light'],
+    6: ['There you are!'],
+    7: ['Step back', 'I can\u2019t see your feet'],
+    8: ['Step back', 'I can\u2019t see your head'],
+    9: ['The phone is slow', 'Turn on its Wi-Fi,', 'the one at home'],
+    10: [['Turn to face', 'the phone']],
+    11: [['Switching', 'cameras'], 'One moment']
+  }
+  // Still nobody after 3 s: then it's where they stand, or the light. Evening light blurs whoever moves in it.
+  var LIGHT = ['More light in front', 'of you helps.']
+  var STILL_NOBODY = [ASKS[4][0], 'Stand where the whole', 'of you is in the picture.'].concat(LIGHT)
+  var ARMS_STILL_NOBODY = [ASKS[4][0], 'Your arms and head have', 'to be in the picture.'].concat(LIGHT)
+  var ARMS_SHORT = { 1: 'Move back', 7: 'Move back', 8: 'Move back' }
 
   // "Arms and leaning": whoever plays sits, or stands without a jump. So the TV shows and says it that way.
   function sitting() { return view.moves === 'arms' }
 
-  function drawAsk(sign, at, y) {
-    g.fillStyle = 'rgba(8,19,28,0.74)'
-    g.fillRect(0, y - 80, WIDTH, 160)
-    write((sitting() && ARMS_ASKS[sign]) || ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, y, sign === 3 || sign === 5 ? 68 : 84, sign === 6 ? '#5ff0c5' : '#ffffff')
-    bubble(function (c) { showAsk(c, sign, at) }, 140, y)
+  function asksFor(sign) {
+    if (sign === 4 && nobodySince !== null && now() - nobodySince >= NOBODY_LONG) return sitting() ? ARMS_STILL_NOBODY : STILL_NOBODY
+    return ASKS[sign] || ASKS[SLOW]
+  }
+
+  // The words, from `x` to the edge, in the middle of `y`. Without an `x` they stand in the middle of the picture.
+  function writeAsk(sign, x, y, size) {
+    var ask = asksFor(sign)
+    var big = [].concat((sitting() && ARMS_SHORT[sign]) || ask[0])
+    var align = x === null ? null : 'left'
+    var room = WIDTH - 24 - (x || 24)
+    var top = y - (ask.length - 1) * size * 0.3 - (big.length - 1) * size * 0.5
+    var color = toneOf(sign) === MINT ? MINT : toneOf(sign) === RED ? '#ff9c8f' : '#ffd23f'
+    big.forEach(function (words, n) { fit(words, x || MIDDLE, top + n * size, size, room, color, align) })
+    top += (big.length - 1) * size
+    for (var i = 1; i < ask.length; i++) fit(ask[i], x || MIDDLE, top + size * 0.42 + i * size * 0.56, size * 0.5, room, '#ffffff', align)
+  }
+
+  // While the cameras are switched it's neither the line nor whoever plays.
+  function trueSign(sign) {
+    var isSo = view.turning ? now() - turnedFrom < 20000 : now() - turnedAt < 2500 // Its first word comes a little after.
+    return isSo && (sign === 4 || sign === SLOW) ? SWITCHING : sign
+  }
+
+  // Everything stands still, and the mirror is larger, beside the words.
+  function drawStop(sign, mirror, at) {
+    sign = trueSign(sign)
+    g.fillStyle = 'rgba(8,19,28,0.8)'
+    g.fillRect(0, 92, WIDTH, 360)
+    if (!view.camera) return writeAsk(sign, null, 272, 84)
+    var box = drawMirror(mirror, sign, 'beside', at)
+    writeAsk(sign, box[0] + box[2] + 44, 272, 80)
   }
 
   function bubble(paint, x, y) {
@@ -1352,20 +1701,13 @@
     var go = t < 0.7 ? t / 0.7 : 1
     var ease = go * go * (3 - 2 * go)
     c.save()
-    if (sign === 1) { c.translate(0, mix(78, 44, ease)); c.scale(mix(0.72, 0.4, ease), mix(0.72, 0.4, ease)) }
+    if (sign === 1 || sign === 7 || sign === 8) { c.translate(0, mix(78, 44, ease)); c.scale(mix(0.72, 0.4, ease), mix(0.72, 0.4, ease)) }
     else if (sign === 2) { c.translate(0, mix(36, 74, ease)); c.scale(mix(0.34, 0.68, ease), mix(0.34, 0.68, ease)) }
-    else if (sign === 3) { c.translate(mix(-44, 0, ease), 62); c.scale(0.5, 0.5) }
-    else { c.translate(0, 62); c.scale(0.52, 0.52) }
-    if (sign === 4 || sign === 5) c.globalAlpha = 0.28
-    drawBuddy(c, slot, { face: 'happy', sits: sitting(), stride: !sitting() && sign <= 3 && t < 0.7 && !still ? at / 90 : null })
+    else { c.translate(sign === TURNED ? 0 : mix(-44, 0, ease), 62); c.scale(0.5, 0.5) }
+    // Turned away, and then facing whoever looks.
+    var away = sign === TURNED && !still && t < 0.4
+    drawBuddy(c, slot, { face: away ? 'back' : 'happy', sits: sitting(), stride: sign !== TURNED && !sitting() && t < 0.7 && !still ? at / 90 : null })
     c.restore()
-    if (sign === 4 || sign === 5) {
-      c.font = '900 110px "Helvetica Neue", Helvetica, Arial, sans-serif'
-      c.textAlign = 'center'
-      c.textBaseline = 'middle'
-      c.fillStyle = INK
-      c.fillText(sign === 4 ? '?' : '!', 0, 4)
-    }
   }
 
   function showMove(c, part, at) {
@@ -1398,11 +1740,42 @@
   var ARMS_MOVES = { 2: 'Both arms up!', 3: 'Bow down!', 4: 'Lean to the side!' }
   function moveWords(part) { return (sitting() ? ARMS_MOVES : MOVES)[part] }
 
+  // The first thing they see: themselves, large, and one thing to do, or that all is well.
+  function drawPlace(head, mirror, at) {
+    var sign = trueSign(head[3])
+    g.clearRect(0, 0, WIDTH, HEIGHT) // The page behind it is dark and quiet.
+    var box = drawMirror(mirror, sign, 'large', at)
+    var x = box[0] + box[2] + 48
+    var room = WIDTH - 24 - x
+    if (sign) {
+      var shows = [1, 2, 3, 7, 8, TURNED].indexOf(sign) >= 0 // For these the little one can show what to do.
+      writeAsk(sign, x, shows ? 170 : 262, 72)
+      if (shows) bubble(function (c) { showAsk(c, sign, at) }, x + 96, 384)
+      return
+    }
+    // Not a word from the phone yet.
+    if (head[0] === 0 && mirror.length === 0) return fit('One moment', x, 262, 64, room, '#ffffff', 'left')
+    fit('I see you!', x, 112, 76, room, '#ffffff', 'left')
+    // Each of them is only ticked when it's so. Feet behind a table don't hold anybody up, but they aren't seen either.
+    var checks = [
+      [[2, 3, 7, 8].indexOf(head[4]) >= 0 ? ASKS[head[4]][1] || ASKS[head[4]][0] : '', sitting() ? 'Your arms and head' : 'Your whole body'],
+      ['', 'Enough light'],
+      [head[5] && now() - turnedAt > 3500 ? 'Slow connection' : '', 'Good connection']
+    ]
+    for (var i = 0; i < checks.length; i++) {
+      g.drawImage(checks[i][0] ? pictures.notQuite : pictures.good, x + 2, 200 + i * 70, 44, 44)
+      fit(checks[i][0] || checks[i][1], x + 64, 222 + i * 70, 36, room - 64, '#ffffff', 'left')
+    }
+    if (head[0] === 1) fit('Starting\u2026', x, 452, 40, room, '#ffd23f', 'left')
+  }
+
   function drawMeet(from, to, mixed, newest, at) {
     var head = newest[1]
     var part = head[0]
-    var size = 1.42
+    var mirror = newest[4] || []
+    var size = 1.25
     follow(newest[2], at)
+    if (part < 2) return drawPlace(head, mirror, at)
     g.drawImage(sky, 0, 0)
     drawPier(0)
     drawPosts(0.3)
@@ -1410,15 +1783,12 @@
       drawFree(1, 1.2, at)
       drawFree(-1, 1.2, at)
     }
-    var x = MIDDLE + shown.side * LANE * 1.5
+    var x = MIDDLE + shown.side * LANE // So far, and no hand ever gets behind the mirror.
     var there = head[3] === 0 || newest[2][7]
     drawMe({ x: x, y: 508, size: size, face: 'back', there: there ? 0.3 + 0.7 * shown.there : 0.3 })
     drawEffects(at)
-    if (part === 0 || head[3]) {
-      if (head[3]) drawAsk(head[3], at, 108) // Over the head, which has to be seen.
-    } else if (part === 1) {
-      write('It\u2019s you!', MIDDLE, 92, 100, '#ffd13b')
-    } else if (head[2]) {
+    if (head[3]) return drawStop(head[3], mirror, at)
+    if (head[2]) {
       write('Yes!', 210, 116, 132, '#5ff0c5', null, still ? 1 : 1 + 0.3 * Math.max(0, 1 - head[2] / 5))
     } else {
       bubble(function (c) { showMove(c, part, at) }, 118, 132)
@@ -1427,16 +1797,14 @@
       drawSign(g, part === 2 ? 'up' : part === 3 ? 'down' : 'right', 34)
       g.restore()
       var words = moveWords(part)
-      write(words, words.length > 10 ? 590 : 540, 92, words.length > 14 ? 78 : words.length > 10 ? 88 : words.length > 6 ? 100 : 112, '#ffffff')
+      fit(words, 512, 92, 108, 520, '#ffffff') // Between the bubble and the mirror.
     }
-    if (part >= 2) {
-      for (var i = 2; i <= 4; i++) {
-        var on = i < part || (i === part && head[2])
-        dot(g, 872, 176 + i * 46, 18, INK)
-        dot(g, 872, 176 + i * 46, 13, on ? '#5ff0c5' : i === part ? '#ffffff' : '#6d8291')
-      }
+    for (var i = 2; i <= 4; i++) {
+      var on = i < part || (i === part && head[2])
+      dot(g, 878, 216 + i * 46, 18, INK)
+      dot(g, 878, 216 + i * 46, 13, on ? '#5ff0c5' : i === part ? '#ffffff' : '#6d8291')
     }
-    if (view.camera) g.drawImage(pictures.camera, WIDTH - 256, 480)
+    drawCorner(mirror, head[4], at)
   }
 
   // --- A rest ---
@@ -1452,8 +1820,8 @@
     g.drawImage(pictures.star, 78, 66, 110, 110)
     if (view.line) write(view.line, 262, 226, view.line.length > 16 ? 38 : 46, '#ffd13b')
     if (view.best > view.cleared) write('Best run ' + view.best, 262, 286, 34, '#ffffff')
-    var x = 760 + shown.side * 70
-    drawMe({ x: x, y: 500, size: 1.42, face: 'happy', there: newest[2][7] ? 1 : 0.4 })
+    var x = 648 + shown.side * 34 // Beside the board, and with both arms up still clear of the mirror.
+    drawMe({ x: x, y: 500, size: 1.3, face: 'happy', there: newest[2][7] ? 1 : 0.4 })
     drawEffects(at)
     if (head[2] > 0) {
       write(view.last ? 'What a pier party!' : 'Catch your breath', 262, 424, 44, '#ffffff')
@@ -1468,13 +1836,13 @@
         c.restore()
       }, 116, 430)
       if (head[1] > 0) ring(116, 430, 92, head[1] / 30)
-      write('Both arms up', 392, 406, 52, '#ffffff')
-      write('to run again', 392, 464, 52, '#ffffff')
+      write('Both arms up', 364, 406, 44, '#ffffff')
+      write('to run again', 364, 456, 44, '#ffffff')
     } else {
       write('Run again?', 262, 412, 56, '#ffffff')
       write('Tap your phone', 262, 470, 40, '#5ff0c5')
     }
-    if (view.camera) g.drawImage(pictures.camera, WIDTH - 256, 20)
+    drawCorner(newest[4] || [], head[3], at)
   }
 
   function ring(x, y, r, share) {
@@ -1510,6 +1878,9 @@
   // What has changed since the last frame makes the sounds. The same numbers twice say nothing twice.
   function frame(f) {
     var head = f[1]
+    var calm = head[f[0] === 1 ? 4 : f[0] === 2 ? 7 : 3]
+    if (calm !== 4) nobodySince = null
+    else if (nobodySince === null) nobodySince = now()
     var told
     if (f[0] === 1) told = head[3] ? 'sign' + head[3] : head[2] ? 'yes' + head[0] : 'part' + head[0]
     if (f[0] === 2) {
@@ -1548,7 +1919,8 @@
   function buildPictures() {
     pictures = {
       log: buildLog(), branch: buildBranch(), barrel: buildBarrel(), goal: buildFinish(),
-      star: buildStar(96), smallStar: buildStar(40), camera: buildCameraChip()
+      star: buildStar(96), smallStar: buildStar(40),
+      good: buildCheck(true), notQuite: buildCheck(false)
     }
     buildFriends()
     // What's left of the branch, on somebody's head.
@@ -1571,6 +1943,13 @@
       dot(c, 92, 18, 17, INK)
       dot(c, 92, 18, 12, '#a8643a')
       dot(c, 88, 14, 3.5, '#e0a779')
+    })
+    pictures.glow = drawn(8, 64, function (c) {
+      var light = c.createLinearGradient(0, 0, 0, 64)
+      light.addColorStop(0, 'rgba(255,184,77,0)')
+      light.addColorStop(1, 'rgba(255,184,77,0.95)')
+      c.fillStyle = light
+      c.fillRect(0, 0, 8, 64)
     })
     pictures.worn = drawn(270, 194, function (c) { c.drawImage(pictures.barrel, 0, 66, 270, 194, 0, 0, 270, 194) })
     pictures.flag = drawn(48, 52, function (c) {
@@ -1622,7 +2001,7 @@
       if (due - clock <= view.sight && clock < due + 40) things.push(i + 1, DEMO[i][0], DEMO[i][1], due, 1, due - 10)
       if (due - clock < 62 && due - clock > -20) part = DEMO[i][3]
     }
-    var f = [2, [clock, 0, 0, 0, 0, 0, 0], body, things]
+    var f = [2, [clock, 0, 0, 0, 0, 0, 0, 0], body, things, []]
     drawRun(f, f, 0, f, at)
     if (part === null) return
     var word = moveWords(part)
@@ -1733,32 +2112,59 @@
     }]
   ]
 
+  var reel // Where the picture is drawn while the camera is getting ready.
   function showSetUp() {
-    var key = [slot, view.soon, view.off, view.moves].join()
-    if (coverKey === key) return
+    // Another phone or iPad gets in with this. Once somebody is the camera, there's nothing to scan any more.
+    var code = !view.soon && ctx.joinCode ? ctx.joinCode() : null
+    // Who is setting it up sees at once what the camera sees, also while it's still getting ready.
+    var picture = view.soon ? pictureNow() : null
+    var lying = picture && picture.width > picture.height
+    var key = [slot, view.soon, view.off, view.moves, code && code.letters, Boolean(picture), lying].join()
+    if (coverKey === key) {
+      if (picture) drawPicture(reel, picture, 0, 0, reel.canvas.width, reel.canvas.height)
+      return
+    }
     coverKey = key
     while (cover.firstChild) cover.removeChild(cover.firstChild)
-    cover.className = view.soon ? 'pier-cover is-soon' : 'pier-cover'
+    cover.className = 'pier-cover' + (view.soon ? ' is-soon' : code ? ' has-code' : '') + (picture ? ' has-film' : '')
     var title = ctx.el('div', 'pier-title', view.soon ? 'Getting the camera ready' : view.off ? 'The camera is off' : sitting() ? 'Play from your chair' : 'Play with your whole body')
     if (view.soon) {
       for (var d = 0; d < 3; d++) title.appendChild(ctx.el('span', 'pier-dot', '.'))
     }
     cover.appendChild(title)
     var row = ctx.el('div', 'pier-cards')
-    for (var i = 0; i < CARDS.length; i++) {
-      var card = ctx.el('div', 'pier-card' + (view.soon && i === 2 ? ' is-now' : ''))
-      var picture = drawn(720, 480, function (c) {
+    reel = null
+    if (picture) {
+      var frame = ctx.el('div', 'pier-film' + (lying ? ' is-lying' : ''))
+      frame.appendChild(drawn(picture.width, picture.height, function (c) { reel = c }))
+      drawPicture(reel, picture, 0, 0, picture.width, picture.height)
+      row.appendChild(frame)
+    }
+    // The device is chosen now, and still in their hand.
+    for (var i = picture ? 1 : 0; i < CARDS.length; i++) {
+      var card = ctx.el('div', 'pier-card' + (view.soon && i > 0 ? ' is-now' : ''))
+      var drawing = drawn(720, 480, function (c) {
         c.scale(2, 2)
         CARDS[i][1](c)
       })
-      picture.className = 'pier-picture'
-      picture.setAttribute('aria-hidden', 'true')
-      card.appendChild(picture)
+      drawing.className = 'pier-picture'
+      drawing.setAttribute('aria-hidden', 'true')
+      card.appendChild(drawing)
       var line = ctx.el('div', 'pier-line')
-      line.appendChild(ctx.el('span', 'pier-number', String(i + 1)))
+      if (!picture) line.appendChild(ctx.el('span', 'pier-number', String(i + 1)))
       line.appendChild(ctx.el('span', 'pier-words', typeof CARDS[i][0] === 'string' ? CARDS[i][0] : CARDS[i][0]()))
       card.appendChild(line)
       row.appendChild(card)
+    }
+    if (code) {
+      var join = ctx.el('div', 'pier-card pier-code')
+      join.appendChild(ctx.el('div', 'pier-ask', 'Another phone or iPad?'))
+      join.appendChild(ctx.el('div', 'pier-scan', 'Scan this'))
+      join.appendChild(code.picture)
+      var letters = ctx.el('div', 'pier-ask', 'or type ')
+      letters.appendChild(ctx.el('span', 'pier-letters', code.letters))
+      join.appendChild(letters)
+      row.appendChild(join)
     }
     cover.appendChild(row)
     // While somebody is setting it up, a thumb has to wait. The line keeps its place.
@@ -1783,26 +2189,38 @@
     buildPictures()
     slot = 0
     view = null
+    glass = newGlass()
+    film = newFilm()
+    painted = null
+    turnedAt = -Infinity
+    nobodySince = null
     scene()
     g.drawImage(sky, 0, 0)
   }
 
   function update(next) {
+    if (next.turning && !(view && view.turning)) turnedFrom = now()
+    if (next.turning || (view && view.turning)) turnedAt = now()
     view = next
     slot = next.slot % PAINTS.length
     cover.hidden = view.step !== 'camera'
     g.canvas.style.visibility = cover.hidden ? '' : 'hidden'
     if (view.step === 'camera') showSetUp()
-    else coverKey = null
+    else {
+      coverKey = reel = null
+      while (cover.firstChild) cover.removeChild(cover.firstChild)
+    }
     if (view.step === 'ready') startDemo()
     else stopDemo()
   }
 
   function unmount() {
     stopDemo()
+    dropFilm() // Nothing of the family's picture stays behind.
+    view = g = reel = cover = stage = ctx = sky = ghost = glass = null
     pictures = wordCache = null
     buddies = {}
   }
 
-  root.HafaGames.add('pier', { mount: mount, update: update, scene: scene, frame: frame, draw: draw, unmount: unmount })
+  root.HafaGames.add('pier', { mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount })
 }(typeof window !== 'undefined' ? window : this))

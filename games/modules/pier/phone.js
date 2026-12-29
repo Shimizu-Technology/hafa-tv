@@ -7,6 +7,7 @@ import './screen.js' // For its pictures only.
 
 const { PAINTS, drawBuddy } = window.HafaPierArt
 const CAMERA_PAGE = '/camera'
+const CAMERA_NOW = '/camera#now' // Turns the camera on without another button: whoever tapped here has said so.
 const JUMP_MS = 620
 const TALL = 300 // How high the picture of the figure is, in its own points, with room for a jump.
 const PRACTICE = ['Slide to steer, down to duck', 'Tap Jump!', 'Slide down!', 'Slide this way!', 'Slide this way!']
@@ -14,6 +15,7 @@ const PRACTICE = ['Slide to steer, down to duck', 'Tap Jump!', 'Slide down!', 'S
 let root, ctx, view, key, parts, slot
 let hasCamera // Does this server have the camera's page? null until it has answered.
 let numbers, waiting, painting, stops, thumbPad
+let another // They want another phone or iPad to be the camera, and read how it gets in.
 let closing // Telling the TV that the camera is off.
 let pose // What the figure on the pad does: { side, duck, jumpAt }, and where it is on its way there.
 
@@ -40,7 +42,7 @@ function sender(text, className, action) {
     const { ok, code } = await send()
     if (ok || !node.isConnected) return
     node.disabled = false
-    if (code === 'already') parts.words.textContent = 'Somebody was quicker!'
+    if (code === 'already') Object.assign(parts.words, { textContent: 'Somebody was quicker!', hidden: false })
   })
 }
 
@@ -81,7 +83,7 @@ function page(name, { title, words = '', face = {}, buttons = [] }) {
 }
 
 // It stays enabled: a phone that comes back from there may show this page just as it was.
-const toCamera = text => button(text, 'btn-primary pier-big', () => location.assign(CAMERA_PAGE))
+const toCamera = text => button(text, 'btn-primary pier-big', () => location.assign(CAMERA_NOW))
 
 function choose() {
   const { role, cameraId, off } = view
@@ -92,11 +94,38 @@ function choose() {
   if (!hasCamera) {
     return page('choose', { title: 'Run on the pier!', words: 'Jump, duck and steer with your thumb.', buttons: [sender('Play with my thumb', 'btn-primary pier-big', 'thumb')] })
   }
-  return page('choose', {
-    title: off ? 'The camera is off' : view.moves === 'arms' ? 'Play from your chair' : 'Play with your whole body',
-    words: 'One phone or iPad stands under the TV and sees you move.',
-    buttons: [toCamera(role === 'camera' ? 'Open the camera again' : 'Use this phone as the camera'), sender('Play with my thumb', 'btn-secondary pier-small', 'thumb')],
-  })
+  if (another) return howAnother()
+  const box = ctx.el('section', 'pier-page is-which')
+  const line = ctx.el('p', 'pier-text', off ? 'The camera is off.' : '')
+  line.setAttribute('aria-live', 'polite')
+  line.hidden = !off
+  const here = toCamera('')
+  here.classList.add('pier-this')
+  here.append(device(), ctx.el('span', '', isIPad() ? 'This iPad' : 'This phone'))
+  const other = button('', 'btn-secondary pier-other', () => { another = true; refresh() })
+  other.append(ctx.el('span', '', 'Another phone or iPad'), ctx.el('small', '', 'Scan the code on the TV'))
+  const row = ctx.el('div', 'pier-buttons')
+  row.append(here, other, sender('No camera, my thumb', 'btn-secondary pier-small', 'thumb'))
+  box.append(ctx.el('h1', 'pier-head', 'Which device is the camera?'), line, ctx.el('p', 'pier-safe', 'Clear the floor. Mind the ceiling fan. No socks.'), row)
+  root.replaceChildren(box)
+  parts = { box, words: line, buttons: [] }
+}
+
+// The code is on the TV as long as nobody is the camera, and there it's the same question again.
+function howAnother() {
+  page('another', { title: 'Another phone or iPad', words: '', buttons: [button('Back', 'btn-secondary pier-small', () => { another = false; refresh() })] })
+  const steps = ctx.el('ol', 'pier-steps')
+  steps.append(ctx.el('li', '', 'Take it to the TV.'), ctx.el('li', '', 'Scan the code there, or type the four letters.'), ctx.el('li', '', 'Tap “This phone” or “This iPad” on it.'))
+  parts.words.replaceWith(steps)
+}
+
+// An iPad can say it's a Mac. A Mac doesn't have a touch screen.
+const isIPad = () => /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+
+function device() {
+  const picture = ctx.el('span', 'pier-device')
+  picture.setAttribute('aria-hidden', 'true')
+  return picture
 }
 
 function watch() {
@@ -248,9 +277,10 @@ function refresh() {
   if (!view) return
   // Everybody sees themselves, but whoever only watches a run sees who's running.
   slot = (['meet', 'run'].includes(view.step) ? view.slot : view.you.colorSlot) % PAINTS.length
+  if (view.step !== 'camera') another = false
   // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
   if (view.role === 'camera' && !(view.step === 'rest' && view.last)) void closeCamera()
-  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.cleared, slot, view.step === 'camera' ? hasCamera : null])
+  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.cleared, slot, view.step === 'camera' ? hasCamera : null, another])
   if (next !== key) {
     key = next
     build()
@@ -263,7 +293,7 @@ export default {
     root = to
     ctx = tools
     view = key = parts = pose = numbers = painting = waiting = null
-    closing = false
+    closing = another = false
     stops = []
     hasCamera = null
     // A server without the model of a body has no such page. Then there's only the thumb.

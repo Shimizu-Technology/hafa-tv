@@ -37,8 +37,9 @@ export async function until(check, what, timeoutMs = 30_000) { // Only against h
 }
 
 // Host and origin are the made-up name, and the connection goes to this machine.
-export function call(origin, path, { method = 'POST', body, headers = {}, agent } = {}) {
-  const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
+// `raw` is a body as it is, in place of JSON.
+export function call(origin, path, { method = 'POST', body, raw, headers = {}, agent } = {}) {
+  const bytes = raw ?? (body === undefined ? undefined : Buffer.from(JSON.stringify(body)))
   const { host, port } = new URL(origin)
   return new Promise((resolve, reject) => {
     const req = request({

@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_READ_MS, cleanPicture, readSendAddress } from './mirror-picture.mjs'
 import { createRoomHub } from './stream.mjs'
 
 export const COOKIE_NAME = '__Host-hafagame'
@@ -27,7 +28,8 @@ export const SHARED_PEER_SOCKET_LIMIT = 64
 export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
 export const INPUT_PER_SEC_LIMIT = 80
-export const MAX_INPUT_BYTES = 256
+export const MAX_INPUT_BYTES = 512 // Room for 40 numbers in `more`.
+const MAX_MORE = 40
 
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
@@ -227,6 +229,22 @@ export async function readJsonBody(req, {
   if (!isJsonContentType(contentType)) {
     throw new HttpError(415, 'json-required')
   }
+  const raw = await readBytes(req, { maxBytes, timeoutMs })
+  if (allowEmpty && raw.length === 0) return includeRaw ? { value: {}, raw } : {}
+  let value
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
+    value = JSON.parse(text)
+  } catch {
+    throw new HttpError(400, 'invalid-json')
+  }
+  if (!allowAnyJson && (!value || typeof value !== 'object' || Array.isArray(value))) {
+    throw new HttpError(400, 'invalid-json')
+  }
+  return includeRaw ? { value, raw } : value
+}
+
+async function readBytes(req, { maxBytes, timeoutMs }) {
   const contentLength = req.headers['content-length']
   if (contentLength !== undefined) {
     const parsedLength = Number(contentLength)
@@ -281,19 +299,7 @@ export async function readJsonBody(req, {
       parts.push(chunk)
     }
 
-    const raw = Buffer.concat(parts)
-    if (allowEmpty && total === 0) return includeRaw ? { value: {}, raw } : {}
-    let value
-    try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
-      value = JSON.parse(text)
-    } catch {
-      throw new HttpError(400, 'invalid-json')
-    }
-    if (!allowAnyJson && (!value || typeof value !== 'object' || Array.isArray(value))) {
-      throw new HttpError(400, 'invalid-json')
-    }
-    return includeRaw ? { value, raw } : value
+    return Buffer.concat(parts)
   } finally {
     if (timer !== null) clearTimeout(timer)
     req.socket?.off?.('close', onClose)
@@ -373,7 +379,7 @@ function readInput(data) {
   const { connection, x, y, ...rest } = data
   const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
   const { more } = rest
-  const extra = more === undefined || (Array.isArray(more) && more.length >= 1 && more.length <= 8 &&
+  const extra = more === undefined || (Array.isArray(more) && more.length >= 1 && more.length <= MAX_MORE &&
     more.every(n => isWhole(n, -1000, 1000)))
   if (typeof connection !== 'string' || connection === '' || !thumb || !extra ||
       !isWhole(rest.round, 1, Infinity) || !isWhole(rest.n, 1, Infinity) || !isWhole(rest.button, 0, Infinity)) {
@@ -441,6 +447,27 @@ export function createGuestHandler({
     for (const [who] of limits) minuteLimits.take(`${kind}:${who}`)
   }
 
+  // The camera's picture for the TV: mirror-picture.mjs. Whoever may not send one is told so before it's read, and
+  // whether it's still wanted is asked again when it's here. Without a body: take away the one there is. The camera page
+  // asks that way before its first one, so a phone that isn't at home never lets a picture go.
+  async function takeMirror(req, res, tokenHash, ask, { peer, expect }) {
+    const { 'content-length': length, 'content-type': type, 'content-encoding': packed } = req.headers
+    if (length === undefined) throw new HttpError(411, 'length-required')
+    if (!(Number(length) <= MIRROR_MAX_BYTES)) throw new HttpError(413, 'body-too-large')
+    // Phones that come over Tailscale share this computer's address. Where nobody knows which one that is, nobody is at home.
+    if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
+    if (Number(length) === 0) return hub.mirrorOff(tokenHash, ask)
+    const first = hub.mirror(tokenHash, ask)
+    if (!first.ok) return first
+    if (type !== 'image/jpeg' || packed) throw new HttpError(415, 'jpeg-required')
+    secondLimits.check(`mirror:${tokenHash}`, MIRROR_PER_SEC_LIMIT)
+    secondLimits.take(`mirror:${tokenHash}`)
+    if (expect) res.writeContinue?.()
+    const picture = cleanPicture(await readBytes(req, { maxBytes: MIRROR_MAX_BYTES, timeoutMs: Math.min(bodyTimeout, MIRROR_READ_MS) }))
+    if (!picture) throw new HttpError(400, 'invalid-picture')
+    return hub.mirror(tokenHash, ask, picture)
+  }
+
   async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
     applySecurityHeaders(res)
     try {
@@ -467,7 +494,8 @@ export function createGuestHandler({
         return { isStream: false }
       }
 
-      const expectedMethod = API_METHODS.get(path)
+      const mirrorAsk = readSendAddress(path)
+      const expectedMethod = mirrorAsk ? 'POST' : API_METHODS.get(path)
       if (!expectedMethod) {
         throw new HttpError(404, 'not-found')
       }
@@ -499,6 +527,12 @@ export function createGuestHandler({
           return { isStream: false }
         }
         return { isStream: true }
+      }
+
+      if (mirrorAsk) {
+        if (!cookie.hash) throw new HttpError(401, 'cookie-required')
+        sendRoomResult(res, await takeMirror(req, res, cookie.hash, mirrorAsk, { peer, expect }))
+        return { isStream: false }
       }
 
       if (expect) res.writeContinue?.()

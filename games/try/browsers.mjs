@@ -115,6 +115,7 @@ function watchPage() {
           scene: known(player.scene),
           frame: known(player.frame),
           attach: panel => attach(panel && {
+            ...panel,
             scene: (...all) => panel.scene(...all),
             frame: panel.frame && ((...all) => panel.frame(...all)),
             draw(numbers, ...rest) {
@@ -160,13 +161,13 @@ export function whatAndWhere(error) {
 }
 
 // An answer no page of ours should ever get. A 409 is part of playing: too late, already done, another tab. So is
-// a family photo that's not there: the round went on while the TV asked. party.mjs looks whether it stays away.
+// a picture that's not there: the round went on while the TV asked. party.mjs looks whether it stays away.
 export function isBadAnswer(method, status, url) {
   if (status >= 500) return true
   if (method === 'POST') return status === 400 || status === 404
   const { pathname } = new URL(url)
   if (status === 404 && pathname === '/camera') return false // A phone asks whether there is one. It takes the model of a body.
-  return status >= 400 && pathname !== '/favicon.ico' && !(status === 404 && PHOTO_ADDRESS.test(pathname))
+  return status >= 400 && pathname !== '/favicon.ico' && !(status === 404 && (PHOTO_ADDRESS.test(pathname) || pathname.startsWith('/mirror/')))
 }
 
 // One screen: its own cookies, its own relay, its own size.

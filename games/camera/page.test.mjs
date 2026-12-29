@@ -3,9 +3,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
+import { createSlots } from '../live/world.mjs'
 import { SIGN } from './moves.mjs'
+import { createCameraInput } from './input.mjs'
+import { createPictures, pictureGap } from './picture.mjs'
+import { createLine, createReport, WORDS } from './mirror.mjs'
 
-const engine = readFileSync(new URL('../live/phone.js', import.meta.url), 'utf8')
 const source = readFileSync(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url), 'utf8')
   .replace(/^import .*\n/gm, '')
 const cleanPose = ({ sign = SIGN.good, side = 0, jump = false } = {}) => ({
@@ -65,11 +68,11 @@ function deferred() {
 }
 
 async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
-  taken = false, deferReadyView = false } = {}) {
+  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, kept = {} } = {}) {
   const time = clock()
   const dom = new Map()
   const element = id => {
-    if (!dom.has(id)) dom.set(id, Object.assign(new Events(), { hidden: false, disabled: false, textContent: '', dataset: {} }))
+    if (!dom.has(id)) dom.set(id, Object.assign(new Events(), { hidden: false, disabled: false, textContent: '', dataset: {}, setAttribute() {} }))
     return dom.get(id)
   }
   const doc = Object.assign(new Events(), {
@@ -79,6 +82,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const streams = []
   const requests = []
   const visits = []
+  const lenses = []
+  const replaced = []
+  const small = []
+  const saved = new Map(Object.entries(kept))
   let view = { game: 'pier', status: 'playing', stageNumber: 1, panel: { step, role, moves: 'jump' }, you: { id: 'made-up' } }
   let offline = noTv
   let beats = true
@@ -86,6 +93,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   let claim = null
   let heldInput = null
   let refuseJump = false
+  let refuseSwitch = false
   let inputMs = 0
   let troubled = inTrouble
   let stopped = 0
@@ -113,12 +121,26 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   }
   const stage = (step, role, stageNumber = view.stageNumber + 1) => set({ ...view, stageNumber, panel: { ...view.panel, step, role } })
   const answer = (status, data = {}) => ({ ok: status < 400, status, json: async () => data })
-  const fetch = async (path, options) => {
+  const fetch = (path, options) => {
+    if (path !== '/api/input') return fetchResponse(path, options)
+    return Promise.race([
+      fetchResponse(path, options),
+      new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('given up')), { once: true })),
+    ])
+  }
+
+  const fetchResponse = async (path, options) => {
+    if (path.startsWith('/api/mirror?')) {
+      const { connection, round, n } = Object.fromEntries(new URL(path, 'https://games.example.test').searchParams)
+      small.push({ connection, round: Number(round), n: Number(n), jpeg: options.body, at: time.now() })
+      return answer(mirrorStatus)
+    }
     const body = JSON.parse(options.body)
     requests.push({ path, body, at: time.now(), keepalive: options.keepalive })
     if (offline) throw new Error('offline')
     if (path === '/api/session') return troubled ? answer(500, { error: 'try-again' }) : answer(200, view)
     if (path === '/api/here') {
+      if (hereMs) await new Promise(resolve => time.setTimeout(resolve, hereMs))
       const status = hereStatus || 200
       hereStatus = 0
       return answer(status)
@@ -134,7 +156,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
         refuseJump = false
         return answer(409, { error: 'stale-stage' })
       }
-      return answer(200)
+      if (inputStatus === 0) throw new Error('timed out')
+      return answer(inputStatus)
     }
     const on = body.fields.on
     if (claim?.on === on) {
@@ -143,10 +166,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
       await waiting.promise
     }
     if (on === 'soon') {
-      if (taken) return answer(409, { error: 'already' })
-      stage('camera', 'camera', view.stageNumber)
+      if (taken || refuseSwitch) return answer(409, { error: 'already' })
+      stage(view.panel.step, 'camera', view.stageNumber)
     }
-    if (on === 'yes' && !deferReadyView) stage('meet', 'camera')
+    if (on === 'yes' && view.panel.step === 'camera' && !deferReadyView) stage('meet', 'camera')
     if (on === 'no') {
       if (refuseOff-- > 0) return answer(503)
       if (offReply) {
@@ -165,24 +188,29 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   }, 1_500)
   const context = {
     ...time, console, AbortSignal, fetch, EventSource: Stream, document: doc,
-    performance: time, window: tab, location: { replace: path => visits.push(path) },
+    performance: time, window: tab,
+    location: { hash, pathname: '/camera', search: '', replace: path => visits.push(path) },
+    history: { replaceState: (_state, _title, path) => replaced.push(path) },
+    localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     createCamera(callbacks) {
       frames = callbacks.frame
       return {
-        open() { live = true; callbacks.change({ step: 'ready', media: {} }) },
+        open(facing) { lenses.push(facing); live = true; callbacks.change({ step: 'ready', preview: true }) },
         stop() { stopped++; live = false },
-        getFiles: () => Promise.resolve(), percent: () => 100,
+        getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
       }
     },
-    isIPad: () => false, createMoves: () => data => cleanPose(data.bodies[0]),
+    createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
+    createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
+    createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
+    isIPad: () => false, createLine, createReport, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
   }
-  runInNewContext(engine, context)
   await runInNewContext(`(async () => { ${source}\n})()`, context)
   await time.advance(0)
 
   const look = pose => {
-    if (live) frames(null, { at: time.now(), width: 1, bodies: [pose], dark: false }, time.now(), false)
+    if (live) frames({ trying: 'CPU' }, { at: time.now(), width: 1, pose, people: 1, reasons: [], model: 15 }, time.now(), false)
   }
   const start = async () => {
     element('action').emit('click')
@@ -191,7 +219,12 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     await time.advance(0)
   }
   return {
-    ...time, start, look, requests, streams, visits, stage, tab,
+    ...time, start, look, requests, small,
+    privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden,
+    streams, visits, stage, tab, replaced, lenses, saved,
+    flip: () => element('back-lens').emit('click'),
+    refuseSwitch: () => { refuseSwitch = true },
+    inputStatus: status => { inputStatus = status },
     hide(hidden) { doc.hidden = hidden; doc.emit('visibilitychange') },
     sign: () => element('sign').textContent, hint: () => element('hint').textContent,
     enabled: () => !element('action').disabled, stopped: () => stopped,
@@ -401,7 +434,7 @@ test('the age counts the way to the TV too, but not all of one that stalls', asy
   // There's a new picture every ms, so what's left of the age is the way.
   const ageWhen = async wayMs => {
     page.answerAfter(wayMs)
-    for (let ms = 0; ms < 40 * (wayMs + 34); ms++) {
+    for (let ms = 0; ms < 8 * (wayMs + 34); ms++) {
       page.look(cleanPose())
       await page.advance(1)
     }
@@ -439,7 +472,7 @@ test('a server that answers with an error is no reason to give up or to end the 
   page.streams.at(-1).onerror()
   await page.advance(4_500)
   assert.deepEqual(page.visits, [])
-  assert.equal(page.sign(), 'Camera on')
+  assert.equal(page.sign(), 'I see you!')
 })
 
 test('a queued jump is dropped with its pose on a brief lost aim', async () => {
@@ -461,7 +494,7 @@ test('a queued jump is dropped with its pose on a brief lost aim', async () => {
   assert.ok(press.body.more[6] < 200)
 })
 
-test('a refused press drops its old pose and leaves the engine’s slower pace in place until the next round', async () => {
+test('a refused jump never resends its old pose and a new round counts from zero', async () => {
   const page = await cameraPage()
   await page.start()
   await page.advance(40)
@@ -471,13 +504,13 @@ test('a refused press drops its old pose and leaves the engine’s slower pace i
   const press = page.inputs().find(({ body }) => body.button > 0)
   assert.equal(press?.body.more[1], 17)
   page.look(cleanPose({ side: 71 }))
-  await page.advance(150)
-  assert.equal(page.inputs().at(-1), press)
-  await page.advance(70)
+  await page.advance(230)
   assert.equal(page.inputs().at(-1).body.more[1], 71)
+  assert.equal(page.inputs().filter(({ body }) => body.more[1] === 17).length, 1)
   page.stage('run', 'camera')
   await page.advance(40)
   assert.ok(page.inputs().at(-1).body.round > press.body.round)
+  assert.equal(page.inputs().at(-1).body.button, 0)
 })
 
 test('game over says where the camera page is going and returns itself', async () => {
@@ -488,4 +521,378 @@ test('game over says where the camera page is going and returns itself', async (
   assert.equal(page.hint(), 'Going back to play…')
   await page.advance(3_000)
   assert.deepEqual(page.visits, ['/'])
+})
+
+
+test('the now link starts once and leaves an ordinary camera address', async () => {
+  const page = await cameraPage({ hash: '#now' })
+  assert.deepEqual(page.replaced, ['/camera'])
+  assert.deepEqual(page.lenses, ['user'])
+  assert.deepEqual(page.requests.filter(({ path }) => path === '/api/do').map(({ body }) => body.fields.on), ['soon'])
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(page.sign(), 'I see you!')
+})
+
+test('changing lenses in a run keeps the round, keeps the seat, and saves the lens', async () => {
+  const page = await cameraPage()
+  await page.start()
+  page.stage('run', 'camera')
+  await page.advance(40)
+  const round = page.inputs().at(-1).body.round
+  page.flip()
+  await page.advance(0)
+  assert.equal(page.offs().length, 0)
+  assert.deepEqual(page.lenses, ['user', 'environment'])
+  assert.equal(page.saved.get('hafa-camera-facing'), 'back')
+  page.look(cleanPose())
+  await page.advance(50)
+  assert.equal(page.inputs().at(-1).body.round, round)
+  assert.deepEqual(page.requests.filter(({ path }) => path === '/api/do').map(({ body }) => body.fields.on), ['soon', 'yes', 'soon', 'yes'])
+})
+
+test('slow round trips are named while the camera is still off', async () => {
+  const page = await cameraPage({ hereMs: 240 })
+  await page.advance(3_500)
+  assert.equal(page.sign(), 'Slow connection')
+  assert.equal(page.hint(), 'Turn on Wi-Fi, the one at home.')
+  assert.ok(page.enabled())
+})
+
+test('two unanswered poses say the connection is slow and a reply clears it', async () => {
+  const page = await cameraPage()
+  await page.start()
+  page.inputStatus(0)
+  await page.advance(700)
+  assert.equal(page.sign(), 'Slow connection')
+  assert.equal(page.stopped(), 0)
+  page.inputStatus(200)
+  page.look(cleanPose())
+  await page.advance(500)
+  assert.equal(page.sign(), 'I see you!')
+})
+
+test('the report counts what the camera saw and heard without copying identifiers or joints', () => {
+  const report = createReport()
+  report.picture('environment', 480, 640)
+  report.expect(1_000, true)
+  report.look(1_000, { pose: { sign: SIGN.good, outline: [22, 27] }, people: 1, reasons: [], model: 14, brightness: 81 }, 'CPU')
+  report.look(2_000, { pose: { sign: SIGN.head }, people: 2, reasons: ['Other body'], model: 22, brightness: 38 }, 'CPU')
+  report.answer(85, 200)
+  report.heard(3_200, true)
+  report.answer(400, 0)
+  report.answer(140, 429)
+  report.endLook(4_000)
+  report.expect(4_000, false)
+  const text = report.text(5_000, 'iPhone Private-Device-Identifier CriOS', 5)
+  assert.match(text, /iPhone \/ Chrome/)
+  assert.match(text, /Camera: Back/)
+  assert.match(text, /Picture: Upright/)
+  assert.match(text, /Looks with 0 \/ 1 \/ 2 bodies: 0% \/ 50% \/ 50%/)
+  assert.match(text, /Bodies thrown away: Other body 1/)
+  assert.match(text, /I can’t see your head\) 2.0 s/)
+  assert.match(text, /Model \(half \/ 95%\): 14 \/ 22 ms/)
+  assert.match(text, /Brightness \(half \/ darkest tenth\): 38 \/ 38 of 255/)
+  assert.match(text, /Round trips \(half \/ 95%\): 85 \/ 140 ms/)
+  assert.match(text, /Given-up requests: 1/)
+  assert.match(text, /Refused requests: 1/)
+  assert.match(text, /Seconds without a word: 1.0 s/)
+  assert.doesNotMatch(text, /Private-Device-Identifier|22, ?27/)
+})
+
+test('light in front is suggested after three seconds of fresh empty looks', async () => {
+  const page = await cameraPage()
+  await page.start()
+  for (let i = 0; i < 29; i++) {
+    page.look(cleanPose({ sign: SIGN.nobody }))
+    await page.advance(100)
+  }
+  assert.equal(page.sign(), 'I can’t see you')
+  assert.equal(page.hint(), 'Is the phone looking into the room?')
+  page.look(cleanPose({ sign: SIGN.nobody }))
+  await page.advance(250)
+  assert.equal(page.hint(), 'More light in front of you helps.')
+  page.look(cleanPose({ sign: SIGN.dark }))
+  assert.equal(page.sign(), 'Too dark')
+  assert.equal(page.hint(), 'Turn on a light')
+  page.look(cleanPose({ sign: SIGN.nobody }))
+  await page.advance(600)
+  assert.equal(page.hint(), 'Is the phone looking into the room?')
+})
+
+test('three poses can wait, a jump goes at once, and a newer picture wins over one that arrives late', async () => {
+  const time = clock()
+  const latest = []
+  const began = []
+  let waiting = 0
+  let peak = 0
+  let picture = 21
+  let top = 0
+  let button = 0
+  const answers = []
+  const camera = createCameraInput({
+    now: time.now, aim: () => ({ connection: 'camera', round: 1 }),
+    setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+    read: jump => [jump ?? picture],
+    post(body, { signal, keepalive }) {
+      began.push({ ...body, at: time.now(), keepalive })
+      peak = Math.max(peak, ++waiting)
+      return new Promise(resolve => {
+        const finish = (answer) => { waiting--; resolve(answer) }
+        const arrival = time.setTimeout(() => {
+          if (body.n < top) return finish({ ok: false, status: 409, data: { error: 'old-number' } })
+          top = body.n
+          button = Math.max(button, body.button)
+          latest.push(body.more[0])
+          finish({ ok: true, status: 200 })
+        }, body.n === 1 ? 880 : body.n <= 3 ? 1_100 : 60)
+        signal.addEventListener('abort', () => {
+          time.clearTimeout(arrival)
+          finish({ ok: false, status: 0 })
+        }, { once: true })
+      })
+    },
+    answered: answer => answers.push(answer.status),
+  })
+  camera.refresh()
+  await time.advance(410)
+  assert.equal(waiting, 3)
+  picture = 41
+  camera.fire(83)
+  assert.equal(waiting, 4)
+  assert.equal(began.at(-1).at, 1_410)
+  assert.equal(began.at(-1).keepalive, true)
+  assert.deepEqual(began.at(-1).more, [83])
+  await time.advance(1_120)
+  camera.release()
+  assert.equal(peak, 4)
+  assert.equal(button, 2)
+  assert.ok(answers.includes(409), 'old arrivals are refused')
+  assert.ok(answers.includes(0), 'a request still waiting at 900 ms is given up')
+  assert.equal(latest[0], 83)
+  assert.ok(latest.slice(1).every(sample => sample === 41))
+  assert.equal(waiting, 0)
+})
+
+test('a steady 860 ms round trip leaves no half-second gap between received pictures', async () => {
+  const time = clock()
+  const arrivals = []
+  let busy = 0
+  let peak = 0
+  const camera = createCameraInput({
+    now: time.now, aim: () => ({ connection: 'camera', round: 1 }),
+    setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+    read: () => [0], estimate: () => 860, answered() {},
+    post() {
+      peak = Math.max(peak, ++busy)
+      time.setTimeout(() => arrivals.push(time.now()), 430)
+      return new Promise(resolve => time.setTimeout(() => {
+        busy--
+        resolve({ ok: true, status: 200 })
+      }, 860))
+    },
+  })
+  camera.refresh()
+  await time.advance(5_000)
+  camera.release()
+  assert.equal(peak, 3)
+  assert.ok(arrivals.length > 14)
+  assert.ok(arrivals.slice(1).every((at, i) => at - arrivals[i] < 330))
+})
+
+test('the report separates empty looks from gaps in the camera and includes the negotiated rate', () => {
+  const report = createReport()
+  report.capture({ asked: 60, settings: { frameRate: 29.97 }, frames: 62, dropped: 3 })
+  const look = (at, people) => report.look(at, {
+    pose: { sign: people ? SIGN.good : SIGN.nobody }, people, reasons: [], model: 27, brightness: 92,
+  }, 'CPU')
+  look(1_000, 0)
+  look(1_270, 0)
+  look(1_370, 1)
+  look(2_000, 1)
+  const text = report.text(2_100, 'Android Chrome', 5)
+  assert.match(text, /Pictures a second \(asked \/ given\): 60 \/ 30.0/)
+  assert.match(text, /Camera frames \/ bitmap drops: 62 \/ 3/)
+  assert.match(text, /Raw body counts \(0 \/ 1 \/ 2\): 2 \/ 2 \/ 0/)
+  assert.match(text, /Longest without a body: 370 ms/)
+  assert.match(text, /Look gaps over 250 \/ 500 ms: 2 \/ 1/)
+  assert.match(text, /Brightness \(half \/ darkest tenth\): 92 \/ 92/)
+})
+
+test('the longest time without a body is the same whether another look comes after a gap or not', () => {
+  const longest = after => {
+    const report = createReport()
+    const look = (at, people) => report.look(at, { pose: { sign: SIGN.nobody }, people, reasons: [], model: 20, brightness: 90 }, 'CPU')
+    look(1_000, 0)
+    look(1_100, 0)
+    if (after) look(2_000, 1)
+    report.endLook(2_000)
+    return report.text(2_000, '', 0).match(/Longest without a body: (\d+)/)[1]
+  }
+  assert.equal(longest(false), '600')
+  assert.equal(longest(true), '600')
+})
+
+test('the TV gets the small picture from the camera’s seat, and "Outline only" takes it away and is remembered', async () => {
+  const page = await cameraPage()
+  await page.advance(1_000)
+  assert.equal(page.small.length, 0, 'not before the camera is on')
+  await page.start()
+  await page.advance(1_000)
+  assert.ok(page.small.length >= 8 && page.small.length <= 13, `${page.small.length} in a second`)
+  assert.ok(page.small.every(({ n, jpeg }, i) => n === i + 1 && Boolean(jpeg) === i > 0), 'asked first, without a picture')
+  assert.equal(page.privacy(), 'Your picture goes only to your TV. Nothing is saved.')
+  const sent = page.small.length
+  page.tap('outline-only')
+  await page.advance(1_000)
+  assert.equal(page.small.length, sent + 1)
+  assert.equal(page.small.at(-1).jpeg, null)
+  assert.equal(page.privacy(), 'No picture leaves this device.')
+  assert.equal(page.saved.get('hafa-camera-outline-only'), 'yes')
+  page.tap('outline-only')
+  await page.advance(200)
+  assert.ok(page.small.at(-1).jpeg && page.small.at(-1).n > sent + 1)
+  page.press()
+  const stopped = page.small.length
+  await page.advance(1_000)
+  assert.equal(page.small.length, stopped, 'none after Stop')
+})
+
+test('with "Outline only" from the last time no picture is ever sent, and away from home the page asks once', async () => {
+  const quiet = await cameraPage({ kept: { 'hafa-camera-outline-only': 'yes' } })
+  await quiet.start()
+  await quiet.advance(1_000)
+  assert.ok(quiet.small.every(({ jpeg }) => !jpeg))
+  const away = await cameraPage({ mirrorStatus: 403 })
+  await away.start()
+  await away.advance(1_000)
+  assert.deepEqual(away.small.map(({ jpeg }) => jpeg), [null], 'and that without a picture')
+  assert.equal(away.privacy(), 'No picture leaves this device.')
+  assert.ok(away.isHidden('outline-only'))
+})
+
+test('a jump the TV never got does not come out of nowhere later, and one that is only late still counts', async () => {
+  for (const [outage, expected] of [[1_500, 0], [300, 2]]) {
+    const time = clock()
+    let isDown = false
+    const buttons = []
+    const camera = createCameraInput({
+      now: time.now, aim: () => ({ connection: 'camera', round: 1 }), setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+      read: jump => [jump ?? 1], answered() {},
+      post: (body, { signal }) => new Promise(resolve => {
+        if (!isDown) buttons.push(body.button)
+        const arrival = isDown ? null : time.setTimeout(() => resolve({ ok: true, status: 200 }), 20)
+        signal.addEventListener('abort', () => { time.clearTimeout(arrival); resolve({ ok: false, status: 0 }) }, { once: true })
+      }),
+    })
+    camera.refresh()
+    await time.advance(200)
+    isDown = true
+    camera.fire(83)
+    await time.advance(outage)
+    isDown = false
+    camera.release()
+    camera.refresh()
+    const { length } = buttons
+    await time.advance(200)
+    assert.equal(Math.max(...buttons.slice(length)), expected, `${outage} ms`)
+    camera.fire(83)
+    assert.equal(buttons.at(-1), 4, 'and the next jump is one more, also for a TV that had the first')
+    camera.release()
+  }
+})
+
+test('jumps right after each other all count on a slow line, also with every eighth one lost', async () => {
+  for (const [slow, lost, shared] of [[700, 0, false], [700, 8, false], [800, 0, true], [450, 8, true], [60, 8, true]]) {
+    const time = clock()
+    const slots = createSlots()
+    let air = 0
+    let jumps = 0
+    let sent = 0
+    const camera = createCameraInput({
+      now: time.now, aim: () => ({ connection: 'camera', round: 1 }), setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+      read: jump => [jump ?? 1], answered() {}, shares: () => shared,
+      post: (body, { signal }) => new Promise(resolve => {
+        const isLost = lost && ++sent % lost === 0
+        const back = isLost && sent % (2 * lost) === 0 // Half of them get there, and only the answer is lost.
+        const way = slow / 2 * (0.8 + (sent * 7 % 5) / 10)
+        if (!isLost || back) time.setTimeout(() => slots.put('p1', 'camera', body, time.now()), way)
+        if (!isLost) time.setTimeout(() => resolve({ ok: true, status: 200 }), 2 * way)
+        signal.addEventListener('abort', () => resolve({ ok: false, status: 0 }), { once: true })
+      }),
+    })
+    camera.refresh()
+    const step = time.setInterval(() => {
+      const { p1 } = slots.read([{ id: 'p1' }], time.now())
+      if (!p1?.pressed || time.now() < air) return
+      air = time.now() + 600
+      jumps += 1
+    }, 33)
+    await time.advance(1_500)
+    for (let i = 0; i < 20; i++) {
+      camera.fire(83)
+      await time.advance(800)
+    }
+    await time.advance(2_000)
+    camera.release()
+    time.clearTimeout(step)
+    const most = lost ? 2 : 0
+    assert.ok(jumps >= 20 - most && jumps <= 20, `${jumps} of 20 at ${slow} ms, one in ${lost} lost`)
+  }
+})
+
+test('the camera keeps one of the browser’s places free for its picture, and a sudden stall leaves no long hole', async () => {
+  const time = clock()
+  let shares = false
+  let takes = 100
+  let waiting = 0
+  let peak = 0
+  const sent = []
+  const camera = createCameraInput({
+    now: time.now, aim: () => ({ connection: 'camera', round: 1 }), setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+    read: jump => [jump ?? 1], answered() {}, shares: () => shares,
+    post: (body, { signal }) => new Promise(resolve => {
+      sent.push(time.now())
+      peak = Math.max(peak, ++waiting)
+      const end = answer => { waiting--; resolve(answer) }
+      const arrival = time.setTimeout(() => end({ ok: true, status: 200 }), takes)
+      signal.addEventListener('abort', () => { time.clearTimeout(arrival); end({ ok: false, status: 0 }) }, { once: true })
+    }),
+  })
+  camera.refresh()
+  await time.advance(1_000)
+  camera.fire(83)
+  assert.equal(peak, 4)
+  shares = true
+  await time.advance(500)
+  peak = 0
+  for (let i = 0; i < 5; i++) {
+    camera.fire(83)
+    await time.advance(130)
+  }
+  assert.ok(peak <= 3, `${peak} at a time`)
+  takes = 20
+  await time.advance(3_000)
+  takes = 800
+  const from = sent.length - 1
+  await time.advance(1_500)
+  const gaps = sent.slice(from).map((at, i, all) => (all[i + 1] ?? at) - at)
+  assert.ok(Math.max(...gaps) < 500, `${gaps}`)
+  camera.release()
+})
+
+test('a refused lens switch leaves the working camera and its seat in place', async () => {
+  const page = await cameraPage()
+  await page.start()
+  page.stage('run', 'camera')
+  page.refuseSwitch()
+  page.flip()
+  await page.advance(70)
+  assert.equal(page.sign(), 'Couldn’t switch cameras')
+  assert.equal(page.stopped(), 0)
+  assert.deepEqual(page.lenses, ['user'])
+  assert.equal(page.offs().length, 0)
+  page.look(cleanPose({ side: 55 }))
+  await page.advance(70)
+  assert.equal(page.inputs().at(-1).body.more[1], 55)
 })

@@ -81,13 +81,15 @@ test('what a phone may send, and 100 thumbs a second from one phone leave the ot
   const refused = [
     [{ x: 101 }, 400], [{ x: 0.5 }, 400], [{ x: '1' }, 400], [{ x: null }, 400], [{ y: null }, 400], [{ button: -1 }, 400],
     [{ n: 0 }, 400], [{ n: 1e300 }, 400], [{ round: null }, 400], [{ connection: '' }, 400], [{ playerId: 'p2' }, 400],
-    [{ connection: 'x'.repeat(200) }, 413], [{ connection: 'other' }, 409],
-    [{ more: null }, 400], [{ more: [] }, 400], [{ more: Array(9).fill(0) }, 400], [{ more: [0.5] }, 400],
+    [{ connection: 'x'.repeat(500) }, 413], [{ connection: 'other' }, 409],
+    [{ more: null }, 400], [{ more: [] }, 400], [{ more: Array(41).fill(0) }, 400], [{ more: [0.5] }, 400],
     [{ more: [-1001] }, 400], [{ more: [1001] }, 400], [{ more: ['1'] }, 400], [{ more: [[0]] }, 400],
   ]
   for (const [more, status] of refused) assert.equal((await calm.thumb(more)).status, status, JSON.stringify(more))
   assert.equal((await calm.thumb()).status, 200)
-  assert.equal((await calm.thumb({ x: null, y: null, more: [-1000, 0, 1000, 1, 2, 3, 4, 5] })).status, 200)
+  assert.equal((await calm.thumb({ x: null, y: null, more: [7] })).status, 200)
+  // The most there may be, and the longest numbers: it still fits.
+  assert.equal((await calm.thumb({ x: null, y: null, more: Array(40).fill(-1000) })).status, 200)
   assert.equal((await calm.post('/api/input', {}, { Origin: 'https://elsewhere.example' })).status, 403)
 
   await delay(1_000)

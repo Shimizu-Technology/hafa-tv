@@ -6,18 +6,25 @@
   <meta name="theme-color" content="#08131c">
   <title>Pier Run camera</title>
   <link rel="stylesheet" href="/camera/page.css">
-  <script src="/live/phone.js"></script>
   <script type="module" src="/camera/page.js"></script>
 </head>
 <body>
   <main data-mode="setup">
+    <div class="mirror" aria-hidden="true">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="outline" width="1" height="1"></canvas>
+      <div class="edge"></div>
+    </div>
     <header>
-      <span>Pier Run</span>
+      <span id="title">Pier Run</span>
       <span id="on" hidden>Camera on</span>
+      <button id="info" type="button" aria-label="Camera report" aria-controls="report" aria-expanded="false" hidden>i</button>
     </header>
     <div class="sign">
-      <h1 id="sign" role="status" aria-live="polite">One moment</h1>
-      <p id="hint"></p>
+      <div role="status" aria-atomic="true">
+        <h1 id="sign">One moment</h1>
+        <p id="hint"></p>
+      </div>
       <div id="setup" hidden>
         <svg class="setup-picture" viewBox="0 0 246 112" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
           <path d="M13 96h220" stroke="#345561" stroke-width="2"/>
@@ -37,19 +44,29 @@
             <li>Clear the floor. Mind the ceiling fan. Bare feet or shoes, no socks</li>
             <li>One player in the picture</li>
           </ul>
-          <p class="privacy">No picture leaves this device</p>
         </div>
       </div>
     </div>
     <div class="controls">
-      <button id="action" type="button" disabled>The floor is clear. Turn the camera on</button>
-      <a id="back" href="/" hidden>Back to play</a>
-      <div id="options" hidden>
-        <label><input id="rear" type="checkbox"> Use back camera</label>
-        <p id="ipad" hidden>On iPad, open Control Center, tap Video Effects or the camera’s name, then turn off Center Stage.</p>
+      <div id="lens" role="group" aria-label="Camera lens" hidden>
+        <button id="front" type="button" aria-pressed="true">Front</button>
+        <button id="back-lens" type="button" aria-pressed="false">Back</button>
+      </div>
+      <p id="ipad" hidden>On iPad, open Control Center, tap Video Effects or the camera’s name, then turn off Center Stage.</p>
+      <div class="actions">
+        <button id="action" type="button" disabled>Turn the camera on</button>
+        <a id="back" href="/" hidden>Back to play</a>
+        <div id="report" hidden>
+          <button id="copy" type="button">Copy what the camera saw</button>
+          <span id="copied" role="status"></span>
+          <textarea id="report-text" aria-label="Camera report text" readonly hidden></textarea>
+        </div>
+      </div>
+      <div class="to-tv">
+        <p id="privacy"></p>
+        <button id="outline-only" type="button" role="switch" aria-checked="false" aria-describedby="privacy" hidden>Outline only</button>
       </div>
     </div>
-    <video id="video" aria-hidden="true" playsinline muted autoplay></video>
   </main>
 </body>
 </html>

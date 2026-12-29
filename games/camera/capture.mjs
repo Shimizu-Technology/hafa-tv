@@ -5,11 +5,14 @@ const TRY_MS = 3_000 // For the processor and for the graphics chip, with somebo
 const TRY_ALONE_MS = 8_000 // Or this long with nobody.
 const WARM_UP = 5 // The first pictures are slow for everybody.
 const GIVE_UP_TRY_MS = 15_000 // Each, so 30 s when neither works. A graphics chip can hang. Then its worker goes, and the other one is taken.
-const FAST_ENOUGH_MS = 15 // On the processor: done before the next picture, also at 60 a second.
+const FAST_ENOUGH_MS = 30 // On the processor: done before the next look, 33 ms later. Trying the other chip takes up to 15 s.
 const QUIET_MS = 20_000 // The line brings nothing of the body model for so long: it's given up. However slow it is, it may go on.
 const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
 const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to be tried on the way.
 const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
+// A faster camera takes a sharper picture. The game looks at every second one of 60, and at every one of 30, also when
+// one comes a little early.
+const LOOK_GAP_MS = 20
 const clock = () => performance.now()
 
 export function isIPad() {
@@ -17,7 +20,7 @@ export function isIPad() {
   return /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 }
 
-export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false, handsFree = false }) {
+export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false, handsFree = false, previewFirst = false, playing }) {
   const FILES = { library: 'vision_bundle.mjs', loader: 'vision_wasm_module_internal.js', wasm: 'vision_wasm_module_internal.wasm', model: 'pose_landmarker_lite.task' }
   const got = {} // For each: { size, have, bytes }. What has come once stays while this page is open.
   let getting = null
@@ -59,7 +62,10 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     // All of them come to an end before the next try, so none is ever asked for twice at a time.
     if (getting) return getting
     const watch = lineWatch()
-    getting = Promise.allSettled(Object.keys(FILES).map(name => getFile(name, watch))).then(ends => {
+    // Two at a time: a browser has six places for one address, and the game needs the others.
+    const both = names => names.reduce(async (before, name) => [...await before, ...await Promise.allSettled([getFile(name, watch)])], [])
+    getting = Promise.all([both(['library', 'wasm']), both(['loader', 'model'])]).then(all => {
+      const ends = all.flat()
       watch.end()
       const failed = ends.find(({ status }) => status === 'rejected')
       if (failed) getting = null
@@ -106,24 +112,24 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
   async function open(facing, fast = false) {
     const mine = camera = {
       facing, media: null, worker: null, busy: false, next: null, step: 'get', clock: 'camera',
+      asked: fast ? 60 : 30, lastSent: -Infinity, frames: 0, dropped: 0,
     }
     change(mine)
-    try {
-      await getFiles()
-    } catch {
-      if (camera === mine) finish('The connection is too slow or gone, so the body model didn’t get here.', { again: true })
-      return
-    }
+    if (!previewFirst && !await loadFiles(mine)) return
     if (camera !== mine) return
-    mine.step = 'load'
-    change(mine)
     waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
     try {
-      const media = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        // 4:3 sees more of a person than 16:9, and the model makes it small anyway.
-        video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: fast ? 60 : 30 } },
-      })
+      // 4:3 sees more of a person than 16:9, and the model makes it small anyway.
+      const size = { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }
+      const ask = video => navigator.mediaDevices.getUserMedia({ audio: false, video })
+      let media
+      try {
+        media = await ask({ ...size, frameRate: { ideal: mine.asked } })
+      } catch (error) {
+        if (camera !== mine || !previewFirst || !['OverconstrainedError', 'TypeError'].includes(error.name)) throw error
+        mine.asked = null
+        media = await ask(size)
+      }
       if (camera !== mine || document.hidden) {
         for (const track of media.getTracks()) track.stop()
         if (camera === mine) finish('The page was hidden.')
@@ -131,14 +137,20 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
       }
       mine.media = media
       mine.settings = media.getVideoTracks()[0].getSettings()
-      change(mine)
       media.getVideoTracks()[0].addEventListener('ended', () => { if (camera === mine) finish('The camera stopped by itself.') })
-      mine.startBy = clock() + GIVE_UP_ALL_MS
       waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
       video.srcObject = media
       await video.play()
       if (camera !== mine) return
+      mine.preview = true
+      change(mine)
       void stayAwake(mine)
+      if (previewFirst) {
+        clearTimeout(mine.late)
+        if (!await loadFiles(mine)) return
+      }
+      if (camera !== mine) return
+      mine.startBy = clock() + GIVE_UP_ALL_MS
       newWorker(mine)
       mine.tries = best ? { left: [], ...best } : { left: ['CPU', 'GPU'], speeds: {} }
       startModel(mine, best ? best.used : mine.tries.left.shift())
@@ -146,8 +158,21 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     } catch (error) {
       if (camera !== mine) return
       finish(error.name === 'NotAllowedError' ? 'This page may not use the camera. Allow it in the browser’s settings for this address.'
-        : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true })
+        : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true, permission: error.name === 'NotAllowedError' })
     }
+  }
+
+  async function loadFiles(mine) {
+    try {
+      await getFiles()
+    } catch {
+      if (camera === mine) finish('The connection is too slow or gone, so the body model didn’t get here.', { again: true })
+      return false
+    }
+    if (camera !== mine) return false
+    mine.step = 'load'
+    change(mine)
+    return true
   }
 
   function newWorker(mine) {
@@ -206,8 +231,11 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
   }
 
   function everyPicture(mine) {
-    const take = (now, { captureTime } = {}) => {
+    const take = (now, { captureTime, presentedFrames } = {}) => {
       if (camera !== mine) return
+      mine.firstFrameAt ??= now
+      mine.lastFrameAt = now
+      mine.frames = presentedFrames ?? mine.frames + 1
       // When the camera took it. Not every browser says so, or says something that can be true.
       const told = Number.isFinite(captureTime) && captureTime <= clock() && clock() - captureTime < 1_000
       if (!told) mine.clock = 'page'
@@ -220,7 +248,8 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
 
   // One picture at a time, always the newest. What came while the model was busy is left out.
   async function send(mine) {
-    if (mine.step === 'load' || !mine.next) return
+    if (mine.step === 'load' || !mine.next || (previewFirst && clock() - mine.lastSent < LOOK_GAP_MS)) return
+    mine.lastSent = clock()
     const { at } = mine.next
     mine.next = null
     mine.busy = true
@@ -229,12 +258,15 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     try {
       const picture = await createImageBitmap(video)
       if (camera !== mine || mine.worker !== worker || mine.trying !== trying) return picture.close()
-      worker.postMessage({ picture, at }, [picture])
-    } catch { if (mine.worker === worker && mine.trying === trying) mine.busy = false }
+      worker.postMessage({ picture, at, playing: playing?.() }, [picture])
+    } catch {
+      mine.dropped++
+      if (mine.worker === worker && mine.trying === trying) mine.busy = false
+    }
   }
 
   function heard(mine, data) {
-    const { started, error, joints, model } = data
+    const { started, error, joints, people, model } = data
     if (started) {
       mine.step = mine.tries.speeds[started] ? 'ready' : 'try'
       return change(mine)
@@ -249,7 +281,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     void send(mine)
     const now = clock()
     const measuring = mine.step === 'try'
-    if (measuring) tryOut(mine, now, model, joints)
+    if (measuring) tryOut(mine, now, model, people ? true : joints)
     else {
       if (mine.again && !best) setBest(mine.tries)
       waitForAnswer(mine)
@@ -306,7 +338,8 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
   }
 
   function finish(why, options) {
-    if (stop()) stopped(why, options)
+    const mine = stop()
+    if (mine) stopped(why, options, mine)
   }
 
   async function stayAwake(mine) {
@@ -318,7 +351,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
   }
 
   return {
-    open, stop, getFiles, percent,
+    open, stop, getFiles, percent, current: () => camera,
     filesReady: () => filesReady,
     best: () => best,
     forgetChip,

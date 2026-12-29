@@ -8,6 +8,7 @@ import test from 'node:test'
 import { playLiveRound } from '../../live/play.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import { pictureFrom } from '../../far/pictures.mjs'
 import {
   BARREL, BRANCH, CLEARED, COMING, COUNTED, GOAL_STEP, HIT, LET_GO, LOG, RUNS, SPEEDS,
   actions, act, advance, deadline, finished, frame, layOut, lineFor, note, over, phone, seat, skip, start, step, tv, world,
@@ -22,7 +23,7 @@ const running = (more = {}) => base({ step: 'run', run: 1, camera: 'p1', on: tru
 const open = (state, seed = 1) => world(state, { seats: SEATS, random: mulberry32(seed) })
 
 const GOOD = { sign: 0, side: 0, crouch: 0, lean: 0, left: 0, right: 0 }
-const listOf = (pose, age) => [pose.sign, pose.side, pose.crouch, pose.lean, pose.left, pose.right, Math.round(age)]
+const listOf = (pose, age) => [pose.sign, pose.side, pose.crouch, pose.lean, pose.left, pose.right, Math.round(age), 75, ...(pose.joints ?? [])]
 
 // Steps the world until it's over or `until` says so. who(time) is how the person is then: a pose, `null` for nobody
 // there, 'silent' for a device that says nothing, or 'old' while the last picture stays the last one. jumps: the times
@@ -36,7 +37,7 @@ function play(w, { who = () => ({}), jumps = [], late = 150, until = () => false
     const pose = who(seen)
     const isPress = next < jumps.length && jumps[next] <= seen
     if (isPress) next += 1
-    const more = pose === 'silent' ? null : pose === null ? [4, 0, 0, 0, 0, 0, Math.min(1000, late)] : listOf({ ...GOOD, ...pose }, Math.min(1000, late))
+    const more = pose === 'silent' ? null : pose === null ? [4, 0, 0, 0, 0, 0, Math.min(1000, late), 75] : listOf({ ...GOOD, ...pose }, Math.min(1000, late))
     last = pose === 'old' ? { ...last, moreMs: last.moreMs + STEP } : { more, moreMs: more && 0 }
     step(w, { [w.who]: { x: 0, y: 0, held: false, button: isPress, pressed: isPress, away: false, ...last } })
     each(w, now)
@@ -192,12 +193,19 @@ test('a dip is a part of a jump up to 250 ms before it, and a short duck of its 
 
 // ---------------------------------------------------------------- what the camera sends
 
-test('a camera that sends anything but its seven numbers, in their ranges, is a camera that sends nothing', () => {
-  const good = [0, 10, 0, 0, 0, 0, 100]
+// Somebody upright in the middle, in the order the camera sends: nose, shoulders, elbows, wrists, hips, knees, ankles.
+const BODY = [50, 15, 58, 28, 42, 28, 62, 40, 38, 40, 63, 52, 37, 52, 55, 55, 45, 55, 55, 73, 45, 73, 55, 92, 45, 92]
+
+test('a camera that sends anything but its eight numbers, in their ranges, and a whole outline or none, sends nothing', () => {
+  const good = [0, 10, 0, 0, 0, 0, 100, 75]
   const bad = [
-    null, [], [0], good.slice(0, 6), [...good, 0], [6, ...good.slice(1)], [-1, ...good.slice(1)], [0, 101, 0, 0, 0, 0, 100], [0, 0, -1, 0, 0, 0, 100],
-    [0, 0, 101, 0, 0, 0, 100], [0, 0, 0, -101, 0, 0, 100], [0, 0, 0, 0, 101, 0, 100], [0, 0, 0, 0, 0, -1, 100], [0, 0, 0, 0, 0, 0, -1],
-    [0, 0, 0, 0, 0, 0, 1001], [0, 0.5, 0, 0, 0, 0, 100], [0, NaN, 0, 0, 0, 0, 100], [0, null, 0, 0, 0, 0, 100],
+    null, [], [0], good.slice(0, 7), [...good, 0], [...good, ...BODY.slice(2)], [...good, ...BODY, 1, 1],
+    ...[-1, 6, 9, 11].map(sign => [sign, ...good.slice(1)]), // 6 and 9 are the server's own.
+    [0, 101, 0, 0, 0, 0, 100, 75], [0, 0, -1, 0, 0, 0, 100, 75],
+    [0, 0, 101, 0, 0, 0, 100, 75], [0, 0, 0, -101, 0, 0, 100, 75], [0, 0, 0, 0, 101, 0, 100, 75], [0, 0, 0, 0, 0, -1, 100, 75], [0, 0, 0, 0, 0, 0, -1, 75],
+    [0, 0, 0, 0, 0, 0, 1001, 75], [0, 0.5, 0, 0, 0, 0, 100, 75], [0, NaN, 0, 0, 0, 0, 100, 75], [0, null, 0, 0, 0, 0, 100, 75],
+    [0, 0, 0, 0, 0, 0, 100, 0], [0, 0, 0, 0, 0, 0, 100, 401],
+    ...[[101, 5], [5, -2], [-1, 5], [5, -1], [0.5, 5]].map(joint => [...good, ...joint, ...BODY.slice(2)]),
   ]
   for (const name of ['meet', 'run', 'rest']) {
     for (const more of bad) {
@@ -205,7 +213,7 @@ test('a camera that sends anything but its seven numbers, in their ranges, is a 
       const say = (list, pressed) => step(w, { p1: { pressed, more: list, moreMs: list && 0 } })
       for (let i = 0; i < 100; i++) say(good, false)
       for (let i = 0; i < 5; i++) say(more, i === 0)
-      assert.deepEqual([w.body.jumps, w.body.quiet, w.body.sign], [0, 5, 4], `${name}: ${more}`)
+      assert.deepEqual([w.body.jumps, w.body.quiet, w.body.seen, frame(w)[4]], [0, 5, false, []], `${name}: ${more}`)
       assert.doesNotMatch(JSON.stringify(frame(w)), /null|\./, `${name}: ${more}`)
       say(good, true)
       assert.equal(w.body.jumps, 1)
@@ -220,7 +228,7 @@ test('a broken camera packet through the real engine: the game goes on, and a pr
   playLiveRound(t, (id, tick) => (id === 'p1' && tick % 40 === 0 ? { more: [0] } : steer(id, tick)), more)
   assert.equal(t.state().step, 'run')
   let jumps = 0
-  playLiveRound(t, (id, tick) => (id === 'p1' ? { down: tick % 40 < 5, ...(tick % 40 < 20 ? {} : { more: [0, 0, 0, 0, 0, 0, 30] }) } : null), {
+  playLiveRound(t, (id, tick) => (id === 'p1' ? { down: tick % 40 < 5, ...(tick % 40 < 20 ? {} : { more: [0, 0, 0, 0, 0, 0, 30, 75] }) } : null), {
     onStep(tick, round) { t.wait(STEP); jumps = JSON.parse(round.frame(0).json).f[2][5] },
   })
   assert.equal(jumps, 0)
@@ -254,13 +262,13 @@ test('an old picture gets no newer: a duck in the last one before the news stops
 test('when a picture was taken: its age and how long it has been here, and a later one never takes anything back', () => {
   const w = open(running())
   const say = (list, moreMs, pressed = false) => { step(w, { p1: { pressed, more: list, moreMs } }); return w.clock * STEP }
-  const now = say([0, 0, 0, 0, 0, 0, 100], 200, true)
+  const now = say([0, 0, 0, 0, 0, 0, 100, 75], 200, true)
   assert.ok(Math.abs(w.leaps[0] - (now - 300)) < 1e-6 && Math.abs(w.knows - (now - 300)) < 1e-6)
-  for (let i = 0; i < 30; i++) say([0, 80, 0, 0, 0, 0, 50], 0)
+  for (let i = 0; i < 30; i++) say([0, 80, 0, 0, 0, 0, 50, 75], 0)
   const { knows, aside: { 1: { to } } } = w
-  say([0, 80, 0, 0, 0, 0, 200], 0) // Older than what we know: a jump is sent with the picture it began in.
+  say([0, 80, 0, 0, 0, 0, 200, 75], 0) // Older than what we know: a jump is sent with the picture it began in.
   assert.deepEqual([w.knows, w.aside[1].to], [knows, to])
-  say([4, 0, 0, 0, 0, 0, 0], 0)
+  say([4, 0, 0, 0, 0, 0, 0, 75], 0)
   assert.equal(w.knows, knows, 'a picture without them says nothing about them')
 })
 
@@ -418,8 +426,8 @@ test('nobody seen for 0.4 s: the figure keeps its pose, and then stands as if no
   assert.deepEqual(frame(w)[2].slice(0, 2), [0, 0])
 })
 
-test('nobody seen for 1.2 s, or too near: the run stands still, nothing is a hit, and there are 2 s after coming back', () => {
-  for (const [away, sign] of [[() => null, 4], [() => ({ sign: 1 }), 1], [() => ({ sign: 5 }), 5]]) {
+test('nobody seen for 1.2 s, turned away, too near, too dark, or not a word from the phone: the run stands still, nothing is a hit, and there are 2 s after coming back', () => {
+  for (const [away, sign] of [[() => null, 4], [() => ({ sign: 1 }), 1], [() => ({ sign: 5 }), 5], [() => ({ sign: 10 }), 10], [() => 'silent', 9]]) {
     // Gone just before each of the obstacles there are, so that it was on its way.
     for (const before of [1_300, 900, 500, 100, -100]) {
       const w = open(running(), 5)
@@ -463,12 +471,83 @@ test('gone for less than 1.2 s goes on, and whatever came meanwhile is let go', 
   assert.equal(w.hits, 0)
 })
 
-test('nearer, or to the middle: said in the beginning, and no reason to stop a run', () => {
-  for (const sign of [2, 3]) {
+test('nearer, to the middle, feet or head not in the picture: no reason to stop a run, and said once it has stayed', () => {
+  for (const sign of [2, 3, 7, 8]) {
     const w = open(running())
-    play(w, { who: () => ({ sign }), until: () => w.step > 200 })
-    assert.equal(w.still, false)
+    const says = () => frame(w)[1][7]
+    play(w, { late: 0, who: time => ({ sign: time < 3_000 ? 0 : sign }), until: () => w.step * STEP > 3_400 })
+    assert.equal(says(), 0, 'not for a moment only')
+    play(w, { late: 0, who: () => ({ sign }), until: () => w.step > 300 })
+    assert.deepEqual([w.still, says(), frame(w)[1][1]], [false, sign, 0])
+    play(w, { late: 0, until: () => says() === 0 })
+    assert.ok(w.step < 305, 'gone at once')
   }
+})
+
+test('a dark moment is like nobody in the picture: what passed in it is let go', () => {
+  const ends = [null, { sign: 5 }, { sign: 10 }].map(who => {
+    const w = open(running())
+    const { n, at } = w.things.find(({ safe }) => !safe)
+    let state = COMING
+    play(w, {
+      late: 0, who: () => (Math.abs(w.clock - at) < 11 ? who : {}), until: () => w.clock > at + 40,
+      each: () => { state = w.things.find(thing => thing.n === n)?.state ?? state; assert.ok(!w.still) },
+    })
+    return state
+  })
+  assert.deepEqual(ends, [LET_GO, LET_GO, LET_GO])
+})
+
+test('one bad look doesn’t stop anybody whose feet are behind a table', () => {
+  const w = open(running({ step: 'meet' }))
+  let isOnce = false
+  play(w, { late: 0, who: () => (isOnce ? null : { sign: 7 }), until: () => w.step === 400, each: () => {
+    assert.equal(w.part > 0 ? w.sign : 0, 0, `${w.step}`)
+    isOnce = w.part > 0 && w.step % 50 < 5
+  } })
+})
+
+test('from one camera to the other in the middle of it: the TV knows, until the new one is there', () => {
+  const run = running()
+  const { state, window } = tap(run, 0, 'camera', { on: 'soon' })
+  assert.deepEqual([state.step, state.camera, tv(state, { seats: SEATS }).turning, Boolean(window)], ['run', 'p1', true, false])
+  assert.equal(tap(run, 1, 'camera', { on: 'soon' }).refuse, 'already')
+  const { turning, ...rest } = tap(state, 0, 'camera', { on: 'yes' }).state
+  const { turning: before, ...same } = run
+  assert.deepEqual([turning, rest], [false, same])
+  assert.equal(tap(state, 0, 'camera', { on: 'no' }).state.turning, false)
+})
+
+test('a phone without a word is slow, and a camera without a body says so: never the one for the other', () => {
+  for (const [who, sign] of [['silent', 9], [null, 4], [{ sign: 10 }, 10]]) {
+    for (const name of ['meet', 'run', 'rest']) {
+      const w = open(running({ step: name }))
+      const signs = new Set()
+      const says = () => (name === 'meet' ? frame(w)[1][4] : name === 'run' ? frame(w)[1][7] : frame(w)[1][3])
+      play(w, { late: 0, who: time => (time < 5_000 ? {} : who), until: () => w.step * STEP > 12_000, each: () => signs.add(says()) })
+      assert.deepEqual([...signs], [0, sign], name)
+    }
+  }
+  // Three quarters of a second is a hiccup. Nothing stops and nothing is said.
+  const w = open(running())
+  play(w, { late: 0, who: time => (time % 3_000 > 2_250 ? 'silent' : {}), until: () => w.step > 600, each: () => assert.deepEqual([w.still, frame(w)[1][7]], [false, 0]) })
+})
+
+test('the half second for which the engine keeps the last list is a part of the 1.2 s', async () => {
+  const t = await startTable({ folder, players: 1 })
+  t.act('p1', 'camera', { on: 'yes' })
+  playLiveRound(t, ...camera(t))
+  let stood = null
+  playLiveRound(t, (id, tick) => (tick < 300 ? { more: [0, 0, 0, 0, 0, 0, 30, 75] } : { more: undefined }), {
+    onStep(tick, round) {
+      t.wait(STEP)
+      const [, [, still]] = JSON.parse(round.frame(0).json).f
+      if (still && stood === null) stood = tick
+      if (still) assert.equal(still, 9)
+      if (tick === 400) t.act('p1', 'camera', { on: 'no' })
+    },
+  })
+  assert.ok(Math.abs((stood - 299) * STEP - 1_200) < 120, `${(stood - 299) * STEP}`)
 })
 
 test('nobody for 25 s in one go: the run ends with what was cleared, and goes on to the rest', () => {
@@ -627,6 +706,85 @@ test('meet: a step to the side is no reason for "Step to the middle", and the cl
   play(away, { late: 0, who: time => (time < 3_000 ? {} : null), until: () => away.step * STEP > 20_000 })
   assert.equal(away.part, 2)
   assert.equal(frame(away)[1][3], 4)
+})
+
+test('meet: feet, head, nearer and the middle are asked for 6 s at the most, and whoever is seen then goes on', () => {
+  for (const sign of [2, 3, 7, 8]) {
+    const w = open(running({ step: 'meet' }))
+    play(w, { late: 0, who: () => ({ sign }), until: () => w.part === 1, each: () => { if (w.step === 30) assert.equal(frame(w)[1][3], sign) } })
+    assert.ok(Math.abs(w.step * STEP - 6_700) < 100, `${sign}: ${w.step * STEP}`)
+    assert.deepEqual([frame(w)[1][3], frame(w)[1][4]], [0, sign], 'not asked for any more, and still said to be so')
+    assert.equal(over(play(w, { who: () => ({ sign }) })).why, 'done')
+  }
+  // One after the other: 6 s for all of them together.
+  const w = open(running({ step: 'meet' }))
+  play(w, { late: 0, who: time => ({ sign: [2, 3, 7, 8][Math.floor(time / 1_000) % 4] }), until: () => w.part === 1 })
+  assert.ok(Math.abs(w.step * STEP - 6_700) < 100)
+  // What makes it impossible waits for as long as it takes.
+  for (const [who, sign] of [[{ sign: 1 }, 1], [null, 4], [{ sign: 5 }, 5], [{ sign: 10 }, 10], ['silent', 9]]) {
+    const waits = open(running({ step: 'meet' }))
+    play(waits, { late: 0, who: () => who, until: () => waits.step * STEP > 20_000 })
+    assert.deepEqual([waits.part, frame(waits)[1][3]], [0, sign])
+  }
+})
+
+test('whoever is turned away steers nothing, whatever the numbers say, and is still in the mirror', () => {
+  const turned = { sign: 10, side: 90, crouch: 100, lean: 60, left: 80, right: 80, joints: BODY }
+  for (const name of ['meet', 'run', 'rest']) {
+    const w = open(running({ step: name }))
+    play(w, { late: 0, who: time => (time < 1_000 ? {} : turned), until: () => w.step * STEP > 4_000, each: () => assert.deepEqual(frame(w)[2].slice(0, 5), [0, 0, 0, 0, 0], name) })
+    assert.equal(frame(w)[2][7], 0, name)
+    assert.deepEqual(frame(w)[4], [75, ...BODY], name)
+  }
+  // Both arms up with the back to the TV don't start the next run.
+  const rest = open(running({ step: 'rest' }))
+  play(rest, { late: 0, who: () => ({ ...turned, side: 0, crouch: 0, left: 100, right: 100 }), until: () => rest.step * STEP > 14_000, each: () => assert.equal(rest.hold, 0) })
+})
+
+test('meet: before the first word nothing is wrong yet, and a line with gaps is not called good', () => {
+  const w = open(running({ step: 'meet' }))
+  play(w, { late: 0, who: () => 'silent', until: () => w.step === 30 })
+  assert.deepEqual([frame(w)[1].slice(3), frame(w)[4]], [[0, 0, 0], []])
+  play(w, { late: 0, until: () => w.part === 1 })
+  assert.equal(frame(w)[1][5], 0)
+  const gaps = open(running({ step: 'meet' }))
+  play(gaps, { late: 0, who: time => (time > 500 && time < 1_000 ? 'silent' : {}), until: () => gaps.part === 1 })
+  assert.equal(frame(gaps)[1][5], 1)
+  play(gaps, { late: 0, until: () => gaps.part === 2 && gaps.inPart > 60 })
+  assert.equal(frame(gaps)[1][5], 0, 'three good seconds later it is')
+})
+
+test('the mirror: every live frame ends with the picture’s width and the outline, and nobody but the TV gets it', async () => {
+  for (const name of ['meet', 'run', 'rest']) {
+    const w = open(running({ step: name }))
+    const mirror = () => frame(w)[4]
+    assert.deepEqual(mirror(), [])
+    play(w, { late: 0, who: () => ({ joints: BODY }), until: () => w.step === 10 })
+    assert.deepEqual(mirror(), [75, ...BODY], name)
+    play(w, { late: 0, who: () => null, until: () => w.step === 20 })
+    assert.deepEqual(mirror(), [75], 'nobody in it')
+    play(w, { late: 0, who: () => 'silent', until: () => w.step === 30 })
+    assert.deepEqual(mirror(), [], 'not a word')
+    assert.equal(over(w), null)
+  }
+  assert.deepEqual(frame(open(running({ camera: null, thumb: 'p1' })))[4], [])
+
+  // The real room, with somebody whose outline is easy to find again.
+  const t = await startTable({ folder, players: 2 })
+  t.act('p1', 'camera', { on: 'yes' })
+  const mark = [87, 91]
+  const joints = [...mark, ...BODY.slice(2)]
+  let frames = 0
+  playLiveRound(t, () => ({ more: [0, 0, 0, 0, 0, 0, 30, 75, ...joints] }), {
+    onStep(tick, round) {
+      const { json } = round.frame(0)
+      if (json.includes(mark.join())) frames += 1
+      assert.equal(pictureFrom(t.room.getState(), 'frame', json), null, 'off the island')
+      for (const said of [round.note('p1'), round.note('p2'), JSON.stringify([t.phone('p1'), t.phone('p2'), t.tv()])]) assert.doesNotMatch(said, /87,91/)
+    },
+  })
+  assert.ok(frames > 100)
+  assert.doesNotMatch(JSON.stringify([...t.state().runs, t.state()]), /87,91/)
 })
 
 test('meet that takes too long comes once more, and then the game ends', () => {
@@ -841,7 +999,7 @@ function camera(t, { stopsAt = Infinity } = {}) {
   const steer = (id, tick) => {
     if (id !== 'p1' || tick > stopsAt) return null
     const f = round ? JSON.parse(round.frame(0).json).f : null
-    const pose = [0, 0, 0, 0, 10, 10, 30]
+    const pose = [0, 0, 0, 0, 10, 10, 30, 75, ...BODY]
     let down = false
     if (f?.[0] === 1 && f[1][1] > 20) {
       down = f[1][0] === 2 && f[1][1] < 26
@@ -906,7 +1064,7 @@ test('a pause in the middle of a run by thumb: a phone that is gone for a while'
       t.wait(STEP)
       if (tick === 300) t.lock('p1')
       if (tick === 900) t.unlock('p1')
-      stood ||= JSON.parse(round.frame(0).json).f[1][1] === 4
+      stood ||= JSON.parse(round.frame(0).json).f[1][1] === 9
     },
   })
   assert.equal(outcome.why, 'done')

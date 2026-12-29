@@ -1307,6 +1307,7 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
           applyDrawingSnapshot() {},
           applyDrawingBatch() {},
           applyDrawingClear() {},
+          liveMirror() {},
         }),
       },
     }

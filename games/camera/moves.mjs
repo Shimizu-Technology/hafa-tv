@@ -3,13 +3,15 @@
 import { createJumps, RULES, speedOf } from './jump.mjs'
 import { createSign } from './signs.mjs'
 
-export const SIGN = Object.freeze({ good: 0, back: 1, nearer: 2, middle: 3, nobody: 4, dark: 5 })
+export const SIGN = Object.freeze({ good: 0, back: 1, nearer: 2, middle: 3, nobody: 4, dark: 5, feet: 7, head: 8, turned: 10 })
 const NONE = { sign: SIGN.nobody, side: 0, crouch: 0, lean: 0, left: 0, right: 0, jump: false }
 const LOST_MS = 1_200
 const KEEP_POSE_MS = 400
 const KEEP_WRIST_MS = 200
 const LEARN_MS = 450
 const RELEARN_MS = 950
+const RISEN_MS = 500
+const LOW_AGAIN_MS = 3_600 // Longer than anybody has to stay down for a branch, from when it's first seen.
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
 const DUCK = 0.22
@@ -25,16 +27,17 @@ const point = (joints, i, seen = RULES.seen) => {
 const atSide = ([x], width) => x < 0.032 || x > width - 0.032
 const atEdge = (joint, width) => atSide(joint, width) || joint[1] < 0.015 || joint[1] > 0.985
 
-function upperBody(joints, arms, width) {
+function upperBody(joints, arms, width, reject) {
   let left = point(joints, 11)
   let right = point(joints, 12)
-  if (!left && !right) return null
+  if (!left && !right) return reject('No shoulders')
   // An unseen shoulder predicted just outside the picture can still tell us the person is cut off.
   if (!left && joints[11]?.every(Number.isFinite) && atEdge(joints[11], width)) left = joints[11]
   if (!right && joints[12]?.every(Number.isFinite) && atEdge(joints[12], width)) right = joints[12]
-  if (!left || !right) return null
+  if (!left || !right) return reject('One shoulder missing')
   const span = Math.hypot(left[0] - right[0], left[1] - right[1])
-  if (span < 0.024 || left[0] < right[0]) return null
+  if (span < 0.024) return reject('Shoulders too small')
+  if (left[0] < right[0]) return reject('Facing away')
   const x = mean(left[0], right[0])
   const y = mean(left[1], right[1])
   const head = point(joints, 0)
@@ -47,13 +50,26 @@ function upperBody(joints, arms, width) {
   return { joints, x, y, head, hip, size, span, ankles, left, right, tilt: right[1] - left[1] }
 }
 
+function isTurned(joints) {
+  const left = point(joints, 11)
+  const right = point(joints, 12)
+  if (!left || !right) return false
+  const span = Math.hypot(left[0] - right[0], left[1] - right[1])
+  if (left[0] >= right[0] && span >= 0.024) return false
+  const y = mean(left[1], right[1])
+  const hip = point(joints, 23) ?? point(joints, 24)
+  const nose = point(joints, 0)
+  // Tiny blurry shoulders alone cannot tell a turn from a player far away.
+  return span >= 0.035 || (hip && hip[1] - y >= 0.046) || (nose && y - nose[1] >= 0.023)
+}
+
 function framing(body, width, arms, base, up) {
   const { head, hip, ankles, size, span, left, right } = body
   const shoulders = [left, right]
   if (span > Math.min(width * 0.66, 0.39) || shoulders.some(([x, y]) => x < 0 || x > width || y > 0.985)) return SIGN.back
   if (shoulders.some(joint => atSide(joint, width))) return SIGN.middle
-  if (!up && (!head || head[1] < 0.04 || left[1] < 0.015 || right[1] < 0.015)) return SIGN.back
-  if (!arms && (!hip || ankles.some(a => !a) || ankles.some(a => a[1] > 0.985))) return SIGN.back
+  if (!up && (!head || head[1] < 0.04 || left[1] < 0.015 || right[1] < 0.015)) return SIGN.head
+  if (!arms && (!hip || ankles.some(a => !a) || ankles.some(a => a[1] > 0.985))) return SIGN.feet
   return (base?.size ?? size) < (arms ? 0.036 : 0.046) ? SIGN.nearer : SIGN.good
 }
 
@@ -143,6 +159,21 @@ function changedHeight(look, base) {
   return look.roll < 0.09 && look.head !== null && base.head !== null && proportion(look.y - look.head, base.y - base.head)
 }
 
+// Somebody can still be bent over when the height is learned, like right after the camera was switched. Nobody
+// stands taller than standing, so shoulders and head that stay up over the same feet were the real height. Where the
+// legs aren't seen it can also be somebody who gets up from the chair, so what's learned here can go down again.
+function standsTaller(look, base, arms) {
+  const scale = look.span / base.span
+  if (scale < 0.8 || scale > 1.25 || look.head === null || base.head === null) return false
+  const up = Math.min(base.y - look.y, base.head - look.head) / base.size
+  if (up < 0.24) return false
+  if (arms) return up < 0.9 && look.roll < 0.09
+  if ([look.floor, base.floor, look.hip, base.hip].includes(null) || Math.abs(look.floor - base.floor) >= base.size * 0.14) return false
+  // Out of a squat the legs get longer, and out of a bow the back. Only nearer, everything grows like the shoulders.
+  const longer = (from, to) => (look[to] - look[from]) / (base[to] - base[from]) / scale
+  return Math.max(longer('hip', 'floor'), longer('head', 'hip')) > 1.12
+}
+
 function inStance(look, first) {
   if (!first || Math.abs(Math.log(look.span / first.span)) > 0.15) return true
   const down = (look.y - first.y) / first.size
@@ -152,10 +183,22 @@ function inStance(look, first) {
   return !(down < -0.09 && floor < -0.09) && (down < 0.19 || floor > 0.18)
 }
 
-export function createMoves({ arms = false } = {}) {
+const OUTLINE = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
+
+export function outlineOf(joints, width) {
+  return OUTLINE.flatMap(i => {
+    const joint = point(joints, i)
+    if (!joint) return [-1, -1]
+    const [x, y] = joint
+    return x < 0 || x > width || y < 0 || y > 1 ? [-1, -1] : [fixed(x / width * 100, 0), fixed(y * 100, 0)]
+  })
+}
+
+export function createMoves({ arms = false, outline = false, rejected = () => {} } = {}) {
   const jumps = createJumps()
   const heading = () => createSign({ holdMs: 300, initial: SIGN.good })
   let framingSign = heading()
+  let facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
   let player = null
   let other = null
   let togetherAt = -Infinity
@@ -167,6 +210,9 @@ export function createMoves({ arms = false } = {}) {
   let learningOrigin = null
   let learning = []
   let newStance = []
+  let risen = []
+  let hasRisen = false
+  let lowAgain = []
   let candidate = null
   let duck = false
   let jumpDuck = false
@@ -181,6 +227,9 @@ export function createMoves({ arms = false } = {}) {
     learning = []
     recent = []
     newStance = []
+    risen = []
+    hasRisen = false
+    lowAgain = []
     candidate = null
     duck = false
     jumpDuck = false
@@ -240,6 +289,7 @@ export function createMoves({ arms = false } = {}) {
 
   function see({ at, width, bodies, dark = false, rest = false }) {
     if (at <= seenAt) return NONE
+    if (at - seenAt >= 500) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
     seenAt = at
     if (oldWidth !== null && Math.abs(width - oldWidth) > 0.15) {
       player = other = null
@@ -247,12 +297,21 @@ export function createMoves({ arms = false } = {}) {
       relearn()
     }
     oldWidth = width
-    const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width)).filter(Boolean)
+    const reject = why => { rejected(why); return null }
+    if (dark) for (const body of bodies) rejected('Too dark')
+    const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width, reject)).filter(Boolean)
     const body = choose(people, width, at, rest)
+    for (const person of people) if (person !== body) rejected(body ? 'Other body' : 'Didn’t match the player')
     inRest = rest
+    const turned = !body && !dark && bodies.length === 1 && isTurned(bodies[0])
+    if (!turned && facingSign.shown() === SIGN.turned) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
+    const facing = facingSign.see(turned ? SIGN.turned : SIGN.nobody, at)
     if (!body) {
       framingSign.see(framingSign.shown(), at)
       if (dark) return { ...NONE, sign: SIGN.dark }
+      if (facing === SIGN.turned) {
+        return outline ? { ...NONE, sign: facing, outline: outlineOf(bodies[0], width) } : { ...NONE, sign: facing }
+      }
       return player && at - player.at < KEEP_POSE_MS ? { ...pose, sign: SIGN.nobody, jump: false } : NONE
     }
 
@@ -295,6 +354,17 @@ export function createMoves({ arms = false } = {}) {
         jumps.reset()
       }
     }
+    if (!base || jumps.inAir() || !standsTaller(player, base, arms)) risen = []
+    else if (quiet) {
+      risen.push(look)
+      if (at - risen[0].at >= RISEN_MS && risen.length >= 6) {
+        base = { ...stance(risen), x: base.x, centre: base.centre }
+        risen = []
+        hasRisen = true
+        lowAgain = []
+        duck = jumpDuck = false
+      }
+    }
 
     const middle = base ?? learning[0] ?? learningOrigin ?? look
     const { y, head } = player
@@ -310,6 +380,18 @@ export function createMoves({ arms = false } = {}) {
     jumpDuck = (look.y - middle.y) / middle.size >= (jumpDuck ? UP : DUCK)
     const jump = arms ? armsJump(at, rise) : Boolean(jumps.see({ at, joints, duck: Boolean(learningOrigin || base) && jumpDuck }))
     if (jump) jumpedAt = at
+    // They only got up for a moment, or it was somebody taller. Low for so long is how they are.
+    if (!hasRisen || low < (duck ? UP : 0.16)) lowAgain = []
+    else if (quiet) {
+      lowAgain = lowAgain.filter(sample => at - sample.at <= LOW_AGAIN_MS + 100)
+      lowAgain.push(look)
+      if (at - lowAgain[0].at >= LOW_AGAIN_MS) {
+        base = { ...stance(lowAgain.slice(-20)), x: base.x, centre: base.centre }
+        lowAgain = []
+        duck = jumpDuck = false
+        jumps.reset()
+      }
+    }
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
     const side = fixed((middle.x - x) / middle.size * 100)
     const lean = fixed((axis - middle.axis) / middle.size * 230)
@@ -325,7 +407,7 @@ export function createMoves({ arms = false } = {}) {
     const framingBody = body.head && player.head !== null ? { ...body, head: [body.head[0], player.head] } : body
     const sign = framingSign.see(framing(framingBody, width, arms, base, inAir || verticalSpeed < -1.4), at)
     pose = { sign, side, crouch, lean, left: a.height, right: b.height, jump }
-    return pose
+    return outline ? { ...pose, outline: outlineOf(joints, width) } : pose
   }
 
   return see
