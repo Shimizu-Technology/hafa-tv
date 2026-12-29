@@ -11,7 +11,7 @@ const AWAY_SAY_MS = 2_000
 const AWAY_STOP_MS = 10_000
 const STREAM_QUIET_MS = 9_000
 const RETRY_MS = 1_000
-const OFF_TRIES = 4
+const OFF_TRIES = 12 // Slower and slower, for two minutes. By then the TV has let go by itself.
 const MOST_WAY_MS = 60
 
 let view = null
@@ -357,13 +357,18 @@ const capture = createCamera({
 
 function finishOff(job) {
   clearTimeout(job.timer)
+  // One that's still on its way could turn off the camera that's turned on next. So the button waits for its answer.
+  if (job.sending) {
+    job.done = true
+    return
+  }
   closing = null
   render()
 }
 
 async function tellOff(job, to) {
   if (to && (!job.to || job.to.connection !== to.connection || to.round >= job.to.round)) job.to = to
-  if (closing !== job || job.sending || !job.to) return
+  if (closing !== job || job.sending || job.done || !job.to) return
   clearTimeout(job.timer)
   const sent = job.to
   const key = keyOf(sent)
@@ -383,6 +388,7 @@ async function tellOff(job, to) {
   const answer = await act('camera', { on: 'no' }, sent, true)
   job.sending = false
   if (closing !== job) return
+  if (job.done) return finishOff(job)
   const changedStage = answer.data?.error === 'stale-stage' &&
     Number.isInteger(answer.data.expectedStage) && answer.data.expectedStage !== sent.round
   if (changedStage && keyOf(job.to) === key) {
@@ -398,7 +404,7 @@ async function tellOff(job, to) {
   }
   if (job.waiting) return
   if (beforeClaim) return tellOff(job)
-  if (!pageGone) job.timer = setTimeout(() => void tellOff(job, target()), RETRY_MS)
+  if (!pageGone) job.timer = setTimeout(() => void tellOff(job, target()), Math.min(15_000, RETRY_MS * 2 ** (job.tries - 1)))
 }
 
 function turnOff(mine, to) {

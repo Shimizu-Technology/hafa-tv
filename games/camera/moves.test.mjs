@@ -629,3 +629,42 @@ test('a whole child in the middle is the player, not an adult half in the pictur
   // Alone, the same adult is told what to do.
   assert.notEqual(camera({}, 0.75).watch(adult).at(-1).sign, SIGN.good)
 })
+
+test('one person that the model sees twice for a moment is never lost', () => {
+  const poses = frames(30, 4, (t, make) => {
+    const player = make({ down: t > 1.5 && t < 2.2 ? 0.4 : 0 })
+    const twice = player.map(joint => joint && [joint[0] + 0.004, joint[1] + 0.002, joint[2]])
+    return { bodies: t > 1.6 && t < 2.1 ? [player, twice] : [player] }
+  })
+  assert.ok(poses.filter(({ t }) => t > 1).every(({ sign }) => sign === SIGN.good))
+})
+
+test('whoever is alone and still in the same place stays the player when the shoulders look wider for a moment', () => {
+  const { look, watch } = camera()
+  watch(person())
+  const wide = by => person().map((joint, i) => [11, 12].includes(i) ? [0.55 + (joint[0] - 0.55) * by, joint[1], 1] : joint)
+  for (const by of [0.62, 0.62, 1, 1.5, 1]) assert.equal(look(wide(by)).sign, SIGN.good, String(by))
+})
+
+test('nobody far away takes over from a player whose foot is hidden for half a second', () => {
+  for (const rest of [false, true]) {
+    const see = createMoves()
+    const speck = person({ x: 0.5, size: 0.04, y: 0.5 })
+    const player = person({ size: 0.16 })
+    const oneFoot = player.map((joint, i) => i === 28 ? [...joint.slice(0, 2), 0.1] : joint)
+    for (let i = 0; i < 90; i++) {
+      const pose = see({ at: i * 33, width: 1.1, bodies: [speck, i > 45 && i < 61 ? oneFoot : player], rest: rest && i > 30 })
+      assert.notEqual(pose.sign, SIGN.nearer)
+      assert.ok(Math.abs(pose.side) < 5)
+    }
+  }
+})
+
+test('an adult right in front of the camera does not hide a small child who is all in the picture', () => {
+  const see = createMoves()
+  const adult = person({ x: 0.375, size: 0.54, y: 0.9 })
+  const child = person({ x: 0.375, size: 0.07, y: 0.6 })
+  let pose
+  for (let at = 0; at < 800; at += 33) pose = see({ at, width: 0.75, bodies: [adult, child] })
+  assert.equal(pose.sign, SIGN.good)
+})

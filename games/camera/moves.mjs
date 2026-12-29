@@ -77,6 +77,14 @@ function distance(body, track, at, useVelocity = false) {
   return far <= room && scale <= 1 ? far / room + 0.55 * scale : Infinity
 }
 
+// In a deep squat the model can take the shoulders for half as wide, and in a jump they open up while the smooth track
+// is behind. Whoever is alone in the picture and still in the same place a look later is the same person.
+function isStill(body, track, at) {
+  const wide = body.span / track.rawSpan
+  return at - track.at <= 100 && Math.hypot(body.x - track.rawX, body.y - track.rawY) <= Math.max(0.02, 0.3 * track.size) &&
+    wide > 0.55 && wide < 1.8
+}
+
 function match(bodies, track, at) {
   let best = null
   let least = Infinity
@@ -95,7 +103,7 @@ const describe = ({ x, y, size, span, head, hip, ankles, tilt, left, right }, at
 })
 
 function follow(look, previous) {
-  if (!previous) return { ...look, rawX: look.x, vx: 0 }
+  if (!previous) return { ...look, rawX: look.x, rawY: look.y, rawSpan: look.span, vx: 0 }
   const elapsed = look.at - previous.at
   const by = 1 - Math.exp(-elapsed / SMOOTH_MS)
   const next = { ...look }
@@ -103,6 +111,8 @@ function follow(look, previous) {
     if (look[key] !== null && previous[key] !== null) next[key] = mix(previous[key], look[key], by)
   }
   next.rawX = look.x
+  next.rawY = look.y
+  next.rawSpan = look.span
   next.vx = elapsed > 0 ? (next.x - previous.x) * 1_000 / elapsed : previous.vx
   return next
 }
@@ -193,10 +203,11 @@ export function createMoves({ arms = false } = {}) {
   }
 
   function choose(people, width, at, rest) {
-    // Somebody who is only half in the picture, like an adult beside the phone, comes after whoever is all in it.
-    const isWhole = body => [SIGN.good, SIGN.nearer].includes(framing(body, width, arms, null, false))
-    const rank = body => body.span / (1 + 5 * Math.abs(body.x / width - 0.5)) * (isWhole(body) ? 1 : 0.2)
-    const first = people.reduce((best, body) => !best || rank(body) > rank(best) ? body : best, null)
+    // Whoever is all in the picture comes first, then somebody half in it, like an adult beside the phone, and
+    // last somebody far too small to play.
+    const tier = body => ({ [SIGN.good]: 2, [SIGN.nearer]: 0 })[framing(body, width, arms, null, false)] ?? 1
+    const near = body => body.span / (1 + 5 * Math.abs(body.x / width - 0.5))
+    const first = people.reduce((best, body) => !best || (tier(body) - tier(best) || near(body) - near(best)) > 0 ? body : best, null)
     if (!player || at - player.at >= LOST_MS || (rest && !inRest)) {
       if (first || rest !== inRest || player) relearn()
       player = other = null
@@ -205,20 +216,22 @@ export function createMoves({ arms = false } = {}) {
     }
     const knownOther = other && at - togetherAt < KEEP_POSE_MS
     let same = match(people, player, at)
+    if (!same && !knownOther && people.length === 1 && isStill(people[0], player, at)) same = people[0]
     if (same && knownOther && people.length === 1 &&
       distance(same, other, at, true) <= distance(same, player, at) + 0.14) {
       // For a short occlusion keep the known second body separate, even when it crosses the middle.
       other = follow(describe(same, at), other)
       same = null
     }
-    const better = rest && first && same && first !== same && rank(first) > 1.12 * rank(same)
+    const whole = rest && first && same && first !== same && tier(first) > tier(same)
+    const better = whole || (rest && first && same && first !== same && tier(first) === tier(same) && near(first) > 1.12 * near(same))
     if (!better) {
       candidate = null
       return same
     }
     const since = candidate && distance(first, candidate, at) < Infinity ? candidate.since : at
     candidate = { ...follow(describe(first, at), since === at ? null : candidate), since }
-    if (at - since < KEEP_POSE_MS) return same
+    if (at - since < (whole ? LOST_MS : KEEP_POSE_MS)) return same // An ankle behind a stool for a moment isn't leaving.
     relearn()
     player = other = null
     togetherAt = -Infinity
@@ -246,7 +259,9 @@ export function createMoves({ arms = false } = {}) {
     const before = player
     const look = describe(body, at)
     player = follow(look, before)
-    const second = people.find(item => item !== body)
+    // The model sometimes sees one person twice. That's nobody else.
+    const second = people.find(item => item !== body &&
+      Math.hypot(item.x - body.x, item.y - body.y) >= 0.25 * Math.max(item.span, body.span))
     if (second) {
       other = follow(describe(second, at), at - togetherAt < KEEP_POSE_MS ? other : null)
       togetherAt = at

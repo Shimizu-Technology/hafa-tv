@@ -207,6 +207,7 @@ async function cameraPage({ noTv = false, step = 'camera', role = 'watch', refus
       const { resolve } = heldInput
       return () => resolve(answer(200))
     },
+    press: () => element('action').emit('click'),
     holdClaim(on) {
       claim = { on, ...deferred() }
       return claim.resolve
@@ -302,10 +303,34 @@ test('already off refreshes a stale camera view so somebody can turn it back on'
   assert.ok(page.enabled())
 })
 
-test('temporary off failures have a bounded retry budget for the same view', async () => {
-  const page = await cameraPage({ step: 'meet', role: 'camera', offReply: { status: 503 } })
+test('a camera that the TV keeps through a bad moment is let go once the TV answers again, and it isn’t asked every second', async () => {
+  const page = await cameraPage({ step: 'meet', role: 'camera', refuseOff: 5 })
   await page.advance(14_000)
-  assert.ok(page.offs().length >= 2 && page.offs().length <= 5)
+  assert.ok(page.offs().length >= 3 && page.offs().length <= 5)
+  await page.advance(20_000)
+  assert.equal(page.offs().length, 6)
+  assert.ok(page.enabled())
+})
+
+test('an off that never works comes to an end', async () => {
+  const page = await cameraPage({ step: 'meet', role: 'camera', offReply: { status: 503 } })
+  await page.advance(600_000)
+  assert.equal(page.offs().length, 12)
+})
+
+test('the button waits for an off that is still on its way, so it can never hit the next camera', async () => {
+  const page = await cameraPage({ taken: true })
+  const claimed = page.holdClaim('soon')
+  await page.start()
+  const settled = page.holdClaim('no')
+  page.press()
+  await page.advance(0)
+  claimed()
+  await page.advance(100)
+  assert.equal(page.enabled(), false)
+  settled()
+  await page.advance(100)
+  assert.ok(page.enabled())
 })
 
 test('the losing camera page closes its stream', async () => {
