@@ -7,19 +7,24 @@
  *                                              press while it's down: another finger
  *   fire()                                     a press and letting go, with the thumb where it is now: that place goes
  *                                              out with it, wherever the thumb is by the time it's sent
+ *   more(read)                               sample extra numbers at send time, or null to stop
  *   reply()                                    how long the server took to answer lately, in ms, or null
  *   wide()                                     on a sliding pad: x is this times the way from the middle to the edge
  *
- * One request at a time, the newest thumb only, at most 20 a second, again every 200 ms while held, and at
- * once on letting go. When the phone locks, letting go of everything doesn't even wait for the request that is
- * running. When the page closes the server lets go by itself. games/live/world.mjs is the other end.
+ * One request at a time, with the newest thumb, and at once on a press or on letting go. A held thumb
+ * repeats every 200 ms. Extra numbers are asked for on every send, even with no thumb down. When the
+ * phone locks, letting go of everything doesn't wait for the request that is running. When the page
+ * closes the server lets go by itself. games/live/world.mjs is the other end.
  */
 (function (root) {
   'use strict'
 
   const SEND_GAP_MS = 50
+  const FAR_SEND_GAP_MS = 50
+  const SHOW_SHOT_MS = 50
   const REPEAT_MS = 200
   const GIVE_UP_MS = 400
+  const TURN_PUSH = 20 // A clear turn, above the small movements near the centre.
 
   // How far a thumb goes: everybody chooses a step for themselves, and it stays on their phone. The server never
   // hears of it. It changes the hand and not the crab: every step goes from 0 to 1.
@@ -81,7 +86,7 @@
   }
 
   // post(body, { keepalive }) -> Promise of { ok, status }.  aim() -> { connection, round }, or null when there's nobody to tell.
-  function createThumb({ post, aim, now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  function createThumb({ post, aim, now, sendGapMs = SEND_GAP_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let x = null
     let y = null
     let down = false
@@ -95,17 +100,23 @@
     let lastSentAt = -Infinity
     let timer = null
     let reply = null
+    let readMore = null
+    let lastReadAt = -Infinity
+    let sentMore = false
     let shots = [] // What `fire` said and the server hasn't: { x, y, button }. They go first, in their order.
     let onItsWay = null // The one the running request has.
     let shownUntil = -Infinity // The server's next steps still have to see the last one.
 
     const held = () => x !== null || button % 2 === 1
+    // Local connections are IDs. The far page uses its relay object, with a smaller shared allowance.
+    const fromFar = () => target !== null && typeof target.connection !== 'string'
 
     // A new tab and a new round both start the server's count of presses again, so start here too.
     function look() {
       const next = aim()
       if (next && (!target || next.connection !== target.connection || next.round !== target.round)) {
         target = next
+        if (fromFar()) readMore = null
         button = 0
         shots = []
         onItsWay = null
@@ -118,9 +129,15 @@
       if (sending) return
       clearTimer(timer)
       timer = null
-      if (!changed && !held()) return
-      const gap = urgent ? 0 : changed && !failed ? SEND_GAP_MS : REPEAT_MS
-      const wait = Math.max(lastSentAt + gap, shownUntil) - now()
+      let gap = REPEAT_MS
+      if (changed && !failed) {
+        if (fromFar()) gap = FAR_SEND_GAP_MS
+        else gap = urgent || shots.length ? 0 : sendGapMs
+      }
+      const thumbAt = changed || held() ? lastSentAt + gap : Infinity
+      const moreAt = readMore ? lastReadAt + (failed ? REPEAT_MS : sendGapMs) : Infinity
+      if (thumbAt === Infinity && moreAt === Infinity) return
+      const wait = Math.max(Math.min(thumbAt, moreAt), shownUntil) - now()
       if (wait > 0) timer = setTimer(send, wait)
       else send()
     }
@@ -135,11 +152,18 @@
         changed = held()
         failed = true
         urgent = false
-        lastSentAt = now()
+        lastSentAt = lastReadAt = now()
         plan()
         return
       }
       const sentAt = now()
+      const more = fromFar() ? null : readMore?.()
+      if (readMore) lastReadAt = sentAt
+      if (more == null && !changed && (!held() || sentAt < lastSentAt + REPEAT_MS)) {
+        plan()
+        return
+      }
+      sentMore = more != null
       const number = ++n
       lastSentAt = sentAt
       sending = number
@@ -150,12 +174,13 @@
       changed = Boolean(shot) && (shots.length > 0 || x !== shot.x || y !== shot.y || button !== shot.button)
       urgent = urgent && changed
       // Letting go must still arrive when the page closes right after it.
-      post({ connection: to.connection, round: to.round, n, x: thumb.x, y: thumb.y, button: thumb.button }, { keepalive: Boolean(shot) || !held() }).then(res => {
+      post({ connection: to.connection, round: to.round, n, ...thumb, ...(more == null ? {} : { more }) },
+        { keepalive: Boolean(shot) || (!held() && more == null) }).then(res => {
         if (sending !== number) return // `release` went after it, and the server keeps the higher number.
         sending = 0
         onItsWay = null
         failed = !res.ok && (res.status === 0 || res.status === 429 || res.status >= 500)
-        if (shot) shownUntil = now() + SEND_GAP_MS
+        if (shot) shownUntil = now() + SHOW_SHOT_MS
         if (shot && failed && to === target) shots.unshift(shot)
         if (failed) changed = true
         else if (res.ok) reply = reply === null ? now() - sentAt : reply * 0.8 + (now() - sentAt) * 0.2
@@ -165,10 +190,12 @@
 
     function change(nextX, nextY, atOnce) {
       if (nextX === x && nextY === y) return
+      const turns = nextX !== null && x !== null && nextX * x + nextY * y < 0 &&
+        nextX * nextX + nextY * nextY >= TURN_PUSH * TURN_PUSH
       x = nextX
       y = nextY
       changed = true
-      if (atOnce) urgent = true
+      if (atOnce || turns) urgent = true
       plan()
     }
     const whole = value => Math.round(Math.max(-1, Math.min(1, value)) * 100)
@@ -184,6 +211,7 @@
         if (isDown === on && !again) return
         button += isDown && on ? 2 : 1 // Let go and pressed: the server lets a game see both.
         changed = true
+        if (on) urgent = true
         plan()
       },
       fire() {
@@ -193,6 +221,17 @@
         changed = true
         plan()
       },
+      more(read) {
+        look()
+        if (fromFar() || read === readMore) return
+        readMore = read
+        lastReadAt = -Infinity
+        if (!read && sentMore) {
+          changed = true
+          urgent = true
+        }
+        plan()
+      },
       // Everything at once, now: the page may not get another turn.
       release() {
         // A press by `fire` whose place the game may never see is no press: it would go where the thumb was before.
@@ -200,7 +239,12 @@
         shots = []
         onItsWay = null
         down = false // Also when the count began again under a held button, and there's nothing to tell.
-        if (!held() && !changed) return
+        readMore = null
+        if (!held() && !changed && !sentMore) {
+          clearTimer(timer)
+          timer = null
+          return
+        }
         x = null
         y = null
         button += button % 2
@@ -401,6 +445,7 @@
       lift: thumb.lift,
       press: thumb.press,
       fire: thumb.fire,
+      more: thumb.more,
       reply: thumb.reply,
       refresh: thumb.refresh,
       wide: () => feel.of('slide').wide,

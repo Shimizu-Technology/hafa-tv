@@ -809,7 +809,7 @@ export function createRoomHub({
     return { ok: true, status: 200, reply: { ok: true } }
   }
 
-  // A thumb, up to 20 times a second. It goes straight to its seat's slot: no command, no view.
+  // A local input goes straight to its seat's slot: no command, no view.
   function input(tokenHash, connection, thumb) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const check = checkPlayerConnection(tokenHash, connection)
@@ -820,7 +820,7 @@ export function createRoomHub({
 
   // What games/far/evening.mjs may do besides dispatch(). Its players have no stream here.
   const forFar = {
-    thumb: (id, connection, thumb) => live.input(id, connection, thumb, now()),
+    thumb: (id, connection, { round, n, x, y, button }) => live.input(id, connection, { round, n, x, y, button }, now()),
     letGo: id => live.letGo(id),
     newWatcher: () => live.newOther(),
     isLive: () => live.isOn(),

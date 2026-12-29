@@ -82,10 +82,12 @@ test('what a phone may send, and 100 thumbs a second from one phone leave the ot
     [{ x: 101 }, 400], [{ x: 0.5 }, 400], [{ x: '1' }, 400], [{ x: null }, 400], [{ y: null }, 400], [{ button: -1 }, 400],
     [{ n: 0 }, 400], [{ n: 1e300 }, 400], [{ round: null }, 400], [{ connection: '' }, 400], [{ playerId: 'p2' }, 400],
     [{ connection: 'x'.repeat(200) }, 413], [{ connection: 'other' }, 409],
+    [{ more: null }, 400], [{ more: [] }, 400], [{ more: Array(9).fill(0) }, 400], [{ more: [0.5] }, 400],
+    [{ more: [-1001] }, 400], [{ more: [1001] }, 400], [{ more: ['1'] }, 400], [{ more: [[0]] }, 400],
   ]
   for (const [more, status] of refused) assert.equal((await calm.thumb(more)).status, status, JSON.stringify(more))
   assert.equal((await calm.thumb()).status, 200)
-  assert.equal((await calm.thumb({ x: null, y: null })).status, 200)
+  assert.equal((await calm.thumb({ x: null, y: null, more: [-1000, 0, 1000, 1, 2, 3, 4, 5] })).status, 200)
   assert.equal((await calm.post('/api/input', {}, { Origin: 'https://elsewhere.example' })).status, 403)
 
   await delay(1_000)
@@ -105,6 +107,35 @@ test('what a phone may send, and 100 thumbs a second from one phone leave the ot
   assert.ok(answers.filter(status => status === 200).length <= INPUT_PER_SEC_LIMIT * 2)
   assert.ok(answers.includes(429))
   assert.equal((await loud.post('/api/do', { connection: loud.connection, type: 'set-name', name: 'Loud' })).status, 200) // Its taps have their own allowance.
+})
+
+test('eight phones can steer and hammer the button at 50 inputs a second each', async t => {
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null, manualClock: true })
+  const phones = []
+  const stop = new AbortController()
+  t.after(async () => {
+    stop.abort()
+    for (const phone of phones) phone.stop()
+    await server.close()
+  })
+  const screen = await fetch(`${server.screenUrl}/stream`, { signal: stop.signal })
+  void screen.text().catch(() => {})
+  for (const avatar of server.content.avatars.slice(0, 8)) {
+    phones.push(await openPhone(plainSend(server.guestUrl), server.getCode(), avatar))
+  }
+  assert.equal((await phones[0].command({ type: 'start-game', game: 'dots' })).status, 200)
+  server.advanceTime(3_000)
+  await until(() => phones.every(phone => phone.view.panel?.step === 'play'), 'the round on all eight phones')
+
+  let button = 0
+  for (let i = 0; i < 100; i++) {
+    if (i % 5 === 0) button += 1 // First thumb down.
+    if (i % 5 === 2) button += 2 // Second thumb on the same button.
+    if (i % 5 === 4) button += 1 // Both up.
+    server.advanceTime(20)
+    const answers = await Promise.all(phones.map(phone => phone.thumb({ x: i - 50, y: 30, button })))
+    assert.ok(answers.every(({ status }) => status === 200), JSON.stringify(answers.map(({ status }) => status)))
+  }
 })
 
 // Dots in a folder of its own, always so crowded that the TV gets a scene of 30 KB. Small frames would all fit in

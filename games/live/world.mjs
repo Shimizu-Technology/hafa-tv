@@ -4,13 +4,14 @@
 //   openRound(roomState, seed)  one round with no clock, server or browser. The same seed and the same inputs
 //                               give the same round, so a test or the harness can play thousands and replay any.
 //   createSlots()               the newest thumb of each seat, turned into the `inputs` a world's step gets
-//   createLiveClock({...})      what the server runs: 30 steps a second in, 20 frames a second out
+//   createLiveClock({...})      what the server runs: 30 steps and frames a second
 //
 // What a game writes for all this is in games/modules/README.md.
 
 export const STEPS_PER_SECOND = 30
 export const STEP_MS = 1000 / STEPS_PER_SECOND
-export const FRAMES_PER_SECOND = 20
+export const FRAMES_PER_SECOND = STEPS_PER_SECOND
+const FAR_FRAMES_PER_SECOND = 20 // Keep the relay's outgoing picture budget.
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
@@ -104,14 +105,14 @@ export function openRound(roomState, seed) {
   }
 }
 
-const MOST_WAITING = 6 // Changes of the button: three presses. Older ones are gone, so nothing goes off by itself.
+const MOST_WAITING = 16 // Eight presses can pile up while a phone waits for a slow answer.
+const AFTER_A_LEAP = 6 // A much bigger jump in the count only keeps the newest three.
 
 // What a step sees of the button. Odd is down. A press and letting go fit in one step, and the next press comes after
 // a step with the button up. So two thumbs that tap in turn are as many presses as taps, also when they overlap, and
 // a game where letting go counts sees that too.
 function nextOf(slot) {
-  if (slot.button < slot.seen) slot.seen = slot.button // A page that began to count again.
-  if (slot.button - slot.seen > MOST_WAITING) slot.seen = slot.button - MOST_WAITING
+  if (slot.button - slot.seen > MOST_WAITING) slot.seen = slot.button - AFTER_A_LEAP
   const wasDown = slot.seen % 2 === 1
   const pressed = !wasDown && slot.button > slot.seen
   slot.seen = Math.min(slot.button, slot.seen + (pressed ? 2 : 1))
@@ -124,16 +125,19 @@ export function createSlots() {
   return {
     // input: { n, x, y, button }. x and y are -100 to 100, or null with no thumb down. `button` counts every
     // change since the phone began, so odd is down, and a quick press between two inputs is never lost.
+    // Extra numbers come only from a local input. Their age counts real time, even when the world pauses.
     // Returns why it's refused, or null.
-    put(id, connection, { n, x, y, button }, time) {
+    put(id, connection, { n, x, y, button, more = null }, time, moreAt = time) {
       const old = slots.get(id)
       const same = old?.connection === connection
       if (same && n <= old.n) return 'old-number'
-      slots.set(id, { connection, n, x, y, button, at: time, seen: same ? old.seen : 0 })
+      // A page closing over a shot may take back its count. See that even if it sends again before a step.
+      const seen = same ? Math.min(old.seen, button) : 0
+      slots.set(id, { connection, n, x, y, button, more, moreAt, at: time, seen })
       return null
     },
     // Every seat in the room is in the answer. A seat that isn't there has left. No thumb is longer than 1.
-    read(seats, time) {
+    read(seats, time, moreTime = time) {
       const inputs = {}
       for (const { id, away } of seats) {
         const slot = slots.get(id)
@@ -149,6 +153,7 @@ export function createSlots() {
           button,
           pressed,
           away,
+          more: slot?.more && moreTime - slot.moreAt < HANDS_OFF_MS ? slot.more.slice() : null,
         }
       }
       return inputs
@@ -183,7 +188,7 @@ export function createLiveClock({
   let lastTickAt = 0
   let heavySteps = 0
   let waited = 0
-  let framesDue = 0
+  let farFramesDue = 0
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
   let othersShown = null // The same for the others.
@@ -232,7 +237,6 @@ export function createLiveClock({
   }
 
   function show(time) {
-    showOthers()
     if (!tv.here()) {
       stuckSince = null
       return
@@ -307,11 +311,14 @@ export function createLiveClock({
       lastTickAt = time
       heavySteps = 0
       waited = 0
-      framesDue = 0
+      farFramesDue = 0
       shown = null
       othersShown = null
       stuckSince = null
-      guard(() => show(time))
+      guard(() => {
+        show(time)
+        showOthers()
+      })
       tellPhones(time)
     }
     schedule()
@@ -334,7 +341,7 @@ export function createLiveClock({
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
       const usedBefore = processorTime()
-      outcome = round.step(slots.read(seatsNow(), livedAt))
+      outcome = round.step(slots.read(seatsNow(), livedAt, time))
       const used = processorTime() - usedBefore
       heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
       if (heavySteps >= MAX_HEAVY_STEPS && outcome === null) {
@@ -346,9 +353,10 @@ export function createLiveClock({
         break
       }
     }
-    const frames = Math.floor(round.tick * FRAMES_PER_SECOND / STEPS_PER_SECOND)
-    if (frames > framesDue || outcome !== null) show(livedAt)
-    framesDue = frames
+    show(livedAt)
+    const farFrames = Math.floor(round.tick * FAR_FRAMES_PER_SECOND / STEPS_PER_SECOND)
+    if (farFrames > farFramesDue || outcome !== null) showOthers()
+    farFramesDue = farFrames
     return outcome
   }
 
@@ -389,7 +397,7 @@ export function createLiveClock({
     input(id, connection, input, time) {
       if (!round) return 'not-live'
       if (input.round !== round.stage) return 'old-round'
-      return slots.put(id, connection, input, lived(time))
+      return slots.put(id, connection, input, lived(time), time)
     },
     // This player's phone is gone, or another page of theirs took over: it holds nothing, and it needs its note again.
     letGo(id) {
