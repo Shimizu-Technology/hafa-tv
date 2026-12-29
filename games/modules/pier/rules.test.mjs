@@ -8,7 +8,7 @@ import { playLiveRound } from '../../live/play.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import {
-  BARREL, BRANCH, CLEARED, COMING, GOAL_STEP, HIT, LET_GO, LOG, RUNS, SPEEDS,
+  BARREL, BRANCH, CLEARED, COMING, COUNTED, GOAL_STEP, HIT, LET_GO, LOG, RUNS, SPEEDS,
   actions, act, advance, deadline, finished, frame, layOut, lineFor, note, over, phone, seat, skip, start, step, tv, world,
 } from './rules.mjs'
 
@@ -48,7 +48,7 @@ const clockAt = at => (at + 90) * STEP // The clock begins at -90 with the first
 // One obstacle, and one move at `offset` ms from when it's here.
 function meetOne(kind, offset, { late, speed = 'easy', block = 1, long = 1, thumb = false }) {
   const w = open(running({ speed, ...(thumb ? { camera: null, thumb: 'p1' } : {}) }))
-  w.things = [{ n: 1, kind, block: kind === BARREL ? block : 0, at: AT, safe: false, state: COMING, decided: 0, counted: false }]
+  w.things = [{ n: 1, kind, block: kind === BARREL ? block : 0, at: AT, safe: false, state: COMING, decided: 0 }]
   const moveAt = clockAt(AT) + offset
   const during = time => time >= moveAt && time <= moveAt + long
   let state = COMING
@@ -56,10 +56,10 @@ function meetOne(kind, offset, { late, speed = 'easy', block = 1, long = 1, thum
     late,
     who: time => (!during(time) ? {} : kind === BRANCH ? { crouch: 100 } : kind === BARREL ? { side: -block * 50 } : {}),
     jumps: kind === LOG ? [moveAt] : [],
-    until: () => state === CLEARED || state === HIT || state === LET_GO,
+    until: () => state === HIT || state === LET_GO || state === COUNTED,
     each: () => { state = w.things[0]?.state ?? state },
   })
-  return { state, decided: w.clock }
+  return { state: state === COUNTED ? CLEARED : state, decided: w.clock }
 }
 
 test('a move counts from when it was made: both edges, for every obstacle, speed and delay', () => {
@@ -104,10 +104,10 @@ test('nobody is believed more than 250 ms, whatever a device says', () => {
 test('a barrel: the middle hits it, 49 is the middle, 50 is past it, and the blocked side is no help', () => {
   const stand = side => {
     const w = open(running())
-    w.things = [{ n: 1, kind: BARREL, block: 1, at: AT, safe: false, state: COMING, decided: 0, counted: false }]
+    w.things = [{ n: 1, kind: BARREL, block: 1, at: AT, safe: false, state: COMING, decided: 0 }]
     let state
     play(w, { who: () => ({ side }), until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state } })
-    return state
+    return state === COUNTED ? CLEARED : state
   }
   assert.deepEqual([0, -49, -50, -100, 50, 100].map(stand), [HIT, HIT, CLEARED, CLEARED, HIT, HIT])
 })
@@ -115,15 +115,64 @@ test('a barrel: the middle hits it, 49 is the middle, 50 is past it, and the blo
 test('a duck: 59 is standing, 60 is down, and nobody ducks in the air', () => {
   const duck = (crouch, jumps = []) => {
     const w = open(running())
-    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe: false, state: COMING, decided: 0, counted: false }]
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe: false, state: COMING, decided: 0 }]
     let state
     play(w, { who: () => ({ crouch }), jumps, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state } })
-    return state
+    return state === COUNTED ? CLEARED : state
   }
   assert.equal(duck(59), HIT)
   assert.equal(duck(60), CLEARED)
   // In the air through the whole window of the branch.
   assert.equal(duck(100, [clockAt(AT) - 320]), HIT)
+})
+
+test('a jump is no duck: under a branch it hits, whatever dip came before it', () => {
+  // Down for `dip` ms, and up `gap` ms after that. `offset` is when they go up, from when the branch is here.
+  const leap = (offset, { dip = 140, gap = 30, late = 150, safe = false, stays = 0 } = {}) => {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe, state: COMING, decided: 0 }]
+    const up = clockAt(AT) + offset
+    let state
+    play(w, {
+      late, jumps: [up], until: () => w.things[0] === undefined,
+      who: time => ({ crouch: (time >= up - gap - dip && time < up - gap) || (stays && time > up + 700 && time < up + 700 + stays) ? 100 : 0 }),
+      each: () => { state = w.things[0]?.state ?? state },
+    })
+    return [state, w.cleared]
+  }
+  for (const late of [40, 150, 200, 300]) {
+    for (const dip of [110, 140, 170]) {
+      for (const gap of [0, 30, 100, 200]) {
+        for (let offset = -600; offset <= 600; offset += 50) assert.deepEqual(leap(offset, { dip, gap, late }), [HIT, 0], `${late}, ${dip}, ${gap}, ${offset}`)
+      }
+    }
+  }
+  assert.deepEqual(leap(0, { safe: true }), [LET_GO, 0])
+  // Down for long, and up into it at the last moment: in the air is in the air.
+  assert.deepEqual(leap(-60, { dip: 500 }), [HIT, 0])
+  // A real duck that goes over into a jump once the branch is past, and one after a jump that is over: both count.
+  assert.deepEqual(leap(200, { dip: 500 }), [COUNTED, 1])
+  assert.deepEqual(leap(-800, { stays: 400 }), [COUNTED, 1])
+  // Down for a moment, and no jump.
+  assert.equal(meetOne(BRANCH, 0, { late: 150, long: 100 }).state, CLEARED)
+})
+
+test('hopping at everything, with a dip before each hop, clears no branch at all', () => {
+  for (const speed of NAMES) {
+    for (const every of [700, 900, 1_100, 1_400]) {
+      let [cleared, came] = [0, 0]
+      for (let seed = 1; seed <= 8; seed++) {
+        const w = play(open(running({ speed }), seed), {
+          jumps: Array.from({ length: Math.ceil(85_000 / every) }, (_, i) => (i + 1) * every),
+          who: time => ({ crouch: every - time % every < 170 ? 100 : 0 }),
+        })
+        cleared += w.kinds[BRANCH - 1][0]
+        came += w.kinds[BRANCH - 1][1]
+      }
+      assert.ok(came > 10)
+      assert.equal(cleared, 0, `${speed}, every ${every} ms`)
+    }
+  }
 })
 
 test('a press in the air does nothing: the jump goes on from its first press', () => {
@@ -390,6 +439,13 @@ test('meet: the place first, then each move once, and none of them is waited for
   const slow = play(open(running({ step: 'meet' })), {})
   assert.equal(over(slow).why, 'done')
   assert.ok(slow.step * STEP > 24_000 && slow.step * STEP < 28_000, `${slow.step * STEP}`)
+})
+
+test('meet: the dip before a jump is no "Duck!"', () => {
+  const w = open(running({ step: 'meet' }))
+  let wasDone = false
+  play(w, { late: 0, who: time => ({ crouch: w.part === 3 && time % 1_000 < 170 ? 100 : 0 }), each: () => { wasDone ||= w.part === 3 && w.done > 0 } })
+  assert.equal(wasDone, false)
 })
 
 test('meet: a step to the side is no reason for "Step to the middle", and the clock waits for somebody who left', () => {

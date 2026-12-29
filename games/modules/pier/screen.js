@@ -1214,8 +1214,8 @@
     var help = { duck: 0, side: 0 }
     for (i = 0; i < list.length; i++) {
       var it = list[i]
-      if (it.state === 1 && it.kind === BRANCH && Math.abs(it.z) < 0.13) help.duck = 1
-      if (it.state === 1 && it.kind === BARREL && Math.abs(it.z) < 0.16) help.side = -it.block
+      if (it.state % 3 === 1 && it.kind === BRANCH && Math.abs(it.z) < 0.13) help.duck = 1
+      if (it.state % 3 === 1 && it.kind === BARREL && Math.abs(it.z) < 0.16) help.side = -it.block
       if (it.z > 0) drawThing(it.kind, it.block, it.z, it.age)
     }
 
@@ -1493,7 +1493,7 @@
           seen.states[n] = 'coming'
           sound(['', 'log', 'branch', 'side'][things[i + 1]])
         }
-        if (seen.states[n] === 'coming' && things[i + 4] === 1 && head[0] >= things[i + 3]) {
+        if (seen.states[n] === 'coming' && things[i + 4] === 4) {
           seen.states[n] = 'done'
           effects.push({ kind: 'star', at: now(), x: shown.side })
           var row = head[3] > 0 && head[3] % 5 === 0

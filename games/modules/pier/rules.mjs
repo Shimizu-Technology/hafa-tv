@@ -47,6 +47,7 @@ export const COMING = 0
 export const CLEARED = 1
 export const HIT = 2
 export const LET_GO = 3 // Nobody was seen in its moment, or it was one of the first two.
+export const COUNTED = 4 // Cleared, and nothing can change that any more.
 
 // When a move counts, around the step the obstacle reaches the figure. A step is 33 ms, so nothing is measured finer.
 export const JUMP_EARLY_MS = 600
@@ -54,6 +55,10 @@ export const EARLY_MS = 250
 export const LATE_MS = 270
 const NEWS_MS = 350 // How long after that a hit waits for a picture that's still on its way.
 export const AIR_MS = 650 // One jump on the TV. A press in the air does nothing, and nobody ducks there.
+// Everybody dips for 110 to 170 ms before they jump, and a camera calls that a duck. So a duck this short with a jump so
+// soon after it is a part of the jump.
+export const DIP_MS = 230
+export const DIP_GAP_MS = 250
 const MOST_AGE_MS = 250
 const THUMB_AGE_MS = 40
 export const DUCK = 60
@@ -321,7 +326,7 @@ export function world(state, { seats, random }) {
   const who = state.camera ?? state.thumb
   const by = state.camera !== null ? 'camera' : 'thumb'
   const base = { kind: state.step, who, step: 0, body: newBody(by), end: null }
-  if (state.step === 'meet') return { ...base, part: 0, inPart: 0, done: 0, sign: 4, signSteps: 0 }
+  if (state.step === 'meet') return { ...base, part: 0, inPart: 0, done: 0, low: 0, sign: 4, signSteps: 0 }
   if (state.step === 'run') {
     const little = by === 'thumb' && (seats.find(({ id }) => id === who)?.little ?? false)
     return {
@@ -330,7 +335,9 @@ export function world(state, { seats, random }) {
       still: false,
       away: 0,
       blindUntil: -Infinity,
-      ducked: null, // The time of the last picture with somebody ducking, while they still do. The same for each side.
+      knows: -Infinity, // When the newest picture was taken.
+      ducks: [], // The last few: { from, to, on }.
+      leaps: [], // When the last few jumps began.
       aside: { '-1': null, 1: null },
       things: layOut(SPEEDS[state.speed], random, little ? SAFE * 2 : SAFE),
       sight: steps(SPEEDS[state.speed].sight),
@@ -369,7 +376,7 @@ export function layOut({ sight, first, last }, random, safe = SAFE) {
       if (things.length === 0 && next[0][0] === next[1][0]) next = [next[0], ...next.slice(2), next[1]]
     }
     const [kind, block] = next.shift()
-    things.push({ n: things.length + 1, kind, block, at, safe: things.length < safe, state: COMING, decided: 0, counted: false })
+    things.push({ n: things.length + 1, kind, block, at, safe: things.length < safe, state: COMING, decided: 0 })
   }
   return things
 }
@@ -408,9 +415,10 @@ function meetStep(world, jumped) {
   if (world.sign !== 0) return // The clock of a move waits until they're back.
   world.inPart += 1
   const go = () => Object.assign(world, { part: world.part + 1, inPart: 0, done: 0 })
+  world.low = body.crouch >= DUCK ? world.low + 1 : 0
   if (world.part === HELLO) { if (world.inPart >= 45) go() }
   else {
-    const did = world.part === JUMP_ONCE ? jumped : world.part === DUCK_ONCE ? body.crouch >= DUCK : Math.abs(body.side) >= SIDE
+    const did = world.part === JUMP_ONCE ? jumped : world.part === DUCK_ONCE ? world.low > steps(DIP_MS) : Math.abs(body.side) >= SIDE
     if (world.done > 0 || did) world.done += 1
     if (world.done > 30 || (world.done === 0 && world.inPart >= steps(8_000))) go()
   }
@@ -437,40 +445,74 @@ function runStep(world, jumped) {
   // What they've been doing since the last picture counts for the time in between.
   const inAir = world.step * STEP_MS < body.airUntil
   const keeps = body.isNew || (body.unseen > 0 && body.unseen <= KEEPS_POSE)
-  const since = (before, does) => (does ? before ?? made : null)
+  if (jumped) world.leaps = [...world.leaps.slice(-3), made]
   if (keeps) {
-    world.ducked = since(world.ducked, body.crouch >= DUCK && !inAir)
-    for (const way of [-1, 1]) world.aside[way] = since(world.aside[way], body.side * way >= SIDE)
+    world.knows = made
+    const last = world.ducks.at(-1)
+    if (body.crouch < DUCK || inAir) { if (last) last.on = false }
+    else if (last?.on) last.to = made
+    else world.ducks = [...world.ducks.slice(-3), { from: made, to: made, on: true }]
+    for (const way of [-1, 1]) world.aside[way] = body.side * way >= SIDE ? world.aside[way] ?? made : null
   }
 
   for (const thing of world.things) {
     if (thing.state === COMING && now > thing.at * STEP_MS - JUMP_EARLY_MS - STEP_MS) judge(world, thing, { jumped, made, now })
-    if (thing.state === CLEARED && !thing.counted && world.clock >= thing.at) {
-      thing.counted = true
-      count(world, thing, true)
-    }
+    if (thing.state === CLEARED && now >= thing.at * STEP_MS) settle(world, thing, now)
   }
   while (world.things.length > 0 && world.clock > world.things[0].at + 45) world.things.shift()
   if (world.clock >= RUN_STEPS) world.end = 'done'
 }
 
+const isUp = (world, at) => world.leaps.some(began => began <= at && at < began + AIR_MS)
+
+// 'yes', 'no', or 'wait' while it may still turn out to be the dip before a jump.
+function isDuck(world, { from, to, on }) {
+  if (to - from >= DIP_MS) return 'yes'
+  if (world.leaps.some(began => began >= from && began <= to + DIP_GAP_MS + STEP_MS)) return 'no'
+  return !on && world.knows > to + DIP_GAP_MS + STEP_MS ? 'yes' : 'wait'
+}
+
+// Whether they were in the air when it came is for `settle`.
+function duckedFor(world, at, end) {
+  const all = world.ducks.filter(({ from, to }) => to >= at - EARLY_MS - STEP_MS && from <= end).map(duck => isDuck(world, duck))
+  return ['yes', 'wait'].find(answer => all.includes(answer)) ?? 'no'
+}
+
 function judge(world, thing, { jumped, made, now }) {
   const at = thing.at * STEP_MS
   const { body } = world
-  const from = (since, early) => since !== null && made >= at - early - STEP_MS && since <= at + LATE_MS + STEP_MS
-  const did = thing.kind === LOG ? jumped && made >= at - JUMP_EARLY_MS - STEP_MS && made <= at + LATE_MS + STEP_MS
-    : from(thing.kind === BRANCH ? world.ducked : world.aside[-thing.block], EARLY_MS)
-  const decide = state => Object.assign(thing, { state, decided: world.clock })
-  if (did) return decide(CLEARED)
   const end = at + LATE_MS + STEP_MS
+  const since = world.aside[-thing.block]
+  const did = thing.kind === LOG ? (jumped && made >= at - JUMP_EARLY_MS - STEP_MS && made <= end ? 'yes' : 'no')
+    : thing.kind === BRANCH ? duckedFor(world, at, end)
+      : since !== null && made >= at - EARLY_MS - STEP_MS && since <= end ? 'yes' : 'no'
+  if (did === 'yes') return decide(world, thing, CLEARED)
   if (now <= end || body.out > 0) return undefined
-  if (world.blindUntil >= at - JUMP_EARLY_MS) return decide(LET_GO)
+  if (world.blindUntil >= at - JUMP_EARLY_MS) return decide(world, thing, LET_GO)
+  if (did === 'wait' && now < end + DIP_MS + DIP_GAP_MS + NEWS_MS) return undefined
   if (!(body.isNew && made > end) && now < end + NEWS_MS) return undefined
-  if (thing.safe) return decide(LET_GO)
+  return miss(world, thing)
+}
+
+const decide = (world, thing, state) => Object.assign(thing, { state, decided: world.clock })
+
+function miss(world, thing) {
+  if (thing.safe) return decide(world, thing, LET_GO)
   world.hit = { kind: thing.kind, clock: world.clock, n: thing.n }
   world.hits += 1
   count(world, thing, false)
-  return decide(HIT)
+  return decide(world, thing, HIT)
+}
+
+// The star. A branch waits for a picture from after it came: whoever jumped up into it at the last moment didn't duck.
+function settle(world, thing, now) {
+  const at = thing.at * STEP_MS
+  if (thing.kind === BRANCH) {
+    if (isUp(world, at)) return miss(world, thing)
+    if (world.knows < at && now < at + NEWS_MS) return undefined
+  }
+  thing.state = COUNTED
+  return count(world, thing, true)
 }
 
 function count(world, thing, done) {
@@ -486,7 +528,7 @@ function count(world, thing, done) {
 // What was about to come goes back, so that whoever returns has 2 s before the next one.
 function standStill(world) {
   world.still = true
-  Object.assign(world, { ducked: null, aside: { '-1': null, 1: null } })
+  Object.assign(world, { ducks: [], leaps: [], aside: { '-1': null, 1: null } })
   // Whatever had come is gone, or it would lie on the figure's feet all the while.
   const coming = world.things.filter(thing => thing.at > world.clock)
   const later = Math.max(0, world.clock + RESUME_STEPS - (coming[0]?.at ?? Infinity))

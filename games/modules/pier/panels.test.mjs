@@ -89,7 +89,7 @@ test('the numbers of one frame twice, as after a scene, count and sound once', (
   const page = open()
   page.panel.update(view('run').tv)
   page.panel.scene({})
-  const f = [2, [400, 0, 3, 3, 0, 0, 0], [0, 0, 0, 0, 0, 2, 50, 1], [7, LOG, 0, 398, 1, 390]]
+  const f = [2, [400, 0, 3, 3, 0, 0, 0], [0, 0, 0, 0, 0, 2, 50, 1], [7, LOG, 0, 398, 4, 390]]
   for (let i = 0; i < 3; i++) page.panel.frame(f)
   assert.deepEqual(page.sounds, ['log', 'good'])
   assert.doesNotThrow(() => page.panel.draw(f, f, 1), 'without the newest numbers, from an engine that has none')
