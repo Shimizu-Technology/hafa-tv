@@ -1,0 +1,45 @@
+{
+  "id": "pier",
+  "title": "Pier Run",
+  "goal": "Jump, duck and step to the side!",
+  "group": "everyone",
+  "order": 5,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "doing": {
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: do what the TV shows",
+    "run": "One by one: jump and duck!",
+    "arms-run": "One by one: arms up, bow!",
+    "thumb-run": "{actorId}: steer with your thumb",
+    "rest": "Everybody: who runs next?"
+  },
+  "options": [
+    {
+      "key": "moves",
+      "label": "How you move",
+      "value": "jump",
+      "values": [
+        { "value": "jump", "label": "Jump and duck" },
+        { "value": "arms", "label": "Arms and leaning" }
+      ]
+    },
+    {
+      "key": "speed",
+      "label": "Speed",
+      "value": "easy",
+      "values": [
+        { "value": "easy", "label": "Easy" },
+        { "value": "normal", "label": "Normal" },
+        { "value": "fast", "label": "Fast" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "screen.js"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}

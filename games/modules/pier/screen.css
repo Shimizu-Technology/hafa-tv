@@ -1,0 +1,116 @@
+.game-pier .pier-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-pier .pier-cover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.game-pier .pier-title {
+  margin-top: 1vh;
+  font-size: 4.2vw;
+  line-height: 1.15;
+  font-weight: 900;
+  color: #ffd13b;
+  text-align: center;
+}
+
+.game-pier .pier-dot {
+  display: inline-block;
+  animation: pier-dot 1.5s ease-in-out infinite;
+}
+
+.game-pier .pier-dot:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.game-pier .pier-dot:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+@keyframes pier-dot {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
+}
+
+.game-pier .pier-cards {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  width: 100%;
+}
+
+.game-pier .pier-card {
+  flex: 0 1 30.5vw;
+  min-width: 0;
+  margin: 0 0.6vw;
+  padding: 1.4vh 0.8vw 1.4vh;
+  border-radius: 2vw;
+  background: #fffdf3;
+  color: #1a2332;
+}
+
+.game-pier .pier-cover.is-soon .pier-card {
+  opacity: 0.4;
+}
+
+.game-pier .pier-cover.is-soon .pier-card.is-now {
+  opacity: 1;
+}
+
+.game-pier .pier-picture {
+  display: block;
+  width: 100%;
+}
+
+.game-pier .pier-line {
+  display: flex;
+  align-items: center;
+  min-height: 11.5vh;
+  margin-top: 1.4vh;
+}
+
+.game-pier .pier-number {
+  flex: 0 0 auto;
+  width: 4vw;
+  height: 4vw;
+  margin-right: 0.8vw;
+  border-radius: 50%;
+  background: #ffd13b;
+  font-size: 2.7vw;
+  line-height: 4vw;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-pier .pier-words {
+  font-size: 2.15vw;
+  line-height: 1.2;
+  font-weight: 800;
+}
+
+.game-pier .pier-or {
+  margin-bottom: 1vh;
+  font-size: 2.2vw;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #bdd0dc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-pier .pier-dot {
+    animation: none;
+  }
+}

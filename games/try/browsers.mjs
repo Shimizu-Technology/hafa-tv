@@ -165,6 +165,7 @@ export function isBadAnswer(method, status, url) {
   if (status >= 500) return true
   if (method === 'POST') return status === 400 || status === 404
   const { pathname } = new URL(url)
+  if (status === 404 && pathname === '/camera') return false // A phone asks whether there is one. It takes the model of a body.
   return status >= 400 && pathname !== '/favicon.ico' && !(status === 404 && PHOTO_ADDRESS.test(pathname))
 }
 

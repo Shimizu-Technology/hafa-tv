@@ -1,0 +1,923 @@
+// The rules of Pier Run: when a move counts, what nobody gets away with, and every way a run can go wrong.
+//
+// A camera is made up here: a person does something at a moment, and pictures of it come `late` ms later, 30 a second.
+// Somebody who holds still sends the very same numbers each time.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { playLiveRound } from '../../live/play.mjs'
+import { startTable } from '../../table.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
+import {
+  BARREL, BRANCH, CLEARED, COMING, COUNTED, GOAL_STEP, HIT, LET_GO, LOG, RUNS, SPEEDS,
+  actions, act, advance, deadline, finished, frame, layOut, lineFor, note, over, phone, seat, skip, start, step, tv, world,
+} from './rules.mjs'
+
+const STEP = 1000 / 30
+const SEATS = ['p1', 'p2', 'p3'].map((id, i) => ({ id, colorSlot: i + 2, avatar: 'crab', little: false, away: false }))
+const NAMES = Object.keys(SPEEDS)
+const folder = new URL('.', import.meta.url)
+const base = (more = {}) => ({ ...start({ seats: SEATS, options: { moves: 'jump', speed: 'easy' }, now: 0 }).state, ...more })
+const running = (more = {}) => base({ step: 'run', run: 1, camera: 'p1', on: true, breathMs: 10_000, ...more })
+const open = (state, seed = 1) => world(state, { seats: SEATS, random: mulberry32(seed) })
+
+const GOOD = { sign: 0, side: 0, crouch: 0, lean: 0, left: 0, right: 0 }
+const listOf = (pose, age) => [pose.sign, pose.side, pose.crouch, pose.lean, pose.left, pose.right, Math.round(age)]
+
+// Steps the world until it's over or `until` says so. who(time) is how the person is then: a pose, `null` for nobody
+// there, 'silent' for a device that says nothing, or 'old' while the last picture stays the last one. jumps: the times
+// somebody takes off.
+function play(w, { who = () => ({}), jumps = [], late = 150, until = () => false, each = () => {} } = {}) {
+  let next = 0
+  let last = { more: null, moreMs: null }
+  for (let n = 1; n <= 150 * 30 && over(w) === null && !until(w); n++) {
+    const now = n * STEP
+    const seen = now - late
+    const pose = who(seen)
+    const isPress = next < jumps.length && jumps[next] <= seen
+    if (isPress) next += 1
+    const more = pose === 'silent' ? null : pose === null ? [4, 0, 0, 0, 0, 0, Math.min(1000, late)] : listOf({ ...GOOD, ...pose }, Math.min(1000, late))
+    last = pose === 'old' ? { ...last, moreMs: last.moreMs + STEP } : { more, moreMs: more && 0 }
+    step(w, { [w.who]: { x: 0, y: 0, held: false, button: isPress, pressed: isPress, away: false, ...last } })
+    each(w, now)
+  }
+  assert.ok(w.step < 150 * 30, 'the engine calls a longer round an error')
+  return w
+}
+
+const AT = 200
+const clockAt = at => (at + 90) * STEP // The clock begins at -90 with the first step.
+
+// One obstacle, and one move at `offset` ms from when it's here.
+function meetOne(kind, offset, { late, speed = 'easy', block = 1, long = 1, thumb = false }) {
+  const w = open(running({ speed, ...(thumb ? { camera: null, thumb: 'p1' } : {}) }))
+  w.things = [{ n: 1, kind, block: kind === BARREL ? block : 0, at: AT, safe: false, state: COMING, decided: 0 }]
+  const moveAt = clockAt(AT) + offset
+  const during = time => time >= moveAt && time <= moveAt + long
+  let state = COMING
+  play(w, {
+    late,
+    who: time => (!during(time) ? {} : kind === BRANCH ? { crouch: 100 } : kind === BARREL ? { side: -block * 50 } : {}),
+    jumps: kind === LOG ? [moveAt] : [],
+    until: () => state === HIT || state === LET_GO || state === COUNTED,
+    each: () => { state = w.things[0]?.state ?? state },
+  })
+  return { state: state === COUNTED ? CLEARED : state, decided: w.clock }
+}
+
+test('a move counts from when it was made: both edges, for every obstacle, speed and delay', () => {
+  for (const speed of NAMES) {
+    for (const late of [150, 200, 300]) {
+      // At most 250 ms of the delay is believed: from there on a late move is as late as it looks.
+      const lost = Math.max(0, late - 250)
+      const cases = [
+        [LOG, -600, 270 - lost, 0],
+        [BRANCH, -250, 270 - lost, 40],
+        [BARREL, -250, 270 - lost, 40],
+      ]
+      for (const [kind, first, last, long] of cases) {
+        for (const block of kind === BARREL ? [-1, 1] : [0]) {
+          const at = offset => meetOne(kind, offset, { late, speed, block, long }).state
+          const name = `${speed}, kind ${kind}, ${late} ms`
+          assert.equal(at(first), CLEARED, `${name}: just early enough`)
+          assert.equal(at(-20), CLEARED, `${name}: in the middle`)
+          assert.equal(at(last), CLEARED, `${name}: just in time`)
+          assert.equal(at(first - 110 - long), HIT, `${name}: too early`)
+          assert.equal(at(last + 110), HIT, `${name}: too late`)
+        }
+      }
+    }
+  }
+})
+
+test('a hit is known soon, also when the news is slow, and never before the last chance is over', () => {
+  for (const late of [40, 150, 300]) {
+    const { state, decided } = meetOne(LOG, 5_000, { late })
+    assert.equal(state, HIT)
+    const after = (decided - AT) * STEP
+    assert.ok(after > 270 && after < 270 + Math.max(late, 60) + 110, `${late}: ${after}`)
+  }
+})
+
+test('nobody is believed more than 250 ms, whatever a device says', () => {
+  assert.equal(meetOne(LOG, 200, { late: 250 }).state, CLEARED)
+  assert.equal(meetOne(LOG, 200, { late: 450 }).state, HIT)
+})
+
+test('a barrel: the middle hits it, 49 is the middle, 50 is past it, and the blocked side is no help', () => {
+  const stand = side => {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BARREL, block: 1, at: AT, safe: false, state: COMING, decided: 0 }]
+    let state
+    play(w, { who: () => ({ side }), until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state } })
+    return state === COUNTED ? CLEARED : state
+  }
+  assert.deepEqual([0, -49, -50, -100, 50, 100].map(stand), [HIT, HIT, CLEARED, CLEARED, HIT, HIT])
+})
+
+test('a duck: 59 is standing, 60 is down, and nobody ducks in the air', () => {
+  const duck = (crouch, jumps = []) => {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe: false, state: COMING, decided: 0 }]
+    let state
+    play(w, { who: () => ({ crouch }), jumps, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state } })
+    return state === COUNTED ? CLEARED : state
+  }
+  assert.equal(duck(59), HIT)
+  assert.equal(duck(60), CLEARED)
+  // In the air through the whole window of the branch.
+  assert.equal(duck(100, [clockAt(AT) - 320]), HIT)
+})
+
+test('a jump is no duck: under a branch it hits, whatever dip came before it', () => {
+  // Down for `dip` ms, and up `gap` ms after that. `offset` is when they go up, from when the branch is here.
+  const leap = (offset, { dip = 140, gap = 30, late = 150, safe = false, stays = 0 } = {}) => {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe, state: COMING, decided: 0 }]
+    const up = clockAt(AT) + offset
+    let state
+    play(w, {
+      late, jumps: [up], until: () => w.things[0] === undefined,
+      who: time => ({ crouch: (time >= up - gap - dip && time < up - gap) || (stays && time > up + 700 && time < up + 700 + stays) ? 100 : 0 }),
+      each: () => { state = w.things[0]?.state ?? state },
+    })
+    return [state, w.cleared]
+  }
+  for (const late of [40, 150, 200, 300]) {
+    for (const dip of [110, 140, 170]) {
+      for (const gap of [0, 30, 100, 200]) {
+        for (let offset = -600; offset <= 600; offset += 50) assert.deepEqual(leap(offset, { dip, gap, late }), [HIT, 0], `${late}, ${dip}, ${gap}, ${offset}`)
+      }
+    }
+  }
+  assert.deepEqual(leap(0, { safe: true }), [LET_GO, 0])
+  // Down for long, and up into it at the last moment: in the air is in the air.
+  assert.deepEqual(leap(-60, { dip: 500 }), [HIT, 0])
+  // A real duck that goes over into a jump once the branch is past, and one after a jump that is over: both count.
+  assert.deepEqual(leap(200, { dip: 500 }), [COUNTED, 1])
+  assert.deepEqual(leap(-800, { stays: 400 }), [COUNTED, 1])
+  // Down for a moment, and no jump.
+  assert.equal(meetOne(BRANCH, 0, { late: 150, long: 100 }).state, CLEARED)
+})
+
+test('a duck in a slow picture is as long as it was', () => {
+  const here = clockAt(AT)
+  for (const late of [0, 100, 250, 275, 300]) {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe: false, state: COMING, decided: 0 }]
+    play(w, { late, who: time => ({ crouch: time >= here - 150 && time <= here + 110 ? 80 : 0 }), jumps: [here + 250], until: () => w.things[0] === undefined })
+    assert.deepEqual([w.cleared, w.hits], [1, 0], `${late} ms`)
+  }
+})
+
+test('a dip is a part of a jump up to 250 ms before it, and a short duck of its own from there on', () => {
+  // Down for 140 ms well inside the window, then up `gap` ms later, which is after the branch has passed.
+  const starOf = (gap, late) => {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe: false, state: COMING, decided: 0 }]
+    const from = clockAt(AT) - 60
+    let state
+    play(w, {
+      late, jumps: [from + 140 + gap], until: () => w.things[0] === undefined,
+      who: time => ({ crouch: time >= from && time < from + 140 ? 100 : 0 }),
+      each: () => { state = w.things[0]?.state ?? state },
+    })
+    return state
+  }
+  for (const late of [40, 150, 200]) {
+    for (const gap of [200, 215, 230, 250]) assert.equal(starOf(gap, late), HIT, `${late}, ${gap}`)
+    for (const gap of [320, 340, 400]) assert.equal(starOf(gap, late), COUNTED, `${late}, ${gap}`)
+  }
+})
+
+// ---------------------------------------------------------------- what the camera sends
+
+test('a camera that sends anything but its seven numbers, in their ranges, is a camera that sends nothing', () => {
+  const good = [0, 10, 0, 0, 0, 0, 100]
+  const bad = [
+    null, [], [0], good.slice(0, 6), [...good, 0], [6, ...good.slice(1)], [-1, ...good.slice(1)], [0, 101, 0, 0, 0, 0, 100], [0, 0, -1, 0, 0, 0, 100],
+    [0, 0, 101, 0, 0, 0, 100], [0, 0, 0, -101, 0, 0, 100], [0, 0, 0, 0, 101, 0, 100], [0, 0, 0, 0, 0, -1, 100], [0, 0, 0, 0, 0, 0, -1],
+    [0, 0, 0, 0, 0, 0, 1001], [0, 0.5, 0, 0, 0, 0, 100], [0, NaN, 0, 0, 0, 0, 100], [0, null, 0, 0, 0, 0, 100],
+  ]
+  for (const name of ['meet', 'run', 'rest']) {
+    for (const more of bad) {
+      const w = open(running({ step: name }))
+      const say = (list, pressed) => step(w, { p1: { pressed, more: list, moreMs: list && 0 } })
+      for (let i = 0; i < 100; i++) say(good, false)
+      for (let i = 0; i < 5; i++) say(more, i === 0)
+      assert.deepEqual([w.body.jumps, w.body.quiet, w.body.sign], [0, 5, 4], `${name}: ${more}`)
+      assert.doesNotMatch(JSON.stringify(frame(w)), /null|\./, `${name}: ${more}`)
+      say(good, true)
+      assert.equal(w.body.jumps, 1)
+    }
+  }
+})
+
+test('a broken camera packet through the real engine: the game goes on, and a press without a picture is no jump', async () => {
+  const t = await startTable({ folder, players: 2, options: { speed: 'normal' } })
+  t.act('p1', 'camera', { on: 'yes' })
+  const [steer, more] = camera(t)
+  playLiveRound(t, (id, tick) => (id === 'p1' && tick % 40 === 0 ? { more: [0] } : steer(id, tick)), more)
+  assert.equal(t.state().step, 'run')
+  let jumps = 0
+  playLiveRound(t, (id, tick) => (id === 'p1' ? { down: tick % 40 < 5, ...(tick % 40 < 20 ? {} : { more: [0, 0, 0, 0, 0, 0, 30] }) } : null), {
+    onStep(tick, round) { t.wait(STEP); jumps = JSON.parse(round.frame(0).json).f[2][5] },
+  })
+  assert.equal(jumps, 0)
+})
+
+test('a duck that is held, with the very same numbers each time, counts all the while', () => {
+  for (const late of [40, 150, 300]) {
+    for (const stay of [1_200, 2_400]) assert.equal(meetOne(BRANCH, -stay / 2, { late, long: stay }).state, CLEARED, `${late}, ${stay}`)
+    for (const block of [-1, 1]) assert.equal(meetOne(BARREL, -1_200, { late, block, long: 2_400 }).state, CLEARED)
+  }
+})
+
+test('an old picture gets no newer: a duck in the last one before the news stops counts to where it was taken', () => {
+  const last = (kind, before) => {
+    const w = open(running())
+    w.things = [{ n: 1, kind, block: kind === BARREL ? 1 : 0, at: AT, safe: false, state: COMING, decided: 0 }]
+    const until = clockAt(AT) - before
+    let state
+    play(w, {
+      late: 0, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state },
+      who: time => (time < until - 400 ? {} : time < until ? { crouch: 100, side: -80 } : time < until + 450 ? 'old' : {}),
+    })
+    return state
+  }
+  for (const kind of [BRANCH, BARREL]) {
+    assert.equal(last(kind, 150), COUNTED)
+    assert.equal(last(kind, 400), HIT)
+  }
+})
+
+test('when a picture was taken: its age and how long it has been here, and a later one never takes anything back', () => {
+  const w = open(running())
+  const say = (list, moreMs, pressed = false) => { step(w, { p1: { pressed, more: list, moreMs } }); return w.clock * STEP }
+  const now = say([0, 0, 0, 0, 0, 0, 100], 200, true)
+  assert.ok(Math.abs(w.leaps[0] - (now - 300)) < 1e-6 && Math.abs(w.knows - (now - 300)) < 1e-6)
+  for (let i = 0; i < 30; i++) say([0, 80, 0, 0, 0, 0, 50], 0)
+  const { knows, aside: { 1: { to } } } = w
+  say([0, 80, 0, 0, 0, 0, 200], 0) // Older than what we know: a jump is sent with the picture it began in.
+  assert.deepEqual([w.knows, w.aside[1].to], [knows, to])
+  say([4, 0, 0, 0, 0, 0, 0], 0)
+  assert.equal(w.knows, knows, 'a picture without them says nothing about them')
+})
+
+test('down before they were gone and down after is not down in between', () => {
+  for (const [kind, pose] of [[BRANCH, { crouch: 100 }], [BARREL, { side: -80 }]]) {
+    const w = open(running())
+    w.things = [{ n: 1, kind, block: 1, at: AT, safe: false, state: COMING, decided: 0 }]
+    let state
+    play(w, {
+      late: 0, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state },
+      who: time => (Math.abs(time - clockAt(AT)) < 450 ? null : Math.abs(time - clockAt(AT)) < 800 ? pose : {}),
+    })
+    assert.equal(state, LET_GO)
+  }
+})
+
+test('while nobody is seen the figure keeps its pose, and that earns nothing: a short duck that ended too early', () => {
+  for (const pose of [{ crouch: 100 }, { side: -80 }]) {
+    const w = open(running())
+    w.things = [{ n: 1, kind: pose.crouch ? BRANCH : BARREL, block: 1, at: AT, safe: false, state: COMING, decided: 0 }]
+    const end = clockAt(AT) - 360
+    let state
+    play(w, {
+      late: 0, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state },
+      who: time => (time < end - 100 ? {} : time < end ? pose : time < end + 350 ? null : {}),
+    })
+    assert.notEqual(state, COUNTED, JSON.stringify(pose))
+    assert.equal(w.cleared, 0)
+  }
+})
+
+test('hopping at everything, with a dip before each hop, clears no branch at all', () => {
+  for (const speed of NAMES) {
+    for (const every of [700, 900, 1_100, 1_400]) {
+      let [cleared, came] = [0, 0]
+      for (let seed = 1; seed <= 8; seed++) {
+        const w = play(open(running({ speed }), seed), {
+          jumps: Array.from({ length: Math.ceil(85_000 / every) }, (_, i) => (i + 1) * every),
+          who: time => ({ crouch: every - time % every < 170 ? 100 : 0 }),
+        })
+        cleared += w.kinds[BRANCH - 1][0]
+        came += w.kinds[BRANCH - 1][1]
+      }
+      assert.ok(came > 10)
+      assert.equal(cleared, 0, `${speed}, every ${every} ms`)
+    }
+  }
+})
+
+test('a press in the air does nothing: the jump goes on from its first press', () => {
+  const w = open(running())
+  play(w, { jumps: [1000, 1200, 1500, 1720], until: () => w.step > 90 })
+  assert.equal(w.body.jumps, 2)
+})
+
+test('what comes in a run: far enough apart, mixed, never three alike, and the first two never hurt', () => {
+  const least = { easy: 5_000, normal: 3_000, fast: 1_900 }
+  for (const speed of NAMES) {
+    const counts = new Set()
+    for (let seed = 1; seed <= 200; seed++) {
+      const things = layOut(SPEEDS[speed], mulberry32(seed))
+      counts.add(things.length)
+      assert.deepEqual(things.map(({ safe }) => safe), things.map((_, i) => i < 2))
+      assert.notEqual(things[0].kind, things[1].kind)
+      assert.ok(things[0].at * STEP >= SPEEDS[speed].sight)
+      assert.ok(things.at(-1).at <= GOAL_STEP - 60)
+      for (let i = 1; i < things.length; i++) {
+        const gap = (things[i].at - things[i - 1].at) * STEP
+        assert.ok(gap >= least[speed] - STEP, `${speed}: ${gap}`)
+        assert.ok(!(i > 1 && things[i].kind === things[i - 1].kind && things[i].kind === things[i - 2].kind))
+      }
+      // One of the two sides alone is never enough.
+      assert.ok(things.some(({ block }) => block === 1) && things.some(({ block }) => block === -1))
+    }
+    assert.equal(counts.size, 1, 'every run is as long as the others')
+  }
+  assert.ok(layOut(SPEEDS.easy, mulberry32(1), 4).filter(({ safe }) => safe).length === 4)
+})
+
+// How much of what comes somebody gets past who does the same thing all the time.
+function shareOf(speed, how) {
+  let [cleared, came] = [0, 0]
+  for (let seed = 1; seed <= 12; seed++) {
+    const w = play(open(running({ speed }), seed), { late: 150, ...how })
+    cleared += w.cleared
+    came += w.of
+  }
+  return cleared / came
+}
+
+test('nobody gets past everything by hopping, by staying down, or on one side', () => {
+  const hops = every => Array.from({ length: Math.ceil(85_000 / every) }, (_, i) => i * every)
+  for (const speed of NAMES) {
+    const shares = {
+      hop: shareOf(speed, { jumps: hops(660) }),
+      'hop on one side': shareOf(speed, { jumps: hops(660), who: () => ({ side: 100 }) }),
+      down: shareOf(speed, { who: () => ({ crouch: 100 }) }),
+      'down on one side': shareOf(speed, { who: () => ({ crouch: 100, side: -100 }) }),
+      'one side': shareOf(speed, { who: () => ({ side: 100 }) }),
+      nothing: shareOf(speed, {}),
+    }
+    for (const [name, share] of Object.entries(shares)) assert.ok(share <= 0.62, `${speed}, ${name}: ${share}`)
+    // The first two are let go when they weren't done, and count when they were.
+    assert.equal(shares.nothing, 0)
+    const idle = open(running({ speed }))
+    const all = idle.things.length
+    assert.equal(play(idle).hits, all - 2, 'the first two never hurt')
+    // Even somebody who hops, ducks between two hops and stays on one side meets the other side's barrels.
+    const everything = shareOf(speed, { jumps: hops(1000), who: time => ({ side: 100, crouch: time % 1000 > 700 ? 100 : 0 }) })
+    assert.ok(everything <= 0.92, `${speed}, everything at once: ${everything}`)
+  }
+})
+
+// Somebody who does each move in time.
+const does = w => {
+  const plan = w.things.map(({ kind, block, at }) => ({ kind, block, at: clockAt(at) }))
+  return {
+    jumps: plan.filter(({ kind }) => kind === LOG).map(({ at }) => at - 150),
+    who(time) {
+      const next = plan.find(({ at }) => Math.abs(time - at) < 400)
+      return !next ? {} : next.kind === BRANCH ? { crouch: 100 } : next.kind === BARREL ? { side: -next.block * 80 } : {}
+    },
+  }
+}
+
+test('somebody who does every move gets past everything, at every speed, with a frame that always fits', () => {
+  for (const speed of NAMES) {
+    for (const late of [150, 300]) {
+      const w = open(running({ speed }), 3)
+      let most = 0
+      play(w, { ...does(w), late, each: () => { most = Math.max(most, JSON.stringify({ f: frame(w) }).length) } })
+      const { why, cleared, of } = over(w)
+      assert.equal(why, 'done')
+      assert.ok(of >= 11)
+      assert.equal(cleared, of)
+      assert.ok(most < 400, `${most} bytes`)
+      assert.ok(Math.abs(w.step * STEP - 78_000) < 200, 'three seconds to count, and 75')
+    }
+  }
+})
+
+test('the same seed and the same moves are the same run', () => {
+  const once = () => { const w = open(running({ speed: 'fast' }), 9); return JSON.stringify(over(play(w, does(w)))) }
+  assert.equal(once(), once())
+})
+
+// ---------------------------------------------------------------- when something's wrong
+
+test('nobody seen for 0.4 s: the figure keeps its pose, and then stands as if nothing were', () => {
+  const w = open(running())
+  play(w, { late: 0, who: time => (time < 2_000 ? { side: 70, crouch: 100 } : null), until: () => w.step === Math.round(2_350 / STEP) })
+  assert.deepEqual(frame(w)[2].slice(0, 2), [70, 100])
+  assert.equal(frame(w)[2][7], 0)
+  play(w, { late: 0, who: () => null, until: () => w.body.unseen > 14 })
+  assert.deepEqual(frame(w)[2].slice(0, 2), [0, 0])
+})
+
+test('nobody seen for 1.2 s, or too near: the run stands still, nothing is a hit, and there are 2 s after coming back', () => {
+  for (const [away, sign] of [[() => null, 4], [() => ({ sign: 1 }), 1], [() => ({ sign: 5 }), 5]]) {
+    // Gone just before each of the obstacles there are, so that it was on its way.
+    for (const before of [1_300, 900, 500, 100, -100]) {
+      const w = open(running(), 5)
+      w.things.forEach(thing => { thing.safe = false })
+      const goneAt = clockAt(w.things[0].at) - before
+      const backAt = goneAt + 5_000
+      const doing = does(w)
+      let stoodAt = null
+      let wentAt = null
+      play(w, {
+        late: 0,
+        jumps: before < 0 ? doing.jumps : [],
+        who: time => (time >= goneAt && time < backAt ? away() : time < goneAt ? doing.who(time) : {}),
+        until: () => wentAt !== null,
+        each(_, now) {
+          if (w.still && stoodAt === null) {
+            stoodAt = now
+            assert.equal(frame(w)[1][1], sign)
+            assert.ok(w.things.every(({ at }) => at > w.clock), 'nothing lies on the figure while it waits')
+          }
+          if (w.still && now > backAt + 100) assert.equal(frame(w)[1][1], 6, 'back, and no longer asked for')
+          if (stoodAt !== null && !w.still) wentAt ??= now
+        },
+      })
+      assert.ok(Math.abs(stoodAt - goneAt - 1_200) < 100, `${stoodAt - goneAt}`)
+      assert.ok(Math.abs(wentAt - backAt - 700) < 100, `${wentAt - backAt}`)
+      assert.equal(w.hits, 0)
+      const next = w.things.find(({ state, at }) => state === COMING && at > w.clock)
+      assert.ok((next.at - w.clock) * STEP >= 2_000 - 2 * STEP, `${(next.at - w.clock) * STEP}`)
+    }
+  }
+})
+
+test('gone for less than 1.2 s goes on, and whatever came meanwhile is let go', () => {
+  const w = open(running(), 5)
+  w.things.forEach(thing => { thing.safe = false })
+  const first = clockAt(w.things[0].at)
+  let state
+  play(w, { late: 0, who: time => (Math.abs(time - first) < 450 ? null : {}), until: () => w.clock > w.things[0].at + 20, each: () => { state = w.things[0].state; assert.equal(w.still, false) } })
+  assert.equal(state, LET_GO)
+  assert.equal(w.hits, 0)
+})
+
+test('nearer, or to the middle: said in the beginning, and no reason to stop a run', () => {
+  for (const sign of [2, 3]) {
+    const w = open(running())
+    play(w, { who: () => ({ sign }), until: () => w.step > 200 })
+    assert.equal(w.still, false)
+  }
+})
+
+test('nobody for 25 s in one go: the run ends with what was cleared, and goes on to the rest', () => {
+  const w = open(running(), 2)
+  const { jumps, who } = does(w)
+  play(w, { late: 0, jumps, who: time => (time < 30_000 ? who(time) : null) })
+  const outcome = over(w)
+  assert.equal(outcome.why, 'lost')
+  assert.ok(Math.abs(w.step * STEP - 55_000) < 200)
+  assert.ok(outcome.cleared >= 3)
+  const { state } = advance(running(), { seats: SEATS, now: 0, outcome })
+  assert.equal(state.step, 'rest')
+  assert.equal(state.runs[0].cleared, outcome.cleared)
+})
+
+test('seen again for 0.3 s, the 25 s start over, and a picture that only flickers ends by the 140 s', () => {
+  // Never there for long enough to go on.
+  const flicker = (gone, there) => play(open(running(), 2), { late: 0, who: time => (time < 5_000 || (time > 7_000 && (time - 7_000) % (gone + there) < there) ? {} : null) })
+  const slow = flicker(900, 500)
+  assert.equal(over(slow).why, 'time')
+  assert.ok(Math.abs(slow.step * STEP - 140_000) < 100)
+  assert.equal(over(flicker(2_000, 200)).why, 'lost', 'too short to be somebody')
+})
+
+test('coming back for a moment starts the 25 s again', () => {
+  const w = open(running(), 2)
+  play(w, { late: 0, who: time => (time < 5_000 || (time > 24_000 && time < 26_000) ? {} : null), until: () => w.step * STEP > 45_000 })
+  assert.equal(over(w), null)
+})
+
+test('the camera is turned off: the pictures again, the runs so far are kept, and the run cut off is no run', () => {
+  const runs = [{ by: 'p1', camera: true, cleared: 4, of: 9, kinds: [[2, 3], [1, 3], [1, 3]] }]
+  for (const name of ['meet', 'run', 'rest']) {
+    const before = running({ step: name, run: 2, runs })
+    const { state, window } = act(before, { seats: SEATS, player: SEATS[0], action: { type: 'camera', on: 'no' }, now: 5_000 })
+    assert.equal(window, true)
+    assert.deepEqual([state.step, state.camera, state.off, state.runs, state.run], ['camera', null, true, runs, name === 'run' ? 1 : 2])
+    assert.equal(tv(state, { seats: SEATS }).off, true)
+    assert.equal(deadline(state), 185_000)
+  }
+  const other = act(running(), { seats: SEATS, player: SEATS[1], action: { type: 'camera', on: 'no' }, now: 5_000 })
+  assert.equal(other.state.step, 'run', 'nobody turns off somebody else\'s')
+})
+
+test("the camera's device is gone: like nobody there, then the pictures, with the run kept", () => {
+  const w = open(running(), 2)
+  play(w, { late: 0, ...does(w), who: time => (time < 20_000 ? does(w).who(time) : 'silent') })
+  const outcome = over(w)
+  assert.deepEqual([outcome.why, outcome.quiet], ['lost', true])
+  const { state } = advance(running(), { seats: SEATS, now: 0, outcome })
+  assert.deepEqual([state.step, state.off, state.runs.length, state.camera], ['camera', true, 1, null])
+  for (const name of ['meet', 'rest']) {
+    const quiet = play(open(running({ step: name })), { who: () => 'silent' })
+    assert.deepEqual(over(quiet), { why: 'gone', quiet: true })
+    assert.ok(Math.abs(quiet.step * STEP - 25_000) < 100)
+    assert.equal(advance(running({ step: name }), { seats: SEATS, now: 0, outcome: over(quiet) }).state.step, 'camera')
+  }
+})
+
+test('the camera leaves or goes away in a live step: the round never ends through `seat`', () => {
+  for (const name of ['meet', 'run', 'rest']) {
+    for (const change of ['left', 'removed', 'away', 'back', 'came']) {
+      if (name === 'rest' && ['left', 'removed'].includes(change)) continue // The next test.
+      const before = running({ step: name })
+      const result = seat(before, { player: SEATS[0], change, seats: SEATS, now: 0 })
+      assert.equal(result.window, undefined)
+      assert.equal(result.state.step, name)
+    }
+  }
+  // Setting it up, there is nothing running: the buttons are free again.
+  const setting = base({ step: 'camera', camera: 'p1' })
+  for (const change of ['left', 'removed', 'away']) {
+    const { state, window } = seat(setting, { player: SEATS[0], change, now: 7_000 })
+    assert.deepEqual([state.camera, state.off, deadline(state), window], [null, true, 187_000, true])
+  }
+  assert.equal(seat(setting, { player: SEATS[1], change: 'left' }).state.camera, 'p1')
+})
+
+test('the camera leaves for good in a rest: the others get the buttons at once, and the runs are kept', async () => {
+  const t = await startTable({ folder, players: 2, options: { speed: 'normal' } })
+  t.act('p1', 'camera', { on: 'yes' })
+  for (let n = 1; t.state().step !== 'rest'; n++) {
+    const [steer, more] = camera(t)
+    playLiveRound(t, steer, { seed: n, ...more })
+  }
+  let ticks = 0
+  playLiveRound(t, () => null, { onStep: tick => { ticks = tick; if (tick === 60) t.leave('p1') } })
+  assert.ok(ticks < 70, `${ticks}`)
+  assert.deepEqual([t.state().step, t.state().camera, t.state().runs.length], ['camera', null, 1])
+  assert.equal(t.tv().camera, false)
+  assert.equal(t.phone('p2').role, null)
+  t.act('p2', 'thumb')
+  assert.deepEqual([t.state().step, t.state().run], ['run', 2])
+})
+
+test('nobody uses a camera for 3 minutes: the game ends, with a true sentence', () => {
+  const { state } = advance(base(), { seats: SEATS, now: 1_000 })
+  assert.equal(deadline(state), 181_000)
+  const after = advance(state, { seats: SEATS, now: 181_000 }).state
+  const { moment, standings } = finished(after, { seats: SEATS, early: false })
+  assert.equal(moment.text, 'Nobody ran this time')
+  assert.deepEqual(standings.map(({ note: text }) => text), SEATS.map(() => 'Ready for next time'))
+})
+
+test('no live round lasts 150 s, whatever somebody does', () => {
+  // Nobody finds their place.
+  const lost = play(open(running({ step: 'meet' })), { who: () => ({ sign: 1 }) })
+  assert.equal(over(lost).why, 'late')
+  assert.ok(Math.abs(lost.step * STEP - 120_000) < 100)
+  // Away for 20 s, back for one, again and again.
+  const w = play(open(running(), 4), { late: 0, who: time => (time % 21_000 < 20_000 && time > 5_000 ? null : {}) })
+  assert.equal(over(w).why, 'time')
+  assert.ok(Math.abs(w.step * STEP - 140_000) < 100)
+  assert.equal(advance(running(), { seats: SEATS, now: 0, outcome: over(w) }).state.step, 'rest')
+  const rests = play(open(running({ step: 'rest' })), {})
+  assert.ok(Math.abs(rests.step * STEP - 45_000) < 100)
+  assert.equal(advance(running({ step: 'rest' }), { seats: SEATS, now: 0, outcome: over(rests) }).state.step, 'over')
+})
+
+// ---------------------------------------------------------------- meet and rest
+
+test('meet: the place first, then each move once, and none of them is waited for longer than 8 s', () => {
+  const quick = open(running({ step: 'meet' }))
+  const parts = []
+  play(quick, {
+    late: 0, jumps: [4_500],
+    who: time => (time < 1_000 ? null : time < 2_000 ? { sign: 2 } : quick.part === 3 ? { crouch: 100 } : quick.part === 4 ? { side: 60 } : {}),
+    each: () => { if (parts.at(-1) !== quick.part) parts.push(quick.part) },
+  })
+  assert.deepEqual(parts, [0, 1, 2, 3, 4])
+  assert.equal(over(quick).why, 'done')
+  assert.ok(quick.step * STEP < 10_000)
+  const slow = play(open(running({ step: 'meet' })), {})
+  assert.equal(over(slow).why, 'done')
+  assert.ok(slow.step * STEP > 24_000 && slow.step * STEP < 28_000, `${slow.step * STEP}`)
+})
+
+test('meet: down before "Duck!" is said is no "Duck!"', () => {
+  const w = open(running({ step: 'meet' }))
+  let waited = 0
+  play(w, { late: 0, who: () => (w.part === 1 && w.inPart < 20 ? { crouch: 100 } : {}), until: () => w.part === 4, each: () => { if (w.part === 3 && w.done === 0) waited += STEP } })
+  assert.ok(waited > 7_500, `${waited}`)
+})
+
+test('meet: the dip before a jump is no "Duck!"', () => {
+  const w = open(running({ step: 'meet' }))
+  let wasDone = false
+  play(w, { late: 0, who: time => ({ crouch: w.part === 3 && time % 1_000 < 170 ? 100 : 0 }), each: () => { wasDone ||= w.part === 3 && w.done > 0 } })
+  assert.equal(wasDone, false)
+})
+
+test('meet: a step to the side is no reason for "Step to the middle", and the clock waits for somebody who left', () => {
+  const w = open(running({ step: 'meet' }))
+  play(w, { late: 0, who: () => ({ sign: w.part === 0 ? 0 : 3 }), each: () => assert.ok(w.part === 0 || w.sign === 0) })
+  const away = open(running({ step: 'meet' }))
+  play(away, { late: 0, who: time => (time < 3_000 ? {} : null), until: () => away.step * STEP > 20_000 })
+  assert.equal(away.part, 2)
+  assert.equal(frame(away)[1][3], 4)
+})
+
+test('meet that takes too long comes once more, and then the game ends', () => {
+  const outcome = { why: 'late', quiet: false }
+  const again = advance(running({ step: 'meet', meets: 1 }), { seats: SEATS, now: 0, outcome }).state
+  assert.deepEqual([again.step, again.meets], ['meet', 2])
+  assert.equal(advance(again, { seats: SEATS, now: 0, outcome }).state.step, 'over')
+})
+
+test('rest: both arms up for a second begins the next run, but not before 10 s, with one arm, or after the last', () => {
+  const up = (pose, more = {}) => over(play(open(running({ step: 'rest', ...more })), { late: 0, who: () => pose }))
+  const w = play(open(running({ step: 'rest' })), { late: 0, who: () => ({ left: 80, right: 75 }) })
+  assert.equal(over(w).why, 'again')
+  assert.ok(Math.abs(w.step * STEP - 11_000) < 100)
+  assert.equal(up({ left: 100 }).why, 'enough')
+  assert.equal(up({ left: 74, right: 100 }).why, 'enough')
+  assert.equal(up({ left: 100, right: 100 }, { run: RUNS }).why, 'enough')
+  const short = play(open(running({ step: 'rest' })), { late: 0, who: time => (time % 1_400 < 900 ? { left: 99, right: 99 } : {}) })
+  assert.equal(over(short).why, 'enough', 'a second in one go')
+})
+
+// ---------------------------------------------------------------- taps, skips, words
+
+const tap = (state, i, type, fields = {}, now = 0) => act(state, { seats: SEATS, player: SEATS[i], action: { type, ...fields }, now })
+
+test('the first device is the camera: getting ready, then meet, and nobody else gets in between', () => {
+  const soon = tap(base(), 1, 'camera', { on: 'soon' }).state
+  assert.deepEqual([soon.step, tv(soon, { seats: SEATS }).soon, tv(soon, { seats: SEATS }).camera], ['camera', true, false])
+  assert.equal(tap(soon, 0, 'camera', { on: 'soon' }).refuse, 'already')
+  assert.equal(tap(soon, 0, 'camera', { on: 'yes' }).refuse, 'already')
+  assert.equal(tap(soon, 0, 'thumb').refuse, 'already')
+  assert.equal(phone(soon, { seats: SEATS, player: SEATS[1], now: 0 }).role, 'camera')
+  assert.equal(phone(soon, { seats: SEATS, player: SEATS[0], now: 0 }).cameraId, 'p2')
+  const yes = tap(soon, 1, 'camera', { on: 'yes' })
+  assert.deepEqual([yes.state.step, yes.window], ['meet', true])
+  assert.equal(tv(yes.state, { seats: SEATS }).camera, true)
+  assert.equal(tap(yes.state, 1, 'camera', { on: 'yes' }).state, yes.state, 'said twice')
+  const no = tap(soon, 1, 'camera', { on: 'no' })
+  assert.deepEqual([no.state.camera, no.window], [null, true], 'and a "soon" that comes twice is too late now')
+  assert.deepEqual(actions.camera.fields.on.words, ['soon', 'yes', 'no'])
+})
+
+test('a thumb goes straight to 3-2-1, and in a rest it is whoever taps that runs next', () => {
+  const run = tap(base(), 0, 'thumb').state
+  assert.deepEqual([run.step, run.thumb, run.run], ['run', 'p1', 1])
+  const resting = { ...run, step: 'rest', breathAt: 4_000 }
+  assert.equal(tap(resting, 1, 'thumb', {}, 3_900).refuse, 'not-now')
+  assert.deepEqual([tap(resting, 1, 'thumb', {}, 4_000).state.thumb, tap(resting, 1, 'thumb', {}, 4_000).state.run], ['p2', 2])
+  assert.equal(tap(resting, 1, 'again', {}, 4_000).state.thumb, 'p1', 'the same one again, from any phone')
+  assert.equal(tap(resting, 0, 'again', {}, 3_900).refuse, 'not-now', 'a breath first')
+  assert.equal(tap(running({ step: 'rest' }), 1, 'thumb', {}, 60_000).refuse, 'not-now', 'a camera runs on')
+  assert.equal(tap(running({ step: 'rest' }), 1, 'again', {}, 60_000).state.step, 'run')
+  for (const type of ['thumb', 'again']) assert.equal(tap({ ...resting, run: RUNS }, 0, type, {}, 60_000).refuse, 'not-now')
+  for (const type of ['thumb', 'again']) assert.equal(tap(run, 0, type).refuse, 'not-now')
+})
+
+test('a little thumb gets four to practise with', () => {
+  const seats = SEATS.map(one => ({ ...one, little: true }))
+  const w = world(running({ camera: null, thumb: 'p1' }), { seats, random: mulberry32(1) })
+  assert.equal(w.things.filter(({ safe }) => safe).length, 4)
+})
+
+test('Skip goes on from everywhere, and only where there is somewhere to go', () => {
+  const next = (state, by = 'operator') => { const result = skip(state, { by, now: 0, seats: SEATS }); return result.refuse ?? result.state.step }
+  assert.equal(next(base()), 'camera')
+  assert.equal(next(base({ step: 'camera' })), 'not-now')
+  assert.equal(next(base({ step: 'camera', camera: 'p1' })), 'not-now', 'its first picture has not come')
+  assert.equal(next(running({ step: 'meet' })), 'run')
+  assert.equal(next(running()), 'rest')
+  assert.equal(next(running({ step: 'rest' })), 'run')
+  assert.equal(next(running({ step: 'rest', run: RUNS })), 'over')
+  // Nobody to run.
+  const alone = { step: 'rest', camera: null, thumb: null }
+  assert.equal(next(running(alone)), 'not-now')
+  assert.equal(next(running({ ...alone, thumb: 'gone' })), 'not-now')
+  assert.equal(next(running({ ...alone, thumb: 'p2' })), 'run')
+  assert.equal(next(running({ ...alone, run: RUNS })), 'over')
+  const away = SEATS.map(one => ({ ...one, away: true }))
+  assert.equal(skip(running({ step: 'rest' }), { by: 'crown', now: 0, seats: away }).refuse, 'not-now')
+  assert.equal(act(running({ ...alone, thumb: 'p2' }), { seats: away, player: SEATS[0], action: { type: 'again' }, now: 60_000 }).refuse, 'not-now')
+})
+
+test('a camera that never gets ready lets go after 90 s, and everybody can choose for 3 minutes again', () => {
+  const soon = tap(base(), 1, 'camera', { on: 'soon' }, 10_000).state
+  assert.equal(deadline(soon), 100_000)
+  assert.equal(deadline(tap(soon, 1, 'camera', { on: 'soon' }, 60_000).state), 100_000, 'said again, it gets no longer')
+  assert.equal(tap(soon, 1, 'thumb', {}, 20_000).state.step, 'run', 'whoever set it up may change their mind')
+  const { state, window } = advance(soon, { seats: SEATS, now: 100_000 })
+  assert.deepEqual([state.step, state.camera, state.off, deadline(state), window], ['camera', null, true, 280_000, true])
+  assert.equal(advance(state, { seats: SEATS, now: 280_000 }).state.step, 'over')
+})
+
+test('after a "soon" that was let go, the same phone can say "soon" again in the real room', async () => {
+  const letGo = {
+    'it went away': t => { t.lock('p1'); t.wait(11_000); t.unlock('p1') },
+    'it said no': t => t.act('p1', 'camera', { on: 'no' }),
+    '90 s were over': t => t.wait(91_000),
+  }
+  for (const [name, how] of Object.entries(letGo)) {
+    const t = await startTable({ folder, players: 2 })
+    for (let i = 0; i < 3; i++) {
+      assert.ok(t.act('p1', 'camera', { on: 'soon' }).ok)
+      assert.equal(t.state().camera, 'p1', `${name}, ${i + 1}`)
+      how(t)
+      assert.deepEqual([t.state().step, t.state().camera], ['camera', null], name)
+    }
+  }
+})
+
+test('after the last run a camera is turned off or lost: the rest goes on without it, and nothing runs a seventh time', () => {
+  const runs = Array.from({ length: RUNS }, () => ({ by: 'p1', camera: true, cleared: 4, of: 9, kinds: [[2, 3], [1, 3], [1, 3]] }))
+  const last = running({ step: 'rest', run: RUNS, runs, shown: true, breathAt: 20_000 })
+  const isQuiet = ({ state, window }, name) => {
+    assert.deepEqual([state.step, state.camera, state.on, state.runs.length, window], ['rest', null, false, RUNS, true], name)
+    assert.deepEqual([tv(state, { seats: SEATS }).camera, tv(state, { seats: SEATS }).last], [false, true])
+    for (const type of ['thumb', 'again']) for (const i of [0, 1]) assert.equal(tap(state, i, type, {}, 99_000).refuse, 'not-now')
+    assert.equal(tap(state, 1, 'camera', { on: 'soon' }, 99_000).refuse, 'not-now')
+    assert.equal(skip(state, { seats: SEATS, by: 'crown', now: 99_000 }).state.step, 'over')
+    return state
+  }
+  const off = isQuiet(tap(last, 0, 'camera', { on: 'no' }, 14_000), 'no')
+  assert.equal(off.breathAt, 20_000, 'as long as it was')
+  const w = play(open(off), {})
+  assert.ok(Math.abs(w.step * STEP - 6_000) < 100)
+  assert.equal(advance(off, { seats: SEATS, now: 20_000, outcome: over(w) }).state.step, 'over')
+  for (const change of ['left', 'removed', 'away']) isQuiet(seat(last, { player: SEATS[0], change, now: 14_000 }), change)
+  // Not a word from it in the rest, or at the end of the run before.
+  const silent = play(open(last), { who: time => (time < 2_000 ? {} : 'silent') })
+  assert.ok(Math.abs(silent.step * STEP - 5_100) < 200, `${silent.step * STEP}`)
+  isQuiet(advance(last, { seats: SEATS, now: 15_000, outcome: over(silent) }), 'silent')
+  const cut = running({ run: RUNS, runs: runs.slice(1) })
+  isQuiet(advance(cut, { seats: SEATS, now: 0, outcome: { why: 'lost', quiet: true, cleared: 1, of: 2, kinds: [[1, 1], [0, 1], [0, 0]] } }), 'lost')
+  // Whatever says "run" there, there isn't one.
+  assert.equal(advance(last, { seats: SEATS, now: 0, outcome: { why: 'again', quiet: false } }).state.step, 'over')
+})
+
+test('"Arms and leaning" has its own words with a camera, and a thumb keeps the usual ones', () => {
+  const view = more => tv(running({ moves: 'arms', ...more }), { seats: SEATS })
+  assert.deepEqual([view().moves, view().phase], ['arms', 'arms-run'])
+  assert.deepEqual([view({ camera: null, thumb: 'p1' }).moves, view({ camera: null, thumb: 'p1' }).phase], ['jump', 'thumb-run'])
+  assert.equal(tv(running(), { seats: SEATS }).phase, undefined)
+  const run = (camera, ...kinds) => [{ camera, cleared: 6, of: 9, kinds }]
+  assert.equal(lineFor(run(true, [3, 3], [2, 3], [1, 3]), 'arms'), 'Strong arms!')
+  assert.equal(lineFor(run(true, [1, 3], [3, 3], [2, 3]), 'arms'), 'Best bow!')
+  assert.equal(lineFor(run(true, [1, 3], [2, 3], [3, 3]), 'arms'), 'Great leaning!')
+  assert.equal(lineFor(run(false, [3, 3], [2, 3], [1, 3]), 'arms'), 'Super jumper!')
+})
+
+test('one friendly line, and it is true', () => {
+  const run = (cleared, of, ...kinds) => ({ cleared, of, kinds })
+  assert.equal(lineFor([run(12, 12, [4, 4], [4, 4], [4, 4])]), 'Nothing stopped you!')
+  assert.equal(lineFor([run(3, 9, [1, 3], [1, 3], [1, 3]), run(5, 9, [1, 3], [3, 3], [1, 3])]), 'Your best run yet!')
+  assert.equal(lineFor([run(6, 9, [3, 3], [2, 3], [1, 3])]), 'Super jumper!')
+  assert.equal(lineFor([run(6, 9, [1, 3], [3, 3], [2, 3])]), 'Best ducker!')
+  assert.equal(lineFor([run(6, 9, [1, 3], [2, 3], [3, 3])]), 'Quick stepper!')
+  assert.equal(lineFor([run(1, 9, [1, 3], [0, 3], [0, 3])]), 'You got past 1!')
+  assert.equal(lineFor([run(0, 9, [0, 3], [0, 3], [0, 3])]), 'Brave runner!')
+  assert.equal(lineFor([run(0, 0, [0, 0], [0, 0], [0, 0])]), 'Brave runner!')
+})
+
+test('a note for everybody at the end, also for somebody who left and somebody who only watched', () => {
+  const runs = [
+    { by: 'p1', camera: true, cleared: 7, of: 9, kinds: [] },
+    { by: 'p2', camera: false, cleared: 9, of: 12, kinds: [] },
+    { by: 'p2', camera: false, cleared: 4, of: 12, kinds: [] },
+  ]
+  const { moment, standings } = finished(running({ step: 'over', runs }), { seats: SEATS, early: false })
+  assert.deepEqual(standings.map(({ note: text }) => text), ['Was the camera', 'Best run: 9', 'Cheered along'])
+  assert.deepEqual(moment, { title: 'Best run: 9!', text: '3 runs on the pier', ids: ['p2'] })
+  assert.deepEqual(finished(running({ runs }), { seats: SEATS.slice(0, 1), early: true }).moment.ids, [])
+  assert.equal(finished(running(), { seats: SEATS, early: true }), null, 'stopped before anybody ran')
+})
+
+test('what the thumb hears: how many, hits, and what to do while it cannot hurt', () => {
+  const state = running({ camera: null, thumb: 'p1' })
+  const w = open(state, 3)
+  const seen = new Set()
+  play(w, { until: () => w.clock > w.things.find(({ safe }) => !safe).at - 20, each: () => seen.add(note(w, 'p1')[2]) })
+  assert.equal(note(w, 'p2'), null)
+  assert.equal(note(open(running()), 'p1'), null, 'a camera has its own page')
+  assert.ok(seen.has(0) && seen.size === 3, [...seen].join())
+  assert.equal(note(w, 'p1')[2], 0, 'after that they know')
+})
+
+// ---------------------------------------------------------------- whole games in the real room
+
+// The table's clock stands still during a live round, and a rest needs it.
+const tapsOn = (t, who, type) => tick => {
+  t.wait(STEP)
+  if (t.state()?.step === 'rest' && tick > 130) t.act(who, type)
+}
+
+test('a whole game by thumb: six runs, whoever wants, and then it ends by itself', async () => {
+  const t = await startTable({ folder, players: 3, options: { speed: 'fast' } })
+  assert.equal(t.phone('p2').step, 'camera', 'the buttons are there from the first moment')
+  assert.ok(t.act('p2', 'thumb').ok)
+  const runners = []
+  for (let n = 0; t.room.getState().status === 'playing'; n++) {
+    assert.ok(n < 20)
+    if (t.state().step === 'run') runners.push(t.state().thumb)
+    const taps = n % 4 === 1 ? tapsOn(t, 'p3', 'thumb') : tapsOn(t, 'p1', 'again')
+    playLiveRound(t, () => ({ x: 0, y: 0.9, down: false }), { seed: n + 1, onStep: taps })
+  }
+  assert.equal(runners.length, RUNS)
+  assert.deepEqual([...new Set(runners)].sort(), ['p2', 'p3'])
+  assert.equal(t.view().standings.every(({ note: text }) => typeof text === 'string' && text.length > 0), true)
+})
+
+// What the camera page sends, through the real engine: it looks at the TV's frame and does each move.
+function camera(t, { stopsAt = Infinity } = {}) {
+  let round = null
+  const steer = (id, tick) => {
+    if (id !== 'p1' || tick > stopsAt) return null
+    const f = round ? JSON.parse(round.frame(0).json).f : null
+    const pose = [0, 0, 0, 0, 10, 10, 30]
+    let down = false
+    if (f?.[0] === 1 && f[1][1] > 20) {
+      down = f[1][0] === 2 && f[1][1] < 26
+      if (f[1][0] === 3) pose[2] = 100
+      if (f[1][0] === 4) pose[1] = 80
+    }
+    for (let i = 0; f?.[0] === 2 && i < f[3].length; i += 6) {
+      const [, kind, block, at] = f[3].slice(i)
+      const until = at - f[1][0]
+      if (kind === LOG && until > 2 && until <= 6) down = true
+      if (kind === BRANCH && Math.abs(until) < 12) pose[2] = 100
+      if (kind === BARREL && Math.abs(until) < 14) pose[1] = -block * 90
+    }
+    if (f?.[0] === 3) pose[4] = pose[5] = 95
+    return { more: pose, down }
+  }
+  return [steer, { onStep(tick, now) { round = now; t.wait(STEP) } }]
+}
+
+test('a whole game by camera through the real engine: every move counts, and both arms up begins each run', async () => {
+  const t = await startTable({ folder, players: 2, options: { speed: 'normal' } })
+  t.act('p1', 'camera', { on: 'soon' })
+  t.act('p1', 'camera', { on: 'yes' })
+  const steps = []
+  for (let n = 1; t.room.getState().status === 'playing'; n++) {
+    assert.ok(n < 20)
+    steps.push(t.state().step)
+    const [steer, more] = camera(t)
+    const outcome = playLiveRound(t, steer, { seed: n, ...more })
+    if (steps.at(-1) === 'run') assert.deepEqual([outcome.why, outcome.cleared], ['done', outcome.of])
+  }
+  assert.deepEqual(steps, ['meet', ...Array.from({ length: RUNS }, () => ['run', 'rest']).flat()])
+})
+
+test('the camera falls silent in the middle: 25 s later the pictures are back, and the run is kept', async () => {
+  const t = await startTable({ folder, players: 2 })
+  t.act('p1', 'camera', { on: 'yes' })
+  playLiveRound(t, ...camera(t))
+  const [steer, more] = camera(t, { stopsAt: 900 })
+  const outcome = playLiveRound(t, steer, more)
+  assert.deepEqual([outcome.why, outcome.quiet], ['lost', true])
+  assert.deepEqual([t.state().step, t.state().off, t.state().runs.length], ['camera', true, 1])
+})
+
+test('the runner leaves in the middle: the run goes on without anybody, ends, and somebody else can run', async () => {
+  const t = await startTable({ folder, players: 2 })
+  t.act('p2', 'thumb')
+  const outcome = playLiveRound(t, () => null, { onStep: tick => { if (tick === 200) t.leave('p2') } })
+  assert.equal(outcome.why, 'lost')
+  assert.deepEqual([t.state().step, t.state().thumb], ['rest', null])
+  assert.equal(t.phone('p1').role, 'watch')
+  playLiveRound(t, () => null, { onStep: tapsOn(t, 'p1', 'thumb') })
+  assert.deepEqual([t.state().step, t.state().thumb], ['run', 'p1'])
+})
+
+test('a pause in the middle of a run by thumb: a phone that is gone for a while', async () => {
+  const t = await startTable({ folder, players: 1 })
+  t.act('p1', 'thumb')
+  let stood = false
+  const outcome = playLiveRound(t, () => ({ x: 0, y: 0, down: false }), {
+    onStep(tick, round) {
+      t.wait(STEP)
+      if (tick === 300) t.lock('p1')
+      if (tick === 900) t.unlock('p1')
+      stood ||= JSON.parse(round.frame(0).json).f[1][1] === 4
+    },
+  })
+  assert.equal(outcome.why, 'done')
+  assert.ok(stood)
+})
+
+test('somebody who comes late sees the button before a run, and watches in one', async () => {
+  const t = await startTable({ folder, players: 1 })
+  const late = t.join()
+  assert.deepEqual([t.phone(late).step, t.phone(late).role], ['camera', null])
+  t.act('p1', 'thumb')
+  const later = t.join()
+  assert.deepEqual([t.phone(later).step, t.phone(later).role], ['run', 'watch'])
+})

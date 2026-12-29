@@ -385,7 +385,8 @@ export async function openParty(options, closers, say = () => {}) {
             continue
           }
           const pad = hand.page.locator('.live-pad').first()
-          const box = free && await pad.count() > 0 ? await pad.boundingBox() : null
+          // A round can end between the two questions. Then the pad is gone, and waiting for the next one is no failure.
+          const box = free && await pad.count() > 0 ? await pad.boundingBox({ timeout: 500 }).catch(() => null) : null
           const wish = box && picture.stage === view.stageNumber
             ? bot.found
               ? bot.steer({ view: view.panel, state: gameState(room.getState()), ...picture, id: phone.id, me: person })
