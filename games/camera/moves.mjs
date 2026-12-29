@@ -47,8 +47,9 @@ function upperBody(joints, arms, width) {
 
 function framing(body, width, arms, base, up) {
   const { head, hip, ankles, size, span, left, right } = body
-  if (span > Math.min(width * 0.66, 0.39) || [left, right].some(joint => joint[1] > 0.985)) return SIGN.back
-  if ([left, right].some(joint => atSide(joint, width))) return SIGN.middle
+  const shoulders = [left, right]
+  if (span > Math.min(width * 0.66, 0.39) || shoulders.some(([x, y]) => x < 0 || x > width || y > 0.985)) return SIGN.back
+  if (shoulders.some(joint => atSide(joint, width))) return SIGN.middle
   if (!up && (!head || head[1] < 0.04 || left[1] < 0.015 || right[1] < 0.015)) return SIGN.back
   if (!arms && (!hip || ankles.some(a => !a) || ankles.some(a => a[1] > 0.985))) return SIGN.back
   return (base?.size ?? size) < (arms ? 0.036 : 0.046) ? SIGN.nearer : SIGN.good
