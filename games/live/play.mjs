@@ -6,7 +6,7 @@
 //   playLiveRound(t, steer, { seed, onStep })                   one round. Its outcome, or null when it was cut short
 //
 // steer(id, tick) is each player's thumb, asked 15 times a second as a phone would send it. null is hands off,
-// and { down: true } the button alone.
+// { down: true } the button alone, and { more: [numbers] } extra local input.
 // onStep(tick, round) runs after every step, for someone leaving, a Skip, or a look at the world's frames.
 // Every frame, scene and note is made and checked on the way, as the server does. round.note(id) is that phone's
 // note right now, as JSON.
@@ -32,15 +32,13 @@ export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
         const button = count + (Boolean(thumb?.down) === (count % 2 === 1) ? 0 : 1)
         buttons.set(id, button)
         const whole = value => (typeof thumb?.x === 'number' ? Math.round(Math.max(-1, Math.min(1, value)) * 100) : null)
-        if (connected) slots.put(id, 'test', { n: round.tick + 1, x: whole(thumb?.x), y: whole(thumb?.y ?? 0), button }, time)
+        if (connected) slots.put(id, 'test', { n: round.tick + 1, x: whole(thumb?.x), y: whole(thumb?.y ?? 0), button, more: thumb?.more }, time)
       }
     }
     outcome = round.step(slots.read(players, time))
-    if (round.tick % 3 !== 1) {
-      if (round.frame(shown).event !== 'frame') throw new RangeError(`the live frame after step ${shown} is over ${MAX_FRAME_BYTES} bytes`)
-      shown = round.tick
-      for (const { id } of players) round.note(id)
-    }
+    if (round.frame(shown).event !== 'frame') throw new RangeError(`the live frame after step ${shown} is over ${MAX_FRAME_BYTES} bytes`)
+    shown = round.tick
+    for (const { id } of players) round.note(id)
     onStep(round.tick, round)
     if (room.getState().status !== 'playing' || room.getState().stageNumber !== round.stage) return null
   }

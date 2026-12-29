@@ -48,8 +48,14 @@ function makePage() {
       this.context ??= new Proxy({ canvas: this }, {
         get: (target, name) => target[name] ?? ((...args) => {
           for (const arg of args) assert.ok(typeof arg !== 'number' || Number.isFinite(arg), `${String(name)}(${args})`)
-          if (name === 'drawImage') assert.ok(args[0], 'a picture that is there')
+          if (name === 'fillRect') this.painted = true
+          if (name === 'drawImage') {
+            assert.ok(args[0], 'a picture that is there')
+            if (args[0].painted) this.painted = true
+            if (this.className === 'ball-clip' && args[1] === 0 && args[2] === 0) page.replayCourt = args[0].painted
+          }
           if (this.onStage) count(name)
+          if (this.className === 'ball-clip' && name === 'arc' && this.context.fillStyle === '#ffffff') page.replayBallX = args[0]
           if (name === 'createPattern') page.patterns += 1
           return name === 'createPattern' ? {} : undefined
         }),
@@ -132,7 +138,6 @@ test('the TV through a whole game: every state is there, and never too much to d
       playLiveRound(table, id => bot.steer({ frame: seen, state: table.state(), id, me: people[id] }), { seed: table.room.getState().stageNumber, onStep(tick, round) {
         page.now += 33
         if (tick === 1 || tick === 300) panel.scene(JSON.parse(round.scene().json).s) // 300: the line was cut.
-        if (tick % 3 === 1) return
         before = seen
         seen = JSON.parse(round.frame(shown).json).f
         shown = tick
@@ -169,6 +174,31 @@ test('the TV says who scored, and only when it was their own team\'s goal', asyn
   const by = table.state().crabs.findIndex(({ id }) => id === 'p2')
   show(frame([], table.state().teams.p2, by))
   assert.ok(says('Name 1 scores!'), 'also when the TV missed the moment itself')
+})
+
+test('the goal replay shows about two seconds before the goal and plays at game speed', async () => {
+  const table = await startTable({ folder, players: 2 })
+  table.waitForDeadline()
+  const { page, panel, says } = openTV()
+  panel.update(view(table))
+  panel.scene({ r: 27, left: 60 })
+  const goalAt = 90
+  for (let step = 0; step < goalAt + 65; step++) {
+    const goal = step >= goalAt ? 0 : -1
+    page.now += 1000 / 30
+    panel.frame([[1, 40, 0, 0], [step, 304], [300, 304, -1, 0, 600, 304, -1, 0], [], [goal, -1]])
+  }
+  end(table, 0, { left: 2000 })
+  end(table, -1)
+  panel.update(view(table))
+  assert.ok(says('The last goal'))
+  assert.ok(page.replayCourt, 'the court is there even when the goal arrives before the first paint')
+  assert.equal(page.replayBallX, goalAt - 57)
+  page.frames.shift()(page.now + 1_000)
+  assert.ok(Math.abs(page.replayBallX - (goalAt - 27)) < 0.1, `ball at ${page.replayBallX}`)
+  page.frames.shift()(page.now + 3_000)
+  assert.equal(page.replayBallX, goalAt + 17, 'about 600 ms after the goal')
+  panel.unmount()
 })
 
 test('a crab is made once, when its pictures are there, and a picture that never comes keeps nobody', async () => {
