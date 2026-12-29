@@ -10,7 +10,7 @@ import { createRoom } from '../room.mjs'
 import { createRoomHub } from '../stream.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
 import { playLiveRound } from './play.mjs'
-import { MAX_FRAME_BYTES, MAX_NOTE_NUMBER, MAX_ROUND_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
+import { MAX_FRAME_BYTES, MAX_FRAME_GAP_STEPS, MAX_NOTE_NUMBER, MAX_ROUND_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
 
 const content = loadContent()
 const dots = await loadModule(`${SAMPLES_DIR}/dots`, 'dots')
@@ -101,19 +101,19 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
   return p
 }
 
-test('30 steps and 20 frames a second, each at most 1 KiB, numbers only, with a round and a rising step', () => {
+test('30 steps and 30 frames a second, each at most 1 KiB, numbers only, with a round and a rising step', () => {
   const p = party({ players: 8 })
   for (let i = 0; i < 8; i++) p.say(i, { x: i % 2 ? 90 : -90, y: 40, button: 1 })
   p.pass(1_000)
   assert.equal(p.tv.of('scene').length, 1)
   const frames = p.tv.of('frame')
-  assert.ok(frames.length >= 19 && frames.length <= 20, `${frames.length} frames`)
+  assert.ok(frames.length >= 29 && frames.length <= 30, `${frames.length} frames`)
   assert.ok(Math.abs(frames.at(-1).data.t - 30) <= 1)
   let last = 0
   for (const { data, bytes } of frames) {
     assert.ok(bytes <= MAX_FRAME_BYTES)
     assert.equal(data.r, p.stage())
-    assert.ok(data.t > last)
+    assert.equal(data.t, last + 1)
     last = data.t
     assert.ok(data.f.flat(3).every(Number.isFinite))
   }
@@ -215,6 +215,69 @@ test('presses that come in one input are felt one after the other, with the butt
   assert.equal(read(5_000), '- up') // Nobody there: hands off.
   put(7, 1_006, 5_000)
   assert.equal(read(5_001), '- up') // And nothing left over for later.
+})
+
+test('a slow answer can bunch up eight presses while steering without losing them', () => {
+  const slots = createSlots()
+  const seats = [{ id: 'p1' }]
+  slots.put('p1', 'a', { n: 1, x: 65, y: -20, button: 1 }, 0)
+  assert.equal(slots.read(seats, 30).p1.pressed, true)
+  slots.put('p1', 'a', { n: 2, x: -75, y: -20, button: 17 }, 400)
+  const steps = Array.from({ length: 16 }, (_, i) => slots.read(seats, 400 + i * 30).p1)
+  assert.deepEqual(steps.map(({ pressed, button }) => [pressed, button]), [
+    [false, false], ...Array.from({ length: 7 }, () => [true, false]), [true, true],
+    ...Array.from({ length: 7 }, () => [false, true]),
+  ])
+  assert.ok(steps.every(({ x }) => x === -0.75))
+  assert.equal(slots.read(seats, 890).p1.pressed, false)
+})
+
+test('a taken-back shot is not counted twice, and a new shot still counts before the next step', () => {
+  const slots = createSlots()
+  const seats = [{ id: 'p1', away: false }]
+  const put = (n, button, x) => slots.put('p1', 'a', { n, button, x, y: x === null ? null : 0 }, 0)
+  put(1, 2, -80)
+  assert.equal(slots.read(seats, 1).p1.pressed, true)
+  put(2, 0, null) // Page hid before the answer.
+  put(3, 2, 60) // Back with a new shot before the world takes the next step.
+  assert.equal(put(1, 2, -80), 'old-number')
+  const { pressed, x } = slots.read(seats, 2).p1
+  assert.deepEqual([pressed, x], [true, 0.6])
+  assert.equal(slots.read(seats, 3).p1.pressed, false)
+})
+
+test('extra numbers belong to one seat, clear on omission or handover, and expire in real time', () => {
+  const slots = createSlots()
+  const seats = [{ id: 'p1' }, { id: 'p2' }]
+  const thumb = { n: 1, x: null, y: null, button: 1, more: [0, -50, 123] }
+  slots.put('p1', 'a', thumb, 0, 1_000)
+  const shown = slots.read(seats, 1, 1_499)
+  assert.deepEqual([shown.p1.more, shown.p1.held, shown.p1.pressed, shown.p2.more], [[0, -50, 123], false, true, null])
+  shown.p1.more[0] = 999
+  assert.deepEqual(slots.read(seats, 2, 1_499).p1.more, [0, -50, 123])
+  assert.equal(slots.read(seats, 3, 1_500).p1.more, null)
+  slots.put('p1', 'a', { ...thumb, n: 2, more: [4] }, 4, 1_501)
+  assert.deepEqual(slots.read(seats, 4, 1_501).p1.more, [4])
+  slots.put('p1', 'a', { ...thumb, n: 3, more: undefined }, 5, 1_502)
+  assert.equal(slots.read(seats, 5, 1_502).p1.more, null)
+  slots.put('p1', 'b', thumb, 6, 1_503)
+  slots.clear('p1')
+  assert.equal(slots.read(seats, 6, 1_503).p1.more, null)
+})
+
+test('the hub takes extra numbers from a local phone only', () => {
+  const read = []
+  const p = party({ rules: { step(world, inputs) {
+    read.push(inputs)
+    return dots.rules.step(world, inputs, () => 0.5)
+  } } })
+  assert.equal(p.say(0, { more: [0, 73] }).ok, true)
+  const p2 = p.state().players[1].id
+  const far = p.hub.letFarIn({ watching: () => false })
+  assert.equal(far.thumb(p2, 'relay', { round: p.stage(), n: 1, x: -80, y: 0, button: 1, more: [4, 999] }), null)
+  p.pass(40)
+  assert.deepEqual(read[0].p1.more, [0, 73])
+  assert.deepEqual([read[0].p2.more, read[0].p2.x, read[0].p2.pressed], [null, -0.8, true])
 })
 
 test('after a stall of 2 s the world catches up 3 steps and lets the rest go', () => {
@@ -379,7 +442,7 @@ test('a thumb is never longer than 1, whatever a phone sends', () => {
   assert.deepEqual([read(-30, 0).x, read(0, 0).x], [-0.3, 0])
 })
 
-test('a TV that stops reading gets nothing more until it reads, and then only the newest', () => {
+test('a TV that stops reading for more than MAX_FRAME_GAP_STEPS gets only a new scene', () => {
   const p = party()
   p.pass(200)
   p.tv.stuck = true
@@ -392,7 +455,7 @@ test('a TV that stops reading gets nothing more until it reads, and then only th
   p.pass(100)
   const next = p.tv.of('frame', 'scene').slice(stuckAt)
   assert.equal(next[0].event, 'scene') // It missed over a second, so it gets everything.
-  assert.ok(next[0].data.t >= 50)
+  assert.ok(next[0].data.t - p.tv.of('frame', 'scene')[stuckAt - 1].data.t > MAX_FRAME_GAP_STEPS)
   assert.ok(next.length <= 3)
 })
 
@@ -404,9 +467,10 @@ test('a TV that misses a little gets one frame with all that changed', () => {
   p.pass(100)
   const before = p.tv.of('frame', 'scene').at(-1).data.t
   p.pass(200)
+  const resumeAt = p.tv.of('frame', 'scene').length
   p.tv.read()
   p.pass(40)
-  const { event, data } = p.tv.of('frame', 'scene').at(-1)
+  const { event, data } = p.tv.of('frame', 'scene')[resumeAt]
   assert.equal(event, 'frame')
   assert.ok(data.t - before >= 6)
   assert.ok(data.f[2].length >= 4 * 4, 'what every step it missed painted')
@@ -630,6 +694,18 @@ test('in a builder\'s test a hand can press the button without a thumb on the pa
     playLiveRound({ room: party({ rules: { step } }).room }, (id, tick) => (tick < 4 ? thumb : null))
     assert.deepEqual([seen[0].held, seen[0].button, seen[0].pressed, seen[0].x], [false, true, true, 0])
   }
+})
+
+test('the builder can send extra numbers and catches a single step with an oversized frame', () => {
+  const seen = []
+  const step = (world, inputs, random) => {
+    seen.push(inputs.p1.more)
+    return dots.rules.step(world, inputs, random)
+  }
+  const frame = (world, since) => since === 0 && world.step === 1 ? Array(600).fill(10) : []
+  const p = party({ rules: { step, frame } })
+  assert.throws(() => playLiveRound({ room: p.room }, () => ({ more: [0, 25] })), /after step 0 is over 1024 bytes/)
+  assert.deepEqual(seen, [[0, 25]])
 })
 
 // --- A note for one phone ---

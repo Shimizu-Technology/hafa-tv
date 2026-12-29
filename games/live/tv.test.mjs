@@ -43,7 +43,7 @@ function screen({ panel: more } = {}) {
   player.attach({
     scene: scene => { seen.scenes.push(scene); seen.order.push('scene') },
     frame: frame => { seen.frames.push(frame.x); seen.order.push(frame.x) },
-    draw: (from, to, mix) => seen.draws.push({ from, to, mix, at: time }),
+    draw: (from, to, mix, newest) => seen.draws.push({ from, to, mix, newest, at: time }),
     ...more,
   })
   return s
@@ -80,6 +80,100 @@ test('the picture glides between frames, every frame counts once in order, and i
   assert.equal(new Set(s.frames).size, s.frames.length)
   assert.ok(s.frames.length > 100)
   assert.equal(s.scenes.length, 1)
+})
+
+// Deliver in wire order, even when a late packet holds up the ones after it.
+function line(s, steps, { late = () => 0, paint = STEP / 2 } = {}) {
+  const start = s.time
+  let here = start
+  const frames = Array.from({ length: steps }, (_, i) => {
+    const t = i + 1
+    here = Math.max(here, start + t * STEP + late(t))
+    return { t, here }
+  })
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  for (let next = start + paint, i = 0; next <= start + steps * STEP; next += paint) {
+    while (frames[i]?.here <= next) {
+      const frame = frames[i++]
+      s.wait(frame.here - s.time)
+      s.player.frame(at(1, frame.t))
+    }
+    s.paint(next - s.time)
+  }
+  return s.draws.map(({ from, to, mix, newest, at }) => {
+    const picture = from.x + (to.x - from.x) * mix
+    assert.ok(picture <= newest.x)
+    return { picture, behind: at - start - picture * STEP, at: at - start }
+  })
+}
+
+function glides(pictures, paint) {
+  for (let i = 1; i < pictures.length; i++) {
+    const moved = pictures[i].picture - pictures[i - 1].picture
+    assert.ok(moved > 0 && moved <= paint / STEP * 1.25, `moved ${moved} steps at ${pictures[i].at} ms`)
+  }
+}
+
+test('a steady line holds back about 45 ms on both a 60 Hz and a 30 Hz screen', () => {
+  for (const paint of [STEP / 2, STEP]) {
+    const pictures = line(screen(), 150, { paint }).slice(-50)
+    glides(pictures, paint)
+    assert.ok(pictures.every(({ behind }) => behind >= 40 && behind <= 50))
+  }
+})
+
+test('0 to 40 ms of jitter raises the delay, and a steady line brings it back down slowly', () => {
+  const pictures = line(screen(), 360, { late: t => t >= 30 && t < 150 ? (t % 3) * 20 : 0 })
+  const during = pictures.filter(({ at }) => at > 2_000 && at < 4_900)
+  glides(during, STEP / 2)
+  assert.ok(during.every(({ behind }) => behind >= 72 && behind <= 90))
+  const recovering = pictures.find(({ at }) => at >= 6_000)
+  assert.ok(recovering.behind > 55 && recovering.behind < 85, `${recovering.behind} ms`)
+  assert.ok(pictures.slice(-50).every(({ behind }) => behind <= 50))
+})
+
+test('packets arriving three at a time still paint smoothly on a TV with a 30 Hz paint loop', () => {
+  const s = screen()
+  const pictures = line(s, 180, { late: t => ((3 - t % 3) % 3) * STEP, paint: STEP }).slice(-80)
+  glides(pictures, STEP)
+  assert.ok(pictures.every(({ behind }) => behind >= 97 && behind <= 119))
+  assert.deepEqual(s.frames, Array.from({ length: s.frames.length }, (_, i) => i))
+})
+
+test('after a 300 ms hole the player catches up in order and settles back to the steady delay', () => {
+  const s = screen()
+  const pictures = line(s, 330, { late: t => t === 50 ? 300 : 0 })
+  for (let i = 1; i < pictures.length; i++) {
+    assert.ok(pictures[i].picture >= pictures[i - 1].picture)
+  }
+  assert.ok(pictures.some(({ behind }) => behind > 270), 'the picture held when there was nothing to draw')
+  glides(pictures.slice(-50), STEP / 2)
+  assert.ok(pictures.slice(-50).every(({ behind }) => behind >= 40 && behind <= 50))
+  assert.deepEqual(s.frames, Array.from({ length: s.frames.length }, (_, i) => i))
+  assert.deepEqual(s.behind, [])
+})
+
+test('draw sees the newest numbers with a lone scene, ahead of interpolation, and after scene catch-up', () => {
+  const s = screen()
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  s.paint()
+  assert.equal(s.draws.at(-1).newest, s.draws.at(-1).from)
+  s.player.frame(at(1, 1))
+  s.player.frame(at(1, 2))
+  s.paint()
+  assert.equal(s.draws.at(-1).newest.x, 2)
+  assert.ok(s.draws.at(-1).from.x < 2 && s.draws.at(-1).to.x < 2)
+  s.wait(100 * STEP)
+  s.player.scene(scene(1, 100))
+  s.player.frame(at(1, 101))
+  s.player.frame(at(1, 99))
+  s.paint()
+  assert.equal(s.draws.at(-1).newest.x, 101)
+  for (let i = 0; i < 20; i++) s.paint()
+  assert.equal(s.draws.at(-1).newest, s.draws.at(-1).from)
+  assert.deepEqual(s.scenes, [{ floor: 0 }, { floor: 100 }])
 })
 
 test('a frame from the last round, or an older one, is never shown, however late it comes', () => {

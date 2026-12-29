@@ -4,7 +4,8 @@
  *   scene(everything)      a new round, the connection came back, or a crowded moment: start the picture from this
  *   frame(numbers)         once for every frame, in order, when its moment comes: put its changes in. After a
  *                          scene too, with the changes since the last frame, which that scene already has
- *   draw(from, to, mix)    every time the TV paints. The picture is between two frames, `mix` from 0 to 1
+ *   draw(from, to, mix, newest)  the picture is between two frames, `mix` from 0 to 1.
+ *                               `newest` has numbers from the latest frame to arrive, without the wait.
  *
  * When the TV fell behind and a newer scene is due as well, it goes there and leaves out what came before: that
  * scene has it all. It paints a little behind the newest frame, just enough that the next one is there in time. The signed
@@ -14,10 +15,10 @@
   'use strict'
 
   var STEP_MS = 1000 / 30
-  var LEAST_DELAY_MS = 70 // Frames are one or two steps apart, so this is one frame and a little.
+  var LEAST_DELAY_MS = 45 // One step and room for small bumps on the line.
   var MOST_DELAY_MS = 150
   var LOST_MS = 250 // Further off than this isn't jitter: the server or the network stopped for a while.
-  var MOST_WAITING = 500 // 25 s of frames nobody painted. Then the page asks for a new start.
+  var MOST_WAITING = 500 // Bound the queue even when it is full of scenes.
 
   function createPlayer(options) {
     var raf = options.raf
@@ -27,18 +28,20 @@
     var stage = null // The round on the screen, from the view. null when nothing is being played.
     var from = null // The last frame shown.
     var waiting = [] // Frames, and scenes: those have `s`. The first of a round is always a scene.
-    var newest = 0
+    var newest = null
+    var arrivedAt = 0
     var base = 0 // When step 0 would have arrived, by the way frames have been arriving.
     var first = 0 // The same, for the frame that arrived soonest.
     var head = 0 // The step on the screen.
     var delay = LEAST_DELAY_MS
     var loop = null
-    var paintedAt = 0
+    var paintedAt = null
     var paints = []
     var emptied = false // With no panel: one that still comes has nothing to start from.
 
     function reset() {
       from = null
+      newest = null
       waiting = []
       if (loop !== null) cancel(loop)
       loop = null
@@ -46,17 +49,25 @@
       emptied = false
     }
 
-    function arrived(step, at) {
-      var born = at - step * STEP_MS
-      var off = born - base
-      if (Math.abs(off) > LOST_MS) {
-        base = born
-        first = born
+    function arrived(data, at) {
+      var born = at - data.t * STEP_MS
+      var gap = at - arrivedAt
+      if (born - base > LOST_MS && gap >= LOST_MS) {
+        // If the server stopped, its step clock is now late. If packets only bunched up, the next
+        // ones will pull it back to the original clock.
+        base = first = born
       } else {
-        base += off * (off < 0 ? 0.3 : 0.05)
+        base = Math.min(born, base + gap / 500)
       }
       if (born < first) first = born
-      newest = step
+
+      if (gap < LOST_MS) {
+        // How late could we draw up to the previous frame and still have this one to draw towards?
+        var needs = at - base - newest.t * STEP_MS + LEAST_DELAY_MS - STEP_MS
+        delay = Math.min(MOST_DELAY_MS, Math.max(delay, needs))
+      }
+      newest = data
+      arrivedAt = at
     }
 
     function show(next) {
@@ -73,7 +84,7 @@
         from = waiting[0]
         head = from.t
       }
-      var passed = paintedAt ? Math.min(at - paintedAt, 1000) : 0
+      var passed = paintedAt === null ? 0 : Math.min(at - paintedAt, 1000)
       paintedAt = at
       paints.push(passed)
       if (paints.length > 60) paints.shift()
@@ -82,17 +93,21 @@
       var next = head + passed / STEP_MS
       var off = goal - next
       if (Math.abs(off) * STEP_MS > LOST_MS) next = goal
-      else next += off * 0.1
-      if (next > newest && newest > from.t) delay = Math.min(MOST_DELAY_MS, delay + 4) // It ran out: wait longer.
-      else delay = Math.max(LEAST_DELAY_MS, delay - passed / 500)
-      head = Math.max(head, Math.min(next, newest))
+      else {
+        // Gain or give up a little ground at a time, even when a burst raises the delay all at once.
+        var change = passed / STEP_MS * 0.2
+        next += Math.max(-change, Math.min(change, off * 0.1))
+      }
+      delay = Math.max(LEAST_DELAY_MS, delay - passed / 100)
+      head = Math.max(head, Math.min(next, newest.t))
 
       var due = 0
       var skip = 0
       for (; due < waiting.length && waiting[due].t <= head; due++) if (waiting[due].s !== undefined) skip = due
-      waiting.splice(0, due).slice(skip).forEach(show)
+      for (var i = skip; i < due; i++) show(waiting[i])
+      if (due) waiting.splice(0, due)
       var to = waiting[0] || from
-      panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t))
+      panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t), newest.f)
       loop = raf(run)
     }
 
@@ -112,8 +127,8 @@
     }
 
     function take(data) {
-      if (data.t <= newest) return
-      arrived(data.t, now())
+      if (data.t <= newest.t) return
+      arrived(data, now())
       waiting.push(data)
       if (waiting.length > MOST_WAITING) {
         reset()
@@ -149,10 +164,11 @@
           take(data)
           return
         }
-        newest = data.t
-        base = first = now() - data.t * STEP_MS
+        newest = data
+        arrivedAt = now()
+        base = first = arrivedAt - data.t * STEP_MS
         delay = LEAST_DELAY_MS
-        paintedAt = 0
+        paintedAt = null
         waiting.push(data)
         start()
       },
