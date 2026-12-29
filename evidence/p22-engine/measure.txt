@@ -1,0 +1,92 @@
+base, party, run 1
+8 phones and the party TV page, 0.45 min, 1 rounds, 3824 inputs taken. Load average 214 to 214, 10 cores
+Thumb to picture: half within 154 ms, 95% within 190 ms, the most 202 ms (181)
+  of which thumb to server: half within 43 ms, 95% within 69 ms, the most 79 ms (205)
+An input and its answer: half within 1 ms, 95% within 4 ms, the most 88 ms (4296)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1450)
+base, party, run 2
+8 phones and the party TV page, 0.45 min, 1 rounds, 3825 inputs taken. Load average 209 to 209, 10 cores
+Thumb to picture: half within 152 ms, 95% within 196 ms, the most 207 ms (178)
+  of which thumb to server: half within 41 ms, 95% within 67 ms, the most 81 ms (202)
+An input and its answer: half within 1 ms, 95% within 2 ms, the most 53 ms (4301)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 17 ms (1443)
+base, party, run 3
+8 phones and the party TV page, 0.45 min, 1 rounds, 3827 inputs taken. Load average 174 to 174, 10 cores
+Thumb to picture: half within 156 ms, 95% within 188 ms, the most 209 ms (184)
+  of which thumb to server: half within 42 ms, 95% within 71 ms, the most 91 ms (206)
+An input and its answer: half within 1 ms, 95% within 4 ms, the most 66 ms (4302)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1450)
+final, party, run 1
+8 phones and the party TV page, 0.45 min, 1 rounds, 3849 inputs taken. Load average 187 to 187, 10 cores
+Thumb to picture: half within 120 ms, 95% within 162 ms, the most 176 ms (177)
+  thumb to server: half within 24 ms, 95% within 34 ms, the most 984 ms (186)
+  server to picture: half within 93 ms, 95% within 134 ms, the most 152 ms (177)
+An input and its answer: half within 1 ms, 95% within 3 ms, the most 74 ms (4333)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1450)
+final, party, run 2
+8 phones and the party TV page, 0.45 min, 1 rounds, 3887 inputs taken. Load average 179 to 179, 10 cores
+Thumb to picture: half within 124 ms, 95% within 173 ms, the most 195 ms (179)
+  thumb to server: half within 24 ms, 95% within 36 ms, the most 1114 ms (187)
+  server to picture: half within 102 ms, 95% within 148 ms, the most 165 ms (179)
+An input and its answer: half within 1 ms, 95% within 4 ms, the most 91 ms (4360)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 17 ms (1449)
+final, party, run 3
+8 phones and the party TV page, 0.45 min, 1 rounds, 3755 inputs taken. Load average 174 to 174, 10 cores
+Thumb to picture: half within 116 ms, 95% within 147 ms, the most 165 ms (184)
+  thumb to server: half within 24 ms, 95% within 35 ms, the most 1144 ms (192)
+  server to picture: half within 91 ms, 95% within 124 ms, the most 137 ms (184)
+An input and its answer: half within 1 ms, 95% within 6 ms, the most 65 ms (4223)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 19 ms (1456)
+baseline rerun, party
+8 phones and the party TV page, 0.45 min, 1 rounds, 3824 inputs taken. Load average 205 to 205, 10 cores
+Thumb to picture: half within 170 ms, 95% within 218 ms, the most 255 ms (184)
+  thumb to server: half within 46 ms, 95% within 78 ms, the most 830 ms (192)
+  server to picture: half within 126 ms, 95% within 159 ms, the most 176 ms (184)
+An input and its answer: half within 1 ms, 95% within 5 ms, the most 89 ms (4299)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 17 ms (1452)
+base, tv, run 1
+8 phones and the signed TV page, 0.45 min, 1 rounds, 2712 inputs taken. Load average 160 to 160, 10 cores
+Thumb to picture: half within 157 ms, 95% within 199 ms, the most 275 ms (129)
+  of which thumb to server: half within 38 ms, 95% within 68 ms, the most 151 ms (207)
+An input and its answer: half within 1 ms, 95% within 4 ms, the most 141 ms (4302)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1031)
+base, tv, run 2
+8 phones and the signed TV page, 0.45 min, 1 rounds, 2639 inputs taken. Load average 158 to 158, 10 cores
+Thumb to picture: half within 157 ms, 95% within 201 ms, the most 241 ms (124)
+  of which thumb to server: half within 37 ms, 95% within 67 ms, the most 89 ms (200)
+An input and its answer: half within 2 ms, 95% within 6 ms, the most 123 ms (4151)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1015)
+base, tv, run 3
+8 phones and the signed TV page, 0.45 min, 1 rounds, 1820 inputs taken. Load average 149 to 149, 10 cores
+Thumb to picture: half within 167 ms, 95% within 213 ms, the most 288 ms (122)
+  of which thumb to server: half within 28 ms, 95% within 67 ms, the most 290 ms (184)
+An input and its answer: half within 3 ms, 95% within 67 ms, the most 370 ms (2691)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 19 ms (1010)
+final, tv, run 1
+8 phones and the signed TV page, 0.45 min, 1 rounds, 2724 inputs taken. Load average 188 to 188, 10 cores
+Thumb to picture: half within 123 ms, 95% within 173 ms, the most 229 ms (129)
+  thumb to server: half within 23 ms, 95% within 174 ms, the most 824 ms (137)
+  server to picture: half within 100 ms, 95% within 147 ms, the most 173 ms (129)
+An input and its answer: half within 2 ms, 95% within 6 ms, the most 90 ms (4257)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1044)
+final, tv, run 2
+8 phones and the signed TV page, 0.45 min, 1 rounds, 2725 inputs taken. Load average 188 to 188, 10 cores
+Thumb to picture: half within 117 ms, 95% within 137 ms, the most 143 ms (125)
+  thumb to server: half within 30 ms, 95% within 282 ms, the most 412 ms (133)
+  server to picture: half within 89 ms, 95% within 110 ms, the most 113 ms (125)
+An input and its answer: half within 1 ms, 95% within 4 ms, the most 30 ms (4272)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 17 ms (1034)
+final, tv, run 3
+8 phones and the signed TV page, 0.45 min, 1 rounds, 2780 inputs taken. Load average 200 to 200, 10 cores
+Thumb to picture: half within 105 ms, 95% within 129 ms, the most 145 ms (126)
+  thumb to server: half within 26 ms, 95% within 386 ms, the most 1248 ms (134)
+  server to picture: half within 85 ms, 95% within 102 ms, the most 116 ms (126)
+An input and its answer: half within 1 ms, 95% within 3 ms, the most 20 ms (4374)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 19 ms (1027)
+baseline rerun, tv
+8 phones and the signed TV page, 0.45 min, 1 rounds, 2660 inputs taken. Load average 227 to 227, 10 cores
+Thumb to picture: half within 154 ms, 95% within 197 ms, the most 208 ms (126)
+  thumb to server: half within 38 ms, 95% within 304 ms, the most 818 ms (134)
+  server to picture: half within 122 ms, 95% within 141 ms, the most 143 ms (126)
+An input and its answer: half within 2 ms, 95% within 5 ms, the most 35 ms (4196)
+From one TV picture to the next: half within 17 ms, 95% within 17 ms, the most 18 ms (1040)
