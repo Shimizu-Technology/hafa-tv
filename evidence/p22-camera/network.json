@@ -1,0 +1,87 @@
+{
+  "sizes": [
+    {
+      "name": "phone-upright",
+      "overflow": 0,
+      "bottom": 784,
+      "top": 736,
+      "height": 48,
+      "viewport": 844,
+      "ipad": false
+    },
+    {
+      "name": "phone-sideways",
+      "overflow": 0,
+      "bottom": 330,
+      "top": 282,
+      "height": 48,
+      "viewport": 390,
+      "ipad": false
+    },
+    {
+      "name": "ipad",
+      "overflow": 0,
+      "bottom": 1063,
+      "top": 1015,
+      "height": 48,
+      "viewport": 1180,
+      "ipad": true
+    },
+    {
+      "name": "small-iphone",
+      "overflow": 0,
+      "bottom": 508,
+      "top": 445,
+      "height": 63,
+      "viewport": 568,
+      "ipad": false
+    },
+    {
+      "name": "desktop",
+      "overflow": 0,
+      "bottom": 740,
+      "top": 692,
+      "height": 48,
+      "viewport": 800,
+      "ipad": false
+    }
+  ],
+  "requests": [
+    "/api/do",
+    "/api/here",
+    "/api/input",
+    "/api/session",
+    "/api/stream",
+    "/camera",
+    "/camera/capture.mjs",
+    "/camera/jump.mjs",
+    "/camera/model/pose_landmarker_lite.task",
+    "/camera/model/vision_bundle.mjs",
+    "/camera/model/vision_wasm_module_internal.js",
+    "/camera/model/vision_wasm_module_internal.wasm",
+    "/camera/moves.mjs",
+    "/camera/numbers.mjs",
+    "/camera/page.css",
+    "/camera/page.js",
+    "/camera/worker.js",
+    "/live/phone.js"
+  ],
+  "posts": {
+    "/api/session": 9,
+    "/api/here": 28,
+    "/api/do": 15,
+    "/api/input": 763
+  },
+  "posePacketsAccepted": 763,
+  "cameraTapValues": [
+    "soon",
+    "no",
+    "yes"
+  ],
+  "onlySameOrigin": true,
+  "blockedBy": "connect-src",
+  "jumps": 3,
+  "jumpAgeMedianMs": 40,
+  "runPacketsPerSecond": 29.8,
+  "chip": "CPU"
+}
