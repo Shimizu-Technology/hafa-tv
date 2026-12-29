@@ -707,6 +707,19 @@ test('the report separates empty looks from gaps in the camera and includes the 
   assert.match(text, /Brightness \(half \/ darkest tenth\): 92 \/ 92/)
 })
 
+test('the longest time without a body is the same whether another look comes after a gap or not', () => {
+  const longest = after => {
+    const report = createReport()
+    const look = (at, people) => report.look(at, { pose: { sign: SIGN.nobody }, people, reasons: [], model: 20, brightness: 90 }, 'CPU')
+    look(1_000, 0)
+    look(1_100, 0)
+    if (after) look(2_000, 1)
+    report.endLook(2_000)
+    return report.text(2_000, '', 0).match(/Longest without a body: (\d+)/)[1]
+  }
+  assert.equal(longest(false), '600')
+  assert.equal(longest(true), '600')
+})
 
 test('a refused lens switch leaves the working camera and its seat in place', async () => {
   const page = await cameraPage()

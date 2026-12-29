@@ -196,7 +196,7 @@ export function createReport() {
         if (gap > 250) gap250++
         if (gap > 500) {
           gap500++
-          longestZero = Math.max(longestZero, zeroFor(lastLook))
+          longestZero = Math.max(longestZero, zeroFor(lastLook + 500)) // The same end as when the looks stop for good.
           zeroAt = null
         }
       }
