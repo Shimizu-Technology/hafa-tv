@@ -118,10 +118,18 @@ async function standIn(t) {
 const SPY = `(() => {
   window.tracks = []
   window.askedFor = []
+  const Stream = EventSource
+  window.EventSource = class extends Stream {
+    constructor(...args) {
+      super(...args)
+      this.addEventListener('state', event => { window.phoneStep = JSON.parse(event.data).panel?.step })
+    }
+  }
   const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
   navigator.mediaDevices.getUserMedia = async options => {
     askedFor.push(options)
     if (window.denyCamera) throw new DOMException('Denied', 'NotAllowedError')
+    if (window.waitForTV) await new Promise(resolve => { window.cameraMayOpen = resolve })
     const media = await get(options)
     tracks.push(...media.getTracks())
     return media
@@ -323,13 +331,23 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
   await sign('Camera off')
   await page.block([])
   await actionReady()
+  await page.run('window.waitForTV = true')
   await click()
+  await page.until("typeof window.cameraMayOpen === 'function'", 'permission to open the camera')
+  // The TV can move on while the camera is still opening. It only needs to hear "yes" in the camera step.
+  pier('meet', 'camera')
+  await page.until("window.phoneStep === 'meet'", 'the TV moving on')
+  await page.run('window.waitForTV = false; cameraMayOpen()')
   await sign('Camera on', 60_000)
+  const skipped = server.view().stageNumber
+  await until(() => inputs.some(body => body.round === skipped && body.more?.[0] === 0), 'tracking after the TV moves on')
+  const tapsBeforeSeatLoss = calls.length
   server.show({ ...server.view(), panel: { ...server.view().panel, role: 'watch' } })
   await track('ended')
   const out = inputs.length
   await delay(300)
   assert.equal(inputs.length, out)
+  assert.equal(calls.length, tapsBeforeSeatLoss, 'the TV took the role away itself')
 
   pier('camera', 'watch')
   await actionReady()

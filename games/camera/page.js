@@ -163,6 +163,7 @@ function take(next) {
   }
   view = next
   loaded = true
+  if (attempt && isCamera()) attempt.reserved = true
   if (!inPier()) {
     const seatLost = next.status === 'removed' || next.status === 'unjoined'
     if (attempt) stop(seatLost ? 'This device lost its seat.' : 'The game is over.')
@@ -311,6 +312,7 @@ const capture = createCamera({
     if (!attempt.live) {
       attempt.live = true
       void ready(attempt)
+      syncInput()
     }
     pose(data)
   },
@@ -341,7 +343,8 @@ function stop(message) {
   clearTimeout(mine.readyTimer)
   thumb.release()
   why = message
-  if (connection && inPier() && (mine.soon || isCamera())) {
+  // If the TV already took this seat away, there is nothing to turn off. Keep the off tap for a claim still in flight.
+  if (connection && inPier() && (isCamera() || (mine.soon && !mine.reserved))) {
     const to = { connection, round: view.stageNumber }
     turnOff(mine, to)
   }

@@ -39,6 +39,9 @@ test('a distant child fits in a fifth of the picture, a clipped player must back
   assert.equal(camera().look(person({ size: 0.073, y: 0.58 })).sign, SIGN.good)
   assert.equal(camera().look(person({ size: 0.04, y: 0.58 })).sign, SIGN.nearer)
   assert.equal(camera().look(person({ size: 0.22, y: 0.35 })).sign, SIGN.back)
+  const clipped = person({ x: 0.13, seated: true })
+  clipped[12] = [-0.01, 0.45, 0.2]
+  assert.equal(camera({ arms: true }).look(clipped).sign, SIGN.back)
   assert.equal(camera().look(person({ x: 0.1 })).sign, SIGN.middle)
   assert.equal(camera().look().sign, SIGN.nobody)
   assert.equal(createMoves()({ at: 100, width: 1.1, bodies: [person()], dark: true }).sign, SIGN.dark)

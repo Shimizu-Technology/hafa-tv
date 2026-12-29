@@ -13,10 +13,15 @@ const mean = (a, b) => (a + b) / 2
 const mix = (from, to, by) => from + (to - from) * by
 const fixed = (value, lo = -100, hi = 100) => Math.round(Math.max(lo, Math.min(hi, value)))
 const point = (joints, i) => joints[i]?.length === 3 && joints[i].every(Number.isFinite) && joints[i][2] >= 0.5 ? joints[i] : null
+const atEdge = ([x, y], width) => x < 0.015 || x > width - 0.015 || y < 0.015 || y > 0.985
 
-function upperBody(joints, arms) {
-  const left = point(joints, 11)
-  const right = point(joints, 12)
+function upperBody(joints, arms, width) {
+  let left = point(joints, 11)
+  let right = point(joints, 12)
+  if (!left && !right) return null
+  // An unseen shoulder predicted just outside the picture can still tell us the person is cut off.
+  if (!left && joints[11]?.every(Number.isFinite) && atEdge(joints[11], width)) left = joints[11]
+  if (!right && joints[12]?.every(Number.isFinite) && atEdge(joints[12], width)) right = joints[12]
   if (!left || !right) return null
   const span = Math.hypot(left[0] - right[0], left[1] - right[1])
   if (span < 0.024 || left[0] < right[0]) return null
@@ -34,8 +39,7 @@ function upperBody(joints, arms) {
 
 function framing(body, width, arms) {
   const { x, head, hip, ankles, size, span, left, right } = body
-  if (!head || head[1] < 0.04 || span > Math.min(width * 0.66, 0.39) ||
-    [left, right].some(shoulder => shoulder[0] < 0.015 || shoulder[0] > width - 0.015 || shoulder[1] < 0.015)) return SIGN.back
+  if (!head || head[1] < 0.04 || span > Math.min(width * 0.66, 0.39) || atEdge(left, width) || atEdge(right, width)) return SIGN.back
   if (x < width * 0.16 || x > width * 0.84) return SIGN.middle
   if (arms) return size < 0.036 ? SIGN.nearer : SIGN.good
   if (!hip || ankles.some(a => !a) || ankles.some(a => a[1] > 0.985)) return SIGN.back
@@ -110,7 +114,7 @@ export function createMoves({ arms = false } = {}) {
     inRest = rest
     oldWidth = width
 
-    const people = dark ? [] : bodies.map(joints => upperBody(joints, arms)).filter(Boolean)
+    const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width)).filter(Boolean)
     const body = last ? match(people, last, at) : people.reduce((first, next) => {
       // Start with a person who fits, then prefer the foreground over somebody passing behind.
       const rank = item => (framing(item, width, arms) === SIGN.good ? 1 : 0) + item.span
