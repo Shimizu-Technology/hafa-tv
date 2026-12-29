@@ -182,6 +182,8 @@ export function seat(state, { player, change, now }) {
   if (!['left', 'removed', 'away'].includes(change)) return { state }
   if (state.step === 'camera' && state.camera === player.id) return { state: toCamera(state, now, true), window: true }
   if (state.step === 'rest' && isLast(state) && state.camera === player.id) return { state: withoutCamera(state, now), window: true }
+  // Whoever is still here gets the buttons at once.
+  if (state.step === 'rest' && state.camera === player.id && change !== 'away') return { state: toCamera(state, now, true), window: true }
   if (state.step === 'rest' && state.thumb === player.id && change !== 'away') return { state: { ...state, thumb: null } }
   return { state } // In a live round the world sees who's gone.
 }
@@ -418,8 +420,8 @@ const madeAt = (body, now) => now - Math.min(body.age, MOST_AGE_MS) - body.moreM
 // From when to when somebody held something, by the pictures that showed it. While nobody is seen nothing goes on.
 function held(span, body, isSo, now) {
   if (!body.seen || !isSo) return span && { ...span, on: false }
-  const from = madeAt(body, now)
-  return span?.on ? { ...span, to: Math.max(span.to, takenAt(body, now)) } : { from, to: from, on: true }
+  const at = madeAt(body, now) // For both ends, or a slow picture would make it shorter than it was.
+  return span?.on ? { ...span, to: Math.max(span.to, at) } : { from: at, to: at, on: true }
 }
 
 function meetStep(world, jumped) {
@@ -438,7 +440,7 @@ function meetStep(world, jumped) {
   }
   if (world.sign !== 0) return // The clock of a move waits until they're back.
   world.inPart += 1
-  const go = () => Object.assign(world, { part: world.part + 1, inPart: 0, done: 0 })
+  const go = () => Object.assign(world, { part: world.part + 1, inPart: 0, done: 0, low: null })
   world.low = held(world.low, body, body.crouch >= DUCK, world.step * STEP_MS)
   if (world.part === HELLO) { if (world.inPart >= 45) go() }
   else {
@@ -511,7 +513,7 @@ function judge(world, thing, { jumped, made, now }) {
   if (did === 'yes') return decide(world, thing, CLEARED)
   if (now <= end || body.out > 0) return undefined
   if (world.blindUntil >= at - JUMP_EARLY_MS) return decide(world, thing, LET_GO)
-  if (did === 'wait' && now < end + DIP_MS + DIP_GAP_MS + NEWS_MS) return undefined
+  if (did === 'wait' && now < end + DIP_MS + DIP_GAP_MS + STEP_MS * 2 + NEWS_MS) return undefined
   if (world.knows <= end && now < end + NEWS_MS) return undefined
   return miss(world, thing)
 }

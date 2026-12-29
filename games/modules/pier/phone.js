@@ -14,6 +14,7 @@ const PRACTICE = ['Slide to steer, down to duck', 'Tap Jump!', 'Slide down!', 'S
 let root, ctx, view, key, parts, slot
 let hasCamera // Does this server have the camera's page? null until it has answered.
 let numbers, waiting, painting, stops, thumbPad
+let closing // Telling the TV that the camera is off.
 let pose // What the figure on the pad does: { side, duck, jumpAt }, and where it is on its way there.
 
 const nameOf = id => {
@@ -222,6 +223,15 @@ function run(now) {
 
 // ---------------------------------------------------------------- the shell's part
 
+// This phone's camera ran on a page of its own, and here is another one: so it's off, whatever the TV still thinks.
+// A word sent while a page goes away often doesn't get there.
+async function closeCamera() {
+  if (closing) return
+  closing = true
+  await ctx.act('camera')({ on: 'no' })
+  closing = false
+}
+
 function build() {
   for (const stop of stops.splice(0)) stop()
   pose = null
@@ -239,6 +249,7 @@ function refresh() {
   // Everybody sees themselves, but whoever only watches a run sees who's running.
   slot = (['meet', 'run'].includes(view.step) ? view.slot : view.you.colorSlot) % PAINTS.length
   // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
+  if (view.role === 'camera' && !(view.step === 'rest' && view.last)) void closeCamera()
   const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.cleared, slot, view.step === 'camera' ? hasCamera : null])
   if (next !== key) {
     key = next
@@ -252,6 +263,7 @@ export default {
     root = to
     ctx = tools
     view = key = parts = pose = numbers = painting = waiting = null
+    closing = false
     stops = []
     hasCamera = null
     // A server without the model of a body has no such page. Then there's only the thumb.

@@ -31,7 +31,7 @@ async function open(t, { camera }) {
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
   const skip = () => go({ type: 'operator-skip', stage: room().stageNumber })
   go({ type: 'start-game', tokenHash: room().players[0].tokenHash, game: 'pier', stage: room().stageNumber })
-  return { server, tv, phone, room, skip, state: () => room().game.state }
+  return { server, tv, phone, room, go, skip, state: () => room().game.state }
 }
 
 // Upright and on its side, on the smallest phone: the words are above everything the thumb and its ring can cover, and the
@@ -94,7 +94,7 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
 test('with a camera page: the big button leads to it, the TV says how, and the camera of somebody else', { timeout: 90_000 }, async t => {
   const all = await open(t, { camera: true })
   if (!all) return
-  const { server, tv, phone, room, state } = all
+  const { server, tv, phone, room, go, state } = all
   await phone.until(says('Use this phone as the camera'))
   assert.ok(await phone.run(says('Play with my thumb')))
   await fits(phone, '.pier-big')
@@ -108,6 +108,12 @@ test('with a camera page: the big button leads to it, the TV says how, and the c
   camera('no')
   await tv.until(says('The camera is off'))
   await phone.until(`(${says('The camera is off')}) && (${says('Use this phone as the camera')})`)
+  // Back from the camera's page, whose last word didn't get here: the TV hears from this one that it's off.
+  for (const on of ['soon', 'yes']) {
+    go({ type: 'act', tokenHash: room().players[0].tokenHash, stage: room().stageNumber, action: 'camera', fields: { on } })
+    await until(() => state().step === 'camera' && state().camera === null && state().off, `the camera is off after "${on}"`)
+    await phone.until(`(${says('The camera is off')}) && (${says('Use this phone as the camera')})`)
+  }
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
   await phone.until(press('Use this phone as the camera'))
   await phone.until(`location.pathname === '/camera'`)

@@ -160,6 +160,16 @@ test('a jump is no duck: under a branch it hits, whatever dip came before it', (
   assert.equal(meetOne(BRANCH, 0, { late: 150, long: 100 }).state, CLEARED)
 })
 
+test('a duck in a slow picture is as long as it was', () => {
+  const here = clockAt(AT)
+  for (const late of [0, 100, 250, 275, 300]) {
+    const w = open(running())
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, safe: false, state: COMING, decided: 0 }]
+    play(w, { late, who: time => ({ crouch: time >= here - 150 && time <= here + 110 ? 80 : 0 }), jumps: [here + 250], until: () => w.things[0] === undefined })
+    assert.deepEqual([w.cleared, w.hits], [1, 0], `${late} ms`)
+  }
+})
+
 test('a dip is a part of a jump up to 250 ms before it, and a short duck of its own from there on', () => {
   // Down for 140 ms well inside the window, then up `gap` ms later, which is after the branch has passed.
   const starOf = (gap, late) => {
@@ -521,6 +531,7 @@ test("the camera's device is gone: like nobody there, then the pictures, with th
 test('the camera leaves or goes away in a live step: the round never ends through `seat`', () => {
   for (const name of ['meet', 'run', 'rest']) {
     for (const change of ['left', 'removed', 'away', 'back', 'came']) {
+      if (name === 'rest' && ['left', 'removed'].includes(change)) continue // The next test.
       const before = running({ step: name })
       const result = seat(before, { player: SEATS[0], change, seats: SEATS, now: 0 })
       assert.equal(result.window, undefined)
@@ -534,6 +545,23 @@ test('the camera leaves or goes away in a live step: the round never ends throug
     assert.deepEqual([state.camera, state.off, deadline(state), window], [null, true, 187_000, true])
   }
   assert.equal(seat(setting, { player: SEATS[1], change: 'left' }).state.camera, 'p1')
+})
+
+test('the camera leaves for good in a rest: the others get the buttons at once, and the runs are kept', async () => {
+  const t = await startTable({ folder, players: 2, options: { speed: 'normal' } })
+  t.act('p1', 'camera', { on: 'yes' })
+  for (let n = 1; t.state().step !== 'rest'; n++) {
+    const [steer, more] = camera(t)
+    playLiveRound(t, steer, { seed: n, ...more })
+  }
+  let ticks = 0
+  playLiveRound(t, () => null, { onStep: tick => { ticks = tick; if (tick === 60) t.leave('p1') } })
+  assert.ok(ticks < 70, `${ticks}`)
+  assert.deepEqual([t.state().step, t.state().camera, t.state().runs.length], ['camera', null, 1])
+  assert.equal(t.tv().camera, false)
+  assert.equal(t.phone('p2').role, null)
+  t.act('p2', 'thumb')
+  assert.deepEqual([t.state().step, t.state().run], ['run', 2])
 })
 
 test('nobody uses a camera for 3 minutes: the game ends, with a true sentence', () => {
@@ -576,6 +604,13 @@ test('meet: the place first, then each move once, and none of them is waited for
   const slow = play(open(running({ step: 'meet' })), {})
   assert.equal(over(slow).why, 'done')
   assert.ok(slow.step * STEP > 24_000 && slow.step * STEP < 28_000, `${slow.step * STEP}`)
+})
+
+test('meet: down before "Duck!" is said is no "Duck!"', () => {
+  const w = open(running({ step: 'meet' }))
+  let waited = 0
+  play(w, { late: 0, who: () => (w.part === 1 && w.inPart < 20 ? { crouch: 100 } : {}), until: () => w.part === 4, each: () => { if (w.part === 3 && w.done === 0) waited += STEP } })
+  assert.ok(waited > 7_500, `${waited}`)
 })
 
 test('meet: the dip before a jump is no "Duck!"', () => {
