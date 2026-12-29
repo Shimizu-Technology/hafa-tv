@@ -348,6 +348,33 @@ test('a duck during the first half second never becomes the standing height', ()
   assert.ok(stood.slice(8).every(({ crouch }) => crouch < 18))
 })
 
+test('whoever was bent over when the height was learned can stand up and duck again', () => {
+  for (const down of [0.3, 0.48, 0.7]) {
+    const { watch } = camera()
+    watch(person({ down }))
+    const stood = watch(person(), 40)
+    assert.ok(stood.every(({ jump }) => !jump), `standing up from ${down} is no jump`)
+    assert.ok(watch(person({ down: 0.45 }), 12).slice(6).every(({ crouch }) => crouch >= 60), `a duck after ${down}`)
+    assert.ok(watch(person(), 20).slice(8).every(({ crouch }) => crouch < 18))
+  }
+  const seated = camera({ arms: true })
+  seated.watch(person({ seated: true, down: 0.5 }))
+  seated.watch(person({ seated: true }), 40)
+  assert.ok(seated.watch(person({ seated: true, down: 0.5 }), 12).slice(6).every(({ crouch }) => crouch >= 60))
+})
+
+test('jumps, tiptoes and getting up from the chair for a moment do not raise the learned height', () => {
+  const { look, watch } = camera()
+  watch(person())
+  for (let i = 0; i < 6; i++) for (const feet of [0.1, 0.22, 0.31, 0.31, 0.22, 0.1, 0, 0]) look(person({ feet }))
+  watch(person({ feet: 0.18 }), 40)
+  assert.ok(watch(person(), 30).slice(8).every(({ crouch }) => crouch < 18))
+  const seated = camera({ arms: true })
+  seated.watch(person({ seated: true }))
+  seated.watch(person({ seated: true, down: -1.2 }), 60)
+  assert.ok(seated.watch(person({ seated: true }), 30).slice(8).every(({ crouch }) => crouch < 18))
+})
+
 test('a closer player or a quick handoff can learn a lower stance while a real long duck stays held', () => {
   const poses = frames(30, 14.8, (t, make) => {
     if (t > 1.9 && t < 2.3) return { bodies: [] }

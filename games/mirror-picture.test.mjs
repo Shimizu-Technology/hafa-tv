@@ -319,6 +319,7 @@ test('only from the home network: a phone with the shared address is refused, an
   const house = await openHouse(t, { sharedPeer: null })
   assert.deepEqual([house.games.guestHost, (await house.camera.picture()).data], ['127.0.0.1', { error: 'home-only' }])
   assert.equal((await house.camera.picture()).status, 403)
+  assert.equal((await house.camera.picture(Buffer.alloc(0))).status, 403, 'and it can ask without a picture')
   assert.deepEqual(house.tv.heard, [])
   // The rest of the game goes on for it.
   assert.equal((await house.camera.act('camera', { on: 'yes' })).status, 200)
@@ -492,6 +493,7 @@ test('without the TV’s page no picture is taken', LIMIT, async t => {
   await until(() => !house.games.hub.hasScreenStream(), 'the page to be gone')
   const { status, data } = await house.camera.picture()
   assert.deepEqual([status, data.error], [409, 'no-tv'])
+  assert.equal((await house.camera.picture(Buffer.alloc(0))).data.error, 'no-tv', 'and it can ask without a picture')
 })
 
 test('whoever watches from far away gets the frames of the round and no word of the picture', LIMIT, async t => {

@@ -484,6 +484,40 @@ test('nearer, to the middle, feet or head not in the picture: no reason to stop 
   }
 })
 
+test('a dark moment is like nobody in the picture: what passed in it is let go', () => {
+  const ends = [null, { sign: 5 }, { sign: 10 }].map(who => {
+    const w = open(running())
+    const { n, at } = w.things.find(({ safe }) => !safe)
+    let state = COMING
+    play(w, {
+      late: 0, who: () => (Math.abs(w.clock - at) < 11 ? who : {}), until: () => w.clock > at + 40,
+      each: () => { state = w.things.find(thing => thing.n === n)?.state ?? state; assert.ok(!w.still) },
+    })
+    return state
+  })
+  assert.deepEqual(ends, [LET_GO, LET_GO, LET_GO])
+})
+
+test('one bad look doesn’t stop anybody whose feet are behind a table', () => {
+  const w = open(running({ step: 'meet' }))
+  let isOnce = false
+  play(w, { late: 0, who: () => (isOnce ? null : { sign: 7 }), until: () => w.step === 400, each: () => {
+    assert.equal(w.part > 0 ? w.sign : 0, 0, `${w.step}`)
+    isOnce = w.part > 0 && w.step % 50 < 5
+  } })
+})
+
+test('from one camera to the other in the middle of it: the TV knows, until the new one is there', () => {
+  const run = running()
+  const { state, window } = tap(run, 0, 'camera', { on: 'soon' })
+  assert.deepEqual([state.step, state.camera, tv(state, { seats: SEATS }).turning, Boolean(window)], ['run', 'p1', true, false])
+  assert.equal(tap(run, 1, 'camera', { on: 'soon' }).refuse, 'already')
+  const { turning, ...rest } = tap(state, 0, 'camera', { on: 'yes' }).state
+  const { turning: before, ...same } = run
+  assert.deepEqual([turning, rest], [false, same])
+  assert.equal(tap(state, 0, 'camera', { on: 'no' }).state.turning, false)
+})
+
 test('a phone without a word is slow, and a camera without a body says so: never the one for the other', () => {
   for (const [who, sign] of [['silent', 9], [null, 4], [{ sign: 10 }, 10]]) {
     for (const name of ['meet', 'run', 'rest']) {

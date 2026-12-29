@@ -77,7 +77,7 @@ In Pier Run, a phone or iPad can stand under the TV and turn body moves into gam
 
 The camera phone can send small pictures so that whoever plays sees themselves on the TV. They show a family at home, so `mirror-picture.mjs` holds only the newest one, in memory, in TV mode, and never puts it in a file, a log, a report, the room's state or a view.
 
-**The phone** sends `POST /api/mirror?connection=<its connection>&round=<stageNumber>&n=<1, 2, 3…>` with `Content-Type: image/jpeg` and the JPEG as the body: baseline, 240 x 320 or 320 x 240, at most 32 KB, 12 a second. `n` goes up with every request on a connection, also after one that failed. The same request without a body takes the picture away at once ("Outline only").
+**The phone** sends `POST /api/mirror?connection=<its connection>&round=<stageNumber>&n=<1, 2, 3…>` with `Content-Type: image/jpeg` and the JPEG as the body: baseline, 240 x 320 or 320 x 240, at most 32 KB, 12 a second. `n` goes up with every request on a connection, also after one that failed. The same request without a body takes the picture away at once ("Outline only"). The page also begins with one on every connection and sends a picture only after a 200, so a phone that isn't at home never lets one go, and asks again after a 409.
 
 | Answer | |
 |---|---|

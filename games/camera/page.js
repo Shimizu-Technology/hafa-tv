@@ -56,7 +56,7 @@ const aim = () => attempt?.sending && synced && connection && awayAt === null &&
   isCamera() && STEPS.has(view.panel.step) ? target() : null
 
 const input = createCameraInput({
-  now, aim, read: readMore, estimate: hereLine.reply,
+  now, aim, read: readMore, estimate: hereLine.reply, shares: () => pictures.busy(),
   post(body, options) {
     report.sent(body.more[6])
     return post('/api/input', body, options)
@@ -71,9 +71,11 @@ const input = createCameraInput({
 
 // The TV at home sees whoever plays as soon as the camera does, so also while the body model is still coming.
 const pictures = createPictures({
-  now, take: createShrinker($('video')),
+  now, ...createShrinker($('video')),
+  seat: () => connection && isCamera() ? target() : null,
   aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
+  hasRoom: () => input.waiting() <= 2,
   gap: () => pictureGap({ running: view?.panel?.step === 'run', model: attempt?.model }),
   changed: () => render(),
   async send({ connection, round, n }, jpeg, signal) {
@@ -198,7 +200,7 @@ function render() {
   for (const id of ['front', 'back-lens']) {
     const button = $(id)
     button.setAttribute('aria-pressed', String(facing === (id === 'front' ? 'front' : 'back')))
-    button.disabled = !preview || !mine?.claimed || Boolean(mine.claiming || mine.flipping || mine.switching) || !isCamera() || !synced || awayAt !== null
+    button.disabled = !preview || !mine?.claimed || Boolean(mine.claiming || mine.asking || mine.flipping || mine.switching) || !isCamera() || !synced || awayAt !== null
   }
   $('on').hidden = !preview || sign === 'Camera on'
   $('action').hidden = mode === 'end'
@@ -388,9 +390,11 @@ async function sayOn(mine, on) {
 }
 
 async function ready(mine) {
-  if (mine.ready || mine.flipping || !mine.claimed || !connection || !synced || !isCamera() ||
+  if (mine.ready || mine.flipping || mine.asking || !mine.claimed || !connection || !synced || !isCamera() ||
     (!mine.switching && view.panel.step !== 'camera')) return
-  const answer = await (mine.ready = sayOn(mine, 'yes'))
+  mine.ready = mine.asking = true // Until it's answered the lens stays, also between two tries.
+  const answer = await sayOn(mine, 'yes')
+  mine.asking = false
   if (attempt !== mine) return
   if (!answer.ok && view.panel.step === 'camera') return stop('The TV couldn’t turn this camera on.')
   mine.switching = false
@@ -618,7 +622,7 @@ async function start(automatic = false) {
 
 async function flip(next) {
   const mine = attempt
-  if (!mine?.preview || !mine.claimed || mine.flipping || mine.switching || !isCamera() ||
+  if (!mine?.preview || !mine.claimed || mine.asking || mine.flipping || mine.switching || !isCamera() ||
     !synced || !connection || awayAt !== null || facing === next || mine.claiming) return
   mine.flipping = true
   mine.notice = false
@@ -638,6 +642,7 @@ async function flip(next) {
   mine.live = mine.preview = false
   mine.ready = mine.pose = mine.nobodyAt = null
   pauseInput(mine)
+  report.expect(now(), false) // Nothing is meant to come while the other lens starts.
   // The round can stay the same, so keep the jump count and reset only the picture.
   clearTimeout(mine.readyTimer)
   report.endLook(now())
@@ -661,6 +666,7 @@ $('copy').addEventListener('click', async () => {
   const words = report.text(now(), navigator.userAgent, navigator.maxTouchPoints, capture.current())
   try {
     await navigator.clipboard.writeText(words)
+    $('report-text').hidden = true
     setText('copied', 'Copied')
   } catch {
     const field = $('report-text')

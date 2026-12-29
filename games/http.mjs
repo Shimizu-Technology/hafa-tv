@@ -448,14 +448,15 @@ export function createGuestHandler({
   }
 
   // The camera's picture for the TV: mirror-picture.mjs. Whoever may not send one is told so before it's read, and
-  // whether it's still wanted is asked again when it's here. Without a body: take away the one there is.
+  // whether it's still wanted is asked again when it's here. Without a body: take away the one there is. The camera page
+  // asks that way before its first one, so a phone that isn't at home never lets a picture go.
   async function takeMirror(req, res, tokenHash, ask, { peer, expect }) {
     const { 'content-length': length, 'content-type': type, 'content-encoding': packed } = req.headers
     if (length === undefined) throw new HttpError(411, 'length-required')
-    if (Number(length) === 0) return hub.mirrorOff(tokenHash, ask)
     if (!(Number(length) <= MIRROR_MAX_BYTES)) throw new HttpError(413, 'body-too-large')
     // Phones that come over Tailscale share this computer's address. Where nobody knows which one that is, nobody is at home.
     if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
+    if (Number(length) === 0) return hub.mirrorOff(tokenHash, ask)
     const first = hub.mirror(tokenHash, ask)
     if (!first.ok) return first
     if (type !== 'image/jpeg' || packed) throw new HttpError(415, 'jpeg-required')

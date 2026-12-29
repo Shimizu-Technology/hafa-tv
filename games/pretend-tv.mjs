@@ -26,6 +26,10 @@ export function pretendPage() {
     removeChild(child) { this.children = this.children.filter(other => other !== child) }
     replaceChildren(...all) { this.children = []; this.append(...all) }
     setAttribute(name, value) { this.attributes[name] = String(value) }
+    removeAttribute(name) {
+      delete this.attributes[name]
+      if (name === 'src') this.src = ''
+    }
     getAttribute(name) { return this.attributes[name] ?? null }
     addEventListener() {}
     removeEventListener() {}

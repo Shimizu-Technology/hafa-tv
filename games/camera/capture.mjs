@@ -12,7 +12,7 @@ const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to b
 const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
 // A faster camera takes a sharper picture. The game looks at every second one of 60, and at every one of 30, also when
 // one comes a little early.
-const LOOK_GAP_MS = 25
+const LOOK_GAP_MS = 20
 const clock = () => performance.now()
 
 export function isIPad() {
@@ -62,7 +62,10 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     // All of them come to an end before the next try, so none is ever asked for twice at a time.
     if (getting) return getting
     const watch = lineWatch()
-    getting = Promise.allSettled(Object.keys(FILES).map(name => getFile(name, watch))).then(ends => {
+    // Two at a time: a browser has six places for one address, and the game needs the others.
+    const both = names => names.reduce(async (before, name) => [...await before, ...await Promise.allSettled([getFile(name, watch)])], [])
+    getting = Promise.all([both(['library', 'wasm']), both(['loader', 'model'])]).then(all => {
+      const ends = all.flat()
       watch.end()
       const failed = ends.find(({ status }) => status === 'rejected')
       if (failed) getting = null
@@ -124,6 +127,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
         media = await ask({ ...size, frameRate: { ideal: mine.asked } })
       } catch (error) {
         if (camera !== mine || !previewFirst || !['OverconstrainedError', 'TypeError'].includes(error.name)) throw error
+        mine.asked = null
         media = await ask(size)
       }
       if (camera !== mine || document.hidden) {

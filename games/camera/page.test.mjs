@@ -201,7 +201,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     },
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
-    createShrinker: () => async () => 'a small picture', pictureGap,
+    createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
     isIPad: () => false, createLine, createReport, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
   }
@@ -738,8 +738,8 @@ test('the TV gets the small picture from the camera’s seat, and "Outline only"
   assert.equal(page.small.length, 0, 'not before the camera is on')
   await page.start()
   await page.advance(1_000)
-  assert.ok(page.small.length >= 8 && page.small.length <= 12, `${page.small.length} in a second`)
-  assert.ok(page.small.every(({ n, jpeg }, i) => n === i + 1 && jpeg))
+  assert.ok(page.small.length >= 8 && page.small.length <= 13, `${page.small.length} in a second`)
+  assert.ok(page.small.every(({ n, jpeg }, i) => n === i + 1 && Boolean(jpeg) === i > 0), 'asked first, without a picture')
   assert.equal(page.privacy(), 'Your picture goes only to your TV. Nothing is saved.')
   const sent = page.small.length
   page.tap('outline-only')
@@ -765,9 +765,81 @@ test('with "Outline only" from the last time no picture is ever sent, and away f
   const away = await cameraPage({ mirrorStatus: 403 })
   await away.start()
   await away.advance(1_000)
-  assert.equal(away.small.length, 1)
+  assert.deepEqual(away.small.map(({ jpeg }) => jpeg), [null], 'and that without a picture')
   assert.equal(away.privacy(), 'No picture leaves this device.')
   assert.ok(away.isHidden('outline-only'))
+})
+
+test('a jump the TV never got does not come out of nowhere later, and one that is only late still counts', async () => {
+  for (const [outage, expected] of [[1_500, 0], [300, 2]]) {
+    const time = clock()
+    let isDown = false
+    const buttons = []
+    const camera = createCameraInput({
+      now: time.now, aim: () => ({ connection: 'camera', round: 1 }), setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+      read: jump => [jump ?? 1], answered() {},
+      post: (body, { signal }) => new Promise(resolve => {
+        if (!isDown) buttons.push(body.button)
+        const arrival = isDown ? null : time.setTimeout(() => resolve({ ok: true, status: 200 }), 20)
+        signal.addEventListener('abort', () => { time.clearTimeout(arrival); resolve({ ok: false, status: 0 }) }, { once: true })
+      }),
+    })
+    camera.refresh()
+    await time.advance(200)
+    isDown = true
+    camera.fire(83)
+    await time.advance(outage)
+    isDown = false
+    camera.release()
+    camera.refresh()
+    const { length } = buttons
+    await time.advance(200)
+    assert.equal(Math.max(...buttons.slice(length)), expected, `${outage} ms`)
+    camera.fire(83)
+    assert.equal(buttons.at(-1), expected + 2, 'and the next jump counts')
+    camera.release()
+  }
+})
+
+test('the camera keeps one of the browser’s places free for its picture, and a sudden stall leaves no long hole', async () => {
+  const time = clock()
+  let shares = false
+  let takes = 100
+  let waiting = 0
+  let peak = 0
+  const sent = []
+  const camera = createCameraInput({
+    now: time.now, aim: () => ({ connection: 'camera', round: 1 }), setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+    read: jump => [jump ?? 1], answered() {}, shares: () => shares,
+    post: (body, { signal }) => new Promise(resolve => {
+      sent.push(time.now())
+      peak = Math.max(peak, ++waiting)
+      const end = answer => { waiting--; resolve(answer) }
+      const arrival = time.setTimeout(() => end({ ok: true, status: 200 }), takes)
+      signal.addEventListener('abort', () => { time.clearTimeout(arrival); end({ ok: false, status: 0 }) }, { once: true })
+    }),
+  })
+  camera.refresh()
+  await time.advance(1_000)
+  camera.fire(83)
+  assert.equal(peak, 4)
+  shares = true
+  await time.advance(500)
+  peak = 0
+  for (let i = 0; i < 5; i++) {
+    camera.fire(83)
+    await time.advance(130)
+  }
+  assert.ok(peak <= 3, `${peak} at a time`)
+  shares = false
+  takes = 20
+  await time.advance(3_000)
+  takes = 800
+  const from = sent.length - 1
+  await time.advance(1_500)
+  const gaps = sent.slice(from).map((at, i, all) => (all[i + 1] ?? at) - at)
+  assert.ok(Math.max(...gaps) < 500, `${gaps}`)
+  camera.release()
 })
 
 test('a refused lens switch leaves the working camera and its seat in place', async () => {

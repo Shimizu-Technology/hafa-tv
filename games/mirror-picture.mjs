@@ -133,6 +133,7 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
     },
     // "Outline only". One that's still on its way is late now, and isn't taken any more.
     off(state, player, { connection, n }) {
+      if (!here()) return 'no-tv'
       if (cameraSeat(state) !== player.id) return 'not-camera'
       if (isLate({ connection, n })) return 'old-number'
       last = { connection, n }

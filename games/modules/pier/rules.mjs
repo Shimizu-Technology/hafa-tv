@@ -41,10 +41,12 @@ const SHAKY = steps(3_000) // How long that's remembered.
 // in the picture, 10 turned away or side on.
 const SENT = [0, 1, 2, 3, 4, 5, 7, 8, 10]
 const NOBODY = 4
+const DARK = 5
 const TURNED = 10 // Somebody is there, but how they stand can't be told. For the game that's nobody, with other words.
 const BACK_AGAIN = 6 // On the TV only.
 const SLOW = 9 // Not a word from the phone. Only made here: a camera that sees nobody does say so.
-const STOPS = [1, NOBODY, 5, SLOW, TURNED]
+const STOPS = [1, NOBODY, DARK, SLOW, TURNED]
+const BLIND = [NOBODY, DARK, TURNED] // Nobody can be told anything about how they stand.
 const NICER = [2, 3, 7, 8]
 
 // In sight for `sight` ms. From one to the next `first` ms at the beginning and `last` ms at the end.
@@ -115,6 +117,7 @@ export const start = ({ seats, options, now }) => ({
     camera: null, // Whose device is the camera.
     on: false, // Its first picture has come. Until then the TV says that it's getting ready.
     off: false, // There was one, and it's gone.
+    turning: false, // From the front camera to the back one, or the other way. A few seconds without a word.
     thumb: null, // Who steers with a thumb.
     little: false,
     slot: seats[0]?.colorSlot ?? 0,
@@ -130,7 +133,7 @@ export const start = ({ seats, options, now }) => ({
 
 export const deadline = state => state.dueAt
 
-const toCamera = (state, now, off = false) => ({ ...state, step: 'camera', camera: null, on: false, off, thumb: null, dueAt: now + CAMERA_MS })
+const toCamera = (state, now, off = false) => ({ ...state, step: 'camera', camera: null, on: false, off, turning: false, thumb: null, dueAt: now + CAMERA_MS })
 const toMeet = (state, meets = 1) => ({ ...state, step: 'meet', on: true, off: false, thumb: null, meets, dueAt: null })
 const toEnd = state => ({ ...state, step: 'over', dueAt: null })
 const isLast = state => state.run >= RUNS
@@ -177,7 +180,7 @@ export function act(state, { seats, player, action, now }) {
       return { state: { ...toCamera(state, now, true), run }, window: true }
     }
     if (state.camera !== null && !mine) return { refuse: 'already' }
-    if (!isChoosing) return mine ? { state } : { refuse: 'not-now' }
+    if (!isChoosing) return !mine ? { refuse: 'not-now' } : { state: state.turning === (action.on === 'soon') ? state : { ...state, turning: !state.turning } }
     if (mine && action.on === 'soon') return { state } // Said twice: its time doesn't start over.
     const next = { ...state, camera: player.id, slot: player.colorSlot }
     if (action.on === 'yes') return { state: toMeet(next), window: true }
@@ -274,6 +277,7 @@ export function tv(state, { seats }) {
     who: seats.map(({ id, colorSlot }) => ({ id, slot: colorSlot })),
     camera: state.camera !== null && state.on, // The small sign that it's on.
     soon: state.camera !== null && !state.on,
+    turning: state.turning,
     moves: state.thumb === null ? state.moves : 'jump', // Arms and leaning are for a camera. A thumb jumps.
     sight: steps(SPEEDS[state.speed].sight),
     goal: GOAL_STEP,
@@ -303,7 +307,8 @@ const newBody = by => ({
   by, side: 0, crouch: 0, lean: 0, left: 0, right: 0,
   sign: 0, // The last one it sent, or SLOW.
   says: 0, // The same, but calm: what the TV writes under the small mirror.
-  wrong: 0, // Steps in a row with a sign that isn't good.
+  wrong: 0, // Steps in a row with a sign that isn't good, all of them about the same: it can go on, or it can't.
+  stops: false,
   mirror: [], // What the TV draws of the picture: its width and the outline. Only frames have it, and they only go to the TV.
   word: false, // Is there news from the device?
   heard: false, // Was there ever any?
@@ -339,7 +344,9 @@ function listen(body) {
   body.heard ||= body.word
   body.shaky = body.heard && body.quietMs > SHAKY_MS ? SHAKY : Math.max(0, body.shaky - 1)
   if (!body.word && body.sign !== SLOW) return // Too short to say anything about.
-  body.wrong = body.sign === 0 ? 0 : body.wrong + 1
+  const stops = STOPS.includes(body.sign)
+  body.wrong = body.sign === 0 ? 0 : stops === body.stops ? body.wrong + 1 : 1
+  body.stops = stops
   if (body.sign === 0 || body.sign === SLOW || body.wrong >= SAY) body.says = body.sign
 }
 
@@ -363,7 +370,7 @@ function follow(body, input, time) {
     body.moreMs = input?.moreMs ?? 0
     body.mirror = body.word ? more.slice(WIDE) : []
     if (body.word) [body.sign] = more
-    body.seen = body.word && body.sign !== NOBODY && body.sign !== TURNED
+    body.seen = body.word && !BLIND.includes(body.sign)
     if (body.seen) [, body.side, body.crouch, body.lean, body.left, body.right, body.age] = more
   }
   listen(body)

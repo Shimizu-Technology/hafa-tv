@@ -10,6 +10,7 @@ const KEEP_POSE_MS = 400
 const KEEP_WRIST_MS = 200
 const LEARN_MS = 450
 const RELEARN_MS = 950
+const RISEN_MS = 500
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
 const DUCK = 0.22
@@ -157,6 +158,18 @@ function changedHeight(look, base) {
   return look.roll < 0.09 && look.head !== null && base.head !== null && proportion(look.y - look.head, base.y - base.head)
 }
 
+// Somebody can still be bent over when the height is learned, like right after the camera was switched. Nobody
+// stands taller than standing, so shoulders and head that stay up over the same feet were the real height.
+function standsTaller(look, base, arms) {
+  const scale = look.span / base.span
+  if (scale < 0.8 || scale > 1.25 || look.head === null || base.head === null) return false
+  const up = Math.min(base.y - look.y, base.head - look.head) / base.size
+  if (up < 0.24) return false
+  // Getting up from the chair for a moment isn't sitting up out of a bow.
+  if (arms) return up < 0.9 && look.roll < 0.09
+  return look.floor !== null && base.floor !== null && Math.abs(look.floor - base.floor) < base.size * 0.14
+}
+
 function inStance(look, first) {
   if (!first || Math.abs(Math.log(look.span / first.span)) > 0.15) return true
   const down = (look.y - first.y) / first.size
@@ -193,6 +206,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   let learningOrigin = null
   let learning = []
   let newStance = []
+  let risen = []
   let candidate = null
   let duck = false
   let jumpDuck = false
@@ -207,6 +221,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     learning = []
     recent = []
     newStance = []
+    risen = []
     candidate = null
     duck = false
     jumpDuck = false
@@ -329,6 +344,15 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
         newStance = []
         duck = jumpDuck = false
         jumps.reset()
+      }
+    }
+    if (!base || jumps.inAir() || !standsTaller(player, base, arms)) risen = []
+    else if (quiet) {
+      risen.push(look)
+      if (at - risen[0].at >= RISEN_MS && risen.length >= 6) {
+        base = { ...stance(risen), x: base.x, centre: base.centre }
+        risen = []
+        duck = jumpDuck = false
       }
     }
 

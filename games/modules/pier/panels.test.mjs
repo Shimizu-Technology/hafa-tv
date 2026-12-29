@@ -139,10 +139,11 @@ function withPictures(page) {
   page.window.setTimeout = (run, ms) => timers.push({ run, at: page.now + ms })
   page.window.clearTimeout = id => { if (id) timers[id - 1].run = null }
   return {
+    images,
     asked: () => images.filter(({ src }) => src).map(({ src }) => src),
     come(src, width = 240, height = 320) {
       const image = images.find(one => one.src === src)
-      Object.assign(image, { width, height })
+      Object.assign(image, { width, height, naturalWidth: width })
       image.onload()
       return image
     },
@@ -187,11 +188,14 @@ test('the camera’s picture: one request at a time, always the newest, under th
   const fourth = film.come('/a/4')
   page.panel.mirror({ n: 5, src: '/a/5' })
   film.pass(100)
+  const last = film.images.find(({ src }) => src === '/a/5')
+  const comes = last.onload
   page.panel.mirror(null)
-  film.come('/a/5')
+  assert.deepEqual([last.src, last.onload], ['', null])
+  comes() // It was just about to.
   paint()
   assert.equal(drawnPictures(page, fourth), 0)
-  assert.equal(page.calls.some(([name, what]) => name === 'drawImage' && what?.src === '/a/5'), false, 'nor one that was still on its way')
+  assert.equal(page.calls.some(([name, what]) => name === 'drawImage' && what === last), false, 'nor one that was still on its way')
 })
 
 test('while the camera is getting ready, whoever sets it up sees themselves, and only what’s still to do beside it', () => {
@@ -354,6 +358,33 @@ test('the checks say what is so: feet that stay out of the picture, and a line w
   const words = new Set()
   run(slow, 'meet', world => (world.step > 5 && world.step < 25 ? null : {}), { each: () => slow.texts.forEach(text => words.add(text)) })
   assert.ok(words.has('Slow connection'))
+})
+
+test('while the cameras are switched the TV blames neither the line nor whoever plays', () => {
+  const silent = world => (world.step > 200 && world.step < 400 ? null : {})
+  const said = new Set()
+  const page = open()
+  run(page, 'run', silent, { more: { turning: true }, each: () => page.texts.forEach(text => said.add(text)) })
+  assert.ok(said.has('Switching') && said.has('One moment'))
+  const meet = open()
+  run(meet, 'meet', world => (world.step > 5 && world.step < 25 ? null : {}), { more: { turning: true }, each: () => meet.texts.forEach(text => said.add(text)) })
+  for (const words of ['The phone is slow', 'Slow phone', 'Slow connection']) assert.ok(!said.has(words), words)
+})
+
+test('nothing of the picture stays when the panel goes', () => {
+  const page = open()
+  const pictures = withPictures(page)
+  page.panel.unmount()
+  page.panel.mount(page.root, page.ctx)
+  page.now = 10_000
+  page.panel.update(view('camera', { camera: 'p1' }).tv)
+  page.panel.mirror({ n: 1, src: '/mirror/a/1' })
+  const image = pictures.images.find(({ src }) => src)
+  assert.ok(image.onload)
+  const { length } = pictures.images
+  page.panel.unmount()
+  assert.deepEqual([image.onload, image.onerror, pictures.images.length], [null, null, length])
+  assert.doesNotThrow(() => page.panel.mirror({ n: 2, src: '/mirror/a/2' }))
 })
 
 test('a rest after a run that was skipped has no numbers to show, and that is fine', () => {

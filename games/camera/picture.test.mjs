@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createPictures, pictureGap } from './picture.mjs'
 
-function sender({ status = () => 200, takes = () => 0 } = {}) {
+function sender({ status = () => 200, takes = () => 0, take = null } = {}) {
   let time = 0
   let timers = []
   const s = { to: { connection: 'a', round: 3 }, reply: 20, gap: 100, sent: [], waiting: 0, most: 0, changes: 0 }
@@ -15,7 +15,8 @@ function sender({ status = () => 200, takes = () => 0 } = {}) {
     signal?.addEventListener('abort', resolve, { once: true })
   })
   s.pictures = createPictures({
-    now: () => time, setTimer, clearTimer, aim: () => s.to, reply: () => s.reply, gap: () => s.gap, take: async () => `at ${time}`,
+    now: () => time, setTimer, clearTimer, aim: () => s.to, reply: () => s.reply, gap: () => s.gap, take: take ?? (async () => `at ${time}`),
+    seat: () => s.seat ?? s.to, letGo: () => { s.letGo = (s.letGo ?? 0) + 1 },
     changed: () => { s.changes++ },
     async send(to, jpeg, signal) {
       s.sent.push({ ...to, jpeg, at: time })
@@ -45,18 +46,19 @@ test('one at a time, each a new picture with a higher number, and a slow answer 
   void fast.pictures.next()
   void fast.pictures.next()
   await fast.pass(1_000)
-  assert.ok(fast.sent.length >= 10 && fast.sent.length <= 11)
+  assert.equal(fast.sent[0].jpeg, null, 'first it asks')
+  assert.ok(fast.sent.length >= 11 && fast.sent.length <= 12)
   assert.deepEqual(fast.sent.map(({ n }) => n), fast.sent.map((_, i) => i + 1))
   assert.equal(new Set(fast.sent.map(({ jpeg }) => jpeg)).size, fast.sent.length)
   const slow = sender({ takes: () => 400 })
   void slow.pictures.next()
   await slow.pass(2_000)
-  assert.ok(slow.sent.length <= 6)
+  assert.ok(slow.sent.length <= 7)
   assert.equal(slow.most, 1)
   const lost = sender({ takes: () => 60_000 })
   void lost.pictures.next()
   await lost.pass(2_500)
-  assert.equal(lost.sent.length, 3, 'one without an answer is given up after a second')
+  assert.equal(lost.sent.length, 4, 'one without an answer is given up after a second')
   assert.equal(lost.most, 1)
 })
 
@@ -79,29 +81,62 @@ test('"Outline only" takes the picture away at once, with a higher number than t
   void s.pictures.next()
   await s.pass(100)
   s.pictures.outlineOnly(true)
-  assert.deepEqual(s.sent.map(({ n, jpeg }) => [n, Boolean(jpeg)]), [[1, true], [2, false]])
+  assert.deepEqual(s.sent.map(({ n, jpeg }) => [n, Boolean(jpeg)]), [[1, false], [2, true], [3, false]])
+  assert.equal(s.letGo, 1, 'and nothing of it stays here')
   await s.pass(5_000)
   void s.pictures.next()
   await s.pass(1_000)
-  assert.equal(s.sent.length, 2)
+  assert.equal(s.sent.length, 3)
   s.pictures.outlineOnly(false)
   await s.pass(50)
-  assert.equal(s.sent.at(-1).n, 3)
+  assert.equal(s.sent.at(-1).n, 4)
+  // Also while the lens is switched, and no picture may go.
+  s.seat = s.to
+  s.to = null
+  s.pictures.outlineOnly(true)
+  assert.deepEqual([s.sent.at(-1).n, s.sent.at(-1).jpeg], [5, null])
 })
 
-test('not at home: asked once on each connection, and said on the page. Anything else is only that picture', async () => {
+test('not at home: asked once on each connection, never with a picture, and said on the page', async () => {
   let status = 403
   const s = sender({ status: () => status })
   void s.pictures.next()
   await s.pass(3_000)
   assert.deepEqual([s.sent.length, s.pictures.refused(), s.changes], [1, true, 1])
+  s.to = { connection: 'a2', round: 3 }
+  void s.pictures.next()
+  await s.pass(3_000)
+  assert.deepEqual([s.sent.length, s.pictures.refused(), s.changes], [2, true, 1])
+  assert.ok(s.sent.every(({ jpeg }) => jpeg === null))
   s.to = { connection: 'b', round: 3 }
   status = 409
   void s.pictures.next()
-  await s.pass(1_000)
-  assert.ok(s.sent.length > 5)
-  assert.equal(s.sent[1].n, 1, 'counted from 1 on a new connection')
+  await s.pass(3_500)
+  assert.ok(s.sent.every(({ jpeg }) => jpeg === null), 'and none while there is no TV')
+  assert.ok(s.sent.length <= 6)
+  assert.equal(s.sent[2].n, 1, 'counted from 1 on a new connection')
+  status = 200
+  await s.pass(2_000)
   assert.equal(s.pictures.refused(), false)
+  assert.ok(s.sent.at(-1).jpeg)
+  status = 409
+  await s.pass(150)
+  const { length } = s.sent
+  await s.pass(3_000)
+  assert.ok(s.sent.slice(length).every(({ jpeg }) => jpeg === null))
+})
+
+test('a browser that can’t make the picture says so, and one try without one means nothing', async () => {
+  const never = sender({ take: async () => false })
+  void never.pictures.next()
+  await never.pass(10_000)
+  assert.deepEqual([never.sent.length, never.pictures.refused(), never.pictures.busy()], [1, true, false])
+  let left = 5
+  const later = sender({ take: async () => (left-- > 0 ? null : 'a picture') })
+  void later.pictures.next()
+  await later.pass(8_000)
+  assert.ok(later.sent.at(-1).jpeg)
+  assert.equal(later.pictures.refused(), false)
 })
 
 test('no seat, no picture, and Stop stops', async () => {

@@ -170,6 +170,7 @@
       },
       detach: function () {
         panel = null
+        mirror = null // Its picture is a second old at most, and the next one says so itself.
         reset()
       },
       scene: function (data) {

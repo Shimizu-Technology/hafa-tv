@@ -1334,6 +1334,7 @@
   var AMBER = '#ffb84d'
   var RED = '#ff7a6b'
   var SLOW = 9
+  var SWITCHING = 11 // Only here: the phone goes from one camera to the other, and says nothing for a few seconds.
   var TURNED = 10
   // Between which joints there's a line. Their order is in rules.mjs: nose, shoulders, elbows, wrists, hips, knees, ankles.
   var BONES = [1, 2, 1, 3, 3, 5, 2, 4, 4, 6, 1, 7, 2, 8, 7, 8, 7, 9, 9, 11, 8, 10, 10, 12]
@@ -1352,6 +1353,8 @@
   // one is on its way only the newest address is kept, so a slow TV gets fewer and never falls behind.
   var FILM_QUIET = 1500 // Older than this, and it's the quiet ground again.
   var FILM_LOST = 3000
+  var turnedAt = -Infinity
+
   function newFilm() {
     return { images: [document.createElement('img'), document.createElement('img')], next: 0, want: null, loading: false, askedAt: -Infinity, shown: null, at: 0, timer: null, end: null }
   }
@@ -1360,17 +1363,23 @@
     if (film) {
       clearTimeout(film.timer)
       clearTimeout(film.end)
+      film.images.forEach(function (image) {
+        image.onload = image.onerror = null
+        image.removeAttribute('src')
+      })
     }
-    film = newFilm()
+    film = null
   }
 
   function mirror(said) {
+    if (!film) return
     if (said && said.src) {
       film.want = said.src
       loadFilm()
       return
     }
     dropFilm()
+    film = newFilm()
     filmChanged()
   }
 
@@ -1399,7 +1408,7 @@
       }
       loadFilm()
     }
-    image.onload = function () { done(true) }
+    image.onload = function () { done(image.naturalWidth > 0) } // An old TV may call a broken one loaded.
     image.onerror = function () { done(false) }
     mine.loading = true
     mine.askedAt = now()
@@ -1407,7 +1416,7 @@
     mine.want = null
   }
 
-  function pictureNow() { return film.shown && now() - film.at <= FILM_QUIET ? film.shown : null }
+  function pictureNow() { return film && film.shown && now() - film.at <= FILM_QUIET ? film.shown : null }
 
   // As in a mirror, like the outline over it.
   function drawPicture(c, picture, x, y, wide, high) {
@@ -1574,11 +1583,12 @@
     return box
   }
 
-  var SHORT = { 1: 'Step back', 2: 'Come nearer', 3: 'To the middle', 4: 'Can\u2019t see you', 5: 'Too dark', 7: 'Step back', 8: 'Step back', 9: 'Slow phone', 10: 'Face the phone' }
+  var SHORT = { 1: 'Step back', 2: 'Come nearer', 3: 'To the middle', 4: 'Can\u2019t see you', 5: 'Too dark', 7: 'Step back', 8: 'Step back', 9: 'Slow phone', 10: 'Face the phone', 11: 'One moment' }
 
   // The small one, and its line: that the camera is on, or the short warning.
   function drawCorner(mirror, sign, at) {
     if (!view.camera) return
+    sign = trueSign(sign)
     var box = drawMirror(mirror, sign, 'corner', at)
     var text = (sitting() && ARMS_SHORT[sign]) || SHORT[sign] || 'Camera on'
     var wide = Math.max(132, Math.round(box[2]))
@@ -1616,7 +1626,8 @@
     7: ['Step back', 'I can\u2019t see your feet'],
     8: ['Step back', 'I can\u2019t see your head'],
     9: ['The phone is slow', 'Turn on its Wi-Fi,', 'the one at home'],
-    10: [['Turn to face', 'the phone']]
+    10: [['Turn to face', 'the phone']],
+    11: [['Switching', 'cameras'], 'One moment']
   }
   // Still nobody after 3 s: then it's where they stand, or the light. Evening light blurs whoever moves in it.
   var LIGHT = ['More light in front', 'of you helps.']
@@ -1645,8 +1656,12 @@
     for (var i = 1; i < ask.length; i++) fit(ask[i], x || MIDDLE, top + size * 0.42 + i * size * 0.56, size * 0.5, room, '#ffffff', align)
   }
 
+  // While the cameras are switched it's neither the line nor whoever plays.
+  function trueSign(sign) { return view.turning && (sign === 4 || sign === SLOW) ? SWITCHING : sign }
+
   // Everything stands still, and the mirror is larger, beside the words.
   function drawStop(sign, mirror, at) {
+    sign = trueSign(sign)
     g.fillStyle = 'rgba(8,19,28,0.8)'
     g.fillRect(0, 92, WIDTH, 360)
     if (!view.camera) return writeAsk(sign, null, 272, 84)
@@ -1715,7 +1730,7 @@
 
   // The first thing they see: themselves, large, and one thing to do, or that all is well.
   function drawPlace(head, mirror, at) {
-    var sign = head[3]
+    var sign = trueSign(head[3])
     g.clearRect(0, 0, WIDTH, HEIGHT) // The page behind it is dark and quiet.
     var box = drawMirror(mirror, sign, 'large', at)
     var x = box[0] + box[2] + 48
@@ -1731,9 +1746,9 @@
     fit('I see you!', x, 112, 76, room, '#ffffff', 'left')
     // Each of them is only ticked when it's so. Feet behind a table don't hold anybody up, but they aren't seen either.
     var checks = [
-      [head[4] === 7 || head[4] === 8 ? ASKS[head[4]][1] : '', sitting() ? 'Your arms and head' : 'Your whole body'],
+      [[2, 3, 7, 8].indexOf(head[4]) >= 0 ? ASKS[head[4]][1] || ASKS[head[4]][0] : '', sitting() ? 'Your arms and head' : 'Your whole body'],
       ['', 'Enough light'],
-      [head[5] ? 'Slow connection' : '', 'Good connection']
+      [head[5] && now() - turnedAt > 3500 ? 'Slow connection' : '', 'Good connection']
     ]
     for (var i = 0; i < checks.length; i++) {
       g.drawImage(checks[i][0] ? pictures.notQuite : pictures.good, x + 2, 200 + i * 70, 44, 44)
@@ -2163,13 +2178,15 @@
     slot = 0
     view = null
     glass = newGlass()
-    dropFilm()
+    film = newFilm()
+    turnedAt = -Infinity
     nobodySince = null
     scene()
     g.drawImage(sky, 0, 0)
   }
 
   function update(next) {
+    if (next.turning || (view && view.turning)) turnedAt = now()
     view = next
     slot = next.slot % PAINTS.length
     cover.hidden = view.step !== 'camera'
@@ -2182,8 +2199,8 @@
 
   function unmount() {
     stopDemo()
-    dropFilm()
-    view = null
+    dropFilm() // Nothing of the family's picture stays behind.
+    view = g = reel = cover = stage = ctx = sky = ghost = glass = null
     pictures = wordCache = null
     buddies = {}
   }
