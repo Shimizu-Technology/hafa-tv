@@ -50,12 +50,12 @@ test('a distant child fits in a fifth of the picture, a clipped player must back
 test('a crouch holds through jitters, and rising from a long crouch without take-off is no jump', () => {
   const { look, watch } = camera()
   watch(person())
-  assert.ok(look(person({ down: 0.21 })).crouch < 60)
-  assert.ok(look(person({ down: 0.23 })).crouch >= 60)
+  assert.ok(watch(person({ down: 0.21 }), 8).at(-1).crouch < 60)
+  assert.ok(watch(person({ down: 0.23 }), 8).at(-1).crouch >= 60)
   for (const down of [0.21, 0.18, 0.22, 0.125]) assert.ok(look(person({ down })).crouch >= 60)
   const crouches = watch(person({ down: 0.4 }), 240)
   assert.ok(crouches.every(pose => pose.crouch >= 60 && !pose.jump))
-  assert.ok(look(person({ down: 0.11 })).crouch < 60)
+  assert.ok(watch(person({ down: 0.11 }), 8).at(-1).crouch < 60)
   assert.ok(watch(person(), 8).every(({ jump }) => !jump))
 })
 
@@ -130,9 +130,9 @@ test('seated play uses head and shoulders, counts a slow reach, and re-arms at t
   look(sit({ lean: 0.3 }))
   assert.ok(look(sit({ lean: 0.57 })).side >= 50)
   look(sit({ lean: 0.3 }))
-  assert.ok(look(sit({ down: 0.26 })).crouch >= 60)
-  assert.ok(look(sit({ down: 0.09 })).crouch < 60)
-  look(sit())
+  assert.ok(watch(sit({ down: 0.26 }), 5).at(-1).crouch >= 60)
+  assert.ok(watch(sit({ down: 0.09 }), 7).at(-1).crouch < 60)
+  watch(sit(), 4)
   const reach = i => look(sit({ left: i, right: i }))
   let found = 0
   for (let i = -0.6; i <= 0.75; i += 0.025) found += Number(reach(i).jump)
@@ -342,8 +342,10 @@ test('a duck during the first half second never becomes the standing height', ()
   const { watch } = camera()
   watch(person(), 7)
   const down = watch(person({ down: 0.48 }), 50)
-  assert.ok(down.every(({ crouch }) => crouch >= 60))
-  assert.ok(watch(person()).every(({ crouch, jump }) => crouch < 18 && !jump))
+  assert.ok(down.slice(3).every(({ crouch }) => crouch >= 60))
+  const stood = watch(person())
+  assert.ok(stood.every(({ jump }) => !jump))
+  assert.ok(stood.slice(8).every(({ crouch }) => crouch < 18))
 })
 
 test('a closer player or a quick handoff can learn a lower stance while a real long duck stays held', () => {
@@ -402,12 +404,12 @@ test('one wrist disappearing briefly does not restart the held rest gesture', ()
 })
 
 test('a seated bow can go down further at the head than at the shoulders', () => {
-  const { look, watch } = camera({ arms: true })
+  const { watch } = camera({ arms: true })
   watch(person({ seated: true }))
   const bow = person({ seated: true })
   bow[0][1] += 0.18 * 0.33
   for (const i of [11, 12, 15, 16]) bow[i][1] += 0.07 * 0.33
-  assert.ok(look(bow).crouch >= 60)
+  assert.ok(watch(bow, 8).at(-1).crouch >= 60)
 })
 
 test('a similar-sized sibling at the old position cannot take over a briefly hidden player', () => {
@@ -418,4 +420,198 @@ test('a similar-sized sibling at the old position cannot take over a briefly hid
   }, { arms: true })
   const gap = poses.filter(({ t }) => t > 1.4 && t < 1.62)
   assert.ok(gap.every(({ left, right }) => left >= 75 && right < 25), 'hold the tracked player’s arms through the gap')
+})
+
+// The long runs use independent, seeded x/y errors with a standard deviation of 0.005 picture heights.
+function jointNoise(seed) {
+  let state = seed
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return state / 2 ** 32
+  }
+  const value = () => {
+    let sum = -3
+    for (let i = 0; i < 6; i++) sum += random()
+    return sum * Math.SQRT2 * 0.005
+  }
+  return bodies => bodies.map(body => body.map(([x, y, seen]) => [x + value(), y + value(), seen]))
+}
+
+function rollAround(body, angle, pivot) {
+  const sin = Math.sin(angle)
+  const cos = Math.cos(angle)
+  return body.map(([x, y, seen]) => {
+    const dx = x - pivot[0]
+    const dy = y - pivot[1]
+    return [pivot[0] + dx * cos - dy * sin, pivot[1] + dx * sin + dy * cos, seen]
+  })
+}
+
+const MARKS = Array.from({ length: 10 }, (_, i) => 2.4 + i * 7.1)
+function longRun(makeMoves, height, arms, fps, seed) {
+  const noise = jointNoise(seed)
+  const distance = height < 1.45 ? 3.55 + (seed % 5) * 0.13 : 3.25 + (seed % 5) * 0.13
+  const shots = frames(fps, 75, (t, make) => {
+    const lap = Math.floor((t - MARKS[0]) / 7.1)
+    const beat = t - (MARKS[lap] ?? MARKS[0])
+    const way = lap % 2 === 0 ? 1 : -1
+    const side = hold(beat, 4.0, 4.8, 0.33) * way
+    const reach = hold(beat, 0.48, 0.81, 0.23)
+    const base = make({
+      height, distance, across: arms ? 0 : -side * height * 0.245,
+      sway: 0.024 * Math.sin(t * 5 + seed),
+      down: 0.53 * hold(beat, 2.0, 2.78, 0.22),
+      feet: arms ? 0 : hop(beat, 0.35, 0.43, 0.40),
+      seated: arms,
+      left: -0.67 + reach * 1.48, right: -0.67 + reach * 1.48,
+    })
+    const shoulderY = (base[11][1] + base[12][1]) / 2
+    const span = base[11][0] - base[12][0]
+    const hips = [(base[11][0] + base[12][0]) / 2, shoulderY + 1.65 * span]
+    const body = arms ? rollAround(base, -side * 32 * Math.PI / 180, hips) : base
+    if (lap % 4 === 1 && beat > 0.49 && beat < 0.59 && arms) body[15][2] = 0.18
+    const lost = lap % 4 === 2 && beat > 4.36 && beat < 4.56
+    return { bodies: lost ? [] : noise([body]), run: true }
+  }, { arms, makeMoves })
+
+  const near = (start, end) => shots.filter(({ t }) => t >= start && t < end)
+  let counted = 0
+  let falseJumps = 0
+  for (const shot of shots.filter(({ jump }) => jump)) {
+    const mark = MARKS.find(t => shot.t >= t + 0.20 && shot.t < t + 0.85)
+    if (!mark || shots.some(other => other.jump && other.t < shot.t && other.t >= mark + 0.20)) falseJumps++
+    else counted++
+  }
+  const ducks = MARKS.filter(t => near(t + 2.05, t + 2.70).some(({ crouch }) => crouch >= 60)).length
+  const sides = MARKS.filter((t, i) => near(t + 4.2, t + 4.7).some(({ side, sign }) =>
+    sign !== SIGN.nobody && side * (i % 2 === 0 ? 1 : -1) >= 50)).length
+  let falseDucks = 0
+  let falseBefore = false
+  for (const { t, crouch } of shots) {
+    const beat = (t - MARKS[0]) % 7.1
+    // The dip and landing of a jump belong to the jump, including the recovery on a slow device.
+    const plausible = (beat > 1.66 && beat < 3.2) || (beat >= 0.05 && beat < 1.0)
+    const falseNow = crouch >= 60 && !plausible
+    if (falseNow && !falseBefore) falseDucks++
+    falseBefore = falseNow
+  }
+  const neutralSide = readings => readings.reduce((sum, p) => sum + p.side, 0) / readings.length
+  const original = neutralSide(near(1.1, 2.0))
+  const moved = MARKS.some(t => Math.abs(neutralSide(near(t + 5.75, t + 6.45)) - original) > 27)
+  return {
+    made: MARKS.length * 3, seen: counted + ducks + sides, falseJumps, falseDucks,
+    sidesMissed: MARKS.length - sides, nobody: shots.filter(({ sign }) => sign === SIGN.nobody).length,
+    middleMoved: Number(moved),
+  }
+}
+
+function longScore(makeMoves, height, arms, fps) {
+  const sum = longRun(makeMoves, height, arms, fps, 1)
+  for (let seed = 2; seed <= 10; seed++) {
+    const run = longRun(makeMoves, height, arms, fps, seed)
+    for (const key of Object.keys(sum)) sum[key] += run[key]
+  }
+  return sum
+}
+
+const longBefore = process.env.HAFA_LONG_BEFORE ? (await import(process.env.HAFA_LONG_BEFORE)).createMoves : null
+const longReport = longBefore || process.env.HAFA_LONG_REPORT
+if (longReport) {
+  console.log('| Height | Moves | Looks/s | Version | Made | Seen | False jumps | False ducks | Sides missed | Nobody looks | Runs with a moved middle |')
+  console.log('| ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+}
+for (const height of [1.05, 1.30, 1.68]) for (const arms of [false, true]) for (const fps of [30, 60]) {
+  const mode = arms ? 'arms' : 'jump'
+  test(`noisy 75-second runs: ${height.toFixed(2)} m, ${mode}, ${fps} looks/s`, () => {
+    const after = longScore(createMoves, height, arms, fps)
+    const row = (label, result) => console.log(`| ${height.toFixed(2)} m | ${mode} | ${fps} | ${label} | ${Object.values(result).join(' | ')} |`)
+    if (longBefore) row('Before', longScore(longBefore, height, arms, fps))
+    if (longReport) row('After', after)
+    assert.ok(after.seen / after.made >= 0.97, JSON.stringify(after))
+    assert.equal(after.falseJumps, 0, JSON.stringify(after))
+    assert.equal(after.falseDucks, 0, JSON.stringify(after))
+    assert.equal(after.middleMoved, 0, JSON.stringify(after))
+  })
+}
+
+test('a child can step during a short occlusion without moving the middle', () => {
+  const poses = frames(60, 5, (t, make) => {
+    const across = -0.38 * hold(t, 2.1, 3.1, 0.28)
+    return { bodies: t > 1.1 && t < 2.05 ? [] : [make({ height: 1.05, distance: 3.85, across })], run: true }
+  })
+  assert.ok(poses.filter(({ t }) => t > 2.15 && t < 3).every(({ side, sign }) => side >= 55 && sign !== SIGN.nobody))
+  assert.ok(poses.filter(({ t }) => t > 3.5).every(({ side }) => Math.abs(side) <= 6))
+})
+
+for (const [move, hipsDown, bend] of [['a forward squat', 0.53, 0.71], ['a crawl', 0.73, 0.43], ['a deep bow', 0.31, 0.47]]) {
+  test(`${move} held for five seconds stays a duck`, () => {
+    const poses = frames(30, 8, (t, make) => {
+      const lower = hold(t, 1.4, 6.65, 0.26)
+      const body = make({ down: lower * hipsDown })
+      const hipY = body[23][1]
+      for (const i of [0, 11, 12, 15, 16]) body[i][1] = hipY + (body[i][1] - hipY) * (1 - lower * (1 - bend))
+      return { bodies: [body], run: true }
+    })
+    assert.ok(poses.filter(({ t }) => t > 1.65 && t < 6.55).every(({ crouch, jump }) => crouch >= 60 && !jump))
+    assert.ok(poses.filter(({ t }) => t > 7.3).every(({ crouch, jump }) => crouch < 30 && !jump))
+  })
+}
+
+test('a shorter upright player is learned despite loud individual looks at 60 Hz', () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    const noise = jointNoise(seed)
+    const poses = frames(60, 7, (t, make, i) => {
+      const body = make({ height: t < 1.65 ? 1.60 : 1.30, distance: 3.45 })
+      if (i % 11 === 0 && t > 1.65) body[11][1] += 0.041
+      return { bodies: noise([body]), run: true }
+    })
+    assert.ok(poses.filter(({ t }) => t > 3.8 && t < 6.5).filter(({ crouch }) => crouch < 60).length > 156, `seed ${seed}`)
+    assert.ok(!poses.some(({ jump }) => jump), `seed ${seed} never jumped: ${poses.filter(p => p.jump).map(p => p.t)}`)
+  }
+})
+
+test('a steadily cropped head still says step back with noisy looks at 60 Hz', () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    const noise = jointNoise(seed)
+    const poses = frames(60, 3.8, (t, make) => {
+      const body = make({ height: 1.05, distance: 3.75 })
+      if (t > 1.6) body[0][1] = 0.036
+      return { bodies: noise([body]) }
+    })
+    assert.equal(poses.at(-1).sign, SIGN.back, `seed ${seed}`)
+  }
+})
+
+test('leaning 32 degrees either way in a chair moves sideways without ducking', () => {
+  const noise = jointNoise(2)
+  const poses = frames(60, 5.5, (t, make) => {
+    const body = make({ height: 1.30, distance: 3.75, seated: true })
+    const span = body[11][0] - body[12][0]
+    const pivot = [(body[11][0] + body[12][0]) / 2, body[11][1] + 1.65 * span]
+    const angle = (hold(t, 1.5, 2.5) - hold(t, 3.2, 4.5)) * Math.PI * 32 / 180
+    return { bodies: noise([rollAround(body, angle, pivot)]), run: true }
+  }, { arms: true })
+  assert.ok(poses.some(({ side }) => side >= 55))
+  assert.ok(poses.some(({ side }) => side <= -55))
+  assert.ok(poses.every(({ crouch }) => crouch < 60))
+})
+
+test('a sibling of the same apparent size cannot take over on a known crossing', () => {
+  const poses = frames(60, 3, (t, make) => {
+    const active = make({ height: 1.3, distance: 2.9, left: 0.83 })
+    const sibling = make({ height: 1.3, distance: 2.9, across: (t - 2) * 1.38, right: 0.83 })
+    if (t > 1.96 && t < 2.24) return { bodies: [sibling] }
+    return { bodies: t > 1.1 ? [sibling, active] : [active] }
+  }, { arms: true })
+  const hidden = poses.filter(({ t }) => t > 1.96 && t < 2.24)
+  assert.ok(hidden.every(({ left, right }) => left >= 75 && right < 25))
+  assert.ok(poses.filter(({ t }) => t > 2.24 && t < 2.55).every(({ left, right }) => left >= 75 && right < 25))
+})
+
+test('the dip into a jump can still show a duck before the feet lift', () => {
+  const poses = frames(60, 3, (t, make) => ({
+    bodies: [make({ down: 0.42 * hold(t, 1.18, 1.34, 0.06), feet: hop(t, 1.4, 0.48) })],
+  }))
+  assert.ok(poses.some(({ t, crouch }) => t < 1.4 && crouch >= 60))
+  assert.equal(poses.filter(({ jump }) => jump).length, 1)
 })

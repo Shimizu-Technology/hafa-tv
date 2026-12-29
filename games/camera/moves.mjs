@@ -1,6 +1,6 @@
 // A look from the model, in; a Pier Run pose and maybe one jump, out. All x and y are in picture heights.
 // MediaPipe names joints from the player's side. Facing either lens, their right is at the small x.
-import { createJumps, RULES } from './jump.mjs'
+import { createJumps, RULES, speedOf } from './jump.mjs'
 import { createSign } from './signs.mjs'
 
 export const SIGN = Object.freeze({ good: 0, back: 1, nearer: 2, middle: 3, nobody: 4, dark: 5 })
@@ -10,6 +10,8 @@ const KEEP_POSE_MS = 400
 const KEEP_WRIST_MS = 200
 const LEARN_MS = 450
 const RELEARN_MS = 950
+const SMOOTH_MS = 55
+const STANCE_GAP_MS = 230
 const DUCK = 0.22
 const UP = 0.12
 
@@ -63,25 +65,47 @@ function arm(joints, i, shoulder, at, previous) {
   return { height: fixed(50 + 100 * angle / Math.PI, 0), rise, at }
 }
 
-// Positions and scale together stop a crossing body from winning merely by being near the last x.
-function match(bodies, last, at) {
-  const dt = Math.min(0.05, (at - last.at) / 1000)
+// A few noisy pixels are a large part of a small child's shoulder span. Match to the smooth track
+// with room for that error and for the distance they could have moved since the last good look.
+function distance(body, track, at, useVelocity = false) {
+  const seconds = (at - track.at) / 1_000
+  const x = useVelocity ? track.rawX + track.vx * seconds : track.x
+  const far = Math.hypot(body.x - x, (body.y - track.y) * 0.52)
+  const room = Math.max(0.029, 0.59 * track.size) + 5 * seconds * track.size
+  const scale = Math.abs(body.span - track.span) / Math.max(0.022, track.span * 0.34)
+  if (far > 0.034 && scale > 0.57) return Infinity
+  return far <= room && scale <= 1 ? far / room + 0.55 * scale : Infinity
+}
+
+function match(bodies, track, at) {
   let best = null
-  let distance = 0.47 + 5 * dt
+  let least = Infinity
   for (const body of bodies) {
-    const scale = Math.abs(Math.log(body.span / last.span))
-    const far = Math.hypot(body.x - last.x, (body.y - last.y) * 0.54) / last.size
-    const score = far + 2 * scale
-    if (scale < 0.28 && score < distance) { best = body; distance = score }
+    const score = distance(body, track, at)
+    if (score < least) { best = body; least = score }
   }
   return best
 }
 
-const describe = ({ x, y, size, span, head, hip, ankles, tilt }, at) => ({
+const describe = ({ x, y, size, span, head, hip, ankles, tilt, left, right }, at) => ({
   at, x, y, size, span, head: head?.[1] ?? null, hip: hip?.[1] ?? null,
   floor: ankles.every(Boolean) ? mean(ankles[0][1], ankles[1][1]) : null,
+  roll: 1 - (left[0] - right[0]) / span,
   axis: hip ? hip[0] - x : tilt,
 })
+
+function follow(look, previous) {
+  if (!previous) return { ...look, rawX: look.x, vx: 0 }
+  const elapsed = look.at - previous.at
+  const by = 1 - Math.exp(-elapsed / SMOOTH_MS)
+  const next = { ...look }
+  for (const key of ['x', 'y', 'size', 'span', 'head', 'hip', 'floor', 'roll', 'axis']) {
+    if (look[key] !== null && previous[key] !== null) next[key] = mix(previous[key], look[key], by)
+  }
+  next.rawX = look.x
+  next.vx = elapsed > 0 ? (next.x - previous.x) * 1_000 / elapsed : previous.vx
+  return next
+}
 
 function stance(looks) {
   const centre = key => {
@@ -95,14 +119,18 @@ function stance(looks) {
 
 function changedHeight(look, base) {
   const scale = look.span / base.span
-  if (scale < 0.82 || scale > 1.2) return true
-  if (Math.abs(look.y - base.y) < base.size * 0.24) return false
-  if (look.floor !== null && base.floor !== null && Math.abs(look.floor - base.floor) > base.size * 0.18) return true
-  if ([look.head, look.hip, base.head, base.hip].some(value => value === null)) return false
-  const headToHip = (look.hip - look.head) / (base.hip - base.head)
-  // A deep bow puts the head much further down than the hips. A shorter standing person brings both down.
-  const hipsMoved = Math.abs(look.hip - base.hip) > base.size * 0.20
-  return hipsMoved && (headToHip < 0.80 || headToHip > 1.23)
+  const movedFloor = look.floor !== null && base.floor !== null &&
+    Math.abs(look.y - base.y) > base.size * 0.24 && Math.abs(look.floor - base.floor) > base.size * 0.18
+  if (scale >= 0.86 && scale <= 1.17 && !movedFloor) return false
+  // Standing closer or a shorter player can change the scale. A squat, crawl or bow shortens the
+  // projected trunk or legs even when the shoulder span also changes.
+  const proportion = (length, original) => original > 0 && length / (original * scale) > 0.79 && length / (original * scale) < 1.24
+  const hasTrunk = [look.head, look.hip, base.head, base.hip].every(Number.isFinite)
+  if (hasTrunk && !proportion(look.hip - look.head, base.hip - base.head)) return false
+  if (hasTrunk && look.floor !== null && base.floor !== null) {
+    return proportion(look.floor - look.hip, base.floor - base.hip)
+  }
+  return look.roll < 0.09 && look.head !== null && base.head !== null && proportion(look.y - look.head, base.y - base.head)
 }
 
 function inStance(look, first) {
@@ -118,7 +146,10 @@ export function createMoves({ arms = false } = {}) {
   const jumps = createJumps()
   const heading = () => createSign({ holdMs: 300, initial: SIGN.good })
   let framingSign = heading()
-  let last = null
+  let player = null
+  let other = null
+  let togetherAt = -Infinity
+  let recent = []
   let pose = NONE
   let seenAt = -Infinity
   let oldWidth = null
@@ -128,6 +159,7 @@ export function createMoves({ arms = false } = {}) {
   let newStance = []
   let candidate = null
   let duck = false
+  let jumpDuck = false
   let jumpedAt = -Infinity
   let readyToRaise = false
   let inRest = false
@@ -137,9 +169,11 @@ export function createMoves({ arms = false } = {}) {
     base = null
     learningOrigin = null
     learning = []
+    recent = []
     newStance = []
     candidate = null
     duck = false
+    jumpDuck = false
     jumpedAt = -Infinity
     readyToRaise = false
     wrists = []
@@ -161,33 +195,40 @@ export function createMoves({ arms = false } = {}) {
   function choose(people, width, at, rest) {
     const rank = body => body.span / (1 + 5 * Math.abs(body.x / width - 0.5))
     const first = people.reduce((best, body) => !best || rank(body) > rank(best) ? body : best, null)
-    if (!last || at - last.at >= LOST_MS || (rest && !inRest)) {
-      if (first || rest !== inRest || last) relearn()
-      last = null
+    if (!player || at - player.at >= LOST_MS || (rest && !inRest)) {
+      if (first || rest !== inRest || player) relearn()
+      player = other = null
+      togetherAt = -Infinity
       return first
     }
-    const same = match(people, last, at)
+    const knownOther = other && at - togetherAt < KEEP_POSE_MS
+    let same = match(people, player, at)
+    if (same && knownOther && people.length === 1 &&
+      distance(same, other, at, true) <= distance(same, player, at) + 0.14) {
+      // For a short occlusion keep the known second body separate, even when it crosses the middle.
+      other = follow(describe(same, at), other)
+      same = null
+    }
     const better = rest && first && same && first !== same && rank(first) > 1.12 * rank(same)
-    if ((same && !better) || !first) {
+    if (!better) {
       candidate = null
       return same
     }
-    const next = describe(first, at)
-    const since = candidate && match([first], candidate, at) ? candidate.since : at
-    candidate = { ...next, since }
-    if (at - since >= (better ? KEEP_POSE_MS : RELEARN_MS)) {
-      relearn()
-      last = null
-      return first
-    }
-    return same
+    const since = candidate && distance(first, candidate, at) < Infinity ? candidate.since : at
+    candidate = { ...follow(describe(first, at), since === at ? null : candidate), since }
+    if (at - since < KEEP_POSE_MS) return same
+    relearn()
+    player = other = null
+    togetherAt = -Infinity
+    return first
   }
 
   function see({ at, width, bodies, dark = false, rest = false }) {
     if (at <= seenAt) return NONE
     seenAt = at
     if (oldWidth !== null && Math.abs(width - oldWidth) > 0.15) {
-      last = null
+      player = other = null
+      togetherAt = -Infinity
       relearn()
     }
     oldWidth = width
@@ -197,18 +238,27 @@ export function createMoves({ arms = false } = {}) {
     if (!body) {
       framingSign.see(framingSign.shown(), at)
       if (dark) return { ...NONE, sign: SIGN.dark }
-      return last && at - last.at < KEEP_POSE_MS ? { ...pose, sign: SIGN.nobody, jump: false } : NONE
+      return player && at - player.at < KEEP_POSE_MS ? { ...pose, sign: SIGN.nobody, jump: false } : NONE
     }
 
-    const before = last
-    const look = last = describe(body, at)
-    const { x, y, head, size, axis } = look
+    const before = player
+    const look = describe(body, at)
+    player = follow(look, before)
+    const second = people.find(item => item !== body)
+    if (second) {
+      other = follow(describe(second, at), at - togetherAt < KEEP_POSE_MS ? other : null)
+      togetherAt = at
+    }
+    recent = recent.filter(sample => at - sample.at <= RULES.slopeMs)
+    recent.push(look)
+    const size = base?.size ?? player.size
+    const verticalSpeed = speedOf(recent, 'y') / size
+    const quiet = Math.abs(verticalSpeed) < 1.4
+
     const { joints, left, right } = body
     wrists = [arm(joints, 15, left, at, wrists[0]), arm(joints, 16, right, at, wrists[1])]
     const [a, b] = wrists
-    const rise = a.rise === null || b.rise === null ? null : Math.min(a.rise, b.rise) / (base?.size ?? size)
-    const verticalSpeed = before ? (y - before.y) / size * 1_000 / (at - before.at) : 0
-    const quiet = Math.abs(verticalSpeed) < 1.4
+    const rise = a.rise === null || b.rise === null ? null : Math.min(a.rise, b.rise) / size
 
     if (!base && quiet && inStance(look, learningOrigin)) {
       learningOrigin ??= look
@@ -216,23 +266,30 @@ export function createMoves({ arms = false } = {}) {
       learning.push(look)
       if (at - learning[0].at >= LEARN_MS) base = stance(learning)
     }
-    if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(look, base)) {
+    if (newStance.length && at - newStance.at(-1).at > STANCE_GAP_MS) newStance = []
+    if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(player, base)) {
       newStance.push(look)
-      if (at - newStance[0].at >= RELEARN_MS) {
-        const next = stance(newStance)
-        relearn()
-        base = next
+      if (at - newStance[0].at >= RELEARN_MS && newStance.length >= 8) {
+        base = { ...stance(newStance), x: base.x, centre: base.centre }
+        newStance = []
+        duck = jumpDuck = false
+        jumps.reset()
       }
-    } else newStance = []
+    }
 
     const middle = base ?? learning[0] ?? learningOrigin ?? look
-    const down = (y - middle.y) / middle.size
-    const headDown = head !== null && middle.head !== null ? (head - middle.head) / middle.size : down
-    // A bow leads with the head, while a squat lowers both landmarks at about the same speed.
+    const { y, head } = player
+    const { x, axis } = look
+    const rollDrop = arms ? player.roll * player.span : 0
+    const down = (y - middle.y - 1.65 * rollDrop) / middle.size
+    const headDown = head !== null && middle.head !== null ? (head - middle.head - 2.3 * rollDrop) / middle.size : down
+    // A bow leads with the head. The shoulder tilt tells how much a side lean lowers both points.
     const low = arms ? Math.max(Math.min(down, headDown), Math.min(2.05 * down, 0.74 * headDown)) : down
     duck = low >= (duck ? UP : DUCK)
     const crouch = duck ? fixed(60 + (low - UP) * 100, 60) : fixed(low / DUCK * 59, 0, 59)
-    const jump = arms ? armsJump(at, rise) : Boolean(jumps.see({ at, joints, duck: Boolean(learningOrigin || base) && duck }))
+    // Keep take-off and its standing samples on the original capture times.
+    jumpDuck = (look.y - middle.y) / middle.size >= (jumpDuck ? UP : DUCK)
+    const jump = arms ? armsJump(at, rise) : Boolean(jumps.see({ at, joints, duck: Boolean(learningOrigin || base) && jumpDuck }))
     if (jump) jumpedAt = at
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
     const side = fixed((middle.x - x) / middle.size * 100)
@@ -242,11 +299,12 @@ export function createMoves({ arms = false } = {}) {
       const drift = Math.min(0.04, (at - before.at) / 5_000)
       base.y = mix(base.y, y, drift)
       if (head !== null && base.head !== null) base.head = mix(base.head, head, drift)
-      base.size = mix(base.size, size, drift)
+      base.size = mix(base.size, look.size, drift)
       if (Math.abs(x - base.centre) < base.size * 0.28) base.x = mix(base.x, x, drift)
     }
 
-    const sign = framingSign.see(framing(body, width, arms, base, inAir || verticalSpeed < -1.4), at)
+    const framingBody = body.head && player.head !== null ? { ...body, head: [body.head[0], player.head] } : body
+    const sign = framingSign.see(framing(framingBody, width, arms, base, inAir || verticalSpeed < -1.4), at)
     pose = { sign, side, crouch, lean, left: a.height, right: b.height, jump }
     return pose
   }

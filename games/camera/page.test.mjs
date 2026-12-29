@@ -64,7 +64,8 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0 } = {}) {
+async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
+  taken = false, deferReadyView = false } = {}) {
   const time = clock()
   const dom = new Map()
   const element = id => {
@@ -138,10 +139,19 @@ async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0 } = {
       claim = null
       await waiting.promise
     }
-    if (on === 'soon') stage('camera', 'camera', view.stageNumber)
-    if (on === 'yes') stage('meet', 'camera')
+    if (on === 'soon') {
+      if (taken) return answer(409, { error: 'already' })
+      stage('camera', 'camera', view.stageNumber)
+    }
+    if (on === 'yes' && !deferReadyView) stage('meet', 'camera')
     if (on === 'no') {
       if (refuseOff-- > 0) return answer(503)
+      if (offReply) {
+        if (offReply.droppedUpdate) {
+          view = { ...view, stageNumber: view.stageNumber + 1, panel: { ...view.panel, step: 'camera', role: 'watch' } }
+        }
+        return answer(offReply.status, { error: offReply.error })
+      }
       stage('camera', 'watch')
     }
     return answer(200)
@@ -186,6 +196,7 @@ async function cameraPage({ step = 'camera', role = 'watch', refuseOff = 0 } = {
     offs: () => requests.filter(({ body }) => body.fields?.on === 'no'),
     silent: () => { beats = false },
     offline: () => { offline = true; streams.at(-1).onerror() },
+    online: () => { offline = false },
     expireHere: () => { hereStatus = 409 },
     refuseJump: () => { refuseJump = true },
     holdInput() {
@@ -246,6 +257,71 @@ test('off retries after a failure and acknowledges an old claim only when heard'
   assert.ok(page.enabled())
   await page.advance(2_000)
   assert.equal(page.offs().length, 2)
+})
+
+test('losing the camera race while hidden does not keep sending off or disable the button', async () => {
+  const page = await cameraPage({ taken: true, offReply: { status: 409, error: 'already' } })
+  const ack = page.holdClaim('soon')
+  await page.start()
+  page.hide(true)
+  await page.advance(3_100)
+  ack()
+  page.hide(false)
+  await page.advance(12_000)
+  assert.equal(page.offs().length, 1)
+  assert.ok(page.enabled())
+})
+
+test('a fresh view without the camera seat cancels an off retry after reconnect', async () => {
+  const page = await cameraPage({ offReply: { status: 409, error: 'already' } })
+  await page.start()
+  page.offline()
+  await page.advance(15_000)
+  page.stage('camera', 'watch')
+  page.online()
+  await page.advance(12_000)
+  assert.ok(page.offs().length <= 5)
+  assert.ok(page.enabled())
+})
+
+test('a permanent camera refusal ends the off job even before another view arrives', async () => {
+  const page = await cameraPage({ step: 'meet', role: 'camera', offReply: { status: 409, error: 'already' } })
+  await page.advance(12_000)
+  assert.equal(page.offs().length, 1)
+})
+
+test('already off refreshes a stale camera view so somebody can turn it back on', async () => {
+  const page = await cameraPage({
+    step: 'meet', role: 'camera', offReply: { status: 409, error: 'already', droppedUpdate: true },
+  })
+  await page.advance(2_000)
+  assert.equal(page.offs().length, 1)
+  assert.ok(page.enabled())
+})
+
+test('temporary off failures have a bounded retry budget for the same view', async () => {
+  const page = await cameraPage({ step: 'meet', role: 'camera', offReply: { status: 503 } })
+  await page.advance(14_000)
+  assert.ok(page.offs().length >= 2 && page.offs().length <= 5)
+})
+
+test('the losing camera page closes its stream', async () => {
+  const page = await cameraPage({ taken: true })
+  await page.start()
+  assert.equal(page.sign(), 'Another camera is on')
+  assert.ok(page.streams.at(-1).closed)
+})
+
+test('once input starts, the ready timer cannot stop it during a later reconnect', async () => {
+  const page = await cameraPage({ deferReadyView: true })
+  await page.start()
+  await page.advance(100)
+  page.stage('meet', 'camera')
+  page.look(cleanPose())
+  await page.advance(4_600)
+  page.offline()
+  await page.advance(800)
+  assert.equal(page.stopped(), 0)
 })
 
 for (const on of ['soon', 'yes']) {

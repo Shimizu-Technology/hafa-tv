@@ -11,6 +11,7 @@ const AWAY_SAY_MS = 2_000
 const AWAY_STOP_MS = 10_000
 const STREAM_QUIET_MS = 9_000
 const RETRY_MS = 1_000
+const OFF_TRIES = 4
 
 let view = null
 let source = null
@@ -28,11 +29,13 @@ let returnTimer = null
 let loaded = false
 let stageAt = now()
 let clearedClaim = null
+let exhaustedOff = null
 
 const inPier = () => view?.status === 'playing' && view.game === 'pier' && Boolean(view.panel)
 const isCamera = () => inPier() && view.panel.role === 'camera'
 const canStart = () => inPier() && view.panel.step === 'camera' && view.panel.role !== 'thumb' && !isCamera()
 const target = () => connection && view ? { connection, round: view.stageNumber } : null
+const keyOf = to => to && `${to.connection}:${to.round}`
 const aim = () => attempt?.sending && synced && connection && awayAt === null && !document.hidden &&
   isCamera() && STEPS.has(view.panel.step) ? target() : null
 
@@ -187,10 +190,11 @@ function take(next) {
   } else if (attempt && !isCamera() && (wasCamera || !canStart())) {
     stop(wasCamera ? 'The TV let this camera go.' : 'Another device is playing.')
   }
+  if (closing && !closing.waiting && !isCamera()) finishOff(closing)
   if (closing && synced && connection) void tellOff(closing, target())
   else if (!attempt && isCamera() && synced && connection) {
-    const key = `${connection}:${view.stageNumber}`
-    if (clearedClaim !== key) turnOff(null, target())
+    const key = keyOf(target())
+    if (clearedClaim !== key && exhaustedOff !== key) turnOff(null, target())
   }
   if (canStart()) void capture.getFiles().catch(() => {}) // Files can come while the player reads the page.
   if (attempt?.live) syncInput()
@@ -247,10 +251,11 @@ function closeStream() {
   pauseInput(attempt)
 }
 
-async function checkSeat() {
+async function checkSeat({ refresh = false } = {}) {
+  const previous = view
   const { data } = await post('/api/session', {})
   if (pageGone) return
-  if (data && (!synced || !data.you || data.open === false)) take(data)
+  if (data && (!synced || !data.you || data.open === false || (refresh && view === previous))) take(data)
   else if (!data && !loaded) {
     loaded = true
     terminal = 'No TV'
@@ -282,6 +287,7 @@ function syncInput() {
   if (!mine?.live || !synced || !connection || awayAt !== null || document.hidden ||
     !isCamera() || !STEPS.has(view.panel.step)) return
   if (!mine.sending) {
+    clearTimeout(mine.readyTimer)
     mine.sending = true
     thumb.more(readMore)
   }
@@ -350,21 +356,39 @@ async function tellOff(job, to) {
   if (to && (!job.to || job.to.connection !== to.connection || to.round >= job.to.round)) job.to = to
   if (closing !== job || job.sending || !job.to) return
   clearTimeout(job.timer)
-  job.sending = true
   const sent = job.to
+  const key = keyOf(sent)
+  if (job.key !== key) {
+    job.key = key
+    job.tries = 0
+  }
+  if (job.tries >= OFF_TRIES && !job.waiting) {
+    exhaustedOff = key
+    return finishOff(job)
+  }
+  // When a claim is outstanding, let it settle before asking again.
+  if (job.waiting && job.tries) return
+  job.tries++
+  job.sending = true
   const beforeClaim = job.waiting
   const answer = await act('camera', { on: 'no' }, sent, true)
   job.sending = false
   if (closing !== job) return
-  if (answer.ok && !beforeClaim) {
-    clearedClaim = `${sent.connection}:${sent.round}`
-    return finishOff(job)
-  }
-  if (answer.data?.error === 'stale-stage' && Number.isInteger(answer.data.expectedStage) && job.to === sent) {
+  const changedStage = answer.data?.error === 'stale-stage' &&
+    Number.isInteger(answer.data.expectedStage) && answer.data.expectedStage !== sent.round
+  if (changedStage && keyOf(job.to) === key) {
     job.to = { ...sent, round: answer.data.expectedStage }
   }
-  if (answer.ok && job.waiting) return // The second off goes after the outstanding soon or yes.
-  if (answer.ok && beforeClaim) return tellOff(job, target())
+  const retryable = changedStage || answer.status === 0 || answer.status === 429 || answer.status >= 500 ||
+    ['replaced', 'not-connected'].includes(answer.data?.error)
+  if (!job.waiting && !beforeClaim && (answer.ok || !retryable)) {
+    clearedClaim = key
+    finishOff(job)
+    if (answer.data?.error === 'already' && isCamera()) void checkSeat({ refresh: true })
+    return
+  }
+  if (job.waiting) return
+  if (beforeClaim) return tellOff(job)
   if (!pageGone) job.timer = setTimeout(() => void tellOff(job, target()), RETRY_MS)
 }
 
@@ -373,8 +397,13 @@ function turnOff(mine, to) {
   const job = closing = { waiting: Boolean(claim), to }
   void tellOff(job)
   // Send immediately, even at pagehide. A claim already crossing the line may still win the race.
-  if (claim) void claim.then(() => {
+  if (claim) void claim.then(result => {
+    if (closing !== job) return
     job.waiting = false
+    if (!result.ok && (synced || claim === mine.soon) && !isCamera() &&
+      result.status >= 400 && result.status < 500 && result.status !== 429) {
+      return finishOff(job)
+    }
     void tellOff(job, target())
   })
 }
@@ -402,6 +431,7 @@ $('action').addEventListener('click', async () => {
   why = ''
   awayAt = null
   clearedClaim = null
+  exhaustedOff = null
   const mine = attempt = {
     moves: createMoves({ arms: view.panel.moves === 'arms' }), again: createRestGesture(),
     lastButton: 0, jumps: [], step: 'get', to: target(),
@@ -415,6 +445,7 @@ $('action').addEventListener('click', async () => {
     if (answer.data?.error === 'already') {
       attempt = null
       terminal = 'Another camera is on'
+      closeStream()
       render()
     } else stop('The TV couldn’t turn this camera on.')
     return

@@ -59,7 +59,7 @@ function part(values, share) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]
 }
 
-function speedOf(looks, key) {
+export function speedOf(looks, key) {
   const n = looks.length
   const at = looks.reduce((sum, look) => sum + look.at, 0) / n
   const mean = looks.reduce((sum, look) => sum + look[key], 0) / n
