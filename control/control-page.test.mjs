@@ -6486,7 +6486,7 @@ test('rework 1 (#16): choosing photos for an album has the count, Cancel and Add
   assert.equal(f.screen.buttonByKey('selected:add').textContent, 'Add to Phone Album')
   assert.equal(f.screen.buttonByKey('selected:add').disabled, false)
   assert.match(pageStyle('photos'), /\.photo-select-bar \{\s*position: fixed[^}]*var\(--safe\)/)
-  assert.match(pageStyle('base'), /--safe: env\(safe-area-inset-bottom[^]*--tabs: calc\([^;]*var\(--safe\)\);\s*--dock: var\(--tabs\)/, 'above the tabs, which are clear of the home bar')
+  assert.match(pageStyle('base'), /--room: env\(safe-area-inset-bottom[^]*--safe: var\(--room\)[^]*--tabs: calc\([^;]*var\(--safe\)\);\s*--dock: var\(--tabs\)/, 'above the tabs, which are clear of the home bar')
 })
 
 test('an album that somebody else removes takes its open "…" along', async () => {

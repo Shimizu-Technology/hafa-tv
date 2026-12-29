@@ -209,6 +209,7 @@ body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: cal
   position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--raise) + var(--s2)); left: calc(var(--side) + var(--s3)); right: var(--s3);
   justify-content: flex-start; width: auto; max-width: 400px; margin-inline: auto; padding: var(--s2) var(--s4) var(--s2) var(--s3); overflow: hidden;
   border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), var(--shadow); font-variant-numeric: tabular-nums;
+  transition: transform var(--press) var(--ease), background-color var(--quick) var(--ease), --glide var(--quick) var(--ease);
 }
 .sending-icon { display: grid; color: var(--accent); }
 .sending[data-tone="problem"] { background: var(--warn-soft); color: var(--warn); }

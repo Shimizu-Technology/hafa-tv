@@ -154,3 +154,71 @@ test('a breakpoint for the height is only there where the browser’s bars never
   // On its side, a computer, and the few words for somebody who isn't in.
   assert.deepEqual(found.filter(line => !/max-height: (?:460px|28\.75em|30em)|min-height: 32em|max-height: 34em/.test(line)), [])
 })
+
+test('the tabs and what stands on them glide when the room under the tabs comes and goes, and stay together', { timeout: 120_000 }, async t => {
+  const someone = person('Someone')
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome')
+  const house = await startHouse({ people: [someone] })
+  t.after(() => house.close())
+  house.tv.state.keys = KEYS
+  const [name, value] = someone.cookie.split('=')
+  const page = await browser.page({ width: 390, height: 700, mobile: true, url: 'about:blank' })
+  await page.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
+  await page.send('Page.navigate', { url: house.control.origin + '/games' })
+  await page.until(`document.querySelector('.games-bar')?.offsetHeight > 0`)
+  await page.run(`new Promise(done => setTimeout(done, 1000))`)
+  // The line about photos on their way, the one about the connection, and a message.
+  await page.run(`document.body.append(Object.assign(document.createElement('button'), { className: 'sending', textContent: 'Sending 1 of 3' })); document.querySelector('.strip').textContent = 'No connection'; document.querySelector('#notice').className = ''; document.querySelector('#notice').textContent = 'Saved'`)
+  await page.run(`new Promise(done => setTimeout(done, 600))`)
+  // Each frame: how far the bar's button and a tab are from the bottom, and whether there's a gap between the two.
+  await page.run(`window.seen = []; (function look() {
+    const box = name => document.querySelector(name).getBoundingClientRect()
+    window.seen.push([innerHeight - box('.games-bar button').top, innerHeight - box('.tab-links a').top, box('.tabs').top - box('.games-bar').bottom,
+      ...['.sending', '.strip', '#notice'].map(name => box('.tabs').top - box(name).bottom)])
+    requestAnimationFrame(look)
+  })()`)
+  for (const bottom of [34, 0]) {
+    await page.run(`window.seen.splice(0, window.seen.length - 1)`)
+    await page.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom } })
+    await page.run(`new Promise(done => setTimeout(done, 600))`)
+    const seen = await page.run(`window.seen`)
+    assert.equal(Math.round(Math.abs(seen.at(-1)[1] - seen[0][1])), 34, 'the room came or went: ' + JSON.stringify(seen))
+    assert.ok(new Set(seen.map(([bar]) => Math.round(bar))).size > 2, 'in steps, not at once: ' + JSON.stringify(seen))
+    for (const [,, gap, ...above] of seen) {
+      assert.ok(Math.abs(gap) < 1, 'they stay together: ' + gap)
+      above.forEach((room, at) => assert.ok(room > 100 && Math.abs(room - seen[0][3 + at]) < 1, 'and so do the lines above: ' + JSON.stringify(seen)))
+    }
+  }
+
+
+  // Another layout is there at once: the bar never comes out from behind the tabs.
+  for (const width of [860, 820]) {
+    await page.run(`window.seen.splice(0)`)
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 1, mobile: true })
+    await page.until(`innerWidth === ${width}`)
+    await page.run(`new Promise(done => setTimeout(done, 400))`)
+    const seen = await page.run(`window.seen.map(([, , gap]) => Math.round(gap))`)
+    assert.ok(new Set(seen).size <= 2, 'the old place and the new one, nothing between: ' + seen)
+  }
+
+  // A tap counts soon after the bar stands still again, also when it had only just begun to glide at the resize.
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 700, deviceScaleFactor: 1, mobile: true })
+  await page.run(`document.querySelector('.sending').remove(); document.querySelector('.strip').textContent = document.querySelector('#notice').textContent = ''`)
+  await page.run(`new Promise(done => setTimeout(done, 1500))`)
+  await page.run(`window.taps = []; addEventListener('click', event => window.taps.push(!event.defaultPrevented))`)
+  await page.run(`addEventListener('resize', () => { window.resizedAt = performance.now() })`)
+  await Promise.all([
+    page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 740, deviceScaleFactor: 1, mobile: true }),
+    page.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } })
+  ])
+  await page.until(`window.resizedAt`)
+  const spot = await page.run(`new Promise(done => setTimeout(() => {
+    const { left, top, width, height } = document.querySelector('.games-settings-button').getBoundingClientRect()
+    done({ x: left + width / 2, y: top + height / 2, button: 'left', clickCount: 1 })
+  }, 950 - (performance.now() - window.resizedAt)))`)
+  await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot })
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...spot })
+  await page.until(`window.taps.length`)
+  assert.deepEqual(await page.run(`window.taps`), [true])
+})

@@ -63,9 +63,11 @@
   --slide: 240ms;
 
   /* What the tabs take from the bottom of the screen. On a laptop they're a bar at the top. */
-  --safe: env(safe-area-inset-bottom, 0px);
+  --room: env(safe-area-inset-bottom, 0px);
+  --safe: var(--room);
   --tabs: calc(3.5rem + var(--safe));
   --dock: var(--tabs);
+  --dock-end: var(--dock);
   --top: 0px;
   --side: 0px; /* What the TV takes on the left of a laptop. */
   --raise: 0px; /* What a screen keeps for its own bar above that. */
@@ -306,10 +308,19 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .empty-state .icon { width: 40px; height: 40px; color: var(--dim); }
 .empty-state strong { font-size: var(--large); }
 
+/* The room at the bottom edge of a phone comes and goes all at once with the browser's own bars. What stands there glides
+   along instead of jumping, all at the same pace, so nothing comes apart. Only that room glides: another layout, as when a
+   phone is turned, is there at once. A browser that can't do it jumps. */
+@property --glide { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.tabs, .games-bar, .photo-select-bar, .viewer-actions, .review-actions, .sending, .strip, #notice {
+  --glide: var(--room); --safe: var(--glide); --dock: calc(var(--dock-end) - var(--room) + var(--glide));
+  transition: --glide var(--quick) var(--ease);
+}
+
 /* --- The frame: tabs at the bottom of a phone, a bar at the top of a laptop --- */
 
 .tabs {
-  position: fixed; z-index: 3; inset: auto 0 0; display: block; height: var(--tabs); padding-bottom: var(--safe);
+  position: fixed; z-index: 3; inset: auto 0 0; display: block; height: calc(var(--tabs) - var(--room) + var(--glide)); padding-bottom: var(--safe);
   background: var(--surface); box-shadow: 0 -1px 0 var(--hairline);
 }
 .tab-links { display: flex; height: 100%; padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }

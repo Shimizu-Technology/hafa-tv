@@ -277,6 +277,8 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   }
   const onBodyKeyUp = event => endKeyPress(event)
   const onResize = () => syncAll(performance.now())
+  // What glides along with the edge of the screen (--glide in base.css) has its new place at the end, not at the resize.
+  const onGlided = event => { if (event?.propertyName === '--glide') onResize() }
   // A pinned button leaves the edge of the screen at the end of the page. Notice it then, not at the next tap.
   const onScroll = () => {
     for (const [el, rec] of records) if (rec.pinned) syncRecord(el, rec, performance.now())
@@ -287,6 +289,7 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
   document.body?.addEventListener?.('pointercancel', onBodyPointerCancel, true)
   document.body?.addEventListener?.('keydown', onBodyKeyDown, true)
   document.body?.addEventListener?.('keyup', onBodyKeyUp, true)
+  document.body?.addEventListener?.('transitionend', onGlided)
   window?.addEventListener?.('resize', onResize)
   window?.addEventListener?.('scroll', onScroll, { passive: true })
   if (typeof ResizeObserver === 'function' && main) {
@@ -397,6 +400,7 @@ export function createButtonGuard({ main, onObserve, showWaits = false } = {}) {
       document.body?.removeEventListener?.('pointercancel', onBodyPointerCancel, true)
       document.body?.removeEventListener?.('keydown', onBodyKeyDown, true)
       document.body?.removeEventListener?.('keyup', onBodyKeyUp, true)
+      document.body?.removeEventListener?.('transitionend', onGlided)
       window?.removeEventListener?.('resize', onResize)
       window?.removeEventListener?.('scroll', onScroll)
       records.clear()
