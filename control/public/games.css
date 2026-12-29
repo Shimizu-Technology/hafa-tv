@@ -165,6 +165,7 @@
   .games-bar {
     position: fixed; z-index: 1; bottom: var(--dock); left: var(--side); right: 0; padding: var(--s3) max(var(--gutter), env(safe-area-inset-right, 0px)) var(--s4) max(var(--gutter), env(safe-area-inset-left, 0px));
     border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), 0 -8px 28px #0a15121a;
+    transition: bottom var(--quick) var(--ease); /* With the tabs under it, never a jump. */
   }
   .games-bar > .games-start-hint { order: -1; }
   .games-content:has(.games-bar:not([hidden])) { padding-bottom: 9.5rem; }

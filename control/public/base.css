@@ -311,6 +311,9 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .tabs {
   position: fixed; z-index: 3; inset: auto 0 0; display: block; height: var(--tabs); padding-bottom: var(--safe);
   background: var(--surface); box-shadow: 0 -1px 0 var(--hairline);
+  /* The room under the tabs comes and goes all at once with the browser's own bars. What stands on it glides along
+     instead of jumping, and everything at the same pace, so nothing comes apart (also .games-bar). */
+  transition: height var(--quick) var(--ease), padding-bottom var(--quick) var(--ease);
 }
 .tab-links { display: flex; height: 100%; padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }
 .tab-links a {
