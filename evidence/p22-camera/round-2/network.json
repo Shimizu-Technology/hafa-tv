@@ -1,0 +1,98 @@
+{
+  "sizes": [
+    {
+      "name": "phone-upright",
+      "overflow": 0,
+      "bottom": 784,
+      "top": 736,
+      "height": 48,
+      "viewport": 844,
+      "ipad": false,
+      "picture": 83,
+      "textSize": 16.965
+    },
+    {
+      "name": "phone-sideways",
+      "overflow": 0,
+      "bottom": 339,
+      "top": 291,
+      "height": 48,
+      "viewport": 390,
+      "ipad": false,
+      "picture": 95,
+      "textSize": 22.186
+    },
+    {
+      "name": "ipad",
+      "overflow": 0,
+      "bottom": 1063,
+      "top": 1015,
+      "height": 48,
+      "viewport": 1180,
+      "ipad": true,
+      "picture": 124,
+      "textSize": 21.91
+    },
+    {
+      "name": "small-iphone",
+      "overflow": 0,
+      "bottom": 508,
+      "top": 445,
+      "height": 63,
+      "viewport": 568,
+      "ipad": false,
+      "picture": 69,
+      "textSize": 16.16
+    },
+    {
+      "name": "desktop",
+      "overflow": 0,
+      "bottom": 740,
+      "top": 692,
+      "height": 48,
+      "viewport": 800,
+      "ipad": false,
+      "picture": 87,
+      "textSize": 25.6
+    }
+  ],
+  "requests": [
+    "/api/do",
+    "/api/here",
+    "/api/input",
+    "/api/session",
+    "/api/stream",
+    "/camera",
+    "/camera/capture.mjs",
+    "/camera/jump.mjs",
+    "/camera/model/pose_landmarker_lite.task",
+    "/camera/model/vision_bundle.mjs",
+    "/camera/model/vision_wasm_module_internal.js",
+    "/camera/model/vision_wasm_module_internal.wasm",
+    "/camera/moves.mjs",
+    "/camera/numbers.mjs",
+    "/camera/page.css",
+    "/camera/page.js",
+    "/camera/signs.mjs",
+    "/camera/worker.js",
+    "/live/phone.js"
+  ],
+  "posts": {
+    "/api/session": 20,
+    "/api/here": 34,
+    "/api/do": 13,
+    "/api/input": 801
+  },
+  "posePacketsAccepted": 801,
+  "cameraTapValues": [
+    "soon",
+    "no",
+    "yes"
+  ],
+  "onlySameOrigin": true,
+  "blockedBy": "connect-src",
+  "jumps": 3,
+  "jumpAgeMedianMs": 29,
+  "runPacketsPerSecond": 29.7,
+  "chip": "CPU"
+}
