@@ -371,6 +371,32 @@ test('while the cameras are switched the TV blames neither the line nor whoever 
   for (const words of ['The phone is slow', 'Slow phone', 'Slow connection']) assert.ok(!said.has(words), words)
 })
 
+test('the TV waits a moment for the first word after a switch, and not for ever for its end', () => {
+  const page = open()
+  const said = new Set()
+  const { tv } = view('run')
+  const f = n => [2, [100 + n, 9, 0, 0, 0, 0, 0, 9], [0, 0, 0, 0, 0, 0, 99, 1], [], []]
+  const paint = n => { page.texts.length = 0; page.panel.draw(f(n), f(n), 0, f(n)); page.texts.forEach(text => said.add(text)) }
+  page.now = 10_000
+  page.panel.update({ ...tv, turning: true })
+  page.panel.scene({})
+  page.panel.update(tv)
+  page.now += 2_000
+  paint(1)
+  assert.ok(said.has('Switching') && !said.has('The phone is slow'))
+  page.now += 600
+  paint(2)
+  assert.ok(said.has('The phone is slow'))
+  said.clear()
+  const other = open()
+  other.now = 10_000
+  other.panel.update({ ...tv, turning: true })
+  other.panel.scene({})
+  other.now += 21_000
+  other.panel.draw(f(1), f(1), 0, f(1))
+  assert.ok(other.texts.includes('The phone is slow'))
+})
+
 test('nothing of the picture stays when the panel goes', () => {
   const page = open()
   const pictures = withPictures(page)

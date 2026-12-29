@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
+import { createSlots } from '../live/world.mjs'
 import { SIGN } from './moves.mjs'
 import { createCameraInput } from './input.mjs'
 import { createPictures, pictureGap } from './picture.mjs'
@@ -796,8 +797,47 @@ test('a jump the TV never got does not come out of nowhere later, and one that i
     await time.advance(200)
     assert.equal(Math.max(...buttons.slice(length)), expected, `${outage} ms`)
     camera.fire(83)
-    assert.equal(buttons.at(-1), expected + 2, 'and the next jump counts')
+    assert.equal(buttons.at(-1), 4, 'and the next jump is one more, also for a TV that had the first')
     camera.release()
+  }
+})
+
+test('jumps right after each other all count on a slow line, also with every eighth one lost', async () => {
+  for (const [slow, lost, shared] of [[700, 0, false], [700, 8, false], [800, 0, true], [450, 8, true], [60, 8, true]]) {
+    const time = clock()
+    const slots = createSlots()
+    let air = 0
+    let jumps = 0
+    let sent = 0
+    const camera = createCameraInput({
+      now: time.now, aim: () => ({ connection: 'camera', round: 1 }), setTimer: time.setTimeout, clearTimer: time.clearTimeout,
+      read: jump => [jump ?? 1], answered() {}, shares: () => shared,
+      post: (body, { signal }) => new Promise(resolve => {
+        const isLost = lost && ++sent % lost === 0
+        const back = isLost && sent % (2 * lost) === 0 // Half of them get there, and only the answer is lost.
+        const way = slow / 2 * (0.8 + (sent * 7 % 5) / 10)
+        if (!isLost || back) time.setTimeout(() => slots.put('p1', 'camera', body, time.now()), way)
+        if (!isLost) time.setTimeout(() => resolve({ ok: true, status: 200 }), 2 * way)
+        signal.addEventListener('abort', () => resolve({ ok: false, status: 0 }), { once: true })
+      }),
+    })
+    camera.refresh()
+    const step = time.setInterval(() => {
+      const { p1 } = slots.read([{ id: 'p1' }], time.now())
+      if (!p1?.pressed || time.now() < air) return
+      air = time.now() + 600
+      jumps += 1
+    }, 33)
+    await time.advance(1_500)
+    for (let i = 0; i < 20; i++) {
+      camera.fire(83)
+      await time.advance(800)
+    }
+    await time.advance(2_000)
+    camera.release()
+    time.clearTimeout(step)
+    const most = lost ? 2 : 0
+    assert.ok(jumps >= 20 - most && jumps <= 20, `${jumps} of 20 at ${slow} ms, one in ${lost} lost`)
   }
 })
 
@@ -831,7 +871,6 @@ test('the camera keeps one of the browser’s places free for its picture, and a
     await time.advance(130)
   }
   assert.ok(peak <= 3, `${peak} at a time`)
-  shares = false
   takes = 20
   await time.advance(3_000)
   takes = 800

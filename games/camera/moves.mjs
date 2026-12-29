@@ -11,6 +11,7 @@ const KEEP_WRIST_MS = 200
 const LEARN_MS = 450
 const RELEARN_MS = 950
 const RISEN_MS = 500
+const LOW_AGAIN_MS = 2_500 // No duck in the game is held for so long.
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
 const DUCK = 0.22
@@ -159,15 +160,18 @@ function changedHeight(look, base) {
 }
 
 // Somebody can still be bent over when the height is learned, like right after the camera was switched. Nobody
-// stands taller than standing, so shoulders and head that stay up over the same feet were the real height.
+// stands taller than standing, so shoulders and head that stay up over the same feet were the real height. Where the
+// legs aren't seen it can also be somebody who gets up from the chair, so what's learned here can go down again.
 function standsTaller(look, base, arms) {
   const scale = look.span / base.span
   if (scale < 0.8 || scale > 1.25 || look.head === null || base.head === null) return false
   const up = Math.min(base.y - look.y, base.head - look.head) / base.size
   if (up < 0.24) return false
-  // Getting up from the chair for a moment isn't sitting up out of a bow.
   if (arms) return up < 0.9 && look.roll < 0.09
-  return look.floor !== null && base.floor !== null && Math.abs(look.floor - base.floor) < base.size * 0.14
+  if ([look.floor, base.floor, look.hip, base.hip].includes(null) || Math.abs(look.floor - base.floor) >= base.size * 0.14) return false
+  // Out of a squat the legs get longer, and out of a bow the back. Only nearer, everything grows like the shoulders.
+  const longer = (from, to) => (look[to] - look[from]) / (base[to] - base[from]) / scale
+  return Math.max(longer('hip', 'floor'), longer('head', 'hip')) > 1.12
 }
 
 function inStance(look, first) {
@@ -207,6 +211,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   let learning = []
   let newStance = []
   let risen = []
+  let hasRisen = false
+  let lowAgain = []
   let candidate = null
   let duck = false
   let jumpDuck = false
@@ -222,6 +228,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     recent = []
     newStance = []
     risen = []
+    hasRisen = false
+    lowAgain = []
     candidate = null
     duck = false
     jumpDuck = false
@@ -352,6 +360,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       if (at - risen[0].at >= RISEN_MS && risen.length >= 6) {
         base = { ...stance(risen), x: base.x, centre: base.centre }
         risen = []
+        hasRisen = true
+        lowAgain = []
         duck = jumpDuck = false
       }
     }
@@ -370,6 +380,18 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     jumpDuck = (look.y - middle.y) / middle.size >= (jumpDuck ? UP : DUCK)
     const jump = arms ? armsJump(at, rise) : Boolean(jumps.see({ at, joints, duck: Boolean(learningOrigin || base) && jumpDuck }))
     if (jump) jumpedAt = at
+    // They only got up for a moment, or it was somebody taller. Low for so long is how they are.
+    if (!hasRisen || low < 0.16) lowAgain = []
+    else if (quiet) {
+      lowAgain = lowAgain.filter(sample => at - sample.at <= LOW_AGAIN_MS + 100)
+      lowAgain.push(look)
+      if (at - lowAgain[0].at >= LOW_AGAIN_MS) {
+        base = { ...stance(lowAgain.slice(-20)), x: base.x, centre: base.centre }
+        lowAgain = []
+        duck = jumpDuck = false
+        jumps.reset()
+      }
+    }
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
     const side = fixed((middle.x - x) / middle.size * 100)
     const lean = fixed((axis - middle.axis) / middle.size * 230)

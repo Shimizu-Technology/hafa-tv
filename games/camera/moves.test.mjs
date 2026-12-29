@@ -363,6 +363,27 @@ test('whoever was bent over when the height was learned can stand up and duck ag
   assert.ok(seated.watch(person({ seated: true, down: 0.5 }), 12).slice(6).every(({ crouch }) => crouch >= 60))
 })
 
+test('a wrong taller height goes away again: up from the chair, a stretch, a step nearer, somebody taller in front', () => {
+  for (const [name, down, frames] of [['up from the chair', -0.75, 25], ['a stretch', -0.28, 22], ['a slow way up', -0.6, 60]]) {
+    const { look, watch } = camera({ arms: true })
+    watch(person({ seated: true }))
+    watch(person({ seated: true, down }), frames)
+    assert.ok(watch(person({ seated: true }), 120).slice(95).every(({ crouch }) => crouch < 18), name)
+    watch(person({ seated: true, down: 0.5 }), 6)
+    assert.ok(look(person({ seated: true, down: 0.5 })).crouch >= 60, `${name}: a bow counts`)
+    watch(person({ seated: true }), 12)
+    assert.ok(watch(person({ seated: true, left: 0.6, right: 0.6 }), 6).some(({ jump }) => jump), `${name}: both arms count`)
+  }
+  const near = camera()
+  near.watch(person())
+  near.watch(person({ size: 0.228, y: 0.65 }), 22)
+  assert.ok(near.watch(person(), 30).slice(10).every(({ crouch }) => crouch < 18), 'nearer and back')
+  const taller = camera()
+  taller.watch(person())
+  taller.watch(person().map((joint, i) => joint && (i < 23 ? [joint[0], joint[1] - 0.06, 1] : i < 25 ? [joint[0], joint[1] - 0.03, 1] : joint)), 22)
+  assert.ok(taller.watch(person(), 120).slice(95).every(({ crouch }) => crouch < 18), 'somebody taller')
+})
+
 test('jumps, tiptoes and getting up from the chair for a moment do not raise the learned height', () => {
   const { look, watch } = camera()
   watch(person())

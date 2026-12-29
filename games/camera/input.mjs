@@ -2,7 +2,7 @@
 export const CAMERA_TIMEOUT_MS = 900
 const SEND_GAP_MS = 33
 const WAIT_FOR_POSE_MS = 200
-const STUCK_MS = 300 // The last place waits so long when the line suddenly stops answering, or a long hole follows.
+const STUCK_MS = 350 // The last place waits so long when the line suddenly stops answering, or a long hole follows.
 const LATE_JUMP_MS = 600 // The TV didn't get it by then. It would jump out of nowhere.
 const PLACES = 4 // One is kept for a jump. The browser opens six at most, and the stream and the beat need two.
 
@@ -13,9 +13,10 @@ export function createCameraInput({
   let target = null
   let timer = null
   let number = 0
-  let button = 0
-  let jumps = [] // When each one began that the TV hasn't said it has.
-  let count = 0 // Goes up when jumps are taken back: an answer from before says nothing about the new ones.
+  let jumped = 0 // Two more for each jump, and never fewer: the TV may have one that it didn't get to say.
+  let known = 0 // What the TV said it has.
+  let jumps = [] // The others: { at, button }.
+  let era = 0 // Goes up when jumps are given up: an answer from before says nothing about what comes after.
   let reply = null
   let sentAt = -Infinity
   const onTheWay = new Set()
@@ -42,9 +43,9 @@ export function createCameraInput({
     if (to.connection !== target?.connection || to.round !== target.round) {
       release()
       target = to
-      button = 0
+      jumped = known = 0
       jumps = []
-      count += 1
+      era += 1
       sentAt = -Infinity
     }
     return target
@@ -55,7 +56,7 @@ export function createCameraInput({
     const roundTrip = reply ?? estimate()
     const ordinary = places() - 1
     const oldest = onTheWay.values().next().value
-    const isStuck = oldest && roundTrip !== null && onTheWay.size >= ordinary - 1 && now() - oldest.at > Math.max(2 * SEND_GAP_MS - 1, 3 * roundTrip)
+    const isStuck = oldest && roundTrip !== null && onTheWay.size >= ordinary - 1 && now() - oldest.at > roundTrip + 12
     const gap = isStuck ? STUCK_MS
       : roundTrip === null && oldest ? WAIT_FOR_POSE_MS : Math.max(SEND_GAP_MS, Math.ceil((roundTrip ?? 0) / ordinary))
     return Math.max(0, sentAt + gap - now())
@@ -78,17 +79,12 @@ export function createCameraInput({
     }
     if (jump && onTheWay.size >= places()) cancel([...onTheWay].find(job => !job.jump) ?? onTheWay.values().next().value)
     sentAt = now()
-    const old = jumps.filter(at => sentAt - at > LATE_JUMP_MS).length
-    if (old) {
-      button -= 2 * old
-      jumps = jumps.slice(old)
-      count += 1
-    }
-    if (jump) {
-      button += 2
-      jumps.push(sentAt)
-    }
-    const job = { jump: Boolean(jump), at: sentAt, count, button, stop: new AbortController() }
+    const { length } = jumps
+    jumps = jumps.filter(({ at }) => sentAt - at <= LATE_JUMP_MS)
+    if (jumps.length < length) era += 1
+    if (jump) jumps.push({ at: sentAt, button: jumped += 2 })
+    const button = jumps.at(-1)?.button ?? known
+    const job = { jump: Boolean(jump), at: sentAt, era, button, stop: new AbortController() }
     onTheWay.add(job)
     job.timer = setTimer(() => {
       job.stop.abort()
@@ -103,7 +99,10 @@ export function createCameraInput({
       forget(job)
       const ms = now() - job.at
       if (answer.ok || answer.data?.error === 'old-number') reply = reply === null ? ms : reply * 0.8 + ms * 0.2
-      if (answer.ok && job.count === count) jumps = jumps.slice(Math.max(0, jumps.length - (button - job.button) / 2))
+      if (answer.ok && job.era === era) {
+        known = Math.max(known, job.button)
+        jumps = jumps.filter(({ button }) => button > known)
+      }
       answered(answer, ms)
       plan()
     }

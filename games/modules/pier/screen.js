@@ -1354,6 +1354,7 @@
   var FILM_QUIET = 1500 // Older than this, and it's the quiet ground again.
   var FILM_LOST = 3000
   var turnedAt = -Infinity
+  var turnedFrom = -Infinity
 
   function newFilm() {
     return { images: [document.createElement('img'), document.createElement('img')], next: 0, want: null, loading: false, askedAt: -Infinity, shown: null, at: 0, timer: null, end: null }
@@ -1657,7 +1658,10 @@
   }
 
   // While the cameras are switched it's neither the line nor whoever plays.
-  function trueSign(sign) { return view.turning && (sign === 4 || sign === SLOW) ? SWITCHING : sign }
+  function trueSign(sign) {
+    var isSo = view.turning ? now() - turnedFrom < 20000 : now() - turnedAt < 2500 // Its first word comes a little after.
+    return isSo && (sign === 4 || sign === SLOW) ? SWITCHING : sign
+  }
 
   // Everything stands still, and the mirror is larger, beside the words.
   function drawStop(sign, mirror, at) {
@@ -2186,6 +2190,7 @@
   }
 
   function update(next) {
+    if (next.turning && !(view && view.turning)) turnedFrom = now()
     if (next.turning || (view && view.turning)) turnedAt = now()
     view = next
     slot = next.slot % PAINTS.length

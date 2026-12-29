@@ -89,8 +89,9 @@ export function createPictures({
       const status = await post(mine, to, null)
       if (job !== mine) return
       job = null
+      if (to.connection !== connection) return plan(0) // That one said nothing about this one.
       if (NEVER.has(status)) return refuse(true)
-      mayCome = status === 200 && to.connection === connection
+      mayCome = status === 200
       if (mayCome) refuse(false)
       return plan(mayCome ? 0 : LOOK_AGAIN_MS)
     }
@@ -109,6 +110,7 @@ export function createPictures({
     const status = await post(mine, at, jpeg)
     if (job !== mine) return
     job = null
+    if (at.connection !== connection) return plan(0)
     if (NEVER.has(status)) return refuse(true)
     // No TV any more, or another camera: ask again before the next one.
     if (status === 409) mayCome = false
@@ -135,6 +137,7 @@ export function createShrinker(video) {
   let number = 0
 
   function letGo() {
+    number += 1 // Also for a picture that's just being taken.
     worker?.terminate() // And with it the last picture.
     worker = null
   }
@@ -144,8 +147,12 @@ export function createShrinker(video) {
     if (!video.videoWidth) return null
     let picture = null
     try {
-      picture = await createImageBitmap(video)
       const mine = ++number
+      picture = await createImageBitmap(video)
+      if (number !== mine) {
+        picture.close()
+        return null
+      }
       worker ??= new Worker('/camera/picture-worker.js')
       const here = worker
       return await new Promise(resolve => {
