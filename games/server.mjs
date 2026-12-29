@@ -128,6 +128,7 @@ export async function startGames(config, {
   random = cryptoRandom,
   address = localAddress,
   allowedPeer,
+  sharedPeer, // Only for tests, where every phone is on this computer.
   report = () => {},
   onAddressChange = () => {},
   artDir,
@@ -298,6 +299,7 @@ export async function startGames(config, {
     report,
     autoTimer,
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
+    keepsMirror: isTv,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
       if (isTv) settings = next // Party mode always starts at the defaults.
@@ -355,7 +357,7 @@ export async function startGames(config, {
       hub,
       getOrigin: () => origin,
       allowedPeer: allowedPeer ?? makeGuestPeerGuard(initial),
-      sharedPeer: initial.address,
+      sharedPeer: sharedPeer ?? initial.address,
       assets: resolvedGuestAssets,
       sockets: guestSockets,
       now,

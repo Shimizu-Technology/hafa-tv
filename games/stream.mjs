@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 import { createLiveClock } from './live/world.mjs'
+import { createMirror } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
 
@@ -71,6 +72,7 @@ export function createRoomHub({
   autoTimer = true,
   allAwayCloseMs = ALL_AWAY_CLOSE_MS,
   sseHeaders = {},
+  keepsMirror = false, // Only the signed TV page may have the camera's picture, and party mode has none.
 } = {}) {
   let room = initialRoom
   let roomMeta = initialMeta
@@ -103,7 +105,7 @@ export function createRoomHub({
     tv: {
       here: () => screenStream !== null,
       unsent: () => bufferedBytes(screenStream.res),
-      send: (event, json) => writeChunkToScreen(screenStream, `event: ${event}\ndata: ${json}\n\n`),
+      send: (event, json) => writeChunkToScreen(screenStream, `event: ${event}\ndata: ${json}\n\n${mirrorNews()}`),
       drop() {
         report('liveScreenBehind')
         const behind = screenStream
@@ -128,6 +130,23 @@ export function createRoomHub({
     noteProblem: game => report(`liveNoteProblem:${game}`),
     finish: command => dispatch(command),
   })
+
+  // The camera's picture for the TV. In a live round its number goes out together with the next frame, so it never
+  // holds one up. Without a round it goes by itself, and a TV that's behind hears of a later one.
+  const mirror = createMirror({
+    now,
+    autoTimer,
+    here: () => keepsMirror && screenStream !== null,
+    changed(gone) {
+      if (!screenStream || live.isOn() || (!gone && bufferedBytes(screenStream.res) > 0)) return
+      const news = mirrorNews()
+      if (news) writeChunkToScreen(screenStream, news)
+    },
+  })
+  function mirrorNews() {
+    const news = mirror.news()
+    return news ? formatSSE('mirror', news) : ''
+  }
 
   // The TV's view as it leaves here: a family photo in it gets a made-up name and address.
   const photoNames = createPhotoNames()
@@ -169,6 +188,7 @@ export function createRoomHub({
   function detachScreenStream(stream) {
     if (screenStream === stream) {
       screenStream = null
+      mirror.screenGone()
     }
     if (stream.onClose) {
       stream.res.off?.('close', stream.onClose)
@@ -364,6 +384,7 @@ export function createRoomHub({
 
     // 5. After the views, so the TV knows the round before its scene comes.
     live.sync(room)
+    mirror.check(room?.getState())
   }
 
   function allAwayCloseAt() {
@@ -517,6 +538,7 @@ export function createRoomHub({
     const time = now()
     processOverdue(time)
     live.tick()
+    mirror.check(room?.getState())
     sendBeats(time)
     schedule()
   }
@@ -542,6 +564,7 @@ export function createRoomHub({
       }
     }
     live.sync(room)
+    mirror.drop()
     schedule()
     far?.newRoom()
   }
@@ -818,6 +841,31 @@ export function createRoomHub({
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
 
+  // The camera's picture, or without `bytes` only whether it would be taken.
+  function takeMirror(tokenHash, ask, bytes = null) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, ask.connection)
+    if (!check.ok) return check
+    const code = mirror.refuse(room.getState(), check.player, ask)
+    if (code) return { ok: false, status: 409, code }
+    if (bytes) mirror.keep(check.player, ask, bytes)
+    return { ok: true, status: 200 }
+  }
+
+  function mirrorOff(tokenHash, ask) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, ask.connection)
+    if (!check.ok) return check
+    const code = mirror.off(room.getState(), check.player, ask)
+    return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
+  }
+
+  // The picture behind an address this TV page was given, or null.
+  function screenMirror(ask) {
+    mirror.check(room?.getState())
+    return mirror.find(ask)
+  }
+
   // What games/far/evening.mjs may do besides dispatch(). Its players have no stream here.
   const forFar = {
     thumb: (id, connection, { round, n, x, y, button }) => live.input(id, connection, { round, n, x, y, button }, now()),
@@ -875,6 +923,7 @@ export function createRoomHub({
     destroyed = true
     clearScheduledTimer()
     live.stop()
+    mirror.drop()
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
       detachPlayerStream(tokenHash, stream)
       endStreamSafely(stream, true)
@@ -903,8 +952,11 @@ export function createRoomHub({
     openPlayerStream,
     openScreenStream,
     screenPhoto,
+    screenMirror,
     here,
     input,
+    mirror: takeMirror,
+    mirrorOff,
     playerCommand,
     letFarIn,
     closeRoom,
