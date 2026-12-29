@@ -241,6 +241,32 @@ test('an old picture gets no newer: a duck in the last one before the news stops
   }
 })
 
+test('when a picture was taken: its age and how long it has been here, and a later one never takes anything back', () => {
+  const w = open(running())
+  const say = (list, moreMs, pressed = false) => { step(w, { p1: { pressed, more: list, moreMs } }); return w.clock * STEP }
+  const now = say([0, 0, 0, 0, 0, 0, 100], 200, true)
+  assert.ok(Math.abs(w.leaps[0] - (now - 300)) < 1e-6 && Math.abs(w.knows - (now - 300)) < 1e-6)
+  for (let i = 0; i < 30; i++) say([0, 80, 0, 0, 0, 0, 50], 0)
+  const { knows, aside: { 1: { to } } } = w
+  say([0, 80, 0, 0, 0, 0, 200], 0) // Older than what we know: a jump is sent with the picture it began in.
+  assert.deepEqual([w.knows, w.aside[1].to], [knows, to])
+  say([4, 0, 0, 0, 0, 0, 0], 0)
+  assert.equal(w.knows, knows, 'a picture without them says nothing about them')
+})
+
+test('down before they were gone and down after is not down in between', () => {
+  for (const [kind, pose] of [[BRANCH, { crouch: 100 }], [BARREL, { side: -80 }]]) {
+    const w = open(running())
+    w.things = [{ n: 1, kind, block: 1, at: AT, safe: false, state: COMING, decided: 0 }]
+    let state
+    play(w, {
+      late: 0, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state },
+      who: time => (Math.abs(time - clockAt(AT)) < 450 ? null : Math.abs(time - clockAt(AT)) < 800 ? pose : {}),
+    })
+    assert.equal(state, LET_GO)
+  }
+})
+
 test('while nobody is seen the figure keeps its pose, and that earns nothing: a short duck that ended too early', () => {
   for (const pose of [{ crouch: 100 }, { side: -80 }]) {
     const w = open(running())
@@ -603,7 +629,8 @@ test('the first device is the camera: getting ready, then meet, and nobody else 
   assert.deepEqual([yes.state.step, yes.window], ['meet', true])
   assert.equal(tv(yes.state, { seats: SEATS }).camera, true)
   assert.equal(tap(yes.state, 1, 'camera', { on: 'yes' }).state, yes.state, 'said twice')
-  assert.equal(tap(soon, 1, 'camera', { on: 'no' }).state.camera, null)
+  const no = tap(soon, 1, 'camera', { on: 'no' })
+  assert.deepEqual([no.state.camera, no.window], [null, true], 'and a "soon" that comes twice is too late now')
   assert.deepEqual(actions.camera.fields.on.words, ['soon', 'yes', 'no'])
 })
 

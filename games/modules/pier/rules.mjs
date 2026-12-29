@@ -289,10 +289,8 @@ const newBody = by => ({
   inPlace: 0,
   jumps: 0,
   airUntil: -Infinity, // By the steps of the world, in ms.
-  last: null, // The list at the step before.
   age: 0,
   moreMs: 0,
-  isNew: false, // A picture of them has come since the step before.
 })
 
 const poseOf = more => (more?.length === POSE.length && more.every((n, i) => Number.isInteger(n) && n >= POSE[i][0] && n <= POSE[i][1]) ? more : null)
@@ -301,7 +299,6 @@ const poseOf = more => (more?.length === POSE.length && more.every((n, i) => Num
 function follow(body, input, time) {
   let { pressed = false } = input ?? {}
   if (body.by === 'thumb') {
-    body.isNew = true
     body.age = THUMB_AGE_MS
     body.seen = Boolean(input) && !input.away
     if (body.seen) {
@@ -314,13 +311,8 @@ function follow(body, input, time) {
   } else {
     const more = poseOf(input?.more)
     pressed &&= more !== null
-    const moreMs = more === null ? 0 : input.moreMs
-    // Somebody who holds still sends the same numbers again and again, so the time they came says it: a list that isn't
-    // new has got a step older.
-    const isNews = more !== null && (body.last === null || moreMs < body.moreMs + STEP_MS / 2 || more.some((n, i) => n !== body.last[i]))
-    Object.assign(body, { last: more, moreMs, quiet: more === null ? body.quiet + 1 : 0, sign: more === null ? 4 : more[0] })
+    Object.assign(body, { moreMs: input?.moreMs ?? 0, quiet: more === null ? body.quiet + 1 : 0, sign: more === null ? 4 : more[0] })
     body.seen = body.sign !== 4
-    body.isNew = isNews && body.seen
     if (body.seen) [, body.side, body.crouch, body.lean, body.left, body.right, body.age] = more
   }
   const isGood = body.seen && body.sign !== 1 && body.sign !== 5
@@ -417,14 +409,15 @@ const JUMP_ONCE = 2
 const DUCK_ONCE = 3
 const SIDE_ONCE = 4
 
-// When a picture was taken. A move is believed to be this old at the most.
+// When the newest picture was taken. Somebody who holds still sends the same numbers again and again, and a list that
+// stays because nothing came looks the same: but `moreMs` grows then, and so its time stays where it was.
 const takenAt = (body, now) => now - body.age - body.moreMs
+// The same for when a move began, with not too much of the delay believed.
 const madeAt = (body, now) => now - Math.min(body.age, MOST_AGE_MS) - body.moreMs
 
 // From when to when somebody held something, by the pictures that showed it. While nobody is seen nothing goes on.
 function held(span, body, isSo, now) {
-  if (!body.isNew) return span && !body.seen ? { ...span, on: false } : span
-  if (!isSo) return span && { ...span, on: false }
+  if (!body.seen || !isSo) return span && { ...span, on: false }
   const from = madeAt(body, now)
   return span?.on ? { ...span, to: Math.max(span.to, takenAt(body, now)) } : { from, to: from, on: true }
 }
@@ -449,7 +442,7 @@ function meetStep(world, jumped) {
   world.low = held(world.low, body, body.crouch >= DUCK, world.step * STEP_MS)
   if (world.part === HELLO) { if (world.inPart >= 45) go() }
   else {
-    const did = world.part === JUMP_ONCE ? jumped : world.part === DUCK_ONCE ? world.low !== null && world.low.to - world.low.from >= DIP_MS : body.seen && Math.abs(body.side) >= SIDE
+    const did = world.part === JUMP_ONCE ? jumped : world.part === DUCK_ONCE ? world.low !== null && world.low.to - world.low.from >= DIP_MS : Math.abs(body.side) >= SIDE
     if (world.done > 0 || did) world.done += 1
     if (world.done > 30 || (world.done === 0 && world.inPart >= steps(8_000))) go()
   }
@@ -476,7 +469,7 @@ function runStep(world, jumped) {
   const made = madeAt(body, now)
   const inAir = world.step * STEP_MS < body.airUntil
   if (jumped) world.leaps = [...world.leaps.slice(-3), made]
-  if (body.isNew) world.knows = Math.max(world.knows, takenAt(body, now))
+  if (body.seen) world.knows = Math.max(world.knows, takenAt(body, now))
   const last = world.ducks.at(-1) ?? null
   const duck = held(last, body, body.crouch >= DUCK && !inAir, now)
   if (duck !== null) world.ducks = [...(last?.on || !duck.on ? world.ducks.slice(0, -1) : world.ducks.slice(-3)), duck]
