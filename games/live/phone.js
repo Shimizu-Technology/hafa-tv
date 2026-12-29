@@ -96,6 +96,10 @@
     let changed = false
     let urgent = false
     let failed = false
+    let refused = false // The server is already past this round, or not in it yet. A new target clears it.
+    let unheard = false // There was nobody to tell the last time.
+    let sentX = null // Where the server last heard the thumb is.
+    let sentY = null
     let sending = 0 // The number of the request that is running, or 0.
     let lastSentAt = -Infinity
     let timer = null
@@ -120,7 +124,13 @@
         button = 0
         shots = []
         onItsWay = null
+        sentX = sentY = null
+        unheard = true
         if (x !== null) changed = true
+      }
+      if (next && unheard) {
+        unheard = failed = refused = false // Whatever went wrong was before this. Nothing waits for it now.
+        lastReadAt = -Infinity
       }
       return next
     }
@@ -135,7 +145,7 @@
         else gap = urgent || shots.length ? 0 : sendGapMs
       }
       const thumbAt = changed || held() ? lastSentAt + gap : Infinity
-      const moreAt = readMore ? lastReadAt + (failed ? REPEAT_MS : sendGapMs) : Infinity
+      const moreAt = readMore ? lastReadAt + (failed || refused ? REPEAT_MS : sendGapMs) : Infinity
       if (thumbAt === Infinity && moreAt === Infinity) return
       const wait = Math.max(Math.min(thumbAt, moreAt), shownUntil) - now()
       if (wait > 0) timer = setTimer(send, wait)
@@ -150,7 +160,7 @@
         button -= 2 * shots.length
         shots = []
         changed = held()
-        failed = true
+        failed = unheard = true
         urgent = false
         lastSentAt = lastReadAt = now()
         plan()
@@ -171,6 +181,8 @@
       const shot = shots.shift()
       onItsWay = shot ?? null
       const thumb = shot ?? { x, y, button }
+      sentX = thumb.x
+      sentY = thumb.y
       changed = Boolean(shot) && (shots.length > 0 || x !== shot.x || y !== shot.y || button !== shot.button)
       urgent = urgent && changed
       // Letting go must still arrive when the page closes right after it.
@@ -179,6 +191,7 @@
         if (sending !== number) return // `release` went after it, and the server keeps the higher number.
         sending = 0
         onItsWay = null
+        refused = res.status === 409 && to === target
         failed = !res.ok && (res.status === 0 || res.status === 429 || res.status >= 500)
         if (shot) shownUntil = now() + SHOW_SHOT_MS
         if (shot && failed && to === target) shots.unshift(shot)
@@ -190,7 +203,8 @@
 
     function change(nextX, nextY, atOnce) {
       if (nextX === x && nextY === y) return
-      const turns = nextX !== null && x !== null && nextX * x + nextY * y < 0 &&
+      // From where the server has it: on its way over, a thumb passes the middle and small pushes that nobody was sent.
+      const turns = nextX !== null && sentX !== null && nextX * sentX + nextY * sentY < 0 &&
         nextX * nextX + nextY * nextY >= TURN_PUSH * TURN_PUSH
       x = nextX
       y = nextY
@@ -236,11 +250,12 @@
       release() {
         // A press by `fire` whose place the game may never see is no press: it would go where the thumb was before.
         button -= 2 * (shots.length + (onItsWay ? 1 : 0))
+        const takesBack = onItsWay !== null // The server may have that one already, and must hear the count go back.
         shots = []
         onItsWay = null
         down = false // Also when the count began again under a held button, and there's nothing to tell.
         readMore = null
-        if (!held() && !changed && !sentMore) {
+        if (!held() && !changed && !sentMore && !takesBack) {
           clearTimer(timer)
           timer = null
           return

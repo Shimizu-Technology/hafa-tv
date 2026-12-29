@@ -76,6 +76,50 @@ test('a clear steering turn goes at once, and small changes keep the usual caden
   assert.equal(h.sent.length, 2)
 })
 
+test('a thumb that turns round through the middle is sent as soon as it pushes the other way', async () => {
+  const h = hand()
+  h.thumb.steer(0.8, 0)
+  await h.pass(12)
+  for (const x of [0.3, 0, -0.15]) { h.thumb.steer(x, 0); await h.pass(4) }
+  assert.equal(h.sent.length, 1)
+  h.thumb.steer(-0.4, 0)
+  assert.deepEqual([h.sent.length, h.sent.at(-1).x, h.sent.at(-1).at], [2, -40, 24])
+})
+
+test('between two rounds there is nobody to tell, and the first press and sample of the next one still go at once', async () => {
+  const h = hand({ sendGapMs: 33 })
+  h.thumb.more(() => [1])
+  await h.pass(20)
+  h.target = null
+  await h.pass(50) // It looked, and found no round.
+  const before = h.sent.length
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  assert.deepEqual([h.sent.length, h.sent.at(-1).round, h.sent.at(-1).at], [before + 1, 2, 70])
+  h.thumb.more(null)
+  await h.pass(100)
+  h.target = null
+  h.thumb.steer(0.5, 0)
+  await h.pass(60)
+  h.target = { connection: 'a', round: 3 }
+  h.thumb.press(true)
+  assert.deepEqual([h.sent.at(-1).round, h.sent.at(-1).button, h.sent.at(-1).at], [3, 1, 230])
+})
+
+test('a camera whose round the server refuses asks less often, until there is a new round', async () => {
+  const h = hand({ sendGapMs: 33 })
+  h.reply = { ok: false, status: 409 }
+  h.thumb.more(() => [1])
+  await h.passSlowly(1_000)
+  assert.ok(h.sent.length >= 4 && h.sent.length <= 6, `${h.sent.length}`)
+  h.reply = null
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  const before = h.sent.length
+  await h.passSlowly(330)
+  assert.ok(h.sent.length - before >= 8, `${h.sent.length - before}`)
+})
+
 test('a local press goes as soon as the line is free, with an overlapping press counted too', async () => {
   const h = hand()
   h.thumb.steer(0.5, 0)
@@ -348,6 +392,24 @@ test('a page that closes right after `fire`: the game sees the place it was let 
   goes.thumb.fire()
   await goes.passSlowly(1_000)
   assert.deepEqual(presses(goes.sent), [[true, -80], [true, -30]])
+})
+
+test('a shot without a thumb that was on its way when everything was let go: the next shot counts', async () => {
+  const h = hand({ answer: 100 })
+  h.released = true
+  const slots = createSlots()
+  const step = () => { // Every request reaches the server at once; only its answer is slow.
+    for (; heard < h.sent.length; heard++) slots.put('me', 'a', h.sent[heard], 0)
+    return slots.read([{ id: 'me' }], 0).me.pressed
+  }
+  let heard = 0
+  h.thumb.fire()
+  assert.equal(step(), true)
+  h.thumb.release()
+  step()
+  await h.pass(300)
+  h.thumb.fire()
+  assert.equal(step(), true)
 })
 
 test('letting go of everything is one request, at once, even while another is running, and the page may close', async () => {

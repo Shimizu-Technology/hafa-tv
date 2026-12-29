@@ -92,8 +92,8 @@ test('what a phone may send, and 100 thumbs a second from one phone leave the ot
 
   await delay(1_000)
   const answers = []
-  const flood = Promise.all(Array.from({ length: 100 }, async (_, i) => {
-    await delay(i * 9)
+  const flood = Promise.all(Array.from({ length: 160 }, async (_, i) => {
+    await delay(i * 5)
     answers.push((await loud.thumb({ n: 1000 + i })).status)
   }))
   const calmAnswers = []
@@ -103,7 +103,7 @@ test('what a phone may send, and 100 thumbs a second from one phone leave the ot
   }
   await flood
   assert.deepEqual([...new Set(calmAnswers)], [200])
-  assert.equal(answers.length, 100)
+  assert.equal(answers.length, 160)
   assert.ok(answers.filter(status => status === 200).length <= INPUT_PER_SEC_LIMIT * 2)
   assert.ok(answers.includes(429))
   assert.equal((await loud.post('/api/do', { connection: loud.connection, type: 'set-name', name: 'Loud' })).status, 200) // Its taps have their own allowance.
