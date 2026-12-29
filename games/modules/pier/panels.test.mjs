@@ -12,16 +12,33 @@ import * as rules from './rules.mjs'
 const folder = new URL('.', import.meta.url)
 const SEATS = [{ id: 'p1', colorSlot: 3, avatar: 'crab', little: false, away: false }]
 const { LOG, BRANCH, BARREL } = rules
+// Somebody upright in the middle, but for the arm of theirs that the camera sees on the left of its picture: that's out.
+const BODY = [50, 15, 58, 28, 42, 28, 62, 40, 30, 32, 63, 52, 20, 36, 55, 55, 45, 55, 55, 73, 45, 73, 55, 92, 45, 92]
+const FULL = Math.PI * 2
 
 function open({ still = false } = {}) {
   const page = pretendTv('pier', folder)
   page.sounds = []
   page.panel.unmount()
   page.root.replaceChildren()
-  Object.assign(page.ctx, { reducedMotion: still, sound: name => page.sounds.push(name) })
+  page.calls = [] // What was asked of the picture itself, with its numbers.
+  const { canvas } = page.ctx
+  Object.assign(page.ctx, {
+    reducedMotion: still, sound: name => page.sounds.push(name),
+    canvas: parent => new Proxy(canvas(parent), {
+      get: (g, name) => (typeof g[name] === 'function' ? (...args) => { page.calls.push([name, ...args]); return g[name](...args) } : g[name]),
+    }),
+  })
   page.panel.mount(page.root, page.ctx)
   return page
 }
+
+// The boxes with round corners that were drawn, as [left, top, right, bottom].
+const boxes = page => page.calls.flatMap(([name, x, y, r, from], i, all) => {
+  if (name !== 'arc' || from !== -Math.PI / 2 || all[i + 2]?.[4] !== Math.PI / 2) return []
+  const [, x2, y2, r2] = all[i + 2]
+  return [[x2 - r2, y - r, x + r, y2 + r2].map(Math.round)]
+})
 
 const view = (step, more = {}) => {
   const state = { ...rules.start({ seats: SEATS, options: { moves: 'jump', speed: 'fast' }, now: 0 }).state, step, camera: 'p1', on: true, run: 1, breathMs: 10_000, ...more }
@@ -37,11 +54,11 @@ function run(page, step, does, { more = {}, seed = 1, each = () => {} } = {}) {
   let before = null
   while (rules.over(world) === null) {
     const pose = does(world)
-    rules.step(world, { p1: pose === null ? { more: null, moreMs: null } : { pressed: Boolean(pose.jump), moreMs: 0, more: [pose.sign ?? 0, pose.side ?? 0, pose.crouch ?? 0, 0, pose.arms ?? 0, pose.arms ?? 0, 100] } })
+    rules.step(world, { p1: pose === null ? { more: null, moreMs: null } : { pressed: Boolean(pose.jump), moreMs: 0, more: [pose.sign ?? 0, pose.side ?? 0, pose.crouch ?? 0, 0, pose.arms ?? 0, pose.arms ?? 0, 100, pose.wide ?? 75, ...(pose.sign === 4 ? [] : BODY)] } })
     page.now += 1000 / 30
     const f = JSON.parse(JSON.stringify(rules.frame(world)))
     page.panel.frame(f)
-    page.texts.length = 0
+    page.texts.length = page.calls.length = 0
     page.draws = 0
     page.panel.draw(before ?? f, f, 0.5, f)
     each(world, page)
@@ -99,14 +116,46 @@ test('the numbers of one frame twice, or again after a scene, count and sound on
 })
 
 test('what the TV says when something is wrong, one big thing at a time', () => {
-  for (const [sign, words] of [[1, 'Step back'], [4, 'Where are you?'], [5, 'More light, please']]) {
+  for (const [sign, big, small] of [[1, 'Step back', 'You’re too near'], [4, 'I can’t see you', 'Is the phone looking'], [5, 'Too dark', 'Turn on a light'], [10, 'Turn to face', 'the phone'], [9, 'The phone is slow', 'Turn on its Wi-Fi,']]) {
     const page = open()
     const said = new Set()
-    run(page, 'run', world => (world.step > 200 && world.step < 400 ? { sign } : {}), { each: ({ still }) => { if (still) page.texts.forEach(text => said.add(text)) } })
+    run(page, 'run', world => (world.step > 200 && world.step < 400 ? (sign === 9 ? null : { sign }) : {}), { each: ({ still }) => { if (still) page.texts.forEach(text => said.add(text)) } })
     // Words are drawn once and kept, so they are only seen the first time.
-    assert.ok(said.has(words), `${sign}: ${[...said]}`)
+    assert.ok(said.has(big) && said.has(small), `${sign}: ${[...said]}`)
     assert.ok(said.has('There you are!'), 'and when they are back')
   }
+})
+
+test('nobody seen for 3 s: then where to stand and more light, and the next time it starts with the first line again', () => {
+  const later = { jump: ['Stand where the whole', 'More light in front'], arms: ['Your arms and head have', 'More light in front'] }
+  for (const moves of ['jump', 'arms']) {
+    for (const step of ['meet', 'run']) {
+      const page = open()
+      const at = {}
+      let from = 0
+      run(page, step, world => (world.step >= 200 && world.step < 380 ? { sign: 4 } : {}), { more: { moves }, each: world => {
+        if (world.step === 201) from = page.now
+        for (const text of page.texts) at[text] ??= page.now - from
+      } })
+      assert.ok(at['Is the phone looking'] < 1_300, `${step}: ${at['Is the phone looking']}`)
+      for (const words of later[moves]) assert.ok(Math.abs(at[words] - 3_000) < 100, `${step}, ${words}: ${at[words]}`)
+    }
+  }
+  // Twice for 2 s is not 3 s.
+  const page = open()
+  const said = new Set()
+  run(page, 'run', world => (world.step >= 200 && world.step < 400 && world.step % 100 < 60 ? { sign: 4 } : {}), { each: () => page.texts.forEach(text => said.add(text)) })
+  assert.ok(said.has('Is the phone looking') && !said.has('More light in front'))
+})
+
+test('turned away in the first part: said and shown, and short under the small mirror', () => {
+  const said = new Set()
+  const page = open()
+  run(page, 'meet', world => (world.step < 60 ? { sign: 10 } : {}), { each: () => page.texts.forEach(text => said.add(text)) })
+  assert.ok(said.has('Turn to face') && said.has('the phone'))
+  const rest = open()
+  run(rest, 'rest', () => ({ sign: 10 }), { each: () => rest.texts.forEach(text => said.add(text)) })
+  assert.ok(said.has('Face the phone'))
 })
 
 test('meet: a place, each move by its word, and both arms up in a rest', () => {
@@ -115,12 +164,14 @@ test('meet: a place, each move by its word, and both arms up in a rest', () => {
   const all = () => page.texts.forEach(text => said.add(text))
   run(page, 'meet', world => {
     if (world.step < 60) return null
-    if (world.step < 260) return { sign: [1, 2, 3, 5][Math.floor((world.step - 60) / 50)] }
+    if (world.step < 340) return { sign: [1, 2, 3, 4, 5, 7, 8][Math.floor((world.step - 60) / 40)] }
     return { jump: world.part === 2 && world.inPart === 20, crouch: world.part === 3 ? 100 : 0, side: world.part === 4 ? 90 : 0 }
   }, { each: all })
-  for (const words of ['Where are you?', 'Step back', 'Come nearer', 'Step to the middle', 'More light, please', 'It\u2019s you!', 'Jump!', 'Duck!', 'Step to the side!', 'Yes!']) {
+  for (const words of ['One moment', 'The phone is slow', 'Step back', 'You’re too near', 'Come nearer', 'You’re very small', 'To the middle', 'I can’t see you', 'Too dark',
+    'I can’t see your feet', 'I can’t see your head', 'I see you!', 'Your whole body', 'Enough light', 'Good connection', 'Starting…', 'Camera on', 'Jump!', 'Duck!', 'Step to the side!', 'Yes!']) {
     assert.ok(said.has(words), words)
   }
+  assert.ok(!said.has('Slow connection'))
   const rest = open()
   said.clear()
   const runs = [{ by: 'p1', camera: true, cleared: 9, of: 9, kinds: [[3, 3], [3, 3], [3, 3]] }, { by: 'p1', camera: true, cleared: 7, of: 9, kinds: [[3, 3], [2, 3], [2, 3]] }]
@@ -133,9 +184,9 @@ test('"Arms and leaning": every move is said and shown sitting, from the first s
   const said = new Set()
   const all = () => page.texts.forEach(text => said.add(text))
   const runs = [{ by: 'p1', camera: true, cleared: 7, of: 9, kinds: [[3, 3], [2, 3], [2, 3]] }]
-  run(page, 'meet', world => (world.step < 60 ? null : world.step < 260 ? { sign: [1, 2, 3, 5][Math.floor((world.step - 60) / 50)] } : {}), { more: { moves: 'arms' }, each: all })
+  run(page, 'meet', world => (world.step < 60 ? null : world.step < 260 ? { sign: [1, 2, 3, 8][Math.floor((world.step - 60) / 50)] } : {}), { more: { moves: 'arms' }, each: all })
   run(open(), 'rest', () => ({}), { more: { moves: 'arms', runs, shown: true }, each: (_, rest) => rest.texts.forEach(text => said.add(text)) })
-  for (const words of ['Move back', 'Come nearer', 'Move to the middle', 'Both arms up!', 'Bow down!', 'Lean to the side!', 'Strong arms!', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
+  for (const words of ['Move back', 'Come nearer', 'To the middle', 'I can’t see your head', 'Your arms and head', 'Both arms up!', 'Bow down!', 'Lean to the side!', 'Strong arms!', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
   for (const words of said) assert.doesNotMatch(words, /jump|duck|step/i)
   const before = open()
   before.panel.update(view('camera', { camera: null, moves: 'arms' }).tv)
@@ -151,6 +202,72 @@ test('"Arms and leaning": every move is said and shown sitting, from the first s
   }
 })
 
+test('the mirror: large first, small at the edge of the water while something is on, and beside the words when it stops', () => {
+  // Nothing that comes gets further than 794 below 146, and the bar with its flag ends at 670.
+  const corners = { 75: [812, 16, 944, 192], 133: [792, 16, 944, 130] }
+  const large = { 75: [60, 40, 405, 500], 133: [41, 97, 499, 442] }
+  const beside = { 75: [56, 112, 296, 432], 133: [48, 152, 368, 392] }
+  for (const wide of [75, 133]) {
+    const where = (step, does, more) => {
+      const page = open()
+      const seen = new Map()
+      run(page, step, does, { more, each: world => {
+        const key = step === 'meet' ? (world.part < 2 ? 'large' : world.sign ? 'beside' : 'corner') : world.still ? 'beside' : 'corner'
+        for (const box of boxes(page)) seen.set(key, (seen.get(key) ?? new Set()).add(box.join()))
+      } })
+      return Object.fromEntries([...seen].map(([key, all]) => [key, [...all]]))
+    }
+    const away = world => (world.step > 250 && world.step < 330 ? { wide, sign: 4 } : { wide })
+    const [first, corner, stop] = [large[wide].join(), corners[wide].join(), beside[wide].join()]
+    assert.deepEqual(where('meet', away), { large: [first], corner: [corner], beside: [stop] })
+    assert.deepEqual(where('run', away), { corner: [corner], beside: [stop] })
+    assert.deepEqual(where('rest', away), { corner: [corner] })
+  }
+  // A very wide or a very narrow picture has its own shape, in the same corner.
+  for (const [wide, box] of [[56, '845,16,944,192'], [178, '792,16,944,101']]) {
+    const page = open()
+    run(page, 'rest', () => ({ wide }), { each: () => assert.deepEqual([...new Set(boxes(page).map(String))], [box]) })
+  }
+  // By thumb there is no camera, and so no mirror.
+  const page = open()
+  run(page, 'run', () => ({}), { more: { camera: null, on: false, thumb: 'p1' }, each: () => assert.deepEqual(boxes(page), []) })
+})
+
+test('the mirror is a mirror: an arm out on the left of the camera’s picture is out on the right of the TV, and nobody is a dim outline', () => {
+  const page = open()
+  page.panel.update(view('run').tv)
+  page.panel.scene({})
+  const f = mirror => [2, [400, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 99, 1], [], mirror]
+  const dots = () => page.calls.filter(([name, x, , , from, to]) => name === 'arc' && x >= 812 && from === 0 && to === FULL).map(([, x, y]) => [x, y])
+  page.panel.draw(f([75, ...BODY]), f([75, ...BODY]), 0, f([75, ...BODY]))
+  const seen = dots()
+  assert.equal(seen.length, 13)
+  assert.ok(seen.some(([x, y]) => Math.abs(x - (812 + 132 * 0.8)) < 0.01 && Math.abs(y - (16 + 176 * 0.36)) < 0.01), JSON.stringify(seen))
+  // A joint that isn't seen has no dot, and the lines to it aren't there.
+  page.calls.length = 0
+  page.now += 33
+  const cut = [...BODY.slice(0, 22), -1, -1, -1, -1]
+  page.panel.draw(f([75, ...cut]), f([75, ...cut]), 0, f([75, ...cut]))
+  assert.equal(dots().length, 11)
+  for (const mirror of [[75], []]) {
+    page.calls.length = 0
+    page.panel.draw(f(mirror), f(mirror), 0, f(mirror))
+    assert.equal(dots().length, 1, 'only the head of the dim one')
+  }
+  assert.doesNotThrow(() => page.panel.draw(f([]).slice(0, 4), f([]).slice(0, 4), 0))
+})
+
+test('the checks say what is so: feet that stay out of the picture, and a line with gaps', () => {
+  const page = open()
+  const said = new Set()
+  run(page, 'meet', world => (world.step > 5 && world.step < 25 ? null : { sign: 7 }), { each: ({ part, step }) => { if (part === 1 && step < 250) page.texts.forEach(text => said.add(text)) } })
+  assert.ok(!said.has('Your whole body'))
+  const slow = open()
+  const words = new Set()
+  run(slow, 'meet', world => (world.step > 5 && world.step < 25 ? null : {}), { each: () => slow.texts.forEach(text => words.add(text)) })
+  assert.ok(words.has('Slow connection'))
+})
+
 test('a rest after a run that was skipped has no numbers to show, and that is fine', () => {
   const page = open()
   assert.doesNotThrow(() => run(page, 'rest', () => ({})))
@@ -164,7 +281,13 @@ test('before a run: the moves, the three pictures, getting ready, and the camera
   page.panel.update(view('camera', { camera: null }).tv)
   assert.ok(!cover().hidden)
   for (const words of ['Pick a phone or iPad', 'Stand it up under the TV, screen facing you', 'Step back', 'or play with your thumb']) assert.ok(page.says(words), words)
+  // The code to come in with, for as long as nobody is the camera.
+  assert.ok(!page.says('Scan this'), 'nobody can come in')
+  page.ctx.joinCode = () => ({ letters: 'ABCD', picture: page.ctx.el('canvas', 'join-code') })
+  page.panel.update(view('camera', { camera: null }).tv)
+  for (const words of ['Another phone or iPad?', 'Scan this', 'or type ABCD', 'Step back']) assert.ok(page.says(words), words)
   page.panel.update(view('camera', { on: false }).tv)
+  assert.ok(!page.says('Scan this'))
   assert.ok(page.says('Getting the camera ready'))
   assert.ok(!page.says('or play with your thumb'), 'a thumb is refused now')
   page.panel.update(view('camera', { camera: null, off: true }).tv)

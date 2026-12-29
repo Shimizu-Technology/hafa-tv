@@ -1389,6 +1389,19 @@
             return img
           },
           name: playerDisplayName,
+          // How another phone gets in, for a game that asks for one: { letters, picture }, the picture `wide` real pixels
+          // or a little less. null when nobody can come in.
+          joinCode: function (wide) {
+            var letters = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
+            if (!letters || !roomInfo || !roomInfo.qr || isRoomFull(currentView)) return null
+            var picture = document.createElement('canvas')
+            picture.className = 'join-code'
+            picture.setAttribute('role', 'img')
+            picture.setAttribute('aria-label', 'Code to join on your phone')
+            renderQrToCanvas(picture, roomInfo.qr, wide || 600)
+            picture.style.width = picture.style.height = '' // The game's own style says how large.
+            return { letters: letters, picture: picture }
+          },
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,

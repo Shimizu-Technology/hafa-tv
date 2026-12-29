@@ -27,7 +27,8 @@ export const SHARED_PEER_SOCKET_LIMIT = 64
 export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
 export const INPUT_PER_SEC_LIMIT = 80
-export const MAX_INPUT_BYTES = 256
+export const MAX_INPUT_BYTES = 512 // Room for 40 numbers in `more`.
+const MAX_MORE = 40
 
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
@@ -373,7 +374,7 @@ function readInput(data) {
   const { connection, x, y, ...rest } = data
   const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
   const { more } = rest
-  const extra = more === undefined || (Array.isArray(more) && more.length >= 1 && more.length <= 8 &&
+  const extra = more === undefined || (Array.isArray(more) && more.length >= 1 && more.length <= MAX_MORE &&
     more.every(n => isWhole(n, -1000, 1000)))
   if (typeof connection !== 'string' || connection === '' || !thumb || !extra ||
       !isWhole(rest.round, 1, Infinity) || !isWhole(rest.n, 1, Infinity) || !isWhole(rest.button, 0, Infinity)) {

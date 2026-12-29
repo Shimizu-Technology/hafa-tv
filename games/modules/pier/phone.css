@@ -60,6 +60,76 @@
   width: 100%;
 }
 
+/* Which device is the camera? The one in the hand is the large one. */
+.game-pier .pier-safe {
+  max-width: 21em;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  color: var(--gold);
+  text-wrap: balance;
+}
+
+.game-pier .pier-this {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 150px;
+  font-size: 26px;
+}
+
+.game-pier .pier-device {
+  position: relative;
+  width: 38px;
+  height: 62px;
+  border-radius: 8px;
+  background: var(--ink-dark);
+}
+
+.game-pier .pier-device::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.game-pier .pier-other {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 78px;
+  font-size: 20px;
+}
+
+.game-pier .pier-other small {
+  font-size: 16px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.game-pier .pier-steps {
+  margin: 0;
+  padding: 0 0 0 1.4em;
+  font-size: 20px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.game-pier .pier-steps li {
+  margin-bottom: 8px;
+}
+
 .game-pier .pier-side {
   flex: 1 1 auto;
   min-width: 0;
@@ -180,6 +250,14 @@
   .game-pier .pier-big {
     min-height: 68px;
   }
+
+  .game-pier .pier-this {
+    min-height: 116px;
+  }
+
+  .game-pier .is-which .pier-head {
+    font-size: 26px;
+  }
 }
 
 /* On its side: a thumb on each half. */
@@ -261,6 +339,23 @@
     min-width: 0;
     min-height: 64px;
     font-size: 18px;
+  }
+
+  .game-pier .pier-page.is-which {
+    display: flex;
+    gap: 8px;
+  }
+
+  .game-pier .is-which .pier-safe {
+    max-width: none;
+  }
+
+  .game-pier .is-which .pier-buttons > * {
+    min-height: 104px;
+  }
+
+  .game-pier .pier-steps {
+    font-size: 17px;
   }
 
   .game-pier .pier-more {

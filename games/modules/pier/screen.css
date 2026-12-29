@@ -101,6 +101,53 @@
   font-weight: 800;
 }
 
+/* With the code to join, large enough to scan from the sofa, the three pictures are a little smaller. */
+.game-pier .has-code .pier-card {
+  flex: 0 1 21vw;
+  margin: 0 0.5vw;
+}
+
+.game-pier .has-code .pier-line {
+  align-items: flex-start;
+}
+
+.game-pier .has-code .pier-picture {
+  margin-top: 5vh;
+}
+
+.game-pier .has-code .pier-words {
+  padding-top: 0.6vw;
+}
+
+.game-pier .has-code .pier-code {
+  flex: 0 0 26vw;
+  text-align: center;
+}
+
+.game-pier .pier-code .join-code {
+  display: block;
+  width: 23vw;
+  height: 23vw;
+  margin: 0 auto;
+}
+
+.game-pier .pier-ask {
+  font-size: 1.6vw;
+  line-height: 1.3;
+  font-weight: 800;
+}
+
+.game-pier .pier-scan,
+.game-pier .pier-letters {
+  font-size: 2.6vw;
+  line-height: 1.2;
+  font-weight: 900;
+}
+
+.game-pier .pier-letters {
+  letter-spacing: 0.3vw;
+}
+
 .game-pier .pier-or {
   margin-bottom: 1vh;
   font-size: 2.2vw;
