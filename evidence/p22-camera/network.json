@@ -68,11 +68,11 @@
   ],
   "posts": {
     "/api/session": 9,
-    "/api/here": 28,
-    "/api/do": 15,
-    "/api/input": 763
+    "/api/here": 26,
+    "/api/do": 13,
+    "/api/input": 667
   },
-  "posePacketsAccepted": 763,
+  "posePacketsAccepted": 667,
   "cameraTapValues": [
     "soon",
     "no",
@@ -81,7 +81,7 @@
   "onlySameOrigin": true,
   "blockedBy": "connect-src",
   "jumps": 3,
-  "jumpAgeMedianMs": 40,
-  "runPacketsPerSecond": 29.8,
+  "jumpAgeMedianMs": 28,
+  "runPacketsPerSecond": 29.6,
   "chip": "CPU"
 }
