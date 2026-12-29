@@ -1353,6 +1353,7 @@
   // one is on its way only the newest address is kept, so a slow TV gets fewer and never falls behind.
   var FILM_QUIET = 1500 // Older than this, and it's the quiet ground again.
   var FILM_LOST = 3000
+  var painted = null // Where the last picture is on the canvas.
   var turnedAt = -Infinity
   var turnedFrom = -Infinity
 
@@ -1381,6 +1382,12 @@
     }
     dropFilm()
     film = newFilm()
+    // Where nothing paints just now, it would stay on the glass.
+    if (painted && loop === null) {
+      g.fillStyle = '#13242f'
+      g.fillRect(painted[0], painted[1], painted[2], painted[3])
+    }
+    painted = null
     filmChanged()
   }
 
@@ -1563,6 +1570,7 @@
     g.fillStyle = '#13242f'
     g.fill()
     g.clip()
+    painted = picture ? box : null
     if (picture) drawPicture(g, picture, x, y, wide, high)
     if (glass.joints) outline(glass.joints, box, line, MINT, true)
     else if (picture) { /* It shows best itself what's wrong. */ }
@@ -2183,6 +2191,7 @@
     view = null
     glass = newGlass()
     film = newFilm()
+    painted = null
     turnedAt = -Infinity
     nobodySince = null
     scene()
@@ -2197,7 +2206,10 @@
     cover.hidden = view.step !== 'camera'
     g.canvas.style.visibility = cover.hidden ? '' : 'hidden'
     if (view.step === 'camera') showSetUp()
-    else coverKey = null
+    else {
+      coverKey = reel = null
+      while (cover.firstChild) cover.removeChild(cover.firstChild)
+    }
     if (view.step === 'ready') startDemo()
     else stopDemo()
   }

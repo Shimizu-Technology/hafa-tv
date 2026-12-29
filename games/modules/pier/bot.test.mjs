@@ -32,7 +32,7 @@ export default {
   },
 
   async press(hand, action) {
-    const button = hand.page.locator('.game-pier button', { hasText: action === 'again' ? 'Run again' : /with my thumb|My turn/ })
+    const button = hand.page.locator('.game-pier button', { hasText: action === 'again' ? 'Run again' : /my thumb|My turn/ })
     // Somebody else may have been quicker: then it's gone from this phone.
     await hand.tap(button).catch(async error => { if (await button.count() > 0) throw error })
   },

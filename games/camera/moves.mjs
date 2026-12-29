@@ -11,7 +11,7 @@ const KEEP_WRIST_MS = 200
 const LEARN_MS = 450
 const RELEARN_MS = 950
 const RISEN_MS = 500
-const LOW_AGAIN_MS = 2_500 // No duck in the game is held for so long.
+const LOW_AGAIN_MS = 3_600 // Longer than anybody has to stay down for a branch, from when it's first seen.
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
 const DUCK = 0.22
@@ -381,7 +381,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     const jump = arms ? armsJump(at, rise) : Boolean(jumps.see({ at, joints, duck: Boolean(learningOrigin || base) && jumpDuck }))
     if (jump) jumpedAt = at
     // They only got up for a moment, or it was somebody taller. Low for so long is how they are.
-    if (!hasRisen || low < 0.16) lowAgain = []
+    if (!hasRisen || low < (duck ? UP : 0.16)) lowAgain = []
     else if (quiet) {
       lowAgain = lowAgain.filter(sample => at - sample.at <= LOW_AGAIN_MS + 100)
       lowAgain.push(look)

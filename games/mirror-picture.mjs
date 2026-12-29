@@ -112,6 +112,7 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
 
   return {
     drop,
+    has: () => picture !== null,
     // Why this player's picture isn't taken now, or null.
     refuse(state, player, ask) {
       if (!here()) return 'no-tv'

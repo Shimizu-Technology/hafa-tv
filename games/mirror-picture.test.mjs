@@ -423,6 +423,10 @@ test('it’s gone as soon as the camera is off, "Outline only" is chosen, the ro
   const cases = {
     'the camera is off': ({ camera }) => camera.act('camera', { on: 'no' }),
     'Outline only': ({ camera }) => camera.picture(Buffer.alloc(0)),
+    'Outline only, and off before the next frame': async ({ camera }) => {
+      await camera.picture(Buffer.alloc(0))
+      return camera.act('camera', { on: 'no' })
+    },
     'the next round': ({ camera, state }) => camera.command({ type: 'skip', stage: state().stageNumber }),
     'the game is stopped': ({ camera, state }) => camera.command({ type: 'stop-game', game: 'pier', stage: state().stageNumber }),
     'they leave': ({ camera }) => camera.command({ type: 'leave' }),
@@ -447,7 +451,7 @@ test('it’s gone as soon as the camera is off, "Outline only" is chosen, the ro
       const reply = await end(house)
       if (reply?.status) assert.equal(reply.status, 200, JSON.stringify(reply.data))
       // The TV hears it without anybody asking for the picture again.
-      if (['the camera is off', 'Outline only', 'the next round', 'the game is stopped', 'they leave', 'they are taken out'].includes(why)) {
+      if (['the camera is off', 'Outline only', 'Outline only, and off before the next frame', 'the next round', 'the game is stopped', 'they leave', 'they are taken out'].includes(why)) {
         await until(() => house.tv.heard.at(-1).n === 0, 'the TV to hear it', 1_000)
         assert.deepEqual(house.tv.heard.at(-1), { n: 0 })
       }

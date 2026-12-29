@@ -142,7 +142,13 @@ export async function openParty(options, closers, say = () => {}) {
   // Every picture the TV was sent, which one it was, and what the round had come to by then.
   const sentPhotos = []
   const lostPhotos = [] // The answers for a picture that stayed on the TV without coming.
+  let noMirror = 0 // Now and then one is replaced while the TV asks. So many in a row, and it never sees any.
   tv.page.on('response', async response => {
+    if (new URL(response.url()).pathname.startsWith('/mirror/')) {
+      noMirror = response.status() === 200 ? 0 : noMirror + 1
+      if (noMirror === 10) lostPhotos.push(response.status())
+      return
+    }
     if (!PHOTO_ADDRESS.test(new URL(response.url()).pathname)) return
     if (response.status() !== 200) {
       await pause(500)

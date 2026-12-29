@@ -137,12 +137,18 @@ export function createRoomHub({
     now,
     autoTimer,
     here: () => keepsMirror && screenStream !== null,
-    changed(gone) {
-      if (!screenStream || live.isOn() || (!gone && bufferedBytes(screenStream.res) > 0)) return
-      const news = mirrorNews()
-      if (news) writeChunkToScreen(screenStream, news)
-    },
+    changed: tellMirror,
   })
+  function tellMirror(gone) {
+    if (!screenStream || live.isOn() || (!gone && bufferedBytes(screenStream.res) > 0)) return
+    const news = mirrorNews()
+    if (news) writeChunkToScreen(screenStream, news)
+  }
+  // One that went away in a round waits for the next frame, and the round can be over before that.
+  function checkMirror() {
+    mirror.check(room?.getState())
+    if (!mirror.has()) tellMirror(true)
+  }
   function mirrorNews() {
     const news = mirror.news()
     return news ? formatSSE('mirror', news) : ''
@@ -384,7 +390,7 @@ export function createRoomHub({
 
     // 5. After the views, so the TV knows the round before its scene comes.
     live.sync(room)
-    mirror.check(room?.getState())
+    checkMirror()
   }
 
   function allAwayCloseAt() {
@@ -538,7 +544,7 @@ export function createRoomHub({
     const time = now()
     processOverdue(time)
     live.tick()
-    mirror.check(room?.getState())
+    checkMirror()
     sendBeats(time)
     schedule()
   }

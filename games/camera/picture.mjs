@@ -103,6 +103,11 @@ export function createPictures({
       return refuse(true)
     }
     const at = known(aim())
+    // One from before a new round, or before Stop, is nobody's picture any more.
+    if (jpeg && at && (at.connection !== to.connection || at.round !== to.round)) {
+      job = null
+      return plan(0)
+    }
     if (!jpeg || !at || !mayCome) {
       job = null
       return plan(LOOK_AGAIN_MS)
@@ -126,7 +131,7 @@ export function createPictures({
       if (!on) return void next()
       stop()
       const to = known(seat())
-      if (to) void send({ ...to, n: ++n }, null)
+      if (to) void post({ stop: new AbortController() }, to, null)
     },
   }
 }

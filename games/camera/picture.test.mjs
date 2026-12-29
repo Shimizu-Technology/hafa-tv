@@ -19,7 +19,7 @@ function sender({ status = () => 200, takes = () => 0, take = null } = {}) {
     seat: () => s.seat ?? s.to, letGo: () => { s.letGo = (s.letGo ?? 0) + 1 },
     changed: () => { s.changes++ },
     async send(to, jpeg, signal) {
-      s.sent.push({ ...to, jpeg, at: time })
+      s.sent.push({ ...to, jpeg, signal, at: time })
       s.most = Math.max(s.most, ++s.waiting)
       if (jpeg) await wait(takes(), signal)
       s.waiting--
@@ -124,6 +124,24 @@ test('not at home: asked once on each connection, never with a picture, and said
   const { length } = s.sent
   await s.pass(3_000)
   assert.ok(s.sent.slice(length).every(({ jpeg }) => jpeg === null))
+})
+
+test('a picture from before a new round is thrown away, and taking the last one away never hangs', async () => {
+  let ready = null
+  const s = sender({ take: () => new Promise(resolve => { ready = resolve }) })
+  void s.pictures.next()
+  await s.pass(10)
+  s.to = { connection: 'a', round: 4 }
+  ready('from round 3')
+  await s.pass(10)
+  assert.ok(s.sent.every(({ jpeg }) => jpeg === null))
+  ready('from round 4')
+  await s.pass(10)
+  assert.deepEqual([s.sent.at(-1).jpeg, s.sent.at(-1).round], ['from round 4', 4])
+  s.pictures.outlineOnly(true)
+  const { signal } = s.sent.at(-1)
+  await s.pass(10)
+  assert.equal(signal.aborted, false)
 })
 
 test('a browser that can’t make the picture says so, and one try without one means nothing', async () => {

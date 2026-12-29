@@ -80,7 +80,8 @@ export function createCameraInput({
     if (jump && onTheWay.size >= places()) cancel([...onTheWay].find(job => !job.jump) ?? onTheWay.values().next().value)
     sentAt = now()
     const { length } = jumps
-    jumps = jumps.filter(({ at }) => sentAt - at <= LATE_JUMP_MS)
+    const way = (reply ?? estimate() ?? 0) / 2
+    jumps = jumps.filter(({ at }) => sentAt - at + way <= LATE_JUMP_MS + SEND_GAP_MS)
     if (jumps.length < length) era += 1
     if (jump) jumps.push({ at: sentAt, button: jumped += 2 })
     const button = jumps.at(-1)?.button ?? known
