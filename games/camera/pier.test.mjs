@@ -156,6 +156,7 @@ const SPY = `(() => {
       if (data.start) {
         parts.push(data.start)
         starts.push(this.number + ' ' + data.start)
+        window.remembered = sessionStorage.length // By the last start.
         if (window.hangingStarts?.includes(starts.at(-1))) return
       }
       return super.postMessage(data, ...rest)
@@ -386,14 +387,15 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
   pier('camera', 'watch')
   await navigate()
   await actionReady()
-  await page.run(`sessionStorage.clear(); location.reload()`)
-  await page.until("window.starts?.length === 0", 'a page that knows no chip')
+  await page.run(`window.old = true; sessionStorage.clear(); location.reload()`)
+  await page.until("!window.old && window.starts?.length === 0", 'a page that knows no chip')
   await actionReady()
   await page.run(`window.modelMs = 40; window.hangingStarts = ['1 GPU', '2 CPU']`)
   const starts = calls.length
   await click()
   await page.until('starts.length === 4', 'the start by itself', 80_000)
   const again = Date.now()
+  assert.equal(await page.run('window.remembered'), 0, 'nothing is remembered before it has answered')
   await sign('Camera on', 60_000)
   if (!VIDEO) assert.ok(Date.now() - again < 3_000, 'without measuring once more')
   assert.deepEqual(await page.run('starts'), ['1 CPU', '1 GPU', '2 CPU', '3 CPU'])

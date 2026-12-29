@@ -199,8 +199,8 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     const one = mine.tries.speeds.CPU?.error ? 'GPU' : 'CPU'
     mine.again = true
     mine.startBy = clock() + GIVE_UP_START_MS
-    setBest({ used: one, speeds: { [one]: {} } })
-    mine.tries = { left: [], ...best }
+    mine.tries = { left: [], used: one, speeds: { [one]: {} } }
+    forgetChip() // Until this one has really answered.
     newWorker(mine)
     startModel(mine, one)
   }
@@ -250,7 +250,10 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     const now = clock()
     const measuring = mine.step === 'try'
     if (measuring) tryOut(mine, now, model, joints)
-    else waitForAnswer(mine)
+    else {
+      if (mine.again && !best) setBest(mine.tries)
+      waitForAnswer(mine)
+    }
     if (camera === mine) frame(mine, data, now, measuring)
   }
 
