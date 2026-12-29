@@ -1,6 +1,6 @@
 # The camera page
 
-Choose "Use this phone as the camera" in Pier Run. Set the device under the TV, screen facing you. After the camera starts, follow the TV.
+Choose "This phone" in Pier Run. The page shows the picture while it gets ready. Choose Front or Back, then set the device under the TV and step back. The game keeps the same camera seat when you change lenses. Open `/camera` without `#now` to wait for a tap.
 
 `/camera` needs `HAFA_GAMES_CAMERA`, the folder with the body model. If the folder is unset or a file is wrong, the camera routes return 404 and Pier Run offers thumb play. "The camera page" in `games/deploy/README.md` has the install steps. The original jumping trial is at `/camera/test`, including its Reef Run and counting tests.
 
@@ -15,13 +15,14 @@ The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Land
 
 ## What happens to the pictures
 
-- `worker.js` reads each picture on the device and closes it. `moves.mjs` turns joints into the moves. The picture and joints stay on the device, with no recording or microphone.
-- Only the camera seat in Pier Run's practice, run and rest sends body input. The thumb line (`/api/input`) carries a jump press and seven whole numbers in order, for the sign, side, crouch, lean, left arm, right arm and picture age. The trial sends just the Reef Run jump press.
+- The video element shows the picture on the phone. The worker reads and closes each picture, and `moves.mjs` turns the joints into moves and a small outline. Both cameras show a mirror image. There is no recording or microphone.
+- Only the camera seat in Pier Run's practice, run and rest sends body input. `/api/input` carries the jump press, the sign, side, crouch, lean, both arm heights, picture age and picture width as a percent of height. When it sees a player it adds 13 pairs of whole percentages for the TV outline. Pictures and the model's full joints stay on the phone. Two poses can be on the way while a third place is kept for a jump. Each request is given up after 900 ms. The next pose uses the newest look, and the server ignores a packet that arrives behind a newer one. The trial sends just the Reef Run jump press.
 - The page's own rule (`CAMERA_HEADERS` in `assets.mjs`) lets it and its worker talk to this server only. WebAssembly is allowed on these files and on no other page.
-- The body model comes first, 17 MB that go packed as about 8, while somebody reads the page. The page says how far it is, and the camera opens after that. However slow the line is, it may take its time. It's given up when nothing comes for 20 s.
+- The body model is 17 MB, or about 8 MB packed. The page starts getting it while somebody reads and opens the video as soon as they turn the camera on. It asks for 60 pictures a second to help with blur. The game looks at most about 30 times a second, even with a faster camera. It gives up on the model download when nothing comes for 20 s.
 - The camera stops when the page is hidden, when somebody presses Stop, when the game or the room is over, when the seat is lost, and when the TV couldn't be reached for 10 s. It also stops when the body model or the camera gives nothing for 5 s, or doesn't start within 30 s. After those the page has a big button to start again. "Camera on" is at the top the whole time.
 - The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up. Pier Run keeps only the chosen chip's name in this tab for the visit. There the phone stands under the TV with nobody near it, so it doesn't try the graphics chip when the processor needs 15 ms or less, and it starts once more by itself when the chosen one doesn't start within 30 s.
-- The numbers and the browser's time marks are gone when the page that shows them is left. "Copy as text" copies those numbers and nothing else, and only when somebody presses it.
+- When round trips stay over 180 ms for 3 s or two requests go unanswered, the phone asks for home Wi-Fi. It measures the line even before the camera is on. A lone player who turns away hears to face the phone and cannot steer until the camera sees them facing it. After three seconds of fresh looks with nobody found, the phone suggests more light in front of the player.
+- "Copy what the camera saw" is available after Stop and under the info button during play. It reports the capture rate the page asked for and got, gaps between looks, the longest stretch of fresh looks with no body, rejected bodies, light and connection. The page keeps the report in memory and copies it only when asked. It has no image, joints, address or personal name. The lens choice is the only camera preference kept between visits.
 
 ## What counts as a jump
 
@@ -31,7 +32,7 @@ It misses very small, quick hops without a rest between them, for example jumpin
 
 ## Measuring
 
-`measure.mjs` runs the trial through the real server, a signed TV page and Reef Run. The Pier Run camera test uses the real camera page and HTTP routes with a stand-in for Pier Run's phone view and taps. Chrome plays the video over and over, so it should start and end with somebody standing. An upright video, 30 pictures a second:
+`measure.mjs` runs the trial through the real server, a signed TV page and Reef Run. The Pier Run camera test uses the real camera page and HTTP routes with a stand-in for Pier Run's phone view and taps. The stand-in accepts the wider mirror input while the server update is being built. Chrome plays the video over and over, so it should start and end with somebody standing. An upright video, 30 pictures a second:
 
 ```sh
 ffmpeg -i source.webm -vf "crop=1080:1440:0:300,scale=480:640,fps=30" -an -q:v 4 video.mjpeg

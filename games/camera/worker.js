@@ -2,6 +2,7 @@
 // picture is closed here. Nothing is asked for anywhere but this server: the rule on this file allows nothing else.
 
 import { PoseLandmarker } from '/camera/model/vision_bundle.mjs'
+import { createMoves } from './moves.mjs'
 import ModuleFactory from '/camera/model/vision_wasm_module_internal.js'
 
 const FILES = { wasmLoaderPath: '/camera/model/vision_wasm_module_internal.js', wasmBinaryPath: '/camera/model/vision_wasm_module_internal.wasm' }
@@ -12,6 +13,8 @@ let poses = 1
 let light = null
 let dark = false
 let lastLight = -Infinity
+let moves = null
+const reasons = []
 
 async function start(delegate) {
   marker?.close()
@@ -25,10 +28,11 @@ async function start(delegate) {
   })
 }
 
-function look({ picture, at }) {
+function look({ picture, at, playing }) {
   const width = picture.width / picture.height
   const began = performance.now()
   let bodies = []
+  let brightness = null
   try {
     if (light && at - lastLight >= 250) {
       lastLight = at
@@ -42,6 +46,7 @@ function look({ picture, at }) {
         if (value > 45) lit++
       }
       // A bright lamp in a black room doesn't light the player. A dark shirt in a lit room is fine.
+      brightness = Math.round(sum / 192)
       dark = sum < 24 * 192 && lit < 0.12 * 192
     }
     lastAt = Math.max(lastAt + 1, Math.round(at)) // The model wants times that go up.
@@ -51,7 +56,12 @@ function look({ picture, at }) {
   } finally {
     picture.close()
   }
-  return { joints: bodies[0] ?? null, ...(poses > 1 ? { bodies, dark } : {}), width, model: performance.now() - began }
+  const model = performance.now() - began
+  if (!playing) return { joints: bodies[0] ?? null, width, model }
+  reasons.length = 0
+  moves ??= createMoves({ arms: playing.arms, outline: true, rejected: why => reasons.push(why) })
+  const pose = moves({ at, width, bodies, dark, rest: playing.rest })
+  return { pose, people: bodies.length, reasons, brightness, width, model }
 }
 
 onmessage = async ({ data }) => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { createMoves, createRestGesture, SIGN } from './moves.mjs'
+import { createMoves, createRestGesture, outlineOf, SIGN } from './moves.mjs'
 
 function person({ x = 0.55, y = 0.68, size = 0.2, down = 0, feet = 0, lean = 0, left = -0.6, right = -0.6, seated = false } = {}) {
   const joints = []
@@ -38,7 +38,7 @@ function travel(look, start, end, y = 0.68, size = 0.2) {
 test('a distant child fits in a fifth of the picture, a clipped player must back up, and a speck must come closer', () => {
   assert.equal(camera().look(person({ size: 0.073, y: 0.58 })).sign, SIGN.good)
   assert.equal(camera().watch(person({ size: 0.04, y: 0.58 })).at(-1).sign, SIGN.nearer)
-  assert.equal(camera().watch(person({ size: 0.22, y: 0.35 })).at(-1).sign, SIGN.back)
+  assert.equal(camera().watch(person({ size: 0.22, y: 0.35 })).at(-1).sign, SIGN.head)
   const clipped = person({ x: 0.13, seated: true })
   clipped[12] = [-0.01, 0.45, 0.2]
   assert.equal(camera({ arms: true }).watch(clipped).at(-1).sign, SIGN.back)
@@ -326,7 +326,7 @@ test('framing is delayed, the head can cross the top during a jump, and a dim an
   assert.ok(crossedTop)
   assert.equal(poses.filter(({ jump }) => jump).length, 2)
   assert.ok(poses.filter(({ t }) => t >= 0.6 && t < 4.15).every(({ sign }) => sign === SIGN.good))
-  assert.equal(poses.at(-1).sign, SIGN.back)
+  assert.equal(poses.at(-1).sign, SIGN.feet)
 })
 
 test('a child swaying the whole time learns a centre before the first side step', () => {
@@ -578,7 +578,7 @@ test('a steadily cropped head still says step back with noisy looks at 60 Hz', (
       if (t > 1.6) body[0][1] = 0.036
       return { bodies: noise([body]) }
     })
-    assert.equal(poses.at(-1).sign, SIGN.back, `seed ${seed}`)
+    assert.equal(poses.at(-1).sign, SIGN.head, `seed ${seed}`)
   }
 })
 
@@ -681,4 +681,66 @@ test('somebody who walks slowly behind the player, or waits there, does not beco
     assert.deepEqual(wrong, [], `${pace} m/s`) // Both are in the very same place while one hides the other.
     assert.ok(poses.every(({ side }) => Math.abs(side) < 25), `${pace} m/s`)
   }
+})
+
+
+test('missing feet have their own calm sign and are fine when playing seated', () => {
+  const body = person({ seated: true })
+  const standing = camera()
+  assert.equal(standing.look(body).sign, SIGN.good)
+  assert.ok(standing.watch(body, 7).every(pose => pose.sign === SIGN.good))
+  assert.equal(standing.watch(body).at(-1).sign, SIGN.feet)
+  assert.equal(camera({ arms: true }).watch(body).at(-1).sign, SIGN.good)
+})
+
+test('an outline uses picture percentages in joint order and only follows the chosen player', () => {
+  const body = person({ x: 0.75, seated: true })
+  const second = person({ x: 0.2, seated: true, size: 0.09 })
+  body[13] = [1.6, 0.4, 1]
+  body[14] = [0.63, 0.44, 1]
+  const rejected = []
+  const { look } = camera({ arms: true, outline: true, rejected: reason => rejected.push(reason) }, 1.5)
+  const found = look(body, second)
+  assert.deepEqual(found.outline, outlineOf(body, 1.5))
+  assert.deepEqual(found.outline.slice(0, 14), [50, 38, 55, 48, 45, 48, -1, -1, 42, 44, 57, 60, 43, 60])
+  assert.deepEqual(found.outline.slice(14), Array(12).fill(-1))
+  assert.deepEqual(rejected, ['Other body'])
+  assert.equal(look().outline, undefined)
+})
+
+test('the same rejected shoulders are counted without changing who is followed', () => {
+  const missing = []
+  const turned = person()
+  const shoulder = turned[11]
+  turned[11] = turned[12]
+  turned[12] = shoulder
+  const reasons = []
+  const { look } = camera({ rejected: reason => reasons.push(reason) })
+  assert.equal(look(missing, turned).sign, SIGN.nobody)
+  assert.deepEqual(reasons, ['No shoulders', 'Facing away'])
+  assert.equal(look(person()).sign, SIGN.good)
+})
+
+test('a lone turned player gets a hint after 300 ms, with no moves', () => {
+  const away = person()
+  const shoulder = away[11]
+  away[11] = away[12]
+  away[12] = shoulder
+  const run = camera({ outline: true })
+  assert.ok(run.watch(away, 10).every(pose => pose.sign === SIGN.nobody))
+  const { outline, ...still } = run.look(away)
+  assert.deepEqual(still, { sign: SIGN.turned, side: 0, crouch: 0, lean: 0, left: 0, right: 0, jump: false })
+  assert.equal(outline.length, 26)
+  assert.equal(run.look(away, person()).sign, SIGN.good)
+})
+
+test('a narrow profile can ask for a turn, but a speck or a missing shoulder cannot', () => {
+  const profile = person()
+  profile[11] = [0.55, 0.48, 1]
+  profile[12] = [0.54, 0.48, 1]
+  assert.equal(camera().watch(profile).at(-1).sign, SIGN.turned)
+  const far = person({ size: 0.02 })
+  assert.equal(camera().watch(far).at(-1).sign, SIGN.nobody)
+  profile[11][2] = 0.2
+  assert.equal(camera().watch(profile).at(-1).sign, SIGN.nobody)
 })
