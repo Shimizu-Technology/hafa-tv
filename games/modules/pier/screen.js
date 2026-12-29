@@ -1517,6 +1517,8 @@
       var things = f[3]
       for (var i = 0; i < things.length; i += 6) {
         var n = things[i]
+        // Also a line that was gone for a moment brings a scene. What had its star before that gets no second one.
+        if (seen.told === null && things[i + 4] === 4) seen.states[n] = 'done'
         if (seen.states[n] === undefined) {
           seen.states[n] = 'coming'
           sound(['', 'log', 'branch', 'side'][things[i + 1]])

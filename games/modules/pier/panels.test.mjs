@@ -85,11 +85,14 @@ test('a whole run: every accident, the praise, the goal, a sound for each kind, 
   }
 })
 
-test('the numbers of one frame twice, as after a scene, count and sound once', () => {
+test('the numbers of one frame twice, or again after a scene, count and sound once', () => {
   const page = open()
   page.panel.update(view('run').tv)
   page.panel.scene({})
   const f = [2, [400, 0, 3, 3, 0, 0, 0], [0, 0, 0, 0, 0, 2, 50, 1], [7, LOG, 0, 398, 4, 390]]
+  page.panel.frame([2, [390, 0, 2, 2, 0, 0, 0], f[2], [7, LOG, 0, 398, 0, 0]])
+  for (let i = 0; i < 3; i++) page.panel.frame(f)
+  page.panel.scene({}) // The connection was gone for a moment, in the same run.
   for (let i = 0; i < 3; i++) page.panel.frame(f)
   assert.deepEqual(page.sounds, ['log', 'good'])
   assert.doesNotThrow(() => page.panel.draw(f, f, 1), 'without the newest numbers, from an engine that has none')
