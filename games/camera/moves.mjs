@@ -193,7 +193,9 @@ export function createMoves({ arms = false } = {}) {
   }
 
   function choose(people, width, at, rest) {
-    const rank = body => body.span / (1 + 5 * Math.abs(body.x / width - 0.5))
+    // Somebody who is only half in the picture, like an adult beside the phone, comes after whoever is all in it.
+    const isWhole = body => [SIGN.good, SIGN.nearer].includes(framing(body, width, arms, null, false))
+    const rank = body => body.span / (1 + 5 * Math.abs(body.x / width - 0.5)) * (isWhole(body) ? 1 : 0.2)
     const first = people.reduce((best, body) => !best || rank(body) > rank(best) ? body : best, null)
     if (!player || at - player.at >= LOST_MS || (rest && !inRest)) {
       if (first || rest !== inRest || player) relearn()

@@ -615,3 +615,17 @@ test('the dip into a jump can still show a duck before the feet lift', () => {
   assert.ok(poses.some(({ t, crouch }) => t < 1.4 && crouch >= 60))
   assert.equal(poses.filter(({ jump }) => jump).length, 1)
 })
+
+test('a whole child in the middle is the player, not an adult half in the picture beside the phone', () => {
+  const child = person({ x: 0.375, size: 0.1 })
+  const adult = person({ x: 0.07, size: 0.34, y: 0.65 })
+  for (const rest of [false, true]) {
+    const see = createMoves()
+    let pose
+    for (let at = 0; at < 800; at += 33) pose = see({ at, width: 0.75, bodies: [adult, child], rest })
+    assert.equal(pose.sign, SIGN.good)
+    assert.equal(pose.side, 0)
+  }
+  // Alone, the same adult is told what to do.
+  assert.notEqual(camera({}, 0.75).watch(adult).at(-1).sign, SIGN.good)
+})
