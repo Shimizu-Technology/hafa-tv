@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { brotliCompress, constants as zlib } from 'node:zlib'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const own = name => readFileSync(join(MODULE_DIR, name))
@@ -75,7 +76,13 @@ export function loadCameraAssets(modelDir, sums = MODEL_FILES) {
   for (const name of MODEL_FILES.keys()) {
     const bytes = readModelFile(join(modelDir, name), name, sums)
     // 17 MB, the same for everybody, so a phone may keep them for an evening like the drawings.
-    assets.set(`/camera/model/${name}`, { type: TYPES[name.split('.').pop()], bytes, headers: CAMERA_HEADERS, cache: 'private, max-age=14400' })
+    // `Hafa-Size` lets the page say how much is still to come: it doesn't see the packed size.
+    const asset = { type: TYPES[name.split('.').pop()], bytes, headers: { ...CAMERA_HEADERS, 'Hafa-Size': String(bytes.length) }, cache: 'private, max-age=14400' }
+    assets.set(`/camera/model/${name}`, asset)
+    // Less than half goes over the line that way. It takes a second or so, and until then the plain one is served.
+    brotliCompress(bytes, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } }, (error, packed) => {
+      if (!error && packed.length < bytes.length) asset.packed = packed
+    })
   }
   return assets
 }

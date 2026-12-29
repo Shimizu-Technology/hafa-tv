@@ -18,6 +18,7 @@ The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Land
 - `worker.js` gets a picture, runs the model on it on this device and closes it. Joints go back to the page, and `jump.mjs` turns them into "now they took off".
 - A jump is one press through the ordinary thumb line (`/api/input`), the same as a tap. No picture, joint or number is sent. Nothing is recorded or stored, and there's no microphone.
 - The page's own rule (`CAMERA_HEADERS` in `assets.mjs`) lets it and its worker talk to this server only. WebAssembly is allowed on these files and on no other page.
+- The body model comes first, 17 MB that go packed as about 8, while somebody reads the page. The page says how far it is, and the camera opens after that. However slow the line is, it may take its time. It's given up when nothing comes for 20 s.
 - The camera stops when the page is hidden, when somebody presses Stop, when the game or the room is over, when the seat is lost, and when the TV couldn't be reached for 10 s. It also stops when the body model or the camera gives nothing for 5 s, or doesn't start within 30 s. After those the page has a big button to start again. "Camera on" is at the top the whole time.
 - The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up.
 - The numbers and the browser's time marks are gone when the page that shows them is left. "Copy as text" copies those numbers and nothing else, and only when somebody presses it.
