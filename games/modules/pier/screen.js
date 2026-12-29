@@ -2113,8 +2113,9 @@
       drawPicture(reel, picture, 0, 0, picture.width, picture.height)
       row.appendChild(frame)
     }
-    for (var i = picture ? 2 : 0; i < CARDS.length; i++) {
-      var card = ctx.el('div', 'pier-card' + (view.soon && i === 2 ? ' is-now' : ''))
+    // The device is chosen now, and still in their hand.
+    for (var i = picture ? 1 : 0; i < CARDS.length; i++) {
+      var card = ctx.el('div', 'pier-card' + (view.soon && i > 0 ? ' is-now' : ''))
       var drawing = drawn(720, 480, function (c) {
         c.scale(2, 2)
         CARDS[i][1](c)

@@ -119,7 +119,7 @@ export async function openParty(options, closers, say = () => {}) {
 
   const server = await startServer({
     moduleDirs: folders,
-    photosDir: album?.folder,
+    photosDir: album?.folder, cameraDir: options.cameraDir,
     random: mulberry32(options.seed * 104_729),
     onChange: change => game?.(change),
   })

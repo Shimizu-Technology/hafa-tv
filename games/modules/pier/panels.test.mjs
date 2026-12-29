@@ -194,7 +194,7 @@ test('the camera’s picture: one request at a time, always the newest, under th
   assert.equal(page.calls.some(([name, what]) => name === 'drawImage' && what?.src === '/a/5'), false, 'nor one that was still on its way')
 })
 
-test('while the camera is getting ready, whoever sets it up sees themselves instead of the first two cards', () => {
+test('while the camera is getting ready, whoever sets it up sees themselves, and only what’s still to do beside it', () => {
   const page = open()
   const film = withPictures(page)
   page.panel.unmount()
@@ -204,7 +204,7 @@ test('while the camera is getting ready, whoever sets it up sees themselves inst
   assert.ok(page.says('Getting the camera ready') && page.says('Pick a phone or iPad'))
   page.panel.mirror({ n: 1, src: '/a/1' })
   film.come('/a/1')
-  assert.ok(!page.says('Pick a phone or iPad') && page.says('Step back'))
+  assert.ok(!page.says('Pick a phone or iPad') && page.says('Stand it up under the TV') && page.says('Step back'))
   assert.equal(page.root.querySelectorAll('.pier-film').length, 1)
   film.pass(1_600)
   assert.ok(page.says('Pick a phone or iPad'), 'and without a new one the cards are back')

@@ -165,7 +165,13 @@
 /* While the camera is getting ready, whoever stands in front of it sees themselves. */
 .game-pier .pier-film {
   align-self: center;
-  margin: 0 2vw;
+  flex: 0 0 auto;
+  margin: 0 1.6vw 0 0.6vw;
+}
+
+.game-pier .has-film .pier-card {
+  flex: 0 1 26vw;
+  align-self: center;
 }
 
 .game-pier .pier-film canvas {
