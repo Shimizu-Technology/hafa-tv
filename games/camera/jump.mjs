@@ -59,7 +59,7 @@ function part(values, share) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]
 }
 
-function speedOf(looks, key) {
+export function speedOf(looks, key) {
   const n = looks.length
   const at = looks.reduce((sum, look) => sum + look.at, 0) / n
   const mean = looks.reduce((sum, look) => sum + look[key], 0) / n
@@ -79,6 +79,7 @@ export function createJumps(changes = {}) {
   let fell = false
   let odd = null // One look that can't be the same person. A second one says that it's somebody else.
   let standing = null
+  let beforeDuck = null
   let fastAt = -Infinity
 
   function reset() {
@@ -86,6 +87,7 @@ export function createJumps(changes = {}) {
     air = null
     odd = null
     standing = null
+    beforeDuck = null
     fastAt = -Infinity
   }
 
@@ -118,7 +120,7 @@ export function createJumps(changes = {}) {
     return part(known.map(look => (look.hips - Math.min(look.left, look.right)) / look.torso), 0.8)
   }
 
-  function see({ at, joints }) {
+  function see({ at, joints, duck = false }) {
     const last = looks.at(-1)
     if (last && at <= last.at) return null
     if (last && at - last.at > rules.lostMs) reset()
@@ -129,7 +131,7 @@ export function createJumps(changes = {}) {
       reset()
     }
     odd = null
-    const look = { at, resting: air === null, ...body }
+    const look = { at, resting: air === null && !duck, ...body }
     looks.push(look)
     while (looks[0].at < at - rules.legsMs) looks.shift()
 
@@ -152,7 +154,15 @@ export function createJumps(changes = {}) {
       return null
     }
 
-    standing = learn(at)
+    if (duck) {
+      if (standing && !beforeDuck) beforeDuck = standing
+      return null // A squat isn't a new way to stand. Keep the take-off baseline through it.
+    }
+    const learned = learn(at)
+    if (learned) {
+      standing = { ...learned, legs: legsOf(at) }
+      beforeDuck = null
+    } else standing = beforeDuck
     if (!standing || body.left === null) return null
     const { torso } = standing
     const up = key => (body[key] - standing[key]) / torso
@@ -162,7 +172,7 @@ export function createJumps(changes = {}) {
     if (up('hips') < rules.hips || up('shoulders') < rules.shoulders) return null
     if (Math.min(up('left'), up('right')) < rules.eachFoot || up('left') + up('right') < 2 * rules.feet) return null
     if (Math.abs(body.left - body.right) / torso > rules.uneven) return null
-    if ((body.hips - Math.min(standing.left, standing.right)) / Math.max(torso, body.torso) < legsOf(at) + rules.legs) return null
+    if ((body.hips - Math.min(standing.left, standing.right)) / Math.max(torso, body.torso) < standing.legs + rules.legs) return null
     air = at
     fell = false
     look.resting = false

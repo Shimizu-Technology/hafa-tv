@@ -102,7 +102,7 @@ try {
   const tv = await pageWith(browser, WATCH_TV(0), { width: 1280, height: 720, url: `${screenOrigin}/` })
   for (const end = Date.now() + 60_000; !hub.getRoom() && Date.now() < end; await delay(500)) if (server.said.length > 1) server.matched()
   const { code } = hub.getRoom().getState()
-  const camera = await pageWith(browser, WATCH_CAMERA, { width, height, mobile: true, url: `${origin}/camera#${code}` })
+  const camera = await pageWith(browser, WATCH_CAMERA, { width, height, mobile: true, url: `${origin}/camera/test#${code}` })
   const shot = name => (shots ? camera.shot(join(shots, `${name}.png`)) : null)
   const asked = new Set()
   browser.on(({ method, params }) => { if (method === 'Network.requestWillBeSent') asked.add(new URL(params.request.url).origin) })

@@ -220,7 +220,7 @@ export async function startGames(config, {
   const farLinkModule = hasFarDir ? await import('./far/link.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art, modules }))
-  // The camera page, a test: off without its folder. What's wrong with that folder never keeps the games from starting.
+  // Pier Run and the camera test share these files. Without a good model the rest of the games still start.
   if (config.cameraDir) {
     try {
       const { loadCameraAssets } = await import('./camera/assets.mjs')

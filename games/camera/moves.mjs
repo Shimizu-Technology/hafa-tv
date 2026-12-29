@@ -1,0 +1,349 @@
+// A look from the model, in; a Pier Run pose and maybe one jump, out. All x and y are in picture heights.
+// MediaPipe names joints from the player's side. Facing either lens, their right is at the small x.
+import { createJumps, RULES, speedOf } from './jump.mjs'
+import { createSign } from './signs.mjs'
+
+export const SIGN = Object.freeze({ good: 0, back: 1, nearer: 2, middle: 3, nobody: 4, dark: 5 })
+const NONE = { sign: SIGN.nobody, side: 0, crouch: 0, lean: 0, left: 0, right: 0, jump: false }
+const LOST_MS = 1_200
+const KEEP_POSE_MS = 400
+const KEEP_WRIST_MS = 200
+const LEARN_MS = 450
+const RELEARN_MS = 950
+const SMOOTH_MS = 55
+const STANCE_GAP_MS = 230
+const DUCK = 0.22
+const UP = 0.12
+
+const mean = (a, b) => (a + b) / 2
+const mix = (from, to, by) => from + (to - from) * by
+const fixed = (value, lo = -100, hi = 100) => Math.round(Math.max(lo, Math.min(hi, value)))
+const point = (joints, i, seen = RULES.seen) => {
+  const entry = joints[i]
+  return entry?.length === 3 && entry.every(Number.isFinite) && entry[2] >= seen ? entry : null
+}
+const atSide = ([x], width) => x < 0.032 || x > width - 0.032
+const atEdge = (joint, width) => atSide(joint, width) || joint[1] < 0.015 || joint[1] > 0.985
+
+function upperBody(joints, arms, width) {
+  let left = point(joints, 11)
+  let right = point(joints, 12)
+  if (!left && !right) return null
+  // An unseen shoulder predicted just outside the picture can still tell us the person is cut off.
+  if (!left && joints[11]?.every(Number.isFinite) && atEdge(joints[11], width)) left = joints[11]
+  if (!right && joints[12]?.every(Number.isFinite) && atEdge(joints[12], width)) right = joints[12]
+  if (!left || !right) return null
+  const span = Math.hypot(left[0] - right[0], left[1] - right[1])
+  if (span < 0.024 || left[0] < right[0]) return null
+  const x = mean(left[0], right[0])
+  const y = mean(left[1], right[1])
+  const head = point(joints, 0)
+  const lh = point(joints, 23)
+  const rh = point(joints, 24)
+  const hip = lh && rh ? [mean(lh[0], rh[0]), mean(lh[1], rh[1])] : null
+  // A shoulder span gives a seated player a scale even when the sofa hides both hips.
+  const size = arms || !hip ? span * 1.15 : Math.max(span * 0.65, Math.hypot(x - hip[0], y - hip[1]))
+  const ankles = [point(joints, 27, RULES.feetSeen), point(joints, 28, RULES.feetSeen)]
+  return { joints, x, y, head, hip, size, span, ankles, left, right, tilt: right[1] - left[1] }
+}
+
+function framing(body, width, arms, base, up) {
+  const { head, hip, ankles, size, span, left, right } = body
+  const shoulders = [left, right]
+  if (span > Math.min(width * 0.66, 0.39) || shoulders.some(([x, y]) => x < 0 || x > width || y > 0.985)) return SIGN.back
+  if (shoulders.some(joint => atSide(joint, width))) return SIGN.middle
+  if (!up && (!head || head[1] < 0.04 || left[1] < 0.015 || right[1] < 0.015)) return SIGN.back
+  if (!arms && (!hip || ankles.some(a => !a) || ankles.some(a => a[1] > 0.985))) return SIGN.back
+  return (base?.size ?? size) < (arms ? 0.036 : 0.046) ? SIGN.nearer : SIGN.good
+}
+
+function arm(joints, i, shoulder, at, previous) {
+  const wrist = point(joints, i)
+  if (!wrist) return at - (previous?.at ?? -Infinity) < KEEP_WRIST_MS ? previous : { height: 0, rise: null, at }
+  const rise = shoulder[1] - wrist[1]
+  const angle = Math.atan2(rise, Math.abs(shoulder[0] - wrist[0]))
+  return { height: fixed(50 + 100 * angle / Math.PI, 0), rise, at }
+}
+
+// A few noisy pixels are a large part of a small child's shoulder span. Match to the smooth track
+// with room for that error and for the distance they could have moved since the last good look.
+function distance(body, track, at, useVelocity = false) {
+  const seconds = (at - track.at) / 1_000
+  const x = useVelocity ? track.rawX + track.vx * seconds : track.x
+  const far = Math.hypot(body.x - x, (body.y - track.y) * 0.52)
+  const room = Math.max(0.029, 0.59 * track.size) + 5 * seconds * track.size
+  const scale = Math.abs(body.span - track.span) / Math.max(0.022, track.span * 0.34)
+  if (far > 0.034 && scale > 0.57) return Infinity
+  return far <= room && scale <= 1 ? far / room + 0.55 * scale : Infinity
+}
+
+// In a deep squat the model can take the shoulders for half as wide, and in a jump they open up while the smooth track
+// is behind. Whoever is alone in the picture and still in the same place a look later is the same person.
+function isStill(body, track, at) {
+  const wide = body.span / track.rawSpan
+  return at - track.at <= 100 && Math.hypot(body.x - track.rawX, body.y - track.rawY) <= Math.max(0.02, 0.3 * track.size) &&
+    wide > 0.55 && wide < 1.8
+}
+
+function match(bodies, track, at) {
+  let best = null
+  let least = Infinity
+  for (const body of bodies) {
+    const score = distance(body, track, at)
+    if (score < least) { best = body; least = score }
+  }
+  return best
+}
+
+const describe = ({ x, y, size, span, head, hip, ankles, tilt, left, right }, at) => ({
+  at, x, y, size, span, head: head?.[1] ?? null, hip: hip?.[1] ?? null,
+  floor: ankles.every(Boolean) ? mean(ankles[0][1], ankles[1][1]) : null,
+  roll: 1 - (left[0] - right[0]) / span,
+  axis: hip ? hip[0] - x : tilt,
+})
+
+function follow(look, previous) {
+  if (!previous) return { ...look, rawX: look.x, rawY: look.y, rawSpan: look.span, vx: 0 }
+  const elapsed = look.at - previous.at
+  const by = 1 - Math.exp(-elapsed / SMOOTH_MS)
+  const next = { ...look }
+  for (const key of ['x', 'y', 'size', 'span', 'head', 'hip', 'floor', 'roll', 'axis']) {
+    if (look[key] !== null && previous[key] !== null) next[key] = mix(previous[key], look[key], by)
+  }
+  next.rawX = look.x
+  next.rawY = look.y
+  next.rawSpan = look.span
+  next.vx = elapsed > 0 ? (next.x - previous.x) * 1_000 / elapsed : previous.vx
+  return next
+}
+
+function stance(looks) {
+  const centre = key => {
+    const ordered = looks.map(look => look[key]).filter(Number.isFinite).sort((a, b) => a - b)
+    return ordered.length ? ordered[Math.floor(ordered.length / 2)] : null
+  }
+  const x = centre('x')
+  return { x, centre: x, y: centre('y'), head: centre('head'), hip: centre('hip'),
+    floor: centre('floor'), axis: centre('axis'), size: centre('size'), span: centre('span') }
+}
+
+function changedHeight(look, base) {
+  const scale = look.span / base.span
+  const movedFloor = look.floor !== null && base.floor !== null &&
+    Math.abs(look.y - base.y) > base.size * 0.24 && Math.abs(look.floor - base.floor) > base.size * 0.18
+  if (scale >= 0.86 && scale <= 1.17 && !movedFloor) return false
+  // Standing closer or a shorter player can change the scale. A squat, crawl or bow shortens the
+  // projected trunk or legs even when the shoulder span also changes.
+  const proportion = (length, original) => original > 0 && length / (original * scale) > 0.79 && length / (original * scale) < 1.24
+  const hasTrunk = [look.head, look.hip, base.head, base.hip].every(Number.isFinite)
+  if (hasTrunk && !proportion(look.hip - look.head, base.hip - base.head)) return false
+  if (hasTrunk && look.floor !== null && base.floor !== null) {
+    return proportion(look.floor - look.hip, base.floor - base.hip)
+  }
+  return look.roll < 0.09 && look.head !== null && base.head !== null && proportion(look.y - look.head, base.y - base.head)
+}
+
+function inStance(look, first) {
+  if (!first || Math.abs(Math.log(look.span / first.span)) > 0.15) return true
+  const down = (look.y - first.y) / first.size
+  if (look.floor === null || first.floor === null) return true
+  const floor = (look.floor - first.floor) / first.size
+  // A rise with both ankles, or a dip above a fixed floor, doesn't teach a new standing height.
+  return !(down < -0.09 && floor < -0.09) && (down < 0.19 || floor > 0.18)
+}
+
+export function createMoves({ arms = false } = {}) {
+  const jumps = createJumps()
+  const heading = () => createSign({ holdMs: 300, initial: SIGN.good })
+  let framingSign = heading()
+  let player = null
+  let other = null
+  let togetherAt = -Infinity
+  let recent = []
+  let pose = NONE
+  let seenAt = -Infinity
+  let oldWidth = null
+  let base = null
+  let learningOrigin = null
+  let learning = []
+  let newStance = []
+  let candidate = null
+  let duck = false
+  let jumpDuck = false
+  let jumpedAt = -Infinity
+  let readyToRaise = false
+  let inRest = false
+  let wrists = []
+
+  function relearn() {
+    base = null
+    learningOrigin = null
+    learning = []
+    recent = []
+    newStance = []
+    candidate = null
+    duck = false
+    jumpDuck = false
+    jumpedAt = -Infinity
+    readyToRaise = false
+    wrists = []
+    framingSign = heading()
+    jumps.reset()
+  }
+
+  function armsJump(at, rise) {
+    if (rise === null) {
+      readyToRaise = false
+      return false
+    }
+    if (rise <= -0.22) readyToRaise = true
+    if (!readyToRaise || rise <= 0.04 || duck || at - jumpedAt < 650) return false
+    readyToRaise = false
+    return true
+  }
+
+  function choose(people, width, at, rest) {
+    // Whoever is all in the picture comes first, then somebody half in it, like an adult beside the phone, and
+    // last somebody far too small to play.
+    const tier = body => ({ [SIGN.good]: 2, [SIGN.nearer]: 0 })[framing(body, width, arms, null, false)] ?? 1
+    const near = body => body.span / (1 + 5 * Math.abs(body.x / width - 0.5))
+    const first = people.reduce((best, body) => !best || (tier(body) - tier(best) || near(body) - near(best)) > 0 ? body : best, null)
+    if (!player || at - player.at >= LOST_MS || (rest && !inRest)) {
+      if (first || rest !== inRest || player) relearn()
+      player = other = null
+      togetherAt = -Infinity
+      return first
+    }
+    const knownOther = other && at - togetherAt < KEEP_POSE_MS
+    let same = match(people, player, at)
+    if (!same && !knownOther && people.length === 1 && isStill(people[0], player, at)) same = people[0]
+    if (same && knownOther && people.length === 1 &&
+      distance(same, other, at, true) <= distance(same, player, at) + 0.14) {
+      // For a short occlusion keep the known second body separate, even when it crosses the middle.
+      other = follow(describe(same, at), other)
+      same = null
+    }
+    const whole = rest && first && same && first !== same && tier(first) > tier(same)
+    const better = whole || (rest && first && same && first !== same && tier(first) === tier(same) && near(first) > 1.12 * near(same))
+    if (!better) {
+      candidate = null
+      return same
+    }
+    const since = candidate && distance(first, candidate, at) < Infinity ? candidate.since : at
+    candidate = { ...follow(describe(first, at), since === at ? null : candidate), since }
+    if (at - since < (whole ? LOST_MS : KEEP_POSE_MS)) return same // An ankle behind a stool for a moment isn't leaving.
+    relearn()
+    player = other = null
+    togetherAt = -Infinity
+    return first
+  }
+
+  function see({ at, width, bodies, dark = false, rest = false }) {
+    if (at <= seenAt) return NONE
+    seenAt = at
+    if (oldWidth !== null && Math.abs(width - oldWidth) > 0.15) {
+      player = other = null
+      togetherAt = -Infinity
+      relearn()
+    }
+    oldWidth = width
+    const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width)).filter(Boolean)
+    const body = choose(people, width, at, rest)
+    inRest = rest
+    if (!body) {
+      framingSign.see(framingSign.shown(), at)
+      if (dark) return { ...NONE, sign: SIGN.dark }
+      return player && at - player.at < KEEP_POSE_MS ? { ...pose, sign: SIGN.nobody, jump: false } : NONE
+    }
+
+    const before = player
+    const look = describe(body, at)
+    player = follow(look, before)
+    // The model sometimes sees one person twice. That's nobody else. Whoever was seen beside the player before is.
+    const isBeside = other && at - togetherAt < KEEP_POSE_MS
+    const second = people.find(item => item !== body &&
+      (Math.hypot(item.x - body.x, item.y - body.y) >= 0.4 * Math.max(item.span, body.span) ||
+        (isBeside && distance(item, other, at, true) < Infinity)))
+    if (second) {
+      other = follow(describe(second, at), at - togetherAt < KEEP_POSE_MS ? other : null)
+      togetherAt = at
+    }
+    recent = recent.filter(sample => at - sample.at <= RULES.slopeMs)
+    recent.push(look)
+    const size = base?.size ?? player.size
+    const verticalSpeed = speedOf(recent, 'y') / size
+    const quiet = Math.abs(verticalSpeed) < 1.4
+
+    const { joints, left, right } = body
+    wrists = [arm(joints, 15, left, at, wrists[0]), arm(joints, 16, right, at, wrists[1])]
+    const [a, b] = wrists
+    const rise = a.rise === null || b.rise === null ? null : Math.min(a.rise, b.rise) / size
+
+    if (!base && quiet && inStance(look, learningOrigin)) {
+      learningOrigin ??= look
+      learning = learning.filter(sample => at - sample.at <= 750)
+      learning.push(look)
+      if (at - learning[0].at >= LEARN_MS) base = stance(learning)
+    }
+    if (newStance.length && at - newStance.at(-1).at > STANCE_GAP_MS) newStance = []
+    if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(player, base)) {
+      newStance.push(look)
+      if (at - newStance[0].at >= RELEARN_MS && newStance.length >= 8) {
+        base = { ...stance(newStance), x: base.x, centre: base.centre }
+        newStance = []
+        duck = jumpDuck = false
+        jumps.reset()
+      }
+    }
+
+    const middle = base ?? learning[0] ?? learningOrigin ?? look
+    const { y, head } = player
+    const { x, axis } = look
+    const rollDrop = arms ? player.roll * player.span : 0
+    const down = (y - middle.y - 1.65 * rollDrop) / middle.size
+    const headDown = head !== null && middle.head !== null ? (head - middle.head - 2.3 * rollDrop) / middle.size : down
+    // A bow leads with the head. The shoulder tilt tells how much a side lean lowers both points.
+    const low = arms ? Math.max(Math.min(down, headDown), Math.min(2.05 * down, 0.74 * headDown)) : down
+    duck = low >= (duck ? UP : DUCK)
+    const crouch = duck ? fixed(60 + (low - UP) * 100, 60) : fixed(low / DUCK * 59, 0, 59)
+    // Keep take-off and its standing samples on the original capture times.
+    jumpDuck = (look.y - middle.y) / middle.size >= (jumpDuck ? UP : DUCK)
+    const jump = arms ? armsJump(at, rise) : Boolean(jumps.see({ at, joints, duck: Boolean(learningOrigin || base) && jumpDuck }))
+    if (jump) jumpedAt = at
+    const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
+    const side = fixed((middle.x - x) / middle.size * 100)
+    const lean = fixed((axis - middle.axis) / middle.size * 230)
+
+    if (base && before && quiet && !duck && !inAir && !newStance.length && Math.abs(low) < 0.16) {
+      const drift = Math.min(0.04, (at - before.at) / 5_000)
+      base.y = mix(base.y, y, drift)
+      if (head !== null && base.head !== null) base.head = mix(base.head, head, drift)
+      base.size = mix(base.size, look.size, drift)
+      if (Math.abs(x - base.centre) < base.size * 0.28) base.x = mix(base.x, x, drift)
+    }
+
+    const framingBody = body.head && player.head !== null ? { ...body, head: [body.head[0], player.head] } : body
+    const sign = framingSign.see(framing(framingBody, width, arms, base, inAir || verticalSpeed < -1.4), at)
+    pose = { sign, side, crouch, lean, left: a.height, right: b.height, jump }
+    return pose
+  }
+
+  return see
+}
+
+// The same held gesture counts once in this rest, even when it was raised before the TV asked.
+export function createRestGesture() {
+  let since = null
+  let lastAt = -Infinity
+  let sent = false
+  return ({ at, rest, ready, left, right, sign }) => {
+    if (!rest) sent = false
+    if (at - lastAt > 250) since = null
+    lastAt = at
+    if (!rest || sign === SIGN.nobody || sign === SIGN.dark || left < 75 || right < 75) since = null
+    else since ??= at
+    if (sent || !ready || since === null || at - since < 1_000) return false
+    sent = true
+    return true
+  }
+}

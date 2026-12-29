@@ -27,8 +27,8 @@ export function whereTheyStand(joints, width) {
 }
 
 // So the sign doesn't flicker: it changes once the new one has held for a moment.
-export function createSign({ holdMs = 350 } = {}) {
-  let shown = 'nobody'
+export function createSign({ holdMs = 350, initial = 'nobody' } = {}) {
+  let shown = initial
   let next = null
   let since = 0
   return {

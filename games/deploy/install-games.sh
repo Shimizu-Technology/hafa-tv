@@ -505,7 +505,7 @@ left_out() { # FILE
     games/far/page/*|games/far/messenger/*|games/far/site.mjs) ;; # A far player's page and messenger. FAR_FILES brings the relay.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
     games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/pretend-tv.mjs|games/test-*.mjs) ;;
-    games/camera/fetch-model.mjs|games/camera/measure.mjs|games/camera/recorded.json) ;; # The camera page's tools and tests.
+    games/camera/fetch-model.mjs|games/camera/measure.mjs|games/camera/recorded.json) ;; # Camera tools and recorded test joints.
     "$CAMERA_FILES"/*) ;; # camera_files has looked at these.
     games/live/measure.mjs|games/live/play.mjs|games/live/tv-server.mjs) ;;
     *) return 1 ;;
