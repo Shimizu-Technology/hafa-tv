@@ -288,16 +288,30 @@
     c.stroke()
   }
 
+  function drawStool(c) {
+    for (var side = -1; side <= 1; side += 2) limb(c, side * 42, -30, side * 46, -16, side * 50, -4, 8, '#b56a34')
+    c.beginPath()
+    c.moveTo(-54, -34)
+    c.lineTo(54, -34)
+    c.lineWidth = 26
+    c.strokeStyle = INK
+    c.stroke()
+    c.lineWidth = 15
+    c.strokeStyle = '#e2b372'
+    c.stroke()
+  }
+
   // pose: { duck 0 to 1, lean -1 to 1, left and right 0 (hanging) to 1 (up), stride: an angle or null, air: true in a
-  //         jump, face, nod }. `left` is the arm on the left of the screen, whichever way it looks.
+  //         jump, face, nod, sits: true on a stool, where `duck` is a bow }. `left` is the arm on the left of the screen, whichever way it looks.
   function drawBuddy(c, slot, pose) {
     var buddy = buddyOf(slot)
     var paint = buddy.paint
     var back = pose.face === 'back'
     var duck = clamp(pose.duck || 0, 0, 1)
-    var hip = mix(-52, -26, duck)
-    var neck = mix(-122, -72, duck)
-    var headY = mix(-160, -96, duck)
+    var hip = pose.sits ? -52 : mix(-52, -26, duck)
+    var neck = mix(-122, pose.sits ? -94 : -72, duck)
+    var headY = mix(-160, pose.sits ? -112 : -96, duck)
+    if (pose.sits && !back) drawStool(c)
     var side, up, lift
 
     for (side = -1; side <= 1; side += 2) {
@@ -314,6 +328,8 @@
       }
     }
 
+    if (pose.sits && back) drawStool(c)
+
     c.save()
     c.translate(0, hip)
     c.rotate((pose.lean || 0) * 0.5)
@@ -322,7 +338,7 @@
       var raise = clamp(side < 0 ? pose.left || 0 : pose.right || 0, 0, 1.05)
       var swing = pose.stride === null || pose.stride === undefined ? 0 : Math.sin(pose.stride + (side > 0 ? Math.PI : 0)) * Math.max(0, 1 - raise * 4)
       var angle = 0.42 + raise * 2.4
-      var long = 58 + raise * 72
+      var long = 58 + raise * 72 - (pose.sits ? duck * 26 : 0) // Bowing, the hands are on the knees.
       var fromX = side * 32
       var fromY = neck + 17
       var handX = fromX + side * Math.sin(angle) * long
@@ -1304,10 +1320,15 @@
 
   var ASKS = { 1: 'Step back', 2: 'Come nearer', 3: 'Step to the middle', 4: 'Where are you?', 5: 'More light, please', 6: 'There you are!' }
 
+  var ARMS_ASKS = { 1: 'Move back', 3: 'Move to the middle' }
+
+  // "Arms and leaning": whoever plays sits, or stands without a jump. So the TV shows and says it that way.
+  function sitting() { return view.moves === 'arms' }
+
   function drawAsk(sign, at, y) {
     g.fillStyle = 'rgba(8,19,28,0.74)'
     g.fillRect(0, y - 80, WIDTH, 160)
-    write(ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, y, sign === 3 || sign === 5 ? 68 : 84, sign === 6 ? '#5ff0c5' : '#ffffff')
+    write((sitting() && ARMS_ASKS[sign]) || ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, y, sign === 3 || sign === 5 ? 68 : 84, sign === 6 ? '#5ff0c5' : '#ffffff')
     bubble(function (c) { showAsk(c, sign, at) }, 140, y)
   }
 
@@ -1336,7 +1357,7 @@
     else if (sign === 3) { c.translate(mix(-44, 0, ease), 62); c.scale(0.5, 0.5) }
     else { c.translate(0, 62); c.scale(0.52, 0.52) }
     if (sign === 4 || sign === 5) c.globalAlpha = 0.28
-    drawBuddy(c, slot, { face: 'happy', stride: sign <= 3 && t < 0.7 && !still ? at / 90 : null })
+    drawBuddy(c, slot, { face: 'happy', sits: sitting(), stride: !sitting() && sign <= 3 && t < 0.7 && !still ? at / 90 : null })
     c.restore()
     if (sign === 4 || sign === 5) {
       c.font = '900 110px "Helvetica Neue", Helvetica, Arial, sans-serif'
@@ -1349,17 +1370,21 @@
 
   function showMove(c, part, at) {
     var t = still ? 0.45 : (at % 1500) / 1500
-    var pose = { face: 'back', stride: null }
+    var pose = { face: 'back', stride: null, sits: sitting() }
     var x = 0
     var y = 70
-    if (part === 2) {
+    if (pose.sits && part === 2) pose.left = pose.right = clamp(1.4 * Math.sin(t * Math.PI), 0, 1)
+    else if (part === 2) {
       var up = t > 0.2 && t < 0.65 ? 4 * ((t - 0.2) / 0.45) * (1 - (t - 0.2) / 0.45) : 0
       pose.air = up > 0
       pose.duck = t < 0.2 ? t * 2 : 0
       pose.left = pose.right = up > 0 ? 0.7 : 0
       y -= up * 44
     } else if (part === 3) pose.duck = t < 0.15 ? t / 0.15 : t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.15)
-    else x = Math.sin(t * Math.PI * 2) * 42
+    else if (pose.sits) {
+      pose.lean = Math.sin(t * Math.PI * 2)
+      pose.left = pose.right = 0.12
+    } else x = Math.sin(t * Math.PI * 2) * 42
     c.save()
     c.translate(x, y)
     c.scale(0.56, 0.56)
@@ -1370,6 +1395,8 @@
   // --- Getting to know each other ---
 
   var MOVES = { 2: 'Jump!', 3: 'Duck!', 4: 'Step to the side!' }
+  var ARMS_MOVES = { 2: 'Both arms up!', 3: 'Bow down!', 4: 'Lean to the side!' }
+  function moveWords(part) { return (sitting() ? ARMS_MOVES : MOVES)[part] }
 
   function drawMeet(from, to, mixed, newest, at) {
     var head = newest[1]
@@ -1399,7 +1426,8 @@
       g.translate(212, 60)
       drawSign(g, part === 2 ? 'up' : part === 3 ? 'down' : 'right', 34)
       g.restore()
-      write(MOVES[part], part === 4 ? 590 : 540, 92, part === 4 ? 78 : 112, '#ffffff')
+      var words = moveWords(part)
+      write(words, words.length > 10 ? 590 : 540, 92, words.length > 14 ? 78 : words.length > 10 ? 88 : words.length > 6 ? 100 : 112, '#ffffff')
     }
     if (part >= 2) {
       for (var i = 2; i <= 4; i++) {
@@ -1436,7 +1464,7 @@
         c.save()
         c.translate(0, 72)
         c.scale(0.52, 0.52)
-        drawBuddy(c, slot, { face: 'happy', left: up, right: up })
+        drawBuddy(c, slot, { face: 'happy', left: up, right: up, sits: sitting() })
         c.restore()
       }, 116, 430)
       if (head[1] > 0) ring(116, 430, 92, head[1] / 30)
@@ -1571,7 +1599,7 @@
   // A small run that plays by itself, in the game's own picture.
   var demo = null
   var DEMO_LONG = 300
-  var DEMO = [[LOG, 0, 78, 'Jump!'], [BRANCH, 0, 158, 'Duck!'], [BARREL, 1, 238, 'Step to the side!']]
+  var DEMO = [[LOG, 0, 78, 2], [BRANCH, 0, 158, 3], [BARREL, 1, 238, 4]] // Kind, side, when, and which of the MOVES.
   function drawDemo() {
     var at = now()
     var clock = ((at - demo.from) / STEP_MS) % DEMO_LONG
@@ -1586,15 +1614,19 @@
     if (clock > 205 && clock < 254) body = [-100, 0, -22, 25, 25, body[5], 99, 1]
     if (still && clock < 80) shown.jumpAt = at - JUMP_MS / 2
     var things = []
-    var word = null
+    var part = null
     for (var i = 0; i < DEMO.length; i++) {
       var due = DEMO[i][2]
       if (due - clock <= view.sight && clock < due + 40) things.push(i + 1, DEMO[i][0], DEMO[i][1], due, 1, due - 10)
-      if (due - clock < 62 && due - clock > -20) word = DEMO[i][3]
+      if (due - clock < 62 && due - clock > -20) part = DEMO[i][3]
     }
     var f = [2, [clock, 0, 0, 0, 0, 0, 0], body, things]
     drawRun(f, f, 0, f, at)
-    if (word) write(word, MIDDLE, 66, word.length > 8 ? 78 : 104, '#ffffff')
+    if (part === null) return
+    var word = moveWords(part)
+    write(word, MIDDLE, 66, word.length > 8 ? 78 : 104, '#ffffff')
+    // The figure on the pier does what it always does. This is what makes it.
+    if (sitting()) bubble(function (c) { showMove(c, part, at) }, 118, 132)
   }
 
   function runDemo() {
@@ -1676,7 +1708,7 @@
       c.lineTo(234, 164)
       c.stroke()
     }],
-    ['Step back', function (c) {
+    [function () { return sitting() ? 'Sit down in front of it' : 'Step back' }, function (c) {
       c.fillStyle = '#e2b372'
       c.fillRect(0, 214, 360, 26)
       // From the side: the device's eye sees all of whoever stands there.
@@ -1692,7 +1724,7 @@
       c.save()
       c.translate(262, 212)
       c.scale(0.72, 0.72)
-      drawBuddy(c, slot, { face: 'happy', left: 0.95, right: 0.2 })
+      drawBuddy(c, slot, { face: 'happy', left: 0.95, right: 0.2, sits: sitting() })
       c.restore()
       shape(c, [92, 156, 150, 156, 150, 136, 192, 170, 150, 204, 150, 184, 92, 184])
       inked(c, '#ffd13b', 8)
@@ -1700,12 +1732,12 @@
   ]
 
   function showSetUp() {
-    var key = [slot, view.soon, view.off].join()
+    var key = [slot, view.soon, view.off, view.moves].join()
     if (coverKey === key) return
     coverKey = key
     while (cover.firstChild) cover.removeChild(cover.firstChild)
     cover.className = view.soon ? 'pier-cover is-soon' : 'pier-cover'
-    var title = ctx.el('div', 'pier-title', view.soon ? 'Getting the camera ready' : view.off ? 'The camera is off' : 'Play with your whole body')
+    var title = ctx.el('div', 'pier-title', view.soon ? 'Getting the camera ready' : view.off ? 'The camera is off' : sitting() ? 'Play from your chair' : 'Play with your whole body')
     if (view.soon) {
       for (var d = 0; d < 3; d++) title.appendChild(ctx.el('span', 'pier-dot', '.'))
     }
@@ -1722,12 +1754,13 @@
       card.appendChild(picture)
       var line = ctx.el('div', 'pier-line')
       line.appendChild(ctx.el('span', 'pier-number', String(i + 1)))
-      line.appendChild(ctx.el('span', 'pier-words', CARDS[i][0]))
+      line.appendChild(ctx.el('span', 'pier-words', typeof CARDS[i][0] === 'string' ? CARDS[i][0] : CARDS[i][0]()))
       card.appendChild(line)
       row.appendChild(card)
     }
     cover.appendChild(row)
-    cover.appendChild(ctx.el('div', 'pier-or', 'or play with your thumb'))
+    // While somebody is setting it up, a thumb has to wait. The line keeps its place.
+    cover.appendChild(ctx.el('div', 'pier-or', view.soon ? '\u00a0' : 'or play with your thumb'))
   }
 
   function mount(to, tools) {

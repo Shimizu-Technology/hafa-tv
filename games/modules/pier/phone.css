@@ -60,31 +60,45 @@
   width: 100%;
 }
 
-.game-pier .pier-pad {
-  position: relative;
-  flex: 1 1 260px;
-  min-height: 190px;
+.game-pier .pier-side {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-pier .pier-show {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 6px 12px 12px;
-  border-radius: 28px;
+  padding: 4px 12px 10px;
+  border-radius: 28px 28px 0 0;
   color: #fff;
   text-align: center;
 }
 
-.game-pier .pier-pad > * {
-  pointer-events: none;
+.game-pier .pier-figure {
+  position: relative;
 }
 
-.game-pier .pier-pad .pier-me {
-  position: relative;
+.game-pier .pier-show .pier-me {
+  display: block;
   width: 180px;
   height: 180px;
 }
 
-.game-pier .pier-words {
+/* The ring stays inside, so it never covers the words above. */
+.game-pier .pier-pad {
   position: relative;
+  flex: 1 1 200px;
+  min-height: 190px;
+  overflow: hidden;
+  border-top: 2px solid rgba(255, 255, 255, 0.22);
+  border-radius: 0 0 28px 28px;
+}
+
+.game-pier .pier-words {
   min-height: 28px;
   margin: 0;
   font-size: 21px;
@@ -95,12 +109,12 @@
 /* Which way to slide, while the first ones come. */
 .game-pier .pier-arrow {
   position: absolute;
-  top: 74px;
+  top: 50%;
   left: 50%;
   display: none;
   width: 0;
   height: 0;
-  margin-left: -26px;
+  margin: -26px 0 0 -19px;
   border: 26px solid transparent;
   border-right-width: 0;
   border-left: 38px solid var(--gold);
@@ -150,13 +164,13 @@
 /* A short phone: the figure is smaller, so that the thumb has its place. */
 @media (max-height: 700px) {
   .game-pier .pier-me,
-  .game-pier .pier-pad .pier-me {
-    width: 120px;
-    height: 120px;
+  .game-pier .pier-show .pier-me {
+    width: 104px;
+    height: 104px;
   }
 
-  .game-pier .pier-arrow {
-    top: 40px;
+  .game-pier .pier-words {
+    font-size: 19px;
   }
 
   .game-pier .pier-jump {
@@ -174,13 +188,83 @@
     flex-direction: row;
   }
 
-  .game-pier .pier-pad {
-    min-height: 170px;
+  .game-pier .pier-show {
+    flex-direction: row;
+    justify-content: center;
+    padding: 0 10px;
   }
 
-  .game-pier .pier-pad .pier-me {
-    width: 90px;
-    height: 90px;
+  .game-pier .pier-figure {
+    flex: 0 0 168px;
+    display: flex;
+    justify-content: center;
+  }
+
+  .game-pier .pier-show .pier-me {
+    width: 68px;
+    height: 68px;
+  }
+
+  .game-pier .pier-arrow.is-on {
+    transform: translateX(62px) scale(0.75);
+  }
+
+  .game-pier .pier-arrow.is-back {
+    transform: translateX(-62px) rotate(180deg) scale(0.75);
+  }
+
+  .game-pier .pier-arrow.is-down {
+    transform: translateX(62px) rotate(90deg) scale(0.75);
+  }
+
+  .game-pier .pier-pad {
+    min-height: 150px;
+  }
+
+  /* The figure beside the words, so that the buttons are there without scrolling. */
+  .game-pier .pier-page {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    gap: 6px 14px;
+    padding: 0 4px;
+  }
+
+  .game-pier .pier-page > * {
+    grid-column: 2;
+  }
+
+  .game-pier .pier-page > .pier-me {
+    grid-column: 1;
+    grid-row: 1 / span 4;
+    align-self: center;
+  }
+
+  .game-pier .pier-head {
+    font-size: 24px;
+  }
+
+  .game-pier .pier-text {
+    max-width: none;
+    font-size: 17px;
+    line-height: 21px;
+  }
+
+  .game-pier .pier-buttons {
+    max-width: none;
+    flex-direction: row;
+    margin-top: 4px;
+  }
+
+  .game-pier .pier-buttons > * {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 64px;
+    font-size: 18px;
+  }
+
+  .game-pier .pier-more {
+    margin: 0;
   }
 
   .game-pier .pier-jump {
@@ -191,7 +275,7 @@
 
 @media (min-width: 700px) and (min-height: 900px) {
   .game-pier .pier-me,
-  .game-pier .pier-pad .pier-me {
+  .game-pier .pier-show .pier-me {
     width: 300px;
     height: 300px;
   }
@@ -204,10 +288,6 @@
   .game-pier .pier-words {
     font-size: 25px;
     line-height: 34px;
-  }
-
-  .game-pier .pier-arrow {
-    top: 140px;
   }
 
   .game-pier .pier-jump {

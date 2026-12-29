@@ -34,17 +34,44 @@ async function open(t, { camera }) {
   return { server, tv, phone, room, skip, state: () => room().game.state }
 }
 
+// Upright and on its side, on the smallest phone: the words are above everything the thumb and its ring can cover, and the
+// button to press is there without scrolling.
+const SIZES = [[320, 568], [568, 320]]
+const turn = (page, [width, height]) => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+const boxOf = (page, where) => page.run(`(() => { const { top, bottom, left, right } = document.querySelector(${JSON.stringify(where)}).getBoundingClientRect(); return { top, bottom, left, right } })()`)
+async function fits(page, where) {
+  for (const size of SIZES) {
+    await turn(page, size)
+    await page.until(`innerWidth === ${size[0]}`)
+    const box = await boxOf(page, where)
+    assert.ok(box.top >= 0 && box.bottom <= size[1] + 1, `${where} at ${size}: ${JSON.stringify(box)}`)
+  }
+  await turn(page, SIZES[0])
+  await page.until(`innerWidth === ${SIZES[0][0]}`)
+}
+
 test('by thumb on real pages: one button, the pad and Jump on the smallest phone, the rest, the end', { timeout: 90_000 }, async t => {
   const all = await open(t, { camera: false })
   if (!all) return
   const { tv, phone, room, skip, state } = all
   await phone.until(says('Play with my thumb'))
   assert.equal(await phone.run(says('Use this phone as the camera')), false, 'there is no camera page here')
+  await fits(phone, '.pier-big')
   await phone.until(press('Play with my thumb'))
   await phone.until(`document.querySelector('.pier-jump')`)
   assert.equal(state().step, 'run')
   const boxes = await phone.run(`['.pier-pad', '.pier-jump'].map(where => { const { top, bottom, height } = document.querySelector(where).getBoundingClientRect(); return { top, bottom, height } })`)
   assert.ok(boxes[1].bottom <= 568 && boxes[1].height >= 88 && boxes[0].height >= 190, JSON.stringify(boxes))
+  await fits(phone, '.pier-jump')
+  for (const size of SIZES) {
+    await turn(phone, size)
+    await phone.until(`innerWidth === ${size[0]}`)
+    const [words, arrow, field] = [await boxOf(phone, '.pier-words'), await boxOf(phone, '.pier-me'), await boxOf(phone, '.pier-pad')]
+    assert.ok(words.bottom <= field.top && arrow.bottom <= field.top && field.bottom - field.top >= 150, `${size}: ${JSON.stringify([words, arrow, field])}`)
+    assert.equal(await phone.run(`getComputedStyle(document.querySelector('.pier-pad')).overflow`), 'hidden', 'the ring stays inside')
+  }
+  await turn(phone, SIZES[0])
+  await phone.until(`innerWidth === 320`)
   // A thumb down, to the side: the ring is held.
   const { x, y } = await phone.run(`(() => { const box = document.querySelector('.pier-pad').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height * 0.6 } })()`)
   await phone.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
@@ -55,6 +82,7 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
   await phone.until(`document.querySelector('.pier-arrow.is-on, .pier-arrow.is-back, .pier-arrow.is-down, .pier-jump.is-now')`, 'the hint for the first one')
   skip()
   await phone.until(says('Run again'))
+  await fits(phone, '.pier-big')
   assert.equal(await phone.run(`document.querySelector('.pier-big').disabled`), true, 'a breath first')
   await phone.until(press('Run again'), 'and then it can be pressed')
   await until(() => state()?.step === 'run' && state().run === 2, 'the second run')
@@ -69,6 +97,7 @@ test('with a camera page: the big button leads to it, the TV says how, and the c
   const { server, tv, phone, room, state } = all
   await phone.until(says('Use this phone as the camera'))
   assert.ok(await phone.run(says('Play with my thumb')))
+  await fits(phone, '.pier-big')
   await until(() => state().step === 'camera', 'the pictures')
   await tv.until(says('Stand it up under the TV, screen facing you'))
   const other = server.addBotPlayer({ name: 'Two' })

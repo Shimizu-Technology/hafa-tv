@@ -260,9 +260,24 @@ test('extra numbers belong to one seat, clear on omission or handover, and expir
   assert.deepEqual(slots.read(seats, 4, 1_501).p1.more, [4])
   slots.put('p1', 'a', { ...thumb, n: 3, more: undefined }, 5, 1_502)
   assert.equal(slots.read(seats, 5, 1_502).p1.more, null)
+  assert.equal(slots.read(seats, 5, 1_502).p1.moreMs, null)
   slots.put('p1', 'b', thumb, 6, 1_503)
   slots.clear('p1')
   assert.equal(slots.read(seats, 6, 1_503).p1.more, null)
+})
+
+test('how long ago the extra numbers came: it grows while they stay, and starts over with the same ones again', () => {
+  const slots = createSlots()
+  const seats = [{ id: 'p1' }, { id: 'p2' }]
+  const say = (n, at) => slots.put('p1', 'a', { n, x: null, y: null, button: 0, more: [7] }, 0, at)
+  const age = at => slots.read(seats, 0, at).p1.moreMs
+  assert.deepEqual([slots.read(seats, 0, 0).p1.moreMs, slots.read(seats, 0, 0).p2.moreMs], [null, null])
+  say(1, 1_000)
+  assert.deepEqual([age(1_000), age(1_033.4), age(1_499), age(1_500)], [0, 33, 499, null])
+  say(2, 1_600)
+  assert.equal(age(1_610), 10)
+  say(3, 1_620)
+  assert.equal(age(1_621), 1)
 })
 
 test('the hub takes extra numbers from a local phone only', () => {

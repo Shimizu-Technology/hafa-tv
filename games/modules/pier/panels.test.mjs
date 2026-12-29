@@ -24,7 +24,7 @@ function open({ still = false } = {}) {
 }
 
 const view = (step, more = {}) => {
-  const state = { ...rules.start({ seats: SEATS, options: { moves: 'jump', speed: 'fast' }, now: 0 }).state, step, camera: 'p1', on: true, run: 1, ...more }
+  const state = { ...rules.start({ seats: SEATS, options: { moves: 'jump', speed: 'fast' }, now: 0 }).state, step, camera: 'p1', on: true, run: 1, breathMs: 10_000, ...more }
   return { state, tv: rules.tv(state, { seats: SEATS }) }
 }
 
@@ -37,7 +37,7 @@ function run(page, step, does, { more = {}, seed = 1, each = () => {} } = {}) {
   let before = null
   while (rules.over(world) === null) {
     const pose = does(world)
-    rules.step(world, { p1: pose === null ? { more: null } : { pressed: Boolean(pose.jump), more: [pose.sign ?? 0, pose.side ?? 0, pose.crouch ?? 0, 0, pose.arms ?? 0, pose.arms ?? world.step % 3, 100] } })
+    rules.step(world, { p1: pose === null ? { more: null, moreMs: null } : { pressed: Boolean(pose.jump), moreMs: 0, more: [pose.sign ?? 0, pose.side ?? 0, pose.crouch ?? 0, 0, pose.arms ?? 0, pose.arms ?? 0, 100] } })
     page.now += 1000 / 30
     const f = JSON.parse(JSON.stringify(rules.frame(world)))
     page.panel.frame(f)
@@ -125,6 +125,29 @@ test('meet: a place, each move by its word, and both arms up in a rest', () => {
   for (const words of ['7', 'Super jumper!', 'Best run 9', 'Catch your breath', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
 })
 
+test('"Arms and leaning": every move is said and shown sitting, from the first screen to the rest', () => {
+  const page = open()
+  const said = new Set()
+  const all = () => page.texts.forEach(text => said.add(text))
+  const runs = [{ by: 'p1', camera: true, cleared: 7, of: 9, kinds: [[3, 3], [2, 3], [2, 3]] }]
+  run(page, 'meet', world => (world.step < 60 ? null : world.step < 260 ? { sign: [1, 2, 3, 5][Math.floor((world.step - 60) / 50)] } : {}), { more: { moves: 'arms' }, each: all })
+  run(open(), 'rest', () => ({}), { more: { moves: 'arms', runs, shown: true }, each: (_, rest) => rest.texts.forEach(text => said.add(text)) })
+  for (const words of ['Move back', 'Come nearer', 'Move to the middle', 'Both arms up!', 'Bow down!', 'Lean to the side!', 'Strong arms!', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
+  for (const words of said) assert.doesNotMatch(words, /jump|duck|step/i)
+  const before = open()
+  before.panel.update(view('camera', { camera: null, moves: 'arms' }).tv)
+  for (const words of ['Play from your chair', 'Sit down in front of it']) assert.ok(before.says(words), words)
+  assert.ok(!before.says('Step back'))
+  before.panel.unmount()
+  // The first screen, which stands still on its first move for whoever wants less motion.
+  for (const [moves, words] of [['arms', 'Both arms up!'], ['jump', 'Jump!']]) {
+    const first = open({ still: true })
+    first.panel.update(view('ready', { camera: null, moves }).tv)
+    assert.ok(first.texts.includes(words), words)
+    first.panel.unmount()
+  }
+})
+
 test('a rest after a run that was skipped has no numbers to show, and that is fine', () => {
   const page = open()
   assert.doesNotThrow(() => run(page, 'rest', () => ({})))
@@ -140,6 +163,7 @@ test('before a run: the moves, the three pictures, getting ready, and the camera
   for (const words of ['Pick a phone or iPad', 'Stand it up under the TV, screen facing you', 'Step back', 'or play with your thumb']) assert.ok(page.says(words), words)
   page.panel.update(view('camera', { on: false }).tv)
   assert.ok(page.says('Getting the camera ready'))
+  assert.ok(!page.says('or play with your thumb'), 'a thumb is refused now')
   page.panel.update(view('camera', { camera: null, off: true }).tv)
   assert.ok(page.says('The camera is off') && !page.says('Getting the camera ready'))
   page.panel.update(view('run').tv)

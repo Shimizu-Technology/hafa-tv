@@ -13,7 +13,7 @@ const PRACTICE = ['Slide to steer, down to duck', 'Tap Jump!', 'Slide down!', 'S
 
 let root, ctx, view, key, parts, slot
 let hasCamera // Does this server have the camera's page? null until it has answered.
-let numbers, waiting, painting, stops
+let numbers, waiting, painting, stops, thumbPad
 let pose // What the figure on the pad does: { side, duck, jumpAt }, and where it is on its way there.
 
 const nameOf = id => {
@@ -92,7 +92,7 @@ function choose() {
     return page('choose', { title: 'Run on the pier!', words: 'Jump, duck and steer with your thumb.', buttons: [sender('Play with my thumb', 'btn-primary pier-big', 'thumb')] })
   }
   return page('choose', {
-    title: off ? 'The camera is off' : 'Play with your whole body',
+    title: off ? 'The camera is off' : view.moves === 'arms' ? 'Play from your chair' : 'Play with your whole body',
     words: 'One phone or iPad stands under the TV and sees you move.',
     buttons: [toCamera(role === 'camera' ? 'Open the camera again' : 'Use this phone as the camera'), sender('Play with my thumb', 'btn-secondary pier-small', 'thumb')],
   })
@@ -146,17 +146,24 @@ function pad() {
   words.setAttribute('aria-live', 'polite')
   const arrow = ctx.el('span', 'pier-arrow')
   arrow.setAttribute('aria-hidden', 'true')
-  surface.append(me, words, arrow)
+  // The pad is only for the thumb. What tells it what to do is above, where neither the thumb nor its ring comes.
+  const show = ctx.el('div', 'pier-show')
+  show.style.backgroundColor = look.deep
+  const figure = ctx.el('div', 'pier-figure')
+  figure.append(me, arrow)
+  show.append(figure, words)
+  const side = ctx.el('div', 'pier-side')
+  side.append(show, surface)
   const jump = ctx.el('button', 'pier-jump', 'Jump!')
   jump.type = 'button'
   jump.style.setProperty('--pier-colour', look.colour)
-  root.replaceChildren(surface, jump)
+  root.replaceChildren(side, jump)
   parts = { surface, me, words, arrow, jump, buttons: [] }
   pose = { side: 0, duck: 0, jumpAt: null, now: { side: 0, duck: 0 } }
   numbers = null
   listen(surface, jump)
-  ctx.input.pad(surface, { button: jump, below: words })
-  show()
+  thumbPad = ctx.input.pad(surface, { button: jump })
+  move()
 }
 
 // The same thumb as the shared pad's: its centre is where it came down, and comes along at the end of the ring.
@@ -176,25 +183,25 @@ function listen(surface, jump) {
     const full = most * 0.86
     pose.side = Math.max(-1, Math.min(1, x / full))
     pose.duck = y > full * (pose.duck > 0 ? 0.5 : 0.7) ? 1 : 0
-    show()
+    move()
   })
   const up = ev => {
     if (from?.id !== ev.pointerId) return
     from = null
     Object.assign(pose, { side: 0, duck: 0 })
-    show()
+    move()
   }
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) on(surface, type, up)
   const leap = () => {
     if (pose.jumpAt !== null) return
     pose.jumpAt = performance.now()
-    show()
+    move()
   }
   on(jump, 'pointerdown', leap)
   on(jump, 'click', ev => { if (ev.detail === 0) leap() })
 }
 
-function show() {
+function move() {
   painting ??= requestAnimationFrame(run)
 }
 
@@ -210,7 +217,7 @@ function run(now) {
   const isUp = t < 1
   const high = isUp ? 4 * t * (1 - t) * 70 : 0
   paint(parts.me, { face: 'back', duck: isUp ? 0 : at.duck, lean: at.side * 0.4, left: isUp ? 0.7 : 0, right: isUp ? 0.7 : 0, air: isUp }, { high, x: at.side * 70 })
-  if (isUp || Math.abs(pose.side - at.side) > 0.01 || Math.abs(pose.duck - at.duck) > 0.01) show()
+  if (isUp || Math.abs(pose.side - at.side) > 0.01 || Math.abs(pose.duck - at.duck) > 0.01) move()
 }
 
 // ---------------------------------------------------------------- the shell's part
@@ -265,6 +272,7 @@ export default {
     else if (numbers && cleared > numbers[0]) ctx.buzz(14)
     numbers = next
     parts.words.textContent = hint > 0 || cleared + hits === 0 ? PRACTICE[hint] : `${cleared} cleared`
+    thumbPad?.rest() // The words may take another line now, and the pad begins below them.
     parts.arrow.className = `pier-arrow${hint === 2 ? ' is-down' : hint === 3 ? ' is-back' : hint === 4 ? ' is-on' : ''}`
     parts.jump.classList.toggle('is-now', hint === 1)
   },

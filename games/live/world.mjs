@@ -146,6 +146,8 @@ export function createSlots() {
         const size = held ? Math.max(100, Math.hypot(slot.x, slot.y)) : 100
         const { button, pressed } = fresh ? nextOf(slot) : { button: false, pressed: false }
         if (slot && !fresh) slot.seen = slot.button
+        const moreMs = slot?.more ? Math.max(0, Math.round(moreTime - slot.moreAt)) : null
+        const hasMore = moreMs !== null && moreTime - slot.moreAt < HANDS_OFF_MS
         inputs[id] = {
           x: held ? slot.x / size : 0,
           y: held ? slot.y / size : 0,
@@ -153,7 +155,8 @@ export function createSlots() {
           button,
           pressed,
           away,
-          more: slot?.more && moreTime - slot.moreAt < HANDS_OFF_MS ? slot.more.slice() : null,
+          more: hasMore ? slot.more.slice() : null,
+          moreMs: hasMore ? moreMs : null, // The same list again from a new request is news: its time starts over.
         }
       }
       return inputs
