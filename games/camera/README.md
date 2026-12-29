@@ -1,8 +1,8 @@
 # The camera page
 
-A test, to find out whether playing with your body feels real. A phone stands in front of the TV, its camera sees somebody jump, and that is a press in Reef Run. Jump only, one person, no menu leads here.
+Choose "Use this phone as the camera" in Pier Run. Set the device under the TV, screen facing you. After the camera starts, follow the TV.
 
-`/camera` is off unless the server has `HAFA_GAMES_CAMERA`, the folder with the body model. Off, or with a wrong file in that folder, every address of it answers like any unknown one and the games go on. `games/deploy/README.md`, "The camera page", has the steps for the real server.
+`/camera` needs `HAFA_GAMES_CAMERA`, the folder with the body model. If the folder is unset or a file is wrong, the camera routes return 404 and Pier Run offers thumb play. "The camera page" in `games/deploy/README.md` has the install steps. The original jumping trial is at `/camera/test`, including its Reef Run and counting tests.
 
 ## On your own computer
 
@@ -15,12 +15,12 @@ The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Land
 
 ## What happens to the pictures
 
-- `worker.js` gets a picture, runs the model on it on this device and closes it. Joints go back to the page, and `jump.mjs` turns them into "now they took off".
-- A jump is one press through the ordinary thumb line (`/api/input`), the same as a tap. No picture, joint or number is sent. Nothing is recorded or stored, and there's no microphone.
+- `worker.js` reads each picture on the device and closes it. `moves.mjs` turns joints into the moves. The picture and joints stay on the device, with no recording or microphone.
+- Only the camera seat in Pier Run's practice, run and rest sends body input. The thumb line (`/api/input`) carries a jump press and seven whole numbers in order, for the sign, side, crouch, lean, left arm, right arm and picture age. The trial sends just the Reef Run jump press.
 - The page's own rule (`CAMERA_HEADERS` in `assets.mjs`) lets it and its worker talk to this server only. WebAssembly is allowed on these files and on no other page.
 - The body model comes first, 17 MB that go packed as about 8, while somebody reads the page. The page says how far it is, and the camera opens after that. However slow the line is, it may take its time. It's given up when nothing comes for 20 s.
 - The camera stops when the page is hidden, when somebody presses Stop, when the game or the room is over, when the seat is lost, and when the TV couldn't be reached for 10 s. It also stops when the body model or the camera gives nothing for 5 s, or doesn't start within 30 s. After those the page has a big button to start again. "Camera on" is at the top the whole time.
-- The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up.
+- The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up. Pier Run keeps only the chosen chip's name in this tab for the visit. There the phone stands under the TV with nobody near it, so it doesn't try the graphics chip when the processor needs 15 ms or less, and it starts once more by itself when the chosen one doesn't start within 30 s.
 - The numbers and the browser's time marks are gone when the page that shows them is left. "Copy as text" copies those numbers and nothing else, and only when somebody presses it.
 
 ## What counts as a jump
@@ -31,10 +31,17 @@ It misses very small, quick hops without a rest between them, for example jumpin
 
 ## Measuring
 
-`measure.mjs` runs the whole way on one computer: the real server, a signed TV page, the real Reef Run and the camera page in a seat, with a video file as the camera. Chrome plays the file over and over, so it should start and end with somebody standing. An upright video, 30 pictures a second:
+`measure.mjs` runs the trial through the real server, a signed TV page and Reef Run. The Pier Run camera test uses the real camera page and HTTP routes with a stand-in for Pier Run's phone view and taps. Chrome plays the video over and over, so it should start and end with somebody standing. An upright video, 30 pictures a second:
 
 ```sh
 ffmpeg -i source.webm -vf "crop=1080:1440:0:300,scale=480:640,fps=30" -an -q:v 4 video.mjpeg
+```
+
+Use the real model files from above to test the Pier Run page with that video. The test saves layout pictures and a summary of the browser's network log. Keep the video and model files outside Git.
+
+```sh
+HAFA_CAMERA_TEST_VIDEO="$PWD/video.mjpeg" HAFA_CAMERA_TEST_EVIDENCE=/tmp/pier-camera-evidence \
+  node --test games/camera/pier.test.mjs
 ```
 
 The clock starts when Chrome says the picture was taken and stops when the TV page has drawn the runner off the ground. **Not in it:** a real camera's own delay, a phone's speed, Wi-Fi, and the TV's browser and panel. Only a slow-motion film of the real thing has all of that. A jump while the runner is out of the run and rides the turtle has no such drawing, so it isn't timed.

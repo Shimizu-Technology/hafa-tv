@@ -1,687 +1,503 @@
-// The camera page: an ordinary player whose thumb is a jump in front of the camera. README.md has the whole picture.
-//
-// The camera's pictures go to worker.js, joints come back, jump.mjs says when somebody takes off, and that is a press
-// through the same line as any thumb (live/phone.js). Only the press leaves the device. Nothing is stored.
+// This is the same seat as the play page. It sends body input only after Pier Run names this seat its camera.
+import { createCamera, isIPad } from '/camera/capture.mjs'
+import { createMoves, createRestGesture, SIGN } from '/camera/moves.mjs'
 
-import { createJumps } from '/camera/jump.mjs'
-import { createNumbers, rowsOf, share, textOf } from '/camera/numbers.mjs'
-import { SIGNS, createSign, whereTheyStand } from '/camera/signs.mjs'
-
-const { GIVE_UP_MS, createThumb } = window.HafaInput
-const GAME = 'reef'
-const HOLD_MS = 350 // A held press is Reef Run's high jump.
-const TRY_MS = 3_000 // For the processor and for the graphics chip, with somebody in the picture.
-const TRY_ALONE_MS = 8_000 // Or this long with nobody.
-const WARM_UP = 5 // The first pictures are slow for everybody.
-const GIVE_UP_TRY_MS = 15_000 // Each, so 30 s when neither works. A graphics chip can hang. Then its worker goes, and the other one is taken.
-const QUIET_MS = 20_000 // The line brings nothing of the body model for so long: it's given up. However slow it is, it may go on.
-const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
-const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to be tried on the way.
-const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
-const HELLO_MS = 1_000
-const FLASH_MS = 450
-const WALK_MS = 60_000
-const HERE_MS = 3_000
-const AWAY_SAY_MS = 2_000 // Without the TV for so long, and the page says so.
-const AWAY_STOP_MS = 10_000 // And for so long, and the camera stops.
-const ANIMALS = ['Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 'Penguin', 'Panda', 'Giraffe', 'Tiger', 'Whale']
-const BONES = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]]
-
+const { createThumb, GIVE_UP_MS } = window.HafaInput
 const $ = id => document.getElementById(id)
-const clock = () => performance.now()
-const only = id => { for (const main of document.querySelectorAll('main')) main.hidden = main.id !== id }
-function note(text) {
-  $('note').hidden = !text
-  $('note').textContent = text
-}
-
-// --- The room: the same requests as the play page ---
+const now = () => performance.now()
+const STEPS = new Set(['meet', 'run', 'rest'])
+const CLEAR = 'The floor is clear. Turn the camera on'
+const AWAY_SAY_MS = 2_000
+const AWAY_STOP_MS = 10_000
+const STREAM_QUIET_MS = 9_000
+const RETRY_MS = 1_000
+const OFF_TRIES = 16 // Slower and slower, for over three minutes. By then the TV has let go by itself.
+const MOST_WAY_MS = 60
 
 let view = null
+let source = null
 let connection = null
-let stream = null
+let synced = false
 let retry = null
-let over = '' // Why this phone has no seat any more.
-let wasPlaying = false
-let heardAt = clock() // The last time the TV's server surely had this page.
-let awaySince = null // Since when it hasn't, or null.
+let pageGone = false
+let streamAt = now()
+let awayAt = null
+let attempt = null
+let closing = null
+let why = ''
+let terminal = ''
+let returnTimer = null
+let loaded = false
+let stageAt = now()
+let clearedClaim = null
+let exhaustedOff = null
 
-// Only an answer to a question asked since the TV was lost brings it back. A line that opens and drops again doesn't.
-function hasTv(at) {
-  heardAt = Math.max(heardAt, at)
-  if (awaySince !== null && at >= awaySince) awaySince = null
-}
-const isAway = ms => camera?.what === 'play' && awaySince !== null && clock() - awaySince >= ms
-
-// A dropped line says so itself. Wi-Fi that just goes quiet doesn't, and then this is how the page notices.
-async function sayHere() {
-  const at = clock()
-  const mine = connection
-  const { ok, status } = await post('/api/here', { connection })
-  if (connection !== mine) return // Another one has taken its place.
-  if (ok) return hasTv(at)
-  if (at >= heardAt) awaySince ??= heardAt
-  if (status >= 400 && status < 500 && status !== 429) await askSeat() // The TV is there and says no.
-}
-
-// False when this phone has no seat any more. Then the camera has stopped already.
-async function askSeat() {
-  const { data } = await post('/api/session', {})
-  if (!data || (data.open !== false && data.you)) return true
-  take(data)
-  return false
-}
-
-async function post(path, body, { timeoutMs = 5_000, ...more } = {}) {
-  try {
-    const answer = await fetch(path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs), ...more,
-    })
-    return { ok: answer.ok, status: answer.status, data: await answer.json().catch(() => null) }
-  } catch {
-    return { ok: false, status: 0, data: null }
-  }
-}
-
-const isLive = () => Boolean(connection && view?.status === 'playing' && view.game === GAME && view.panel?.step === 'play')
-
-function lost(why) {
-  over = why
-  connection = null
-  stream?.close()
-  stream = null
-  clearTimeout(retry)
-  view = null
-  if (camera && camera.what === 'play') finish(why)
-  showStart()
-  note(why)
-}
-
-function take(next) {
-  view = next
-  if (next.status === 'closed' || next.open === false) return lost('The games are over.')
-  if (next.status === 'removed') return lost('You’re out of this game.')
-  if (next.status === 'unjoined') {
-    stream?.close()
-    stream = null
-    connection = null
-    if (camera?.what === 'play') finish('This phone has no place in the game any more, so the camera stopped.')
-    return showStart()
-  }
-  over = ''
-  const playing = next.status === 'playing' && next.game === GAME && next.stage !== 'how-to'
-  // The rounds are over for good: the camera has nothing more to look for.
-  if (wasPlaying && !playing && camera?.what === 'play') finish('The game is over.')
-  wasPlaying = playing
-  thumb.refresh()
-  showStart()
-  showLive()
-}
-
-function listen() {
-  clearTimeout(retry)
-  stream?.close()
-  if (over || document.hidden) return
-  const mine = stream = new EventSource('/api/stream')
-  const on = (type, run) => mine.addEventListener(type, ev => { if (stream === mine) run(ev) })
-  on('connection', ev => {
-    connection = JSON.parse(ev.data).connection
-    void sayHere()
-  })
-  on('state', ev => take(JSON.parse(ev.data)))
-  on('replaced', () => lost('Playing in another tab. Reload this page to play here.'))
-  mine.onerror = () => {
-    if (stream !== mine) return
-    mine.close()
-    stream = null
-    connection = null
-    awaySince ??= clock()
-    retry = setTimeout(async () => {
-      if (await askSeat()) listen()
-    }, 1_000)
-  }
-}
-setInterval(() => { if (connection && !document.hidden) void sayHere() }, HERE_MS)
-setInterval(() => {
-  if (isAway(AWAY_STOP_MS)) finish('The TV couldn’t be reached for 10 seconds, so the camera stopped.', { again: true })
-  else if (isAway(AWAY_SAY_MS)) showLive()
-}, 250)
+const inPier = () => view?.status === 'playing' && view.game === 'pier' && Boolean(view.panel)
+const isCamera = () => inPier() && view.panel.role === 'camera'
+const canStart = () => inPier() && view.panel.step === 'camera' && view.panel.role !== 'thumb' && !isCamera()
+const target = () => connection && view ? { connection, round: view.stageNumber } : null
+const keyOf = to => to && `${to.connection}:${to.round}`
+const aim = () => attempt?.sending && synced && connection && awayAt === null && !document.hidden &&
+  isCamera() && STEPS.has(view.panel.step) ? target() : null
 
 const thumb = createThumb({
-  now: clock,
-  aim: () => (isLive() ? { connection, round: view.stageNumber } : null),
-  post(body, more) {
-    const sentAt = clock()
-    const jump = body.button % 2 === 1 ? waiting : null
-    if (jump) {
-      waiting = null
-      jump.sentAt = sentAt
+  now,
+  aim,
+  sendGapMs: 33,
+  post(body, options) {
+    if (!body.more) return Promise.resolve({ ok: true, status: 200 })
+    const active = aim()
+    if (!active || active.connection !== body.connection || active.round !== body.round) return Promise.resolve({ ok: false, status: 409 })
+    const mine = attempt
+    if (body.button > mine.lastButton) {
+      mine.lastButton = body.button
+      mine.jumpOnWire = mine.jumps.shift()
     }
-    return post('/api/input', body, { ...more, timeoutMs: GIVE_UP_MS }).then(answer => {
-      if (jump) camera?.numbers.answered(jump.number, clock() - sentAt, answer.ok)
+    const jump = mine.jumpOnWire
+    if (jump) body = { ...body, more: wirePose(jump, age(jump.at)) }
+    return post('/api/input', body, { ...options, timeoutMs: GIVE_UP_MS }).then(answer => {
+      const retrying = !answer.ok && (answer.status === 0 || answer.status === 429 || answer.status >= 500)
+      if (!retrying && mine.jumpOnWire === jump) mine.jumpOnWire = null
       return answer
     })
   },
 })
-let waiting = null // The jump whose press is on its way out.
-let letGo = null
 
-function showStart() {
-  const seated = Boolean(view?.you)
-  $('join').hidden = seated || Boolean(over) || !$('who').hidden
-  if (seated) $('who').hidden = true
-  $('me').hidden = !seated
-  if (seated) $('me').textContent = `You’re in, as ${view.you.name || ANIMALS[Number(view.you.avatar.slice(-2)) - 1] || 'a player'}.`
-  $('play').disabled = !seated
-}
-
-$('join').addEventListener('submit', async ev => {
-  ev.preventDefault()
-  const code = $('code').value.replace(/[^a-z]/gi, '').toUpperCase()
-  const { ok, status, data } = await post('/api/room', { code })
-  if (!ok) return note(status === 429 ? 'Wait a moment, then try again.' : status === 404 ? 'Those letters aren’t right. Check the TV.' : 'Could not reach the TV. Try again.')
-  if (data.full) return note('This game is full. 8 can play.')
-  note('')
-  $('join').hidden = true
-  $('who').hidden = false
-  const taken = new Set(data.takenAvatars)
-  $('animals').replaceChildren(...ANIMALS.map((name, i) => {
-    const avatar = `avatar-${String(i + 1).padStart(2, '0')}`
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.disabled = taken.has(avatar)
-    const picture = document.createElement('img')
-    picture.src = `/art/${avatar}.svg`
-    picture.alt = ''
-    button.append(picture, name)
-    button.addEventListener('click', () => sitDown(code, avatar))
-    return button
-  }))
-})
-$('who').addEventListener('submit', ev => ev.preventDefault())
-
-async function sitDown(code, avatar) {
-  const { ok, data } = await post('/api/join', { code, avatar, little: false })
-  if (!ok) {
-    $('who').hidden = true
-    $('join').hidden = false
-    return note(data?.error === 'avatar-taken' ? 'Someone just took that one. Press Next and pick another.' : 'Could not join right now. Try again.')
-  }
-  note('')
-  const name = $('name').value.trim()
-  listen()
-  if (!name) return
-  for (let i = 0; i < 50 && !connection; i++) await new Promise(done => setTimeout(done, 100))
-  const named = await post('/api/do', { connection, type: 'set-name', name })
-  if (!named.ok) note('That name didn’t work, so you’re playing as your animal.')
-}
-
-$('go').addEventListener('click', () => {
-  if (view && connection) void post('/api/do', { connection, type: 'start-game', game: GAME, stage: view.stageNumber })
-})
-
-// --- The body model's files. They come while somebody reads the page, and the camera waits for them. So a slow line never
-// looks like a phone that can't do it ---
-
-const FILES = { library: 'vision_bundle.mjs', loader: 'vision_wasm_module_internal.js', wasm: 'vision_wasm_module_internal.wasm', model: 'pose_landmarker_lite.task' }
-const got = {} // For each: { size, have, bytes }. What has come once stays while this page is open.
-let getting = null
-
-async function getFile(name, { signal, heardFrom }) {
-  if (got[name]?.bytes) return
-  const file = got[name] = { size: null, have: 0, bytes: null }
-  // The worker asks for the first two itself. They're here so that the browser has them by then.
-  const answer = await fetch(`/camera/model/${FILES[name]}`, { credentials: 'same-origin', signal })
-  if (!answer.ok) throw new Error(String(answer.status))
-  heardFrom()
-  file.size = Number(answer.headers.get('Hafa-Size')) || null // The browser may still have one from before it said so.
-  const parts = []
-  const reader = answer.body.getReader()
-  for (let part = await reader.read(); !part.done; part = await reader.read()) {
-    heardFrom()
-    parts.push(part.value)
-    file.have += part.value.length
-    showGetting()
-  }
-  if (file.size !== null && file.have !== file.size) throw new Error('not all of it')
-  file.bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
-}
-
-// The files share one line, so one may wait long for another. It's gone when nothing comes of any of them.
-function lineWatch() {
-  const line = new AbortController()
-  let quiet
-  const heardFrom = () => {
-    clearTimeout(quiet)
-    quiet = setTimeout(() => line.abort(), QUIET_MS)
-  }
-  heardFrom()
-  return { signal: line.signal, heardFrom, end: () => clearTimeout(quiet) }
-}
-
-function getFiles() {
-  // All of them come to an end before the next try, so none is ever asked for twice at a time.
-  if (getting) return getting
-  const watch = lineWatch()
-  getting = Promise.allSettled(Object.keys(FILES).map(name => getFile(name, watch))).then(ends => {
-    watch.end()
-    const failed = ends.find(({ status }) => status === 'rejected')
-    if (failed) getting = null
-    showGetting(!failed)
-    if (failed) throw failed.reason
-  })
-  return getting
-}
-
-function percent() {
-  const files = Object.keys(FILES).map(name => got[name])
-  if (files.some(file => !file?.size)) return null
-  const add = what => files.reduce((sum, file) => sum + file[what], 0)
-  return Math.min(99, Math.floor(100 * add('have') / add('size')))
-}
-
-function showGetting(done = false) {
-  const text = done ? 'Ready.' : `Getting ready${percent() === null ? '' : `: ${percent()}%`}`
-  if ($('getting').textContent !== text) $('getting').textContent = text
-  if (camera?.step === 'get') showLive()
-}
-
-// --- The camera. All that belongs to it is in `camera`, and goes with it ---
-
-let camera = null
-let last = null // What it was opened for.
-let best = null // Which of the two was faster here, while this page is open.
-
-async function open(what) {
-  const facing = new FormData($('how')).get('facing')
-  note('')
-  const mine = camera = {
-    what, facing, media: null, worker: null, busy: false, next: null, step: 'get', clock: 'camera',
-    sign: createSign(), jumps: createJumps(), numbers: createNumbers(clock()), goodSince: null, flashUntil: 0, began: null, tries: null,
-  }
-  last = what
-  forgetNumbers()
-  $('stopped').hidden = true
-  if (awaySince !== null) awaySince = clock() // Its own 10 seconds.
-  only('live')
-  showLive()
+async function post(path, body, { timeoutMs = 5_000, ...options } = {}) {
   try {
-    await getFiles()
-  } catch {
-    if (camera === mine) finish('The connection is too slow or gone, so the body model didn’t get here.', { again: true })
-    return
-  }
-  if (camera !== mine) return
-  mine.step = 'load'
-  showLive()
-  try {
-    const media = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      // 4:3 sees more of a person than 16:9, and the model makes it small anyway.
-      video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: $('fast').checked ? 60 : 30 } },
+    const answer = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs), ...options,
     })
-    if (camera !== mine || document.hidden) {
-      for (const track of media.getTracks()) track.stop()
-      if (camera === mine) finish('The page was hidden.')
-      return
+    return { ok: answer.ok, status: answer.status, data: await answer.json().catch(() => null) }
+  } catch { return { ok: false, status: 0, data: null } }
+}
+
+function act(action, fields, to, keepalive = false) {
+  return post('/api/do', { type: 'act', action, fields, connection: to.connection, stage: to.round }, { keepalive })
+}
+
+function readMore() {
+  const pose = attempt?.pose
+  if (!aim() || !pose) return null
+  const old = age(pose.at)
+  if (old >= 500) return [SIGN.nobody, 0, 0, 0, 0, 0, old]
+  return wirePose(pose, old)
+}
+
+// How old it will be when the TV has it: half of the way there and back is the way there. One slow answer doesn't count for much.
+const wirePose = ({ sign, side, crouch, lean, left, right }, old) =>
+  [sign, side, crouch, lean, left, right, Math.min(1_000, old + Math.min(MOST_WAY_MS, Math.round((thumb.reply() ?? 0) / 2)))]
+const age = at => Math.min(1_000, Math.max(0, Math.round(now() - at)))
+
+function render() {
+  const mine = attempt
+  let sign = 'Camera setup'
+  let hint = why
+  let mode = 'setup'
+  let action = CLEAR
+  if (terminal) {
+    sign = terminal
+    mode = 'end'
+  } else if (mine) {
+    mode = 'busy'
+    action = 'Stop camera'
+    if (awayAt !== null && now() - awayAt >= AWAY_SAY_MS) {
+      sign = 'No TV'
+      hint = 'Trying to reconnect…'
+      mode = 'warning'
+    } else if (mine.dark) {
+      sign = 'Too dark'
+      hint = 'Turn on a light.'
+      mode = 'warning'
+    } else if (mine.live && isCamera()) {
+      sign = 'Camera on'
+      hint = ''
+      mode = 'live'
+    } else if (mine.step === 'get') {
+      sign = 'Getting ready'
+      const progress = capture.percent()
+      hint = progress === null ? 'Getting the body model…' : `Getting the body model… ${progress}%`
+    } else {
+      sign = 'Getting ready'
+      hint = mine.media ? 'Stand in front of the camera.' : 'Allow the camera when asked.'
     }
-    mine.media = media
-    mine.settings = media.getVideoTracks()[0].getSettings()
-    $('on').hidden = false
-    media.getVideoTracks()[0].addEventListener('ended', () => { if (camera === mine) finish('The camera stopped by itself.') })
-    mine.startBy = clock() + GIVE_UP_ALL_MS
-    waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
-    const video = $('video')
-    video.srcObject = media
-    $('view').classList.toggle('is-mirror', facing === 'user')
-    await video.play()
-    void stayAwake()
-    newWorker(mine)
-    mine.tries = best ? { left: [], ...best } : { left: ['CPU', 'GPU'], speeds: {} }
-    startModel(mine, best ? best.used : mine.tries.left.shift())
-    everyPicture(mine)
-  } catch (error) {
-    if (camera !== mine) return
-    finish(error.name === 'NotAllowedError' ? 'This page may not use the camera. Allow it in the browser’s settings for this address.'
-      : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true })
-  }
-}
-
-function newWorker(mine) {
-  mine.worker?.terminate()
-  const worker = mine.worker = new Worker('/camera/worker.js', { type: 'module' })
-  worker.onerror = () => { if (camera === mine && mine.worker === worker) finish('The body model could not be loaded.', { again: true }) }
-  worker.onmessage = ({ data }) => { if (camera === mine && mine.worker === worker) heard(mine, data) }
-  worker.postMessage({ files: { wasm: got.wasm.bytes, model: got.model.bytes } })
-}
-
-// One thing at a time is waited for, and this is what happens when it doesn't come.
-function waitFor(mine, ms, late) {
-  clearTimeout(mine.late)
-  mine.late = setTimeout(() => { if (camera === mine) late() }, ms)
-}
-
-function giveUp(why) {
-  finish(why, { again: true })
-  best = null // The next start tries both again: it may be the chip that hangs.
-}
-
-function waitForAnswer(mine) {
-  waitFor(mine, GIVE_UP_MODEL_MS, () => giveUp(mine.busy
-    ? 'The body model stopped answering, so the camera stopped.' : 'The camera sent no more pictures, so it stopped.'))
-}
-
-function startModel(mine, delegate) {
-  const atMost = ms => Math.min(ms, Math.max(0, mine.startBy - clock()))
-  if (mine.tries.speeds[delegate]) waitFor(mine, atMost(GIVE_UP_START_MS), () => giveUp('The body model did not start, so the camera stopped.'))
-  else {
-    waitFor(mine, atMost(GIVE_UP_TRY_MS), () => {
-      mine.tries.speeds[delegate] = { error: 'too slow' }
-      newWorker(mine)
-      nextTry(mine)
-    })
-  }
-  Object.assign(mine, { step: 'load', trying: delegate, seen: 0, times: [], withBody: [], tryUntil: null, busy: false, next: null })
-  mine.worker.postMessage({ start: delegate })
-  showLive()
-}
-
-function everyPicture(mine) {
-  const video = $('video')
-  const take = (now, { captureTime } = {}) => {
-    if (camera !== mine) return
-    // When the camera took it. Not every browser says so, or says something that can be true.
-    const told = Number.isFinite(captureTime) && captureTime <= clock() && clock() - captureTime < 1_000
-    if (!told) mine.clock = 'page'
-    mine.next = { at: told ? captureTime : now }
-    if (!mine.busy) void send(mine)
-    video.requestVideoFrameCallback(take)
-  }
-  video.requestVideoFrameCallback(take)
-}
-
-// One picture at a time, always the newest. What came while the model was busy is left out.
-async function send(mine) {
-  if (mine.step === 'load' || !mine.next) return
-  const { at } = mine.next
-  mine.next = null
-  mine.busy = true
-  try {
-    const picture = await createImageBitmap($('video'))
-    if (camera !== mine) return picture.close()
-    mine.worker.postMessage({ picture, at }, [picture])
-  } catch { mine.busy = false }
-}
-
-function heard(mine, { started, error, at, joints, width, model }) {
-  if (started) {
-    mine.step = mine.tries.speeds[started] ? 'stand' : 'try'
-    return showLive()
-  }
-  if (error) {
-    if (!mine.trying || mine.tries.speeds[mine.trying]) return finish(`The body model stopped: ${error}`)
-    mine.tries.speeds[mine.trying] = { error }
-    return nextTry(mine)
-  }
-  if (mine.step === 'load') return // A picture from before the other chip.
-  mine.busy = false
-  void send(mine)
-  const now = clock()
-  if (mine.step === 'try') tryOut(mine, now, model, joints)
-  else {
-    waitForAnswer(mine)
-    mine.numbers.look({ at: now, model })
-    const place = mine.sign.see(whereTheyStand(joints, width), at)
-    if (mine.jumps.see({ at, joints })) jumped(mine, at, now)
-    if (camera !== mine) return
-    if (mine.step === 'stand') {
-      mine.goodSince = place === 'good' ? mine.goodSince ?? now : null
-      if (mine.goodSince !== null && now - mine.goodSince >= HELLO_MS && mine.jumps.isReady()) mine.step = 'jump'
-    } else if (mine.step === 'jump' && place !== 'good') mine.step = 'stand'
-    if (mine.step === 'go' && mine.what === 'still' && now - mine.began >= WALK_MS) return finish('One minute is over.')
-  }
-  drawLines(joints, width)
-  showLive(now)
-}
-
-// How long the model takes on this chip, on this camera's pictures.
-function tryOut(mine, now, model, joints) {
-  if (++mine.seen <= WARM_UP) return
-  mine.tryUntil ??= now + TRY_ALONE_MS
-  mine.times.push(model)
-  if (joints) {
-    mine.bodyUntil ??= now + TRY_MS
-    mine.withBody.push(model)
-  }
-  if (now < Math.min(mine.tryUntil, mine.bodyUntil ?? Infinity)) return
-  const bodies = mine.withBody.length >= 3
-  mine.tries.speeds[mine.trying] = { half: share(bodies ? mine.withBody : mine.times, 0.5), bodies }
-  mine.bodyUntil = undefined
-  nextTry(mine)
-}
-
-function nextTry(mine) {
-  clearTimeout(mine.late)
-  const { left, speeds } = mine.tries
-  if (left.length > 0) return startModel(mine, left.shift())
-  const worked = Object.keys(speeds).filter(name => !speeds[name].error).sort((a, b) => speeds[a].half - speeds[b].half)
-  if (worked.length === 0) {
-    const why = ['CPU', 'GPU'].map(name => speeds[name].error)
-    return finish(why.every(error => error === 'too slow') ? 'The body model didn’t start in time. Close other apps and pages, then try again.'
-      : `This browser can’t run the body model. Processor: ${why[0]}. Graphics chip: ${why[1]}.`, { again: true })
-  }
-  best = { speeds, used: worked[0] }
-  mine.numbers = createNumbers(clock()) // The trying-out isn't part of the numbers.
-  if (mine.trying === best.used) {
-    mine.step = 'stand'
-    waitForAnswer(mine)
-    showLive()
-  } else startModel(mine, best.used)
-}
-
-function jumped(mine, takenAt, foundAt) {
-  mine.flashUntil = foundAt + FLASH_MS
-  if (mine.step === 'jump') { // The try. It's nobody's press yet.
-    mine.step = 'go'
-    mine.began = foundAt
-    return
-  }
-  if (mine.step !== 'go') return
-  if (mine.what !== 'play') return void mine.numbers.jump({ takenAt, foundAt, sentAt: null })
-  if (!isLive()) return
-  const jump = { takenAt, foundAt, sentAt: null }
-  jump.number = mine.numbers.jump(jump)
-  // For games/camera/measure.mjs and a browser's own time line: when the picture of this jump was taken.
-  performance.mark('hafa-jump', { startTime: takenAt })
-  waiting = jump
-  clearTimeout(letGo)
-  thumb.press(true, true) // Also when the last one is still held: two jumps are two presses.
-  letGo = setTimeout(() => thumb.press(false), HOLD_MS)
-}
-
-// The numbers are there to be read and copied, and then they're gone.
-function forgetNumbers() {
-  performance.clearMarks('hafa-jump')
-  $('rows').replaceChildren()
-  $('why').textContent = ''
-  $('copy').onclick = null
-}
-
-function stop() {
-  const mine = camera
-  if (!mine) return null
-  camera = null
-  mine.numbers.end(clock())
-  performance.clearMarks('hafa-jump')
-  for (const track of mine.media?.getTracks() ?? []) track.stop()
-  clearTimeout(mine.late)
-  mine.worker?.terminate() // And with it the last picture and joints.
-  $('video').srcObject = null
-  $('lines').width = $('lines').height = 1
-  $('on').hidden = true
-  clearTimeout(letGo)
-  waiting = null
-  thumb.release()
-  awake?.release().catch(() => {})
-  awake = null
-  return mine
-}
-
-// With `again`, it stopped by itself and somebody may want it back: a big button for that.
-function finish(why, { again = false } = {}) {
-  const mine = stop()
-  if (!mine) return
-  if (again) {
-    $('stopped').hidden = false
-    $('stopped-why').textContent = why
-    why = ''
-  }
-  if (!best || !mine.settings) { // It never got as far as counting.
-    only('start')
-    return note(why)
-  }
-  const { width, height, frameRate } = mine.settings
-  const rows = rowsOf(mine.numbers.summary(clock()), {
-    what: { play: 'Reef Run', jumps: 'Jump 20 times', still: 'Walk and wave for one minute' }[mine.what],
-    ...best, sends: mine.what === 'play', clock: mine.clock,
-    camera: `${mine.facing === 'user' ? 'front' : 'back'}, ${width} x ${height}, ${Math.round(frameRate ?? 0)} a second`,
-  })
-  $('why').textContent = why
-  $('rows').replaceChildren(...rows.map(([what, value]) => {
-    const row = document.createElement('div')
-    const [dt, dd] = [document.createElement('dt'), document.createElement('dd')]
-    dt.textContent = what
-    dd.textContent = value
-    row.append(dt, dd)
-    return row
-  }))
-  $('copy').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(textOf(rows))
-      $('copy').textContent = 'Copied'
-    } catch { $('why').textContent = 'Copying didn’t work. Select the numbers with your finger.' }
-  }
-  $('copy').textContent = 'Copy as text'
-  only('numbers')
-}
-
-// --- What the person sees ---
-
-function showLive(now = clock()) {
-  const mine = camera
-  if (!mine) return
-  const place = mine.sign.shown()
-  const flash = now < mine.flashUntil
-  const counting = mine.step === 'go' && mine.what !== 'play'
-  let text = 'One moment'
-  let good = false
-  let hint = ''
-  let step = 0
-  if (mine.step === 'get') {
-    text = 'Getting ready'
-    hint = `${percent() === null ? '' : `${percent()}%. `}The camera starts after this.`
-  } else if (mine.step === 'load' || mine.step === 'try') {
-    hint = mine.media ? `Trying the ${mine.trying === 'GPU' ? 'graphics chip' : 'processor'}. Stand in the picture if you can.` : 'Allow the camera when the browser asks.'
+  } else if (!loaded || closing || (isCamera() && !canStart())) {
+    sign = why ? 'Camera off' : 'One moment'
+    action = 'Turn the camera back on'
+  } else if (canStart()) {
+    if (why) {
+      sign = 'Camera off'
+      action = 'Turn the camera back on'
+    }
   } else {
-    step = mine.step === 'jump' ? 2 : mine.step === 'go' ? 3 : 1
-    const shown = place === 'good' ? (mine.step === 'jump' ? SIGNS.jump : SIGNS.seen) : SIGNS[place]
-    ;({ text, good } = shown)
-    if (mine.step === 'go' && good) {
-      const left = Math.max(0, Math.ceil((WALK_MS - (now - mine.began)) / 1000))
-      if (mine.what === 'jumps') hint = 'Jump 20 times, with a short rest after each. Then press Stop.'
-      else if (mine.what === 'still') { text = 'Walk and wave'; hint = `${left} s left. Don’t jump.` }
-      else if (isLive()) text = 'Go!'
-      else hint = view?.you?.isHost ? 'Start here, on another phone or on the TV.' : 'Waiting for the game to start.'
+    sign = inPier() ? 'Watch the TV' : 'Pier Run isn’t playing'
+    hint = inPier() ? 'Go back to play on this device.' : 'Open Pier Run from the play page.'
+    mode = 'end'
+  }
+  const setup = mode === 'setup' && canStart()
+  document.querySelector('main').dataset.mode = mode
+  setText('sign', sign)
+  setText('hint', hint)
+  setText('action', action)
+  $('setup').hidden = !setup || Boolean(why)
+  $('options').hidden = !setup || Boolean(mine)
+  $('on').hidden = !mine?.media || mode === 'live'
+  $('action').hidden = mode === 'end'
+  $('action').disabled = !mine && (!canStart() || !synced || !connection || Boolean(closing))
+  $('back').hidden = mode !== 'end'
+}
+
+function setText(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text
+}
+
+function pauseInput(mine) {
+  if (!mine) return
+  mine.jumps = []
+  mine.jumpOnWire = null
+  if (!mine.sending) return
+  mine.sending = false
+  thumb.release()
+}
+
+function take(next) {
+  const wasPier = inPier()
+  const wasCamera = isCamera()
+  if (next.stageNumber !== view?.stageNumber || next.panel?.step !== view?.panel?.step) {
+    stageAt = now()
+    const newRound = next.stageNumber !== view?.stageNumber
+    if (attempt) {
+      if (newRound) {
+        pauseInput(attempt)
+        attempt.lastButton = 0
+      }
+      if (next.panel?.step === 'rest') attempt.again = createRestGesture()
     }
   }
-  if (flash) { text = 'Jump!'; good = true }
-  if (isAway(AWAY_SAY_MS)) {
-    text = 'No TV'
-    good = false
-    hint = `Can’t reach the TV. The camera stops in ${Math.max(0, Math.ceil((awaySince + AWAY_STOP_MS - now) / 1000))} s.`
+  view = next
+  loaded = true
+  if (attempt && isCamera()) {
+    attempt.reserved = true
+    attempt.to = target() ?? attempt.to
   }
-  $('live').className = flash && good ? 'is-good is-jump' : good ? 'is-good' : ''
-  if ($('sign').textContent !== text) $('sign').textContent = text
-  $('sign').className = text.length > 9 ? 'is-long' : ''
-  $('hint').textContent = hint
-  $('count').hidden = !counting
-  if (counting) $('count').textContent = String(mine.numbers.count())
-  $('steps').hidden = step === 3
-  ;[...$('steps').children].forEach((item, i) => {
-    item.classList.toggle('is-now', i === step)
-    item.classList.toggle('is-done', i < step)
+  if (!inPier()) {
+    const seatLost = next.status === 'removed' || next.status === 'unjoined'
+    if (attempt) stop(seatLost ? 'This device lost its seat.' : 'The game is over.')
+    if (closing) finishOff(closing)
+    if (wasPier) {
+      terminal = seatLost ? 'Seat lost' : 'Game over'
+      if (!seatLost) why = 'Going back to play…'
+      returnTimer ??= setTimeout(() => location.replace('/'), 3_000)
+    }
+  } else if (attempt && !isCamera() && (wasCamera || !canStart())) {
+    stop(wasCamera ? 'The TV let this camera go.' : 'Another device is playing.')
+  }
+  if (closing && !closing.waiting && !isCamera()) finishOff(closing)
+  if (closing && synced && connection) void tellOff(closing, target())
+  else if (!attempt && isCamera() && synced && connection) {
+    const key = keyOf(target())
+    if (clearedClaim !== key && exhaustedOff !== key) turnOff(null, target())
+  }
+  if (canStart()) void capture.getFiles().catch(() => {}) // Files can come while the player reads the page.
+  if (attempt?.live) syncInput()
+  render()
+}
+
+function listen() {
+  if (pageGone || document.hidden || terminal) return
+  closeStream()
+  streamAt = now()
+  const stream = source = new EventSource('/api/stream')
+  const on = (type, run) => stream.addEventListener(type, event => {
+    if (source !== stream) return
+    streamAt = now()
+    run(event)
   })
-  $('go').hidden = !(mine.what === 'play' && mine.step === 'go' && view?.you?.isHost && ['lobby', 'results'].includes(view.status))
-}
-
-function drawLines(joints, width) {
-  const canvas = $('lines')
-  const { videoWidth, videoHeight } = $('video')
-  if (canvas.width !== videoWidth) canvas.width = videoWidth
-  if (canvas.height !== videoHeight) canvas.height = videoHeight
-  const g = canvas.getContext('2d')
-  g.clearRect(0, 0, canvas.width, canvas.height)
-  if (!joints) return
-  g.lineWidth = videoHeight / 80
-  g.lineCap = 'round'
-  g.strokeStyle = $('live').classList.contains('is-good') ? '#7dffb0' : '#ffb23e'
-  g.beginPath()
-  for (const [a, b] of BONES) {
-    if (joints[a][2] < 0.3 || joints[b][2] < 0.3) continue
-    g.moveTo(joints[a][0] / width * canvas.width, joints[a][1] * canvas.height)
-    g.lineTo(joints[b][0] / width * canvas.width, joints[b][1] * canvas.height)
+  on('connection', event => {
+    connection = JSON.parse(event.data).connection
+    if (attempt) attempt.lastButton = 0
+    void here()
+  })
+  on('state', event => {
+    synced = true
+    take(JSON.parse(event.data))
+  })
+  on('beat', () => {})
+  on('replaced', () => {
+    closeStream()
+    terminal = 'Playing in another tab'
+    stop('This camera turned off.', { release: false })
+    if (closing) finishOff(closing)
+    render()
+  })
+  stream.onerror = () => {
+    if (source === stream) reconnect(now())
   }
-  g.stroke()
 }
 
-let awake = null
-async function stayAwake() {
-  try {
-    const lock = await navigator.wakeLock.request('screen')
-    if (camera) awake = lock
-    else await lock.release()
-  } catch { /* Then the person keeps it awake. */ }
+function reconnect(at) {
+  awayAt ??= at
+  closeStream()
+  retry = setTimeout(begin, RETRY_MS)
+  render()
 }
 
-$('how').addEventListener('submit', ev => {
-  ev.preventDefault()
-  if (!camera) void open(ev.submitter?.value ?? 'jumps')
+function closeStream() {
+  source?.close()
+  source = connection = null
+  synced = false
+  clearTimeout(retry)
+  pauseInput(attempt)
+}
+
+async function checkSeat({ refresh = false } = {}) {
+  const previous = view
+  const { ok, data: said } = await post('/api/session', {})
+  const data = ok ? said : null // A server in trouble answers too, but not with a view.
+  if (pageGone) return
+  if (data && terminal === 'No TV') terminal = why = ''
+  if (data && (!synced || !data.you || data.open === false || (refresh && view === previous))) take(data)
+  else if (!data && !view) {
+    loaded = true
+    terminal = 'No TV'
+    why = 'Couldn’t reach the TV. Trying again…'
+    render()
+    // Without a view there's no stream either, so nothing else would ask again.
+    clearTimeout(retry)
+    retry = setTimeout(begin, 3 * RETRY_MS)
+  }
+}
+
+async function begin() {
+  await checkSeat()
+  if (inPier() && !source) listen()
+}
+
+async function here() {
+  const at = now()
+  const mine = connection
+  const stream = source
+  const { ok, status } = await post('/api/here', { connection: mine })
+  if (source !== stream || connection !== mine) return
+  if (ok) {
+    if (awayAt !== null && at >= awayAt) awayAt = null
+    syncInput()
+  } else if (status === 409 || status === 0 || status >= 500) {
+    reconnect(status === 409 ? now() : at)
+    return
+  } else if (status >= 400 && status < 500 && status !== 429) {
+    await checkSeat()
+  }
+  render()
+}
+
+function syncInput() {
+  const mine = attempt
+  if (!mine?.live || !synced || !connection || awayAt !== null || document.hidden ||
+    !isCamera() || !STEPS.has(view.panel.step)) return
+  if (!mine.sending) {
+    clearTimeout(mine.readyTimer)
+    mine.sending = true
+    thumb.more(readMore)
+  }
+  thumb.refresh()
+}
+
+async function ready(mine) {
+  if (mine.ready || !connection || !synced || !isCamera() || view.panel.step !== 'camera') return
+  const to = { connection, round: view.stageNumber }
+  mine.ready = mine.claiming = act('camera', { on: 'yes' }, to)
+  const answer = await mine.ready
+  mine.claiming = null
+  if (attempt !== mine) return
+  if (!answer.ok && view.panel.step === 'camera') return stop('The TV couldn’t turn this camera on.')
+  // The reply and the view are independent. Only the view can turn on body input.
+  if (!aim()) mine.readyTimer = setTimeout(() => {
+    if (attempt === mine && !mine.sending) stop('The TV couldn’t turn this camera on.')
+  }, 5_000)
+  syncInput()
+  render()
+}
+
+function pose({ at, width, bodies, dark }) {
+  const mine = attempt
+  if (!mine) return
+  if (dark !== mine.dark) { mine.dark = dark; render() }
+  const rest = view?.panel?.step === 'rest'
+  const here = mine.moves({ at, width, bodies, dark, rest })
+  mine.pose = { ...here, at }
+  if (!aim()) return
+  if (here.jump && view.panel.step !== 'rest') {
+    mine.jumps.push(mine.pose)
+    thumb.fire()
+  }
+  const rested = rest && now() - stageAt >= 10_000
+  if (mine.again({ ...here, at, rest, ready: rested })) void act('again', {}, aim())
+}
+
+const capture = createCamera({
+  video: $('video'), poses: 2, light: true, rememberChip: true, handsFree: true, stopped: stop,
+  change(current) {
+    if (attempt && current) {
+      const { step, media } = current
+      Object.assign(attempt, { step, media })
+    }
+    if (attempt?.step === 'get' || current) render()
+  },
+  frame(_current, data, _time, measuring) {
+    if (!attempt || measuring) return
+    if (!attempt.live) {
+      attempt.live = true
+      void ready(attempt)
+      syncInput()
+    }
+    pose(data)
+  },
 })
-$('stop').addEventListener('click', () => finish('You pressed Stop.'))
-$('again').addEventListener('click', () => {
-  $('stopped').hidden = true
-  forgetNumbers()
-  only('start')
-  note('')
+
+function finishOff(job) {
+  clearTimeout(job.timer)
+  // One that's still on its way could turn off the camera that's turned on next. So the button waits for its answer.
+  if (job.sending) {
+    job.done = true
+    return
+  }
+  closing = null
+  render()
+}
+
+async function tellOff(job, to) {
+  if (to && (!job.to || job.to.connection !== to.connection || to.round >= job.to.round)) job.to = to
+  if (closing !== job || job.sending || job.done || !job.to) return
+  clearTimeout(job.timer)
+  const sent = job.to
+  const key = keyOf(sent)
+  if (job.key !== key) {
+    job.key = key
+    job.tries = 0
+  }
+  if (job.tries >= OFF_TRIES && !job.waiting) {
+    exhaustedOff = key
+    return finishOff(job)
+  }
+  // When a claim is outstanding, let it settle before asking again.
+  if (job.waiting && job.tries) return
+  job.tries++
+  job.sending = true
+  const beforeClaim = job.waiting
+  const answer = await act('camera', { on: 'no' }, sent, true)
+  job.sending = false
+  if (closing !== job) return
+  if (job.done) return finishOff(job)
+  const changedStage = answer.data?.error === 'stale-stage' &&
+    Number.isInteger(answer.data.expectedStage) && answer.data.expectedStage !== sent.round
+  if (changedStage && keyOf(job.to) === key) {
+    job.to = { ...sent, round: answer.data.expectedStage }
+  }
+  const retryable = changedStage || answer.status === 0 || answer.status === 429 || answer.status >= 500 ||
+    ['replaced', 'not-connected'].includes(answer.data?.error)
+  if (!job.waiting && !beforeClaim && (answer.ok || !retryable)) {
+    clearedClaim = key
+    finishOff(job)
+    if (answer.data?.error === 'already' && isCamera()) void checkSeat({ refresh: true })
+    return
+  }
+  if (job.waiting) return
+  if (beforeClaim) return tellOff(job)
+  if (pageGone) return
+  const next = target()
+  const wait = next && keyOf(next) !== key ? 0 : Math.min(15_000, RETRY_MS * 2 ** (job.tries - 1)) // Somewhere new, it's a first try.
+  job.timer = setTimeout(() => void tellOff(job, target()), wait)
+}
+
+function turnOff(mine, to) {
+  const claim = mine?.claiming
+  const job = closing = { waiting: Boolean(claim), to }
+  void tellOff(job)
+  // Send immediately, even at pagehide. A claim already crossing the line may still win the race.
+  if (claim) void claim.then(result => {
+    if (closing !== job) return
+    job.waiting = false
+    if (!result.ok && (synced || claim === mine.soon) && !isCamera() &&
+      result.status >= 400 && result.status < 500 && result.status !== 429) {
+      return finishOff(job)
+    }
+    void tellOff(job, target())
+  })
+}
+
+function stop(message, { release = true } = {}) {
+  const mine = attempt
+  if (!mine) return
+  attempt = null
+  pauseInput(mine)
+  mine.pose = mine.moves = null
+  capture.stop()
+  clearTimeout(mine.readyTimer)
+  why = message
+  // If the TV already took this seat away, there is nothing to turn off. Keep the off tap for a claim still in flight.
+  if (release && inPier() && (isCamera() || (mine.soon && !mine.reserved))) {
+    turnOff(mine, target() ?? mine.to)
+  }
+  render()
+}
+
+$('ipad').hidden = !isIPad()
+$('action').addEventListener('click', async () => {
+  if (attempt) return stop('You turned the camera off.')
+  if (!canStart() || !synced || !connection || document.hidden || closing) return
+  why = ''
+  awayAt = null
+  clearedClaim = null
+  exhaustedOff = null
+  const mine = attempt = {
+    moves: createMoves({ arms: view.panel.moves === 'arms' }), again: createRestGesture(),
+    lastButton: 0, jumps: [], step: 'get', to: target(),
+  }
+  mine.soon = mine.claiming = act('camera', { on: 'soon' }, mine.to)
+  render()
+  const answer = await mine.soon
+  mine.claiming = null
+  if (attempt !== mine) return
+  if (!answer.ok) {
+    if (answer.data?.error === 'already') {
+      attempt = null
+      terminal = 'Another camera is on'
+      closeStream()
+      render()
+    } else stop('The TV couldn’t turn this camera on.')
+    return
+  }
+  if (inPier() && !document.hidden) void capture.open($('rear').checked ? 'environment' : 'user')
+  else stop('The camera was turned off.')
 })
-$('restart').addEventListener('click', () => {
-  if (camera) return
-  if (last !== 'play' || view?.you) return void open(last)
-  $('again').click()
-})
+
+const beat = setInterval(() => { if (connection && !document.hidden) void here() }, 3_000)
+const waiting = setInterval(() => {
+  const at = now()
+  if (source && !document.hidden && at - streamAt >= STREAM_QUIET_MS) reconnect(at)
+  if (attempt && awayAt !== null && at - awayAt >= AWAY_STOP_MS) stop('Couldn’t reach the TV, so the camera turned off.')
+  else if (attempt?.live && synced && !attempt.ready) void ready(attempt)
+  if (attempt && awayAt !== null) render()
+}, 250)
+
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) finish('The page was hidden, so the camera stopped.')
-  else if (view?.you && !stream) listen()
+  if (document.hidden) stop('The page was hidden, so the camera turned off.')
+  else if (inPier()) listen()
 })
-window.addEventListener('pagehide', () => { // The browser may keep the page and show it again.
-  stop()
-  forgetNumbers()
-  $('stopped').hidden = true
-  best = null
-  only('start')
+window.addEventListener('pagehide', () => {
+  stop('You left the page, so the camera turned off.')
+  if (closing) void tellOff(closing, target())
+  pageGone = true
+  closeStream()
+  clearTimeout(returnTimer)
 })
-// An iPad says it's a Mac, and no Mac has a touch screen.
-$('ipad').hidden = !(/iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return
+  pageGone = false
+  if (inPier()) listen()
+  else void begin()
+})
 
-showGetting()
-getFiles().catch(() => {}) // Pressing a button tries again, and says what's wrong.
-
-const { data: first } = await post('/api/session', {})
-if (!first) note('Could not reach the TV. The counting tests still work.')
-else if (first.you) { take(first); if (!over) listen() }
-else {
-  if (first.open === false || first.status === 'closed') note('No game is open on the TV right now. The counting tests still work.')
-  $('code').value = /^#[a-z]{4}$/i.test(location.hash) ? location.hash.slice(1).toUpperCase() : ''
-  showStart()
-}
+await begin()

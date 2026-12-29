@@ -299,7 +299,7 @@ An installer of either service from before this section stops at the new setting
 
 ## The camera page
 
-A test: a phone's camera sees somebody jump and presses Jump for them in Reef Run (`games/camera/README.md`). It's off, and without the setting below nothing of it is served. The body model it needs is 17 MB and isn't in Git, so it's fetched once and put into the release folder. Do this between "Prepare a release" and `code`, in the same clean checkout:
+Pier Run can use a phone or iPad as a camera. By default it offers thumb play. The camera needs a 17 MB body model that stays out of Git. Fetch it once and copy it into each release. Do this between "Prepare a release" and `code`, in the same clean checkout:
 
 ```sh
 node games/camera/fetch-model.mjs "$HOME/hafa-camera-model"
@@ -310,7 +310,7 @@ The first, as yourself, asks the npm registry and Google's model storage and kee
 
 1. Add `GAMES_CAMERA=on` to `/private/var/db/hafa-games-install/config`.
 2. Run `code`, `start` and `verify`. `start` ends any game in progress.
-3. On a phone on the home Wi-Fi, open `https://games.example.test:8756/camera` (with the real name).
+3. On a phone on the home Wi-Fi, join the game room. Start Pier Run and choose "Use this phone as the camera" on that phone.
 
 To switch it off, take the line out and run `start`. The next `code` from a new release then leaves the model out as well. Every later release needs the two commands again for as long as the page is on: without them `code` stops and says so.
 

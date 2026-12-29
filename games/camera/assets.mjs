@@ -1,4 +1,4 @@
-// The camera page (a test): what it may be asked for by exact address. games/server.mjs loads this only with
+// The camera pages: what it may be asked for by exact address. games/server.mjs loads this only with
 // HAFA_GAMES_CAMERA set. README.md beside this file says what the page is.
 
 import { createHash } from 'node:crypto'
@@ -13,6 +13,11 @@ const own = name => readFileSync(join(MODULE_DIR, name))
 // Read here and not when asked, so the installer sees that these files belong to the server.
 const PAGE = Object.freeze({
   '/camera': ['text/html', own('page.html')],
+  '/camera/test': ['text/html', own('trial.html')],
+  '/camera/trial.css': ['text/css', own('trial.css')],
+  '/camera/trial.js': ['text/javascript', own('trial.js')],
+  '/camera/capture.mjs': ['text/javascript', own('capture.mjs')],
+  '/camera/moves.mjs': ['text/javascript', own('moves.mjs')],
   '/camera/page.css': ['text/css', own('page.css')],
   '/camera/page.js': ['text/javascript', own('page.js')],
   '/camera/worker.js': ['text/javascript', own('worker.js')],

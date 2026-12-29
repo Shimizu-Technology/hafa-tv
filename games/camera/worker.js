@@ -8,6 +8,10 @@ const FILES = { wasmLoaderPath: '/camera/model/vision_wasm_module_internal.js', 
 let files = null // The model and the library's WebAssembly, from the page. It gets them once, however often a worker starts.
 let marker = null
 let lastAt = 0
+let poses = 1
+let light = null
+let dark = false
+let lastLight = -Infinity
 
 async function start(delegate) {
   marker?.close()
@@ -17,28 +21,46 @@ async function start(delegate) {
     baseOptions: { modelAssetBuffer: files.model.slice(), delegate },
     canvas: new OffscreenCanvas(1, 1),
     runningMode: 'VIDEO',
-    numPoses: 1,
+    numPoses: poses,
   })
 }
 
 function look({ picture, at }) {
   const width = picture.width / picture.height
   const began = performance.now()
-  let joints = null
+  let bodies = []
   try {
+    if (light && at - lastLight >= 250) {
+      lastLight = at
+      light.drawImage(picture, 0, 0, 16, 12)
+      const { data } = light.getImageData(0, 0, 16, 12)
+      let sum = 0
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const value = (2 * data[i] + 7 * data[i + 1] + data[i + 2]) / 10
+        sum += value
+        if (value > 45) lit++
+      }
+      // A bright lamp in a black room doesn't light the player. A dark shirt in a lit room is fine.
+      dark = sum < 24 * 192 && lit < 0.12 * 192
+    }
     lastAt = Math.max(lastAt + 1, Math.round(at)) // The model wants times that go up.
-    marker.detectForVideo(picture, lastAt, ({ landmarks: [body] }) => {
-      if (body) joints = body.map(({ x, y, visibility }) => [x * width, y, visibility])
+    marker.detectForVideo(picture, lastAt, ({ landmarks }) => {
+      bodies = landmarks.map(body => body.map(({ x, y, visibility }) => [x * width, y, visibility]))
     })
   } finally {
     picture.close()
   }
-  return { joints, width, model: performance.now() - began }
+  return { joints: bodies[0] ?? null, ...(poses > 1 ? { bodies, dark } : {}), width, model: performance.now() - began }
 }
 
 onmessage = async ({ data }) => {
   try {
-    if (data.files) files = data.files
+    if (data.files) {
+      files = data.files
+      poses = data.poses
+      if (data.light) light = new OffscreenCanvas(16, 12).getContext('2d', { willReadFrequently: true })
+    }
     else if (data.start) {
       await start(data.start)
       postMessage({ started: data.start })
