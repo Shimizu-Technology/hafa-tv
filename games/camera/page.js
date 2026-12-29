@@ -2,6 +2,7 @@
 import { createCamera, isIPad } from '/camera/capture.mjs'
 import { createRestGesture, SIGN } from '/camera/moves.mjs'
 import { createCameraInput } from '/camera/input.mjs'
+import { createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
 import { createLine, createOutline, createReport, WORDS } from '/camera/mirror.mjs'
 
 const $ = id => document.getElementById(id)
@@ -37,6 +38,8 @@ if (autoStart) history.replaceState(history.state, '', location.pathname + locat
 let tapNeeded = false
 let facing = 'front'
 try { if (localStorage.getItem('hafa-camera-facing') === 'back') facing = 'back' } catch {}
+let outlineOnly = false
+try { outlineOnly = localStorage.getItem('hafa-camera-outline-only') === 'yes' } catch {}
 let reportOpen = false
 let usedCamera = false
 const outline = createOutline($('outline'))
@@ -65,6 +68,27 @@ const input = createCameraInput({
     if (answer.ok) report.heard(at, true)
   },
 })
+
+// The TV at home sees whoever plays as soon as the camera does, so also while the body model is still coming.
+const pictures = createPictures({
+  now, take: createShrinker($('video')),
+  aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() ? target() : null,
+  reply: () => input.reply() ?? hereLine.reply() ?? 0,
+  gap: () => pictureGap({ running: view?.panel?.step === 'run', model: attempt?.model }),
+  changed: () => render(),
+  async send({ connection, round, n }, jpeg, signal) {
+    let status = 0
+    try {
+      const answer = await fetch(`/api/mirror?connection=${connection}&round=${round}&n=${n}`, {
+        method: 'POST', body: jpeg, headers: jpeg ? { 'Content-Type': 'image/jpeg' } : {}, credentials: 'same-origin', cache: 'no-store', signal,
+      })
+      status = answer.status
+    } catch {}
+    if (jpeg) report.small(status === 200)
+    return status
+  },
+})
+pictures.outlineOnly(outlineOnly)
 
 async function post(path, body, { signal = AbortSignal.timeout(5_000), ...options } = {}) {
   try {
@@ -181,6 +205,9 @@ function render() {
   $('action').disabled = !mine && (!canStart() || !synced || !connection || Boolean(closing))
   $('back').hidden = mode !== 'end'
   $('info').hidden = !mine
+  $('outline-only').hidden = mode === 'end' || !(mine || canStart()) || pictures.refused()
+  $('outline-only').setAttribute('aria-checked', String(outlineOnly))
+  setText('privacy', outlineOnly || pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = !(usedCamera && (!mine || reportOpen))
 }
@@ -427,6 +454,7 @@ const capture = createCamera({
     if (next.sign !== SIGN.nobody || at - mine.lastLook >= 500) mine.nobodyAt = null
     if (next.sign === SIGN.nobody) mine.nobodyAt ??= at
     mine.lastLook = at
+    mine.model = data.model
     report.look(at, data, current.trying)
     if (at >= mine.drawAt) {
       mine.drawAt = at + (view?.panel?.step === 'run' ? 100 : 30)
@@ -518,6 +546,7 @@ function stop(message, { release = true } = {}) {
   const mine = attempt
   if (!mine) return
   attempt = null
+  pictures.stop()
   pauseInput(mine)
   mine.pose = null
   report.capture(capture.stop())
@@ -621,6 +650,12 @@ $('action').addEventListener('click', () => attempt ? stop('You turned the camer
 $('front').addEventListener('click', () => void flip('front'))
 $('back-lens').addEventListener('click', () => void flip('back'))
 $('info').addEventListener('click', () => { reportOpen = !reportOpen; render() })
+$('outline-only').addEventListener('click', () => {
+  outlineOnly = !outlineOnly
+  try { localStorage.setItem('hafa-camera-outline-only', outlineOnly ? 'yes' : 'no') } catch {}
+  pictures.outlineOnly(outlineOnly)
+  render()
+})
 $('copy').addEventListener('click', async () => {
   clearTimeout(returnTimer)
   const words = report.text(now(), navigator.userAgent, navigator.maxTouchPoints, capture.current())
@@ -647,6 +682,7 @@ const waiting = setInterval(() => {
   const nextSlow = slowLine()
   if (nextSlow !== wasSlow || needLight(at) !== lastLightHint || (attempt && awayAt !== null)) render()
   wasSlow = nextSlow
+  void pictures.next()
   maybeStart()
 }, 250)
 

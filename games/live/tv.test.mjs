@@ -347,6 +347,24 @@ test('the label beside the round is right after any key wakes the sound', async 
   } finally { delete globalThis.document }
 })
 
+test('the camera’s picture goes straight to the panel, also to one that comes later, and "none" does too', () => {
+  const said = []
+  const { player } = screen()
+  const panel = { scene() {}, draw() {}, mirror: what => said.push(what?.src ?? null) }
+  player.mirror({ n: 1, src: '/a/1' })
+  player.attach(panel)
+  player.mirror({ n: 2, src: '/a/2' })
+  player.mirror({ n: 0 })
+  player.mirror(null)
+  assert.deepEqual(said, ['/a/1', '/a/2', null, null])
+  player.detach()
+  player.attach(panel)
+  assert.equal(said.length, 4, 'there is none to tell of')
+  player.detach()
+  player.attach({ scene() {}, draw() {} })
+  assert.doesNotThrow(() => player.mirror({ n: 3, src: '/a/3' }), 'a game without a camera')
+})
+
 test('a panel that breaks while drawing stops, and says so once', () => {
   const s = screen({ panel: { draw() { throw new Error('no picture') } } })
   s.player.round(1)

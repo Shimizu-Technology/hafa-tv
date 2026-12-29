@@ -417,6 +417,7 @@
   var nobodySince // When it began to say that it sees nobody, or null.
   var NOBODY_LONG = 2500 // It says so once it's been so for half a second: 3 s in all.
   var glass // The mirror: how wide the picture was, and the outline as it's painted.
+  var film // The picture in it, when the phone sends one.
 
   function now() { return performance.now() }
   function sound(name) { ctx.sound(name) }
@@ -1347,6 +1348,81 @@
     corner: { upright: [812, 16, 132, 176], lying: [792, 16, 152, 114] }
   }
 
+  // The picture comes by itself, beside the frames. Two images take turns, and there's one request at a time: while
+  // one is on its way only the newest address is kept, so a slow TV gets fewer and never falls behind.
+  var FILM_QUIET = 1500 // Older than this, and it's the quiet ground again.
+  var FILM_LOST = 3000
+  function newFilm() {
+    return { images: [document.createElement('img'), document.createElement('img')], next: 0, want: null, loading: false, askedAt: -Infinity, shown: null, at: 0, timer: null, end: null }
+  }
+
+  function dropFilm() {
+    if (film) {
+      clearTimeout(film.timer)
+      clearTimeout(film.end)
+    }
+    film = newFilm()
+  }
+
+  function mirror(said) {
+    if (said && said.src) {
+      film.want = said.src
+      loadFilm()
+      return
+    }
+    dropFilm()
+    filmChanged()
+  }
+
+  function loadFilm() {
+    var mine = film
+    if (!mine.want || mine.timer !== null || (mine.loading && now() - mine.askedAt < FILM_LOST)) return
+    var wait = mine.askedAt + (seen.told === 'run' ? 150 : 100) - now()
+    if (wait > 1) {
+      mine.timer = setTimeout(function () {
+        mine.timer = null
+        if (film === mine) loadFilm()
+      }, wait)
+      return
+    }
+    var image = mine.images[mine.next]
+    function done(isThere) {
+      if (film !== mine) return
+      mine.loading = false
+      if (isThere) {
+        mine.shown = image
+        mine.next = 1 - mine.next
+        mine.at = now()
+        clearTimeout(mine.end)
+        mine.end = setTimeout(filmChanged, FILM_QUIET + 50)
+        filmChanged()
+      }
+      loadFilm()
+    }
+    image.onload = function () { done(true) }
+    image.onerror = function () { done(false) }
+    mine.loading = true
+    mine.askedAt = now()
+    image.src = mine.want
+    mine.want = null
+  }
+
+  function pictureNow() { return film.shown && now() - film.at <= FILM_QUIET ? film.shown : null }
+
+  // As in a mirror, like the outline over it.
+  function drawPicture(c, picture, x, y, wide, high) {
+    c.save()
+    c.translate(x + wide, y)
+    c.scale(-1, 1)
+    c.drawImage(picture, 0, 0, wide, high)
+    c.restore()
+  }
+
+  // Before the first round nothing paints by itself.
+  function filmChanged() {
+    if (view && view.step === 'camera') showSetUp()
+  }
+
   function newGlass() { return { wide: 75, at: -Infinity, joints: null } }
 
   function boxOf(place) {
@@ -1462,6 +1538,9 @@
   // `sign` is what it says about the picture. Returns where the mirror is.
   function drawMirror(mirror, sign, place, at) {
     takeOutline(mirror, at)
+    var picture = pictureNow()
+    // The numbers have the exact shape. Without any, the picture is upright or lying like the one it was made from.
+    if (picture && mirror.length === 0 && (picture.width > picture.height) !== (glass.wide > 100)) glass.wide = picture.width > picture.height ? 133 : 75
     var box = boxOf(place)
     var x = box[0]
     var y = box[1]
@@ -1474,9 +1553,9 @@
     g.fillStyle = '#13242f'
     g.fill()
     g.clip()
-    // A picture would be drawn here, into this box, mirrored, with the outline over it. None comes from the phone: all
-    // there is are the numbers of the outline.
+    if (picture) drawPicture(g, picture, x, y, wide, high)
     if (glass.joints) outline(glass.joints, box, line, MINT, true)
+    else if (picture) { /* It shows best itself what's wrong. */ }
     else if (sign === SLOW) noWaves(x + wide / 2, y + high * 0.48, wide * 0.24)
     else if (sign === 5) lamp(x + wide / 2, y + high / 2, wide * 0.26)
     else outline(sitting() ? NOBODY_YET.slice(0, 18).concat([-1, -1, -1, -1, -1, -1, -1, -1]) : NOBODY_YET, box, line, 'rgba(143,163,176,0.4)', false)
@@ -2006,31 +2085,45 @@
     }]
   ]
 
+  var reel // Where the picture is drawn while the camera is getting ready.
   function showSetUp() {
     // Another phone or iPad gets in with this. Once somebody is the camera, there's nothing to scan any more.
     var code = !view.soon && ctx.joinCode ? ctx.joinCode() : null
-    var key = [slot, view.soon, view.off, view.moves, code && code.letters].join()
-    if (coverKey === key) return
+    // Who is setting it up sees at once what the camera sees, also while it's still getting ready.
+    var picture = view.soon ? pictureNow() : null
+    var lying = picture && picture.width > picture.height
+    var key = [slot, view.soon, view.off, view.moves, code && code.letters, Boolean(picture), lying].join()
+    if (coverKey === key) {
+      if (picture) drawPicture(reel, picture, 0, 0, reel.canvas.width, reel.canvas.height)
+      return
+    }
     coverKey = key
     while (cover.firstChild) cover.removeChild(cover.firstChild)
-    cover.className = 'pier-cover' + (view.soon ? ' is-soon' : code ? ' has-code' : '')
+    cover.className = 'pier-cover' + (view.soon ? ' is-soon' : code ? ' has-code' : '') + (picture ? ' has-film' : '')
     var title = ctx.el('div', 'pier-title', view.soon ? 'Getting the camera ready' : view.off ? 'The camera is off' : sitting() ? 'Play from your chair' : 'Play with your whole body')
     if (view.soon) {
       for (var d = 0; d < 3; d++) title.appendChild(ctx.el('span', 'pier-dot', '.'))
     }
     cover.appendChild(title)
     var row = ctx.el('div', 'pier-cards')
-    for (var i = 0; i < CARDS.length; i++) {
+    reel = null
+    if (picture) {
+      var frame = ctx.el('div', 'pier-film' + (lying ? ' is-lying' : ''))
+      frame.appendChild(drawn(picture.width, picture.height, function (c) { reel = c }))
+      drawPicture(reel, picture, 0, 0, picture.width, picture.height)
+      row.appendChild(frame)
+    }
+    for (var i = picture ? 2 : 0; i < CARDS.length; i++) {
       var card = ctx.el('div', 'pier-card' + (view.soon && i === 2 ? ' is-now' : ''))
-      var picture = drawn(720, 480, function (c) {
+      var drawing = drawn(720, 480, function (c) {
         c.scale(2, 2)
         CARDS[i][1](c)
       })
-      picture.className = 'pier-picture'
-      picture.setAttribute('aria-hidden', 'true')
-      card.appendChild(picture)
+      drawing.className = 'pier-picture'
+      drawing.setAttribute('aria-hidden', 'true')
+      card.appendChild(drawing)
       var line = ctx.el('div', 'pier-line')
-      line.appendChild(ctx.el('span', 'pier-number', String(i + 1)))
+      if (!picture) line.appendChild(ctx.el('span', 'pier-number', String(i + 1)))
       line.appendChild(ctx.el('span', 'pier-words', typeof CARDS[i][0] === 'string' ? CARDS[i][0] : CARDS[i][0]()))
       card.appendChild(line)
       row.appendChild(card)
@@ -2069,6 +2162,7 @@
     slot = 0
     view = null
     glass = newGlass()
+    dropFilm()
     nobodySince = null
     scene()
     g.drawImage(sky, 0, 0)
@@ -2087,9 +2181,11 @@
 
   function unmount() {
     stopDemo()
+    dropFilm()
+    view = null
     pictures = wordCache = null
     buddies = {}
   }
 
-  root.HafaGames.add('pier', { mount: mount, update: update, scene: scene, frame: frame, draw: draw, unmount: unmount })
+  root.HafaGames.add('pier', { mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount })
 }(typeof window !== 'undefined' ? window : this))

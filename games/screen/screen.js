@@ -3629,6 +3629,7 @@
       },
       liveScene: function (data) { if (live) live.scene(data) },
       liveFrame: function (data) { if (live) live.frame(data) },
+      liveMirror: function (data) { if (live) live.mirror(data) },
       setReplaced: function (flag) {
         replaced = Boolean(flag)
         render()

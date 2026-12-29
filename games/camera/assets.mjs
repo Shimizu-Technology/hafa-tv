@@ -22,6 +22,8 @@ const PAGE = Object.freeze({
   '/camera/moves.mjs': ['text/javascript', own('moves.mjs')],
   '/camera/page.css': ['text/css', own('page.css')],
   '/camera/page.js': ['text/javascript', own('page.js')],
+  '/camera/picture.mjs': ['text/javascript', own('picture.mjs')],
+  '/camera/picture-worker.js': ['text/javascript', own('picture-worker.js')],
   '/camera/worker.js': ['text/javascript', own('worker.js')],
   '/camera/jump.mjs': ['text/javascript', own('jump.mjs')],
   '/camera/signs.mjs': ['text/javascript', own('signs.mjs')],

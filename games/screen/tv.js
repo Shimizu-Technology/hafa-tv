@@ -340,6 +340,7 @@
     if (stream) {
       try { stream.close() } catch (_) {}
       stream = null
+      renderer.liveMirror(null) // A new one says so when there's a picture.
     }
   }
 
@@ -529,6 +530,13 @@
       if (stream !== es || ended || closing) return
       heard()
       renderer.liveFrame(safeParseJson(ev.data))
+    })
+
+    // Where the newest small picture of the camera is, for the game that has one.
+    es.addEventListener('mirror', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveMirror(safeParseJson(ev.data))
     })
 
     es.addEventListener('drawing', function (ev) {

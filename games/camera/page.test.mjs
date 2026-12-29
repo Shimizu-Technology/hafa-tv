@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { SIGN } from './moves.mjs'
 import { createCameraInput } from './input.mjs'
+import { createPictures, pictureGap } from './picture.mjs'
 import { createLine, createReport, WORDS } from './mirror.mjs'
 
 const source = readFileSync(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url), 'utf8')
@@ -66,7 +67,7 @@ function deferred() {
 }
 
 async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
-  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200 } = {}) {
+  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, kept = {} } = {}) {
   const time = clock()
   const dom = new Map()
   const element = id => {
@@ -82,7 +83,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const visits = []
   const lenses = []
   const replaced = []
-  const saved = new Map()
+  const small = []
+  const saved = new Map(Object.entries(kept))
   let view = { game: 'pier', status: 'playing', stageNumber: 1, panel: { step, role, moves: 'jump' }, you: { id: 'made-up' } }
   let offline = noTv
   let beats = true
@@ -127,6 +129,11 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   }
 
   const fetchResponse = async (path, options) => {
+    if (path.startsWith('/api/mirror?')) {
+      const { connection, round, n } = Object.fromEntries(new URL(path, 'https://games.example.test').searchParams)
+      small.push({ connection, round: Number(round), n: Number(n), jpeg: options.body, at: time.now() })
+      return answer(mirrorStatus)
+    }
     const body = JSON.parse(options.body)
     requests.push({ path, body, at: time.now(), keepalive: options.keepalive })
     if (offline) throw new Error('offline')
@@ -193,6 +200,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
       }
     },
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
+    createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
+    createShrinker: () => async () => 'a small picture', pictureGap,
     isIPad: () => false, createLine, createReport, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
   }
@@ -209,7 +218,9 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     await time.advance(0)
   }
   return {
-    ...time, start, look, requests, streams, visits, stage, tab, replaced, lenses, saved,
+    ...time, start, look, requests, small,
+    privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden,
+    streams, visits, stage, tab, replaced, lenses, saved,
     flip: () => element('back-lens').emit('click'),
     refuseSwitch: () => { refuseSwitch = true },
     inputStatus: status => { inputStatus = status },
@@ -719,6 +730,44 @@ test('the longest time without a body is the same whether another look comes aft
   }
   assert.equal(longest(false), '600')
   assert.equal(longest(true), '600')
+})
+
+test('the TV gets the small picture from the camera’s seat, and "Outline only" takes it away and is remembered', async () => {
+  const page = await cameraPage()
+  await page.advance(1_000)
+  assert.equal(page.small.length, 0, 'not before the camera is on')
+  await page.start()
+  await page.advance(1_000)
+  assert.ok(page.small.length >= 8 && page.small.length <= 12, `${page.small.length} in a second`)
+  assert.ok(page.small.every(({ n, jpeg }, i) => n === i + 1 && jpeg))
+  assert.equal(page.privacy(), 'Your picture goes only to your TV. Nothing is saved.')
+  const sent = page.small.length
+  page.tap('outline-only')
+  await page.advance(1_000)
+  assert.equal(page.small.length, sent + 1)
+  assert.equal(page.small.at(-1).jpeg, null)
+  assert.equal(page.privacy(), 'No picture leaves this device.')
+  assert.equal(page.saved.get('hafa-camera-outline-only'), 'yes')
+  page.tap('outline-only')
+  await page.advance(200)
+  assert.ok(page.small.at(-1).jpeg && page.small.at(-1).n > sent + 1)
+  page.press()
+  const stopped = page.small.length
+  await page.advance(1_000)
+  assert.equal(page.small.length, stopped, 'none after Stop')
+})
+
+test('with "Outline only" from the last time no picture is ever sent, and away from home the page asks once', async () => {
+  const quiet = await cameraPage({ kept: { 'hafa-camera-outline-only': 'yes' } })
+  await quiet.start()
+  await quiet.advance(1_000)
+  assert.ok(quiet.small.every(({ jpeg }) => !jpeg))
+  const away = await cameraPage({ mirrorStatus: 403 })
+  await away.start()
+  await away.advance(1_000)
+  assert.equal(away.small.length, 1)
+  assert.equal(away.privacy(), 'No picture leaves this device.')
+  assert.ok(away.isHidden('outline-only'))
 })
 
 test('a refused lens switch leaves the working camera and its seat in place', async () => {

@@ -3,30 +3,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { loadGuestAssets } from '../http.mjs'
+import { HOST, startTvServer, until } from '../live/tv-server.mjs'
 import { openBrowser } from '../test-browser.mjs'
 import { loadCameraAssets, MODEL_FILES } from './assets.mjs'
-
-// Lane T widens the production handler. Until then give just this test its input contract.
-const httpUrl = new URL('../http.mjs', import.meta.url).href
-const standInInput = registerHooks({
-  load(url, context, next) {
-    const loaded = next(url, context)
-    if (url !== httpUrl) return loaded
-    const source = Buffer.from(loaded.source).toString()
-      .replace('MAX_INPUT_BYTES = 256', 'MAX_INPUT_BYTES = 512')
-      .replace('more.length <= 8', 'more.length <= 40')
-    return { ...loaded, source }
-  },
-})
-const { loadGuestAssets } = await import('../http.mjs')
-const { HOST, startTvServer, until } = await import('../live/tv-server.mjs')
-standInInput.deregister()
 
 const VIDEO = process.env.HAFA_CAMERA_TEST_VIDEO
 const EVIDENCE = process.env.HAFA_CAMERA_TEST_EVIDENCE
@@ -77,7 +62,7 @@ function testAssets(t) {
 }
 
 async function standIn(t) {
-  const server = await startTvServer({ options: { guestAssets: testAssets(t) } })
+  const server = await startTvServer({ options: { guestAssets: testAssets(t), sharedPeer: '192.0.2.1' } })
   t.after(() => server.close())
   const { hub, origin } = server.games
   const you = { id: 'player-2', isHost: false }
@@ -86,6 +71,7 @@ async function standIn(t) {
   const streams = new Set()
   const calls = []
   const inputs = []
+  const small = []
   const wire = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   function show(next) {
     view = next
@@ -119,6 +105,12 @@ async function standIn(t) {
     inputs.push({ ...body, receivedAt: performance.now() })
     return { ok: true }
   }
+  hub.mirror = (_cookie, { connection: from, round, n }, jpeg) => {
+    if (from !== connection || round !== view.stageNumber || view.panel.role !== 'camera') return { ok: false, status: 409 }
+    if (jpeg) small.push({ n, step: view.panel.step, bytes: jpeg.length })
+    return { ok: true }
+  }
+  hub.mirrorOff = (_cookie, { n }) => { small.push({ n, off: true }); return { ok: true } }
   hub.playerCommand = (_cookie, from, command) => {
     calls.push(command)
     if (from !== connection || command.stage !== view.stageNumber) {
@@ -139,7 +131,7 @@ async function standIn(t) {
     else return { ok: false, status: 409, code: 'already' }
     return { ok: true }
   }
-  return { origin, calls, inputs, pier, show, taken: value => { taken = value }, view: () => view }
+  return { origin, calls, inputs, small, pier, show, taken: value => { taken = value }, view: () => view }
 }
 
 const SPY = `(() => {
@@ -183,7 +175,11 @@ const SPY = `(() => {
   let workers = 0
   window.starts = []
   window.Worker = class extends RealWorker {
-    number = ++workers
+    number = 0
+    constructor(url, ...rest) {
+      super(url, ...rest)
+      if (!url.includes('picture')) this.number = ++workers // The one for the small picture has no model.
+    }
     postMessage(data, ...rest) {
       if (data.start) {
         parts.push(data.start)
@@ -209,7 +205,7 @@ const textIs = (id, expected) => `document.getElementById(${JSON.stringify(id)})
 
 test('the mirror sends only its live seat’s game numbers and outline, and turns off', { timeout: 260_000 }, async t => {
   const server = await standIn(t)
-  const { origin, calls, inputs, pier } = server
+  const { origin, calls, inputs, small, pier } = server
   const browser = await openBrowser(t, { args: [
     `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--enable-unsafe-swiftshader',
@@ -230,7 +226,7 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
     }
     if (method === 'Network.requestWillBeSent') {
       requests.push(params.request.url)
-      if (params.request.postData) posts.push({ path: new URL(params.request.url).pathname, body: JSON.parse(params.request.postData) })
+      if (params.request.postData && !params.request.url.includes('/api/mirror?')) posts.push({ path: new URL(params.request.url).pathname, body: JSON.parse(params.request.postData) })
     }
     if (method === 'Network.webSocketCreated' || method === 'Network.webTransportCreated') requests.push(params.url)
   })
@@ -321,6 +317,7 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
   await track('live')
   await page.until("document.querySelector('main').dataset.preview === 'on' && document.getElementById('video').videoWidth > 0", 'the picture while the model warms up')
   assert.equal(server.view().panel.step, 'camera')
+  await until(() => small.some(({ step, bytes }) => step === 'camera' && bytes > 500), 'the small picture for the TV, before anything else')
   await shot('03-getting-ready')
   await seeing()
   await until(() => inputs.some(body => body.more?.[0] === 0), 'the first tracked body', 20_000)
@@ -358,6 +355,16 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
     }
     await shot('04-camera-on-' + name)
   }
+  assert.ok(small.every(({ n }, i) => i === 0 || n === 1 || n > small[i - 1].n), 'counted up, for each connection')
+  assert.match(await page.run("document.getElementById('privacy').textContent"), /only to your TV. Nothing is saved/)
+  await click('outline-only')
+  await until(() => small.at(-1).off, 'the TV’s picture taken away')
+  assert.equal(await page.run("document.getElementById('privacy').textContent"), 'No picture leaves this device.')
+  await delay(600)
+  assert.ok(small.at(-1).off, 'and none comes after it')
+  await shot('04-outline-only')
+  await click('outline-only')
+  await until(() => !small.at(-1).off, 'the picture again')
 
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
   pier('run', 'camera')

@@ -161,3 +161,20 @@
     animation: none;
   }
 }
+
+/* While the camera is getting ready, whoever stands in front of it sees themselves. */
+.game-pier .pier-film {
+  align-self: center;
+  margin: 0 2vw;
+}
+
+.game-pier .pier-film canvas {
+  display: block;
+  height: 58vh;
+  border: 0.5vw solid #6fffd0;
+  border-radius: 1.4vw;
+}
+
+.game-pier .pier-film.is-lying canvas {
+  height: 46vh;
+}

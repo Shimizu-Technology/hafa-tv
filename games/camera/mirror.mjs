@@ -146,6 +146,8 @@ export function createReport() {
   let quietFor = 0
   let givenUp = 0
   let refused = 0
+  let smallSent = 0
+  let smallTaken = 0
   let facing = ''
   let size = ''
   let chip = ''
@@ -180,6 +182,10 @@ export function createReport() {
     },
     sent(age) { attempts++; ages.add(age) },
     stale() { stale++ },
+    small(taken) {
+      smallSent++
+      if (taken) smallTaken++
+    },
     picture(lens, w, h) {
       facing = lens === 'environment' ? 'Back' : 'Front'
       if (w && h) {
@@ -266,6 +272,7 @@ export function createReport() {
         'Pose age at send (half / 95%): ' + ages.part(0.5) + ' / ' + ages.part(0.95) + ' ms',
         'Given-up requests: ' + givenUp,
         'Refused requests: ' + refused,
+        'Small pictures to the TV (sent / taken): ' + smallSent + ' / ' + smallTaken,
         'Seconds without a word: ' + seconds(quietFor + quietSince(at)),
       ].join('\n')
     },

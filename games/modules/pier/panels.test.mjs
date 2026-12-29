@@ -126,6 +126,94 @@ test('what the TV says when something is wrong, one big thing at a time', () => 
   }
 })
 
+// Images that arrive when the test says so, and time that passes only then.
+function withPictures(page) {
+  const images = []
+  const timers = []
+  const create = page.window.document.createElement
+  page.window.document.createElement = tag => {
+    const element = create(tag)
+    if (tag === 'img') images.push(element)
+    return element
+  }
+  page.window.setTimeout = (run, ms) => timers.push({ run, at: page.now + ms })
+  page.window.clearTimeout = id => { if (id) timers[id - 1].run = null }
+  return {
+    asked: () => images.filter(({ src }) => src).map(({ src }) => src),
+    come(src, width = 240, height = 320) {
+      const image = images.find(one => one.src === src)
+      Object.assign(image, { width, height })
+      image.onload()
+      return image
+    },
+    pass(ms) {
+      page.now += ms
+      for (const timer of timers) if (timer.run && timer.at <= page.now) { const { run } = timer; timer.run = null; run() }
+    },
+  }
+}
+const drawnPictures = (page, image) => page.calls.filter(([name, what]) => name === 'drawImage' && what === image).length
+
+test('the camera’s picture: one request at a time, always the newest, under the outline, and gone at once or after 1.5 s', () => {
+  const page = open()
+  const film = withPictures(page)
+  page.panel.unmount()
+  page.panel.mount(page.root, page.ctx)
+  page.now = 10_000
+  const { state, tv } = view('meet')
+  page.panel.update(tv)
+  page.panel.scene(rules.scene())
+  const world = rules.world(state, { seats: SEATS, random: mulberry32(1) })
+  rules.step(world, { p1: { pressed: false, moreMs: 0, more: [0, 0, 0, 0, 0, 0, 100, 75, ...BODY] } })
+  const f = JSON.parse(JSON.stringify(rules.frame(world)))
+  const paint = () => { page.calls.length = 0; page.panel.frame(f); page.panel.draw(f, f, 0, f) }
+  page.panel.mirror({ n: 1, src: '/a/1' })
+  page.panel.mirror({ n: 2, src: '/a/2' })
+  page.panel.mirror({ n: 3, src: '/a/3' })
+  assert.deepEqual(film.asked(), ['/a/1'])
+  const first = film.come('/a/1')
+  paint()
+  assert.equal(drawnPictures(page, first), 1)
+  assert.ok(page.calls.findIndex(([name, what]) => name === 'drawImage' && what === first) < page.calls.findLastIndex(([name]) => name === 'stroke'), 'the outline is over it')
+  film.pass(100)
+  assert.deepEqual(film.asked().sort(), ['/a/1', '/a/3'], 'the one in between is left out')
+  const third = film.come('/a/3')
+  paint()
+  assert.deepEqual([drawnPictures(page, first), drawnPictures(page, third)], [0, 1])
+  page.now += 1_501
+  paint()
+  assert.equal(drawnPictures(page, third), 0, 'an old one isn’t shown')
+  page.panel.mirror({ n: 4, src: '/a/4' })
+  const fourth = film.come('/a/4')
+  page.panel.mirror({ n: 5, src: '/a/5' })
+  film.pass(100)
+  page.panel.mirror(null)
+  film.come('/a/5')
+  paint()
+  assert.equal(drawnPictures(page, fourth), 0)
+  assert.equal(page.calls.some(([name, what]) => name === 'drawImage' && what?.src === '/a/5'), false, 'nor one that was still on its way')
+})
+
+test('while the camera is getting ready, whoever sets it up sees themselves instead of the first two cards', () => {
+  const page = open()
+  const film = withPictures(page)
+  page.panel.unmount()
+  page.panel.mount(page.root, page.ctx)
+  page.now = 10_000
+  page.panel.update(view('camera', { on: false }).tv)
+  assert.ok(page.says('Getting the camera ready') && page.says('Pick a phone or iPad'))
+  page.panel.mirror({ n: 1, src: '/a/1' })
+  film.come('/a/1')
+  assert.ok(!page.says('Pick a phone or iPad') && page.says('Step back'))
+  assert.equal(page.root.querySelectorAll('.pier-film').length, 1)
+  film.pass(1_600)
+  assert.ok(page.says('Pick a phone or iPad'), 'and without a new one the cards are back')
+  page.panel.mirror({ n: 2, src: '/a/2' })
+  film.come('/a/2')
+  page.panel.mirror(null)
+  assert.equal(page.root.querySelectorAll('.pier-film').length, 0)
+})
+
 test('nobody seen for 3 s: then where to stand and more light, and the next time it starts with the first line again', () => {
   const later = { jump: ['Stand where the whole', 'More light in front'], arms: ['Your arms and head have', 'More light in front'] }
   for (const moves of ['jump', 'arms']) {
