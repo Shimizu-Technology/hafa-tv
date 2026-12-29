@@ -28,6 +28,7 @@ const GONE = steps(25_000) // Nobody there for so long, in one go.
 const OUT = steps(1_200) // Not seen, or too near, for so long: everything stands still.
 const BACK = steps(700)
 const KEEPS_POSE = steps(400)
+const BACK_AGAIN = 6 // On the TV only, beside the signs the camera sends.
 
 // In sight for `sight` ms. From one to the next `first` ms at the beginning and `last` ms at the end.
 export const SPEEDS = Object.freeze({
@@ -510,7 +511,7 @@ export function over(world) {
 }
 
 // [1, [part, steps in it, steps since it was done, sign], figure, []]
-// [2, [clock, 0 or the sign while it stands still, how many, in a row, 0 or what hit, steps since, its number], figure,
+// [2, [clock, 0 or the sign while it stands still (6: somebody's back, and it's about to go on), how many, in a row, 0 or what hit, steps since, its number], figure,
 //     [number, kind, blocked side, step it's here, state, step that was decided] for each one in sight]
 // [3, [steps, steps with both arms up, steps to breathe, sign], figure, []]
 // The figure: [side, crouch, lean, left arm, right arm, jumps so far, steps since the last one, 0 when nobody's seen]
@@ -522,7 +523,7 @@ export function frame(world) {
   const isHurt = since < 45
   return [
     2,
-    [world.clock, world.still ? world.body.sign || 4 : 0, world.cleared, world.streak, isHurt ? world.hit.kind : 0, isHurt ? since : 0, isHurt ? world.hit.n : 0],
+    [world.clock, world.still ? (world.body.out === 0 ? BACK_AGAIN : world.body.sign) : 0, world.cleared, world.streak, isHurt ? world.hit.kind : 0, isHurt ? since : 0, isHurt ? world.hit.n : 0],
     figure,
     world.things.filter(thing => thing.at - world.clock <= world.sight).flatMap(({ n, kind, block, at, state, decided }) => [n, kind, block, at, state, decided]),
   ]

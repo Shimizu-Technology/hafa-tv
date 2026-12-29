@@ -1171,7 +1171,7 @@
         g.globalAlpha = 1
       } else if (it.kind === 'row') {
         g.globalAlpha = clamp((1 - t) * 4, 0, 1)
-        write(it.n + ' in a row!', MIDDLE, still ? 160 : 176 - t * 34, 76, '#ffd13b', null, still ? 1 : 1 + 0.3 * Math.max(0, 1 - t * 8))
+        write(it.n + ' in a row!', 196, 132, 54, '#ffd13b', null, still ? 1 : 1 + 0.3 * Math.max(0, 1 - t * 8))
         g.globalAlpha = 1
       } else {
         // The star goes to where they're counted.
@@ -1302,12 +1302,12 @@
 
   // --- One big thing to do at a time ---
 
-  var ASKS = { 1: 'Step back', 2: 'Come nearer', 3: 'Step to the middle', 4: 'Where are you?', 5: 'More light, please' }
+  var ASKS = { 1: 'Step back', 2: 'Come nearer', 3: 'Step to the middle', 4: 'Where are you?', 5: 'More light, please', 6: 'There you are!' }
 
   function drawAsk(sign, at, y) {
     g.fillStyle = 'rgba(8,19,28,0.74)'
     g.fillRect(0, y - 80, WIDTH, 160)
-    write(ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, y, sign === 3 || sign === 5 ? 68 : 84, '#ffffff')
+    write(ASKS[sign] || ASKS[4], sign === 3 ? 590 : 570, y, sign === 3 || sign === 5 ? 68 : 84, sign === 6 ? '#5ff0c5' : '#ffffff')
     bubble(function (c) { showAsk(c, sign, at) }, 140, y)
   }
 

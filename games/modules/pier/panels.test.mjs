@@ -102,6 +102,7 @@ test('what the TV says when something is wrong, one big thing at a time', () => 
     run(page, 'run', world => (world.step > 200 && world.step < 400 ? { sign } : {}), { each: ({ still }) => { if (still) page.texts.forEach(text => said.add(text)) } })
     // Words are drawn once and kept, so they are only seen the first time.
     assert.ok(said.has(words), `${sign}: ${[...said]}`)
+    assert.ok(said.has('There you are!'), 'and when they are back')
   }
 })
 
