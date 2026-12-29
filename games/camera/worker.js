@@ -5,20 +5,16 @@ import { PoseLandmarker } from '/camera/model/vision_bundle.mjs'
 import ModuleFactory from '/camera/model/vision_wasm_module_internal.js'
 
 const FILES = { wasmLoaderPath: '/camera/model/vision_wasm_module_internal.js', wasmBinaryPath: '/camera/model/vision_wasm_module_internal.wasm' }
-let model = null
+let files = null // The model and the library's WebAssembly, from the page. It gets them once, however often a worker starts.
 let marker = null
 let lastAt = 0
 
 async function start(delegate) {
   marker?.close()
   marker = null
-  model ??= new Uint8Array(await fetch('/camera/model/pose_landmarker_lite.task').then(answer => {
-    if (!answer.ok) throw new Error(`the model: ${answer.status}`)
-    return answer.arrayBuffer()
-  }))
-  self.ModuleFactory = ModuleFactory // The library uses it up, and the second chip needs it again.
+  self.ModuleFactory = options => ModuleFactory({ ...options, wasmBinary: files.wasm }) // The library uses it up, and the second chip needs it again.
   marker = await PoseLandmarker.createFromOptions(FILES, {
-    baseOptions: { modelAssetBuffer: model.slice(), delegate },
+    baseOptions: { modelAssetBuffer: files.model.slice(), delegate },
     canvas: new OffscreenCanvas(1, 1),
     runningMode: 'VIDEO',
     numPoses: 1,
@@ -42,7 +38,8 @@ function look({ picture, at }) {
 
 onmessage = async ({ data }) => {
   try {
-    if (data.start) {
+    if (data.files) files = data.files
+    else if (data.start) {
       await start(data.start)
       postMessage({ started: data.start })
     } else if (!marker) data.picture.close()

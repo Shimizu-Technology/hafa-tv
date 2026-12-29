@@ -14,6 +14,7 @@ const TRY_MS = 3_000 // For the processor and for the graphics chip, with somebo
 const TRY_ALONE_MS = 8_000 // Or this long with nobody.
 const WARM_UP = 5 // The first pictures are slow for everybody.
 const GIVE_UP_TRY_MS = 15_000 // Each, so 30 s when neither works. A graphics chip can hang. Then its worker goes, and the other one is taken.
+const QUIET_MS = 20_000 // The line brings nothing of the body model for so long: it's given up. However slow it is, it may go on.
 const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
 const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to be tried on the way.
 const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
@@ -220,6 +221,72 @@ $('go').addEventListener('click', () => {
   if (view && connection) void post('/api/do', { connection, type: 'start-game', game: GAME, stage: view.stageNumber })
 })
 
+// --- The body model's files. They come while somebody reads the page, and the camera waits for them. So a slow line never
+// looks like a phone that can't do it ---
+
+const FILES = { library: 'vision_bundle.mjs', loader: 'vision_wasm_module_internal.js', wasm: 'vision_wasm_module_internal.wasm', model: 'pose_landmarker_lite.task' }
+const got = {} // For each: { size, have, bytes }. What has come once stays while this page is open.
+let getting = null
+
+async function getFile(name, { signal, heardFrom }) {
+  if (got[name]?.bytes) return
+  const file = got[name] = { size: null, have: 0, bytes: null }
+  // The worker asks for the first two itself. They're here so that the browser has them by then.
+  const answer = await fetch(`/camera/model/${FILES[name]}`, { credentials: 'same-origin', signal })
+  if (!answer.ok) throw new Error(String(answer.status))
+  heardFrom()
+  file.size = Number(answer.headers.get('Hafa-Size')) || null // The browser may still have one from before it said so.
+  const parts = []
+  const reader = answer.body.getReader()
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    heardFrom()
+    parts.push(part.value)
+    file.have += part.value.length
+    showGetting()
+  }
+  if (file.size !== null && file.have !== file.size) throw new Error('not all of it')
+  file.bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
+}
+
+// The files share one line, so one may wait long for another. It's gone when nothing comes of any of them.
+function lineWatch() {
+  const line = new AbortController()
+  let quiet
+  const heardFrom = () => {
+    clearTimeout(quiet)
+    quiet = setTimeout(() => line.abort(), QUIET_MS)
+  }
+  heardFrom()
+  return { signal: line.signal, heardFrom, end: () => clearTimeout(quiet) }
+}
+
+function getFiles() {
+  // All of them come to an end before the next try, so none is ever asked for twice at a time.
+  if (getting) return getting
+  const watch = lineWatch()
+  getting = Promise.allSettled(Object.keys(FILES).map(name => getFile(name, watch))).then(ends => {
+    watch.end()
+    const failed = ends.find(({ status }) => status === 'rejected')
+    if (failed) getting = null
+    showGetting(!failed)
+    if (failed) throw failed.reason
+  })
+  return getting
+}
+
+function percent() {
+  const files = Object.keys(FILES).map(name => got[name])
+  if (files.some(file => !file?.size)) return null
+  const add = what => files.reduce((sum, file) => sum + file[what], 0)
+  return Math.min(99, Math.floor(100 * add('have') / add('size')))
+}
+
+function showGetting(done = false) {
+  const text = done ? 'Ready.' : `Getting ready${percent() === null ? '' : `: ${percent()}%`}`
+  if ($('getting').textContent !== text) $('getting').textContent = text
+  if (camera?.step === 'get') showLive()
+}
+
 // --- The camera. All that belongs to it is in `camera`, and goes with it ---
 
 let camera = null
@@ -230,7 +297,7 @@ async function open(what) {
   const facing = new FormData($('how')).get('facing')
   note('')
   const mine = camera = {
-    what, facing, media: null, worker: null, busy: false, next: null, step: 'load', clock: 'camera',
+    what, facing, media: null, worker: null, busy: false, next: null, step: 'get', clock: 'camera',
     sign: createSign(), jumps: createJumps(), numbers: createNumbers(clock()), goodSince: null, flashUntil: 0, began: null, tries: null,
   }
   last = what
@@ -238,6 +305,15 @@ async function open(what) {
   $('stopped').hidden = true
   if (awaySince !== null) awaySince = clock() // Its own 10 seconds.
   only('live')
+  showLive()
+  try {
+    await getFiles()
+  } catch {
+    if (camera === mine) finish('The connection is too slow or gone, so the body model didn’t get here.', { again: true })
+    return
+  }
+  if (camera !== mine) return
+  mine.step = 'load'
   showLive()
   try {
     const media = await navigator.mediaDevices.getUserMedia({
@@ -268,15 +344,16 @@ async function open(what) {
   } catch (error) {
     if (camera !== mine) return
     finish(error.name === 'NotAllowedError' ? 'This page may not use the camera. Allow it in the browser’s settings for this address.'
-      : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.')
+      : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true })
   }
 }
 
 function newWorker(mine) {
   mine.worker?.terminate()
   const worker = mine.worker = new Worker('/camera/worker.js', { type: 'module' })
-  worker.onerror = () => { if (camera === mine && mine.worker === worker) finish('The body model could not be loaded.') }
+  worker.onerror = () => { if (camera === mine && mine.worker === worker) finish('The body model could not be loaded.', { again: true }) }
   worker.onmessage = ({ data }) => { if (camera === mine && mine.worker === worker) heard(mine, data) }
+  worker.postMessage({ files: { wasm: got.wasm.bytes, model: got.model.bytes } })
 }
 
 // One thing at a time is waited for, and this is what happens when it doesn't come.
@@ -389,7 +466,11 @@ function nextTry(mine) {
   const { left, speeds } = mine.tries
   if (left.length > 0) return startModel(mine, left.shift())
   const worked = Object.keys(speeds).filter(name => !speeds[name].error).sort((a, b) => speeds[a].half - speeds[b].half)
-  if (worked.length === 0) return finish('The body model works on neither chip of this device.')
+  if (worked.length === 0) {
+    const why = ['CPU', 'GPU'].map(name => speeds[name].error)
+    return finish(why.every(error => error === 'too slow') ? 'The body model didn’t start in time. Close other apps and pages, then try again.'
+      : `This browser can’t run the body model. Processor: ${why[0]}. Graphics chip: ${why[1]}.`, { again: true })
+  }
   best = { speeds, used: worked[0] }
   mine.numbers = createNumbers(clock()) // The trying-out isn't part of the numbers.
   if (mine.trying === best.used) {
@@ -497,7 +578,10 @@ function showLive(now = clock()) {
   let good = false
   let hint = ''
   let step = 0
-  if (mine.step === 'load' || mine.step === 'try') {
+  if (mine.step === 'get') {
+    text = 'Getting ready'
+    hint = `${percent() === null ? '' : `${percent()}%. `}The camera starts after this.`
+  } else if (mine.step === 'load' || mine.step === 'try') {
     hint = mine.media ? `Trying the ${mine.trying === 'GPU' ? 'graphics chip' : 'processor'}. Stand in the picture if you can.` : 'Allow the camera when the browser asks.'
   } else {
     step = mine.step === 'jump' ? 2 : mine.step === 'go' ? 3 : 1
@@ -589,6 +673,9 @@ window.addEventListener('pagehide', () => { // The browser may keep the page and
 })
 // An iPad says it's a Mac, and no Mac has a touch screen.
 $('ipad').hidden = !(/iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
+
+showGetting()
+getFiles().catch(() => {}) // Pressing a button tries again, and says what's wrong.
 
 const { data: first } = await post('/api/session', {})
 if (!first) note('Could not reach the TV. The counting tests still work.')

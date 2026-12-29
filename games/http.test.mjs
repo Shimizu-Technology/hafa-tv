@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { request } from 'node:https'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { loadContent } from './content.mjs'
+import { startTvServer } from './live/tv-server.mjs'
 import { createRoom } from './room.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 import {
   COOKIE_NAME,
   GAME_SECURITY_HEADERS,
+  HEADER_TIMEOUT_MS,
   MAX_BODY_BYTES,
   createGuestHandler,
   generateToken,
@@ -444,4 +447,34 @@ test('a phone may keep the shared pictures and nothing else', async () => {
   for (const path of ['/art/list.json', '/art/nope.svg', '/', '/app.js', '/games/demo/boat.svg', '/api/session']) {
     assert.equal((await f.call(path)).headers['cache-control'], 'no-store', path)
   }
+})
+
+test('a big file gets there over a slow line, however long it takes, and a phone that takes nothing is let go', { timeout: 120_000 }, async t => {
+  const assets = createAssets()
+  const bytes = Buffer.alloc(11_000_000, 'a big file ')
+  assets.set('/big', { type: 'application/octet-stream', bytes })
+  const server = await startTvServer({ options: { guestAssets: assets } })
+  t.after(() => server.close())
+  const { host, port } = new URL(server.games.origin)
+  // `rest(bytes)`: how long to wait after so many.
+  const take = rest => new Promise((done, failed) => {
+    const parts = []
+    const began = Date.now()
+    request({ host: '127.0.0.1', port, path: '/big', agent: false, rejectUnauthorized: false, headers: { Host: host } }, res => {
+      res.on('data', part => {
+        parts.push(part)
+        res.pause()
+        setTimeout(() => res.resume(), rest(part.length))
+      })
+      res.on('error', () => {}).on('close', () => done({ got: Buffer.concat(parts), took: Date.now() - began }))
+    }).on('error', failed).end()
+  })
+  let first = true
+  const [slow, stuck] = await Promise.all([
+    take(length => length / 400), // 400 KB a second.
+    take(() => { const ms = first ? 2.5 * HEADER_TIMEOUT_MS : 0; first = false; return ms })
+  ])
+  assert.ok(slow.took > 1.2 * HEADER_TIMEOUT_MS, `longer than a quiet connection stays open: ${slow.took} ms`)
+  assert.ok(slow.got.equals(bytes), `all of it: ${slow.got.length}`)
+  assert.ok(stuck.got.length < bytes.length, 'and the other one was let go')
 })

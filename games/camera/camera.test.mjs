@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { brotliDecompressSync } from 'node:zlib'
 import { loadContent } from '../content.mjs'
 import { GAME_SECURITY_HEADERS, loadGuestAssets } from '../http.mjs'
 import { HOST, call, startTvServer, until } from '../live/tv-server.mjs'
@@ -176,6 +177,7 @@ test('on: only its own files may use WebAssembly and the camera, nothing outside
     assert.doesNotMatch(rule, /https?:|\*|data:|blob:|'unsafe-/, path)
     assert.match(headers['permissions-policy'], /camera=\(self\), microphone=\(\)/, path)
     assert.equal(headers['x-content-type-options'], 'nosniff')
+    assert.equal(headers['hafa-size'], path.startsWith('/camera/model/') ? String((await get(server, path)).bytes.length) : undefined, path)
     assert.equal(headers['cache-control'], path.startsWith('/camera/model/') ? 'private, max-age=14400' : 'no-store', path)
   }
   for (const path of ['/', '/app.js', '/live/phone.js', '/nothing-here']) {
@@ -188,7 +190,58 @@ test('on: only its own files may use WebAssembly and the camera, nothing outside
   for (const path of ['/camera/', '/camera/model/', '/camera/measure.mjs', '/camera/model.sha256', '/camera/model/../assets.mjs']) assert.equal((await get(server, path)).status, 404, path)
 })
 
+test('a big file goes packed to a browser that can take it, and plain to any other', async t => {
+  const { dir, sums } = standIn(t)
+  const text = 'the same words again. '.repeat(5_000)
+  writeFileSync(join(dir, 'pose_landmarker_lite.task'), text)
+  sums.set('pose_landmarker_lite.task', { sum: createHash('sha256').update(text).digest('hex'), size: text.length })
+  const assets = loadCameraAssets(dir, sums)
+  const path = '/camera/model/pose_landmarker_lite.task'
+  assert.equal(String(assets.get(path).bytes), text)
+  await until(() => assets.get(path).packed, 'the packed one')
+  const guestAssets = loadGuestAssets({ publicDir: fileURLToPath(new URL('../public', import.meta.url)), art: loadContent().art, modules: (await loadModules([MODULES_DIR])).modules })
+  for (const [route, asset] of assets) guestAssets.set(route, asset)
+  const server = await startTvServer({ moduleDirs: [MODULES_DIR], options: { guestAssets } })
+  t.after(() => server.close())
+  const ask = accept => call(server.games.origin, path, { method: 'GET', headers: accept ? { 'Accept-Encoding': accept } : {} })
+  for (const accept of ['gzip, deflate, br', 'br;q=0.5, gzip', 'gzip, BR ; q=1']) {
+    const { headers, bytes } = await ask(accept)
+    assert.deepEqual([headers['content-encoding'], headers.vary, headers['hafa-size']], ['br', 'Accept-Encoding', String(text.length)], accept)
+    assert.ok(bytes.length < 1_000)
+    assert.equal(String(brotliDecompressSync(bytes)), text)
+  }
+  for (const accept of [undefined, 'gzip', 'br;q=0', 'gzip, br; q=0.0', 'gzip, br;q=0 , deflate']) {
+    const { headers, bytes } = await ask(accept)
+    assert.deepEqual([headers['content-encoding'], headers.vary, String(bytes)], [undefined, 'Accept-Encoding', text], String(accept))
+  }
+})
+
 const WATCH = `(() => {
+  // With window.line, the body model stops coming after half of it: 'slow' until that changes, 'dead' for good.
+  const realFetch = fetch
+  window.modelAsks = 0
+  window.fetch = async (url, options) => {
+    // What the browser kept from before the server said the size.
+    if (window.old && String(url).startsWith('/camera/model/')) {
+      const { status, headers, body } = await realFetch(url, options)
+      const { 'hafa-size': size, ...rest } = Object.fromEntries(headers)
+      return new Response(body, { status, headers: rest })
+    }
+    if (!String(url).endsWith('.task')) return realFetch(url, options)
+    modelAsks += 1
+    const answer = await realFetch(url, options)
+    if (!window.line) return answer
+    const bytes = new Uint8Array(await answer.arrayBuffer())
+    const { signal } = options
+    return new Response(new ReadableStream({ async start(out) {
+      signal.addEventListener('abort', () => out.error(signal.reason))
+      out.enqueue(bytes.slice(0, 4))
+      while (window.line && !signal.aborted) await new Promise(done => setTimeout(done, 50))
+      if (signal.aborted) return
+      out.enqueue(bytes.slice(4))
+      out.close()
+    } }), { headers: answer.headers })
+  }
   window.tracks = []
   window.askedFor = []
   const { mediaDevices } = navigator
@@ -206,7 +259,7 @@ const WATCH = `(() => {
 const cameras = `tracks.map(track => track.kind + ' ' + track.readyState).join()`
 
 // The page with a seat in a real room. null when there's no Chrome.
-async function openCameraPage(t) {
+async function openCameraPage(t, before = '') {
   const server = await serverWithCamera(t)
   const { hub, origin } = server.games
   const browser = await openBrowser(t, { args: [
@@ -232,7 +285,7 @@ async function openCameraPage(t) {
     if (method === 'Network.webSocketCreated' || method === 'Network.webTransportCreated') asked.push({ url: params.url })
   })
   await page.send('Network.enable')
-  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH })
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: before + WATCH })
   await page.send('Page.navigate', { url: `${origin}/camera#${code}` })
   const click = name => page.run(`document.querySelector(${JSON.stringify(name)}).click()`)
   const cameraOn = `!document.getElementById('on').hidden`
@@ -473,4 +526,42 @@ test('a body model that hangs: the camera stops, the page says so, and the big b
     await page.until(`${cameraOn} && ${state} === 'live'`, 'the camera')
     await ends(Date.now(), 25_000, 40_000, /model did not start[^]*Start the camera again/)
   })
+})
+
+test('a slow line: the page says how far it is, the camera waits, and nobody hears that the phone can’t do it', { timeout: 300_000 }, async t => {
+  const opened = await openCameraPage(t, `window.line = 'slow';`)
+  if (!opened) return t.skip('no Chrome here')
+  const { page, click, cameraOn } = opened
+  const getting = `document.getElementById('getting').textContent`
+  const stopped = `!document.getElementById('stopped').hidden`
+  assert.match(await page.run(getting), /^Getting ready: \d\d%$/)
+  await click('button[value=jumps]')
+  // Longer than a chip gets for its try.
+  await page.run('new Promise(done => setTimeout(done, 16_500))')
+  assert.deepEqual(await page.run(`[askedFor.length, ${cameraOn}, ${stopped}, document.getElementById('sign').textContent]`), [0, false, false, 'Getting ready'])
+  assert.match(await page.run(`document.getElementById('hint').textContent`), /^\d\d%\. The camera starts after this\.$/)
+
+  // Gone for good: 20 s without anything, and then a big button.
+  await page.until(stopped, 'the page to give up', 30_000)
+  assert.match(await page.run(`document.getElementById('stopped').innerText`), /connection is too slow or gone[^]*Start the camera again/)
+  assert.equal(await page.run('askedFor.length'), 0)
+
+  await page.run('window.line = null')
+  await click('#restart')
+  await page.until(`!document.getElementById('count').hidden`, 'the count', 90_000)
+  assert.equal(await page.run(getting), 'Ready.')
+  await click('#stop')
+  await click('#again')
+  await click('button[value=jumps]')
+  await page.until(`!document.getElementById('count').hidden`, 'the count again', 90_000)
+  assert.equal(await page.run('modelAsks'), 2, 'and it came only once more')
+})
+
+test('model files that the browser kept from before the server said their size work too', { timeout: 200_000 }, async t => {
+  const opened = await openCameraPage(t, 'window.old = true;')
+  if (!opened) return t.skip('no Chrome here')
+  const { page, click } = opened
+  await page.until(`document.getElementById('getting').textContent === 'Ready.'`, 'the files')
+  await click('button[value=jumps]')
+  await page.until(`!document.getElementById('count').hidden`, 'the count', 90_000)
 })
